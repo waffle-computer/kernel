@@ -228,11 +228,14 @@ const cases: Readonly<Record<string, Case>> = {
   "a poll for an epoll in which only some have news left"(f) {
     const h = new Hand(false)
     const [program, other, watching] = [new Program(h), new Program(h), new Watching(h)]
-    const [first, second, third, fourth] = [0, 2, 4, 6]
-    const all = [first, second, third, fourth]
-    for (const _ of all) program.pipe()
     const epoll = watching.create()
-    for (const fd of all) watching.control(epoll, Ctl.ADD, fd)
+    // The pipes come after it, and each of these is an end to read from.
+    const [first, second, third, fourth] = [1, 3, 5, 7]
+    const all = [first, second, third, fourth]
+    for (const fd of all) {
+      f.equal("pipe", program.pipe(), 0)
+      watching.control(epoll, Ctl.ADD, fd)
+    }
     for (const fd of all) writes(f, other, fd + 1)
     for (const fd of [first, second, fourth]) reads(f, other, fd)
     asks(f, program, "the third has some", "1 in", toRead(epoll))
