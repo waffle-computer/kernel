@@ -162,9 +162,9 @@ export class Slots {
     this.dead++
   }
   /**
-   * A program finds no memory, here or in another Worker. What was let go counts no more at once, and the engine is asked once
-   * to collect it. That can take milliseconds, in which nothing else runs here, so nobody who asks again and again may repeat
-   * it. Only with `isExhausted`, when an engine had no memory, may another attempt collect what the last one has not.
+   * A program finds no memory, here or in another Worker. What was let go counts no more at once. The engine is asked to
+   * collect it, which can take milliseconds, so that happens once for what was let go. Only with `isExhausted`, when an engine
+   * had no memory, may another attempt collect what the last one has not.
    */
   makeRoom(isExhausted = false): void {
     this.dead += this.others()
