@@ -21,13 +21,17 @@ const LOOK_MS = 10
 const SOON_MS = 5000
 const UNAVAILABLE = 404
 const READY = "/tmp/ready"
-/** It has begun, and forks only once its own file is gone. A fork that fails changes nothing for it. */
-const script = (path: string): string => `
-  before=kept
-  echo > ${READY}
-  while [ -e ${path} ]; do :; done
-  until x=$(echo got); [ "$x" = got ]; do echo "failed $before"; done
-  echo $x $before`
+/** It has begun, and forks only once its own file is gone. */
+const script = (path: string): string => `before=kept
+echo > ${READY}
+while [ -e ${path} ]; do :; done
+x=$(echo got)
+echo "$x $before"
+`
+const AGAIN = `x=$(echo got)
+echo "$x $before"
+`
+const encoder = new TextEncoder()
 
 /** What the server says to the page, which may change. */
 class Server {
@@ -49,14 +53,19 @@ class Server {
     return { name: "shell", programs: [{ path: PATH, source, prepared }] }
   }
 }
-/** Starts the shell at `path`, takes its file away, and answers what it printed. */
+/**
+ * Starts the shell at `path`, takes its file away, and answers what it printed. It is an interactive one, because any other
+ * ends when a fork fails, as it does on Linux.
+ */
 async function printWithout(
   { runtime }: Place,
   path: string,
   takeAway: () => Promise<unknown> = () => runtime.filesystem.remove(path),
+  more = "",
 ): Promise<string> {
   const { filesystem } = runtime
-  const running = runtime.run(path, ["-c", script(path)], { env: ENV })
+  const stdin = encoder.encode(script(path) + more)
+  const running = runtime.run(path, ["--norc", "-i"], { env: ENV, stdin })
   while (!(await filesystem.stat(READY))) await sleep(LOOK_MS)
   // An uninstall is over only when the shell has ended.
   const [{ stdout }] = await Promise.all([running, takeAway()])
@@ -79,7 +88,7 @@ export const lostCopiesCases: readonly PageCase[] = [
   },
   {
     name: "a fork that gets neither fails and leaves the shell as it was, and the next one works when the server is back",
-    right: ["failed kept\ngot kept\n", ["Error: no program there"]],
+    right: [" kept\ngot kept\n", ["Error: no program there"]],
     async got(place) {
       const server = new Server()
       const pkg = await server.packageOf()
@@ -96,7 +105,7 @@ export const lostCopiesCases: readonly PageCase[] = [
           server.hasProgram = false
           return own.runtime.filesystem.remove(PATH)
         }
-        const { got } = await asking(() => printWithout(own, PATH, takeAway), server.instead)
+        const { got } = await asking(() => printWithout(own, PATH, takeAway, AGAIN), server.instead)
         return [got, heard.filter((each) => each.includes("no program"))]
       })
     },
