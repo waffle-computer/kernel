@@ -507,7 +507,7 @@ jobs:
               - "crates/Cargo.{toml,lock}"
               - ".github/actions/wafflify-wasm/**"
               # The core in TypeScript, which has to do the same, and what the tests of both need.
-              - "packages/waffle/{core,interrupt,kernel,link,memory,proc,store}/**"
+              - "packages/waffle/{core,interrupt,kernel,link,memory,proc,store,vfs}/**"
               - "packages/waffle/tests/kernel/**"
               - "lab/**"
               - "packages/waffle/scripts/{build-kernel,kernel-module}.ts"
@@ -521,8 +521,13 @@ jobs:
               - "packages/waffle/preview/preview-protocol.ts"
               - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command}.ts"
               - "packages/waffle/testing/**"
-              - "packages/waffle/tests/{page,programs}/**/*.ts"
-              - "packages/waffle/tests/{collect-garbage,precise-retainers}.ts"
+              - "packages/waffle/tests/{helpers,page,programs,store}/**/*.ts"
+              - "packages/waffle/tests/{collect-garbage,dns-lab,precise-retainers,subprocess-caps}.ts"
+              # And what those of the page's API import besides.
+              - "packages/waffle/{index,support}.ts"
+              - "packages/waffle/browser/display/protocol.ts"
+              - "packages/waffle/browser/worker/source.ts"
+              - "tools/waffle-sim/**"
               - "tools/{program-*,tar-gz,wasi-libc-install,wasm-function-imports}.ts"
       - name: Select CI checks and shared artifacts
         id: select
@@ -1605,7 +1610,7 @@ jobs:
     name: Kernel core in Rust
     needs: artifacts
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 60
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.kernel_core == 'true'
     env:
       LAB_CORE_MODULES: ${{ github.workspace }}/crates/kernel/target/modules
@@ -1652,18 +1657,19 @@ jobs:
           LAB_REACHED: ${{ runner.temp }}/reached
         run: |
           mkdir "$LAB_REACHED"
-          (cd packages/waffle && bun tests/kernel/run.ts contract,core-scripts,compare bun --side-by-side "$(nproc)")
+          (cd packages/waffle && bun tests/kernel/run.ts contract,core-scripts,compare bun --side-by-side "$(nproc)" --minutes 45)
           bun packages/waffle/tests/kernel/core/listed.ts
       - name: Get the programs that the kernel's tests start
         run: bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"
-      # The package's tests in the Core job are the same with the core in TypeScript.
+      # The package's tests in the Core job are the same with the core in TypeScript. No page of an app gets the checked build, so
+      # those of the page's API run on the other one alone.
       - name: Run the tests with real programs on both builds of the core
         working-directory: packages/waffle
         env:
           LAB_SCRATCH: ${{ runner.temp }}
         run: |
-          LAB_CORE=rust bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps --parallel=4
-          LAB_CORE=rust-checked bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps --parallel=4
+          LAB_CORE=rust bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/page --parallel=4
+          LAB_CORE=rust-checked bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/abi/emptied-file.test.ts --parallel=4
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 
