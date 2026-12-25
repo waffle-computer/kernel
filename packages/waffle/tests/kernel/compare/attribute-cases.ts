@@ -64,6 +64,16 @@ const times = (p: Program, path: string, which: number, flags: number = FOLLOW):
   p.call("path_filestat_set_times", CWD, flags, path, EARLY, LATE, which)
 const ftimes = (p: Program, fd: number, which: number): Answer =>
   p.call("fd_filestat_set_times", fd, EARLY, LATE, which)
+const [EITHER_READ, EITHER_WRITTEN] = [
+  SetTime.ATIME | SetTime.ATIME_NOW,
+  SetTime.MTIME | SetTime.MTIME_NOW,
+] as const
+const UNKNOWN_TIME = (EITHER_READ | EITHER_WRITTEN) + 1
+const bothTimes = (p: Program, which: number): readonly Answer[] => [
+  open(p, "/open/a"),
+  times(p, "/open/a", which),
+  ftimes(p, 0, which),
+]
 const [READS, WRITES, RUNS] = [4, 2, 1] as const
 const access = (p: Program, path: string, mode: number, flags: number = FOLLOW): Answer =>
   p.call("path_access", CWD, path, mode, flags)
@@ -265,6 +275,15 @@ export const ATTRIBUTE_CASES: Cases = {
   "set the times of an open file to now": {
     prepare: (p) => open(p.as(STRANGER), "/open/a"),
     call: (p) => ftimes(p, 0, BOTH_NOW),
+  },
+  // Each of them for both calls. No bit but those of `SetTime` means anything.
+  "set a read time to what is given and to now": { call: (p) => bothTimes(p, EITHER_READ) },
+  "set a change time to what is given and to now": { call: (p) => bothTimes(p, EITHER_WRITTEN) },
+  "set times in a way that nobody knows": {
+    call: (p) => bothTimes(p, SetTime.ATIME | UNKNOWN_TIME),
+  },
+  "set the times of nothing to what is given and to now": {
+    call: (p) => [times(p, "/open/none", EITHER_READ), ftimes(p, ANY_FD, EITHER_READ)],
   },
   "set the times of a pipe": { prepare: (p) => pipe(p), call: (p) => ftimes(p, 0, BOTH) },
   "set the times of what is not open": { call: (p) => ftimes(p, ANY_FD, BOTH) },

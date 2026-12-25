@@ -198,6 +198,23 @@ struct NewTimes {
     modified: i64,
 }
 impl NewTimes {
+    const READ: i32 = set_time::ATIME | set_time::ATIME_NOW;
+    const WRITTEN: i32 = set_time::MTIME | set_time::MTIME_NOW;
+    /// No time can be a given one and the present one at once.
+    #[inline(always)]
+    fn new(which: i32, accessed: i64, modified: i64) -> Result<NewTimes, Errno> {
+        let is_clear = which & !(Self::READ | Self::WRITTEN) == 0
+            && which & Self::READ != Self::READ
+            && which & Self::WRITTEN != Self::WRITTEN;
+        if !is_clear {
+            return Err(Errno::EINVAL);
+        }
+        Ok(NewTimes {
+            which,
+            accessed,
+            modified,
+        })
+    }
     #[inline(always)]
     fn has(self, what: i32) -> bool {
         self.which & what != 0
@@ -232,10 +249,9 @@ pub extern "C" fn set_times(
     accessed: i64,
     modified: i64,
 ) -> Answer {
-    let new = NewTimes {
-        which,
-        accessed,
-        modified,
+    let new = match NewTimes::new(which, accessed, modified) {
+        Ok(new) => new,
+        Err(errno) => return Refusal::from(errno).into(),
     };
     let (me, mut outside) = begin(caller);
     let ms = host::now(&outside);
@@ -265,10 +281,9 @@ pub extern "C" fn set_times_at(
     accessed: i64,
     modified: i64,
 ) -> Answer {
-    let new = NewTimes {
-        which,
-        accessed,
-        modified,
+    let new = match NewTimes::new(which, accessed, modified) {
+        Ok(new) => new,
+        Err(errno) => return Refusal::from(errno).into(),
     };
     let given = Given::new(directory, follow != 0, bytes, Head64(a, b, c, d));
     with_paths(caller, |outside, me| {
