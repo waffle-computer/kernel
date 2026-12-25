@@ -177,9 +177,12 @@ const keepOther = op(OpKind.KEEP, { path: "/b" })
 const writeKept = op(OpKind.WRITE, { path: KEPT, length: 2 * BLOCK })
 const readKept = op(OpKind.READ, { path: KEPT })
 const cutOther = op(OpKind.TRUNCATE, { path: "/b", length: BLOCK + 100 })
-/** The disk has the contents of the first commit, but does not take its chunk. */
+/**
+ * The disk has the contents of the first commit, but does not take its chunk. Nor does it take the block with which the same save
+ * asks whether there is room by now, or that would save the commit after all.
+ */
 const refusedOnce: Partial<Turn> = {
-  faults: [fault({ call: IoCall.WRITE, nth: 3, kind: FaultKind.FULL })],
+  faults: [fault({ call: IoCall.WRITE, nth: 3, times: 2, kind: FaultKind.FULL })],
 }
 /** The same for a later owner, whose first commit has no contents. */
 const firstCommitRefused: Partial<Turn> = {
