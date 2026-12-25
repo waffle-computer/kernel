@@ -1,13 +1,17 @@
 /** A program without code: a test makes its calls and looks into its memory. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
-import { causeOf, parkPlacement } from "../../../kernel/abi/placement.ts"
+import { wrapped } from "../../../kernel/abi/gate.ts"
+import { causeOf, Jspi, jspiPlacement, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { type Clock, TIMER_ABSTIME, Whence } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
+import { Ioctl } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Task } from "../core.ts"
 import { AT_CWD } from "../world.ts"
+import { SOCKET_IMPORTS, type SocketName } from "./socket-steps.ts"
+import { answersAt, type Asked, putQuestions } from "./polling.ts"
 
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
@@ -25,6 +29,7 @@ const WANTED = [
   [WASI, "fd_datasync"],
   [FS, "sync"],
   [FS, "path_filestat_ext"],
+  [FS, "fd_filestat_ext"],
   [FS, "path_open_mode"],
   [FS, "fd_flock"],
   [FS, "fd_lock"],
@@ -37,10 +42,16 @@ const WANTED = [
   [PROC, "pipe2"],
   [PROC, "waitid"],
   [PROC, "clock_nanosleep"],
+  [WASI, "poll_oneoff"],
+  [PROC, "ppoll"],
+  [PROC, "tty_openpt"],
+  [PROC, "tty_open_peer"],
+  [PROC, "tty_ioctl"],
   [PROC, WAIT32],
   [PROC, WAIT64],
   // A program that can have threads lets go of its files when a call is over, and before a handler.
   ["wasi", "thread-spawn"],
+  ...Object.values(SOCKET_IMPORTS).map(([module, name]) => [module, name] as const),
 ] as const
 const PAGE = 65536
 /** Where a program has its list of pieces, the answers of the kernel, and its bytes. */
@@ -60,10 +71,15 @@ const LOCK = 352
 const LOCK_BYTES = 24
 const PATH = 512
 const STAT = 1024
-/** Where the size is in what `stat` tells. */
+/** Where the size, the user and the group are in what `stat` tells. */
 const STAT_SIZE = STAT + 32
+const STAT_USER = STAT + 72
+const STAT_GROUP = STAT + 76
 const COUNT_UNTOUCHED = 0xdead
 export const BUFFER = 4096
+/** What a `poll` asks and hears, each up to the next one or the end of this page. */
+export const QUESTIONS = 65536
+export const ANSWERS = 131072
 const PIECE_BYTES = 8
 /** Where the second path of a call begins. */
 const SECOND_PATH = BUFFER + 256
@@ -104,9 +120,14 @@ export class Program {
     readonly h: Hand,
     pages = 4,
     shared?: WebAssembly.Memory,
+    /** Promises bring the answers of its calls, as for most programs. They go through `promised`. */
+    isPromised = false,
   ) {
     const { world } = h
-    const placement = parkPlacement(world.calls as Calls<Task>, () => this.onPark())
+    const calls = world.calls as Calls<Task>
+    const placement = isPromised
+      ? jspiPlacement(calls, async () => this.onPark())
+      : parkPlacement(calls, () => this.onPark())
     this.budget = placement.budget
     const wanted = WANTED.map(([module, name]) => ({ module, name }))
     const outside = { initial: pages, maximum: pages }
@@ -142,15 +163,29 @@ export class Program {
     const count = this.view.getUint32(OUT, true)
     return count === COUNT_UNTOUCHED ? undefined : count
   }
-  /** `undefined` when the program would sleep. */
-  private call(module: string, name: string, ...args: (number | bigint)[]): number | undefined {
+  private begin(module: string, name: string): WebAssembly.ImportValue {
     const { task } = this
     this.place.seat.proc = task
     this.place.beside?.enter(task.slot)
     this.view.setUint32(OUT, COUNT_UNTOUCHED, true)
-    const call = this.place.imports[module]![name] as unknown as (
-      ...args: (number | bigint)[]
-    ) => number
+    return this.place.imports[module]![name] as WebAssembly.ImportValue
+  }
+  /** A call of a program that gets its answers from promises. */
+  promised(name: "fd_read" | "fd_write", fd: number): Promise<number> {
+    return this.promising("iiii", this.begin(WASI, name))(fd, LIST, this.pieces, OUT)
+  }
+  promisedIoctl(fd: number, request: Ioctl): Promise<number> {
+    return this.promising("iii", this.begin(PROC, "tty_ioctl"))(fd, request, OUT)
+  }
+  private promising(
+    signature: string,
+    call: WebAssembly.ImportValue,
+  ): (...args: number[]) => Promise<number> {
+    return Jspi.promising(wrapped(signature, call, this.place.seat.broken))
+  }
+  /** `undefined` when the program would sleep. */
+  private call(module: string, name: string, ...args: (number | bigint)[]): number | undefined {
+    const call = this.begin(module, name) as unknown as (...args: (number | bigint)[]) => number
     try {
       return call(...args)
     } catch (thrown) {
@@ -206,6 +241,12 @@ export class Program {
     const written = this.path(path)
     this.view.setBigInt64(STAT_SIZE, -1n, true)
     return this.call(FS, "path_filestat_ext", AT_CWD, FOLLOW, PATH, written, STAT, STAT_BYTES)
+  }
+  /** The user and the group that `fstat` names for a descriptor, or its errno. */
+  ownerOf(fd: number): string {
+    const errno = this.call(FS, "fd_filestat_ext", fd, STAT, STAT_BYTES)
+    if (errno !== 0) return `errno ${errno}`
+    return [STAT_USER, STAT_GROUP].map((at) => this.view.getUint32(at, true)).join(":")
   }
   /** The size of the file that the last `stat` found, or `undefined` when it did not say. */
   get size(): number | undefined {
@@ -292,6 +333,53 @@ export class Program {
   get rawWrite(): (fd: number) => number {
     const write = this.place.imports[WASI]!.fd_write as unknown as (...args: number[]) => number
     return (fd) => write(fd, LIST, this.pieces, OUT)
+  }
+  poll(...asked: readonly Asked[]): number | undefined {
+    putQuestions(this.view, QUESTIONS, asked)
+    return this.call(WASI, "poll_oneoff", QUESTIONS, ANSWERS, asked.length, OUT)
+  }
+  /** With another signal mask for the time of the call, whose bits `mask` has. */
+  ppoll(mask: bigint | undefined, ...asked: readonly Asked[]): number | undefined {
+    putQuestions(this.view, QUESTIONS, asked)
+    this.view.setBigUint64(MASK, mask ?? 0n, true)
+    const at = mask === undefined ? 0 : MASK
+    return this.call(PROC, "ppoll", QUESTIONS, ANSWERS, asked.length, OUT, at)
+  }
+  /** What the last `poll` heard. */
+  get heard(): string {
+    return answersAt(this.view, ANSWERS, this.moved ?? 0).join(", ")
+  }
+  /** A call of `runtime_net`, with the places of `socket-steps.ts` for what it needs in the memory. */
+  net(name: SocketName, ...args: readonly number[]): number | undefined {
+    return this.call(SOCKET_IMPORTS[name][0], name, ...args)
+  }
+  /** Both sides of a new terminal, or an errno: the one that types and looks, and the one of programs. */
+  terminal(flags = 0): readonly [master: number, slave: number] {
+    const answers = [this.call(PROC, "tty_openpt", 0, OUT)]
+    const master = this.view.getInt32(OUT, true)
+    answers.push(this.ioctl(master, Ioctl.TIOCSPTLCK, new Uint8Array(4)))
+    answers.push(this.call(PROC, "tty_open_peer", master, flags, OUT))
+    if (answers.some((answer) => answer !== 0)) throw new Error(`a terminal: ${answers.join()}`)
+    return [master, this.view.getInt32(OUT, true)]
+  }
+  /** `arg` is a number, or what the call gets a pointer to. The answer is there too, see `told`. */
+  ioctl(fd: number, request: Ioctl, arg: number | Uint8Array = OUT): number | undefined {
+    if (typeof arg === "number") return this.call(PROC, "tty_ioctl", fd, request, arg)
+    this.bytes.set(arg, PATH)
+    return this.call(PROC, "tty_ioctl", fd, request, PATH)
+  }
+  writeText(fd: number, text: string): number | undefined {
+    const { written } = new TextEncoder().encodeInto(text, this.bytes.subarray(BUFFER))
+    this.list([BUFFER, written])
+    return this.write(fd)
+  }
+  /** What a read of up to so many bytes brings, or how it ended. */
+  readText(fd: number, bytes = PAGE): string {
+    this.list([BUFFER, bytes])
+    const answer = this.read(fd)
+    if (answer === undefined) return "waits"
+    if (answer !== 0) return `errno ${answer}`
+    return new TextDecoder().decode(this.bytes.slice(BUFFER, BUFFER + this.moved!))
   }
   waitid(kind: number, id: number, options: number): number | undefined {
     return this.call(PROC, "waitid", kind, id, options, OUT)

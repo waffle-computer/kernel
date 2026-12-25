@@ -32,6 +32,8 @@ async function run(cwd: string, flags: readonly string[]): Promise<string[]> {
   const command = [process.execPath, "test"].concat(flags, join(folder, FIRST), join(folder, SLOW))
   const { stdout, stderr } = await startOwned(command, {
     cwd,
+    // For GitHub, Bun says every failure a second time.
+    env: { ...process.env, GITHUB_ACTIONS: undefined },
     output: "pipe",
     timeoutMs: CHILD_LIMIT_MS,
   }).result

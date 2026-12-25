@@ -78,9 +78,13 @@ row! {
         /// What comes with the answers `LOOK_AT` and `LIMITED`.
         look_at: Own<Moment> = LOOK_AT;
         limit: Own<Milliseconds> = LIMIT;
+        /// Which `epoll`s one change has asked for news so far, and which of them had some, a bit for each.
+        epolls_asked: Own<u64> = EPOLLS_ASKED;
+        epolls_with_news: Own<u64> = EPOLLS_WITH_NEWS;
         /// A bit for each process that has to be woken once the lock is given back, and whether there are any.
         wakes: [Own<u32>; kernel::MASK_WORDS as usize] = WAKES;
-        wakes_system: Own<bool> = WAKES_SYSTEM;
+        /// Who else has to be, in the bits of `lock::beside`.
+        wakes_beside: Own<u32> = WAKES_BESIDE;
         has_wakes: Own<bool> = ANY_WAKES;
         /// The process that was woken first when several were woken at once the last time.
         first_woken: Own<u32> = FIRST_WOKEN;

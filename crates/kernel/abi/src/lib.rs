@@ -8,6 +8,7 @@ pub mod fdstat;
 #[allow(dead_code)]
 pub mod layout;
 pub mod locks;
+pub mod questions;
 pub mod stored;
 pub mod times;
 use layout::{Errno, answer, open, open_has};
@@ -288,6 +289,11 @@ impl Failure {
     #[inline(always)]
     pub const fn number(self) -> i32 {
         self.0
+    }
+    /// One that a function has passed on as a number.
+    #[inline(always)]
+    pub const fn of(errno: i32) -> Failure {
+        Failure(errno)
     }
     /// What JavaScript answers for a wait: 0 to go on, or the errno with which the call ends.
     #[inline(always)]
