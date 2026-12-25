@@ -376,8 +376,10 @@ export abstract class Host implements Lifecycle {
     if (program.module) return
     this.ready(program, compiled)
     if (program.id !== NONE) this.options.share?.(compiled)
-    // Its threads are about to start in other Workers. Without this each of those would prepare it again.
-    else if (program.shared) this.options.shareFile?.({ key: program.name, compiled })
+    // Its threads are about to start in other Workers. Without this each of those would prepare it again. It never forks, so none
+    // needs its bytes.
+    else if (program.shared)
+      this.options.shareFile?.({ key: program.name, compiled: { ...compiled, source: undefined } })
   }
   /** Compile while this Worker waits for it. */
   protected loadNow(program: Program, bytes: Uint8Array): void {
