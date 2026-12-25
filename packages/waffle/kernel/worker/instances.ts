@@ -151,7 +151,7 @@ export class Instances {
       this.shared.drop(image)
       return this.onShared(program, memory)
     }
-    if (pages === 0) fillMemory(image)
+    if (pages === 0) fillMemory(image, p)
     return image
   }
 

@@ -81,12 +81,12 @@ export default cases
 
 1. Run it on `linux`. If it is wrong there, the case is wrong.
 2. Run it in `bun`, and at the end in `browsers`, with `--times 3`.
-3. If the kernel fails it, write down why: `fails: { new: "no statfs yet" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away. In CI it has five seconds for that, and one that takes longer is only named in the summary.
+3. If the kernel fails it, write down why: `fails: { new: "no statfs yet" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away. In CI it has five seconds for that, and one that takes longer is only named in the summary. With `typescript` in place of `new` it fails only with the core in TypeScript, because Rust does it. If the core in TypeScript fails it only in some runs, no reason fits: write `onlyInRust: "…"` instead, and the case runs only with the core in Rust.
 4. See it fail once: break the kernel where the case looks, run it, and put the kernel back.
 
 ## A call in both versions of the core
 
-While the kernel's core exists in TypeScript and in Rust, two suites try both. `contract` writes down what each call has to do. `compare` makes the same calls on both. TypeScript is the measure, so nobody writes down what is right. A case is a line in `compare/file-cases.ts` or `compare/process-cases.ts`. A new file with cases needs a line in `compare/cases.ts`.
+While the kernel's core exists in TypeScript and in Rust, two suites try both. `contract` writes down what each call has to do. `compare` makes the same calls on both. TypeScript is the measure, so nobody writes down what is right. A case is a line in `compare/file-cases.ts`, `compare/name-cases.ts` or `compare/process-cases.ts`. A new file with cases needs a line in `compare/cases.ts`.
 
 ```ts
 "rename a file onto another": {

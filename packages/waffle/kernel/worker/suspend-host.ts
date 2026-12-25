@@ -26,6 +26,7 @@ import {
   signaled,
   type Task,
   type ThreadEntry,
+  Unfinished,
 } from "../core.ts"
 import { copyGlobals, endSaving, goOnInHandler, modeOf } from "./handler-fork.ts"
 import { Host, mapOf, resumeJob } from "./host.ts"
@@ -629,7 +630,8 @@ export class SuspendHost extends Host {
   /** What `exec` answers for the first program. When it throws there is no program yet that could end by it. */
   private async findFirst(p: Task, { cwd, request }: StartedAs): Promise<number> {
     try {
-      const errno = await this.repeat(p, () => this.calls.chdir(p, cwd))
+      const unfinished = new Unfinished(p.slot)
+      const errno = await this.repeat(p, () => this.calls.workIn(p, cwd, unfinished))
       return errno < 0 ? errno : await this.repeat(p, () => this.exec(p, request))
     } catch (error) {
       if (error instanceof Condemned) throw error
@@ -732,7 +734,7 @@ export class SuspendHost extends Host {
     p.environ = environ
     p.next = program
     this.kernel.prepareExec(slot)
-    this.kernel.commands.runs(slot, path, argv.bytes)
+    this.kernel.runs(slot, { path, args: argv.bytes, name: path })
     this.beginTime()
     this.started(p)
   }

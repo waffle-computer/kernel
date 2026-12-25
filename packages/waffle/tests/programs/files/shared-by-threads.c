@@ -55,13 +55,14 @@ static void *moves(void *unused) {
   while (!__atomic_load_n(&stop, __ATOMIC_ACQUIRE)) MUST(chdir("/work/one") == 0 && chdir("/work/two") == 0);
   return unused;
 }
-/* Opens a path again and again, and goes on until it has met the other thread in both folders. */
+/* Looks at a path and opens it, again and again, and goes on until it has met the other thread in both folders. */
 static void *reads(void *path) {
   int in_one = 0, in_two = 0;
   char text;
+  struct stat found;
   for (int at = 0; at < ROUNDS || ((!in_one || !in_two) && at < MOST_ROUNDS); at++) {
     int fd = open(path, O_RDONLY), here = open("marker", O_RDONLY);
-    if (fd < 0) wrong++;
+    if (fd < 0 || stat(path, &found) != 0) wrong++;
     if (here >= 0 && read(here, &text, 1) == 1) *(text == '1' ? &in_one : &in_two) += 1;
     close(fd);
     close(here);

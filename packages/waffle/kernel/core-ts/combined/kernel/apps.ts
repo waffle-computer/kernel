@@ -15,9 +15,11 @@ export enum Start {
   Gid = 1,
   /** The number of its terminal, or `NONE`. */
   Terminal = 2,
+  /** Where its connections to other computers leave, see `Outside.gateway`. With 0 there are none. */
+  Gateway = 3,
   /** The page's descriptors that the program gets as 0, 1 and 2, or `NONE` for one that is closed. */
-  Descriptors = 3,
-  WORDS = 6,
+  Descriptors = 4,
+  WORDS = 7,
 }
 const START_BYTES = Start.WORDS * Int32Array.BYTES_PER_ELEMENT
 const STANDARD = Start.WORDS - Start.Descriptors
@@ -40,21 +42,79 @@ function rowFor(kernel: Kernel, slot: number): number {
  * status, see `startErrnoOf`.
  */
 export function startFor(kernel: Kernel, page: number, request: Uint8Array): number {
-  return kernel.update(() => start(kernel, page, request))
+  return new Starting(kernel, page, request).begin()
 }
+/**
+ * A program that `startFor` starts. In Rust all that it finds goes into blocks of the page's process first, and to the program from
+ * there. In between somebody else can have the lock, and the page may not wait for that. `begin` throws then, and goes on from
+ * there when it is called again. Whoever doesn't do that calls `giveUp`.
+ */
+export class Starting {
+  private block = NONE
+  constructor(
+    private readonly kernel: Kernel,
+    private readonly page: number,
+    private readonly request: Uint8Array,
+    /** Only for process number 1 of a system: how TypeScript starts that. */
+    private readonly startFirst?: typeof startLocked,
+  ) {}
+
+  begin(): number {
+    const { kernel, page, request, startFirst = startLocked } = this
+    return this.beginInRust() ?? kernel.update(() => startFirst(kernel, page, request))
+  }
+  private beginInRust(): number | undefined {
+    const { kernel, page, request, bytes } = this
+    if (!kernel.core || bytes <= 0) return undefined
+    const [uid, gid, terminal, gateway, ...descriptors] = new Int32Array(request.slice(0, START_BYTES).buffer) as unknown as StartWords
+    // The terminals are here still.
+    if (terminal !== NONE) return undefined
+    if (!this.reserve()) return bytes > kernel.at.blocks * BLOCK_BYTES ? -Errno.NOMEM : -Errno.AGAIN
+    const pid = kernel.core?.startFor(page, this.block, bytes, { uid, gid, terminal, gateway, descriptors, isFirst: this.startFirst !== undefined })
+    if (pid === undefined || pid < 0) {
+      this.giveUp()
+      return pid
+    }
+    this.block = NONE
+    if (kernel.proc(kernel.find(pid), P.State) === ProcState.Ready) kernel.demandWorker()
+    return pid
+  }
+  private reserve(): boolean {
+    const { kernel, page, request, bytes } = this
+    if (this.block !== NONE) return true
+    this.block = kernel.reserve(page, bytes)
+    if (this.block === NONE) return false
+    kernel.data(this.block, bytes).set(request.subarray(START_BYTES))
+    return true
+  }
+  private get bytes(): number {
+    return this.request.length - START_BYTES
+  }
+  /** Whether it has blocks that it needs only to begin. */
+  get isHalfDone(): boolean {
+    return this.block !== NONE
+  }
+  giveUp(): void {
+    if (this.block === NONE) return
+    this.kernel.releaseBlocks(this.block, this.bytes)
+    this.block = NONE
+  }
+}
+type StartWords = readonly [uid: number, gid: number, terminal: number, gateway: number, input: number, output: number, errors: number]
 /** Sends a signal to all processes of an app, or none to see whether there are any. */
 export function endApp(kernel: Kernel, app: number, signal: number): number {
-  return kernel.update(() => signalApp(kernel, app, signal))
+  return kernel.core?.endApp(app, signal) ?? kernel.update(() => signalApp(kernel, app, signal))
 }
 /** How many processes of an app have not ended. Who started it is woken when the last one does. */
 export function appCount(kernel: Kernel, app: number): number {
-  return kernel.update(() => {
+  return kernel.core?.appCount(app) ?? kernel.update(() => {
     const at = find(kernel, app)
     return at === NONE ? 0 : kernel.words[at + App.Left]!
   })
 }
 
-function start(kernel: Kernel, page: number, request: Uint8Array): number {
+/** The same as part of a change of the tables. What it has changed before it refuses, that change has to take back. */
+export function startLocked(kernel: Kernel, page: number, request: Uint8Array): number {
   if (request.length <= START_BYTES) return -Errno.INVAL
   const head = new Int32Array(request.slice(0, START_BYTES).buffer)
   const given = head.subarray(Start.Descriptors)
@@ -92,7 +152,7 @@ function furnish(kernel: Kernel, page: number, slot: number, head: Int32Array): 
   const from = rowOf(page)
   words[row + P.Uid] = head[Start.Uid]!
   words[row + P.Gid] = head[Start.Gid]!
-  words[row + P.Gateway] = words[from + P.Gateway]!
+  words[row + P.Gateway] = head[Start.Gateway]!
   words[row + P.Cwd] = words[from + P.Cwd]!
   if (words[row + P.Cwd]) kernel.addRef(words[row + P.Cwd]! - 1)
   for (let fd = 0; fd < STANDARD; fd++) give(kernel, kernel.fdWord(page, head[Start.Descriptors + fd]!) & ~FD_PREOPEN, row, fd)
@@ -173,7 +233,8 @@ export function isBeginning(kernel: Kernel, slot: number): boolean {
 }
 /** The program of `slot` runs from now on. */
 export function hasBegun(kernel: Kernel, slot: number): void {
-  if (isBeginning(kernel, slot)) kernel.update(() => kernel.set(rowFor(kernel, slot) + App.Begins, 0))
+  if (!isBeginning(kernel, slot)) return
+  if (!kernel.core?.hasBegun(slot)) kernel.update(() => kernel.set(rowFor(kernel, slot) + App.Begins, 0))
 }
 
 /** Every count worked out again from the processes. */
