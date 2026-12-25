@@ -6,7 +6,6 @@ import { W, WORKER_BASE } from "../../packages/waffle/kernel/core-ts/combined/ke
 import { type Place, runCases, type Verdict } from "./cases.ts"
 import { AsRoot } from "../../packages/waffle/kernel/page/own/as-root.ts"
 import { addNameFiles } from "../../packages/waffle/kernel/page/own/name-files.ts"
-import { addDevices } from "./devices.ts"
 import { ENV } from "./env.ts"
 import { gatewayThrough, type Held } from "./held.ts"
 import { Outside } from "./outside.ts"
@@ -17,7 +16,7 @@ import { commands, frames, hold, type KeyPlan, keys, release } from "./measures.
 import { PROMPT, Talk } from "./talk.ts"
 
 const screensOf = new WeakMap<System, Screens>()
-/** Settled when the names of the terminals are there, and the files about names. */
+/** Settled when the files about names are there. */
 const named = new WeakMap<Screens, Promise<void>>()
 let pageWatches: PageWatches | undefined
 export function screens(): Screens {
@@ -27,7 +26,7 @@ export function screens(): Screens {
   system.files.lock.onDropped = system.kernel.mutex.onDropped
   pageWatches = new PageWatches(system.kernel, system.files, watchesFor(system.kernel, system.files))
   known = new Screens(terminalsOf(system.kernel))
-  named.set(known, addDevices(system.files).then(() => addNameFiles(new AsRoot(system.files))))
+  named.set(known, addNameFiles(new AsRoot(system.files)))
   screensOf.set(system, known)
   return known
 }

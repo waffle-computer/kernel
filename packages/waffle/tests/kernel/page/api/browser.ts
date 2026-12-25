@@ -3,6 +3,7 @@ import { ENV, type PageCase, Place, sleep, textOf } from "./case.ts"
 import { catalogCases } from "./catalog/cases.ts"
 import { commandCases } from "./commands/cases.ts"
 import { filesCases } from "./files/cases.ts"
+import { imagesCases } from "./images/cases.ts"
 import { terminalCases } from "./terminals/cases.ts"
 import { pageTests } from "./terminals/page-tests.ts"
 import { lifeCases } from "./life/cases.ts"
@@ -16,6 +17,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   catalog: catalogCases,
   commands: commandCases,
   files: filesCases,
+  images: imagesCases,
   terminals: terminalCases.concat(pageTests),
   life: lifeCases.concat(endCases),
   network: networkCases,
