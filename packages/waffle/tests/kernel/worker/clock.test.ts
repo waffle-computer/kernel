@@ -4,6 +4,7 @@ import { bootReleased } from "../check.ts"
 import { computedMs } from "../computed.ts"
 import { bytesOf, EXIT, SPAWN, text, times, WAITID } from "../foreign/code.ts"
 import { testReleased } from "../program-tests.ts"
+import { sceneOf } from "../scene.ts"
 import { WaitOption } from "../../../kernel/abi/wire.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
@@ -149,10 +150,11 @@ testReleased("a program that starts others has all the time that it has computed
   try {
     // Its time is counted only where it stops, and here that is never because a slice is over.
     const host = await bootReleased({ spread: Spread.NONE, sliceMs: Infinity })
-    const { files, kernel } = host
-    files.makeDirs("/work")
-    await files.put("/work/ends", ends, 0o755)
-    await files.put("/work/starts", starts, 0o755)
+    const { kernel } = host
+    const { root } = await sceneOf(host)
+    root.mkdir("/work")
+    root.put("/work/ends", ends, 0o755)
+    root.put("/work/starts", starts, 0o755)
     const stdout = (): void => {
       let ran = 0
       for (let slot = 0; slot < kernel.at.processes; slot++)

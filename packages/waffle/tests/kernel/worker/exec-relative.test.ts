@@ -8,7 +8,7 @@ import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { ending } from "../apps/one-file/programs.ts"
 import { thread } from "../compare/case.ts"
-import { F, newStat, NONE, P, ROOT_INO } from "../core.ts"
+import { F, HandleField, NONE, P } from "../core.ts"
 import { makeWorld } from "../world.ts"
 
 const NAME = "next"
@@ -18,11 +18,10 @@ const HANG_MS = 20_000
 test(
   "the next program is the file at the path, and the directory where the path began is let go of",
   async () => {
-    const { files, kernel, seat } = makeWorld()
+    const world = makeWorld()
+    const { files, kernel, seat, root, store, at } = world
     const task = seat.proc
-    files.putNow(`/open/${NAME}`, ending(7), 0o755)
-    const program = newStat()
-    expect(files.stat(ROOT_INO, `/open/${NAME}`, true, program)).toBe(0)
+    root.put(`/open/${NAME}`, ending(7), 0o755)
     const nothing = { entries: [], bytes: new SharedArrayBuffer(0) }
     const host = new SuspendHost(kernel, files, new SystemImage(nothing), {
       compile: (id, source, checked, signal) => compile(id, source, ADMISSION, checked, signal),
@@ -39,9 +38,8 @@ test(
     expect(answer).toBe(GONE)
     const file = kernel.proc(task.slot, P.Program) - 1
     expect(file).not.toBe(NONE)
-    const opened = newStat()
-    expect(files.fstat(kernel.fileWord(file, F.Target), opened)).toBe(0)
-    expect(opened.ino).toBe(program.ino)
+    const handle = at.handle + kernel.fileWord(file, F.Target) * HandleField.WORDS
+    expect(store[handle + HandleField.INODE]).toBe(world.rowOf(`/open/${NAME}`))
     expect([P.Uses, P.UsesToo].map((use) => kernel.proc(task.slot, use))).toEqual([0, 0])
     expect(kernel.audit()).toEqual([])
   },

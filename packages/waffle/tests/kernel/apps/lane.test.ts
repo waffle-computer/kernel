@@ -2,6 +2,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { LANES } from "../../../kernel/core.ts"
 import { appCount, Errno, exited, Job, P, startErrnoOf } from "../core.ts"
+import { sceneOf } from "../scene.ts"
 import { build } from "../worker/module.ts"
 import { type Lanes, openLanes, type Plan } from "./lane-page.ts"
 import { execs } from "./one-file/programs.ts"
@@ -24,7 +25,8 @@ const LOST_BEFORE_PROGRAM: Plan = { wanted: ({ send }, lost) => send({ lost, has
 
 async function open(plan: Plan, early?: string): Promise<Lanes> {
   lanes = await openLanes({ lane: NOTHING }, ["lane"], plan, { early })
-  lanes.host.files.putNow("/goes-on", execs(LANE), 0o755)
+  const { root } = await sceneOf(lanes.host)
+  root.put("/goes-on", execs(LANE), 0o755)
   return lanes
 }
 
