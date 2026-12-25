@@ -296,9 +296,16 @@ until the bytes arrive. Host reads fail immediately with `CONTENT_PENDING`, so t
 handler can inspect the filesystem without waiting for itself. A file with the same bytes as
 an installed program isn't pending: Waffle gets its contents without the handler.
 
+The file of an installed program is there before its bytes too. A read of the page loads the program, like a
+start or a guest's open. Its size comes from the package's receipt (`prepared`). Without a receipt nobody knows
+the size yet: programs see 1, and host stat reports `pending: true` until the program is loaded, although the
+page can read it.
+
 A guest can check permissions or open a path-only descriptor without fetching the
 file. An ordinary open, an executable launch or truncation to a nonzero size waits
 for content. Concurrent callers share one request across hard links and symlinks.
+A handled `SIGINT`, `SIGTERM`, `SIGHUP` or `SIGQUIT` can end the wait with `EINTR`, as
+[Signals during a download](host-abi.md#signals-during-a-download) says.
 The handler gets an abort signal when the last waiter leaves. Append keeps the
 downloaded bytes. Opening with `O_TRUNC` or truncating to zero discards the pending
 content immediately.

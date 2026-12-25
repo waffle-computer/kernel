@@ -1084,10 +1084,11 @@ flag finds the link, unless a trailing slash follows it, and fails as it does on
 the open file. A stat without the follow flag reports the link itself, devfs's or procfs's
 (below), or `ENOENT` (44) where the filesystem has no entry at the name; a trailing slash makes it
 follow. `runtime_fs.path_access` of a descriptor name checks what a path to the descriptor's inode
-needs, as Linux's `access("/proc/self/fd/N")` does, not the descriptor's access mode. A pipe, socket
-or terminal end has no inode: it is the caller's own, mode `0600`, so only `X_OK` fails, with
-`EACCES` (2). `/dev/null` is the null device for `path_access` and `path_filestat_get` only where
-the filesystem has no entry there. With no filesystem entry at `/dev/null`, `path_filestat_get` reports what
+needs, as Linux's `access("/proc/self/fd/N")` does, not the descriptor's access mode. For a pipe, a
+socket or a terminal it asks the mode and the owner that `fd_filestat_ext` shows: a pipe has mode
+`0600` and belongs to whoever made it, so `X_OK` fails with `EACCES` (2), and a socket has `0777`.
+`/dev/null` is the null device for `path_access` and `path_filestat_get` only where the filesystem
+has no entry there. With no filesystem entry at `/dev/null`, `path_filestat_get` reports what
 `fd_filestat_get` reports for an opened `/dev/null`, with or without the follow flag: a character
 device (filetype 2) numbered 1:3 with mode `0666`, size 0 and one fixed inode on the device
 number of the runtime's own files, described with [file identity](#file-identity). When the
@@ -1423,7 +1424,9 @@ child ends as a failed start with `ENOMEM`, and its `exec` does not return.
 
 A program's file may still have to be downloaded (`filesystem.registerLazyPaths`), and `exec` then waits for it.
 On Linux the file is on a disk, and only a fatal signal ends a wait for a disk. A download can take
-far longer, so the user must be able to stop it. `exec` and `exec_access` follow one rule:
+far longer, so the user must be able to stop it. The same goes for a name that a loader brings. All calls follow one
+rule while the page brings a file or a name: `exec`, `exec_access` and `spawn`, `open`, `stat`, `access`, `readlink`,
+`rename`, `unlink` and every other call that takes a path, and `ftruncate`:
 
 - A handled signal runs its handler at once, during the download.
 - The call then goes on waiting for the same download.
@@ -1433,9 +1436,16 @@ far longer, so the user must be able to stop it. `exec` and `exec_access` follow
 - A guest without `__waffle_signal_dispatch` has no handler to run. Only a pending one of these four
   signals ends its wait. It stays pending, and the call returns `-EINTR`.
 
+A call that ends so has changed nothing. For a `spawn`, no child is left, but files that its file actions have created
+or emptied by then stay so.
+
+Other waits of these calls keep their own rules. No handled signal ends a `stat`, an `open` or a `rename` that waits
+for the disk. An `open` of a FIFO that waits for the other end fails with `EINTR` after any handler without
+`SA_RESTART`, as on Linux.
+
 No other signal makes the call fail, with or without `SA_RESTART`. A shell's `SIGCHLD` handler, for
 example, usually has no `SA_RESTART`, and `job & exec grep foo` must not fail because the job ended.
-The same goes for a repeating `SIGALRM`.
+The same goes for a repeating `SIGALRM`, and for a program that opens a file while its child ends.
 
 Before a handler runs, the runtime rolls the `exec` back, so a handler may change descriptors, leave
 by `longjmp`, exit, or call `exec` itself. Each `exec` call holds on to its own download, so one
@@ -3386,9 +3396,8 @@ Callers receive a mode right through `path_open` when they request that bit and 
 directory's inheriting rights include it. `fd_fdstat_set_rights` can remove either bit.
 
 Both imports update the target inode's mode and `ctime`. Changes apply to the inode shared by
-hard links and open descriptors, including retained unlinked files. Regular files accept mode
-bits within `0777`, and directories accept bits within `01777`. Unsupported mode bits return
-`ENOTSUP`, errno 58. On a writable mount, only the inode owner or root can change its
+hard links and open descriptors, including retained unlinked files. Files and directories accept
+all mode bits within `07777`, as on Linux. On a writable mount, only the inode owner or root can change its
 mode, even when the inode denies writes. See [inode policy](permissions.md).
 
 `path_filestat_set_mode` accepts only `LOOKUPFLAGS_SYMLINK_FOLLOW` in bit 0. Setting it follows
@@ -3493,9 +3502,7 @@ or disappears during the call is either opened as an existing file or replaced b
 
 `path_mkfifo` is POSIX `mkfifo`: it creates a FIFO at a relative pathname from `dirfd`, which
 must hold `RIGHT_PATH_CREATE_FILE`, with permission bits `mode & 0777 & ~umask`. Set-user-ID,
-set-group-ID and sticky bits in the request are dropped, as for a file: the filesystem keeps
-set-group-ID and sticky bits only on directories and set-user-ID on no inode, and `chmod` refuses
-them on a FIFO with `ENOTSUP`. It reports
+set-group-ID and sticky bits in the request are dropped, and `chmod` can set them later. It reports
 errors in Linux's order: a walk error, then `EEXIST` for any existing entry (a dangling symbolic
 link included, never followed), then `ENOENT` for a trailing slash, then `EROFS` for a read-only
 mount, then `EACCES` without write and search permission on the parent. `path_open` opens a

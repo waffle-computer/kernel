@@ -44,7 +44,11 @@ export class Ways {
   private async makeOne(name: string): Promise<void> {
     const { files, steps } = this
     try {
-      await steps.asOwner(name, () => files.mkdir(ROOT_INO, name, NEW_DIRECTORY))
+      await steps.asOwner(
+        name,
+        () => files.mkdir(ROOT_INO, name, NEW_DIRECTORY),
+        (rust, acts) => rust.mkdir(name, NEW_DIRECTORY, { acts }),
+      )
     } catch (error) {
       if (!isErrno(error, Errno.EEXIST)) throw error
       // Somebody else has made it meanwhile, or it is a link that leads nowhere.

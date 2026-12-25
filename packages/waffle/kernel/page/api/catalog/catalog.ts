@@ -3,7 +3,7 @@
  * the first of them, see `later.ts`.
  */
 import { memoizeLoad } from "../../../../core/control/memoize-load.ts"
-import { unlessAborted } from "../../own/aborts.ts"
+import { unlessAborted } from "../../../late/aborts.ts"
 import type {
   InstallProgramsOptions,
   ProgramHandle,

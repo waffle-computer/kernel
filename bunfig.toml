@@ -1,3 +1,7 @@
 # Tests and scripts under Bun check how the lock is used (`packages/waffle/kernel/core-ts/files/src/shared/lock.ts`). `Bun.build` doesn't take this over.
 [define]
 LOCK_CHECKS = "true"
+
+# A test may take as long as in the full suite, see the file.
+[test]
+preload = ["./packages/waffle/scripts/hang-cap.ts"]

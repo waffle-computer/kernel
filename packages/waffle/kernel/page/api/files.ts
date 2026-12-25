@@ -10,7 +10,7 @@ import {
   type WriteOrder,
   writeOrder,
 } from "./files/options.ts"
-import { unlessAborted } from "../own/aborts.ts"
+import { unlessAborted } from "../../late/aborts.ts"
 import { FilesState } from "./files/state.ts"
 import type { FileCalls } from "./files/calls.ts"
 import type { RuntimeFilesystem } from "../types/files.ts"

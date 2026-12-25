@@ -10,6 +10,7 @@ import {
   ProgramRollbackError,
 } from "../../../../../kernel/page/types/programs.ts"
 import { core, coreMember, library, member } from "../../../linking/members.ts"
+import { around } from "../files/around.ts"
 import {
   endWorlds,
   bytesOf,
@@ -47,12 +48,11 @@ test("an installed program is there at once, and nothing is loaded until it runs
 test("a package can bring its program in any kind of buffer", async () => {
   const world = new World(toolBehaviours(tell))
   const room = { maxByteLength: 2 * WASM.length }
-  for (const buffer of [
+  for (const bytes of [
     new ArrayBuffer(WASM.length, room),
     new SharedArrayBuffer(WASM.length),
     new SharedArrayBuffer(WASM.length, room),
-  ]) {
-    const bytes = new Uint8Array(buffer)
+  ].flatMap((buffer) => [new Uint8Array(buffer), Buffer.from(buffer)])) {
     bytes.set(WASM)
     const { dispose } = await installPrograms(world.runtime, [new Tool({ bytes }).pkg])
     expect(await world.print("/usr/bin/tool")).toBe("/usr/bin/tool")
@@ -173,18 +173,17 @@ test("another name never gets what somebody writes to the first one meanwhile", 
   await installPrograms(world.runtime, [tool.pkg])
   await world.exit("/usr/bin/tool")
   const { files } = world
-  const { read } = files
   let isWritten = false
-  files.read = (handle, into, at) => {
+  const end = around(files, "read", (call, { given: [, , at] }) => {
     // The page has read one piece of the file.
-    if (at > 0 && !isWritten) {
+    if (Number(at) > 0 && !isWritten) {
       isWritten = true
       files.putNow("/usr/bin/tool", wrong, 0o755)
     }
-    return read.call(files, handle, into, at)
-  }
+    return call()
+  })
   expect(await world.exit("/bin/tool")).toMatchObject({ kind: "exited", code: 0 })
-  files.read = read
+  end()
   expect(isWritten).toBe(true)
   expect(await world.runtime.filesystem.readFile("/bin/tool")).toEqual(right)
   expect(tool.loads).toBe(2)
@@ -386,6 +385,20 @@ test.each(LATE_CASES)(
     LATE[outcome]!(late)
     await settle()
     expect([states, world.started]).toEqual([["preparing"], []])
+  },
+)
+test.each([
+  ["a Uint8Array", Uint8Array.from(WASM)],
+  // Its `slice` makes no copy.
+  ["a Buffer", Buffer.from(WASM)],
+])(
+  "a registered program stays as it was when the page changes its bytes in %s",
+  async (_, source) => {
+    const world = new World(toolBehaviours(tell))
+    world.runtime.registerProgram("/usr/bin/tool", { source })
+    source.fill(0)
+    expect(await world.print("/usr/bin/tool")).toBe("/usr/bin/tool")
+    expect(await world.runtime.filesystem.readFile("/usr/bin/tool")).toEqual(WASM)
   },
 )
 test("a registered program's source is given up too, and its late answer is not for the next one", async () => {

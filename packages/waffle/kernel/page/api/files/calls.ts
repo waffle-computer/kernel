@@ -1,8 +1,7 @@
 /** The plain file calls of the page, once their arguments are checked and the system runs. */
 import { NONE } from "../../../core.ts"
-import { unlessAborted } from "../../own/aborts.ts"
-import type { Elsewhere } from "../../own/files/contents.ts"
-import { contentPending, isPending } from "../../own/late/elsewhere.ts"
+import { toStore } from "../../own/files/paths.ts"
+import { bringLate, isPending } from "../../own/late/elsewhere.ts"
 import { PageStore } from "../../own/store.ts"
 import type { Supplies } from "../../own/supplies.ts"
 import type { Entry, PathStat, ResolvedEntry } from "../../types/files.ts"
@@ -31,22 +30,18 @@ export class FileCalls {
     maxBytes: number | undefined,
     signal: AbortSignal | undefined,
   ): Promise<Uint8Array<ArrayBuffer> | undefined> {
-    signal?.throwIfAborted()
-    const found = await this.store.contents.read(path, maxBytes)
-    signal?.throwIfAborted()
-    return found && "source" in found ? this.fromElsewhere(found, signal) : found
-  }
-  /** The files of the system image are not in the store until somebody writes to them, and those of a package until somebody opens them. */
-  private async fromElsewhere(
-    { source }: Elsewhere,
-    signal: AbortSignal = NEVER,
-  ): Promise<Uint8Array<ArrayBuffer>> {
-    const { files, image } = this.started
-    const index = image.find(source)
-    if (index !== NONE) return new Uint8Array(image.bytesOf(index))
-    const bring = this.supplies.bringOf(source)
-    if (!bring) throw contentPending(files.isDurable)
-    return new Uint8Array(await unlessAborted(bring(source, signal), signal))
+    for (;;) {
+      signal?.throwIfAborted()
+      const found = await this.store.contents.read(path, maxBytes)
+      signal?.throwIfAborted()
+      if (!found || !("source" in found)) return found
+      const { image, files, bring } = this.started
+      const index = image.find(found.source)
+      // Nobody puts those into the store before somebody writes to the file.
+      if (index !== NONE) return new Uint8Array(image.bytesOf(index))
+      const { supplies } = this
+      await bringLate({ bring, files, supplies }, found, toStore(path), signal ?? NEVER)
+    }
   }
   async write(path: string, order: WriteOrder): Promise<void> {
     const { contents, saving } = this.store

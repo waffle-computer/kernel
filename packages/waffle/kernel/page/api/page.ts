@@ -1,6 +1,6 @@
 /** What the groups of calls share: the parts of a runtime once it has started, and what it was asked for. */
 import type { RuntimeOptions } from "../../../runtime.ts"
-import type { FileWatches, Kernel } from "../../core.ts"
+import type { FileWatches, Kernel, PageCore } from "../../core.ts"
 import type { SystemImage } from "../../late/system-image.ts"
 import type { CountedMemory } from "../counted-memory.ts"
 import type { MakeWorker } from "../first-workers.ts"
@@ -25,6 +25,8 @@ import type { Use } from "./use.ts"
 export interface Machine {
   readonly kernel: Kernel
   readonly files: PageFiles
+  /** The page's calls in Rust. Nothing in a system whose core is in TypeScript. */
+  readonly core?: PageCore | undefined
   readonly image: SystemImage
   readonly watches: () => FileWatches | undefined
   /**

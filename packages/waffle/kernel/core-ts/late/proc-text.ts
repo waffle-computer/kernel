@@ -1,7 +1,7 @@
 /** What the files of `/proc` say, byte by byte as Linux's `fs/proc` prints them. Main has the same formats in `vfs/procfs-files.ts`. */
 import { KERNEL_RELEASE } from "../abi/wire.ts"
 import { parentPid } from "../combined/kernel/first.ts"
-import { ChildNews, MAX_WORKERS, P, T } from "../combined/kernel/layout.ts"
+import { ChildNews, G, MAX_WORKERS, P, T } from "../combined/kernel/layout.ts"
 import { type Entry as Entries, Entry, LAST_PID, type Proc } from "./proc.ts"
 import { processors } from "./processors.ts"
 
@@ -63,7 +63,7 @@ function stat(proc: Proc, row: number, isWhole: boolean): string {
   const [device, foreground] = terminal < 0 ? [0, NO_TERMINAL] : [TERMINAL_DEVICE + terminal, kernel.terminalWord(terminal, T.Foreground)]
   const who = `${parentOf(proc, slot)} ${group} ${kernel.proc(slot, P.Session)} ${device} ${foreground} ${zeros(5)}`
   // Nothing here tells the time in the kernel from that in the program.
-  const when = `${ticksOf(kernel.timeOf(row, isWhole))} 0 ${ticksOf(kernel.proc(slot, P.CpuChildren))} 0 ${NICE_NORMAL} 0 ${threadsOf(proc, slot)} 0 ${ticks(Math.max(0, started - kernel.began))}`
+  const when = `${ticksOf(kernel.timeOf(row, isWhole))} 0 ${ticksOf(kernel.childrenTime(slot))} 0 ${NICE_NORMAL} 0 ${threadsOf(proc, slot)} 0 ${ticks(Math.max(0, started - kernel.began))}`
   const memory = `${pages * WASM_PAGE} ${pages} ${NO_LIMIT}`
   return `${kernel.proc(row, P.Pid)} (${name}) ${state} ${who} ${when} ${memory} ${zeros(AFTER_LIMIT)} ${state === "R" ? 0 : 1} 0 0 ${SIGCHLD} 0 ${zeros(AFTER_PROCESSOR)}\n`
 }
@@ -86,7 +86,8 @@ function idleOf(proc: Proc): number {
   const ran = ranOnEach(proc)
   return proc.kernel.idleTime(Math.max(0, ticks(proc.upMs * ran.length - sumOf(ran))))
 }
-const lastPid = (proc: Proc): number => Math.max(...proc.slots().map((slot) => proc.kernel.proc(slot, P.Pid)))
+/** The number that was given last, also when its process is gone. They are given one after the other, so it also says how many there were. */
+const lastPid = ({ kernel }: Proc): number => Math.max(0, Atomics.load(kernel.words, G.NextPid) - 1)
 
 function memory(proc: Proc): string {
   const total = proc.memoryBytes

@@ -1,24 +1,93 @@
 /** The kernel's tables in a Wasm memory, for a core that is a Wasm module. The page and the disk Worker see the same bytes. */
-import { MOST_PROCS, P, PROC_BASE } from "../core-ts/combined/kernel/layout.ts"
+import { G, MOST_PROCS, P, PROC_BASE } from "../core-ts/combined/kernel/layout.ts"
 import { begin, type KernelLayout } from "../core-ts/combined/kernel/memory.ts"
-import { DentryField, HandleField, InodeField } from "../core-ts/files/src/shared/layout.ts"
-import { AREA } from "./area.ts"
+import {
+  DentryField,
+  HandleField,
+  InodeField,
+  PAGE as FILE_PAGE,
+  PageField,
+} from "../core-ts/files/src/shared/layout.ts"
+import { WINDOW_BYTES } from "../lane/layout.ts"
+import { AREA, ROOM } from "./area.ts"
+import { formatGroups, GroupsHead, type GroupTable, groupTableBytes } from "./memory-groups.ts"
 
 const WORD_BYTES = 4
 const PAGE = 65536
 const ALIGNED = 64
 const upTo = (value: number, unit: number): number => Math.ceil(value / unit) * unit
-/** Behind the tables, the areas of the Workers' modules. */
+/** Behind the tables, the areas of the modules and the page's room. */
 const areasOf = (at: KernelLayout): number => upTo(at.base * WORD_BYTES + at.bytes, ALIGNED)
-export const newTables = (at: KernelLayout): WebAssembly.Memory => {
-  const pages = Math.ceil((areasOf(at) + AREA.COUNT * AREA.BYTES) / PAGE)
+/** With lanes, their room is behind the page's. With `groups`, programs can share a memory, and their table is last. */
+export const newTables = (
+  at: KernelLayout,
+  hasLanes = false,
+  groups?: GroupTable,
+): WebAssembly.Memory => {
+  const rooms = hasLanes ? laneRoomOf(at) + WINDOW_BYTES : roomOf(at) + ROOM.BYTES
+  const end = upTo(rooms, ALIGNED)
+  const pages = Math.ceil((end + (groups ? groupTableBytes(groups) : 0)) / PAGE)
   const tables = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
   begin(tables.buffer as unknown as SharedArrayBuffer)
+  if (groups) formatGroups(new Int32Array(tables.buffer), end, groups)
   return tables
 }
-/** The bytes that belong to one Worker's module. */
+/** The bytes that belong to the module of one Worker or of the page. */
 export const areaOf = (tables: WebAssembly.Memory, at: KernelLayout, worker: number): Uint8Array =>
   new Uint8Array(tables.buffer, areasOf(at) + worker * AREA.BYTES, AREA.BYTES)
+/** Where the page's room begins. */
+export const roomOf = (at: KernelLayout): number => areasOf(at) + ROOM.FROM
+/** And that for the calls of all lanes, which is as large as the window of one. Only the Worker that answers lanes uses it. */
+export const laneRoomOf = (at: KernelLayout): number => upTo(roomOf(at) + ROOM.BYTES, ALIGNED)
+
+/**
+ * The pages that one Worker's module has taken for a long write. The bytes of the program go there while nobody has the lock, and
+ * the module says where they begin.
+ */
+export class HeldPages {
+  /** The first words of the Worker's area. */
+  private readonly area: Int32Array
+  private readonly rows: Int32Array
+  private readonly pages: Uint8Array
+  constructor(area: Uint8Array, at: KernelLayout) {
+    this.area = new Int32Array(area.buffer, area.byteOffset, AREA.LOOK_AT / WORD_BYTES)
+    this.rows = new Int32Array(
+      area.buffer,
+      (at.base + at.pageTable) * WORD_BYTES,
+      at.pages * PageField.WORDS,
+    )
+    this.pages = new Uint8Array(area.buffer, (at.base + at.page) * WORD_BYTES, at.pages * FILE_PAGE)
+  }
+  private word(place: number): number {
+    return this.area[place / WORD_BYTES]!
+  }
+  private after(page: number): number {
+    return this.rows[page * PageField.WORDS + PageField.AGAIN]!
+  }
+  /** Puts some more bytes behind those that are there. Pages that lie in a row are filled with one copy. */
+  add(bytes: Uint8Array): void {
+    let page = this.word(AREA.COPY_TO)
+    let offset = (this.word(AREA.HELD_FROM) + this.word(AREA.COPIED)) % FILE_PAGE
+    let done = 0
+    while (done < bytes.length) {
+      const left = bytes.length - done
+      const start = page * FILE_PAGE + offset
+      let room = FILE_PAGE - offset
+      let next = this.after(page)
+      for (; room < left && next === page + 1; next = this.after(page)) {
+        page = next
+        room += FILE_PAGE
+      }
+      const count = Math.min(room, left)
+      this.pages.set(count === bytes.length ? bytes : bytes.subarray(done, done + count), start)
+      done += count
+      offset = (offset + count) % FILE_PAGE
+      if (offset === 0) page = next
+    }
+    this.area[AREA.COPIED / WORD_BYTES] = this.word(AREA.COPIED) + done
+    this.area[AREA.COPY_TO / WORD_BYTES] = page
+  }
+}
 
 /** The bits that a row's number has at most. A torn number is cut down to them, and may then name a row behind its table. */
 const maskOf = (rows: number): number => 2 ** Math.ceil(Math.log2(rows)) - 1
@@ -34,6 +103,7 @@ export function addressesOf(tables: WebAssembly.Memory, at: KernelLayout): Recor
   const processes = (PROC_BASE + MOST_PROCS * P.WORDS) * WORD_BYTES
   if (Math.max(processes, ...ends) > tables.buffer.byteLength)
     throw new RangeError("a torn number of a row could lead out of the tables")
+  const head = new Int32Array(tables.buffer, 0, G.WORDS)
   return {
     head: bytes(0),
     undo: bytes(at.undo),
@@ -58,5 +128,8 @@ export function addressesOf(tables: WebAssembly.Memory, at: KernelLayout): Recor
     block_bytes: at.blockBytes,
     page_table: bytes(at.pageTable),
     page_area: bytes(at.page),
+    // Without that table it is somewhere in the memory, for a number that nobody should have asked for.
+    group_rows: head[GroupsHead.GroupRows]! || areasOf(at),
+    group_row_count: head[GroupsHead.GroupRowCount]!,
   }
 }

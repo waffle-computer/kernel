@@ -2,7 +2,7 @@
 import { ROOT_INO } from "../../core.ts"
 import type { Life, Machine, Started } from "../api/page.ts"
 import { PageWatches } from "../page-watch.ts"
-import { unlessAborted } from "./aborts.ts"
+import { unlessAborted } from "../../late/aborts.ts"
 import { Saving } from "./files/saving.ts"
 import { Steps } from "./files/steps.ts"
 import { layOut } from "./mounts/layout.ts"
@@ -19,7 +19,7 @@ export async function furnished(
   life: Life,
   onError: (error: unknown) => void,
 ): Promise<Started> {
-  const { kernel, files, image, watches } = machine
+  const { core, kernel, files, image, watches } = machine
   const { plan, signal } = life
   const starting = new StartSteps(files, signal)
   const mounts = new Mounts(starting, plan.mounts.budgetBytes)
@@ -33,7 +33,7 @@ export async function furnished(
   const steps = new Steps(files)
   const saving = new Saving(files, steps)
   try {
-    const opening = PageProcess.open(kernel, files, image, notices, life)
+    const opening = PageProcess.open(kernel, files, image, notices, life, core)
     const process = await unlessAborted(opening, signal)
     const { rootMode } = plan.mounts
     // The page's process has the root open by now, so it may be one that nobody can list.

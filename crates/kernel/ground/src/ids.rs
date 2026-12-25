@@ -2,7 +2,7 @@
 //!
 //! A number can come from a word that somebody else is changing, or from a program. So whoever makes one of these from a number
 //! cuts it to the size of its table: a wrong number leads to a wrong row, and never out of the tables.
-use crate::layout::{feature, kernel, store};
+use crate::layout::{feature, group, kernel, store};
 use crate::word::Named;
 use core::num::NonZeroU32;
 
@@ -75,10 +75,23 @@ rows_of! {
     TerminalId below kernel::MAX_TERMINALS;
     /// The memory of a program.
     MemoryId below kernel::MAX_MEMORIES;
+    /// A program of the system image.
+    ProgramId below kernel::MAX_PROGRAMS;
     /// A command or an app that the page has started.
     AppId below feature::MAX_APPS;
     /// A descriptor of a process.
     Fd below kernel::MAX_FDS;
+    EpollId below feature::MAX_EPOLLS;
+    /// A file that an `epoll` watches.
+    WatchId below feature::MAX_WATCHES;
+    /// A `timerfd`.
+    TimerId below feature::MAX_TIMERS;
+    /// A FIFO that somebody has open.
+    FifoId below feature::MAX_FIFOS;
+    /// A lock on a file.
+    LockId below feature::MAX_LOCKS;
+    /// A part of a memory that several processes share, or what somebody has to do with one.
+    GroupRowId below group::MOST_GROUP_ROWS;
 }
 impl WorkerId {
     /// The Worker for programs without the tables. No other one has this number.
@@ -95,6 +108,58 @@ impl Fd {
         }
     }
 }
+/// Whoever can have the lock, and calls this module: a Worker for programs, or the page. Each has an area of its own. A page has no
+/// row among the Workers, because nobody hands it a program or wakes it there. Inside is one more than the number, as above.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+// Safety invariant: at least 1, and at most `MOST`.
+pub struct Owner(NonZeroU32);
+impl Owner {
+    pub const MOST: u32 = kernel::PAGE_OWNER as u32 + 1;
+    pub const PAGE: Owner = Owner::at(kernel::PAGE_OWNER as u32);
+    /// The one with this number. A larger one than there is becomes the page.
+    #[inline(always)]
+    pub const fn at(number: u32) -> Owner {
+        const { assert!(kernel::PAGE_OWNER as u32 == WorkerId::MOST) };
+        let number = if number < Owner::MOST {
+            number
+        } else {
+            kernel::PAGE_OWNER as u32
+        };
+        Owner(NonZeroU32::MIN.saturating_add(number))
+    }
+    /// Its number.
+    ///
+    /// # Safety-usable invariant
+    ///
+    /// It is below `MOST`.
+    #[inline(always)]
+    pub fn index(self) -> u32 {
+        self.0.get() - 1
+    }
+    /// Its number as the lock has it, where 0 is nobody.
+    #[inline(always)]
+    pub fn word(self) -> i32 {
+        self.0.get() as i32
+    }
+    /// The Worker, for what only Workers do: starting programs and having their memories. The page has no business there.
+    #[inline(always)]
+    pub fn as_worker(self) -> WorkerId {
+        if self.index() >= WorkerId::MOST {
+            crate::trap();
+        }
+        WorkerId::at(self.index())
+    }
+}
+impl From<WorkerId> for Owner {
+    #[inline(always)]
+    fn from(worker: WorkerId) -> Owner {
+        const { assert!(WorkerId::MOST <= Owner::MOST) };
+        // Both count from 1 inside.
+        Owner(worker.0)
+    }
+}
+
 impl crate::abi::Small for Fd {
     #[inline(always)]
     fn small(self) -> u32 {
@@ -102,6 +167,18 @@ impl crate::abi::Small for Fd {
     }
 }
 impl crate::abi::Small for Slot {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self.index()
+    }
+}
+impl crate::abi::Small for BlockId {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self.index()
+    }
+}
+impl crate::abi::Small for MemoryId {
     #[inline(always)]
     fn small(self) -> u32 {
         self.index()

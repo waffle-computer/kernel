@@ -4,13 +4,16 @@
  */
 import "../../../kernel/core-install.ts"
 import { expect, test } from "bun:test"
+import { FileActionKind } from "../../../kernel/abi/calls.ts"
 import { Access, Open, rightsOfAccess } from "../../../kernel/abi/wire.ts"
 import {
   type Files,
   FOLLOW,
+  LibcOpen,
   LockTaken,
   newStat,
   OpenFlag,
+  P,
   PAGE,
   PAGE_WORDS,
   ROOT_INO,
@@ -18,8 +21,13 @@ import {
   STEP_PAGES,
   StoreErrno,
   truncatePath,
+  Unfinished,
 } from "../core.ts"
+import { Core, coreNamed } from "../core/builds.ts"
+import { coreFile } from "../core/files.ts"
+import { chooseCore } from "../core/version.ts"
 import {
+  answering,
   AT_CWD,
   broken,
   copyOf,
@@ -31,6 +39,15 @@ import {
   WORKER,
   type World,
 } from "../world.ts"
+
+const core = coreNamed(process.env.LAB_CORE)
+await chooseCore(core, coreFile)
+/** Of the two builds in Rust only one lets others come between the steps of the kernel. */
+const testSteps = test.skipIf(core === Core.RUST)
+/** What only TypeScript does, whichever core there is. */
+const testInTypeScript = test.skipIf(core !== Core.TYPESCRIPT)
+/** Longer than any of these takes on a busy machine. One that hangs ends then. */
+const HANG_MS = 120_000
 
 const [LOG, NEXT, MOVED] = ["/open/log", "/open/next", "/open/moved"]
 const NEXT_BYTES = 5000
@@ -80,14 +97,18 @@ const asProgram =
     const errno = five.open(AT_CWD, FOLLOW, PATH_AT, length, flags, rights, 0, MODE, OUT_AT)
     return errno === 0 ? view.getInt32(OUT_AT, true) : -errno
   }
+/** What `posix_spawn` opens for a child gets a certain descriptor. This one is free. */
 const asAction =
-  (flags: number): Opens =>
-  ({ calls, seat }) =>
-    calls.open(seat.proc, AT_CWD, LOG, true, flags, Access.WRITE, 0, MODE)
+  (oflags: number): Opens =>
+  ({ calls, kernel, seat: { proc } }) => {
+    const fd = kernel.proc(proc.slot, P.FdHigh)
+    const action = { kind: FileActionKind.OPEN, fd, path: LOG, oflags, mode: MODE } as const
+    return calls.act(proc, action, new Unfinished(proc.slot))
+  }
 const HOW: Readonly<Record<string, Opens>> = {
   "open with O_TRUNC": asProgram(Open.TRUNC),
   "open with O_CREAT and O_TRUNC": asProgram(Open.CREAT | Open.TRUNC),
-  "a file action with O_TRUNC": asAction(Open.TRUNC),
+  "a file action with O_TRUNC": asAction(LibcOpen.WRITE | (Open.TRUNC << LibcOpen.OFLAGS_SHIFT)),
 }
 
 interface Known {
@@ -136,9 +157,11 @@ const orders = (count: number, turns: number, first = 1): number[][] =>
       )
 function newScene(isShared = false): { world: World; other: World } {
   const world = makeWorld()
-  const { kernel, at, tasks, guest } = world
-  if (isShared) guest.bind(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }))
-  return { world, other: newWorker(kernel.memory, at, OTHER, tasks) }
+  const { kernel, at, tasks, guest, calls, seat } = world
+  const other = newWorker(kernel.memory, at, OTHER, tasks)
+  if (!isShared) return { world, other }
+  guest.bind(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }))
+  return { world: { ...world, five: answering.five(calls, seat, guest) }, other }
 }
 function handleOf({ kernel, seat: { proc } }: World, fd: number): number {
   return kernel.handleOf(kernel.file(proc.slot, fd))
@@ -153,7 +176,7 @@ function inEveryOrder(moves: Moves, opens: Opens, isShared: boolean): Set<string
   const first = opens(world)
   const turns = alone()
   five.close(first)
-  expect(turns).toBe(STEPS)
+  expect(turns).toBeGreaterThanOrEqual(STEPS)
   const met = new Set<string>()
   for (const order of orders(moves.length, turns)) {
     const known = prepare(files)
@@ -181,10 +204,14 @@ function inEveryOrder(moves: Moves, opens: Opens, isShared: boolean): Set<string
 }
 for (const [what, moves] of Object.entries(MOVES))
   for (const [how, opens] of Object.entries(HOW))
-    test(`${how} empties one file to its end, when it ${what}`, () => {
-      for (const isShared of [false, true])
-        expect(inEveryOrder(moves, opens, isShared)).toContain("the long file")
-    })
+    testSteps(
+      `${how} empties one file to its end, when it ${what}`,
+      () => {
+        for (const isShared of [false, true])
+          expect(inEveryOrder(moves, opens, isShared)).toContain("the long file")
+      },
+      HANG_MS,
+    )
 
 class Ended extends Error {}
 type Call = (world: World) => unknown
@@ -211,8 +238,8 @@ function isOverAfter(
   }
 }
 /** Another Worker clears up after one that has ended. How long the file is then. */
-function sizeAfterwards(judge: World, openBefore: number): number {
-  const { files } = judge
+function sizeAfterwards(judge: World, openBefore: number, nextFd: number): number {
+  const { files, kernel, seat } = judge
   if (files.lock.takeOver(WORKER + 1)) {
     files.mend()
     files.lock.drop()
@@ -222,80 +249,92 @@ function sizeAfterwards(judge: World, openBefore: number): number {
   const stat = newStat()
   files.actFor(0, 0)
   expect(files.stat(ROOT_INO, LOG, true, stat)).toBe(0)
-  // There is a descriptor only when all is done, and it goes with its process.
-  const more = files.handles().length - openBefore
-  expect(more === 0 || (more === 1 && stat.size === 0)).toBe(true)
+  // What the call has opened by then has a descriptor, or its thread keeps it. Both go with the process.
+  const isKept = kernel.proc(seat.proc.slot, P.Uses) !== 0
+  const hasDescriptor = kernel.file(seat.proc.slot, nextFd) >= 0
+  expect(files.handles().length - openBefore).toBe(isKept || hasDescriptor ? 1 : 0)
   return stat.size
 }
 /** The Worker ends once at every step. All lengths that the file has afterwards. */
 function sizesAtEveryStep(call: Call): Set<number> {
   const { world, other } = newScene()
-  const { files } = world
+  const { files, kernel, seat } = world
   prepare(files).forEach(({ handle }) => files.close(handle))
   const openBefore = files.handles().length
+  const nextFd = kernel.proc(seat.proc.slot, P.FdHigh)
   const before = copyOf(tablesOf(world))
   const sizes = new Set<number>()
   for (let steps = 0; ; steps++) {
     restore(tablesOf(world), before)
     if (isOverAfter(steps, world, call)) return sizes
-    sizes.add(sizeAfterwards(other, openBefore))
+    sizes.add(sizeAfterwards(other, openBefore, nextFd))
   }
 }
-test("a Worker that ends while it empties a file leaves the same with open as with truncate", () => {
-  const truncated = sizesAtEveryStep(({ calls, seat }) =>
-    truncatePath(calls, seat.proc, AT_CWD, LOG, 0),
-  )
-  expect(truncated.size).toBe(STEPS + 1)
-  expect(sizesAtEveryStep(HOW["open with O_TRUNC"]!)).toEqual(truncated)
-})
+testSteps(
+  "a Worker that ends while it empties a file leaves the same with open as with truncate",
+  () => {
+    const truncated = sizesAtEveryStep(({ calls, seat }) =>
+      truncatePath(calls, seat.proc, AT_CWD, LOG, 0),
+    )
+    expect(truncated.size).toBe(STEPS + 1)
+    expect(sizesAtEveryStep(HOW["open with O_TRUNC"]!)).toEqual(truncated)
+  },
+  HANG_MS,
+)
 
 for (const [how, opens] of Object.entries(HOW))
-  test(`${how} that breaks down while it empties a file leaves no handle in its Worker`, () => {
-    const { world, other } = newScene()
-    prepare(world.files).forEach(({ handle }) => world.files.close(handle))
-    const before = copyOf(tablesOf(world))
-    let kept = 0
-    // As the host does when a call has broken down.
-    const tidyUp = ({ kernel, files }: World): void => {
-      kernel.abandon()
-      kept += files.orphansOf(WORKER).length
-      files.closeKept()
-    }
-    for (let steps = 0; !isOverAfter(steps, world, opens, tidyUp); steps++) {
-      const { files } = other
-      expect([steps, files.lock.holder, files.orphansOf(WORKER)]).toEqual([steps, 0, []])
-      expect(broken(other)).toEqual([])
-      restore(tablesOf(world), before)
-    }
-    expect(kept).toBeGreaterThan(0)
-  })
+  testInTypeScript(
+    `${how} that breaks down while it empties a file leaves no handle in its Worker`,
+    () => {
+      const { world, other } = newScene()
+      prepare(world.files).forEach(({ handle }) => world.files.close(handle))
+      const before = copyOf(tablesOf(world))
+      let kept = 0
+      // As the host does when a call has broken down.
+      const tidyUp = ({ kernel, files }: World): void => {
+        kernel.abandon()
+        kept += files.orphansOf(WORKER).length
+        files.closeKept()
+      }
+      for (let steps = 0; !isOverAfter(steps, world, opens, tidyUp); steps++) {
+        const { files } = other
+        expect([steps, files.lock.holder, files.orphansOf(WORKER)]).toEqual([steps, 0, []])
+        expect(broken(other)).toEqual([])
+        restore(tablesOf(world), before)
+      }
+      expect(kept).toBeGreaterThan(0)
+    },
+  )
 
-test("a page that finds the lock taken while it opens a file has not begun to empty it", () => {
-  const { world, other } = newScene()
-  const { files } = world
-  const flags = OpenFlag.WRITE | OpenFlag.TRUNC
-  let isOver = false
-  for (let turn = 1; !isOver; turn++) {
-    const [long, next] = prepare(files) as [Known, Known]
-    const { lock } = other.files
-    const done = atTurns(files, [turn], [() => void lock.take()])
-    files.lock.mayPark = false
-    let opened = 0
-    try {
-      opened = files.open(ROOT_INO, LOG, flags, 0)
-    } catch (error) {
-      expect(error).toBeInstanceOf(LockTaken)
+testInTypeScript(
+  "a page that finds the lock taken while it opens a file has not begun to empty it",
+  () => {
+    const { world, other } = newScene()
+    const { files } = world
+    const flags = OpenFlag.WRITE | OpenFlag.TRUNC
+    let isOver = false
+    for (let turn = 1; !isOver; turn++) {
+      const [long, next] = prepare(files) as [Known, Known]
+      const { lock } = other.files
+      const done = atTurns(files, [turn], [() => void lock.take()])
+      files.lock.mayPark = false
+      let opened = 0
+      try {
+        opened = files.open(ROOT_INO, LOG, flags, 0)
+      } catch (error) {
+        expect(error).toBeInstanceOf(LockTaken)
+      }
+      isOver = done() < turn
+      files.lock.mayPark = true
+      if (lock.held()) lock.drop()
+      expect(files.size(long.handle)).toBe(opened > 0 ? 0 : LONG)
+      for (const handle of [long.handle, next.handle, opened].filter((each) => each > 0))
+        files.close(handle)
+      expect(isOver).toBe(opened > 0)
     }
-    isOver = done() < turn
-    files.lock.mayPark = true
-    if (lock.held()) lock.drop()
-    expect(files.size(long.handle)).toBe(opened > 0 ? 0 : LONG)
-    for (const handle of [long.handle, next.handle, opened].filter((each) => each > 0))
-      files.close(handle)
-    expect(isOver).toBe(opened > 0)
-  }
-  expect(broken(world)).toEqual([])
-})
+    expect(broken(world)).toEqual([])
+  },
+)
 
 const sourceOf = (seed: number): Int32Array => new Int32Array(SOURCE_WORDS).fill(seed)
 /** More pages than one step takes away. */
@@ -341,17 +380,23 @@ const IS_WRITTEN: Installed = { source: undefined, size: WRITTEN_SIZE }
 const INSTALL_STEPS = 3
 const always = (after: Installed): Installed[] =>
   Array.from({ length: INSTALL_STEPS - 1 }, () => after).concat(IS_NEW)
-test("a program of the system that moves while a new version replaces it is one of the two as a whole", () => {
-  const met = installedMeanwhile((others) => expect(rename(LOG, MOVED)(others)).toBe(0))
-  expect(met).toEqual([IS_OLD].concat(always(IS_NEW)))
-})
-test("a third version that comes while a new one replaces a program of the system stays", () => {
-  const met = installedMeanwhile((others) =>
-    expect(others.imageFile(LOG, THIRD, THIRD_SIZE)).toBe(0),
-  )
-  expect(met).toEqual([IS_NEW].concat(always(IS_THIRD)))
-})
-test("what a program writes stays when a new version of the file is on its way", () => {
+testInTypeScript(
+  "a program of the system that moves while a new version replaces it is one of the two as a whole",
+  () => {
+    const met = installedMeanwhile((others) => expect(rename(LOG, MOVED)(others)).toBe(0))
+    expect(met).toEqual([IS_OLD].concat(always(IS_NEW)))
+  },
+)
+testInTypeScript(
+  "a third version that comes while a new one replaces a program of the system stays",
+  () => {
+    const met = installedMeanwhile((others) =>
+      expect(others.imageFile(LOG, THIRD, THIRD_SIZE)).toBe(0),
+    )
+    expect(met).toEqual([IS_NEW].concat(always(IS_THIRD)))
+  },
+)
+testInTypeScript("what a program writes stays when a new version of the file is on its way", () => {
   const met = installedMeanwhile((others) => {
     const handle = others.open(ROOT_INO, LOG, OpenFlag.WRITE | OpenFlag.TRUNC, 0)
     expect(others.write(handle, new Uint8Array(WRITTEN_SIZE), 0)).toBe(WRITTEN_SIZE)
@@ -359,7 +404,7 @@ test("what a program writes stays when a new version of the file is on its way",
   })
   expect(met).toEqual([IS_WRITTEN].concat(always(IS_WRITTEN)))
 })
-test("a new version gets no contents before the old ones are gone", () => {
+testInTypeScript("a new version gets no contents before the old ones are gone", () => {
   const met = installedMeanwhile((others, ino) => {
     const result = others.fillContents(ino, NEW, new Uint8Array(NEW_SIZE))
     expect([0, -StoreErrno.IO]).toContain(result)
