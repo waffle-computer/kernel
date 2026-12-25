@@ -86,17 +86,16 @@ async function expectNew(t: Tabs, volume: string): Promise<void> {
 }
 
 /**
- * The start of `old` went well. The clear can be noticed right after that, and then the volume is lost: a call says so, and so does the end
- * until the page has been told.
+ * The start of `old` went well, so its volume is empty. Its disk Worker can notice the clear at any moment after that, as in a tab that
+ * has been open for long. Then the volume is lost, and the next call says so: the read or, when that one was quicker, only the end.
  */
 async function endsEmptyOrLost(t: Tabs, old: StorePage): Promise<void> {
   const seen = await old.call("look", FILE)
-  const isLost = "failed" in seen
-  if (isLost) t.check("only the clear takes its files away", seen.failed.code === LOST, seen)
-  else t.check("it shows no old files", seen.text !== "kept", seen)
+  const isEmpty = "failed" in seen ? seen.failed.code === LOST : seen.text !== "kept"
+  t.check("it shows no old files, and only the clear takes its volume away", isEmpty, seen)
   const unsaved = await old.call("stop")
-  const isRight = unsaved === null || (isLost && unsaved.code === LOST)
-  t.check("the old one ends well too", isRight, { seen, unsaved })
+  const isRight = unsaved === null || unsaved.code === LOST
+  t.check("the old one ends well too, or says that its volume is lost", isRight, { seen, unsaved })
 }
 /** A tab from before the clear breaks Chromium's storage, and another one starts. */
 async function startInBrokenSite(t: Tabs, volume: string): Promise<[Told | null, boolean]> {
