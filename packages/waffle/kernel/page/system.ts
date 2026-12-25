@@ -59,7 +59,7 @@ import { unlessAborted } from "../late/aborts.ts"
 import { LastCalls } from "./own/last-calls.ts"
 import { PageFiles } from "./page-files.ts"
 import { programRows } from "./program-rows.ts"
-import { fetchBytes, type Load, loading } from "./runtime-files.ts"
+import { fetchBytes, type Load, loading, loadScript } from "./runtime-files.ts"
 import { startOwnDisk } from "./start-own.ts"
 import { excuse, NeedsReload } from "./needs-reload.ts"
 import { type StartLimit, TookTooLong, within, withSecond } from "./start-limit.ts"
@@ -773,14 +773,10 @@ export class System {
     }
     try {
       const get = () => import("./lanes.ts")
-      const [{ Lanes }, module] = await loading(
-        (load) =>
-          Promise.all([
-            load(get, import.meta.url),
-            core && compileForLanes((file) => load(core, file)),
-          ]),
-        { startLimit },
-      )
+      const [{ Lanes }, module] = await Promise.all([
+        loadScript(get, import.meta.url, { startLimit }),
+        core && loading((load) => compileForLanes((file) => load(core, file)), { startLimit }),
+      ])
       this.lanes ??= new Lanes({ ...own, kernel, bell, adapted, module, spare, spins, onError })
       await this.startNeeded(LANES)
     } catch (error) {

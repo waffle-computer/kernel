@@ -93,7 +93,11 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
 const MACHINE = join(PACKAGE, "kernel/page/own/machine.ts")
 /** A page of these sites gets these in files of their own, as from a build that splits an app. */
 const LATER: Partial<Record<Site, readonly string[]>> = {
-  [Site.Calls]: [MACHINE, join(PACKAGE, "kernel/page/api/later/code.ts")],
+  [Site.Calls]: [
+    MACHINE,
+    join(PACKAGE, "kernel/page/api/later/code.ts"),
+    join(PACKAGE, "kernel/page/lanes.ts"),
+  ],
 }
 
 /** `lock.ts` then looks whether the lock is used rightly. Builds for timings leave it out, as what ships does. */
