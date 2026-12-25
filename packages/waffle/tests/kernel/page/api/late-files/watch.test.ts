@@ -4,7 +4,7 @@ import type {
   FilesystemWatchHandle,
   FilesystemWatchOptions,
 } from "../../../../../kernel/page/types/files.ts"
-import { ROOT_INO, USER } from "../../../core.ts"
+import { Kernel, nextTurn, ROOT_INO, USER } from "../../../core.ts"
 import { newWorker } from "../../../world.ts"
 import { Disk, type FileRuntime } from "../files/file-runtime.ts"
 import { bytesOf, endAll, start } from "../rooted/product.ts"
@@ -13,6 +13,8 @@ import { fill, optionsFor } from "./reader.ts"
 afterEach(endAll)
 
 const BURST = 500
+/** Enough for all that a page does without the lock. */
+const TURNS = 50
 /** The page and `others` have the numbers before it. */
 const PROGRAM_OWNER = 5
 /** The page looks at least four times a second. */
@@ -157,6 +159,22 @@ test("filling a pending file is no change of it", async () => {
   await root.replaceFile("tool", bytesOf("new"), { durability: "visible", operation: "new" })
   await filesystem.sync()
   expect(heard.names()).toContain("rename tool")
+})
+
+test("a sync waits for the lock, so that it leaves nothing unheard", async () => {
+  const { filesystem, memory, at } = await start()
+  await filesystem.mkdirp("/work")
+  const heard = await listen(filesystem, "/work")
+  await filesystem.writeFile("/work/file", "text")
+  const { mutex } = new Kernel(memory, at, PROGRAM_OWNER)
+  mutex.take()
+  let isOver = false
+  const syncing = filesystem.sync().then(() => (isOver = true))
+  for (let turn = 0; turn < TURNS; turn++) await nextTurn()
+  expect([isOver, heard.names()]).toEqual([false, []])
+  mutex.drop()
+  await syncing
+  expect(heard.names()).toContain("rename file")
 })
 
 test("many changes at once come in few batches, whole and in their order", async () => {

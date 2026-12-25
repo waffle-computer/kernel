@@ -24,7 +24,10 @@ function errnoOf(error: unknown): number {
   return errno ?? StoreErrno.IO
 }
 
-/** One call. It ends as soon as `stop` or `outer` is aborted, also when `work` does not listen, and throws `CannotBring`. */
+/**
+ * One call. It ends as soon as `stop` or `outer` is aborted, also when `work` does not listen, and throws `CannotBring`. `work` is
+ * not called when that was before.
+ */
 export async function calling(
   outer: AbortSignal,
   stop: AbortController,
@@ -32,6 +35,7 @@ export async function calling(
 ): Promise<void> {
   const leave = below(outer, stop)
   try {
+    stop.signal.throwIfAborted()
     // What it throws at once counts too.
     await unlessAborted((async () => work(stop.signal))(), stop.signal)
   } catch (error) {

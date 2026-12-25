@@ -1,11 +1,14 @@
 /** `registerLazyPaths`: files that a loader puts there when a program first looks for them. */
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import type { LazyPathMaterializer } from "../../../../../kernel/page/types/files.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
-import { ROOT_INO, USER } from "../../../core.ts"
-import { endAll, forever, type Reader, soon, start } from "./reader.ts"
+import { ROOT_INO, StoreErrno, USER } from "../../../core.ts"
+import { endAll, forever, looked, type Reader, soon, start } from "./reader.ts"
 
-afterEach(endAll)
+afterEach(async () => {
+  await endAll()
+  mock.restore()
+})
 
 /** What a loader of a product has, by path. It writes only what is there, and notes what it was asked for. */
 function loaderOf({ filesystem }: Reader, files: Readonly<Record<string, string>>) {
@@ -51,6 +54,71 @@ test("a program finds what the loader brings, and asks only once", async () => {
   expect(asked.length).toBe(5)
 })
 
+test("a program looks into a new directory without waiting for the page's next look", async () => {
+  const reader = await start()
+  const { filesystem, program, lookNoMore } = reader
+  await filesystem.mkdirp("/lib")
+  const { asked, load } = loaderOf(reader, { "/lib/deep/file": "text" })
+  filesystem.registerLazyPaths({ prefixes: ["/lib"] }, load)
+  await program("stat", "/lib")
+  lookNoMore()
+  expect(await program("cat", "/lib/deep/file")).toBe("text")
+  expect(asked).toEqual(["/lib/deep", "/lib/deep/file"])
+})
+
+test("nobody is asked for a name that has come before its question is looked at", async () => {
+  const reader = await start()
+  const { filesystem, program, pending } = reader
+  await filesystem.mkdirp("/lib")
+  const { asked, load } = loaderOf(reader, { "/lib/file": "the loader's" })
+  filesystem.registerLazyPaths({ prefixes: ["/lib"] }, load)
+  await program("stat", "/lib")
+  const ask = pending.ask.bind(pending)
+  spyOn(pending, "ask").mockImplementation((question) => {
+    void filesystem.writeFile("/lib/file", "a program's").then(() => ask(question))
+  })
+  expect(await program("cat", "/lib/file")).toBe("a program's")
+  expect(await filesystem.readText("/lib/file")).toBe("a program's")
+  expect(asked).toEqual([])
+})
+
+test("a loader isn't asked any more once its registration has ended", async () => {
+  const { filesystem, program } = await start()
+  await filesystem.mkdirp("/lib")
+  const go = Promise.withResolvers<void>()
+  const asked: string[] = []
+  const loader = (name: string, work: () => Promise<void>) =>
+    filesystem.registerLazyPaths({ prefixes: ["/lib"] }, async () => {
+      asked.push(name)
+      await work()
+    })
+  loader("first", () => go.promise)
+  const second = loader("second", () => Promise.reject(new Error("its owner is gone")))
+  const reading = program("cat", "/lib/file")
+  await soon(() => asked.length === 1)
+  second.dispose()
+  go.resolve()
+  expect(await reading).toBe("NOENT")
+  expect(asked).toEqual(["first"])
+})
+
+test("programs go on when a directory can't be read, and find its names after the next look", async () => {
+  const reader = await start()
+  const { filesystem, program, pageFiles } = reader
+  await filesystem.mkdirp("/lib/broken")
+  const reported = spyOn(globalThis, "reportError").mockImplementation(() => {})
+  const reads = spyOn(pageFiles, "readdir").mockReturnValueOnce(-StoreErrno.IO)
+  const { asked, load } = loaderOf(reader, { "/lib/broken/file": "text" })
+  filesystem.registerLazyPaths({ prefixes: ["/lib"] }, load)
+  expect(await program("stat", "/tmp")).toMatch(/^\d+$/)
+  expect(reads.mock.results[0]?.value).toBe(-StoreErrno.IO)
+  await soon(() => reported.mock.calls.length === 1)
+  await looked()
+  expect(await program("cat", "/lib/broken/file")).toBe("text")
+  expect(asked).toEqual(["/lib/broken/file"])
+  expect(reported.mock.calls).toEqual([[expect.objectContaining({ errno: Errno.EIO })]])
+})
+
 test("a prefix that isn't there is asked for first, however it is written", async () => {
   const reader = await start()
   const { filesystem, program } = reader
@@ -78,8 +146,7 @@ test("links lead to the same names, wherever they point by then", async () => {
   files.actFor(0, 0)
   expect(files.unlink(ROOT_INO, "/current")).toBe(0)
   expect(files.symlink("/v2", ROOT_INO, "/current")).toBe(0)
-  // The page sees at its next look that the link leads elsewhere.
-  await Bun.sleep(50)
+  await looked()
   expect(await program("cat", "/current/lib/b")).toBe("b")
   expect(await filesystem.readText("/v2/lib/b")).toBe("b")
   expect(await program("cat", "/v1/lib/b")).toBe("NOENT")
@@ -176,7 +243,7 @@ test("directories that others make below a prefix are lazy too", async () => {
   await program("stat", "/lib")
   reader.files.actFor(USER, USER)
   expect(reader.files.mkdir(ROOT_INO, "/lib/own", 0o755)).toBe(0)
-  await Bun.sleep(50)
+  await looked()
   expect(await program("cat", "/lib/own/file")).toBe("text")
   expect(asked).toEqual(["/lib/own/file"])
   expect(questions()).toBe(1)

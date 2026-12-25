@@ -48,6 +48,8 @@ interface Download {
   readonly filled: PromiseWithResolvers<undefined>
   /** Keeps the file, as long as its contents are on the way. */
   handle: number
+  /** Whoever has it open without a name still waits for its contents. */
+  hadName: boolean
   waiting: Waiter[]
 }
 /** Contents that the caller has already, and the download that wants them. */
@@ -89,6 +91,7 @@ export class Pending {
       stop: new AbortController(),
       filled: Promise.withResolvers(),
       handle: NO_HANDLE,
+      hadName: false,
       waiting: [waiter],
     }
     this.downloads.set(key, download)
@@ -129,6 +132,7 @@ export class Pending {
     if (handle <= 0) return handle
     if (download) download.handle = handle
     try {
+      if (download) download.hadName = await this.hasName(handle)
       const found = bytes ?? (await this.wait(source, signal, handle, download))
       if (!found) return await this.whetherFilled(handle)
       const errno = await this.fillAgain(ino, source, found)
@@ -146,10 +150,16 @@ export class Pending {
     download: Download | undefined,
   ): Promise<Uint8Array | undefined> {
     const { supplier } = this
+    signal.throwIfAborted()
     if (!supplier.contents) throw new CannotBring(Errno.IO)
     const contents = supplier.contents(source, signal, handle)
     const ways = [contents, aborted(signal)]
     return Promise.race(download ? ways.concat(download.filled.promise) : ways)
+  }
+  private async hasName(handle: number): Promise<boolean> {
+    const { files } = this
+    const stat = newStat()
+    return (await files.patient(() => files.fstat(handle, stat))) === 0 && stat.nlink > 0
   }
   /** Whoever was to put the contents there may have done nothing. */
   private async whetherFilled(handle: number): Promise<number> {
@@ -218,7 +228,8 @@ export class Pending {
     )
     if (errno < 0) return
     const isEmptied = stat.aux === 0 && stat.size === 0
-    if (isEmptied || stat.nlink === 0) return this.drop(download)
+    const hasLostName = download.hadName && stat.nlink === 0
+    if (isEmptied || hasLostName) return this.drop(download)
     if (stat.aux === 0) download.filled.resolve(undefined)
   }
   private waits({ question, pid }: Waiter): boolean {

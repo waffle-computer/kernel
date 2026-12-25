@@ -1,7 +1,9 @@
 /** A runtime with a program that reads files. As a real one, it asks the page for what comes later, and waits. */
-import { expect } from "bun:test"
+import { expect, spyOn } from "bun:test"
 import { BLOCK } from "../../../../../kernel/abi/calls.ts"
 import { sourceOf, hexOf } from "../../../../../kernel/late/source.ts"
+import { Places } from "../../../../../kernel/page/own/late/places.ts"
+import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { PendingIdentity, PendingOptions } from "../../../../../kernel/page/types/pending.ts"
 import type { FileStage, RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import type { Runtime } from "../../../../../runtime.ts"
@@ -26,7 +28,13 @@ const PATIENCE_MS = 10_000
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
-const What = { CAT: "cat", STAT: "stat", EMPTY: "empty" } as const
+const What = {
+  CAT: "cat",
+  STAT: "stat",
+  EMPTY: "empty",
+  /** Holds the file with `O_PATH`, and wants its contents only when the name is gone. */
+  HOLD: "hold",
+} as const
 type What = (typeof What)[keyof typeof What]
 
 export interface Reader extends Pick<Made, "pending"> {
@@ -36,6 +44,7 @@ export interface Reader extends Pick<Made, "pending"> {
   readonly filesystem: Runtime["filesystem"]
   /** As programs have them. */
   readonly files: Files
+  readonly pageFiles: PageFiles
   /** What the program prints, or the name of its errno. A signal kills it. */
   readonly program: (what: What, path: string, signal?: AbortSignal) => Promise<string>
   /** From then on the page no longer looks after downloads now and then. */
@@ -93,6 +102,7 @@ export async function start(): Promise<Reader> {
     open,
     lookNoMore,
     files: await own.promise,
+    pageFiles: all.files,
     program,
     questions: () => asked.length,
   }
@@ -125,18 +135,34 @@ async function until({ files, program, asked }: Player, work: () => number): Pro
   }
 }
 async function play(player: Player, what: What, path: string): Promise<string | number> {
-  const { files, program } = player
+  const { files } = player
   if (what === What.EMPTY)
     return until(player, () => close(files, files.open(ROOT_INO, path, EMPTYING, 0)))
+  if (what === What.HOLD) return hold(player, path)
   const stat = newStat()
   const look = (): number => files.stat(ROOT_INO, path, true, stat)
   if (what === What.STAT) return (await until(player, look)) || `${stat.size}`
-  const errno = await until(player, () => {
-    const found = look()
-    if (found < 0 || stat.aux === 0) return found
-    return files.askContents(program.slot, stat.row, stat.source.slice())
-  })
+  const errno = await until(player, () => look() || contentsOf(player, stat))
   return errno || textIn(files, path, stat)
+}
+/** 0 when the file has them. */
+const contentsOf = ({ files, program }: Player, { aux, row, source }: StoreStat): number =>
+  aux === 0 ? 0 : files.askContents(program.slot, row, source.slice())
+async function hold(player: Player, path: string): Promise<string | number> {
+  const { files, program } = player
+  const stat = newStat()
+  const handle = await until(player, () => files.open(ROOT_INO, path, OpenFlag.PATH, 0))
+  if (handle < 0) return handle
+  try {
+    while (files.fstat(handle, stat) === 0 && stat.nlink > 0) {
+      program.mustGoOn()
+      await Bun.sleep(1)
+    }
+    const errno = await until(player, () => files.fstat(handle, stat) || contentsOf(player, stat))
+    return errno || "read"
+  } finally {
+    files.close(handle)
+  }
 }
 const EMPTYING = OpenFlag.WRITE | OpenFlag.TRUNC
 const close = (files: Files, handle: number): number => (handle < 0 ? handle : files.close(handle))
@@ -180,6 +206,16 @@ export async function soon(isTrue: () => boolean): Promise<void> {
   while (!isTrue()) {
     if (performance.now() > end) throw new Error("waited too long")
     await Bun.sleep(1)
+  }
+}
+/** The page has looked where names may come, after all that was there when this was called. */
+export async function looked(): Promise<void> {
+  const looks = spyOn(Places.prototype, "look")
+  try {
+    await soon(() => looks.mock.results.length > 0)
+    await looks.mock.results[0]!.value
+  } finally {
+    looks.mockRestore()
   }
 }
 export const forever = (): Promise<never> => new Promise(() => {})
