@@ -90,7 +90,12 @@ export type Scene = ReturnType<typeof scene>
 function start(kind: Job): JobRequest {
   return { kind, module: PROGRAM, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
 }
-export const exec = ({ slot, kernel }: Thread): void => kernel.replace(slot, start(Job.Exec))
+export const exec = ({ slot, kernel }: Thread): void =>
+  kernel.replace(slot, start(Job.Exec), {
+    path: "/bin/next",
+    args: new Uint8Array(0),
+    name: "next",
+  })
 /** What its Worker does once it sees that the thread has to go. */
 export function leave({ slot, kernel }: Thread): void {
   const why = kernel.proc(slot, P.Kill)

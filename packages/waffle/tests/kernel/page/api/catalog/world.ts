@@ -1,11 +1,12 @@
 /** What the tests of installed programs share: a runtime with nothing in it, and packages whose loads they can count and hold. */
-import { FileType, newStat, ROOT_INO, type Files } from "../../../core.ts"
+import { FileType, newStat, ROOT_INO } from "../../../core.ts"
 import { InterruptProfile } from "../../../../../core/interrupt-profile.ts"
 import {
   type PreparedReceipt,
   WAFFLIFY_REVISION,
 } from "../../../../../core/wasi/prepared-receipt.ts"
 import type { SystemImage } from "../../../../../kernel/late/system-image.ts"
+import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { type Behaviour, makeRuntime } from "../fake-worker.ts"
@@ -34,7 +35,7 @@ export async function receiptFor(bytes: Uint8Array): Promise<PreparedReceipt> {
 
 export class World {
   readonly runtime: Runtime
-  readonly files: Files
+  readonly files: PageFiles
   readonly image: SystemImage
   readonly placed: readonly (readonly [number, readonly string[]])[]
   readonly started: readonly string[]
