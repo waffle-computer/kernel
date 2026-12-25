@@ -315,7 +315,8 @@ export class Rules {
     const last = this.site.tabOf(tab.state.leaderId)
     const next = this.holderFor(tab)
     if (!last || !next || next === last || !next.isOpen) return false
-    return last.lostUnaware || isOld(last)
+    // Where a clear leaves the site its locks, an old leader has lost its own like any other.
+    return last.lostUnaware || (isOld(last) && last.page.locks !== next.page.locks)
   }
   private lookAtFollower(tab: Tab): void {
     const isLate = this.followsLast(tab)

@@ -32,7 +32,7 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.LEADS_WITH_VOLUME,
   },
   {
-    // Beside a tab that is seen again during its last save: this one has given its volume away long ago.
+    // Beside a page that comes back during its last save: this one has given its volume away long ago.
     name: "leads-before-it-has-its-volume-back",
     file: PARKING,
     find: `    while (isComingBack(w) && !isGone())
@@ -43,6 +43,7 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.LEADS_WITH_VOLUME,
   },
   {
+    // Beside a page whose runtime has begun during a clear: this one has begun before it.
     name: "leads-after-a-clear",
     file: PRESENCE,
     find: "    if (loss.reason !== OwnerLossReason.Superseded) return void this.end(errorOf(loss))\n",
@@ -175,6 +176,22 @@ export const mutants: readonly SuiteMutant[] = [
     find: "    ? new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, CLEARED)\n",
     replace: "    ? new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, message)\n",
     caughtBy: Rule.TELLS_WHY,
+  },
+  {
+    // Beside the same advice to a tab that was opening its volume.
+    name: "says-to-restart-the-browser-after-a-clear",
+    file: PRESENCE,
+    find: "    ? new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, CLEARED)\n",
+    replace: '    ? new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, "Restart the browser")\n',
+    caughtBy: Rule.TELLS_WHY,
+  },
+  {
+    // Beside a wait for a disk Worker that the page itself has ended: this one is gone.
+    name: "waits-on-after-its-disk-worker-is-gone",
+    file: pageFile("stuck-volume.ts"),
+    find: "    late.abort()\n",
+    replace: "    late.abort()\n    await new Promise((resolve) => setTimeout(resolve, 5000))\n",
+    caughtBy: Rule.LEADS_WITH_VOLUME,
   },
   {
     // Beside a page that doesn't hear of a clear: its next save has to.

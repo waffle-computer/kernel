@@ -122,3 +122,27 @@ export const knownCases: Readonly<Record<Known, TabsInput>> = {
     step(Act.CLOSE, 1, REST_MS),
   ),
 }
+
+/** Planted faults right beside an exception, each with a history that the exception must not cover. */
+export const besideKnown: Readonly<Record<string, TabsInput>> = {
+  // The browser keeps the first page for the way back. It comes back long after its last save, and the second one has the volume.
+  "leads-before-it-has-its-volume-back": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP, DESKTOP],
+    steps: [step(Act.WRITE, 0, REST_MS), step(Act.KEEP, 0, REST_MS), step(Act.SHOW, 0, REST_MS)],
+  },
+  // The first tab comes back, finds that the second one has written, and begins a new runtime. The clear comes when that is ready.
+  "leads-after-a-clear": phone(
+    step(Act.HIDE, 0, 1500),
+    step(Act.WRITE, 1, 1500),
+    step(Act.HIDE, 1, 1500),
+    step(Act.SHOW, 0, REST_MS),
+    step(Act.CLEAR, 0, REST_MS),
+  ),
+  // The first tab is hidden and stopped while its runtime starts, for longer than the last save may take.
+  "waits-on-after-its-disk-worker-is-gone": {
+    engine: Engine.WebKit,
+    tabs: [PHONE, PHONE],
+    steps: [step(Act.PUBLISH, 1, 80), step(Act.SUSPEND, 0, 12_000), step(Act.SHOW, 0, REST_MS)],
+  },
+}
