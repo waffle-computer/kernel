@@ -2,7 +2,7 @@
 import type { BootedSystem } from "../../../../../kernel/page/types/boot.ts"
 import { DASH, ENV, type PageCase, type Place, sleep } from "../case.ts"
 import { Looking, messageOf, type } from "../terminals/looking.ts"
-import { FIRST, hasPrinted, LETTERS, nameTerminal, NOTE, STOPPED, outputOf } from "./tools.ts"
+import { FIRST, hasPrinted, LETTERS, NOTE, STOPPED, outputOf } from "./tools.ts"
 
 /** As much as a terminal keeps for its reader. */
 const QUEUE = 32_768
@@ -99,11 +99,9 @@ export const bootCases: readonly PageCase[] = [
       WHOLE,
       "it ends after 0",
     ],
-    async got(place) {
-      await place.runtime.filesystem.ready()
-      await nameTerminal(place, 1)
+    async got({ runtime }) {
       // The second one has to be there before the program looks for it.
-      const system = await place.runtime.boot(DASH, {
+      const system = await runtime.boot(DASH, {
         args: [
           "-c",
           `while ! test -e /tmp/go; do sleep 0.01; done; exec ${FIRST} ${LETTERS} ${QUEUE} exit ${NOTE} /dev/pts/1`,
@@ -112,7 +110,7 @@ export const bootCases: readonly PageCase[] = [
       })
       const further = system.openTerminal({ cols: 100, rows: 30 })
       const ready = await further.ready
-      await place.runtime.filesystem.writeFile("/tmp/go", "")
+      await runtime.filesystem.writeFile("/tmp/go", "")
       return [ready, await system.result, await rest(further), await rest(system.console)]
     },
   },
@@ -146,14 +144,9 @@ export const bootCases: readonly PageCase[] = [
   {
     name: "closeAndDrain ends a terminal with its output, also while a reader waits, and once for all who ask",
     right: ["abc", "ended", "Terminal is closed", "stopped"],
-    async got(place) {
-      await place.runtime.filesystem.ready()
-      await nameTerminal(place, 1)
-      const system = await place.runtime.boot(DASH, {
-        args: [
-          "-c",
-          "while ! test -e /dev/pts/1 || ! printf abc >/dev/pts/1; do sleep 0.01; done 2>/dev/null; sleep 100",
-        ],
+    async got({ runtime }) {
+      const system = await runtime.boot(DASH, {
+        args: ["-c", "while ! printf abc >/dev/pts/1; do sleep 0.01; done 2>/dev/null; sleep 100"],
         env: ENV,
       })
       const terminal = system.openTerminal()
