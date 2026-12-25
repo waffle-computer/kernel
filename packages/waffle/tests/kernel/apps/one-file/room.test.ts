@@ -72,8 +72,10 @@ test.each([
     const compiled: HostOptions["compile"] = (id, source, checked, signal) =>
       compile(id, source, ADMISSION, checked, signal)
     const Host = isApart ? ApartHost : SuspendHost
-    const host = await boot({ Host, memory: LIMITS, compile: compiled, checked: true })
-    if (isApart) beside(host, { compile: compiled, checked: true })
+    const options = { memory: LIMITS, compile: compiled, checked: true }
+    const host = await boot({ Host, ...options })
+    // The first program starts there, and the next one comes back here.
+    if (isApart) beside(host, options, ApartHost)
     const page = await withPrograms(host, {
       first: execs("next", { pages: OWN }),
       next: ending(LOOKED_AT, KIB, { pages }),
