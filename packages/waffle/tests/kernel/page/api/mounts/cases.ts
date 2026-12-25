@@ -88,17 +88,19 @@ export const mountCases: readonly PageCase[] = [
   },
   {
     name: "/tmp is on the saved disk, and empty at each start",
-    right: ["old\n", 0o1777, "", "none", "old\n", "moved"],
+    right: ["old\nold\n", 0o1777, "", "none", "old\n", "moved"],
     async got({ runtime }) {
       await runtime.dispose()
       const options = saved()
       const first = await inOwn(options, async (own) => {
         const { filesystem } = own.runtime
-        await own.sh("mkdir /tmp/dir && echo old > /tmp/dir/file && ln /tmp/dir/file /work/also")
+        await own.sh("mkdir /tmp/dir && echo old > /tmp/dir/file")
+        const root = await filesystem.root("/")
+        await root.link("tmp/dir/file", "work/also")
         await filesystem.writeFile("/tmp/plain", "moved")
         await filesystem.move("/tmp/plain", "/work/plain")
         await filesystem.writeFileDurable("/tmp/last", "x")
-        return (await own.sh("cat /tmp/dir/file")).out
+        return (await own.sh("cat /tmp/dir/file /work/also")).out
       })
       return inOwn(options, async (own) => {
         const { filesystem } = own.runtime

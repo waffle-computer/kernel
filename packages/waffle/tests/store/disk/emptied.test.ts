@@ -71,12 +71,22 @@ function namesIn(store: SharedStore, path: string): string[] {
 }
 const blocksOf = ({ disk }: System): number => disk.space.contents
 
-/** The names of the files in `/tmp`, some in folders. */
 const FILES = 40
+/** Files in one folder. Memory has room for the names of a few such folders. */
+const FOLDER = 50
+/** Puts files into `/tmp`, some of them in folders. */
 function fill(store: SharedStore, files = FILES): void {
   for (const path of ["/tmp", "/tmp/a", "/tmp/a/b", "/tmp/empty", "/home"])
     expect(store.mkdir(ROOT_INO, path, 0o755)).toBe(0)
-  for (let i = 0; i < files; i++) put(store, `${["/tmp", "/tmp/a", "/tmp/a/b"][i % 3]}/file${i}`)
+  for (let i = 0; i < files; i++) {
+    const more = `/tmp/more${Math.floor(i / FOLDER)}`
+    const folder = i < FOLDER ? ["/tmp", "/tmp/a", "/tmp/a/b"][i % 3]! : more
+    if (i > 0 && i % FOLDER === 0) {
+      expect(store.sync()).toBe(0)
+      expect(store.mkdir(ROOT_INO, more, 0o755)).toBe(0)
+    }
+    put(store, `${folder}/file${i}`)
+  }
   expect(store.symlink("/home/mine", ROOT_INO, "/tmp/a/link")).toBe(0)
   put(store, "/home/mine", 3)
 }
@@ -229,9 +239,9 @@ test("a file whose name elsewhere goes meanwhile is freed when nobody has it ope
   const into = new Uint8Array(PAGE)
   expect(store.read(handle, into, PAGE)).toBe(PAGE)
   expect(into[0]).toBe("/tmp/shared".length)
-  // Its last name is still in the old folder, where memory does not see it.
+  // Its last name is still in the old folder, where memory does not see it. This is said of the row.
   expect(checkDisk(store, disk)).toEqual([])
-  expect(check(store)).toEqual([`inode ${statOfOpen(store, handle).ino} nlink 1, want 0`])
+  expect(check(store)).toEqual([`inode ${store.inoOf(handle)} nlink 1, want 0`])
   expect(store.close(handle)).toBe(0)
   for (let i = 0; i < 3; i++) rest(system)
   expect(disk.index.orphans()).toEqual([])

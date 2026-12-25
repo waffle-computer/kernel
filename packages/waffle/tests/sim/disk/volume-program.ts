@@ -73,12 +73,8 @@ let oldFiles = 0
 export function emptyOld(files: number): void {
   oldFiles = files
 }
-/** In this folder of it are most of its files. */
-const OLD_INSIDE = `${OLD}/inside`
-/** Of so many files one is beside that folder. */
-const OLD_APART = 5
-/** Files between two commits. There have to be fewer than the tables take. */
-const OLD_AT_ONCE = 50
+/** It has folders with so many files each. The tables have room for the names of one. */
+const OLD_FOLDER = 50
 
 /** What the disk Worker needs from the page. */
 export interface DiskWaits {
@@ -290,7 +286,7 @@ export class Volume {
     const inodes = index.orphans().map((file) => readInode(index.tree, file)!)
     const folders = inodes.filter((inode) => inode[Saved.MODE]! >>> TYPE_SHIFT === FileType.DIR)
     const left = folders.reduce((names, inode) => names + inode[Saved.COUNT]!, 0)
-    return left > 0 && left !== Math.ceil(oldFiles / OLD_APART) + 1
+    return left > 0 && left !== oldFiles / OLD_FOLDER
   }
   /** Free all of the old folder. Returns what is wrong with the volume after that. */
   freeOld(): readonly string[] {
@@ -641,13 +637,14 @@ export function mount(options: MountOptions): Volume {
 /** The folder that later mounts empty, with so many files, half of them with contents. */
 export function fillOld(options: MountOptions, files: number): void {
   const volume = new Volume(options)
-  const done = [volume.mkdir(OLD, 0o755), volume.mkdir(OLD_INSIDE, 0o755)]
+  const done = [volume.mkdir(OLD, 0o755)]
   for (let i = 0; i < files; i++) {
-    const handle = volume.open(`${i % OLD_APART === 0 ? OLD : OLD_INSIDE}/${i}`, 0o644)
+    const folder = `${OLD}/${Math.floor(i / OLD_FOLDER)}`
+    if (i % OLD_FOLDER === 0) done.push(volume.saveNow(), volume.mkdir(folder, 0o755))
+    const handle = volume.open(`${folder}/${i}`, 0o644)
     done.push(Math.min(handle, 0))
     if (i % 2 === 0) done.push(Math.min(volume.write(handle, new Uint8Array(PAGE).fill(i), 0), 0))
     done.push(volume.close(handle))
-    if (i % OLD_AT_ONCE === 0) done.push(volume.saveNow())
   }
   done.push(volume.saveNow())
   const errno = done.find((result) => result !== 0)
