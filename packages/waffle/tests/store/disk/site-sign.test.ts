@@ -24,6 +24,12 @@ test("while nothing happens, all looks go through one connection, also for a vis
   expect([databases.opens, databases.connected]).toEqual([1, 1])
 })
 
+test("a sign is new for the visitor who makes it, and not for the next one", async () => {
+  const databases = new PlayedDatabases()
+  const [first, second] = [await found(databases), await found(databases)]
+  expect([first.isNew, second.isNew]).toEqual([true, false])
+})
+
 test("a restart of the browser's storage is no clear, and only the first look sees it", async () => {
   const databases = new PlayedDatabases()
   const sign = await found(databases)

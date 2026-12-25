@@ -135,10 +135,11 @@ test("one wrong comparison and lookups that fail for a while are no clear", asyn
 })
 
 /** A volume with a sign, and how often the browser was asked for the site's folder since it was opened. */
-async function openWithSign(storage: FakeStorage) {
+async function openWithSign(storage: FakeStorage, isNew = false) {
   let text = "first"
   let isEnded = false
   const book = (): SignBook => ({
+    isNew,
     read: async () => {
       if (isEnded) throw new Error("ended")
       return text
@@ -166,6 +167,26 @@ async function openWithSign(storage: FakeStorage) {
 test("while the site's sign is there, nobody asks for its folder", async () => {
   const { file, asked } = await openWithSign(new FakeStorage())
   expect([await file.isSiteKept(), await file.isCurrent(), asked()]).toEqual([true, true, 0])
+})
+test("a new sign is not enough for a file that was there before: the site's folder has to say once that both go together", async () => {
+  const storage = new FakeStorage()
+  await open(storage)
+  const { file, asked } = await openWithSign(storage, true)
+  expect([await file.isCurrent(), asked()]).toEqual([true, 1])
+  expect([await file.isCurrent(), asked()]).toEqual([true, 1])
+})
+test("a clear that had left only the file when the sign was made is noticed", async () => {
+  const storage = new FakeStorage()
+  await open(storage)
+  const { file } = await openWithSign(storage, true)
+  storage.site++
+  storage.files.clear()
+  expect(await file.isCurrent()).toBe(false)
+  expect(file.isLost).toBe(false)
+})
+test("a new sign is enough for a file that was made after it", async () => {
+  const { file, asked } = await openWithSign(new FakeStorage(), true)
+  expect([await file.isCurrent(), asked()]).toEqual([true, 0])
 })
 test("after a clear nobody asks for the site's folder any more, not even to open the file again", async () => {
   const storage = new FakeStorage()

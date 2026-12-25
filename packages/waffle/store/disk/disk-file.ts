@@ -106,6 +106,8 @@ export class VolumeFile implements DiskFile {
     private readonly path: string,
     private handle: DiskFile,
     private readonly sign?: SiteSign,
+    /** The sign goes with this file. */
+    private isSure = true,
   ) {}
 
   /** The root of the site's storage. Look it up before asking for the volume's lock, and hand it to `open` after that. */
@@ -120,9 +122,12 @@ export class VolumeFile implements DiskFile {
     storage = siteStorage(),
     sign?: SiteSign,
   ): Promise<VolumeFile> {
-    const path = (await pathIn(volume, root, storage)) ?? `${volume}.${crypto.randomUUID()}`
+    const known = await pathIn(volume, root, storage)
+    const path = known ?? `${volume}.${crypto.randomUUID()}`
     const entry = await root.getFileHandle(path, { create: true })
-    return new VolumeFile(storage, root, path, await openHandle(entry), sign)
+    // WebKit deletes the databases first in a clear. A sign made just after that says nothing about a file from before.
+    const isSure = known === undefined || !sign?.isNew
+    return new VolumeFile(storage, root, path, await openHandle(entry), sign, isSure)
   }
   /** The same for a volume that is there. Never makes a file. */
   static async find(
@@ -196,10 +201,10 @@ export class VolumeFile implements DiskFile {
    */
   async isCurrent(): Promise<boolean> {
     const { handle, sign } = this
-    if (await sign?.isUnbroken()) return true
+    if (this.isSure && (await sign?.isUnbroken())) return true
     if (!(await this.isSiteKept())) return false
     try {
-      if (await isSameRoot(this.storage, this.root)) return true
+      if (await isSameRoot(this.storage, this.root)) return (this.isSure = true)
     } catch {
       return this.askClosed(handle)
     }

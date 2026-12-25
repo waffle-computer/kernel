@@ -17,6 +17,8 @@ const LOOK_MOST_MS = 20_000
 
 /** A connection to a database that goes with the site's files. */
 export interface SignBook {
+  /** It was not there before. So whatever else the site has may be from before a clear that is still under way. */
+  readonly isNew?: boolean
   /** What tells this site's data from that after a clear. Fails once the browser has ended the connection. */
   read(): Promise<unknown>
   close(): void
@@ -26,18 +28,22 @@ export type OpenBook = () => Promise<SignBook>
 /** A database of its own with a random text in it. */
 export const SITE_SIGN = "site-sign"
 export type Databases = Pick<IDBFactory, "open">
-/** Makes it where there is none. */
-export function openSign(databases: Databases): Promise<IDBDatabase> {
+/** Makes it where there is none, and says so. */
+export function openSign(databases: Databases, onNew = (): void => {}): Promise<IDBDatabase> {
   const opening = databases.open(SITE_SIGN)
-  opening.onupgradeneeded = () =>
-    void opening.result.createObjectStore(SITE_SIGN).put(crypto.randomUUID(), SITE_SIGN)
+  opening.onupgradeneeded = () => {
+    opening.result.createObjectStore(SITE_SIGN).put(crypto.randomUUID(), SITE_SIGN)
+    onNew()
+  }
   return answerOf(opening)
 }
 const bookIn =
   (databases: Databases): OpenBook =>
   async () => {
-    const database = await openSign(databases)
+    let isNew = false
+    const database = await openSign(databases, () => (isNew = true))
     return {
+      isNew,
       read: () => readKey(database, SITE_SIGN, SITE_SIGN),
       close: () => database.close(),
     }
@@ -61,6 +67,10 @@ export class SiteSign {
     return found && new SiteSign(open, found.book, found.text)
   }
 
+  /** Nobody had looked here before this start, or everything was cleared since. */
+  get isNew(): boolean {
+    return this.book.isNew ?? false
+  }
   /** Nothing was cleared and nothing has started again, as of some moment after the call. False if that can't be said. */
   async isUnbroken(): Promise<boolean> {
     if (this.isBlind) return false
