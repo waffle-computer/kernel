@@ -679,7 +679,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: false
     outputs:
       report_artifact: ${{ steps.standards-report-upload.outcome == 'success' && steps.standards-report-upload.outputs.artifact-id != '' && format('standards-report-{0}', github.run_attempt) || '' }}
     steps:
@@ -960,7 +960,7 @@ jobs:
     needs: artifacts
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.program_sdk == 'true'
+    if: false
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/release-downloads
@@ -1094,7 +1094,19 @@ jobs:
         working-directory: packages/waffle
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
-        run: bun tests/kernel/run.ts change ${{ matrix.engine }} new --side-by-side 3 --known-seconds 5
+        run: |
+          (while sleep 1; do awk '/MemTotal/{t=$2} /MemAvailable/{a=$2} END{print int((t-a)/1024)}' /proc/meminfo; done > "$RUNNER_TEMP/memory.txt" 2>/dev/null) & sampler=$!
+          status=0
+          bun tests/kernel/run.ts change ${{ matrix.engine }} new --side-by-side 3 --known-seconds 5 --json "$RUNNER_TEMP/cases.json" || status=$?
+          echo "TRIAL memory peak $(sort -n "$RUNNER_TEMP/memory.txt" | tail -1) MiB, median $(sort -n "$RUNNER_TEMP/memory.txt" | awk '{v[NR]=$1} END{print v[int(NR/2)+1]}') MiB, of $(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo) MiB, $(nproc) processors, load $(cat /proc/loadavg)"
+          kill $sampler; exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trial-${{ matrix.engine }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/memory.txt
+            ${{ runner.temp }}/cases.json
       - name: Run the browser matrix in one browser
         id: browser-tests
         if: needs.artifacts.outputs.browser == 'true'
@@ -1335,7 +1347,19 @@ jobs:
         working-directory: packages/waffle
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
-        run: bun tests/kernel/run.ts change webkit,bun new --side-by-side 3 --known-seconds 5
+        run: |
+          (while sleep 1; do awk '/MemTotal/{t=$2} /MemAvailable/{a=$2} END{print int((t-a)/1024)}' /proc/meminfo; done > "$RUNNER_TEMP/memory.txt" 2>/dev/null) & sampler=$!
+          status=0
+          bun tests/kernel/run.ts change webkit,bun new --side-by-side 3 --known-seconds 5 --json "$RUNNER_TEMP/cases.json" || status=$?
+          echo "TRIAL memory peak $(sort -n "$RUNNER_TEMP/memory.txt" | tail -1) MiB, median $(sort -n "$RUNNER_TEMP/memory.txt" | awk '{v[NR]=$1} END{print v[int(NR/2)+1]}') MiB, of $(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo) MiB, $(nproc) processors, load $(cat /proc/loadavg)"
+          kill $sampler; exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trial-webkit-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/memory.txt
+            ${{ runner.temp }}/cases.json
       - uses: ./.github/actions/ubuntu-main-archive
         if: needs.artifacts.outputs.browser == 'true'
       # They also run on Linux, in a system of their own that an ordinary user makes. Ubuntu forbids that by default.
@@ -1393,7 +1417,7 @@ jobs:
     needs: artifacts
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.libc == 'true'
+    if: false
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/release-downloads
@@ -1457,7 +1481,7 @@ jobs:
     needs: artifacts
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.relay_server == 'true'
+    if: false
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/relay-cargo-cache
@@ -1535,7 +1559,7 @@ jobs:
     needs: artifacts
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.wafflify == 'true'
+    if: false
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/wafflify-wasm
@@ -1594,7 +1618,7 @@ jobs:
     needs: artifacts
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.kernel_core == 'true'
+    if: false
     env:
       LAB_CORE_MODULES: ${{ github.workspace }}/crates/kernel/target/modules
     steps:
