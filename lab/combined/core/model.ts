@@ -140,7 +140,8 @@ export class Model {
     }
     return at
   }
-  private leaf(from: Node, path: string, way: { readonly person: Person; links: number }): Leaf | Failed {
+  /** For a new file, a slash behind the name counts before its length, as on Linux. */
+  private leaf(from: Node, path: string, way: { readonly person: Person; links: number }, isNewFile = false): Leaf | Failed {
     if (path === "") return -ENOENT
     const bare = path.replace(/(?<=.)\/+$/, "")
     const cut = bare.lastIndexOf("/") + 1
@@ -149,7 +150,9 @@ export class Model {
     if (directory.type !== FileType.DIR) return -ENOTDIR
     if (!this.may(way.person, directory, May.SEARCH)) return -EACCES
     const name = bare.slice(cut)
-    return name.length > LONGEST_NAME ? -ENAMETOOLONG : { directory, name, hasSlash: bare.length < path.length }
+    const hasSlash = bare.length < path.length
+    const isTooLong = name.length > LONGEST_NAME && !(isNewFile && hasSlash)
+    return isTooLong ? -ENAMETOOLONG : { directory, name, hasSlash }
   }
   private add(person: Person, { directory, name }: Leaf, make: () => Node | Failed): Node | Failed {
     if (directory.nlink === 0) return -ENOENT
@@ -202,7 +205,7 @@ export class Model {
   /** The links that lead from one last name to the next are counted here. TypeScript counts those among the directories of each path by themselves. */
   private made(from: Node, path: string, flags: number, follow: boolean, mode: number, way: { readonly person: Person; links: number }): [Node | Failed, boolean] {
     if ((flags & Open.DIRECTORY) !== 0) return [-EINVAL, false]
-    const leaf = this.leaf(from, path, this.isRepaired ? way : { person: way.person, links: 0 })
+    const leaf = this.leaf(from, path, this.isRepaired ? way : { person: way.person, links: 0 }, this.isRepaired)
     if (failed(leaf)) return [leaf, false]
     const isNoName = ["", ".", ".."].includes(leaf.name)
     if (isNoName && this.isRepaired && (flags & Open.EXCL) !== 0) return [-EXIST, false]

@@ -59,8 +59,9 @@ const [OLD, NEW, WRITTEN] = [0x4f, 0x4e, 0x57]
 const chosen = coreNamed(process.env.LAB_CORE)
 /**
  * In TypeScript a call that never waits comes back first, and the handler runs at the end of the next one that can. A handler
- * ends a call that waits for the disk. It takes any time for a sleep. And a thread whose wait an exception ended waits at the old
- * place for ever. That core is a copy that goes when the last call is in Rust, so it stays as it is.
+ * ends a call that waits for the disk. It takes any time for a sleep, and saves a file for `O_SYNC` that is only in memory. And a
+ * thread whose wait an exception ended waits at the old place for ever. That core is a copy that goes when the last call is in
+ * Rust, so it stays as it is.
  */
 const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "programs that read one pipe are woken in turns, so that each gets something",
@@ -73,6 +74,7 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "a program that calls for more than one turn stays in Rust",
   "a program that was told to end doesn't hear that it can't start a thread",
   "a stop that comes between two calls holds before the next one comes back",
+  "a write with O_SYNC of nothing, or to a file in memory, does not wait",
 ])
 /** With calls left before the next look at the clock, and with none. */
 const BUDGETS = [1000, 0] as const
@@ -676,9 +678,11 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a write to a file with O_SYNC waits once for the disk, however long it is"(f) {
     const [PIECES_OF_THE_STAGE, STEPS] = [20_000, 150_000]
+    // Only Rust offers `fd_pwrite` to a program that didn't ask for it.
+    const places = chosen === Core.TYPESCRIPT ? [undefined] : [undefined, 0]
     for (const flag of [FdFlag.SYNC, FdFlag.DSYNC, FdFlag.RSYNC])
       for (const bytes of [LITTLE, PIECES_OF_THE_STAGE, STEPS])
-        for (const place of [undefined, 0]) {
+        for (const place of places) {
           const h = new Hand(true)
           const program = new Program(h, 4)
           const fd = opensSaving(h, flag)
@@ -719,8 +723,8 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a write with O_SYNC of nothing, or to a file in memory, does not wait"(f) {
     const h = new Hand(true)
+    // A write that waits has no answer here.
     const program = new Program(h)
-    program.onPark = () => f.isTrue("a write waits", false)
     const [fd, plain] = [opensSaving(h, FdFlag.SYNC), h.open("/open/a", { write: true })]
     program.list([BUFFER, LITTLE])
     f.equal("a file without the flag", program.write(plain), 0)

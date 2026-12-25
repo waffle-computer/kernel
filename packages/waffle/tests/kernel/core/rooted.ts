@@ -387,6 +387,8 @@ const EXPECTED: ReadonlySet<string> = new Set(
     PageError.ENOTDIR,
     PageError.ENOTEMPTY,
     PageError.EPERM,
+    // It is told that the directory is another one by now.
+    PageError.ESTALE,
   ].map(errno),
 )
 
@@ -572,6 +574,7 @@ const cases: Cases = {
     f,
   ) {
     const results = new Map<string, number>()
+    const surprises = new Set<string>()
     for (const [name, work] of Object.entries(WORKS)) {
       for (const [before, after] of SWAPS) {
         const swap = (rival: Rival): void => rival.become(after)
@@ -579,13 +582,14 @@ const cases: Cases = {
           const own = f.wrong.length
           const { isDisturbed, result } = await disturbed(f, work, before, swap, at)
           if (f.wrong.length > own) f.wrong.push(`(${name}, ${before} to ${after}, moment ${at})`)
-          f.isTrue(`${name}: ${result}`, result === "done" || EXPECTED.has(result))
+          if (result !== "done" && !EXPECTED.has(result)) surprises.add(`${name}: ${result}`)
           results.set(result, (results.get(result) ?? 0) + 1)
           goesOn = isDisturbed && f.wrong.length < 20
         }
       }
     }
     console.log(`   ${Array.from(results, ([what, count]) => `${what} ${count}`).join(", ")}`)
+    f.equal("what nobody expects", Array.from(surprises).join("; "), "")
     f.isTrue("the work is hardly ever done", (results.get("done") ?? 0) > 100)
     f.isTrue("a program is hardly ever refused", (results.get(errno(PageError.EACCES)) ?? 0) > 20)
   },
