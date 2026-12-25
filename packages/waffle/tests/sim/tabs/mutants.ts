@@ -170,22 +170,37 @@ export const mutants: readonly SuiteMutant[] = [
     // As it was once: a page that is busy when its turn comes keeps the volume from the tab that comes back.
     name: "follower-waits-for-the-volume-itself",
     file: DISK_WATCH,
-    find: "    const names = await insist(() => locksBeside(locks, volumeLock(volume)), signal)\n",
-    replace: `    if (life) return whenReleased(locks, volumeLock(volume), signal)
-    const names = await insist(() => locksBeside(locks, volumeLock(volume)), signal)
-`,
+    find: '        await whenReleased(locks, this.turn.name, signal, "shared")\n',
+    replace: "        await whenReleased(locks, volumeLock(volume), signal)\n",
     caughtBy: Rule.KEEPS_RUNTIME,
   },
   {
     // As it was once: a page that is stopped before it hears the answer has the volume.
     name: "looks-at-the-volume-by-asking-for-it",
     file: DISK_WATCH,
-    find: "insist(async () => (await locksBeside(locks, volumeLock(volume))).length > 0)\n",
-    replace: `insist(() =>
-  navigator.locks.request(volumeLock(volume), { mode: "shared", ifAvailable: true }, (lock) => lock === null),
-)
-`,
+    find: "  isTaken(locks, ownerLock(volume))\n",
+    replace: "  isTaken(locks, volumeLock(volume))\n",
     caughtBy: Rule.STOPS_WITHOUT,
+  },
+  {
+    // A page that only looks can be stopped with the lock beside the volume, too.
+    name: "waits-for-a-page-that-looks",
+    file: DISK_WATCH,
+    find: "    const giveBack = await holdLock(locks, volumeLock(volume), signal)\n",
+    replace: `    await Promise.all(beside)
+    const giveBack = await holdLock(locks, volumeLock(volume), signal)
+`,
+    caughtBy: Rule.SETTLES,
+  },
+  {
+    // As it was once: Chromium ends the pages that it keeps for the way back.
+    name: "looks-at-all-locks-when-it-joins",
+    file: DISK_WATCH,
+    find: "  isTaken(locks, ownerLock(volume))\n",
+    replace: `  insist(async () =>
+    (await locksBeside(locks as unknown as LockManager, volumeLock(volume))).length > 0)
+`,
+    caughtBy: Rule.LEAVES_KEPT,
   },
   {
     // As it was once: the lock comes just as the wait for it is given up, and the disk Worker sleeps before it hears that.
@@ -198,7 +213,7 @@ export const mutants: readonly SuiteMutant[] = [
   {
     name: "says-never-that-its-turn-is-over",
     file: DISK_WATCH,
-    find: "    return () => giveBack().then(endTurn)\n",
+    find: "    return () => giveBack().then(endBeside)\n",
     replace: "    return giveBack\n",
     caughtBy: Rule.SETTLES,
   },

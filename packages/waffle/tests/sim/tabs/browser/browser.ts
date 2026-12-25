@@ -89,6 +89,8 @@ export interface FileNews {
   writes(client: string, bytes: Uint8Array, before: Uint8Array): void
   /** It takes the lock away from whoever has it, before that happens. */
   steals(client: string, lock: string): void
+  /** It asks who has which lock, of all locks. */
+  asksForAll(client: string): void
 }
 
 export class Browser {
@@ -161,6 +163,7 @@ export class Browser {
       locks: {
         // It says how things were when it was asked. By the time the client hears that, they can be different.
         query: async () => {
+          this.news.asksForAll(name)
           const answer = await bind().manager(name).query()
           await new Promise<void>((resolve) => this.post(name, resolve, OriginTaskKind.Grant))
           return answer

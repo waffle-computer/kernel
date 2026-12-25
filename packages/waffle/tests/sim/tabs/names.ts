@@ -20,6 +20,8 @@ export const TabsRule = {
   HIDDEN_LEAVES_LINE: "tabs.a-hidden-tab-leaves-the-line",
   /** One that gives its volume up when it is hidden has none any more when the browser stops it. */
   STOPS_WITHOUT: "tabs.a-stopped-tab-has-given-its-volume-up",
+  /** A tab that joins while nobody leads costs none of the pages that Chromium keeps for the way back. */
+  LEAVES_KEPT: "tabs.a-page-that-joins-leaves-kept-pages-alone",
   /** A tab that comes back goes on with its runtime, unless another tab has written or has the volume. */
   KEEPS_RUNTIME: "tabs.a-tab-that-comes-back-goes-on",
   /** A runtime that ends has saved everything, unless its files or its disk Worker are gone. */

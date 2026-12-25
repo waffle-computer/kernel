@@ -164,6 +164,17 @@ export class Rules {
     const isSaved = isExcused || tab.savedChanges >= changes
     this.check(Rule.SAVES_ALL, isSaved, "a page is closed before its last save", tab)
   }
+  /**
+   * Chromium ends every page of the site then that it keeps for the way back and that has a lock. That is played only as this rule. A page
+   * that has heard of a leader may ask, and so may one that ends.
+   */
+  asksForAll(tab: Tab): void {
+    const isJoining = tab.state.role === Role.Joining && !this.hasRival(tab)
+    const kept = this.site.tabs.filter((other) => other !== tab && other.isKept && other.isOpen)
+    const isHarmless = !isJoining || kept.every(({ page }) => !page.isStopped)
+    const cause = "a page that joins ends those that the browser keeps"
+    this.check(Rule.LEAVES_KEPT, isHarmless, cause, tab)
+  }
   hasLeft(tab: Tab): void {
     const isExcused = !tab.leftWithout || tab.hasCrashed || tab.clears > 0
     const isTold = isExcused || tab.hasReported || tab.savedChanges >= tab.changes

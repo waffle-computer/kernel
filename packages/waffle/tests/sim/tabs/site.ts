@@ -8,7 +8,7 @@ import {
   TICKS_PER_MS,
   type World,
 } from "../engine.ts"
-import { Browser, type Engine, type Worker } from "./browser/browser.ts"
+import { Browser, Engine, type Worker } from "./browser/browser.ts"
 import type * as diskProgram from "./disk-program.ts"
 import { TabsRule as Rule, TabsWitness as Witness } from "./names.ts"
 import { type DiskSetup, Over, type PageSetup } from "./protocol.ts"
@@ -58,6 +58,10 @@ export class Site {
       opened: (client) => this.ownerOf(client).hearsOfFile(client, true),
       closed: (client) => this.ownerOf(client).hearsOfFile(client, false),
       writes: (client, bytes, before) => this.wrote(client, bytes, before),
+      asksForAll: (client) => {
+        const asker = this.tabs.find(({ page }) => page.actor.name === client)
+        if (asker && engine === Engine.Chromium) this.rules.asksForAll(asker)
+      },
       steals: (client, lock) => {
         for (const tab of this.open) if (tab.isRobbedBy(client, lock)) this.hasRobbed = true
       },

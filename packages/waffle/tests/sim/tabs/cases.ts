@@ -41,6 +41,45 @@ export const repairedCases: Readonly<Record<string, TabsInput>> = {
       .concat(Array.from({ length: 8 }, () => step(Act.SUSPEND, 0)))
       .concat(step(Act.STALL, 0, 2 * REST_MS, 1)),
   },
+  // The first tab is stopped as before, with the lock that says whether anybody has the volume. The second one leads all the same, and a
+  // third one follows it, and leads when the second one is gone.
+  "a page that is stopped while it looks keeps nobody out": {
+    engine: Engine.Chromium,
+    tabs: [{ ...PHONE, startsHidden: true }, PHONE],
+    steps: [step(Act.PUBLISH, 1, 3)]
+      .concat(Array.from({ length: 8 }, () => step(Act.SUSPEND, 0)))
+      .concat(
+        step(Act.STALL, 0, REST_MS, 1),
+        step(Act.OPEN, 1, 2 * REST_MS, 1),
+        step(Act.CRASH, 1, 2 * REST_MS),
+      ),
+  },
+  // The browser keeps the first page for the way back. Somebody opens the site anew, and nobody has the volume then.
+  "a new tab beside a page that the browser keeps": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP],
+    steps: [
+      step(Act.WRITE, 0, REST_MS),
+      step(Act.KEEP, 0, REST_MS),
+      step(Act.OPEN, 0, REST_MS, 1),
+      step(Act.SHOW, 0, REST_MS),
+    ],
+  },
+  // The first tab gives its volume up and takes it back, and has another turn then. The second one was hidden meanwhile and is seen again.
+  // It has to hear when that turn is over, too.
+  "a tab in line whose leader has had two turns": {
+    engine: Engine.Chromium,
+    tabs: [PHONE],
+    steps: [
+      step(Act.WRITE, 0, REST_MS),
+      step(Act.OPEN, 0, 1500, 1),
+      step(Act.HIDE, 1, 600),
+      step(Act.HIDE, 0, 1500),
+      step(Act.SHOW, 0, 1500),
+      step(Act.SHOW, 1, 1500),
+      step(Act.CRASH, 0, 2 * REST_MS),
+    ],
+  },
   // The first tab waits for its volume, which the second one has. Both are hidden, and the browser stops the first one.
   "a tab that is hidden just as its turn for the volume comes": phone(
     step(Act.HIDE, 0, 1500),
@@ -172,6 +211,10 @@ export const besideKnown: Readonly<Record<string, TabsInput>> = {
     repairedCases["a tab that comes back while the one in line is busy"]!,
   "looks-at-the-volume-by-asking-for-it":
     repairedCases["a hidden tab that is stopped while it looks whether the volume is free"]!,
+  "waits-for-a-page-that-looks":
+    repairedCases["a page that is stopped while it looks keeps nobody out"]!,
+  "looks-at-all-locks-when-it-joins":
+    repairedCases["a new tab beside a page that the browser keeps"]!,
   "sleeps-on-a-lock-that-came-too-late":
     repairedCases["a tab that is hidden just as its turn for the volume comes"]!,
   // The browser keeps the first page for the way back. It comes back long after its last save, and the second one has the volume.
