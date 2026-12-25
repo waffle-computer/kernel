@@ -3,7 +3,7 @@ import { fault } from "../../lock/changes.ts"
 import { Source } from "../changes.ts"
 import { FileLocksProperty } from "./rules.ts"
 
-const { EVENTS, FILE_LOCKS } = Source
+const { EVENTS, FILE_LOCKS, KERNEL } = Source
 const { ALONE, LEFT, REFUSED, WAITS } = FileLocksProperty
 
 export const faults = [
@@ -55,6 +55,14 @@ export const faults = [
     FILE_LOCKS,
     "    if (isLess) this.wake(inode)\n",
     "",
+  ),
+  // Somebody may have taken a waiter off the list and not called it yet. That one still has to do it.
+  fault(
+    "taken-off-the-list-and-not-called",
+    WAITS,
+    KERNEL,
+    "        this.wakes.push(PROC_BASE + (part * WORD_BITS + bit) * P.WORDS + P.Wake)\n      }\n",
+    "        this.wakes.push(PROC_BASE + (part * WORD_BITS + bit) * P.WORDS + P.Wake)\n        mask = 0\n      }\n",
   ),
   fault(
     "row-used-again-without-a-note",

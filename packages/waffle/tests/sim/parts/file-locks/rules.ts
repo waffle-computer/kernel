@@ -44,6 +44,8 @@ interface Asking {
   isAsleep: boolean
   /** One in its way has died. */
   isOrphans: boolean
+  /** Who was in the middle of a call when the last lock in its way was given up. Any of them may have taken it off the list, and calls it then. */
+  callers: ReadonlySet<Program> | undefined
 }
 interface Program {
   /** What it had when it last made no call. */
@@ -51,6 +53,10 @@ interface Program {
   asking: Asking | undefined
   /** Its process is being ended, so its locks may be free again. */
   isEnding: boolean
+  /** It is in a call, or ended in one, and has not gone to sleep since it last had the kernel's lock. */
+  isBusy: boolean
+  /** Its Worker has ended, and the page has not yet given up what it had. */
+  isDead: boolean
 }
 
 class Story {
@@ -68,6 +74,8 @@ class Story {
       held: new Held(plan.kind),
       asking: undefined,
       isEnding: false,
+      isBusy: false,
+      isDead: false,
     }))
     const refused = notes.filter(({ kind }) => kind === (N.REFUSED as number))
     this.refusals = new Set(refused.map(({ actor, a }) => `${actor} ${a}`))
@@ -80,7 +88,8 @@ class Story {
     // The page has none.
     if (program) this.hears(program, note)
     if (kind === Called.CHANGED) this.calls(a)
-    if (kind === N.BURIES) this.programs[VICTIM]!.isEnding = true
+    // From here on the page does what is left of its call.
+    if (kind === N.BURIES) this.ends(this.programs[VICTIM]!)
     if (kind === N.BURIED) {
       this.parts.buried(VICTIM)
       this.leaves(this.programs[VICTIM]!)
@@ -98,18 +107,19 @@ class Story {
     switch (note.kind) {
       case Seen.LOCK:
         if (!asking) return
+        program.isBusy = true
         asking.isAsleep = false
         // It has looked, and hears of whatever comes after that.
         if (note.b === 0) asking.isCalled = false
         return
       case Called.SLEEPS:
         if (asking) asking.hasSlept = asking.isAsleep = true
-        return
+        return this.isThrough(program)
       case Happened.DIED:
-        return this.orphans(program)
-      case N.ENDS:
-        program.isEnding = true
+        program.isDead = true
         return
+      case N.ENDS:
+        return this.ends(program)
       case N.GONE:
         return this.leaves(program)
       case N.GOT:
@@ -118,7 +128,18 @@ class Story {
         return this.isRefused(program, asking!, note)
     }
   }
+  private ends(program: Program): void {
+    program.isEnding = program.isBusy = true
+  }
+  /** It has called whoever it had to call. */
+  private isThrough(program: Program): void {
+    program.isBusy = false
+    for (const { asking } of this.programs)
+      if (asking?.callers?.has(program))
+        asking.callers = new Set(Array.from(asking.callers).filter((one) => one !== program))
+  }
   private asks(program: Program, request: Request, name: string): void {
+    program.isBusy = true
     program.asking = {
       request,
       isRefused: this.refusals.has(name),
@@ -128,11 +149,14 @@ class Story {
       isCalled: false,
       isAsleep: false,
       isOrphans: false,
+      callers: undefined,
     }
   }
   private leaves(program: Program): void {
+    this.isThrough(program)
     program.held = new Held(this.plan.kind)
     program.asking = undefined
+    program.isDead = false
   }
   private othersOf(one: Program): readonly Program[] {
     return this.programs.filter((program) => program !== one)
@@ -147,6 +171,7 @@ class Story {
       "somebody got a lock that excludes one that another program has",
       `program ${actor} with request ${a} at step ${step}, beside program ${this.programs.indexOf(other!)}`,
     )
+    this.isThrough(program)
     program.held = program.held.after(request)
     program.asking = undefined
     if (hasSlept) this.rules.sometimes(FileLocksMoment.WAITED)
@@ -165,6 +190,7 @@ class Story {
       "a lock was refused for no reason",
       `program ${actor} got ${b} for request ${a} at step ${step}`,
     )
+    this.isThrough(program)
     program.held = program.held.afterRefusal(request)
     program.asking = undefined
     if (b === LockErrno.DEADLK) this.rules.sometimes(FileLocksMoment.CIRCLE)
@@ -187,11 +213,13 @@ class Story {
       const isBlocked = others.some((one) => this.perhapsHeldBy(one).excludes(asking.request))
       asking.isBlocked ||= isBlocked
       asking.isInCircle ||= this.isInCircle(program)
+      asking.isOrphans ||= others.some((one) => one.isDead && one.held.excludes(asking.request))
+      asking.callers = isBlocked ? undefined : (asking.callers ?? busyOf(others))
       if (!asking.isAsleep || asking.isCalled) continue
-      // Whoever gives something up has called those who wait before it says so.
+      // Whoever gives something up, or finds this one on the list, calls it before its own call is over.
       this.rules.always(
         FileLocksProperty.WAITS,
-        isBlocked,
+        isBlocked || asking.callers!.size > 0,
         "somebody waits for a lock that it could have",
         `program ${number} at step ${step}`,
       )
@@ -212,11 +240,10 @@ class Story {
     }
     return false
   }
-  private orphans(gone: Program): void {
-    for (const { asking } of this.othersOf(gone))
-      if (asking && gone.held.excludes(asking.request)) asking.isOrphans = true
-  }
 }
+
+const busyOf = (programs: readonly Program[]): ReadonlySet<Program> =>
+  new Set(programs.filter(({ isBusy }) => isBusy))
 
 export function check(
   rules: Rules,
