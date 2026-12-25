@@ -1584,13 +1584,15 @@ export abstract class Host implements Lifecycle {
       this.giveUp(p, p.preparing!)
       return result
     }
-    p.preparing = undefined
     if (child.moved) {
+      p.preparing = undefined
       this.forgetTask(child)
       return child.pid
     }
     // It runs at once, on the stack of its parent, which computes nothing meanwhile.
     this.stopClock(p)
+    // Nothing else can fail before the child runs. Until here the end of `p` would have ended it too.
+    p.preparing = undefined
     this.started(child)
     this.startClock(p)
     return child.pid
