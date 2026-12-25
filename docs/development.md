@@ -230,6 +230,8 @@ A run that finds nothing says less there than the words "the core passes" would:
 - At a pipe nobody stops reading while somebody still writes, no program ends in the middle of a call, and all
   calls may wait. All file locks of a run are of one kind, and three programs hardly ever wait for each other
   in a circle. Each program has one thread.
+- The page can copy a long piece of a pipe from the ring itself, without the lock, and asks afterwards whether
+  it was still there. No suite has a page that reads.
 - Nobody has a program, so the part of the core that stands beside programs is not there. `rust/program.ts`
   does for a pipe and a file lock what that part does: it moves the bytes, waits, and makes a call again. It
   has no signals and no time limits, moves all bytes from one place, and gives the range of a lock from the
