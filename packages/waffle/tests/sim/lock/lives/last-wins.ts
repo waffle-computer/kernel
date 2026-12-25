@@ -15,6 +15,8 @@ export const heir: Life = { times: 20, restMs: 0, end: End.NEVER, afterMs: 0, af
 export const plan: LivesPlan = { isChecked: false, lives: [[victim], [heir]] }
 /** Then the shortest timer of the page is over. */
 export const PAGE_READY = 1.5 * MICROSECONDS
+/** Longer than anybody sleeps for the lock. */
+const LATE_MS = 60
 /** Every fourth Worker, about, goes on for long after `terminate`. */
 const SEEDS_MOST = 100
 
@@ -60,6 +62,12 @@ export class LastWins extends LockOrders<LivesPlan> {
   /** The heir goes on while the victim has the lock. */
   private *besideVictim(script: Script): Generator<Script> {
     for (const own of this.lastSteps(script)) yield script.concat([[VICTIM, own, HEIR]])
+  }
+  /** The page does nothing for a while when the victim goes on. Once it has buried that one it may wake everybody, and until then only the victim can. */
+  private *buriedLate(script: Script): Generator<Case<LivesPlan>> {
+    const [, own] = script.at(-1)!
+    for (const beside of this.besideVictim(script))
+      yield this.caseWith(beside, { pauses: [[PAGE, own, LATE_MS]] })
   }
   /** The victim is gone with the lock. The page finds that out, and the heir comes before one of its steps, until it has the lock. */
   private *afterVictim(script: Script): Generator<Case<LivesPlan>> {
@@ -108,6 +116,7 @@ export class LastWins extends LockOrders<LivesPlan> {
     const comes = this.pageComes()
     const late = this.victimGoesOn(comes).at(-1)!
     this.chooseSeed(late)
+    yield* this.buriedLate(late)
     for (const asks of this.heirAsks(comes))
       for (const script of this.victimGoesOn(asks))
         for (const one of this.besideVictim(script)) yield this.caseWith(one)
