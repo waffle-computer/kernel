@@ -233,7 +233,8 @@ A run that finds nothing says less there than the words "the core passes" would:
   sent with `kill`, held back and handled. They also take blocks and give them back, and the page clears away
   one program or gives up the system. The rest of the kernel has no suite on this core.
 - An epoll is made in TypeScript before anybody runs, and after the run TypeScript asks it what it has to tell.
-- Only the read beside an epoll never waits. Every other call at a pipe may, and each program has one thread.
+- At a pipe only the read beside an epoll never waits. A program has one thread, except that in some runs of
+  `mask-in-rust` there is a second one, which holds all signals back.
 - Nobody has a program, so the part of the core that stands beside programs is not there. `rust/program.ts`
   does for these calls what that part does: it moves the bytes, waits, makes a call again, and asks after a
   change of the mask whether a handler has to run. It has no time limits, no signal cuts another call short, it
