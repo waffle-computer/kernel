@@ -4,7 +4,7 @@
 
 __attribute__((import_module("runtime_proc"), import_name("children_cpu_time"))) int32_t raw_children_time(uint32_t nanoseconds);
 
-enum { WORK_MS = 150, SOME_MS = 100, SLACK_MS = 20 };
+enum { WORK_MS = 150, SOME_MS = 100, TICK_MS = 10, SLACK_MS = 2 * TICK_MS };
 
 static long children_ms(void) {
   uint64_t nanoseconds = UINT64_MAX;
@@ -13,9 +13,12 @@ static long children_ms(void) {
 }
 /* By its own time and not by the clock, because a process that waits for its turn uses none. */
 static long own_ms(void) {
-  struct timespec now;
-  must(clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &now), "clock_gettime");
-  return now.tv_sec * 1000 + now.tv_nsec / MS_NS;
+  static char text[TEXT];
+  unsigned long user, system;
+  read_path("/proc/self/stat", text, sizeof text);
+  const char *rest_of_line = strrchr(text, ')');
+  int found = sscanf(rest_of_line + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %lu %lu", &user, &system);
+  return found == 2 ? (long)(user + system) * TICK_MS : -1;
 }
 static void work(void) {
   static volatile unsigned sum;
