@@ -5,7 +5,8 @@
 //! until somebody has opened the other one. Whoever opens a file for a program needs both.
 use crate::calls::{Caller, begin};
 use crate::ends::drop_use;
-use crate::pipes::{self, End, bind, close_end, free_pipe};
+use crate::files::bind;
+use crate::pipes::{self, End, close_end, free_pipe};
 use crate::waits::{wait_on, wake_waiters};
 use abi::layout::{Errno, FileKind};
 use abi::{Refusal, Reply, Stop};

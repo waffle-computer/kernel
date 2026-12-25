@@ -8,6 +8,7 @@ import {
 } from "../../../kernel/core.ts"
 import { lostSince } from "../../../../store/disk/disk-hold.ts"
 import { APART } from "../../../../store/disk/flushes.ts"
+import { SEGMENT } from "../../../../store/disk/space.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { isContents, isLog, isRoot, Recorder, type Write } from "../../../store/recorder.ts"
 import { pageWithoutTime } from "./busy-page.ts"
@@ -39,6 +40,7 @@ import { fails, type Finding, findingOf, type Referee } from "./referee.ts"
 import { RefusingFile } from "./refusing-file.ts"
 import { cutPower, Told } from "./told.ts"
 import { tornMark } from "./torn-mark.ts"
+import { twoTornRecords } from "./torn-records.ts"
 import { youngFirstRecord } from "./young-volume.ts"
 
 // ---- A commit that a mount has wiped ----
@@ -177,18 +179,45 @@ function lostBeginning(): void {
 
 // ---- A first save of some megabytes, of which only the end is left ----
 
-const FIRST_PAGES = 600
 const SMALL: StoreSizes = { inodes: 64, dentries: 128, handles: 8, pages: 128 }
-const WIDE: StoreSizes = { ...SMALL, pages: 1024 }
+interface FirstSave {
+  readonly sizes: StoreSizes
+  readonly pages: number
+  readonly names: number
+  /** The browser gives the file no more than that. */
+  readonly segments: number
+}
+/** A new file is so much longer than most first saves need that its last segments stay empty. */
+const WITH_ROOM: FirstSave = {
+  sizes: { ...SMALL, pages: 1024 },
+  pages: 600,
+  names: 0,
+  segments: Infinity,
+}
+/** The log of this one goes on to the end of the file. */
+const TO_THE_END: FirstSave = {
+  sizes: { ...SMALL, inodes: 12_000, dentries: 24_000 },
+  pages: 100,
+  names: 4_700,
+  segments: 5,
+}
 /**
  * The first power cut takes both root records and all but one write, or all but the last page of one. From then on every mount
  * has to tell the page of it.
  */
 function bigFirstSave(): void {
+  lostFirstSave(WITH_ROOM)
+  const file = lostFirstSave(TO_THE_END)
+  if (!file.steps.flat().some((write) => write.at >= file.getSize() - SEGMENT))
+    throw new Error("the last segment is empty")
+}
+function lostFirstSave({ sizes, pages, names, segments }: FirstSave): Recorder {
   const whole = new Recorder()
-  const { store } = tabOn(whole, WIDE)
-  if (!new Told().put(store, "/first", 1, FIRST_PAGES) || store.sync() !== 0)
-    throw new Error("the first save fails")
+  whole.limit = segments * SEGMENT
+  const { store } = tabOn(whole, sizes)
+  const isWritten = new Told().put(store, "/first", 1, pages)
+  make(store, longNames(names))
+  if (!isWritten || store.sync() !== 0) throw new Error("the first save fails")
   if (isTold(tabOn(whole.after(() => false))))
     fails(FixedCheck.TOLD, "the page hears of a loss, and nothing was there")
   for (const write of whole.steps.flat().filter((one) => !isRoot(one)))
@@ -199,6 +228,7 @@ function bigFirstSave(): void {
       left.flush()
       goOnWithout(new Recorder(left), only.at)
     }
+  return whole
 }
 const lastPageOf = ({ at, bytes }: Write): Write => ({
   at: at + bytes.length - PAGE,
@@ -351,6 +381,7 @@ const SEARCHES: Readonly<Record<FixedSearch, FixedHistory>> = {
   },
   [FixedSearch.YOUNG_FIRST_RECORD]: { checks: [FixedCheck.SAVED], run: youngFirstRecord },
   [FixedSearch.TORN_MARK]: { checks: [FixedCheck.SAVED], run: tornMark },
+  [FixedSearch.TWO_TORN_RECORDS]: { checks: [FixedCheck.SAVED], run: twoTornRecords },
   [FixedSearch.CHANGE_DURING_SYNC]: {
     checks: [FixedCheck.SAVED, FixedCheck.ROOM],
     run: changeDuringSync,

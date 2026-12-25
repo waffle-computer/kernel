@@ -25,6 +25,7 @@ import {
 } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
 import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
+import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { AREA, ROOM } from "../../../kernel/core/area.ts"
 import {
   CORE_FILE,
@@ -66,9 +67,12 @@ import {
   hearOf,
   runCases,
 } from "./findings.ts"
-import { makeFarApart } from "./programs.ts"
+import { Program } from "./program.ts"
+import { makeFarApart, moved, socketPair } from "./programs.ts"
 import { childOf, secondThread } from "./relatives.ts"
+import "./sockets.ts"
 import { chooseCore } from "./version.ts"
+import { raw } from "./with-terminals.ts"
 
 const { Fifo, FIFO_BASE } = ModuleRows
 /** What an import returns when its answer comes later. */
@@ -100,6 +104,8 @@ const NO_FILE = 77
 /** As in `crates/kernel/bridge/src/waits.rs`. */
 const MOST_LOADS = 32
 const PIPE_BYTES = 65536
+/** So much a terminal keeps that nobody has seen yet. */
+const SCREEN_BYTES = 32_768
 /** What one step of a read brings. */
 const STEP = AREA.STAGE_BYTES
 const PAGE = 4096
@@ -384,6 +390,24 @@ function two(lanes = new Lanes()): {
   }
   return { lanes, first, second, reads, writes, disturb }
 }
+/** The same two with a terminal. The first one has it, and the second one types and looks. A read waits for so many bytes. */
+function atTerminal(least: number): ReturnType<typeof two> & {
+  readonly master: number
+  readonly slave: number
+} {
+  const both = two()
+  const program = new Program(both.lanes.h)
+  const [master, slave] = program.terminal(PtyFlag.NOCTTY)
+  program.ioctl(slave, Ioctl.TCSETS, raw(least, 0))
+  // The second one began before there was a terminal, so this one takes its place.
+  const second = both.lanes.child()
+  return { ...both, second, master, slave }
+}
+/** What a call on a terminal has left in the row of its program. */
+const leftOf = (lanes: Lanes, { seat }: Behind): string =>
+  [P.TtyCall, P.TtyUntil, P.Uses]
+    .map((field) => lanes.h.world.kernel.proc(seat.proc.slot, field))
+    .join()
 /** `/open/long`, whose read takes several steps. */
 function longFile({ h }: Lanes): Uint8Array {
   const all = counted(5 * PAGE)
@@ -631,6 +655,88 @@ const cases: Cases = {
     f.equal("its count", first.out, PAGE)
     f.equal("the last read", await lanes.through(third.read(reads, PIPE_BYTES)), 0)
     f.isTrue("the bytes", isSame(third.bytes.slice(BUFFER, BUFFER + third.out), counted(PAGE)))
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
+    f.isWhole(lanes.h)
+  },
+  async "a read that waits for more keys keeps those that it has"(f) {
+    const { lanes, first, second, master, slave, disturb } = atTerminal(5)
+    f.equal("type", await lanes.through(second.write(master, counted(2))), 0)
+    const reading = first.read(slave, 100)
+    f.isTrue("it waits", typeof reading !== "number")
+    disturb()
+    f.equal("type again", await lanes.through(second.write(master, counted(4).subarray(2))), 0)
+    await lanes.settle()
+    f.equal("type the last", await lanes.through(second.write(master, counted(5).subarray(4))), 0)
+    f.equal("read", await lanes.through(reading), 0)
+    f.equal("its count", first.out, 5)
+    f.isTrue("its bytes", isSame(first.bytes.slice(BUFFER, BUFFER + 5), counted(5)))
+    f.equal("what the call leaves", leftOf(lanes, first), "0,0,0")
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
+    f.isWhole(lanes.h)
+  },
+  async "a handler ends a read that waits for more keys with those that it has"(f) {
+    const { lanes, first, second, master, slave } = atTerminal(5)
+    first.handle(Signal.HUP, () => {})
+    f.equal("type", await lanes.through(second.write(master, counted(2))), 0)
+    const reading = first.read(slave, 100)
+    await lanes.settle()
+    void second.kill(first.pid, Signal.HUP)
+    f.equal("read", await lanes.through(reading), 0)
+    f.equal("its count", first.out, 2)
+    f.isTrue("its bytes", isSame(first.bytes.slice(BUFFER, BUFFER + 2), counted(2)))
+    f.equal("what the call leaves", leftOf(lanes, first), "0,0,0")
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
+    f.isWhole(lanes.h)
+  },
+  async "a short write that finds too little room in a terminal prints everything once"(f) {
+    const { lanes, first, second, master, slave, disturb } = atTerminal(1)
+    const before = SCREEN_BYTES - 100
+    f.equal("fill", await lanes.through(first.write(slave, new Uint8Array(before))), 0)
+    const writing = first.write(slave, counted(PAGE))
+    f.isTrue("it waits", typeof writing !== "number")
+    disturb()
+    const seen: number[] = []
+    while (seen.length < before + PAGE) {
+      f.equal("look", await lanes.through(second.read(master, PAGE)), 0)
+      seen.push(...second.bytes.subarray(BUFFER, BUFFER + second.out))
+    }
+    f.equal("write", await lanes.through(writing), 0)
+    f.equal("its count", first.out, PAGE)
+    f.equal("bytes on the screen", seen.length, before + PAGE)
+    f.isTrue("what it has printed", isSame(Uint8Array.from(seen.slice(before)), counted(PAGE)))
+    f.equal("what the call leaves", leftOf(lanes, first), "0,0,0")
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
+    f.isWhole(lanes.h)
+  },
+  async "a read and a write of a connection wait and move everything once"(f) {
+    const lanes = new Lanes()
+    f.equal("socketpair", socketPair(lanes.h), 0)
+    const one = moved(lanes.h)
+    const other = one + 1
+    const [first, second] = [lanes.program(), lanes.child()]
+    const reading = first.read(one, 100)
+    f.isTrue("the read waits", typeof reading !== "number")
+    f.equal("write", await lanes.through(second.write(other, counted(30))), 0)
+    f.equal("read", await lanes.through(reading), 0)
+    f.equal("its count", first.out, 30)
+    f.isTrue("its bytes", isSame(first.bytes.slice(BUFFER, BUFFER + 30), counted(30)))
+
+    let written = 0
+    let writing: number | Promise<number> = 0
+    while (typeof writing === "number") {
+      f.equal(`the write behind ${written} bytes`, writing, 0)
+      writing = first.write(one, counted(PAGE))
+      written += PAGE
+    }
+    const seen: number[] = []
+    while (seen.length < written) {
+      f.equal("read", await lanes.through(second.read(other, 1000)), 0)
+      seen.push(...second.bytes.subarray(BUFFER, BUFFER + second.out))
+    }
+    f.equal("the last write", await lanes.through(writing), 0)
+    f.equal("its count", first.out, PAGE)
+    f.equal("bytes that came", seen.length, written)
+    f.isTrue("they are in order", isSame(Uint8Array.from(seen.slice(-PAGE)), counted(PAGE)))
     f.equal("calls in TypeScript", lanes.missed.join(), "")
     f.isWhole(lanes.h)
   },

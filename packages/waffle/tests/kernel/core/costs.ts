@@ -17,6 +17,7 @@ import {
 import { RustCore } from "../../../kernel/core/core.ts"
 import { type BytesOf, loadCore, wordsOf } from "../../../kernel/core/load.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
+import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { makePlace } from "../../../kernel/worker/program.ts"
 import {
   CombinedCalls,
@@ -35,6 +36,8 @@ import { AT_CWD, idle, newTask, USERS, WORKER } from "../world.ts"
 import { Command, Flock } from "./added.ts"
 import { buildOf, Core } from "./builds.ts"
 import { callerOf, type Made, type Turns } from "./caller.ts"
+import "./with-terminals.ts"
+import { type Name as SocketName, socketCosts, WANTED as FOR_SOCKETS } from "./costs-sockets.ts"
 import { Rounds } from "./rounds.ts"
 // For `sigtimedwait` in TypeScript.
 import "./timers.ts"
@@ -74,10 +77,14 @@ const WANTED = [
   [PROC, "pipe2"],
   [PROC, "waitid"],
   [PROC, "clock_nanosleep"],
+  [PROC, "tty_openpt"],
+  [PROC, "tty_open_peer"],
+  [PROC, "tty_ioctl"],
   // A program that can have threads lets go of its files when a call is over.
   ["wasi", "thread-spawn"],
 ] as const
-type Name = (typeof WANTED)[number][1]
+const ALL_WANTED = [...WANTED, ...FOR_SOCKETS]
+type Name = (typeof WANTED)[number][1] | SocketName
 
 const KIB = 1024
 const FILE_BYTES = 256 * KIB
@@ -102,14 +109,14 @@ const sharedMemory = (): WebAssembly.Memory =>
   new WebAssembly.Memory({ initial: PROGRAM_PAGES, maximum: PROGRAM_PAGES, shared: true })
 const [FIRST_PLACE, ALIGNED] = [1024, 64]
 /** A program of a process. What its calls need in its memory gets a place there. */
-class Program {
+export class Program {
   private next = FIRST_PLACE
   private readonly place
   readonly memory: WebAssembly.Memory
   constructor(calls: CombinedCalls, task: Task, onPark: () => void, shared?: WebAssembly.Memory) {
     this.place = makePlace(
       {
-        wanted: WANTED.map(([module, name]) => ({ module, name })),
+        wanted: ALL_WANTED.map(([module, name]) => ({ module, name })),
         outside: { initial: PROGRAM_PAGES, maximum: PROGRAM_PAGES },
       },
       calls,
@@ -144,7 +151,7 @@ class Program {
     return list
   }
   call(name: Name, ...args: Made["args"]): Made {
-    const [module] = WANTED.find(([, its]) => its === name)!
+    const [module] = ALL_WANTED.find(([, its]) => its === name)!
     return { call: this.place.imports[module]![name]!, args }
   }
   /** Wakes one thread that waits for a word, as `memory.atomic.notify` does. */
@@ -184,6 +191,7 @@ function costsOf(calls: CombinedCalls): readonly Costs[] {
   // Before a file is open, because one that a child has too is read in another way.
   const [first, second] = childWithThreads(calls, task)
   const threaded = new Program(calls, first, () => {})
+  const terminal = terminalOf(new Program(calls, childOf(calls, task), () => {}))
   let wake = (): void => {}
   const program = new Program(calls, task, () => wake())
   const waker = new Program(calls, task, () => {})
@@ -345,6 +353,7 @@ function costsOf(calls: CombinedCalls): readonly Costs[] {
     "pipe, 4 KiB from an odd place": throughOwnPipe(program, 4 * KIB, 1),
     "pipe, 8 KiB there and back": throughOwnPipe(program, 8 * KIB),
     "pipe, 8 KiB with two threads": throughOwnPipe(threaded, 8 * KIB),
+    ...socketCosts(program),
     // Without what an engine needs to put a program aside.
     "pipe, a read that waits and is woken": { calls: [moved("fd_read", from, 1)] },
     "sleep for no time": {
@@ -362,7 +371,8 @@ function costsOf(calls: CombinedCalls): readonly Costs[] {
   }
   return [
     { memory: program.memory, costs },
-    { memory: signals.memory, costs: signals.costs },
+    signals,
+    terminal,
     wordsOfThreads(calls, first, second),
   ]
 }
@@ -395,6 +405,38 @@ function signalsOf(program: Program): Costs {
     "signals put off and let in": {
       calls: [signal(0, SignalMode.CRITICAL_ENTER), signal(0, SignalMode.CRITICAL_EXIT)],
     },
+  }
+  return { memory: program.memory, costs }
+}
+/** A terminal that one program has both sides of. */
+function terminalOf(program: Program): Costs {
+  const [out, settings] = [program.room(4), program.room(TERMIOS_BYTES)]
+  program.once(program.call("tty_openpt", 0, out))
+  const master = program.word(out)
+  program.once(
+    program.call("tty_ioctl", master, Ioctl.TIOCSPTLCK, settings),
+    program.call("tty_open_peer", master, PtyFlag.NOCTTY, out),
+  )
+  const slave = program.word(out)
+  const writes = (fd: number, text: string): Made => {
+    const list = program.piece(text.length)
+    const [to, bytes] = [program.word(list), new TextEncoder().encode(text)]
+    new Uint8Array(program.memory.buffer).set(bytes, to)
+    return program.call("fd_write", fd, list, 1, out)
+  }
+  const reads = (fd: number, bytes: number): Made =>
+    program.call("fd_read", fd, program.piece(bytes), 1, out)
+  /** Each line takes one byte more on its way. */
+  const printed = (lines: number): Turns => ({
+    calls: [writes(slave, LINE.repeat(lines)), reads(master, (LINE.length + 1) * lines)],
+  })
+  const costs: Record<string, Turns> = {
+    "terminal, a line printed and seen": printed(1),
+    "terminal, 200 lines at once printed and seen": printed(200),
+    "terminal, a line typed, seen and read": {
+      calls: [writes(master, "echo\r"), reads(master, LINE.length), reads(slave, LINE.length)],
+    },
+    "terminal, its settings": { calls: [program.call("tty_ioctl", slave, Ioctl.TCGETS, settings)] },
   }
   return { memory: program.memory, costs }
 }
@@ -431,7 +473,8 @@ function threadAndEnd(kernel: Kernel, home: number): () => number {
   }
 }
 const BLOCK = 0
-const SIGINFO_BYTES = 24
+const LINE = `${"a".repeat(79)}\n`
+const [SIGINFO_BYTES, TERMIOS_BYTES] = [24, 60]
 /** As a wait of a program says it. */
 const FOR_EVER = -1n
 /** Its own pipe, which begins where `before` bytes have left it. A program with threads keeps its open file over a call of several steps. */

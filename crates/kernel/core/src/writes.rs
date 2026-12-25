@@ -12,9 +12,11 @@ use crate::pages::{
     Extent, Halt, LARGEST, Spared, cut_pages, free_page, page_index, page_offset, page_to_write,
     pages_of, place_of,
 };
-use crate::pipes;
+use crate::pipes::{self, End};
 use crate::rights::expect_open;
+use crate::sockets;
 use crate::stat::Head64;
+use crate::terminals;
 use abi::layout::{Device, Errno, FileKind, FileType, may, open_flag, store, told};
 use abi::{Answer, Numbered, Refusal, Reply, Stop, TO_SAVE};
 use core::arch::wasm32::v128;
@@ -34,7 +36,39 @@ use ground::tables::store::{Handle, PAGE_BYTES, Place, head};
 #[unsafe(no_mangle)]
 pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    write_from_stage(&mut outside, me, fd, Spot(place), bytes, Step(how)).into()
+    let (step, spot) = (Step(how), Spot(place));
+    let file = match opened(me, fd, step) {
+        Ok(file) => file,
+        Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
+    };
+    // Not a `match`: of many arms the compiler takes each for a rare one, and leaves the change of a file out of this function.
+    let kind = file.row().kind().get();
+    if kind == Some(FileKind::Regular) || kind == Some(FileKind::Device) {
+        return write_stored(&mut outside, me, file, fd, spot, bytes, step).into();
+    }
+    if !spot.is_position() {
+        return Err::<u32, Refusal>(place_refused(file.row())).into();
+    }
+    if kind == Some(FileKind::Tty) || kind == Some(FileKind::Master) {
+        return terminals::write(caller, fd, bytes, step);
+    }
+    if kind == Some(FileKind::Socket) {
+        return sockets::write(&mut outside, caller, fd, bytes, step)
+            .unpack()
+            .into();
+    }
+    pipes::write(&mut outside, me, fd, bytes.min(STAGE_BYTES), step).into()
+}
+/// `pwrite` on something without places.
+fn place_refused(row: &File) -> Refusal {
+    match Behind::of(row.kind().get()) {
+        Behind::Pipe(End::Write) | Behind::Terminal | Behind::Tty | Behind::Master
+            if row.flags().get().may_write() =>
+        {
+            Errno::ESPIPE.into()
+        }
+        _ => Refusal::NotHere,
+    }
 }
 /// Where a write goes. It stays one number until somebody needs to know: with an `Option` from the start, the compiler makes two
 /// copies of all that follows, and what the change under the lock needs goes over a stack.
@@ -57,26 +91,23 @@ impl Spot {
     }
 }
 #[inline(always)]
-fn write_from_stage(
+fn write_stored(
     outside: &mut Outside,
     me: Caller,
+    file: FileId,
     fd: i32,
     spot: Spot,
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    let row = opened(me, fd, step)?.row();
-    let is_whole = !step.is_later() && bytes <= STAGE_BYTES;
-    match row.kind().get() {
-        Some(FileKind::Regular) if is_whole => write_file(outside, me, fd, spot, bytes, step),
-        Some(FileKind::Device) if is_whole => Ok(write_device(row, bytes)?),
-        Some(FileKind::Regular | FileKind::Device) => Err(Refusal::NotHere.into()),
-        _ if spot.is_position() => pipes::write(outside, me, fd, bytes.min(STAGE_BYTES), step),
-        Some(FileKind::PipeWrite | FileKind::Terminal) if row.flags().get().may_write() => {
-            Err(Errno::ESPIPE.into())
-        }
-        _ => Err(Refusal::NotHere.into()),
+    let row = file.row();
+    if step.is_later() || bytes > STAGE_BYTES {
+        return Err(Refusal::NotHere.into());
     }
+    if row.kind().is(FileKind::Device) {
+        return Ok(write_device(row, bytes)?);
+    }
+    write_file(outside, me, fd, spot, bytes, step)
 }
 /// Bytes for a device are gone.
 #[inline(always)]
@@ -363,8 +394,16 @@ fn can_resize(row: &File) -> Result<(), Refusal> {
     match Behind::of(kind.get()) {
         Behind::Store if kind.is(FileKind::Regular) && row.flags().get().may_write() => Ok(()),
         Behind::Store if !kind.is(FileKind::Computed) => Err(Errno::EINVAL.into()),
-        Behind::Pipe(_) | Behind::Fifo | Behind::Terminal => Err(Errno::EINVAL.into()),
-        Behind::Store | Behind::Elsewhere => Err(Refusal::NotHere),
+        Behind::Pipe(_) | Behind::Fifo | Behind::Terminal | Behind::Tty | Behind::Master => {
+            Err(Errno::EINVAL.into())
+        }
+        Behind::Store
+        | Behind::Event
+        | Behind::Timer
+        | Behind::Signals
+        | Behind::Epoll
+        | Behind::Socket
+        | Behind::Elsewhere => Err(Refusal::NotHere),
     }
 }
 /// `truncate`. The answer is 1 when it takes several steps. Then it has changed nothing yet, because the path could lead to another

@@ -231,19 +231,20 @@ export function makeGuestImports(
     call: WebAssembly.ImportValue,
     seldom?: SeldomWaits,
   ): WebAssembly.ImportValue => placement.plain(seat, call, signature, seldom)
-  /** `open` may wait long for a file's contents, so a handler without `SA_RESTART` ends it. */
-  const toOpen: SeldomWaits = { restart: Restart.SYS, interrupted: never }
   const added = Object.assign(
     {},
     ...modules.imports.map((make) => make(seat, raw, calls)),
   ) as Readonly<Record<string, AddedImport>>
-  /** An `open` that waits for another program does so in a second import, so all others cost a plain call. */
+  /**
+   * An `open` that waits for another program does so in a second import, so all others cost a plain call. That wait ends for
+   * every handler without `SA_RESTART`, and the one for the page only for signals that ask the program to end.
+   */
   function opening(
     signature: string,
     open: (...args: number[]) => number,
   ): WebAssembly.ImportValue {
     const second = added[FINISH_OPEN]
-    if (!second) return plain(signature, open, toOpen)
+    if (!second) return plain(signature, open, GOES_ON)
     const first = (
       a: number,
       b: number,
@@ -261,7 +262,7 @@ export function makeGuestImports(
       calls.halfOpen = 0
       return SLOW
     }
-    const begin = plain(signature, first, toOpen)
+    const begin = plain(signature, first, GOES_ON)
     return follow(signature, begin, bound(seat, second, placement), seat.broken)
   }
   const FILE_MODE = 0o600

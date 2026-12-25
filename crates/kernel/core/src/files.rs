@@ -20,7 +20,7 @@ use ground::edit::{Edit, edit_hot};
 use ground::free::{Free, Fresh};
 use ground::host;
 use ground::ids::{Fd, FileId, HandleId, InodeId, Owner};
-use ground::lock::{self, Outside, Quiet};
+use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::{Led, Side};
 use ground::tables::files::{Descriptor, File, FileFlags};
 use ground::tables::global;
@@ -62,6 +62,15 @@ impl Wanted {
     #[inline(always)]
     fn has(self, flag: i32) -> bool {
         self.flags & flag != 0
+    }
+    #[inline(always)]
+    pub fn closes_with_exec(self) -> bool {
+        self.has(open::CLOEXEC)
+    }
+    /// A terminal may become the one of the caller's session.
+    #[inline(always)]
+    pub fn takes_terminal(self) -> bool {
+        !self.has(open::NOCTTY)
     }
     #[inline(always)]
     fn reads(self) -> bool {
@@ -215,6 +224,7 @@ impl Opening {
                         kind: FileType::File,
                         who: question.who,
                         permissions,
+                        aux: 0,
                         ms,
                     },
                 )
@@ -318,16 +328,45 @@ fn may_open(who: Who, row: &Inode, wanted: Wanted) -> Result<(), Refusal> {
     if !only_name && !who.may(row, mode, wanted.permission()) {
         return Err(Errno::EACCES.into());
     }
+    // Whoever wants to talk to a socket connects to it.
+    if kind == Some(FileType::Socket) && !only_name {
+        return Err(Errno::ENXIO.into());
+    }
     let is_plain = match kind {
         Some(FileType::Dir) => true,
         Some(FileType::Char) => is_plain_device(row.aux().get()),
         // One whose bytes are in the system image, or still with the page, says so here.
         Some(FileType::File) => row.aux().is(0),
         Some(FileType::Fifo) => !wanted.is_for_call,
-        Some(FileType::Link | FileType::Unknown) | None => false,
+        Some(FileType::Link | FileType::Socket | FileType::Unknown) | None => false,
     };
     if is_plain {
         Ok(())
+    } else {
+        Err(Refusal::NotHere)
+    }
+}
+/// The number of the device that a path leads to, for one that is more than its number. `NotHere` for every other file.
+#[inline(always)]
+pub fn device_of(edit: Edit, question: Question, wanted: Wanted) -> Result<i32, Refusal> {
+    let wanted = wanted.sane()?;
+    let target = if wanted.has(flag::CREAT) {
+        find_or_plan(edit, question, wanted)?
+    } else {
+        Target::There(find(edit.quiet(), question)?)
+    };
+    let Target::There(inode) = target else {
+        return Err(Refusal::NotHere);
+    };
+    let row = inode.row();
+    match may_open(question.who, row, wanted) {
+        Err(Refusal::NotHere) => {}
+        Err(refusal) => return Err(refusal),
+        Ok(()) => return Err(Refusal::NotHere),
+    }
+    let is_device = row.mode().get().is(FileType::Char) && !wanted.has(flag::PATH);
+    if is_device {
+        Ok(row.aux().get())
     } else {
         Err(Refusal::NotHere)
     }
@@ -346,9 +385,10 @@ fn kind_of(kind: Option<FileType>) -> FileKind {
         Some(FileType::Dir) => FileKind::Directory,
         Some(FileType::Char) => FileKind::Device,
         // `may_open` lets no other through, but for `O_PATH`, which needs only the name, and a FIFO, which `attach` makes one.
-        Some(FileType::File | FileType::Link | FileType::Fifo | FileType::Unknown) | None => {
-            FileKind::Regular
-        }
+        Some(
+            FileType::File | FileType::Link | FileType::Fifo | FileType::Socket | FileType::Unknown,
+        )
+        | None => FileKind::Regular,
     }
 }
 
@@ -456,6 +496,43 @@ pub fn free_descriptor(_: Quiet, me: Caller, from: u32) -> Option<Fd> {
     (from..fd_limit(me))
         .map(Fd::at)
         .find(|&fd| me.place(fd).is(None))
+}
+
+/// An open file on a pipe or a socket, which belongs to whoever makes it. Nobody has it yet. `open_on` puts in what it is open on.
+#[inline(always)]
+pub fn new_file(
+    me: Locked,
+    caller: Caller,
+    kind: FileKind,
+    flags: FileFlags,
+    open_on: impl FnOnce(Fresh<FileId>),
+) -> Result<FileId, Errno> {
+    let new = free_file(me.quiet(), caller).ok_or(Errno::ENFILE)?;
+    let file = new.id();
+    me.fill(new.field(File::refs), 0);
+    me.fill(new.field(File::flags), flags);
+    open_on(new);
+    me.fill(new.field(File::uid), caller.process.uid().get());
+    me.fill(new.field(File::gid), caller.process.gid().get());
+    me.fill(new.field(File::mark), 0);
+    me.set(file.row().kind(), kind);
+    me.fill(global::file_hint(), file.next());
+    Ok(file)
+}
+/// The first free descriptor gets this open file.
+#[inline(always)]
+pub fn bind(me: Locked, caller: Caller, file: FileId, closes_with_exec: bool) -> Result<Fd, Errno> {
+    let fd = free_descriptor(me.quiet(), caller, 0).ok_or(Errno::EMFILE)?;
+    let high = caller.process.fd_high();
+    if fd.index() >= high.get() {
+        me.set(high, fd.index() + 1);
+    }
+    me.set(
+        caller.place(fd),
+        Some(Descriptor::new(file, closes_with_exec)),
+    );
+    me.add(file.row().refs(), 1);
+    Ok(fd)
 }
 
 /// `exact` puts the copy at `target`, and otherwise that is where the search for a free descriptor begins.
