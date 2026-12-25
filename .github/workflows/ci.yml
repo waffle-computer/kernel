@@ -1052,13 +1052,15 @@ jobs:
   browser-parallel:
     name: Browser (${{ matrix.name }})
     needs: artifacts
-    # One browser per runner: together they reached the time limit of the kernel's tests on a slow one.
+    # One browser per runner: together they reached the time limit of the kernel's tests on a slow one. For the same reason WebKit
+    # and Bun have two runners. One half of the kernel's tests is here, the other is in `browser-webkit` with all else in WebKit.
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { engine: chromium, name: Chromium }
-          - { engine: firefox, name: Firefox }
+          - { engine: chromium, name: Chromium, kernel: chromium new --side-by-side 3 }
+          - { engine: firefox, name: Firefox, kernel: firefox new --side-by-side 3 }
+          - { engine: webkit, name: WebKit and Bun, kernel: "webkit,bun new --side-by-side 2 --share 2/2" }
     # Playwright 1.65.2 browsers are proven on Ubuntu 24.04; move the pin deliberately with a green run.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -1118,10 +1120,10 @@ jobs:
         working-directory: packages/waffle
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
-        run: bun tests/kernel/run.ts change ${{ matrix.engine }} new --side-by-side 3 --known-seconds 5
+        run: bun tests/kernel/run.ts change ${{ matrix.kernel }} --known-seconds 5
       - name: Run the browser matrix in one browser
         id: browser-tests
-        if: needs.artifacts.outputs.browser == 'true'
+        if: needs.artifacts.outputs.browser == 'true' && matrix.engine != 'webkit'
         shell: bash
         run: bun run test:browser --engine ${{ matrix.engine }} 2>&1 | tee "$RUNNER_TEMP/waffle-browser-parallel-protocol.log"
         env:
@@ -1145,7 +1147,7 @@ jobs:
           bun packages/waffle/scripts/test-installed.ts \
             bun scripts/test-browser.ts --engine chromium --filter audio-browser
       - name: Retain browser parallel failure protocol
-        if: failure() && needs.artifacts.outputs.browser == 'true'
+        if: failure() && needs.artifacts.outputs.browser == 'true' && matrix.engine != 'webkit'
         uses: actions/upload-artifact@v4
         with:
           name: browser-protocol-${{ matrix.engine }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1163,9 +1165,8 @@ jobs:
     needs: artifacts
     # Playwright 1.65.2 browsers are proven on Ubuntu 24.04; move the pin deliberately with a green run.
     runs-on: ubuntu-24.04
-    # Runner-pool cost guard; storage has case/phase hang guards. Most full runs take 31 to 42
-    # minutes, but on a slow runner the same steps take up to 1.4 times as long and passed 45.
-    timeout-minutes: 60
+    # Runner-pool cost guard; storage has case/phase hang guards. A slow runner takes up to 1.4 times as long as others.
+    timeout-minutes: 45
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.libc_or_browser == 'true'
     steps:
       - uses: actions/checkout@v4
@@ -1354,13 +1355,13 @@ jobs:
           bun run test:wayland-sdk
       # The kernel's programs, threads, terminals, sockets and file store. Linux says what is right.
       # Its scratch stays in /tmp: a browser's own folders below the runner's temp get too long a path.
-      - name: Test the kernel in WebKit and Bun
+      - name: Test one half of the kernel in WebKit and Bun
         if: needs.artifacts.outputs.browser == 'true'
         working-directory: packages/waffle
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
         # Two parts keep all four processors busy here. A third only makes each of them slower.
-        run: bun tests/kernel/run.ts change webkit,bun new --side-by-side 2 --known-seconds 5
+        run: bun tests/kernel/run.ts change webkit,bun new --side-by-side 2 --share 1/2 --known-seconds 5
       - uses: ./.github/actions/ubuntu-main-archive
         if: needs.artifacts.outputs.browser == 'true'
       # They also run on Linux, in a system of their own that an ordinary user makes. Ubuntu forbids that by default.

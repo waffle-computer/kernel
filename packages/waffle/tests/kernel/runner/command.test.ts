@@ -1,0 +1,51 @@
+/** Which parts of suites a command runs. */
+import { expect, test } from "bun:test"
+import { type Job, readCommand } from "./command.ts"
+import { Engine, Kernel } from "./names.ts"
+import { SECONDS_IN_CI, loadOf } from "./suite-seconds.ts"
+
+const jobsOf = (...args: readonly string[]): readonly Job[] => readCommand(args).jobs
+const nameOf = ({ suite, engine, kernel, part }: Job): string =>
+  [suite, engine, kernel, part].join(" ")
+const secondsOf = (jobs: readonly Job[]): number =>
+  Array.from(new Set(jobs.map(({ suite, engine }) => loadOf(suite, engine))))
+    .map((load) => SECONDS_IN_CI[load] ?? 0)
+    .reduce((sum, one) => sum + one, 0)
+
+test("each part of each suite is in one share", () => {
+  for (const [suites, engines] of [
+    ["change", "webkit,bun"],
+    ["change", "chromium"],
+    ["all", "browsers"],
+    ["threads,terminals,late", "firefox"],
+  ] as const)
+    for (const count of [1, 2, 3]) {
+      const shares = Array.from({ length: count }, (_, at) =>
+        jobsOf(suites, engines, "--share", `${at + 1}/${count}`),
+      )
+      const name = `${suites} ${engines} ${count}`
+      expect(shares.flat().map(nameOf).toSorted(), name).toEqual(
+        jobsOf(suites, engines).map(nameOf).toSorted(),
+      )
+      for (const share of shares) expect(share, name).not.toEqual([])
+    }
+})
+
+test("the two halves of what CI runs in WebKit and Bun take about as long", () => {
+  const [one, other] = ["1/2", "2/2"].map((share) =>
+    secondsOf(jobsOf("change", "webkit,bun", "--share", share)),
+  ) as [number, number]
+  expect(one).toBeGreaterThan(1000)
+  expect(Math.abs(one - other) / (one + other)).toBeLessThan(0.05)
+})
+
+test("each time is that of a suite which runs there", () => {
+  const runs = jobsOf("all", Object.values(Engine).join(","), Kernel.New)
+  const loads = new Set(runs.map(({ suite, engine }) => loadOf(suite, engine)))
+  expect(Object.keys(SECONDS_IN_CI).filter((load) => !loads.has(load))).toEqual([])
+})
+
+test("a share that there can't be is refused", () => {
+  for (const share of ["0/2", "3/2", "1", "1/0", "half", "1/2/3", ""])
+    expect(() => jobsOf("change", "bun", "--share", share), share).toThrow("not a share")
+})
