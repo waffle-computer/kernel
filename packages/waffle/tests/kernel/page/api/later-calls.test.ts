@@ -1,10 +1,14 @@
 /** The code of the page's calls about files and programs comes later than what a first prompt needs. */
 import { afterEach, expect, mock, test } from "bun:test"
 import { installPrograms } from "../../../../kernel/page/api/catalog.ts"
-import type { LaterCode } from "../../../../kernel/page/api/later.ts"
+import type { Download, LaterCode } from "../../../../kernel/page/api/later.ts"
 import * as code from "../../../../kernel/page/api/later/code.ts"
 import type { Page } from "../../../../kernel/page/api/page.ts"
-import type { ProgramLoadState, ProgramPackage } from "../../../../kernel/page/types/programs.ts"
+import {
+  type ProgramLoadState,
+  type ProgramPackage,
+  ProgramRollbackError,
+} from "../../../../kernel/page/types/programs.ts"
 import { Errno } from "../../../../vfs/errno.ts"
 import { exited, newStat, NONE, ROOT_INO } from "../../core.ts"
 import { failureOf, one, until } from "./catalog/world.ts"
@@ -192,6 +196,67 @@ test("an installation whose code can't be loaded leaves its paths free, and the 
   expect(await failureOf(installPrograms(catalog, [one("tool")]))).toMatchObject(NOT_LOADED)
   expect(catalog.programs.path).toEqual([])
   expect((await installPrograms(catalog, [one("tool")])).executables).toEqual(["/bin/tool"])
+})
+/** A package that says how often it was told to release what it has. */
+function releasing(work = async (): Promise<void> => {}) {
+  const dispose = mock(work)
+  return { dispose, pkg: { ...one("tool"), dispose } satisfies ProgramPackage }
+}
+const never: Download = () => new Promise(() => {})
+test.each([
+  ["comes later", never],
+  ["is there", atOnce],
+])(
+  "an installation that is cancelled right after its call releases its package, when the code %s",
+  async (_, download) => {
+    const { page, files, catalog } = begin(download)
+    await page.started
+    if (download === atOnce) await files.stat("/")
+    const { pkg, dispose } = releasing()
+    const stop = new AbortController()
+    const installing = failureOf(installPrograms(catalog, [pkg], { signal: stop.signal }))
+    stop.abort()
+    expect(await installing).toMatchObject({ message: "Program installation was cancelled" })
+    expect(dispose).toHaveBeenCalledTimes(1)
+    expect(catalog.programs.path).toEqual([])
+  },
+)
+test("an installation whose code can't be loaded releases all its packages, and says what went wrong there", async () => {
+  const { catalog } = begin(failOnce(mock(atOnce)))
+  const broken = new Error("its files are still open")
+  const first = releasing(() => Promise.reject(broken))
+  const second = releasing()
+  const packages = [first.pkg, { ...second.pkg, programs: one("other").programs }]
+  const failure = await failureOf(installPrograms(catalog, packages))
+  expect(failure).toBeInstanceOf(ProgramRollbackError)
+  expect((failure as ProgramRollbackError).errors).toMatchObject([NOT_LOADED, broken])
+  expect(second.dispose).toHaveBeenCalledTimes(1)
+  expect(catalog.programs.path).toEqual([])
+})
+test("the end waits until a package is released whose installation still waited for its code", async () => {
+  const { catalog, end } = begin(never)
+  let isOver = false
+  const { pkg } = releasing(async () => {
+    await settled()
+    isOver = true
+  })
+  const installing = failureOf(installPrograms(catalog, [pkg]))
+  await end()
+  expect(isOver).toBe(true)
+  expect(String(await installing)).toContain("disposed")
+})
+test("a program can't be registered any more once the runtime ends", async () => {
+  const { catalog, end } = begin(atOnce)
+  const over = end()
+  expect(() => catalog.registerProgram("/bin/tool", { source })).toThrow("disposed")
+  await over
+})
+test("the lists in the options count from the call on", async () => {
+  const onDemand = [one("tool")]
+  const { page, catalog } = begin(atOnce, { onDemand })
+  onDemand.push(one("late"))
+  await page.installed
+  expect(Array.from(catalog.programs, ({ name }) => name)).toEqual(["tool"])
 })
 test("an installation of a program that says nothing of its bytes leaves its paths free", async () => {
   const { catalog } = begin(atOnce)

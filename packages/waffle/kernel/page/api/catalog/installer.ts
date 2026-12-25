@@ -14,7 +14,15 @@ import { loadOf } from "./loads.ts"
 import { directoriesOf, type Owners } from "./owners.ts"
 import { Payload, type PayloadParts } from "./payload.ts"
 import { Places } from "./places.ts"
-import { cancelled, type InstallOrder, orderOf, pathsIn, type ProgramPlan } from "./plan.ts"
+import {
+  cancelled,
+  failureOf,
+  type InstallOrder,
+  orderOf,
+  pathsIn,
+  type ProgramPlan,
+  release,
+} from "./plan.ts"
 import { type Used, Users } from "./users.ts"
 
 export interface Entry {
@@ -95,9 +103,7 @@ export class Installer {
     try {
       await this.change(this.place(installed, signal))
     } catch (error) {
-      const more = await uninstall()
-      if (more.length === 0) throw error
-      throw new ProgramRollbackError([error].concat(more), "Program install rollback failed")
+      throw failureOf(error, await uninstall())
     }
     let gone: Promise<void> | undefined
     const executables = entries.flatMap(({ paths }) => paths)
@@ -211,7 +217,7 @@ export class Installer {
     // Without a system there is nothing to take away. Whoever installed heard of that already.
     const parts = await this.parts.catch(() => undefined)
     if (parts) await this.clear(parts, { entries, made, kept }, collect)
-    for (const hook of hooks) await Promise.resolve().then(hook).catch(collect)
+    for (const error of await release(hooks)) collect(error)
     for (const { paths } of entries) this.owners.free(paths)
     return errors
   }

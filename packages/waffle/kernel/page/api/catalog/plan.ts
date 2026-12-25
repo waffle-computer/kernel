@@ -5,6 +5,7 @@ import {
   type PackageProgram,
   ProgramConflictError,
   type ProgramPackage,
+  ProgramRollbackError,
 } from "../../types/programs.ts"
 import { refuse } from "../not-built.ts"
 import { pathsOf } from "./definition.ts"
@@ -28,10 +29,12 @@ export interface ProgramPlan {
   /** What the build says that the bytes are. */
   readonly receipt: unknown
 }
+type Hooks = readonly (() => Promise<void>)[]
 /** One call that installs programs. */
 export interface InstallOrder extends Pick<InstallProgramsOptions, "signal" | "onLoad"> {
   readonly plans: readonly ProgramPlan[]
-  readonly hooks: readonly (() => Promise<void>)[]
+  /** What the packages release when none of this is there any more. */
+  readonly hooks: Hooks
 }
 
 export const cancelled = (): Error => new Error("Program installation was cancelled")
@@ -49,6 +52,20 @@ export function orderOf(
   owners.claim(pathsIn(plans))
   return { plans, hooks, signal, onLoad }
 }
+/** Answers what went wrong. Each hook runs, whatever one before it does. */
+export async function release(hooks: Hooks): Promise<readonly unknown[]> {
+  const errors: unknown[] = []
+  for (const hook of hooks)
+    await Promise.resolve()
+      .then(hook)
+      .catch((error: unknown) => void errors.push(error))
+  return errors
+}
+/** Why an installation has failed, when `more` went wrong while it was taken back. */
+export const failureOf = (error: unknown, more: readonly unknown[]): unknown =>
+  more.length === 0
+    ? error
+    : new ProgramRollbackError([error].concat(more), "Program install rollback failed")
 export const pathsIn = (plans: readonly ProgramPlan[]): readonly string[] =>
   plans.flatMap(({ paths }) => paths)
 

@@ -16,7 +16,7 @@ import type { Page } from "../page.ts"
 import type { Collection } from "./collection.ts"
 import type { Installer } from "./installer.ts"
 import { Owners } from "./owners.ts"
-import { cancelled, type InstallOrder, orderOf, pathsIn } from "./plan.ts"
+import { cancelled, failureOf, type InstallOrder, orderOf, pathsIn, release } from "./plan.ts"
 
 interface Parts {
   readonly installer: Installer
@@ -31,6 +31,8 @@ export class Catalog {
   /** Those who asked first go on first. One that failed is asked for again. */
   readonly parts: () => Promise<Parts>
   private loaded: Parts | undefined
+  /** Installations that wait for their code. */
+  private readonly coming = new Set<Promise<unknown>>()
 
   constructor(page: Page, { onDemand = [], preload = [] }: ProgramsOptions) {
     const { ending, later, started } = page
@@ -54,19 +56,27 @@ export class Catalog {
     options?: InstallProgramsOptions,
   ): Promise<ProgramInstallation> {
     const order = orderOf(this.owners, packages, options)
-    return (await this.installerFor(order)).carryOut(order)
+    const coming = this.installerFor(order)
+    this.coming.add(coming)
+    const forget = (): void => void this.coming.delete(coming)
+    coming.then(forget, forget)
+    return (await coming).carryOut(order)
   }
-  /** When it can't be loaded, or nobody wants the programs any more, nothing of the call was done yet, and others get its paths. */
-  private async installerFor({ plans, signal }: InstallOrder): Promise<Installer> {
+  /** When it can't be loaded, or nobody wants the programs any more, no file was made yet. The packages release what they have. */
+  private async installerFor({ plans, hooks, signal }: InstallOrder): Promise<Installer> {
     try {
       return (await unlessAborted(this.parts(), signal)).installer
     } catch (error) {
+      const failure = signal?.aborted ? cancelled() : error
+      const more = await release(hooks)
       this.owners.free(pathsIn(plans))
-      throw signal?.aborted ? cancelled() : error
+      throw failureOf(failure, more)
     }
   }
   /** The programs are over by then. What a package releases may be files, which are still there. */
   async close(): Promise<void> {
+    // Without their code they fail now, and their packages release what they have.
+    await Promise.allSettled(this.coming)
     if (!this.loaded) return
     const { installer, collection } = this.loaded
     await installer.endWaiting()

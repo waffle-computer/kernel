@@ -122,6 +122,16 @@ test.each(Object.entries(folders))(
     await Promise.all(writing)
   },
 )
+test("a lookup finds names in a file that the page is just moving to its place", async () => {
+  const { files, page } = begin(atOnce)
+  await files.writeFile("/etc/hosts", `10.0.0.1 ${HOST}\n`)
+  await files.writeFile("/tmp/hosts", `10.1.2.3 ${HOST}\n`)
+  const lookup = lookupIn(page.later, page.ending)
+  expect(await lookup(HOST)).toMatchObject([{ address: "10.0.0.1" }])
+  const moving = files.move("/tmp/hosts", "/etc/hosts")
+  expect(await lookup(HOST)).toMatchObject([{ address: "10.1.2.3" }])
+  await moving
+})
 const starts = Object.entries(kinds).slice(0, 4)
 test.each(starts)(
   "%s waits for no code when the page has made no file call before",
