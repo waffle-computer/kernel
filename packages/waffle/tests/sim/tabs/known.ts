@@ -43,7 +43,8 @@ export const Known = {
   /**
    * The disk Worker of a leader is ended while its page is stopped or busy, and another tab leads. When the page goes on, it first
    * answers a question from meanwhile, that it leads, and only then hears of its loss. The tabs that follow believe it. They show
-   * nothing of the new leader until that one says something again.
+   * nothing of the new leader until that one says something again. In Chromium the same happens with a leader from before a clear
+   * that has not heard of it: its lock means nothing any more, but it still answers, and tabs follow it even after it has ended.
    */
   FOLLOWS_THE_LAST: "known.a-follower-takes-the-last-leader-for-the-next",
   /**

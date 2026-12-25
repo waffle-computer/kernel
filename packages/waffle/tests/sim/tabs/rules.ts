@@ -222,8 +222,7 @@ export class Rules {
     if (!hasNone) tab.hasHurried = this.site.now - tab.hurriedAt <= LAST_SAVE_MS
     const lasted = this.count(Rule.LEADS_WITH_VOLUME, tab, hasNone)
     if (tab.hasHurried && lasted > LAG_MS) this.reach(Known.TWO_LEAD)
-    // Its start was given up, and the disk Worker was ended by the browser.
-    const waitsForDead = tab.isStarting && tab.hasCrashed && tab.wasHidden && tab.kind.parks
+    const waitsForDead = this.waitsForDead(tab)
     if (waitsForDead && lasted > LAG_MS) this.reach(Known.WAITS_FOR_THE_DEAD)
     const limit = limitOf(tab.hasHurried, waitsForDead)
     this.check(
@@ -246,7 +245,8 @@ export class Rules {
       this.reach(Witness.WAITED_FOR_STOPPED)
     const hidden = "a tab that nobody looks at waits for the volume"
     this.within(Rule.HIDDEN_LEAVES_LINE, tab, !isSeen && isInLine, RETURN_MS + LAG_MS, hidden)
-    if (isSeen && this.isHeldForLong(tab)) return
+    // For a dead Worker it may wait only as long as `lookAtLeader` allows.
+    if (isSeen && (this.isHeldForLong(tab) || this.waitsForDead(tab))) return
     const isSettled =
       !isSeen ||
       (tab.leads && tab.isReady && tab.holder !== undefined) ||
@@ -255,6 +255,11 @@ export class Rules {
     const openingMs = tab.clearedOpening ? OPENING_MS : 0
     const limitMs = SETTLE_MS + openingMs + (this.hasOldRival(tab) ? HANDOFF_MS : 0)
     this.within(Rule.SETTLES, tab, !isSettled, limitMs, `a seen tab stays ${state.role}`)
+  }
+  /** Its start was given up, and the disk Worker was ended by the browser. See `Known.WAITS_FOR_THE_DEAD`. */
+  private waitsForDead(tab: Tab): boolean {
+    const isGivenUp = tab.isStarting && tab.wasHidden && tab.kind.parks
+    return isGivenUp && tab.leads && tab.hasCrashed && !tab.holder
   }
   /** In the eyes of `tab`: after a clear, Chromium has other locks for new pages. */
   private holderFor(tab: Tab): Tab | undefined {
@@ -285,12 +290,13 @@ export class Rules {
     const isTrue = leader && (this.holderFor(tab) === leader || leader.clearedUnheard)
     return isTrue ? leader : undefined
   }
-  /** Of its last leader the tab has heard something that was not true any more, and another tab leads. */
+  /** The tab has heard an old word of its last leader, or one from before a clear, and another tab has the volume. */
   private followsLast(tab: Tab): boolean {
     if (tab.state.role !== Role.Follower) return false
     const last = this.site.tabOf(tab.state.leaderId)
     const next = this.holderFor(tab)
-    return last?.lostUnaware === true && next !== undefined && next !== last && next.isOpen
+    if (!last || !next || next === last || !next.isOpen) return false
+    return last.lostUnaware || isOld(last)
   }
   private lookAtFollower(tab: Tab): void {
     const isLate = this.followsLast(tab)
