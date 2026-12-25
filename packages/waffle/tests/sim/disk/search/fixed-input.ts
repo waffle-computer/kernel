@@ -13,6 +13,7 @@ export const FixedSearch = {
   ROOM_AFTER_DELETION: "room after a deletion",
   IDLE_FLUSHES: "idle flushes",
   ONE_MORE_TREE: "one more tree",
+  PAGE_WITHOUT_TIME: "page without time",
 } as const
 export type FixedSearch = (typeof FixedSearch)[keyof typeof FixedSearch]
 export interface FixedInput {
