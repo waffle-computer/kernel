@@ -370,6 +370,47 @@ pub extern "C" fn open(
     d: v128,
 ) -> Answer {
     let (me, mut outside) = begin(caller);
+    let (given, wanted) = asked_to_open(directory, flags, how, mode, bytes, Head64(a, b, c, d));
+    match files::open(&mut outside, me, given, wanted) {
+        Err(Refusal::NotHere) => {
+            open_terminal(caller, directory, flags, how, mode, bytes, a, b, c, d)
+        }
+        opened => opened.into(),
+    }
+}
+
+/// `open` for a name that leads to a terminal. Inside `open` it would make that twice as large, and a new page would open its first
+/// files more slowly until the browser has optimized it. `extern "C"`, because Rust itself passes vectors through a stack in memory.
+#[inline(never)]
+extern "C" fn open_terminal(
+    caller: u32,
+    directory: i32,
+    flags: i32,
+    how: i32,
+    mode: i32,
+    bytes: u32,
+    a: v128,
+    b: v128,
+    c: v128,
+    d: v128,
+) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let (given, wanted) = asked_to_open(directory, flags, how, mode, bytes, Head64(a, b, c, d));
+    terminals::open_named(&mut outside, me, given, wanted)
+        .map(|fd| Opened::At(fd.index()))
+        .into()
+}
+
+#[inline(always)]
+fn asked_to_open(
+    directory: i32,
+    flags: i32,
+    how: i32,
+    mode: i32,
+    bytes: u32,
+    path: Head64,
+) -> (Given, Wanted) {
+    let given = Given::new(directory, how & open_how::FOLLOW != 0, bytes, path);
     let wanted = Wanted {
         flags,
         access: how & open_how::ACCESS,
@@ -377,20 +418,9 @@ pub extern "C" fn open(
         mode: mode as u32,
         is_for_call: how & open_how::FOR_CALL != 0,
     };
-    let given = Given::new(
-        directory,
-        how & open_how::FOLLOW != 0,
-        bytes,
-        Head64(a, b, c, d),
-    );
-    match files::open(&mut outside, me, given, wanted) {
-        Err(Refusal::NotHere) => {
-            terminals::open_named(&mut outside, me, given, wanted).map(|fd| Opened::At(fd.index()))
-        }
-        opened => opened,
-    }
-    .into()
+    (given, wanted)
 }
+
 /// The path of a call that JavaScript makes. It has no vectors to hand over, so all of the path is on the stage.
 #[inline(always)]
 pub fn staged_path(caller: u32) -> Head64 {
