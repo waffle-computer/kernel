@@ -4,7 +4,7 @@ import { bootReleased } from "../check.ts"
 import { computedMs } from "../computed.ts"
 import { bytesOf, EXIT, SPAWN, text, times, WAITID } from "../foreign/code.ts"
 import { testReleased } from "../program-tests.ts"
-import { sceneOf } from "../scene.ts"
+import { chooseForFile, sceneOf } from "../scene.ts"
 import { WaitOption } from "../../../kernel/abi/wire.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
@@ -14,6 +14,8 @@ import { makeWorld, newWorker, OTHER } from "../world.ts"
 import { Host } from "../../../kernel/worker/host.ts"
 import { Job, P, ProcState, type Task } from "../core.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+
+await chooseForFile()
 
 const MODULE = 0
 /** The table has units of 0.01 ms. */

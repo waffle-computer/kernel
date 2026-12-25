@@ -9,7 +9,10 @@ import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { ending } from "../apps/one-file/programs.ts"
 import { thread } from "../compare/case.ts"
 import { F, HandleField, NONE, P } from "../core.ts"
+import { chooseForFile } from "../scene.ts"
 import { makeWorld } from "../world.ts"
+
+await chooseForFile()
 
 const NAME = "next"
 const ADMISSION = { admitter: async () => rewriteInterruptsOwned }

@@ -2,8 +2,10 @@
  * Another Worker in the system of a host, in the same thread, with one process of root. With it a test makes the files for the
  * programs that the host runs, and looks at what they leave. It does that with calls of a program, as they do it themselves.
  */
+import { afterAll } from "bun:test"
 import type { SuspendHost } from "../../kernel/worker/suspend-host.ts"
 import { Access, HandleField, Head, type Kernel, P, Task } from "./core.ts"
+import { type Core, coreNamed } from "./core/builds.ts"
 import { coreFile } from "./core/files.ts"
 import { chooseCore, memories } from "./core/version.ts"
 import { AT_CWD, newWorker, type World } from "./world.ts"
@@ -12,6 +14,23 @@ type Hosted = Pick<SuspendHost, "kernel" | "core">
 /** None of the tests gives it to a host. */
 const WORKER = 6
 const scenes = new WeakMap<Kernel, Promise<World>>()
+/** Whether the file that runs has asked for its core. */
+let isChosen = false
+
+/**
+ * All small kernels of this test file get the core that `LAB_CORE` names. Without this they have the one in TypeScript, whatever
+ * is named. Call it before the first test. The next file may run in the same process, and gets the usual one again.
+ */
+export async function chooseForFile(): Promise<Core> {
+  const core = coreNamed(process.env.LAB_CORE)
+  isChosen = true
+  await chooseCore(core, coreFile)
+  afterAll(async () => {
+    isChosen = false
+    await chooseCore(undefined, coreFile)
+  })
+  return core
+}
 
 /** The same one each time. */
 export function sceneOf(host: Hosted): Promise<World> {
@@ -27,7 +46,7 @@ async function newScene({ kernel: { memory, at }, core }: Hosted): Promise<World
   const tasks: Task[] = []
   const scene = newWorker(memory, at, WORKER, tasks)
   // This Worker keeps its own, and the next test file may need the usual one.
-  void chooseCore(undefined, coreFile)
+  if (!isChosen) void chooseCore(undefined, coreFile)
   const { kernel } = scene
   const slot = kernel.createHost(WORKER)
   if (slot < 0) throw new Error(`no process: ${slot}`)
