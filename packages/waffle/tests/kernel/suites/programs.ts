@@ -1,6 +1,6 @@
 /** Runs the cases of `tests/programs` on Linux or on one of the kernels. */
 import { type Case, DASH, type ScriptCase, type TerminalCase } from "../../programs/case.ts"
-import { Core, coreNamed } from "../core/builds.ts"
+import { isInRust } from "../core/files.ts"
 import { ENV, HUNG, type Machine, programsOf, type Ran } from "../hosts/machine.ts"
 import type { CaseTime } from "../runner/case-time.ts"
 import { cPrograms, findCases, type FoundCase } from "../runner/areas.ts"
@@ -37,8 +37,7 @@ async function programs(run: TestRun): Promise<void> {
 /** Why the kernel of this run is known to fail a case. */
 function noteOf({ plan: { engine, kernel } }: TestRun, { fails }: Case): string | undefined {
   if (engine === Engine.Linux) return fails?.linux
-  const isInRust = engine !== Engine.Bun && coreNamed(process.env.LAB_CORE) !== Core.TYPESCRIPT
-  if (kernel === Kernel.Today || isInRust) return fails?.[kernel]
+  if (kernel === Kernel.Today || isInRust()) return fails?.[kernel]
   return fails?.typescript ?? fails?.new
 }
 interface Trial {
