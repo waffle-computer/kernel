@@ -1,7 +1,9 @@
 /** A runtime with the directories, devices and mounts of a real one, and no Worker: nothing but its files. */
-import { addedTo } from "../../../../../kernel/core-install.ts"
-import { installImage, loadImage, SystemImage } from "../../../../../kernel/late/system-image.ts"
+import { watchesFor } from "../../../../../kernel/core-install.ts"
+import type { FileWatches } from "../../../../../kernel/core.ts"
+import { Pending } from "../../../../../kernel/late/pending.ts"
 import type { ProgramRow } from "../../../../../kernel/late/start-names.ts"
+import { installImage, loadImage, SystemImage } from "../../../../../kernel/late/system-image.ts"
 import { formatInMemory } from "../../../../../kernel/page/memory-files.ts"
 import { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import { FileInMemory } from "../../../../../store/disk/memory-file.ts"
@@ -18,7 +20,6 @@ import {
   newMemory,
   PAGE,
   PAGE_OWNER,
-  StoreErrno,
 } from "../../../core.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
@@ -52,6 +53,8 @@ export interface FileRuntime {
   readonly files: PageFiles
   /** As a program has them. */
   readonly others: Files
+  /** What the page asks for changes. */
+  readonly watches: FileWatches
   readonly image: SystemImage
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
@@ -113,19 +116,23 @@ export async function fileRuntime({
   const memory = newMemory(at)
   const endDisk = startDisk({ memory, at }, { disk, file, pages, budget: budgetIn(options) })
   const kernel = new Kernel(memory, at, PAGE_OWNER)
-  const { runtime, lastCalls, resolve } = startLater(options)
+  const { runtime, lastCalls, supplies, resolve } = startLater(options)
   const files = new PageFiles(memory, at, lastCalls)
+  const watches = watchesFor(kernel, files)
   kernel.mutex.mayPark = false
   const image = await toolImage(tool)
   await installImage(files, image)
   const others = new Files(memory, at, PAGE_OWNER + 2)
   others.lock.mayPark = false
+  const pending = new Pending(kernel, files, supplies, (ino, source, bytes) =>
+    files.patient(() => files.fillContents(ino, source, bytes)),
+  )
   resolve({
     kernel,
     files,
     image,
-    watches: () => addedTo(kernel).watches,
-    bring: () => Promise.resolve(-StoreErrno.IO),
+    watches: () => watches,
+    bring: (...file) => pending.bringContents(...file),
     compileAhead: () => Promise.resolve(),
     placeCopies: () => {},
     packedProblem: () => undefined,
@@ -141,6 +148,7 @@ export async function fileRuntime({
     filesystem: runtime.filesystem,
     files,
     others,
+    watches,
     image,
     memory,
     at,
