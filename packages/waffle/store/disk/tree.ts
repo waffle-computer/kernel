@@ -296,13 +296,23 @@ export class Tree {
     }
     const left = i > 0 ? i - 1 : i
     if (left + 1 >= node.count) return
-    const other = this.kid(node, left === i ? i + 1 : left)
-    if (other.used + kid.used > JOINED) return
+    const other = this.neighbour(node, left === i ? i + 1 : left)
+    if (!other || other.used + kid.used > JOINED) return
     const [a, b] = [this.ownKid(node, left), this.ownKid(node, left + 1)]
     b.moveTo(a, 0)
     a.loseOrder()
     node.delete(left + 1)
     this.forget(b)
+  }
+
+  /** Joining only saves room, so nothing fails for a neighbour that the disk does not have any more. */
+  private neighbour(node: TreeNode, i: number): TreeNode | undefined {
+    try {
+      return this.kid(node, i)
+    } catch (error) {
+      if (error instanceof Damaged) return undefined
+      throw error
+    }
   }
 
   /** This node of the newest snapshot is not needed any more. It has no home on disk. */
