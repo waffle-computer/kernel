@@ -25,7 +25,7 @@ const API = join(PACKAGE, "tests/kernel/page/api")
 const Script = { Host: "host", Apps: "apps" } as const
 type Script = (typeof Script)[keyof typeof Script]
 const sourceOf = (script: Script): string => join(API, "node", `${script}.ts`)
-/** One case starts eleven runtimes one after the other, and then looks for up to 40 seconds whether something of them is left. */
+/** One case starts eleven runtimes one after the other, and looks for up to a minute whether something of them is left. */
 const HANG_MS = 2 * MINUTE_MS
 const LEAVE_MS = 10_000
 /**
