@@ -14,8 +14,11 @@ import {
   Files,
   Head,
   Kernel,
+  MAX_WORKERS,
   PAGE_OWNER,
+  W,
   WORD_BYTES,
+  WORKER_BASE,
 } from "../../../kernel/core.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { AT, formatTables, nameOf, storeWords, TABLES_BYTES } from "../tables.ts"
@@ -26,6 +29,11 @@ import { check } from "./rules.ts"
 /** Words of the last block of memory, which nobody asks for here. They only change together. */
 const FIRST = (AT.blockBytes + (AT.blocks - 1) * BLOCK_BYTES) / WORD_BYTES
 const SECOND = FIRST + 1
+/** What a Worker does, by its own row. It says itself that it has begun, and the page that it is gone. */
+const isState = (address: number): boolean => {
+  const word = address - WORKER_BASE
+  return word >= 0 && word < MAX_WORKERS * W.WORDS && word % W.WORDS === (W.State as number)
+}
 /** No Worker has it. */
 const NO_BIRTH = 0
 /** For one that should have ended by itself long ago, and was done before. */
@@ -190,8 +198,9 @@ export const subject: Subject<LivesPlan> = {
     return new Page(context).run()
   },
   watch: (watching) => new LockWatch(watching),
-  // To undo what one Worker has done, the page reads all tables of the kernel. Nobody else uses them here.
-  isQuiet: (_memory, address) => address < AT.base && address !== FIRST && address !== SECOND,
+  // To undo what one Worker has done, the page reads all tables of the kernel. Nobody else uses the other words here.
+  isQuiet: (_memory, address) =>
+    address < AT.base && address !== FIRST && address !== SECOND && !isState(address),
   check(rules, { plan, memories: [memory], notes }) {
     const kernel = new Kernel(memory!, AT, PAGE_OWNER)
     const w = storeWords(memory!)

@@ -124,8 +124,11 @@ const REFUSED = [
   "with",
   Symbol.iterator,
 ] as const
-export const refuse = (name: string): never => {
-  throw new Error(`The simulator has no ${name} for shared memory`)
+/** The run fails also when the code under test catches this. */
+export function refuse(name: string): never {
+  const error = new Error(`The simulator has no ${name} for shared memory`)
+  realm.fail(error)
+  throw error
 }
 export const isShared = (value: unknown): boolean =>
   typeof value === "object" && value !== null && (value as Partial<Mark>).$id !== undefined

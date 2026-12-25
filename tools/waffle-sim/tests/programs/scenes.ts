@@ -1,5 +1,6 @@
 /** Short plays for two actors. Each writes down what it saw. */
 import type { Context, Subject } from "../../threads/subject.ts"
+import { forms, past } from "./forms.ts"
 
 export const Scene = {
   TIME_LIMIT: "time limit",
@@ -15,10 +16,20 @@ export const Scene = {
   COPIES: "copies",
   HALF_COPY: "half a copy",
   STORED: "stored",
+  QUEUES: "queues",
+  OLDEST: "oldest",
+  NO_TIME: "no time",
+  ADD: "add",
+  LOOK_TWICE: "look twice",
+  DOOM: "doom",
   CHANCE: "chance",
   QUIET: "quiet",
   SETUP: "setup",
 } as const
+/** Tasks of one kind come in the order in which they were asked for, or in that of their times. */
+export const Queue = { SAME_DELAY: 0, LATE: 1, CHANNEL: 2, WORD: 3 } as const
+/** How often two actors do something at the same time. */
+export const TIMES = 10
 /** What the `Watch` notes. */
 export const STORED = 100
 export type Scene = (typeof Scene)[keyof typeof Scene]
@@ -44,8 +55,6 @@ const SIZE = 64
 const LONG = 32
 /** Plain accesses to this word are no steps. */
 const QUIET = SIZE - 1
-/** Each of the forms touches this word once. */
-export const TOUCHED = 5
 const later = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 function changeAfterAWhile(words: Int32Array, isTold: boolean): void {
@@ -54,42 +63,8 @@ function changeAfterAWhile(words: Int32Array, isTold: boolean): void {
   Atomics.store(words, 0, 1)
   if (isTold) Atomics.notify(words, 0)
 }
-interface Holder {
-  readonly words?: Int32Array
-  readonly read?: number
-  readonly write?: () => void
-}
-export const forms: readonly ((words: Int32Array, holder: Holder) => unknown)[] = [
-  (words) => words[TOUCHED],
-  (words) => (words[TOUCHED] = 1),
-  (_, holder) => holder.words?.[TOUCHED],
-  (words, holder) => {
-    const { read = words[TOUCHED] } = holder
-    return read
-  },
-  (words, holder) => {
-    const { write = () => void (words[TOUCHED] = 2) } = holder
-    write()
-  },
-]
-function past(words: Int32Array): readonly (() => unknown)[] {
-  const shared = words.buffer
-  return [
-    () => new Int32Array(words),
-    () => new DataView(shared),
-    () => Array.from(words),
-    () => words.indexOf(1),
-    () => words.subarray(1).at(0),
-    () => shared.slice(0),
-    () => JSON.stringify({ words }),
-    () => new TextDecoder().decode(words),
-    () => Object.values(words),
-    () => Object.entries(words),
-    () => Object.assign({}, words),
-    () => Reflect.get(words, 1),
-    () => Reflect.set(words, 1, 1),
-    () => Reflect.apply(Math.max, undefined, words),
-  ]
+function addPlainly(words: Int32Array): void {
+  for (let i = 0; i < TIMES; i++) words[0]! += 1
 }
 function isRefused(use: () => unknown): boolean {
   try {
@@ -193,6 +168,47 @@ const first: Readonly<Record<Scene, Play>> = {
     Atomics.store(words, 2, 5)
     words.set([6], 1)
   },
+  async [Scene.QUEUES]({ note }, words) {
+    const { port1, port2 } = new MessageChannel()
+    port1.onmessage = ({ data }) => note(Queue.CHANNEL, data as number)
+    for (const i of [0, 1, 2]) {
+      setTimeout(note, 20, Queue.SAME_DELAY, i)
+      void Promise.resolve(Atomics.waitAsync(words, 0, 0).value).then(() => note(Queue.WORD, i))
+      port2.postMessage(i)
+    }
+    // All of these are over when the long task ends.
+    for (const i of [2, 0, 1]) setTimeout(note, i + 1, Queue.LATE, i)
+    Atomics.wait(words, 1, 0, 10)
+    Atomics.notify(words, 0)
+    await later(LONG_MS)
+  },
+  async [Scene.OLDEST]({ note }, words) {
+    for (const i of [0, 1])
+      void Promise.resolve(Atomics.waitAsync(words, 0, 0).value).then(() => note(i))
+    Atomics.notify(words, 0, 1)
+    await later(1)
+  },
+  [Scene.NO_TIME]({ note }, words) {
+    const { async, value } = Atomics.waitAsync(words, 0, 0, 0)
+    note(Number(!async && value === "timed-out"))
+  },
+  async [Scene.ADD]({ note, receive }, words) {
+    const isDone = new Promise<void>((resolve) => receive(() => resolve()))
+    addPlainly(words)
+    await isDone
+    note(words[0]!)
+  },
+  [Scene.LOOK_TWICE]({ note }, words) {
+    for (let i = 0; i < TIMES; i++) {
+      const before = words[0]!
+      note(Number(before !== words[0]!))
+    }
+  },
+  async [Scene.DOOM]({ note, doom, gone }, words) {
+    doom(1, TIMES)
+    await gone(1)
+    note(Atomics.load(words, 0))
+  },
   [Scene.CHANCE]({ note }) {
     note(Math.floor(Math.random() * 2 ** 30), Date.now() / LONG_MS)
   },
@@ -212,6 +228,16 @@ const second: Partial<Record<Scene, Play>> = {
   },
   [Scene.LOST_ERROR]: ({ post }) => post(0, 1),
   [Scene.TERMINATE](_context, words) {
+    for (;;) Atomics.add(words, 0, 1)
+  },
+  [Scene.ADD]({ post }, words) {
+    addPlainly(words)
+    post(0, 0)
+  },
+  [Scene.LOOK_TWICE](_context, words) {
+    for (let i = 0; i < TIMES; i++) Atomics.add(words, 0, 1)
+  },
+  [Scene.DOOM](_context, words) {
     for (;;) Atomics.add(words, 0, 1)
   },
   // It ends at an atomic step, so after the quiet one before that, and before the one that comes then.
