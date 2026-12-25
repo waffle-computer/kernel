@@ -27,9 +27,10 @@ import {
 } from "../../../kernel/core.ts"
 import { PairInRust, useRust, useRustInPage } from "../../rust/core.ts"
 import type { Context, Subject } from "../../threads.ts"
+import { FIRST, foundAt, isBehindTables, namePair, PairWatch, SECOND, seenBy } from "../pair.ts"
 import { AT, formatTables, nameOf, storeWords, TABLES_BYTES } from "../tables.ts"
 import { tidy } from "../tidy.ts"
-import { LockWatch, Seen } from "../watch.ts"
+import { Seen } from "../watch.ts"
 import {
   actorOf,
   type Cut,
@@ -42,45 +43,26 @@ import {
   PAGE,
 } from "./plan.ts"
 import { check } from "./rules.ts"
-import { COUNT, FIRST, foundAt, isGuarded, SECOND, seenBy } from "./words.ts"
+import { isGuarded } from "./words.ts"
 
 /** What a Worker does, by its own row. It says itself that it has begun, and the page that it is gone. */
 const isState = (address: number): boolean => {
   const word = address - WORKER_BASE
   return word >= 0 && word < MAX_WORKERS * W.WORDS && word % W.WORDS === (W.State as number)
 }
-const END_OF_TABLES = TABLES_BYTES / WORD_BYTES
 /** No Worker has it. */
 const NO_BIRTH = 0
 /** Writes down every change that needs the lock, whoever makes it, and whatever the program says of itself. */
-class LivesWatch extends LockWatch {
-  /** What a change in Rust has found in the two words, until it is whole or taken back. Such code can't say anything itself. */
-  private found: readonly [first: number, second: number] | undefined
-  stored(address: number, _old: number, now: number): void {
+class LivesWatch extends PairWatch {
+  override stored(address: number, old: number, now: number): void {
     if (isGuarded(address)) this.watching.note(N.STORED, address)
-    this.begins(address)
-    if (address === COUNT && now === 0) this.ends()
+    super.stored(address, old, now)
   }
-  override changed(address: number, old: number, now: number): void {
-    super.changed(address, old, now)
-    this.stored(address, old, now)
+  protected override enters(first: number, second: number): void {
+    this.watching.note(N.ENTER, first, second)
   }
-  private begins(address: number): void {
-    const { watching } = this
-    const at = foundAt(address)
-    if (at === undefined) return
-    this.found = [watching.peek(at), watching.peek(at + 1)]
-    watching.note(N.ENTER, ...this.found)
-    watching.atRisk()
-  }
-  /** Nothing is left to undo. The change is made when both words say so. */
-  private ends(): void {
-    const { found, watching } = this
-    this.found = undefined
-    if (!found) return
-    const [first, second] = found
-    if (watching.peek(FIRST) === first + 1 && watching.peek(SECOND) === second + 1)
-      watching.note(N.DONE)
+  protected override leaves(): void {
+    this.watching.note(N.DONE)
   }
 }
 /** For one that should have ended by itself long ago, and was done before. */
@@ -396,10 +378,9 @@ export const subject: Subject<LivesPlan> = {
     return new Page(context).run()
   },
   watch: (watching) => new LivesWatch(watching),
-  // To undo what one Worker has done, the page reads all tables of the kernel. Nobody else uses the other words here. And behind the
-  // tables each Worker has some room for its calls in Rust.
+  // To undo what one Worker has done, the page reads all tables of the kernel. Nobody else uses the other words here.
   isQuiet: (_memory, address) =>
-    (address < AT.base || address >= END_OF_TABLES) &&
+    (address < AT.base || isBehindTables(address)) &&
     address !== FIRST &&
     address !== SECOND &&
     !isState(address) &&
@@ -418,9 +399,6 @@ export const subject: Subject<LivesPlan> = {
           .concat(w[Head.LOCK] === 0 ? checkFiles(new Files(memory!, AT, PAGE_OWNER + 1)) : []),
     })
   },
-  nameOf(_memory, address) {
-    if (address === FIRST) return "first"
-    return address === SECOND ? "second" : nameOf(address)
-  },
+  nameOf: (_memory, address) => namePair(address) ?? nameOf(address),
   noteOf: (kind) => Seen[kind] ?? N[kind]!,
 }

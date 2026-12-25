@@ -3,28 +3,34 @@ import type { AnySuite, SuiteMutant, ThreadSuite } from "../engine.ts"
 import { livesSearchesOf } from "../lock/lives/orders.ts"
 import { lockLives } from "../lock/lives/suite.ts"
 import type { Search } from "../lock/scripted.ts"
+import { turnSearchesOf } from "../lock/turns/orders.ts"
+import { lockTurns } from "../lock/turns/suite.ts"
 import { kernelInRust } from "./build.ts"
-import { RUST_CHANGES, RUST_FAULTS } from "./planted.ts"
+import { RUST_CHANGES, RustFaults } from "./planted.ts"
 
+const SUFFIX = "-in-rust"
 /** With the same plans, rules and program. Only the core is another one, and the faults are planted there. */
 const inRust = <Plan>(
   suite: ThreadSuite<Plan>,
   mutants: readonly SuiteMutant[],
 ): ThreadSuite<Plan> => ({
   ...suite,
-  name: `${suite.name}-in-rust`,
+  name: suite.name + SUFFIX,
   mutants,
   changes: suite.changes.concat(RUST_CHANGES),
   wasm: kernelInRust,
 })
 
-export const lockLivesInRust = inRust(lockLives, RUST_FAULTS)
+export const lockLivesInRust = inRust(lockLives, RustFaults.LIVES)
+/** Writers have the core in TypeScript, because only that one steps aside. Those who wait for them have the one in Rust. */
+export const lockTurnsInRust = inRust(lockTurns, RustFaults.TURNS)
 /** They need Rust's compiler, so they only run when somebody asks for them by name. */
-export const rustSuites: readonly AnySuite[] = [lockLivesInRust]
+export const rustSuites: readonly AnySuite[] = [lockTurnsInRust, lockLivesInRust]
 
-const lives = livesSearchesOf(lockLivesInRust)
-export const rustSearches = {
-  "last-win-in-rust": lives["last-win"],
-  "tidies-after-last-win-in-rust": lives["tidies-after-last-win"],
-  "frees-after-stop-in-rust": lives["frees-after-stop"],
-} satisfies Readonly<Record<string, Search>>
+const all: Readonly<Record<string, Search>> = {
+  ...turnSearchesOf(lockTurnsInRust),
+  ...livesSearchesOf(lockLivesInRust),
+}
+export const rustSearches: Readonly<Record<string, Search>> = Object.fromEntries(
+  Object.entries(all).map(([name, search]) => [name + SUFFIX, search]),
+)

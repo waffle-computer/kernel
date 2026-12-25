@@ -3,6 +3,7 @@ import { join } from "node:path"
 import type { Mutant, SuiteMutant } from "../engine.ts"
 import { LivesProperty } from "../lock/lives/rules.ts"
 import { LockProperty } from "../lock/properties.ts"
+import { TurnProperty } from "../lock/turns/properties.ts"
 
 export const CRATES = join(import.meta.dir, "../../../../../crates/kernel")
 export const RustSource = {
@@ -28,12 +29,13 @@ const fault = (
   find: string,
   replace: string,
 ): SuiteMutant => ({ name, caughtBy, file, find, replace })
+const { COUNTED, EARNED } = TurnProperty
 /**
  * `find` is a `let`, or other whole statements, or an expression that can stand in parentheses, and `replace` is what stands
  * there instead. One module has all of them, and is told with its start which one counts. The same fault in the TypeScript core
  * has the same name.
  */
-export const RUST_FAULTS: readonly SuiteMutant[] = [
+const lives = [
   fault(
     "told-to-stop-and-takes-the-lock",
     ALONE,
@@ -126,3 +128,31 @@ export const RUST_FAULTS: readonly SuiteMutant[] = [
     "            if worker != WorkerId::at(1) {\n                locked.retire(worker);\n            }\n",
   ),
 ]
+const turns = [
+  fault(
+    "taken-in-two-steps",
+    ALONE,
+    LOCK,
+    "lock.load() == 0 && lock.exchange(0, mine)",
+    "lock.load() == 0 && lock.swap(mine) != i32::MIN",
+  ),
+  fault(
+    "turn-counted-and-not-told",
+    WOKEN,
+    LOCK,
+    "    head().turns().wake_by(store::ONE_TURN);\n",
+    "    head().turns().store(head().turns().load().wrapping_add(store::ONE_TURN));\n",
+  ),
+  fault("had-a-turn-and-counts-none", COUNTED, LOCK, "        count_turn();\n", ""),
+  // Whoever has the lock at once says so too.
+  fault(
+    "turn-counted-without-a-wait",
+    EARNED,
+    LOCK,
+    "    if !head().lock().exchange(0, mine) && !spin(worker, mine) {\n        return false;\n    }\n",
+    "    if !head().lock().exchange(0, mine) && !spin(worker, mine) {\n        return false;\n    }\n    worker.area().has_waited().put(true);\n    worker.area().has_wakes().put(true);\n",
+  ),
+]
+/** Which suite finds which of them. */
+export const RustFaults = { LIVES: lives, TURNS: turns } as const
+export const RUST_FAULTS: readonly SuiteMutant[] = lives.concat(turns)
