@@ -3,6 +3,7 @@ import { RebootCommand } from "../../../core/control/boot-types.ts"
 import { FileActionKind } from "../../../kernel/abi/calls.ts"
 import type { ChildStart } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { startFirst } from "../../../kernel/page/own/first.ts"
 import { packStart } from "../../../kernel/worker/start-request.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
@@ -19,6 +20,7 @@ import {
   setAlarm,
   Signal,
   startFor,
+  Starting,
   W,
   WORKER_BASE,
   WorkerState,
@@ -198,6 +200,11 @@ const PAGES: Readonly<Record<string, Stop>> = {
   "start a program of the page": {
     prepare: (h) => void pipe(h),
     call: (h) => startFor(h.world.kernel, h.task.slot, REQUEST),
+    several: true,
+  },
+  "start process number 1 for the page": {
+    prepare: (h) => void pipe(h),
+    call: (h) => new Starting(h.world.kernel, h.task.slot, REQUEST, startFirst).begin(),
     several: true,
   },
   "signal an app": {

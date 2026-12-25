@@ -35,9 +35,11 @@ export interface StartedWith {
   readonly gid: number
   readonly terminal: number
   readonly descriptors: readonly [number, number, number]
+  /** It is process number 1 of its system. */
+  readonly isFirst: boolean
 }
-/** Block, bytes, user, group, terminal and the three descriptors. */
-type StartWords = readonly [number, number, number, number, number, number, number, number]
+/** Block, bytes, user, group, terminal, the three descriptors and whether it is the first one. */
+type StartWords = readonly [number, number, number, number, number, number, number, number, number]
 /** Bits of `SpawnHow`, the group, the mask and the signals without a handler. */
 type ChildWords = readonly [number, number, number, number]
 /** What an `open` asks for. */
@@ -146,7 +148,7 @@ export interface KernelExports {
 }
 /** These need no lock, so they always do what they are asked for. */
 export interface WithoutLock {
-  count_memory(caller: number, pages: number): undefined
+  count_memory(caller: number, pages: number): number
   reserve_memory(caller: number, pages: number, most: number): number
   set_memory_pages(memory: number, pages: number): undefined
   grow_memory(memory: number, from: number, to: number): number
@@ -446,8 +448,8 @@ export abstract class HostCalls {
 
   /** What the program finds is in blocks that `page` has reserved. They are still its own when this answers an errno. */
   startFor(page: number, block: number, bytes: number, how: StartedWith): number | undefined {
-    const { uid, gid, terminal, descriptors } = how
-    const words = [block, bytes, uid, gid, terminal, ...descriptors] as const
+    const { uid, gid, terminal, descriptors, isFirst } = how
+    const words = [block, bytes, uid, gid, terminal, ...descriptors, Number(isFirst)] as const
     return this.call("start_for", this.caller(page), sharedNow(), ...words)
   }
   endApp(app: number, signal: number): number | undefined {
@@ -555,9 +557,8 @@ export abstract class HostCalls {
 
   // Memories of programs. The first six take no lock.
 
-  countMemory(pages: number): true {
-    this.withoutLock("count_memory", this.caller(0), pages)
-    return true
+  countMemory(pages: number): number | undefined {
+    return this.withoutLock("count_memory", this.caller(0), pages)
   }
   reserveMemory(pages: number, most: number): boolean {
     return this.withoutLock("reserve_memory", this.caller(0), pages, most) !== 0

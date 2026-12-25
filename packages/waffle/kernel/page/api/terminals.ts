@@ -10,7 +10,9 @@ export function terminalsOf(page: Page): TerminalsApi {
   return {
     openTerminal: (options) => {
       page.ending.mustGoOn()
-      return new HeldTerminal(page, sizeOf(options)).handle
+      const size = sizeOf(options)
+      page.use.start()
+      return new HeldTerminal(page, size).handle
     },
   }
 }

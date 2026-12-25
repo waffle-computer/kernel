@@ -1,6 +1,7 @@
 /** What the page asks for: its own process, the programs that it starts, the first process of a system, and the end of it all. */
 import { RebootCommand } from "../../../core/control/boot-types.ts"
 import { Signal } from "../../../kernel/abi/wire.ts"
+import { startFirst } from "../../../kernel/page/own/first.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
 import {
   appCount,
@@ -15,6 +16,7 @@ import {
   PROC_BASE,
   Signal as KernelSignal,
   startFor,
+  Starting,
   Task,
   W,
   WORKER_BASE,
@@ -178,6 +180,9 @@ const REQUEST: StartRequest = {
 }
 const start = (p: Program, more: Partial<StartRequest> = {}): number =>
   startFor(p.kernel, p.task.slot, packStart({ ...REQUEST, ...more }))
+const startFirstWith = (p: Program, more: Partial<StartRequest> = {}): number =>
+  new Starting(p.kernel, p.task.slot, packStart({ ...REQUEST, ...more }), startFirst).begin()
+const startsFirst = (p: Program): number => startFirstWith(p)
 /** An app of three processes. Answers its number. */
 function app(p: Program): number {
   page(p)
@@ -199,6 +204,28 @@ const APPS: Cases = {
       const { kernel } = newWorker(p.kernel.memory, p.world.at, OTHER, p.world.tasks)
       kernel.begin()
       kernel.addModule(0, Job.Begin)
+    },
+    call: (p) => start(p),
+  },
+  "start process number 1": { isInPieces: true, prepare: page, call: startsFirst },
+  "start process number 1 when there is one": {
+    isInPieces: true,
+    prepare: (p) => {
+      page(p)
+      startsFirst(p)
+    },
+    call: startsFirst,
+  },
+  "start process number 1 with a descriptor that is not there": {
+    isInPieces: true,
+    prepare: page,
+    call: (p) => startFirstWith(p, { descriptors: [99, NONE, NONE] }),
+  },
+  "start a program after process number 1": {
+    isInPieces: true,
+    prepare: (p) => {
+      page(p)
+      startsFirst(p)
     },
     call: (p) => start(p),
   },

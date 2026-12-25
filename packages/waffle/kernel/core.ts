@@ -2,6 +2,7 @@
  * The only way to the kernel's core: the tables that all Workers share, the file store in them, and the calls that work on
  * both under one lock. All other code imports it from here and never past this file.
  */
+export { ENXIO } from "./core-ts/abi/wire.ts"
 export { movesAtPlace } from "./core-ts/combined/at-place.ts"
 export { auditFiles } from "./core-ts/combined/audit.ts"
 export { CombinedCalls, type Lifecycle } from "./core-ts/combined/calls.ts"
@@ -23,6 +24,7 @@ export {
   hasBegun,
   isBeginning,
   startFor,
+  startLocked,
 } from "./core-ts/combined/kernel/apps.ts"
 export {
   codeOf,

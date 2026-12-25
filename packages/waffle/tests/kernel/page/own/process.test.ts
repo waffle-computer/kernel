@@ -1,7 +1,7 @@
 /** The page's own process: its programs and pipes, also when somebody else has the lock between two steps of a call. */
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { StartPlan } from "../../../../kernel/page/own/process.ts"
-import { Kernel, NONE, P, type PageCore, PIPE_BUF, PROC_BASE } from "../../core.ts"
+import { Errno, G, Kernel, NONE, P, type PageCore, PIPE_BUF, PROC_BASE } from "../../core.ts"
 import { openPage, type OwnPage } from "../api/streams/page-process.ts"
 
 const OTHER = 7
@@ -17,7 +17,10 @@ const PLAN: StartPlan = {
   cwd: "/",
   descriptors: [NONE, NONE, NONE],
 }
+/** The page has no such descriptor. */
+const NOTHING_THERE: StartPlan = { ...PLAN, descriptors: [99, NONE, NONE] }
 const never = new AbortController().signal
+const goesOn = (): void => {}
 
 let page: OwnPage
 let other: Kernel
@@ -86,6 +89,10 @@ test("with the core in Rust, TypeScript makes no change for the page's programs 
   endedBy(program.pid, KILL)
   expect(await program.over).toBe(KILL)
   await program.left
+  await expect(process.startFirst(NOTHING_THERE, goesOn)).rejects.toMatchObject({
+    errno: Errno.BADF,
+  })
+  expect((await process.startFirst(PLAN, goesOn))!.pid).toBe(1)
   await process.endPrograms()
   await process.stop()
   expect(changes.mock.calls).toEqual([])
@@ -166,6 +173,39 @@ test("a start that nobody wants any more between two steps leaves nothing behind
   expect(rival.giveBack()).toBe(true)
   expect(await starting).toBeUndefined()
   expect(page.counts()).toEqual(before)
+})
+test("process number 1 has that number from the start, and there is one", async () => {
+  const { kernel, process } = page
+  const other = (await process.start(PLAN, never))!
+  const first = (await process.startFirst(PLAN, goesOn))!
+  const slot = kernel.find(1)
+  expect(first.pid).toBe(1)
+  expect(kernel.words[G.First]).toBe(slot + 1)
+  expect([P.Group, P.Session].map((field) => kernel.proc(slot, field))).toEqual([1, 1])
+  await expect(process.startFirst(PLAN, goesOn)).rejects.toMatchObject({ errno: Errno.EXIST })
+  expect(kernel.words[G.First]).toBe(slot + 1)
+  const parent = kernel.proc(kernel.find(other.pid), P.Parent)
+  const pids = [other.pid, (await process.start(PLAN, never))!.pid, kernel.proc(parent, P.Pid)]
+  expect(new Set(pids.concat(1)).size).toBe(4)
+})
+test("a start of process number 1 that is refused leaves the number free, and nobody else gets it", async () => {
+  const { kernel, process } = page
+  const before = page.counts()
+  await expect(process.startFirst(NOTHING_THERE, goesOn)).rejects.toMatchObject({
+    errno: Errno.BADF,
+  })
+  expect(kernel.words[G.First]).toBe(0)
+  expect(page.counts()).toEqual(before)
+  expect((await process.start(PLAN, never))!.pid).toBeGreaterThan(1)
+  expect((await process.startFirst(PLAN, goesOn))!.pid).toBe(1)
+})
+test("somebody has the lock between two steps of the start of process number 1", async () => {
+  const { process, core } = page
+  const rival = afterReserving()
+  const starting = process.startFirst(PLAN, goesOn)
+  await Bun.sleep(5)
+  expect(rival.giveBack()).toBe(core !== undefined)
+  expect((await starting)!.pid).toBe(1)
 })
 test("the page gives everything up: every Worker is told to stop, and whoever sleeps is woken", () => {
   const { kernel } = page

@@ -1,0 +1,72 @@
+/** The scripts of `../core/`, side by side, each in a process of its own and with one build of the core. */
+import { join } from "node:path"
+import { Core } from "../core/builds.ts"
+import { Engine, When } from "../runner/names.ts"
+import { MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
+import type { TestRun } from "../runner/test-run.ts"
+
+/** Those that take longest come first, so that none of them is left at the end. */
+const SCRIPTS: readonly (readonly [script: string, core: Core])[] = [
+  ["second-module", Core.CHECKED],
+  // It builds the core with faults in it, and asks for none of the builds.
+  ["refused", Core.CHECKED],
+  ["borders", Core.CHECKED],
+  ["borders", Core.RUST],
+  ["waiting", Core.CHECKED],
+  ["waiting", Core.RUST],
+  ["waiting", Core.TYPESCRIPT],
+  ["page", Core.CHECKED],
+  ["page", Core.RUST],
+  ["talks", Core.CHECKED],
+  ["talks", Core.RUST],
+  ["talks", Core.TYPESCRIPT],
+  ["like-linux", Core.CHECKED],
+  ["like-linux", Core.RUST],
+  // This one says how many checks have to fail here.
+  ["like-linux", Core.TYPESCRIPT],
+  ["polls", Core.CHECKED],
+  ["polls", Core.RUST],
+  ["messages", Core.RUST],
+  ["file-rules", Core.CHECKED],
+  ["file-rules", Core.RUST],
+  ["repaired", Core.CHECKED],
+  ["repaired", Core.RUST],
+  // Here each case has to fail, which shows that it sees its fault.
+  ["repaired", Core.TYPESCRIPT],
+  ["times", Core.RUST],
+  ["readers", Core.CHECKED],
+  ["thrown", Core.CHECKED],
+  ["thrown", Core.RUST],
+]
+const PARTS = new Map(SCRIPTS.map((row) => [`${row[0]} with ${row[1]}`, row]))
+
+async function runScript(run: TestRun): Promise<void> {
+  const name = run.plan.part
+  if (run.choose([{ name }]).length === 0) return
+  const [script, core] = PARTS.get(name)!
+  await run.test(name, async () => {
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, "../core", `${script}.ts`)], {
+      env: { ...process.env, LAB_CORE: core },
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [out, errors, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ])
+    run.log(out + errors)
+    return code === 0 ? undefined : `It ended with ${code}\n${out}${errors}`
+  })
+}
+const suite: Suite = {
+  about:
+    "Borders of the Rust core, calls that wait or are cut off, those of the page, a second module, and what its build refuses",
+  engines: [Engine.Bun],
+  kernels: ONLY_NEW,
+  parts: Array.from(PARTS.keys()),
+  limitMs: 5 * MINUTE_MS,
+  when: When.Night,
+  run: runScript,
+}
+export default suite

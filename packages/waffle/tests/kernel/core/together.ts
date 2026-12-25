@@ -70,6 +70,7 @@ import {
   newTask,
   newProgramMemory,
   newWorkerWith,
+  nextDifference,
   type Tables,
   tablesFor,
   tablesOf,
@@ -1106,13 +1107,13 @@ const stopAt = (slot: number): Step => ({
 
 /** The first place where the memories of a program differ, with what is there on both sides. */
 function firstDifference(one: Place, two: Place): string | undefined {
-  const [a, b] = [one, two].map(({ memory }) => new BigInt64Array(memory!.buffer)) as [
-    BigInt64Array,
-    BigInt64Array,
+  const [a, b] = [one, two].map(({ memory }) => new Int32Array(memory!.buffer)) as [
+    Int32Array,
+    Int32Array,
   ]
-  for (let i = 0; i < a.length; i++)
-    if (a[i] !== b[i]) return `at ${i * 8}: ${a[i]!.toString(16)} and ${b[i]!.toString(16)}`
-  return undefined
+  const at = nextDifference(a, b, 0, a.length)
+  if (at === a.length) return undefined
+  return `at ${at * 4}: ${a[at]!.toString(16)} and ${b[at]!.toString(16)}`
 }
 function compareSteps(
   sides: readonly [Side, Side],

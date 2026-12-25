@@ -53,11 +53,13 @@ export class Starting {
     private readonly kernel: Kernel,
     private readonly page: number,
     private readonly request: Uint8Array,
+    /** Only for process number 1 of a system: how TypeScript starts that. */
+    private readonly startFirst?: typeof startLocked,
   ) {}
 
   begin(): number {
-    const { kernel, page, request } = this
-    return this.beginInRust() ?? kernel.update(() => start(kernel, page, request))
+    const { kernel, page, request, startFirst = startLocked } = this
+    return this.beginInRust() ?? kernel.update(() => startFirst(kernel, page, request))
   }
   private beginInRust(): number | undefined {
     const { kernel, page, request, bytes } = this
@@ -66,7 +68,7 @@ export class Starting {
     // The terminals are here still.
     if (terminal !== NONE) return undefined
     if (!this.reserve()) return bytes > kernel.at.blocks * BLOCK_BYTES ? -Errno.NOMEM : -Errno.AGAIN
-    const pid = kernel.core?.startFor(page, this.block, bytes, { uid, gid, terminal, descriptors })
+    const pid = kernel.core?.startFor(page, this.block, bytes, { uid, gid, terminal, descriptors, isFirst: this.startFirst !== undefined })
     if (pid === undefined || pid < 0) {
       this.giveUp()
       return pid
@@ -109,7 +111,8 @@ export function appCount(kernel: Kernel, app: number): number {
   })
 }
 
-function start(kernel: Kernel, page: number, request: Uint8Array): number {
+/** The same as part of a change of the tables. What it has changed before it refuses, that change has to take back. */
+export function startLocked(kernel: Kernel, page: number, request: Uint8Array): number {
   if (request.length <= START_BYTES) return -Errno.INVAL
   const head = new Int32Array(request.slice(0, START_BYTES).buffer)
   const given = head.subarray(Start.Descriptors)

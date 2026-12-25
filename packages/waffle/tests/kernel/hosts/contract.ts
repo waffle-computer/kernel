@@ -44,6 +44,9 @@ const TRIED: Readonly<Record<Core, readonly string[]>> = {
   ),
   [Core.LOADS]: spread(Kind.Elsewhere).concat(Kind.Between, Kind.Walks),
 }
+/** Those that leave no function of the module out, so in Bun they look at each of its stores too, see `store-check.ts`. */
+export const seesAllStores = ({ core, part }: Part): boolean =>
+  core === Core.CHECKED && (part === Kind.Noted || part.startsWith(Kind.Stopped))
 export const ALL_PARTS: readonly Part[] = Object.values(Core).flatMap((core) =>
   TRIED[core].map((part) => ({ name: `${core}, ${part}`, core, part })),
 )

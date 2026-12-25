@@ -54,6 +54,7 @@ import {
 import {
   broken,
   clock,
+  copyInto,
   copyOf,
   differences,
   GONE,
@@ -1454,16 +1455,18 @@ async function tryEnd(
   addFifos(judge)
   eventsOf(judge)
   let left = Infinity
-  const relics: Tables[] = []
+  const relic = copyOf(before)
+  let isLeft = false
   const step = (): void => {
     if (left-- > 0) return
-    if (relics.length === 0) relics.push(copyOf(live))
+    if (!isLeft) copyInto(relic, live)
+    isLeft = true
     throw new Stopped()
   }
   const run = async (steps: number): Promise<boolean> => {
     restore(live, before)
     left = Infinity
-    relics.length = 0
+    isLeft = false
     const doomed = newWorker(memory, at, WORKER, tasks, step)
     addFifos(doomed)
     eventsOf(doomed)
@@ -1473,10 +1476,8 @@ async function tryEnd(
       else doomed.kernel.end(leaving, status)
       return false
     } catch (error) {
-      const [relic] = relics
-      if (!(error instanceof Stopped) || !relic) throw error
-      live.kernel.set(relic.kernel)
-      live.store.set(relic.store)
+      if (!(error instanceof Stopped) || !isLeft) throw error
+      copyInto(live, relic)
       return true
     }
   }

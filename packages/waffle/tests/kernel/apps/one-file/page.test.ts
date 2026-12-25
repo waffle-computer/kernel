@@ -72,7 +72,7 @@ test.each([
       expect(await run(dir, path, NOTHING, 0)).toBe(end)
       // The image has the bytes of its own programs, so the file needs none.
       expect(page.isElsewhere(rowOf(page, `${dir}/one`))).toBe(isElsewhere)
-      isClean()
+      await isClean()
     }
   },
   HANG_MS,
@@ -96,7 +96,7 @@ test.each([
       ends.add(await run(dir, "l", replaces, step))
       if (!ends.has(NONE)) expect(await run(dir, path, NOTHING, 0)).toBe(OTHER)
       await clear(host.files, dir)
-      isClean()
+      await isClean()
     }
     expect([OTHER, LOOKED_AT, ETXTBSY, Errno.NOEXEC, NONE]).toEqual(
       expect.arrayContaining(Array.from(ends)),
