@@ -104,6 +104,12 @@ function timesOf(h: Hand, path: string): { modified: bigint; changed: bigint; co
     contents: time(InodeField.CONTENTS),
   }
 }
+/** A program watches everything in this directory, as an editor does. */
+function watchAll(h: Hand, path: string): void {
+  eventsOf(h.world)
+  const watcher = new WatchProgram(h)
+  watcher.observe(watcher.inotify(Flag.NONBLOCK)!, path, ALL_CHANGES | Bit.RECURSIVE)
+}
 /** What the last read has brought. */
 const numbersOf = ({ moved = 0, view }: Program): Uint32Array =>
   new Uint32Array(view.buffer, BUFFER, moved / Uint32Array.BYTES_PER_ELEMENT)
@@ -421,21 +427,31 @@ const cases: Cases = {
       [OWNER, STICKY | 0o666, STICKY | 0o666],
       [ROOT, SET_USER | SET_GROUP | 0o777, SET_USER | SET_GROUP | 0o777],
     ] as const
-    for (const [what, call] of Object.entries(calls))
-      for (const [user, mode, left] of tries) {
-        const h = new Hand(false)
-        const made = h.as(OWNER).open(PATH, { flags: Open.CREAT, write: true })
-        f.equal("a file", fill(h, made, SIZE), 0)
-        h.as(ROOT).chmod(PATH, mode)
-        const fd = h.as(user).open(PATH, { write: true })
-        const said = `${what} by ${user}, ${mode.toString(8)}`
-        const seen = (): string => (h.look(PATH).mode & 0o7777).toString(8)
-        f.equal(`${said}: a write of nothing`, write(h, fd, 0), 0)
-        f.equal(`${said}: leaves all`, seen(), mode.toString(8))
-        f.equal(said, call(h, fd), 0)
-        f.equal(`${said}: the mode`, seen(), left.toString(8))
-        f.isWhole(h)
-      }
+    const watched = {
+      "": () => {},
+      ", while a program watches": (h: Hand) => watchAll(h, "/open"),
+      ", while the page watches": (h: Hand) => hearOf(h, Change.WRITTEN | Change.ATTRIBUTES),
+    } as const
+    const runs = Object.entries(calls).flatMap(([what, call]) =>
+      Object.entries(watched).flatMap(([how, watch]) =>
+        tries.map((one) => [`${what}${how}`, call, watch, ...one] as const),
+      ),
+    )
+    for (const [what, call, watch, user, mode, left] of runs) {
+      const h = new Hand(false)
+      const made = h.as(OWNER).open(PATH, { flags: Open.CREAT, write: true })
+      f.equal("a file", fill(h, made, SIZE), 0)
+      h.as(ROOT).chmod(PATH, mode)
+      watch(h)
+      const fd = h.as(user).open(PATH, { write: true })
+      const said = `${what} by ${user}, ${mode.toString(8)}`
+      const seen = (): string => (h.look(PATH).mode & 0o7777).toString(8)
+      f.equal(`${said}: a write of nothing`, write(h, fd, 0), 0)
+      f.equal(`${said}: leaves all`, seen(), mode.toString(8))
+      f.equal(said, call(h, fd), 0)
+      f.equal(`${said}: the mode`, seen(), left.toString(8))
+      f.isWhole(h)
+    }
   },
   "a call that sets no time doesn't ask for the file"(f) {
     const h = new Hand(false)

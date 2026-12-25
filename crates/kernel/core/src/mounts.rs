@@ -3,7 +3,7 @@
 use crate::calls::{Caller, begin, can_be_path};
 use crate::create::{Maker, NewInode};
 use crate::entries::take_away;
-use crate::files::find_node;
+use crate::files::{find_node, open_nodes};
 use crate::inodes::{Times, dirty_inode};
 use crate::names::{let_die, lose_name, reap_apart};
 use crate::path::Who;
@@ -13,7 +13,7 @@ use abi::layout::{Errno, FileType, MountState, mode_flag};
 use abi::{Answer, Refusal, Small};
 use ground::edit::{Edit, Names, edit};
 use ground::host;
-use ground::ids::{EntryId, HandleId, InodeId, Node, VolumeId};
+use ground::ids::{EntryId, InodeId, Node, VolumeId};
 use ground::lock::{Outside, Quiet};
 use ground::tables::processes::{Gid, Uid};
 use ground::tables::store::{Mode, head};
@@ -160,15 +160,12 @@ fn lead(edit: Edit, name: EntryId, to: InodeId) {
 }
 /// Something in it is open or somebody's directory, or another volume is mounted in it.
 #[inline(always)]
-fn is_busy(_: Quiet, volume: VolumeId) -> bool {
+fn is_busy(quiet: Quiet, volume: VolumeId) -> bool {
     let is_computed = VolumeId::computed().is_some_and(|(computed, _)| computed == volume);
-    let is_open = (1..head().handle_high().get() as i32)
-        .filter_map(HandleId::from_word)
-        .filter_map(|handle| handle.row().node().get())
-        .any(|node| match node {
-            Node::Stored(inode) => is_in(inode, volume),
-            Node::Computed(_) => is_computed,
-        });
+    let is_open = open_nodes(quiet).any(|node| match node {
+        Node::Stored(inode) => is_in(inode, volume),
+        Node::Computed(_) => is_computed,
+    });
     is_open
         || VolumeId::used().any(|other| {
             let name = other.row().name().get();

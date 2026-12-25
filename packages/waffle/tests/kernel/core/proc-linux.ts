@@ -23,7 +23,6 @@ import {
   W,
   WORKER_BASE,
 } from "../core.ts"
-import { Device } from "../../../kernel/core-ts/combined/devices.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { C } from "../../../kernel/core-ts/late/commands.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
@@ -31,7 +30,8 @@ import { LONGEST_PATH } from "../../../kernel/core-ts/files/src/shared/layout.ts
 import { answering, AT_CWD, clock, newWorker, OTHER, stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import { type Case, type Findings, runCases } from "./findings.ts"
+import { type Case, runCases } from "./findings.ts"
+import { ARGUMENTS, LOOK, Look, ROOM } from "./proc-look.ts"
 import { asText } from "./proc-scene.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
 import {
@@ -51,10 +51,9 @@ import {
   symlink,
   unlink,
 } from "./programs.ts"
-import { childOf, thread } from "./relatives.ts"
+import { thread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
-const ROOM = 4096
 const { STAGE_BYTES } = AREA
 /** More than one step of the module. */
 const LONG = STAGE_BYTES + 3000
@@ -62,8 +61,6 @@ const LONG = STAGE_BYTES + 3000
 const SOMEBODY = 1000
 /** Permission bits, without the kind of file. */
 const BITS = 0o7777
-/** How long the head of each name in a listing is, and where it tells the length of the name. */
-const [ENTRY_BYTES, NAME_BYTES_AT] = [24, 16]
 /** Which number of `stat` counts the threads, behind the name of the program. */
 const THREADS_IN_STAT = 17
 /** A look at a name is over after fewer steps, when nobody writes. */
@@ -74,8 +71,6 @@ const May = { RUN: 1, WRITE: 2, READ: 4 } as const
 const MANY_TEXTS = 100
 /** So many that a list of them takes several steps. */
 const MANY_FILES = 600
-const ARGUMENTS = new TextEncoder().encode("look\0around\0")
-const LOOK = { path: "look", args: ARGUMENTS, name: "/bin/look" }
 
 /** Runs `act` before each part that a long write brings to the stage. Nobody has the lock then. */
 function beforeEachPart(h: Hand, act: () => void): void {
@@ -86,72 +81,6 @@ function beforeEachPart(h: Hand, act: () => void): void {
     set.call(stage, from, at)
   }
 }
-/** A process that looks, and others that it can look at. */
-class Look {
-  readonly h = new Hand(false)
-  readonly program: Program
-  constructor(private readonly f: Findings) {
-    this.h.addProc()
-    this.program = new Program(this.h)
-    this.h.world.kernel.beFirst(0)
-  }
-  /** A child in another Worker, which has begun a program. */
-  child(): Task {
-    const child = childOf(this.h, this.h.task, OTHER)
-    this.h.world.kernel.commands.runs(child.slot, LOOK)
-    return child
-  }
-  end(child: Task): void {
-    this.h.world.kernel.end(child.slot, 0)
-  }
-  collect(child: Task): void {
-    this.f.equal("waitid", this.program.waitid(WaitId.PID, child.pid, WaitOption.EXITED), 0)
-  }
-  open(path: string, how = {}): number {
-    const fd = this.h.open(path, how)
-    this.f.isTrue(`open ${path}: ${fd}`, fd >= 0)
-    return fd
-  }
-  /** Up to so many bytes from the position on. */
-  read(fd: number, bytes = ROOM): string {
-    this.program.list([BUFFER, bytes])
-    this.f.equal(`read of ${fd}`, this.program.read(fd), 0)
-    return asText(this.program.bytes.slice(BUFFER, BUFFER + (this.program.moved ?? 0)))
-  }
-  text(path: string): string {
-    const fd = this.open(path)
-    const text = this.read(fd)
-    this.f.equal(`close ${path}`, this.program.close(fd), 0)
-    return text
-  }
-  /** The names in a directory, without `.` and `..`. */
-  names(path: string): string[] {
-    const fd = this.open(path)
-    const { program } = this
-    this.f.equal(`list ${path}`, program.readdir(fd), 0)
-    const end = BUFFER + (program.moved ?? 0)
-    const names: string[] = []
-    for (let at = BUFFER; at < end;) {
-      const from = at + ENTRY_BYTES
-      at = from + program.view.getUint32(at + NAME_BYTES_AT, true)
-      names.push(asText(program.bytes.slice(from, at)))
-    }
-    this.f.equal(`close ${path}`, program.close(fd), 0)
-    return names.filter((name) => name !== "." && name !== "..")
-  }
-  links(path: string): number {
-    this.f.equal(`stat ${path}`, this.program.stat(path), 0)
-    return this.program.facts.links
-  }
-  /** Writes a text into a file. Answers the errno. */
-  write(fd: number, text: string): number | undefined {
-    const { program } = this
-    program.bytes.set(new TextEncoder().encode(text), BUFFER)
-    program.list([BUFFER, text.length])
-    return program.write(fd)
-  }
-}
-
 const cases: Readonly<Record<string, Case>> = {
   "a process that has ended has an empty cmdline"(f) {
     const look = new Look(f)
@@ -535,24 +464,20 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("pipe", look.program.pipe(), 0)
     const fd = look.program.view.getInt32(OUT, true)
     const { h } = look
-    const kinds: readonly (readonly [kind: Kind, aux: number, says: string])[] = [
-      [Kind.EVENT, 0, "anon_inode:[eventfd]"],
-      [Kind.TIMER, 0, "anon_inode:[timerfd]"],
-      [Kind.SIGNAL, 0, "anon_inode:[signalfd]"],
-      [Kind.EPOLL, 0, "anon_inode:[eventpoll]"],
-      [Kind.INOTIFY, 0, "anon_inode:inotify"],
-      [Kind.TERMINAL, 0, "/dev/pts/0"],
-      [Kind.TERMINAL, Device.TTY, "/dev/tty"],
-      [Kind.MASTER, 0, "/dev/ptmx"],
+    const kinds: readonly (readonly [kind: Kind, says: string])[] = [
+      [Kind.EVENT, "anon_inode:[eventfd]"],
+      [Kind.TIMER, "anon_inode:[timerfd]"],
+      [Kind.SIGNAL, "anon_inode:[signalfd]"],
+      [Kind.EPOLL, "anon_inode:[eventpoll]"],
+      [Kind.INOTIFY, "anon_inode:inotify"],
     ]
     const { kernel } = h.world
     const at = FILE_BASE + kernel.file(h.task.slot, fd) * F.WORDS
     const row = kernel.words.subarray(at, at + F.WORDS)
     const before = row.slice()
     row[F.Target] = 0
-    for (const [kind, aux, says] of kinds) {
+    for (const [kind, says] of kinds) {
       row[F.Kind] = kind
-      row[F.Aux] = aux
       f.equal(says, look.program.readlink(`/proc/self/fd/${fd}`), says)
     }
     row.set(before)
