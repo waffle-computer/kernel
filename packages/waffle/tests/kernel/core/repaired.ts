@@ -370,6 +370,9 @@ const cases: Cases = {
     f.equal("of nobody", limitsOf(h, CORE, nobody), -Errno.SRCH)
     f.equal("of a negative number", limitsOf(h, CORE, -1), -Errno.SRCH)
     f.equal("of nobody, and of nothing", limitsOf(h, 16, nobody), -Errno.SRCH)
+    // To a program it seems to be there, and to be root's.
+    f.isTrue("nobody has number 1", h.world.kernel.find(1) < 0)
+    f.equal("of number 1", limitsOf(h, CORE, 1), -Errno.PERM)
     f.equal("of nothing", limitsOf(h, 16), -Errno.INVAL)
     h.as(STRANGER)
     f.equal("of another user", limitsOf(h, CORE, owner.pid), -Errno.PERM)
