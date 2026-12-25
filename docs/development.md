@@ -245,8 +245,8 @@ A run that finds nothing says less there than the words "the core passes" would:
 - A terminal and the processes that use it are made in TypeScript before anybody runs. No program has the
   other side of one, and none makes a session or a group.
 - An epoll is made in TypeScript before anybody runs, and after the run TypeScript asks it what it has to tell.
-- At a pipe only the read beside an epoll never waits, and at a terminal only a `write`. Each program there has
-  one thread.
+- At a pipe only the read beside an epoll never waits, and at a terminal only a `write`. A program has one
+  thread, except that in some runs of `mask-in-rust` there is a second one, which holds all signals back.
 - Nobody has a program, so the part of the core that stands beside programs is not there. `rust/program.ts`
   does for these calls what that part does: it moves the bytes, waits, makes a call again, and asks after a
   change of the mask whether a handler has to run. `rust/at-terminal.ts` does it for a terminal, where a program
