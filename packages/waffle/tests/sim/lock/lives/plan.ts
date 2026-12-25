@@ -64,6 +64,8 @@ export interface LivesPlan extends Checked, Tidies {
   readonly throwsMs?: number | undefined
 }
 export const PAGE = 0
+/** For how long the page waits for the lock when it gives up the system, as in `System`. */
+export const LAST_LOCK_MS = 1_000
 /** The page, all lives in the order of their numbers, and the disk Worker. */
 export const actorsOf = ({ lives, disk }: LivesPlan): number =>
   1 + lives.flat().length + Number(disk !== undefined)
