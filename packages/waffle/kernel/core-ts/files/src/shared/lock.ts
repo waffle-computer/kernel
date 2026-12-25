@@ -133,6 +133,11 @@ export class SharedLock {
     return lost !== 0
   }
 
+  /** This Worker was told to stop, or is thought to be gone and has gone on. The page ends its programs, and tidies up after it. */
+  get isRetired(): boolean {
+    return Atomics.load(this.words, Head.RETIRED + this.owner) !== this.alive
+  }
+
   /** The number of the Worker that has it, or 0. Only a hint, except for `held`: the lock can be somebody else's a moment later. */
   get holder(): number {
     return Atomics.load(this.words, Head.LOCK) & LOCK_NUMBER
