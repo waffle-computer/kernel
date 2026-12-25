@@ -83,7 +83,7 @@ async function pageCalls(run: TestRun): Promise<void> {
   for (const { name, work } of run.choose(shareOf(run, inPage.concat(programs))))
     await run.test(name, work, {
       limitMs: HANG_MS,
-      describe: () => tab.evaluate(describeInPage, undefined),
+      describe: () => tab.describe(describeInPage),
       recover: () => tab.reload(),
     })
 }
