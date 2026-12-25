@@ -2,7 +2,8 @@ import type { StoreSizes } from "../../../kernel/core.ts"
 import { HandleLost } from "../../../../store/disk/disk-file.ts"
 import { isRoot, Recorder, type Write } from "../../../store/recorder.ts"
 import { FixedCheck } from "./checks.ts"
-import { firstLoose, lastStep, look, save, tabOn } from "./recorded.ts"
+import type { MemoryFile } from "../../../store/memory-file.ts"
+import { firstLoose, lastStep, look, save, storeOn, tabOn } from "./recorded.ts"
 import { fails } from "./referee.ts"
 import { opened } from "./told.ts"
 
@@ -36,10 +37,20 @@ interface Saved {
  * also opens when the disk had refused half of the next tab's record, which goes to the file only once another one is there for good.
  */
 export function youngFirstRecord(): void {
-  for (let flushes = 0; flushes < FIRST_FLUSHES; flushes++) endsAfter(flushes)
+  for (let flushes = 0; flushes < FIRST_FLUSHES; flushes++) {
+    endsAfter(flushes, new EndingFile())
+    // Half of the only record beside something else is refused.
+    if (flushes > 0) endsAfter(flushes, new EndingFile(withoutRecords()), true)
+  }
 }
-function endsAfter(flushes: number): void {
-  const file = new EndingFile()
+/** A first save, and a power cut took its records. The next first tab makes the volume anew and notes that something is missing. */
+function withoutRecords(): MemoryFile {
+  const file = new Recorder()
+  save(storeOn(file), "/gone", 1)
+  return file.after((_, write) => !isRoot(write))
+}
+/** `hasLoss`: the next tab hears that a person knows of a loss, so its record doesn't say the same as those that are there. */
+function endsAfter(flushes: number, file: EndingFile, hasLoss = false): void {
   const all: Saved[] = []
   const first = tabOn(file, SIZES)
   file.left = flushes
@@ -51,23 +62,25 @@ function endsAfter(flushes: number): void {
   const earlier = file.steps.flat().length
   const { store, disk } = tabOn(file, SIZES)
   disk.checkpointAt = 0
+  if (hasLoss) disk.forgetLoss()
   for (let i = 1; disk.checkpoints < TREES; i++) {
     save(store, `/next${i}`, i)
     all.push({ path: `/next${i}`, value: i, flushes: lastStep(file) })
     while (disk.step());
   }
   const cuts = newRecords(file, earlier)
+  const what = `the first tab had ${flushes} flushes${hasLoss ? ", after a loss" : ""}`
   for (let end = 0; end < lastStep(file); end++) {
     const records = file.steps[end]!.filter(isRoot)
-    onlyRecordOf(file, end, records, all, `the first tab had ${flushes} flushes`)
+    onlyRecordOf(file, end, records, all, what)
     if (!records.some((record) => cuts.has(record))) continue
     const halves = records.map((record) => (cuts.has(record) ? halfOf(record) : record))
-    onlyRecordOf(file, end, halves, all, `the first tab had ${flushes} flushes, half a record`)
+    onlyRecordOf(file, end, halves, all, `${what}, half a record`)
   }
 }
 const halfOf = ({ at, bytes }: Write): Write => ({ at, bytes: bytes.subarray(0, HALF) })
 /** After so many writes. The same record once more leaves its place whole, however much of it the disk takes. */
-function newRecords(file: Recorder, earlier: number): ReadonlySet<Write> {
+export function newRecords(file: Recorder, earlier: number): ReadonlySet<Write> {
   const found = new Set<Write>()
   const last = new Map<number, Uint8Array>()
   for (const [i, write] of file.steps.flat().entries()) {
