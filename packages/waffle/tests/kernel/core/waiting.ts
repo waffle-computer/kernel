@@ -2066,6 +2066,24 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "fd_lock")
   },
+  "a call that waits for a lock puts that aside for a handler"(f) {
+    const h = new Hand(false)
+    const [one, two] = lockers(h, 2) as [Program, Program]
+    f.equal("a byte of the first", one.lock(0, Command.SET, WRITE, 0, 1), 0)
+    f.equal("one of the other", two.lock(0, Command.SET, WRITE, 1, 1), 0)
+    let last: number | undefined = 0
+    // What is done before a handler runs whose signal comes after the call has looked, and before it sleeps.
+    onFirstWait(one, () => {
+      const restores = one.place.seat.notes.map((note) => note.putAside())
+      last = two.lock(0, Command.SET_WAIT, WRITE, 0, 1)
+      for (const restore of restores) restore()
+      f.equal("unlock", two.lock(0, Command.SET, NONE_THERE), 0)
+    })
+    f.equal("the first gets on", one.lock(0, Command.SET_WAIT, WRITE, 1, 1), 0)
+    f.equal("the other one waits, and closes no circle", last, undefined)
+    f.isWhole(h)
+    isInRust(f, h, "fd_lock")
+  },
   "a circle of processes in which a second thread waits"(f) {
     const h = new Hand(false)
     const [one, two] = lockers(h, 2) as [Program, Program]
