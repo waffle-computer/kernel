@@ -107,6 +107,8 @@ type Ask = <Name extends Op>(
 interface Case {
   readonly name: string
   readonly volume?: string
+  /** It is about a file that isn't a script, which the dev server gives only from folders that it knows. */
+  readonly isForLinked?: boolean
   /** A file that the server of the built app has lost. */
   readonly missing?: RegExp
   /** What the built app asks for of the runtime's files beside its own scripts. */
@@ -126,6 +128,7 @@ const CASES: readonly Case[] = [
   },
   {
     name: "a program forks",
+    isForLinked: true,
     loads: [FORK_TOOL, PROGRAM_WORKER],
     says: "child\nparent of 3\nended with 0",
     async work(ask, run) {
@@ -171,7 +174,10 @@ async function viteApp(run: TestRun): Promise<void> {
   const how = run.plan.part as Served
   // The dev server gives each source as a file of its own, and its pages speak to it over a socket.
   const isBuilt = how === Served.Preview
-  const chosen = run.choose(CASES.filter(({ missing }) => isBuilt || !missing))
+  const isLinked = how === Served.Linked
+  const chosen = run.choose(
+    CASES.filter(({ missing, isForLinked }) => (isLinked ? isForLinked : isBuilt || !missing)),
+  )
   if (chosen.length === 0) return
   const front: Front = { asked: new Set(), missing: undefined }
   const programs = programServer(run)
@@ -221,7 +227,7 @@ const suite: Suite = {
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   // Each browser needs the app built once more, which takes longer than the cases.
-  onChange: { [Engine.Chromium]: [Served.Dev], [Engine.WebKit]: [Served.Preview] },
+  onChange: { [Engine.Chromium]: [Served.Dev, Served.Linked], [Engine.WebKit]: [Served.Preview] },
   site: () => Site.Package,
   guests: () => guestsApart(PLAIN, FORKER),
   build: buildViteApp,

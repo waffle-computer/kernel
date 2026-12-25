@@ -1,6 +1,6 @@
 /** An app that has the package from its archive, and is built and served by Vite as its author would. */
-import { cp, mkdir } from "node:fs/promises"
-import { join } from "node:path"
+import { cp, mkdir, realpath, symlink } from "node:fs/promises"
+import { dirname, join } from "node:path"
 import runtimeManifest from "../../../package.json" with { type: "json" }
 import { startOwned } from "../../../scripts/owned-command.ts"
 import { runtimeArchive } from "../../../scripts/runtime-archive.ts"
@@ -14,7 +14,24 @@ const SHARED = "--bypass-lock"
 /** Vite prints its address in colours. */
 const ADDRESS = /Local:\D*(http:\/\/127\.0\.0\.1:)\D*(\d+)/
 
+const RUNTIME = "node_modules/@waffle-os/runtime"
+const VITE_PACKAGE = "node_modules/vite"
+
+export const Served = {
+  Dev: "dev",
+  Preview: "preview",
+  /** By the dev server too. The package lies outside of the app, as after `bun link` or in a store that apps share. */
+  Linked: "linked",
+} as const
+export type Served = (typeof Served)[keyof typeof Served]
+const COMMAND = {
+  [Served.Dev]: "dev",
+  [Served.Preview]: "preview",
+  [Served.Linked]: "dev",
+} as const
+
 const appIn = (folder: string): string => join(folder, "vite-app")
+const linkedAppIn = (folder: string): string => join(folder, "linked-app")
 
 export async function buildViteApp(folder: string): Promise<void> {
   const app = appIn(folder)
@@ -30,7 +47,19 @@ export async function buildViteApp(folder: string): Promise<void> {
   }
   await Bun.write(join(app, "package.json"), JSON.stringify(manifest))
   await inApp(app, ["bun", "install", "--no-progress", "--ignore-scripts"])
-  await inApp(app, VITE.concat("build"))
+  await Promise.all([inApp(app, VITE.concat("build")), linkApp(folder)])
+}
+async function linkApp(folder: string): Promise<void> {
+  const [app, linked, runtime] = [appIn(folder), linkedAppIn(folder), join(folder, "runtime")]
+  const installed = await realpath(join(app, RUNTIME))
+  await Promise.all([
+    cp(SOURCE, linked, { recursive: true }),
+    cp(installed, runtime, { recursive: true }),
+  ])
+  await mkdir(dirname(join(linked, RUNTIME)), { recursive: true })
+  await cp(join(app, "package.json"), join(linked, "package.json"))
+  await symlink(runtime, join(linked, RUNTIME))
+  await symlink(await realpath(join(app, VITE_PACKAGE)), join(linked, VITE_PACKAGE))
 }
 async function inApp(cwd: string, command: readonly string[]): Promise<void> {
   const { exitCode, stdout, stderr } = await startOwned(command, {
@@ -41,8 +70,6 @@ async function inApp(cwd: string, command: readonly string[]): Promise<void> {
   if (exitCode !== 0) throw new Error(`${command.join(" ")}\n${stdout}${stderr}`)
 }
 
-export const Served = { Dev: "dev", Preview: "preview" } as const
-export type Served = (typeof Served)[keyof typeof Served]
 /** Answers the address, and how to end the server. */
 export async function serveViteApp(
   folder: string,
@@ -57,14 +84,17 @@ export async function serveViteApp(
     const [, start, port] = ADDRESS.exec(Bun.stripANSI(said)) ?? []
     if (port) address.resolve(`${start}${port}/`)
   }
-  const { result } = startOwned(VITE.concat(how, SHARED, "--host", LOOPBACK, "--port", "0"), {
-    cwd: appIn(folder),
-    output: "pipe",
-    onStdout: hear,
-    onStderr: hear,
-    signal: over.signal,
-    timeoutMs: LIMIT_MS,
-  })
+  const { result } = startOwned(
+    VITE.concat(COMMAND[how], SHARED, "--host", LOOPBACK, "--port", "0"),
+    {
+      cwd: how === Served.Linked ? linkedAppIn(folder) : appIn(folder),
+      output: "pipe",
+      onStdout: hear,
+      onStderr: hear,
+      signal: over.signal,
+      timeoutMs: LIMIT_MS,
+    },
+  )
   const ended = result.then(() => {
     throw new Error(`vite ${how} has ended: ${said}`)
   })
