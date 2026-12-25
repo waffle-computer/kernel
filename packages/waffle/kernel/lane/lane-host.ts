@@ -362,12 +362,14 @@ export class LaneHost extends Host {
     kernel.doing(before)
   }
   private turn(): Promise<void> {
+    const { askTurn } = this.options
     return new Promise((resolve) => {
       this.turned = () => {
         this.turnAt = performance.now()
         resolve()
       }
-      this.turns.ask()
+      if (askTurn) askTurn(this.turned)
+      else this.turns.ask()
     })
   }
   /** Something woke processes of this Worker, or gave it one. */
