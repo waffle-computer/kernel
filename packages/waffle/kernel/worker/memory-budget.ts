@@ -22,8 +22,9 @@ export const MEMORY: MemoryLimits = { pages: 1 << 17, spare: 1 << 12, small: 1 <
 /** How often somebody who needs memory asks all Workers to make room, and how long each time takes. */
 export const ROOM_TRIES = 8
 export const ROOM_WAIT_MS = 25
-/** The same for a process that ends without it: nobody can tell it any more that there is none. That is three seconds. */
-const LAST_TRIES = 120
+/** The same for a process that ends without it, because nobody can tell it any more that there is none. That is three seconds. */
+const LAST_TRIES = 30
+const LAST_WAIT_MS = 100
 
 /** Memory that counts although no program has it. */
 export interface Held {
@@ -56,7 +57,8 @@ interface Wish {
   readonly most: number
   /** Takes it. 0, or why not. When that `isShort`, it is asked again. */
   readonly attempt: () => number
-  readonly tries: number
+  /** Without it, the process ends. */
+  readonly isLast: boolean
 }
 
 export class MemoryBudget {
@@ -103,7 +105,7 @@ export class MemoryBudget {
     let pages = Math.floor(bytes / PAGE)
     const most = this.mostFor(pages)
     const attempt = (): number => (this.reserve(pages, most) ? 0 : BLOCK)
-    const errno = pages === 0 ? 0 : this.room(p, at, { pages, most, attempt, tries: ROOM_TRIES })
+    const errno = pages === 0 ? 0 : this.room(p, at, { pages, most, attempt, isLast: false })
     if (errno !== 0) return errno
     return {
       back: () => {
@@ -163,11 +165,11 @@ export class MemoryBudget {
    * give up what they only keep, and `-ENOMEM` as soon as that doesn't help.
    */
   roomFor(p: Task, at: Waiting, pages: number, attempt: () => number): number {
-    return this.room(p, at, { pages, most: this.mostFor(pages), attempt, tries: ROOM_TRIES })
+    return this.room(p, at, { pages, most: this.mostFor(pages), attempt, isLast: false })
   }
   /** The same for a process that was let in before, or whose program is gone. It would end, so it also waits for others to end. */
   roomToGoOn(p: Task, at: Waiting, pages: number, attempt: () => number): number {
-    return this.room(p, at, { pages, most: this.limits.pages, attempt, tries: LAST_TRIES })
+    return this.room(p, at, { pages, most: this.limits.pages, attempt, isLast: true })
   }
   /** The same for one that can't wait here. This Worker stops until it is certain. */
   roomNow(p: Task, pages: number, attempt: () => number): number {
@@ -175,7 +177,7 @@ export class MemoryBudget {
     const { pages: most } = this.limits
     let errno = BLOCK
     while (errno === BLOCK) {
-      errno = this.room(p, at, { pages, most, attempt, tries: ROOM_TRIES })
+      errno = this.room(p, at, { pages, most, attempt, isLast: false })
       if (errno === BLOCK) this.kernel.nap(ROOM_WAIT_MS)
     }
     p.needsRoom = false
@@ -183,7 +185,7 @@ export class MemoryBudget {
     return errno
   }
   /** Whoever has to wait makes the call again, until the others have nothing left to give. */
-  private room(p: Task, at: Waiting, { pages, most, attempt, tries }: Wish): number {
+  private room(p: Task, at: Waiting, { pages, most, attempt, isLast }: Wish): number {
     const { kernel } = this
     const { rounds } = at
     at.rounds = undefined
@@ -196,10 +198,10 @@ export class MemoryBudget {
     const errno = attempt()
     if (!isShort(errno)) return errno
     kernel.starve()
-    const left = (rounds?.left ?? tries) - 1
-    const until = performance.now() + ROOM_WAIT_MS
+    const left = (rounds?.left ?? (isLast ? LAST_TRIES : ROOM_TRIES)) - 1
+    const until = performance.now() + (isLast ? LAST_WAIT_MS : ROOM_WAIT_MS)
     // The engine may have collected something that didn't count any more, and whoever would end waits in any case.
-    const isCounted = errno === BLOCK && tries === ROOM_TRIES
+    const isCounted = errno === BLOCK && !isLast
     return this.waitFor(p, at, { held: isCounted ? kernel.memoryHeld() : Infinity, until, left })
   }
   private waitFor(p: Task, at: Waiting, rounds: Rounds): number {

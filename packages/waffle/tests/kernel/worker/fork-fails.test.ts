@@ -89,19 +89,25 @@ testReleased("a parent for which there is never room ends after a while", async 
   engine.doing = doing
   await goesOn(host)
 })
-testReleased(
-  "a child from the queue that finds no room ends, and its parent hears of it",
-  async () => {
-    const host = await bootOne({ spread: Spread.CROWDED })
-    const { refused } = refuseCopies(() => host.counters.taken > 0)
-    const { out } = await sh(host, QUEUED)
-    expect({ lines: linesOf(out), refused: refused() }).toEqual({
-      lines: oneEnded(KILLED),
-      refused: 1,
-    })
-    await goesOn(host)
-  },
-)
+testReleased("a child from the queue that finds no room waits for some", async () => {
+  const host = await bootOne({ spread: Spread.CROWDED })
+  const { refused } = refuseCopies(() => host.counters.taken > 0)
+  const { out } = await sh(host, QUEUED)
+  expect({ lines: linesOf(out), refused: refused() }).toEqual({
+    lines: Array.from({ length: CHILDREN }, () => "3"),
+    refused: 1,
+  })
+  await goesOn(host)
+})
+testReleased("one for which there is never room ends, and its parent hears of it", async () => {
+  const host = await bootOne({ spread: Spread.CROWDED })
+  // Nobody else is taken from the queue while the first one waits.
+  const { refused } = refuseCopies(() => host.counters.taken === 1, Infinity)
+  const { out } = await sh(host, QUEUED)
+  expect(linesOf(out)).toEqual(oneEnded(KILLED))
+  expect(refused()).toBeGreaterThan(1)
+  await goesOn(host)
+})
 
 /** What the first child has saved is broken when it leaves for the queue. Its parent still has the right one. */
 class Breaking extends SuspendHost {
