@@ -405,8 +405,10 @@ test("when only the record that tells of a gap has arrived, the next mount does 
   const isNote = (write: Write): boolean =>
     isRoot(write) && new Int32Array(write.bytes.buffer)[R.LOST_SEEN] !== 0
   const noted = third.steps.findIndex((writes) => writes.some(isNote))
-  expect(noted).toBeLessThanOrEqual(APART)
-  const left = third.after((step, write) => step === noted && isNote(write))
+  // As many of them are missing as can be. The first one brought only what was there before.
+  const left = third.after(
+    (step, write) => step < noted - APART || (step === noted && isNote(write)),
+  )
   expect(readRoot(left)![R.LOST_SEEN]).toBe(6)
   // Not the last one that is left: that would hide the gap.
   expect(readRoot(left)![R.LOG_SAVED]).toBe(6)

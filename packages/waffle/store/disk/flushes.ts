@@ -14,7 +14,7 @@ export const isThereFrom = (flush: number, apart = APART): number => flush + apa
 /**
  * The same for a root record that went over an older whole one, and only for writing the other record. That one flush less
  * is enough, because no single write can leave the volume without a record: if this one is missing, the older one is still
- * in its place. This counts on a power cut that tears at most one of the two records. Each fits into one sector, and no flush
- * has both.
+ * in its place. Only whoever wrote it knows that there was one. The file doesn't say it. This counts on a power cut that
+ * tears at most one of the two records. Each fits into one sector, and no flush has both.
  */
 export const isRecordThereFrom = (flush: number): number => isThereFrom(flush) - 1
