@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import {
   checkDisk,
+  checksum,
   layoutOf,
   PAGE,
   type StoreSizes as Sizes,
@@ -52,6 +53,7 @@ function valueOf(store: SharedStore, path: string): number {
   return into[0]!
 }
 const ROOT_BYTES = 128
+const SUM_SEED = 1
 /** From now on only so many bytes of a root record that says something new get to the disk. */
 function tearRoots(file: MemoryFile, taken = ROOT_BYTES / 2): void {
   file.write = (from, options) => {
@@ -176,6 +178,20 @@ function cutRecord(from: MemoryFile, bytes: number): MemoryFile {
   return file
 }
 
+/**
+ * One record in 256 ends with a zero byte, and then it is whole without that byte. Changes the one in the second place, which has
+ * random numbers, until it ends with exactly one.
+ */
+function endWithZero(file: MemoryFile): void {
+  const record = new Int32Array(file.bytesAt(PAGE, ROOT_BYTES).slice().buffer)
+  const hasOne = (): boolean => record[R.SUM]! >>> 24 === 0 && record[R.SUM]! >>> 16 !== 0
+  while (!hasOne()) {
+    record[R.OWNER]!++
+    record[R.SUM] = checksum(record, 0, R.SUM, SUM_SEED)
+  }
+  file.write(new Uint8Array(record.buffer), { at: PAGE })
+}
+
 test("a new volume opens when its very first record was cut after any byte, and one with something in it stays as it is", () => {
   const first = new MemoryFile()
   volume(first).disk.save()
@@ -184,11 +200,16 @@ test("a new volume opens when its very first record was cut after any byte, and 
   const { store } = volume(used)
   put(store, "/a", 1)
   expect(store.sync()).toBe(0)
+  endWithZero(used)
   for (let bytes = 1; bytes < ROOT_BYTES; bytes++) {
     const file = cutRecord(first, bytes)
     const { store } = volume(file)
     put(store, "/b", 2)
     expect([bytes, store.sync(), valueOf(volume(file).store, "/b")]).toEqual([bytes, 0, 2])
+  }
+  // Its last byte is a zero, like what the file has there without it.
+  expect(valueOf(volume(cutRecord(used, ROOT_BYTES - 1)).store, "/a")).toBe(1)
+  for (let bytes = 1; bytes < ROOT_BYTES - 1; bytes++) {
     const damaged = cutRecord(used, bytes)
     const before = damaged.bytesAt(0, damaged.getSize())
     expect(() => volume(damaged)).toThrow()

@@ -78,11 +78,28 @@ export function withThreads<T extends { readonly needsThreads: boolean }>(
 export const shares = (count: number): string[] =>
   Array.from({ length: count }, (_, at) => `${at + 1}/${count}`)
 
+/** The part of a suite that has its cases which fill much memory. The runner has only one such part at a time. */
+export const LARGE = "large"
+/** Which cases a part has. Its name can have another word behind that, for what else it does. */
+const whichOf = (part: string): string => part.split(" ")[0]!
+export const isLargePart = (part: string): boolean => whichOf(part) === LARGE
 /** So few cases are not worth more than one browser. */
 const FEW = 8
 /** Every fourth case for one of four parts, so that the slow ones are not all in the same. */
 export function shareOf<T>({ plan }: TestRun, all: readonly T[]): T[] {
-  const [share, of] = plan.part.split("/").map(Number) as [number, number]
+  const [share, of] = whichOf(plan.part).split("/").map(Number) as [number, number]
   if (all.length <= FEW) return share === 1 ? Array.from(all) : []
   return all.filter((_, at) => at % of === share - 1)
+}
+/** The same for a suite that also has the part `LARGE`. */
+export function partOf<T>(
+  run: TestRun,
+  all: readonly T[],
+  isLarge: (one: T) => boolean | undefined,
+): T[] {
+  if (isLargePart(run.plan.part)) return all.filter((one) => isLarge(one))
+  return shareOf(
+    run,
+    all.filter((one) => !isLarge(one)),
+  )
 }

@@ -38,6 +38,21 @@ served files reports nothing, even after a real directory replaces them: open a 
 See the [process and device file reference](reference/procfs-devfs.md) for
 `/proc/self`, task statistics, byte devices and terminal paths.
 
+## The order of calls
+
+What a page starts or opens finds what its earlier file calls did, also when nobody has awaited those:
+
+```ts
+runtime.filesystem.writeFile("/work/hello.sh", "echo hello\n")
+await runtime.run("/usr/bin/dash", ["/work/hello.sh"])
+```
+
+This is so for the calls of `runtime.filesystem` itself, such as `writeFile`, `mkdirp`, `move` and `remove`. Commands, `boot()`,
+`filesystem.root()`, `directoryHandle()`, installations and lookups wait until these calls are done with the
+files. They don't wait for the disk to save anything, and not for bytes that the app still has to bring for a `readFile`. `watch()` and mounts don't wait: await the calls that make their folder first. If
+a call fails, only its own promise says so. Await a call when the next one depends on its success, or when both are file calls:
+`writeFile` calls run one after another, but a `move` right after a `writeFile` can come first.
+
 ## Mounts
 
 Without the option `mounts`, a runtime starts with these file systems beside its root:
@@ -289,6 +304,8 @@ page can read it.
 A guest can check permissions or open a path-only descriptor without fetching the
 file. An ordinary open, an executable launch or truncation to a nonzero size waits
 for content. Concurrent callers share one request across hard links and symlinks.
+A handled `SIGINT`, `SIGTERM`, `SIGHUP` or `SIGQUIT` can end the wait with `EINTR`, as
+[Signals during a download](host-abi.md#signals-during-a-download) says.
 The handler gets an abort signal when the last waiter leaves. Append keeps the
 downloaded bytes. Opening with `O_TRUNC` or truncating to zero discards the pending
 content immediately.

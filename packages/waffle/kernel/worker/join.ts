@@ -3,7 +3,7 @@ import "../core-install.ts"
 import { type KernelLayout, Files, type BellOf, Kernel } from "../core.ts"
 import { holdLock, isTaken } from "../../store/disk/web-locks.ts"
 import type { KnownMemory } from "./shared-images.ts"
-import type { HostOptions } from "./options.ts"
+import type { SentOptions } from "./options.ts"
 import type { Compiled, CompiledFile } from "./program.ts"
 import type { ImageData } from "../late/system-image.ts"
 import { addFeatures } from "../features.ts"
@@ -21,7 +21,7 @@ export interface WorkerSetup {
   readonly pageLock: string
   /** Where the Worker comes from that checks large programs. */
   readonly admission: string | undefined
-  readonly options: Partial<HostOptions>
+  readonly options: SentOptions
   readonly known: readonly Compiled[]
   readonly knownFiles: readonly CompiledFile[]
   readonly memories: readonly KnownMemory[]

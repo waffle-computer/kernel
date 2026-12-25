@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url"
-import { expect, setDefaultTimeout, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { cp, copyFile, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
 import { existsSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -11,9 +11,6 @@ import {
   assertWasiLibcBuildInputs,
   assertWaylandSdkBuildInputs,
 } from "../tooling/package-inputs"
-import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
-
-setDefaultTimeout(SUBPROCESS_TEST_MS)
 
 test("Node emission rewrites import syntax, never matching strings, comments or regexes", async () => {
   const root = await mkdtemp(join(tmpdir(), "waffle-emission-"))

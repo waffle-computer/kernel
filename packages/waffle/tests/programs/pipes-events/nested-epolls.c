@@ -23,10 +23,12 @@ static void fill(void) {
   while (write(ends[1], block, sizeof block) > 0) continue;
 }
 
-static int watch(int events, int fd, int bits) {
+static const char *refused(int result) { return result < 0 ? error_name(errno) : "taken"; }
+static int change(int events, int op, int fd, int bits) {
   struct epoll_event event = {.events = bits, .data.fd = fd};
-  return epoll_ctl(events, EPOLL_CTL_ADD, fd, &event);
+  return epoll_ctl(events, op, fd, &event);
 }
+static int watch(int events, int fd, int bits) { return change(events, EPOLL_CTL_ADD, fd, bits); }
 static int new_watch(int fd, int bits) {
   const int events = sure(epoll_create1(0), "epoll_create1");
   sure(watch(events, fd, bits), "epoll_ctl");
@@ -114,9 +116,28 @@ static void some(void) {
   printf(" %d\n", told(inner) == -1);
 }
 
+static void too_many(void) {
+  enum { MANY = 600, FEW = 30, ROOM = 16 };
+  struct epoll_event events[ROOM];
+  counter = sure(eventfd(0, 0), "eventfd");
+  const int inner = new_watch(counter, EPOLLIN), outer = new_watch(inner, EPOLLIN);
+  const int other = sure(epoll_create1(0), "epoll_create1");
+  int count = 1;
+  while (count < MANY && watch(outer, sure(dup(inner), "dup"), EPOLLIN) == 0) count++;
+  printf("in the end: %s, but not for a few: %d\n", error_name(errno), count > FEW);
+  printf("in another epoll: %s\n", refused(watch(other, inner, EPOLLIN)));
+  printf("one is changed: %s\n", refused(change(outer, EPOLL_CTL_MOD, inner, EPOLLIN | EPOLLONESHOT)));
+  add();
+  printf("they tell: %d", epoll_wait(outer, events, ROOM, 0));
+  take_all();
+  printf(", then %d\n", epoll_wait(outer, events, ROOM, 0));
+  printf("one goes: %s", refused(change(outer, EPOLL_CTL_DEL, inner, 0)));
+  printf(", and another one comes: %s\n", refused(watch(other, inner, EPOLLIN)));
+}
+
 int main(int count, char **args) {
   static const struct scene scenes[] = {
-      {"by-poll", by_poll}, {"by-outer", by_outer}, {"room", room}, {"some", some},
+      {"by-poll", by_poll}, {"by-outer", by_outer}, {"room", room}, {"some", some}, {"too-many", too_many},
   };
   begin();
   return PLAY(scenes, count > 1 ? args[1] : NULL);

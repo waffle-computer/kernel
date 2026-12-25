@@ -82,15 +82,15 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
 }
 
 const MACHINE = join(PACKAGE, "kernel/page/own/machine.ts")
-/** A page of these sites gets this in a file of its own, as from a build that splits an app. */
-const LATER: Partial<Record<Site, string>> = {
-  [Site.Calls]: MACHINE,
+/** A page of these sites gets these in files of their own, as from a build that splits an app. */
+const LATER: Partial<Record<Site, readonly string[]>> = {
+  [Site.Calls]: [MACHINE, join(PACKAGE, "kernel/page/api/later/code.ts")],
 }
 
 /** `lock.ts` then looks whether the lock is used rightly. Builds for timings leave it out, as what ships does. */
 const CHECKED = { LOCK_CHECKS: "true" }
 const MODULES = "core"
-/** `hosts/page-core.ts` gets the core from there. */
+/** `hosts/page-core-in-rust.ts` gets the core from there. */
 const CORE_PLACE = `/${MODULES}/${FOLDER_FOR_PAGES}`
 const WITH_RUST = { CORE_PLACE: JSON.stringify(CORE_PLACE) }
 export interface SiteOptions {
@@ -108,9 +108,9 @@ export async function buildSite(
   // This one tries both cores, and its suites bring the modules.
   const getsRust = modules !== undefined && site !== Site.Core
   const define = { ...(isChecked && CHECKED), ...(getsRust && WITH_RUST) }
-  const laterIn = (name: string): string | undefined =>
+  const laterIn = (name: string): readonly string[] | undefined =>
     name === "page.js" ? LATER[site] : undefined
-  const plugins = getsRust ? COMMON.concat(systemOfSite) : COMMON
+  const plugins = getsRust ? COMMON.concat(coreOfSite) : COMMON
   await Promise.all(
     entries.map(([name, source]) =>
       bundle(source, join(out, name), { define, plugins, later: laterIn(name) }),
@@ -153,21 +153,26 @@ const filesAtRoot: BunPlugin = {
   },
 }
 const COMMON: readonly BunPlugin[] = [receipts, testsInPage, filesAtRoot]
-/** A page that starts as in a product asks for no core, so the site's own is put in where it starts the system. */
-const systemOfSite: BunPlugin = {
+/** What asks for the core in Rust, in the place of what asks for none. */
+const coreOfSite: BunPlugin = {
   name: "the core of the site",
   setup(build) {
-    const path = join(HOSTS, "system.ts")
+    // Where a page starts the system as in a product.
+    const system = { path: join(HOSTS, "system.ts") }
     build.onResolve({ filter: /^\.\.\/system\.ts$/ }, ({ importer }) =>
-      importer === MACHINE ? { path } : undefined,
+      importer === MACHINE ? system : undefined,
     )
+    const page = { path: join(HOSTS, "page-core-in-rust.ts") }
+    build.onResolve({ filter: /\/page-core\.ts$/ }, () => page)
+    const worker = { path: join(HOSTS, "core-from-in-rust.ts") }
+    build.onResolve({ filter: /\/core-from\.ts$/ }, () => worker)
   },
 }
 interface Bundling {
   readonly define: Readonly<Record<string, string>>
   readonly plugins: readonly BunPlugin[]
-  /** With it there are more files than `to`, beside that. It keeps its name. */
-  readonly later: string | undefined
+  /** With it there are more files than `to`, beside that. Those named here keep their names. */
+  readonly later: readonly string[] | undefined
 }
 async function bundle(
   source: string,
@@ -175,7 +180,7 @@ async function bundle(
   { define, plugins, later }: Bundling,
 ): Promise<void> {
   const built = await Bun.build({
-    entrypoints: later ? [source, later] : [source],
+    entrypoints: [source].concat(later ?? []),
     splitting: later !== undefined,
     naming: { entry: "[name].js" },
     target: "browser",

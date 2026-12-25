@@ -175,7 +175,11 @@ export class TestPage {
   /** For a case that hangs: what the page says of itself, or what its browser does when it gives no answer. */
   async describe(work: () => string): Promise<string> {
     const said = await answerOf(this.evaluate(work, undefined))
-    return said ?? `The page gives no answer.\n${await this.threads()}`
+    return said ?? this.silent()
+  }
+  /** For a page that has given no answer. */
+  async silent(): Promise<string> {
+    return `The page gives no answer.\n${await this.threads()}`
   }
   /** A page that gives no answer either runs without end, or waits for something. */
   async threads(): Promise<string> {

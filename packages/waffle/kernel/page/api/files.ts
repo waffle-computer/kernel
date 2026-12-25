@@ -1,5 +1,7 @@
-/** The plain file calls of the page, on the whole file tree. See `own/store.ts` for whom they act. */
-import { NONE } from "../../core.ts"
+/**
+ * The plain file calls of the page, on the whole file tree. See `own/store.ts` for whom they act. This checks and copies what the
+ * caller gives, which may change it right after the call, and `files/calls.ts` does the work.
+ */
 import {
   checkLimit,
   checkMode,
@@ -8,12 +10,11 @@ import {
   type WriteOrder,
   writeOrder,
 } from "./files/options.ts"
-import { toStore } from "../own/files/paths.ts"
-import { bringLate, isPending } from "../own/late/elsewhere.ts"
+import { unlessAborted } from "../../late/aborts.ts"
 import { FilesState } from "./files/state.ts"
-import { entryOf, resolvedOf, statOf, syncResults } from "./files/views.ts"
+import type { FileCalls } from "./files/calls.ts"
 import type { RuntimeFilesystem } from "../types/files.ts"
-import type { Page, Started } from "./page.ts"
+import type { Page } from "./page.ts"
 
 export type FilesApi = Pick<
   RuntimeFilesystem,
@@ -35,15 +36,16 @@ export type FilesApi = Pick<
   | "writeFileDurable"
 >
 const decoder = new TextDecoder()
-const NEVER = new AbortController().signal
 
 export function filesOf(page: Page): FilesApi {
-  const { ending, started, options } = page
+  const { ending, started, options, later, life } = page
   const state = new FilesState(page)
+  const { calls } = later
   // Registered before any other hook, so it is the last: hooks may use files, and none is open when they are saved.
   ending.onDispose(async () => {
     const all = await started.catch(() => undefined)
-    await all?.store.end()
+    await calls.end(life.plan.shutdownTimeoutMs)
+    await all?.steps.end()
     state.end()
   })
   const storage = options.filesystem?.storage ?? "memory"
@@ -53,35 +55,21 @@ export function filesOf(page: Page): FilesApi {
     storage,
   })
 
-  const running = async (): Promise<Started> => {
+  const run = async <T>(work: (calls: FileCalls) => T): Promise<Awaited<T>> => {
     ending.mustHaveFiles()
-    return started
+    return calls.run(work)
   }
   const readFile: FilesApi["readFile"] = async (path, asked = {}) => {
     checkLimit(asked)
     const { signal, maxBytes } = asked
     signal?.throwIfAborted()
-    for (;;) {
-      const all = await running()
-      signal?.throwIfAborted()
-      const found = await all.store.contents.read(path, maxBytes)
-      signal?.throwIfAborted()
-      if (!found || !("source" in found)) return found
-      const { image, files, bring } = all
-      const index = image.find(found.source)
-      // Nobody puts those into the store before somebody writes to the file.
-      if (index !== NONE) return new Uint8Array(image.bytesOf(index))
-      const { supplies } = page
-      await bringLate({ bring, files, supplies }, found, toStore(path), signal ?? NEVER)
-    }
+    return unlessAborted(
+      run((all) => all.read(path, maxBytes, signal)),
+      signal,
+    )
   }
-  const write = async (path: string, order: WriteOrder): Promise<void> => {
-    const { contents, saving } = (await running()).store
-    const { bytes, ifContent, isDurable: toDisk } = order
-    if (ifContent) await contents.writeIf(path, ifContent, bytes, toDisk)
-    else await contents.write(path, bytes, { ...order, toDisk })
-    if (toDisk) await saving.sync()
-  }
+  const write = async (path: string, order: WriteOrder): Promise<void> =>
+    run((all) => all.write(path, order))
   return {
     readFile,
     readText: async (path, asked) => {
@@ -93,37 +81,19 @@ export function filesOf(page: Page): FilesApi {
       durably(path, async () => write(path, { ...writeOrder(content, asked), isDurable: true })),
     remove: async (path, condition) => {
       const expected = removeOrder(condition)
-      const { contents, tree } = (await running()).store
-      return expected ? contents.removeIf(path, expected) : tree.remove(path)
+      return run((all) => all.remove(path, expected))
     },
-    mkdirp: async (path) => (await running()).store.tree.makeDirs(path),
-    move: async (from, to) => (await running()).store.tree.move(from, to),
+    mkdirp: async (path) => run(({ store }) => store.ways.makeDirs(path)),
+    move: async (from, to) => run(({ store }) => store.tree.move(from, to)),
     chmod: async (path, mode) => {
       checkMode(mode)
-      await (await running()).store.tree.chmod(path, mode)
+      await run(({ store }) => store.tree.chmod(path, mode))
     },
-    listFiles: async (path = "/") => (await running()).store.tree.paths(path),
-    stat: async (path, { follow = true } = {}) => {
-      const { image, store } = await running()
-      const found = await store.tree.find(path, follow)
-      return found && statOf(found, isPending({ image, supplies: page.supplies }, found.stat))
-    },
-    lookup: async (path) => {
-      const found = await (await running()).store.tree.lookup(path)
-      return found && entryOf(found)
-    },
-    resolvePath: async (path) => {
-      const found = await (await running()).store.tree.resolve(path)
-      return found && resolvedOf(found)
-    },
-    sync: async () => {
-      const { store, tellWatchers } = await running()
-      try {
-        return syncResults(await store.saving.all())
-      } finally {
-        await tellWatchers()
-      }
-    },
+    listFiles: async (path = "/") => run(({ store }) => store.tree.paths(path)),
+    stat: async (path, { follow = true } = {}) => run((all) => all.stat(path, follow)),
+    lookup: async (path) => run((all) => all.lookup(path)),
+    resolvePath: async (path) => run((all) => all.resolve(path)),
+    sync: async () => run((all) => all.sync()),
     get onStateChange() {
       return state.observer
     },

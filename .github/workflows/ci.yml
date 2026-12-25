@@ -520,17 +520,23 @@ jobs:
               - "packages/waffle/package.json"
               # What the tests' runner and the tools for its programs are made of.
               - "packages/waffle/browser/net/**"
-              - "packages/waffle/preview/preview-protocol.ts"
+              - "packages/waffle/preview/**"
               - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command,runtime-archive}.ts"
               - "packages/waffle/testing/**"
               - "packages/waffle/tests/{helpers,page,programs,store}/**/*.ts"
-              - "packages/waffle/tests/{collect-garbage,dns-lab,precise-retainers,subprocess-caps}.ts"
+              - "packages/waffle/tests/{collect-garbage,dns-lab,precise-retainers,preview-host-reference,subprocess-caps}.ts"
               # And what those of the page's API import besides.
               - "packages/waffle/{index,support}.ts"
               - "packages/waffle/browser/display/protocol.ts"
               - "packages/waffle/browser/worker/source.ts"
+              # The name server that those of the page's sockets ask.
+              - "packages/waffle-relay/conformance/lab/dns.ts"
               - "tools/waffle-sim/**"
               - "tools/{program-*,tar-gz,wasi-libc-install,wasm-function-imports}.ts"
+              # What the page's API and its tests need besides.
+              - "packages/waffle/{vfs,browser/worker}/**"
+              - "packages/waffle/support.ts"
+              - "packages/waffle/tests/{helpers,store}/**"
       - name: Select CI checks and shared artifacts
         id: select
         env:
@@ -1113,7 +1119,7 @@ jobs:
         working-directory: packages/waffle
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
-        run: bun tests/kernel/run.ts change ${{ matrix.engine }} new --side-by-side 2 --known-seconds 5
+        run: bun tests/kernel/run.ts change ${{ matrix.engine }} new --side-by-side 3 --known-seconds 5
       - name: Run the browser matrix in one browser
         id: browser-tests
         if: needs.artifacts.outputs.browser == 'true'
@@ -1354,6 +1360,7 @@ jobs:
         working-directory: packages/waffle
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
+        # Two parts keep all four processors busy here. A third only makes each of them slower.
         run: bun tests/kernel/run.ts change webkit,bun new --side-by-side 2 --known-seconds 5
       - uses: ./.github/actions/ubuntu-main-archive
         if: needs.artifacts.outputs.browser == 'true'
@@ -1682,7 +1689,7 @@ jobs:
         env:
           LAB_SCRATCH: ${{ runner.temp }}
         run: |
-          LAB_CORE=rust bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/page --parallel=4
+          LAB_CORE=rust bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/page ./tests/kernel/sockets ./tests/kernel/preview --parallel=4
           LAB_CORE=rust-checked bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/abi/emptied-file.test.ts --parallel=4
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''

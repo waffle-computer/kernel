@@ -20,7 +20,7 @@ import { rescueLater } from "../../../store/disk/rescue.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { leadsToSame, R, readRoot, readRoots } from "../../../store/disk/root.ts"
 import { SEGMENT, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
-import { MemoryFile } from "../memory-file.ts"
+import { MemoryFile, SECTOR } from "../memory-file.ts"
 import { mounted, type Mounted } from "../mounted.ts"
 import { isContents, isLog, isRoot, Recorder, type Write } from "../recorder.ts"
 
@@ -152,11 +152,31 @@ test("a new volume whose first root records are both missing opens empty, and sa
   expect(lostSince(volume(new MemoryFile()).store.w)).toBeUndefined()
   // Something else that is not ours stays as it is.
   const other = new MemoryFile()
-  other.write(new TextEncoder().encode("a letter"), { at: 3 * PAGE })
+  other.write(new TextEncoder().encode("a letter."), { at: 3 * PAGE })
   expect(() => volume(other)).toThrow("not a volume")
   other.write(new TextEncoder().encode("a letter"), { at: 0 })
   other.truncate(SEGMENT)
   expect(() => volume(other)).toThrow("not a volume")
+})
+
+test("a new volume that has lost its length with its root records opens empty, wherever its file ends now", () => {
+  const { file } = commits(APART)
+  for (const { at, bytes } of file.steps.flat().filter((write) => !isRoot(write)))
+    for (const length of [SECTOR, bytes.length]) {
+      const left = new MemoryFile()
+      left.truncate(at + length)
+      left.write(bytes.subarray(0, length), { at })
+      left.flush()
+      const first = volume(left)
+      expect([at, lookAll(first.store, APART), lostSince(first.store.w)]).toEqual([
+        at,
+        Array(APART).fill(-Errno.NOENT),
+        0,
+      ])
+      save(first.store, "/g", 7)
+      allRight(first)
+      expect(look(volume(left).store, "/g")).toBe(7)
+    }
 })
 
 /** One file full of ones, and a sync after every `each` pages. They all have to fit into memory until then. */
