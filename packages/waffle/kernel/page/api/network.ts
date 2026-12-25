@@ -6,7 +6,10 @@ import type { Page } from "./page.ts"
 
 export type NetworkApi = Pick<Runtime, "network">
 
-export function networkOf(page: Page): NetworkApi {
+/** For everything that needs the network. The first need of it starts it, for all others too. */
+export type StartNetwork = () => Promise<RunningNetwork>
+
+export function networkFor(page: Page): StartNetwork {
   const { ending, started } = page
   let running: Promise<RunningNetwork> | undefined
   // A download that failed is asked for again.
@@ -18,10 +21,13 @@ export function networkOf(page: Page): NetworkApi {
     const all = await running?.catch(() => undefined)
     await all?.end()
   })
+  return () => (running = load())
+}
+export function networkOf({ ending }: Page, startNetwork: StartNetwork): NetworkApi {
   return {
     network: async () => {
       ending.mustGoOn()
-      const { network } = await (running = load())
+      const { network } = await startNetwork()
       // The end may have begun meanwhile.
       ending.mustGoOn()
       return network

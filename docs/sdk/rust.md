@@ -89,5 +89,7 @@ debug information. Cargo's `"debuginfo"` and `"none"` settings work as usual.
 - For an incompatible libc pin, update the dependency named in the error and regenerate the lockfile with Cargo.
 
 Run `bun run test:rust-sdk` from the checkout to check both targets and build the
-[external projects](../../tools/rust-sdk/external.test.ts). It checks that the runtime has every import
-the commands ask for. It doesn't run them, because the runtime needs a page to start programs.
+[external projects](../../tools/rust-sdk/external.test.ts). It runs the commands in the runtime,
+except for two kinds. The kernel can't start commands with threads yet unless their build has prepared
+them, and it has no `posix_fallocate`, which the test of the C interface needs. Of those it checks only
+that the runtime has every import they ask for.

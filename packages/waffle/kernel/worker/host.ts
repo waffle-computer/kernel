@@ -46,6 +46,7 @@ import {
   Task,
   type ThreadEntry,
 } from "../core.ts"
+import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import { type KnownMemory, MOST_PAGES, SharedImages } from "./shared-images.ts"
 import { compileNow, forkInside, isMadeFor } from "./compile.ts"
 import { type Callers, callersNow, copiesIn, ForkMap } from "./fork-stack.ts"
@@ -464,13 +465,13 @@ export abstract class Host implements Lifecycle {
   ): () => number | Promise<number>
 
   private made(program: Program): Image {
-    this.slots.counts.made++
     const { first } = program
     const memory = this.slots.takeMemory(program)
     const make = (): Image => this.make(program, memory)
     const image = memory
       ? this.budget.madeIn(memory, program, make)
       : this.budget.made(program, make)
+    this.slots.counts.made++
     if (memory) this.slots.begun(image)
     // It has not run yet, so its memory is what every later run must find.
     if (first.bytes.length < first.length)
@@ -499,7 +500,7 @@ export abstract class Host implements Lifecycle {
         this.slots.give(image)
         throw new RangeError("no memory left")
       } catch (error) {
-        if (error instanceof RangeError && tries < ROOM_TRIES) {
+        if (isFailedAllocation(error) && tries < ROOM_TRIES) {
           this.makeRoom()
           continue
         }
@@ -532,7 +533,7 @@ export abstract class Host implements Lifecycle {
   private threadImage(program: Program, memory: SharedMemory): Image {
     const kept = this.shared.take(program, memory.number)
     if (kept) return kept
-    return this.shared.make(program, () =>
+    return this.shared.make(program, memory, () =>
       instantiate(
         program,
         makePlace(program, this.calls, this.placement, this.core, memory.memory),

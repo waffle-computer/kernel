@@ -1,5 +1,6 @@
 /** Programs that nobody vouches for: they are checked, and they get what lets others have their turn. */
 import { InterruptProfile, type InterruptRewriteProfile } from "../../core/interrupt-profile.ts"
+import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import type { Prepared } from "./first-memory.ts"
 import { prepare } from "./prepare/prepare.ts"
 import { sharesMemory } from "./prepare/shared.ts"
@@ -46,8 +47,8 @@ export function admitted(
     const profile = sharesMemory(source) ? InterruptProfile.Supervised : InterruptProfile.Ordinary
     return prepare(admit(source, { profile }), checked, true)
   } catch (error) {
-    // Without a `RangeError` there was memory, so the program is wrong and stays it.
-    if (error instanceof RangeError || error instanceof WebAssembly.CompileError) throw error
+    if (isFailedAllocation(error) || error instanceof WebAssembly.CompileError) throw error
+    // There was memory, so the program is wrong and stays it.
     throw new WebAssembly.CompileError(String(error))
   }
 }

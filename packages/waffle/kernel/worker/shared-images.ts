@@ -8,18 +8,20 @@
 import { type Kernel, NONE } from "../core.ts"
 import type { MemoryBudget } from "./memory-budget.ts"
 import { type Image, PAGE, type Program, type SharedMemory } from "./program.ts"
+import { onSharedMemory, reservedFor } from "./settled.ts"
 
 /** A shared memory as one Worker sends it to the others. */
 export interface KnownMemory {
   readonly number: number
   readonly memory: WebAssembly.Memory
 }
-/** 256 MiB, which is what the released programs ask for. */
+/** What a program with threads may have: 256 MiB, which is what the released programs ask for. */
 export const MOST_PAGES = 4096
 const KEPT_IMAGES = 12
 
-export function makeMemory(initial: number, maximum: number): WebAssembly.Memory {
-  return new WebAssembly.Memory({ initial, maximum, shared: true })
+/** A shared memory in which a program may have `most` pages. */
+export function makeMemory(initial: number, most: number): WebAssembly.Memory {
+  return new WebAssembly.Memory({ initial, maximum: reservedFor(most), shared: true })
 }
 
 export class SharedImages {
@@ -63,6 +65,7 @@ export class SharedImages {
         },
       },
       sizeAt: kernel.memorySizeAt(number),
+      makeOn: (make) => onSharedMemory(memory, this.maximum, make),
       grow(pages, clear) {
         const from = kernel.growMemory(number, pages, reserve)
         if (from >= 0) clear(from * PAGE, Math.min(from + pages, had) * PAGE)
@@ -105,9 +108,9 @@ export class SharedImages {
     this.counts.reused++
     return image
   }
-  make(program: Program, make: () => Image): Image {
+  make(program: Program, { makeOn }: SharedMemory, make: () => Image): Image {
     this.counts.made++
-    return this.budget.madeOnShared(program, make)
+    return this.budget.madeOnShared(program, () => makeOn(make))
   }
   give(image: Image): void {
     if (image.spoiled || !image.program.again) return this.drop(image)

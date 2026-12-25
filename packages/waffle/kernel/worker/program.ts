@@ -153,6 +153,10 @@ export interface Snapshot {
   readonly shared: boolean
 }
 
+/** Calls `make`, which makes an instance on a memory, in the way that this memory needs. */
+export type MakeOn = <T>(make: () => T) => T
+const atOnce: MakeOn = (make) => make()
+
 /** The size of a run, in pages. */
 export interface RunSize {
   value: number
@@ -163,6 +167,8 @@ export interface SharedMemory {
   readonly memory: WebAssembly.Memory
   readonly size: RunSize
   readonly sizeAt: SharedSize
+  /** Every instance on it is made in here, see `settled.ts`. */
+  readonly makeOn: MakeOn
   /** As `memory.grow`. `clear` gets the addresses of what somebody had before. */
   grow(pages: number, clear: Exports["__waffle_clear"]): number
 }
@@ -176,6 +182,8 @@ export interface Image {
   readonly size: RunSize
   /** The number of its shared memory, or `NONE`. */
   readonly number: number
+  /** For another instance on its memory. */
+  readonly makeOn: MakeOn
   /** Runs it. The answer is a promise unless it runs on the Worker's own stack. `main` runs `_start`. */
   start: () => unknown
   readonly main: () => unknown
@@ -285,6 +293,7 @@ export function instantiate(
     memory,
     size: shared?.size ?? exports.__waffle_pages!,
     number: shared?.number ?? NONE,
+    makeOn: shared?.makeOn ?? atOnce,
     start: main,
     main,
     lenders: [],
@@ -329,11 +338,14 @@ function addCopies(image: Image, companion: WebAssembly.Module): void {
   for (const name in main)
     if (name.startsWith(COMPANION.reserved_export_prefix)) own[name] = main[name]!
   engine.doing(Doing.NewCompanion)
-  const copies = new WebAssembly.Instance(companion, {
-    env: { memory: image.memory },
-    runtime_proc: image.place.imports.runtime_proc!,
-    [COMPANION.main_module]: own,
-  }).exports
+  const { exports: copies } = image.makeOn(
+    () =>
+      new WebAssembly.Instance(companion, {
+        env: { memory: image.memory },
+        runtime_proc: image.place.imports.runtime_proc!,
+        [COMPANION.main_module]: own,
+      }),
+  )
   engine.doing(Doing.Other)
   const calls = copies[SIZE_CALLS] as WebAssembly.Table
   calls.set(SizeCall.SIZE, image.exports.__waffle_size)

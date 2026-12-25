@@ -1,5 +1,5 @@
 /** All programs of a page have one amount of memory together. Who takes it all must not keep a shell from starting something. */
-import { expect } from "bun:test"
+import { expect, spyOn } from "bun:test"
 import { bootReleased } from "../check.ts"
 import { testReleased } from "../program-tests.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
@@ -233,4 +233,20 @@ testReleased(
     expect(ends.at(-1)).toContain(JSON.stringify("a\nb\nc\nd\n"))
   },
   120_000,
+)
+
+// Firefox throws nothing but this text.
+testReleased.each([new RangeError("could not allocate memory"), "out of memory"])(
+  "a program begins later when the browser has no memory now: %p",
+  async (refusal) => {
+    const host = await withPrograms({ grow: growOnce(1) })
+    const refuse = (): never => {
+      throw refusal
+    }
+    const take = spyOn(host.slots, "take").mockImplementationOnce(refuse)
+    const { out } = await sh(host, "/work/grow; echo $?")
+    expect(out).toBe("0\n")
+    expect(host.counters.starved).toBe(1)
+    take.mockRestore()
+  },
 )

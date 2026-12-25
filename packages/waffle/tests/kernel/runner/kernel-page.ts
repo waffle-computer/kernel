@@ -30,6 +30,10 @@ export class KernelPage {
   ): Promise<KernelPage> {
     return new KernelPage(run, await TestPage.open(run, site, { ...options, ready: GLOBAL }))
   }
+  /** One more tab of the same site, without a system yet. */
+  async another(): Promise<KernelPage> {
+    return new KernelPage(this.run, await this.tab.another())
+  }
   call<T>(op: string, ...args: readonly unknown[]): Promise<T> {
     const work = ([name, what, rest]: [string, string, unknown[]]) =>
       (globalThis as unknown as Record<string, (...args: unknown[]) => T>)[name]!(what, ...rest)
