@@ -33,7 +33,7 @@ async function programs(run: TestRun): Promise<void> {
 /** Why the kernel of this run is known to fail a case. */
 function noteOf({ plan: { engine, kernel } }: TestRun, { fails }: Case): string | undefined {
   if (engine === Engine.Linux) return fails?.linux
-  const isInRust = engine !== Engine.Bun && coreNamed(process.env.LAB_CORE) !== Core.TYPESCRIPT
+  const isInRust = coreNamed(process.env.LAB_CORE) !== Core.TYPESCRIPT
   if (kernel === Kernel.Today || isInRust) return fails?.[kernel]
   return fails?.typescript ?? fails?.new
 }

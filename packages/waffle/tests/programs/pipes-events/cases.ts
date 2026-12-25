@@ -1168,7 +1168,9 @@ const cases: readonly Case[] = sent.concat([
       "changes that nobody asked for: nothing",
       "the directory goes: 1 end;",
     ),
-    fails: { new: "a mask without a change is refused, and a bit that nobody knows is taken" },
+    fails: {
+      typescript: "a mask without a change is refused, and a bit that nobody knows is taken",
+    },
   },
   {
     name: "a read of a watcher for no bytes",
@@ -1179,7 +1181,7 @@ const cases: readonly Case[] = sent.concat([
       "two empty pieces: it works",
       "it is still there: 1 create file;",
     ),
-    fails: { new: "a read for no bytes always works" },
+    fails: { typescript: "a read for no bytes always works" },
   },
   {
     name: "a file that is removed and still written goes on telling its directory",
@@ -1192,7 +1194,9 @@ const cases: readonly Case[] = sent.concat([
       "  only of files that are there: nothing",
       "  the file: nothing",
     ),
-    fails: { new: "nobody hears of a file without a name but those who watch the file itself" },
+    fails: {
+      typescript: "nobody hears of a file without a name but those who watch the file itself",
+    },
   },
   {
     name: "a file that is removed and still open tells its directory of all that becomes of it",

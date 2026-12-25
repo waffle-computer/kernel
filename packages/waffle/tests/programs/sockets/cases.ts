@@ -617,7 +617,6 @@ const alone: readonly Case[] = [
     name: "a datagram socket for IPv6 alone doesn't hear IPv4",
     script: "udp one-family",
     out: lines("one for IPv6 alone hears from IPv6, and nothing else: 1"),
-    fails: { typescript: "IPV6_V6ONLY has no effect" },
   },
   {
     name: "the calls that ask for an address give all of it, or cut it",

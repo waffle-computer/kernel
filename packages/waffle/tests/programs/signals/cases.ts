@@ -96,13 +96,14 @@ const LEADER = lines(
   "then it ends: 1",
 )
 const KEEPS = "a signal that waits stays when it becomes ignored"
+const LOWEST = "it takes the lowest, whoever it was sent to"
 const cases: readonly Case[] = fatal.concat(everySignal, [
   {
     name: "of several signals the lowest comes first, and each once",
     script: "pending order",
     out: lines("the lowest first, and each once: 2 13 15"),
   },
-  // docs/host-abi.md: `claim_signal` takes the lowest. Linux takes SIGSEGV and its like first, and a thread's own signals.
+  // docs/host-abi.md: `claim_signal` takes the lowest. Linux takes SIGSEGV and its like first.
   {
     name: "a signal for a fault waits its turn when it has a handler",
     script: "pending faults",
@@ -110,22 +111,22 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
     fails: { linux: "it takes signals for faults first" },
   },
   {
-    name: "what the first thread sent itself waits its turn among what the process got",
+    name: "what the first thread sent itself comes before what the process got",
     script: "pending own",
-    out: lines("the second one to itself: 1 15"),
-    fails: { linux: "it takes a thread's own signals first" },
+    out: lines("the second one to itself: 15 1"),
+    fails: { today: LOWEST, typescript: LOWEST },
   },
   {
     name: "the same signal waits once for the thread and once for the process",
     script: "pending two-sets",
     out: lines("one for the thread and one for the process: 10 10"),
-    fails: { new: "with one thread it keeps only one of both" },
+    fails: { typescript: "with one thread it keeps only one of both" },
   },
   {
     name: "ignoring a signal drops it although it is blocked",
     script: "pending ignore",
     out: lines("pending 1, then ignored 0", "ignoring a blocked signal drops both: nothing"),
-    fails: { new: KEEPS },
+    fails: { typescript: KEEPS },
   },
   {
     name: "an ignored signal waits while it is blocked, and goes when it is let through",
@@ -143,7 +144,7 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
     out: lines(
       ...QUIET.flatMap((each) => [`${each} after its default is back: pending 0`, "then: nothing"]),
     ),
-    fails: { new: KEEPS },
+    fails: { typescript: KEEPS },
   },
   {
     name: "a default that ends the program keeps what waits",
@@ -584,7 +585,7 @@ for mode in separate shared exec-process timers withdrawn ignored; do echo $mode
     name: "a stop that waited holds as soon as the program lets it through",
     script: "stop-at-once waits",
     out: lines("stopped 100 of 100"),
-    fails: { new: "it runs on for a moment" },
+    fails: { typescript: "it runs on for a moment" },
   },
   {
     name: "one thread takes the process's signal, and a ready descriptor goes before it",
@@ -675,7 +676,7 @@ do echo $mode; watch $guest $mode; done`,
       "chld after default 0",
       "handled 1",
     ),
-    fails: { new: KEEPS },
+    fails: { typescript: KEEPS },
   },
   {
     name: "the first signal without a name of its own",

@@ -395,7 +395,7 @@ const cases: readonly ScriptCase[] = [
       "lstat file: file",
       "lstat file-link: link",
     ),
-    fails: { new: "unlink and rmdir don't see the slash at the end" },
+    fails: { typescript: "unlink and rmdir don't see the slash at the end" },
   },
   {
     name: "a folder is moved with slashes and not with dots at the end",
@@ -429,7 +429,7 @@ const cases: readonly ScriptCase[] = [
       "lstat link: link",
       "lstat moved: ENOENT",
     ),
-    fails: { new: "rename doesn't see the slash at the end" },
+    fails: { typescript: "rename doesn't see the slash at the end" },
   },
   {
     name: "no second name where one is, and none for a folder",
@@ -456,7 +456,7 @@ const cases: readonly ScriptCase[] = [
       'link("dir/", "new/"): ENOENT',
       "lstat new: ENOENT",
     ),
-    fails: { new: "link and symlink don't see the slash at the end" },
+    fails: { typescript: "link and symlink don't see the slash at the end" },
   },
   {
     name: "the root can't be removed, moved, replaced or written",
