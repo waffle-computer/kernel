@@ -6,7 +6,8 @@ import type { CompiledFile } from "../../../kernel/worker/program.ts"
 const MODULE = new WebAssembly.Module(Uint8Array.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]))
 const first = { pages: 0, from: 0, bytes: new Uint8Array(0), length: 0 }
 const compiled = { id: 0, module: MODULE, first, again: false, shared: false, long: false }
-const fileOf = (key: string): CompiledFile => ({ key, compiled: { ...compiled, fork: undefined } })
+const nothing = { outside: undefined, fork: undefined }
+const fileOf = (key: string): CompiledFile => ({ key, compiled: { ...compiled, ...nothing } })
 const keysOf = (files: CompiledFiles): readonly string[] => files.all().map(({ key }) => key)
 
 test("a file that is loaded ahead again and again takes one place", () => {
