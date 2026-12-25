@@ -15,7 +15,7 @@ import {
   valueOf,
 } from "../disk-day.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { mounted } from "../mounted.ts"
+import { mounted } from "../in-typescript.ts"
 
 const QUIET_MS = 40
 const SECOND_MS = 1000

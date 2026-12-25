@@ -1,48 +1,30 @@
 import { expect, test } from "bun:test"
-import {
-  check,
-  checkDisk,
-  Head,
-  layoutOf,
-  PAGE,
-  type StoreSizes as Sizes,
-  SharedStore,
-  StoreErrno as Errno,
-  OpenFlag,
-  ROOT_INO,
-} from "../../kernel/core.ts"
-import type { SharedDisk } from "../../../store/disk/disk.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
+import { check, checkDisk, Head, PAGE, StoreErrno as Errno, OpenFlag } from "../../kernel/core.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { beside, type Mounted, mounted, type Sizes } from "../mounted.ts"
+import type { Programs } from "../programs.ts"
+
+await chooseForFile()
 
 /** Room in memory comes from writing, without a flush. Such a flush would stop everybody who needs the disk, and nobody has asked to be safe. */
-const SMALL: Sizes = { inodes: 48, dentries: 96, handles: 16, pages: 64 }
+const SMALL: Sizes = { inodes: 48, pages: 64 }
 /** So much hangs on one commit at most, and a step more. */
 const GATHERED_MOST = (16 << 20) + (1 << 20)
-interface Volume {
-  store: SharedStore
-  disk: SharedDisk
-  file: MemoryFile
+interface Volume extends Mounted {
+  readonly file: MemoryFile
 }
-function volume(file: MemoryFile, sizes = SMALL): Volume {
-  const at = layoutOf(sizes)
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, file)
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
-  store.loader = disk.loader
-  return { store, disk, file }
-}
-function put(store: SharedStore, path: string, value: number, pages = 1): void {
-  const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.TRUNC, 0o644)
+const volume = (file: MemoryFile, sizes = SMALL): Volume => ({ file, ...mounted(file, sizes) })
+function put(store: Programs, path: string, value: number, pages = 1): void {
+  const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.TRUNC, 0o644)
   expect(h).toBeGreaterThan(0)
   for (let page = 0; page < pages; page++)
     expect(store.write(h, new Uint8Array(PAGE).fill(value + page), page * PAGE)).toBe(PAGE)
   expect(store.close(h)).toBe(0)
 }
 /** The first byte of each page, or the errno. */
-function values(store: SharedStore, path: string): number[] {
-  const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+function values(store: Programs, path: string): number[] {
+  const h = store.open(path, OpenFlag.READ, 0)
   if (h < 0) return [h]
   const found: number[] = []
   const into = new Uint8Array(PAGE)
@@ -54,7 +36,7 @@ function values(store: SharedStore, path: string): number[] {
 /** What the next page would find if the power went now, with nothing or with all of what no flush has covered. */
 function crashes({ file }: Volume): Volume[] {
   return [() => false, () => true, (sector: number) => sector % 3 === 0].map((keep) =>
-    volume(file.crashed(keep), { ...SMALL, inodes: 512, dentries: 1024 }),
+    volume(file.crashed(keep), { ...SMALL, inodes: 512 }),
   )
 }
 function isWhole({ store, disk }: Volume): void {
@@ -71,7 +53,7 @@ test("a program that makes and deletes many files, and writes more than fits, wa
   // Twenty times the rows, and forty times the pages, but less than may hang on one commit.
   for (let i = 0; i < 1000; i++) {
     put(store, "/new", i & 0x7f)
-    expect(store.rename(ROOT_INO, "/new", ROOT_INO, `/kept-${i % 5}`)).toBe(0)
+    expect(store.rename("/new", `/kept-${i % 5}`)).toBe(0)
     if (i % 25 === 0) put(store, "/saved", 100, 60)
   }
   put(store, "/saved", 100, 50)
@@ -153,14 +135,14 @@ test("a file that cannot grow takes what it can, says that it is full, and goes 
   put(store, "/saved", 1)
   expect(store.sync()).toBe(0)
   file.limit = file.getSize()
-  const h = store.open(ROOT_INO, "/large", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+  const h = store.open("/large", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
   let pages = 0
   let errno = 0
   for (; errno >= 0 && pages < 4096; pages++)
     errno = store.write(h, new Uint8Array(PAGE).fill(pages), pages * PAGE)
   expect(errno).toBe(-Errno.NOSPC)
   store.close(h)
-  expect(store.unlink(ROOT_INO, "/large")).toBe(0)
+  expect(store.unlink("/large")).toBe(0)
   put(store, "/small", 9)
   expect(store.sync()).toBe(0)
   for (const after of crashes(it)) {
@@ -176,12 +158,12 @@ test("a file that cannot grow takes what it can, says that it is full, and goes 
 test("a directory gets its place in memory although another program takes everything that comes free, a few times in a row", () => {
   const it = volume(new MemoryFile())
   const { store, file } = it
-  expect(store.mkdir(ROOT_INO, "/far", 0o755)).toBe(0)
+  expect(store.mkdir("/far", 0o755)).toBe(0)
   for (let i = 0; i < 8; i++) put(store, `/far/${i}`, i)
   expect(store.sync()).toBe(0)
   // The next page has only the names of `/` in memory.
   const next = volume(file.crashed(() => false))
-  const busy = new SharedStore(next.store.w.buffer as SharedArrayBuffer, next.store.at, 2)
+  const busy = beside(next.store)
   let takes = 0
   const takeAll = (): void => {
     if (takes === 0) return
@@ -189,10 +171,10 @@ test("a directory gets its place in memory although another program takes everyt
     // So that the disk has something to write next time.
     put(busy, "/page", takes)
     for (let i = 0; ; i++) {
-      const h = busy.open(ROOT_INO, `/busy-${takes}-${i}`, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+      const h = busy.open(`/busy-${takes}-${i}`, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
       if (h < 0) return
       busy.close(h)
-      busy.unlink(ROOT_INO, `/busy-${takes}-${i}`)
+      busy.unlink(`/busy-${takes}-${i}`)
     }
   }
   put(next.store, "/mine", 1)
@@ -209,7 +191,7 @@ test("a directory gets its place in memory although another program takes everyt
   expect(values(next.store, "/far/3")).toEqual([3])
   expect(takes).toBe(0)
   // The same for whoever makes a file, also when no directory can leave.
-  const held = next.store.open(ROOT_INO, "/far/3", OpenFlag.READ, 0)
+  const held = next.store.open("/far/3", OpenFlag.READ, 0)
   takes = 1
   takeAll()
   takes = 12
@@ -223,7 +205,7 @@ test("a directory gets its place in memory although another program takes everyt
 test("whoever needs more pages than a quarter gets them, when enough can leave", () => {
   const { store, disk } = volume(new MemoryFile())
   const quarter = SMALL.pages >> 2
-  const h = store.open(ROOT_INO, "/a", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+  const h = store.open("/a", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
   for (let page = 0; store.w[Head.PAGES_LEFT]! > quarter + 1; page++)
     expect(store.write(h, new Uint8Array(PAGE).fill(1), page * PAGE)).toBe(PAGE)
   store.close(h)

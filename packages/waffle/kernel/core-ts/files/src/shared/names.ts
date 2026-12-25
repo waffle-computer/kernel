@@ -94,9 +94,12 @@ export class NameCache {
     const row = this.shared.get(file)
     if (row === undefined) return undefined
     return this.locked(() => {
-      const nlink = this.inode(row) + I.NLINK
-      if (saved < 2 || this.w[nlink]! < 2) return false
-      this.w[nlink]!--
+      const { w } = this
+      const r = this.inode(row)
+      if (saved < 2 || w[r + I.NLINK]! < 2) return false
+      w[r + I.NLINK]!--
+      // What `stat` has found is kept for as long as this stays.
+      w[r + I.SEQ]! += 2
       return true
     })
   }

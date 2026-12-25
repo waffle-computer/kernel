@@ -3,7 +3,7 @@ import { expect, test } from "bun:test"
 import { tellSeen } from "../../../store/disk/disk-hold.ts"
 import { OpenFlag, PAGE, ROOT_INO, type SharedStore } from "../../kernel/core.ts"
 import { liveDay, LoopFile, SIZES } from "../disk-day.ts"
-import { type Mounted, mounted } from "../mounted.ts"
+import { type Mounted, mounted } from "../in-typescript.ts"
 import { isLog } from "../recorder.ts"
 
 /** Together they are most of the volume. */

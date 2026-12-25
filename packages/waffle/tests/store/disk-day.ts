@@ -7,9 +7,9 @@ import { Head, layoutOf, ROOT_INO, SharedStore, type StoreSizes } from "../kerne
 import { type OpenFile, runDisk } from "../../store/disk/disk-loop.ts"
 import { openVolume } from "../../store/disk/volume.ts"
 import { MemoryFile } from "./memory-file.ts"
-import { mounted } from "./mounted.ts"
+import { mounted } from "./in-typescript.ts"
 
-export { put, sizeOf, valueOf } from "./one-value.ts"
+export { put, sizeOf, valueOf } from "./in-typescript.ts"
 
 const DISK = 9
 const PROGRAM = 1

@@ -1,33 +1,19 @@
 import { expect, test } from "bun:test"
-import {
-  check,
-  checkDisk,
-  layoutOf,
-  type Layout,
-  PAGE,
-  type StoreSizes as Sizes,
-  SharedStore,
-  StoreErrno as Errno,
-  OpenFlag,
-  ROOT_INO,
-} from "../../kernel/core.ts"
+import { check, checkDisk, PAGE, StoreErrno as Errno, OpenFlag } from "../../kernel/core.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
 import { ROOT_BLOCKS, SEGMENT, SEGMENT_BLOCKS, Space } from "../../../store/disk/space.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { type Mounted, mounted as mountedAt, type Sizes } from "../mounted.ts"
 
-const SIZES: Sizes = { inodes: 4096, dentries: 8192, handles: 32, pages: 96 }
+await chooseForFile()
+
+const SIZES: Sizes = { inodes: 4096, pages: 96 }
 const FILES = 2600
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
-const at: Layout = layoutOf(SIZES)
 
-function mounted(file: MemoryFile): { store: SharedStore; disk: ReturnType<typeof openVolume> } {
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, file)
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
-  store.loader = disk.loader
-  return { store, disk }
-}
+/** Enough for one file. Tables of this size are quick to make. */
+const FEW: Sizes = { inodes: 32, pages: 64 }
+const mounted = (file: MemoryFile, sizes = SIZES): Mounted => mountedAt(file, sizes)
 function random(seed: number): (below: number) => number {
   let x = seed
   return (below) => {
@@ -50,7 +36,7 @@ test.each([1, 2, 3])(
     const wanted = new Map<number, number>()
     const path = (i: number): string => `/${i % 20}/${i}`
     const write = (i: number, value: number): number => {
-      const h = store.open(ROOT_INO, path(i), NEW, 0o644)
+      const h = store.open(path(i), NEW, 0o644)
       if (h < 0) return h
       const n = store.write(h, new Uint8Array(PAGE).fill(value), 0)
       store.close(h)
@@ -58,7 +44,7 @@ test.each([1, 2, 3])(
       wanted.set(i, n < 0 ? (wanted.get(i) ?? -1) : value)
       return n
     }
-    for (let i = 0; i < 20; i++) expect(store.mkdir(ROOT_INO, `/${i}`, 0o755)).toBe(0)
+    for (let i = 0; i < 20; i++) expect(store.mkdir(`/${i}`, 0o755)).toBe(0)
     for (let i = 0; i < FILES; i++) expect(write(i, i & 127)).toBe(PAGE)
     expect(disk.commit()).toBe(0)
     while (disk.step());
@@ -75,7 +61,7 @@ test.each([1, 2, 3])(
       for (let i = 0; i < 25; i++) {
         const old = r(growing)
         if (r(2) === 0) write(old, r(127))
-        else if (store.unlink(ROOT_INO, path(old)) === 0) wanted.delete(old)
+        else if (store.unlink(path(old)) === 0) wanted.delete(old)
       }
       expect(disk.commit()).toBeOneOf([0, -Errno.NOSPC])
       disk.step()
@@ -90,7 +76,7 @@ test.each([1, 2, 3])(
     const { store: after } = mounted(file.crashed(() => false))
     const into = new Uint8Array(PAGE)
     for (const [i, value] of wanted) {
-      const h = after.open(ROOT_INO, path(i), OpenFlag.READ, 0)
+      const h = after.open(path(i), OpenFlag.READ, 0)
       expect(h).toBeGreaterThan(0)
       const n = after.read(h, into, 0)
       after.close(h)
@@ -107,12 +93,12 @@ test("a tree takes no block that a commit has freed since it began", () => {
     const { store, disk } = mounted(file)
     disk.checkpointAt = Infinity
     const put = (path: string, pages: number): void => {
-      const h = store.open(ROOT_INO, path, NEW, 0o644)
+      const h = store.open(path, NEW, 0o644)
       for (let i = 0; i < pages; i++)
         expect(store.write(h, new Uint8Array(PAGE).fill(3), i * PAGE)).toBe(PAGE)
       store.close(h)
     }
-    for (let i = 0; i < 20; i++) expect(store.mkdir(ROOT_INO, `/${i}`, 0o755)).toBe(0)
+    for (let i = 0; i < 20; i++) expect(store.mkdir(`/${i}`, 0o755)).toBe(0)
     for (let i = 0; i < FILES; i++) put(`/${i % 20}/${i}`, 0)
     for (let i = 0; i < 4; i++) put(`/large${i}`, 70)
     put("/before", before)
@@ -121,7 +107,7 @@ test("a tree takes no block that a commit has freed since it began", () => {
     // Too large for one step.
     expect(disk.step()).toBe(true)
     for (let i = 0; i < 4; i++) {
-      expect(store.unlink(ROOT_INO, `/large${i}`)).toBe(0)
+      expect(store.unlink(`/large${i}`)).toBe(0)
       expect(disk.commit()).toBe(0)
       disk.step()
     }
@@ -143,25 +129,28 @@ test("a tree leaves the blocks alone that came free since it was begun, however 
 
 const NAMES = ["/a", "/b"]
 /** One file in a volume that cannot get any larger. */
-function fullVolume(): { file: MemoryFile } & ReturnType<typeof mounted> {
+function fullVolume(): { file: MemoryFile } & Mounted {
   const file = new MemoryFile()
-  const { store, disk } = mounted(file)
-  const h = store.open(ROOT_INO, "/a", NEW, 0o644)
+  const { store, disk } = mounted(file, FEW)
+  const h = store.open("/a", NEW, 0o644)
   expect(store.write(h, new Uint8Array(PAGE).fill(7), 0)).toBe(PAGE)
   expect(disk.commit()).toBe(0)
   file.limit = file.getSize()
   return { file, store, disk }
 }
 function renameAndSave({ store, disk }: ReturnType<typeof mounted>, turn: number): void {
-  expect(store.rename(ROOT_INO, NAMES[turn & 1]!, ROOT_INO, NAMES[(turn + 1) & 1]!)).toBe(0)
+  expect(store.rename(NAMES[turn & 1]!, NAMES[(turn + 1) & 1]!)).toBe(0)
   expect([turn, disk.commit()]).toEqual([turn, 0])
 }
 /** After an even number of renames, whatever a crash loses of what was not flushed. */
 function expectWhole(file: MemoryFile): void {
   expect(file.getSize()).toBe(file.limit)
-  const after = mounted(file.crashed(() => false))
+  const after = mounted(
+    file.crashed(() => false),
+    FEW,
+  )
   expect(checkDisk(after.store, after.disk)).toEqual([])
-  const again = after.store.open(ROOT_INO, "/a", OpenFlag.READ, 0)
+  const again = after.store.open("/a", OpenFlag.READ, 0)
   const into = new Uint8Array(PAGE)
   expect(after.store.read(again, into, 0)).toBe(PAGE)
   expect(into[0]).toBe(7)
@@ -175,7 +164,7 @@ test("a full volume takes changes without end, also when nothing runs between it
 
 test("a full volume takes changes without end, also when every opening lives for one commit only", () => {
   const { file } = fullVolume()
-  for (let turn = 0; turn < 3000; turn++) renameAndSave(mounted(file), turn)
+  for (let turn = 0; turn < 3000; turn++) renameAndSave(mounted(file, FEW), turn)
   expectWhole(file)
 }, 60_000)
 
@@ -189,11 +178,11 @@ test("the log does not grow without end when every opening ends after two commit
   const file = new PlainFile()
   const names = Array.from({ length: 2000 }, (_, i) => `/${i}`)
   const change = ({ store, disk }: ReturnType<typeof mounted>, mode: number): void => {
-    for (const name of names) expect(store.chmod(ROOT_INO, name, mode)).toBe(0)
+    for (const name of names) expect(store.chmod(name, mode)).toBe(0)
     expect(disk.commit()).toBe(0)
   }
   const { store, disk } = mounted(file)
-  for (const name of names) store.close(store.open(ROOT_INO, name, NEW, 0o644))
+  for (const name of names) store.close(store.open(name, NEW, 0o644))
   expect(disk.commit()).toBe(0)
   let longest = 0
   for (let opening = 0; opening < 150; opening++) {

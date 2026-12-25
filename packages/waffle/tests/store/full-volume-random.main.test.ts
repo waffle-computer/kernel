@@ -1,18 +1,21 @@
 /** Programs that go on while the disk refuses their changes, takes some, and refuses again. */
 import { expect, test } from "bun:test"
-import {
-  check,
-  checkDisk,
-  OpenFlag,
-  PAGE,
-  ROOT_INO,
-  type SharedStore,
-  StoreErrno as Errno,
-} from "../kernel/core.ts"
-import { afterPowerCut, put, SIZES, sizeOf, valueOf } from "./disk-day.ts"
+import { check, checkDisk, OpenFlag, PAGE, StoreErrno as Errno } from "../kernel/core.ts"
+import { chooseForFile } from "../kernel/scene.ts"
 import { MemoryFile } from "./memory-file.ts"
-import { mounted } from "./mounted.ts"
+import { mounted, type Sizes } from "./mounted.ts"
+import { put, sizeOf, valueOf } from "./one-value.ts"
+import type { Programs } from "./programs.ts"
 
+await chooseForFile()
+
+const SIZES: Sizes = { inodes: 256, pages: 256 }
+/** What a new page finds when the power fails now, and nothing is kept that was not flushed. */
+const afterPowerCut = (file: MemoryFile): Programs =>
+  mounted(
+    file.crashed(() => false),
+    SIZES,
+  ).store
 const STEPS = 400
 const NAMES = 12
 /** All files are of one size, so that no write leaves a rest of the one before. */
@@ -53,23 +56,23 @@ test.each([1, 2, 3, 4, 5, 6])(
         }
         refused++
         // The file may be there already, without contents.
-        if (!told.has(path)) store.unlink(ROOT_INO, path)
+        if (!told.has(path)) store.unlink(path)
       },
       () => {
         const path = name()
-        expect(store.unlink(ROOT_INO, path)).toBe(told.delete(path) ? 0 : -Errno.NOENT)
+        expect(store.unlink(path)).toBe(told.delete(path) ? 0 : -Errno.NOENT)
       },
       () => {
         const [from, to] = [name(), name()]
         const value = told.get(from)
-        const errno = store.rename(ROOT_INO, from, ROOT_INO, to)
+        const errno = store.rename(from, to)
         expect(errno).toBe(value === undefined ? -Errno.NOENT : 0)
         if (value === undefined || from === to) return
         told.delete(from)
         told.set(to, value)
       },
     ]
-    const expectTold = (each: SharedStore): void => {
+    const expectTold = (each: Programs): void => {
       for (let i = 0; i < NAMES; i++)
         expect(valueOf(each, `/f${i}`)).toBe(told.get(`/f${i}`) ?? -Errno.NOENT)
     }
@@ -94,8 +97,8 @@ test.each([1, 2, 3, 4, 5, 6])(
   },
 )
 
-function shorten(store: SharedStore, path: string, size: number): void {
-  const handle = store.open(ROOT_INO, path, OpenFlag.WRITE, 0)
+function shorten(store: Programs, path: string, size: number): void {
+  const handle = store.open(path, OpenFlag.WRITE, 0)
   expect(store.truncate(handle, size)).toBe(0)
   store.close(handle)
 }
@@ -105,7 +108,7 @@ test("files that are deleted before they were saved leave nothing on the disk, a
   const { store, disk } = mounted(file, SIZES)
   expect(put(store, "/open", 1)).toBe(PAGE)
   expect(store.sync()).toBe(0)
-  const handle = store.open(ROOT_INO, "/open", OpenFlag.READ, 0)
+  const handle = store.open("/open", OpenFlag.READ, 0)
   file.isDiskFull = true
   const names = Array.from({ length: 20 }, (_, i) => `/f${i}`)
   const made = names.filter((path) => put(store, path, 2, 2) > 0)
@@ -114,12 +117,12 @@ test("files that are deleted before they were saved leave nothing on the disk, a
   // Refused saves, renames and shorter files take no more of the disk, however often they come.
   for (let round = 0; round < ROUNDS; round++) {
     expect(store.sync()).toBe(-Errno.NOSPC)
-    expect(store.rename(ROOT_INO, made[0]!, ROOT_INO, "/other")).toBe(0)
+    expect(store.rename(made[0]!, "/other")).toBe(0)
     shorten(store, "/other", 2 * PAGE - (round + 1) * CUT)
-    expect(store.rename(ROOT_INO, "/other", ROOT_INO, made[0]!)).toBe(0)
+    expect(store.rename("/other", made[0]!)).toBe(0)
   }
   expect(disk.space.contents).toBeLessThanOrEqual(before)
-  for (const path of made.slice(1)) expect(store.unlink(ROOT_INO, path)).toBe(0)
+  for (const path of made.slice(1)) expect(store.unlink(path)).toBe(0)
   file.isDiskFull = false
   expect(store.sync()).toBe(0)
   const found = afterPowerCut(file)

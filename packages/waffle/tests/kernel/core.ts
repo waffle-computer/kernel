@@ -64,6 +64,7 @@ export {
   ModeFlag,
   ONE_TURN,
   ON_DISK,
+  OverflowField,
   PAGE_WAITS,
   PAGE_WORDS,
   PLACES_LOST_LEAST,
