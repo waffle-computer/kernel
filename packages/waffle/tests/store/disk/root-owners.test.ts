@@ -9,7 +9,7 @@ import {
   OpenFlag,
   ROOT_INO,
 } from "../../kernel/core.ts"
-import { APART } from "../../../store/disk/root.ts"
+import { APART } from "../../../store/disk/flushes.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
 

@@ -9,6 +9,7 @@ import { troubleOf } from "../../../kernel/page/disk-trouble.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { type DiskFile, HandleLost, SiteCleared } from "../../../store/disk/disk-file.ts"
 import { type DiskSleep, type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
+import { NO_ERROR } from "../../../store/disk/head-values.ts"
 import { holdLife } from "../../../store/disk/disk-watch.ts"
 import { isTaken } from "../../../store/disk/web-locks.ts"
 import { Head } from "../../../kernel/core.ts"
@@ -63,6 +64,8 @@ class OneRecord {
   readonly isTight = false
   readonly isGathering = false
   readonly isRefusing = false
+  readonly isRefused = false
+  readonly refusal = NO_ERROR
   readonly isShortOfFree = false
   readonly canSaveNow = true
   step = (): boolean => false

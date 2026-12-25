@@ -134,8 +134,8 @@ export const mutants: readonly SuiteMutant[] = [
     // Beside a tab that is left while its runtime starts.
     name: "left-page-keeps-the-volume",
     file: PARKING,
-    find: "    leaveVolume(this.w)\n",
-    replace: "    if (this.isOver) leaveVolume(this.w)\n",
+    find: "    leaveVolume(this.w, this.view.lastSaveMs)\n",
+    replace: "    if (this.isOver) leaveVolume(this.w, this.view.lastSaveMs)\n",
     caughtBy: Rule.STOPS_WITHOUT,
   },
   {

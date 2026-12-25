@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { HANG_MS, testFaults, testSeeds } from "../disk/seed-tests.ts"
 import { prepareSubject, runCase, SeededDecisions, Verdict } from "../engine.ts"
+import { HANG_MS, testFaults, testSeeds } from "../seed-tests.ts"
 import { knownCases } from "./cases.ts"
 import { Known } from "./known.ts"
 import { tabsSuite } from "./suite.ts"

@@ -14,7 +14,7 @@ import { Engine, When } from "../runner/names.ts"
 import { PACKAGE } from "../runner/places.ts"
 import { programFile } from "../runner/programs.ts"
 import { MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
-import type { TestRun } from "../runner/test-run.ts"
+import { answerOf, type TestRun } from "../runner/test-run.ts"
 import { checkOutput, OF_CASES, olderPrograms } from "./page-calls.ts"
 
 const Host = { Bun: "bun", Node: "node" } as const
@@ -33,6 +33,8 @@ const LEAVE_MS = 10_000
 const ONLY_IN_PAGE: readonly string[] = [
   "boot: a system that restarts itself finds its files again",
   "life: when a Worker ends by itself while its programs write, their files stay whole and are saved",
+  "life: a file of the volume goes before the page's, which comes back once that is gone",
+  "life: an /etc that is missing or a link has the page's files after the next start",
   "files: saved files are there in the next runtime, whole and with their modes",
   "files: a durable write is on the disk before the page goes on",
   "files: nothing is left after the end, although calls still ran",
@@ -231,8 +233,9 @@ async function hostCalls(run: TestRun): Promise<void> {
   }))
   const cases = calls.concat(programs, alone)
   const last = { name: "the process ends by itself after all runtimes", work: () => host.leave() }
+  const describe = () => answerOf(host.ask<string>("describe"))
   for (const { name, work } of run.choose(cases.concat(last)))
-    if (!(await run.test(name, work, { limitMs: HANG_MS, describe: () => host.ask("describe") })))
+    if (!(await run.test(name, work, { limitMs: HANG_MS, describe })))
       // It may still have its runtime.
       await again()
 }

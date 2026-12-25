@@ -39,11 +39,11 @@ const AWAITS: readonly Mutant[] = [
 const STANDS_STILL: Mutant = {
   name: "stands-still",
   file: pageFile("leave.ts"),
-  find: `  const limit = performance.now() + LIMIT_MS
+  find: `  const limit = performance.now() + limitMs
   // A page's own thread may not wait in any other way.
   while (fileState(w) === FileState.OPEN && performance.now() < limit);
 `,
-  replace: "  navigator.standStill(() => fileState(w) === FileState.OPEN, LIMIT_MS)\n",
+  replace: "  navigator.standStill(() => fileState(w) === FileState.OPEN, limitMs)\n",
 }
 /** Loaded only when a page starts its runtime, and this one has no use for it. */
 const UNFURNISHED: Mutant = {
