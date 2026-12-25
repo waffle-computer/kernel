@@ -18,7 +18,6 @@ import {
   newMemory,
   wordsOf,
   type Sizes,
-  MEMORY_PLACES,
 } from "../core.ts"
 import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import { watchesFor } from "../core-install.ts"
@@ -124,10 +123,10 @@ export interface SystemOptions extends Sizes {
   readonly warm?: number
   readonly restMs?: number
   /**
-   * Pages of files in memory, as in `/run`, that the disk Worker keeps when the cache has no room for them. Without a volume
-   * all files are in memory, and may have so many pages altogether. Then there is no such Worker before one is needed.
+   * So many pages all files in memory may have together, as those in `/run`. Without a volume that is all files there are, and no
+   * disk Worker before one is needed.
    */
-  readonly memoryPlaces?: number
+  readonly memoryPages?: number
   readonly host?: Partial<HostOptions>
   /** Workers for programs in `host.lanes` that are started before one is wanted. */
   readonly runners?: number
@@ -440,8 +439,8 @@ export class System {
   private async startKeeper(signal: AbortSignal): Promise<OwnDisk | undefined> {
     const { memory, at, options, pageLock, bell } = this
     const { name: life } = pageLock
-    const places = memoryLimit(options)
-    const setup: MemorySetup = { memory, at, life, pageLock: life, places, bell }
+    const memoryPages = memoryLimit(options)
+    const setup: MemorySetup = { memory, at, life, pageLock: life, memoryPages, bell }
     let hasBegun = false
     const onGoAhead = (): void => void (hasBegun = true)
     try {
@@ -1003,9 +1002,10 @@ async function openFiles(
   pageLock: KeptLock,
   bell: BellOf | undefined,
 ): Promise<OpenFiles> {
-  const { volume, checkpointAt, memoryPlaces: places = MEMORY_PLACES } = options
+  const { volume, checkpointAt } = options
+  const memoryPages = memoryLimit(options)
   if (!volume) {
-    formatInMemory(memory, at, memoryLimit(options))
+    formatInMemory(memory, at, memoryPages)
     return {}
   }
   const setup: DiskSetup = {
@@ -1015,7 +1015,7 @@ async function openFiles(
     life: pageLock.name,
     pageLock: pageLock.name,
     checkpointAt,
-    places,
+    memoryPages,
     bell,
   }
   if (options.startDisk) return { brought: await options.startDisk(setup) }

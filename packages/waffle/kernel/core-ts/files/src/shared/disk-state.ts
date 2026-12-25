@@ -1,7 +1,7 @@
 import { Errno, ROOT_INO } from "../store.ts"
 import { Durable, END, FIRST_VOLUME, Head, InodeField as I, type Layout, LoadField, LoadState, LOCK_NUMBER, ModeFlag, MountField } from "./layout.ts"
 import { freeFor } from "./lock.ts"
-import { type MemoryCount, mostInMemory, mountRow } from "./mounts.ts"
+import { hasOwnRoom, type MemoryCount, mostInMemory, mountRow } from "./mounts.ts"
 import { settle } from "./undo.ts"
 
 /** Programs have changed something since the last commit. */
@@ -32,7 +32,8 @@ export function roomOf(w: Int32Array, at: Layout, volume: number, out: Room): vo
     out.kind = isComputed ? RoomKind.COMPUTED : RoomKind.MEMORY
     out.blocks = out.free = out.available = 0
     if (isComputed) return
-    const left = Math.min(w[row + MountField.LIMIT]! - w[row + MountField.PAGES]!, leftInMemory(w))
+    const own = w[row + MountField.LIMIT]! - w[row + MountField.PAGES]!
+    const left = hasOwnRoom(w, volume) ? own : Math.min(own, leftInMemory(w))
     out.blocks = w[row + MountField.LIMIT]!
     out.free = out.available = Math.max(0, left)
     if (Atomics.load(w, Head.DURABLE) !== 0) countFiles(w, at, out)

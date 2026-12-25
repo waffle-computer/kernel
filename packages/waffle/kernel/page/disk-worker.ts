@@ -55,14 +55,14 @@ async function serve(setup: Setup): Promise<void> {
   }
 }
 async function serveVolume(setup: OwnDiskSetup, kernel: Kernel): Promise<void> {
-  const { memory, at, name, checkpointAt, places, patience, programs } = setup
+  const { memory, at, name, checkpointAt, memoryPages, patience, programs } = setup
   const { file: opened, giveBack } = await openOwn(name, patience, tellStage)
   await going.promise
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   const tellMoved = progressTeller(w, () => post({ moved: true }))
   const file = new ToldFile(opened, tellMoved)
   const started = performance.now()
-  const disk = await mountVolume(memory, at, file, programs, places)
+  const disk = await mountVolume(memory, at, file, programs, memoryPages)
   if (checkpointAt) disk.checkpointAt = checkpointAt
   disk.onAnswered = () => kernel.wakeDiskWaiters()
   disk.lock.onDropped = kernel.mutex.onDropped
@@ -71,11 +71,14 @@ async function serveVolume(setup: OwnDiskSetup, kernel: Kernel): Promise<void> {
   await keepSaving({ memory, at, kernel, disk, file, giveBack, take })
 }
 /** The same with a file that is only here. */
-async function serveMemory({ memory, at, places }: MemorySetup, kernel: Kernel): Promise<void> {
+async function serveMemory(
+  { memory, at, memoryPages }: MemorySetup,
+  kernel: Kernel,
+): Promise<void> {
   await going.promise
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   const file = new FileInMemory()
-  const disk = openInMemory(memory, at, STORE_OWNER, file, places)
+  const disk = openInMemory(memory, at, STORE_OWNER, file, memoryPages)
   disk.onAnswered = () => kernel.wakeDiskWaiters()
   disk.lock.onDropped = kernel.mutex.onDropped
   post({ ready: 0, lostSince: undefined })

@@ -119,7 +119,7 @@ export {
   LoadField,
   LoadState,
   LossState,
-  MEMORY_PLACES,
+  MEMORY_PAGES,
   MEMORY_SHARE,
   MountField,
   MountState,
@@ -128,6 +128,7 @@ export {
   PAGE_WORDS,
   ROOM_TRIES,
   SiteState,
+  SYSTEM_PAGES,
 } from "./core-ts/files/src/shared/layout.ts"
 export {
   LockTaken,

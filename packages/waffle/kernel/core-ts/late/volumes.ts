@@ -2,19 +2,20 @@
  * Putting volumes into the tree and taking them out. All volumes share the store's tables. A mounted one is found through
  * the name of the directory that it hides, so a lookup never asks whether something is mounted.
  */
-import { COMPUTED, DentryField as D, FIRST_VOLUME, HandleField as H, Head, InodeField as I, MAX_VOLUMES, MEMORY_SHARE, ModeFlag, MountField as M, MountState } from "../files/src/shared/layout.ts"
+import { COMPUTED, DentryField as D, FIRST_VOLUME, HandleField as H, Head, InodeField as I, MAX_VOLUMES, ModeFlag, MountField as M, MountState } from "../files/src/shared/layout.ts"
 import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
 import type { SharedStore } from "../files/src/shared/shared-store.ts"
 import { Errno, FileType, ROOT_INO } from "../files/src/store.ts"
 
 export interface MountOptions {
-  /** Pages of 4 KiB that it may fill. */
+  /** Pages of 4 KiB that it may fill. Usually as many as all volumes in memory may have together. */
   readonly pages?: number
+  /** Its pages don't count for what all of them may have. Only for the system's own files, see `SYSTEM_PAGES`. */
+  readonly hasOwnRoom?: boolean
   readonly mode?: number
   /** Names in it are computed: `/proc`. */
   readonly computed?: boolean
 }
-const DEFAULT_SHARE = 0.25
 const DIRECTORY_MODE = 0o755
 /** Only one volume can be computed, and nothing can be mounted in it. */
 const NOT_POSSIBLE = -Errno.NOTSUP
@@ -49,10 +50,10 @@ export class Volumes {
     this.sweep()
     return this.store.withRoom(0, () => this.mountStep(path, options), undefined)
   }
-  private mountStep(path: string, { pages, mode = DIRECTORY_MODE, computed = false }: MountOptions): number {
+  private mountStep(path: string, { pages, hasOwnRoom = false, mode = DIRECTORY_MODE, computed = false }: MountOptions): number {
     const { inside, store } = this
     const { w, at } = store
-    const limit = computed ? 0 : (pages ?? this.usualLimit())
+    const limit = computed ? 0 : (pages ?? w[mountRow(FIRST_VOLUME) + M.LIMIT]!)
     inside.begin()
     const covered = this.directory(path)
     if (covered < 0) return inside.abort(covered)
@@ -76,16 +77,10 @@ export class Volumes {
     inside.set(row + M.NAME, name)
     inside.set(row + M.PAGES, 0)
     inside.set(row + M.LIMIT, limit)
+    inside.set(row + M.OWN_ROOM, hasOwnRoom ? 1 : 0)
     inside.set(row + M.STATE, MountState.MOUNTED)
     this.lead(name, root)
     return inside.end() || volume
-  }
-
-  /** What the disk Worker can keep, or a part of the cache when it keeps nothing. */
-  private usualLimit(): number {
-    const { w, at } = this.store
-    const places = w[mountRow(FIRST_VOLUME) + M.LIMIT]! - Math.floor(at.pages * MEMORY_SHARE)
-    return places > 0 ? places : Math.floor(at.pages * DEFAULT_SHARE)
   }
 
   /** Take a volume away, with all that is in it. `EBUSY` while anybody uses it. */

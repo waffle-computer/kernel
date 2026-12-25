@@ -3,6 +3,8 @@ import { FIRST_VOLUME, Head, InodeField as I, type Layout, MAX_VOLUMES, MEMORY_S
 
 /** The first word of a volume's row. */
 export const mountRow = (volume: number): number => Head.MOUNTS + volume * MountField.WORDS
+/** Whether its pages count only for itself, and not for what all files in memory may have together. */
+export const hasOwnRoom = (w: Int32Array, volume: number): boolean => w[mountRow(volume) + MountField.OWN_ROOM] !== 0
 export const volumeIn = (w: Int32Array, at: Layout, ino: number): number => w[at.inode + ino * I.WORDS + I.VOLUME]!
 
 /** What all volumes in memory together count of a table whose rows nobody can take from them. */

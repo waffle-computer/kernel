@@ -10,7 +10,7 @@ import {
 import { isDirty, isSaved, leftInMemory, type Room, roomOf } from "./disk-state.ts"
 import { SharedLock, type UnderLock } from "./lock.ts"
 import { Last, type Lookup, makeLookup, May, NAMELESS, TEXT_LIMIT, Who } from "./lookup.ts"
-import { type MemoryCount, mostInMemory, mountRow } from "./mounts.ts"
+import { hasOwnRoom, type MemoryCount, mostInMemory, mountRow } from "./mounts.ts"
 import { sleep } from "./sleep.ts"
 import { settle, undoAll } from "./undo.ts"
 
@@ -718,7 +718,7 @@ export class SharedStore implements Store {
   /** A page for contents, or for a map when `index` is one of `MapPage`. `replaced` is what stood in its place in the file's map. */
   private newPage(ino: number, index: number, replaced = 0): number {
     const volume = this.volumeOf(ino)
-    if (replaced === 0 && ((volume !== FIRST_VOLUME && this.isFull(volume, index < 0)) || this.isMemorySpent())) return 0
+    if (replaced === 0 && ((volume !== FIRST_VOLUME && this.isFull(volume, index < 0)) || this.isMemorySpent(volume))) return 0
     // One to take again is on the list for the disk.
     const page = (index < 0 || volume !== FIRST_VOLUME ? 0 : this.pageAgain()) || this.freshPage(volume)
     if (page === 0) return 0
@@ -748,7 +748,7 @@ export class SharedStore implements Store {
   private isFull(volume: number, isMap: boolean): boolean {
     const { w, at } = this
     this.isVolumeFull =
-      [volume, FIRST_VOLUME].some((each) => w[mountRow(each) + MountField.PAGES]! >= w[mountRow(each) + MountField.LIMIT]!) ||
+      this.countedIn(volume).some((each) => w[mountRow(each) + MountField.PAGES]! >= w[mountRow(each) + MountField.LIMIT]!) ||
       (isMap && w[ALL_MAPS]! >= Math.floor(at.pages * MEMORY_SHARE))
     return this.isVolumeFull
   }
@@ -756,9 +756,9 @@ export class SharedStore implements Store {
    * Whether all files in memory have as much as they may have together, where those of the first volume are among them. What was
    * changed there may have made room, which only the next commit can tell. So until then the call waits for one.
    */
-  private isMemorySpent(): boolean {
+  private isMemorySpent(volume: number): boolean {
     const { w } = this
-    if (load(w, Head.DURABLE) !== Durable.WORKER || leftInMemory(w) > 0) return false
+    if (load(w, Head.DURABLE) !== Durable.WORKER || hasOwnRoom(w, volume) || leftInMemory(w) > 0) return false
     this.isVolumeFull = !isDirty(w) && w[Head.DYING] === 0 && load(w, Head.COMMITTING) === 0
     return true
   }
@@ -777,8 +777,12 @@ export class SharedStore implements Store {
     this.set(Head.PLACES_LOST, lost)
     if (lost >= PLACES_LOST_LEAST) this.isForRoom = true
   }
+  /** The volumes whose rows count a page of this one in memory. The first row has what all of them take from the budget. */
+  private countedIn(volume: number): readonly number[] {
+    return hasOwnRoom(this.w, volume) ? [volume] : [volume, FIRST_VOLUME]
+  }
   private countPages(volume: number, change: number): void {
-    for (const each of [volume, FIRST_VOLUME]) {
+    for (const each of this.countedIn(volume)) {
       const at = mountRow(each) + MountField.PAGES
       this.set(at, this.w[at]! + change)
     }

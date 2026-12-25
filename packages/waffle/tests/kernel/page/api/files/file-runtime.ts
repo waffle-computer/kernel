@@ -18,6 +18,7 @@ import {
   type KernelLayout,
   kernelLayout,
   newMemory,
+  PAGE,
   PAGE_OWNER,
 } from "../../../core.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
@@ -86,14 +87,23 @@ function keepInMemory(memory: SharedArrayBuffer, at: KernelLayout, pages: number
   turn()
   return () => void (hasEnded = true)
 }
+interface DiskWanted extends Pick<Wanted, "file">, Required<Pick<Wanted, "disk" | "pages">> {
+  /** How many pages all files in memory may have, when the test says it. */
+  readonly budget: number | undefined
+}
 /** Begins the disk that a test wants, and answers how to end it. */
 function startDisk(
   { memory, at }: Pick<FileRuntime, "memory" | "at">,
-  { disk, file, pages }: Pick<Wanted, "file"> & Required<Pick<Wanted, "disk" | "pages">>,
+  { disk, file, pages, budget }: DiskWanted,
 ): () => void {
-  if (disk === Disk.NONE) return keepInMemory(memory, at, pages)
-  const near = new NearDisk(memory, at, disk === Disk.FORGETFUL, file)
+  if (disk === Disk.NONE) return keepInMemory(memory, at, budget ?? pages)
+  const near = new NearDisk(memory, at, disk === Disk.FORGETFUL, file, budget)
   return () => near.end()
+}
+/** In pages, when the options have one. */
+function budgetIn({ filesystemBudget }: RuntimeOptions): number | undefined {
+  const bytes = filesystemBudget?.tmpfsBytes
+  return bytes === undefined ? undefined : Math.floor(bytes / PAGE)
 }
 export async function fileRuntime({
   disk = Disk.NONE,
@@ -104,7 +114,7 @@ export async function fileRuntime({
 }: Wanted = {}): Promise<FileRuntime> {
   const at = kernelLayout({ ...SIZES, pages })
   const memory = newMemory(at)
-  const endDisk = startDisk({ memory, at }, { disk, file, pages })
+  const endDisk = startDisk({ memory, at }, { disk, file, pages, budget: budgetIn(options) })
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, lastCalls, supplies, resolve } = startLater(options)
   const files = new PageFiles(memory, at, lastCalls)

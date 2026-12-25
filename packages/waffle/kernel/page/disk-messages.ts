@@ -12,8 +12,8 @@ interface Setup {
   readonly pageLock: string
   /** A random text. This Worker holds the Web Lock of that name as long as it lives, and the page waits for it. */
   readonly life: string
-  /** Pages of volumes in memory that this Worker keeps when the cache has no room. */
-  readonly places: number
+  /** All files in memory may have so many pages together, in the cache and with this Worker. */
+  readonly memoryPages: number
   readonly bell?: BellOf | undefined
 }
 /** Whoever gives a system its disk Worker gets this for it. */
