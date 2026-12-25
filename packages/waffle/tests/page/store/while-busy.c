@@ -1,28 +1,23 @@
 /*
- * while-busy large      makes a file that is larger than the pages in memory.
- * while-busy reads MS   reads here and there in that file.
- * while-busy saves MS   writes a little and calls fsync, again and again, with short rests so that the file stays small.
- * The last two print the longest pause between two of these, in milliseconds, or the first error.
+ * while-busy large   makes a file that is larger than the pages in memory. Each of its pages begins with WORDS.
+ * while-busy reads   reads here and there in that file.
+ * while-busy saves   writes a little and calls fsync, again and again, with short rests so that the file stays small.
+ * The last two go on until there is a file ENOUGH. Each prints "done", or the first error.
  */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #include <unistd.h>
 
 #define LARGE "/tmp/large"
+#define ENOUGH "/tmp/enough"
+#define WORDS "a page of the large file"
+#define PAGE 4096
 #define PIECE 65536
 #define PIECES 1024
 
 static char piece[PIECE];
-
-static double now(void) {
-  struct timespec at;
-  clock_gettime(CLOCK_MONOTONIC, &at);
-  return at.tv_sec * 1e3 + at.tv_nsec / 1e6;
-}
 
 static int fail(void) {
   puts(strerror(errno));
@@ -32,6 +27,7 @@ static int fail(void) {
 static int make_large(void) {
   int fd = open(LARGE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
   if (fd < 0) return fail();
+  for (int at = 0; at < PIECE; at += PAGE) strcpy(piece + at, WORDS);
   for (int i = 0; i < PIECES; i++)
     if (write(fd, piece, PIECE) != PIECE) return fail();
   if (fsync(fd) != 0) return fail();
@@ -50,18 +46,13 @@ static int read_some(int fd) {
 }
 
 int main(int argc, char **argv) {
-  if (argc == 2 && strcmp(argv[1], "large") == 0) return make_large();
-  if (argc != 3) return 2;
+  if (argc != 2) return 2;
+  if (strcmp(argv[1], "large") == 0) return make_large();
   int saves = strcmp(argv[1], "saves") == 0;
   int fd = saves ? open("/tmp/saved", O_WRONLY | O_CREAT | O_TRUNC, 0644) : open(LARGE, O_RDONLY);
   if (fd < 0) return fail();
-  double end = now() + atoi(argv[2]), last = now(), longest = 0;
-  while (last < end) {
+  while (access(ENOUGH, F_OK) != 0)
     if (!(saves ? save(fd) : read_some(fd))) return fail();
-    double at = now();
-    if (at - last > longest) longest = at - last;
-    last = at;
-  }
-  printf("%.0f\n", longest);
+  puts("done");
   return 0;
 }
