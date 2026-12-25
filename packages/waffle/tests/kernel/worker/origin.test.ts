@@ -3,8 +3,9 @@ import { expect, test } from "bun:test"
 import { readFile } from "node:fs/promises"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { loadImage, SystemImage } from "../../../kernel/late/system-image.ts"
-import { compile, type Packed, sectionOf } from "../../../kernel/worker/compile.ts"
+import { compile } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
+import { sectionOf } from "../../../kernel/worker/packed.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootImage } from "../check.ts"
 import { NONE } from "../core.ts"
@@ -21,14 +22,13 @@ const TOOL = { id: "tool", path: "/usr/bin/tool", aliases: [] }
 
 /** What a program says about itself here. Its memory has one page. */
 const CLAIMED_PAGES = 77
-const NOTE: Packed = {
+const NOTE: Parameters<typeof sectionOf>[0] = {
   id: "tool",
   first: { pages: CLAIMED_PAGES, from: 0, length: 0 },
   again: true,
   shared: false,
   long: false,
   fork: undefined,
-  build: "",
 }
 const boastful = (): Uint8Array<ArrayBuffer> => {
   const [name, content] = sectionOf(NOTE)
