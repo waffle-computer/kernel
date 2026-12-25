@@ -1,5 +1,6 @@
 /** Terminals with real programs in a real browser: long output, slow readers, keys and sizes that come meanwhile, and the end. */
 import { DASH, ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
+import type { SpawnCommandOptions } from "../../../../../kernel/page/types/commands.ts"
 import { count } from "../files/leftovers.ts"
 import {
   begin,
@@ -15,6 +16,9 @@ import {
 } from "./looking.ts"
 
 const MB = 1_000_000
+const HANG_MS = 10_000
+/** Commands whose terminal another program has opened. Each has a file that says so. */
+let shared = 0
 const CTRL_C = "\x03"
 const CTRL_D = "\x04"
 const [HUP, INT] = [1, 2]
@@ -55,6 +59,42 @@ async function shell({ runtime }: Place) {
       return screen.until(PROMPT)
     },
   }
+}
+
+/**
+ * A command with `terminal: true` prints, and another program opens its terminal by name. `goesOn` and `other` are what the
+ * two do then. Answers what each has printed.
+ */
+async function sharing(
+  { runtime }: Place,
+  [goesOn, other]: readonly [string, string],
+  { isKilled = false, ...options }: SpawnCommandOptions & { readonly isKilled?: boolean } = {},
+): Promise<string[]> {
+  const file = `/tmp/held-${shared++}`
+  const [here, held] = [Promise.withResolvers<string>(), Promise.withResolvers<string>()]
+  const tells = ({ resolve }: typeof here) => ({
+    onChunk: (bytes: Uint8Array): undefined => void resolve(textOf(bytes)),
+  })
+  const waits = `echo here; until [ -e ${file} ]; do sleep 0.02; done; ${goesOn}`
+  const command = runtime.spawn(DASH, ["-c", waits], {
+    env: ENV,
+    terminal: true,
+    stdout: tells(here),
+    ...options,
+  })
+  await here.promise
+  const opens = `exec 3<>/dev/pts/0; : >${file}; echo held; ${other}`
+  const output = { stdout: tells(held), stderr: tells(held) }
+  const holder = runtime.spawn(DASH, ["-c", opens], { env: ENV, ...output })
+  const first = await held.promise
+  if (isKilled) void command.kill()
+  const said = command.result.then(({ stdout }) => textOf(stdout.bytes))
+  const { promise: nothing, resolve: giveUp } = Promise.withResolvers<string>()
+  const limit = setTimeout(giveUp, HANG_MS, "nothing")
+  const all = [first, await Promise.race([said, nothing])]
+  clearTimeout(limit)
+  await holder.kill()
+  return all
 }
 
 export const terminalCases: readonly PageCase[] = [
@@ -293,6 +333,20 @@ export const terminalCases: readonly PageCase[] = [
       const result = await runtime.run(GLASS, args, { terminal: true, stdout })
       return [result.stdout.bytes.length, heard, result.exit]
     },
+  },
+  {
+    name: "a stopped command with terminal: true waits for no program that has opened its terminal by name",
+    right: [
+      ["held\n", "here\n"],
+      ["held\n", "here\nbye\n"],
+      ["held\n", "here\nlater\n"],
+    ],
+    got: async (place) => [
+      await sharing(place, ["exec sleep 100", "exec sleep 100"], { isKilled: true }),
+      await sharing(place, ["echo bye", "exec sleep 100"], { onLeaderExit: "stop" }),
+      // Nobody stops this one, so it gets the output of both.
+      await sharing(place, [":", "sleep 0.5; echo later >&3"]),
+    ],
   },
   {
     name: "terminals and commands on them leave nothing in the kernel",

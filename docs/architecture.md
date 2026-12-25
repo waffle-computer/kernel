@@ -18,7 +18,7 @@ under one lock, so most system calls send no message.
 | Page             | Makes the shared memory, starts Workers when they are wanted, and ends them      | `kernel/page/`, `runtime.ts`        |
 | Program Workers  | Compile, start and run programs, and answer their system calls                   | `kernel/worker/worker.ts`           |
 | Lane Worker      | Answers the system calls of programs that run JavaScript in their Worker's realm | `kernel/lane/worker.ts`             |
-| Disk Worker      | The only one that touches OPFS: opens the volume, saves changes, reads pages in  | `kernel/page/disk-worker.ts`        |
+| Disk Worker      | The only one that touches OPFS. Without storage, it keeps the files in its memory   | `kernel/page/disk-worker.ts`        |
 | Admission Worker | Checks and rewrites large programs, so that no program waits for it              | `kernel/worker/admission-worker.ts` |
 | Core             | The tables, the file store in memory, and the calls that work on both            | `kernel/core.ts`                    |
 | Volume           | The file format on disk: a log, a tree of files, and a map of the space in use   | `store/disk/`                       |
@@ -63,6 +63,18 @@ A workspace is one file in the origin private file system. The disk Worker write
 into a log. A group counts only when all of it is there, so a crash leaves the volume as it was
 after an earlier group. From time to time the log goes into the tree of files. One tab at a time
 holds the volume's lock and its open file.
+
+## Files in memory
+
+A page without storage has an ordinary volume too, but its file is in the disk Worker's own memory.
+So contents, names and the table of files leave the shared memory as they do for a disk, and the
+Worker's memory grows and shrinks with the files. Nothing is saved, and `sync` has nothing to wait
+for. The Worker starts only when a quarter of the shared pages is changed, when fewer than a quarter
+are free, or when somebody finds a table full, so a page with few small files never has it. If it
+ends, all files are lost, and programs get I/O errors.
+
+Beside a saved volume, files in `/tmp` lie in the shared pages as long as there is room. After that
+the disk Worker keeps the contents that nobody has used lately in its own memory.
 
 ## GPU service reader lifetime
 
