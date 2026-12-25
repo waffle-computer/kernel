@@ -40,6 +40,15 @@ const lending: PipePlan = {
 }
 /** The writer needs a block for its write, and somebody else still has something to write when it is gone. */
 const dying: PipePlan = { ...lending, writes: [[5000, 1], [1000]], borrows: 0, ends: LONG }
+/** It takes several steps for its read, and somebody else reads what is left when it is gone. */
+const reading: PipePlan = {
+  isChecked: false,
+  writes: [[12_000], [1000]],
+  reads: [20_000, 1000],
+  free: AT.blocks,
+  borrows: 0,
+  ends: readerOf(dying, 0),
+}
 const [READER, BORROWER] = [readerOf(lending, 0), borrowerOf(lending)] as const
 /** How long they stand still: the short writer before each of its writes, whoever has the block, and the reader. */
 const [FIRST_MS, SECOND_MS, BLOCK_MS, READER_MS] = [1, 3, 2, 6] as const
@@ -93,7 +102,7 @@ export const pipeSearchesOf = (suite: ThreadSuite<PipePlan>) => ({
     reaches: [PipeMoment.UNDONE],
   }),
   "every-end-of-a-read": everyEndOf(suite, {
-    plans: [{ ...dying, ends: readerOf(dying, 0) }],
+    plans: [{ ...dying, ends: readerOf(dying, 0) }, reading],
     mortal: readerOf(dying, 0),
     first: LONG,
     reaches: [PipeMoment.UNDONE],

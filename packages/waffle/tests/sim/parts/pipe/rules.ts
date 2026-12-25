@@ -142,7 +142,8 @@ class Story {
         return this.stream.putBack(a - b)
       case Saw.TAIL:
         this.rules.sometimes(PipeMoment.UNDONE)
-        this.stream.takeBack(this.due.get(victim) ?? [])
+        // Only the last step of a long read, which takes several.
+        this.stream.takeBack(this.due.get(victim) ?? [], a - b)
         return void this.due.delete(victim)
       case Saw.BLOCK:
         return this.changesBlock(b)

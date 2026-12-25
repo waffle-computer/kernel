@@ -14,14 +14,18 @@ interface Ends<Plan> {
   /** Who ends, and who goes first and on until it has to wait. */
   readonly mortal: number
   readonly first: number
-  /** What at least one of the orders must have come to. */
+  /** What at least one of the orders must have come to, for each plan. */
   readonly reaches: Reaches
 }
 export const everyEndOf = <Plan>(
   suite: ThreadSuite<Plan>,
   { plans, mortal, first, reaches }: Ends<Plan>,
 ): Search =>
-  searchOf(suite, reaches, function* (runner: ThreadRunner<Plan>) {
-    const ends = new EveryEnd(runner, suite, plans[0], first)
-    for (const plan of plans) yield* ends.endsOf(plan, mortal)
-  })
+  searchOf(
+    suite,
+    reaches,
+    ...plans.map(
+      (plan) => (runner: ThreadRunner<Plan>) =>
+        new EveryEnd(runner, suite, plan, first).endsOf(plan, mortal),
+    ),
+  )

@@ -42,11 +42,15 @@ export class Queue {
       if (count < run.length) this.runs.push({ ...run, length: run.length - count })
     }
   }
-  /** What was taken last was not taken after all. */
-  takeBack(runs: readonly Run[]): void {
+  /** Of what somebody took, so many bytes at its end were not taken after all, or none of it was. */
+  takeBack(runs: readonly Run[], length = Infinity): void {
+    let left = length
     for (const run of runs.toReversed()) {
-      this.runs.unshift(run)
-      this.held += run.length
+      if (left === 0) return
+      const count = Math.min(left, run.length)
+      this.runs.unshift({ ...run, first: run.first + run.length - count, length: count })
+      this.held += count
+      left -= count
     }
   }
   /** Takes the oldest bytes, or as many as there are. */

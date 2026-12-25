@@ -23,7 +23,7 @@ export const borrowerOf = (plan: PipePlan): number => readerOf(plan, plan.reads.
 export const processesOf = ({ writes, reads, borrows }: PipePlan): number =>
   writes.length + reads.length + Number(borrows > 0)
 /** The page comes last. */
-export const pageOf = processesOf
+export const pageOf = (plan: PipePlan): number => processesOf(plan)
 export const actorsOf = (plan: PipePlan): number =>
   processesOf(plan) + Number(plan.ends !== undefined)
 
