@@ -4,7 +4,7 @@ import { EBADF, EMFILE, ENODEV, ENOMEM, EPIPE } from "../../../kernel/abi/wire.t
 import { type Answer, type Link, Tell } from "../../../kernel/graphics/messages.ts"
 import { collectGarbage } from "../../collect-garbage.ts"
 import { mockDomEnvironment } from "../../fixtures/display/mock-display.ts"
-import { P } from "../core.ts"
+import { P, ProcState } from "../core.ts"
 import { OTHER } from "../world.ts"
 import { APP, appWith, CONNECTION_BYTES, pageWith, setup as setupWith } from "./page-half.ts"
 
@@ -60,7 +60,7 @@ test("only what a program with a live session has started gets a connection", as
   expect(open(10)).toBe(-ENODEV)
 })
 
-test("the end of the display ends every session", () => {
+test("the end of the display ends every session", async () => {
   const { desk, owner, open, counted } = setup(3 * CONNECTION_BYTES)
   const other = appWith(APP + 1).app
   desk.allow(
@@ -69,9 +69,10 @@ test("the end of the display ends every session", () => {
   )
   expect([open(10), open(11, other.pid)].map(isLink)).toEqual([true, true])
   const before = counted()
-  owner.dispose()
+  const isOver = owner.dispose()
   expect([open(12), open(13, other.pid)]).toEqual([-EPIPE, -EPIPE])
   expect(counted()).toBeLessThanOrEqual(before)
+  await isOver
 })
 
 test("a display that goes on keeps no session that was dropped or whose program has ended", async () => {
@@ -105,6 +106,15 @@ test("a page can be freed while a program still has its graphics session", async
   await expectCollected(displays)
 })
 
+test("the end of a runtime frees the memory of programs that it has killed", async () => {
+  const { desk, owner, open, counted } = setup(CONNECTION_BYTES)
+  expect(isLink(open(10))).toBe(true)
+  desk.end()
+  await owner.dispose()
+  expect(counted()).toBe(0)
+  expect(open(10)).toBe(-EPIPE)
+})
+
 test("a question of a thread whose program is gone opens nothing", async () => {
   const { kernel, slot, desk, question, end, counted } = setup(CONNECTION_BYTES)
   const pid = kernel.proc(slot, P.Pid)
@@ -115,7 +125,11 @@ test("a question of a thread whose program is gone opens nothing", async () => {
   kernel.setProc(slot, P.Worker, OTHER)
   while (counted() > 0) await Bun.sleep(1)
   expect(desk.answer(late)).toBe(-EPIPE)
-  expect(desk.answer({ ...late, thread: late.thread + 1 })).toBe(-EPIPE)
+  // Its row is another thread's now, or nobody's.
+  expect(desk.answer({ ...late, worker: OTHER, thread: late.thread + 1 })).toBe(-EPIPE)
+  kernel.setProc(slot, P.State, ProcState.Free)
+  expect(desk.answer({ ...late, worker: OTHER })).toBe(-EPIPE)
+  kernel.setProc(slot, P.State, ProcState.Running)
   end(pid)
   expect(counted()).toBe(0)
   expect(isLink(desk.answer({ ...late, worker: OTHER }))).toBe(true)

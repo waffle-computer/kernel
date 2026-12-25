@@ -23,7 +23,7 @@ import {
   mockDomEnvironment,
 } from "../../fixtures/display/mock-display.ts"
 import { type Kernel, P } from "../core.ts"
-import { makeWorld, newWorker, OTHER, WORKER } from "../world.ts"
+import { makeWorld, newWorker, type OTHER, WORKER } from "../world.ts"
 
 /** As much as a page needs for one, and not enough for two. */
 export const CONNECTION_BYTES = 5.5 * 1024 * 1024
@@ -87,7 +87,7 @@ export function pageWith(budget: number, card: typeof CARD | typeof NO_CARD = CA
     slot,
     app,
     by: slot,
-    thread: kernel.proc(slot, P.Thread),
+    thread: kernel.proc(slot, P.Pid),
     worker: WORKER,
   })
   const open = (pid: number, app = APP): Answer => desk.answer(question(pid, app))

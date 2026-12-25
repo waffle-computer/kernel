@@ -44,7 +44,7 @@ export class Questions {
   open(kernel: Kernel, { slot, pid }: Pick<Task, "slot" | "pid">): Asked {
     const home = kernel.proc(slot, P.Home)
     const { worker } = kernel
-    const thread = kernel.proc(slot, P.Thread)
+    const thread = kernel.proc(slot, P.Pid)
     const app = appOf(kernel, home)
     return this.ask(kernel, { kind: Ask.Open, pid, slot: home, app, by: slot, thread, worker })
   }

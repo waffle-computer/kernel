@@ -30,7 +30,7 @@ export interface OpenQuestion {
   readonly pid: number
   readonly slot: number
   readonly app: number
-  /** The thread that asks: its row, its number in the process, and its Worker. */
+  /** The thread that asks: its row, the number there, which no other thread gets, and its Worker. */
   readonly by: number
   readonly thread: number
   readonly worker: number

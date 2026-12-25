@@ -90,6 +90,11 @@ export class GraphicsDesk implements Desk {
     this.look(pid)
   }
 
+  /** The runtime has ended its programs, and the display goes next. */
+  end(): void {
+    for (const pid of this.images.keys()) this.forget(pid)
+  }
+
   private open(question: OpenQuestion): Answer {
     const { pid, slot, app, worker } = question
     if (!this.isThere(question)) return -EPIPE
@@ -117,11 +122,11 @@ export class GraphicsDesk implements Desk {
    * The browser doesn't promise the order in which messages of several Workers come. So the thread that asks may have left with its
    * program, and nobody would ever close this connection.
    */
-  private isThere({ slot, by, thread, worker }: OpenQuestion): boolean {
+  private isThere({ by, thread, worker }: OpenQuestion): boolean {
     const { words } = this.machine.kernel
     const row = rowOf(by)
     const isIn = (field: P, wanted: number): boolean => Atomics.load(words, row + field) === wanted
-    return isIn(P.Home, slot) && isIn(P.Thread, thread) && isIn(P.Worker, worker)
+    return isIn(P.State, ProcState.Running) && isIn(P.Pid, thread) && isIn(P.Worker, worker)
   }
   private find({ pid, id, worker }: FindQuestion): Answer {
     const image = this.images.get(pid)

@@ -25,9 +25,12 @@ export function openDisplay({ options, started, ending, life }: Page): OpenDispl
     patienceMs: life.plan.shutdownTimeoutMs,
     allocate: (length) => ledger.buffer("control", { kind: "fixed-buffer", length: bytes(length) }),
   })
-  ending.onClose(() => owner.dispose())
   const { display } = owner
   let desk: GraphicsDesk | undefined
+  ending.onClose(() => {
+    desk?.end()
+    return owner.dispose()
+  })
   // Before any program starts, because those wait for the same.
   const serve = (machine: Started): void => {
     desk = new GraphicsDesk(owner, ledger, machine)
