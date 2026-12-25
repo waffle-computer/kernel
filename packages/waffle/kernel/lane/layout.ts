@@ -18,6 +18,8 @@ export enum L {
   Result = 5,
   /** Counts what happened to the process: a child that ended, a signal, or a descriptor that it has asked about. */
   News = 6,
+  /** How many signal handlers run inside each other, the one that has just returned too. One that has jumped out isn't among them. */
+  Depth = 7,
   /** `WORDS_PER_ARGUMENT` for each argument. */
   Args = 8,
   WORDS = 32,

@@ -13,10 +13,11 @@ import {
   RINGER,
 } from "../../../../../lab/threads/lane/cases.ts"
 import type { ScriptCase } from "../../programs/case.ts"
+import { RANG } from "../../programs/lane/cases.ts"
 import { programsOf } from "../hosts/machine.ts"
 import { measureCosts } from "../lane/costs.ts"
 import { openFirst } from "../lane/first-open.ts"
-import { checkNames } from "../lane/realm-names.ts"
+import { checkRealm } from "../lane/realm.ts"
 import { startStrangers } from "../lane/strangers.ts"
 import { endWorkers, KILLED_FROM_OUTSIDE } from "../lane/worker-ends.ts"
 import { cPrograms, findCases } from "../runner/areas.ts"
@@ -79,6 +80,21 @@ const PARTS: Readonly<Record<string, Part>> = {
 }
 /** JavaScript that computes makes no call which could hold it. Whoever stops it hears of that all the same. */
 const HELD: Script = [`stops jsguest -e 'os.write("up"); for (;;);'`, "stopped by 19\nended by 9\n"]
+/** A stopped program ends by a signal once it goes on, however late that is. No other program has to do with that. */
+const KEPT: Script = [
+  "ends wait epoll & one=$!; ends wait eventfd & other=$!; sleep 0.5; kill -STOP $one; kill $one; sleep 8; kill -CONT $one; wait $one; echo $?; kill $other; wait $other; echo $?",
+  "143\n143\n",
+]
+/** The call at the beginning is for the Worker that answers: from then on it sleeps for as long as nothing rings. */
+const QUIET = ["for (;;);", "return new Promise(() => {})"].map(
+  (rest) => `jsguest -e 'os.write(""); ${rest}'`,
+)
+/** On a new page the first script waits until its program is compiled, and the alarm could ring before that. */
+const COMPILED = "jsguest -e 0"
+const RUNG = QUIET.flatMap((command): Script[] => [
+  [`${COMPILED}; rings wait ${command}`, RANG.waits],
+  [`${COMPILED}; rings read ${command}`, RANG.reads],
+])
 /** The cases of `AREA`, where every program has a lane, and so has whatever it starts. */
 async function programsPart(): Promise<Part> {
   const cases = await findCases([`${AREA}/`])
@@ -95,7 +111,12 @@ async function programsPart(): Promise<Part> {
     lanes: cPrograms(cases)
       .map(({ name }) => name)
       .concat("jsguest"),
-    groups: { [AREA]: scripts, killed: [withPath(KILLED_FROM_OUTSIDE)], held: [withPath(HELD)] },
+    groups: {
+      [AREA]: scripts,
+      killed: [withPath(KILLED_FROM_OUTSIDE)],
+      held: [HELD, KEPT].map(withPath),
+      rung: RUNG.map(withPath),
+    },
   }
 }
 
@@ -125,7 +146,7 @@ const suite: Suite = {
     const { part } = run.plan
     if (part === COSTS) return run.plan.wanted.includes(COSTS) ? measureCosts(run) : undefined
     if (part === STRANGERS) return startStrangers(run)
-    if (part === REALM) return checkNames(run)
+    if (part === REALM) return checkRealm(run)
     const { lanes, groups, needNewLibrary = {} } = PARTS[part] ?? (await programsPart())
     if (part === FIRST) return openFirst(run, lanes, programsOf(AREA), await lateCases())
     if (part === ENDS)
