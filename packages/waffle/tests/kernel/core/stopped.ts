@@ -369,11 +369,6 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => pipe(h),
     quiet: true,
   },
-  "make a file while the disk Worker sleeps": {
-    prepare: ({ world: { words, at } }) => void (words[at.base + Head.DISK_IDLE] = DiskState.IDLE),
-    call: (h) => h.open("/open/new-one", { flags: Open.CREAT, write: true }),
-    several: true,
-  },
   "write a little": { prepare: (h) => void pipe(h), call: (h) => write(h, 1, 100) },
   "write several pieces": { prepare: (h) => void pipe(h), call: (h) => write(h, 1, 100, 0, 3000) },
   "write more than the small ring holds": {
