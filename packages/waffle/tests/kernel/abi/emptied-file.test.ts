@@ -188,8 +188,13 @@ for (const [what, moves] of Object.entries(MOVES))
 
 class Ended extends Error {}
 type Call = (world: World) => unknown
-/** Whether `call` was over before `steps` steps of it. Otherwise its Worker has ended there. */
-function isOverAfter(steps: number, { kernel, at, tasks }: World, call: Call): boolean {
+/** Whether `call` was over before `steps` steps of it. Otherwise its Worker has ended there, or it goes on with `next`. */
+function isOverAfter(
+  steps: number,
+  { kernel, at, tasks }: World,
+  call: Call,
+  next: (doomed: World) => void = () => {},
+): boolean {
   let left = steps
   const step = (): void => {
     if (left-- === 0) throw new Ended()
@@ -201,6 +206,7 @@ function isOverAfter(steps: number, { kernel, at, tasks }: World, call: Call): b
     return true
   } catch (error) {
     if (!(error instanceof Ended)) throw error
+    next(doomed)
     return false
   }
 }
@@ -242,6 +248,27 @@ test("a Worker that ends while it empties a file leaves the same with open as wi
   expect(truncated.size).toBe(STEPS + 1)
   expect(sizesAtEveryStep(HOW["open with O_TRUNC"]!)).toEqual(truncated)
 })
+
+for (const [how, opens] of Object.entries(HOW))
+  test(`${how} that breaks down while it empties a file leaves no handle in its Worker`, () => {
+    const { world, other } = newScene()
+    prepare(world.files).forEach(({ handle }) => world.files.close(handle))
+    const before = copyOf(tablesOf(world))
+    let kept = 0
+    // As the host does when a call has broken down.
+    const tidyUp = ({ kernel, files }: World): void => {
+      kernel.abandon()
+      kept += files.orphansOf(WORKER).length
+      files.closeKept()
+    }
+    for (let steps = 0; !isOverAfter(steps, world, opens, tidyUp); steps++) {
+      const { files } = other
+      expect([steps, files.lock.holder, files.orphansOf(WORKER)]).toEqual([steps, 0, []])
+      expect(broken(other)).toEqual([])
+      restore(tablesOf(world), before)
+    }
+    expect(kept).toBeGreaterThan(0)
+  })
 
 test("a page that finds the lock taken while it opens a file has not begun to empty it", () => {
   const { world, other } = newScene()

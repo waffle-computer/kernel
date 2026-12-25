@@ -26,4 +26,9 @@ export const Known = {
    * are brought again. But the mount says that something is missing, though nothing is.
    */
   PAGES_TO_COME: "known.pages-to-come",
+  /**
+   * The same with pages of a file that was deleted while a program had it open. After a mount nobody can read it any more, and
+   * the volume gives its pages away.
+   */
+  PAGES_WITHOUT_NAME: "known.pages-without-name",
 } as const

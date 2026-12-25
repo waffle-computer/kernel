@@ -197,13 +197,6 @@ export class Medium {
   wantRoot(record: Uint8Array): void {
     this.wholeRoots.want(record)
   }
-  /** A program finds a root record that is there only in part. */
-  get hasTornRoot(): boolean {
-    return ROOT_SECTORS.some((root) => {
-      const sector = this.cached.get(root) ?? EMPTY_SECTOR
-      return sector.some((byte) => byte !== 0) && !this.wholeRoots.isWhole(sector)
-    })
-  }
   /** A program finds a whole root record there, or the disk has had one for certain. */
   get mustHaveRoot(): boolean {
     return this.hadRoot || this.hasRootIn(this.cached)
@@ -258,10 +251,7 @@ export class Medium {
     const writes = this.writes()
     const kept = this.keep(survivors, pick)
     this.save(kept, 0)
-    this.recent = []
-    this.settled = new Map(this.saved)
-    this.settledSize = this.savedSize
-    this.noteRoot()
+    this.keepAtRisk(kept.filter(({ kind }) => kind === EventKind.WRITE))
     if (after === AfterFailure.WAITING) return
     // The journal still has the file's length to write.
     this.unsaved = this.unsaved.filter(({ kind }) => kind === EventKind.RESIZE)
@@ -271,6 +261,13 @@ export class Medium {
     for (const number of Array.from(this.forgotten)) {
       if (this.saved.get(number) === this.cached.get(number)) this.forgotten.delete(number)
     }
+  }
+
+  /** A failed flush makes nothing certain: neither what it has brought, nor the flushes before it. */
+  private keepAtRisk(kept: readonly Unsaved[]): void {
+    const last = this.recent.pop()
+    if (last) this.recent.push(last.concat(kept))
+    else this.settle(kept)
   }
 
   /** The machine stops. What a program finds afterwards is what the disk has. */

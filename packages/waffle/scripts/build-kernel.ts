@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { BridgeSection, CORE_FILE } from "../kernel/core/core.ts"
-import { type Allowed, finishModule, withSection } from "./kernel-module.ts"
+import { type Allowed, finishModule, withNet, withSection } from "./kernel-module.ts"
 
 const TARGET = "wasm32-unknown-unknown"
 const CRATES = "crates/kernel"
@@ -24,7 +24,10 @@ export const KERNEL: Allowed = {
   variables: [],
 }
 const BRIDGE: Allowed = {
-  imports: ["program.memory", "kernel.*", "host.*", "stage.*", "slow.*", "turns.budget"],
+  imports: ["program.memory", "kernel.*", "host.*", "stage.*", "slow.*"].concat(
+    "turns.budget",
+    "turns.broken",
+  ),
   variables: ["current", "known", "masks"],
 }
 const COUNTING: Allowed = { ...BRIDGE, imports: BRIDGE.imports.concat("test.tell") }
@@ -110,7 +113,7 @@ function buildKernel(root: string, out: string): void {
   ): void => {
     const made = BRIDGES.map(({ section, features }) => {
       const bytes = compile(repository, "bridge", more.concat(features))
-      return { section, bytes: finishModule(section, bytes, allowed) }
+      return { section, bytes: withNet(finishModule(section, bytes, allowed)) }
     })
     for (const build of builds) {
       const core = readFileSync(join(out, build, CORE_FILE))

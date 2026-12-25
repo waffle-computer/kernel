@@ -185,7 +185,7 @@ jobs:
               - "packages/waffle/{core,interrupt,kernel,proc,store}/**"
               - "packages/waffle/vfs/errno.ts"
               - "lab/files/src/shared/**"
-              - "lab/isolation/**"
+              - "lab/{abi,combined/core,isolation}/**"
               - "packages/waffle/tests/{kernel,sim,store}/**"
               - "package.json"
               - "bun.lock"

@@ -1,6 +1,6 @@
 /** A program without code: a test makes its calls and looks into its memory. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
-import { parkPlacement } from "../../../kernel/abi/placement.ts"
+import { causeOf, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { Whence } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
@@ -93,7 +93,8 @@ export class Program {
     ) => number
     try {
       return call(...args)
-    } catch (error) {
+    } catch (thrown) {
+      const error = causeOf(this.place.seat, thrown)
       if (error instanceof Asleep) return undefined
       throw error
     }
