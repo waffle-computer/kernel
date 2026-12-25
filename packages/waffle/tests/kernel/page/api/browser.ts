@@ -1,5 +1,9 @@
 /** The page of the suite `page-calls`. Each folder beside this file may have `cases.ts`, and needs a line here. */
+import { startCases } from "../../../page/page-life/cases.ts"
+import "../../../page/page-life/known-cases.ts"
+import { runtimeAvailability } from "../../../../kernel/page/api/start.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "./case.ts"
+import { siteDisk } from "./site-disk.ts"
 import { bootCases } from "./boot/cases.ts"
 import { bootEndCases } from "./boot/end-cases.ts"
 import { catalogCases } from "./catalog/cases.ts"
@@ -31,6 +35,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   files: filesCases,
   images: imagesCases,
   terminals: terminalCases.concat(pageTests),
+  "start and end": startCases,
   life: lifeCases.concat(endCases, lostCases, nameCases),
   mounts: mountCases,
   network: networkCases,
@@ -65,25 +70,19 @@ async function locks(): Promise<(string | undefined)[]> {
   const { held = [], pending = [] } = await navigator.locks.query()
   return held.concat(pending).map(({ name }) => name)
 }
-/** The volumes of the cases before would take all that a browser gives this site, which can be less than a gigabyte. */
-async function deleteVolumes(): Promise<void> {
-  const root = await navigator.storage.getDirectory()
-  const names = await Array.fromAsync((root as unknown as { keys(): AsyncIterable<string> }).keys())
-  // A file that something still has open stays until the next case.
-  await Promise.allSettled(names.map((name) => root.removeEntry(name, { recursive: true })))
-}
 
 const pageCases = {
   names: (): string[] => Array.from(all.keys()),
-  /** Answers what is wrong, or nothing. */
+  /** Answers what is wrong, or nothing. The volumes that the case has made are gone then. */
   async run(name: string): Promise<string | undefined> {
     const { right, got } = all.get(name)!
+    const before = await siteDisk.names()
     const own = (place = new Place())
     const answer = await got(own).then((answer) => JSON.stringify(answer), String)
     const left = await endOf(own)
-    await deleteVolumes()
+    const kept = await siteDisk.removeOthers(before)
     const wanted = JSON.stringify(right)
-    return answer === wanted ? left : `got ${answer}, not ${wanted}`
+    return answer === wanted ? (left ?? kept) : `got ${answer}, not ${wanted}`
   },
   /** What a program prints, and its status. */
   async start(path: string): Promise<string> {
@@ -95,6 +94,8 @@ const pageCases = {
       await runtime.dispose()
     }
   },
+  /** No runtime has the page, so the next case can have one. */
+  isFree: (): boolean => runtimeAvailability().state === "free",
   describe: (): string => JSON.stringify(place?.counts()),
 }
 export type PageCases = typeof pageCases

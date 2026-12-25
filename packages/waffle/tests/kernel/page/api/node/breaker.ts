@@ -1,6 +1,6 @@
 /** What the cases of lost Workers need, for threads of Node and Bun. No thread says that it ends: only its lock tells. */
 import { startWithPrograms } from "../../../../../kernel/node/machine.ts"
-import { PROGRAM } from "../../../../../kernel/node/places.ts"
+import { DISK, PROGRAM } from "../../../../../kernel/node/places.ts"
 import { type Breaker, Order } from "../life/lost-cases.ts"
 import { moduleOf } from "./thread-cases.ts"
 
@@ -38,12 +38,12 @@ export function breakerInHost(firstPrograms: Parameters<typeof startWithPrograms
   let [made, ready, next] = [0, 0, lasting]
   const tell = (number: number, order: Order): void => channel.postMessage({ to: number, order })
   channel.onmessage = () => void ready++
-  const nextModule = (): URL => {
+  const program = (): URL => {
     made++
     return next
   }
   return {
-    start: startWithPrograms(firstPrograms, nextModule),
+    start: startWithPrograms(firstPrograms, { program, disk: () => DISK }),
     ready: () => ready,
     tell,
     shorten(isShort) {
