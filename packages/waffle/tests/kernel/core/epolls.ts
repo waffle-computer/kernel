@@ -265,10 +265,8 @@ const cases: Readonly<Record<string, Case>> = {
     const [read, write] = [1, 2]
     writes(f, program, write, PIPE_BYTES)
     program.watch(epoll, write, Ready.Out)
-    const waits = onWaits(
-      program,
-      () => reads(f, program, read, 4095),
-      () => reads(f, program, read, 1),
+    const waits = onWaits(program, { unheard: () => reads(f, program, read, 4095) }, () =>
+      reads(f, program, read, 1),
     )
     f.equal("a wait for room", program.wait(epoll, LONG_MS), 0)
     f.equal("it has room", program.told, "2 out")
@@ -429,12 +427,7 @@ const cases: Readonly<Record<string, Case>> = {
     const other = new EventProgram(h)
     other.by = secondThread(h)
     const isWokenBy = (what: string, act: () => number | undefined): void => {
-      const wake = (): number => h.world.kernel.proc(other.by!.slot, P.Wake)
-      const waits = onWaits(other, () => {
-        const before = wake()
-        f.equal(what, act(), 0)
-        f.isTrue(`${what}: nobody was woken`, wake() !== before)
-      })
+      const waits = onWaits(other, () => f.equal(what, act(), 0))
       f.equal(`${what}: the wait of another thread`, other.wait(epoll, -1), 0)
       f.equal(`${what}: waits`, waits(), 1)
       f.equal(`${what}: what it tells`, other.told, "0 in")

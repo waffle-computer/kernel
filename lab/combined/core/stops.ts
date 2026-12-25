@@ -56,6 +56,8 @@ export interface Stop {
   readonly wakes?: boolean
   /** The number of the one that ends, when it isn't a Worker for programs. */
   readonly worker?: number
+  /** What is still to be done after one that goes on, before the tables are right. */
+  finish?(judge: World): void
 }
 const isPage = (text: string): boolean => /^page \d/.test(text)
 const WAKE_WORDS = [W.Wake, W.Woken, W.Woken + 1].map((field) => OTHER * W.WORDS + field)
@@ -294,6 +296,7 @@ export function tryAll(
     inPlace = false,
     wakes = false,
     worker = WORKER,
+    finish,
   }: Stop,
   durable: boolean,
   fate: Fate = Fate.ENDS,
@@ -355,6 +358,7 @@ export function tryAll(
       void bad.push(`${name}${durable ? " (on disk)" : ""}, stopped at step ${steps}: ${text}`)
     if (goesOn && judge.files.lock.holder !== 0) say("nobody else gets the lock")
     if (judge.files.lock.holder === worker + 1) repair.with(judge, worker)
+    else finish?.(judge)
     // TypeScript opens a file for a call that names it, and may have ended before it could close that. The page does the same.
     for (const handle of judge.files.orphansOf(worker)) judge.files.close(handle)
     const theirs = judge.files.orphansOf(OTHER)

@@ -327,7 +327,7 @@
           // The core's tests that a suite or CI starts by path, or somebody by hand: with other sizes than in the suites, in V8,
           // and to time two builds.
           "tests/kernel/core/{borders-node,epolls,events,file-rules,hard-tests,like-linux,listed,long-writes,masked,meeting}.ts",
-          "tests/kernel/core/{messages,mid-look,needs,page,page-contents,polls,process-files,readers,refused,repaired}.ts",
+          "tests/kernel/core/{messages,mid-look,needs,nested-epolls,page,page-contents,polls,process-files,readers,refused,repaired}.ts",
           "tests/kernel/core/{rights,rooted,second-module,shares,talks,thrown,times,two-builds,waiting,watched}.ts",
           "tests/programs/*/{,*.}cases.ts",
           // Workers, pages and hosts that tests bundle or start by path. They are listed by name so

@@ -2,11 +2,14 @@
 //! the list of those with something to tell. So a wait costs as much as there is news, however many files are watched.
 use crate::calls::{Behind, Caller, begin};
 use crate::held::{Step, opened};
+use crate::polls;
 use crate::ready::{Halt, Now, Unsaid, asking, lists_of, readiness, wait_for_any};
-use crate::waits::{make_ready, wait_in};
-use crate::watches::{Asked, add, change, drop_all_in, drop_watch, find, tell_last, tell_no_more};
-use abi::layout::{EpollControl, Errno, FileKind, record, store};
-use abi::questions::Ready;
+use crate::waits::{MOST_BESIDE_WAKES, make_ready, wait_in};
+use crate::watches::{
+    Asked, add, change, drop_all_in, drop_watch, find, tell_last, tell_no_more, tell_no_more_before,
+};
+use abi::layout::{EpollControl, Errno, FileKind, feature, record, store};
+use abi::questions::{Ready, Want};
 use abi::{Answer, Numbered, Reply, Stop};
 use ground::free::Fresh;
 use ground::ids::{EpollId, Slot, WatchId};
@@ -119,7 +122,8 @@ pub fn news_of(locked: Locked, thread: Slot, now: Now, watch: WatchId) -> Result
     Ok(events.of(ready))
 }
 /// Nobody says when these files are ready, so whoever asks looks at them. It looks at each, also at those that have something to
-/// tell already: then no timer behind any of them comes due later in the same change, see `tell_no_more`.
+/// tell already, and asks whether there is something to read, also when nobody wants to hear that: then no timer behind any of them
+/// comes due later in the same change, see `tell_no_more`.
 #[inline(always)]
 fn look_at_quiet(locked: Locked, thread: Slot, now: Now, epoll: EpollId) -> Result<(), Unsaid> {
     let looked = epoll.row().looked();
@@ -129,7 +133,8 @@ fn look_at_quiet(locked: Locked, thread: Slot, now: Now, epoll: EpollId) -> Resu
             break;
         };
         let row = watch.row();
-        let news = news_of(locked, thread, now, watch)?;
+        let ready = readiness(locked, thread, now, row.file().get(), Want::READ).unpack()?;
+        let news = row.events().get().of(ready);
         if news.is_any() && !row.is_ready().get() {
             // Whoever wants to hear only of changes has heard of it: looking at a timer that is due tells its list. Only signals
             // tell nobody.
@@ -144,30 +149,57 @@ fn look_at_quiet(locked: Locked, thread: Slot, now: Now, epoll: EpollId) -> Resu
     }
     Ok(())
 }
-/// Whether an `epoll_wait` would bring anything, for whoever watches or polls the `epoll` itself.
+/// Whether an `epoll_wait` would bring anything, for whoever watches or polls the `epoll` itself. Nothing that this rests on changes
+/// while somebody asks, so one change finds it out once for each `epoll`, however many ask for it.
 #[inline(always)]
 pub fn has_news(locked: Locked, thread: Slot, now: Now, epoll: EpollId) -> Result<bool, Unsaid> {
+    let area = locked.worker().area();
+    let (asked, with_news) = (area.epolls_asked(), area.epolls_with_news());
+    let own = epoll.bit();
+    if asked.get() & own != 0 {
+        return Ok(with_news.get() & own != 0);
+    }
     look_at_quiet(locked, thread, now, epoll)?;
+    let first = first_with_news(locked, thread, now, epoll)?;
+    tell_no_more_before(locked, epoll, first)?;
+    let has_news = first.is_some();
+    with_news.put((with_news.get() & !own) | (own * has_news as u64));
+    asked.put(asked.get() | own);
+    Ok(has_news)
+}
+#[inline(always)]
+fn first_with_news(
+    locked: Locked,
+    thread: Slot,
+    now: Now,
+    epoll: EpollId,
+) -> Result<Option<WatchId>, Unsaid> {
     let mut next = epoll.row().first_ready().get();
     for _ in 0..WatchId::MOST {
         let Some(watch) = next else {
             break;
         };
         if news_of(locked, thread, now, watch)?.is_any() {
-            return Ok(true);
+            break;
         }
         next = watch.row().ready_after().get();
     }
-    Ok(false)
+    Ok(next)
 }
+// What a `poll` writes down beside the wakes: two words for each watch and each `epoll` in `tell_no_more_before`, and three for each
+// file that it waits for.
+const _: () = assert!(
+    MOST_BESIDE_WAKES >= 2 * (feature::MAX_WATCHES + feature::MAX_EPOLLS) + 3 * polls::MOST as i32
+);
 
 // Waiting for it
 
 const EVENT_BYTES: u32 = record::EVENT_BYTES;
 /// Of so many events the answers have room on the stage. A program that wants more finds the others with its next call.
 const MOST: u32 = STAGE_BYTES / EVENT_BYTES;
-// Telling one writes down seven words at most, or eight with a request for room in a pipe. The rest is for those who hear of it.
-const _: () = assert!(store::UNDO_PAIRS as u32 / 2 >= 8 * MOST);
+// Telling one writes down seven words at most, or eight with a request for room in a pipe. For one that has nothing to tell any more
+// these are four.
+const _: () = assert!(store::UNDO_PAIRS as u32 >= 8 * MOST + 4 * (WatchId::MOST - MOST));
 
 /// Puts up to `most` events on the stage, as the program gets them, and answers how many. It waits for the first one, and is 0
 /// only for a call that is late.
@@ -242,10 +274,14 @@ fn tell(locked: Locked, me: Caller, now: Now, watch: WatchId, index: u32) -> Res
     }
     Ok(news.is_any() as u32)
 }
-/// Nobody has it any more.
-pub fn close(me: Locked, epoll: EpollId) {
+/// Before it closes it watches nothing any more.
+pub fn empty(me: Locked, epoll: EpollId) {
     if !epoll.row().count().is(0) {
         drop_all_in(me, epoll);
     }
+}
+/// Nobody has it any more.
+#[inline(always)]
+pub fn close(me: Locked, epoll: EpollId) {
     me.set(epoll.row().is_used(), false);
 }

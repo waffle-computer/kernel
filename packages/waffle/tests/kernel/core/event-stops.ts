@@ -95,6 +95,17 @@ function holdBack(h: Hand, signal: Signal): void {
   h.world.kernel.kill(h.task.pid, signal)
 }
 
+/** The last file is an epoll with a pipe and two numbers. The pipe had room, and the first number was there. The second is `last`. */
+function tookSome(h: Hand, last: number): void {
+  const program = programOf(h)
+  works(program.pipe(), program.eventfd(1), program.eventfd(1), program.epoll())
+  works(program.watch(FIFTH, SECOND, Ready.Out))
+  for (const fd of [THIRD, FOURTH]) works(program.watch(FIFTH, fd))
+  move(program, "write", SECOND, BLOCK_BYTES)
+  works(Number(program.take(THIRD)))
+  if (last === 0) works(Number(program.take(FOURTH)))
+}
+
 export const eventStops: Readonly<Record<string, Stop>> = {
   // New files
 
@@ -307,6 +318,28 @@ export const eventStops: Readonly<Record<string, Stop>> = {
       move(program, "write", SECOND, BLOCK_BYTES)
     },
     call: (h) => works(programOf(h).wait(THIRD, 0)),
+  },
+  "poll an epoll in which only the last has news left": {
+    prepare: (h) => tookSome(h, 1),
+    call: (h) => works(programOf(h).poll(toRead(FIFTH))),
+  },
+  // Rust looks once before it waits, and both looks are changes of their own.
+  "poll an epoll whose news are gone": {
+    prepare: (h) => tookSome(h, 0),
+    call: (h) => sleeps(programOf(h).poll(toRead(FIFTH))),
+    several: true,
+  },
+  // The first of them has a watch for it, and nothing that the timer says is for that one.
+  "poll two epolls when a timer comes due": {
+    prepare: (h) => {
+      const program = programOf(h)
+      works(program.timerfd(Clock.MONOTONIC), program.eventfd(0), program.epoll(), program.epoll())
+      works(program.watch(THIRD, FIRST, Ready.Out), program.watch(THIRD, SECOND))
+      works(program.watch(FOURTH, FIRST), program.setTime(FIRST, inMs(LONG_MS)))
+      works(program.add(SECOND, 1n), Number(program.take(SECOND)))
+      comesDue(h, FIRST)
+    },
+    call: (h) => works(programOf(h).poll(toRead(THIRD), toRead(FOURTH))),
   },
   "epoll that has to wait": {
     prepare: (h) => {

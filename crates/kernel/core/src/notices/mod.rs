@@ -47,23 +47,25 @@ pub fn make(me: Locked) -> Result<InotifyId, Errno> {
     me.set(new.id().row().state(), InotifyState::Descriptor);
     Ok(new.id())
 }
-/// Nobody has it open any more. This may take several savepoints. Whoever repairs the tables does the rest, because the file isn't
-/// free yet.
+/// Before it closes it watches nothing any more. Each watch goes in a step of its own.
 #[inline(never)]
-pub fn close(me: Locked, inotify: InotifyId) {
+pub fn empty(me: Locked, inotify: InotifyId) {
     let row = inotify.row();
-    let had_watches = !row.watches().is(None);
     while let Some(watch) = row.watches().get() {
         me.set(row.watches(), watch.row().next().get());
         leave_file(me, watch);
         free_row(me, watch);
+        if row.watches().is(None) && !head().watched().is(0) {
+            sum_up(me);
+        }
         me.savepoint();
     }
-    records::free_all(me, row);
-    me.set(row.state(), InotifyState::Free);
-    if had_watches && !head().watched().is(0) {
-        sum_up(me);
-    }
+}
+/// Nobody has it open any more.
+#[inline(never)]
+pub fn close(me: Locked, inotify: InotifyId) {
+    records::free_all(me, inotify.row());
+    me.set(inotify.row().state(), InotifyState::Free);
 }
 
 // Watches

@@ -79,6 +79,7 @@ import {
   type Tables,
   tablesOf,
   WORKER,
+  type World,
 } from "../world.ts"
 import { toRead, toWrite } from "./polling.ts"
 import { auditAdded, Command, dropOldNotes, FIFO, Flock, makeFifo } from "./added.ts"
@@ -1952,9 +1953,23 @@ const undo = repair.with
 repair.with = (judge, gone) => {
   undo(judge, gone)
   eventsOf(judge)
-  const { kernel } = judge
-  kernel.update(() => (kernel as unknown as Finishing).finishClosed())
+  finishClosed(judge)
 }
+
+/**
+ * TypeScript takes an open file from its last holder before it forgets the watches, one after the other. When the program breaks
+ * down between two of them, the file stays until a Worker is lost. In Rust it keeps its holder until they are gone.
+ */
+const CLOSES_LATER = new Set([
+  "dup onto the last of an eventfd that two epolls watch",
+  "close an eventfd that two epolls watch",
+  "close an inotify with watches and news",
+  "close an epoll that watches all kinds of files",
+  "close a socket that is watched, while somebody has a lock on a file",
+  "close a FIFO that is watched from both ends",
+])
+const finishClosed = ({ kernel }: World): void =>
+  kernel.update(() => (kernel as unknown as Finishing).finishClosed())
 
 /** Every `of`-th case, or the one that is named. */
 export async function stopped(
@@ -1974,8 +1989,9 @@ export async function stopped(
     const stop = single[name]!
     const several = stop.several ?? (!isInRust && IN_TWO_CHANGES.has(name))
     const quiet = stop.quiet ?? (!isInRust && IN_NO_STEP.has(name))
+    const finish = !isInRust && CLOSES_LATER.has(name) ? finishClosed : undefined
     for (const durable of [false, true]) {
-      const tried = tryAll(name, { ...stop, several, quiet }, durable, fate, (world) =>
+      const tried = tryAll(name, { ...stop, several, quiet, finish }, durable, fate, (world) =>
         eventsOf(world)
           .epolls.audit()
           .concat(eventsOf(world).files.audit(), auditAdded(world.kernel)),

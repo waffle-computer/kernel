@@ -136,9 +136,23 @@ pub fn can_drop(_: Quiet, file: Option<FileId>) -> bool {
     inode.is_some_and(|inode| !inode.is_computed() && !is_leaving(inode.row()))
         && handle.row().flock().is(0)
 }
-/// One less has an open file. The last one closes it. `can_drop` has said that this is possible here.
+/// What an open file gives up in steps before the last one who has it lets go. There may be more of it than one change can take,
+/// so each step has its savepoint, and whoever is cut short leaves a file that somebody still has.
+#[inline(always)]
+fn empty(me: Locked, file: FileId, behind: &Behind) {
+    let row = file.row();
+    if !row.watches().is(0) {
+        drop_all_of(me, file);
+    }
+    match behind {
+        Behind::Epoll => epoll::empty(me, row.epoll().get()),
+        Behind::Watching => notices::empty(me, row.inotify().get()),
+        _ => {}
+    }
+}
+/// One less has an open file. The last one closes it, after `empty`. `can_drop` has said that this is possible here.
 #[inline(never)]
-pub fn drop_file(me: Locked, file: FileId) {
+fn drop_file(me: Locked, file: FileId) {
     let row = file.row();
     let behind = Behind::of(row.kind().get());
     locks::reference_dropped(me, file);
@@ -157,16 +171,15 @@ pub fn close_orphan(me: Locked, file: FileId) {
     }
     match Behind::of(file.row().kind().get()) {
         Behind::Store => drop_stored(me, file),
-        behind => close_file(me, file, behind),
+        behind => {
+            empty(me, file, &behind);
+            close_file(me, file, behind);
+        }
     }
 }
 #[inline(always)]
 fn close_file(me: Locked, file: FileId, behind: Behind) {
     let row = file.row();
-    // This may take several savepoints. A file that nobody has and that is not free yet is closed by whoever repairs the tables.
-    if !row.watches().is(0) {
-        drop_all_of(me, file);
-    }
     match behind {
         Behind::Event => me.set(row.event().get().row().is_used(), false),
         Behind::Timer => me.set(row.timer().get().row().is_used(), false),
@@ -485,12 +498,17 @@ pub fn let_go(me: Locked, slot: Slot, now: Moment) {
     }
     me.savepoint();
 }
-/// Lets go of the open file that a word names, if it names one.
+/// Lets go of the open file that a word names, if it names one. With the last one this may take several savepoints, and the word
+/// names the file until they are over.
 pub fn drop_from(me: Locked, word: &Word<OrZero<FileId>>) {
-    if let Some(file) = word.get() {
-        me.set_hot(word, None);
-        drop_file(me, file);
+    let Some(file) = word.get() else {
+        return;
+    };
+    if file.row().refs().is(1) {
+        empty(me, file, &Behind::of(file.row().kind().get()));
     }
+    me.set_hot(word, None);
+    drop_file(me, file);
 }
 fn tell_parent_of_end(me: Locked, slot: Slot) {
     let row = slot.row();

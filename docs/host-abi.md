@@ -2510,6 +2510,8 @@ stop cancel every active timer handle.
   for `ADD`/`MOD` (`DEL` requires only descriptor hold).
   In the new kernel all programs together have room for 2,048 watches. `connect` returns `ENOBUFS`
   and changes nothing when more than 256 of them are for the socket that connects.
+  Up to 32 may be on one `epoll`, whichever instances they belong to, and `ADD` returns `EINVAL`
+  for the next one. Linux has limits for this too.
 - `runtime_proc.epoll_pwait(epfd: i32, events_ptr: u32, maxevents: i32, timeout_ns: i64, sigmask_ptr: u32, out_count_ptr: u32) -> i32`:
   waits for up to `maxevents` ready events (single-payload reply, 16 bytes per event), writing the
   delivered count to `*out_count_ptr` and returning `0`, `-errno`, or `1` on pending fork landing.

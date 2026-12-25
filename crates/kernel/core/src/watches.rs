@@ -37,11 +37,16 @@ pub fn add(
     fd: i32,
     asked: Asked,
 ) -> Result<(), Halt> {
-    if is_too_deep(me.quiet(), epoll, file) {
+    let inner = epoll_of(file);
+    if inner.is_some_and(|inner| is_too_deep(me.quiet(), epoll, inner)) {
         return Err(Errno::ELOOP.into());
     }
     let free = WatchId::first(WatchId::MOST).find_map(|watch| Fresh::of(me.quiet(), watch));
     let new = free.ok_or(Errno::ENOSPC)?;
+    // The last thing that Linux looks at too.
+    if inner.is_some() && file.row().watches().get() >= MOST_ON_EPOLL {
+        return Err(Errno::EINVAL.into());
+    }
     me.fill(new.field(Watch::file), file);
     me.fill(new.field(Watch::fd), fd);
     me.fill(new.field(Watch::is_ready), false);
@@ -92,7 +97,8 @@ pub fn drop_watch(me: Locked, watch: WatchId) {
     me.add(row.file().get().row().watches(), -1);
     me.set(row.epoll(), None);
 }
-/// Nobody has this open file any more. There may be more watches than one change can drop, so each is over with its savepoint.
+/// The last one who has this open file lets go of it. There may be more watches than one change can drop, so each is over with its
+/// savepoint.
 #[inline(never)]
 pub fn drop_all_of(me: Locked, file: FileId) {
     for watch in WatchId::first(WatchId::MOST) {
@@ -252,17 +258,51 @@ pub fn tell_last(me: Locked, watch: WatchId) {
     wake_waiters(me, epoll.wait());
 }
 
+/// Takes those before `first` from the list of an `epoll`, or all of them without one, because they have nothing to tell any more. On
+/// the list they would keep their next news from waking anybody. They go together: that writes down one word for each, and three when
+/// they go one by one. What `tell_no_more` says about `make_ready` goes for them too.
+#[inline(always)]
+pub fn tell_no_more_before(
+    me: Locked,
+    epoll: EpollId,
+    first: Option<WatchId>,
+) -> Result<(), Unsaid> {
+    let list = epoll.row();
+    let mut next = list.first_ready().get();
+    if next == first {
+        return Ok(());
+    }
+    for _ in 0..WatchId::MOST {
+        let Some(watch) = next.filter(|_| next != first) else {
+            break;
+        };
+        let row = watch.row();
+        me.set(row.is_ready(), false);
+        // A pipe has to hear again that somebody wants room in it.
+        lists_of(me, row.file().get(), row.events().get().want())?;
+        next = row.ready_after().get();
+    }
+    let place = first.map_or(list.last_ready(), |first| first.row().ready_before());
+    me.set(list.first_ready(), first);
+    me.set(place, None);
+    Ok(())
+}
+
 // An `epoll` that watches others
 
 /// How many may watch each other in a row.
 const DEEPEST: u32 = 4;
-/// They may not do so in a circle either.
+/// So many watches one `epoll` may be under. Linux has limits for this too, which count the ways that lead up from a file.
+const MOST_ON_EPOLL: u32 = 32;
+/// They may not watch each other in a circle either.
 #[inline(always)]
-fn is_too_deep(_: Quiet, epoll: EpollId, file: FileId) -> bool {
-    let Some(inner) = epoll_of(file) else {
-        return false;
-    };
-    inner == epoll || below(inner, epoll, 0) + above(epoll, 0) + 1 > DEEPEST
+fn is_too_deep(held: Quiet, epoll: EpollId, inner: EpollId) -> bool {
+    if inner == epoll {
+        return true;
+    }
+    let below = longest(held, inner, epoll.bit(), |outer, inner| (outer, inner));
+    let above = longest(held, epoll, 0, |outer, inner| (inner, outer));
+    below + above + 1 > DEEPEST
 }
 #[inline(always)]
 fn epoll_of(file: FileId) -> Option<EpollId> {
@@ -272,41 +312,34 @@ fn epoll_of(file: FileId) -> Option<EpollId> {
         None
     }
 }
-/// With the lock taken. How many are below this one in the longest row, or more than there may be when `banned` is one of them.
-fn below(epoll: EpollId, banned: EpollId, level: u32) -> u32 {
-    let mut most = 0;
-    if level > DEEPEST {
-        return level;
-    }
-    for watch in WatchId::first(WatchId::MOST) {
-        let row = watch.row();
-        if !row.epoll().is(Some(epoll)) {
-            continue;
+/// How many come one after the other from this one on, or more than there may be when one of `banned` is among them. `way` says for two of
+/// them, of which the first watches the second, from which one it leads to which. All that are equally far are looked at together.
+#[inline(always)]
+fn longest(
+    _: Quiet,
+    epoll: EpollId,
+    banned: u64,
+    way: impl Fn(EpollId, EpollId) -> (EpollId, EpollId),
+) -> u32 {
+    let mut here = epoll.bit();
+    for steps in 0..=DEEPEST {
+        let mut next = 0;
+        for row in WatchId::first(WatchId::MOST).map(WatchId::row) {
+            let ends = row.epoll().get().zip(epoll_of(row.file().get()));
+            let Some((from, to)) = ends.map(|(outer, inner)| way(outer, inner)) else {
+                continue;
+            };
+            if here & from.bit() != 0 {
+                next |= to.bit();
+            }
         }
-        let Some(inner) = epoll_of(row.file().get()) else {
-            continue;
-        };
-        if inner == banned {
-            return DEEPEST + 1;
+        if next == 0 {
+            return steps;
         }
-        most = most.max(1 + below(inner, banned, level + 1));
-    }
-    most
-}
-/// How many are above it.
-fn above(epoll: EpollId, level: u32) -> u32 {
-    let mut most = 0;
-    if level > DEEPEST {
-        return level;
-    }
-    for watch in WatchId::first(WatchId::MOST) {
-        let row = watch.row();
-        let Some(outer) = row.epoll().get() else {
-            continue;
-        };
-        if epoll_of(row.file().get()) == Some(epoll) {
-            most = most.max(1 + above(outer, level + 1));
+        if next & banned != 0 {
+            break;
         }
+        here = next;
     }
-    most
+    DEEPEST + 1
 }

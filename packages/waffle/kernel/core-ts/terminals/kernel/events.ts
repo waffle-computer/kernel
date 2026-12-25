@@ -119,6 +119,9 @@ export enum TimerClock {
 const LEAST_LEFT = 1e-6
 export class Timers implements FileType {
   private readonly doubles: Float64Array
+  /** Which change has asked last whether a timer is due, and when. All of that change sees the same moment, so no timer comes due in the middle. */
+  private asked = 0
+  private askedAt = 0
   constructor(readonly kernel: Kernel) {
     kernel.types[Kind.TIMER] = this
     this.doubles = new Float64Array(kernel.memory)
@@ -212,10 +215,17 @@ export class Timers implements FileType {
   readiness(file: number, want: number): number {
     if (!(want & Access.Read)) return 0
     const row = this.row(file)
-    this.catchUp(row)
+    this.catchUp(row, this.momentOfAsking())
     if (this.kernel.words[row + M.Ticks]! > 0) return Ready.In
     this.kernel.soonest = Math.min(this.kernel.soonest, this.nextOf(row))
     return 0
+  }
+  private momentOfAsking(): number {
+    if (this.asked !== this.kernel.asking) {
+      this.asked = this.kernel.asking
+      this.askedAt = sharedNow()
+    }
+    return this.askedAt
   }
   watch(file: number, _want: number, on: (list: number) => void): void {
     on(this.row(file) + M.Wait)

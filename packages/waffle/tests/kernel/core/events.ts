@@ -232,11 +232,10 @@ const cases: Readonly<Record<string, Case>> = {
     const fd = program.eventfd(0)!
     const reads = onWaits(
       program,
-      () => f.equal("add nothing", other.add(fd, 0n), 0),
+      { unheard: () => f.equal("add nothing", other.add(fd, 0n), 0) },
       () => f.equal("add", other.add(fd, 9n), 0),
     )
     f.equal("a read that waits", program.take(fd), 9n)
-    // Nobody is woken for nothing, but the test goes on by itself.
     f.equal("waits of the read", reads(), 2)
     f.equal("the most", program.add(fd, MOST - 1n), 0)
     const writes = onWaits(program, () => f.equal("take", other.take(fd), MOST - 1n))
@@ -534,11 +533,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the lowest", program.sender, "1 0 0 0 0 0 0")
     f.equal("the other", program.sigtimedwait(both), 0)
     f.equal("who sent it", program.sender, "2 0 0 0 0 0 0")
-    const waits = onWaits(
-      program,
-      () => {},
-      () => send(h, Signal.HUP),
-    )
+    const waits = onWaits(program, { unheard: () => {} }, () => send(h, Signal.HUP))
     f.equal("one that comes later", program.sigtimedwait(both, LONG_MS), 0)
     f.equal("waits", waits(), 2)
     f.equal("a time that is none", program.sigtimedwait(both, -1), -Errno.INVAL)

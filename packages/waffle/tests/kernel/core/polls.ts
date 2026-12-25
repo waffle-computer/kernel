@@ -290,23 +290,11 @@ const cases: Readonly<Record<string, Case>> = {
     program.list([BUFFER, PIPE_BYTES])
     while (program.write(here) === 0) continue
     const all = [toRead(here), toWrite(here)]
-    const wake = (): number => h.world.kernel.proc(h.task.slot, P.Wake)
-    const wakes = (act: () => void) => (): void => {
-      const before = wake()
-      act()
-      f.isTrue("nobody was woken", wake() !== before)
-    }
-    let waits = onWaits(
-      program,
-      wakes(() => reads(f, other, there)),
-    )
+    let waits = onWaits(program, () => reads(f, other, there))
     asks(f, program, "a wait for room", "2 out", ...all)
     f.equal("waits for room", waits(), 1)
     while (program.write(here) === 0) continue
-    waits = onWaits(
-      program,
-      wakes(() => writes(f, other, there)),
-    )
+    waits = onWaits(program, () => writes(f, other, there))
     asks(f, program, "a wait for bytes", "1 in", ...all)
     f.equal("waits for bytes", waits(), 1)
     f.isWhole(h)

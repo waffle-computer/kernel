@@ -7,7 +7,7 @@ import {
   LoadState,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Head } from "../core.ts"
+import { Head, P } from "../core.ts"
 import { broken } from "../world.ts"
 import { auditAdded } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
@@ -72,13 +72,28 @@ export function isInRust(f: Findings, h: Hand, ...names: readonly string[]): voi
   if (!(core instanceof CheckedCore)) return
   for (const name of names) f.equal(`${name} in TypeScript`, core.tally.calls[name]!.missed, 0)
 }
-/** The wait of a program runs `acts` one after the other, and the program is not there to wait for more. Tells how many ran. */
-export function onWaits(program: Program, ...acts: readonly (() => void)[]): () => number {
+/** Something that whoever waits may sleep through: it isn't for them, or their time is over by then. */
+export interface Unheard {
+  readonly unheard: () => void
+}
+/**
+ * The wait of a program runs `acts` one after the other, and the program is not there to wait for more. Tells how many ran. The wait
+ * goes on after each of them, also when nobody has ended it, so this asks whether somebody has.
+ */
+export function onWaits(
+  program: Program,
+  ...acts: readonly ((() => void) | Unheard)[]
+): () => number {
+  const { kernel } = program.h.world
   let waits = 0
   program.onPark = () => {
     const act = acts[waits++]
     if (!act) throw new Asleep("it waits again")
+    if (typeof act !== "function") return act.unheard()
+    const { slot } = program.by ?? program.h.task
+    const before = kernel.proc(slot, P.Wake)
     act()
+    if (kernel.proc(slot, P.Wake) === before) throw new Error(`nobody has ended wait ${waits}`)
   }
   return () => waits
 }
