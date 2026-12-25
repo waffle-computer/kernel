@@ -1,6 +1,6 @@
 /** Puts the Rust module in the place of TypeScript for the five calls of a small kernel without programs, see `../world.ts`. */
-import { narrow } from "../../../kernel/abi/gate.ts"
-import { ENDLESS, type Seat } from "../../../kernel/abi/placement.ts"
+import { wrapped } from "../../../kernel/abi/gate.ts"
+import { causeOf, ENDLESS, type Seat } from "../../../kernel/abi/placement.ts"
 import type { Guest } from "../../../kernel/abi/wire.ts"
 import { type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
 import { type BytesOf, compileCore } from "../../../kernel/core/load.ts"
@@ -138,21 +138,27 @@ function besideWorld(
   const imports: Imports = { runtime_fs: {}, runtime_proc: {}, wasi_snapshot_preview1: {} }
   const names = Object.keys(IMPORTS) as Name[]
   for (const name of names)
-    imports[IMPORTS[name][0]]![IMPORTS[name][1]] = narrow(
+    imports[IMPORTS[name][0]]![IMPORTS[name][1]] = wrapped(
       SIGNATURES[name],
       slow[name] as WebAssembly.ImportValue,
+      seat.broken,
     )
   const beside = core.beside(
     guest.memory,
     imports,
     new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS),
     { ...NO_WAITS, wait_for_lock: (() => core.around.awaitLock()) as WebAssembly.ImportValue },
+    seat.broken,
   )
   const through = (name: Name): Call => {
     const call = imports[IMPORTS[name][0]]![IMPORTS[name][1]] as unknown as Call
     return (...args) => {
       beside.enter(seat.proc.slot)
-      return call(...asProgram(SIGNATURES[name], args as number[]))
+      try {
+        return call(...asProgram(SIGNATURES[name], args as number[]))
+      } catch (error) {
+        throw causeOf(seat, error)
+      }
     }
   }
   return {

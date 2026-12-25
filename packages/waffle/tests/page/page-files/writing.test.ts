@@ -62,8 +62,7 @@ test("a file's name with a slash at the end asks for a directory, and nothing is
   }
   expect(await filesystem.readText("/work/file")).toBe("one")
 })
-// Only the link does. The path itself is `ENOTDIR`.
-test.failing("such a name has no contents that somebody could expect", async () => {
+test("such a name has no contents that somebody could expect", async () => {
   const { filesystem, ifContent } = await slashed()
   for (const path of FILE_AS_DIRECTORY)
     expect([path, await errnoOf(filesystem.writeFile(path, "two", { ifContent }))]).toEqual([
@@ -92,8 +91,7 @@ test("a link gets no name that ends in a slash", async () => {
       expect([path, typeof (await errnoOf(call(path)))]).toEqual([path, "number"])
   expect(await names(root, ".")).toEqual(["dangling", "dir", "file"])
 })
-// Each of them says `ENOTDIR`.
-test.failing("such a name says what Linux says: whether something has it already", async () => {
+test("such a name says what Linux says: whether something has it already", async () => {
   const { calls } = await linking()
   for (const call of calls) {
     for (const path of SLASHED)
