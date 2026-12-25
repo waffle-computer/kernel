@@ -413,8 +413,9 @@ files and nodes of the tree of names, or a part of the log.
 
 - **A save** writes what the files got, adds one group to the log, and flushes the file once. A group
   counts only when all of it is there.
-- **A start** takes the newer whole record, reads the tree it names, and repeats the groups that came
-  after it. The tree is written anew every few MiB of log.
+- **A start** reads the tree that a root record names, and repeats the groups that came after it. If the two
+  records name different trees, it takes the older one, which has been on the disk for longer, and the newer
+  one only if a group is missing in between. The tree is written anew every few MiB of log.
 - **Blocks that were given up** wait for four more flushes before anything is written over them. Some
   browsers don't say in which order a disk writes flushes, so a power cut can undo the last few.
 - **A checksum** covers every block, also those of files. A read of a damaged block fails with `EIO`.
