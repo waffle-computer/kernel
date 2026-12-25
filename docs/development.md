@@ -136,9 +136,9 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   of the other one's calls: a reader and a writer, or a writer and whoever takes the pipe's block. In one
   more list the pipe gets a block while a writer waits for room. In some runs all readers leave and writers
   have to hear of that, or a process ends in the middle of a call and the page takes back what it had begun.
-- `epoll` has a program that adds, changes or drops one watch of an epoll, and ends in the middle. Its
-  parent has to hear of what was watched before, or of what is watched after the change. `epoll/orders.ts`
-  ends the program before each access of every change.
+- `epoll` has a program that adds, changes or drops one watch of an epoll, or reads the bytes that all
+  watches wait for, and ends in the middle. Its parent has to hear of what there was before, or of what
+  there is after that. `epoll/orders.ts` ends the program before each access of every change.
 - `file-locks` has programs that lock files and bytes of them, wait for each other, and end with what they
   have. They also close a second descriptor of a file, which costs a process its own locks there. In some
   runs three or four of them wait for each other in a circle, and one has to be refused. In
@@ -148,8 +148,8 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
 Some things do not happen in these suites yet:
 
 - `pipe`: at most one process ends in the middle of a call, and none both reads and writes.
-- `epoll`: no watched file is closed, replaced or read empty, nobody hears of a hangup, and all watches wait
-  for bytes in a pipe.
+- `epoll`: no watched file is closed or replaced, nobody hears of a hangup, and all watches wait for bytes
+  in a pipe.
 - `file-locks`: no program opens a file twice, and none closes its last descriptor of one before it ends.
 
 They all use the kernel's lock too, and its checks hold there as well. In the end the rules in

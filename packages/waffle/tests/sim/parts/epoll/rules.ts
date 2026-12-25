@@ -48,6 +48,8 @@ class Story {
   private isHalf = false
   private hasBegun = false
   private hasSlept = false
+  /** The program had the lock before the parent first heard of something. */
+  private isAhead = false
   constructor(private readonly rules: Rules) {
     this.parts = new PartRules(rules, PAGE)
   }
@@ -68,6 +70,7 @@ class Story {
         this.answer = a
         return this.answers(a === 0, `the change answered ${a} at step ${step}`)
       case N.TOLD:
+        if (this.first.length === 0) this.isAhead = this.hasBegun
         this.first.push(a)
         return this.answers(b === Ready.In, `watch ${a} told of the events ${b} at step ${step}`)
       case N.HEARD:
@@ -83,6 +86,10 @@ class Story {
   get changes(): readonly boolean[] {
     if (this.isHalf) return [false, true]
     return [this.hasBegun]
+  }
+  /** A change that was made came before the parent heard of something if the program had the lock before that, and else after it. */
+  isInTime({ isChanged, when }: Way): boolean {
+    return !isChanged || this.isAhead === (when !== When.BEFORE_THE_CHANGE)
   }
   reaches({ isChanged, when }: Way): void {
     const isUnheard = this.isDead && this.answer === undefined
@@ -104,10 +111,12 @@ export function check(
   for (const note of notes) story.add(note)
   const ways = story.changes.flatMap((isChanged) => WHENS.map((when): Way => ({ isChanged, when })))
   const told = textOf([story.first as readonly number[]].concat(later))
-  const could = ways.flatMap((way) => {
-    const heard = hearings(plan, way.isChanged, way.when)
-    return heard ? [{ way, heard: textOf(heard) }] : []
-  })
+  const could = ways
+    .filter((way) => story.isInTime(way))
+    .flatMap((way) => {
+      const heard = hearings(plan, way.isChanged, way.when)
+      return heard ? [{ way, heard: textOf(heard) }] : []
+    })
   const fits = could.filter(({ heard }) => heard === told)
   rules.always(
     EpollProperty.TELLS,

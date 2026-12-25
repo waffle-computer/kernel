@@ -1,5 +1,5 @@
 /**
- * A program changes one of the files that an epoll watches, and may end in the middle of that. Its parent, which has the same
+ * A program changes one of the files that an epoll watches, or reads from it, and may end in the middle of that. Its parent, which has the same
  * epoll, waits for news all the while. All watches are of one end of a pipe, so they are neighbours on its list.
  */
 import type { Checked } from "../../lock/changes.ts"
@@ -15,6 +15,8 @@ export enum Trigger {
   ONESHOT = 2,
 }
 export interface EpollPlan extends Checked {
+  /** The program changes no watch, but reads all bytes, so what the watches had to tell is over. */
+  readonly reads?: boolean
   readonly how: Ctl
   /** Which of the watches it changes or drops, or the number of the new one. */
   readonly which: number
@@ -37,7 +39,7 @@ export const [PROGRAM, PARENT, PAGE] = [0, 1, 2] as const
 export const ACTORS = 3
 
 export enum N {
-  /** The change has answered `a`. */
+  /** The change has answered `a`, or 0 when it was to read and got what there was. */
   CHANGED = 1,
   /** The parent hears from the watch with the number `a` that the events `b` are there. */
   TOLD = 2,

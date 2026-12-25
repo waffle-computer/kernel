@@ -4,6 +4,7 @@ import {
   Ctl,
   EpollBit,
   Epolls,
+  Errno,
   F,
   type Kernel,
   ModuleRows,
@@ -47,7 +48,7 @@ const EVENTS: Readonly<Record<Trigger, number>> = {
   [Trigger.EDGE]: Ready.In | EpollBit.ET,
   [Trigger.ONESHOT]: Ready.In | EpollBit.ONESHOT,
 }
-/** More than there are watches. */
+/** More than there are watches, or bytes. */
 const MOST = 8
 /** Longer than anybody is put aside. By then everybody has done what they can. */
 const LONG_MS = 1000
@@ -66,10 +67,17 @@ function heardNow(epolls: Epolls): readonly number[] {
   return heard
 }
 
+/** Answers 0 when it got what was there. */
+function read(kernel: Kernel, hasBytes: boolean): number {
+  const pipe = kernel.fileWord(kernel.file(PROGRAM_SLOT, FROM), F.Target)
+  const count = kernel.readPipe(PROGRAM_SLOT, pipe, true, new Uint8Array(MOST))
+  return count === (hasBytes ? 1 : -Errno.AGAIN) ? 0 : count
+}
 function change({ plan, note, atRisk }: Context<EpollPlan>, { kernel }: Tables): void {
-  const { how, which, now } = plan
+  const { reads, hasBytes, how, which, now } = plan
   const epolls = new Epolls(kernel)
   kernel.mutex.chaos = atRisk
+  if (reads) return note(N.CHANGED, read(kernel, hasBytes))
   const [fd, number] = [fdOf(which), newNumber(which)]
   note(N.CHANGED, epolls.control(PROGRAM_SLOT, EPOLL, how, fd, EVENTS[now], number, 0))
 }

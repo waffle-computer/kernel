@@ -37,6 +37,13 @@ export const faults = [
     "      else if (news !== 0) this.ready(watch)\n",
   ),
   fault(
+    "told-of-bytes-that-somebody-has-read",
+    TELLS,
+    EPOLL,
+    "      if (news !== 0) emit(count++, news, ",
+    "      emit(count++, Ready.In, ",
+  ),
+  fault(
     "one-shot-that-is-told-again",
     TELLS,
     EPOLL,

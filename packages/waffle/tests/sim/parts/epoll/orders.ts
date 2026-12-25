@@ -1,4 +1,4 @@
-/** Every change of an epoll, with its program ended before each access that it makes, while the parent sleeps or has just heard. */
+/** Every change of an epoll, and a read of what its watches tell, with its program ended before each access that it makes, while the parent sleeps or has just heard. */
 import { Ctl } from "../../../kernel/core.ts"
 import { everyEndOf } from "../every-end.ts"
 import { type EpollPlan, PARENT, PROGRAM, Trigger, WATCHES } from "./plan.ts"
@@ -18,9 +18,14 @@ const NEWS: readonly Pick<EpollPlan, "old" | "hasBytes" | "isHeard">[] = [
   { old: Trigger.LEVEL, hasBytes: true, isHeard: false },
   { old: Trigger.EDGE, hasBytes: true, isHeard: true },
 ]
-const [plan, ...plans]: readonly EpollPlan[] = CHANGES.flatMap((change) =>
-  NEWS.map((news) => ({ ...change, ...news, now: Trigger.EDGE, ends: true, isChecked: false })),
-)
+const planOf = (
+  change: (typeof CHANGES)[number],
+  news: (typeof NEWS)[number],
+  reads = false,
+): EpollPlan => ({ ...change, ...news, reads, now: Trigger.EDGE, ends: true, isChecked: false })
+const [plan, ...plans] = CHANGES.flatMap((change) =>
+  NEWS.map((news) => planOf(change, news)),
+).concat(NEWS.filter(({ hasBytes }) => hasBytes).map((news) => planOf(CHANGES[0]!, news, true)))
 
 /** Here an undone change has to bring news back of which the parent has heard already. */
 const undone = plans.find(({ how, isHeard }) => how === Ctl.MOD && isHeard)!
