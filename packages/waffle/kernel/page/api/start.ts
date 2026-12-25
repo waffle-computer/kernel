@@ -48,11 +48,13 @@ export const startWith =
     const { plan, signal, lockWaiting } = life
     const { program, disk } = sourcesOf(options.workers)
     const first = new FirstWorkers()
-    if (plan.volume !== undefined) first.begin(disk)
-    first.begin(program)
     // That may take for as long as a person looks at the other tab.
     void lockWaiting.then(first.end)
+    // The browser may stop a page that is left before the start has ended everything else.
+    signal.addEventListener("abort", first.end, { once: true })
     try {
+      if (plan.volume !== undefined) first.begin(disk)
+      first.begin(program)
       const { startMachine } = await loading((load) => load(get, import.meta.url), {
         signal,
         startLimit,

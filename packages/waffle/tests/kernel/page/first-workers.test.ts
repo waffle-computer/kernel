@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
 import { addedTo } from "../../../kernel/core-install.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
+import { type PageView, Sight } from "../../../kernel/page/api/life/parking.ts"
 import type { StartMachine } from "../../../kernel/page/api/page.ts"
 import { createRuntime, startWith } from "../../../kernel/page/api/start.ts"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
@@ -130,8 +131,8 @@ const early = startWith(loadNow)
 const late: StartMachine = (options, onError, life, supplies) =>
   startMachine(options, onError, life, supplies)
 
-function begin(options: RuntimeOptions = SAVED, start: StartMachine = early) {
-  const runtime = createRuntime(options, start, undefined)
+function begin(options: RuntimeOptions = SAVED, start: StartMachine = early, view?: PageView) {
+  const runtime = createRuntime(options, start, view)
   ends.push(() => runtime.dispose())
   const word = runtime.filesystem.ready().then(
     () => "ready",
@@ -205,6 +206,43 @@ test.each(STEPS.map(([name], at) => [name, at] as const))(
     expect(Array.from(locks.held)).toEqual([])
   },
 )
+
+const LEFT = "The page was hidden while its persistent filesystem was opening"
+const neverLoaded = startWith(() => new Promise<Loaded>(() => {}))
+test.each([
+  ["while it loads what starts the Workers", neverLoaded, () => Bun.sleep(1)],
+  ["while the disk Worker waits for the volume", early, async () => (await told(DISK)).lives()],
+] as const)(
+  "a page that is left %s ends its program Worker in the same turn, because the browser may stop it then",
+  async (_, start, step) => {
+    let see: (sight: Sight) => void = () => {}
+    const view: PageView = {
+      isHidden: () => false,
+      isStoppedWhenHidden: () => true,
+      listen: (listener) => ((see = listener), () => {}),
+    }
+    const { word } = begin(SAVED, start, view)
+    await step()
+    expect(endedOf(PROGRAM)).toEqual([false])
+    see(Sight.Left)
+    expect(endedOf(PROGRAM)).toEqual([true])
+    expect(await word).toBe(LEFT)
+    expect([endedOf(DISK), endedOf(PROGRAM)]).toEqual([[true], [true]])
+  },
+)
+test("an app's function that answers no Worker ends the start, and no Worker stays behind", async () => {
+  const wrong: Record<string, unknown> = { ...SAVED, workers: { program: () => Promise.resolve() } }
+  const { runtime, word } = begin(wrong)
+  expect(await word).not.toBe("ready")
+  expect(endedOf(DISK)).toEqual([true])
+  await runtime.dispose()
+  const { word: next } = begin()
+  const disk = await told(DISK, 2)
+  disk.lives()
+  disk.mounts()
+  await finish()
+  expect(await next).toBe("ready")
+})
 
 /** What the start says when neither the first Worker from there nor any other one loads. */
 async function wordWithout(source: string, start: StartMachine): Promise<string> {
