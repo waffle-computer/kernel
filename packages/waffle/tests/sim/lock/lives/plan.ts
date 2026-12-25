@@ -29,7 +29,10 @@ export interface Life {
   readonly afterMs: number
   /** Only for one that ends by itself. */
   readonly afterSteps: number
-  /** The browser stops its code with an error, and what tidies up after a broken call may make so many accesses more. */
+  /**
+   * The browser stops its code with an error that it can catch, and what tidies up after a broken call may make so many accesses
+   * more. WebKit was not seen to do that, but the lock has to hold all the same.
+   */
   readonly goesOn?: number | undefined
   readonly cut?: Cut | undefined
   /** Each of its changes closes two files that have no name any more. They are freed one after the other, each in a change. */

@@ -110,7 +110,8 @@ The suites in `packages/waffle/tests/sim/lock/` have the kernel's lock:
   nothing changed.
   A Worker that was told to stop may go on until it is ended, as the kernel's host does: it tidies up after
   the call that said "stop", and may still want to free files that nothing names any more. It must not change
-  the tables beside somebody else then.
+  the tables beside somebody else then. In some runs even its end is an error that its code can catch. WebKit
+  was not seen to do that, but the lock has to hold all the same.
 
 Neither suite checks when a call of the page gives up that has a time limit.
 
