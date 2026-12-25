@@ -2,7 +2,6 @@
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 import {
   fileState,
-  isAway,
   isClosed,
   isComingBack,
   letGo,
@@ -61,8 +60,6 @@ export class OwnDisk {
   trouble: DiskTrouble | undefined
   /** When the device has last finished something. */
   private movedAt = -Infinity
-  /** It has given its file and its lock back, and won't take them again. */
-  private hasLetGo = false
   /** The browser has ended it, and nothing else says so. */
   private isGone = false
   private ending: Promise<void> | undefined
@@ -149,7 +146,8 @@ export class OwnDisk {
   }
   private async leave(): Promise<void> {
     this.worker.terminate()
-    if (!this.hasLetGo) await this.stuck.free()
+    // Also when it calls its file closed. It says so as soon as it leaves the line for the volume, and may have just got the lock.
+    await this.stuck.free()
   }
 
   /**
@@ -160,12 +158,6 @@ export class OwnDisk {
    */
   async close(store: StoreWords, limitMs: number, gone?: Promise<void>): Promise<boolean> {
     void gone?.then(() => (this.isGone = true))
-    const isKept = await this.saveLast(store, limitMs)
-    // The Worker calls its file closed as soon as it leaves the line for the volume, and may have just got the lock or get it yet.
-    this.hasLetGo = isAway(store.w) && !(await this.stuck.isHeld())
-    return isKept
-  }
-  private async saveLast(store: StoreWords, limitMs: number): Promise<boolean> {
     const { w } = store
     const wasClosed = hadLastSave(w)
     // The file closes also when the disk has refused its last save, and only a save that a sync waited for leaves its error. A volume
