@@ -877,7 +877,8 @@ test("phase 1 closes admission on nonzero leader exit even while a descendant is
       [
         "#!/usr/bin/env bash",
         "sleep 0.4 >/dev/null 2>&1 &",
-        `printf '%s\\n' "$$" > "${leaderPidFile}"`,
+        `printf '%s\\n' "$$" > "${leaderPidFile}.new"`,
+        `mv "${leaderPidFile}.new" "${leaderPidFile}"`,
         "exit 41",
         "",
       ].join("\n"),
