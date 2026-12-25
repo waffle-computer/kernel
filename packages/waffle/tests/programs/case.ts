@@ -16,6 +16,11 @@ interface Known {
     readonly linux?: string
   }
   /**
+   * Why the new kernel runs it only with its core in Rust. For a race that the core in TypeScript loses now and then: a
+   * reason in `fails` would be wrong whenever it wins.
+   */
+  readonly onlyInRust?: string
+  /**
    * It needs threads, which the new kernel has only in a page. Nobody has to say so when a C program of its folder
    * includes the headers for them.
    */

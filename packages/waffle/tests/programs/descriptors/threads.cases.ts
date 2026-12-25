@@ -24,10 +24,8 @@ const cases: readonly Case[] = [
     name: "the close-on-exec flag of a number that always has a file is there for every call",
     script: "swaps close-on-exec",
     out: lines("F_SETFD: wrong 0", "F_GETFD: wrong 0"),
-    fails: {
-      typescript:
-        "`F_SETFD` and `F_GETFD` look without the lock, and find the number empty while `dup2` changes it",
-    },
+    onlyInRust:
+      "in TypeScript `F_SETFD` and `F_GETFD` look without the lock, and in some runs they find the number empty while `dup2` changes it",
   },
   {
     name: "the name in `/dev/fd` of a number that always has a file always leads to one",
