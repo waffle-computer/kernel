@@ -189,13 +189,7 @@ export class MemoryBudget {
     return this.roomIn(p, at, pages, most, () => has() || (dropLarge() && has()))
   }
   /** The same for `pages` in the `most` that all may have. What can never fit is refused at once. */
-  private roomIn(
-    p: Task,
-    at: Waiting,
-    pages: number,
-    most: number,
-    isRoom: () => boolean,
-  ): number {
+  private roomIn(p: Task, at: Waiting, pages: number, most: number, isRoom: () => boolean): number {
     if (!this.isHopeless(pages, most)) return this.room(p, at, isRoom)
     at.rounds = undefined
     return -ENOMEM
