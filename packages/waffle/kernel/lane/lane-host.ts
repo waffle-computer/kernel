@@ -442,7 +442,8 @@ export class LaneHost extends Host {
     const over = signal === 0 ? exited(runner.words[L.Args + 2]!) : signaled(signal)
     const text = this.lastWords(runner)
     if (text === "") return this.endWith(runner, over)
-    void this.writeLast(runner.task!, text).then(() => this.endWith(runner, over))
+    const p = runner.task!
+    void this.lastly(p, () => this.writeLast(p, text)).then(() => this.endWith(runner, over))
   }
   /** What `Caller.end` has put into the window. */
   private lastWords({ words, lane }: Runner): string {
