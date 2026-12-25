@@ -1,11 +1,14 @@
 /** Calls that lead into a directory whose files are not in the tables. Rust leaves each of them to whoever knows those files. */
 import { Whence } from "../../../kernel/abi/wire.ts"
-import { STAT_BYTES, Volumes } from "../core.ts"
+import { Ctl, STAT_BYTES, Volumes } from "../core.ts"
 import { FOLDER, mountOutside, openInFolder, withKind } from "../core/outside.ts"
 import { type Cases, CREATE, CWD, open, stat } from "./case.ts"
 import type { Answer, Program } from "./program.ts"
 
 const ROOM = 100
+/** The next free descriptor after 0, and 16 bytes of `struct epoll_event`. */
+const EPOLL = 1
+const EVENT = new Uint8Array(16)
 withKind()
 
 /** The directory of the caller and what is open as 0 are there, and links of `/proc` say so. */
@@ -16,6 +19,12 @@ function amongThem({ world }: Program): void {
   const folder = mountOutside(files)
   openInFolder(world, folder)
   openInFolder(world, folder, 0)
+}
+/** An `epoll` is open as well. */
+function watching(p: Program): void {
+  amongThem(p)
+  const epoll = p.call("epoll_create1", 0)
+  if (epoll !== EPOLL) throw new Error(`epoll_create1: ${epoll}`)
 }
 const mounted = (p: Program): unknown => mountOutside(p.world.files)
 const readlink = (p: Program, path: string): Answer => p.call("path_readlink", CWD, path, ROOM)
@@ -72,11 +81,19 @@ const CALLS: Cases = {
   },
   "move in a file that is elsewhere": {
     prepare: amongThem,
-    call: (p) => p.call("fd_seek", 0, 3n, Whence.SET),
+    call: (p) => p.call("fd_seek", 0, 3, Whence.SET),
   },
   "list a directory that is elsewhere": {
     prepare: amongThem,
     call: (p) => p.call("fd_readdir", 0, ROOM, 0),
+  },
+  "watch a file that is elsewhere": {
+    prepare: watching,
+    call: (p) => p.call("epoll_ctl", EPOLL, Ctl.ADD, 0, EVENT),
+  },
+  "watch a file that is elsewhere no more": {
+    prepare: watching,
+    call: (p) => p.call("epoll_ctl", EPOLL, Ctl.DEL, 0, EVENT),
   },
 }
 export const ELSEWHERE_CASES: Cases = Object.fromEntries(
