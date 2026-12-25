@@ -9,6 +9,7 @@ import { lifeCases } from "./life/cases.ts"
 import { endCases } from "./life/end-cases.ts"
 import { networkCases } from "./network/cases.ts"
 import { observeCases } from "./observe/cases.ts"
+import { pageFilesCases } from "./page-files/cases.ts"
 import { rootedCases } from "./rooted/cases.ts"
 import { streamCases } from "./streams/cases.ts"
 
@@ -21,6 +22,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   life: lifeCases.concat(endCases),
   network: networkCases,
   observe: observeCases,
+  "page files": pageFilesCases,
   rooted: rootedCases,
   streams: streamCases,
 }
