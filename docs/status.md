@@ -29,7 +29,7 @@ pages here still describe the release. Install it from npm to use what they show
 
 | Works now                                                                                                                                    | Not built yet                                                                               |
 | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `createRuntime()`, `dispose()` and `probeRuntimeSupport()`                                                                                   | A runtime in Node or Bun, see below                                                         |
+| `createRuntime()` on a page, in Node and in Bun, `dispose()` and `probeRuntimeSupport()`                                                     | Folders of the computer as mounts in Node and Bun                                           |
 | Options for the start, the volume and the Workers, `runtimeAvailability()`, `filesystem.ready()` and `onOwnershipLost`                       | `workers.display`, `workers.media` and `workers.audioWorklet`                               |
 | `run()` and commands with input, output and error streams                                                                                    |                                                                                             |
 | `openTerminal()` and a command's `terminal` option                                                                                           |                                                                                             |
@@ -53,9 +53,8 @@ These package entries are gone: `./adapter/*`, `./workers/fs`, `./workers/previe
 
 `./testing/filesystem` works in Bun and Node.
 
-In Bun, `createRuntime()` returns a runtime, but its calls reject with
-`a runtime without a page is not built yet`. In Node, importing `@waffle-os/runtime` already fails
-with `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`, because only the TypeScript source is exported.
+In Node and Bun, `createRuntime()` needs no option, and starts without any program.
+[Run Waffle on Node or Bun](guides/node-host.md) says what differs from a page. Folders of the computer can't be mounted yet.
 
 ### Booted systems
 
@@ -68,7 +67,7 @@ Two things differ from the release:
 
 ### Files the app has to serve
 
-`createRuntime()` loads these from the root of the site. The option `workers` names another place for a
+On a page, `createRuntime()` loads these from the root of the site. The option `workers` names another place for a
 Worker: `program`, `disk`, `lanes` or `runner`. No package entry has the Workers yet, and the
 Vite plugin doesn't build them. In a clone of this repository, bundle each source for the browser.
 

@@ -45,6 +45,11 @@ async function listen({ runtime }: Place): Promise<RuntimeLocalListener> {
     release()
   }
 }
+/** The runtime answers at the port for as long as somebody has the other end, so whoever had it closes that too. */
+async function end(listener: RuntimeLocalListener, port = listener.port): Promise<void> {
+  await listener.close()
+  port.close()
+}
 /** What the program prints while `serve` answers it. */
 async function served(
   place: Place,
@@ -61,7 +66,7 @@ async function served(
     await Promise.all(work)
     return [textOf(stdout.bytes), exit]
   } finally {
-    await listener.close()
+    await end(listener, port)
   }
 }
 async function echo(client: Client): Promise<void> {
@@ -124,7 +129,7 @@ export const networkCases: readonly PageCase[] = [
     async got(place) {
       let answer: unknown
       // The first call starts what stays until the end.
-      await (await listen(place)).close()
+      await end(await listen(place))
       const left = await place.left(async () => {
         const args = ["many", PATH, `${CONNECTIONS}`, `${BYTES}`]
         answer = await served(place, echo, args)
@@ -165,7 +170,9 @@ export const networkCases: readonly PageCase[] = [
         const { stdout, exit } = await place.runtime.run(DIALS, ["ask", PATH, "x"], { env: ENV })
         return [textOf(stdout.bytes), exit]
       }
-      return [await ask(), await ask()]
+      const answers = [await ask(), await ask()]
+      await end(listener)
+      return answers
     },
   },
   {
