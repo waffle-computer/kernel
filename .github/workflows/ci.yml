@@ -507,6 +507,12 @@ jobs:
               - "crates/wafflify/**"
               - "crates/Cargo.{toml,lock}"
               - ".github/actions/wafflify-wasm/**"
+              # The C library, the programs and the browser of the cases for programs.
+              - ".github/actions/{playwright-browsers,ubuntu-main-archive,wasi-libc-cache}/**"
+              - "packages/waffle/cmake/**"
+              - "packages/waffle/scripts/{build-wasi-libc.sh,wasi-libc.json}"
+              - "packages/waffle/tests/programs/**"
+              - "tools/wasi-cxx-sysroot-outputs.txt"
               # The core in TypeScript, which has to do the same, and what the tests of both need.
               - "packages/waffle/{core,interrupt,kernel,link,memory,proc,store,vfs}/**"
               - "packages/waffle/tests/kernel/**"
@@ -522,7 +528,7 @@ jobs:
               - "packages/waffle/preview/**"
               - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command}.ts"
               - "packages/waffle/testing/**"
-              - "packages/waffle/tests/{helpers,page,programs,store}/**/*.ts"
+              - "packages/waffle/tests/{helpers,page,store}/**/*.ts"
               - "packages/waffle/tests/{collect-garbage,dns-lab,precise-retainers,preview-host-reference,subprocess-caps}.ts"
               # And what those of the page's API import besides.
               - "packages/waffle/{index,support}.ts"
@@ -1691,6 +1697,52 @@ jobs:
         run: |
           LAB_CORE=rust bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/page ./tests/kernel/sockets ./tests/kernel/preview --parallel=4
           LAB_CORE=rust-checked bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/abi/emptied-file.test.ts --parallel=4
+      # The browser comes after those tests, because some of them start any browser that is there.
+      - uses: actions/cache/restore@v4
+        id: sdk
+        if: matrix.half == 'programs'
+        with:
+          path: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
+          key: ${{ runner.os }}-wasi-sdk-35-${{ env.WASI_SDK_SHA256 }}
+      - name: Install pinned wasi-sdk 35
+        if: matrix.half == 'programs' && steps.sdk.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          node "$GITHUB_WORKSPACE/tools/ci-release-download.ts" https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-x86_64-linux.tar.gz wasi-sdk.tar.gz 300000
+          printf '%s  %s\n' "$WASI_SDK_SHA256" wasi-sdk.tar.gz | sha256sum --check --status
+          tar -xzf wasi-sdk.tar.gz
+          rm wasi-sdk.tar.gz
+      - name: Cache singular patched libc for guest programs
+        if: matrix.half == 'programs'
+        uses: ./.github/actions/wasi-libc-cache
+      - name: Resolve the Playwright browser cache key
+        id: playwright-cache
+        if: matrix.half == 'programs'
+        run: |
+          browsers=$(bun --no-install -e 'const { createRequire } = require("node:module"); const { dirname, join } = require("node:path"); const local = createRequire(require.resolve("playwright/package.json")); console.log(join(dirname(local.resolve("playwright-core/package.json")), "browsers.json"))')
+          test -s "$browsers"
+          . /etc/os-release
+          echo "key=${RUNNER_OS:?}-${RUNNER_ARCH:?}-${ID:?}${VERSION_ID:?}-playwright-v1-$(sha256sum "$browsers" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        if: matrix.half == 'programs'
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.playwright-cache.outputs.key }}
+      - name: Install Chromium and its system dependencies
+        if: matrix.half == 'programs'
+        uses: ./.github/actions/playwright-browsers
+        with:
+          browsers: chromium
+      # The jobs of the browsers run the same cases with the core in TypeScript. In Bun programs have no threads, so a third of
+      # `programs` runs only in a page. The scratch stays in /tmp: a browser's folders get too long a path below the runner's temp.
+      - name: Run the cases of programs with the core in Rust
+        if: matrix.half == 'programs'
+        working-directory: packages/waffle
+        env:
+          LAB_CORE: rust
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
+        run: bun tests/kernel/run.ts programs,threads,terminals,late chromium,bun new --side-by-side 3 --known-seconds 5
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 
