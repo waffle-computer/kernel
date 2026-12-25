@@ -1,7 +1,6 @@
 /** Processes at one pipe. Each has a Worker of its own, and calls the kernel's tables as the imports of a program do. */
 import {
   BLOCK_BYTES,
-  FileKind,
   type Kernel,
   KernelRows as K,
   NONE,
@@ -143,7 +142,7 @@ export const subject: Subject<PipePlan> = {
     const { words } = tablesFor(memory!, PAGE_OWNER).kernel
     const left = {
       pipes: usedRows(words, K.PIPE_BASE, AT.pipes, K.I.WORDS, K.I.State),
-      files: usedRows(words, K.FILE_BASE, K.MAX_FILES, K.F.WORDS, K.F.Kind) - FileKind.Free,
+      files: usedRows(words, K.FILE_BASE, K.MAX_FILES, K.F.WORDS, K.F.Kind),
       blocks: usedRows(words, K.BLOCK_BASE, AT.blocks, 1, 0) - (AT.blocks - plan.free),
     }
     check(rules, notes, plan, memory!, left)

@@ -17,11 +17,11 @@ export const EpollProperty = {
 export const EpollMoment = {
   /** The program ended in the middle of its change, which was undone. */
   UNDONE: "epoll.undone",
-  /** It ended before it had an answer, and the change was made. */
-  KEPT: "epoll.kept",
   /** The parent slept, and the change itself was news. */
   WOKEN: "epoll.woken-by-the-change",
 } as const
+/** It ended before it had an answer, and the change was made. Only a list of orders has to come to it. */
+export const KEPT = "epoll.kept"
 
 /** What the program finds out when nobody runs any more. */
 interface Found {
@@ -87,7 +87,7 @@ class Story {
   reaches({ isChanged, when }: Way): void {
     const isUnheard = this.isDead && this.answer === undefined
     if (isUnheard && this.isHalf && !isChanged) this.rules.sometimes(EpollMoment.UNDONE)
-    if (isUnheard && isChanged) this.rules.sometimes(EpollMoment.KEPT)
+    if (isUnheard && isChanged) this.rules.sometimes(KEPT)
     if (this.hasSlept && when === When.AFTER_THE_CHANGE && isChanged)
       this.rules.sometimes(EpollMoment.WOKEN)
   }

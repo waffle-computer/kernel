@@ -199,9 +199,10 @@ class Story {
     if (isEnding) return undefined
     return asking ? held.during(asking.request) : held
   }
-  /** A program may have got its lock before it says so. */
+  /** A program may have got its lock before it says so. While it sleeps it has not. */
   private perhapsHeldBy({ held, asking }: Program): Held {
-    return asking && !asking.isRefused ? held.perhapsWith(asking.request) : held
+    if (!asking || asking.isRefused || asking.isAsleep) return held
+    return held.perhapsWith(asking.request)
   }
 
   /** Things are only in somebody's way from now on, so this has to be looked at after everything that happens. */

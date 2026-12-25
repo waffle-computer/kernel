@@ -38,7 +38,7 @@ class Words {
   }
 }
 
-class EveryTurn<Plan> extends Scripted<Plan> {
+export class EveryTurn<Plan> extends Scripted<Plan> {
   /** The accesses of `who` after its own step `after` before which others may go on. */
   private meetings(who: number, after: number): readonly number[] {
     const all = Array.from(this.accesses())
@@ -57,9 +57,12 @@ class EveryTurn<Plan> extends Scripted<Plan> {
     for (const script of this.changes(plan, other, one, [])) yield this.caseWith(script, { plan })
   }
   /** `one` goes first. */
-  *bothOf(plan: Plan, one: number, other: number): Generator<Case<Plan>> {
+  protected *twoTurnsOf(plan: Plan, one: number, other: number): Generator<Script> {
     for (const script of this.changes(plan, one, other, []))
-      for (const both of this.changes(plan, other, one, script)) yield this.caseWith(both, { plan })
+      yield* this.changes(plan, other, one, script)
+  }
+  *bothOf(plan: Plan, one: number, other: number): Generator<Case<Plan>> {
+    for (const script of this.twoTurnsOf(plan, one, other)) yield this.caseWith(script, { plan })
   }
 }
 interface Turns<Plan> {

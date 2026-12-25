@@ -3,9 +3,13 @@ import { execFileSync, spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { basename, resolve } from "node:path"
 import { test } from "node:test"
+import { Ask, ASK } from "../packages/waffle/kernel/worker/first-memory.ts"
 import * as wasmFormat from "../packages/waffle/memory/wasm-format.ts"
+import { AskPlace, ASK_TABLE } from "./program-wasi-ask.ts"
 import {
   createWafflifyPreparation,
+  loadProgramPacking,
+  loadWafflifyPreparation,
   stageProgram,
   stagedProgramFiles,
   validatePreparedProgram,
@@ -229,6 +233,47 @@ int main(void) {
       ])
       assert.equal(readFileSync(resolve(work, "f"), "utf8"), "he!", guest)
     }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
+
+test("the command harness runs a packed program that needs more memory and works for long", async () => {
+  assert.deepEqual([ASK_TABLE, AskPlace.PAUSE, AskPlace.GROW], [ASK, Ask.PAUSE, Ask.GROW])
+  const [command, args] = wasiSysrootCommand(recipe)
+  execFileSync(command, args, { cwd: repoRoot, stdio: "inherit" })
+  const config = wasiBuildConfiguration(recipe, { profile: true })
+  const scratch = mkdtempSync(resolve(repoRoot, ".build/wasi-command-ask-"))
+  try {
+    const main = resolve(scratch, "main.c")
+    const program = resolve(scratch, "growing.wasm")
+    writeFileSync(
+      main,
+      `#include <stdlib.h>
+#include <string.h>
+int main(void) {
+  const size_t size = 32 << 20;
+  unsigned char *all = malloc(size);
+  if (!all) return 10;
+  for (int turn = 0; turn < 64; turn++) memset(all, turn, size);
+  return all[size - 1] == 63 ? 0 : 11;
+}
+`,
+    )
+    execFileSync(config.linker, [
+      `--target=${config.target}`,
+      `--sysroot=${config.sysroot}`,
+      "-Wl,--max-memory=268435456",
+      "-Wl,--strip-all",
+      main,
+      config.processObject,
+      "-o",
+      program,
+    ])
+    const [prepare, packing] = await Promise.all([loadWafflifyPreparation(), loadProgramPacking()])
+    const packed = packing(prepare, { id: "growing" }).prepare(readFileSync(program))
+    writeFileSync(program, packed.bytes)
+    execFileSync("node", ["--disable-warning=ExperimentalWarning", harness, "--", program])
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }

@@ -28,11 +28,11 @@ export const PipeMoment = {
   /** A writer slept because there was no room, and a reader because there was nothing. */
   FULL: "pipe.full",
   EMPTY: "pipe.empty",
-  /** The pipe got a block while a writer slept for room. */
-  GROWN: "pipe.grown-while-one-waits",
   /** It gave its block to somebody else. */
   LENT: "pipe.gave-its-block-back",
 } as const
+/** The pipe got a block while a writer slept for room. Only a list of orders has to come to it. */
+export const GROWN = "pipe.grown-while-one-waits"
 
 export interface Left {
   readonly pipes: number
@@ -170,8 +170,7 @@ class Story {
     this.block = block
     this.isNeeded ||= this.hasFullBlock
     if (block === NONE) return this.rules.sometimes(PipeMoment.LENT)
-    if (Array.from(this.asleep).some((actor) => this.isWriter(actor)))
-      this.rules.sometimes(PipeMoment.GROWN)
+    if (Array.from(this.asleep).some((actor) => this.isWriter(actor))) this.rules.sometimes(GROWN)
   }
   private borrows({ kind, a: changed, step }: Note): void {
     const isGiven = kind === N.BORROWED

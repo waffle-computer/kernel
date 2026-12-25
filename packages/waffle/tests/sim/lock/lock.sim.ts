@@ -1,7 +1,7 @@
 import { testFaults, testSeeds } from "../seed-tests.ts"
 import { lockLives } from "./lives/suite.ts"
 import { faultsForSeeds, testFaultsInOrders, testOrders } from "./order-tests.ts"
-import { ONLY_IN_ORDERS, searches, searchNamed } from "./searches.ts"
+import { lockSearches, ONLY_IN_ORDERS } from "./searches.ts"
 import { lockSuites } from "./suites.ts"
 import { lockTurns } from "./turns/suite.ts"
 
@@ -14,8 +14,8 @@ testSeeds(lockTurns, TURNS)
 testSeeds(lockLives, LIVES)
 for (const suite of lockSuites)
   testFaults(suite, faultsForSeeds(suite, ONLY_IN_ORDERS), FAULT_SEEDS)
-testFaultsInOrders(ONLY_IN_ORDERS, searches, lockSuites)
+testFaultsInOrders(ONLY_IN_ORDERS, lockSearches, lockSuites)
 
 /** It has only a few hundred. */
 const SHORT_LIST = "last-win"
-testOrders(SHORT_LIST, searchNamed(SHORT_LIST))
+testOrders(SHORT_LIST, lockSearches[SHORT_LIST])
