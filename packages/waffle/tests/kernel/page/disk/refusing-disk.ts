@@ -4,6 +4,7 @@ import {
   isDirty,
   layoutOf,
   OpenFlag,
+  PAGE,
   PAGE_OWNER,
   ROOT_INO,
   SharedStore,
@@ -19,9 +20,9 @@ import { MemoryFile } from "../../../store/memory-file.ts"
 import { mounted } from "../../../store/mounted.ts"
 import { put } from "../../../store/one-value.ts"
 
-export const SIZES: StoreSizes = { inodes: 64, dentries: 128, handles: 16, pages: 64 }
+export const SIZES: StoreSizes = { inodes: 256, dentries: 512, handles: 16, pages: 64 }
 const DISK = 9
-const FILE_PAGES = 8
+const FILE_PAGES = 16
 /** When a program deletes a file. A disk that refuses takes that too, unlike a new file. */
 export const Moment = {
   /** The disk refuses the last save. */
@@ -153,8 +154,9 @@ class RefusingFile extends MemoryFile implements OpenFile {
 function fill(disk: SharedDisk, file: MemoryFile, store: SharedStore): void {
   file.limit = file.getSize()
   for (let i = 0; disk.space.free > SIZES.pages; i++) {
-    put(store, `/old${i}`, 1, FILE_PAGES)
-    if (disk.commit() !== 0) throw new Error("the volume was full before that")
+    const wrote = put(store, `/old${i}`, 1, FILE_PAGES)
+    if (wrote !== FILE_PAGES * PAGE || disk.commit() !== 0)
+      throw new Error(`the volume was full before that: ${wrote}`)
   }
 }
 async function serve({ memory, writes, rest, isTight, late }: RefusingDisk): Promise<void> {
