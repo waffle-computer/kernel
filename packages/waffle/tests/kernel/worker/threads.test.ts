@@ -37,8 +37,7 @@ async function beside(
   limitMs = HANG_MS,
 ): Promise<string | undefined> {
   const n = await Neighbourhood.open()
-  for (const [name, bytes] of Object.entries(programs))
-    await n.host.files.put(`/work/${name}`, bytes, 0o755)
+  for (const [name, bytes] of Object.entries(programs)) n.root.put(`/work/${name}`, bytes, 0o755)
   const { result, wrong } = await n.beside(script, limitMs)
   expect(wrong).toEqual([])
   // What it left must not break the next ones.

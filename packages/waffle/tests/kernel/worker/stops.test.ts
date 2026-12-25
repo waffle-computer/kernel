@@ -15,11 +15,14 @@ import {
   stoppedBy,
 } from "../core.ts"
 import { testReleased } from "../program-tests.ts"
+import { chooseForFile, sceneOf } from "../scene.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import { I32, Op } from "../../../kernel/worker/wasm-code.ts"
 import { SECOND, scene, type Thread } from "./exec-scene.ts"
 import { build, call, constant, DROP } from "./module.ts"
+
+await chooseForFile()
 
 const PROGRAM = 3
 const SOME_PAGES = 10
@@ -245,8 +248,9 @@ testReleased(
   "a program writes nothing once its parent has heard that it is stopped",
   async () => {
     const host = await bootReleased({ spread: Spread.NONE })
-    await host.files.put("/usr/bin/writer", writer, 0o755)
-    await host.files.put("/usr/bin/stopper", stopper, 0o755)
+    const { root } = await sceneOf(host)
+    root.put("/usr/bin/writer", writer, 0o755)
+    root.put("/usr/bin/stopper", stopper, 0o755)
     for (let round = 0; round < ROUNDS; round++) {
       const { out } = await sh(host, "(while :; do :; done) & writer & exec stopper")
       expect(out).toMatch(/^v+\|$/)

@@ -7,7 +7,7 @@ import {
   type Disposition,
   Job,
   type JobRequest,
-  Kernel,
+  type Kernel,
   LEAVING,
   MaskChange,
   P,
@@ -16,10 +16,10 @@ import {
   SharedStore,
   begin as beginSystem,
   kernelLayout,
-  newMemory,
   signaled,
   valueOf,
 } from "../core.ts"
+import { newWorker, tablesFor } from "../world.ts"
 
 /** Numbers of Workers. The last one starts the next program. */
 export const [STARTER, FIRST, SECOND, THIRD, NEXT] = [1, 2, 3, 4, 5] as const
@@ -38,24 +38,40 @@ export interface Thread {
 }
 
 const at = kernelLayout({ pages: 256, processes: 64 })
+interface System {
+  readonly memory: SharedArrayBuffer
+  readonly words: Int32Array
+  /** The tables as an ended Worker left them, see `endedAt`. */
+  readonly wordsThen: Int32Array
+}
 /**
  * Every scene of a file is in this memory, so a new one ends the one before it. It has 14 MB, and a test that ends a Worker at
  * each of its steps makes a scene for every step. A memory for each would be gigabytes of garbage.
  */
-const memory = newMemory(at)
-const allWords = new Int32Array(memory)
-/** The tables as an ended Worker left them, see `endedAt`. */
-const wordsThen = new Int32Array(allWords.length)
+let system: System | undefined
+/** Made with the first scene, because the file chooses its core before that. */
+function systemHere(): System {
+  if (system) return system
+  const memory = tablesFor(at)
+  const words = new Int32Array(memory)
+  system = { memory, words, wordsThen: new Int32Array(words.length) }
+  return system
+}
+/** What happens at each step of a Worker, by its number. */
+const steps = new Map<number, () => void>()
+const newKernel = (worker: number): Kernel =>
+  newWorker(systemHere().memory, at, worker, [], () => steps.get(worker)?.()).kernel
 
 /** A process with three threads, each in a Worker of its own. The scene before it can't be used any more. */
 export function scene() {
-  allWords.fill(0)
+  const { memory, words } = systemHere()
+  words.fill(0)
   beginSystem(memory)
   SharedStore.format(memory, at, false)
-  const page = new Kernel(memory, at, PAGE_OWNER)
+  const page = newKernel(PAGE_OWNER)
   page.mutex.mayPark = false
   const begin = (worker: number, kind: Job): Kernel => {
-    const kernel = new Kernel(memory, at, worker)
+    const kernel = newKernel(worker)
     kernel.begin()
     kernel.addModule(PROGRAM, kind)
     return kernel
@@ -199,23 +215,29 @@ export const mask = ({ slot, kernel }: Thread, ...signals: readonly number[]): v
 export const dispose = ({ slot, first }: Scene, signal: number, how: Disposition): void =>
   void first.kernel.dispose(slot, signal, how, false)
 
-class Ended extends Error {}
 /** A Worker is ended at one step of what it does. False when it was through before. */
-export function endedAt({ words }: Kernel, worker: Kernel, step: number, act: () => void): boolean {
+export function endedAt(
+  { words }: Kernel,
+  { worker }: Kernel,
+  step: number,
+  act: () => void,
+): boolean {
+  const { wordsThen } = systemHere()
   let left = step
   let isEnded = false
-  worker.chaos = () => {
+  steps.set(worker, () => {
     if (--left !== 0) return
     isEnded = true
     wordsThen.set(words)
-    throw new Ended()
-  }
+    throw new Error("its Worker ends here")
+  })
   try {
     act()
   } catch (error) {
-    if (!(error instanceof Ended)) throw error
+    if (!isEnded) throw error
+  } finally {
+    steps.delete(worker)
   }
-  worker.chaos = undefined
   // It would tidy up after an error. One that is ended doesn't.
   if (isEnded) words.set(wordsThen)
   return isEnded

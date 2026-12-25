@@ -21,6 +21,7 @@ import {
   Start,
   startErrnoOf,
   startFor,
+  Task,
   valueOf,
   WaitFor,
 } from "../core.ts"
@@ -37,7 +38,7 @@ const { kernel: page } = newWorker(worker.memory, at, PAGE_OWNER, tasks)
 /** Another Worker, which recovers what one has left. */
 const { kernel: other } = newWorker(worker.memory, at, OTHER, tasks)
 const self = page.createHost(PAGE_OWNER)
-world.calls.enter(self, 0, "/")
+world.by.chdir(new Task(self, page.proc(self, P.Pid)), "/")
 const [read, write] = page.pipe(self, true) as readonly [number, number]
 const input = page.dup(self, read, FIRST_OWN, false, true)
 const output = page.dup(self, write, FIRST_OWN, false, true)
