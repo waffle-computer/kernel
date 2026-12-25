@@ -24,6 +24,7 @@ Addresses and options:
 
 - A connection keeps its port. Another socket can have it at the same time only with `SO_REUSEADDR` on both.
 - A `connect` finds the socket that listens, also when others have the same port.
+- Two sockets can have the same port when both have `SO_REUSEADDR` and neither listens.
 - `listen` fails with `EADDRINUSE` when somebody else listens at the port, or has it without `SO_REUSEADDR` on both.
 - `SO_REUSEADDR` no longer lets two Unix sockets have the same name.
 - `listen` with a queue for N connections takes one more.
