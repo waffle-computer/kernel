@@ -2,6 +2,7 @@
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import {
   BLOCK_BYTES,
+  Errno,
   type Kernel,
   KernelRows as K,
   NONE,
@@ -9,6 +10,7 @@ import {
   PAGE_OWNER,
   WOULD_BLOCK,
 } from "../../../kernel/core.ts"
+import { rest } from "../../lock/rest.ts"
 import { Seen } from "../../lock/watch.ts"
 import { useRust, useRustInPage } from "../../rust/core.ts"
 import type { Context, Subject } from "../../threads.ts"
@@ -18,6 +20,7 @@ import { LETTERS } from "../runs.ts"
 import {
   AT,
   formatTables,
+  neverWaitFor,
   PAGES_WORKER,
   TABLES_BYTES,
   tablesFor,
@@ -26,6 +29,7 @@ import {
 } from "../tables.ts"
 import { pageReadFor, PIPE, type PipeCalls, pipeCallsFor, READ_FD, WRITE_FD } from "./calls.ts"
 import {
+  isTrying,
   letterOf,
   N,
   pageOf,
@@ -43,7 +47,7 @@ const ROW = K.PIPE_BASE + PIPE * K.I.WORDS
 const MINE = 255
 /** More than any reader can get from a pipe that works. */
 const MOST_RUNS = 100
-/** How long the page waits before it looks for bytes again. */
+/** How long the page waits before it looks for bytes again, and whoever has heard that nothing goes now. */
 const LOOK_MS = 0.5
 /** Longer than any process takes. */
 const LONG_MS = 1000
@@ -64,15 +68,28 @@ function writeAll({ me, plan, note }: Context<PipePlan>, calls: PipeCalls): void
   for (const size of plan.writes[me]!) {
     const bytes = Uint8Array.from({ length: size }, (_, i) => letterOf(me, count + i))
     count += size
-    for (let sent = 0; sent < size;) {
-      note(N.WRITES, size - sent, size)
-      const wrote = calls.write(bytes, sent)
-      note(N.WROTE, wrote)
-      if (wrote <= 0) return calls.endWrite()
+    if (!writeOne(note, calls, bytes)) return
+  }
+}
+/** False when nobody can read any more. */
+function writeOne(note: Context<PipePlan>["note"], calls: PipeCalls, all: Uint8Array): boolean {
+  let [bytes, sent] = [all, 0]
+  while (sent < bytes.length) {
+    note(N.WRITES, bytes.length - sent, bytes.length)
+    const wrote = calls.write(bytes, sent)
+    note(N.WROTE, wrote)
+    if (wrote > 0) {
       sent += wrote
+      continue
     }
     calls.endWrite()
+    if (wrote !== -Errno.AGAIN) return false
+    // The program hears how much went in, and makes a new call for the rest.
+    ;[bytes, sent] = [bytes.subarray(sent), 0]
+    rest(LOOK_MS)
   }
+  calls.endWrite()
+  return true
 }
 /** Says for all bytes who wrote them, and where they no longer count on. False when they can't be what somebody wrote. */
 function tell({ note }: Context<PipePlan>, bytes: Uint8Array): boolean {
@@ -94,11 +111,16 @@ function read(context: Context<PipePlan>, kernel: Kernel, calls: PipeCalls): voi
   note(N.CLOSES)
   kernel.close(slot, WRITE_FD)
   const into = new Uint8Array(plan.reads[me - readerOf(plan, 0)]!)
-  for (let time = 0; time !== plan.leavesAfter; time++) {
+  for (let time = 0; time !== plan.leavesAfter;) {
     const count = calls.read(into)
     note(N.GOT, count)
+    if (count === -Errno.AGAIN) {
+      rest(LOOK_MS)
+      continue
+    }
     if (count <= 0) return
     if (!tell(context, into.subarray(0, count))) break
+    time++
   }
   stopReading(context, kernel)
 }
@@ -179,6 +201,7 @@ const FIELDS: ReadonlyMap<number, Saw> = new Map([
   [ROW + K.I.Tail, Saw.TAIL],
   [ROW + K.I.Block, Saw.BLOCK],
   [ROW + K.I.State, Saw.STATE],
+  [ROW + K.I.Writers, Saw.WRITERS],
 ])
 class PipeWatch extends CallWatch {
   /** Also from whoever undoes a change, with an atomic store for each word. */
@@ -198,6 +221,8 @@ export const subject: Subject<PipePlan> = {
     const shell = kernel.createHost(PAGES_WORKER)
     if (plan.free < AT.blocks) kernel.reserve(shell, (AT.blocks - plan.free) * BLOCK_BYTES)
     kernel.pipe(shell, false)
+    if (plan.readersTry) neverWaitFor(kernel, shell, READ_FD)
+    if (plan.writersTry) neverWaitFor(kernel, shell, WRITE_FD)
     for (let actor = 0; actor < processesOf(plan); actor++)
       kernel.setProc(
         kernel.fork(shell),
@@ -213,7 +238,7 @@ export const subject: Subject<PipePlan> = {
     if (plan.pageReads && me === pageOf(plan)) return readInPage(context)
     const { kernel } = tablesFor(memories[0]!, me)
     if (wasm) useRust(kernel, wasm)
-    const calls = pipeCallsFor(kernel, slotOf(me), wasm !== undefined)
+    const calls = pipeCallsFor(kernel, slotOf(me), wasm !== undefined, isTrying(plan, me))
     if (me < readerOf(plan, 0)) write(context, kernel, calls)
     else if (me < readerOf(plan, plan.reads.length)) read(context, kernel, calls)
     else borrow(context, kernel)

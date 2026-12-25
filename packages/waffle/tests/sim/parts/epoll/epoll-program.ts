@@ -20,6 +20,7 @@ import { nameOf } from "../names.ts"
 import { PartProperty } from "../rules.ts"
 import {
   formatTables,
+  neverWaitFor,
   TABLES_BYTES,
   type Tables,
   tablesFor,
@@ -56,13 +57,6 @@ const MOST = 8
 /** Longer than anybody is put aside. By then everybody has done what they can. */
 const LONG_MS = 1000
 
-const NONBLOCK = 4
-/** As `fcntl` does it. The core in Rust asks the open file whether a read may wait. */
-function neverWaitFor(kernel: Kernel, fd: number): void {
-  const { FILE_BASE, F } = KernelRows
-  const word = FILE_BASE + kernel.file(PARENT_SLOT, fd) * F.WORDS + F.Flags
-  kernel.update(() => kernel.set(word, kernel.words[word]! | NONBLOCK))
-}
 const byte = new Uint8Array(1)
 const write = (kernel: Kernel): number =>
   kernel.writePipe(PARENT_SLOT, pipeBehind(kernel, PARENT_SLOT, TO), false, byte)
@@ -152,7 +146,7 @@ export const subject: Subject<EpollPlan> = {
     const epolls = new Epolls(kernel)
     const parent = kernel.createHost(PARENT)
     kernel.pipe(parent, false)
-    neverWaitFor(kernel, FROM)
+    neverWaitFor(kernel, PARENT_SLOT, FROM)
     epolls.create(parent, false)
     for (let which = 0; which <= WATCHES; which++) {
       if (which > 0) kernel.dup(parent, FROM, 0, false, false)

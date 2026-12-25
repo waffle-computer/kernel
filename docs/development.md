@@ -140,7 +140,8 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   more list the pipe gets a block while a writer waits for room. In some runs all readers leave and writers
   have to hear of that, or a process ends in the middle of a call and the page takes back what it had begun.
   In others the page is one of the readers. With the core in Rust it copies long pieces from the ring by
-  itself, without the lock, and then asks whether they were still there.
+  itself, without the lock, and then asks whether they were still there. An end of the pipe can also be open
+  with `O_NONBLOCK`. Then a call there may not sleep, and may only be turned away when nothing goes.
 - `epoll` has a program that adds, changes or drops one watch of an epoll, or reads the bytes that all
   watches wait for, and ends in the middle. Its parent has to hear of what there was before, or of what
   there is after that. `epoll/orders.ts` ends the program before each access of every change.
@@ -232,7 +233,7 @@ A run that finds nothing says less there than the words "the core passes" would:
   `epoll_pwait` for one end of a pipe, file locks, `close` and the end of a process. They also take blocks and
   give them back, and the page clears away one program. The rest of the kernel has no suite on this core.
 - An epoll is made in TypeScript before anybody runs, and after the run TypeScript asks it what it has to tell.
-- Only the read beside an epoll never waits. Every other call at a pipe may, and each program has one thread.
+- Each program has one thread.
 - Nobody has a program, so the part of the core that stands beside programs is not there. `rust/program.ts`
   does for a pipe, an epoll and a file lock what that part does: it moves the bytes, waits, and makes a call
   again. It has no signals and no time limits, moves all bytes from one place, and gives the range of a lock

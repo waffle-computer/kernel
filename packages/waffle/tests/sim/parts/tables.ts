@@ -1,4 +1,5 @@
 /** The kernel as everybody reaches it here. Nobody uses more than its tables. */
+import { FdFlag } from "../../../kernel/abi/wire.ts"
 import { AT, formatTables, TABLES_BYTES } from "../lock/tables.ts"
 import {
   Files,
@@ -46,6 +47,13 @@ export const usedRows = (
   Array.from({ length: rows }, (_, row) => words[base + row * size + field]).filter(
     (word) => word !== 0,
   ).length
+
+/** As `fcntl` does it. The core in Rust asks the open file whether a call may wait. */
+export function neverWaitFor(kernel: Kernel, slot: number, fd: number): void {
+  const { FILE_BASE, F } = KernelRows
+  const word = FILE_BASE + kernel.file(slot, fd) * F.WORDS + F.Flags
+  kernel.update(() => kernel.set(word, kernel.words[word]! | FdFlag.NONBLOCK))
+}
 
 /** Sleeps after a call that has to wait, until its process is called. */
 export function untilWoken(kernel: Kernel, slot: number): void {

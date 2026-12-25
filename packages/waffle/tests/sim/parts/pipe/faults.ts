@@ -5,7 +5,7 @@ import { PartProperty } from "../rules.ts"
 import { PipeProperty } from "./rules.ts"
 
 const { KERNEL } = Source
-const { ANSWERS, BLOCKS, END, LEFT, ORDER, UNREAD, WAITS, WHOLE } = PipeProperty
+const { ANSWERS, BLOCKS, END, LEFT, ORDER, TRIES, UNREAD, WAITS, WHOLE } = PipeProperty
 
 export const faults = [
   fault(
@@ -121,6 +121,42 @@ export const faults = [
     KERNEL,
     "    if (held === 0) {\n      if (words[row + I.Writers] === 0) return 0\n",
     "    if (held === 0) {\n      if (words[row + I.Writers] === 0 || tail > 0) return 0\n",
+  ),
+  // The next five are about calls that do not want to wait.
+  fault(
+    "reader-that-tries-sleeps",
+    TRIES,
+    KERNEL,
+    "nonblocking ? -Errno.AGAIN : this.waitOn(slot, row + I.ReadWait)",
+    "this.waitOn(slot, row + I.ReadWait)",
+  ),
+  fault(
+    "writer-that-tries-sleeps",
+    TRIES,
+    KERNEL,
+    "nonblocking ? -Errno.AGAIN : this.waitForRoom(",
+    "this.waitForRoom(",
+  ),
+  fault(
+    "long-write-turned-away-where-a-part-fits",
+    TRIES,
+    KERNEL,
+    "    if (room === 0 || (length <= PIPE_BUF && room < length))\n",
+    "    if (room < Math.min(length, PIPE_BUF))\n",
+  ),
+  fault(
+    "reader-that-tries-never-hears-of-the-end",
+    TRIES,
+    KERNEL,
+    "      if (words[row + I.Writers] === 0) return 0\n      return nonblocking",
+    "      if (words[row + I.Writers] === 0 && !nonblocking) return 0\n      return nonblocking",
+  ),
+  fault(
+    "small-write-that-tries-goes-in-where-it-fits",
+    WHOLE,
+    KERNEL,
+    "(length <= PIPE_BUF && room < length)",
+    "(length <= PIPE_BUF && !nonblocking && room < length)",
   ),
   fault(
     "closed-with-its-block",

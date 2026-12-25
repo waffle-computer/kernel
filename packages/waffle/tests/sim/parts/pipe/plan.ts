@@ -19,6 +19,12 @@ export interface PipePlan extends Checked {
   readonly ends?: number | undefined
   /** The last reader is the page, which may not sleep. With the core in Rust it copies long pieces by itself, without the lock. */
   readonly pageReads?: boolean | undefined
+  /**
+   * Whoever writes, or reads, never waits at the pipe. It hears that nothing goes now, and comes again after a while. Everybody
+   * who has that end shares this, because it belongs to the open file.
+   */
+  readonly writersTry?: boolean | undefined
+  readonly readersTry?: boolean | undefined
 }
 /** The core in Rust moves so much with one step. */
 export const ONE_STEP = 8192
@@ -30,6 +36,9 @@ export const processesOf = ({ writes, reads, borrows }: PipePlan): number =>
 /** Who ends the process of the one that has ended. It comes last. */
 export const undertakerOf = (plan: PipePlan): number =>
   plan.ends === undefined ? NOBODY : processesOf(plan)
+/** Whether an actor hears at once that it can't write or read now. */
+export const isTrying = (plan: PipePlan, actor: number): boolean =>
+  (actor < readerOf(plan, 0) ? plan.writersTry : plan.readersTry) ?? false
 export const pageOf = (plan: PipePlan): number =>
   plan.pageReads ? borrowerOf(plan) - 1 : undertakerOf(plan)
 export const actorsOf = (plan: PipePlan): number =>
@@ -65,6 +74,8 @@ export enum Saw {
   TAIL = FIRST_OF_PART + 1,
   BLOCK = FIRST_OF_PART + 2,
   STATE = FIRST_OF_PART + 3,
+  /** How many descriptors for writing there are, as the pipe counts them. */
+  WRITERS = FIRST_OF_PART + 4,
 }
 
 export const letterOf = (writer: number, count: number): number =>
