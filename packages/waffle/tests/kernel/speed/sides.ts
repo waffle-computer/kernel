@@ -2,11 +2,11 @@
 import { cp, mkdir, symlink } from "node:fs/promises"
 import { join } from "node:path"
 import { Core, coreNamed } from "../core/builds.ts"
-import { ran } from "../runner/fork-tool.ts"
 import { Kernel } from "../runner/names.ts"
 import { checkOut } from "../runner/commits.ts"
 import { REPOSITORY } from "../runner/places.ts"
 import { planned } from "../runner/plan.ts"
+import { ran } from "../runner/ran.ts"
 import { buildSite, mustAskForRust, siteOf, type Site } from "../runner/sites.ts"
 
 /** Instead of a commit: this checkout as it is, with what nobody has committed. */
