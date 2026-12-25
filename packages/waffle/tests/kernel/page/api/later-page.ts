@@ -17,7 +17,7 @@ export const NOT_LOADED = { name: "RuntimeFileError", cause: offline }
 export const source = async (): Promise<Uint8Array> => WASM
 export const atOnce: Download = async () => code
 /** The next load of this script fails. Each load tries twice. */
-export const failOnce = <Get extends (...args: never[]) => Promise<unknown>>(get: Mock<Get>) =>
+export const failOnce = <Script>(get: Mock<() => Promise<Script>>): Mock<() => Promise<Script>> =>
   get.mockRejectedValueOnce(offline).mockRejectedValueOnce(offline)
 export const settled = (): Promise<void> => Bun.sleep(5)
 
