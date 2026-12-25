@@ -16,7 +16,6 @@ const later: Record<string, () => unknown> = {
   media: () => runtime.media(),
   registerAdapter: () => runtime.registerAdapter("/bin/x", () => Promise.reject(new Error())),
   "mounts.list": () => mounts.list(),
-  eraseCorrupt: () => entry.images.eraseCorrupt("x"),
   joinWorkspace: () => entry.joinWorkspace("x", { start: () => Promise.reject(new Error()) }),
 }
 test.each(Object.entries(later))("%s says that it is not built yet", async (name, call) => {

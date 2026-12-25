@@ -1,5 +1,5 @@
-//! What a threaded fork may rely on in a `wasm32-wasip1-threads` image: its two rewind roots,
-//! the linker's guarded memory initializer and the TLS template.
+//! What a threaded fork may rely on in a `wasm32-wasip1-threads` image: its rewind roots, the
+//! linker's guarded memory initializer and the TLS template.
 //!
 //! The analysis reads a module that LLVM linked with one imported shared memory and checks:
 //! - every data segment is passive, so instantiation writes no shared memory;
@@ -11,7 +11,8 @@
 //! - no other function drops a segment or copies one other than the template;
 //! - `_start` takes no arguments, and `wasi_thread_start(i32, i32)` begins with the stack and TLS
 //!   setup from libc's `wasi_thread_start.s`. Each root's sites are the calls that can reach the
-//!   suspend leaf, found by the existing closure.
+//!   suspend leaf, found by the existing closure. A program that never starts a thread links
+//!   neither that function nor the `wasi.thread-spawn` import, and has only the first root.
 
 mod initializer;
 #[cfg(test)]
@@ -88,6 +89,8 @@ pub(crate) enum Reason {
     RootSignature(&'static str),
     /// `wasi_thread_start` does not begin with the stack and TLS setup.
     ThreadPrefix,
+    /// `wasi.thread-spawn` is imported twice, has another signature, or is missing beside a
+    /// `wasi_thread_start`.
     Spawn,
     ReenteredStart,
 }
@@ -165,7 +168,8 @@ pub(crate) struct Shape {
     /// Functions other than the start function that copy the template.
     pub template_copies: Vec<u32>,
     pub main: Root,
-    pub thread: ThreadRoot,
+    /// `None` in a program that links no `pthread_create`.
+    pub thread: Option<ThreadRoot>,
 }
 
 struct Segment {
@@ -561,21 +565,30 @@ pub(crate) fn admit(module: &mut Module<'_>, closure: &Closure) -> Option<Shape>
     }
 }
 
+/// Whether the program can start a thread. Its import and its entry come from the same object of
+/// libc, so one without the other is no program of this linker.
+fn starts_threads(sections: &Sections, module: &Module<'_>) -> Result<bool, ShapeError> {
+    let mut spawns = module.imports.iter().enumerate().filter(|(_, import)| {
+        import.module == crate::module::WASI_THREADS_MODULE
+            && import.name == crate::module::WASI_THREAD_SPAWN
+    });
+    let Some((index, _)) = spawns.next() else {
+        let entry = sections.thread_entry;
+        return entry.map_or(Ok(false), |_| Err(error(Reason::Spawn, 0)));
+    };
+    let typed = signature(module, index as u32) == Some((&[ValType::I32], &[ValType::I32]));
+    if !typed || spawns.next().is_some() {
+        return Err(error(Reason::Spawn, 0));
+    }
+    Ok(true)
+}
+
 fn analyze(
     sections: &Sections,
     module: &Module<'_>,
     closure: &Closure,
 ) -> Result<Shape, ShapeError> {
-    let mut spawns = module.imports.iter().enumerate().filter(|(_, import)| {
-        import.module == crate::module::WASI_THREADS_MODULE
-            && import.name == crate::module::WASI_THREAD_SPAWN
-    });
-    let spawn = spawns
-        .next()
-        .and_then(|(index, _)| signature(module, index as u32));
-    if spawn != Some((&[ValType::I32], &[ValType::I32])) || spawns.next().is_some() {
-        return Err(error(Reason::Spawn, 0));
-    }
+    let threads = starts_threads(sections, module)?;
     let (initial_pages, maximum_pages) = shared_memory(sections)?;
     if let Some(active) = sections.segments.iter().find(|segment| !segment.passive) {
         return Err(error(Reason::ActiveData, active.offset));
@@ -623,7 +636,9 @@ fn analyze(
     let kept = layout.template.map(|template| template.placement.segment);
     let template_copies = template_copies(module, start, kept)?;
     let main = root(module, module.root, closure, abi::ROOT_EXPORT, &[])?;
-    let thread = thread_root(module, sections, closure, layout.template)?;
+    let thread = threads
+        .then(|| thread_root(module, sections, closure, layout.template))
+        .transpose()?;
     Ok(Shape {
         initial_pages,
         maximum_pages,
