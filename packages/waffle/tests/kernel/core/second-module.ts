@@ -73,9 +73,8 @@ repair.with = (judge) => {
   equal("somebody else has the lock", count === NOT_THEIRS, false)
   if (count > 0) undone++
   if (count < 0) finished++
-  judge.files.lock.take()
-  equal("words that are left to undo", judge.files.mend(), 0)
-  judge.files.lock.drop()
+  // Only a look: a repair in TypeScript would hide what this module has left out.
+  equal("words that are left to undo", judge.files.w[Head.UNDO], 0)
 }
 const { steps, bad } = stopEverywhere(STOPS)
 wrong.push(...bad)
