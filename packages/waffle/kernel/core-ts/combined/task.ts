@@ -56,7 +56,7 @@ export class Task {
   inherited: readonly number[] = []
   /** It gave way at a loop check, and goes on after a turn of the event loop. */
   yielding = false
-  /** Its Worker had no time left for it. So many checkpoints it passes the next time, whether there is time or not. */
+  /** Its Worker had no time left for it, or it has used up its slice. So many checkpoints it passes the next time, whether there is time or not. */
   owed = 0
   /** While it waits: when it goes on in any case. */
   goesOnAt = Infinity
