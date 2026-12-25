@@ -127,7 +127,11 @@ function nextChange({ kernel, files }: Tables, context: Context<LivesPlan>, free
   })
 }
 /** As the host looks up a program: it asks again until it need not wait. */
-async function load(files: Files, steps: number, { note }: Context<LivesPlan>): Promise<void> {
+async function load(
+  files: Files,
+  steps: number,
+  { note, wasEnded }: Context<LivesPlan>,
+): Promise<void> {
   const found = newStat()
   try {
     for (let i = 0; i < steps; i++) {
@@ -135,6 +139,7 @@ async function load(files: Files, steps: number, { note }: Context<LivesPlan>): 
       await nextTurn()
     }
   } catch (error) {
+    if (wasEnded(error)) return
     if (!(error instanceof Condemned)) throw error
     note(N.STOPPED)
   }

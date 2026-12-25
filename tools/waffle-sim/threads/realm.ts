@@ -1,5 +1,5 @@
 /** One actor's side of a run: what it waits for, what happens to it, and the record of its accesses. */
-import type { Baton } from "./baton.ts"
+import { type Baton, Ended } from "./baton.ts"
 import { C, MAX_TRACED, Result, TRACE_AT, TRACE_WORDS } from "./control.ts"
 import type { Mail } from "./mail.ts"
 import type { Subject, Watch } from "./subject.ts"
@@ -95,8 +95,9 @@ export class Realm {
     if (baton.over) throw baton.over
     baton.note(baton.me, kind, a, b, d)
   }
+  /** What nobody has caught ends the run. Only an actor's own end does not: nobody hears of an error in a Worker that is gone. */
   fail(error: unknown): void {
-    if (this.baton.over) return
+    if (this.baton.over || error instanceof Ended) return
     this.failure ??= { error }
     this.baton.report(error)
   }

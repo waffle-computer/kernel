@@ -29,6 +29,8 @@ export const Scene = {
   CUT_OFF: "cut off",
   TIDIES_UP: "tidies up",
   TIDIES_NOTHING: "tidies nothing",
+  ENDS_IN_A_TIMER: "ends in a timer",
+  ENDS_IN_A_PROMISE: "ends in a promise",
 } as const
 /** Tasks of one kind come in the order in which they were asked for, or in that of their times. */
 export const Queue = { SAME_DELAY: 0, LATE: 1, CHANNEL: 2, WORD: 3 } as const
@@ -269,6 +271,8 @@ const first: Readonly<Record<Scene, Play>> = {
   },
   [Scene.TIDIES_UP]: endsSecond,
   [Scene.TIDIES_NOTHING]: endsSecond,
+  [Scene.ENDS_IN_A_TIMER]: endsSecond,
+  [Scene.ENDS_IN_A_PROMISE]: endsSecond,
   [Scene.CUT_OFF]({ note, cutOff, wasCutOff }, words) {
     const add = (steps: number): void => {
       cutOff(steps)
@@ -299,6 +303,16 @@ function tidiesUp({ note, wasEnded, wasCutOff }: Context<ScenePlan>, words: Int3
 const second: Partial<Record<Scene, Play>> = {
   [Scene.TIDIES_UP]: tidiesUp,
   [Scene.TIDIES_NOTHING](_context, words) {
+    for (;;) work(words)
+  },
+  async [Scene.ENDS_IN_A_TIMER](_context, words) {
+    setTimeout(() => {
+      for (;;) work(words)
+    })
+    await later(LONG_MS)
+  },
+  async [Scene.ENDS_IN_A_PROMISE](_context, words) {
+    await later(1)
     for (;;) work(words)
   },
   async [Scene.MESSAGES]({ post }) {

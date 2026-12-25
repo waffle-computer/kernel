@@ -304,7 +304,8 @@ test("what an ended actor's code catches lets it tidy up with so many accesses, 
       ],
     })
   for (const seed of seeds)
-    expect(play(Scene.TIDIES_NOTHING, seed)).toMatchObject({ end: End.FINISHED, notes: [[1, 0]] })
+    for (const scene of [Scene.TIDIES_NOTHING, Scene.ENDS_IN_A_TIMER, Scene.ENDS_IN_A_PROMISE])
+      expect(play(scene, seed)).toMatchObject({ end: End.FINISHED, notes: [[1, 0]] })
 })
 
 test("nobody ends in a smaller plan that lets nobody end", async () => {
