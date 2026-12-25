@@ -35,26 +35,24 @@ import { sourcesOf, type WorkerSources } from "./sources.ts"
 import type { CountedMemory } from "./counted-memory.ts"
 import { Busy, type DiskSetup, type Patience, type TellStage } from "./disk-messages.ts"
 import { errorOf } from "./disk-errors.ts"
-import { DISK_ENDED, isAllSaved, lossOf, OTHER_LOCKS, OwnDisk } from "./own-disk.ts"
+import { DISK_ENDED, isAllSaved, lossOf, type OwnDisk } from "./own-disk.ts"
 import { unlessAborted } from "./own/aborts.ts"
 import { LastCalls } from "./own/last-calls.ts"
 import { PageFiles } from "./page-files.ts"
-import { fetchBytes, fetchJson, type Load, loading } from "./runtime-files.ts"
+import { programRows } from "./program-rows.ts"
+import { fetchBytes, type Load, loading } from "./runtime-files.ts"
+import { startOwnDisk } from "./start-own.ts"
+import { excuse, NeedsReload } from "./needs-reload.ts"
 import { type StartLimit, TookTooLong, within, withSecond } from "./start-limit.ts"
-import { WorkerFailure, WorkerStarts } from "./worker-starts.ts"
+import { WorkerStarts } from "./worker-starts.ts"
 import type { HostOptions } from "../worker/options.ts"
 import { tellClock } from "../worker/page-clock.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
+import { oneInEach, type ProgramRow } from "../late/start-names.ts"
 import type { Compiled } from "../worker/program.ts"
 import type { ToolRequest } from "../worker/fork-tool.ts"
 import { reasonOf } from "../worker/script-error.ts"
-import {
-  type ImageData,
-  installImage,
-  loadImage,
-  type ProgramRow,
-  SystemImage,
-} from "../late/system-image.ts"
+import { type ImageData, installImage, loadImage, SystemImage } from "../late/system-image.ts"
 import type { ToWorker } from "../worker/messages.ts"
 import { changeOrLook } from "../events/page-waits.ts"
 import { createModuleWorker } from "../../browser/worker/source.ts"
@@ -120,20 +118,6 @@ export interface SystemOptions extends Sizes {
   /** No Worker can be started any more, see `NeedsReload`. Programs go on in those that there are. */
   readonly onNeedsReload?: (error: NeedsReload) => void
 }
-/**
- * In Chromium, Workers that a page starts after the site's data was cleared have other Web Locks than the page. It
- * could not tell whether they live, and take the number and the memory of a running one.
- */
-export class NeedsReload extends Error {
-  constructor() {
-    super("The site's data was cleared, so this page needs a reload before it can start anything.")
-  }
-}
-/** A Worker did not find the page's lock. Throws, unless the page had lost it for a moment and has it again. */
-async function excuse(lock: KeptLock, changesBefore: number): Promise<void> {
-  if (!(await lock.wasAway(changesBefore))) throw new NeedsReload()
-  await lock.held
-}
 interface Remote {
   readonly worker: Worker
   /** Its number in the kernel. */
@@ -170,9 +154,7 @@ const MOST_PAGES = 4096
 const GIVEN_UP = "this system was given up"
 
 async function loadPrograms(load: Load, guests: readonly string[]): Promise<ImageData> {
-  const { programs } = (await load(fetchJson, "/programs/manifest.json")) as {
-    programs: ProgramRow[]
-  }
+  const programs = await programRows(load)
   const added = guests.map((id): ProgramRow => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
   return loadImage(programs.concat(added), (id) =>
     load(fetchBytes, guests.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`),
@@ -198,6 +180,8 @@ export class System {
   /** Workers that the queue asked for and that are starting. */
   private starting = 0
   private readonly starts = new WorkerStarts()
+  /** Those that somebody has to start again, because no other one can stand in for them: the first Worker, and that for lanes. */
+  private readonly lost = new Set<number>()
   /** Numbers of ended Workers that cannot be used again yet. */
   private readonly burying = new Set<number>()
   private readonly compiled: Compiled[] = []
@@ -244,7 +228,8 @@ export class System {
       this.kernel,
       this.files,
       options.supplier ?? {},
-      (ino, source, bytes) => this.call("fillPending", [ino, source, bytes]),
+      (ino, source, bytes) =>
+        this.call("fillPending", [ino, source, bytes], undefined, this.anyNumber),
     )
     this.locks = options.locks ?? navigator.locks
     this.lockNames.add(lifeLock(pageLock.name))
@@ -281,7 +266,7 @@ export class System {
       const bell = options.host?.lanes?.length
         ? { worker: LANES, words: new Int32Array(makeBell()) }
         : undefined
-      const { own, worker } = await openFiles(memory, at, options, pageLock, bell)
+      const { own, worker } = await openFiles(memory, at, image, options, pageLock, bell)
       const chosen = core ? { ...options, host: { ...options.host, core } } : options
       system = new System(memory, at, image, chosen, pageLock, own, worker, bell)
       await system.openWithDisk()
@@ -342,6 +327,12 @@ export class System {
     ).length
     this.kernel.room = this.starts.isPossible ? Math.max(0, this.limit - working) : 0
   }
+  /** The first Worker, or another one for programs while that one is away. */
+  private get anyNumber(): number {
+    if (this.remotes.get(HOME)?.works) return HOME
+    const others = Array.from(this.remotes.values())
+    return others.find(({ works, number }) => works && number !== LANES)?.number ?? HOME
+  }
   /** How many Workers for programs there are, or were a moment ago. */
   private get count(): number {
     return this.remotes.size + this.burying.size - (this.remotes.has(LANES) ? 1 : 0)
@@ -395,10 +386,13 @@ export class System {
     this.remotes.set(number, remote)
     this.lockNames.add(lockName)
     worker.onerror = (event) => {
-      const error = new WorkerFailure(`Worker ${number}: ${reasonOf(source, event)}`)
+      const error = new Error(`Worker ${number}: ${reasonOf(source, event)}`)
       // That changes nothing once it was ready.
       giveUp(error)
-      if (this.remotes.get(number) === remote) this.fail(error, number)
+      if (this.remotes.get(number) !== remote) return
+      this.fail(error, number)
+      // It goes on. What the start can't answer with, nobody else would hear.
+      if (remote.works) this.tellFailure(error)
     }
     worker.onmessage = ({ data }: MessageEvent<FromLaneWorker>) => {
       if ("ready" in data) settle(true)
@@ -433,9 +427,7 @@ export class System {
       else this.send(remote, { setup })
       isReady = await this.whenReady(remote, limit)
       if (isReady) {
-        remote.works = this.remotes.get(number) === remote
-        this.starts.succeeded()
-        this.sayRoom()
+        if (this.remotes.get(number) === remote) this.welcome(remote)
         return true
       }
       await excuse(pageLock, changes)
@@ -443,6 +435,12 @@ export class System {
     } finally {
       if (!isReady) this.drop(remote)
     }
+  }
+  private welcome(remote: Remote): void {
+    remote.works = true
+    this.starts.succeeded()
+    this.sayRoom()
+    void this.watchOver(remote)
   }
   /**
    * As `Remote.ready`. The browser may end a Worker without a word before it can speak, and it has no lock yet that would tell. One
@@ -480,6 +478,7 @@ export class System {
     this.forkTool.forget(remote.worker)
     if (this.remotes.get(remote.number) !== remote) return
     this.remotes.delete(remote.number)
+    this.fail(new Error(`Worker ${remote.number} could not be started`), remote.number)
     // Programs no longer wait for it.
     this.kernel.allow(remote.number, NO_BIRTH)
   }
@@ -541,13 +540,30 @@ export class System {
     // Not when something failed: then nobody knows what the Worker still does, and its number stays out of use.
     this.burying.delete(number)
     this.lockNames.delete(lockName)
-    this.starts.freed()
     this.sayRoom()
     this.startMissing()
     return burial
   }
+  /**
+   * The browser can end a Worker without telling anybody, as when memory is short. Its Web Lock is free then, and only then as long as
+   * the page hasn't ended it. Its programs end with it, whoever waits in the queue goes on, and another Worker takes its place.
+   */
+  private async watchOver(remote: Remote): Promise<void> {
+    const { number, lockName } = remote
+    try {
+      await whenReleased(this.locks, lockName, this.ended.signal)
+      if (this.isEnding || this.remotes.get(number) !== remote) return
+      if (number === HOME || number === LANES) this.lost.add(number)
+      const error = new Error(`Worker ${number} has ended by itself, and its programs with it`)
+      this.tellSetback(this.starts.lost(error))
+      // Whoever heard of it may have ended this system.
+      if (!this.isEnding) await this.kill(number)
+    } catch (error) {
+      if (!this.isEnding) this.tellFailure(error)
+    }
+  }
   private freeNumber(): number {
-    let number = 1
+    let number = HOME
     while (this.remotes.has(number) || this.burying.has(number)) number++
     return number
   }
@@ -566,30 +582,48 @@ export class System {
       await changeOrLook(words, G.Demand, now, LOOK_MS)
     }
   }
-  /** One for each process in the queue, or a spare one. All start at the same time. */
+  /** One for each process in the queue, or a spare one, and those that were lost. All start at the same time. */
   private startMissing(): void {
     if (!this.starts.isPossible || this.isEnding) return
+    if (this.lacks(LANES)) void this.startOrPause(LANES)
     const free = this.limit - this.count
-    const missing = Math.min(free, this.kernel.missingWorkers(this.starting))
+    const needed = Math.max(Number(this.lacks(HOME)), this.kernel.missingWorkers(this.starting))
+    const missing = Math.min(free, needed)
     for (let i = 0; i < missing; i++) void this.startOne()
+  }
+  /** Also when no program waits for it. */
+  private lacks(number: number): boolean {
+    return this.lost.has(number) && !this.remotes.has(number) && !this.burying.has(number)
   }
   private async startOne(): Promise<void> {
     const number = this.freeNumber()
     const asked = performance.now()
     this.starting++
     try {
-      await this.start(number)
-      this.added.push(performance.now() - asked)
-    } catch (error) {
-      if (this.isEnding) return
-      this.starts.failed(error)
-      this.sayRoom()
-      this.tellFailure(error)
+      if (await this.startOrPause(number)) this.added.push(performance.now() - asked)
     } finally {
       this.starting--
     }
     // It was ended before it could take anything, so somebody still needs one.
     if (!this.remotes.has(number)) this.startMissing()
+  }
+  /** False when it could not be started. Whoever needs it still does after the pause. */
+  private async startOrPause(number: number): Promise<boolean> {
+    const wasLost = this.lost.delete(number)
+    try {
+      await this.start(number)
+      return true
+    } catch (error) {
+      if (this.isEnding) return false
+      if (wasLost) this.lost.add(number)
+      if (error instanceof NeedsReload) this.tellFailure(error)
+      else this.tellSetback(this.starts.failed(error))
+      return false
+    }
+  }
+  private tellSetback(news: unknown): void {
+    this.sayRoom()
+    if (news !== undefined) this.tellFailure(news)
   }
   /** No program can be ended without the Worker that answers lanes. If it does not come back, its programs end with it, and a new one starts. */
   private lookAtLanes(): void {
@@ -599,12 +633,9 @@ export class System {
     if (pid === NONE || pid !== this.dying.pid) this.dying = { pid, looks: 0, at: now }
     if (pid === NONE || now - this.dying.at < LOOK_MS) return
     this.dying = { pid, looks: this.dying.looks + 1, at: now }
-    if (this.dying.looks >= DEAF_LOOKS) void this.replaceLanes()
-  }
-  private async replaceLanes(): Promise<void> {
-    await this.kill(LANES)
-    if (this.isEnding) return
-    await this.startNeeded(LANES).catch((error: unknown) => this.tellFailure(error))
+    if (this.dying.looks < DEAF_LOOKS) return
+    this.lost.add(LANES)
+    void this.kill(LANES)
   }
   /** Programs go on in the Workers that there are. */
   private tellFailure(error: unknown): void {
@@ -684,10 +715,12 @@ export class System {
     number = HOME,
   ): Promise<T> {
     if (this.stopped) return Promise.reject(new Error(GIVEN_UP))
+    const remote = this.remotes.get(number)
+    if (!remote) return Promise.reject(new Error(`there is no Worker ${number} now`))
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       this.waiting.set(id, { number, resolve, reject, onText })
-      this.send(this.remotes.get(number)!, { id, op, args })
+      this.send(remote, { id, op, args })
     })
   }
 
@@ -821,6 +854,7 @@ interface OpenFiles {
 async function openFiles(
   memory: SharedArrayBuffer,
   at: KernelLayout,
+  { entries }: ImageData,
   options: SystemOptions,
   pageLock: KeptLock,
   bell: BellOf | undefined,
@@ -841,38 +875,8 @@ async function openFiles(
     bell,
   }
   if (options.startDisk) return { worker: await options.startDisk(setup) }
-  let own: OwnDisk | undefined
-  while (!own)
-    own = await withSecond((limit) => startOwn(setup, options, pageLock, limit), options.startLimit)
+  const { patience = PATIENT } = options
+  const programs = oneInEach(entries.flatMap(({ paths }) => paths))
+  const own = await startOwnDisk({ ...setup, patience, programs }, pageLock, options)
   return { own, worker: own.worker }
-}
-/** Undefined when it has to be tried again, because this page had just lost its lock. */
-async function startOwn(
-  setup: DiskSetup,
-  options: SystemOptions,
-  pageLock: KeptLock,
-  startLimit: StartLimit,
-): Promise<OwnDisk | undefined> {
-  const { patience = PATIENT, tellStage = () => {}, signal, locks = navigator.locks } = options
-  const whenGone = (over: AbortSignal): Promise<void> =>
-    whenReleased(locks, lifeLock(setup.life), over)
-  const { onError = console.error } = options
-  const { changes } = pageLock
-  try {
-    return await OwnDisk.start(
-      { ...setup, patience },
-      {
-        source: sourcesOf(options.sources).disk,
-        tellStage,
-        onError,
-        signal,
-        startLimit,
-        whenGone,
-      },
-    )
-  } catch (error) {
-    if (error !== OTHER_LOCKS) throw error
-    await excuse(pageLock, changes)
-    return undefined
-  }
 }

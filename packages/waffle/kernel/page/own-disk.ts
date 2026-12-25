@@ -6,7 +6,14 @@ import { FileState, Head, isSaved } from "../core.ts"
 import { waitOnPage } from "../events/page-waits.ts"
 import { errorOf, SavesLost } from "./disk-errors.ts"
 import { reasonOf } from "../worker/script-error.ts"
-import type { DiskTrouble, FromDisk, GoAhead, OwnDiskSetup, TellStage } from "./disk-messages.ts"
+import type {
+  DiskTrouble,
+  EraseSetup,
+  FromDisk,
+  GoAhead,
+  OwnDiskSetup,
+  TellStage,
+} from "./disk-messages.ts"
 import { type StartLimit, within } from "./start-limit.ts"
 import { answerOr, type StuckVolume, stuckVolume } from "./stuck-volume.ts"
 
@@ -52,8 +59,8 @@ export class OwnDisk {
     worker.onerror = (event) =>
       this.opened.reject(new Error(`disk Worker: ${reasonOf(hooks.source, event)}`))
   }
-  /** Settled when the volume is mounted. Rejects with why it can't be, or with `OTHER_LOCKS`, once the Worker is ended. */
-  static async start(setup: OwnDiskSetup, hooks: DiskHooks): Promise<OwnDisk> {
+  /** Settled when the volume is mounted, or erased. Rejects with why it can't be, or with `OTHER_LOCKS`, once the Worker is ended. */
+  static async start(setup: OwnDiskSetup | EraseSetup, hooks: DiskHooks): Promise<OwnDisk> {
     const { signal } = hooks
     signal?.throwIfAborted()
     const disk = new OwnDisk(
@@ -95,6 +102,7 @@ export class OwnDisk {
     else if ("moved" in data) this.movedAt = performance.now()
     else if ("otherLocks" in data) this.opened.reject(OTHER_LOCKS)
     else if ("trouble" in data) this.fail(data.trouble)
+    else if ("erased" in data) this.opened.resolve()
     else this.open(data.lostSince)
   }
   private open(lostSince: number | undefined): void {
