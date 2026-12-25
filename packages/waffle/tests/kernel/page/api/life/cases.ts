@@ -30,6 +30,9 @@ const LOOP = ["-c", "while :; do :; done"]
 const FULL_HOUSE = 8
 /** Programs that wait for this file end once it is there. */
 const GO = "/tmp/go"
+/** Longer than any disk needs for a few pages. A page that waits so long was never told that they are saved. */
+const SAVED_MS = 20_000
+const WAITS = { workspaceOwnership: { onBusy: "wait" } } as const
 /** Shorter than a program waits for a Worker of its own. */
 const MORE_MS = 50
 
@@ -128,18 +131,40 @@ export const lifeCases: readonly PageCase[] = [
   },
   {
     name: "a page that is left saves what its programs have just written, and gives its volume away",
-    right: ["last words\n", {}],
+    right: ["saved", "last words\n", {}],
     async got(place) {
       await place.runtime.dispose()
       const said: unknown[] = []
       const other = await openBeside()
       const left = await leftBy(async () => {
-        const theirs = other.life.createRuntime(inVolume("life-left"))
+        const theirs = other.life.createPatientRuntime(inVolume("life-left"), SAVED_MS)
         await sh(theirs, "echo last words >/work/file")
+        const start = performance.now()
         other.close()
-        const options = { workspaceOwnership: { onBusy: "wait" } } as const
-        await withRuntime(inVolume("life-left", options), async (next) => {
+        said.push(performance.now() - start < SAVED_MS ? "saved" : "nobody let go of the file")
+        await withRuntime(inVolume("life-left", WAITS), async (next) => {
           said.push(await sh(next, "cat /work/file"))
+        })
+      })
+      return said.concat(left)
+    },
+  },
+  {
+    // A page that waited for its disk would never let this one go on.
+    name: "a page that is left while its disk hangs goes away, and the next one has all that was saved before",
+    right: ["saved\nnothing else\n", {}],
+    async got(place) {
+      await place.runtime.dispose()
+      const said: unknown[] = []
+      const other = await openBeside()
+      const left = await leftBy(async () => {
+        const workers = { disk: () => hangingDisk(other.Worker) }
+        const theirs = other.life.createRuntime(inVolume("life-cut", { workers }))
+        await sh(theirs, "echo saved >/work/first; sync")
+        await sh(theirs, `echo ${MARK} >/work/second`)
+        other.close()
+        await withRuntime(inVolume("life-cut", WAITS), async (next) => {
+          said.push(await sh(next, "cat /work/first; test -e /work/second || echo nothing else"))
         })
       })
       return said.concat(left)

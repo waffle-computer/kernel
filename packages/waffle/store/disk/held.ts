@@ -1,5 +1,5 @@
 import { PAGE } from "../../kernel/core.ts"
-import { APART } from "./root.ts"
+import { APART, isThereFrom } from "./flushes.ts"
 import { SEGMENT_BLOCKS, type Space } from "./space.ts"
 
 /**
@@ -21,7 +21,7 @@ export class Held {
   /** The next flush saves the commit that gave these up. */
   add(blocks: readonly number[]): void {
     if (blocks.length === 0) return
-    this.lists.push({ blocks, from: this.flushes + 1 + this.apart })
+    this.lists.push({ blocks, from: isThereFrom(this.flushes + 1, this.apart) })
     this.count += blocks.length
   }
 

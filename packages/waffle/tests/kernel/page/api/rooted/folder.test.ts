@@ -51,3 +51,27 @@ test("a product keeps a system in a folder", async () => {
   await system.close()
   expect(await errnoOf(system.stat("."))).toBe(Errno.EBADF)
 })
+test("a link gets no name with a slash at the end, and the error says what Linux says", async () => {
+  const filesystem = await start()
+  await filesystem.writeFile("/work/file", "x")
+  const root = await filesystem.root("/work")
+  await root.mkdir("dir")
+  await root.symlink("nowhere", "dangling")
+  await root.symlink("file", "to-file")
+  const calls = [
+    (path: string) => root.symlink("target", path),
+    (path: string) => root.link("file", path),
+    // A directory gets no second name, but that comes after the look at the name.
+    (path: string) => root.link("dir", path),
+  ]
+  for (const call of calls) {
+    for (const path of ["file/", "file//", "dir/", "dangling/", "to-file/"])
+      expect([path, await errnoOf(call(path))]).toEqual([path, Errno.EEXIST])
+    for (const path of ["new/", "none/new/"])
+      expect([path, await errnoOf(call(path))]).toEqual([path, Errno.ENOENT])
+    expect(await errnoOf(call("file/new/"))).toBe(Errno.ENOTDIR)
+  }
+  expect(await errnoOf(root.link("missing", "file/"))).toBe(Errno.ENOENT)
+  expect(await errnoOf(root.link("file/", "new"))).toBe(Errno.ENOTDIR)
+  expect(await names(root, ".")).toEqual(["dangling", "dir", "file", "to-file"])
+})

@@ -1,5 +1,16 @@
 import { BLOCK, type Calls, type ExecRequest, GONE } from "./calls.ts"
-import { entrance, follow, gate, meter, narrow, SLOW, wide, wrapped } from "./gate.ts"
+import {
+  type Broken,
+  entrance,
+  follow,
+  gate,
+  meter,
+  newBroken,
+  SLOW,
+  suspended,
+  wide,
+  wrapped,
+} from "./gate.ts"
 import { LEAVE } from "./trap.ts"
 
 /** What to do with a call that a handled signal interrupted, as docs/host-abi.md names them. */
@@ -27,10 +38,14 @@ export interface Seat<P> {
   /** What the call that is waiting has done so far. A new call finds the initial values. */
   progress: number
   deadline: number
+  /** The program has just left a signal that is due where it is. The call goes on as if there were none, and its time limit counts. */
+  isLeft: boolean
   /** What `exec` or `spawn` copied out of the program when it was first made. */
   request: ExecRequest | undefined
   /** What else calls note for themselves while they wait. */
   readonly notes: Note[]
+  /** Why its program is over, when one of its calls broke down. */
+  readonly broken: Broken
 }
 /** Whatever a call has noted for itself ends with that call, or the next one would take it for its own. */
 export interface Note {
@@ -38,6 +53,8 @@ export interface Note {
   putAside(): () => void
   /** A call that had to wait is over, whatever ended it. */
   forget(): void
+  /** After `forget`, when an exception of the program has left the call. Whoever made the call had no chance to tidy up. */
+  leave?(): void
 }
 export const NO_DEADLINE = -1
 export const newSeat = <P>(proc: P): Seat<P> => ({
@@ -45,9 +62,17 @@ export const newSeat = <P>(proc: P): Seat<P> => ({
   dispatch: undefined,
   progress: 0,
   deadline: NO_DEADLINE,
+  isLeft: false,
   request: undefined,
   notes: [],
+  broken: newBroken(),
 })
+/** Why the program of this seat came back with `error`. That is a mere trap when a call broke down, see `gate.ts`. */
+export function causeOf<P>({ broken }: Seat<P>, error: unknown): unknown {
+  const cause: unknown = broken.value
+  broken.value = undefined
+  return cause ?? error
+}
 /** In place of a call's first answer: it has not been made, and handlers run before it. */
 const NOT_MADE = -0x10003
 /**
@@ -62,6 +87,7 @@ export const ENDLESS = 0x7fffffff
 export function clearSeat<P>(seat: Seat<P>): void {
   seat.progress = 0
   seat.deadline = NO_DEADLINE
+  seat.isLeft = false
   seat.request = undefined
 }
 /** The one end of all calls that had to wait. Of a program that has left, nothing is used again. */
@@ -70,28 +96,14 @@ function endCall<P>(seat: Seat<P>): void {
   for (const note of seat.notes) note.forget()
 }
 /**
- * An exception ends a call too, such as the one of a full stack. A program can catch it and go on, and its next call must not
- * find what this one had noted. Nothing catches `LEAVE`.
+ * An exception that leaves a signal handler, such as that of `siglongjmp`, ends the call that ran the handler. The program can
+ * catch it and go on, and its next call must not find what this one had noted. Nothing catches `LEAVE`.
  */
 function endThrown<P>(seat: Seat<P>, error: unknown): never {
-  if (error !== LEAVE) endCall(seat)
+  if (error === LEAVE) throw error
+  endCall(seat)
+  for (const note of seat.notes) note.leave?.()
   throw error
-}
-/** Makes the first try of a call. */
-function begin<P>(
-  seat: Seat<P>,
-  call: SystemCall,
-  a: number,
-  b: number,
-  c: number,
-  d: number,
-  e: number,
-): number {
-  try {
-    return call(a, b, c, d, e)
-  } catch (error) {
-    return endThrown(seat, error)
-  }
 }
 /** A call that seldom waits ends in its wait. */
 function endSeldom<P>(seat: Seat<P>, { interrupted }: SeldomWaits): number {
@@ -136,7 +148,7 @@ export function blockingImport<P>(
   spec: BlockingImport,
 ): WebAssembly.ImportValue {
   const call = placement.blocking(seat, spec)
-  return spec.wide ? wide(spec.wide.signature, spec.wide.keep, call, spec.arity) : call
+  return spec.wide ? wide(spec.wide.signature, spec.wide.keep, call, spec.arity, seat.broken) : call
 }
 /** What becomes of a call that seldom waits when a handler has run meanwhile. */
 export interface SeldomWaits {
@@ -341,8 +353,6 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
   ): Promise<number> {
     try {
       let result = first === NOT_MADE ? await afterHandlers(seat, spec, a, b, c, d, e) : first
-      /** The program has left a signal that is due, and the call waits all the same. */
-      let isLeft = false
       while (result === BLOCK) {
         // The signal that ended it may have come before the call could note that it waits.
         if (calls.gone(seat.proc)) throw LEAVE
@@ -350,11 +360,11 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
           result = spec.interrupted(a, b, c, d, e)
           break
         }
-        if (isLeft || !calls.deliverable(seat.proc)) await wait(seat.proc)
+        if (seat.isLeft || !calls.deliverable(seat.proc)) await wait(seat.proc)
         if (calls.gone(seat.proc)) throw LEAVE
         const isUp = calls.deliverable(seat.proc)
         const ran = isUp ? await handlers(seat) : 0
-        isLeft = isUp && !(ran & RAN) && calls.deliverable(seat.proc)
+        seat.isLeft = isUp && !(ran & RAN) && calls.deliverable(seat.proc)
         // Made again before that wait, because what it waits for may have come meanwhile.
         result = repeats(spec.restart, ran)
           ? spec.call(a, b, c, d, e)
@@ -386,7 +396,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     e: number,
   ): number | Promise<number> {
     if (spec.holdsBack?.(a, b, c, d, e)) return finish(seat, spec, NOT_MADE, a, b, c, d, e)
-    const result = begin(seat, spec.call, a, b, c, d, e)
+    const result = spec.call(a, b, c, d, e)
     if (result === GONE) throw LEAVE
     if (result !== BLOCK && !isDue(calls, seat, spec, a)) return result
     return finish(seat, spec, result, a, b, c, d, e)
@@ -428,7 +438,7 @@ function newWaiter(): Waiter {
   const handOver = (work: Work): void => {
     handed = work
   }
-  return { wait: wrapped("", suspending), handOver }
+  return { wait: suspended(suspending), handOver }
 }
 
 /**
@@ -458,7 +468,7 @@ export function jspiPlacement<P>(
       waiter.handOver(() => leave(seat, waits, result))
       return SLOW
     }
-    return follow("i", first, waiter.wait)
+    return follow("i", first, waiter.wait, seat.broken)
   }
   function leave(seat: Seat<P>, waits: SeldomWaits | undefined, result: number): Promise<number> {
     if (waits && result === BLOCK) return again(seat, waits)
@@ -476,13 +486,15 @@ export function jspiPlacement<P>(
       if (turn === GONE) throw LEAVE
       return turn
     }
-    return meter(signature, call, isOver, restOf(seat, waits), budget)
+    return meter(signature, call, isOver, restOf(seat, waits), budget, seat.broken)
   }
   const charge = (units: number): void => void (budget.value -= units)
   const isMetered = meteredCalls > 0
   return {
     plain: (seat, call, signature, waits) =>
-      isMetered || waits ? metered(seat, call, signature, waits) : narrow(signature, call),
+      isMetered || waits
+        ? metered(seat, call, signature, waits)
+        : wrapped(signature, call, seat.broken),
     charge: isMetered ? charge : () => {},
     budget,
     pause: (seat) =>
@@ -503,6 +515,7 @@ export function jspiPlacement<P>(
           quick,
           (a, b, c, d, e) => waiter.handOver(() => whole(seat, spec, a, b, c, d, e)),
           waiter.wait,
+          seat.broken,
         )
       // Nothing else runs in this Worker before what is left of the call takes it.
       let first = 0
@@ -511,7 +524,7 @@ export function jspiPlacement<P>(
           first = NOT_MADE
           return SLOW
         }
-        const result = begin(seat, call, a, b, c, d, e)
+        const result = call(a, b, c, d, e)
         if (result === GONE) throw LEAVE
         if (result !== BLOCK && !isDue(calls, seat, spec, a) && !calls.spent(seat.proc))
           return result
@@ -522,7 +535,7 @@ export function jspiPlacement<P>(
         const result = first
         waiter.handOver(() => finish(seat, spec, result, a, b, c, d, e))
       }
-      return gate(signature, once, keep, waiter.wait, spec.isVoid)
+      return gate(signature, once, keep, waiter.wait, seat.broken, spec.isVoid)
     },
   }
 }
@@ -585,7 +598,6 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
   ): number {
     try {
       let result = first === NOT_MADE ? afterHandlers(seat, spec, a, b, c, d, e) : first
-      let isLeft = false
       while (result === BLOCK) {
         // As above.
         if (calls.gone(seat.proc)) throw LEAVE
@@ -593,11 +605,11 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
           result = spec.interrupted(a, b, c, d, e)
           break
         }
-        if (isLeft || !calls.deliverable(seat.proc)) park(seat.proc)
+        if (seat.isLeft || !calls.deliverable(seat.proc)) park(seat.proc)
         if (calls.gone(seat.proc)) throw LEAVE
         const isUp = calls.deliverable(seat.proc)
         const ran = isUp ? handlers(seat) : 0
-        isLeft = isUp && !(ran & RAN) && calls.deliverable(seat.proc)
+        seat.isLeft = isUp && !(ran & RAN) && calls.deliverable(seat.proc)
         result = repeats(spec.restart, ran)
           ? spec.call(a, b, c, d, e)
           : spec.interrupted(a, b, c, d, e)
@@ -626,35 +638,40 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)
   return {
     plain(seat, call, signature, waits) {
-      if (!waits) return narrow(signature, call)
+      if (!waits) return wrapped(signature, call, seat.broken)
       const rest = (result: number): number => {
         if (result === BLOCK) return again(seat, waits)
         budget.value = ENDLESS
         return result
       }
-      return meter(signature, call, () => 0, rest, budget)
+      return meter(signature, call, () => 0, rest, budget, seat.broken)
     },
     charge() {},
     budget,
     pause: (seat) =>
-      wrapped("i", (() => {
-        const turn = calls.tick(seat.proc)
-        if (turn === GONE) throw LEAVE
-        if (turn === BLOCK) park(seat.proc)
-        return 0
-      }) as WebAssembly.ImportValue),
+      wrapped(
+        "i",
+        (() => {
+          const turn = calls.tick(seat.proc)
+          if (turn === GONE) throw LEAVE
+          if (turn === BLOCK) park(seat.proc)
+          return 0
+        }) as WebAssembly.ImportValue,
+        seat.broken,
+      ),
     blocking(seat, spec) {
       const { call, quick, holdsBack } = spec
-      return narrow(signatureOf(spec), (a: number, b: number, c: number, d: number, e: number) => {
+      const whole: SystemCall = (a, b, c, d, e) => {
         const first = quick ? quick(a, b, c, d, e) : SLOW
         if (first !== SLOW) return first
         if (holdsBack?.(a, b, c, d, e)) return finish(seat, spec, NOT_MADE, a, b, c, d, e)
-        const result = begin(seat, call, a, b, c, d, e)
+        const result = call(a, b, c, d, e)
         if (result === GONE) throw LEAVE
         if (result !== BLOCK) rest(seat.proc)
         if (result !== BLOCK && !isDue(calls, seat, spec, a)) return result
         return finish(seat, spec, result, a, b, c, d, e)
-      })
+      }
+      return wrapped(signatureOf(spec), whole as WebAssembly.ImportValue, seat.broken, spec.isVoid)
     },
   }
 }
