@@ -22,7 +22,7 @@ Waffle exposes browser-side capabilities to WebAssembly guests without requiring
 and `runtime_net` lists with the imports that the kernel answers. The graphics, audio and media imports below
 are documented separately from those four checked sets.
 
-- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `spawn`, `exec`, `fork_reserve`, `fork_resume`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `waitid`, `kill`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `prlimit`, `itimer_get`, `itimer_set`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `__waffle_fatal`, `__waffle_wait32`, `__waffle_wait64`, `exec_access`, `job_of`, `pipe`, `wait_job`, `kill_job`, `poll`, `interrupted`, `inherited_fd`
+- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `spawn`, `exec`, `fork_reserve`, `fork_resume`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `waitid`, `kill`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `prlimit`, `itimer_get`, `itimer_set`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `pidfd_open`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `__waffle_fatal`, `__waffle_wait32`, `__waffle_wait64`, `exec_access`, `job_of`, `pipe`, `wait_job`, `kill_job`, `poll`, `interrupted`, `inherited_fd`
 - `runtime_fs`: `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `path_statfs`, `fd_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `fd_get_seals`, `fd_add_seals`, `sync`, `fd_flock`, `fd_lock`, `inotify_add_watch`, `inotify_init1`, `inotify_rm_watch`
 - `runtime_shm`: none yet
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
@@ -2521,6 +2521,12 @@ stop cancel every active timer handle.
   signals (main thread only; secondary threads observe neither readiness nor records). A
   `sigqueue` record carries `ssi_code = SI_QUEUE`, the sender in `ssi_pid` and `ssi_uid`, and the
   value in `ssi_int` and, zero-extended, `ssi_ptr`.
+- `runtime_proc.pidfd_open(pid: i32, flags: i32) -> i32`: creates a descriptor for the process `pid`,
+  which stands for that process also when its number is given to a later one. `poll` and `epoll`
+  tell `POLLIN` once the process has ended, and also `POLLHUP` once its status has been collected or
+  nobody can collect it any more. `read` and `write` fail with `-EINVAL`. The descriptor always
+  closes on `exec`, and the only flag is `2` `NONBLOCK`. `-EINVAL` for a `pid` below 1 or another
+  flag, `-ESRCH` when there is no such process, `-ENFILE` when 64 such descriptors are open.
 - `runtime_proc.epoll_create1(flags: i32) -> i32`: creates an `epoll` kernel descriptor with
   canonical wire flags (`1` `EPOLL_CLOEXEC`). Rejects unknown flags with `-EINVAL`. Direct `read`
   and `write` fail with `-EINVAL`; `poll` observes non-consuming readiness of the interest list.
@@ -2532,6 +2538,11 @@ stop cancel every active timer handle.
   before per-instance (`4,096`) and total (`16,384`) `ENOSPC` watch caps, `ENOENT`, and `ELOOP` on
   cycles or nesting deeper than 4 edges (5 instances). Requires `RIGHT_POLL_FD_READWRITE` on `fd`
   for `ADD`/`MOD` (`DEL` requires only descriptor hold).
+  In the new kernel all programs together have room for 2,048 watches. `connect` returns `ENOBUFS`
+  and changes nothing when more than 256 of them are for the socket that connects.
+  An `epoll` can itself be watched at most 32 times, by whichever other instances, and `ADD` returns
+  `EINVAL` for the next one. This doesn't limit how many files an `epoll` watches. Linux has limits
+  for `epoll` in `epoll` too.
 - `runtime_proc.epoll_pwait(epfd: i32, events_ptr: u32, maxevents: i32, timeout_ns: i64, sigmask_ptr: u32, out_count_ptr: u32) -> i32`:
   waits for up to `maxevents` ready events (single-payload reply, 16 bytes per event), writing the
   delivered count to `*out_count_ptr` and returning `0`, `-errno`, or `1` on pending fork landing.
@@ -4150,6 +4161,35 @@ and then the new one, both as type 2. A file watch follows its node wherever it 
 renames and unlinks, with a null name. An event identical to the newest unread one merges into it.
 More than 128 unread events on one watch become a single overflow record, which ends that watch.
 A registration that races its process's exit fails and leaves no subscription behind.
+
+## Watching files with `inotify`
+
+Three calls of `runtime_fs` make and change a descriptor that tells what happens to files, as `inotify(7)` describes it. Each
+answers a number from 0 on, or `-errno`.
+
+- `runtime_fs.inotify_init1(flags: i32) -> i32`: creates the descriptor. The flags are `1` (`IN_CLOEXEC`) and `2`
+  (`IN_NONBLOCK`), and any other one fails with `-EINVAL`. `-EMFILE` when the process has no descriptor left, or when 256 of
+  these are open in the whole system.
+- `runtime_fs.inotify_add_watch(fd: i32, path_ptr: u32, path_len: u32, mask: i32) -> i32`: watches the file that the path leads
+  to from the current directory, or gives the watch that `fd` has on it the new mask. Answers the number of the watch. The bits
+  are those of Linux. A mask may name no event at all, such as `IN_ONLYDIR` alone. `0` and unknown bits fail with `-EINVAL`, also
+  when `fd` is not open. `0x08000000` is an addition (`IN_RECURSIVE`): the watch is for all that is below the directory too, and
+  its events have the path from there in place of a name. Further errors are `-EBADF`, `-EINVAL` for a descriptor of another kind
+  and for `IN_MASK_ADD` with `IN_MASK_CREATE`, `-EEXIST` for `IN_MASK_CREATE` when there is a watch, `-ENOTDIR` for `IN_ONLYDIR`
+  when it is no directory, `-EACCES` without permission to read the file, `-ENOSPC` when there is no room for another watch, and
+  those of a path.
+- `runtime_fs.inotify_rm_watch(fd: i32, number: i32) -> i32`: ends a watch, which is told as `IN_IGNORED`. `-EINVAL` when `fd`
+  has no such watch.
+
+`fd_read` gives whole records of `struct inotify_event`: the number of the watch, the event, the number that joins both halves
+of a move and the length of the name, four bytes each, and then the name with zeros up to a multiple of 16. It fails with
+`EINVAL` when the first record does not fit, so also for one empty buffer. Without a record it waits, or fails with `EAGAIN`.
+An event that is the same as the newest unread one is told once. A reader with 512 KiB of unread records loses what comes
+after them, and gets `IN_Q_OVERFLOW` for the watch `-1` at the end.
+
+A file that has lost its last name and is still open goes on telling the directory where it was, under that name, unless the
+watch has `IN_EXCL_UNLINK`. The kernel knows the last 237 such names, and only those of files that were removed while somebody
+watched. A watch that begins later hears nothing of them, unlike on Linux.
 
 ## Positioned reads and writes
 

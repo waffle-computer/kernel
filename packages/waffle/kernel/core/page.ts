@@ -79,6 +79,21 @@ export interface PageCalls {
       mode: number,
       out: number,
     ): number
+    inotify_init1(flags: number): number
+    inotify_add_watch(fd: number, path: number, pathBytes: number, mask: number): number
+    inotify_rm_watch(fd: number, number: number): number
+  }
+  readonly runtime_proc: {
+    epoll_create1(flags: number): number
+    epoll_ctl(epoll: number, how: number, fd: number, event: number): number
+    epoll_pwait(
+      epoll: number,
+      events: number,
+      most: number,
+      timeout: bigint,
+      mask: number,
+      count: number,
+    ): number
   }
   readonly runtime_net: {
     socket(domain: number, type: number, protocol: number, out: number): number
@@ -108,6 +123,7 @@ export interface PageCalls {
     ): number
   }
   readonly wasi_snapshot_preview1: {
+    poll_oneoff(asked: number, told: number, count: number, out: number): number
     fd_close(fd: number): number
     fd_read(fd: number, pieces: number, count: number, out: number): number
     fd_write(fd: number, pieces: number, count: number, out: number): number
@@ -150,6 +166,8 @@ export interface PageCalls {
     ): number
   }
 }
+/** A call of the page. Those that no program has are methods of `core`, and `slot` is the number of the page's process. */
+export type PageCall = (calls: PageCalls, core: RustCore, slot: number) => number
 /**
  * Calls of the module about the bytes of a file. The part beside a program copies these between its memory and the stage, or into
  * the pages of a long write. The page has them in an array, so it does that itself, and they move once less. The upper half of an
@@ -333,8 +351,6 @@ export class PageCore {
       let_go: never,
       go_on_from() {},
       handles: never,
-      // Its calls never wait.
-      counts_from: never,
       // `enter` gives each call more than it can use up.
       pause: never,
       progress: ((bytes: number) => void (this.moved = bytes)) as WebAssembly.ImportValue,
@@ -346,11 +362,7 @@ export class PageCore {
    * would have to wait, and `undefined` when TypeScript has to make it. It throws `LockTaken` when somebody else has the lock. The
    * call has done nothing then. So it belongs into `Files.patient` or `SharedLock.again`.
    */
-  make(
-    slot: number,
-    call: (calls: PageCalls) => number,
-    beside: Beside = AS_ITSELF,
-  ): number | undefined {
+  make(slot: number, call: PageCall, beside: Beside = AS_ITSELF): number | undefined {
     const process = this.prepared(slot, beside)
     return process === undefined ? undefined : this.run(this.instance!, process, call)
   }
@@ -426,17 +438,13 @@ export class PageCore {
     if (this.kernel.mutex.held()) return undefined
     return this.instance ?? this.start()
   }
-  private run(
-    instance: Instance,
-    slot: number,
-    call: (calls: PageCalls) => number,
-  ): number | undefined {
+  private run(instance: Instance, slot: number, call: PageCall): number | undefined {
     const { core, calls } = instance
     this.slot = slot
     this.moved = 0
     instance.enter(slot)
     try {
-      const result = call(calls)
+      const result = call(calls, core, slot)
       return result === Answer.NOT_HERE ? this.elsewhere() : result
     } catch (error) {
       // The part beside a program lets no exception out, but notes it and traps.

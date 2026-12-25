@@ -1,9 +1,11 @@
 //! `lseek`: where the next `read` or `write` of an open file begins.
-use crate::attributes::inode_behind;
+use crate::attributes::node_behind;
 use crate::calls::{Behind, Caller, begin};
 use crate::pages::LARGEST;
+use crate::proc;
 use abi::layout::{Errno, FileKind, Whence};
 use abi::{LongAnswer, Numbered, Refusal};
+use ground::ids::Node;
 use ground::lock::{self, Outside};
 use ground::tables::files::File;
 use ground::tables::store::Handle;
@@ -46,24 +48,19 @@ fn next_position(
     offset: i64,
     whence: i32,
 ) -> Result<Option<(&'static Handle, f64)>, Refusal> {
-    match Behind::of(file.kind().get()) {
-        Behind::Store if file.kind().is(FileKind::Device) => return Ok(None),
-        Behind::Store => {}
-        Behind::Pipe(_) | Behind::Fifo | Behind::Terminal | Behind::Tty | Behind::Master => {
-            return Err(Errno::ESPIPE.into());
-        }
-        Behind::Event
-        | Behind::Timer
-        | Behind::Signals
-        | Behind::Epoll
-        | Behind::Socket
-        | Behind::Elsewhere => return Err(Refusal::NotHere),
+    Behind::of(file.kind().get()).stored_or(Errno::ESPIPE)?;
+    if file.kind().is(FileKind::Device) {
+        return Ok(None);
     }
     let handle = file.handle().get().ok_or(Refusal::NotHere)?.row();
     let from = match Whence::from_number(whence) {
         Some(Whence::Set) => 0.0,
         Some(Whence::Cur) => handle.position().get(),
-        Some(Whence::End) => inode_behind(file)?.row().size().get(),
+        Some(Whence::End) => match node_behind(file)? {
+            Node::Stored(inode) => inode.row().size().get(),
+            Node::Computed(file) if proc::has_end(file) => 0.0,
+            Node::Computed(_) => return Err(Errno::EINVAL.into()),
+        },
         None => return Err(Errno::EINVAL.into()),
     };
     let to = from + offset as f64;

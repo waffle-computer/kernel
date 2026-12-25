@@ -1,5 +1,7 @@
 /** The kernel's core for tests: all that `kernel/core.ts` has, and what only tests need. */
 export * from "../../kernel/core.ts"
+export { RustCore } from "../../kernel/core/core.ts"
+export { PageInRust } from "../../kernel/core/page-in-rust.ts"
 export { makeFast } from "../../kernel/core-ts/combined/core/fast.ts"
 export { ringAlarm } from "../../kernel/core-ts/combined/kernel/alarms.ts"
 export { LibcOpen } from "../../kernel/core-ts/combined/calls.ts"

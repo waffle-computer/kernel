@@ -5,9 +5,9 @@ import { FileType } from "../../../kernel/core-ts/files/src/store.ts"
 import { FILE_PATH_ONLY } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { F, FOLLOW, P, STAT_BYTES } from "../core.ts"
 import { AT_CWD, LONG } from "../world.ts"
+import type { Dice } from "./dice.ts"
 import {
   BUFFER,
-  type Dice,
   FILE_WRITE,
   GUEST_PAGES,
   type Habits,

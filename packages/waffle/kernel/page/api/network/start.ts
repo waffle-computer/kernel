@@ -16,8 +16,8 @@ export interface RunningNetwork {
 }
 
 export async function startNetwork(
-  { core, kernel, files, store, notices }: Started,
-  { directories, ending }: Page,
+  { core, kernel, files, notices }: Started,
+  { directories, ending, later }: Page,
 ): Promise<RunningNetwork> {
   // At the end it waits for the kernel's lock no longer than the files do.
   const patience = (): (() => boolean) => {
@@ -35,7 +35,7 @@ export async function startNetwork(
       ending.mustGoOn()
       return local.listen(bind)
     },
-    lookup: lookupIn(store.contents, ending),
+    lookup: lookupIn(later, ending),
     getListenerSnapshot: () => servers.look(),
     subscribeListeners: (callback) => {
       ending.mustGoOn()
