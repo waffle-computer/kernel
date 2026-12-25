@@ -1,8 +1,11 @@
-/** Which parts of suites a command runs. */
+/**
+ * Which parts of suites a command of the kernel's tests runs. It isn't beside `command.ts`, because that imports all suites, and
+ * tests below `tests/` must not reach their code for pages. `ci-paths.test.ts` imports this file, so CI runs it.
+ */
 import { expect, test } from "bun:test"
-import { type Job, readCommand } from "./command.ts"
-import { Engine, Kernel } from "./names.ts"
-import { SECONDS_IN_CI, loadOf } from "./suite-seconds.ts"
+import { type Job, readCommand } from "../tests/kernel/runner/command.ts"
+import { Engine, Kernel } from "../tests/kernel/runner/names.ts"
+import { SECONDS_IN_CI, loadOf } from "../tests/kernel/runner/suite-seconds.ts"
 
 const jobsOf = (...args: readonly string[]): readonly Job[] => readCommand(args).jobs
 const nameOf = ({ suite, engine, kernel, part }: Job): string =>
