@@ -1,10 +1,11 @@
 /** Starts the system with its Workers for a runtime. Only the page's first need of it loads this file. */
-import type { RuntimeOptions } from "../../../runtime.ts"
 import { OPFS_VFS, type OwnerLoss, OwnerLossReason, VfsError } from "../../../vfs/runtime-error.ts"
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { addedTo } from "../../core-install.ts"
+import { kernelLayout, MEMORY_SHARE, PAGE } from "../../core.ts"
 import { SystemImage } from "../../late/system-image.ts"
-import type { Life, Machine } from "../api/page.ts"
+import type { LifePlan } from "../api/life/options.ts"
+import type { Life, Machine, StartMachine } from "../api/page.ts"
 import type { Patience } from "../disk-messages.ts"
 import { NeedsReload } from "../needs-reload.ts"
 import { System, type SystemOptions } from "../system.ts"
@@ -13,15 +14,22 @@ import { furnish } from "./furnish.ts"
 import type { Supplies } from "./supplies.ts"
 import { Zones } from "./zones.ts"
 
-export async function startMachine(
-  { workers }: RuntimeOptions,
+/** What a system finds where it runs. A page's server has all that is not given. */
+type Surroundings = Pick<SystemOptions, "sources" | "locks" | "firstPrograms" | "forkTool">
+
+export const startMachine: StartMachine = ({ workers }, ...rest) =>
+  startSystem({ sources: workers }, ...rest)
+
+/** The same wherever the runtime is. */
+export async function startSystem(
+  around: Surroundings,
   onError: (error: unknown) => void,
   life: Life,
   supplies: Supplies,
 ): Promise<Machine> {
   const zones = new Zones(life.plan.timezone, supplies)
   const supplier = { name: zones.name, contents: supplies.contents }
-  const system = await boot({ supplier, sources: workers }, onError, life)
+  const system = await boot({ ...around, supplier }, onError, life)
   const { kernel, files } = system
   const { plan, signal } = life
   try {
@@ -41,7 +49,7 @@ export async function startMachine(
   }
 }
 async function boot(
-  given: Pick<SystemOptions, "sources" | "supplier">,
+  given: Surroundings & Pick<SystemOptions, "supplier">,
   onError: (error: unknown) => void,
   { plan, ownership, tellStage, memory, signal, lastCalls }: Life,
 ): Promise<System> {
@@ -49,6 +57,7 @@ async function boot(
     return await System.boot({
       ...given,
       volume: plan.volume,
+      ...placesOf(plan),
       patience: patienceIn(plan),
       saveLimitMs: plan.shutdownTimeoutMs,
       lastCalls,
@@ -65,6 +74,18 @@ async function boot(
     if (loss) ownership.lose(loss)
     throw error
   }
+}
+/**
+ * What a disk Worker keeps of the files in memory, so that they get as much as the budget says. Beside a saved volume, a part
+ * of the cache is for them in any case.
+ */
+function placesOf({
+  volume,
+  mounts: { budgetBytes },
+}: LifePlan): Pick<SystemOptions, "memoryPlaces"> {
+  if (budgetBytes === undefined) return {}
+  const cached = volume === undefined ? 0 : Math.floor(kernelLayout().pages * MEMORY_SHARE)
+  return { memoryPlaces: Math.max(0, Math.floor(budgetBytes / PAGE) - cached) }
 }
 /** The disk Worker gets a copy of it, and the plan's signal can't be copied. */
 const patienceIn = ({ onBusy, reloadGraceMs, handoffTimeoutMs }: Patience): Patience => ({
