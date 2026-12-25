@@ -397,6 +397,15 @@ export const fixedMutants: readonly FixedMutant[] = [
     foundIn: FixedSearch.YOUNG_FIRST_RECORD,
   },
   {
+    // The first tab ended before its first flush, and the first flush of the next one can be the first that has the only record.
+    name: "only-record-counts-as-old-one-flush-early",
+    file: ROOT,
+    find: " ? isRecordThereFrom(1) : isThereFrom(1)\n",
+    replace: " ? isRecordThereFrom(1) : isRecordThereFrom(1)\n",
+    caughtBy: FixedCheck.SAVED,
+    foundIn: FixedSearch.YOUNG_FIRST_RECORD,
+  },
+  {
     // The checksum fits, because it is made of what is written.
     name: "last-page-of-a-run-is-the-one-before",
     file: DISK,
