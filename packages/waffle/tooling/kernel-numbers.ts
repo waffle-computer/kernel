@@ -96,7 +96,7 @@ import {
   NAME_UNIT,
   ROWS_TAG,
 } from "../kernel/core-ts/terminals/kernel/watches.ts"
-import { HANGUP, RDHUP_MARK, REVENTS_MARK, REVENTS_SHIFT, Sub } from "../kernel/abi/imports.ts"
+import { HANGUP, RDHUP_MARK, REVENTS_MARK, REVENTS_SHIFT, Sub } from "../kernel/abi/poll-wire.ts"
 import * as socketWire from "../kernel/abi/socket-wire.ts"
 import * as wire from "../kernel/abi/wire.ts"
 import { LANES } from "../kernel/lane/runners.ts"

@@ -1,7 +1,7 @@
 //! Who hears of changes to files: descriptors of `inotify`, and the page. What one has not read yet is in blocks, which it has
 //! only as long as there is something in them. The rows of the watches are in blocks too.
 use crate::abi::layout::{InotifyState, feature, file_watch, inotify, told, watch_bit, watching};
-use crate::abi::stored_as;
+use crate::abi::{Small, stored_as};
 use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{BlockId, FileWatchId, InodeId, InotifyId};
@@ -31,6 +31,13 @@ row! {
         /// Counts up when there is something for the page.
         page_wake: Word<i32> = PAGE_WAKE;
         wait: WaitList = WAIT;
+    }
+}
+/// The page finds the word there that it sleeps on.
+impl Small for InotifyId {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self.index()
     }
 }
 impl Inotify {

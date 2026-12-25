@@ -7,7 +7,7 @@ import { BLOCK, type Calls, GONE } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
 import { Jspi, jspiPlacement, Restart } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
-import { Sub } from "../../../kernel/abi/imports.ts"
+import { Sub } from "../../../kernel/abi/poll-wire.ts"
 import {
   Clock,
   FdFlag,

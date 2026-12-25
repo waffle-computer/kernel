@@ -3,7 +3,7 @@
 //! loses events, and hears of that after all that came before.
 //!
 //! This file knows who watches what. What is told of a change is in `telling`, and how it is kept until somebody reads it in
-//! `records`. The page watches files with the same rows, and does so in TypeScript.
+//! `records`. The page watches files with the same calls and rows, but news wake it in another way.
 mod calls;
 mod last_names;
 mod opened;

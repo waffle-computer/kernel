@@ -1,9 +1,10 @@
-//! `inotify_add_watch` and `inotify_rm_watch`. A descriptor for them is made in `objects`, as every other one.
+//! `inotify_add_watch`, `inotify_rm_watch`, and what turns a descriptor for them into one of the page. It is made in `objects`, as
+//! every other one.
 use super::{add, remove};
 use crate::calls::{AT_CWD, Caller, Given, begin};
 use crate::files::find;
 use crate::stat::Head64;
-use abi::layout::{Errno, FileKind, watch_bit};
+use abi::layout::{Errno, FileKind, InotifyState, watch_bit};
 use abi::{Answer, Refusal};
 use core::arch::wasm32::v128;
 use ground::ids::InotifyId;
@@ -57,6 +58,18 @@ pub extern "C" fn stop_watching_file(caller: u32, fd: i32, number: i32) -> Answe
     lock::with(&mut outside, me.worker, |locked| {
         let inotify = inotify_of(me, fd, watch_bit::CHANGES)?;
         Ok::<_, Refusal>(remove(locked, inotify, number)?)
+    })
+    .into()
+}
+/// News for this descriptor wake the page from now on. It sleeps on a word of the watcher, and on no list. Answers which watcher
+/// that is.
+#[unsafe(no_mangle)]
+pub extern "C" fn watch_for_page(caller: u32, fd: i32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let inotify = inotify_of(me, fd, watch_bit::CHANGES)?;
+        locked.set(inotify.row().state(), InotifyState::Page);
+        Ok::<_, Refusal>(inotify)
     })
     .into()
 }

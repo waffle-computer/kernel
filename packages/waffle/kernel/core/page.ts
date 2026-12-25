@@ -40,8 +40,29 @@ export interface PageCalls {
       out: number,
       outBytes: number,
     ): number
+    inotify_init1(flags: number): number
+    inotify_add_watch(fd: number, path: number, pathBytes: number, mask: number): number
+    inotify_rm_watch(fd: number, number: number): number
+  }
+  readonly runtime_proc: {
+    epoll_create1(flags: number): number
+    epoll_ctl(epoll: number, how: number, fd: number, event: number): number
+    epoll_pwait(
+      epoll: number,
+      events: number,
+      most: number,
+      timeout: bigint,
+      mask: number,
+      count: number,
+    ): number
+  }
+  readonly wasi_snapshot_preview1: {
+    poll_oneoff(asked: number, told: number, count: number, out: number): number
+    fd_read(fd: number, pieces: number, count: number, out: number): number
   }
 }
+/** A call of the page. Those that no program has are methods of `core`, and `slot` is the number of the page's process. */
+export type PageCall = (calls: PageCalls, core: RustCore, slot: number) => number
 /** What is behind a call that is not in Rust, or not for this case. */
 const notHere = (() => Answer.NOT_HERE) as WebAssembly.ImportValue
 /** The call would have to wait. */
@@ -165,23 +186,19 @@ export class PageCore {
    * would have to wait, and `undefined` when TypeScript has to make it. It throws `LockTaken` when somebody else has the lock. The
    * call has done nothing then. So it belongs into `Files.patient` or `SharedLock.again`.
    */
-  make(slot: number, call: (calls: PageCalls) => number): number | undefined {
+  make(slot: number, call: PageCall): number | undefined {
     if (this.kernel.mutex.held()) return undefined
     const instance = this.instance ?? this.start()
     if (!instance) return undefined
     const process = slot === PAGE_ITSELF ? this.ownProcess() : slot
     return process === undefined ? undefined : this.run(instance, process, call)
   }
-  private run(
-    { core, calls, enter }: Instance,
-    slot: number,
-    call: (calls: PageCalls) => number,
-  ): number | undefined {
+  private run({ core, calls, enter }: Instance, slot: number, call: PageCall): number | undefined {
     this.slot = slot
     this.moved = 0
     enter(slot)
     try {
-      const result = call(calls)
+      const result = call(calls, core, slot)
       // What the disk has answered to this call is not for the next one.
       if (this.waiting.delete(slot)) core.fileOver(slot)
       return result === Answer.NOT_HERE ? this.elsewhere() : result

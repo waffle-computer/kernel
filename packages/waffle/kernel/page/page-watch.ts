@@ -11,6 +11,7 @@ import {
   type FileWatches,
   InotifyState,
   watchPath,
+  type WatchesInRust,
 } from "../core.ts"
 import { Lookout } from "../events/lookout.ts"
 import { reportLater, tell } from "./own/callbacks.ts"
@@ -49,24 +50,16 @@ export class PageWatches {
     private readonly kernel: Kernel,
     private readonly files: PageFiles,
     private readonly watches: FileWatches,
+    /** The same calls in Rust, when the system has that core. */
+    private readonly inRust?: WatchesInRust | undefined,
   ) {}
 
   /** From when this is answered, `onBatch` hears of every change. The answer ends it. */
   async watch(path: string, options: WatchOptions): Promise<() => Promise<void>> {
-    const add = (): number => {
-      this.files.actFor(0, 0)
-      this.inotify ??= this.watches.open(InotifyState.PAGE)
-      return watchPath(
-        this.files,
-        this.watches,
-        this.inotify,
-        ROOT_INO,
-        path,
-        WANTED | Bit.MASK_ADD | (options.recursive ? Bit.RECURSIVE : 0),
-      )
-    }
-    const number = await this.files.patient(() =>
-      this.files.withNames(() => this.kernel.update(add)),
+    const mask = WANTED | Bit.MASK_ADD | (options.recursive ? Bit.RECURSIVE : 0)
+    const add = (): number => this.add(path, mask)
+    const number = await this.files.patient(
+      () => this.addInRust(path, mask) ?? this.files.withNames(() => this.kernel.update(add)),
     )
     // Nobody would stop its lookout.
     if (this.isOver) throw canceled()
@@ -82,13 +75,29 @@ export class PageWatches {
     all.add(watcher)
     return () => this.leave(number, watcher)
   }
+  private add(path: string, mask: number): number {
+    const { files, watches } = this
+    files.actFor(0, 0)
+    this.inotify ??= this.watches.open(InotifyState.PAGE)
+    return watchPath(files, watches, this.inotify, ROOT_INO, path, mask)
+  }
+  /** Nothing when TypeScript has to do it. */
+  private addInRust(path: string, mask: number): number | undefined {
+    const { inRust } = this
+    if (!inRust) return undefined
+    if (this.inotify === undefined) {
+      const inotify = inRust.open()
+      if (inotify === undefined || inotify < 0) return inotify
+      this.inotify = inotify
+    }
+    return inRust.add(path, mask)
+  }
   private async leave(number: number, watcher: Watcher): Promise<void> {
     const all = this.watchers.get(number)
     if (!all?.delete(watcher) || all.size > 0) return
     this.watchers.delete(number)
-    await this.files.patient(() =>
-      this.kernel.update(() => this.watches.remove(this.inotify!, number)),
-    )
+    const remove = (): number => this.watches.remove(this.inotify!, number)
+    await this.files.patient(() => this.inRust?.remove(number) ?? this.kernel.update(remove))
   }
 
   /** The page never waits here: with the lock taken, it asks for it and comes again. */
@@ -111,16 +120,23 @@ export class PageWatches {
   }
   /** Hands over what has happened. False when somebody else has the lock, and there may be more. */
   private handOver(): boolean {
-    let count = 0
-    const take = (): void => void (count = this.watches.takeFor(this.inotify!, this.buffer))
-    let isFree = this.kernel.tryUpdate(take)
-    while (isFree && count > 0) {
+    let count = this.take()
+    while (count !== undefined && count > 0) {
       this.sort(count)
       this.lookout?.sooner()
-      isFree = this.kernel.tryUpdate(take)
+      count = this.take()
     }
     this.deliver()
-    return isFree
+    return count !== undefined
+  }
+  /** Fills the buffer with what has happened, and answers how many bytes that is. Nothing when somebody else has the lock. */
+  private take(): number | undefined {
+    const { inRust, kernel, watches, buffer } = this
+    const taken = inRust?.take(buffer)
+    if (taken !== undefined) return taken
+    let count = 0
+    const isFree = kernel.tryUpdate(() => void (count = watches.takeFor(this.inotify!, buffer)))
+    return isFree ? count : undefined
   }
   private sort(count: number): void {
     const { buffer } = this

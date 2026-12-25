@@ -1,5 +1,5 @@
 /** What a program asks `poll_oneoff`, and what it hears, as both lie in its memory. */
-import { PollBit, REVENTS_MARK, REVENTS_SHIFT, Sub } from "../../../kernel/abi/imports.ts"
+import { PollBit, REVENTS_MARK, REVENTS_SHIFT, Sub } from "../../../kernel/abi/poll-wire.ts"
 import type { Clock } from "../../../kernel/abi/wire.ts"
 
 const NS_PER_MS = 1e6

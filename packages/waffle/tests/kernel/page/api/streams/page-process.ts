@@ -12,10 +12,11 @@ export interface OwnPage {
   stop(): Promise<void>
 }
 export async function openPage(): Promise<OwnPage> {
-  const { kernel, files, image } = machineOf()
+  const { kernel, files, image, core } = machineOf()
   const notices = new Notices(kernel.words)
   const { signal } = new AbortController()
-  const process = await PageProcess.open(kernel, files, image, notices, { signal, ending: signal })
+  const life = { signal, ending: signal }
+  const process = await PageProcess.open(kernel, files, image, notices, life, core)
   return {
     process,
     kernel,

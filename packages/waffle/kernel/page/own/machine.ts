@@ -26,6 +26,7 @@ export async function startMachine(
   return {
     kernel,
     files,
+    core: system.core,
     image: new SystemImage(system.image),
     watches: () => addedTo(kernel).watches,
     bring: (...file) => system.pending.bringContents(...file),

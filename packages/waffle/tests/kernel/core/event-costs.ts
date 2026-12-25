@@ -1,5 +1,5 @@
 /** What `costs.ts` times of the calls that wait for several files at once. */
-import { Sub } from "../../../kernel/abi/imports.ts"
+import { Sub } from "../../../kernel/abi/poll-wire.ts"
 import { Clock } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { EVENT_BYTES } from "../../../kernel/core-ts/terminals/event-calls.ts"

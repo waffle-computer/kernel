@@ -86,6 +86,7 @@ export interface KernelExports {
   bury(caller: number, gone: number, now: number): number
   revive(caller: number, gone: number): number
   end_disk_waits(caller: number): number
+  watch_for_page(caller: number, fd: number): number
 }
 /** These need no lock, so they always do what they are asked for. */
 export interface WithoutLock {
@@ -213,6 +214,10 @@ export abstract class HostCalls {
   ): true {
     this.ask(name, ...given)
     return true
+  }
+  /** News for this descriptor of `inotify` wake the page from now on. Answers which watcher that is, or a negative errno. */
+  watchForPage(slot: number, fd: number): number {
+    return this.ask("watch_for_page", this.caller(slot), fd)
   }
   forgetChild(slot: number): true {
     return this.do("forget_child", this.caller(slot))

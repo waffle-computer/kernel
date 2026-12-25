@@ -11,6 +11,7 @@ import {
   endApp,
   endEverybody,
   Errno,
+  EventsInRust,
   F,
   FD_CLOEXEC,
   FD_PREOPEN,
@@ -18,8 +19,10 @@ import {
   FileKind,
   type Kernel,
   type Lifecycle,
+  LockTaken,
   NONE,
   P,
+  type PageCore,
   PROC_BASE,
   ROOT_INO,
   startFor,
@@ -112,6 +115,8 @@ export class PageProcess {
     private readonly slot: number,
     private readonly notices: Notices,
     private readonly ending: AbortSignal,
+    /** Its `poll` in Rust, when the system has that core. */
+    private readonly events: EventsInRust | undefined,
   ) {
     this.calls = new CombinedCalls(kernel, files, image, NO_PROGRAM)
     this.words = kernel.words
@@ -125,6 +130,7 @@ export class PageProcess {
     image: SystemImage,
     notices: Notices,
     { signal, ending }: ProcessLife,
+    core?: PageCore,
   ): Promise<PageProcess> {
     const slot = await kernel.whenTaken(
       () => kernel.createHost(kernel.worker),
@@ -133,7 +139,8 @@ export class PageProcess {
     )
     if (slot === undefined) throw isOver()
     if (slot < 0) throw new KernelError(-slot, "no room for the page's process")
-    const process = new PageProcess(kernel, files, image, slot, notices, ending)
+    const events = core && new EventsInRust(core, slot)
+    const process = new PageProcess(kernel, files, image, slot, notices, ending, events)
     const stop = (): void => void process.stop()
     signal.addEventListener("abort", stop)
     try {
@@ -268,11 +275,17 @@ export class PageProcess {
    * the pipe is written to and closed. After the close its number can belong to another pipe, so it has to be enough before.
    */
   async unread(fd: number, isEnough: () => boolean): Promise<void> {
-    await this.until(() => (isEnough() ? 0 : this.readersGone(fd, false)))
+    const { events } = this
+    await this.until(
+      () => (isEnough() ? 0 : this.readersGone(fd, false)),
+      events && (() => (isEnough() ? 0 : events.hasEnded(fd, false))),
+    )
   }
   /** The same as a question. */
   async isUnread(fd: number): Promise<boolean> {
-    return (await this.change(() => this.readersGone(fd, true))) !== 0
+    const { events } = this
+    const isGone = events && (await this.inRust(() => events.hasEnded(fd, true)))
+    return (isGone ?? (await this.change(() => this.readersGone(fd, true)))) !== 0
   }
   /** 0 when there are some. Without `now` it waits instead. */
   private readersGone(fd: number, now: boolean): number {
@@ -315,11 +328,25 @@ export class PageProcess {
       return work()
     })
   }
-  /** The same for a call that may have to wait. */
-  private async until(work: () => number): Promise<number> {
+  /** Makes a call in Rust, which takes the lock itself. Nothing when TypeScript has to make it. */
+  private async inRust(call: () => number | undefined): Promise<number | undefined> {
+    const once = (): { readonly answer: number | undefined } | undefined => {
+      if (this.isStopped) throw isOver()
+      try {
+        return { answer: call() }
+      } catch (error) {
+        if (error instanceof LockTaken) return undefined
+        throw error
+      }
+    }
+    const { answer } = once() ?? (await this.kernel.mutex.again(once))
+    return answer
+  }
+  /** The same for a call that may have to wait. `inRust` is asked before `work`. */
+  private async until(work: () => number, inRust?: () => number | undefined): Promise<number> {
     for (;;) {
       const seen = Atomics.load(this.words, this.wakeAt)
-      const result = await this.change(work)
+      const result = (inRust && (await this.inRust(inRust))) ?? (await this.change(work))
       if (result !== WOULD_BLOCK) return result
       // The end wakes those who wait already, and may have come since the look.
       if (!this.isStopped && Atomics.load(this.words, this.wakeAt) === seen)
