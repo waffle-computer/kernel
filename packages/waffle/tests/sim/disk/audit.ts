@@ -1,9 +1,7 @@
 import { DiskCheck } from "./checks.ts"
 import { Outcome } from "./history.ts"
-import { Known } from "./known.ts"
 import type { Past, VolumeProgram } from "./tab.ts"
 import type { Medium } from "./medium.ts"
-import { hasOnlyTornRoot } from "./new-volume.ts"
 import { canonicalEntry, EntryType, pictureOf } from "./picture.ts"
 import { plainFile } from "./plain-file.ts"
 import { type World } from "../engine.ts"
@@ -36,10 +34,6 @@ export function audit(
   const file = plainFile(medium.copy())
   const found = everything(program, { pages, checkpointAt: Infinity, file, clock })
   const isOpen = typeof found !== "string"
-  if (!isOpen && past.confirmed === 0 && hasOnlyTornRoot(program, medium, options, found)) {
-    world.sometimes(Known.FIRST_RECORD_CUT)
-    return undefined
-  }
   world.always(DiskCheck.OPENS, isOpen, "a volume does not open", isOpen ? "" : found)
   if (!isOpen) return undefined
   const unread = found.filter(({ errno }) => errno !== 0)
