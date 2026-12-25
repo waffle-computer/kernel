@@ -158,8 +158,8 @@ that your programs go into. Damage elsewhere, such as in `/etc`, in `/tmp` or in
 stop a start and isn't a reason to erase. To know your programs, the call loads the same list of them as a
 start, and rejects when it can't. A page without Workers, Web Locks or OPFS gets `ENOTSUP`.
 
-The call starts a disk Worker for as long as it takes. If your app passes `workers.disk` to
-`createRuntime()`, pass the same here: `workspaces.eraseCorrupt(name, { workers })`.
+The call starts a disk Worker for as long as it takes. If your app passes `files` or `workers.disk`
+to `createRuntime()`, pass the same here: `workspaces.eraseCorrupt(name, { files, workers })`.
 
 ## Dispose a runtime
 
@@ -320,7 +320,7 @@ With `storage: "memory"`, all files of a runtime are in the page's memory and en
   no more memory to give, a call that only replaces bytes fails too.
 - **Memory** is taken as files grow, in parts of 1 MiB, and given back when they go. A page with few
   small files keeps them in the shared memory that it has anyway. For more, it starts the disk
-  Worker from `/disk-worker.js`, so the app has to serve that file. The Worker opens no storage. In
+  Worker from the same file as for saved volumes ([which file that is](guides/bundlers.md#without-vite)). The Worker opens no storage. In
   Node and Bun it is one more thread, and the file is the package's own.
 - **If the Worker can't start,** for example because its script doesn't load, nothing is lost. Files
   then have only the room of the shared memory, 16 MiB, and calls that need more fail with `ENOSPC`.
