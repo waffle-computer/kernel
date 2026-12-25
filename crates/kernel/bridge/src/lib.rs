@@ -38,6 +38,7 @@ mod registers;
 mod saves;
 mod signals;
 mod sleeps;
+mod starts;
 mod streams;
 mod threads;
 mod turns;
@@ -45,6 +46,7 @@ mod waits;
 
 use abi::{Answer, Failure, LongAnswer, RefusalOf};
 use program::Path;
+use starts::Starts;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -82,14 +84,19 @@ fn until_free<T>(mut call: impl FnMut() -> Result<T, RefusalOf<Failure>>) -> Her
         }
     }
 }
-/// A call with one path.
+/// A call with one path, which starts at `directory` when it is relative.
 #[inline(always)]
-fn with_path(path: u32, bytes: u32, call: impl Fn(Path) -> Answer) -> Here<u32> {
+fn with_path(
+    directory: i32,
+    path: u32,
+    bytes: u32,
+    call: impl Fn(i32, Path) -> Answer,
+) -> Here<u32> {
     turns::turns(bytes);
     let path = Path::of(path, bytes)?;
-    once_free(|| {
+    Starts::at(directory).find(|directory, _| {
         path.send();
-        call(path)
+        call(directory, path).result()
     })
 }
 /// The errno of a call that has nothing else to tell, as Preview 1 returns it.

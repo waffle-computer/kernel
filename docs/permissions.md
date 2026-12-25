@@ -34,8 +34,6 @@ and subdirectories inherit the setgid bit.
 
 Only the owner or root can change the mode. Guest mode setters accept all bits
 within `07777`, as on Linux, and keep the setuid, setgid and sticky bits.
-A write or a truncation by another user than root clears setuid, and setgid
-too if the group may run the file or the user isn't in it.
 Running a setuid or setgid file changes no user or group, as on a Linux mount
 with `nosuid`. See [permission queries](host-abi.md#inode-permission-query) and
 [mode changes](host-abi.md#inode-mode-mutation).

@@ -1,0 +1,123 @@
+/* An epoll that `poll` or another epoll waits for. */
+#include "common.h"
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+
+enum { BLOCK = 4096 };
+static int counter, ends[2];
+
+static void add(void) {
+  const uint64_t one = 1;
+  sure(write(counter, &one, sizeof one), "write");
+}
+static void take_all(void) {
+  uint64_t value;
+  sure(read(counter, &value, sizeof value), "read");
+}
+static void make_room(void) {
+  static char block[BLOCK];
+  sure(read(ends[0], block, sizeof block), "read");
+}
+static void fill(void) {
+  static char block[BLOCK];
+  while (write(ends[1], block, sizeof block) > 0) continue;
+}
+
+static int watch(int events, int fd, int bits) {
+  struct epoll_event event = {.events = bits, .data.fd = fd};
+  return epoll_ctl(events, EPOLL_CTL_ADD, fd, &event);
+}
+static int new_watch(int fd, int bits) {
+  const int events = sure(epoll_create1(0), "epoll_create1");
+  sure(watch(events, fd, bits), "epoll_ctl");
+  return events;
+}
+/* The number that has news, or -1. */
+static int told(int events) {
+  struct epoll_event event;
+  return epoll_wait(events, &event, 1, 0) == 1 ? event.data.fd : -1;
+}
+
+/* A child waits for an epoll, with `poll` or with an outer epoll, and `news` has to wake it. */
+static const char *hears(int inner, int outer, void (*news)(void)) {
+  int up[2];
+  sure(pipe(up), "pipe");
+  const pid_t child = checked(fork());
+  if (child == 0) {
+    struct epoll_event event;
+    const int is_told = outer < 0 ? comes(inner, -1) : epoll_wait(outer, &event, 1, -1) == 1;
+    tell(up[1], 'w');
+    _exit(!is_told);
+  }
+  close(up[1]);
+  rest(AT_REST_MS);
+  news();
+  const char *end = news_when_woken(child, up[0]);
+  close(up[0]);
+  return end;
+}
+
+/* The first news are taken from the counter itself, so the inner epoll doesn't hear that they are gone. */
+static void again(int by_outer) {
+  static const struct {
+    const char *about;
+    int bits, is_asked;
+  } ways[] = {
+      {"epoll_wait has told the first", EPOLLIN, 1},
+      {"nobody has asked for it", EPOLLIN, 0},
+      {"it tells only changes", EPOLLIN | EPOLLET, 0},
+  };
+  for (size_t at = 0; at < sizeof ways / sizeof *ways; at++) {
+    counter = sure(eventfd(0, 0), "eventfd");
+    const int inner = new_watch(counter, ways[at].bits);
+    const int outer = by_outer ? new_watch(inner, EPOLLIN) : -1;
+    printf("%s: %s", ways[at].about, hears(inner, outer, add));
+    if (ways[at].is_asked && told(inner) != counter) printf(" (not told)");
+    take_all();
+    printf(", then %s\n", hears(inner, outer, add));
+  }
+}
+static void by_poll(void) { again(0); }
+static void by_outer(void) { again(1); }
+
+static void room(void) {
+  sure(pipe2(ends, O_NONBLOCK), "pipe");
+  const int inner = new_watch(ends[1], EPOLLOUT);
+  fill();
+  printf("room: %s", hears(inner, -1, make_room));
+  fill();
+  printf(", then %s\n", hears(inner, -1, make_room));
+}
+
+/* Two of three have nothing to tell any more when somebody asks. */
+static void some(void) {
+  enum { ALL = 3 };
+  int all[ALL];
+  const int inner = sure(epoll_create1(0), "epoll_create1");
+  for (int at = 0; at < ALL; at++) {
+    counter = all[at] = sure(eventfd(0, 0), "eventfd");
+    sure(watch(inner, counter, EPOLLIN), "epoll_ctl");
+    add();
+  }
+  for (int at = 0; at < ALL - 1; at++) {
+    counter = all[at];
+    take_all();
+  }
+  printf("one is left: %d", comes(inner, 0));
+  printf(", and it is the last: %d\n", told(inner) == all[ALL - 1]);
+  counter = all[ALL - 1];
+  take_all();
+  counter = all[0];
+  printf("the first again: %s", hears(inner, -1, add));
+  printf(", and only that: %d", told(inner) == all[0]);
+  take_all();
+  printf(" %d\n", told(inner) == -1);
+}
+
+int main(int count, char **args) {
+  static const struct scene scenes[] = {
+      {"by-poll", by_poll}, {"by-outer", by_outer}, {"room", room}, {"some", some},
+  };
+  begin();
+  return PLAY(scenes, count > 1 ? args[1] : NULL);
+}

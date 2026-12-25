@@ -371,6 +371,9 @@ export class LaneCore {
         // Last, so that an exception before it leaves no half of this.
         seat.progress = bytes
       }),
+      go_on_from: as((from: number, to: number) =>
+        calls.goOnFrom(this.now.lane.seat.proc, from, to),
+      ),
     }
   }
 
