@@ -13,6 +13,7 @@ import { bootCases } from "../boot/cases.ts"
 import { bootEndCases } from "../boot/end-cases.ts"
 import { commandCases } from "../commands/cases.ts"
 import { filesCases } from "../files/cases.ts"
+import { lateFileCases } from "../late-files/cases.ts"
 import { breaking, lostCases } from "../life/lost-cases.ts"
 import { nameCases } from "../life/names-cases.ts"
 import { here } from "../life/tools.ts"
@@ -82,6 +83,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   files: filesCases,
   host: hostCases,
   large: largeCases(programs),
+  "late-files": lateFileCases,
   life: lostCases.concat(nameCases),
   mounts: mountCases,
   network: networkCases,
