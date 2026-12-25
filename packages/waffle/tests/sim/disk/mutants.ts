@@ -1,7 +1,6 @@
 import { DiskCheck, OrderCheck } from "./checks.ts"
 import type { CaseName } from "./cases.ts"
 import { type SuiteMutant } from "../engine.ts"
-import { Item } from "../../../store/disk/items.ts"
 import { coreFile, diskFile, tableFile } from "./sources.ts"
 
 const DISK = diskFile("disk.ts")
@@ -27,26 +26,65 @@ export const onlyRecordTooYoung: SuiteMutant = {
   replace: "    const isThere = APART\n",
   caughtBy: OrderCheck.OPENS,
 }
+const LAST_IS_WHOLE =
+  "    contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)\n"
 /**
- * As a repair of `Known.PAGES_TO_COME` that goes too far: as soon as the contents of any file are still being brought, nobody
- * misses a page of the last commit. About one of 4,000 seeds has such a file there at all, so only a written case shows it.
+ * As repairs of `Known.PAGES_TO_COME` and `Known.PAGES_WITHOUT_NAME` that go too far, so that a real loss is not told. Random
+ * runs hardly ever get there: about one of 4,000 seeds has a file there at all whose contents are still being brought.
  */
-export const noPageMissed: SuiteMutant = {
-  name: "no-page-is-missed-beside-a-file-to-come",
-  file: VOLUME,
-  find: "    contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)\n",
-  replace: `    hasSource() || contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)
+export const LastCommitFault = {
+  /** As soon as the contents of any file are still being brought, nobody misses a page of the last commit. */
+  ANY_TO_COME: "no-page-is-missed-beside-a-file-to-come",
+  /** Whether they are is asked before the last commit is there, which can have the last of them. */
+  ASKED_TOO_EARLY: "last-pages-of-a-file-are-not-missed",
+  /** As soon as there is any file without a name, nobody misses a page of the last commit. */
+  ANY_WITHOUT_NAME: "no-page-is-missed-beside-a-file-without-a-name",
+} as const
+export const lastCommitMutants: readonly SuiteMutant[] = [
+  {
+    name: LastCommitFault.ANY_TO_COME,
+    file: VOLUME,
+    find: LAST_IS_WHOLE,
+    replace: `    hasSource() || contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)
   const hasSource = (): boolean => {
     let isThere = false
     index.tree.scan(0, 0, 0, (_file, kind) => {
-      isThere ||= kind === ${Item.TEXT}
+      isThere ||= kind === Item.TEXT
       return true
     })
     return isThere
   }
 `,
-  caughtBy: OrderCheck.TELLS,
-}
+    caughtBy: OrderCheck.TELLS,
+  },
+  {
+    name: LastCommitFault.ASKED_TOO_EARLY,
+    file: VOLUME,
+    find: LAST_IS_WHOLE,
+    replace: `    pagesOf(group).every(
+      ([number, run]) =>
+        index.tree.find(number, Item.TEXT, 0) || contentsAt(file, run) !== undefined,
+    )
+  const pagesOf = (group: Int32Array): [number, Run][] => {
+    const last = new Index(Tree.inMemory())
+    last.apply(group, { placed: () => {}, freed: () => {} })
+    const pages: [number, Run][] = []
+    last.eachBlock((number, _page, block, sum) => void pages.push([number, { block, sums: [sum] }]))
+    return pages
+  }
+`,
+    caughtBy: OrderCheck.TELLS,
+  },
+  {
+    name: LastCommitFault.ANY_WITHOUT_NAME,
+    file: VOLUME,
+    find: LAST_IS_WHOLE,
+    replace: `    index.orphans().length > 0 ||
+    contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)
+`,
+    caughtBy: OrderCheck.TELLS,
+  },
+]
 const RECORD_WRITTEN =
   "this.file, new Uint8Array(record.buffer), placeOf(record[R.GENERATION]!) * PAGE"
 /** What an owner writes again before its first commit. */
@@ -401,6 +439,17 @@ export const mutants: readonly DiskDefect[] = [
     replace: "this.isElsewhere(ino)",
     caughtBy: DiskCheck.STATE,
     foundIn: "programs-take-no-names-from-others",
+  },
+  {
+    // An old piece in one of the two places is nobody's sign.
+    name: "old-piece-counts-as-a-strange-record",
+    file: ROOT,
+    find: "    if (!now.every((words, place) => isSame(words, known[place]!))) return false\n",
+    replace: `    if (now.some((words) => judge(words) === Slot.TORN)) return false
+    if (!now.every((words, place) => isSame(words, known[place]!))) return false
+`,
+    caughtBy: DiskCheck.GOES_ON,
+    foundIn: "old-piece-of-a-root-record",
   },
   {
     name: "mark-goes-with-a-new-mode",

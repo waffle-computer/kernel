@@ -1,6 +1,6 @@
 import type { GuestImport } from "../abi/imports.ts"
 import { type Entrance, newSeat, type Placement, type Seat } from "../abi/placement.ts"
-import { forTable, wrapped } from "../abi/gate.ts"
+import { wrapped } from "../abi/gate.ts"
 import { Guest, type SharedSize } from "../abi/wire.ts"
 import { ContinuationAbi } from "../../interrupt/continuation-abi.ts"
 import {
@@ -256,7 +256,8 @@ export function makePlace(
   const imports = makeGuestImports(program.wanted, seat, guest, calls, placement)
   const memory = given ?? (program.outside && new WebAssembly.Memory(program.outside))
   const beside =
-    memory && core?.beside(memory, imports, placement.budget, waitsOf(seat, calls, placement))
+    memory &&
+    core?.beside(memory, imports, placement.budget, waitsOf(seat, calls, placement), seat.broken)
   return { seat, guest, wake, imports, pause: () => placement.pause(seat), memory, beside }
 }
 
@@ -305,7 +306,11 @@ export function instantiate(
   if (program.long) exports.__waffle_ask!.set(Ask.PAUSE, place.pause())
   exports.__waffle_ask!.set(
     Ask.GROW,
-    wrapped("i", ((missing: number) => Number(given(image, missing))) as WebAssembly.ImportValue),
+    wrapped(
+      "i",
+      ((missing: number) => Number(given(image, missing))) as WebAssembly.ImportValue,
+      place.seat.broken,
+    ),
   )
   return image
 }
@@ -317,8 +322,14 @@ function connect(
   { size, grow }: SharedMemory,
 ): void {
   const calls = exports.__waffle_size_calls!
+  const { broken } = place.seat
   const more = (pages: number): number => grow(pages, exports.__waffle_clear)
-  forTable(() => size.value, more, place.wake).forEach((call, at) => void calls.set(at, call))
+  calls.set(
+    SizeCall.SIZE,
+    wrapped("", () => size.value, broken),
+  )
+  calls.set(SizeCall.GROW, wrapped("i", more as WebAssembly.ImportValue, broken))
+  calls.set(SizeCall.WAKE, wrapped("iii", place.wake as WebAssembly.ImportValue, broken))
   if (long) calls.set(SizeCall.PAUSE, place.pause())
 }
 /** Fill the memory of a program that has a shared one, as the engine would when it makes an instance. */
