@@ -116,6 +116,7 @@ export async function fileRuntime({
     image,
     watches: () => addedTo(kernel).watches,
     bring: () => Promise.resolve(-StoreErrno.IO),
+    compileAhead: () => Promise.resolve(),
     placeCopies: () => {},
     packedProblem: () => undefined,
     // As the disk's Worker, it goes on until everything is saved.

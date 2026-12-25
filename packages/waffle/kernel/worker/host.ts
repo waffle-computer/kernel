@@ -57,6 +57,7 @@ import {
   adopt,
   arenaOf,
   type Compiled,
+  type CompiledFile,
   copyMemory,
   dropLarge,
   engine,
@@ -82,7 +83,7 @@ import {
   wholeFrom,
 } from "./program.ts"
 import { pack, packState, unpack, unpackState } from "./hand-over.ts"
-import { keyOf, type Lent, ProgramFile } from "./program-file.ts"
+import { compileAhead, isWasm, keyOf, type Lent, ProgramFile, worked } from "./program-file.ts"
 import { Starting } from "./starting.ts"
 import { MemoryBudget, ROOM_TRIES } from "./memory-budget.ts"
 import { type Copies, type Counters, type HostOptions, Spread } from "./options.ts"
@@ -209,6 +210,16 @@ export abstract class Host implements Lifecycle {
       this.askJobs()
     } else this.learnCopies(program, compiled)
   }
+  /** Another Worker compiled the program in a file. */
+  learnFile({ key, compiled }: CompiledFile): void {
+    const program = this.programIn(key)
+    if (compiled.id === NONE) {
+      if (!program.module) this.ready(program, compiled)
+      return
+    }
+    this.learn(compiled)
+    program.same = this.programOf(compiled.id)
+  }
   /** Another Worker, or the page, made a shared memory. */
   learnMemory(known: KnownMemory): void {
     this.shared.learn(known)
@@ -328,12 +339,16 @@ export abstract class Host implements Lifecycle {
     this.loadWith(program, async (signal) => this.identify(program, bytes.slice(), signal))
   }
   /** The same for a program from a file, for which nothing is under way. */
-  private loadFile(program: Program, lent: Lent): void {
-    this.loadWith(program, (signal) =>
-      this.identify(program, lent.bytes, signal).finally(() => lent.back()),
-    )
+  private loadFile(program: Program, lent: Lent, fail?: (error: unknown) => void): void {
+    const make = (signal: AbortSignal): Promise<Made> =>
+      this.identify(program, lent.bytes, signal).finally(() => lent.back())
+    this.loadWith(program, make, fail)
   }
-  private loadWith(program: Program, make: (signal: AbortSignal) => Promise<Made>): void {
+  private loadWith(
+    program: Program,
+    make: (signal: AbortSignal) => Promise<Made>,
+    fail = (error: unknown): void => this.refuse(program, error),
+  ): void {
     void this.workOn(
       program,
       make,
@@ -341,7 +356,7 @@ export abstract class Host implements Lifecycle {
         if (is !== program) program.same = is
         if (compiled) this.compiled(is, compiled)
       },
-      (error) => this.refuse(program, error),
+      fail,
     ).then(() => this.prepareFork(program.same ?? program))
   }
   /** Finds out what a file is, and compiles it. Nobody else changes `source`, so what is compiled is what was compared. */
@@ -413,11 +428,20 @@ export abstract class Host implements Lifecycle {
     const program = this.programOf(id)
     if (program.module) return Promise.resolve()
     this.load(program, this.image.bytesOf(id))
-    return new Promise((resolve) => {
-      const look = (): void =>
-        void (program.module || !program.work ? resolve() : setTimeout(look, 1))
-      look()
-    })
+    return worked(program)
+  }
+  /** The other Workers hear of the program in this file, if it could be compiled. */
+  async compileAhead(path: string): Promise<void> {
+    const { files, budget } = this
+    const programIn = (key: string): Program => this.programIn(key)
+    const load = (program: Program, lent: Lent): void =>
+      this.loadFile(program, lent, (error) => {
+        this.refuse(program, error)
+        // A start would end by this one, and the next time it may work. So whoever waits here finds no failure, and tries again.
+        this.failureOf(program)
+      })
+    const file = await compileAhead({ files, budget, programIn, load }, path)
+    if (file) this.options.shareFile?.(file)
   }
   /** `BLOCK` while the program is compiled, for a host whose programs can suspend. */
   protected abstract await(p: Task, program: Program, bytes: () => Uint8Array): number
@@ -1656,13 +1680,3 @@ function reasonOf(error: unknown): number {
 }
 /** Nothing is under way for it. */
 const isSettled = ({ work }: Program): boolean => work === undefined
-
-function isWasm(bytes: Uint8Array): boolean {
-  return (
-    bytes.length >= 8 &&
-    bytes[0] === 0 &&
-    bytes[1] === 0x61 &&
-    bytes[2] === 0x73 &&
-    bytes[3] === 0x6d
-  )
-}
