@@ -1,7 +1,6 @@
 /** The two ends of a terminal go away. The programs beside this say what they do, and what they print is what Linux prints. */
 import { type Case, lines } from "../case.ts"
 
-const NAMES = "the name of a terminal stays while a program has it open, though its master has gone"
 
 const cases: readonly Case[] = [
   {
@@ -44,7 +43,6 @@ const cases: readonly Case[] = [
       "open ENOENT",
       "status 0",
     ),
-    fails: { new: NAMES },
   },
   {
     name: "isatty after a hang-up",
