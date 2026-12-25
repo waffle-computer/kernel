@@ -45,7 +45,7 @@ pages here still describe the release. Install it from npm to use what they show
 | Option `networkEgress` of a command: its programs reach other computers over TCP and find their names                                        | Datagrams to other computers                                                             |
 |                                                                                                                                              | Windows, graphics and sound                                                              |
 | Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Launchers of program packages, `argv0`, and the option `memoryGroups`                    |
-| Programs that bring JavaScript of their own, on a page: [`registerAdapter()`](guides/program-adapters.md)                                    |                                                                                          |
+| Programs that bring JavaScript of their own, on a page: [`registerAdapter()`](guides/program-adapters.md), and `connect` for a port to each  |                                                                                          |
 | `sharedMemory.snapshot()`, `sharedMemory.check()`, and a system that doesn't fit the option `sharedMemory` doesn't start                     | Refusing a program whose shared memory is over the limit: it runs, and `onError` is told |
 
 The [import index](host-abi.md#import-index) lists the guest imports that aren't built yet.

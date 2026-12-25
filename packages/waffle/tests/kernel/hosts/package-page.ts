@@ -69,8 +69,8 @@ const ops = {
     current().registerProgram(path, { adapter, source })
   },
   /**
-   * Such a program in a new runtime. Ends with how often the page was asked for the program's Worker, when
-   * it is one that the page names.
+   * Such a program in a new runtime, whose files are all at the root of the site. Ends with how often the page was asked for the
+   * program's Worker, when it is one that the page names.
    */
   async lane(script: string, isNamed: boolean): Promise<Printed & { readonly named: number }> {
     let named = 0
@@ -78,7 +78,7 @@ const ops = {
       named++
       return new Worker(RUNNER, { type: "module" })
     }
-    const why = await ops.start(isNamed ? { workers: { runner } } : {})
+    const why = await ops.start({ files: "/", workers: isNamed ? { runner } : {} })
     if (why !== undefined) throw new Error(why)
     await ops.adapt(PRINTER, PRINTING)
     return { ...(await ops.run(PRINTER, "-e", script)), named }

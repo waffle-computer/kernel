@@ -113,7 +113,7 @@ async function lacksTool(page: TestPage, lost: Set<string>): Promise<string | un
   const wanted = ["no child: I/O error\n", [reason], "child\nparent of 3\n"]
   return unlike(JSON.stringify(got), JSON.stringify(wanted))
 }
-/** With the files of the package, and then with a Worker that the app has made. */
+/** With `files: "/"`, and then with a Worker that the app has made beside it. */
 async function runsLane(page: TestPage): Promise<string | undefined> {
   const got = [await ask(page, "lane", "one", false), await ask(page, "lane", "two", true)]
   const wanted = [

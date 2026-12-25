@@ -201,6 +201,25 @@ test.skipIf(!isInRust())(
     expect(lanes.module).toBeInstanceOf(WebAssembly.Module)
   },
 )
+test.skipIf(!isInRust())(
+  "when the server doesn't have that file, each program that needs it is told, and other Workers start without a pause",
+  async () => {
+    const bytesOf = buildOf(Core.RUST, coreFile)
+    const { system, errors } = await boot({
+      core: sourceOf(async (file) => {
+        if (file === LANES_FILE) throw new Error("the server has it not")
+        return bytesOf(file)
+      }),
+    })
+    const { room } = system.kernel
+    expect(room).toBeGreaterThan(0)
+    for (let program = 1; program <= 3; program++) {
+      await expect(system.openLanes()).rejects.toThrow("the server has it not")
+      expect(errors).toEqual(Array<string>(program).fill("Error: the server has it not"))
+      expect(system.kernel.room).toBe(room)
+    }
+  },
+)
 /** Gives that Worker a program and kills it, which only this Worker can finish. Answers whether it has to. */
 function giveAndKill({ kernel, memory, at }: System): boolean {
   const first = new Kernel(memory, at, HOME)
