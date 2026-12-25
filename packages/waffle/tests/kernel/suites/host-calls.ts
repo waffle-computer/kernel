@@ -23,8 +23,8 @@ const API = join(PACKAGE, "tests/kernel/page/api")
 const Script = { Host: "host", Apps: "apps" } as const
 type Script = (typeof Script)[keyof typeof Script]
 const sourceOf = (script: Script): string => join(API, "node", `${script}.ts`)
-/** One case starts 30 runtimes one after the other, which takes a busy computer longer than half a minute. */
-const HANG_MS = 2 * MINUTE_MS
+/** One case starts 60 runtimes one after the other, which takes a busy computer longer than a minute. */
+const HANG_MS = 4 * MINUTE_MS
 const LEAVE_MS = 10_000
 /**
  * The files of a runtime are in memory here, and these cases are about a disk, but for the last ones: two get their program from

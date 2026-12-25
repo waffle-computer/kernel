@@ -320,8 +320,8 @@ export class Tab {
       // Another tab's record looks the same whether that tab has saved something or not.
       const wasThere =
         session.changes !== this.changesWhenHidden || session.roots !== this.rootsWhenHidden
-      // Nobody goes on with a root record that is there only in part, whoever wrote it.
-      const isAllowed = (this.isReturning && wasThere) || session.medium.hasTornRoot
+      // Nobody goes on after a root record of its own that is there only in part. An old piece says nothing.
+      const isAllowed = (this.isReturning && wasThere) || device.hasTornRoot
       world.always(DiskCheck.GOES_ON, isAllowed, "a mount ends though nobody else was there", text)
       world.sometimes(DiskWitness.DISPLACED)
       return
