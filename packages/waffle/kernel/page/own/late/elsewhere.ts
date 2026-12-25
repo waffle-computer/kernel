@@ -3,6 +3,7 @@ import { OPFS_VFS, VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.
 import { FileType, NONE, type StoreStat } from "../../../core.ts"
 import type { SystemImage } from "../../../late/system-image.ts"
 import type { Machine } from "../../api/page.ts"
+import { mustHaveVolume } from "../../loss.ts"
 import { unlessAborted } from "../../../late/aborts.ts"
 import { must } from "../files/steps.ts"
 import type { Supplies } from "../supplies.ts"
@@ -31,16 +32,27 @@ export const contentPending = (isDurable: boolean): VfsError =>
     "File content is pending",
   )
 
+/** What brings contents into the store. */
+export interface Bringing extends Pick<Machine, "bring" | "files">, Pick<Sources, "supplies"> {
+  /** Aborted when the runtime loses its volume. */
+  readonly lost: AbortSignal
+}
 /**
  * Puts the contents of a file into the store. Afterwards the file has them or awaits others, as that of a program does once it is
  * loaded, so whoever wants them looks again. Fails when neither is so, and at once when the page can't get them by itself.
  */
 export async function bringLate(
-  { bring, files, supplies }: Pick<Machine, "bring" | "files"> & Pick<Sources, "supplies">,
+  { bring, files, supplies, lost }: Bringing,
   { row, source }: Pick<StoreStat, "row" | "source">,
   name: string,
-  signal: AbortSignal,
+  signal?: AbortSignal,
 ): Promise<void> {
   if (!supplies.bringOf(source)) throw contentPending(files.isDurable)
-  must(await unlessAborted(bring(row, source, signal), signal), name)
+  try {
+    const work = unlessAborted(bring(row, source, signal ?? lost), signal)
+    must(await unlessAborted(work, lost), name)
+  } finally {
+    // The store says only that its disk has failed.
+    mustHaveVolume(files)
+  }
 }

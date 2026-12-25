@@ -1,8 +1,8 @@
-//! Where the paths of a call start. While a call waits for the disk, another thread may go to another directory, or put another file
-//! at a descriptor. The call goes on from where it began, as on Linux, also when the import that was there before ends it.
+//! Where the paths of a call start. While a call waits for the disk or the page, another thread may go to another directory, or put
+//! another file at a descriptor. The call goes on from where it began, as on Linux, also when the import that was there before ends it.
 use crate::turns::caller;
 use crate::waits::let_go_of_files;
-use crate::{Here, disk, host, once_free};
+use crate::{Here, asks, disk, host, once_free};
 use abi::layout::kernel::NONE;
 use abi::{Failure, RefusalOf, start};
 
@@ -48,8 +48,8 @@ impl Starts {
             is_kept: false,
         }
     }
-    /// Makes a call of the kernel, and again for as long as it cannot get the lock, or until the disk has brought what it needs. The
-    /// call gets the numbers of the starts.
+    /// Makes a call of the kernel, and again for as long as it cannot get the lock, or until the disk or the page has brought what it
+    /// needs. The call gets the numbers of the starts.
     #[inline(always)]
     pub fn find<T>(
         &mut self,
@@ -59,32 +59,39 @@ impl Starts {
             // A handler that ran since then has let go of them. What begins anew after that looks them up anew, as on Linux.
             self.is_kept = keep(self.from, self.to) != NOTHING;
         }
-        let mut asked = 0;
-        loop {
+        let (mut asked_disk, mut asked_page) = (0, 0);
+        let found = loop {
             let (from, to) = if self.is_kept {
                 (start::KEPT, start::KEPT_TOO)
             } else {
                 (self.from, self.to)
             };
             match call(from, to) {
-                Ok(value) => return Some(Ok(value)),
-                Err(RefusalOf::Errno(failure)) => return Some(Err(failure)),
+                Ok(value) => break Some(Ok(value)),
+                Err(RefusalOf::Errno(failure)) => break Some(Err(failure)),
                 Err(RefusalOf::NotHere) => {
                     self.hand_over();
-                    return None;
+                    break None;
                 }
                 Err(RefusalOf::Busy) => host::wait_for_lock(),
-                Err(RefusalOf::Needs) => {
+                Err(needs @ (RefusalOf::Needs | RefusalOf::FromPage)) => {
+                    let is_from_page = needs == RefusalOf::FromPage;
+                    let asked = if is_from_page { asked_page } else { asked_disk };
+                    asked_page += is_from_page as u32;
+                    asked_disk += !is_from_page as u32;
                     self.may_keep = true;
-                    let brought = bring(asked, self.from, self.to);
+                    let brought = bring(is_from_page, asked, self.from, self.to);
                     if brought > NOTHING {
-                        return Failure::from_wait(brought).err().map(Err);
+                        break Failure::from_wait(brought).err().map(Err);
                     }
                     self.is_kept = brought != NOTHING;
-                    asked += 1;
                 }
             }
+        };
+        if asked_page != 0 {
+            asks::over();
         }
+        found
     }
     /// The import that was there before makes the call. It starts at the same places.
     #[inline(always)]
@@ -101,12 +108,16 @@ impl Starts {
 /// Whether anything is kept, beside the errnos, which are above 0.
 const NOTHING: i32 = 0;
 const SOMETHING: i32 = -1;
-/// Has the disk bring what the last try needed. `asked` is how often this one has done so before. The errno, or whether the starts are
-/// kept.
+/// Has the page or the disk bring what the last try needed. `asked` is how often this call has asked the same one before. The errno, or
+/// whether the starts are kept.
 #[inline(never)]
-fn bring(asked: u32, from: i32, to: i32) -> i32 {
+fn bring(is_from_page: bool, asked: u32, from: i32, to: i32) -> i32 {
     keep(from, to);
-    let errno = disk::errno_of_bringing(asked);
+    let errno = if is_from_page {
+        asks::errno_of_asking(asked != 0)
+    } else {
+        disk::errno_of_bringing(asked)
+    };
     if errno != 0 {
         return errno;
     }

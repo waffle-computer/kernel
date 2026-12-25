@@ -1122,8 +1122,8 @@ test("the WebKit job builds and checks the Rust sysroot bundle, cached by its in
 
 /** Which engines each browser job runs the kernel's tests in. */
 const kernelRuns = [
-  ["browser-parallel", browserParallelSteps, "${{ matrix.engine }}"],
-  ["browser-webkit", browserWebkitSteps, "webkit,bun"],
+  ["browser-parallel", browserParallelSteps, "${{ matrix.engine }}", 3],
+  ["browser-webkit", browserWebkitSteps, "webkit,bun", 2],
 ] as const
 
 test("the tests of process number 1 run where the WASI SDK is, and none is left out", () => {
@@ -1147,8 +1147,8 @@ test("the browser jobs run the kernel's tests in every engine and in Bun", () =>
       ],
     },
   })
-  for (const [label, steps, engines] of kernelRuns) {
-    const command = `bun tests/kernel/run.ts change ${engines} new --side-by-side 2 --known-seconds 5`
+  for (const [label, steps, engines, sideBySide] of kernelRuns) {
+    const command = `bun tests/kernel/run.ts change ${engines} new --side-by-side ${sideBySide} --known-seconds 5`
     const at = steps.findIndex((step) => step.run === command)
     const step = record(steps[at])
     expect(step.if, label).toBe("needs.artifacts.outputs.browser == 'true'")
@@ -1888,7 +1888,14 @@ test("a change of the kernel's core or of what its tests need starts the job tha
       ["hosts/contract", "hosts/compare", "run"].map(
         (name) => `packages/waffle/tests/kernel/${name}.ts`,
       ),
-      ["core/*", "worker/*.test", "apps/*.test", "page/**/*.test"].flatMap(testsOfKernel),
+      [
+        "core/*",
+        "worker/*.test",
+        "apps/*.test",
+        "page/**/*.test",
+        "sockets/*.test",
+        "preview/*.test",
+      ].flatMap(testsOfKernel),
     ),
   )
   expect(commands).toContain("bun tests/kernel/run.ts contract,core-scripts,compare bun")

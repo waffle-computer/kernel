@@ -160,7 +160,7 @@ fn may_move(child: &Process, parent: Slot, session: Pid) -> Result<(), Errno> {
 /// A group of processes, and the session that it belongs to.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Group {
-    group: Pid,
+    pub group: Pid,
     session: Pid,
 }
 impl Group {
@@ -177,7 +177,7 @@ impl Group {
         self.session == other.session && self.group != other.group
     }
 }
-fn is_alive(row: &Process) -> bool {
+pub fn is_alive(row: &Process) -> bool {
     matches!(
         row.state().get(),
         Some(ProcessState::Running | ProcessState::Ready)
@@ -227,12 +227,13 @@ fn let_go(me: Locked, group: Group, without: Slot) {
     if !has_stopped(me.quiet(), group.group) || !is_orphaned(me.quiet(), group, Some(without)) {
         return;
     }
-    signal_group(me, group.group, Signal::HUP, without);
-    signal_group(me, group.group, Signal::CONT, without);
+    signal_group(me, group.group, Signal::HUP, Some(without));
+    signal_group(me, group.group, Signal::CONT, Some(without));
 }
-fn signal_group(me: Locked, group: Pid, signal: Signal, without: Slot) {
+/// All processes of a group get a signal, but for one that is about to end.
+pub fn signal_group(me: Locked, group: Pid, signal: Signal, without: Option<Slot>) {
     for slot in processes(me.quiet()) {
-        if slot != without && slot.row().group().is(group) {
+        if Some(slot) != without && slot.row().group().is(group) {
             send(me, slot, signal);
         }
     }

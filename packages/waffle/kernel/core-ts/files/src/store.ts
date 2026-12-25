@@ -8,7 +8,7 @@ export const Errno = {
 } as const
 
 /** WASI preview 1 file types. */
-export const FileType = { UNKNOWN: 0, FIFO: 1, CHAR: 2, DIR: 3, FILE: 4, LINK: 7 } as const
+export const FileType = { UNKNOWN: 0, FIFO: 1, CHAR: 2, DIR: 3, FILE: 4, SOCKET: 6, LINK: 7 } as const
 
 export const OpenFlag = {
   CREAT: 1, DIRECTORY: 2, EXCL: 4, TRUNC: 8, WRITE: 32, PATH: 128, APPEND: 256, NOFOLLOW: 512, READ: 1024,

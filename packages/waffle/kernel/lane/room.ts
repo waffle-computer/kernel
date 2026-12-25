@@ -1,5 +1,5 @@
 /**
- * The copies between the window of a lane and the room that the core in Rust works on, see `lane-core.ts`. What a call names has
+ * The copies between the window of a lane and the room that the core in Rust works on, see `core/lane-core.ts`. What a call names has
  * the same place in both.
  */
 import { WINDOW_BYTES } from "./layout.ts"

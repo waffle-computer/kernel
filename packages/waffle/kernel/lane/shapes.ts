@@ -144,6 +144,7 @@ const PROC: Readonly<Record<string, string>> = {
   epoll_pwait: "i b16@5 I *8 *4",
   eventfd: "i i",
   getsid: "i",
+  pidfd_open: "i i",
   // Like `poll_oneoff`, it has code of its own at the program's end.
   ppoll: "i i i i i",
   reboot: "i",

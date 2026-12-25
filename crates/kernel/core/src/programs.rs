@@ -5,7 +5,7 @@
 //! thread gets it with [`keep_program`] only when another Worker shall read it.
 use crate::calls::{AT_CWD, Caller, Given, begin, staged_path};
 use crate::ends::release_handle;
-use crate::files::{fill_handle, find, is_leaving, is_watched};
+use crate::files::{fill_handle, find_node, is_leaving};
 use crate::folder::open_again;
 use crate::path::{Who, charge_links};
 use crate::reads::read_behind;
@@ -13,7 +13,7 @@ use abi::layout::{Errno, FileKind, FileType, may, open_flag, store};
 use abi::{Answer, Refusal, Small};
 use ground::edit::{Edit, edit};
 use ground::free::Free;
-use ground::ids::{EntryId, HandleId, InodeId};
+use ground::ids::{EntryId, HandleId, InodeId, Node};
 use ground::lock::{self, Quiet};
 use ground::tables::area::{Area, Loaded, Program};
 use ground::tables::files::FileFlags;
@@ -38,10 +38,6 @@ pub extern "C" fn open_program(caller: u32, bytes: u32) -> Loaded {
     let (me, mut outside) = begin(caller);
     let given = Given::new(AT_CWD, true, bytes, staged_path(caller));
     let opened = edit(&mut outside, me.worker, |edit| {
-        // Whoever watches files wants to hear of it.
-        if is_watched() {
-            return Err(Refusal::NotHere);
-        }
         let inode = runnable(edit.quiet(), me, given)?;
         let handle = open_for(edit, inode, HandleOwner::Worker(me.worker))?;
         Ok(tell(me.area(), inode, Some(handle)))
@@ -53,7 +49,10 @@ pub extern "C" fn open_program(caller: u32, bytes: u32) -> Loaded {
 #[inline(always)]
 fn runnable(quiet: Quiet, me: Caller, given: Given) -> Result<InodeId, Refusal> {
     const ANYBODY: u32 = 0o111;
-    let inode = find(quiet, given.by(quiet, me)?)?;
+    let Node::Stored(inode) = find_node(quiet, given.by(quiet, me)?)? else {
+        // Nothing in `/proc` is a program, and neither is what has no name.
+        return Err(Errno::EACCES.into());
+    };
     let (row, mode) = (inode.row(), inode.row().mode().get());
     let is_program = mode.is(FileType::File) && mode.bits() & ANYBODY != 0;
     if is_program && Who::of(me.process).may(row, mode, may::SEARCH) {
@@ -68,12 +67,12 @@ fn open_for(edit: Edit, inode: InodeId, owner: HandleOwner) -> Result<HandleId, 
     let (row, behind) = (inode.row(), handle.id.row());
     let mut notes = edit.notes();
     let taking = handle.note(&mut notes);
-    let opened = notes.note(behind.inode());
+    let opened = notes.note(behind.node());
     let opens = notes.note(row.opens());
     let marked = notes.mark();
     taking.take(marked);
     fill_handle(marked, handle.fresh(), open_flag::PATH, owner);
-    marked.put(opened, Some(inode));
+    marked.put(opened, Some(Node::Stored(inode)));
     marked.put(opens, opens.get() + 1);
     Ok(handle.id)
 }
@@ -108,12 +107,10 @@ pub extern "C" fn opened_program(caller: u32, handle: i32) -> Loaded {
 #[inline(always)]
 fn opened(handle: i32) -> Result<(HandleId, InodeId), Refusal> {
     let handle = HandleId::from_word(handle).ok_or(Errno::EBADF)?;
-    let inode = handle.row().inode().get().ok_or(Errno::EBADF)?;
-    // One of `/proc` has no row.
-    if inode.is_computed() {
-        return Err(Refusal::NotHere);
+    match handle.row().node().get().ok_or(Errno::EBADF)? {
+        Node::Stored(inode) => Ok((handle, inode)),
+        Node::Computed(_) => Err(Refusal::NotHere),
     }
-    Ok((handle, inode))
 }
 /// How many bytes are on the stage, which has room for fewer than 2³¹.
 struct Brought(u32);
@@ -147,7 +144,7 @@ pub extern "C" fn keep_program(caller: u32, handle: i32) -> Answer {
         let file = open_again(
             edit,
             me,
-            inode,
+            Node::Stored(inode),
             open_flag::PATH,
             FileKind::Regular,
             FileFlags::TO_RUN,
@@ -164,7 +161,7 @@ pub extern "C" fn forget_program(caller: u32, handle: i32) -> Answer {
     lock::with(&mut outside, me.worker, |locked| {
         let (handle, inode) = opened(handle)?;
         // One that nobody else has or names has pages to free, or goes back to the disk Worker.
-        if is_watched() || inode.row().opens().is(1) && is_leaving(inode.row()) {
+        if inode.row().opens().is(1) && is_leaving(inode.row()) {
             return Err(Refusal::NotHere);
         }
         release_handle(locked, Some(handle));

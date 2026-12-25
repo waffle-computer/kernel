@@ -10,21 +10,21 @@ import { Contents } from "./files/contents.ts"
 import { Saving } from "./files/saving.ts"
 import { Steps } from "./files/steps.ts"
 import { Tree } from "./files/tree.ts"
+import { Ways } from "./files/ways.ts"
 
 export class PageStore {
   readonly contents: Contents
   readonly tree: Tree
-  readonly saving: Saving
-  private readonly steps: Steps
+  readonly ways: Ways
 
-  constructor(files: PageFiles) {
-    this.steps = new Steps(files)
-    this.saving = new Saving(files, this.steps)
-    this.tree = new Tree(files, this.steps)
-    this.contents = new Contents(files, this.steps, this.tree, this.saving)
-  }
-  /** No more calls from here on. Settled once those that run are over, see `Steps.end`. */
-  end(): Promise<void> {
-    return this.steps.end()
+  constructor(
+    files: PageFiles,
+    /** Those that the end of the runtime waits for. */
+    steps = new Steps(files),
+    readonly saving = new Saving(files, steps),
+  ) {
+    this.ways = new Ways(files, steps)
+    this.tree = new Tree(files, steps, this.ways)
+    this.contents = new Contents(files, steps, this.ways, saving)
   }
 }

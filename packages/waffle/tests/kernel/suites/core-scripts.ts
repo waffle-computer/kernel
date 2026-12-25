@@ -23,6 +23,16 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["memory-groups", Core.RUST],
   ["page", Core.CHECKED],
   ["page", Core.RUST],
+  ["talks", Core.CHECKED],
+  ["talks", Core.RUST],
+  ["talks", Core.TYPESCRIPT],
+  ["like-linux", Core.CHECKED],
+  ["like-linux", Core.RUST],
+  // This one says how many checks have to fail here.
+  ["like-linux", Core.TYPESCRIPT],
+  ["polls", Core.CHECKED],
+  ["polls", Core.RUST],
+  ["messages", Core.RUST],
   // Random programs beside a Worker that saves what they change.
   ["hard-tests", Core.CHECKED, "disk"],
   ["needs", Core.CHECKED],
@@ -35,6 +45,9 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["page-contents", Core.RUST],
   ["rights", Core.CHECKED],
   ["rights", Core.RUST],
+  ["volumes", Core.CHECKED],
+  ["proc-names", Core.CHECKED],
+  ["proc-files", Core.CHECKED],
   ["file-rules", Core.CHECKED],
   ["file-rules", Core.RUST],
   ["shares", Core.CHECKED],
@@ -44,11 +57,30 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["repaired", Core.RUST],
   // Here each case has to fail, which shows that it sees its fault.
   ["repaired", Core.TYPESCRIPT],
+  ["epolls", Core.CHECKED],
+  ["epolls", Core.RUST],
+  ["nested-epolls", Core.CHECKED],
+  ["nested-epolls", Core.RUST],
+  ["nested-epolls", Core.TYPESCRIPT],
+  ["watched", Core.CHECKED],
+  ["watched", Core.RUST],
+  ["masked", Core.CHECKED],
+  ["masked", Core.RUST],
+  ["events", Core.CHECKED],
+  ["events", Core.RUST],
+  ["process-files", Core.CHECKED],
+  ["process-files", Core.RUST],
+  ["terminal-waits", Core.CHECKED],
+  ["terminal-waits", Core.RUST],
   ["times", Core.RUST],
   ["readers", Core.CHECKED],
   ["mid-look", Core.LOADS],
   ["thrown", Core.CHECKED],
   ["thrown", Core.RUST],
+  ["proc-linux", Core.CHECKED],
+  ["proc-linux", Core.RUST],
+  ["page-names", Core.CHECKED],
+  ["page-names", Core.RUST],
 ]
 const PARTS = new Map(
   SCRIPTS.map((row) => {
@@ -79,7 +111,7 @@ async function runScript(run: TestRun): Promise<void> {
 }
 const suite: Suite = {
   about:
-    "Borders of the Rust core, calls that wait or are cut off, those of the page, rules and long writes of files, a second module, and what its build refuses",
+    "Borders of the Rust core, calls that wait or are cut off, `poll`, `epoll`, sockets, watched files, those of the page, rules and long writes of files, `/proc`, volumes, names that the disk has, a second module, and what its build refuses",
   engines: [Engine.Bun],
   kernels: ONLY_NEW,
   parts: Array.from(PARTS.keys()),

@@ -15,7 +15,6 @@ import {
   exited,
   F,
   Files,
-  FilesInRust,
   FileType,
   hasBegun,
   Kernel,
@@ -284,7 +283,7 @@ export function makeRuntime(
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, life, lastCalls, supplies, resolve, reject } = startLater(options)
   const core = pageCore(kernel, modules)
-  const files = new PageFiles(memory, at, lastCalls, core && new FilesInRust(core))
+  const files = new PageFiles(memory, at, lastCalls, core?.files)
   for (const path of ["/bin", "/dev", "/etc", "/tmp"]) files.makeDirs(path)
   for (const path of Object.keys(programs)) files.putNow(path, WASM, RUNNABLE)
   // As in `System`: a page may not sleep.
@@ -296,10 +295,16 @@ export function makeRuntime(
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
   const worker = FakeWorker.start(own, ownFiles, { ...programs, ...later })
   const sent: number[] = []
-  const pending = new Pending(kernel, files, supplies, (ino, source, bytes) => {
-    sent.push(bytes.buffer.byteLength)
-    return files.patient(() => files.fillContents(ino, source, bytes))
-  })
+  const pending = new Pending(
+    kernel,
+    files,
+    supplies,
+    (ino, source, bytes) => {
+      sent.push(bytes.buffer.byteLength)
+      return files.patient(() => files.fillContents(ino, source, bytes))
+    },
+    core?.questions,
+  )
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring
   const compiled: string[] = []

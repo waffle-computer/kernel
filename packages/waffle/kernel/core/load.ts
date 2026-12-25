@@ -1,10 +1,9 @@
 /** Gets the modules of the core ready for a kernel of a certain size. */
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
-import { BRIDGE_SECTION, CORE_FILE, type CoreModules, LANES_FILE } from "./core.ts"
+import { BRIDGE_SECTION, type CoreModules } from "./core.ts"
+import { type BytesOf, CORE_FILE, LANES_FILE } from "./source.ts"
 import { newTables } from "./tables.ts"
 
-/** Gets `CORE_FILE` or `LANES_FILE`. A page and a process have different ways. */
-export type BytesOf = (file: string) => Promise<BufferSource>
 type Compiled = Omit<CoreModules, "tables">
 
 /** A memory of one page or more that no thread shares, as a module says it. The page is written as long as `LIMITS_BYTES` needs. */
@@ -32,7 +31,7 @@ export async function compileCore(bytesOf: BytesOf): Promise<Compiled> {
   return { kernel, bridge: bridge!, sharedBridge: sharedBridge! }
 }
 /** Without lanes nothing of what they need is loaded or has room. */
-export async function loadCore(
+export async function loadModules(
   bytesOf: BytesOf,
   at: KernelLayout,
   hasLanes = false,
@@ -43,6 +42,3 @@ export async function loadCore(
   ])
   return { ...compiled, lanes, tables: newTables(at, hasLanes) }
 }
-/** The bytes that everybody else works on. */
-export const wordsOf = ({ tables }: CoreModules): SharedArrayBuffer =>
-  tables.buffer as unknown as SharedArrayBuffer

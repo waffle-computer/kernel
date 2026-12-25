@@ -87,10 +87,6 @@ pub fn look_again_at(me: Caller, seen: Seen, moment: Option<Moment>) -> Stop {
 /// A call that waits like this gives up when its limit is over: the next try after that [is late](Step::is_late). The limit begins
 /// with the call's first wait. Every wait says it, and what a later one says changes nothing.
 #[inline(always)]
-#[allow(
-    dead_code,
-    reason = "sockets and terminals have limits, and both are still in TypeScript"
-)]
 pub fn give_up_after(me: Caller, seen: Seen, limit: Option<Limit>) -> Stop {
     let Some(limit) = limit else {
         return Stop::NotYet(seen);
@@ -153,7 +149,7 @@ fn tell_watches(me: Locked, list: &WaitList, first: WatchId) {
 /// A watch may have something to tell, so its `epoll` looks at it, and whoever waits for that goes on. An `epoll` can watch another
 /// one, but not in a circle.
 #[inline(always)]
-fn make_ready(me: Locked, watch: WatchId) {
+pub fn make_ready(me: Locked, watch: WatchId) {
     let row = watch.row();
     let Some(neighbours) = watch.neighbours(me.quiet()) else {
         return;

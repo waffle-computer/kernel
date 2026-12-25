@@ -3,7 +3,8 @@ import { wrapped } from "../../../kernel/abi/gate.ts"
 import { causeOf, ENDLESS, type Seat } from "../../../kernel/abi/placement.ts"
 import type { Guest } from "../../../kernel/abi/wire.ts"
 import { type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
-import { type BytesOf, compileCore } from "../../../kernel/core/load.ts"
+import type { BytesOf } from "../../../kernel/core/source.ts"
+import { compileCore } from "../../../kernel/core/load.ts"
 import { newTables } from "../../../kernel/core/tables.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
 import {
@@ -12,6 +13,7 @@ import {
   type FiveCalls,
   Head,
   type KernelLayout,
+  PAGE_OWNER,
   SIGNATURES,
   type Task,
 } from "../core.ts"
@@ -150,6 +152,8 @@ function besideWorld(
     : new RustCore(modules, kernel)
   if (core instanceof CheckedCore) tallies.push(core.tally)
   kernel.core = core
+  // The page's core keeps its own, and asks nobody.
+  if (kernel.worker !== PAGE_OWNER) core.askThrough(calls.files.questions)
   const others = fiveCalls(calls, seat, guest)
   // As in a program, where the quick way comes first and the other one is behind the same gate.
   const slow: Record<Name, unknown> = { ...others, mask: others.quickMask }

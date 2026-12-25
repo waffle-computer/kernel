@@ -1,4 +1,4 @@
-import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { existsSync, readFileSync } from "node:fs"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -11,9 +11,8 @@ import {
   swapGlobalWorker,
   useGlobalWorkerRestore,
 } from "./helpers/test-worker.js"
-import { CHILD_LIMIT_MS, SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
+import { CHILD_LIMIT_MS } from "./subprocess-caps.ts"
 
-setDefaultTimeout(SUBPROCESS_TEST_MS)
 useGlobalWorkerRestore(afterEach)
 
 const testWorkerHelperUrl = new URL("./helpers/test-worker.ts", import.meta.url).href

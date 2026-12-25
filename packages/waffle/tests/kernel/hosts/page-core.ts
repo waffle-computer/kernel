@@ -1,11 +1,4 @@
-/** The kernel's core that a page gets. `runner/sites.ts` says which when it builds the page. */
+/** The kernel's core that a page gets. In a site that has the one in Rust, `page-core-in-rust.ts` is in the place of this file. */
 import type { SystemOptions } from "../../../kernel/page/system.ts"
 
-/** Where the site has the core in Rust. Without it the page gets the one in TypeScript. */
-declare const CORE_PLACE: string | undefined
-const place = typeof CORE_PLACE === "undefined" ? undefined : CORE_PLACE
-
-export const pageCore: Pick<SystemOptions, "core"> =
-  place === undefined
-    ? {}
-    : { core: async (file) => (await fetch(`${place}/${file}`)).arrayBuffer() }
+export const pageCore: Pick<SystemOptions, "core"> = {}

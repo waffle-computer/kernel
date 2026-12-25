@@ -3,7 +3,7 @@ use super::files::WaitList;
 use super::processes::Pid;
 use crate::abi::layout::{FileKind, LockKind, LockMode, feature, kernel, lock, lock_wait};
 use crate::abi::{Numbered, stored_as};
-use crate::ids::{FileId, InodeId, LockId, Slot};
+use crate::ids::{FileId, LockId, Node, Slot};
 use crate::rows::{row, row_at};
 use crate::word::{Named, OrZero, Word};
 
@@ -55,8 +55,8 @@ impl Named for Pid {
 pub struct LockPlace(i32);
 impl LockPlace {
     #[inline(always)]
-    pub fn of_store(inode: InodeId) -> LockPlace {
-        LockPlace(inode.word())
+    pub fn of_store(node: Node) -> LockPlace {
+        LockPlace(node.word())
     }
     /// What isn't in the store, such as a pipe. `target` tells those of a kind apart. Both ends of a pipe are one file.
     #[inline(always)]

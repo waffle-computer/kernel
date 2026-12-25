@@ -24,6 +24,7 @@ import {
   type SeldomWaits,
   type SystemCall,
 } from "./placement.ts"
+import { HANGUP, PollBit, RDHUP_MARK, REVENTS_MARK, REVENTS_SHIFT, Sub } from "./poll-wire.ts"
 import { accessErrno, areEmpty, MOST_AT_ONCE, resultOf, writeStat } from "./results.ts"
 import { releasedImports } from "./today/released.ts"
 import { LEAVE } from "./trap.ts"
@@ -84,28 +85,6 @@ const NO_DISPATCH = 0x100
  */
 export const isQuietMask = (how: number): boolean => (how & NO_DISPATCH) !== 0
 const nothing = (): void => undefined
-/** `poll_oneoff` tags, record sizes and the poll-state marks of docs/host-abi.md. */
-enum Sub {
-  CLOCK = 0,
-  FD_READ = 1,
-  FD_WRITE = 2,
-  FD_STATE = 3,
-  FD_RDHUP = 4,
-  BYTES = 48,
-  EVENT_BYTES = 32,
-}
-const REVENTS_MARK = 0x8000
-const REVENTS_SHIFT = 8
-const RDHUP_MARK = 0x4000
-const HANGUP = 1
-export enum PollBit {
-  IN = 0x1,
-  OUT = 0x4,
-  ERR = 0x8,
-  HUP = 0x10,
-  NVAL = 0x20,
-  RDHUP = 0x2000,
-}
 /** The bits that a mark has at their place in `poll`, moved up. */
 const MOVED = PollBit.IN | PollBit.OUT | PollBit.ERR | PollBit.HUP | PollBit.NVAL
 /**
@@ -189,7 +168,7 @@ const SELDOM_WAIT = new Set([
   "path_access",
   "chdir",
 ])
-/** Handlers run at once, and the call goes on after them. */
+/** Handlers run at once, and the call goes on after them. Only a wait for the page can end, see `ruleNow`. */
 export const GOES_ON: SeldomWaits = { restart: Restart.NOINTR, interrupted: () => EINTR }
 /** It asks whether a file may run, and ends as `exec` would while that file is on its way. */
 const EXEC_ACCESS = "exec_access"
@@ -756,6 +735,10 @@ export function makeImports<P>(
         (proc, request) => calls.spawn(proc, request),
       ),
       Restart.NOINTR,
+      () => {
+        calls.leaveSpawn?.(seat.proc)
+        return -EINTR
+      },
     ),
     "runtime_proc.clock_nanosleep": waits(4, sleep, Restart.NOHAND, sleepInterrupted),
     "runtime_proc.kill": waits(

@@ -54,8 +54,8 @@ export class Commands {
     work(row)
     Atomics.add(this.words, row + C.Seq, 1)
   }
-  /** A new process runs what its parent does, until `exec`. */
-  born(parent: number, slot: number): void {
+  /** A new process runs what its parent does, until `exec`, and has the name of the thread that made it. */
+  born(parent: number, slot: number, maker = parent): void {
     this.change(slot, (row) => {
       const { words } = this
       this.f64[(row + C.Started) >> 1] = sharedNow()
@@ -63,7 +63,19 @@ export class Commands {
       const from = COMMAND_BASE + parent * COMMAND_WORDS
       const used = C.Text + ((words[from + C.PathBytes]! + words[from + C.ArgumentBytes]! + 3) >> 2)
       words.copyWithin(row + C.Name, from + C.Name, from + used)
+      this.nameLike(row, maker)
     })
+  }
+  /** A thread has the name of the one that made it, until somebody gives it another. */
+  threadBorn(maker: number, slot: number): void {
+    this.change(slot, (row) => {
+      this.f64[(row + C.Started) >> 1] = sharedNow()
+      this.nameLike(row, maker)
+    })
+  }
+  private nameLike(row: number, slot: number): void {
+    const from = COMMAND_BASE + slot * COMMAND_WORDS
+    this.words.copyWithin(row + C.Name, from + C.Name, from + C.PathBytes)
   }
   /** `exec`: another file, and the name of what was asked for, which can be a script. */
   runs(slot: number, { path, args, name }: Runs): void {

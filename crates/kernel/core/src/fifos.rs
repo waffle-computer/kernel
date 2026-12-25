@@ -5,12 +5,15 @@
 //! until somebody has opened the other one. Whoever opens a file for a program needs both.
 use crate::calls::{Caller, begin};
 use crate::ends::drop_use;
-use crate::pipes::{self, End, bind, close_end, free_pipe};
+use crate::files::bind;
+use crate::pipes::{self, End, close_end, kept_from, new_pipe_apart};
+use crate::ready::Lists;
 use crate::waits::{wait_on, wake_waiters};
 use abi::layout::{Errno, FileKind};
+use abi::questions::{Ready, Want};
 use abi::{Refusal, Reply, Stop};
 use ground::free::Fresh;
-use ground::ids::{FifoId, FileId, InodeId, PipeId, Slot};
+use ground::ids::{FifoId, FileId, InodeId, Node, PipeId, Slot};
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::fifos::Fifo;
 use ground::tables::files::File;
@@ -29,8 +32,10 @@ pub fn attach(me: Locked, process: &Process, file: FileId) -> Result<(), Errno> 
         return Err(Errno::EINVAL);
     }
     let handle = row.handle().get();
-    let inode = handle.and_then(|handle| handle.row().inode().get());
-    let inode = inode.ok_or(Errno::EBADF)?;
+    let node = handle.and_then(|handle| handle.row().node().get());
+    let Some(Node::Stored(inode)) = node else {
+        return Err(Errno::EBADF);
+    };
     let there = find(me.quiet(), inode);
     let nobody_reads = there.is_none_or(|fifo| pipe_of(fifo).row().readers().is(0));
     if writes && !reads && flags.is_nonblocking() && nobody_reads {
@@ -72,11 +77,9 @@ pub fn attach(me: Locked, process: &Process, file: FileId) -> Result<(), Errno> 
 /// Nobody has it open yet.
 #[inline(always)]
 fn create(me: Locked, process: &Process, inode: InodeId) -> Result<FifoId, Errno> {
-    let quiet = me.quiet();
-    let new = free_fifo(quiet).ok_or(Errno::ENFILE)?;
-    let pipe = free_pipe(quiet, process).ok_or(Errno::ENFILE)?;
-    pipes::start(&mut me.notes(), pipe, 0, 0);
-    me.fill(new.field(Fifo::pipe), pipe.id());
+    let new = free_fifo(me.quiet()).ok_or(Errno::ENFILE)?;
+    let pipe = new_pipe_apart(me, kept_from(process), 0).ok_or(Errno::ENFILE)?;
+    me.fill(new.field(Fifo::pipe), pipe);
     me.set(new.id().row().inode(), Some(inode));
     Ok(new.id())
 }
@@ -170,6 +173,30 @@ pub extern "C" fn finish_open_for(waiter: u32, child: u32, closes_with_exec: u32
 #[inline(always)]
 pub fn pipe_behind(row: &File) -> PipeId {
     pipe_of(row.fifo().get())
+}
+/// What it is ready for. As on Linux, nobody has hung up before there was a writer.
+#[inline(always)]
+pub fn readiness(me: Locked, row: &File, want: Want) -> Ready {
+    let pipe = pipe_behind(row);
+    let flags = row.flags().get();
+    let can_read = want.reads() && flags.may_read() && pipes::has_bytes(pipe);
+    let can_write = want.writes() && flags.may_write() && pipes::has_room(me, pipe);
+    let is_over = flags.may_read() && pipes::is_over(pipe) && has_met(row);
+    let is_broken = flags.may_write() && pipes::is_broken(pipe);
+    let ready = Ready::READ.only_if(can_read);
+    let ready = ready.and(Ready::WRITE.only_if(can_write));
+    let ready = ready.and(Ready::HANGUP.only_if(is_over));
+    ready.and(Ready::ERROR.only_if(is_broken))
+}
+/// The lists that tell of it. Whoever has both ends open is on two.
+#[inline(always)]
+pub fn lists_of(me: Locked, row: &File) -> Lists {
+    let pipe = pipe_behind(row);
+    let flags = row.flags().get();
+    [
+        flags.may_read().then(|| pipe.row().read_wait()),
+        flags.may_write().then(|| pipes::wait_for_room(me, pipe)),
+    ]
 }
 /// The last one has closed this open file. When nobody else has the FIFO open, what was not read is gone, and the next one finds it
 /// empty.

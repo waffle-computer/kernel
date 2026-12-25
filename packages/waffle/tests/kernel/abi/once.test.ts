@@ -54,6 +54,7 @@ const OTHERS = [
     "timerfd_settime",
     "timerfd_gettime",
     "signalfd",
+    "pidfd_open",
     "epoll_create1",
     "epoll_ctl",
     "epoll_pwait",

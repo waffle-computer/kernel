@@ -1,6 +1,6 @@
 /** Trees and paths by chance, for the scripts of this folder that compare how both versions follow a path. */
 import { Errno, type Files, ROOT_INO, USER } from "../core.ts"
-import type { Dice } from "./together.ts"
+import type { Dice } from "./dice.ts"
 
 export const TOP = "/tree"
 const NAMES = 40

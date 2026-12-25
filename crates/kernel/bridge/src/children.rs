@@ -3,9 +3,9 @@ use crate::program::Span;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tries};
 use crate::{Here, once_free, or_negative, registers};
+use abi::child::became;
 use abi::layout::{
-    ChildCode, Errno, WaitFor, WaitId, child_status, pipe_ends, signal, wait_event, wait_how,
-    wait_option,
+    ChildCode, Errno, WaitFor, WaitId, pipe_ends, signal, wait_event, wait_how, wait_option,
 };
 
 mod kernel {
@@ -126,17 +126,4 @@ fn tell(out: Span, pid: u32, status: i32) {
     out.put_word::<8>(value as u32);
     out.put_word::<12>(0);
     out.put_word::<16>(if has_child { signal::CHLD as u32 } else { 0 });
-}
-/// What a status says about a child, and the signal or the number that goes with it.
-#[inline(always)]
-pub fn became(status: i32) -> (ChildCode, i32) {
-    const SIGNAL: i32 = 127;
-    let value = status >> 8 & 0xff;
-    match (status, status & SIGNAL) {
-        (child_status::CONTINUED, _) => (ChildCode::Continued, signal::CONT),
-        (child_status::SENT, _) => (ChildCode::Sent, 0),
-        (_, child_status::STOPPED) => (ChildCode::Stopped, value),
-        (_, 0) => (ChildCode::Exited, value),
-        (_, signal) => (ChildCode::Killed, signal),
-    }
 }

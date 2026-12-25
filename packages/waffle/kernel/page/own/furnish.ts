@@ -2,6 +2,7 @@
  * What a program may ask about the page and the network, in `/etc` and among the time zones. A volume in which one of them has
  * no place still gets the others.
  */
+import type { PageFiles } from "../page-files.ts"
 import { unlessAborted } from "../../late/aborts.ts"
 import type { AsRoot } from "./as-root.ts"
 import { nameMachine } from "./machine-id.ts"
@@ -16,7 +17,7 @@ interface Furniture {
 }
 /** Before the first program. It only throws when the runtime ends. */
 export async function furnish(
-  root: AsRoot,
+  root: AsRoot<PageFiles>,
   { zones, machineId, signal, onError }: Furniture,
 ): Promise<void> {
   const put = async (work: Promise<void>): Promise<void> => {

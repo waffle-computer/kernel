@@ -11,7 +11,6 @@ import {
   type RustCore,
   type Task,
   type ThreadEntry,
-  waitsOf,
 } from "../core.ts"
 import { makeGuestImports } from "../calls/imports.ts"
 import {
@@ -210,8 +209,6 @@ export const engine: { doing: (what: Doing) => Doing } = { doing: () => Doing.Ot
 /** A compiled program as one Worker sends it to the others. */
 export interface Compiled {
   readonly id: number
-  /** The name of a program without a number: which file it is in, and which contents of it. */
-  readonly key?: string
   readonly module: WebAssembly.Module
   readonly first: FirstMemory
   readonly again: boolean
@@ -288,7 +285,13 @@ export function makePlace(
   const memory = given ?? (program.outside && new WebAssembly.Memory(program.outside))
   const beside =
     memory &&
-    core?.beside(memory, imports, placement.budget, waitsOf(seat, calls, placement), seat.broken)
+    core?.beside(
+      memory,
+      imports,
+      placement.budget,
+      core.waitsOf(seat, calls, placement),
+      seat.broken,
+    )
   return { seat, guest, wake, imports, pause: () => placement.pause(seat), memory, beside }
 }
 

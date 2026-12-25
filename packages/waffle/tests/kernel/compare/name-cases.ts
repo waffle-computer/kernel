@@ -1,5 +1,6 @@
 /** Calls that change names. */
-import { Change, Head, PAGE } from "../core.ts"
+import { PAGE } from "../core.ts"
+import { telling } from "../core/eventful.ts"
 import { LONG } from "../world.ts"
 import {
   as,
@@ -12,6 +13,7 @@ import {
   GROUP,
   MEMORY,
   mountMemory,
+  observe,
   open,
   OWNER,
   READ_WRITE,
@@ -55,16 +57,10 @@ function namesInMemory(p: Program): void {
   link(p, `${MEMORY}/file`, `${MEMORY}/${LONG}`)
   symlink(p, winding("/open/", "a"), `${MEMORY}/link`)
 }
-const watched = ({ world: { files } }: Program): void =>
-  void (files.w[Head.WATCHED] = Change.DELETED)
-/** Whoever changes something says that then. */
-function witnessed({ world: { files } }: Program): void {
-  files.witness = {
-    tell: () => {},
-    tellOpen: () => {},
-    tellGone: () => {},
-    spread: () => {},
-  }
+/** The caller watches a directory, and a file in it that also has another name. */
+function watched(p: Program): void {
+  link(p, "/open/a", "/open/other")
+  for (const path of ["/open", "/open/a"]) observe(p, path)
 }
 
 export const NAME_CASES: Cases = {
@@ -104,12 +100,8 @@ export const NAME_CASES: Cases = {
     call: (p) => p.call("path_create_directory_mode", CWD, { at: 0xffff_fff0, length: 9 }, 0o755),
   },
   "make a directory that somebody watches": {
-    notInRust: true,
     prepare: watched,
-    call: (p) => {
-      witnessed(p)
-      return mkdir(p, "/open/more")
-    },
+    call: (p) => mkdir(telling(p), "/open/more"),
   },
 
   // ---- symlink ----
@@ -140,6 +132,10 @@ export const NAME_CASES: Cases = {
   // ---- link ----
   "give a file another name": {
     call: (p) => link(p.as(OWNER), "/homel/pub/../file", `/open/${LONG}2`),
+  },
+  "give a file that somebody watches another name": {
+    prepare: watched,
+    call: (p) => link(telling(p), "/open/a", "/open/d/a"),
   },
   "give a link another name": { call: (p) => link(p, "/l1", "/open/l1") },
   "give a device another name": { call: (p) => link(p, "/dev/null", "/dev/zero") },
@@ -178,6 +174,10 @@ export const NAME_CASES: Cases = {
   "rename a file onto one that somebody has open": {
     prepare: (p) => open(p, "/open/b"),
     call: (p) => rename(p, "/open/a", "/open/b"),
+  },
+  "rename a file that somebody watches onto another": {
+    prepare: watched,
+    call: (p) => rename(telling(p), "/open/a", "/open/b"),
   },
   "rename a file onto itself": { call: (p) => rename(p, "/open/a", "/open/./a") },
   "rename a file onto its other name": {
@@ -306,12 +306,12 @@ export const NAME_CASES: Cases = {
   "remove a file where nobody may look": { call: (p) => unlink(p.as(STRANGER), "/home/u/file") },
   "remove a file with a long path": { call: (p) => unlink(p, winding("/open/", LONG)) },
   "remove a file that somebody watches": {
-    notInRust: true,
     prepare: watched,
-    call: (p) => {
-      witnessed(p)
-      return unlink(p, "/open/a")
-    },
+    call: (p) => unlink(telling(p), "/open/a"),
+  },
+  "remove the only name of a file that somebody watches": {
+    prepare: (p) => observe(p, "/open/a"),
+    call: (p) => unlink(telling(p), "/open/a"),
   },
   "remove a file and make it again": {
     prepare: (p) => unlink(p, "/open/a"),

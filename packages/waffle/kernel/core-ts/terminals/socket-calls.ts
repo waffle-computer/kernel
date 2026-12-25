@@ -3,10 +3,13 @@ import { isOwnAddress, isWildcard } from "../../../browser/net/own-address.ts"
 import { BLOCK, GONE } from "../abi/calls.ts"
 import { type BlockingImport, Restart, type Seat, type SystemCall } from "../abi/placement.ts"
 import {
-  EADDRINUSE, EAFNOSUPPORT, EALREADY, EBADF, ECONNREFUSED, EEXIST, EFAULT, EINPROGRESS, EINTR, EINVAL, ENAMETOOLONG, ENOPROTOOPT, ENOTCONN, ENOTSOCK, ENOTSUP, EPIPE, EPROTONOSUPPORT, type Guest, PATH_MAX,
+  EADDRINUSE, EAFNOSUPPORT, EALREADY, EBADF, ECONNREFUSED, EEXIST, EFAULT, EINPROGRESS, EINTR, EINVAL, ENAMETOOLONG, ENOPROTOOPT, ENOTCONN, ENOTSOCK, ENOTSUP, EPIPE, EPROTONOSUPPORT, type Guest,
 } from "../abi/wire.ts"
+import {
+  INET4_BYTES, INET6_BYTES, IPV6_V6ONLY, LINGER_BYTES, LONGEST_ADDRESS, Message, OptionLevel, Protocol, RING_BYTES, SocketOption, TCP_NODELAY, TIMEVAL_BYTES, TypeFlag,
+} from "../../abi/socket-wire.ts"
 import type { CombinedCalls } from "../combined/calls.ts"
-import { newStat, ROOT_INO } from "../files/src/store.ts"
+import { FileType, newStat, ROOT_INO } from "../files/src/store.ts"
 import { F, P } from "../combined/kernel/layout.ts"
 import type { AddedImport } from "../combined/modules.ts"
 import type { Task } from "../combined/task.ts"
@@ -14,72 +17,21 @@ import { Kind } from "./kernel/kinds.ts"
 import { type Address, Domain, newAddress, newReceived, Option, type Sockets, SocketState, SocketType } from "./kernel/sockets.ts"
 import { Socket as K } from "./kernel/rows.ts"
 
-/** The Preview 1 type of a socket, which is also its type in the store. */
-const SOCKET_NODE = 6
 /** Of one without a name. */
 const SOCKET_MODE = 0o777
-enum TypeFlag {
-  BASE = 0xff,
-  CLOEXEC = 0x2000,
-  NONBLOCK = 0x4000,
-}
-enum Message {
-  PEEK = 1,
-  WAITALL = 2,
-  CTRUNC = 8,
-  TRUNC = 0x20,
-  DONTWAIT = 0x40,
-  NOSIGNAL = 0x4000,
-  CLOEXEC = 0x40000000,
-}
-enum Protocol {
-  ANY = 0,
-  TCP = 6,
-  UDP = 17,
-}
-enum Level {
-  SOCKET = 1,
-  TCP = 6,
-  IPV6 = 41,
-}
-enum Name {
-  REUSEADDR = 2,
-  TYPE = 3,
-  ERROR = 4,
-  BROADCAST = 6,
-  SNDBUF = 7,
-  RCVBUF = 8,
-  KEEPALIVE = 9,
-  LINGER = 13,
-  PEERCRED = 17,
-  RCVTIMEO = 20,
-  SNDTIMEO = 21,
-  ACCEPTCONN = 30,
-  PROTOCOL = 38,
-  DOMAIN = 39,
-}
-const TCP_NODELAY = 1
-const IPV6_V6ONLY = 26
 const NONBLOCK_FILE = 4
-const RING_BYTES = 65536
 const LOOPBACK4 = 127
-const INET4_BYTES = 7
-const INET6_BYTES = 23
-/** A domain and a path. */
-const LONGEST_ADDRESS = 1 + PATH_MAX
 const SLASH = 47
-const LINGER_BYTES = 8
-const TIME_BYTES = 16
 const LONGEST_LIMIT = 0x7fffffff
 const text = new TextDecoder()
 
 const remembered = (level: number, name: number): Option | 0 => {
-  if (level === (Level.TCP as number)) return name === TCP_NODELAY ? Option.NODELAY : 0
-  if (level === (Level.IPV6 as number)) return name === IPV6_V6ONLY ? Option.V6ONLY : 0
-  if (level !== (Level.SOCKET as number)) return 0
-  if (name === (Name.REUSEADDR as number)) return Option.REUSEADDR
-  if (name === (Name.KEEPALIVE as number)) return Option.KEEPALIVE
-  return name === (Name.BROADCAST as number) ? Option.BROADCAST : 0
+  if (level === (OptionLevel.TCP as number)) return name === TCP_NODELAY ? Option.NODELAY : 0
+  if (level === (OptionLevel.IPV6 as number)) return name === IPV6_V6ONLY ? Option.V6ONLY : 0
+  if (level !== (OptionLevel.SOCKET as number)) return 0
+  if (name === (SocketOption.REUSEADDR as number)) return Option.REUSEADDR
+  if (name === (SocketOption.KEEPALIVE as number)) return Option.KEEPALIVE
+  return name === (SocketOption.BROADCAST as number) ? Option.BROADCAST : 0
 }
 /** The wire form of this computer's address, or of `host`. */
 function hostBytes(domain: Domain, port: number, isAny: boolean, host: Uint8Array): Uint8Array {
@@ -143,7 +95,7 @@ function limited(p: Task, result: number): number {
 const wasHandled = (p: Task): boolean => someHaveLimits && ends.get(p) === HANDLED && ends.delete(p)
 /** Reads a `timeval` as milliseconds, or answers -1. */
 function readLimit(view: DataView, at: number, length: number): number {
-  if (length !== TIME_BYTES) return -1
+  if (length !== TIMEVAL_BYTES) return -1
   const seconds = Number(view.getBigInt64(at, true))
   const micros = Number(view.getBigInt64(at + 8, true))
   if (seconds < 0 || micros < 0 || micros >= 1e6) return -1
@@ -152,7 +104,7 @@ function readLimit(view: DataView, at: number, length: number): number {
 
 export function addSocketCalls(calls: CombinedCalls, sockets: Sockets): void {
   calls.added[Kind.SOCKET] = {
-    type: SOCKET_NODE,
+    type: FileType.SOCKET,
     isWhole: true,
     unread: (file) => sockets.unread(file),
     describe(file, out) {
@@ -213,7 +165,7 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     if (!isPath()) return 0
     const errno = files.waited(files.stat(cwd(), pathOf(), true, found))
     if (errno < 0) return code(errno)
-    if (found.type !== (SOCKET_NODE as number)) return ECONNREFUSED
+    if (found.type !== FileType.SOCKET) return ECONNREFUSED
     address.inode = files.identityOf(found.row)
     address.named = found.aux
     return 0
@@ -281,7 +233,7 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     // The file and the name of the socket are one change, so no program finds one without the other.
     const socket = sockets.socketOf(file)
     const mode = 0o777 & ~kernel.proc(seat.proc.home, P.Umask)
-    const errno = files.waited(files.node(cwd(), pathOf(), SOCKET_NODE, mode, (ino) => {
+    const errno = files.waited(files.node(cwd(), pathOf(), FileType.SOCKET, mode, (ino) => {
       address.inode = files.identityOf(ino)
       return sockets.bindWithin(socket, address) || socket + 1
     }))
@@ -370,12 +322,17 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     return 0
   }
   function receiveOne(file: number, into: Uint8Array, flags: number, peek: boolean): number {
-    received.length = 0
+    received.length = received.port = 0
     const n = sockets.receive(seat.proc.slot, file, waits(file, flags, K.ReceiveLimit), into, peek, received)
     if (n < 0) return code(n)
     store(more.out, flags & Message.TRUNC ? received.length : n)
     store(more.outFlags, received.length > n ? Message.TRUNC : 0)
     store(more.outCount, 0)
+    // The socket receives no more. Whoever sends has a port.
+    if (!received.port) {
+      if (more.length) store(more.length, 0)
+      return 0
+    }
     const domain: Domain = sockets.get(sockets.socketOf(file), K.Domain)
     return writeAddress(more.address, more.length, domain, received.port, new Uint8Array(0))
   }
@@ -407,23 +364,23 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     const socket = sockets.socketOf(file)
     const bit = remembered(level, name)
     if (bit) return sockets.get(socket, K.Options) & bit ? 1 : 0
-    if (level !== (Level.SOCKET as number)) return -ENOPROTOOPT
-    switch (name as Name) {
-      case Name.TYPE:
+    if (level !== (OptionLevel.SOCKET as number)) return -ENOPROTOOPT
+    switch (name as SocketOption) {
+      case SocketOption.TYPE:
         return sockets.get(socket, K.Type)
-      case Name.ERROR:
+      case SocketOption.ERROR:
         return sockets.takeError(socket)
-      case Name.DOMAIN:
+      case SocketOption.DOMAIN:
         return sockets.get(socket, K.Domain)
-      case Name.ACCEPTCONN:
+      case SocketOption.ACCEPTCONN:
         return sockets.get(socket, K.State) === SocketState.LISTENING ? 1 : 0
-      case Name.PROTOCOL:
+      case SocketOption.PROTOCOL:
         if (sockets.get(socket, K.Domain) === Domain.UNIX) return 0
         return sockets.get(socket, K.Type) === SocketType.STREAM ? Protocol.TCP : Protocol.UDP
-      case Name.SNDBUF:
-      case Name.RCVBUF:
+      case SocketOption.SNDBUF:
+      case SocketOption.RCVBUF:
         return RING_BYTES
-      case Name.PEERCRED:
+      case SocketOption.PEERCRED:
         return sockets.get(socket, K.PeerPid)
       default:
         return -ENOPROTOOPT
@@ -431,9 +388,9 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
   }
 
   const limitOf = (level: number, name: number): Limit | 0 => {
-    if (level !== (Level.SOCKET as number)) return 0
-    if (name === (Name.RCVTIMEO as number)) return K.ReceiveLimit
-    return name === (Name.SNDTIMEO as number) ? K.SendLimit : 0
+    if (level !== (OptionLevel.SOCKET as number)) return 0
+    if (name === (SocketOption.RCVTIMEO as number)) return K.ReceiveLimit
+    return name === (SocketOption.SNDTIMEO as number) ? K.SendLimit : 0
   }
   /** What `getsockopt` writes, word by word. A negative errno in front says that it writes nothing. */
   function optionWords(file: number, level: number, name: number): number[] {
@@ -444,7 +401,7 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     }
     const value = option(file, level, name)
     // The process, the user and the group.
-    return name === (Name.PEERCRED as number) && level === (Level.SOCKET as number) ? [value, 0, 0] : [value]
+    return name === (SocketOption.PEERCRED as number) && level === (OptionLevel.SOCKET as number) ? [value, 0, 0] : [value]
   }
   function connect(fd: number, at: number, length: number): number {
     const file = fileOf(fd)
@@ -499,7 +456,7 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
       if (file < 0) return -file
       if (!guest.holds(at >>> 0, length) || length < 4) return EINVAL
       // Closing never waits here, so the only time that matters is none.
-      if (level === (Level.SOCKET as number) && name === (Name.LINGER as number)) {
+      if (level === (OptionLevel.SOCKET as number) && name === (SocketOption.LINGER as number)) {
         if (length < LINGER_BYTES) return EINVAL
         sockets.setOption(file, Option.RESET, guest.view.getInt32(at >>> 0, true) !== 0 && guest.view.getInt32((at >>> 0) + 4, true) === 0)
         return 0
@@ -512,7 +469,7 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
       }
       const bit = remembered(level, name)
       if (bit) sockets.setOption(file, bit, guest.view.getInt32(at >>> 0, true) !== 0)
-      const isSize = level === (Level.SOCKET as number) && (name === (Name.SNDBUF as number) || name === (Name.RCVBUF as number))
+      const isSize = level === (OptionLevel.SOCKET as number) && (name === (SocketOption.SNDBUF as number) || name === (SocketOption.RCVBUF as number))
       return bit || isSize ? 0 : ENOPROTOOPT
     },
     "runtime_net.send": sends("iiiii", keepOut),

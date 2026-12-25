@@ -1,15 +1,17 @@
 //! `stat` without the lock, and the paths that this Worker remembers.
 use crate::calls::{Caller, Given};
-use crate::path::{Everywhere, Miss, Walk, Who, charge_links, count_links_anew};
+use crate::path::{Everywhere, Miss, Walk, Who, charge_links, count_links_anew, walk_all};
+use crate::proc;
 use abi::Refusal;
 use abi::layout::{FileType, area, file_system, store, terminal_device};
 use core::arch::wasm32::*;
 use ground::bytes::Bytes;
-use ground::ids::InodeId;
-use ground::lock::{self, Outside};
+use ground::ids::{InodeId, Node};
+use ground::lock::{self, Outside, Quiet};
 use ground::tables::area::{Area, Found, Kept, Led, Side};
-use ground::tables::processes::{Gid, Uid};
-use ground::tables::store::{Inode, head};
+use ground::tables::processes::{Gid, Process, Uid};
+use ground::tables::store::{Inode, Mode, head};
+use ground::word::Named;
 
 const TRIES: u32 = 64;
 const PIECE_BYTES: u32 = abi::REGISTERS;
@@ -76,7 +78,9 @@ fn fold(value: v128, turn: u32) -> u64 {
 pub struct Question {
     pub area: &'static Area,
     pub who: Who,
-    pub start: InodeId,
+    /// The thread that asks. `/proc/self` is its process.
+    pub thread: &'static Process,
+    pub start: Node,
     pub bytes: u32,
     pub follow: bool,
     pub path: Head64,
@@ -86,7 +90,7 @@ impl Question {
     #[inline(always)]
     fn entry(self) -> &'static Kept {
         const MIX: u64 = 0x9E37_79B9_7F4A_7C15;
-        let asked = (self.start.number() as u64) << 32 | self.bytes as u64;
+        let asked = (self.start.word() as u32 as u64) << 32 | self.bytes as u64;
         let mixed = (self.path.fold() ^ asked).wrapping_mul(MIX);
         self.area
             .kept((mixed >> (u64::BITS - area::KEPT_BITS)) as u32)
@@ -115,6 +119,20 @@ impl Question {
         let entry = self.entry();
         let led = self.recall(entry).ok_or(Miss::Torn)?;
         recalled(self.area, entry, led)
+    }
+    /// Follows the path, which is laid out, also through `/proc`. `follow` is about a link at its end.
+    #[inline(always)]
+    pub fn walk(self, quiet: Quiet, follow: bool) -> Result<Node, Refusal> {
+        let Question {
+            area,
+            who,
+            thread,
+            start,
+            bytes,
+            ..
+        } = self;
+        let looks = thread.home().get();
+        walk_all(quiet, area, looks, who.uid, who.gid, start, bytes, follow).unpack()
     }
     /// Put the path where a walk reads it.
     #[inline(always)]
@@ -155,19 +173,17 @@ pub fn stat(outside: &mut Outside, me: Caller, given: Given) -> Result<&'static 
     {
         return found;
     }
-    // Another thread could change where the path starts, or names keep changing. Under the lock nothing does.
+    // The path goes through `/proc`, another thread could change where it starts, or names keep changing. Under the lock nothing does.
     let found = lock::with(outside, me.worker, |locked| {
         let question = given.by(locked.quiet(), me)?;
-        question
-            .remembered()
-            .or_else(|miss| match miss {
-                Miss::Refused(_) => Err(miss),
-                Miss::Torn => look(question),
-            })
-            .map_err(|miss| match miss {
-                Miss::Refused(refusal) => refusal,
-                Miss::Torn => Refusal::NotHere,
-            })
+        let seen = question.remembered().or_else(|miss| match miss {
+            Miss::Refused(_) => Err(miss),
+            Miss::Torn | Miss::UnderLock => look(question),
+        });
+        seen.or_else(|miss| match miss {
+            Miss::Refused(refusal) => Err(refusal),
+            Miss::Torn | Miss::UnderLock => look_locked(locked.quiet(), question),
+        })
     });
     charge_links(outside, me.area());
     found
@@ -178,18 +194,42 @@ fn without_lock(outside: &Outside, question: Question) -> Option<Result<&'static
     match question.remembered() {
         Ok(found) => return Some(Ok(found)),
         Err(Miss::Refused(refusal)) => return Some(Err(refusal)),
-        Err(Miss::Torn) => {}
+        Err(Miss::Torn | Miss::UnderLock) => {}
     }
     for _ in 0..TRIES {
         let found = match look(question) {
             Ok(found) => Ok(found),
             Err(Miss::Refused(refusal)) => Err(refusal),
             Err(Miss::Torn) => continue,
+            Err(Miss::UnderLock) => return None,
         };
         charge_links(outside, question.area);
         return Some(found);
     }
     None
+}
+#[inline(always)]
+fn look_locked(quiet: Quiet, question: Question) -> Result<&'static Found, Refusal> {
+    question.lay_out();
+    let Question {
+        area,
+        thread,
+        follow,
+        ..
+    } = question;
+    let out = area.out();
+    match question.walk(quiet, question.follow)? {
+        Node::Stored(inode) => {
+            let row = inode.row();
+            if is_terminal(row) || !read_row(area, out, inode, row.seq().get()) {
+                return Err(Refusal::NotHere);
+            }
+        }
+        // The link of a pipe or a terminal, which leads to that itself. TypeScript knows what those say.
+        Node::Computed(file) if follow && proc::is_link(file) => return Err(Refusal::NotHere),
+        Node::Computed(file) => proc::stat(quiet, file, thread.home().get(), out)?,
+    }
+    Ok(out)
 }
 #[inline(always)]
 fn look(question: Question) -> Result<&'static Found, Miss> {
@@ -201,7 +241,7 @@ fn look(question: Question) -> Result<&'static Found, Miss> {
         start,
         bytes,
         follow,
-        path: _,
+        ..
     } = question;
     match stat_by_name(area, who.uid, who.gid, start, bytes, follow, entry) {
         Told::Kept => Ok(entry.found()),
@@ -254,7 +294,7 @@ fn stat_by_name(
     area: &'static Area,
     uid: Uid,
     gid: Gid,
-    start: InodeId,
+    start: Node,
     bytes: u32,
     follow: bool,
     entry: &Kept,
@@ -264,10 +304,12 @@ fn stat_by_name(
     if names & 1 != 0 {
         return Told::Missed(Miss::Torn);
     }
-    let can_keep = bytes <= PIECE_BYTES && moved & 1 == 0;
+    // What the page has answered holds only for the call that has asked.
+    let has_asked = area.asker().get().is_some();
+    let can_keep = bytes <= PIECE_BYTES && moved & 1 == 0 && !has_asked;
     let path = Head64::at(area.path(Side::First));
     let mut walk = Walk::new(area, Who { uid, gid }, Everywhere);
-    let walked = walk.follow(start, bytes, follow);
+    let walked = walk.follow_stored(start, bytes, follow);
     if can_keep {
         // What was here is written over.
         entry.length().put(0);
@@ -325,16 +367,19 @@ pub fn is_terminal(row: &Inode) -> bool {
     number >> NUMBER_BITS == terminal_device::PTY_MAJOR >> NUMBER_BITS
         || number == terminal_device::CONSOLE
 }
+/// The number of the file system and the mode: the volume, the type and the permissions, from the top.
+#[inline(always)]
+pub fn shown(mode: Mode, volume: i32) -> u32 {
+    const VOLUME: u32 = 24;
+    const SHOWN: u32 = 0xff << 16 | store::PERMISSIONS as u32;
+    mode.bits() & SHOWN | ((file_system::FILES + volume) as u32) << VOLUME
+}
 /// Copies what an inode says, as programs want it. False if it was changing.
 #[inline(always)]
 pub fn read_row(area: &Area, to: &Found, inode: InodeId, before: i32) -> bool {
-    /// The number of the file system and the mode: the volume, the type and the permissions, from the top.
-    const VOLUME: u32 = 24;
-    const SHOWN: u32 = 0xff << 16 | store::PERMISSIONS as u32;
     let row = inode.row();
     let kind = row.mode().get();
-    let mode = kind.bits();
-    if before & 1 != 0 || mode == 0 {
+    if before & 1 != 0 || kind.bits() == 0 {
         return false;
     }
     let device = if kind.is(FileType::Char) {
@@ -342,9 +387,8 @@ pub fn read_row(area: &Area, to: &Found, inode: InodeId, before: i32) -> bool {
     } else {
         0
     };
-    let volume = (file_system::FILES + row.volume().get()) as u32;
     to.file().put(row.file().get() & !store::ON_DISK);
-    to.mode().put(mode & SHOWN | volume << VOLUME);
+    to.mode().put(shown(kind, row.volume().get()));
     to.uid().put(row.uid().get());
     to.gid().put(row.gid().get());
     to.links().put(row.links().get());
