@@ -37,6 +37,9 @@ unsafe extern "C" {
     /// The `read` or `write` with `fd` that is made next has moved so many bytes already. It goes on in the open file that this
     /// call kept.
     pub safe fn progress(bytes: u32, fd: i32);
+    /// The call with paths that is made next has waited already. It goes on from the directories that this one has kept for the
+    /// descriptors `from` and `to`, or `start::AT_CWD`.
+    pub safe fn go_on_from(from: i32, to: i32);
 }
 /// Wait until the caller's wake word is no longer `seen` or the clock says `until`, and run the signal handlers that are due. Then
 /// the call is made again, or it ends with an errno. This does not return to a program that has ended.

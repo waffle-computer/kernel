@@ -274,6 +274,8 @@ export class Kernel {
   onMoved: ((file: number) => void) | undefined
   /** The earliest moment at which one of the files that were asked for is ready by itself, as `sharedNow` counts. */
   soonest = Infinity
+  /** Counts the changes that ask files whether they are ready. */
+  asking = 0
   /** Adds the ends of pipes that modules hold, for the check of the tables. */
   onAudit: ((readers: Int32Array, writers: Int32Array) => void) | undefined
   /** An update of an ended Worker was taken back. What follows from the tables has to be worked out again. The lock is held. */
@@ -2993,10 +2995,15 @@ export class Kernel {
   poll(slot: number, entries: readonly PollRequest[], now: boolean, hears = false): number {
     return this.change(this, this.pollLocked, slot, entries, now, hears)
   }
+  /** Every change that calls `readiness` begins with this. */
+  beginAsking(): void {
+    this.soonest = Infinity
+    this.asking++
+  }
   private pollLocked(slot: number, entries: readonly PollRequest[], now: boolean, hears: boolean): number {
     const home = this.words[rowOf(slot) + P.Home]!
     let ready = 0
-    this.soonest = Infinity
+    this.beginAsking()
     for (const entry of entries) {
       entry.revents = this.readiness(this.file(home, entry.fd), entry.want, slot)
       if (entry.revents !== 0) ready++

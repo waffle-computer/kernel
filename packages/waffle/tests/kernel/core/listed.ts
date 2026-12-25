@@ -140,6 +140,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "a handler ends an open of a FIFO that waits",
     "let go of the two files of a call",
   ],
+  keep_starts: ["stat in a thread that has to wait for names"],
   mknod: ["mkdir", "mkdir with a long name, where others were", "mkfifo"],
   symlink: ["symlink", "symlink with a long text"],
   link: ["link", "link into an empty directory"],

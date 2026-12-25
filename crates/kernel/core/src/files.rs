@@ -4,7 +4,7 @@ use crate::calls::{Caller, Given, is_stored};
 use crate::create::{Maker, NewFile};
 use crate::ends::{can_close, put_descriptor};
 use crate::fifos;
-use crate::held::hold;
+use crate::held::{hold, make_way};
 use crate::leaf::{Last, Leaf, entry_of, walk_locked};
 use crate::path::*;
 use crate::stat::Question;
@@ -270,6 +270,7 @@ impl Opening {
         marked.put(file_kind, kind_of(kind));
         let Some((fd, descriptor, high)) = placed else {
             marked.fill(global::file_hint(), to.next());
+            make_way(*edit, me);
             edit.set(me.thread.uses(), Some(to));
             return Ok(Opened::At(0));
         };
@@ -278,6 +279,7 @@ impl Opening {
         }
         if is_half {
             fifos::attach(*edit, me.process, to)?;
+            make_way(*edit, me);
             edit.set(me.thread.uses(), Some(to));
             edit.fill(global::file_hint(), to.next());
             let closes_with_exec = wanted.has(open::CLOEXEC);
@@ -292,6 +294,7 @@ impl Opening {
         if left == 0 {
             return Ok(Opened::At(fd));
         }
+        make_way(*edit, me);
         hold(*edit, me, to);
         Ok(Opened::TooLong(fd))
     }
