@@ -15,6 +15,8 @@ import { SCRATCH } from "../places.ts"
 
 const TOOL = Bun.file(new URL("../../../interrupt/wafflify.wasm", import.meta.url))
 const LIMIT_MS = 50
+/** Longer than any test, for those in which nobody may have to wait for the limit. */
+const NEVER_MS = 600_000
 const silent = (): Promise<Response> => new Promise(() => {})
 const missing = (): Response => new Response("", { status: 404 })
 const busy = (): Response => new Response("", { status: 503 })
@@ -140,6 +142,23 @@ test("who can't be sent the module hears that there is no memory, and the others
   expect(requests).toHaveLength(1)
   expect(told).toEqual([])
 })
+test("a Worker that can't be sent anything keeps nobody else from the file, and the page's owner hears of it", async () => {
+  const { ask, requests, told } = patientScene(NEVER_MS, right)
+  const cause = new RangeError("no memory for any message")
+  const deaf = (): never => {
+    throw cause
+  }
+  const others = [ask(), ask(undefined, deaf), ask(), ask(undefined, deaf), ask()]
+    .filter((_, at) => at % 2 === 0)
+    .map(({ answer }) => answer)
+  for (const answer of await Promise.all(others)) expect(answer).toHaveProperty("module")
+  expect(told).toEqual([
+    new Error("A fork can't go on, because its Worker can't be told", { cause }),
+  ])
+  // One who comes later is answered at once.
+  expect(await ask().answer).toHaveProperty("module")
+  expect(requests).toHaveLength(1)
+})
 
 // Copies that the build has made
 
@@ -197,8 +216,6 @@ test("copies that never come are told once, and the next one asks again", async 
   expect(told).toHaveLength(1)
 })
 
-/** Longer than any test. A server that never ends its answer must not make anybody wait for that. */
-const NEVER_MS = 600_000
 test("a file that goes on after its end is read no further, and the page closes its connections", async () => {
   const all = [endlessModule(fileOf("new")), endlessModule(fileOf("new"))]
   const { files, ask, told, at } = patientScene(

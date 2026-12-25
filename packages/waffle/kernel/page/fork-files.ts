@@ -27,7 +27,10 @@ const NO_FILE: ForkFileAnswer = { errno: EIO }
 export interface ForkFilesOptions {
   /** Where the tool is. Read only when it is needed, because a test makes a system where there is no page. */
   readonly tool: () => URL
-  /** Hears once why a file can't be used, before any `fork` fails or takes longer because of that. */
+  /**
+   * Hears once why a file can't be used, before any `fork` fails or takes longer because of that. Also hears when a Worker
+   * can't be sent any answer, because then its `fork` waits for ever.
+   */
   readonly onError: (error: unknown) => void
   readonly limitMs?: number | undefined
 }
@@ -58,7 +61,7 @@ export class ForkFiles {
     const asker = { worker, number }
     const file = copies ? this.fileOf(copies) : this.tool
     if (file) file.ask(asker)
-    else tell(asker, NO_FILE)
+    else tellAll([asker], NO_FILE, this.options.onError)
   }
   /** This Worker has ended. */
   forget(worker: Worker): void {
@@ -123,6 +126,22 @@ function tell({ worker, number }: Asker, answer: ForkFileAnswer): void {
     send({ errno: ENOMEM })
   }
 }
+/** One whose Worker can't be sent even that there is no memory doesn't keep the others from their answers. */
+function tellAll(
+  askers: readonly Asker[],
+  answer: ForkFileAnswer,
+  onError: (error: unknown) => void,
+): void {
+  let failure: { readonly cause: unknown } | undefined
+  for (const asker of askers) {
+    try {
+      tell(asker, answer)
+    } catch (cause) {
+      failure ??= { cause }
+    }
+  }
+  if (failure) onError(new Error("A fork can't go on, because its Worker can't be told", failure))
+}
 
 /** One request for all who wait for a file. */
 class SharedFile {
@@ -182,6 +201,6 @@ class SharedFile {
   private answer(answer: ForkFileAnswer): void {
     const all = this.waiting
     this.waiting = []
-    for (const asker of all) tell(asker, answer)
+    tellAll(all, answer, this.options.onError)
   }
 }
