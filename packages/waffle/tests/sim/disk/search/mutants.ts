@@ -30,8 +30,8 @@ const LAST_WORD_LOST: SuiteMutant = {
 const ONE_FLUSH_LESS: SuiteMutant = {
   name: "freed-block-waits-for-one-flush-less",
   file: HELD,
-  find: "from: this.flushes + 1 + APART })",
-  replace: "from: this.flushes + APART })",
+  find: "from: this.flushes + 1 + this.apart })",
+  replace: "from: this.flushes + this.apart })",
   caughtBy: LateCheck.STATE,
 }
 /** Faults that the volume really had. Each of these but the last takes a repair away again. */

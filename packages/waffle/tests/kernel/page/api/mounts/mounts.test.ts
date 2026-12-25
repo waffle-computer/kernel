@@ -1,0 +1,336 @@
+/** `runtime.mounts` and the file systems that a runtime starts with. */
+import { afterEach, expect, test } from "bun:test"
+import { NotBuiltYet } from "../../../../../kernel/page/api/not-built.ts"
+import type { MountInfo, MountSpec } from "../../../../../kernel/page/types/mounts.ts"
+import type { RuntimeOptions } from "../../../../../runtime.ts"
+import { Errno } from "../../../../../vfs/errno.ts"
+import { OwnerLossReason, VfsError, VfsErrorCode } from "../../../../../vfs/runtime-error.ts"
+import { MemoryFile } from "../../../../store/memory-file.ts"
+import {
+  type Files,
+  FIRST_VOLUME,
+  LockTaken,
+  MountField,
+  mountRow,
+  OpenFlag,
+  ROOT_INO,
+  StoreErrno,
+  USER,
+} from "../../../core.ts"
+import { Disk, errnoOf } from "../files/file-runtime.ts"
+import { machineOf } from "../life/machine.ts"
+import { asRoot, endAll, read, start, write } from "../rooted/product.ts"
+import { startLater } from "../start-later.ts"
+
+afterEach(endAll)
+
+const KIB = 1024
+const PAGE = 4 * KIB
+const TOP = { at: "/", type: "tmpfs" } as const
+const DISK_TOP = { at: "/", type: "diskfs" } as const
+const saved = (more: RuntimeOptions = {}): RuntimeOptions => ({
+  ...more,
+  filesystem: { storage: "opfs" },
+})
+/** Of all that is in memory. */
+const pagesIn = ({ w }: Files): number => w[mountRow(FIRST_VOLUME) + MountField.PAGES]!
+const placeOf = ({ at }: MountInfo): string => String.fromCharCode(...at)
+const inShort = (mounts: readonly MountInfo[]): string[] =>
+  mounts.map((mount) => `${placeOf(mount)} ${mount.type}`)
+
+test("programs find the file systems that every Linux has", async () => {
+  const { runtime, filesystem } = await start()
+  const { mounts } = runtime
+  const all = mounts.list()
+  const usual = ["/ tmpfs", "/run tmpfs", "/proc procfs", "/dev devfs"]
+  expect(inShort(all)).toEqual(usual.concat("/dev/shm tmpfs"))
+  expect(all.every(({ readOnly }) => !readOnly)).toBe(true)
+  // Each is a file system of its own.
+  const paths = ["/", "/run", "/proc", "/dev", "/dev/shm"]
+  const stats = await Promise.all(paths.map((path) => filesystem.stat(path)))
+  expect(new Set(stats.map((stat) => stat?.dev)).size).toBe(paths.length)
+  expect(stats.map((stat) => stat!.mode).filter((_, at) => [1, 4].includes(at))).toEqual([
+    0o755, 0o1777,
+  ])
+  expect(new Set(all.map(({ id }) => id)).size).toBe(all.length)
+  expect(new Set(all.map(({ volume }) => volume)).size).toBe(all.length)
+})
+test("programs may write in those that they need", async () => {
+  const { others } = await start()
+  others.actFor(USER, USER)
+  for (const path of ["/tmp/a", "/run/a", "/dev/shm/a"])
+    expect(others.mkdir(ROOT_INO, path, 0o700)).toBe(0)
+})
+test("what was saved comes back, and what is beside it does not", async () => {
+  const file = new MemoryFile()
+  const disk = Disk.CALM
+  const first = await start({ disk, file, options: saved() })
+  expect(inShort(first.runtime.mounts.list())[0]).toBe("/ diskfs")
+  await first.filesystem.writeFile("/run/file", "x")
+  await first.filesystem.writeFile("/work/file", "x")
+  await first.filesystem.sync()
+  await endAll()
+  const second = await start({ disk, file, options: saved() })
+  expect(await second.filesystem.readText("/work/file")).toBe("x")
+  expect(await second.filesystem.readText("/run/file")).toBeUndefined()
+})
+test("a saved file with the name of a usual place costs only that place", async () => {
+  const file = new MemoryFile()
+  const disk = Disk.CALM
+  const errors: unknown[] = []
+  const onError = (error: unknown): void => void errors.push(error)
+  const first = await start({ disk, file, options: saved({ mounts: [DISK_TOP] }) })
+  await first.filesystem.writeFile("/run", "mine")
+  await first.filesystem.sync()
+  await endAll()
+  const second = await start({ disk, file, options: saved({ onError }) })
+  expect(inShort(second.runtime.mounts.list())).toEqual(
+    ["/ diskfs"].concat("/proc procfs", "/dev devfs", "/dev/shm tmpfs"),
+  )
+  expect(await second.filesystem.readText("/run")).toBe("mine")
+  expect(errors).toMatchObject([{ errno: Errno.ENOTDIR }])
+})
+
+test("a list says exactly what there is", async () => {
+  const alone = await start({ options: { mounts: [{ ...TOP, rootMode: 0o711 }] } })
+  expect(inShort(alone.runtime.mounts.list())).toEqual(["/ tmpfs"])
+  expect(await alone.filesystem.stat("/dev/null")).toBeUndefined()
+  expect(await alone.filesystem.stat("/proc/self")).toBeUndefined()
+  expect((await alone.filesystem.stat("/"))?.mode).toBe(0o711)
+  await endAll()
+  const mounts: MountSpec[] = [
+    TOP,
+    { at: "/dev", type: "devfs" },
+    { at: "/dev/mine", type: "tmpfs", rootMode: 0o700, createMountPoint: true },
+    { at: "/proc", type: "procfs" },
+  ]
+  const some = await start({ options: { filesystem: { mounts } } })
+  const right = ["/ tmpfs", "/dev devfs", "/dev/mine tmpfs", "/proc procfs"]
+  expect(inShort(some.runtime.mounts.list())).toEqual(right)
+  expect((await some.filesystem.stat("/dev/mine"))?.mode).toBe(0o700)
+  expect(await some.filesystem.stat("/dev/null")).toBeDefined()
+})
+test("a start fails when it can't have what the list asks for", async () => {
+  const mounts: MountSpec[] = [TOP, { at: "/missing", type: "tmpfs" }]
+  const { runtime, resolve } = startLater({ mounts })
+  resolve(machineOf())
+  expect(await errnoOf(runtime.filesystem.ready())).toBe(Errno.ENOENT)
+  expect(() => runtime.mounts.list()).toThrow("No such file or directory: /missing")
+  await runtime.dispose()
+})
+
+test("a mount hides what is there, until it is gone with all that is in it", async () => {
+  const { runtime, filesystem, files } = await start()
+  const { mounts } = runtime
+  const before = mounts.list()
+  await filesystem.writeFile("/work/dir/file", "below")
+  const used = pagesIn(files)
+  const info = await mounts.mount({ at: "/work/dir", type: "tmpfs" })
+  expect(inShort([info])).toEqual(["/work/dir tmpfs"])
+  expect(mounts.list().at(-1)).toEqual(info)
+  expect(await filesystem.readText("/work/dir/file")).toBeUndefined()
+  for (let at = 0; at < 20; at++) await filesystem.writeFile(`/work/dir/sub/${at}`, "x")
+  expect(await errnoOf(mounts.mount({ at: "/work/dir", type: "tmpfs" }))).toBe(Errno.EBUSY)
+  await mounts.unmount(info.id)
+  expect(mounts.list()).toEqual(before)
+  expect(await filesystem.readText("/work/dir/file")).toBe("below")
+  expect(pagesIn(files)).toBe(used)
+  // Nobody can mean the new one with the old name.
+  expect((await mounts.mount({ at: "/work/dir", type: "tmpfs" })).id).not.toBe(info.id)
+  expect(await errnoOf(mounts.unmount(info.id))).toBe(Errno.ENOENT)
+})
+test("a mount in use stays", async () => {
+  const { runtime, filesystem } = await start()
+  const { mounts } = runtime
+  const outer = await mounts.mount({ at: "/a", type: "tmpfs", createMountPoint: true })
+  const inner = await mounts.mount({ at: "/a/b", type: "tmpfs", createMountPoint: true })
+  expect(await errnoOf(mounts.unmount(outer.id))).toBe(Errno.EBUSY)
+  const folder = await filesystem.root("/a/b")
+  expect(await errnoOf(mounts.unmount(inner.id))).toBe(Errno.EBUSY)
+  await expect(mounts.unmount(inner.id, { detach: true })).rejects.toThrow(NotBuiltYet)
+  await write(folder, "file", "still there")
+  expect(await read(folder, "file")).toBe("still there")
+  await folder.close()
+  await mounts.unmount(inner.id, { detach: true })
+  await mounts.unmount(outer.id)
+  const [top] = mounts.list()
+  expect(await errnoOf(mounts.unmount(top!.id))).toBe(Errno.EBUSY)
+  expect(await errnoOf(mounts.unmount("mnt-99"))).toBe(Errno.ENOENT)
+})
+test("a mount is found under the name that it has now", async () => {
+  const { runtime, filesystem } = await start()
+  const { mounts } = runtime
+  const { id } = await mounts.mount({ at: "/old/in", type: "tmpfs", createMountPoint: true })
+  await filesystem.writeFile("/old/in/file", "x")
+  await filesystem.move("/old", "/new")
+  expect(inShort(mounts.list()).at(-1)).toBe("/new/in tmpfs")
+  expect(await filesystem.readText("/new/in/file")).toBe("x")
+  await mounts.unmount(id)
+  expect(await filesystem.readText("/new/in/file")).toBeUndefined()
+})
+test("only a directory can be covered, and no program says where", async () => {
+  const { runtime, filesystem, files } = await start()
+  const { mounts } = runtime
+  await filesystem.mkdirp("/work/dir")
+  await filesystem.writeFile("/work/file", "x")
+  await asRoot(files, () => files.symlink("/work/dir", ROOT_INO, "/trusted"))
+  files.actFor(USER, USER)
+  expect(files.symlink("/home", ROOT_INO, "/work/planted")).toBe(0)
+  const at = (place: string): Promise<unknown> =>
+    errnoOf(mounts.mount({ at: place, type: "tmpfs" }))
+  expect(await at("/work/missing")).toBe(Errno.ENOENT)
+  expect(await at("/work/file")).toBe(Errno.ENOTDIR)
+  expect(await at("/work/planted")).toBe(Errno.EACCES)
+  expect(await at("/work/../")).toBe(Errno.EBUSY)
+  expect(await at("/proc/self")).toBe(Errno.EACCES)
+  const info = await mounts.mount({ at: "/trusted", type: "tmpfs" })
+  expect(placeOf(info)).toBe("/work/dir")
+})
+test("a mount says where it is also when others have the lock just then", async () => {
+  const { runtime, files } = await start()
+  const { mounts } = runtime
+  await asRoot(files, () => files.mkdir(ROOT_INO, "/real", 0o755))
+  await asRoot(files, () => files.symlink("/real", ROOT_INO, "/link"))
+  const pathOf = files.pathOf.bind(files)
+  files.pathOf = (row) => {
+    if (files.lock.held()) return pathOf(row)
+    throw new LockTaken()
+  }
+  expect(placeOf(await mounts.mount({ at: "/link", type: "tmpfs" }))).toBe("/real")
+  expect(mounts.list().map(placeOf)).toContain("/real")
+})
+test("the system's own come back as they were", async () => {
+  const { runtime, filesystem } = await start()
+  const { mounts } = runtime
+  const idOf = (place: string): string => mounts.list().find((each) => placeOf(each) === place)!.id
+  for (const place of ["/dev/shm", "/proc", "/dev"]) await mounts.unmount(idOf(place))
+  expect(await filesystem.stat("/dev/null")).toBeUndefined()
+  expect(await filesystem.readText("/proc/uptime")).toBeUndefined()
+  await mounts.mount({ at: "/dev", type: "devfs" })
+  await mounts.mount({ at: "/proc", type: "procfs" })
+  expect(await filesystem.stat("/dev/null")).toBeDefined()
+  expect(await filesystem.stat("/dev/ptmx")).toBeDefined()
+  expect(await filesystem.stat("/dev/pts/0")).toBeDefined()
+  expect((await filesystem.stat("/dev/fd", { follow: false }))?.target).toBe("/proc/self/fd")
+  expect((await filesystem.readText("/proc/uptime"))?.length).toBeGreaterThan(0)
+})
+test("calls at the same time come one after another", async () => {
+  const { runtime } = await start()
+  const { mounts } = runtime
+  const order = { at: "/once", type: "tmpfs", createMountPoint: true } as const
+  const answers = await Promise.all([1, 2, 3].map(() => errnoOf(mounts.mount(order))))
+  expect(answers.slice(1)).toEqual([Errno.EBUSY, Errno.EBUSY])
+  const { id } = mounts.list().at(-1)!
+  const ends = await Promise.all([1, 2].map(() => errnoOf(mounts.unmount(id))))
+  expect(ends).toEqual([{ answer: undefined }, Errno.ENOENT])
+})
+
+test("a file system in memory takes no more than it may", async () => {
+  const { runtime, filesystem } = await start()
+  // A page that is begun counts as a whole one.
+  const maxBytes = 4 * PAGE - 1
+  const at = "/small"
+  await runtime.mounts.mount({ at, type: "tmpfs", maxBytes, createMountPoint: true })
+  const bytes = new Uint8Array(4 * PAGE)
+  await filesystem.writeFile("/small/a", bytes)
+  expect(await errnoOf(filesystem.writeFile("/small/b", new Uint8Array(8 * PAGE)))).toBe(
+    Errno.ENOSPC,
+  )
+  await filesystem.remove("/small/a")
+  await filesystem.writeFile("/small/b", bytes)
+  // The others have their own limits.
+  await filesystem.writeFile("/run/a", new Uint8Array(16 * PAGE))
+})
+test("the budget is the most that each may have", async () => {
+  const filesystemBudget = { tmpfsBytes: 8 * PAGE }
+  const { runtime, filesystem } = await start({ options: { filesystemBudget } })
+  const order = { at: "/big", type: "tmpfs", maxBytes: 64 * PAGE, createMountPoint: true } as const
+  await runtime.mounts.mount(order)
+  for (const path of ["/run/a", "/big/a"]) {
+    expect(await errnoOf(filesystem.writeFile(path, new Uint8Array(16 * PAGE)))).toBe(Errno.ENOSPC)
+    await filesystem.writeFile(path, new Uint8Array(4 * PAGE))
+  }
+})
+
+const IN_TMP: MountSpec[] = [
+  DISK_TOP,
+  { at: "/tmp", type: "tmpfs", rootMode: 0o1777 },
+  { at: "/dev/shm", type: "tmpfs", rootMode: 0o1777, createMountPoint: true },
+]
+test.each([
+  ["/run", saved()],
+  ["/tmp", saved({ mounts: IN_TMP })],
+])("many files in memory at %s leave the saved ones their room", async (dir, options) => {
+  const { filesystem, others } = await start({ disk: Disk.CALM, options, pages: 4096 })
+  for (let at = 0; at < 300; at++) await filesystem.writeFile(`/work/${at}`, `${at}`)
+  await filesystem.sync()
+  const make = (path: string): Promise<number> =>
+    others.patient(() => {
+      others.actFor(USER, USER)
+      const handle = others.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+      return handle < 0 ? handle : others.close(handle)
+    })
+  let count = 0
+  let errno = 0
+  for (; errno === 0; count++) errno = await make(`${dir}/${count}`)
+  expect(errno).toBe(-StoreErrno.NOSPC)
+  // The devices count too.
+  expect(count).toBeGreaterThan(1900)
+  expect(count).toBeLessThan(2048)
+  expect(await errnoOf(filesystem.writeFile("/dev/shm/a", "x"))).toBe(Errno.ENOSPC)
+  await filesystem.writeFile("/work/new", "x")
+  expect((await filesystem.listFiles("/work")).length).toBe(301)
+  expect(await filesystem.readText("/work/299")).toBe("299")
+  await filesystem.remove(`${dir}/0`)
+  expect(await make(`${dir}/again`)).toBe(0)
+})
+test("devices that don't all fit are taken back", async () => {
+  const { runtime, filesystem } = await start()
+  const { mounts } = runtime
+  const idOf = (place: string): string => mounts.list().find((each) => placeOf(each) === place)!.id
+  for (const place of ["/dev/shm", "/dev"]) await mounts.unmount(idOf(place))
+  await filesystem.mkdirp("/run/a")
+  const before = mounts.list()
+  // The names of files in `/` can leave the tables. These can't.
+  let count = 0
+  while ((await errnoOf(filesystem.writeFile(`/run/a/${count}`, ""))) !== Errno.ENOSPC) count++
+  // Room for a few of them.
+  for (let at = 0; at < 4; at++) await filesystem.remove(`/run/a/${at}`)
+  const order = { at: "/dev", type: "devfs" } as const
+  expect(await errnoOf(mounts.mount(order))).toBe(Errno.ENOSPC)
+  expect(mounts.list()).toEqual(before)
+  expect((await filesystem.listFiles("/dev")).length).toBe(0)
+  for (let at = 4; at < 100; at++) await filesystem.remove(`/run/a/${at}`)
+  await mounts.mount(order)
+  expect(await filesystem.stat("/dev/null")).toBeDefined()
+})
+
+test("a list is there at once, and says when the files are gone", async () => {
+  const { runtime, life, resolve } = startLater(saved())
+  expect(runtime.mounts.list()).toEqual([])
+  resolve(machineOf())
+  await runtime.filesystem.ready()
+  expect(runtime.mounts.list().length).toBeGreaterThan(0)
+  life!.ownership.lose({ reason: OwnerLossReason.StorageLost, message: "gone" })
+  const error = await Promise.resolve()
+    .then(() => runtime.mounts.list())
+    .catch((reason: unknown) => reason)
+  expect(error).toBeInstanceOf(VfsError)
+  expect(error).toMatchObject({ code: VfsErrorCode.OwnerLost })
+  await runtime.dispose()
+  expect(() => runtime.mounts.list()).toThrow("Runtime is disposed")
+  await expect(runtime.mounts.mount(TOP)).rejects.toThrow()
+})
+test("mounts can come and go as long as the disk is slow", async () => {
+  const { runtime, filesystem, files } = await start({ disk: Disk.FORGETFUL, options: saved() })
+  const { mounts } = runtime
+  await filesystem.writeFile("/work/dir/file", "below")
+  const info = await mounts.mount({ at: "/work/dir", type: "tmpfs" })
+  await filesystem.writeFile("/work/dir/other", "above")
+  for (let at = 0; at < 20; at++) await filesystem.writeFile(`/work/more/${at}`, "x")
+  await filesystem.sync()
+  expect(await filesystem.readText("/work/dir/other")).toBe("above")
+  await mounts.unmount(info.id)
+  expect(await filesystem.readText("/work/dir/file")).toBe("below")
+  expect(files.isLost).toBe(false)
+})

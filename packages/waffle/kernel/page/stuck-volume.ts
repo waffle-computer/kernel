@@ -29,6 +29,12 @@ export const stuckVolume = (
   },
 })
 
+/** Files that are only in the Worker's memory. Nobody else waits for them. */
+export const NEVER_STUCK: StuckVolume = {
+  isThere: () => Promise.resolve(true),
+  free: () => Promise.resolve(),
+}
+
 /** No end waits longer for a browser that says nothing. */
 const ANSWER_MS = 1000
 /** What the browser answers, or `instead` when it fails or says nothing. */

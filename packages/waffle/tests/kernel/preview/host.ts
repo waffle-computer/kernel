@@ -16,6 +16,8 @@ export const HostName = {
   SameSite: LOOPBACK,
 } as const
 export type HostName = (typeof HostName)[keyof typeof HostName]
+/** So many bytes of one connection may wait in the page. Until it has asked for more, the browser's side is not read. */
+export const WINDOW = 1 << 18
 const HEAD_END = "\r\n\r\n"
 const Status = { BadGateway: 502, Misdirected: 421, Forbidden: 403 } as const
 /** Without these a page with `SharedArrayBuffer` may not show it. */
@@ -38,6 +40,8 @@ export class PreviewHost {
   private readonly control: Bun.Server<undefined>
   private last = 0
   private link: Link | undefined
+  /** So many bytes of connections were passed on to the page. */
+  passed = 0
   private constructor(
     private readonly server: Server,
     /** The only page that may be connected. */
@@ -130,7 +134,10 @@ export class PreviewHost {
     }
     const { method, headers } = asked
     const exchange = ++this.last
-    const send = (message: FromHost): void => void this.link?.send(packed(exchange, message))
+    const send = (message: FromHost): void => {
+      if (message.type === PreviewFrame.Data) this.passed += message.chunk.length
+      this.link?.send(packed(exchange, message))
+    }
     const isUpgrade = valuesOf(asked, "upgrade").length > 0
     const over = (): void => void this.exchanges.delete(exchange)
     const tell = isUpgrade ? upgraded : answered
@@ -140,8 +147,9 @@ export class PreviewHost {
     })
     const type = isUpgrade ? "socket" : "http"
     send({ type: "open", open: { type, url, method, headers } })
-    if (rest.length > 0) send({ type: PreviewFrame.Data, chunk: new Uint8Array(rest) })
-    socket.resume()
+    if (rest.length > 0) socket.unshift(rest)
+    // After an upgrade the page says when it takes bytes.
+    if (!isUpgrade) socket.resume()
   }
 }
 
@@ -168,6 +176,8 @@ function answered(socket: Socket, send: Send, over: () => void): (message: FromP
   return (message) => {
     switch (message.type) {
       case PreviewFrame.Accepted:
+      // Only of connections.
+      case PreviewFrame.Pull:
         return
       case PreviewFrame.Head: {
         isBegun = true
@@ -198,6 +208,9 @@ function answered(socket: Socket, send: Send, over: () => void): (message: FromP
 /** What goes both ways after an upgrade. The server's answer to that is among the bytes. */
 function upgraded(socket: Socket, send: Send, over: () => void): (message: FromPage) => void {
   let isAccepted = false
+  /** The sizes of what the page has not taken yet. */
+  const waiting: number[] = []
+  let sum = 0
   return (message) => {
     switch (message.type) {
       // Its head is among the bytes.
@@ -205,9 +218,17 @@ function upgraded(socket: Socket, send: Send, over: () => void): (message: FromP
         return
       case PreviewFrame.Accepted:
         isAccepted = true
-        socket.on("data", (bytes: Buffer) =>
-          send({ type: PreviewFrame.Data, chunk: new Uint8Array(bytes) }),
-        )
+        socket.on("data", (bytes: Buffer) => {
+          sum += bytes.length
+          waiting.push(bytes.length)
+          if (sum >= WINDOW) socket.pause()
+          send({ type: PreviewFrame.Data, chunk: new Uint8Array(bytes) })
+        })
+        socket.resume()
+        return
+      case PreviewFrame.Pull:
+        sum -= waiting.shift()!
+        if (sum < WINDOW) socket.resume()
         return
       case PreviewFrame.Data:
         socket.write(message.chunk)
