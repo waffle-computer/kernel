@@ -113,8 +113,11 @@ export interface World {
 
 /** Times are part of the tables, so the tests set the clock. */
 export const clock = { now: 1_700_000_000_000 }
-export function stopClock(): void {
+/** Answers what starts it again. A test file has to do that at its end: the next one may run in the same process. */
+export function stopClock(): () => void {
+  const { now } = Date
   Date.now = () => clock.now
+  return () => void (Date.now = now)
 }
 
 /** Memory for the tables of a system. All systems of a test begin at one moment, so that their tables can be compared. */
