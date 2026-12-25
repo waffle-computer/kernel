@@ -87,7 +87,7 @@ async function pageCalls(run: TestRun): Promise<void> {
   for (const { name, work } of run.choose(shareOf(run, inPage.concat(programs)))) {
     await run.test(name, work, {
       limitMs: HANG_MS,
-      describe: () => tab.evaluate(describeInPage, undefined),
+      describe: () => tab.describe(describeInPage),
       recover: () => startAnew(tab),
     })
     // One that failed can leave a runtime behind, and then no other case could have one. A page that has crashed answers nothing.
