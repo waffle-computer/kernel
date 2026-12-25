@@ -3,7 +3,7 @@ import { parseArgs } from "node:util"
 import { availableParallelism } from "node:os"
 import { divided } from "./divided.ts"
 import { Engine, isBrowser, Kernel, When } from "./names.ts"
-import type { Suite } from "./suite.ts"
+import { partsFor } from "./suite.ts"
 import { loadOf, SECONDS_IN_CI } from "./suite-seconds.ts"
 import { listed, SUITES } from "./suites.ts"
 
@@ -83,7 +83,7 @@ export function readCommand(argv: readonly string[]): Command {
   const wanted = isKernel ? rest.slice(1) : rest
   const group = groupOf(suites)
   const all = (group ?? suites.split(",")).flatMap((name) =>
-    jobsOf(name, enginesOf(engines), kernels, group !== undefined),
+    jobsOf(name, enginesOf(engines), kernels, group && suites),
   )
   const once = values.share === undefined ? all : shareOf(all, values.share)
   const jobs = Array.from({ length: numberOf(values.times, 1) }, () => once).flat()
@@ -139,7 +139,7 @@ function jobsOf(
   name: string,
   engines: readonly Engine[],
   kernels: readonly Kernel[],
-  isGroup: boolean,
+  group: string | undefined,
 ): Job[] {
   const suite = SUITES[name]
   if (!suite) throw new UsageError(`No suite is called ${name}`)
@@ -148,9 +148,11 @@ function jobsOf(
     .flatMap((engine) =>
       kernelsFor(engine, kernels)
         .filter((kernel) => suite.kernels.includes(kernel))
-        .flatMap((kernel) => partsOf(suite, { suite: name, engine, kernel })),
+        .flatMap((kernel) =>
+          partsFor(suite, engine, group).map((part) => ({ suite: name, engine, kernel, part })),
+        ),
     )
-  if (jobs.length === 0 && !isGroup) throw new UsageError(`${name} doesn't run there`)
+  if (jobs.length === 0 && group === undefined) throw new UsageError(`${name} doesn't run there`)
   return jobs
 }
 /** Linux has its own kernel. Today's doesn't start in Safari's driver: "The object can not be cloned". */
@@ -158,5 +160,3 @@ function kernelsFor(engine: Engine, kernels: readonly Kernel[]): readonly Kernel
   if (engine === Engine.Linux) return kernels.slice(0, 1)
   return engine === Engine.Safari ? kernels.filter((kernel) => kernel === Kernel.New) : kernels
 }
-const partsOf = ({ parts }: Suite, job: Omit<Job, "part">): Job[] =>
-  parts.map((part) => ({ ...job, part }))

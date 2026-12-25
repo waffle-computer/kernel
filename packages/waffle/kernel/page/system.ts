@@ -38,7 +38,7 @@ import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.t
 import { type Burial, Undertaker } from "./burial.ts"
 import { ForkFiles } from "./fork-files.ts"
 import type { MakeWorker } from "./first-workers.ts"
-import { sourcesOf, type WorkerSources } from "./sources.ts"
+import { type Sources, sourcesOf } from "./sources.ts"
 import { CompiledFiles } from "./compiled-files.ts"
 import type { CountedMemory } from "./counted-memory.ts"
 import {
@@ -56,7 +56,7 @@ import { diskEnded, isAllSaved, type OwnDisk } from "./own-disk.ts"
 import { unlessAborted } from "../late/aborts.ts"
 import { LastCalls } from "./own/last-calls.ts"
 import { PageFiles } from "./page-files.ts"
-import { programRows } from "./program-rows.ts"
+import { besides, programRows } from "./program-rows.ts"
 import { fetchBytes, type Load, loading } from "./runtime-files.ts"
 import { startOwnDisk } from "./start-own.ts"
 import { excuse, NeedsReload } from "./needs-reload.ts"
@@ -68,7 +68,7 @@ import { Pending, type Supplier } from "../late/pending.ts"
 import { oneInEach, type ProgramRow } from "../late/start-names.ts"
 import type { Compiled, CompiledFile } from "../worker/program.ts"
 import type { ForkFileRequest } from "../worker/fork-files.ts"
-import { reasonOf } from "../worker/script-error.ts"
+import { reasonOf } from "../worker/script/error.ts"
 import { type ImageData, installImage, loadImage, SystemImage } from "../late/system-image.ts"
 import type { ToWorker } from "../worker/messages.ts"
 import { changeOrLook } from "../events/page-waits.ts"
@@ -106,13 +106,12 @@ export interface SystemOptions extends Sizes {
   readonly lastCalls?: LastCalls
   /** Ends the start, with all that it has begun. After that, it says that no Worker is to be started any more. */
   readonly signal?: AbortSignal
-  readonly sources?: Partial<WorkerSources> | undefined
+  /** Where the runtime's files are. Those that it doesn't name lie at the root of the page's site. */
+  readonly sources?: Partial<Sources> | undefined
   /** Makes the disk Worker and those for programs. Some may have begun before the start. */
   readonly makeWorker?: MakeWorker | undefined
   /** Gives the programs that are there from the start. Without it they come from the page's server. */
-  readonly firstPrograms?: (load: Load) => Promise<Programs>
-  /** Where the tool for the first `fork` is. Without it the page's server has it. */
-  readonly forkTool?: URL
+  readonly firstPrograms?: (() => Promise<Programs>) | undefined
   /** Where its shared memory is counted. */
   readonly counted?: CountedMemory
   /** The volume is not this system's any more. Nothing is saved from then on. */
@@ -146,6 +145,10 @@ export interface SystemOptions extends Sizes {
   readonly onError?: (error: unknown) => void
   /** No Worker can be started any more, see `NeedsReload`. Programs go on in those that there are. */
   readonly onNeedsReload?: (error: NeedsReload) => void
+}
+/** With an address or a function for each file. */
+interface FullOptions extends SystemOptions {
+  readonly sources: Sources
 }
 interface Remote {
   readonly worker: Worker
@@ -190,12 +193,16 @@ export interface Programs {
   readonly rows: readonly ProgramRow[]
   readonly image: ImageData
 }
-async function loadPrograms(load: Load, guests: readonly string[]): Promise<Programs> {
+async function loadPrograms(
+  load: Load,
+  { manifest }: Sources,
+  guests: readonly string[],
+): Promise<Programs> {
   const added = guests.map((id): ProgramRow => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
-  const rows = (await programRows(load)).concat(added)
-  const image = await loadImage(rows, (id) =>
-    load(fetchBytes, guests.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`),
-  )
+  const rows = (await programRows(load, manifest)).concat(added)
+  const addressOf = (id: string): string =>
+    manifest === undefined || guests.includes(id) ? `/${id}.wasm` : besides(manifest, `${id}.wasm`)
+  const image = await loadImage(rows, (id) => load(fetchBytes, addressOf(id)))
   return { rows, image }
 }
 /** One that a Worker has made itself has all copies, so it is worth more than a file of the build. */
@@ -255,7 +262,7 @@ export class System {
     readonly memory: SharedArrayBuffer,
     readonly at: KernelLayout,
     readonly image: ImageData,
-    readonly options: SystemOptions,
+    readonly options: FullOptions,
     private readonly pageLock: KeptLock,
     /** Without a volume there is none until the shared pages run low. */
     private own: OwnDisk | undefined,
@@ -266,9 +273,9 @@ export class System {
     addFeatures()
     const { core, host: { core: modules } = {}, onError = console.error } = options
     this.kernel = new Kernel(memory, at, PAGE_OWNER, bell)
-    const { runner } = sourcesOf(options.sources)
+    const { runner, forkTool } = options.sources
     this.forkFiles = new ForkFiles({
-      tool: () => options.forkTool ?? new URL("/wafflify.wasm", location.href),
+      tool: forkTool,
       onError,
       limitMs: options.forkFileMs,
     })
@@ -310,15 +317,15 @@ export class System {
 
   static async boot(options: SystemOptions): Promise<System> {
     try {
-      return await System.begin(options)
+      return await System.begin({ ...options, sources: { ...sourcesOf("/"), ...options.sources } })
     } catch (error) {
       options.counted?.endUnused()
       throw error
     }
   }
-  private static async begin(options: SystemOptions): Promise<System> {
+  private static async begin(options: FullOptions): Promise<System> {
     const { signal, counted, core: source, guests = [], onError = console.error } = options
-    const { firstPrograms = (load) => loadPrograms(load, guests) } = options
+    const { firstPrograms } = options
     signal?.throwIfAborted()
     const at = kernelLayout(options)
     const hasLanes = Boolean(options.host?.lanes?.length)
@@ -326,7 +333,7 @@ export class System {
     const [{ rows, image }, core] = await loading(
       (load) =>
         Promise.all([
-          firstPrograms(load),
+          firstPrograms?.() ?? loadPrograms(load, options.sources, guests),
           source?.loadModules((file) => load(source.bytesOf, file), at, hasLanes),
         ]),
       options,
@@ -459,7 +466,8 @@ export class System {
     let hasBegun = false
     const onGoAhead = (): void => void (hasBegun = true)
     try {
-      const quiet = { ...options, tellStage: undefined, signal, onGoAhead }
+      const source = options.sources.disk
+      const quiet = { ...options, source, tellStage: undefined, signal, onGoAhead }
       return await startOwnDisk(setup, pageLock, quiet)
     } catch (error) {
       if (hasBegun || this.stopped) throw error
@@ -495,7 +503,7 @@ export class System {
   private async tryStart(number: number, limit: StartLimit): Promise<boolean> {
     const { pageLock } = this
     const { changes } = pageLock
-    const { lanes, program } = sourcesOf(this.options.sources)
+    const { lanes, program, admission } = this.options.sources
     const source = number === LANES ? lanes : program
     const { makeWorker = createModuleWorker } = this.options
     const worker = makeWorker(source)
@@ -549,6 +557,7 @@ export class System {
       lockName,
       birth,
       pageLock: pageLock.name,
+      admission,
       options: this.host,
       known: this.compiled,
       knownFiles: this.compiledFiles.all(),
@@ -1015,7 +1024,7 @@ async function openFiles(
   memory: SharedArrayBuffer,
   at: KernelLayout,
   { entries }: ImageData,
-  options: SystemOptions,
+  options: FullOptions,
   pageLock: KeptLock,
   bell: BellOf | undefined,
 ): Promise<OpenFiles> {
@@ -1037,6 +1046,7 @@ async function openFiles(
   if (options.startDisk) return { brought: await options.startDisk(setup) }
   const { patience = PATIENT } = options
   const programs = oneInEach(entries.flatMap(({ paths }) => paths))
-  const own = await startOwnDisk({ ...setup, patience, programs }, pageLock, options)
+  const start = { ...options, source: options.sources.disk }
+  const own = await startOwnDisk({ ...setup, patience, programs }, pageLock, start)
   return { own }
 }

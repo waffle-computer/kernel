@@ -327,6 +327,7 @@ jobs:
               - "packages/waffle/runtime.ts"
               - "packages/waffle/index.ts"
               - "packages/waffle/support.ts"
+              - "packages/waffle/vite.ts"
               - "packages/waffle/workspaces.ts"
               - "package.json"
               - "packages/waffle/package.json"
@@ -526,7 +527,7 @@ jobs:
               # What the tests' runner and the tools for its programs are made of.
               - "packages/waffle/browser/net/**"
               - "packages/waffle/preview/**"
-              - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command}.ts"
+              - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command,runtime-archive}.ts"
               - "packages/waffle/testing/**"
               - "packages/waffle/tests/{helpers,page,store}/**/*.ts"
               - "packages/waffle/tests/{collect-garbage,dns-lab,precise-retainers,preview-host-reference,subprocess-caps}.ts"

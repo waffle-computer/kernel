@@ -37,10 +37,14 @@ import tabs from "../suites/tabs.ts"
 import takeover from "../suites/takeover.ts"
 import terminals from "../suites/terminals.ts"
 import threads from "../suites/threads.ts"
+import underPath from "../suites/under-path.ts"
+import viteApp from "../suites/vite-app.ts"
 import type { Suite } from "./suite.ts"
 
 export const SUITES: Readonly<Record<string, Suite>> = {
   package: packaged,
+  "under-path": underPath,
+  "vite-app": viteApp,
   programs,
   "c-programs": cPrograms,
   "cut-off": cutOff,

@@ -7,9 +7,12 @@ import { SECONDS_IN_CI, loadOf } from "./suite-seconds.ts"
 const jobsOf = (...args: readonly string[]): readonly Job[] => readCommand(args).jobs
 const nameOf = ({ suite, engine, kernel, part }: Job): string =>
   [suite, engine, kernel, part].join(" ")
+const known = Object.values(SECONDS_IN_CI)
+/** What a suite counts for that nobody has timed. */
+const AVERAGE = known.reduce((sum, one) => sum + one, 0) / known.length
 const secondsOf = (jobs: readonly Job[]): number =>
   Array.from(new Set(jobs.map(({ suite, engine }) => loadOf(suite, engine))))
-    .map((load) => SECONDS_IN_CI[load] ?? 0)
+    .map((load) => SECONDS_IN_CI[load] ?? AVERAGE)
     .reduce((sum, one) => sum + one, 0)
 
 test("each part of each suite is in one share", () => {
