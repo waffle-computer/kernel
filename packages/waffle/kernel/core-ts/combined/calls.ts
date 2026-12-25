@@ -1067,8 +1067,6 @@ export class CombinedCalls implements Calls<Task>, Beside {
         return this.endCritical(p)
       case SignalMode.DEFAULT:
         return fromTables(this.take(p))
-      case SignalMode.CHECK_FATAL:
-        return this.gone(p) ? GONE : 0
     }
     return -EINVAL
   }
