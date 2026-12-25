@@ -46,7 +46,6 @@ const [PATH_AT, OUT_AT] = [4096, 512]
 /** One step looks at so many places for pages that a file needs three, though nearly all are empty here. */
 const [MAPS, STEPS] = [40, 3]
 const MAP_BYTES = PAGE_WORDS * PAGE
-const LONG = (MAPS - 1) * MAP_BYTES + 1
 
 /** A byte for every page of the file's map. */
 function fillMaps(files: Files, handle: number): void {
