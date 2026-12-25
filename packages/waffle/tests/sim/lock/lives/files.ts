@@ -3,6 +3,7 @@ import {
   Condemned,
   Files,
   HandleField as H,
+  MAX_FILES,
   newStat,
   nextTurn,
   OpenFlag,
@@ -57,12 +58,15 @@ function emptyInSteps(files: Files, handle: number): void {
 }
 const handleWord = (files: Files, handle: number, field: number): number =>
   files.w[files.at.handle + handle * H.WORDS + field]!
-/** Whose handles of that kind are still open. */
+/**
+ * The numbers of the Workers that have left handles of that kind open. For a handle that is no program's, the store has the row of a
+ * file that doesn't exist: that of the Worker, counted from the last file on.
+ */
 export const keptIn = (files: Files): readonly number[] =>
   files
     .handles()
     .filter(({ handle }) => (handleWord(files, handle, H.FLAGS) & OpenFlag.QUIET) !== 0)
-    .map(({ handle }) => handleWord(files, handle, H.OWNER))
+    .map(({ row }) => row - MAX_FILES)
 /** As the host does it for a program: it opens the file, looks at it and closes it later. It asks again until it need not wait. */
 async function openAndClose(files: Files): Promise<void> {
   const handle = await files.patient(() => files.open(ROOT_INO, PROGRAM, OpenFlag.PATH, 0))
