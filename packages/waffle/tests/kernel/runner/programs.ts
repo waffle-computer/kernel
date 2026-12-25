@@ -25,6 +25,18 @@ export function eachOnce(guests: GuestsOfSuites): Guest[] {
   }
   return Array.from(all.values())
 }
+/** Every suite of a run finds the files of the tests before the released ones, so with this name it would get the wrong program. */
+export function refuseReleasedNames(
+  guests: readonly Guest[],
+  released: readonly ProgramRow[],
+): void {
+  const taken = new Set(released.map(({ id }) => id))
+  const same = guests.find(({ name }) => taken.has(name))
+  if (same)
+    throw new Error(
+      `a program of the tests is called like a released one, ${same.name}: ${sourceName(same)}`,
+    )
+}
 /** All that its file depends on. The rest says where a page finds it. */
 const madeOf = ({ path: _path, isApart: _isApart, ...made }: Guest): object => made
 const sourceName = ({ source }: Guest): string =>
@@ -43,13 +55,16 @@ export async function buildPrograms(
   await mkdir(out, { recursive: true })
   const released = await releasedFor(kernel)
   const theirs = programsFrom((name) => Bun.file(join(released, name)).arrayBuffer())
+  const releasedRows = await theirs.rows()
+  const wanted = eachOnce(guests)
+  refuseReleasedNames(wanted, releasedRows)
   const build = kernel === Kernel.Today ? buildForToday : buildForKernels
   const built = new Map<string, Built>()
-  for (const one of await build(eachOnce(guests), out)) built.set(one.guest.name, one)
+  for (const one of await build(wanted, out)) built.set(one.guest.name, one)
   for (const [suite, all] of guests) {
     const listed = all.filter(({ isApart }) => !isApart)
     const own = listed.map((one): ProgramRow => ({ id: one.name, path: pathOf(one), aliases: [] }))
-    const programs = (await theirs.rows()).concat(own)
+    const programs = releasedRows.concat(own)
     const receipts = (await theirs.receipts()).concat(
       all.map(({ name }) => built.get(name)!.receipt),
     )
