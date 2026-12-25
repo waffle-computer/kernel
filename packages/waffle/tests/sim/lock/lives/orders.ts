@@ -5,7 +5,7 @@ import { searchOf } from "../scripted.ts"
 import {
   bothPlan,
   FreesAfterStop,
-  LoadsAfterStop,
+  seeksAfterStop,
   stopPlan,
   TidiesAfterLastWin,
 } from "./after-the-end.ts"
@@ -38,10 +38,10 @@ export const livesSearchesOf = (suite: ThreadSuite<LivesPlan>) => ({
     [LivesMoment.HEARD_FREEING],
     ...plans.map((whole) => (runner: Runner) => new FreesAfterStop(runner, suite, whole).all()),
   ),
-  "loads-after-stop": searchOf(
+  "seeks-after-stop": searchOf(
     suite,
     [LivesMoment.HEARD],
-    ...plans.map((whole) => (runner: Runner) => new LoadsAfterStop(runner, suite, whole).all()),
+    ...plans.map((whole) => (runner: Runner) => seeksAfterStop(runner, suite, whole)),
   ),
 })
 export const livesSearches = livesSearchesOf(lockLives)
