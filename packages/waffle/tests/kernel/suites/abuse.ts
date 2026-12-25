@@ -90,6 +90,19 @@ async function outside(page: KernelPage): Promise<string> {
   if (held < 0) wrong.push(`programs have ${held} pages`)
   return wrong.concat(await page.call<readonly string[]>("pageAudit")).join("\n")
 }
+/**
+ * More programs that compute than one turn of their Worker has room for. The first that is through says who has come to a quarter
+ * of the way by then.
+ */
+const CROWD = [1, 2, 3, 4, 5, 6, 7, 8]
+const COUNT = `for n in ${CROWD.join(" ")}; do (
+i=0; while [ $i -lt 40000 ]; do i=$((i+1)); [ $i -ne 10000 ] || : >on$n; done
+(set -C; : >first) 2>/dev/null && echo on*) & done; wait; rm on* first`
+async function crowd(page: KernelPage): Promise<string | undefined> {
+  const { out, err } = await page.sh(COUNT)
+  const all = CROWD.map((n) => `on${n}`).join(" ")
+  return out === `${all}\n` ? undefined : `only these got on: ${JSON.stringify(out)} ${err}`
+}
 async function afterwards(page: KernelPage): Promise<string> {
   const { out } = await page.sh("clear >/dev/null; echo alive")
   const { processes } = await page.call<{ processes: number }>("counts")
@@ -112,6 +125,8 @@ async function abuse(run: TestRun): Promise<void> {
       MIB.map((mib) => [`a program that grows to ${mib} MiB`, (page) => page.call("grow", mib)]),
     ),
     "programs that no compiler made": outside,
+    // With more Workers it would also be up to the computer.
+    ...(part === "one" && { "many programs that compute": crowd }),
     "the kernel afterwards": afterwards,
   }
   const chosen = run.choose(

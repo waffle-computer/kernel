@@ -58,6 +58,7 @@ test("a program that forks keeps the time before the fork", () => {
     lacksCopies: () => false,
     stopsComputing: () => {},
     lend: () => {},
+    stoppedAt: -Infinity,
   }) as unknown as {
     left(from: typeof image, error: unknown): unknown
   }

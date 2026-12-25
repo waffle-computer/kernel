@@ -51,8 +51,13 @@ const FRAMES_AHEAD = 256
 /** Throws at once when the stack is nearly full, and not in the middle of what follows. */
 const tryStack = (frames: number): number => (frames === 0 ? 0 : tryStack(frames - 1) + 1)
 
-/** How many slices one turn of the event loop has room for. After that a program that begins gives way at once. */
+/** How many slices one turn of the event loop has room for. After that a program that begins is turned away. */
 const MOST_SLICES = 4
+/**
+ * What one that was turned away passes the next time. The call in which it gave way asks once more before the program itself
+ * goes on, and others may run in between.
+ */
+const OWED_CHECKPOINTS = 2
 /** How often a program that has unwound already asks for the copies that it needs. It can do nothing but end after that. */
 const COPY_TRIES = 5
 /** Its first pause between two tries. Each one after that is twice as long. */
@@ -80,6 +85,10 @@ export class SuspendHost extends Host {
   /** The same for those that have used up a slice, and whether they let the others go first the last time. */
   private readonly nextSlice: (() => void)[] = []
   private heldBack = false
+  /** The same for those that found no time left, the one that has waited longest first. */
+  private readonly turnedAway: (() => void)[] = []
+  /** So many slices of this turn are for them. */
+  private reserved = 0
   /** A turn for them is on its way. */
   private isTurnComing = false
   /** Programs that have used up a slice, and have neither waited nor left their instance since. */
@@ -94,6 +103,8 @@ export class SuspendHost extends Host {
   /** It will look whether there is time to put instances back. */
   private tidying = false
   private turnStart = performance.now()
+  /** When a program here has stopped last. */
+  private stoppedAt = 0
   /** A program follows one that has just ended. */
   private inSameTurn = false
   private timerTurn = performance.now()
@@ -111,7 +122,7 @@ export class SuspendHost extends Host {
     this.placement = jspiPlacement<Task>(this.calls, (p) => this.wait(p), this.meteredCalls)
     this.calls.charge = this.placement.charge
     this.listener = new WakeListener(kernel, () => {
-      this.turnStart = performance.now()
+      this.beginTime()
       this.holding(() => this.look())
     })
     kernel.onWake = (slot) => this.woken(slot)
@@ -130,11 +141,14 @@ export class SuspendHost extends Host {
   }
 
   override describe(): string {
-    return `${super.describe()}\n${this.active} active, ${this.computing.size} compute, ${this.nextTurn.length + this.nextSlice.length} wait for a turn, ${this.waiting.size} for the tables`
+    return `${super.describe()}\n${this.active} active, ${this.computing.size} compute, ${this.inLine} wait for a turn, ${this.waiting.size} for the tables`
   }
 
   // Turns
 
+  private get inLine(): number {
+    return this.turnedAway.length + this.nextTurn.length + this.nextSlice.length
+  }
   /**
    * What fails in `step` is the fault of no program. The page hears of it, and those who wait for a turn still get one. Only a
    * Worker that was told to stop does nothing more.
@@ -144,7 +158,7 @@ export class SuspendHost extends Host {
       step()
     } catch (error) {
       if (error instanceof Condemned) this.stop()
-      else if (this.nextTurn.length + this.nextSlice.length > 0) this.askTurn()
+      else if (this.inLine > 0) this.askTurn()
       throw error
     }
   }
@@ -158,9 +172,14 @@ export class SuspendHost extends Host {
       this.goOnAll()
     })
   }
+  /** The page has had its turn, so programs may run for a while again. */
+  private beginTime(): void {
+    this.turnStart = performance.now()
+    this.reserved = 0
+  }
   private lookAround(): void {
     this.counters.turns++
-    this.turnStart = performance.now()
+    this.beginTime()
     if (this.turnStart >= this.dueAt) this.wakeDue(this.turnStart)
     this.look()
     if (this.kernel.queued > 0) this.lookAtQueue()
@@ -169,10 +188,12 @@ export class SuspendHost extends Host {
   private goOnAll(): void {
     // Whoever has used up a slice runs when the others wait or have used up theirs, but steps back only once.
     this.heldBack = !this.heldBack && this.nextSlice.length > 0 && this.active > this.computing.size
+    this.reserved = Math.min(this.turnedAway.length, MOST_SLICES)
     const turns = this.nextTurn.length
     const slices = this.heldBack ? 0 : this.nextSlice.length
-    if (this.heldBack) this.askTurn()
+    if (this.heldBack || this.reserved < this.turnedAway.length) this.askTurn()
     // Each leaves its list just before it goes on. If one fails, the others are still there for the next turn.
+    for (let i = 0; i < this.reserved; i++) this.turnedAway.shift()!()
     for (let i = 0; i < turns; i++) this.nextTurn.shift()!()
     for (let i = 0; i < slices; i++) this.nextSlice.shift()!()
   }
@@ -263,13 +284,18 @@ export class SuspendHost extends Host {
     if (host.calling) return 0
     if (this.kernel.isStopped(p.slot)) return this.kernel.blockWhileStopped(p.slot)
     if (this.calls.gone(p)) return GONE
+    // A call that is over may ask twice before it waits, and has to hear the same.
+    if (p.yielding) return BLOCK
     if (p.threaded) p.alarm = alarmOf(this.kernel, p.slot)
     if (++this.checkpoints % BREATH_CHECKPOINTS === 0) this.kernel.breathe()
     const time = performance.now()
     if (this.current !== p) {
-      this.beginTurn(p, time)
       // Signal handlers that end at once can let two programs take turns in microtasks, and each would begin a new slice for ever.
-      return time - this.turnStart < MOST_SLICES * this.sliceMs ? 0 : this.giveTurn(p)
+      const hasTime = time - this.turnStart < (MOST_SLICES - this.reserved) * this.sliceMs
+      if (!hasTime && p.owed === 0) return this.giveTurn(p, OWED_CHECKPOINTS)
+      p.owed = Math.max(0, p.owed - 1)
+      this.beginTurn(p, time)
+      return 0
     }
     if (p.threaded && this.kernel.mustHold(p.home)) return this.giveTurn(p)
     if (time < this.turnEnd(p, time)) return 0
@@ -292,8 +318,9 @@ export class SuspendHost extends Host {
     const isAwaited = time >= this.dueAt || this.active > this.computing.size
     return isAwaited && this.computing.has(p) ? this.sharedEnd : this.sliceEnd
   }
-  private giveTurn(p: Task): number {
+  private giveTurn(p: Task, owed = 0): number {
     p.yielding = true
+    p.owed = owed
     return BLOCK
   }
 
@@ -354,13 +381,21 @@ export class SuspendHost extends Host {
   }
   private giveWay(p: Task, resolve: () => void): void {
     p.yielding = false
+    const goOn = (): void => {
+      this.startClock(p)
+      resolve()
+    }
+    if (p.owed > 0) return this.later(goOn, this.turnedAway)
     // It has used up a second one.
     if (this.computing.has(p)) this.letParentGoOn(p)
     this.computing.add(p)
-    this.later(() => {
-      this.startClock(p)
-      resolve()
-    }, this.nextSlice)
+    this.later(goOn, this.nextSlice)
+  }
+  /** Several are told to go on at the same moment, but only one runs at a time. So none has run before the last one stopped. */
+  protected override stopClock(p: Task): void {
+    p.since = Math.max(p.since, this.stoppedAt)
+    super.stopClock(p)
+    this.stoppedAt = p.since
   }
   /** One less can run here. Nothing can fail between the first two lines, so a full stack does not leave the count wrong. */
   private suspended(p?: Task): void {
@@ -416,7 +451,7 @@ export class SuspendHost extends Host {
     this.kernel.setIdle(false)
     if (this.inSameTurn) return
     // Nothing ran here, so nobody was kept waiting and this turn has only begun.
-    this.turnStart = performance.now()
+    this.beginTime()
     this.timerTurn = this.turnStart
   }
   private wake(p: Task): void {
@@ -669,7 +704,7 @@ export class SuspendHost extends Host {
     p.next = program
     this.kernel.prepareExec(slot)
     this.kernel.commands.runs(slot, path, argv.bytes)
-    this.turnStart = performance.now()
+    this.beginTime()
     this.started(p)
   }
   protected enter(first: Image): void {
