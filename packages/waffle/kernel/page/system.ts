@@ -24,8 +24,14 @@ import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import { watchesFor } from "../core-install.ts"
 import { addFeatures } from "../features.ts"
 import { makeBell } from "../lane/layout.ts"
-import { Runners } from "../lane/runners.ts"
-import type { FromLaneWorker, ToLaneWorker } from "../lane/messages.ts"
+import { Runners } from "./runners.ts"
+import {
+  type FromLaneWorker,
+  isRunnerNews,
+  type RunnerLost,
+  type RunnerNews,
+  type ToLaneWorker,
+} from "../lane/messages.ts"
 import { reservedFor } from "../worker/settled.ts"
 import { type KnownMemory, MOST_PAGES } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
@@ -54,7 +60,7 @@ import { fetchBytes, type Load, loading } from "./runtime-files.ts"
 import { startOwnDisk } from "./start-own.ts"
 import { excuse, NeedsReload } from "./needs-reload.ts"
 import { type StartLimit, TookTooLong, within, withSecond } from "./start-limit.ts"
-import { WorkerStarts } from "./worker-starts.ts"
+import { WorkerStarts } from "../worker-starts.ts"
 import type { HostOptions } from "../worker/options.ts"
 import { tellClock } from "../worker/page-clock.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
@@ -77,6 +83,8 @@ const PATIENT: Patience = { onBusy: Busy.Wait, reloadGraceMs: 0, handoffTimeoutM
 export interface SystemOptions extends Sizes {
   /** Gets the modules of the core in Rust, which then answers the calls that programs make most. Without it TypeScript does. */
   readonly core?: BytesOf
+  /** Names the Web Locks that say whether its page and its Workers live. No other system may have it. */
+  readonly name?: string
   /** The name of an OPFS volume. Without one, files are only in memory. */
   readonly volume?: string
   readonly checkpointAt?: number
@@ -220,7 +228,7 @@ export class System {
   private readonly compiled: Compiled[] = []
   private readonly compiledFiles = new CompiledFiles()
   private readonly memories: KnownMemory[] = []
-  /** The Web Locks of all Workers that may still be there. */
+  /** The Web Locks of all Workers with the tables that may still be there. */
   private readonly lockNames = new Set<string>()
   readonly runners: Runners | undefined
   readonly forkFiles: ForkFiles
@@ -255,8 +263,6 @@ export class System {
     addFeatures()
     this.kernel = new Kernel(memory, at, PAGE_OWNER, bell)
     const { runner } = sourcesOf(options.sources)
-    const make = (): Worker => createModuleWorker(runner)
-    if (bell) this.runners = new Runners(bell, make, options.runners ?? 1, options.laneSpins)
     this.forkFiles = new ForkFiles({
       tool: () => options.forkTool ?? new URL("/wafflify.wasm", location.href),
       onError: options.onError ?? console.error,
@@ -278,6 +284,17 @@ export class System {
     )
     this.locks = options.locks ?? navigator.locks
     this.lockNames.add(lifeLock(pageLock.name))
+    if (bell)
+      this.runners = new Runners(bell, {
+        make: () => createModuleWorker(runner),
+        spare: options.runners ?? 1,
+        spins: options.laneSpins,
+        locks: this.locks,
+        pageLock,
+        startLimit: options.startLimit,
+        onNeedsReload: (error) => this.tellFailure(error),
+        ended: this.ended.signal,
+      })
   }
 
   get disk(): Worker | undefined {
@@ -307,7 +324,8 @@ export class System {
       options,
     )
     const memory = core ? wordsOf(core) : (counted?.makeTables(at) ?? newMemory(at))
-    const pageLock = new KeptLock(options.locks ?? navigator.locks, `page-${Math.random()}`)
+    const { name = `page-${Math.random()}` } = options
+    const pageLock = new KeptLock(options.locks ?? navigator.locks, name)
     let system: System | undefined
     try {
       counted?.add(image.bytes.byteLength + (image.vouched?.byteLength ?? 0))
@@ -496,9 +514,7 @@ export class System {
     }
     worker.onmessage = ({ data }: MessageEvent<FromLaneWorker>) => {
       if ("ready" in data) settle(true)
-      else if ("wanted" in data)
-        this.runners!.start(data.wanted, data.init, (lost) => this.tellLost(remote, lost))
-      else if ("spent" in data) this.runners!.end(data.spent)
+      else if (isRunnerNews(data)) this.hearAboutRunner(remote, data)
       else if ("otherLocks" in data) settle(false)
       else if ("compiled" in data) this.share(data.compiled, number)
       else if ("compiledFile" in data) this.shareFile(data.compiledFile, number)
@@ -616,9 +632,15 @@ export class System {
   async compileAhead(path: string): Promise<void> {
     await this.call("compileAhead", [path], undefined, this.anyNumber).catch(() => {})
   }
-  /** The browser gives no Worker for a program behind a lane. */
-  private tellLost({ worker, number }: Remote, lost: number): void {
-    worker.postMessage({ lost } satisfies ToLaneWorker)
+  /** One that is being ended may still ask for Workers, and nobody would end those. */
+  private hearAboutRunner(remote: Remote, data: RunnerNews): void {
+    if (this.stopped || this.remotes.get(remote.number) !== remote) return
+    if ("spent" in data) this.runners!.end(data.spent)
+    else this.runners!.start(data.wanted, data.init, (lost) => this.tellLost(remote, lost))
+  }
+  /** There is no Worker for a program behind a lane, or none any more. */
+  private tellLost({ worker, number }: Remote, lost: RunnerLost): void {
+    worker.postMessage(lost satisfies ToLaneWorker)
     this.kernel.wakeWorker(number)
   }
   private shareMemory(shared: KnownMemory, from: number): void {
@@ -650,6 +672,7 @@ export class System {
     this.fail(new Error(`Worker ${number} was ended`), number)
     this.burying.add(number)
     remote.settle(true)
+    if (number === LANES) this.runners!.stop()
     // A Worker looks at this once it has its lock. So whoever finds the lock free from here on has the proof: the Worker
     // is gone, or it never began and won't.
     this.kernel.allow(number, NO_BIRTH)
