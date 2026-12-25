@@ -43,11 +43,11 @@ import {
   Task,
   type ThreadEntry,
   Unfinished,
+  TIME_UNITS,
 } from "../core.ts"
 import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import { type KnownMemory, MOST_PAGES, SharedImages } from "./shared-images.ts"
 import { compileNow } from "./compile.ts"
-import { TIME_UNITS } from "../core/long-times.ts"
 import { type Callers, callersNow, copiesIn, ForkMap } from "./fork-stack.ts"
 import { forkErrno } from "./fork-errno.ts"
 import { stepped } from "./stepped.ts"

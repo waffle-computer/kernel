@@ -553,7 +553,8 @@ class Room {
   /** Closes what a call that opens something has left, and takes the signal that nobody has taken: it would keep the mask as it is. */
   private forget(): void {
     const { five } = this.h.world
-    const last = Math.max(this.file, this.free, this.directory, this.root, ...Object.values(this.events))
+    const { file, free, directory, root } = this
+    const last = Math.max(file, free, directory, root, ...Object.values(this.events))
     for (const fd of [1, 2]) five.close(last + fd)
     this.exports[`${PROC}.claim_signal`]!(OUT)
   }
