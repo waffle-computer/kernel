@@ -15,9 +15,9 @@ import { isOnceSaved } from "../../../../store/disk/disk-hold.ts"
 import type { SharedDisk } from "../../../../store/disk/disk.ts"
 import { type OpenFile, runDisk } from "../../../../store/disk/disk-loop.ts"
 import { openVolume } from "../../../../store/disk/volume.ts"
-import { put } from "../../../store/disk-day.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { mounted } from "../../../store/mounted.ts"
+import { put } from "../../../store/one-value.ts"
 
 export const SIZES: StoreSizes = { inodes: 64, dentries: 128, handles: 16, pages: 64 }
 const DISK = 9

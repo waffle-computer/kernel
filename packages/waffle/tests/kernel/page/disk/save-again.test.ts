@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test"
 import { Park } from "../../../../kernel/page/api/life/options.ts"
 import { type PageView, Parking, Sight } from "../../../../kernel/page/api/life/parking.ts"
 import { isAllKept, type StoreWords } from "../../../../store/disk/unsaved.ts"
-import { put } from "../../../store/disk-day.ts"
+import { put } from "../../../store/one-value.ts"
 import { FileState, Head, layoutOf, PAGE_OWNER, SharedStore } from "../../core.ts"
 import { QuietWorker, startMounted } from "./quiet-worker.ts"
 import {
@@ -58,6 +58,11 @@ async function page(disk: Omit<RefusingDisk, "memory">, then: Then = {}): Promis
   const told: Told[] = []
   const quiet = new QuietWorker()
   worker = new Worker(new URL("refusing-disk.ts", import.meta.url))
+  // Else a test would wait for a Worker that is no more.
+  const failed = new Promise<never>((_, reject) => {
+    worker!.onerror = ({ message }) => reject(new Error(`the played disk Worker: ${message}`))
+  })
+  failed.catch(() => {})
   const mounted = new Promise<void>((resolve) => {
     worker!.onmessage = ({ data }: MessageEvent<Told>) => {
       if (data === Told.MOUNTED) return resolve()
@@ -67,7 +72,7 @@ async function page(disk: Omit<RefusingDisk, "memory">, then: Then = {}): Promis
     }
   })
   worker.postMessage({ memory, ...disk } satisfies RefusingDisk)
-  await mounted
+  await Promise.race([mounted, failed])
   const store = new SharedStore(memory, at, PAGE_OWNER)
   put(store, LAST, 2)
   put(store, GONE, 2)
@@ -80,12 +85,12 @@ async function page(disk: Omit<RefusingDisk, "memory">, then: Then = {}): Promis
   parking.opened(store.w)
   const close = async (limitMs: number): Promise<boolean> => {
     parking.end()
-    const answer = await own.close(words, limitMs)
+    const answer = await Promise.race([own.close(words, limitMs), failed])
     await own.end()
     return answer
   }
   const untilGiven = async (): Promise<void> => {
-    while (!told.includes(Told.GIVEN)) await Bun.sleep(1)
+    while (!told.includes(Told.GIVEN)) await Promise.race([Bun.sleep(1), failed])
   }
   return { eyes, close, words, told, untilGiven, isFreed: () => isFreed }
 }
