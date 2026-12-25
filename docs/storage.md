@@ -598,6 +598,16 @@ in progress. Close the site's tabs before clearing data. A page that loses its f
 close its volume either. Its `dispose()` waits for `shutdownTimeoutMs`, rejects with `OWNER_LOST`
 and lets the next page have the volume.
 
+The disk Worker therefore looks at `site-sign` before it asks for the site's folder. In two short moments
+a clear can still leave the site without any working file call, in every tab:
+
+- **Between two file calls of a page that is starting.** The next call is on its way by then, with a handle
+  from before the clear.
+- **While the Worker compares the folder in the first 20 seconds of `site-sign`.** A clear can delete the
+  databases before the files, so one that is so new doesn't show yet that the files are safe.
+
+A restart of the browser or a second clear repairs that. Chromium 161 no longer has this fault.
+
 When the initial root listing fails with `InvalidStateError`, Waffle compares root handles without
 listing again. If they match, the open reports `STORAGE_RESTART_REQUIRED`, including through the
 workspace catalog. If the root changed or Waffle cannot compare the handles, retry the open from
