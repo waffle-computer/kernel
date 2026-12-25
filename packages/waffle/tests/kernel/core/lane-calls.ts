@@ -24,6 +24,9 @@ import {
   Whence,
 } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
+import { FILE_ACCESS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import { DentryField as D } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { AREA } from "../../../kernel/core/area.ts"
@@ -42,8 +45,9 @@ import type { Args } from "../../../kernel/lane/room.ts"
 import { Kind, SHAPES, type Shape } from "../../../kernel/lane/shapes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
-  Change,
   Errno,
+  F,
+  FILE_BASE,
   Head,
   I as Pipe,
   InodeField,
@@ -51,6 +55,8 @@ import {
   ModuleRows,
   P,
   PIPE_BASE,
+  type Question,
+  Ready,
   Signal,
   type Task,
 } from "../core.ts"
@@ -58,15 +64,7 @@ import { AT_CWD, OTHER, WORKER } from "../world.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
 import { buildOf, Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import {
-  answerAll,
-  type Case,
-  type Cases,
-  ColdFile,
-  type Findings,
-  hearOf,
-  runCases,
-} from "./findings.ts"
+import { answerAll, type Case, type Cases, ColdFile, type Findings, runCases } from "./findings.ts"
 import { Program } from "./program.ts"
 import { makeFarApart, moved, socketPair } from "./programs.ts"
 import { childOf, secondThread } from "./relatives.ts"
@@ -81,8 +79,8 @@ const NOTED = -0x7777
 const [SECRET, OWN] = [0x53, 0x11]
 const SECRETS = [SECRET, 0xa7, 0xc6]
 /** Where a program has its things in the window. */
-const [LIST, OUT, STAT, PATH, SECOND, MASK, TIME, INFO, BUFFER] = [
-  1024, 1536, 2048, 4096, 8192, 10240, 10304, 10368, 16384,
+const [LIST, OUT, STAT, PATH, SECOND, MASK, TIME, INFO, EVENT, BUFFER] = [
+  1024, 1536, 2048, 4096, 8192, 10240, 10304, 10368, 10432, 16384,
 ]
 /** What the pointers of a call are: all in the window, across its end, and far outside, with the highest bit and without it. */
 const PLACES: readonly ((index: number) => number)[] = [
@@ -108,6 +106,8 @@ const PIPE_BYTES = 65536
 const SCREEN_BYTES = 32_768
 /** What one step of a read brings. */
 const STEP = AREA.STAGE_BYTES
+/** The flag of an open file whose holders may read it. */
+const READS = 1 << FILE_ACCESS
 const PAGE = 4096
 const WASM_PAGE = 65536
 const [LONG, SAVED] = ["/open/long", "/open/saved"]
@@ -116,6 +116,12 @@ const WATCHED = ["truncate", "write", "write_pages"]
 /** What a dispatcher answers after a handler, and after one with `SA_RESTART`. */
 const [RAN, RAN_AND_RESTARTS] = [1, 1 | 2]
 const HANG_MS = 10_000
+/** More often than any call offers a signal to its program before it sleeps. */
+const MOST_OFFERS = 100
+/** No signal that asks the program to end. */
+const USR1 = 10
+/** The page brings the names in this directory. */
+const BROUGHT = "/open/brought"
 /** What `LaneCore` knows how to bring into the room, or that goes over the stage. */
 const COPIED: ReadonlySet<Kind> = new Set([
   Kind.I32,
@@ -320,7 +326,7 @@ class Behind {
     return this.call(PROC, "signal_mask", how, MASK, old)
   }
   /** From now on `handler` runs for the signal. Its calls use the window too, so what was there is put back, as the caller does. */
-  handle(signal: Signal, handler: () => void | Promise<void>, flags = RAN): void {
+  handle(signal: number, handler: () => void | Promise<void>, flags = RAN): void {
     this.now(PROC, "signal", signal, SignalMode.HANDLE)
     this.seat.dispatch = async () => {
       const kept = this.bytes.slice()
@@ -331,7 +337,7 @@ class Behind {
       return flags
     }
   }
-  kill(pid: number, signal: Signal): number | Promise<number> {
+  kill(pid: number, signal: number): number | Promise<number> {
     return this.call(PROC, "kill", pid, signal)
   }
 }
@@ -424,6 +430,21 @@ function forgetNames(h: Hand, path: string): () => void {
   }
   tell(1)
   return () => tell(0)
+}
+/** Whoever has this file open can't read it any more. For TypeScript, which would refuse that. Answers what gives it back. */
+function takeRight({ task, world: { kernel, words } }: Hand, fd: number): () => void {
+  const flags = FILE_BASE + kernel.file(task.home, fd) * F.WORDS + F.Flags
+  words[flags]! ^= READS
+  return () => void (words[flags]! ^= READS)
+}
+/** This name leads to no file, as in tables that are wrong. TypeScript says what it finds. Answers what puts the file back. */
+function takeFile(h: Hand, path: string): () => void {
+  const { w, at } = h.world.files
+  const { ino } = h.look(path)
+  let child = at.dentry + D.CHILD
+  while (w[child] !== ino) child += D.WORDS
+  w[child] = 0
+  return () => void (w[child] = ino)
 }
 /** Each step of this call finds that somebody else has the lock, and is made again when that is over. */
 function busyAt(lanes: Lanes, call: string): void {
@@ -746,6 +767,64 @@ const cases: Cases = {
     f.equal("read", result, 0)
     f.equal("what it got", got, counted(20).join())
   },
+  async "a read sleeps beside a signal that the program leaves for later"(f) {
+    // The first waits without a stack of its own, and the second with one.
+    for (const bytes of [20, PAGE + 1]) {
+      const { lanes, first, second, reads, writes } = two()
+      let offers = 0
+      first.now(PROC, "signal", Signal.HUP, SignalMode.HANDLE)
+      first.seat.dispatch = async () => {
+        if (++offers > MOST_OFFERS) throw new Error("it never sleeps")
+        return 0
+      }
+      void second.kill(first.pid, Signal.HUP)
+      const reading = first.read(reads, bytes)
+      await lanes.settle()
+      f.isTrue(`${bytes} bytes: the program hears of it`, offers > 0)
+      f.equal(`${bytes} bytes: write`, await lanes.through(second.write(writes, counted(20))), 0)
+      f.equal(`${bytes} bytes: read`, await lanes.through(reading), 0)
+      f.equal(`${bytes} bytes: what it got`, first.out, 20)
+      f.isWhole(lanes.h)
+    }
+  },
+  async "a name that only the page can bring is asked for once, and Ctrl-C ends the wait"(f) {
+    for (const [signal, answer] of [
+      [Signal.INT, EINTR],
+      [USR1, 0],
+    ] as const) {
+      const lanes = new Lanes()
+      const { files, kernel } = lanes.h.world
+      const questions: Question[] = []
+      const what = `signal ${signal}`
+      files.makeDirs(BROUGHT)
+      files.awaitNames(BROUGHT)
+      files.questions.tell = (question) => questions.push(question)
+      const [program, other] = [lanes.program(), lanes.child()]
+      let handled = 0
+      program.handle(signal, () => void handled++)
+      const name = program.text(PATH, `${BROUGHT}/new`)
+      const looking = program.call(
+        FS,
+        "path_filestat_ext",
+        AT_CWD,
+        FOLLOW,
+        ...name,
+        STAT,
+        STAT_BYTES,
+      )
+      f.isTrue(`${what}: it waits`, typeof looking !== "number")
+      await lanes.settle()
+      void other.kill(program.pid, signal)
+      await lanes.settle()
+      f.equal(`${what}: handlers`, handled, 1)
+      files.makeDirs(`${BROUGHT}/new`)
+      if (files.questions.answer(questions[0]!, 0)) kernel.wakeProcess(program.seat.proc.slot)
+      f.equal(`${what}: stat`, await lanes.through(looking), answer)
+      f.equal(`${what}: questions`, questions.map((question) => question.name).join(), "new")
+      f.equal(`${what}: calls in TypeScript`, lanes.missed.join(), "")
+      f.isWhole(lanes.h)
+    }
+  },
   async "a handler at the end of a call finds what that has told"(f) {
     const { lanes, first, second } = two()
     let told = ""
@@ -817,6 +896,46 @@ const cases: Cases = {
     f.equal("how often the handler ran", ran, 1)
     await first.mask(MaskChange.Block, 0n, OUT)
     f.equal("the mask afterwards", first.view.getBigUint64(OUT, true), bit(Signal.HUP))
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
+  },
+  async "epoll waits with another mask, for an event, a signal or so long"(f) {
+    const { lanes, first, disturb } = two()
+    const [COUNT, NAMED] = [8, 0x1234_5678_9abcn]
+    const event = first.now(PROC, "eventfd", 0, 0)
+    const epoll = first.now(PROC, "epoll_create1", 0)
+    first.view.setUint32(EVENT, Ready.In, true)
+    first.view.setBigUint64(EVENT + 8, NAMED, true)
+    f.equal("epoll_ctl", first.now(PROC, "epoll_ctl", epoll, Ctl.ADD, event, EVENT), 0)
+    const other = lanes.child()
+    let ran = 0
+    first.handle(Signal.HUP, () => void ran++)
+    await first.mask(MaskChange.Block, bit(Signal.HUP))
+    const wait = (ns: bigint): number | Promise<number> => {
+      first.view.setBigUint64(MASK, 0n, true)
+      return first.call(PROC, "epoll_pwait", epoll, BUFFER, 2, ns, MASK, OUT)
+    }
+    const isOver = async (what: string, answer: number, events: number): Promise<void> => {
+      if (answer === 0) f.equal(`${what}: events`, first.out, events)
+      await first.mask(MaskChange.Block, 0n, OUT)
+      f.equal(`${what}: the mask`, first.view.getBigUint64(OUT, true), bit(Signal.HUP))
+    }
+    const heard = wait(-1n)
+    disturb()
+    await lanes.settle()
+    f.equal("the event", await other.write(event, Uint8Array.of(1, 0, 0, 0, 0, 0, 0, 0)), 0)
+    f.equal("it hears that", await lanes.through(heard), 0)
+    f.equal("what", first.view.getUint32(BUFFER, true), Ready.In)
+    f.equal("the program's own word", first.view.getBigUint64(BUFFER + 8, true), NAMED)
+    await isOver("it hears that", 0, 1)
+    f.equal("read", await first.read(event, COUNT), 0)
+    f.equal("so long", await lanes.through(wait(1_000_000n)), 0)
+    await isOver("so long", 0, 0)
+    const cut = wait(-1n)
+    await lanes.settle()
+    void other.kill(first.pid, Signal.HUP)
+    f.equal("a signal", await lanes.through(cut), -EINTR)
+    f.equal("how often the handler ran", ran, 1)
+    await isOver("a signal", -EINTR, 0)
     f.equal("calls in TypeScript", lanes.missed.join(), "")
   },
   async "waitid tells which child has ended"(f) {
@@ -938,7 +1057,7 @@ const cases: Cases = {
     const file = new ColdFile(lanes.h, LONG, 3)
     const reading = first.read(fd, all.length, BUFFER * 2)
     await lanes.settle()
-    hearOf(lanes.h, Change.READ)
+    const giveBack = takeRight(lanes.h, fd)
     file.answer()
     f.equal("read", await lanes.through(reading), 0)
     f.equal("its count", first.out, STEP)
@@ -947,6 +1066,7 @@ const cases: Cases = {
     f.equal("calls in TypeScript so far", lanes.missed.join(), "")
     f.equal("the next read", await lanes.through(first.read(fd, 10)), ENOSYS)
     f.equal("and that one is in TypeScript", lanes.missed.join(), `${WASI}.fd_read`)
+    giveBack()
     f.isWhole(lanes.h)
   },
   // Another thread goes to another directory meanwhile. When TypeScript goes on with the call, it has to begin there too.
@@ -965,10 +1085,11 @@ const cases: Cases = {
       f.isTrue(`${what}: it waits for the names`, typeof making !== "number")
       await lanes.settle()
       f.equal(`${what}: chdir of the other thread`, world.calls.chdir(other, "/"), 0)
-      if (goesOn) hearOf(h, Change.CREATED)
+      const putBack = goesOn ? takeFile(h, "/open/cold") : undefined
       isThere()
       answerAll(h)
       f.equal(`${what}: what it answers`, await lanes.through(making), goesOn ? ENOSYS : 0)
+      putBack?.()
       f.equal(`${what}: calls there`, lanes.missed.join(), goesOn ? MAKE_DIRECTORY : "")
       if (goesOn) f.equal("where TypeScript begins", world.calls.cwd(task), ino)
       world.calls.letGo(task, 0)

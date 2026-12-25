@@ -353,6 +353,7 @@ export class SuspendHost extends Host {
       this.stopsComputing(p)
       p.resume = resolve
       p.seen = seen
+      this.kernel.fallsAsleep(p.slot, seen)
       // The thread that saw to it may have left since.
       if (p.threaded) p.alarm = alarmOf(this.kernel, p.slot)
       if (!p.outside) this.suspended(p)

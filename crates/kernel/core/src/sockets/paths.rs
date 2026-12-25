@@ -3,8 +3,7 @@ use super::names::{NAME, set_name, staged};
 use super::{AT_ONCE, socket_of};
 use crate::calls::{AT_CWD, Caller, Given};
 use crate::create::make_named;
-use crate::files::find;
-use crate::names::unwatched;
+use crate::files::find_stored;
 use crate::stat::Head64;
 use abi::Refusal;
 use abi::layout::{Domain, Errno, FileType, may, store};
@@ -55,7 +54,7 @@ pub fn at_path(quiet: Quiet, caller: u32, bytes: u32) -> Packed<Result<SocketId,
 #[inline(always)]
 fn find_file(quiet: Quiet, me: Caller, bytes: u32) -> Result<SocketId, Refusal> {
     let question = path_of(me, put_aside(me, bytes)).by(quiet, me)?;
-    let file = find(quiet, question)?.row();
+    let file = find_stored(quiet, question)?.row();
     if !question.who.may(file, file.mode().get(), may::WRITE) {
         return Err(Errno::EACCES.into());
     }
@@ -80,7 +79,6 @@ pub fn bind_to_path(outside: &mut Outside, me: Caller, fd: i32, bytes: u32) -> R
         if !row.domain().is(Domain::Unix) {
             return Err(Errno::EAFNOSUPPORT.into());
         }
-        unwatched()?;
         let name = put_aside(me, bytes);
         let question = path_of(me, name).by(edit.quiet(), me)?;
         let mode = EVERYTHING & !me.process.umask().get();

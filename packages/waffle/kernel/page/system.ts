@@ -13,6 +13,7 @@ import {
   NONE,
   PAGE_OWNER,
   PageCore,
+  QuestionsInRust,
   type KernelLayout,
   kernelLayout,
   type BytesOf,
@@ -289,6 +290,7 @@ export class System {
       options.supplier ?? {},
       (ino, source, bytes) =>
         this.call("fillPending", [ino, source, bytes], undefined, this.anyNumber),
+      this.core && new QuestionsInRust(this.core),
     )
     this.locks = options.locks ?? navigator.locks
     this.lockNames.add(lifeLock(pageLock.name))

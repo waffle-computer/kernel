@@ -1,5 +1,6 @@
 /** What each instance of the Rust module has to itself in the shared memory, in bytes. No program can reach it. */
 import { MASK_WORDS, PAGE_OWNER } from "../core-ts/combined/kernel/layout.ts"
+import { MAX_INOTIFY } from "../core-ts/terminals/kernel/rows.ts"
 
 const ALIGNED = 64
 /** The Workers that run programs, and the page, which has the number after theirs. The disk Worker has no instance. */
@@ -38,8 +39,10 @@ const KEPT_BYTES = KEPT.WORDS * 4
 /** Processes to wake once the lock is given back, a bit each, and a word for whoever else waits, see `beside` in `ground/src/lock.rs`. */
 const WAKES = Math.ceil((KEPT_AT + (KEPT_BYTES << KEPT_BITS)) / ALIGNED) * ALIGNED
 const WAKES_BESIDE = WAKES + MASK_WORDS * 4
+/** Which watchers of the page, a bit for each `Inotify`. */
+const WAKES_WATCHERS = WAKES_BESIDE + 4
 /** Whether any of these is there. */
-const ANY_WAKES = WAKES_BESIDE + 4
+const ANY_WAKES = WAKES_WATCHERS + (MAX_INOTIFY / 32) * 4
 /** Where the last step of a read left the position of its file, eight bytes. */
 const POSITION = Math.ceil((ANY_WAKES + 4) / 8) * 8
 /** How long the text on the stage is. */
@@ -139,15 +142,24 @@ const LIMIT = LOOK_AT + 8
 /** Which `epoll`s one change has asked for news so far, and which of them had some, a bit for each. */
 const EPOLLS_ASKED = LIMIT + 8
 const EPOLLS_WITH_NEWS = EPOLLS_ASKED + 8
+/** The thread whose question to the page counts for the call that is being made, and the name that a call has missed, see `asks.rs`. */
+const ASKER = EPOLLS_WITH_NEWS + 8
+const WANTED = ASKER + 4
+/** Its directory, the number of that file, the hash of the name, and where its bytes are and how many. A word each. */
+export const WANTED_NAME = { DIRECTORY: 0, FILE: 1, HASH: 2, TEXT: 3, LENGTH: 4, WORDS: 5 } as const
 /** The second text of a call that has two, while the first path is followed. */
-const ASIDE = Math.ceil((EPOLLS_WITH_NEWS + 8) / ALIGNED) * ALIGNED
-const BYTES = ASIDE + PATH_ROOM
+const ASIDE = Math.ceil((WANTED + WANTED_NAME.WORDS * 4) / ALIGNED) * ALIGNED
+/** Hints: under which name a directory was found the last time. */
+const NAMED = ASIDE + PATH_ROOM
+const NAMES_KEPT = 256
+const BYTES = Math.ceil((NAMED + NAMES_KEPT * 4) / ALIGNED) * ALIGNED
 
 export const AREA = {
   STAGE: PATHS,
   STAGE_BYTES,
   WAKES,
   WAKES_BESIDE,
+  WAKES_WATCHERS,
   ANY_WAKES,
   POSITION,
   TEXT_END,
@@ -182,7 +194,11 @@ export const AREA = {
   LIMIT,
   EPOLLS_ASKED,
   EPOLLS_WITH_NEWS,
+  ASKER,
+  WANTED,
   ASIDE,
+  NAMED,
+  NAMES_KEPT,
   COUNT,
   PATH_BYTES,
   LONGEST_PATH,

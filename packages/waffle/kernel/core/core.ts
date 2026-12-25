@@ -1,9 +1,10 @@
 /** The Rust module in one Worker or in the page, and the small module beside each program that calls it. */
-import { sharedNow } from "../../store/clock.ts"
+import { ofWall, sharedNow, toShared } from "../../store/clock.ts"
 import { type Broken, JS_TAG } from "../abi/gate.ts"
 import { WasmWaitImport } from "../../memory/wasm-format.ts"
 import { G } from "../core-ts/combined/kernel/layout.ts"
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
+import { Questions } from "../core-ts/late/questions.ts"
 import { ring } from "../lane/layout.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { AREA } from "./area.ts"
@@ -132,6 +133,7 @@ export class RustCore extends HostCalls {
     const { at, worker } = around
     this.worker = worker
     this.words = new Int32Array(modules.tables.buffer)
+    this.questions = new Questions(this.words.subarray(at.base))
     this.offered = offeredBy(modules.bridge)
     // An earlier Worker with this number may have been ended while it wrote down a path.
     const area = areaOf(modules.tables, at, worker).fill(0)
@@ -140,9 +142,14 @@ export class RustCore extends HostCalls {
     const host = {
       now: () => this.now(),
       moment: () => this.moment(),
+      of_wall: (ms: number) => toShared(ofWall(ms)),
       woken: (slot: number) => this.woken(slot),
       ring: () => this.ring(),
       notes: () => this.notes(),
+      measure: (slot: number) => this.measure(slot),
+      ask: (slot: number, ino: number, what: number, hash: number, text: number, length: number) =>
+        this.request(slot, ino, what, hash, this.textAt(text, length)),
+      asked_over: (slot: number) => this.questions.withdraw(slot),
       spend: (calls: number) => this.spend(calls),
     }
     this.kernel = new WebAssembly.Instance(modules.kernel, {
@@ -197,6 +204,25 @@ export class RustCore extends HostCalls {
     } finally {
       this.isServing = false
     }
+  }
+  /** Notes in the tables how long a thread of this Worker has run until now, and how large its memory is. The host knows that. */
+  onMeasure: ((slot: number) => void) | undefined
+  protected measure(slot: number): void {
+    this.onMeasure?.(slot)
+  }
+  /** What the processes of this Worker want from the page. */
+  private questions: Questions
+  /** The host has one that also tells the page. This uses it from now on. */
+  askThrough(questions: Questions): void {
+    this.questions = questions
+  }
+  /** 1 when the process has to wait for the answer. */
+  protected request(slot: number, ino: number, what: number, hash: number, name: string): number {
+    return this.questions.request(slot, ino, what, hash, name) ? 1 : 0
+  }
+  /** A name as a string with a character per byte. */
+  private textAt(from: number, length: number): string {
+    return String.fromCharCode(...new Uint8Array(this.modules.tables.buffer, from, length))
   }
   /** A call has done the work of so many more. */
   private spend(calls: number): void {

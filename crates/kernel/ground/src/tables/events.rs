@@ -1,15 +1,17 @@
 //! What programs wait for like files: `eventfd`, `timerfd`, `signalfd` and `epoll`. The first word of each row says whether
 //! somebody has it.
 use crate::abi::layout::{
-    access, epoll, epoll_bit, event, feature, link, ready, signal_file, timer, watch, wire,
+    Life, access, epoll, epoll_bit, event, feature, link, process_file, ready, signal_file, timer,
+    watch, wire,
 };
 use crate::abi::questions::{Ready, Want};
 use crate::abi::times::Milliseconds;
+use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{EpollId, EventId, FileId, SignalFileId, TimerId, WatchId};
+use crate::ids::{EpollId, EventId, FileId, ProcessFileId, SignalFileId, TimerId, WatchId};
 use crate::rows::{Field, piece, row, row_at};
 use crate::tables::files::WaitList;
-use crate::tables::processes::SignalSet;
+use crate::tables::processes::{Pid, SignalSet};
 use crate::word::{OrNever, OrZero, Word};
 
 const WORD: u32 = 4;
@@ -78,6 +80,19 @@ impl Link {
     pub fn is_on(&self, first: &First) -> bool {
         self.list.is(Link::name_of(first))
     }
+    /// The first word of the list that it is on.
+    #[inline(always)]
+    pub fn first(&self) -> Option<&'static First> {
+        let place = self.list.get();
+        if place == 0 {
+            return None;
+        }
+        if place >= at::areas() / WORD {
+            crate::trap();
+        }
+        // SAFETY: the word is not at 0, and by the check it is before the areas of the Workers, so in the memory.
+        Some(unsafe { row_at(place * WORD, 0) })
+    }
 }
 
 impl EpollId {
@@ -120,6 +135,28 @@ crate::abi::stored_as! { Events: i32, Events, |events: Events| events.0; }
 impl Events {
     /// Bits that say how to tell, not what.
     const WAYS: i32 = epoll_bit::ET | epoll_bit::ONESHOT | epoll_bit::EXCLUSIVE;
+    /// Errors and the end of the other side are told in any case.
+    const ALWAYS: i32 = ready::ERR | ready::HUP;
+    #[inline(always)]
+    pub fn from_program(events: i32) -> Events {
+        Events(events | Events::ALWAYS)
+    }
+    /// Of all who wait for the file only one is to hear of it.
+    #[inline(always)]
+    pub fn is_exclusive(self) -> bool {
+        self.0 & epoll_bit::EXCLUSIVE != 0
+    }
+    /// Whether it asks for nothing that Linux refuses together with that.
+    #[inline(always)]
+    pub fn may_be_exclusive(self) -> bool {
+        const WITH_IT: i32 = ready::IN
+            | ready::OUT
+            | Events::ALWAYS
+            | epoll_bit::WAKEUP
+            | epoll_bit::ET
+            | epoll_bit::EXCLUSIVE;
+        self.0 & !WITH_IT == 0
+    }
     /// It wants to hear of something. After its one shot it doesn't, until it is set again.
     #[inline(always)]
     pub fn is_any(self) -> bool {
@@ -129,6 +166,15 @@ impl Events {
     #[inline(always)]
     pub fn is_edge(self) -> bool {
         self.0 & epoll_bit::ET != 0
+    }
+    #[inline(always)]
+    pub fn is_once(self) -> bool {
+        self.0 & epoll_bit::ONESHOT != 0
+    }
+    /// What is left after its one shot.
+    #[inline(always)]
+    pub fn after_shot(self) -> Events {
+        Events(self.0 & Events::WAYS)
     }
     /// What its file is asked.
     #[inline(always)]
@@ -150,10 +196,10 @@ impl Events {
         };
         Want::from_bits(read | write | end)
     }
-    /// What it hears of this. Errors and the end of the other side are told in any case.
+    /// What it hears of this.
     #[inline(always)]
     pub fn of(self, ready: Ready) -> Ready {
-        ready.within(Ready::from_bits(self.0 | ready::ERR | ready::HUP))
+        ready.within(Ready::from_bits(self.0 | Events::ALWAYS))
     }
 }
 
@@ -231,6 +277,31 @@ impl SignalFileId {
     }
 }
 
+// `pidfd_open`
+
+row! {
+    /// A process, whatever becomes of its number.
+    ProcessFile at process_file, process_file::WORDS, aligned 4 {
+        /// What this file has heard of the process. The process itself says it, when it ends.
+        life: Word<Life> = LIFE;
+        pid: Word<Pid> = PID;
+        wait: WaitList = WAIT;
+    }
+}
+impl ProcessFileId {
+    #[inline(always)]
+    pub fn row(self) -> &'static ProcessFile {
+        // SAFETY: every memory has `MAX_PROCESS_FILES` rows there, and the number of such a file is below that.
+        unsafe { row_at(feature::PROCESS_FILE_BASE as u32 * WORD, self.index()) }
+    }
+}
+/// How many files stand for a process.
+#[inline(always)]
+pub fn process_files_open() -> &'static Word<u32> {
+    // SAFETY: every memory has this word there.
+    unsafe { row_at(feature::PROCESS_FILES_OPEN as u32 * WORD, 0) }
+}
+
 // Free rows
 
 macro_rules! all_but_used {
@@ -248,5 +319,6 @@ all_but_used! {
     Event: event;
     Timer: timer;
     SignalFile: signal_file;
+    ProcessFile: process_file;
     Epoll: epoll;
 }

@@ -532,6 +532,10 @@ jobs:
               - "packages/waffle-relay/conformance/lab/dns.ts"
               - "tools/waffle-sim/**"
               - "tools/{program-*,tar-gz,wasi-libc-install,wasm-function-imports}.ts"
+              # What the page's API and its tests need besides.
+              - "packages/waffle/{vfs,browser/worker}/**"
+              - "packages/waffle/support.ts"
+              - "packages/waffle/tests/{helpers,store}/**"
       - name: Select CI checks and shared artifacts
         id: select
         env:
