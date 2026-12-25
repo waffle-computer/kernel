@@ -1,4 +1,5 @@
 /** What can happen to the second file with copies for `fork`: it is missing, cut off, late or from another build. */
+import { TWO_WAYS, TWO_WAYS_THREADS } from "../packed.ts"
 import { type Answer, Copies, Files, type ForkPage, give, Program } from "./fork-page.ts"
 
 export interface ForkCase {
@@ -106,7 +107,7 @@ async function sound(forks: ForkPage): Promise<readonly [boolean, string]> {
 function old(program: Program, which: Copies, isLate: boolean): ForkCase["work"] {
   return async (forks) => {
     await forks.begin(onlySecond(program), { isLate })
-    forks.answers[which] = () => forks.file(program, "other.wasm")
+    forks.answers[which] = () => forks.file(program, Files.Other, ".fork")
     const { out } = await talk(forks, program)
     const said = await forks.page.call<string>("diagnostics")
     const below = which === Copies.Usual ? "" : "below\n"
@@ -211,6 +212,111 @@ function spread(program: Program, what: string, isLate: boolean): ForkCase["work
     })
   }
 }
+
+const OFTEN = "often 4 5\n"
+const SELDOM = "seldom 46 200\n"
+/** Long after the test is over. */
+const KEPT: ResponseInit = { headers: { "cache-control": "max-age=600" } }
+const beginWays = (forks: ForkPage): Promise<void> =>
+  forks.begin({ dash: Files.Whole }, { guests: [TWO_WAYS, TWO_WAYS_THREADS] })
+
+/** The server hasn't got the right file yet. A cache keeps its answer, and then the server has the file. */
+function kept(answer: Answer, isNewPage: boolean): ForkCase["work"] {
+  return async (forks) => {
+    await beginWays(forks)
+    forks.answers.rest = answer
+    const first = await forks.sh(`${TWO_WAYS} seldom`)
+    if (isNewPage) await beginWays(forks)
+    else forks.answers.rest = give
+    const again = await forks.sh(`${TWO_WAYS} seldom`)
+    return wrongs({
+      "without the right file": [first.out === "seldom -1 200\n", first],
+      "once it is there": [again.out === SELDOM, again],
+      tables: await sound(forks),
+    })
+  }
+}
+const keptCases = Object.entries({
+  "a 404": () => new Response("", { ...KEPT, status: NOT_FOUND }),
+  "a file of another build": (_, forks) =>
+    new Response(forks.file(TWO_WAYS, Files.Older, ".fork-rest").body, KEPT),
+} satisfies Record<string, (file: Response, forks: ForkPage) => Response>).flatMap(
+  ([what, answer]) =>
+    [false, true].map((isNewPage): ForkCase => ({
+      name: `${TWO_WAYS}: ${what} that a cache keeps is asked for again${isNewPage ? ", also after a reload" : ""}`,
+      work: (forks) => kept((file) => answer(file, forks), isNewPage)(forks),
+    })),
+)
+
+/** One file is from before the list in the recipe changed. The function of this fork is in neither of the two. */
+const mixed = (id: string, which: Copies): ForkCase => ({
+  name: `${id}: the ${which === Copies.Usual ? "first" : "second"} file is from the same program with another list`,
+  async work(forks) {
+    await beginWays(forks)
+    const [way, ending, right] =
+      which === Copies.Usual ? ["often", ".fork", OFTEN] : ["seldom", ".fork-rest", SELDOM]
+    forks.answers[which] = () => forks.file(id, Files.Older, ending)
+    const old = await forks.sh(`${id} ${way}; echo status $?`)
+    const said = await forks.page.call<string>("diagnostics")
+    forks.answers[which] = give
+    const now = await forks.sh(`${id} ${way}`)
+    return wrongs({
+      "with the old file": [/^\w+ -1 \d+\nstatus 0\n$/.test(old.out), old],
+      "what the kernel says": [said.includes("from another build"), said],
+      "with the right one": [now.out === right, now],
+      tables: await sound(forks),
+    })
+  },
+})
+const onlyOtherAsks = (id: string): ForkCase => ({
+  name: `${id}: only its other fork asks for the second file`,
+  async work(forks) {
+    await beginWays(forks)
+    const often = await forks.sh(`${id} often; ${id} often`)
+    const { usual, rest } = forks.asked
+    const seldom = await forks.sh(`${id} seldom; ${id} seldom`)
+    return wrongs({
+      "the fork that the build knows": [often.out === OFTEN.repeat(2), often],
+      "its files": [usual === 1 && rest === 0, { usual, rest }],
+      "the other one": [seldom.out === SELDOM.repeat(2), seldom],
+      "all files": [forks.asked.usual === 1 && forks.asked.rest === 1, forks.asked],
+      tables: await sound(forks),
+    })
+  },
+})
+/** Programs from the program build, which had the names of the functions in one of their forks. */
+export const TWO_WAYS_CASES: readonly ForkCase[] = [TWO_WAYS, TWO_WAYS_THREADS]
+  .flatMap((id) => [onlyOtherAsks(id), mixed(id, Copies.Usual), mixed(id, Copies.Rest)])
+  .concat(keptCases, [
+    {
+      name: `${TWO_WAYS_THREADS}: a fork in the second thread needs the second file for how the thread began`,
+      async work(forks) {
+        await beginWays(forks)
+        const { out } = await forks.sh(`${TWO_WAYS_THREADS} often there`)
+        const again = await forks.sh(`${TWO_WAYS_THREADS} seldom there`)
+        return wrongs({
+          "a function of the first file": [out === OFTEN, out],
+          "one of the second": [again.out === SELDOM, again],
+          files: [forks.asked.usual === 1 && forks.asked.rest === 1, forks.asked],
+          tables: await sound(forks),
+        })
+      },
+    },
+    {
+      name: `${TWO_WAYS}: a missing file is named, and fork fails`,
+      async work(forks) {
+        await beginWays(forks)
+        forks.answers.rest = nothing
+        const { out } = await forks.sh(`${TWO_WAYS} seldom; ${TWO_WAYS} often`)
+        const said = await forks.page.call<string>("diagnostics")
+        return wrongs({
+          output: [out === `seldom -1 200\n${OFTEN}`, out],
+          "what the kernel says": [/two-ways\.fork-rest\.wasm.* 404/.test(said), said],
+          tables: await sound(forks),
+        })
+      },
+    },
+  ])
 
 /** All that can happen to one of the shells. When `isLate`, the kernel doesn't look at the stack before a fork. */
 export function forkCases(
