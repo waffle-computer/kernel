@@ -535,8 +535,8 @@ export const mutants: readonly DiskDefect[] = [
     file: LOG,
     find: "    return next === 0 ? [segment] : [segment, next]\n",
     replace: "    return next === 0 ? [segment] : [segment, next].concat(this.segments)\n",
-    caughtBy: DiskCheck.OPENS,
-    foundIn: "refused-commit-tells-of-contents",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "log-goes-on-before-room-is-set-aside",
   },
   {
     // What is known of room decides nothing here, so a mistake in that alone does no harm.

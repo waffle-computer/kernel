@@ -491,6 +491,15 @@ export const cases = {
     turn([other, sync, ...links(LINKS_IN_REST), unlinkOther, same], longWithoutContents),
     comesAgain,
   ),
+  /**
+   * A commit goes on in the next segment of the log, and after it room is set aside. That is in the log's own segments, but not
+   * in the one that is full.
+   */
+  "log-goes-on-before-room-is-set-aside": scenario(
+    CHROMIUM,
+    turn(longLog.concat(links(LINKS_IN_REST), sync, rest)),
+    turn([read]),
+  ),
   /** The machine stops when the rejected commit is wiped, but that is not flushed. */
   "wipe-is-lost": scenario(
     FIREFOX,
