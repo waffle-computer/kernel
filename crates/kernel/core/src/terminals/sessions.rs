@@ -276,8 +276,9 @@ pub fn take(
     control(locked, process, terminal);
     Ok(())
 }
-/// `TIOCNOTTY`. When the leader gives its terminal away, the whole session loses it.
-#[inline(always)]
+/// `TIOCNOTTY`. When the leader gives its terminal away, the whole session loses it. Inside `set_terminal` the compiler would need
+/// a stack in memory for this, and the module has none.
+#[inline(never)]
 pub fn give_up(locked: Locked, process: &Process, terminal: TerminalId) {
     if !leads(process) {
         return locked.set(process.terminal(), Controls::Nothing);

@@ -787,8 +787,8 @@ impl Dropped {
             _ => Ok(dropped),
         }
     }
-    /// `NotHere` for what takes more: the last one of a pipe or a terminal may have to wake others, a lock on the file may let
-    /// others in, an unlinked file has pages to free, and one without a name in memory goes back to the disk Worker.
+    /// `NotHere` for what takes more: the last one of a pipe or a terminal may have to wake others, an unlinked file has pages to
+    /// free, and one without a name in memory goes back to the disk Worker. Whoever calls this has seen to the locks of the file.
     #[inline(always)]
     pub fn of(_: Quiet, file: FileId) -> Result<Dropped, Refusal> {
         let row = file.row();
