@@ -1,6 +1,7 @@
 /** The page of the suite `page-calls`. Each folder beside this file may have `cases.ts`, and needs a line here. */
 import { startCases } from "../../../page/page-life/cases.ts"
 import { runtimeAvailability } from "../../../../kernel/page/api/start.ts"
+import { lateProgramCases } from "../../../page/page-life/late-cases.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "./case.ts"
 import { siteDisk } from "./site-disk.ts"
 import { bootCases } from "./boot/cases.ts"
@@ -10,6 +11,7 @@ import { copiesCases } from "./catalog/copies-cases.ts"
 import { partsCases } from "./catalog/parts-cases.ts"
 import { commandCases } from "./commands/cases.ts"
 import { filesCases } from "./files/cases.ts"
+import { lateFileCases } from "./late-files/cases.ts"
 import { imagesCases } from "./images/cases.ts"
 import { terminalCases } from "./terminals/cases.ts"
 import { pageTests } from "./terminals/page-tests.ts"
@@ -35,6 +37,8 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   catalog: catalogCases.concat(partsCases, copiesCases),
   commands: commandCases,
   files: filesCases,
+  "late-files": lateFileCases,
+  "late programs": lateProgramCases,
   images: imagesCases,
   terminals: terminalCases.concat(pageTests),
   "start and end": startCases,
