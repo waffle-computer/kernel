@@ -11,6 +11,7 @@ import {
   PAGE_OWNER,
   ProcState,
   type Question,
+  SharedStore,
   StoreErrno,
 } from "../core.ts"
 
@@ -22,7 +23,9 @@ const LOST = -StoreErrno.IO
 
 function scene() {
   const at = kernelLayout({ pages: 1024, processes: 32 })
-  const { questions } = new Files(newMemory(at), at, PAGE_OWNER + 1)
+  const memory = newMemory(at)
+  SharedStore.format(memory, at, false)
+  const { questions } = new Files(memory, at, PAGE_OWNER + 1)
   const words: Partial<Record<P, number>> = { [P.State]: ProcState.Running, [P.Pid]: PID }
   let woken = 0
   const kernel = {
