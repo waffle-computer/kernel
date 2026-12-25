@@ -22,6 +22,19 @@ await runtime.programs.preload("rg");
 
 `onDemand` writes markers and registers executable metadata. Lookup, including aliases and missing names, does not fetch or compile programs. The first execution prepares and compiles its program. Both paths check a prepared receipt when supplied. Unprepared bytes go through the interrupt rewriter. Preloading does not launch a process or instantiate a guest.
 
+A program registered with `registerProgram` is loaded when somebody first runs it. Set `preload: true`
+to load and compile it before that:
+
+```ts
+runtime.registerProgram("/usr/bin/tool", { source: () => fetchTool(), prepared: receipt, preload: true });
+```
+
+`registerProgram` doesn't wait for that, and neither does any command. The download begins when the system
+has started. If the page has started a command by then, it begins once the first output of that command is on
+the screen, or after two seconds without one. An earlier download can hold that output back: 12 MB took
+0.1 s of it in WebKit. Whoever runs the program earlier doesn't wait for this. `onLoad` hears how it goes.
+If it fails, the first run loads the program again.
+
 To schedule work during idle time, call `preload` from your own idle callback and handle its promise. Waffle adds no implicit idle scheduler.
 
 ## Run an executable file
@@ -46,7 +59,7 @@ A family installs all of its programs. A pick installs only the named programs a
 
 `preload` accepts package definitions to add and load, or names and absolute paths already installed in the collection. A bare name is the canonical path's final component. An uninstalled name rejects without fetching. Concurrent preload and execution share the existing registration's module promise. A failed attempt can be retried.
 
-The default launcher uses Waffle's preview1 worker. Set `programs.launcher` when your embedder supplies its own launcher. No worker starts during preload.
+The default launcher uses Waffle's preview1 worker. Set `programs.launcher` when your embedder supplies its own launcher. Preloading starts no process.
 
 ## Bound URL downloads and cancel loading
 

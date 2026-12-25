@@ -46,6 +46,7 @@ export async function startSystem(
     image: new SystemImage(system.image),
     watches: () => addedTo(kernel).watches,
     bring: (...file) => system.pending.bringContents(...file),
+    compileAhead: (path) => system.compileAhead(path),
     placeCopies: (...given) => system.forkFiles.place(...given),
     packedProblem,
     // Whoever has lost the volume was told of it, and has nothing left to save.
