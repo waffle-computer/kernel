@@ -292,7 +292,9 @@ handler returns without filling the file, the guest gets `EIO`. A handler can th
 For a directory whose entries you don't yet know, use
 `runtime.filesystem.registerLazyPaths({ prefixes: ["/lib"] }, materialize)`. A guest
 lookup of a missing name under that prefix waits for `materialize(path, signal)`. Host calls never
-start it. The next command waits until the registration has begun.
+start it. The next command waits until the registration has begun. If that fails, `reportError` gets
+the error and commands run all the same. Waffle tries a directory that it couldn't read again within
+a quarter of a second, and code that it couldn't load at the next registration.
 
 `materialize` is asked for one name at a time, as a directory listing would have it, and not for the
 whole path that the guest wants:
@@ -310,11 +312,16 @@ When several registrations have the place, they are asked in the order in which 
 the name is there. If one has nothing for a name, let it return, or throw a `VfsErrnoError` with
 `ENOENT`. When nobody has it, the guest gets `ENOENT`. Any other error ends the lookup and is what
 the guest gets. Concurrent lookups of a name share one call, and `signal` is aborted when the last of
-them leaves.
+them leaves. Nobody is asked for a name that is there by then.
 
 A directory that somebody else makes below a prefix becomes lazy within a quarter of a second. So
 does the new place when a link in a prefix is changed. Directories that `materialize` makes are
 lazy when its call is over.
+
+Until then a guest that looks into such a directory gets `ENOENT` for what isn't there yet. So a
+loader that takes long should unpack elsewhere, and move the finished directory into place with the
+`rename` of a folder. Nobody sees a part of it then. Elsewhere means outside the prefixes, but in the
+same file system: `/tmp` is another one, and a move from there fails with `EXDEV`.
 
 When all its entries exist, call `registration.markMaterialized({ prefixes: ["/lib"] })`
 on the returned registration. Whoever waits below that prefix looks again at once. `dispose()` ends
