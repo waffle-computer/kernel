@@ -121,12 +121,15 @@ export class Installer {
     })
     return { placed, release }
   }
-  /** Loads and compiles the program at `path`, and what runs it if that was installed too. */
-  async preload(path: string): Promise<void> {
+  /**
+   * Loads and compiles the program at `path`, and what runs it if that was installed too. With `mayGoOn` it only gets the bytes
+   * before that, unless somebody runs the program.
+   */
+  async preload(path: string, mayGoOn?: Promise<void>): Promise<void> {
     const entry = this.owners.get(path)
     if (!entry) throw new Error(`Program is not installed: ${path}`)
     const { compileAhead } = await this.parts
-    await settleAll(this.chainOf(entry).map((each) => preloadOne(each, compileAhead)))
+    await settleAll(this.chainOf(entry).map((each) => preloadOne(each, compileAhead, mayGoOn)))
   }
   /** The runtime ends, and no program runs any more. What was installed stays in a saved volume, but nothing goes on for it. */
   async close(): Promise<void> {
@@ -247,9 +250,13 @@ export class Installer {
   }
 }
 
-async function preloadOne(entry: Entry, compileAhead: Machine["compileAhead"]): Promise<void> {
+async function preloadOne(
+  entry: Entry,
+  compileAhead: Machine["compileAhead"],
+  mayGoOn?: Promise<void>,
+): Promise<void> {
   const [path] = entry.paths
-  await entry.payload.preload()
+  await entry.payload.preload(mayGoOn)
   // A script has nothing to compile.
   if (entry.interpreter !== undefined) return
   entry.compiling ??= compileAhead(path).finally(() => (entry.compiling = undefined))
