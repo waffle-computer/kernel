@@ -139,27 +139,32 @@ class Told extends SuspendHost {
     this.outcome(image, error)
   }
 }
+const [NOBODY, ITSELF, OTHER] = ["nobody", "the Worker itself", "somebody else"] as const
 test.each([
-  ["says that its Worker was told to stop", new Condemned(FAULT)],
-  ["is something else", new TypeError(FAULT)],
-])(
-  "a Worker that was told to stop does nothing for a program whose call was cut off, when the error %s",
-  (_, cause) => {
+  ["says that its Worker was told to stop", ITSELF, new Condemned(FAULT)],
+  ["is something else", ITSELF, new TypeError(FAULT)],
+  ["is something else", NOBODY, new TypeError(FAULT)],
+  ["is something else", OTHER, new TypeError(FAULT)],
+] as const)(
+  "a Worker that was told to stop does nothing for a program whose call was cut off, when the error %s and %s has the lock",
+  (_, whose, cause) => {
     const said: string[] = []
     const host = emptyHost(Told, { diagnostic: (text) => void said.push(text) })
-    const { mutex } = host.kernel
+    const { kernel, files } = host
     const seat = newSeat(new Task(0, 1))
     // The function around the call ends the program with a trap, and the host gets only that.
     seat.broken.value = cause
     const image = { place: { seat } } as unknown as Image
     tellToStop(host)
-    // It was cut off after it had won the lock once more. The page frees that.
-    host.files.w[Head.LOCK] = mutex.mine
+    // It may have been cut off after it had won the lock once more. The page frees that.
+    const other = new Kernel(kernel.memory, kernel.at, kernel.worker + 1)
+    const words = { [ITSELF]: kernel.mutex.mine, [NOBODY]: 0, [OTHER]: other.mutex.mine }
+    files.w[Head.LOCK] = words[whose]
     const hear = (): void => host.hearsOf(image, new WebAssembly.RuntimeError("unreachable"))
     expect(hear).toThrow(Condemned)
-    expect({ over: seat.proc.over, holder: mutex.holder, said }).toEqual({
+    expect({ over: seat.proc.over, lock: files.w[Head.LOCK], said }).toEqual({
       over: undefined,
-      holder: mutex.owner,
+      lock: words[whose],
       said: [],
     })
   },
