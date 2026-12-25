@@ -84,6 +84,10 @@ pub fn open_named(
         }
         let number = device.wrapping_sub(pty::PTY_MAJOR);
         let terminal = TerminalId::from_number(number).ok_or(Refusal::NotHere)?;
+        // On Linux the name goes when the master is closed. Here every number has its name all the time.
+        if !has_master(terminal.row()) {
+            return Err(Errno::ENOENT.into());
+        }
         Ok(open_slave(locked, me, terminal, how)?)
     })
 }
@@ -124,9 +128,13 @@ pub fn open_other_side(
 }
 
 #[inline(always)]
+fn has_master(row: &Terminal) -> bool {
+    row.is_used().get() && !row.master().is(Master::Nobody)
+}
+#[inline(always)]
 pub fn open_slave(locked: Locked, me: Caller, terminal: TerminalId, how: How) -> Result<Fd, Errno> {
     let row = terminal.row();
-    if !row.is_used().get() || row.master().is(Master::Nobody) || row.is_locked().get() {
+    if !has_master(row) || row.is_locked().get() {
         return Err(Errno::EIO);
     }
     let fd = new_file(locked, me, FileKind::Tty, terminal, how)?;

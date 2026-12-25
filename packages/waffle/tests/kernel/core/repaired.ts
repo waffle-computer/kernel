@@ -15,6 +15,7 @@ import {
   PtyFlag,
   TermiosWord,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import { PTY_MAJOR } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { Disposition, Errno, MAX_THREADS, NONE, P, Task, THREAD_OVER } from "../core.ts"
 import { stopClock, USERS, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -46,7 +47,7 @@ const [OWNER, STRANGER] = [1, 3]
 /** Where `waitid` writes the time of the child, in nanoseconds. */
 const TIME_IN_INFO = 24
 /** Signals that the list for programs doesn't have. */
-const Rare = { TSTP: 20, TTIN: 21, XCPU: 24, SYS: 31 } as const
+const Rare = { HUP: 1, TSTP: 20, TTIN: 21, XCPU: 24, SYS: 31 } as const
 /** Limits that are only remembered: how large a core dump may be, and all memory of a program. */
 const [CORE, MEMORY] = [4, 9]
 /** Signals in a mask of the tables. */
@@ -444,6 +445,28 @@ const cases: Cases = {
     kernel.setProc(h.task.slot, P.Uid, USERS[0]!.uid)
     f.equal("TIOCSCTTY of root", program.ioctl(slave, Ioctl.TIOCSCTTY, 0), 0)
     f.equal("the terminal of root's session", terminal(), 1)
+    f.isWhole(h)
+  },
+  "the name of a terminal leads nowhere without its master, and to an error while that is locked"(
+    f,
+  ) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const name = "/open/terminal"
+    // It leads a session, so it gets the terminal, and hears of the end of that.
+    h.world.kernel.dispose(h.task.slot, Rare.HUP, Disposition.Ignore, false)
+    f.equal(`make ${name}`, h.world.files.device(name, PTY_MAJOR), 0)
+    const opened = (when: string, want: number): void => f.equal(when, h.open(name), want)
+    opened("before there is one", -Errno.NOENT)
+    const [master, slave] = program.terminal(PtyFlag.NOCTTY)
+    opened("with its master", slave + 1)
+    const lock = (isLocked: number): number | undefined =>
+      program.ioctl(master, Ioctl.TIOCSPTLCK, new Uint8Array([isLocked, 0, 0, 0]))
+    f.equal("lock it", lock(1), 0)
+    opened("while it is locked", -Errno.IO)
+    f.equal("unlock it", lock(0), 0)
+    f.equal("close the master", program.close(master), 0)
+    opened("without its master, with the other side open", -Errno.NOENT)
     f.isWhole(h)
   },
   "a flag or a mode without a meaning is refused, and nothing changes"(f) {
