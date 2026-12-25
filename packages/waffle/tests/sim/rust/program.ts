@@ -18,7 +18,7 @@ import {
 import { untilWoken } from "../parts/tables.ts"
 
 /** What `bridge` calls for a program. The answer has two numbers in it, see `answerOf`. */
-interface ProgramExports {
+export interface ProgramExports {
   read(caller: number, fd: number, bytes: number, how: number): bigint
   write(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   /** How a long write into a file begins. */
@@ -58,7 +58,7 @@ interface ProgramExports {
 /** Behind the events, which take two words. */
 const NUMBER = 2
 /** Where in a file the bytes go. A pipe has no such places. */
-const AT_POSITION = -1
+export const AT_POSITION = -1
 /** `LockAsk` in `crates/kernel/abi`. */
 export enum Ask {
   SET = 1,

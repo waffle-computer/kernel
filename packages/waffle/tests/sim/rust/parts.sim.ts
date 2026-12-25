@@ -7,11 +7,19 @@ import {
   maskInRust,
   partSearchesInRust,
   pipeInRust,
+  terminalInRust,
 } from "./suites.ts"
 
 /** As for the core in TypeScript. */
 const SEEDS = 500
-const suites = [maskInRust, fastCallsInRust, pipeInRust, epollInRust, fileLocksInRust]
+const suites = [
+  maskInRust,
+  fastCallsInRust,
+  pipeInRust,
+  epollInRust,
+  fileLocksInRust,
+  terminalInRust,
+]
 /**
  * The first four need the same lists there. In TypeScript a seed finds a block without a note, and that takes several times as
  * long. The last three faults are only planted here.
@@ -32,6 +40,9 @@ const ONLY_IN_ORDERS = {
   "begins-anew-without-a-note": "every-end-of-a-new-beginning-in-rust",
   "long-read-that-does-not-look-again": "every-stop-of-a-read-in-place-in-rust",
   "given-up-and-counted-in-two-changes": "every-end-of-a-lock-change-in-rust",
+  "every-group-without-a-shell-is-hung-up": "every-end-of-a-shell-in-rust",
+  "notes-of-the-page-forgotten-when-a-worker-ends": "a-writer-that-sees-to-the-page-in-rust",
+  "newer-size-forgotten": "a-writer-that-sees-to-the-page-in-rust",
 } as const
 /** Those that take a few seconds. */
 const SHORT_LISTS = [
@@ -47,6 +58,11 @@ const SHORT_LISTS = [
   "every-end-of-a-new-beginning-in-rust",
   "every-stop-of-a-read-in-place-in-rust",
   "every-end-of-one-epoll-change-in-rust",
+  "a-writer-that-sees-to-the-page-in-rust",
+  "keys-after-the-output-is-stopped-in-rust",
+  "keys-while-the-settings-change-in-rust",
+  "keys-while-the-input-is-thrown-away-in-rust",
+  "every-end-of-a-shell-in-rust",
 ] as const
 
 for (const suite of suites) {

@@ -9,6 +9,7 @@ import {
   TermiosWord,
 } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
+import { useRust } from "../../rust/core.ts"
 import type { Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
@@ -64,11 +65,12 @@ export const subject: Subject<TerminalPlan> = {
   sizes: [TABLES_BYTES],
   setUp: ([memory], plan) => furnish(memory!, plan),
   act(context) {
-    const { me, plan, memories, atRisk } = context
+    const { me, plan, memories, atRisk, wasm } = context
     if (me === PAGE) return new Page(context).run()
     const number = me - FIRST_PROGRAM
     const tables = tablesOf(memories[0]!, number)
     tables.kernel.mutex.chaos = atRisk
+    if (wasm) useRust(tables.kernel, wasm)
     if (number === senderOf(plan)) return runSender(context, tables)
     return number === shellOf(plan) ? runShell(context, tables) : runProgram(context, tables)
   },

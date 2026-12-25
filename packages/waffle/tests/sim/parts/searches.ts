@@ -8,7 +8,8 @@ import { fileLockSearches } from "./file-locks/orders.ts"
 import { maskSearchesOf } from "./mask/orders.ts"
 import { mask } from "./mask/suite.ts"
 import { pipeSearches } from "./pipe/orders.ts"
-import { terminalSearches } from "./terminal/orders.ts"
+import { terminalSearchesOf } from "./terminal/orders.ts"
+import { terminal } from "./terminal/suite.ts"
 
 export const partSearches = {
   ...maskSearchesOf(mask),
@@ -16,7 +17,7 @@ export const partSearches = {
   ...pipeSearches,
   ...epollSearchesOf(epoll),
   ...fileLockSearches,
-  ...terminalSearches,
+  ...terminalSearchesOf(terminal),
 } satisfies Readonly<Record<string, Search>>
 type Name = keyof typeof partSearches
 

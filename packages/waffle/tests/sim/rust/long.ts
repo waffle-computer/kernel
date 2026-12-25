@@ -9,6 +9,7 @@ import {
   maskInRust,
   partSearchesInRust,
   pipeInRust,
+  terminalInRust,
 } from "./suites.ts"
 
 /** As for the core in TypeScript. */
@@ -25,4 +26,5 @@ export const rustParts: readonly Part[] = [
   seedsOf(pipeInRust, PART_SEEDS),
   seedsOf(epollInRust, PART_SEEDS),
   seedsOf(fileLocksInRust, PART_SEEDS),
+  seedsOf(terminalInRust, PART_SEEDS),
 )

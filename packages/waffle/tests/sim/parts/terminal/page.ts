@@ -4,6 +4,7 @@ import { type Mortal, Undertaker } from "../../../../kernel/page/burial.ts"
 import { type Screen, Screens } from "../../../../kernel/terminals/screen.ts"
 import { Typed as Keys } from "../../../../kernel/terminals/typed.ts"
 import { KernelRows, P, ProcState } from "../../../kernel/core.ts"
+import { terminalsOfPage, useRustInPage } from "../../rust/core.ts"
 import type { Context } from "../../threads.ts"
 import { PAGES_WORKER } from "../tables.ts"
 import { keysOf } from "./letters.ts"
@@ -39,9 +40,11 @@ export class Page {
     context.beMainThread()
     this.tables = tablesOfPage(context.memories[0]!)
     const { kernel, files, terminals } = this.tables
+    const { wasm } = context
+    if (wasm) useRustInPage(kernel, wasm)
     this.undertaker = new Undertaker(kernel, files)
     this.notices = new Notices(kernel.words)
-    this.screens = new Screens(terminals, this.notices)
+    this.screens = new Screens(wasm ? terminalsOfPage(kernel, terminals) : terminals, this.notices)
     this.screen = this.screens.attach(TERMINAL, this.keys, true)
     this.shown = this.show()
     for (let number = 0; number < workersOf(context.plan); number++) this.settle(number)

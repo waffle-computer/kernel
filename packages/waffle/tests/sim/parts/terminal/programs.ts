@@ -1,21 +1,19 @@
 /** Programs at a terminal, each in a Worker of its own. They call the tables as the imports of a program do. */
 import {
-  Access,
   Condemned,
   Errno,
   Ioctl,
   type Kernel,
-  newRead,
   P,
   Signal,
-  TermiosWord,
   WaitFor,
-  WORD_BYTES,
   WOULD_BLOCK,
 } from "../../../kernel/core.ts"
+import { ProgramInRust } from "../../rust/program.ts"
 import type { Run } from "../runs.ts"
 import type { Context } from "../../threads.ts"
 import { untilWoken } from "../tables.ts"
+import { terminalCallsFor } from "./calls.ts"
 import { callsOf, isTypedLetter, lettersTyped, runsIn } from "./letters.ts"
 import {
   Asks,
@@ -27,7 +25,7 @@ import {
   type TerminalPlan,
   type Writer,
 } from "./plan.ts"
-import { FD, LEADER, leaderOf, settingsOf, slotOf, type Tables, TERMINAL } from "./tables.ts"
+import { LEADER, leaderOf, PAGES_OWN, settingsOf, slotOf, type Tables } from "./tables.ts"
 
 const READ_BYTES = 1000
 /** More than anybody can get from a terminal that works. */
@@ -62,25 +60,20 @@ export function tell(note: Context<TerminalPlan>["note"], what: N, bytes: Uint8A
   for (const run of runsIn(bytes).slice(0, MOST_RUNS)) each(run)
 }
 
-function write(
-  { me, note }: Context<TerminalPlan>,
-  { kernel, terminals }: Tables,
-  writer: Writer,
-): void {
-  const { piece, polls } = writer
+function write({ me, note }: Context<TerminalPlan>, tables: Tables, writer: Writer): void {
+  const { kernel } = tables
   const slot = slotOf(me - FIRST_PROGRAM)
-  const file = kernel.file(slot, FD)
-  const offer = (bytes: Uint8Array, goesOn: boolean) => (): number => {
-    note(N.WRITES, bytes.length)
-    return terminals.write(slot, file, polls, bytes, goesOn)
-  }
+  const calls = terminalCallsFor(tables, slot, kernel.core !== undefined, writer)
   /** One call, and how much of it went in, or an errno when nothing did. */
   const call = (bytes: Uint8Array): number => {
     let [done, isTold] = [0, false]
+    const step = (): number => {
+      note(N.WRITES, bytes.length - done)
+      return calls.write(bytes, done)
+    }
+    calls.begin(bytes.length)
     try {
       while (done < bytes.length) {
-        const end = Math.min(bytes.length, done + piece - (done % piece))
-        const step = offer(bytes.subarray(done, end), end < bytes.length)
         const wrote = through(kernel, slot, step)
         note(N.WROTE, wrote)
         if (wrote < 0) return done || wrote
@@ -92,14 +85,19 @@ function write(
       throw error
     } finally {
       // One that was told to stop is out already, and the rules of the lock must not take this for something that it does.
-      if (!isTold) note(N.LEAVES)
-      if (terminals.isWriting(slot, TERMINAL)) terminals.endWrite(slot, TERMINAL)
+      if (!isTold) {
+        note(N.LEAVES)
+        calls.end()
+      }
     }
   }
-  const room = { fd: FD, want: Access.Write, revents: 0 }
   for (const bytes of callsOf(writer, me - FIRST_PROGRAM)) {
     for (let sent = 0; sent < bytes.length;) {
-      if (polls) through(kernel, slot, () => kernel.poll(slot, [room], false))
+      if (writer.polls) {
+        calls.begin()
+        through(kernel, slot, () => calls.pollRoom())
+        calls.end()
+      }
       const wrote = call(bytes.subarray(sent))
       if (wrote < 0 && wrote !== -Errno.AGAIN) return note(N.FAILED, wrote)
       sent += Math.max(0, wrote)
@@ -108,21 +106,37 @@ function write(
   note(N.DONE)
 }
 /** Reads until it has as many letters as are typed. When some were thrown away, it waits for more until the terminal is shut. */
-function read({ me, plan, note }: Context<TerminalPlan>, { kernel, terminals }: Tables): void {
+function read({ me, plan, note }: Context<TerminalPlan>, tables: Tables): void {
+  const { kernel } = tables
   const slot = slotOf(me - FIRST_PROGRAM)
-  const file = kernel.file(slot, FD)
+  const calls = terminalCallsFor(tables, slot, kernel.core !== undefined)
   const into = new Uint8Array(READ_BYTES)
-  for (let left = lettersTyped(plan); left > 0;) {
-    const state = newRead()
-    const step = (): number => {
-      note(N.READS, into.length)
-      return terminals.read(slot, file, false, into, state)
+  /** One call, and how many letters it got, or `undefined` when that was nothing. */
+  const call = (): number | undefined => {
+    calls.begin()
+    for (let [done, letters] = [0, 0]; ;) {
+      let goesOn = false
+      const step = (): number => {
+        note(N.READS, into.length - done)
+        const got = calls.read(into.subarray(done))
+        goesOn = got.goesOn
+        return got.count
+      }
+      const count = through(kernel, slot, step, () => calls.until)
+      if (count < 0 || (count === 0 && done === 0)) return void note(N.FAILED, count)
+      const got = into.subarray(done, done + count)
+      if (count > 0) tell(note, N.GOT, got)
+      letters += got.filter(isTypedLetter).length
+      done += count
+      if (goesOn) continue
+      calls.end()
+      return letters
     }
-    const count = through(kernel, slot, step, () => state.until)
-    if (count <= 0) return note(N.FAILED, count)
-    const got = into.subarray(0, count)
-    tell(note, N.GOT, got)
-    left -= got.filter(isTypedLetter).length
+  }
+  for (let left = lettersTyped(plan); left > 0;) {
+    const letters = call()
+    if (letters === undefined) return
+    left -= letters
   }
   note(N.DONE)
 }
@@ -153,23 +167,25 @@ function rest(kernel: Kernel, slot: number, ms: number): void {
   through(kernel, slot, step, () => end)
 }
 /** Asks for groups and settings. In the end it brings the reader to the front, lets all go on, and waits for them. */
-function lead({ plan, note }: Context<TerminalPlan>, { kernel, terminals }: Tables): void {
-  const file = kernel.file(LEADER, FD)
-  const view = new DataView(new ArrayBuffer(TermiosWord.WORDS * WORD_BYTES))
+function lead({ plan, note }: Context<TerminalPlan>, tables: Tables): void {
+  const { kernel } = tables
+  const calls = terminalCallsFor(tables, LEADER, kernel.core !== undefined)
   const groups = Array.from(new Set(plan.groups))
   const pidOf = (group: number): number => kernel.proc(leaderOf(plan, group), P.Pid)
   const pids = new Map([SHELLS_GROUP].concat(groups).map((group) => [group, pidOf(group)]))
+  const toldWith = (what: Asks, value: number): Int32Array | undefined => {
+    if (what === Asks.GROUP) return Int32Array.of(pids.get(value)!)
+    return setsMode(what) ? settingsOf(value, plan.holdsBack) : undefined
+  }
   const ask = (what: Asks, value: number): void => {
-    if (what === Asks.GROUP) view.setInt32(0, pids.get(value)!, true)
-    if (setsMode(what))
-      for (const [i, word] of settingsOf(value, plan.holdsBack).entries())
-        view.setInt32(i * WORD_BYTES, word, true)
-    const argument = what === Asks.DROP ? value : 0
+    const told = toldWith(what, value)
+    calls.begin()
     const step = (): number => {
       note(N.ASKS, value, what)
-      return terminals.ioctl(LEADER, file, REQUESTS[what], argument, view)
+      return calls.ask(REQUESTS[what], told, value)
     }
     const answer = through(kernel, LEADER, step)
+    calls.end()
     if (answer === 0) note(N.HAS, value, what)
     else note(N.REFUSED, value, what, -answer)
   }
@@ -205,14 +221,17 @@ export function runProgram(context: Context<TerminalPlan>, tables: Tables): void
 export function runShell(context: Context<TerminalPlan>, tables: Tables): void {
   untilTold(context, () => live(context, tables.kernel, LEADER, () => lead(context, tables)))
 }
-/** Another Worker, which only sends signals. */
+/** Another Worker, which only sends signals. In Rust every signal comes from a process, and here that is the page's own. */
 export function runSender({ plan, note }: Context<TerminalPlan>, { kernel }: Tables): void {
   kernel.begin()
+  const inRust = kernel.core && new ProgramInRust(kernel, PAGES_OWN)
+  const kill = (pid: number, signal: number): number =>
+    inRust ? inRust.kill(pid, signal) : kernel.kill(pid, signal)
   const pids = plan.groups.map((_, program) => kernel.proc(slotOf(program), P.Pid))
   for (const { to, afterMs, signal } of plan.sends) {
     for (const end = performance.now() + afterMs; performance.now() < end;)
       kernel.sleep(kernel.workerWake, end - performance.now())
     note(N.SENDS, to, signal)
-    kernel.kill(pids[to]!, signal)
+    kill(pids[to]!, signal)
   }
 }

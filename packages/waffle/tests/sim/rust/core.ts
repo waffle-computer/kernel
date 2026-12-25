@@ -6,7 +6,8 @@ import type { Waited } from "../../../kernel/core/host-calls.ts"
 import type { PageCore } from "../../../kernel/core/page.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { addressesOf } from "../../../kernel/core/tables.ts"
-import { Errno, type Kernel } from "../../kernel/core.ts"
+import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
+import { Errno, type Kernel, type Terminals } from "../../kernel/core.ts"
 import type { WasmContext } from "../threads.ts"
 
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
@@ -96,6 +97,10 @@ export function pipesOfPage(kernel: Kernel, { memory }: WasmContext, slot: numbe
   }
   return new PipesInRust(page as unknown as PageCore, slot)
 }
+
+/** How the page types, looks and asks for things. What the page does while it has the lock is in TypeScript. */
+export const terminalsOfPage = (kernel: Kernel, inTypeScript: Terminals): TerminalsInRust =>
+  new TerminalsInRust(kernel.pageCore as PageCore, inTypeScript)
 
 interface Checks {
   change_pair(worker: number, pair: number, seen: number): number

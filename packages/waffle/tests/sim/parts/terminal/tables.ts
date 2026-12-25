@@ -1,4 +1,5 @@
 /** The memory under test, with a terminal in it, and how every actor reaches it. */
+import { FdFlag } from "../../../../kernel/abi/wire.ts"
 import {
   Access,
   Cc,
@@ -36,8 +37,8 @@ export const ROW = TERMINAL_BASE + TERMINAL * T.WORDS
 export const FD = 0
 const [ROWS, COLUMNS] = [24, 80] as const
 export const FIRST_SIZE = [ROWS, COLUMNS] as const
-/** The shell. The first row is that of the page's own process. */
-export const LEADER = 1
+/** The page's own process, and the shell. */
+export const [PAGES_OWN, LEADER] = [0, 1] as const
 export const slotOf = (program: number): number => LEADER + 1 + program
 export const programIn = (slot: number): number => slot - slotOf(0)
 
@@ -89,10 +90,18 @@ export function furnish(memory: SharedArrayBuffer, plan: TerminalPlan): void {
   const flags = (Access.Read | Access.Write) << FILE_ACCESS
   const fd = kernel.update(() => terminals.open(shell, terminal, flags, 0, true))
   if (terminal !== TERMINAL || shell !== LEADER || fd !== FD) throw new Error("no shell")
+  /** An open file of its own, because its flags say for everybody who has it whether calls may wait. */
+  const neverWait = (slot: number): void => {
+    kernel.close(slot, FD)
+    const own = flags | FdFlag.NONBLOCK
+    if (kernel.update(() => terminals.open(slot, terminal, own, 0, false)) !== FD)
+      throw new Error("no terminal for a program that never waits")
+  }
   for (const [program, group] of plan.groups.entries()) {
     const slot = kernel.fork(shell)
     kernel.setpgid(shell, slot, kernel.proc(leaderOf(plan, group), P.Pid))
     kernel.setProc(slot, P.Worker, program)
+    if (plan.writers[program]?.polls) neverWait(slot)
   }
   // As every shell does it, or it would stop itself.
   for (const signal of [Signal.INT, Signal.TTIN, Signal.TTOU])

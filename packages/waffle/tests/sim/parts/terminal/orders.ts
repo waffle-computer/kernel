@@ -1,6 +1,6 @@
 /** Somebody at the terminal ends before each of its accesses or stands still with the lock, while others print or the page types. */
 import { Flush, Signal } from "../../../kernel/core.ts"
-import type { Case, Pause } from "../../engine.ts"
+import type { Case, Pause, ThreadSuite } from "../../engine.ts"
 import { LockOrders } from "../../lock/lock-orders.ts"
 import { type Search, searchOf } from "../../lock/scripted.ts"
 import { everyEndOf } from "../every-end.ts"
@@ -17,7 +17,6 @@ import {
   type Writer,
 } from "./plan.ts"
 import { HUNG_UP, MUTED, SEEN_FIRST, TerminalMoment, TOLD_LATER } from "./properties.ts"
-import { terminal } from "./suite.ts"
 
 const WRITER = FIRST_PROGRAM
 const writer = (letters: number): Writer => ({ calls: [letters], piece: 1 << 20, polls: false })
@@ -109,42 +108,45 @@ const STOPPED: TerminalPlan = {
 /** Longer than the shell takes. */
 const NOT_BEGUN: Pause = [WRITER + 1, 1, 5]
 
-const dropSearch = (plan: TerminalPlan): Search =>
-  searchOf(terminal, [SEEN_FIRST], (runner) =>
-    new HeldUp(runner, terminal, plan, PAGE).all(plan, actorFor(shellOf(plan))),
-  )
-export const terminalSearches = {
-  "every-end-of-a-writer": everyEndOf(terminal, {
-    plans: [ONE],
-    mortal: WRITER,
-    first: WRITER,
-    reaches: [TOLD_LATER],
-  }),
-  "every-end-of-a-writer-while-another-waits": everyEndOf(terminal, {
-    plans: [TWO],
-    mortal: WRITER,
-    first: WRITER,
-    reaches: [TOLD_LATER, TerminalMoment.BROKEN],
-  }),
-  "every-end-of-a-writer-before-keys": everyEndOf(terminal, {
-    plans: [LATE],
-    mortal: WRITER,
-    first: WRITER,
-    reaches: [TOLD_LATER],
-  }),
-  "a-writer-that-sees-to-the-page": searchOf(terminal, [TerminalMoment.UNDONE], (runner) =>
-    new Served(runner, terminal, ASKED, PAGE).all(),
-  ),
-  "keys-after-the-output-is-stopped": searchOf(terminal, [MUTED], (runner) =>
-    new HeldUp(runner, terminal, MUTES, PAGE).all(MUTES, WRITER),
-  ),
-  "keys-while-the-settings-change": dropSearch(FRESH),
-  "keys-while-the-input-is-thrown-away": dropSearch(DROPS),
-  "every-end-of-a-shell": everyEndOf(terminal, {
-    plans: [STOPPED],
-    mortal: actorFor(shellOf(STOPPED)),
-    first: actorFor(senderOf(STOPPED)),
-    pauses: [NOT_BEGUN],
-    reaches: [HUNG_UP],
-  }),
+/** `suite` has one of the two cores. */
+export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
+  const dropSearch = (plan: TerminalPlan): Search =>
+    searchOf(suite, [SEEN_FIRST], (runner) =>
+      new HeldUp(runner, suite, plan, PAGE).all(plan, actorFor(shellOf(plan))),
+    )
+  return {
+    "every-end-of-a-writer": everyEndOf(suite, {
+      plans: [ONE],
+      mortal: WRITER,
+      first: WRITER,
+      reaches: [TOLD_LATER],
+    }),
+    "every-end-of-a-writer-while-another-waits": everyEndOf(suite, {
+      plans: [TWO],
+      mortal: WRITER,
+      first: WRITER,
+      reaches: [TOLD_LATER, TerminalMoment.BROKEN],
+    }),
+    "every-end-of-a-writer-before-keys": everyEndOf(suite, {
+      plans: [LATE],
+      mortal: WRITER,
+      first: WRITER,
+      reaches: [TOLD_LATER],
+    }),
+    "a-writer-that-sees-to-the-page": searchOf(suite, [TerminalMoment.UNDONE], (runner) =>
+      new Served(runner, suite, ASKED, PAGE).all(),
+    ),
+    "keys-after-the-output-is-stopped": searchOf(suite, [MUTED], (runner) =>
+      new HeldUp(runner, suite, MUTES, PAGE).all(MUTES, WRITER),
+    ),
+    "keys-while-the-settings-change": dropSearch(FRESH),
+    "keys-while-the-input-is-thrown-away": dropSearch(DROPS),
+    "every-end-of-a-shell": everyEndOf(suite, {
+      plans: [STOPPED],
+      mortal: actorFor(shellOf(STOPPED)),
+      first: actorFor(senderOf(STOPPED)),
+      pauses: [NOT_BEGUN],
+      reaches: [HUNG_UP],
+    }),
+  }
 }

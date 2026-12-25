@@ -10,6 +10,7 @@ import { fastFaults } from "./fast-faults.ts"
 import { fileLockFaults } from "./file-lock-faults.ts"
 import { maskFaults } from "./mask-faults.ts"
 import { pipeFaults } from "./pipe-faults.ts"
+import { terminalFaults } from "./terminal-faults.ts"
 
 const { BURIAL, LOCK, UNDO } = Crate
 const { NO_ERROR, PROGRESS } = ThreadProperty
@@ -274,6 +275,7 @@ export const RustFaults = {
   PIPE: pipeFaults,
   EPOLL: epollFaults,
   FILE_LOCKS: fileLockFaults,
+  TERMINAL: terminalFaults,
   MASK: maskFaults,
   FAST: fastFaults.concat(takesTheLockWithItsMark, freesTheLockAndTellsNobody),
 } as const
