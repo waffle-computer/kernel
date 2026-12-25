@@ -11,6 +11,13 @@ const FREE: RuntimeAvailability = Object.freeze({ state: State.Free })
 /** Whether the page can make a runtime now. Knowing it gives no right to: only `createRuntime` takes the page. */
 export const runtimeAvailability = (): RuntimeAvailability => page[KEY]?.() ?? FREE
 
+/**
+ * Whether this page can share memory with its Workers. Browsers allow that only on a page that is isolated from other origins. Node
+ * and Bun always do, and have no word for it.
+ */
+export const sharesMemory = (): boolean =>
+  "SharedArrayBuffer" in globalThis && globalThis.crossOriginIsolated !== false
+
 /** Takes the page for one runtime. Answers how to give it back, which counts once. */
 export function takePage(): () => void {
   if (page[KEY]) throw new Error("A live page runtime already owns this page")

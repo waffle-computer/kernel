@@ -63,6 +63,23 @@ test("files in memory open and are ready, and that is told before the first call
   await runtime.filesystem.ready()
   expect(stages).toEqual(["opening", "ready"])
 })
+test("a page that can't share memory is told so each time, with nothing started and the page still free", async () => {
+  let starts = 0
+  const start = (): Promise<Machine> => {
+    starts++
+    return Promise.resolve(machineOf())
+  }
+  const tryIt = (hasSharedMemory: boolean) => createRuntime({}, start, undefined, hasSharedMemory)
+  const refusal = "Page runtime requires SharedArrayBuffer and cross-origin isolation"
+  expect(() => tryIt(false)).toThrow(refusal)
+  expect(() => tryIt(false)).toThrow(refusal)
+  expect(starts).toBe(0)
+  expect(runtimeAvailability().state).toBe("free")
+  const runtime = tryIt(true)
+  ends.push(() => runtime.dispose())
+  await runtime.filesystem.ready()
+  expect(starts).toBe(1)
+})
 test("a start that fails says why, to each call and as its last stage", async () => {
   const stages: unknown[][] = []
   const { runtime, life, reject } = startLater({ onStartupStage: (...all) => stages.push(all) })

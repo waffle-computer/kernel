@@ -12,7 +12,7 @@ import { joined } from "./joined.ts"
 import { lateFilesOf } from "./late-files.ts"
 import { readLife } from "./life/options.ts"
 import { ownershipOf } from "./life/ownership.ts"
-import { takePage } from "./life/page-owner.ts"
+import { sharesMemory, takePage } from "./life/page-owner.ts"
 import { type PageView, pageView } from "./life/parking.ts"
 import { live } from "./life/run.ts"
 import { foldersOf, MOUNT_OPTIONS, mountsOf } from "./mounts.ts"
@@ -66,14 +66,17 @@ const startLater: StartMachine = (...given) =>
   "document" in globalThis ? startInPage(...given) : startOnHost(...given)
 
 /**
- * The runtime can be used at once. Its calls wait for the start, and reject when that fails. A page has one at a time, and a wrong
- * option throws here, with nothing left to end.
+ * The runtime can be used at once. Its calls wait for the start, and reject when that fails. A page has one at a time. A wrong
+ * option throws here, with nothing left to end, and so does a page that can't share memory.
  */
 export function createRuntime(
   options: RuntimeOptions = {},
   start: StartMachine = startLater,
   view: PageView | undefined = pageView(),
+  hasSharedMemory = sharesMemory(),
 ): Runtime {
+  if (!hasSharedMemory)
+    throw new Error("Page runtime requires SharedArrayBuffer and cross-origin isolation")
   const leavePage = takePage()
   try {
     return runtimeOf(options, start, view, leavePage)
