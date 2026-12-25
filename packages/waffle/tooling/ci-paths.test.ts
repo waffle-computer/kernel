@@ -1894,7 +1894,14 @@ test("a change of the kernel's core or of what its tests need starts the job tha
       ["hosts/contract", "hosts/compare", "run"].map(
         (name) => `packages/waffle/tests/kernel/${name}.ts`,
       ),
-      ["core/*", "worker/*.test", "apps/*.test", "page/**/*.test"].flatMap(testsOfKernel),
+      [
+        "core/*",
+        "worker/*.test",
+        "apps/*.test",
+        "page/**/*.test",
+        "sockets/*.test",
+        "preview/*.test",
+      ].flatMap(testsOfKernel),
       Array.from(new Glob("packages/waffle/tests/sim/rust/*.sim.ts").scanSync(repositoryRoot)),
     ),
   )

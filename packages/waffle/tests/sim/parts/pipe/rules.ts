@@ -34,6 +34,8 @@ export const PipeMoment = {
   /** It gave its block to somebody else. */
   LENT: "pipe.gave-its-block-back",
 } as const
+/** An empty pipe went on where its ring begins, for a long write. Only the core in Rust does that. */
+export const BEGAN_ANEW = "pipe.began-anew"
 /** The pipe got a block while a writer slept for room. Only a list of orders has to come to it. */
 export const GROWN = "pipe.grown-while-one-waits"
 
@@ -59,6 +61,8 @@ class Story {
   private readonly due = new Map<number, readonly Run[]>()
   private readonly got = new Map<number, Run[]>()
   private readonly closed = new Set<number>()
+  /** By how much a writer has moved the end that is read, until it moves its own by as much. */
+  private ahead = 0
   /** Since somebody asked for blocks, the pipe has had bytes in one. */
   private isNeeded = false
 
@@ -98,9 +102,9 @@ class Story {
       case N.REFUSED:
         return this.borrows(note)
       case Saw.HEAD:
-        return this.puts(note)
+        return this.ahead === 0 ? this.puts(note) : this.follows(note)
       case Saw.TAIL:
-        return this.takes(note)
+        return this.waits.isWriter(actor) ? this.beginsAnew(note) : this.takes(note)
       case Saw.BLOCK:
         return this.changesBlock(b)
     }
@@ -138,6 +142,26 @@ class Story {
   private takes({ actor, a, b }: Note): void {
     this.due.set(actor, (this.due.get(actor) ?? []).concat(this.stream.take(b - a)))
     this.move(actor, b - a)
+  }
+  /** Both ends of an empty pipe move on together. No byte goes in or out with that. */
+  private beginsAnew({ actor, a, b, step }: Note): void {
+    this.rules.always(
+      PipeProperty.ORDER,
+      this.stream.held === 0,
+      "a writer left out bytes that nobody had read",
+      `actor ${actor} at step ${step}, with ${this.stream.held} bytes in the pipe`,
+    )
+    this.ahead = b - a
+  }
+  private follows({ actor, a, b, step }: Note): void {
+    this.rules.always(
+      PipeProperty.ORDER,
+      b - a === this.ahead,
+      "only one end of an empty pipe moved on",
+      `actor ${actor} moved the other one by ${b - a} of ${this.ahead} bytes at step ${step}`,
+    )
+    this.ahead = 0
+    this.rules.sometimes(BEGAN_ANEW)
   }
   private answers({ actor, a, step }: Note, isAnswer: boolean): void {
     const moved = this.moved.get(actor) ?? 0

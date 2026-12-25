@@ -89,13 +89,14 @@ interface Way {
   readonly isWhole?: boolean
 }
 const SHORT_WAY: Way = { first: BYTES, second: BYTES }
+const EMPTY_FIRST: Way = { first: 0, second: BYTES }
 /** A first piece that is empty, or as long as one step: then the module looks at the second one in another place. */
 const LONG_WAYS: readonly Way[] = [
   { first: LONG_PIECE, second: BYTES },
   { first: AREA.STAGE_BYTES, second: BYTES },
   { first: 0, second: AREA.STAGE_BYTES + BYTES },
 ]
-const WAYS: readonly Way[] = [SHORT_WAY, { first: 0, second: BYTES }].concat(
+const WAYS: readonly Way[] = [SHORT_WAY, EMPTY_FIRST].concat(
   LONG_WAYS,
   LONG_WAYS.map((way) => ({ ...way, hasPages: true })),
   { first: LONG_PIECE, second: BYTES, hasPages: true, isWhole: true },
@@ -191,6 +192,8 @@ class Room {
   private left = 0
   /** What the try before the next one has done, or 0. */
   private done = 0
+  /** The same for each call. */
+  private behind = 0
   /** Runs before the module loads something from the list of pieces. */
   private beforeList: () => void = () => {}
   private readonly file = this.openLong()
@@ -467,6 +470,7 @@ class Room {
       this.bytes.fill(0, at, at + END_BYTES)
     this.piece(0, BUFFER, this.way.first)
     this.left = 0
+    this.done = this.behind
     this.piece(1, ...second)
     this.enter(this.h.task.slot)
     this.path(FIRST, "/open/a")
@@ -541,13 +545,22 @@ class Room {
     const out = args.length - 1
     this.now = `${call}: argument ${out} when it is saved`
     this.apart.value = 1
+    this.behind = TO_SAVE | BYTES
     for (const at of addressesFor(BYTES_OF_COUNT).concat(OUT)) {
-      this.done = TO_SAVE | BYTES
       this.make(call, args.with(out, at))
       if (this.done !== 0) this.errors.push(`${call} does not ask what is done already`)
     }
+    this.behind = 0
     this.apart.value = 0
     return this.now
+  }
+  /** The second try of a call that has moved all of its first piece and half of the second one. Its list may lead anywhere by now. */
+  private goneOn(call: string, right: Right): void {
+    this.apart.value = 1
+    this.behind = this.way.first + this.way.second / 2
+    this.pieces(call, right)
+    this.behind = 0
+    this.apart.value = 0
   }
   /** A list whose second step the disk can't bring. The program gets the names of the first one, and how many bytes they have. */
   private cutShort(call: string, { args }: Right): string {
@@ -577,7 +590,10 @@ class Room {
         for (const address of this.pieces(call, right)) addresses.add(address)
       }
     }
-    this.way = SHORT_WAY
+    for (const way of [EMPTY_FIRST, SHORT_WAY]) {
+      this.way = way
+      for (const call of MOVES) this.goneOn(call, this.rights[call]!)
+    }
     for (const call of WRITES) addresses.add(this.saved(call, this.rights[call]!))
     addresses.add(this.cutShort(LIST_NAMES, this.rights[LIST_NAMES]!))
     const { bytes, sites, strays, errors, reached } = this
