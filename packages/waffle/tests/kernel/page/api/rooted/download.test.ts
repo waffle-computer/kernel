@@ -1,0 +1,29 @@
+/** The code behind `filesystem.root()` comes with the first call that needs it. */
+import { expect, mock, test } from "bun:test"
+import type { Started } from "../../../../../kernel/page/api/page.ts"
+import { rootedOf } from "../../../../../kernel/page/api/rooted.ts"
+import type { Rooted } from "../../../../../kernel/page/api/rooted/start.ts"
+import { Ending } from "../../../../../kernel/page/own/ending.ts"
+import { Supplies } from "../../../../../kernel/page/own/supplies.ts"
+
+test("code that couldn't be loaded once is asked for again", async () => {
+  const offline = new Error("offline")
+  const refused = new Error("no such volume")
+  const rooted: Rooted = {
+    root: () => Promise.reject(refused),
+    reconcile: () => Promise.reject(refused),
+    end: () => Promise.resolve(),
+  }
+  const download = mock(() => Promise.resolve({ startRooted: () => rooted }))
+  download.mockRejectedValueOnce(offline)
+  // Only `startRooted` looks at it.
+  const started = Promise.resolve({} as Started)
+  const { root, reconcile } = rootedOf(
+    { started, ending: new Ending(), supplies: new Supplies() },
+    download,
+  )
+  await expect(root("/")).rejects.toBe(offline)
+  await expect(root("/")).rejects.toBe(refused)
+  await expect(reconcile("0", "1")).rejects.toBe(refused)
+  expect(download).toHaveBeenCalledTimes(2)
+})

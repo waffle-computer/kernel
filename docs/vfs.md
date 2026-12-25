@@ -44,14 +44,18 @@ Without the option `mounts`, a runtime starts with these file systems beside its
 
 | Path       | Type     | What it has                                   |
 | ---------- | -------- | --------------------------------------------- |
-| `/tmp`     | `tmpfs`  | Mode `01777`                                  |
 | `/run`     | `tmpfs`  | Mode `0755`. It belongs to the programs' user |
 | `/proc`    | `procfs` | Processes and the system                      |
 | `/dev`     | `devfs`  | Devices                                       |
 | `/dev/shm` | `tmpfs`  | Mode `01777`                                  |
 
-A `tmpfs` is only in memory, also when the root is saved. If a saved file has the name of one of these directories, the
-runtime starts without that mount, and `onError` hears of it.
+A `tmpfs` is only in memory, also when the root is saved. `filesystem.move()` from there to a saved
+directory fails with `EXDEV`, as between any two mounts. If a saved file has the name of one of these
+directories, the runtime starts without that mount, and `onError` hears of it.
+
+`/tmp` is an ordinary directory of the root, so it is saved with it, and a file can be renamed from there into any other
+directory of the root. A page can mount a `tmpfs` at `/tmp`. What is in it is then gone with the runtime, and the limits
+below count for it.
 
 With `mounts`, a runtime has exactly what the list says, and the start fails when one of them can't be mounted. The first
 entry is `/`. Its type is `"tmpfs"` with `storage: "memory"`, and `"diskfs"` with `storage: "opfs"`.
@@ -94,6 +98,10 @@ await mounts.unmount(cache.id)
   have. Both count in pages of 4 KiB. A write past them fails with `ENOSPC`. Without a budget it is 512 MiB beside a saved
   root. Without a saved root it is 8 MiB for now, whatever a larger budget says. A budget below 8 MiB counts for each mount
   by itself.
+- **How many files.** Beside a saved root, all mounts in memory together may have 2,048 files, folders and links, and 4,096
+  names. The devices in `/dev` are about 50 of both. A name of more than 28 bytes counts as two to six. What a symbolic link
+  says counts too, as one name for each 56 bytes begun. Past either limit a program gets `ENOSPC`, and the saved files keep
+  their room. Deleting files makes room again. `statfs` tells how many still fit.
 - **Other types.** `procfs` can only be at `/proc` and `devfs` only at `/dev`. A second `diskfs`, `zoneinfofs` and `host`
   fail with `ENOTSUP`.
 
