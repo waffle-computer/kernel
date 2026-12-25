@@ -6,14 +6,16 @@ import type { CountedMemory } from "../counted-memory.ts"
 import type { MakeWorker } from "../first-workers.ts"
 import type { Directories } from "../own/directories.ts"
 import type { Ending } from "../own/ending.ts"
+import type { Saving } from "../own/files/saving.ts"
+import type { Steps } from "../own/files/steps.ts"
 import type { LastCalls } from "../own/last-calls.ts"
 import type { Mounts } from "../own/mounts/mounts.ts"
 import type { Notices } from "../own/notices.ts"
 import type { PageProcess } from "../own/process.ts"
-import type { PageStore } from "../own/store.ts"
 import type { Supplies } from "../own/supplies.ts"
 import type { PageFiles } from "../page-files.ts"
 import type { PageWatches } from "../page-watch.ts"
+import type { Later } from "./later.ts"
 import type { LifePlan } from "./life/options.ts"
 import type { Ownership } from "./life/ownership.ts"
 import type { Stages } from "./life/stages.ts"
@@ -74,7 +76,9 @@ export type StartMachine = (
 ) => Promise<Machine>
 export interface Started extends Machine {
   readonly process: PageProcess
-  readonly store: PageStore
+  /** Those of the page's calls about files. */
+  readonly steps: Steps
+  readonly saving: Saving
   readonly mounts: Mounts
   readonly notices: Notices
   /** Not before somebody watches a file: from then on, each change costs a little. */
@@ -90,6 +94,13 @@ export interface Page {
   readonly life: Life
   readonly supplies: Supplies
   readonly use: Use
+  readonly later: Later
+  /**
+   * The same as `started`, once the plain file calls that the page made before this one are done with the files. Whatever starts a
+   * program, opens a folder or installs something waits for this, so it finds what the page has just written, also when nobody has
+   * waited for that. A mount and a watch don't.
+   */
+  readonly afterFileCalls: () => Promise<Started>
   /** The directories that callers hold open by a number. All groups have the same ones, and the first need of them loads them. */
   readonly directories: () => Promise<Directories>
   /** Settled when the programs that the options name can be found. The first command waits for it. */

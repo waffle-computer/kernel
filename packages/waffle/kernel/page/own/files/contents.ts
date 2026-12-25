@@ -7,7 +7,7 @@ import { above, bare, fromStore, toStore } from "./paths.ts"
 import { ROOT } from "./rights.ts"
 import type { Saving } from "./saving.ts"
 import { failure, type InRust, isErrno, isSame, must, orMissing, type Steps } from "./steps.ts"
-import type { Tree } from "./tree.ts"
+import type { Ways } from "./ways.ts"
 
 /** So much is read or written in one go, so that others get the lock in between. The store changes so much at once, or nothing. */
 const STEP = 256 * 1024
@@ -49,7 +49,7 @@ export class Contents {
   constructor(
     private readonly files: PageFiles,
     private readonly steps: Steps,
-    private readonly tree: Tree,
+    private readonly ways: Ways,
     private readonly saving: Saving,
   ) {}
 
@@ -201,7 +201,7 @@ export class Contents {
     try {
       const there = await orMissing(steps.asOwner(name, ...open))
       if (there !== undefined) return { handle: there, isNew }
-      await this.tree.makeWay(name)
+      await this.ways.makeWay(name)
       const handle = await steps.asOwner(name, ...open)
       return { handle, isNew }
     } catch (error) {

@@ -82,9 +82,9 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
 }
 
 const MACHINE = join(PACKAGE, "kernel/page/own/machine.ts")
-/** A page of these sites gets this in a file of its own, as from a build that splits an app. */
-const LATER: Partial<Record<Site, string>> = {
-  [Site.Calls]: MACHINE,
+/** A page of these sites gets these in files of their own, as from a build that splits an app. */
+const LATER: Partial<Record<Site, readonly string[]>> = {
+  [Site.Calls]: [MACHINE, join(PACKAGE, "kernel/page/api/later/code.ts")],
 }
 
 /** `lock.ts` then looks whether the lock is used rightly. Builds for timings leave it out, as what ships does. */
@@ -108,7 +108,7 @@ export async function buildSite(
   // This one tries both cores, and its suites bring the modules.
   const getsRust = modules !== undefined && site !== Site.Core
   const define = { ...(isChecked && CHECKED), ...(getsRust && WITH_RUST) }
-  const laterIn = (name: string): string | undefined =>
+  const laterIn = (name: string): readonly string[] | undefined =>
     name === "page.js" ? LATER[site] : undefined
   const plugins = getsRust ? COMMON.concat(systemOfSite) : COMMON
   await Promise.all(
@@ -158,8 +158,8 @@ const systemOfSite: BunPlugin = {
 interface Bundling {
   readonly define: Readonly<Record<string, string>>
   readonly plugins: readonly BunPlugin[]
-  /** With it there are more files than `to`, beside that. It keeps its name. */
-  readonly later: string | undefined
+  /** With it there are more files than `to`, beside that. Those named here keep their names. */
+  readonly later: readonly string[] | undefined
 }
 async function bundle(
   source: string,
@@ -167,7 +167,7 @@ async function bundle(
   { define, plugins, later }: Bundling,
 ): Promise<void> {
   const built = await Bun.build({
-    entrypoints: later ? [source, later] : [source],
+    entrypoints: [source].concat(later ?? []),
     splitting: later !== undefined,
     naming: { entry: "[name].js" },
     target: "browser",
