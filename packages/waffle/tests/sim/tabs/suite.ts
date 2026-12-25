@@ -40,15 +40,33 @@ const STANDS_STILL: Mutant = {
 `,
   replace: "  navigator.standStill(() => mayKeepVolume(w), limitMs)\n",
 }
-/** What a runtime gets beside its files is loaded only when it starts, and this one has no use for it. */
-const UNFURNISHED: Mutant = {
-  name: "unfurnished",
-  file: pageFile("api/life/run.ts"),
-  find: `      const { furnished } = await import("../../own/machine.ts")
+const NOT_HERE = 'Promise.reject(new Error("no page here needs this"))'
+/**
+ * What a runtime has beside its files is loaded only when it starts or is used, and none here uses it. Whatever a program could
+ * load goes into it, so it would have all of the kernel.
+ */
+const LEFT_OUT: readonly Mutant[] = [
+  {
+    name: "unfurnished",
+    file: pageFile("api/life/run.ts"),
+    find: `      const { furnished } = await import("../../own/machine.ts")
       return furnished(machine, life, onError)
 `,
-  replace: "      return machine as Started\n",
-}
+    replace: "      return machine as Started\n",
+  },
+  {
+    name: "without-calls",
+    file: pageFile("api/later.ts"),
+    find: 'const download: Download = () => import("./later/code.ts")\n',
+    replace: `const download: Download = () => ${NOT_HERE}\n`,
+  },
+  {
+    name: "without-directories",
+    file: pageFile("api/mounts/directories.ts"),
+    find: 'import("../../own/directories.ts"),\n',
+    replace: `${NOT_HERE},\n`,
+  },
+]
 const NEWER: Mutant = {
   name: "newer-messages",
   file: pageFile("api/tabs/messages.ts"),
@@ -67,7 +85,7 @@ const IN_DISK: readonly string[] = [
 ]
 async function build(mutant?: Mutant): Promise<Programs & { readonly fingerprint: string }> {
   const isInDisk = mutant !== undefined && IN_DISK.includes(mutant.file)
-  const page = [STANDS_STILL, UNFURNISHED, isInDisk ? undefined : mutant]
+  const page = [STANDS_STILL, ...LEFT_OUT, isInDisk ? undefined : mutant]
   const disk = AWAITS.concat(isInDisk ? mutant : [])
   const programs = {
     page: await buildProgram<PageProgram>(PAGE, ...page),

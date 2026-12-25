@@ -125,7 +125,7 @@ async function startMachine(
     const own = await startOwnDisk(
       { ...setup, programs: [], patience: { onBusy, reloadGraceMs, handoffTimeoutMs } },
       pageLock,
-      { sources: { disk: startDisk }, tellStage, onError, signal },
+      { source: startDisk, tellStage, onError, signal },
     )
     words = w
     hears.opens(w)
