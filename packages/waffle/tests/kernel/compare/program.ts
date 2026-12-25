@@ -34,7 +34,6 @@ const MOST_PAGES = 65536
 const START = 64
 const BUFFER = 32768
 const ALIGNED = 8
-const PIECE_BYTES = 8
 /** What nobody has written yet. */
 const UNTOUCHED = 0xee
 const PROC = "runtime_proc"
@@ -210,11 +209,7 @@ export class Program {
       list[i * 2] = at
       at += length
     })
-    const pieces = this.put(new Uint8Array(list.buffer))
-    const out = this.room(PIECE_BYTES)
-    const answer = this.call(name, fd, pieces, lengths.length, ...position, out)
-    this.out = out
-    return answer
+    return this.call(name, fd, new Uint8Array(list.buffer), ...position)
   }
   /** Room for so many bytes, which nobody has written yet. */
   private room(length: number): number {
@@ -237,7 +232,9 @@ export class Program {
     if (given === null) return hasLength ? [0, 0] : [0]
     if (isPointer(given)) return hasLength ? [given.at, given.length!] : [given.at]
     if (kind === Kind.Input) {
-      const text = typeof given === "string" ? encoder.encode(given) : (given as Uint8Array)
+      const text = typeof given === "string" ? encoder.encode(given) : given
+      // Anything else would become an empty list, and the call would do nothing on both sides.
+      if (!(text instanceof Uint8Array)) throw new Error(`bytes are wanted, and not ${given}`)
       return [this.put(text), text.length / bytes]
     }
     if (given instanceof Uint8Array) return [this.put(given)]
