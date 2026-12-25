@@ -121,7 +121,12 @@ interface Around {
 }
 /** Cuts a program off at each of the steps, and does something before and after each run. */
 async function cutOff(round: Round, { before, after }: Around = {}): Promise<void> {
-  const host = await bootReleased({ stepped: true })
+  /** Who had the lock when a program had just failed. Later the end of its process gives it back in any case. */
+  const holders = new Set<number>()
+  const host = await bootReleased({
+    stepped: true,
+    diagnostic: () => void holders.add(host.kernel.mutex.holder),
+  })
   const { files, kernel } = host
   await put(host, round)
   const count = processes(host)
@@ -147,6 +152,7 @@ async function cutOff(round: Round, { before, after }: Around = {}): Promise<voi
     after?.(host)
   }
   expect(held).toBeGreaterThan(0)
+  expect(Array.from(holders)).toEqual([0])
   expect((await sh(host, "echo went on")).out).toBe("went on\n")
   expect(auditFiles(kernel, files).concat(kernel.audit())).toEqual([])
 }
