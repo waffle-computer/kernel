@@ -252,10 +252,10 @@ function moveAt(now: Now, name: "pread" | "pwrite"): Step {
 }
 /** Rust refuses these for a name that is open and for nothing, as Linux does. TypeScript works on the file behind the name. */
 const withFile =
-  (make: Make): Make =>
+  (make: Make, may = hasFile): Make =>
   (now) => {
     const [step, other] = [make(now), stat(now)]
-    return { ...step, run: (at) => (hasFile(at, now) ? step : other).run(at) }
+    return { ...step, run: (at) => (may(at, now) ? step : other).run(at) }
   }
 const hasFile = ({ runners }: Side, { slot, fd }: Now): boolean => {
   const { worker, task } = runners.get(slot)!
@@ -273,6 +273,14 @@ const truncate: Make = (now) => {
   const { dice, path } = now
   const args = [directoryFor(now, path), PATH, path.length, dice.of(PLACES)]
   return call(now, "truncate", args, path, putText(path))
+}
+/** In a directory that is gone Rust lists nothing, as Linux, and TypeScript the directory itself and the one above. `file-rules.ts` has that. */
+const mayList = (side: Side, now: Now): boolean => {
+  const { worker, task } = side.runners.get(now.slot)!
+  const found = new Stat()
+  const errno = worker.calls.letGo(task, worker.calls.fstat(task, now.fd, found))
+  const isGone = errno === 0 && found.type === FileType.DIR && found.nlink === 0
+  return hasFile(side, now) && !isGone
 }
 /** From some name on, into some room. */
 const readdir: Make = (now) => {
@@ -399,7 +407,7 @@ const CHOICES: readonly (readonly [number, Make])[] = [
   [1, (now) => moveAt(now, "pread")],
   [1, (now) => moveAt(now, "pwrite")],
   [2, (now) => call(now, "fstat", [now.fd, BUFFER, STAT_BYTES])],
-  [2, withFile(readdir)],
+  [2, withFile(readdir, mayList)],
   [1, readlink],
   [1, access],
   [1, withFile(futimens)],
