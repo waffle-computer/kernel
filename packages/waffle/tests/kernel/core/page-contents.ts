@@ -7,6 +7,7 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
+import { LONG_WRITE_PAGES } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Errno, FileType, Head, newStat, OpenFlag, ROOT_INO, type StoreStat } from "../core.ts"
 import { answering, makeWorld, newWorker, OTHER, type World } from "../world.ts"
 import { coreFile } from "./files.ts"
@@ -22,6 +23,8 @@ const SIZES = [0, 1, 100, PAGE - 1, PAGE, PAGE + 1, 8191, 8192, 8193, 20_000, 65
 const [ROUNDS, MOST_AT] = [600, 300_000] as const
 /** With so many pages one change can take 256 KiB. */
 const PAGES = 2048
+/** As many bytes as one change takes at most. */
+const LONGEST = LONG_WRITE_PAGES * PAGE
 /** Enough for what the page writes from the stage, and too few for a write of 20,000 bytes at once. */
 const FEW = 3
 const [OLD, NEW, THEIRS] = [0x4f, 0x4e, 0x54] as const
@@ -202,6 +205,31 @@ const cases: Cases = {
       f.isTrue(`${size} bytes: nobody came before the write`, said.before > 0)
     }
   },
+  "a cut is made only while the file is still as the page saw it"(f) {
+    const h = worldWith()
+    const file = new OpenFile(f, h.world)
+    const { rust } = file.page
+    file.write(bytesOf(OLD, 100), 0)
+    const seen = file.look()
+    const { files } = otherOn(h)
+    f.equal("another write", files.write(file.handle, Uint8Array.of(THEIRS), PLACE), 1)
+    f.equal("as it was before", rust.truncate(file.handle, 1, seen), -Errno.AGAIN)
+    f.equal("its size", file.size, 100)
+    f.equal("as it is now", rust.truncate(file.handle, 1, file.look()), 0)
+    f.equal("its new size", file.size, 1)
+    f.isWhole(h)
+  },
+  "a write of more than one change can take puts in what fits"(f) {
+    const h = worldWith()
+    const file = new OpenFile(f, h.world)
+    const more = new OpenFile(f, h.world, undefined, "/open/more")
+    more.write(bytesOf(OLD, 2 * PAGE), 0)
+    const from = new Uint8Array(LONGEST + 2 * PAGE).map((_, at) => at % 251)
+    f.equal("how much", file.page.rust.write(file.handle, from, 0), LONGEST)
+    f.isTrue("its bytes", isSame(file.contents(), from.subarray(0, LONGEST)))
+    f.isTrue("the other file", isSame(more.contents(), bytesOf(OLD, 2 * PAGE)))
+    f.isWhole(h)
+  },
   "a call that finds the lock taken is made again, and leaves nothing behind"(f) {
     const size = 262_144
     const cut = bytesOf(OLD, 1)
@@ -274,6 +302,21 @@ const cases: Cases = {
     cold.answer()
     f.equal("once it is there", rust.read(file.handle, into.subarray(4 * PAGE), 4 * PAGE), 6 * PAGE)
     f.isTrue("the bytes", isSame(into, bytes))
+    f.isWhole(h)
+  },
+  "what the disk could not bring is asked for again by the next read"(f) {
+    const h = worldWith()
+    const file = new OpenFile(f, h.world)
+    file.write(bytesOf(OLD, PAGE), 0)
+    const cold = new ColdFile(h, NAME)
+    const read = (): number | undefined => file.page.rust.read(file.handle, new Uint8Array(PAGE), 0)
+    f.equal("the first read", read(), BLOCK)
+    answerAll(h, -Errno.IO)
+    f.equal("the disk could not", read(), -Errno.IO)
+    f.equal("another read", read(), BLOCK)
+    answerAll(h)
+    cold.answer()
+    f.equal("once it is there", read(), PAGE)
     f.isWhole(h)
   },
   "the names in a directory are those that TypeScript finds"(f) {
