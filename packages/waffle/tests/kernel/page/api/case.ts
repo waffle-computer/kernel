@@ -4,7 +4,7 @@
  */
 import { startMachine } from "../../../../kernel/page/own/machine.ts"
 import type { Machine, StartMachine } from "../../../../kernel/page/api/page.ts"
-import { createRuntime } from "../../../../kernel/page/api/start.ts"
+import { createRuntime, startWith } from "../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import type { Kernel } from "../../core.ts"
 
@@ -19,12 +19,14 @@ export interface PageCase {
   readonly name: string
   /** It is right when both are equal. */
   readonly right: unknown
+  /** Why the kernel fails it, for now. The suite fails as soon as it is right. */
+  readonly fails?: string
   got(place: Place): Promise<unknown>
 }
 /** One runtime, and what it holds. */
 export class Place {
   /** Without a page there is another one. */
-  static start: StartMachine = startMachine
+  static start: StartMachine = startWith(async () => ({ startMachine }))
   private machine: Machine | undefined
   readonly runtime: Runtime
   constructor(options: RuntimeOptions = {}) {
