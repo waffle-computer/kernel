@@ -447,6 +447,15 @@ export const fixedMutants: readonly FixedMutant[] = [
     foundIn: FixedSearch.AHEAD_WITHOUT_MARK,
   },
   {
+    // Whoever comes back finds its contents cut off, and all that it hasn't saved is lost.
+    name: "file-gets-shorter-without-the-mark",
+    file: DISK,
+    find: "    if (hasRoom && (this.isOurs || this.hasTakenOver)) this.space",
+    replace: "    if (hasRoom) this.space",
+    caughtBy: FixedCheck.LOOKS,
+    foundIn: FixedSearch.AHEAD_WITHOUT_MARK,
+  },
+  {
     // The checksum fits, because it is made of what is written.
     name: "last-page-of-a-run-is-the-one-before",
     file: DISK,

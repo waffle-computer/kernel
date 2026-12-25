@@ -1,4 +1,4 @@
-import type { StoreSizes } from "../../../kernel/core.ts"
+import { OpenFlag, PAGE, ROOT_INO, type StoreSizes } from "../../../kernel/core.ts"
 import { APART } from "../../../../store/disk/flushes.ts"
 import { Recorder, type Write } from "../../../store/recorder.ts"
 import { FixedCheck } from "./checks.ts"
@@ -92,10 +92,35 @@ function tornIn(file: Recorder, told: Told, end: number, { at, bytes }: Write, n
   told.judge(opened(left, SIZES, when).store, sure, when)
 }
 
-/** The mark of a tab that only reads must not get into the file, or the tab that comes back could not go on. */
+/** As long as the volume was before most of it was removed. Then the file could be much shorter. */
+const LARGE = { FILES: 50, PAGES: 120 } as const
+function afterLargeDeletion(): Recorder {
+  const file = new Recorder()
+  const { store } = tabOn(file, SIZES)
+  const paths = Array.from({ length: LARGE.FILES }, (_, i) => `/large${i}`)
+  for (const path of paths) {
+    const handle = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+    store.write(handle, new Uint8Array(LARGE.PAGES * PAGE).fill(1), 0)
+    store.close(handle)
+    if (store.sync() !== 0) throw new Error(`${path} is not saved`)
+  }
+  for (const path of paths) store.unlink(ROOT_INO, path)
+  if (store.sync() !== 0) throw new Error("the deletion is not saved")
+  return file
+}
+const WITHOUT_MARK: Readonly<Record<string, () => Recorder>> = {
+  ...Object.fromEntries(Object.entries(STARTS).map(([name, start]) => [name, () => start().file])),
+  "a large deletion": afterLargeDeletion,
+}
+
+/**
+ * The mark of a tab that only reads must not get into the file, and the file must not get shorter, or the tab that comes back
+ * could not go on.
+ */
 export function aheadWithoutMark(): void {
-  for (const [name, start] of Object.entries(STARTS)) {
-    const { file } = start()
+  for (const [name, start] of Object.entries(WITHOUT_MARK)) {
+    const file = start()
+    const length = file.getSize()
     const away = tabOn(file, SIZES)
     const tab = tabOn(file, SIZES)
     while (tab.disk.step());
@@ -103,5 +128,7 @@ export function aheadWithoutMark(): void {
     if (tab.disk.isUnsettled) fails(FixedCheck.SOON, "flushes are made ahead without end", name)
     if (!away.disk.isStillMine())
       fails(FixedCheck.LOOKS, "a tab that only reads has changed the volume", name)
+    if (file.getSize() < length)
+      fails(FixedCheck.LOOKS, "a tab that only reads has made the file shorter", name)
   }
 }

@@ -659,7 +659,8 @@ export class SharedDisk {
     if (this.unlogged.length === 0) this.held.add(this.freed.splice(0))
     const hasRoom = this.held.flushed()
     this.trees.flushed(this.loss)
-    if (hasRoom) this.space.shrink(this.promised)
+    // Whoever had the volume before may come back while the newest mark is its own, and it still needs all of the file.
+    if (hasRoom && (this.isOurs || this.hasTakenOver)) this.space.shrink(this.promised)
     return true
   }
 
