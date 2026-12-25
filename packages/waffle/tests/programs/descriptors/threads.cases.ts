@@ -36,7 +36,7 @@ const cases: readonly Case[] = [
       "stat: at once 1, wrong 0",
       "readlink: at once 1, wrong 0",
     ),
-    fails: { new: "the name is gone for a moment while `dup2` changes the number" },
+    fails: { typescript: "the name is gone for a moment while `dup2` changes the number" },
   },
   {
     name: "what is made in a folder that changes is made once",
