@@ -33,13 +33,13 @@ import {
   ProgramFiles,
   type KernelLayout,
   type Sizes,
+  FileSystem,
   kernelLayout,
   newMemory,
   Task,
   fiveCalls,
   type FiveCalls,
 } from "./core.ts"
-import { FileSystem } from "../../kernel/core-ts/combined/devices.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
 import { Making, type Order } from "../../kernel/core/making.ts"
 import { Callers, Root, type Seen } from "./callers.ts"

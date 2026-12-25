@@ -40,7 +40,8 @@ export class OwnPage {
       },
       { acts: ActsAs.Itself, from: ROOT_INO, rooted },
     )
-    if (typeof told !== "object" || !told.stat) throw new Error(`no look at ${path}: ${told}`)
+    if (typeof told !== "object") throw new Error(`no look at ${path}: ${told}`)
+    if (!told.stat) throw new Error(`${path} isn't there`)
     return told.stat
   }
 }
