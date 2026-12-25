@@ -469,7 +469,7 @@ test.each<[what: string, options: SpawnCommandOptions]>([
       taken.resolve()
       // It fails once the page has closed the terminal.
       const flood = async (): Promise<never> => {
-        for (;;) await outside.write(encoder.encode(FOREIGN))
+        for (; ; await Bun.sleep(0)) await outside.write(encoder.encode(FOREIGN))
       }
       return flood().catch(() => program.sleep())
     }
@@ -477,7 +477,7 @@ test.each<[what: string, options: SpawnCommandOptions]>([
     await withPrograms({ says, floods }, async (all) => {
       made = all
       const { runtime, worker } = all
-      const limits = { stdout: { limitBytes: Infinity } }
+      const limits = { stdout: { limitBytes: 10 * letters.length } }
       command = runtime.spawn("/bin/says", [], { terminal: true, ...limits, ...options })
       const other = runtime.spawn("/bin/floods")
       const { stdout } = await command.result
