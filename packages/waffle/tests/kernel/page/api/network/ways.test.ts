@@ -1,13 +1,14 @@
 /** `networkEgress`: a command reaches other computers in the way it was given, and no other command does. */
 import { afterEach, expect, spyOn, test } from "bun:test"
+import { DNS_PORT } from "../../../../../browser/net/net-constants.ts"
 import {
   NetConnectError,
   type NetConnect,
   type NetworkEgress,
 } from "../../../../../browser/net/outbound.ts"
 import { addedTo } from "../../../../../kernel/core-install.ts"
+import { PageProcess } from "../../../../../kernel/page/own/process.ts"
 import type { CommandResult } from "../../../../../kernel/page/types/commands.ts"
-import { DNS_PORT } from "../../../../../kernel/sockets/names.ts"
 import { Outside, SocketError } from "../../../../../kernel/sockets/outside.ts"
 import {
   Domain,
@@ -240,6 +241,43 @@ test("a command that finds no room for its way can't start, and the next one can
     "far X",
     STARTED,
   ])
+})
+test("a start that finds the name server's port taken says so", async () => {
+  const { runtime } = world()
+  const taken = new SocketError(NetErrno.ADDRINUSE)
+  const spy = spyOn(Outside.prototype, "gateway").mockRejectedValue(taken)
+  const { exit } = await runtime.run(REACH, ["1", "x"], { networkEgress: new Far("far").way })
+  spy.mockRestore()
+  expect(exit).toEqual({ kind: "start-failed", code: 98, error: "EADDRINUSE", status: null })
+})
+test("a command that gets so far only after the network has ended doesn't start it again", async () => {
+  const start = spyOn(Outside, "start")
+  const { pipes } = PageProcess.prototype
+  const asked = Promise.withResolvers<void>()
+  const go = Promise.withResolvers<void>()
+  const late = spyOn(PageProcess.prototype, "pipes").mockImplementation(async function (
+    this: PageProcess,
+    count,
+  ) {
+    const all = await pipes.call(this, count)
+    asked.resolve()
+    await go.promise
+    return all
+  })
+  const { runtime, started } = world()
+  // Whatever closes with the runtime is closed before this.
+  runtime.onDispose(async () => {
+    go.resolve()
+    await result
+  })
+  const command = runtime.spawn(SLEEP, [], { networkEgress: new Far("far").way })
+  const result = command.result.catch(String)
+  await asked.promise
+  await runtime.dispose()
+  expect(await result).toContain("disposed")
+  expect([started, start.mock.calls]).toEqual([[], []])
+  late.mockRestore()
+  start.mockRestore()
 })
 test("the end of the runtime ends what a program still waits for", async () => {
   const { runtime } = world()

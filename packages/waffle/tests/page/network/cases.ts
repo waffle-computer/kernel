@@ -30,8 +30,6 @@ const LOOK_MS = 5
 /** Whatever takes longer never comes. Shorter than the time after which a question ends by itself. */
 const PATIENCE_MS = 1000
 const NO_DATAGRAMS = "programs can't send datagrams to other computers yet"
-const NO_ABORT =
-  "the name server lets a question go on for two seconds after nobody wants the answer"
 
 /** What a program prints, or all there is to say when it doesn't end with 0. */
 async function printed(
@@ -270,7 +268,6 @@ export const outsideCases: readonly PageCase[] = [
   {
     name: "a question ends when the program that waits for the answer is killed",
     right: true,
-    fails: NO_ABORT,
     async got({ runtime }) {
       const other = new Elsewhere()
       const command = runtime.spawn(DNS, ["name", "slow.test"], { networkEgress: other.way("A") })
@@ -282,7 +279,6 @@ export const outsideCases: readonly PageCase[] = [
   {
     name: "a question ends with the runtime",
     right: true,
-    fails: NO_ABORT,
     async got({ runtime }) {
       const other = new Elsewhere()
       const command = runtime.spawn(DNS, ["name", "slow.test"], { networkEgress: other.way("A") })
@@ -430,7 +426,6 @@ export const outsideCases: readonly PageCase[] = [
   {
     name: "a mapped address is treated as its IPv4 one",
     right: ["::ffff:0.0.0.0: Connection refused\n", []],
-    fails: "mapped addresses aren't treated as their IPv4 ones",
     async got(place) {
       const other = new Elsewhere()
       const args = ["to", `${NOBODYS_PORT}`, "::ffff:0.0.0.0"]
@@ -440,7 +435,6 @@ export const outsideCases: readonly PageCase[] = [
   {
     name: "a second thread has the way of its program",
     right: "first thread: A\nsecond thread: A\nchild: A\n",
-    fails: "only the first thread of a program reaches other computers",
     got: (place) => printed(place, THREAD_WAYS, [], new Elsewhere().way("A")),
   },
   {

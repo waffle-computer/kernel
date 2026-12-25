@@ -1,12 +1,12 @@
 /** What the name server on port 53 makes of long answers, bad questions and many streams, and which names it keeps. */
 import { afterAll, beforeAll, expect, test } from "bun:test"
+import { DNS_PORT } from "../../../browser/net/net-constants.ts"
 import {
   NetConnectError,
   type NetOutboundTarget,
   type NetResolve,
 } from "../../../browser/net/outbound.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
-import { DNS_PORT } from "../../../kernel/sockets/names.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 import { query, Rcode, responseWith, RrType, truncated, type Rr } from "../../dns-lab.ts"
 import {
@@ -406,19 +406,4 @@ test("a program that has asked its last question still gets the answer", async (
   expect(u16(program.heard, 0)).toBe(program.heard.length - 2)
   expect(program.heard.length).toBeGreaterThan(100)
   program.end()
-})
-
-test("the server's port is taken for whoever wants it on every address", () => {
-  for (const domain of [Domain.INET4, Domain.INET6])
-    for (const type of [SocketType.DGRAM, SocketType.STREAM]) {
-      const program = new Program(0, type, domain)
-      const to = { ...newAddress(), domain, port: DNS_PORT, isAny: true }
-      expect([domain, type, sockets.bind(program.file, to)]).toEqual([
-        domain,
-        type,
-        -NetErrno.ADDRINUSE,
-      ])
-      program.end()
-    }
-  expect(one.audit()).toEqual([])
 })

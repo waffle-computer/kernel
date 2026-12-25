@@ -159,13 +159,17 @@ class Command implements RunningCommand {
   }
   /** Until nobody of its tree is left. */
   private async lead(program: Program, streams: Streams): Promise<ProcessExit> {
-    const kill = (): void => void program.endTree(Signal.SIGKILL)
+    const { promise: stopped, resolve } = Promise.withResolvers<void>()
+    const kill = (): void => {
+      void program.endTree(Signal.SIGKILL)
+      resolve()
+    }
     const { signal } = this.stopping
     if (signal.aborted) kill()
     signal.addEventListener("abort", kill)
     if (this.input.onLeaderExit === CommandLeaderExit.STOP) program.over.then(kill, () => {})
     try {
-      await streams.carry(program.left)
+      await streams.carry(program.left, stopped)
       return exitOf(await program.over)
     } catch (error) {
       kill()
