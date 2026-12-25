@@ -11,6 +11,14 @@ const TRIED: Readonly<Record<string, readonly string[]>> = {
   wasi_snapshot_preview1: ["fd_read", "fd_write", "fd_pread"],
   runtime_fs: ["path_filestat_ext"],
 }
+/** Calls that went on in TypeScript, for whoever measures. */
+export const left = { calls: 0 }
+const counting =
+  (call: unknown) =>
+  (...args: number[]): number => {
+    left.calls++
+    return (call as (...args: number[]) => number)(...args)
+  }
 const interrupted = (): number => EINTR
 /** The call has to wait, and is made again as a whole after that. This Worker answers all lanes, so it may not sleep in one. */
 export class WouldWait extends Error {
@@ -67,7 +75,9 @@ export function besideLane(
   const tried: Imports = {}
   for (const [module, names] of Object.entries(TRIED))
     tried[module] = Object.fromEntries(
-      names.flatMap((name) => (own[module]?.[name] ? [[name, own[module][name]]] : [])),
+      names.flatMap((name) =>
+        own[module]?.[name] ? [[name, as(counting(own[module][name]))]] : [],
+      ),
     )
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)
   const beside = core.beside(memory, tried, budget, waitsOfLane(seat, calls, core))
