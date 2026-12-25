@@ -356,7 +356,7 @@ export function furnish(files: Furnished): void {
 
 const MOST = 12
 const AFTER_TERMINALS = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
-export const AFTER_SOCKETS = SOCKET_BASE + MAX_SOCKETS * Socket.WORDS
+const AFTER_SOCKETS = SOCKET_BASE + MAX_SOCKETS * Socket.WORDS
 const upTo = (count: number): number[] => Array.from({ length: count }, (_, i) => i)
 /** All tables, without the data blocks of the kernel. */
 export interface Tables {
@@ -702,7 +702,14 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
       of: "kernel",
       from: features.WATCHING_BASE,
       rows: 1,
-      words: features.PROCESS_FILE_BASE - features.WATCHING_BASE,
+      words: features.NETWORK_BASE - features.WATCHING_BASE,
+    },
+    {
+      name: "network and apps",
+      of: "kernel",
+      from: features.NETWORK_BASE,
+      rows: 1,
+      words: features.PROCESS_FILE_BASE - features.NETWORK_BASE,
     },
     {
       name: "after the process files",
