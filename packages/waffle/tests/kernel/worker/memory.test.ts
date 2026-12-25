@@ -201,8 +201,9 @@ async function mostOf(script: string): Promise<number> {
   const count = kernel.countMemory.bind(kernel)
   let most = 0
   kernel.countMemory = (pages) => {
-    count(pages)
+    const has = count(pages)
     most = Math.max(most, kernel.memoryHeld())
+    return has
   }
   await sh(host, script)
   return most
