@@ -495,7 +495,7 @@ jobs:
               - "crates/Cargo.{toml,lock}"
               - ".github/actions/wafflify-wasm/**"
               # The core in TypeScript, which has to do the same, and what the tests of both need.
-              - "packages/waffle/{core,interrupt,kernel,memory,proc,store}/**"
+              - "packages/waffle/{core,interrupt,kernel,memory,proc,store,vfs}/**"
               - "packages/waffle/tests/kernel/**"
               - "lab/**"
               - "packages/waffle/scripts/{build-kernel,kernel-module}.ts"
@@ -509,8 +509,12 @@ jobs:
               - "packages/waffle/preview/preview-protocol.ts"
               - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command}.ts"
               - "packages/waffle/testing/**"
-              - "packages/waffle/tests/{page,programs}/**/*.ts"
+              - "packages/waffle/tests/{helpers,page,programs,store}/**/*.ts"
               - "packages/waffle/tests/{collect-garbage,precise-retainers}.ts"
+              # And what those of the page's API import besides.
+              - "packages/waffle/support.ts"
+              - "packages/waffle/browser/worker/source.ts"
+              - "tools/waffle-sim/**"
               - "tools/{program-*,tar-gz,wasi-libc-install,wasm-function-imports}.ts"
       - name: Select CI checks and shared artifacts
         id: select
@@ -1644,8 +1648,9 @@ jobs:
           bun packages/waffle/tests/kernel/core/listed.ts
       - name: Get the programs that the kernel's tests start
         run: bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"
-      # The package's tests in the Core job are the same with the core in TypeScript.
-      - name: Run the tests with real programs on both builds of the core, and those of the page's API
+      # The package's tests in the Core job are the same with the core in TypeScript. No page of an app gets the checked build, so
+      # those of the page's API run on the other one alone.
+      - name: Run the tests with real programs on both builds of the core
         working-directory: packages/waffle
         env:
           LAB_SCRATCH: ${{ runner.temp }}
