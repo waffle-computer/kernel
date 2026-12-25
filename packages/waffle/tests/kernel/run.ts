@@ -24,6 +24,7 @@ import {
   seconds,
   titleOf,
 } from "./runner/report.ts"
+import { MANY_MEMORIES } from "./runner/suite.ts"
 import { SUITES } from "./runner/suites.ts"
 
 const EXIT = { Right: 0, Wrong: 1, Usage: 2 } as const
@@ -91,7 +92,7 @@ class Run {
   /** Answers whether the part is through, or whether another browser has to go on. */
   private async browser(job: Job, done: string[]): Promise<boolean> {
     const at = join(this.folder, `part-${this.parts++}`)
-    const { limitMs } = SUITES[job.suite]!
+    const { limitMs, makesManyMemories = false } = SUITES[job.suite]!
     const { wanted, knownLimitMs } = this.command
     const plan: Plan = {
       ...job,
@@ -112,6 +113,7 @@ class Run {
           // Playwright writes there what the browser's processes say.
           DEBUG: "pw:browser",
           DEBUG_FILE: plan.browserLog,
+          ...(makesManyMemories && MANY_MEMORIES),
           ...process.env,
           STORAGE_SCRATCH_ROOT: this.folder,
           PROCESS_SCRATCH_ROOT: this.folder,

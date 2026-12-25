@@ -2,7 +2,8 @@
 import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { exitOf } from "../../../kernel/page/own/exits.ts"
 import { Notices } from "../../../kernel/page/own/notices.ts"
-import { type PipePair, PageProcess } from "../../../kernel/page/own/process.ts"
+import type { PipePair } from "../../../kernel/core.ts"
+import { PageProcess } from "../../../kernel/page/own/process.ts"
 import { System } from "../../../kernel/page/system.ts"
 import type { Printed } from "./package-page.ts"
 

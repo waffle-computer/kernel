@@ -130,6 +130,34 @@ static void joined(void) {
   now(B, record(F_SETLK, F_WRLCK, 10, 10));
   look(A, record(F_GETLK, F_WRLCK, 0, 0));
 }
+/* The bytes are those of the moment when the call began, whatever others do to the position and the end of the file meanwhile. */
+static void moves(void) {
+  begin_peers(0);
+  int shared = open("f", O_RDWR), places[] = {SEEK_CUR, SEEK_END};
+  start(B, checked(fork()));
+  start(C, checked(fork()));
+  for (int each = 0; each < 2; each++) {
+    now(B, record(F_SETLK, F_WRLCK, 0, 0));
+    later(C, (struct order){RECORD, shared, F_SETLKW, F_WRLCK, places[each], 0, 10});
+    need(write(shared, "0123456789012345678901234", 25), "write");
+    now(B, record(F_SETLK, F_UNLCK, 0, 0));
+    then(C);
+    look(A, record(F_GETLK, F_WRLCK, 0, 0));
+    now(C, on(shared, record(F_SETLK, F_UNLCK, 0, 0)));
+  }
+}
+/* C waits with a lock of its own open file for B, so B would wait for good. */
+static void mixed_ring(void) {
+  begin_peers(8);
+  start(B, checked(fork()));
+  start(C, checked(fork()));
+  now(B, record(F_SETLK, F_WRLCK, 0, 1));
+  now(C, record(F_OFD_SETLK, F_WRLCK, 1, 1));
+  later(C, record(F_OFD_SETLKW, F_WRLCK, 0, 1));
+  now(B, record(F_SETLKW, F_WRLCK, 1, 1));
+  now(B, record(F_SETLK, F_UNLCK, 0, 1));
+  then(C);
+}
 /* The first file of each of two file systems. */
 static void two_systems(void) {
   int one = need(open("/work/first", O_RDWR | O_CREAT, 0600), "/work/first");
@@ -142,6 +170,6 @@ static void two_systems(void) {
 static const struct scene SCENES[] = {
     {"copies", copies}, {"access-modes", access_modes}, {"errors", errors},         {"ranges", ranges},
     {"holders", holders}, {"same-name", same_name},     {"not-stored", not_stored},
-    {"joined", joined}, {"two-systems", two_systems},
+    {"joined", joined}, {"moves", moves}, {"mixed-ring", mixed_ring}, {"two-systems", two_systems},
 };
 int main(int argc, char **argv) { return PLAY(SCENES, argv[1]); }

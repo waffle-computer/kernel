@@ -51,6 +51,7 @@ export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): 
   const modules = await compileCore(buildOf(core, bytesOf))
   const isStepped = core !== Core.RUST
   answering.isStepped = isStepped
+  answering.isRepaired = true
   answering.tables = (at) => {
     const tables = newTables(at)
     const words = tables.buffer as unknown as SharedArrayBuffer
@@ -67,18 +68,25 @@ export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): 
       step,
     )
 }
-/** The five calls never wait in Rust. */
+/** The five calls never wait in Rust, and there is no program here whose signal handlers could run. Each world adds its pause. */
 const never = (): never => {
   throw new Error("nothing here waits")
 }
-const NO_WAITS: Waits = {
+const NO_WAITS: Omit<Waits, "pause"> = {
   wait: never,
-  wait_for_rest: never,
-  wait_for_child: never,
+  wait_once: never,
+  wait_on: never,
+  called: (() => 0) as WebAssembly.ImportValue,
+  now: never,
+  of_shared: never,
+  of_wall: never,
+  may_sleep: never,
   wait_for_lock: never,
   let_go: never,
+  handles: (() => {}) as WebAssembly.ImportValue,
   broken_pipe: never,
   progress: never,
+  go_on_from: never,
 }
 
 /** A test may look at every pause, see `store-check.ts`. */
@@ -107,8 +115,12 @@ function stoppable({ tables }: CoreModules, calls: CombinedCalls, step: () => vo
   const copy = (site: number, to: number, from: number, length: number): void => {
     look?.(site, to)
     step()
-    bytes.copyWithin(to, from, from + (length >>> 1))
+    const half = length >>> 1
+    // Where the two places overlap, the module would find bytes that have moved already.
+    const before = Math.abs(to - from) < length ? bytes.slice(to, to + half) : undefined
+    bytes.copyWithin(to, from, from + half)
     step()
+    if (before) bytes.set(before, to)
   }
   const fill = (site: number, to: number, value: number, length: number): void => {
     look?.(site, to)
@@ -143,13 +155,18 @@ function besideWorld(
       slow[name] as WebAssembly.ImportValue,
       seat.broken,
     )
-  const beside = core.beside(
-    guest.memory,
-    imports,
-    new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS),
-    { ...NO_WAITS, wait_for_lock: (() => core.around.awaitLock()) as WebAssembly.ImportValue },
-    seat.broken,
-  )
+  const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)
+  // Changes of the signal mask come to one now and then. Nobody else could run here meanwhile.
+  const pause = (): number => {
+    budget.value = ENDLESS
+    return 0
+  }
+  const waits = {
+    ...NO_WAITS,
+    pause: pause as WebAssembly.ImportValue,
+    wait_for_lock: (() => core.around.awaitLock()) as WebAssembly.ImportValue,
+  }
+  const beside = core.beside(guest.memory, imports, budget, waits, seat.broken)
   const through = (name: Name): Call => {
     const call = imports[IMPORTS[name][0]]![IMPORTS[name][1]] as unknown as Call
     return (...args) => {

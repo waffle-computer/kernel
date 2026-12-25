@@ -92,7 +92,7 @@ export class Match {
       equal(`${who}: group`, word(P.Gid), process.gid)
       equal(`${who}: umask`, word(P.Umask), process.umask)
       equal(`${who}: blocked`, word(P.Blocked), bitsOf(process.blocked))
-      equal(`${who}: pending`, word(P.Pending), bitsOf(process.pending))
+      equal(`${who}: pending`, kernel.waitingSignals(slot), bitsOf(process.pending))
       equal(`${who}: caught`, word(P.Caught), bitsOf(process.caught))
       equal(`${who}: ignored`, word(P.Ignored), bitsOf(process.ignored))
       equal(`${who}: ends`, word(P.Kill) !== 0, process.end !== 0)

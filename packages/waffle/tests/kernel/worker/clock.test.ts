@@ -18,6 +18,8 @@ const MODULE = 0
 /** The table has units of 0.01 ms. */
 const UNITS_PER_MS = 100
 const RAN_MS = 1000
+const UNITS_PER_HOUR = 3_600_000 * UNITS_PER_MS
+const HOURS = 60 * 24
 
 function scene() {
   const here = makeWorld()
@@ -73,6 +75,27 @@ test("a program that forks keeps the time before the fork", () => {
   }
   expect(host.left(image, undefined)).toBe(image)
   expect(counted()).toBeGreaterThanOrEqual(RAN_MS * UNITS_PER_MS)
+})
+
+test("a time of days is told right, and also while its thread goes on counting", () => {
+  const { kernel, tasks } = makeWorld()
+  const { slot } = tasks[0]!
+  const told: number[] = []
+  const wanted: number[] = []
+  const tell = (hours: number): void => {
+    told.push(kernel.timeOf(slot, true) / UNITS_PER_HOUR)
+    wanted.push(hours)
+  }
+  for (let hours = 0; hours <= HOURS; hours++) {
+    kernel.setTime(slot, hours * UNITS_PER_HOUR)
+    tell(hours)
+    // Who reads can have the word of one moment and the byte beside it of another.
+    for (const other of [Math.max(hours - 2, 0), hours + 2]) {
+      kernel.setProc(slot, P.Cpu, other * UNITS_PER_HOUR)
+      tell(other)
+    }
+  }
+  expect(told).toEqual(wanted)
 })
 
 test("the machine's idle time never goes back, whichever Worker tells it", () => {
