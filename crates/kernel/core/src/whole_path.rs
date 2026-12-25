@@ -172,7 +172,7 @@ fn any_name(file: InodeId) -> Option<EntryId> {
 }
 /// The rows of long names have no directory.
 #[inline(always)]
-fn leads_to(entry: EntryId, file: InodeId) -> bool {
+pub fn leads_to(entry: EntryId, file: InodeId) -> bool {
     let row = entry.row();
     row.child().is(Some(file))
         && !row.parent().is(None)

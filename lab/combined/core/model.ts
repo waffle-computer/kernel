@@ -317,25 +317,40 @@ export class Model {
     return failed(from) ? from : this.addAt(p, from, path, make, isDirectory)
   }
   private addAt(person: Person, from: Node, path: string, make: () => Node | Failed, isDirectory = false): number {
+    const leaf = this.placeFor(person, from, path, isDirectory)
+    if (failed(leaf)) return leaf
+    const made = this.add(person, leaf, make)
+    return failed(made) ? made : 0
+  }
+  /** Where `path` leads, if a new name can be there. */
+  private placeFor(person: Person, from: Node, path: string, isDirectory = false): Leaf | Failed {
     const leaf = this.leaf(from, path, { person, links: 0 })
     if (failed(leaf)) return leaf
     if (["", ".", ".."].includes(leaf.name) || leaf.directory.names.has(leaf.name)) return -EXIST
     // Only a directory gets a name with a slash behind it.
-    if (leaf.hasSlash && !isDirectory) return -ENOENT
-    const made = this.add(person, leaf, make)
-    return failed(made) ? made : 0
+    return leaf.hasSlash && !isDirectory ? -ENOENT : leaf
   }
   link(p: Process, dirfd: number, path: string, to: string): number {
     const from = this.base(p, dirfd, path)
     if (failed(from)) return from
     const node = this.walk(from, path, false, { person: p, links: 0 })
     if (failed(node)) return node
-    // As on Linux, what is wrong with the new name comes first.
-    const done = this.adding(p, AT_CWD, to, () => (node.type === FileType.DIR ? -EPERM : node))
-    if (done !== 0) return done
+    const start = this.base(p, AT_CWD, to)
+    if (failed(start)) return start
+    const leaf = this.placeFor(p, start, to)
+    if (failed(leaf)) return leaf
+    // As on Linux: first whether the file may have another name, and then whether the directory takes one.
+    if (!this.mayNameAgain(p, node)) return -EPERM
+    const made = this.add(p, leaf, () => (node.type === FileType.DIR ? -EPERM : node))
+    if (failed(made)) return made
     node.nlink++
     node.ctime = this.time
     return 0
+  }
+  private mayNameAgain(person: Person, node: Node): boolean {
+    if (person.uid === 0 || person.uid === node.uid) return true
+    const runsAsOwner = (node.mode & 0o4000) !== 0 || (node.mode & 0o2010) === 0o2010
+    return node.type === FileType.FILE && !runsAsOwner && this.may(person, node, May.READ | May.WRITE)
   }
   remove(p: Process, dirfd: number, path: string, directory: boolean): number {
     const from = this.base(p, dirfd, path)
