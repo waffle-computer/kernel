@@ -217,9 +217,11 @@ impl Target {
 #[inline(always)]
 pub fn target_of(me: Caller, fd: i32, step: Step) -> Result<Target, Refusal> {
     let row = opened(me, fd, step)?.row();
-    let is_usual = row.kind().is(FileKind::Regular) && row.flags().get().may_write();
-    if !is_usual {
+    if !row.kind().is(FileKind::Regular) {
         return Err(Refusal::NotHere);
+    }
+    if !row.flags().get().may_write() {
+        return Err(Errno::EBADF.into());
     }
     let handle = row.handle().get().ok_or(Refusal::NotHere)?;
     let Some(Node::Stored(inode)) = handle.row().node().get() else {
