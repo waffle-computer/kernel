@@ -42,7 +42,7 @@ const driverExports = [
 
 test.each([
   { module: WAFFLIFY_ASSETS.companion, added: [] },
-  { module: WAFFLIFY_ASSETS.prepare, added: ["process"] },
+  { module: WAFFLIFY_ASSETS.prepare, added: ["process", "synthesize_part"] },
 ])("$module imports only its private memory, bounded by wasm32", async ({ module, added }) => {
   buildWafflify(root, true)
   const bytes = await Bun.file(join(root, "interrupt", module)).bytes()
