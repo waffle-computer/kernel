@@ -114,7 +114,7 @@ browser refuses one. These rules replace those below about the liveness lock, th
   whether that one's disk Worker has the workspace lock. So a late message from the last leader, or one
   from a page whose locks a clear split off, starts nothing, stops nothing and brings no follower back.
   Only the leader that a page follows already is believed without that look.
-- Only disk Workers ask for the workspace lock. A browser also grants a lock to a page that is busy or
+- Only disk Workers wait for the workspace lock. A browser also grants a lock to a page that is busy or
   frozen, and as long as that page doesn't answer, nobody else could have the workspace. So a disk Worker
   holds two more locks while it has the workspace: `owner:` and the workspace's name, and `turn:` and a new
   random name each time.
@@ -125,7 +125,8 @@ browser refuses one. These rules replace those below about the liveness lock, th
   holds a lock from its back/forward cache, and the programs of those pages with them.
 - Followers wait for the `turn:` lock, in shared mode, and look again once they have it. When they have it
   doesn't matter to anybody else, because its name is never used again. A follower waits only while it is
-  visible.
+  visible. One that is seen again waits for the same name, and asks nothing before that. When the wait is
+  over it asks `query()` only if somebody has the workspace.
 - A page takes the workspace lock away from its own disk Worker when that one doesn't end. The browser can
   still end the Worker between the page's look and that request, and then the request hits the next owner.
   So a page holds `taking:` and the workspace's name while it looks and takes. A disk Worker that has just got

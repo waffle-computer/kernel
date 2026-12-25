@@ -102,8 +102,7 @@ async function whenNobodyTakes(
   const timer = setTimeout(() => late.abort(), TAKING_MS)
   const over = signal ? AbortSignal.any([late.signal, signal]) : late.signal
   try {
-    // Shared, because nobody has to wait for another one that only looks.
-    await whenReleased(locks, takingLock(volume), over, "shared")
+    await whenReleased(locks, takingLock(volume), over)
   } catch (error) {
     // The browser may have answered already, or have said meanwhile that the volume was taken away.
     await answered(locks).catch(() => undefined)
@@ -111,7 +110,6 @@ async function whenNobodyTakes(
   } finally {
     clearTimeout(timer)
   }
-  signal?.throwIfAborted()
 }
 /** Only for a disk Worker. The one who asks can have the volume's lock for a moment. */
 export const isVolumeTaken = (volume: string, locks: Locks = navigator.locks): Promise<boolean> =>
@@ -134,24 +132,34 @@ export const mayHaveVolume = (
   life: string,
   locks: Pick<LockManager, "query">,
 ): Promise<boolean> => mayHaveLock(locks, volumeLock(volume), lifeLock(life))
-/**
- * Resolves when the disk Worker with this `life` doesn't have the volume. It can have it once more by the time a busy page hears that,
- * and then the page waits on.
- */
-export async function whenVolumeLeft(
-  volume: string,
-  life: string,
-  signal: AbortSignal,
-  locks: AllLocks = navigator.locks,
-): Promise<void> {
-  for (;;) {
-    const names = await insist(() => locksBeside(locks, volumeLock(volume)), signal)
-    if (!names.includes(lifeLock(life))) return
-    const turn = names.find((name) => name.startsWith(TURN))
-    // Shared, because others wait for it too.
-    if (turn) await whenReleased(locks, turn, signal, "shared")
-    else await pause()
-    signal.throwIfAborted()
+/** Where a page waits until a disk Worker doesn't have the volume any more. */
+export class VolumeLine {
+  /** What the Worker with this `life` had beside the volume. Nobody else ever has a lock with that name, so an old one misleads nobody. */
+  private turn: { readonly life: string; readonly name: string } | undefined
+  constructor(
+    private readonly volume: string,
+    private readonly locks: AllLocks = navigator.locks,
+  ) {}
+  /**
+   * That Worker can have the volume once more by the time a busy page hears that its turn is over, and then the page waits on. It asks
+   * who has the volume only when it has to, see `hasVolumeOwner`.
+   */
+  async whenLeft(life: string, signal: AbortSignal): Promise<void> {
+    const { volume, locks } = this
+    for (;;) {
+      if (this.turn?.life === life) {
+        // Shared, because others wait for it too.
+        await whenReleased(locks, this.turn.name, signal, "shared")
+        signal.throwIfAborted()
+        if (!(await hasVolumeOwner(volume, locks))) return
+      }
+      const names = await insist(() => locksBeside(locks, volumeLock(volume)), signal)
+      if (!names.includes(lifeLock(life))) return
+      const name = names.find((held) => held.startsWith(TURN))
+      this.turn = name === undefined ? undefined : { life, name }
+      if (name === undefined) await pause()
+      signal.throwIfAborted()
+    }
   }
 }
 
@@ -177,8 +185,9 @@ async function takeFrom(volume: string, life: string, locks: AllLocks): Promise<
     // That Worker's turn goes last, because pages look when it is over.
     const owner = names.filter((name) => name === ownerLock(volume))
     const turns = names.filter((name) => name.startsWith(TURN))
-    for (const name of [volumeLock(volume)].concat(owner, turns))
-      await locks.request(name, { steal: true }, () => undefined)
+    // Asked for all at once. This page can lose its time after any of them, and then nobody could go on.
+    const taking = [volumeLock(volume)].concat(owner, turns)
+    await Promise.all(taking.map((name) => locks.request(name, { steal: true }, () => undefined)))
     return
   }
 }

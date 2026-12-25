@@ -1,7 +1,7 @@
 /**
  * One tab's part in a workspace that several tabs have open. The tab whose runtime has the volume leads, and the browser decides
  * which one that is: it has one lock for each volume. The others start nothing. They wait until the leader has it no more, as long as
- * somebody looks at them, and whoever finds it free starts its own runtime. No page ever asks for that lock itself: a page can be busy
+ * somebody looks at them, and whoever finds it free starts its own runtime. No page ever waits for that lock itself: a page can be busy
  * when it gets one, and then nobody else could have the volume.
  *
  * What tabs say to each other only tells who leads. A word can be old, so a tab follows somebody new only when the browser says that
