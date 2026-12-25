@@ -3,6 +3,7 @@ import type { Calls } from "../../../kernel/abi/calls.ts"
 import { causeOf, parkPlacement, type Placement } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
+  Open,
   RIGHT_READ,
   RIGHT_READDIR,
   RIGHT_WRITE,
@@ -17,7 +18,7 @@ import type { RustCore } from "../../../kernel/core/core.ts"
 import type { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { FOLLOW, P, type Signal, STAT_BYTES, type Task } from "../core.ts"
+import { FOLLOW, P, type Signal, STAT_BYTES, STEP_LOOKS, type Task } from "../core.ts"
 import { AT_CWD, type World } from "../world.ts"
 import type { Command } from "./added.ts"
 
@@ -227,6 +228,18 @@ function someBytes(h: Hand, length: number): void {
 export function fill(h: Hand, fd: number, length: number): number {
   someBytes(h, length)
   return write(h, fd, length)
+}
+/** So many pages of a file have their places in one page of its map, and the first of these pages is behind so many others. */
+const [PAGE_BYTES, PAGE_WORDS, FIRST_MAPPED] = [4096, 1024, 7 + 1024]
+/** Makes a file that takes several steps to empty. Nearly all of it is holes. */
+export function makeFarApart(h: Hand, path: string): void {
+  const { calls, five } = h.world
+  for (let i = 0; i <= STEP_LOOKS / PAGE_WORDS; i++) {
+    const fd = h.open(path, { flags: Open.CREAT, write: true })
+    calls.seek(h.task, fd, (FIRST_MAPPED + i * PAGE_WORDS) * PAGE_BYTES, Whence.SET)
+    fill(h, fd, 1)
+    five.close(fd)
+  }
 }
 export function fillAt(h: Hand, fd: number, position: number, length: number): number {
   someBytes(h, length)

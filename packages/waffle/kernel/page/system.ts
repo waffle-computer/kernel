@@ -54,7 +54,7 @@ import {
 import { errorOf } from "./disk-errors.ts"
 import { formatInMemory, memoryLimit, startWhenNeeded } from "./memory-files.ts"
 import { DISK_ENDED, isAllSaved, lossOf, type OwnDisk } from "./own-disk.ts"
-import { unlessAborted } from "./own/aborts.ts"
+import { unlessAborted } from "../late/aborts.ts"
 import { LastCalls } from "./own/last-calls.ts"
 import { PageFiles } from "./page-files.ts"
 import { programRows } from "./program-rows.ts"
@@ -321,12 +321,13 @@ export class System {
     const { firstPrograms = (load) => loadPrograms(load, guests) } = options
     signal?.throwIfAborted()
     const at = kernelLayout(options)
+    const hasLanes = Boolean(options.host?.lanes?.length)
     // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
     const [{ rows, image }, core] = await loading(
       (load) =>
         Promise.all([
           firstPrograms(load),
-          coreBytes && loadCore((file) => load(coreBytes, file), at),
+          coreBytes && loadCore((file) => load(coreBytes, file), at, hasLanes),
         ]),
       options,
     )
@@ -338,9 +339,7 @@ export class System {
       counted?.add(image.bytes.byteLength + (image.vouched?.byteLength ?? 0))
       if (core) counted?.add(memory.byteLength)
       await unlessAborted(pageLock.held, signal)
-      const bell = options.host?.lanes?.length
-        ? { worker: LANES, words: new Int32Array(makeBell()) }
-        : undefined
+      const bell = hasLanes ? { worker: LANES, words: new Int32Array(makeBell()) } : undefined
       const { own, brought } = await openFiles(memory, at, image, options, pageLock, bell)
       const chosen = core ? { ...options, host: { ...options.host, core } } : options
       system = new System(memory, at, image, chosen, pageLock, own, brought, bell)

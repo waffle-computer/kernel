@@ -206,6 +206,8 @@ export interface Handles {
   reapLeft(): Promise<void>
   /** Undo or finish what the holder of the lock left half done, in any table. Returns how many words, or minus those of a finished change. */
   mend(): number
+  /** The core in Rust undoes or finishes such a change of this Worker next. What is noted here about it goes. */
+  forgetChange(): void
 }
 /** A kind of open file that a module beside the kernel looks after. The lock is held in all of these. */
 export interface FileType {
@@ -1177,9 +1179,9 @@ export class Kernel {
     if (!this.core?.setRoom(workers)) Atomics.store(this.words, G.Room, workers)
   }
   /** How long ago the process in `slot` was sent, in milliseconds. */
-  queueTime(slot: number): number {
+  queueTime(slot: number, now = clock()): number {
     // The clock of a computer can be put back. Then the time says nothing, and the process has waited enough.
-    return Math.abs((clock() - this.words[QUEUE_BASE + slot]!) | 0)
+    return Math.abs((now - this.words[QUEUE_BASE + slot]!) | 0)
   }
   /** The same for the one that this Worker would take first, or -1 when there is none. */
   get longestQueueTime(): number {
@@ -1277,17 +1279,21 @@ export class Kernel {
   private givenJob(): number {
     return this.findJob((row) => this.words[row + P.State] === ProcState.Running && this.words[row + P.Worker] === this.worker)
   }
-  /** The one that has waited longest. */
+  /** The one that has waited longest, and the first of those that have waited equally long. */
   private queuedJob(): number {
     const { words } = this
     if (words[G.Queued] === 0) return NONE
+    // For all of them. With a later time for each, the last would seem to have waited longest.
+    const now = clock()
     let best = NONE
     let longest = -1
     for (let slot = 0, end = this.procHigh; slot < end; slot++) {
       const row = rowOf(slot)
-      if (words[row + P.State] !== ProcState.Ready || !this.canStart(row, this.worker) || this.queueTime(slot) <= longest) continue
+      if (words[row + P.State] !== ProcState.Ready || !this.canStart(row, this.worker)) continue
+      const waited = this.queueTime(slot, now)
+      if (waited <= longest) continue
       best = slot
-      longest = this.queueTime(slot)
+      longest = waited
     }
     return best
   }
