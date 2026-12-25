@@ -54,6 +54,8 @@ export interface FakeProgram {
   /** False when nobody reads. */
   write(fd: number, data: string | Uint8Array): Promise<boolean>
   isClosed(fd: number): boolean
+  /** Ends the program when somebody has killed it. */
+  mustGoOn(): void
   /** Never settles. Only a signal ends the program. */
   sleep(): Promise<never>
   /** Does the same, but tries to have a child once it was killed, which would sleep too. A real program can be in the middle of a fork then. */
@@ -198,6 +200,7 @@ class FakeWorker {
       env,
       slot,
       isClosed: (fd) => pipeOf(fd) === NONE,
+      mustGoOn: () => this.checkKilled(slot),
       read: async (fd) => {
         const pipe = pipeOf(fd)
         if (pipe === NONE) return undefined
@@ -244,7 +247,7 @@ function linesOf({ bytes, count }: StringBlock): string[] {
 
 export interface Made {
   readonly runtime: Runtime
-  readonly files: Files
+  readonly files: PageFiles
   /** The tables as the programs see them. */
   readonly worker: Kernel
   /** What the Workers would know about programs. */
@@ -253,6 +256,8 @@ export interface Made {
   readonly compiled: readonly string[]
   /** How large the buffers were in which contents went to the Workers. */
   readonly sent: readonly number[]
+  /** Whom programs ask for files that come later. */
+  readonly pending: Pending
   /** Where the page says that files of copies for `fork` are, by the number of the program. */
   readonly placed: readonly (readonly [number, readonly string[]])[]
   /** Paths of the programs that have begun. */
@@ -307,6 +312,7 @@ export function makeRuntime(
     placeCopies: (...given) => void placed.push(given),
     packedProblem,
     stop: () => {
+      pending.stop()
       worker.stop()
       return Promise.resolve(true)
     },
@@ -319,6 +325,7 @@ export function makeRuntime(
     image,
     compiled,
     sent,
+    pending,
     placed,
     started: worker.started,
     stopWorker: () => worker.stop(),

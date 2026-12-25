@@ -175,10 +175,10 @@ export class Guest implements GuestMemory {
     return PIECES
   }
   pointers(list: number, most: number): readonly number[] | number {
-    const { view } = this
     const found: number[] = []
     for (let at = list; this.holds(at, POINTER_BYTES); at += POINTER_BYTES) {
-      const pointer = view.getUint32(at, true)
+      // Another thread may just have made the memory larger, so a view from before the loop can be too short.
+      const pointer = this.view.getUint32(at, true)
       if (pointer === 0) return found
       if (found.push(pointer) > most) return -E2BIG
     }
