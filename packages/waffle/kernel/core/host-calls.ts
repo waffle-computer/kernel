@@ -728,7 +728,7 @@ export abstract class HostCalls {
   countMemory(pages: number): number | undefined {
     return this.withoutLock("count_memory", this.caller(0), pages)
   }
-  countMemories(change: number): number {
+  countMemories(change: number): number | undefined {
     return this.withoutLock("count_memories", this.caller(0), change)
   }
   reserveMemory(pages: number, most: number): boolean {
