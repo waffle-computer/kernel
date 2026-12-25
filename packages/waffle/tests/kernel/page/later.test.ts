@@ -17,10 +17,13 @@ const LATE: Readonly<Record<string, string>> = {
   "their open files": "class OpenedFile ",
   "their locks": "class FileLocks ",
   "how they replace files": "class Replacing ",
+  "what mounts other file systems": "class Mounts ",
   "what erases a volume": "This page has no OPFS volumes",
   "directories that are held open": "class Directories ",
   "its end of connections": "class Outside ",
   "its services for programs": "class LocalService ",
+  "its list of servers": "class ServerList ",
+  "what finds addresses for it": "class NameService ",
 }
 const AT_ONCE = "import-statement"
 

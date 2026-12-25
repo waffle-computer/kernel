@@ -280,6 +280,15 @@ test("its file belongs to whom the page says, and says that others stay out", as
   expect(await files.patient(() => files.stat(ROOT_INO, PATH, false, stat))).toBe(0)
   expect([stat.mode & MODE_BITS, stat.uid, stat.gid]).toEqual([0o600, 1001, 1002])
 })
+test("the page calls its file a socket, by name and in the list of its folder", async () => {
+  const { filesystem, listen } = await world()
+  await listen()
+  expect(await filesystem.stat(PATH)).toMatchObject({ kind: "socket" })
+  expect(await filesystem.lookup(PATH)).toMatchObject({ kind: "socket" })
+  const folder = await filesystem.lookup(FOLDER)
+  if (folder?.kind !== "dir") throw new Error("not a directory")
+  expect(folder.children.get("service")).toMatchObject({ kind: "socket" })
+})
 test("a name has one listener, and is free again when that one closes", async () => {
   const { filesystem, listen } = await world()
   const first = await listen()
