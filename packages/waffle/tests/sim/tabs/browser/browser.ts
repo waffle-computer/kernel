@@ -27,7 +27,7 @@ export type Engine = (typeof Engine)[keyof typeof Engine]
 const STOP_MS = [0, 5, 300, 2000] as const
 const UNLOCK_MS = [0, 5, 90] as const
 /** The files are gone so long after the sign of a clear. */
-const CLEAR_MS = [0, 5, 300] as const
+const CLEAR_MS = [0, 5, 300, 300] as const
 /** So often a page that stands still looks whether it can go on. */
 const STAND_LOOK_MS = 1
 
@@ -67,8 +67,10 @@ export interface PageOptions {
   readonly isHidden: boolean
   readonly reportError: (error: unknown) => void
 }
-interface Writes {
-  (client: string, bytes: Uint8Array, before: Uint8Array): void
+/** What a Worker does with the site's own file. */
+export interface FileNews {
+  opened(client: string): void
+  writes(client: string, bytes: Uint8Array, before: Uint8Array): void
 }
 
 export class Browser {
@@ -79,8 +81,7 @@ export class Browser {
   constructor(
     private readonly world: World,
     readonly engine: Engine,
-    /** Hears of every write to the site's own file. */
-    private readonly writes: Writes,
+    private readonly news: FileNews,
   ) {
     this.origin = new Origin({
       post: (client, run) => this.post(client, run),
@@ -112,7 +113,8 @@ export class Browser {
         origin,
         client: files,
         answer: () => new Promise((resolve) => this.post(name, resolve)),
-        writes: (bytes, before) => this.writes(name, bytes, before),
+        opened: () => this.news.opened(name),
+        writes: (bytes, before) => this.news.writes(name, bytes, before),
       }),
     }
   }

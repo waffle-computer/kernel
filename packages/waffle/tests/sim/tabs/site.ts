@@ -53,9 +53,10 @@ export class Site {
     engine: Engine,
   ) {
     this.rules = new Rules(world, this)
-    this.browser = new Browser(world, engine, (client, bytes, before) =>
-      this.wrote(client, bytes, before),
-    )
+    this.browser = new Browser(world, engine, {
+      opened: (client) => (this.ownerOf(client).hasFile = true),
+      writes: (client, bytes, before) => this.wrote(client, bytes, before),
+    })
     this.look()
   }
   get open(): readonly Tab[] {
@@ -92,14 +93,15 @@ export class Site {
 
   // What the pages do
 
+  private ownerOf(client: string): Tab {
+    return this.tabs.find(({ page }) => page.workers.some(({ actor }) => actor.name === client))!
+  }
   private wrote(client: string, bytes: Uint8Array, before: Uint8Array): void {
     const wordsOf = ({ buffer, byteOffset, byteLength }: Uint8Array): Int32Array =>
       new Int32Array(buffer.slice(byteOffset, byteOffset + byteLength))
     const [, builds = 0, changes = 0] = wordsOf(bytes)
     const [last = 0] = wordsOf(before)
-    const tab = this.tabs.find(({ page }) =>
-      page.workers.some(({ actor }) => actor.name === client),
-    )!
+    const tab = this.ownerOf(client)
     this.rules.writes(tab, client, builds, last)
     tab.savedChanges = changes
     if (this.writer && this.writer !== tab) this.world.sometimes(Witness.HANDED_OVER)
@@ -112,7 +114,7 @@ export class Site {
     this.world.note({ tab: tab.name, role, wait, leaderId })
     tab.state = state
     if (role === Role.Leader || role === Role.Parked) tab.id = leaderId
-    if (tab.hasVolume) tab.heldAt = this.now
+    if (tab.holder) tab.heldAt = this.now
     if (before === Role.Parked && role === Role.Leader) {
       this.world.sometimes(Witness.CAME_BACK)
       // Its programs go on where they were.
@@ -131,7 +133,7 @@ export class Site {
         changed: (state) => this.changed(tab, state),
         starts: () => {
           this.rules.starts(tab)
-          tab.isReady = tab.wasHidden = false
+          tab.isReady = tab.wasHidden = tab.hasCrashed = false
           tab.runtimeClears = 0
           tab.clearedOpening = tab.clearedUnheard = false
           tab.isStarting = true
@@ -163,7 +165,7 @@ export class Site {
       workMs: () => this.one("work", WORK_MS),
       saving: (isSaving) => void (tab.isSaving = isSaving),
     }
-    tab.isSaving = false
+    tab.isSaving = tab.hasFile = false
     tab.savedChanges = 0
     void this.run(worker.actor, "serve", (program) =>
       program.serve(far as unknown as MessagePort, device),
@@ -201,7 +203,10 @@ export class Site {
     const program = kind.isNewer ? this.programs.newerPage : this.programs.page
     const page = this.browser.openPage(kind.name, program, {
       isHidden,
-      reportError: (error) => this.rules.reports(tab, error),
+      reportError: (error) => {
+        tab.hasReported = true
+        this.rules.reports(tab, error)
+      },
     })
     const tab: Tab = new Tab(page, kind, isHidden)
     this.tabs.push(tab)
@@ -226,6 +231,7 @@ export class Site {
     if (tab.isSeen) return
     tab.isSeen = true
     tab.timesShown++
+    this.rules.isSeenAgain(tab)
     await this.runPage(tab, "show", () => {
       if (tab.kind.parks && page.window.isAway && tab.hasVolume) tab.hurriedAt = this.now
       page.window.see(false)
@@ -311,7 +317,7 @@ export class Site {
   }
   write(tab: Tab): void {
     void this.runPage(tab, "write", (program) => {
-      if (this.now - tab.openedAt > TRUSTED_MS) tab.clearedUnheard = false
+      if (tab.words && this.now - tab.openedAt > TRUSTED_MS) tab.clearedUnheard = false
       program.write()
     })
   }
@@ -321,7 +327,10 @@ export class Site {
     tab.hasLeft = tab.isLeaving = true
     let changes = 0
     const leaving = this.runPage(tab, "leave", (program) => {
+      // A program does this as its last thing.
+      program.write()
       if (tab.leads && tab.hasVolume) changes = tab.changes
+      tab.mustReport = program.hasRuntime() && !tab.holder
       return program.leave()
     })
     await this.world.within(`${tab.kind.name} leaves`, LEAVE_MS, leaving)
@@ -342,7 +351,10 @@ export class Site {
     const tabs = this.open
     await Promise.all(tabs.map((tab) => this.leave(tab)))
     await this.pause(REST_MS)
-    for (const tab of tabs) this.checkLeft(tab)
+    for (const tab of tabs) {
+      this.checkLeft(tab)
+      this.rules.hasLeft(tab)
+    }
   }
   private checkLeft({ page, name, listened }: Tab): void {
     const { timers, ports } = this.world.resources(page.actor as Actor)

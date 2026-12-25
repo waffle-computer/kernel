@@ -13,6 +13,8 @@ import { holderIn, type Tab } from "./tab.ts"
 export const LOOK_MS = 20
 /** What one tab does reaches another one within this. It takes several messages, and each of them its time. */
 const LAG_MS = 300
+/** An end waits so long for a last save that never comes. */
+const SAVE_MS = 10_000
 /** A page that comes back waits so long for whoever has the volume, and once more if nobody has it at that moment. */
 const RETURN_MS = 1000
 /** After so long without a word, a tab that waits calls its leader silent. */
@@ -77,6 +79,12 @@ const REASONS: Readonly<Record<Over, Reasons>> = {
   ],
 }
 
+/** How long a page may say that it leads without the volume. */
+function limitOf(hasHurried: boolean, waitsForDead: boolean): number {
+  if (waitsForDead) return SAVE_MS + LAG_MS
+  return hasHurried ? 2 * RETURN_MS + LAG_MS : LAG_MS
+}
+
 export class Rules {
   private readonly reached = new Set<Witness | Known>()
   /** For how long, in ms of its own time, something has been wrong with a tab. */
@@ -103,7 +111,7 @@ export class Rules {
     const { message = "" } = (reason ?? {}) as Partial<Error>
     const { tabs, now } = this.site
     const hasRival = tabs.some(
-      (other) => other !== tab && (other.hasVolume || now - other.heldAt <= LAG_MS),
+      (other) => other !== tab && (other.holder !== undefined || now - other.heldAt <= LAG_MS),
     )
     const isTold = REASONS[what].some(
       ([says, isTrue]) =>
@@ -124,7 +132,7 @@ export class Rules {
   }
   /** Nobody else would hear that something was not saved. */
   reports(tab: Tab, error: unknown): void {
-    const isTrue = tab.runtimeClears > 0 || tab.hasCrashed
+    const isTrue = tab.runtimeClears > 0 || tab.hasCrashed || tab.changes > tab.savedChanges
     this.check(Rule.SAVES_ALL, isTrue, `a page reports: ${String(error)}`, tab)
   }
   /** A tab has left. It had made `changes` before, and had the volume then. */
@@ -132,6 +140,11 @@ export class Rules {
     const isExcused = tab.runtimeClears > 0 || tab.hasCrashed || tab.isClosed
     const isSaved = isExcused || tab.savedChanges >= changes
     this.check(Rule.SAVES_ALL, isSaved, "a tab has left, and not all of its changes are saved", tab)
+  }
+  hasLeft(tab: Tab): void {
+    const isExcused = !tab.mustReport || tab.hasCrashed || tab.clears > 0
+    const isTold = isExcused || tab.hasReported || tab.savedChanges >= tab.changes
+    this.check(Rule.SAVES_ALL, isTold, "a tab has lost changes and does not say so", tab)
   }
   private get isBroken(): boolean {
     const { browser, wasClearedOpening } = this.site
@@ -147,11 +160,15 @@ export class Rules {
 
   // Over time
 
+  /** Hidden for a moment, it has begun to wait anew. */
+  isSeenAgain(tab: Tab): void {
+    this.count(Rule.SAYS_SILENT, tab, false)
+  }
   look(): void {
     const open = this.site.tabs.filter(({ isOpen }) => isOpen)
     for (const tab of open) {
-      if (tab.hasVolume) tab.heldAt = this.site.now
-      const hasJustLost = !tab.hasVolume && this.site.now - tab.heldAt <= LOOK_MS
+      if (tab.holder) tab.heldAt = this.site.now
+      const hasJustLost = !tab.holder && this.site.now - tab.heldAt <= LOOK_MS
       tab.lostUnaware ||= hasJustLost && !tab.isRunning
       this.lookAt(tab)
     }
@@ -182,7 +199,10 @@ export class Rules {
     if (!hasNone) tab.hasHurried = this.site.now - tab.hurriedAt <= LAST_SAVE_MS
     const lasted = this.count(Rule.LEADS_WITH_VOLUME, tab, hasNone)
     if (tab.hasHurried && lasted > LAG_MS) this.reach(Known.TWO_LEAD)
-    const limit = tab.hasHurried ? 2 * RETURN_MS + LAG_MS : LAG_MS
+    // Its start was given up, and the disk Worker was ended by the browser.
+    const waitsForDead = tab.isStarting && tab.hasCrashed && tab.wasHidden && tab.kind.parks
+    if (waitsForDead && lasted > LAG_MS) this.reach(Known.WAITS_FOR_THE_DEAD)
+    const limit = limitOf(tab.hasHurried, waitsForDead)
     this.check(
       Rule.LEADS_WITH_VOLUME,
       lasted <= limit,
@@ -196,7 +216,9 @@ export class Rules {
     const isWaiting = isSeen && holder !== undefined && holder !== tab
     const isTold = state.role === Role.Follower || state.wait === Wait.SuspendedLeader
     const cause = "a seen tab waits for one that says nothing, and does not say so"
-    this.within(Rule.SAYS_SILENT, tab, isWaiting && !isTold, SILENCE_MS + 2 * LAG_MS, cause)
+    // It may have waited for its own volume first.
+    const patienceMs = RETURN_MS + SILENCE_MS + 2 * LAG_MS
+    this.within(Rule.SAYS_SILENT, tab, isWaiting && !isTold, patienceMs, cause)
     if (isWaiting && !holder.isRunning && state.wait === Wait.SuspendedLeader)
       this.reach(Witness.WAITED_FOR_STOPPED)
     const hidden = "a tab that nobody looks at waits for the volume"
@@ -204,7 +226,7 @@ export class Rules {
     if (isSeen && this.isHeldForLong(tab)) return
     const isSettled =
       !isSeen ||
-      (tab.leads && tab.holder !== undefined) ||
+      (tab.leads && tab.isReady && tab.holder !== undefined) ||
       this.leaderOf(tab) !== undefined ||
       this.followsLast(tab)
     this.within(Rule.SETTLES, tab, !isSettled, SETTLE_MS, `a seen tab stays ${state.role}`)
@@ -216,8 +238,15 @@ export class Rules {
       ({ page }) => page.actor.name === name || page.workers.some(({ actor }) => actor.name === name),
     )
   }
+  /** A tab from before a clear has the new file open, with a lock that means nothing to newer tabs. See `Known.CLEARED_UNHEARD`. */
+  private hasOldRival(tab: Tab): boolean {
+    return this.site.tabs.some(
+      (other) => other !== tab && other.clearedOpening && other.isOpen && other.holder !== undefined,
+    )
+  }
   /** Whoever has the volume can't answer, or doesn't know that its files are gone. Nobody else can do anything about it. */
   private isHeldForLong(tab: Tab): boolean {
+    if (this.hasOldRival(tab)) return true
     const holder = this.holderFor(tab)
     if (!holder || holder === tab || !holder.isOpen) return false
     return !holder.isRunning || holder.clearedUnheard

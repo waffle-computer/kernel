@@ -175,6 +175,22 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.SAVES_ALL,
   },
   {
+    // Beside a wait for a dead disk Worker: this one lives, and has given its volume back.
+    name: "waits-although-all-is-saved",
+    file: pageFile("own-disk.ts"),
+    find: "    await this.whileIn(w, isOpen, limitMs)\n",
+    replace: "    await this.whileIn(w, () => true, limitMs)\n",
+    caughtBy: Rule.LEADS_WITH_VOLUME,
+  },
+  {
+    // Beside changes that are lost with a parked tab: that one has to say so.
+    name: "loses-changes-without-a-word",
+    file: pageFile("own-disk.ts"),
+    find: "return wasSaved && !hasUnsaved(store)\n",
+    replace: "return wasSaved || !hasUnsaved(store)\n",
+    caughtBy: Rule.SAVES_ALL,
+  },
+  {
     name: "listens-after-it-has-left",
     file: PRESENCE,
     find: "    for (const stop of this.stopListening) stop()\n",

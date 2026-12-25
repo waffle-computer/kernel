@@ -44,11 +44,15 @@ export class Tab {
   isKept = false
   /** The app's start was called and has not settled. */
   isStarting = false
+  /** It has said that something was not saved. */
+  hasReported = false
+  /** It left the workspace with a runtime, and without the volume. Then it has to say what it could not save. */
+  mustReport = false
   /** Asked to leave the workspace. */
   hasLeft = false
   /** That is still under way. */
   isLeaving = false
-  /** Its disk Worker was ended by the browser. */
+  /** The disk Worker of its last start was ended by the browser. */
   hasCrashed = false
   /** Clears of the site's data that its page has lived through. */
   clears = 0
@@ -60,6 +64,8 @@ export class Tab {
   hiding: Promise<void> = Promise.resolve()
   /** Its disk Worker is at work on a save. */
   isSaving = false
+  /** Its disk Worker has opened the workspace's file. */
+  hasFile = false
   /** So many of its changes are in the workspace's file. */
   savedChanges = 0
   /** When it was last seen again although its disk Worker still had the volume, in ms. See `Known.TWO_LEAD`. */
@@ -96,7 +102,7 @@ export class Tab {
   isCleared(hasHeard: boolean): void {
     this.clears++
     this.clearedOpening ||= this.isStarting && !this.words
-    if (!this.words) return
+    if (!this.hasFile) return
     this.runtimeClears++
     this.clearedUnheard ||= !hasHeard
   }

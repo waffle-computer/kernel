@@ -42,6 +42,8 @@ export function join(setup: PageSetup): void {
 export const leave = (): Promise<void> => presence!.leave()
 export const publish = (state: number): void => presence!.lease?.publish(state)
 export const seen = (): unknown => presence!.view?.state
+/** Its programs have not ended. */
+export const hasRuntime = (): boolean => words !== undefined
 /** A program of this page changes a file. */
 export const write = (): void => void (words && change(words))
 

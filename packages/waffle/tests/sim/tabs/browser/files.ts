@@ -7,6 +7,8 @@ export interface Reach {
   readonly client: OpfsClient
   /** Resolves in a later turn of the client. */
   answer(): Promise<void>
+  /** The client has the site's own file open now. */
+  opened(): void
   /** The client is about to write this to the site's own file. */
   writes(bytes: Uint8Array, before: Uint8Array): void
 }
@@ -39,6 +41,7 @@ class SiteDirectory implements Directory {
       createSyncAccessHandle: async () => {
         await this.reach.answer()
         const handle = (await entry.createSyncAccessHandle()) as unknown as DiskFile
+        this.reach.opened()
         return this.watched(handle, name)
       },
     }

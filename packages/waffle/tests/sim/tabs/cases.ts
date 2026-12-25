@@ -25,7 +25,7 @@ export const knownCases: Readonly<Record<Known, TabsInput>> = {
       step(Act.PUBLISH, 0, REST_MS),
       step(Act.WRITE, 0, 3),
       step(Act.HIDE, 0),
-      step(Act.OPEN, 0, 300, 1),
+      step(Act.OPEN, 0, 350, 1),
       step(Act.SHOW, 0, REST_MS),
     ],
   },
@@ -45,16 +45,22 @@ export const knownCases: Readonly<Record<Known, TabsInput>> = {
     tabs: [DESKTOP, DESKTOP],
     steps: [step(Act.PUBLISH, 1, 5), step(Act.CLEAR, 0, REST_MS)],
   },
-  // The first tab's page is busy when its disk Worker is ended. A third tab asks who leads, and the first one answers it later.
+  // The first tab's page is busy. A third tab asks who leads, and the first one answers it only after it has lost its disk Worker.
   [Known.FOLLOWS_THE_LAST]: {
     engine: Engine.WebKit,
     tabs: [DESKTOP, DESKTOP],
     steps: [
       step(Act.PUBLISH, 0, 3000),
       step(Act.STALL, 0, 100, 2),
-      step(Act.CRASH_DISK, 0, 100),
-      step(Act.OPEN, 0, 9000, 1),
+      step(Act.OPEN, 0, 600, 1),
+      step(Act.CRASH_DISK, 0, 9000),
     ],
+  },
+  // The first tab starts, is hidden, and loses its disk Worker.
+  [Known.WAITS_FOR_THE_DEAD]: {
+    engine: Engine.WebKit,
+    tabs: [PHONE, PHONE],
+    steps: [step(Act.PUBLISH, 1, 80), step(Act.HIDE, 0), step(Act.CRASH_DISK, 0, REST_MS)],
   },
   // The first tab has given its volume to the second one. It asks for it, and is hidden and stopped before it has it.
   [Known.STOPPED_IN_LINE]: phone(

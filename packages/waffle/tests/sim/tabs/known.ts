@@ -30,7 +30,8 @@ export const Known = {
   /**
    * The browser begins to clear the site's data before a starting runtime has looked at its database, and the files are gone
    * after it has opened its own one. So the page never hears of the clear. It goes on as the leader until a program changes a file,
-   * because only a save asks for it again. In Chromium another tab can lead beside it, with the site's new files.
+   * because only a save asks for it again. In Chromium another tab can lead beside it, with the site's new files. If the first one
+   * has opened its file only after the clear, that other tab can't open it, and never gets ready.
    */
   CLEARED_UNHEARD: "known.a-page-does-not-hear-of-a-clear",
   /**
@@ -39,5 +40,10 @@ export const Known = {
    * nothing of the new leader until that one says something again.
    */
   FOLLOWS_THE_LAST: "known.a-follower-takes-the-last-leader-for-the-next",
+  /**
+   * A phone's tab is hidden while its runtime starts, so that start is given up, and the browser ends its disk Worker in the same
+   * moment. The page still waits for that one's last save until the time for it is over. So long it says that it leads.
+   */
+  WAITS_FOR_THE_DEAD: "known.a-start-that-is-given-up-waits-for-a-dead-worker",
 } as const
 export type Known = (typeof Known)[keyof typeof Known]

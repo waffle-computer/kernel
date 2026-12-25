@@ -47,8 +47,8 @@ export interface TabsInput {
 }
 
 const MOST_TABS = 4
-const GLANCES_MS = [30, 300, 320] as const
-const STALLS_MS = [300, 1200, 7000] as const
+const GLANCES_MS = [30, 350, 350] as const
+const STALLS_MS = [300, 7000, 7000] as const
 const NAMES = ["a", "b", "c", "d"] as const
 
 const often = <T>(usual: T, other: T, weight: number): fc.Arbitrary<T> =>
@@ -63,12 +63,12 @@ const WEIGHTS: Readonly<Record<Act, number>> = {
   [Act.SHOW]: 8,
   [Act.BLINK]: 3,
   [Act.SWITCH]: 6,
-  [Act.GLANCE]: 4,
+  [Act.GLANCE]: 8,
   [Act.SUSPEND]: 6,
   [Act.KEEP]: 3,
-  [Act.STALL]: 2,
-  [Act.LEAVE]: 1,
-  [Act.CLEAR]: 1,
+  [Act.STALL]: 3,
+  [Act.LEAVE]: 2,
+  [Act.CLEAR]: 2,
   [Act.PUBLISH]: 3,
   [Act.WRITE]: 4,
 }
@@ -79,7 +79,7 @@ const step: fc.Arbitrary<Step> = fc.record({
   act,
   tab: fc.nat(MOST_TABS - 1),
   detail: fc.nat(5),
-  waitMs: fc.constantFrom(0, 0, 3, 30, 150, 600, 1500, 6000),
+  waitMs: fc.constantFrom(0, 0, 3, 30, 150, 600, 1500, 6000, 6000),
 })
 export const tabsInput: fc.Arbitrary<TabsInput> = fc.record({
   engine: fc.constantFrom(...Object.values(Engine)),
