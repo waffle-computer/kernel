@@ -137,7 +137,7 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   calls while another one waits.
 
 They all use the kernel's lock too, and its checks hold there as well. In the end the rules in
-`lab/isolation/rules.ts` look at all tables. `test:sim` goes through the lists that take a few seconds, and
+`lab/isolation/rules.ts` look at all tables. `test:sim` goes through the short lists, and
 `sim:long` through all of them.
 
 The commands above run these suites too, for example `bun run sim --suite lock-turns --seed 0x40`.

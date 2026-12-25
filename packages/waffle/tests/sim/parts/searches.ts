@@ -15,7 +15,7 @@ export const partSearches = {
 } satisfies Readonly<Record<string, Search>>
 type Name = keyof typeof partSearches
 
-/** Lists of a few seconds. Together with the seeds they come to all rare states. */
+/** Those that take at most ten seconds. Together with the seeds they come to all rare states. */
 export const SHORT_LISTS: readonly Name[] = [
   "every-turn-of-a-mask-change",
   "sent-while-it-is-held-back",
