@@ -26,6 +26,7 @@ import {
   commandProcessImports,
   commandSignalImports,
   ENOSYS,
+  memoryForProgram,
   stockRuntimeFs,
   stockRuntimeNet,
 } from "./program-wasi-command.ts"
@@ -277,6 +278,36 @@ int main(void) {
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
+})
+
+test("a packed program gets a memory with its own size and maximum, and others get none", async () => {
+  const [PAGES, MOST, PAGE] = [2, 40, 65_536]
+  const HEADER = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]
+  const name = (text: string): number[] => [text.length].concat(Array.from(Buffer.from(text)))
+  // One function, `_start`, that does nothing, and `memory` with a maximum.
+  const own = Uint8Array.from(
+    HEADER.concat(
+      [0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00],
+      [0x05, 0x04, 0x01, 0x01, PAGES, MOST],
+      [0x07, 0x13, 0x02].concat(name("_start"), 0x00, 0x00, name("memory"), 0x02, 0x00),
+      [0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b],
+    ),
+  )
+  // `(import "env" "memory" (memory 2 40 shared))`
+  const shared = Uint8Array.from(
+    HEADER.concat([0x02, 0x10, 0x01], name("env"), name("memory"), 0x02, 0x03, PAGES, MOST),
+  )
+  for (const bytes of [own, shared]) {
+    assert.ok(WebAssembly.validate(bytes))
+    assert.equal(memoryForProgram(bytes), undefined)
+  }
+  const [prepare, packing] = await Promise.all([loadWafflifyPreparation(), loadProgramPacking()])
+  const { bytes } = packing(prepare, { id: "small" }).prepare(own)
+  const memory = memoryForProgram(bytes)
+  assert.ok(memory)
+  assert.equal(memory.buffer.byteLength, PAGES * PAGE)
+  assert.equal(memory.grow(MOST - PAGES), PAGES)
+  assert.throws(() => memory.grow(1), RangeError)
 })
 
 // tools/fixtures/stock-locks.c built with gcc and run on Linux 7.2 prints these lines.
