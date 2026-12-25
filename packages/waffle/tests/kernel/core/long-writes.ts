@@ -672,6 +672,29 @@ const cases: Cases = {
       )
     }
   },
+  // The pages that it had taken go back, and were never among those that the volume counts.
+  "a Worker that is lost at any step leaves the pages of a volume in memory counted rightly"(f) {
+    const h = new Hand(false)
+    mountHere(f, h)
+    const team = new Team(f, h)
+    team.byOne(long(Way.POSITION, 30_000, 0, OLD))
+    loseAt(f, team, long(Way.PLACE, 20_000, 50_000), (steps) =>
+      Array.from({ length: steps }, (_, at) => at),
+    )
+  },
+  // The file ends within a page that the disk Worker is at. So the write takes a page from the list of those to take again, clears the
+  // rest of it, and puts it back there when its own pages take the place. An undo needs to know what followed it.
+  "a Worker that is lost at any step leaves each page once among those to take again"(f) {
+    const team = new Team(f, new Hand(true))
+    const disk = new Disk(f, team.h)
+    team.byOne(long(Way.POSITION, 5000, 0, OLD))
+    disk.take()
+    soil(team)
+    team.seek(5100)
+    loseAt(f, team, long(Way.POSITION, 20_000), (steps) =>
+      Array.from({ length: steps }, (_, at) => at),
+    )
+  },
   // Up to here, the list of what an undo puts back has to have room for all of it.
   "the longest step can be taken back everywhere, with all of its pages"(f) {
     const PAGES = 16_384
@@ -834,6 +857,8 @@ const cases: Cases = {
 /** Only the build for tests can be stopped at each store, or let others come before it takes the lock. */
 const NEEDS_CHECKS: ReadonlySet<string> = new Set([
   "a Worker that is lost at any step has put in all of its bytes, or none",
+  "a Worker that is lost at any step leaves the pages of a volume in memory counted rightly",
+  "a Worker that is lost at any step leaves each page once among those to take again",
   "the longest step can be taken back everywhere, with all of its pages",
   "two Workers that take pages at the same moment leave as many as one",
   "whoever reads the file during a write gets all of it or nothing",
