@@ -85,7 +85,7 @@ async function meet({ port }: RuntimeLocalListener, program: Program): Promise<M
   const met = Promise.withResolvers<readonly [Client, PeerCredentials]>()
   // It may be in another Worker, so its end of the channel is moved.
   const moved = structuredClone(port, { transfer: [port] })
-  const service = new Service(moved, (...given) => met.resolve(given))
+  const service = new Service(moved, (client, who) => met.resolve([client, who]))
   const stream = program.connected(PATH)
   const [client, who] = await met.promise
   return { service, stream, client, who }

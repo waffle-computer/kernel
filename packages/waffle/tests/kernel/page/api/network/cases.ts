@@ -194,15 +194,15 @@ export const networkCases: readonly PageCase[] = [
       const processes: number[] = []
       const seen: Promise<unknown>[] = []
       const everyone = Promise.withResolvers<void>()
-      new Service(listener.port, (client, { pid }, image = "none") => {
+      new Service(listener.port, (client, { pid }, image) => {
         if (!processes.includes(pid)) processes.push(pid)
         const letter = "ABC"[processes.indexOf(pid)]
-        seen.push(client.text().then((text) => [letter, image, text]))
+        seen.push(client.text().then((text) => [letter, image ?? "none", text]))
         if (seen.length === CONNECTIONS_OF_IMAGES) everyone.resolve()
       })
       try {
         const { exit } = await place.runtime.run(IMAGES, [PATH], { env: ENV })
-        if (exit.kind !== EXITED.kind || exit.code !== 0) return exit
+        if (exit?.kind !== EXITED.kind || exit.code !== 0) return exit
         // The last program may end before the service has met it.
         await everyone.promise
         return await Promise.all(seen)
