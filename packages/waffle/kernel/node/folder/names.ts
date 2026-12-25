@@ -8,15 +8,27 @@ import { May } from "./rights.ts"
 import { describe, type Place } from "./stat.ts"
 
 export function addNames(calls: CombinedCalls, paths: Paths, { computer }: OpenFiles): void {
+  /** The kernel's `access` asks `stat`, and then has to hear that a path leads here. */
+  let isAccess = false
   const stat = calls.stat.bind(calls)
-  calls.stat = (p, dirfd, path, follow, out) =>
-    paths.through(p.home, path, (next) => stat(p, dirfd, next, follow, out), {
+  calls.stat = (p, dirfd, path, follow, out) => {
+    if (isAccess) return stat(p, dirfd, path, follow, out)
+    return paths.through(p.home, path, (next) => stat(p, dirfd, next, follow, out), {
       follow,
       found: (found) => describe(found.end.seen, placeOf(calls, found), out),
     })
+  }
   const access = calls.access.bind(calls)
+  function accessInTables(...asked: Parameters<typeof access>): number {
+    isAccess = true
+    try {
+      return access(...asked)
+    } finally {
+      isAccess = false
+    }
+  }
   calls.access = (p, dirfd, path, mode, follow) =>
-    paths.through(p.home, path, (next) => access(p, dirfd, next, mode, follow), {
+    paths.through(p.home, path, (next) => accessInTables(p, dirfd, next, mode, follow), {
       follow,
       found: (found) => mayUse(computer, found, mode) || refusedByMount(found, mode),
     })

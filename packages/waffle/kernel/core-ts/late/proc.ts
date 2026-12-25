@@ -314,7 +314,8 @@ export class Proc implements ComputedFiles {
     if (entry === Entry.EXE) return this.exeOf(slot)
     const ino = this.behind(slot, entry - Entry.FD)
     if (ino !== OPEN_FILE) {
-      const name = ino < 0 ? ino : this.files.pathOfOpen(ino, this.kernel.fileWord(this.opened.file, F.Target))
+      const isElsewhere = ino < 0 || this.files.paths.isOutside(ino)
+      const name = isElsewhere ? this.nameOf(ino) : this.files.pathOfOpen(ino, this.kernel.fileWord(this.opened.file, F.Target))
       return name === ENOENT ? NAMELESS : name
     }
     const { kernel, opened } = this
