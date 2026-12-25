@@ -218,5 +218,3 @@ export const faults = [
     "    return turns !== this.turns && (turns & PAGE_WAITS) === 0\n",
   ),
 ]
-/** No seed comes to this one often enough. The list of all orders does, see `orders.ts`. */
-export const ONLY_IN_ORDERS = "mark-taken-back-counts-as-a-turn"

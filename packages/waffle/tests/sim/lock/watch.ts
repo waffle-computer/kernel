@@ -24,7 +24,7 @@ export enum For {
 export const MICROSECONDS = 1000
 /** An endless sleep has no number that fits. */
 const ENDLESS = 2 ** 31 - 1
-const LOCK = AT.base + Head.LOCK
+export const LOCK = AT.base + Head.LOCK
 const TURNS = AT.base + Head.TURNS
 const MARKS = AT.base + Head.RETIRED
 const END_OF_MARKS = AT.base + Head.DISK_HOLD
@@ -37,14 +37,18 @@ export function wordOf(address: number): For | undefined {
   return address === TURNS ? For.TURN : undefined
 }
 
+const isMark = (address: number): boolean => address >= MARKS && address < END_OF_MARKS
+/** Whether what happens to the lock can depend on this word. */
+export const isAboutLock = (address: number): boolean =>
+  wordOf(address) !== undefined || isMark(address)
+
 export class LockWatch implements Watch {
   constructor(private readonly watching: Watching) {}
   changed(address: number, old: number, now: number): void {
     const { watching } = this
     if (address === LOCK) watching.note(Seen.LOCK, old, now)
     if (address === TURNS) watching.note(Seen.TURNS, old, now)
-    const isMark = address >= MARKS && address < END_OF_MARKS
-    if (isMark && ((old ^ now) & IS_RETIRED) !== 0)
+    if (isMark(address) && ((old ^ now) & IS_RETIRED) !== 0)
       watching.note(Seen.MARK, address - MARKS, now & IS_RETIRED)
   }
   sleeps(address: number, limitMs: number): void {

@@ -54,18 +54,14 @@ function change(kernel: Kernel, { note, atRisk }: Context<LivesPlan>): void {
   kernel.commit()
 }
 async function work(context: Context<LivesPlan>): Promise<void> {
-  const { me, plan, note, receive, atRisk, doom, memories } = context
+  const { me, plan, note, receive, atRisk, memories } = context
   const { number, birth } = await new Promise<Letter>((resolve) =>
     receive((_, data) => resolve(data as Letter)),
   )
   const life = plan.lives[number - 1]![me - actorOf(plan, number, 0)]!
   addFeatures()
   const kernel = new Kernel(memories[0]!, AT, number)
-  kernel.mutex.chaos = () => {
-    // With the lock in hand it only comes here to give it back, because it was told to stop.
-    if (life.keepsLock && kernel.mutex.held()) doom(me, 0)
-    atRisk()
-  }
+  kernel.mutex.chaos = atRisk
   if (!kernel.isAllowed(birth)) return note(N.REFUSED)
   kernel.begin()
   try {
@@ -130,12 +126,16 @@ class Page {
       if (life.end !== End.NEVER) await this.end(number, actor, life)
     }
   }
+  private terminate(actor: number): void {
+    this.context.terminate(actor)
+    this.context.note(N.TERMINATED, actor)
+  }
   /** As `System.kill` does it. */
   private async end(number: number, actor: number, life: Life): Promise<void> {
-    const { note, terminate, gone, isGone, doom } = this.context
+    const { note, gone, isGone, doom } = this.context
     const { kernel, undertaker } = this
     const target = {
-      worker: { terminate: () => terminate(actor) } as unknown as Worker,
+      worker: { terminate: () => this.terminate(actor) } as unknown as Worker,
       number,
       gone: gone(actor),
     }
@@ -146,7 +146,7 @@ class Page {
     note(N.ENDS, actor, number)
     // Whoever finds it gone from here on knows that it changes nothing any more.
     kernel.allow(number, NO_BIRTH)
-    if (life.end !== End.MARKED && !isGone(actor)) terminate(actor)
+    if (life.end !== End.MARKED && !isGone(actor)) this.terminate(actor)
     const { undone } = await (life.end === End.MARKED
       ? undertaker.condemn(target)
       : undertaker.find(target))

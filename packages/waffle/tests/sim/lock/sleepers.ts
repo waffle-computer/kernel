@@ -21,12 +21,14 @@ export class Sleepers {
   private readonly dropping = new Map<number, number>()
   /** The same for one that has counted a turn. */
   private readonly counting = new Map<number, number>()
+  /** Who does nothing more: it is gone, or was told to stop. */
+  private readonly out = new Set<number>()
   private turns = 0
 
   add(note: Note): void {
     const { actor, kind, a, b, at } = note
     // All others are what happened to an actor, and nothing that it did.
-    if (kind === Happened.DIED) return this.wake((one) => one.actor === actor)
+    if (kind === Happened.DIED) return this.die(actor)
     if (kind < 0) return
     if (kind === Seen.WAKES) {
       this.dropping.delete(actor)
@@ -39,6 +41,10 @@ export class Sleepers {
     if (kind !== Seen.TURNS) return
     this.turns = b
     if ((a ^ b) >= ONE_TURN) this.counting.set(actor, at)
+  }
+  private die(actor: number): void {
+    this.out.add(actor)
+    this.wake((one) => one.actor === actor)
   }
   /** Nobody has woken this one, and it does something again. */
   hasSleptLong({ actor, kind }: Note): boolean {
@@ -72,6 +78,7 @@ export class Sleepers {
   leaves(actor: number): void {
     const since = this.woken.get(actor)
     this.hasGoneOn(actor)
+    this.out.add(actor)
     if (since !== undefined) this.woken.set(actor, since)
   }
   /**
@@ -98,15 +105,24 @@ export class Sleepers {
   isHeldUp({ since }: Sleeper): boolean {
     return isLater(this.woken, since) || isLater(this.dropping, since)
   }
-  /** For a `Happened.MISSED`: what the sleeper was not told, although nobody was left who could still do it. */
+  /**
+   * For a `Happened.MISSED`: what the sleeper was not told. Everybody who can still do something has done it by then, so only one
+   * that is out may have left it undone.
+   */
   missed({ actor, b: address }: Note): For | undefined {
     const word = wordOf(address)
     const sleeper = this.asleep.find((one) => one.actor === actor && one.word === word)
     if (!sleeper) return undefined
-    if (word === For.LOCK) return this.isHeldUp(sleeper) ? undefined : word
+    if (word === For.LOCK)
+      return this.isLeftBy(this.woken, sleeper) || this.isLeftBy(this.dropping, sleeper)
+        ? undefined
+        : word
     // The mark of the page alone is no turn.
     const hasTurn = (sleeper.turns ^ this.turns) >= ONE_TURN
-    return hasTurn && !isLater(this.counting, sleeper.since) ? word : undefined
+    return hasTurn && !this.isLeftBy(this.counting, sleeper) ? word : undefined
+  }
+  private isLeftBy(times: ReadonlyMap<number, number>, { since }: Sleeper): boolean {
+    return Array.from(times).some(([actor, at]) => at >= since && this.out.has(actor))
   }
 }
 const isLater = (times: ReadonlyMap<number, number>, since: number): boolean =>

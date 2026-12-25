@@ -3,7 +3,8 @@
  * each access of theirs that others can notice, and after that somebody else goes on at each such access of anybody.
  */
 import { Head } from "../../../kernel/core.ts"
-import { type Case, Op, Policy, type RunReport, type Switch, ThreadRunner } from "../../engine.ts"
+import { type Case, Op, Policy, type Switch, type ThreadRunner } from "../../engine.ts"
+import { Scripted, type Search, searchOf } from "../scripted.ts"
 import { AT } from "../tables.ts"
 import { For, Seen } from "../watch.ts"
 import { Call, pageOf, type TurnsPlan } from "./plan.ts"
@@ -17,7 +18,7 @@ type Fate = (typeof Fate)[keyof typeof Fate] | number
 /** Shorter than a writer waits, longer than that, and longer than a sleeper sleeps before it looks again. */
 const HELD_MS = [0.5, 5, 60] as const
 const EVERY_FATE: readonly Fate[] = [Fate.ENDS, Fate.TOLD, ...HELD_MS]
-interface Search {
+interface Asked {
   readonly plan: TurnsPlan
   readonly who: number
   readonly fates: readonly Fate[]
@@ -39,7 +40,7 @@ const planWith = (writers: number, waiters: number, more: Partial<TurnsPlan> = {
   ...more,
 })
 /** The page is the last actor, after a writer and a waiter. */
-const asks = (...calls: TurnsPlan["calls"]): Omit<Search, "reaches"> => ({
+const asks = (...calls: TurnsPlan["calls"]): Omit<Asked, "reaches"> => ({
   plan: planWith(1, 1, { steps: 4, calls }),
   who: 2,
   fates: HELD_MS,
@@ -47,7 +48,7 @@ const asks = (...calls: TurnsPlan["calls"]): Omit<Search, "reaches"> => ({
 })
 const SOON = { what: Call.CHANGE, limitMs: 0.02 } as const
 const GAVE_UP = [Moment.GAVE_UP_BESIDE, Moment.GAVE_UP_MEANWHILE] as const
-export const searches = {
+const asked = {
   woken: {
     plan: planWith(1, 2),
     who: 1,
@@ -82,8 +83,7 @@ export const searches = {
     reaches: [],
   },
   "page-looks": { ...asks({ what: Call.LOOKS }, SOON), reaches: GAVE_UP },
-} as const satisfies Record<string, Search>
-export type SearchName = keyof typeof searches
+} as const satisfies Record<string, Asked>
 
 /** Before this access somebody else can go on, or its actor can end. */
 interface Point {
@@ -107,44 +107,25 @@ const withSwitch = (one: Turns, another: Switch): Turns => ({
 })
 
 /** The cases of one search. Each depends on what the ones before it have done. */
-class Orders {
+class Orders extends Scripted<TurnsPlan> {
   private readonly page: number
   private readonly actors: readonly number[]
   private start: readonly Switch[] = []
   /** Until then nothing is tried. */
   private begins = 0
   constructor(
-    private readonly runner: ThreadRunner<TurnsPlan>,
-    private readonly search: Search,
+    runner: ThreadRunner<TurnsPlan>,
+    private readonly search: Asked,
   ) {
+    super(runner, lockTurns, search.plan, WRITER)
     this.page = pageOf(search.plan)
     this.actors = Array.from({ length: this.page + 1 }, (_, actor) => actor)
   }
-  private caseWith(
-    switches: readonly Switch[],
-    { plan = this.search.plan, ...more }: Partial<Turns> = {},
-  ): Turns {
-    return {
-      seed: 1,
-      plan,
-      actors: this.actors.length,
-      globals: lockTurns.globals!.valuesFor(plan),
-      schedule: { policy: Policy.SCRIPT, first: WRITER, switches },
-      deaths: [],
-      pauses: [],
-      limit: lockTurns.limit,
-      ...more,
-    }
-  }
-  private run(one: Turns): void {
-    this.runner.lab.run(one, true)
-  }
-
   /** The accesses of the last run that others can notice, or that can notice others, without those of a loop that sees nothing new. */
   private points(): readonly Point[] {
     const points: Point[] = []
     const last = new Map<number, string>()
-    for (const { actor, op, memory, address, value, step, own } of this.runner.lab.accesses()) {
+    for (const { actor, op, memory, address, value, step, own } of this.accesses()) {
       const word = address - AT.base
       const isSeen = memory === PAIR || isMark(word) || (SHARED.has(word) && !PLAIN.has(op))
       if (!isSeen) continue
@@ -160,7 +141,7 @@ class Orders {
   }
   /** The step of its own at which an actor first does this to the lock, or to another word. */
   private firstAt(whom: number, what: Op, word: Head = Head.LOCK): number {
-    for (const { actor, op, address, own } of this.runner.lab.accesses())
+    for (const { actor, op, address, own } of this.accesses())
       if (actor === whom && op === (what as number) && address === AT.base + word) return own
     throw new Error(`${Op[what]}: actor ${whom} never does it`)
   }
@@ -175,7 +156,7 @@ class Orders {
       ;[last, at] = [next, this.firstAt(next, Op.WAIT) + 1]
     }
     if (last !== WRITER) this.start = this.start.concat([[last, at, WRITER]])
-    const { notes } = this.runner.lab.run(this.caseWith(this.start), true)
+    const { notes } = this.run(this.caseWith(this.start))
     const slept = new Map<number, number>()
     for (const { kind, actor, a, step } of notes)
       if (kind === (Seen.SLEEPS as number) && a === (For.LOCK as number) && !slept.has(actor))
@@ -228,7 +209,7 @@ class Orders {
     for (const { own } of this.pointsOf(this.page).filter((point) => point.own > marks)) {
       const away = [this.page, own, Math.max(...HELD_MS)] as const
       this.run(this.caseWith(asked, { pauses: [away] }))
-      const looks = Array.from(this.runner.lab.accesses()).filter(
+      const looks = Array.from(this.accesses()).filter(
         ({ actor, op, address }) =>
           actor === who && op === (Op.LOAD as number) && address === AT.base + Head.TURNS,
       )
@@ -259,42 +240,14 @@ class Orders {
   }
 }
 
-export interface OrdersReport {
-  readonly runs: number
-  /** False when the time was over before the end of the list. */
-  readonly isWhole: boolean
-  /** The first run that went wrong ends the search. */
-  readonly failure: RunReport | undefined
-  /** What no run has come to although the search is made for it. Only the whole list can say that. */
-  readonly missing: readonly string[]
+/** Another seed for each, for what they leave open. */
+function* numbered(cases: Iterable<Turns>): Generator<Turns> {
+  let seed = 0
+  for (const one of cases) yield { ...one, seed: ++seed }
 }
-/** Every order of one search, or as many as there is time for. */
-export async function tryOrders(
-  name: SearchName,
-  { mutant, seconds = Infinity }: OrdersOptions = {},
-): Promise<OrdersReport> {
-  const runner = await ThreadRunner.open(lockTurns, mutant)
-  try {
-    return tryAll(runner, searches[name], performance.now() + seconds * 1000)
-  } finally {
-    runner.close()
-  }
-}
-function tryAll(runner: ThreadRunner<TurnsPlan>, search: Search, until: number): OrdersReport {
-  const reached = new Set<string>()
-  const missing = () => search.reaches.filter((state) => !reached.has(state))
-  let runs = 0
-  for (const one of new Orders(runner, search).all()) {
-    if (performance.now() >= until)
-      return { runs, isWhole: false, failure: undefined, missing: missing() }
-    const seed = ++runs
-    const report = runner.runCase(BigInt(seed), { ...one, seed })
-    for (const state of Object.keys(report.coverage.sometimes)) reached.add(state)
-    if (report.violation) return { runs, isWhole: false, failure: report, missing: missing() }
-  }
-  return { runs, isWhole: true, failure: undefined, missing: missing() }
-}
-export interface OrdersOptions {
-  readonly mutant?: string | undefined
-  readonly seconds?: number
-}
+export const turnSearches: Readonly<Record<string, Search>> = Object.fromEntries(
+  Object.entries<Asked>(asked).map(([name, one]) => [
+    name,
+    searchOf(lockTurns, one.reaches, (runner) => numbered(new Orders(runner, one).all())),
+  ]),
+)

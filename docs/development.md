@@ -105,8 +105,11 @@ The suites in `packages/waffle/tests/sim/lock/` have the kernel's lock:
 - `lock-lives` gives the same few process numbers to one Worker after the other. They end at any step, and
   the page undoes what they leave half done.
 
-`lock/turns/orders.ts` draws nothing. It goes through a list of orders in which somebody ends or stands
-still at each step while a long write goes on. `sim:long` runs all of it.
+Some mistakes need several threads at one certain step each, and hardly any seed brings that about. For
+those, `orders.ts` beside each suite writes the orders down. In `lock/turns/` somebody ends or stands still
+at each step of a long write. In `lock/lives/` a Worker wins the lock once more after it was told to stop,
+while another one waits. `sim:long` goes through all of these lists, and `test:sim` only until each has found
+its planted faults.
 
 The commands above run these suites too, for example `bun run sim --suite lock-turns --seed 0x40`.
 
@@ -127,7 +130,7 @@ engines and processors that move plain reads and writes, and nothing about bugs 
 
 `bun run sim:long` is for a new version of the volume, of its lock or of the kernel's lock. It runs many
 more seeds of every suite, every order of the kernel's lock, every pair of torn root records, and every fixed
-case of the disk again with one more crash or failure at each of its first 100 steps. That is about @HOURS@
+case of the disk again with one more crash or failure at each of its first 100 steps. That is about six
 hours of work for one process. It stops at the first failure and prints the seed or the case, and the command
 that repeats it.
 
@@ -139,8 +142,8 @@ them, and `--seconds 60` shows each for a minute.
 
 Every suite lists faults that it has to find, as a piece of the code and what replaces it. When a
 change touches such a line, the suite says that it cannot find the text. Write the new line into the
-list in the same commit. `test:sim` plants all of them but a few that show in too few seeds. Those are
-planted by `sim:long`: the ones that `disk/long.ts` and `lock/long.ts` name.
+list in the same commit. `test:sim` plants all of them but two of the disk that show in too few seeds.
+`sim:long` plants those, see `disk/long.ts`.
 
 ## Run the browser suites
 
