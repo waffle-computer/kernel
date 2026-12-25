@@ -4,13 +4,13 @@ import { highOf, lowOf, putNs, TIME_NOW } from "../time.ts"
 import type { ComputedFiles } from "./computed.ts"
 import {
   BUCKET_NAMES, COLD_MAP, COMPUTED, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, END, FIRST_VOLUME, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout,
-  fileAt, FIRST_COOKIE, HAS_SOURCE, LAST_COOKIE, LAST_FILE, LONG_COPY, LONGEST_PATH, MapPage, MEMORY_SHARE, ModeFlag, MOST_LINK_TEXT, MountField, OVERFLOW_WORDS,
+  fileAt, FIRST_COOKIE, HAS_SOURCE, LAST_COOKIE, LAST_FILE, LONG_COPY, LONGEST_PATH, MapPage, MEMORY_SHARE, ModeFlag, MOST_LINK_TEXT, MountField, NAME_LENGTH, OVERFLOW_WORDS,
   OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, ROOM_TRIES, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
 } from "./layout.ts"
 import { isInDoubt, isSaved, type Room, roomOf } from "./disk-state.ts"
 import { SharedLock, type UnderLock } from "./lock.ts"
 import { Last, type Lookup, makeLookup, May, NAMELESS, TEXT_LIMIT, Who } from "./lookup.ts"
-import { mountRow } from "./mounts.ts"
+import { type MemoryCount, mostInMemory, mountRow } from "./mounts.ts"
 import { sleep } from "./sleep.ts"
 import { settle, undoAll } from "./undo.ts"
 
@@ -75,6 +75,10 @@ function firstOfMap(index: number): number {
   const rest = index - DIRECT_PAGES
   return rest < 0 ? 0 : DIRECT_PAGES + rest - (rest % PAGE_WORDS)
 }
+/** Slots of the names' table that so many bytes of text need, when they stand in no name's own slot. */
+const slotsForText = (bytes: number): number => Math.ceil(bytes / (OVERFLOW_WORDS * 4))
+/** The same for a name, with its own slot. */
+const slotsForName = (bytes: number): number => 1 + (bytes > INLINE_NAME_WORDS * 4 ? slotsForText(bytes) : 0)
 /** Whether anybody is told that it is opened and closed. */
 const isNoted = (flags: number): boolean => (flags & (OpenFlag.PATH | OpenFlag.QUIET)) === 0
 /** What it is called on Linux when times are set, depending on which of them. */
@@ -636,10 +640,12 @@ export class SharedStore implements Store {
 
   /** The time must have been taken. Protected, for whoever mounts volumes. */
   protected newInode(type: number, mode: number, volume: number): number {
+    if (!this.mayHave(volume, Head.MEMORY_INODES, 1)) return 0
     const file = this.nextFile(volume)
     if (file === 0) return 0
     const ino = this.take(Head.INODE_FREE, Head.INODE_HIGH, this.at.inode, I.WORDS, this.at.inodes, I.DIRTY)
     if (ino === 0) return 0
+    this.countInMemory(volume, Head.MEMORY_INODES, 1)
     const r = this.inode(ino)
     this.openInode(r)
     this.set(r + I.MODE, (type << 16) | mode)
@@ -721,6 +727,19 @@ export class SharedStore implements Store {
   }
   /** What a change needed, a volume in memory did not have. No disk can help. */
   private isVolumeFull = false
+  /**
+   * Whether files in memory may have so many more inodes or slots. What the same change gives back after that is `leaving`. They
+   * have no limit where nothing is saved: then all files are in memory, and none can take the room of others that could leave.
+   */
+  private mayHave(volume: number, count: MemoryCount, more: number, leaving = 0): boolean {
+    if (volume === FIRST_VOLUME || !this.durable) return true
+    if (this.w[count]! + more - leaving <= mostInMemory(this.at, count)) return true
+    this.isVolumeFull = true
+    return false
+  }
+  private countInMemory(volume: number, count: MemoryCount, change: number): void {
+    if (volume !== FIRST_VOLUME) this.set(count, this.w[count]! + change)
+  }
   private isFull(volume: number, isMap: boolean): boolean {
     const { w, at } = this
     this.isVolumeFull =
@@ -1030,10 +1049,16 @@ export class SharedStore implements Store {
     this.dirtyInode(ino)
   }
 
-  /** Give the name that was looked up last to `ino`, in `parent`. The names are open. 0 when there is no room. */
-  private attach(parent: number, ino: number): number {
+  /**
+   * Give the name that was looked up last to `ino`, in `parent`. The names are open. 0 when there is no room. So many slots of
+   * other names in this volume are `leaving` in the same change.
+   */
+  private attach(parent: number, ino: number, leaving = 0): number {
     if (this.isCrowded(parent)) return 0
     const w = this.w
+    const volume = this.volumeOf(parent)
+    const slots = slotsForName(this.paths.who[Who.NAME_LENGTH]!)
+    if (!this.mayHave(volume, Head.MEMORY_SLOTS, slots, leaving)) return 0
     const p = this.inode(parent)
     if (w[p + I.COOKIE]! > LAST_COOKIE) return 0
     const d = this.take(Head.DENTRY_FREE, Head.DENTRY_HIGH, this.at.dentry, D.WORDS, this.at.dentries, D.NEXT)
@@ -1043,6 +1068,7 @@ export class SharedStore implements Store {
     this.set(r + D.PARENT, parent)
     this.set(r + D.NEXT, 0)
     if (!this.putName(r)) return 0
+    this.countInMemory(volume, Head.MEMORY_SLOTS, slots)
     const { who } = this.paths
     const bucket = this.paths.bucketOf(parent, who[Who.NAME_HASH]!)
     const last = w[p + I.LAST]!
@@ -1097,6 +1123,15 @@ export class SharedStore implements Store {
     return true
   }
 
+  /** For what a file itself says: where a link leads, or which contents it has. The file is `ino`, and `link` its word for the first slot. */
+  private putText(ino: number, link: number, words: Int32Array): boolean {
+    const volume = this.volumeOf(ino)
+    const slots = slotsForText(words.length * 4)
+    if (!this.mayHave(volume, Head.MEMORY_SLOTS, slots) || !this.putSlots(link, words, words.length)) return false
+    this.countInMemory(volume, Head.MEMORY_SLOTS, slots)
+    return true
+  }
+
   private dirtyDentry(d: number): void {
     const r = this.at.dentry + d * D.WORDS
     if (!this.isKept(this.w[r + D.PARENT]!)) return
@@ -1129,19 +1164,27 @@ export class SharedStore implements Store {
     this.dirtyDentry(d)
   }
 
-  freeDentry(d: number): void {
+  private freeDentry(d: number): void {
     const w = this.w
     const r = this.at.dentry + d * D.WORDS
-    const length = w[r + D.LENGTH]! & 0xffff
-    if (length > INLINE_NAME_WORDS * 4) this.releaseSlots(w[r + D.NAME]!)
+    const volume = this.volumeOf(w[r + D.PARENT]!)
+    if (this.lengthOf(d) > INLINE_NAME_WORDS * 4) this.releaseSlots(w[r + D.NAME]!, volume)
     this.releaseSlot(d)
+    this.countInMemory(volume, Head.MEMORY_SLOTS, -1)
   }
-  private releaseSlots(first: number): void {
-    for (let slot = first; slot !== 0; ) {
+  /** How many bytes the name in this slot has. */
+  private lengthOf(d: number): number {
+    return this.w[this.at.dentry + d * D.WORDS + D.LENGTH]! & NAME_LENGTH
+  }
+  /** Those that `putSlots` has filled for something in this volume. */
+  private releaseSlots(first: number, volume: number): void {
+    let count = 0
+    for (let slot = first; slot !== 0; count++) {
       const next = this.w[this.at.dentry + slot * D.WORDS + O.NEXT]!
       this.releaseSlot(slot)
       slot = next
     }
+    this.countInMemory(volume, Head.MEMORY_SLOTS, -count)
   }
 
   private releaseSlot(d: number): void {
@@ -1243,7 +1286,7 @@ export class SharedStore implements Store {
   private dropFirst(ino: number): void {
     const r = this.inode(ino)
     if (this.w[r + I.MODE]! >>> 16 === FileType.LINK) {
-      this.releaseSlots(this.w[r + I.DIRECT]!)
+      this.releaseSlots(this.w[r + I.DIRECT]!, this.volumeOf(ino))
       this.set(r + I.DIRECT, 0)
       return this.forget(ino)
     }
@@ -1259,11 +1302,7 @@ export class SharedStore implements Store {
     this.set(Head.DYING, this.w[r + I.NEXT_DYING]!)
     this.set(r + I.NEXT_DYING, 0)
     if (this.isKept(ino)) return this.dirtyInode(ino)
-    this.releaseInode(ino)
-  }
-
-  releaseInode(ino: number): void {
-    const r = this.inode(ino)
+    this.countInMemory(this.volumeOf(ino), Head.MEMORY_INODES, -1)
     this.set(r + I.DIRTY, this.w[Head.INODE_FREE]!)
     this.set(Head.INODE_FREE, ino)
   }
@@ -1875,7 +1914,8 @@ export class SharedStore implements Store {
     this.openNames()
     this.openMoved()
     // First, because it must not get the slot of a name that goes: see `take`.
-    const renamed = this.attach(target, ino)
+    const leaving = slotsForName(this.lengthOf(d)) + (over === 0 ? 0 : slotsForName(this.lengthOf(over)))
+    const renamed = this.attach(target, ino, leaving)
     if (renamed === 0) return this.abort(-Errno.NOSPC)
     // No other move has this number before four thousand million others.
     const pair = w[Head.MOVED]!
@@ -1953,7 +1993,7 @@ export class SharedStore implements Store {
     const r = this.inode(ino)
     // The number of the first slot goes over it. In an inode that is free again it would be a page of the next file.
     this.set(r + I.DIRECT, 0)
-    if (!this.putSlots(r + I.DIRECT, new Int32Array(text.buffer), text.length / 4)) return this.abort(-Errno.NOSPC)
+    if (!this.putText(ino, r + I.DIRECT, new Int32Array(text.buffer))) return this.abort(-Errno.NOSPC)
     this.setFloat(r + I.SIZE, target.length)
     return this.end()
   }
@@ -1993,7 +2033,7 @@ export class SharedStore implements Store {
     if (slot === 0) {
       // `putSlots` notes this only for what is new.
       this.set(link, 0)
-      return this.putSlots(link, hash, SOURCE_WORDS)
+      return this.putText(ino, link, hash)
     }
     const to = this.sourceIn(slot)
     for (let i = 0; i < SOURCE_WORDS; i++) this.set(to + i, hash[i]!)
@@ -2003,7 +2043,7 @@ export class SharedStore implements Store {
   protected dropSource(ino: number): void {
     const link = this.inode(ino) + I.AUX
     if (this.w[link] === 0) return
-    this.releaseSlots(this.w[link]!)
+    this.releaseSlots(this.w[link]!, this.volumeOf(ino))
     this.set(link, 0)
   }
   /** Inside a change: whether this is a file whose contents are not here, but are these. */

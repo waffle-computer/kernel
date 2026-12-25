@@ -118,13 +118,20 @@ export {
   LoadState,
   LossState,
   MEMORY_PLACES,
+  MEMORY_SHARE,
   MountField,
+  MountState,
   NO_CUT,
   PAGE,
   PAGE_WORDS,
   ROOM_TRIES,
 } from "./core-ts/files/src/shared/layout.ts"
-export { type Settled, SharedLock, type UnderLock } from "./core-ts/files/src/shared/lock.ts"
+export {
+  LockTaken,
+  type Settled,
+  SharedLock,
+  type UnderLock,
+} from "./core-ts/files/src/shared/lock.ts"
 export { MemoryPages } from "./core-ts/files/src/shared/memory-pages.ts"
 export { MemoryPlaces } from "./core-ts/files/src/shared/memory-places.ts"
 export { mountRow, volumesOf } from "./core-ts/files/src/shared/mounts.ts"
@@ -171,6 +178,7 @@ export {
   App,
   INOTIFY_BASE,
   Inotify,
+  MAX_SOCKETS,
   NETWORK_BASE,
   Network,
   Socket,
@@ -180,6 +188,7 @@ export {
   NetErrno,
   Option,
   Shut,
+  SocketState,
   SocketType,
   type Sockets,
   newAddress,

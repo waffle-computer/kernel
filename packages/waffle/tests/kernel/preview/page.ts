@@ -1,14 +1,8 @@
 /** The page that owns the runtime, and shows a page of a server in it beside its own. */
 import { createRuntime } from "../../../kernel/page/api/start.ts"
-import { startMachine } from "../../../kernel/page/own/machine.ts"
-import { ownersOf } from "../../../kernel/preview/owner.ts"
-import { routeTo } from "../../../kernel/preview/route.ts"
-import { addedTo } from "../../../kernel/core-install.ts"
-import { Outside } from "../../../kernel/sockets/outside.ts"
 import { PreviewRouter } from "../../../preview/preview.ts"
 import type { PreviewHostExchange } from "../../../preview/preview-host.ts"
 import type { Runtime } from "../../../runtime.ts"
-import type { Kernel } from "../core.ts"
 import { serverOf } from "./product.ts"
 import { type FromHost, packed, unpacked } from "./wire.ts"
 
@@ -24,18 +18,12 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 const decoder = new TextDecoder()
 
 class Product {
-  private kernel: Kernel | undefined
-  private outside: Outside | undefined
   private link: WebSocket | undefined
   private origin = ""
   private printed = ""
   private readonly abort = new AbortController()
   private readonly router = new PreviewRouter({ originForPort: () => this.origin })
-  private readonly runtime: Runtime = createRuntime({}, async (...given) => {
-    const machine = await startMachine(...given)
-    this.kernel = machine.kernel
-    return machine
-  })
+  private readonly runtime: Runtime = createRuntime()
   private command: ReturnType<Runtime["spawn"]> | undefined
 
   /** The shell prints its own number, and the server the one that it has. */
@@ -57,13 +45,10 @@ class Product {
   /** Shows what listens on this port. The host is connected at `address`, and gives it `origin`. */
   async show(port: number, address: string, origin: string): Promise<void> {
     this.origin = origin
-    const kernel = this.kernel!
-    this.outside ??= await Outside.start(kernel)
-    const listener = addedTo(kernel)
-      .sockets.listeners()
-      .find((one) => one.port === port)
+    const network = await this.runtime.network()
+    const listener = network.getListenerSnapshot().find(({ route }) => route.port === port)
     if (!listener) throw new Error(`no server listens on ${port}`)
-    this.router.register(port, serverOf(routeTo(this.outside, listener)))
+    this.router.register(port, serverOf(network.resolveListener(listener.route)!))
     const relay = await this.router.bindHost({ port, signal: this.abort.signal })
     const link = (this.link = new WebSocket(address))
     link.binaryType = "arraybuffer"
@@ -97,20 +82,16 @@ class Product {
     document.body.append(frame)
   }
   /** What the kernel says of the program behind the port, and what the programs say themselves. */
-  owner(port: number): readonly unknown[] {
-    const kernel = this.kernel!
-    const owners = ownersOf(kernel)
-    const found = addedTo(kernel)
-      .sockets.listeners()
-      .filter((one) => one.port === port)
-      .map(({ number }) => owners.get(number))
+  async owner(port: number): Promise<readonly unknown[]> {
+    const listeners = (await this.runtime.network()).getListenerSnapshot()
+    const found = listeners.filter(({ route }) => route.port === port).map(({ owner }) => owner)
     const [job, pid] = this.printed.split("\n").map(Number)
     return [found, [{ kind: "process", pid, job }]]
   }
   /** Whether a number that is no server's in here leads anywhere, such as that of a port of the computer. */
-  reaches(port: number): boolean {
-    const sink = { data() {}, end() {}, error() {} }
-    return routeTo(this.outside!, { port, number: 1 }).connect(sink) !== null
+  async reaches(port: number): Promise<boolean> {
+    const { runtimeId, resolveListener } = await this.runtime.network()
+    return resolveListener({ runtimeId, port, generation: 1 }) !== undefined
   }
   /** Why a preview may not have this origin, or nothing. */
   async refusal(port: number, origin: string): Promise<string | undefined> {
@@ -144,7 +125,6 @@ class Product {
     this.abort.abort()
     this.link?.close()
     document.querySelector("iframe")?.remove()
-    await this.outside?.stop()
     await this.runtime.dispose()
   }
   private async until(isSo: () => boolean, what: string): Promise<void> {
