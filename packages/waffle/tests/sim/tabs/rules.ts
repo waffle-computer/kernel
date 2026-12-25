@@ -13,12 +13,8 @@ import { holderIn, type Tab } from "./tab.ts"
 export const LOOK_MS = 20
 /** What one tab does reaches another one within this. It takes several messages, and each of them its time. */
 const LAG_MS = 300
-/** An end waits so long for a last save that never comes. */
-const SAVE_MS = 10_000
 /** A page that is closed waits so long for its last save. */
 const LEAVE_MS = 250
-/** A page waits so long for the locks of a Worker that it has ended itself. */
-const ENDING_MS = 2000
 /** A page that comes back waits so long for whoever has the volume, and once more if nobody has it at that moment. */
 const RETURN_MS = 1000
 /** After so long without a word, a tab that waits calls its leader silent. */
@@ -78,12 +74,6 @@ const REASONS: Readonly<Record<Over, Reasons>> = {
   ],
 }
 
-/** How long a page may say that it leads without the volume. */
-function limitOf(tab: Tab, waitsForDead: boolean): number {
-  if (!waitsForDead) return LAG_MS
-  return LAG_MS + (tab.hasCrashed ? SAVE_MS : ENDING_MS)
-}
-
 export class Rules {
   private readonly reached = new Set<Witness | Excuse | Known>()
   /** For how long, in ms of its own time, something has been wrong with a tab. */
@@ -100,7 +90,13 @@ export class Rules {
   writes(tab: Tab, client: string, builds: number, last: number): void {
     const worker = tab.page.workers.find(({ actor }) => actor.name === client)
     const hasLock = worker !== undefined && holderIn(worker.locks) === client
-    this.check(Rule.ONE_WRITER, hasLock, "a tab writes without the lock of the volume", tab)
+    if (!hasLock && tab.wasRobbed) this.reach(Known.TAKES_FROM_THE_NEXT)
+    this.check(
+      Rule.ONE_WRITER,
+      hasLock || tab.wasRobbed,
+      "a tab writes without the lock of the volume",
+      tab,
+    )
     const isPresent = worker?.locks === this.site.locks
     this.check(Rule.ONE_WRITER, isPresent, "a tab writes with a lock from before a clear", tab)
     this.check(Rule.ONE_WRITER, builds === last, "a tab writes over what it has not read", tab)
@@ -210,16 +206,9 @@ export class Rules {
     const staysOld = tab.leads && isOld(tab)
     this.within(Rule.OLD_ENDS, tab, staysOld, CLEARED_MS, "a page leads after a clear")
     const hasNone = tab.leads && !isOld(tab) && !tab.holder
-    const lasted = this.count(Rule.LEADS_WITH_VOLUME, tab, hasNone)
-    const waitsForDead = this.waitsForDead(tab)
-    if (waitsForDead && lasted > LAG_MS) this.reach(Known.WAITS_FOR_THE_DEAD)
-    const limit = limitOf(tab, waitsForDead)
-    this.check(
-      Rule.LEADS_WITH_VOLUME,
-      lasted <= limit,
-      "a page says it leads without the volume",
-      tab,
-    )
+    if (hasNone && tab.wasRobbed) return this.reach(Known.TAKES_FROM_THE_NEXT)
+    const cause = "a page says it leads without the volume"
+    this.within(Rule.LEADS_WITH_VOLUME, tab, hasNone, LAG_MS, cause)
   }
   private lookAtWaiting(tab: Tab): void {
     const { state, isInLine, isSeen } = tab
@@ -234,19 +223,13 @@ export class Rules {
       this.reach(Witness.WAITED_FOR_STOPPED)
     const hidden = "a tab that nobody looks at waits for the volume"
     this.within(Rule.HIDDEN_LEAVES_LINE, tab, !isSeen && isInLine, RETURN_MS + LAG_MS, hidden)
-    // For a dead Worker it may wait only as long as `lookAtLeader` allows.
     const isSettled =
       !isSeen ||
       (tab.leads && tab.isReady && tab.holder !== undefined) ||
       this.leaderOf(tab) !== undefined
-    if (isSeen && this.waitsForDead(tab)) return
+    if (this.site.tabs.some(({ isOpen, wasRobbed }) => isOpen && wasRobbed)) return
     if (isSeen && this.isHeldForLong(tab)) return isSettled ? undefined : this.reach(Excuse.HELD_UP)
     this.within(Rule.SETTLES, tab, !isSettled, SETTLE_MS, `a seen tab stays ${state.role}`)
-  }
-  /** Its start was given up, and its disk Worker was ended by the browser or by the page. See `Known.WAITS_FOR_THE_DEAD`. */
-  private waitsForDead(tab: Tab): boolean {
-    const isGivenUp = tab.isStarting && (tab.wasLeft || (tab.wasHidden && tab.kind.parks))
-    return isGivenUp && tab.leads && !tab.holder && (tab.hasCrashed || tab.isDiskEnding)
   }
   /** In the eyes of `tab`: after a clear, Chromium has other locks for new pages. */
   private holderFor(tab: Tab): Tab | undefined {

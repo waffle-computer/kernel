@@ -4,11 +4,10 @@
  */
 export const Known = {
   /**
-   * A phone's tab is hidden while its runtime starts, or the browser keeps a page that is left just then. So that start is given up,
-   * and the browser ends its disk Worker in the same moment. The page still waits for that one's last save until the time for it is
-   * over. So long it says that it leads. When the browser has stopped the tab for so long that the time is over anyway, the page ends
-   * that Worker itself, and still waits for up to two seconds.
+   * A page has ended its disk Worker, and the browser takes long for that. So the page takes the volume's lock away from it, but first
+   * looks whether that Worker has it. When the Worker ends just then, the next tab in line gets the lock, and loses it to that page.
+   * It still has the only open file, and leads on. The page leads too, waits for the file, and says after a while that it can't have it.
    */
-  WAITS_FOR_THE_DEAD: "known.a-start-that-is-given-up-waits-for-a-dead-worker",
+  TAKES_FROM_THE_NEXT: "known.the-lock-of-a-dead-worker-is-taken-from-the-next-one",
 } as const
 export type Known = (typeof Known)[keyof typeof Known]

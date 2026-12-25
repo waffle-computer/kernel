@@ -56,6 +56,9 @@ export class Site {
       opened: (client) => this.ownerOf(client).hasOpened(),
       closed: (client) => void (this.ownerOf(client).isFileOpen = false),
       writes: (client, bytes, before) => this.wrote(client, bytes, before),
+      steals: (client, lock) => {
+        for (const tab of this.open) tab.isRobbedBy(client, lock)
+      },
     })
     this.look()
   }
@@ -140,7 +143,7 @@ export class Site {
         changed: (state) => this.changed(tab, state),
         starts: () => {
           this.rules.starts(tab)
-          tab.isReady = tab.wasHidden = tab.wasLeft = tab.hasCrashed = false
+          tab.isReady = tab.wasHidden = tab.hasCrashed = tab.wasRobbed = false
           tab.runtimeClears = 0
           tab.clearedOpening = false
           tab.isStarting = true
@@ -273,7 +276,7 @@ export class Site {
     let changes = 0
     const { window } = tab.page
     await this.runPage(tab, "leave the page", () => {
-      tab.wasHidden = tab.wasLeft = true
+      tab.wasHidden = true
       if (tab.isReady && tab.leads && tab.isFileOpen) changes = tab.changes
       window.leave(isKept)
       window.see(true)

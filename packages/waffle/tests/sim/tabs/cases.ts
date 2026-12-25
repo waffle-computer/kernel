@@ -17,11 +17,11 @@ const phone = (...steps: readonly Step[]): TabsInput => ({
 
 /** How each of the known faults comes about. */
 export const knownCases: Readonly<Record<Known, TabsInput>> = {
-  // The first tab starts, is hidden, and loses its disk Worker.
-  [Known.WAITS_FOR_THE_DEAD]: {
+  // The first tab is hidden while it starts, and stopped. It is seen again just as the browser ends its disk Worker.
+  [Known.TAKES_FROM_THE_NEXT]: {
     engine: Engine.WebKit,
     tabs: [PHONE, PHONE],
-    steps: [step(Act.PUBLISH, 1, 80), step(Act.HIDE, 0), step(Act.CRASH_DISK, 0, REST_MS)],
+    steps: [step(Act.PUBLISH, 1, 20), step(Act.SUSPEND, 0, 2000), step(Act.SHOW, 0, REST_MS)],
   },
 }
 
@@ -48,6 +48,12 @@ export const repairedCases: Readonly<Record<string, TabsInput>> = {
     step(Act.HIDE, 1, 1),
     step(Act.SUSPEND, 0, 2 * REST_MS),
   ),
+  // The first tab starts, is hidden, and loses its disk Worker.
+  "a start that is given up just as its disk Worker ends": {
+    engine: Engine.WebKit,
+    tabs: [PHONE, PHONE],
+    steps: [step(Act.PUBLISH, 1, 80), step(Act.HIDE, 0), step(Act.CRASH_DISK, 0, REST_MS)],
+  },
   "a clear while a tab opens its volume": {
     engine: Engine.Chromium,
     tabs: [DESKTOP, DESKTOP],

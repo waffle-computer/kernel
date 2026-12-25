@@ -58,14 +58,14 @@ export class Tab {
   hasCrashed = false
   /** The browser has begun to clear the site's data since its page was opened, or was at it then. */
   hasClearBegun = false
+  /** The page of another tab took the volume's lock away from its disk Worker, which lives on. */
+  wasRobbed = false
   /** Clears of the site's data that its page has lived through. */
   clears = 0
   /** The same since it began its last runtime. */
   runtimeClears = 0
   /** Since its last start. */
   wasHidden = false
-  /** The same for a page that was left, and kept for the way back. */
-  wasLeft = false
   /** Settled when its page has heard that it is hidden. */
   hiding: Promise<void> = Promise.resolve()
   /** Its disk Worker has told the page that it is there. */
@@ -139,7 +139,13 @@ export class Tab {
   }
   /** It has given its volume up. How long it once waited for it says nothing about the way back. */
   hasParked(): void {
+    this.wasRobbed = false
     this.lineMs = 0
+  }
+  /** The page `client` takes this lock away. */
+  isRobbedBy(client: string, lock: string): void {
+    const isOther = client !== this.name && lock === LOCK
+    this.wasRobbed ||= isOther && this.holder?.isEnding === false
   }
   private lookAtLine(now: number, passedMs: number): void {
     const isWaiting = this.isDiskInLine
@@ -165,10 +171,6 @@ export class Tab {
   get isInLine(): boolean {
     const { actor, locks } = this.page
     return this.isDiskInLine || locks.waitsFor(actor.name).some((name) => name.startsWith(TURN))
-  }
-  /** The page has ended a disk Worker, and the browser lets it go on for a moment. */
-  get isDiskEnding(): boolean {
-    return this.page.workers.some(({ actor, isEnding }) => isEnding && actor.alive)
   }
   /** So many changes its programs have made. */
   get changes(): number {

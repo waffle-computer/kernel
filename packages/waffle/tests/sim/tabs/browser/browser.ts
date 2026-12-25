@@ -87,6 +87,8 @@ export interface FileNews {
   opened(client: string): void
   closed(client: string): void
   writes(client: string, bytes: Uint8Array, before: Uint8Array): void
+  /** It takes the lock away from whoever has it, before that happens. */
+  steals(client: string, lock: string): void
 }
 
 export class Browser {
@@ -163,10 +165,13 @@ export class Browser {
           await new Promise<void>((resolve) => this.post(name, resolve, OriginTaskKind.Grant))
           return answer
         },
-        request: (...given: Parameters<LockManager["request"]>) =>
-          bind()
+        request: (...given: Parameters<LockManager["request"]>) => {
+          const [lock, options] = given
+          if (typeof options === "object" && options.steal) this.news.steals(name, lock)
+          return bind()
             .manager(name)
-            .request(...given),
+            .request(...given)
+        },
       },
       storage: storageOf({
         origin,
