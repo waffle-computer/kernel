@@ -34,7 +34,8 @@ export interface Stop {
 const isPage = (text: string): boolean => /^page \d/.test(text)
 const WAKE_WORDS = [W.Wake, W.Woken, W.Woken + 1].map((field) => OTHER * W.WORDS + field)
 const WAKES = new RegExp(`^(process \\d+, word ${P.Wake}|workers and blocks 0, word (${WAKE_WORDS.join("|")})): `)
-const isWake = (text: string): boolean => WAKES.test(text)
+/** A word that only says that a process of Worker `OTHER` was woken, or that Worker. */
+export const isWake = (text: string): boolean => WAKES.test(text)
 /** First the change, then the file that nobody has any more is freed, in steps. */
 const AND_FREED = true
 const stops: Readonly<Record<string, Stop>> = {

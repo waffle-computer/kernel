@@ -51,6 +51,7 @@ export interface KernelExports {
   prepare_exec(caller: number): number
   close_program(caller: number): number
   let_go(caller: number): number
+  unlock_ranges(caller: number, inode: number): number
   close(caller: number, fd: number): number
   dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
   replace(caller: number, only: number, ...more: [...JobWords, number, number]): number
@@ -185,6 +186,10 @@ export abstract class HostCalls {
   /** The call of this thread is over, and its open files are not used any more. */
   releaseFiles(slot: number): true | undefined {
     return this.call("let_go", this.caller(slot)) === undefined ? undefined : true
+  }
+  /** The process loses its locks on ranges of this file, as with a descriptor that it closes. */
+  unlockRanges(slot: number, inode: number): true {
+    return this.do("unlock_ranges", this.caller(slot), inode)
   }
 
   /** 0 or a negative errno, or `undefined` when TypeScript has to do it. */

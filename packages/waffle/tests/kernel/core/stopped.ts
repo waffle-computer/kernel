@@ -2,7 +2,16 @@
  * A Worker that ends in the middle of `fork`, `exit`, `wait`, `pipe`, `read` or `write`, tried at every step. Another Worker
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core.
  */
-import { EINTR, FdFlag, Open, Resource, SignalMode, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
+import { addedTo } from "../../../kernel/core-install.ts"
+import {
+  EINTR,
+  FdFlag,
+  Open,
+  Resource,
+  SignalMode,
+  WaitOption,
+  Whence,
+} from "../../../kernel/abi/wire.ts"
 import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { LAST_PID, MAX_WORKERS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
@@ -197,6 +206,11 @@ function openEnds(h: Hand): Task {
 /** Another process waits for all bytes of that file. */
 function waitsForAll(h: Hand, other: Task): void {
   going(h, () => waits(() => lock(h, 0, Command.SET_WAIT, LockMode.WRITE, [0, 0])), other)
+}
+/** As when the page closes a file of its own that no process has open. */
+function dropRanges({ task, world: { kernel } }: Hand, inode: number): void {
+  if (kernel.core) kernel.core.unlockRanges(task.slot, inode)
+  else kernel.update(() => addedTo(kernel).locks.descriptorClosed(task.slot, NONE, inode))
 }
 /** A signal waits for the caller, and the call that it makes next ends with that. */
 function interrupted(h: Hand): void {
@@ -565,6 +579,15 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => h.world.five.close(0),
     wakes: true,
     several: true,
+  },
+  "the page drops the ranges of a file": {
+    prepare: (h) => {
+      const other = opened(h)
+      for (const start of [0, 20]) lock(h, 0, Command.SET, LockMode.READ, [start, 10])
+      waitsForAll(h, other)
+    },
+    call: (h) => dropRanges(h, h.look(LOCKED).ino),
+    wakes: true,
   },
   "dup over the last descriptor of a file with locks": {
     prepare: (h) => {

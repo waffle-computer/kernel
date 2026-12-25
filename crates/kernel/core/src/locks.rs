@@ -12,14 +12,15 @@ use crate::held::{Step, opened};
 use crate::waits::{wait_in, wake_waiters};
 use abi::layout::{Errno, LockKind, LockMode, ProcessState, Whence};
 use abi::locks::LockAsk;
-use abi::{Numbered, Refusal, Reply, Stop};
+use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use ground::Cut;
-use ground::ids::{FileId, LockId, Slot};
+use ground::ids::{FileId, InodeId, LockId, Slot};
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::files::{Descriptor, File, mask_words};
 use ground::tables::global;
 use ground::tables::locks::{Lock, LockOwner, LockPlace, Waiter, waiters_of};
 use ground::tables::processes::Pid;
+use ground::word::Named;
 
 /// The last byte of a range without an end. JavaScript counts as far.
 const NO_END: i64 = (1 << 53) - 1;
@@ -186,6 +187,19 @@ pub extern "C" fn lock(
         }
     })
     .and_then(|changed| changed.map_err(Stop::from))
+    .into()
+}
+/// The page closes a file of its own. The caller, which need not have that open, loses its ranges there, as with a descriptor.
+#[unsafe(no_mangle)]
+pub extern "C" fn unlock_ranges(caller: u32, inode: i32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        if let Some(inode) = InodeId::from_word(inode) {
+            let owner = me.process.pid().get().into();
+            give_up(locked, LockPlace::of_store(inode), owner, Loss::Ranges);
+        }
+        Ok::<(), Refusal>(())
+    })
     .into()
 }
 /// As `opened`, but this has nothing that TypeScript must do for a descriptor that is not open. A mere name can't be locked.

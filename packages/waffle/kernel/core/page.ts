@@ -40,6 +40,19 @@ export interface PageCalls {
       out: number,
       outBytes: number,
     ): number
+    fd_flock(fd: number, operation: number): number
+    fd_lock(
+      fd: number,
+      command: number,
+      mode: number,
+      whence: number,
+      start: bigint,
+      length: bigint,
+      out: number,
+    ): number
+  }
+  readonly wasi_snapshot_preview1: {
+    fd_close(fd: number): number
   }
 }
 /** What is behind a call that is not in Rust, or not for this case. */
@@ -166,11 +179,19 @@ export class PageCore {
    * call has done nothing then. So it belongs into `Files.patient` or `SharedLock.again`.
    */
   make(slot: number, call: (calls: PageCalls) => number): number | undefined {
-    if (this.kernel.mutex.held()) return undefined
-    const instance = this.instance ?? this.start()
+    const instance = this.ready()
     if (!instance) return undefined
     const process = slot === PAGE_ITSELF ? this.ownProcess() : slot
     return process === undefined ? undefined : this.run(instance, process, call)
+  }
+  /** The same for what the module offers to whoever is around it, and to no program. */
+  ask<T>(call: (core: RustCore) => T | undefined): T | undefined {
+    const instance = this.ready()
+    return instance && call(instance.core)
+  }
+  private ready(): Instance | undefined {
+    if (this.kernel.mutex.held()) return undefined
+    return this.instance ?? this.start()
   }
   private run(
     { core, calls, enter }: Instance,

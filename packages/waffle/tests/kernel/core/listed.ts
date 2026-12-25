@@ -64,6 +64,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "lock bytes beside and over others",
     "wait for bytes of another process",
   ],
+  unlock_ranges: ["the page drops the ranges of a file"],
   finish_open: ["open a FIFO that nobody has, and wait", "open the other end of a FIFO"],
   let_go: [
     "read of several steps in a thread",
@@ -212,10 +213,7 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
 }
 
 /** Functions of the source with a line that no test comes to, and why that is so. */
-const NOT_REACHED: Readonly<Record<string, string>> = {
-  "held::let_go":
-    "`lock-calls.ts` puts a note on the program's seat that takes the word for a lock's wait away first",
-}
+const NOT_REACHED: Readonly<Record<string, string>> = {}
 /** The lines that no test came to, by their functions. The compiler copies lines, and one of the copies is enough. */
 async function missedLines(directory: string): Promise<ReadonlyMap<string, readonly string[]>> {
   const sites = await readSites()

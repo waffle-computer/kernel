@@ -183,6 +183,27 @@ test("closing any file of the page drops its ranges on that file, and no other l
   expect(program.hinders(LockKind.FLOCK)).toBeDefined()
   expect(program.hinders(LockKind.PROCESS)).toEqual([100, 100])
 })
+test("whatever the page does with its locks waits until the tables are free", async () => {
+  const all = await start()
+  const [file, twin] = (await files(all, 2)) as [OpenFile, OpenFile]
+  const program = new Program(all, "/data")
+  await file.lock(bytes("exclusive", 0n, 4n))
+  const { mutex } = new Kernel(all.memory, all.at, PAGE_OWNER + 4)
+  const steps: [() => Promise<unknown>, Range | undefined][] = [
+    [() => file.lock(bytes("exclusive", 0n, 8n)), [0, 7]],
+    [() => twin.close(), undefined],
+    [() => file.lock({ style: "ofd", type: "exclusive", start: 2n, length: 1n }), [2, 2]],
+    [() => file.close(), undefined],
+  ]
+  for (const [step, range] of steps) {
+    mutex.take()
+    const done = step()
+    expect(await waits(done)).toBe(true)
+    mutex.drop()
+    await done
+    expect(program.hinders(LockKind.PROCESS)).toEqual(range)
+  }
+})
 test("two who wait for each other's ranges hear of it", async () => {
   const all = await start()
   const [file] = (await files(all, 1)) as [OpenFile]
