@@ -88,6 +88,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   mount: ["mount a volume", "mount /proc"],
   unmount: ["unmount a volume with files"],
   sweep: ["unmount a volume with files"],
+  whole_text: ["read it for the page"],
   let_go: [
     "read of several steps in a thread",
     "write of several steps in a thread",
@@ -207,6 +208,8 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   take_long: "bytes from the stage",
   ask: "the thread's own question to the page",
   asked_over: "the same",
+  still_asks: "it only looks at that question",
+  answer: "one word, and then a wake, and nobody waits any more when the page is gone",
   file_over: "the row for questions to the disk, which is the process's own",
   is_called: "it only looks at the signals of the thread",
   holds_back: "it only looks at the signals of the thread",

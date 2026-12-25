@@ -38,12 +38,14 @@ import {
   BLOCK_BYTES,
   Device,
   Disposition,
+  F,
   G,
   Head,
   Job,
   KEPT_BLOCKS,
   NONE,
   P,
+  Proc,
   PROC_BASE,
   ProcState,
   QUEUE_BASE,
@@ -246,6 +248,10 @@ function aText(h: Hand): void {
 function startedText(h: Hand): void {
   aText(h)
   read(h, 0, 4)
+}
+function theLoad(h: Hand): void {
+  h.addProc()
+  h.open("/proc/loadavg")
 }
 /** The first pages of a file are in its row, and this is the first one that is on a page of the map. */
 const FIRST_MAPPED = 7 * 4096
@@ -665,11 +671,20 @@ const single: Readonly<Record<string, Stop>> = {
     several: true,
   },
   "read the load of the machine": {
-    prepare: (h) => {
-      h.addProc()
-      h.open("/proc/loadavg")
-    },
+    prepare: theLoad,
     call: (h) => read(h, 0, 4096),
+    several: true,
+  },
+  "read it for the page": {
+    prepare: theLoad,
+    call: (h) => {
+      const { kernel, files } = h.world
+      const handle = h.row(0, F.Target)
+      const core = kernel.core as RustCore | undefined
+      return core
+        ? core.textOf(handle)
+        : new Proc(kernel, files).readAt(handle, new Uint8Array(100), 0)
+    },
     several: true,
   },
   "give a process a name": {
@@ -1633,6 +1648,7 @@ const READS_PROC = [
   "read a piece of it from the start again",
   "read how long the machine runs",
   "read the load of the machine",
+  "read it for the page",
 ]
 const IN_NO_STEP = new Set(READS_PROC.concat("list"))
 
