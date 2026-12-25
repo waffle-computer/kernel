@@ -251,6 +251,9 @@ const ENDS: readonly (readonly End[])[] = [
 ]
 const CHANGES = Object.values(OpKind).filter((kind) => !ALWAYS_ON.includes(kind))
 
+/** More than one step frees, and more than the tables take. */
+const OLD_FILES = 600
+
 const fields = {
   // With fewer than about 170 it can be too small for one step of a write.
   pages: fc.constantFrom(256, 192),
@@ -267,8 +270,12 @@ const fields = {
   loose: fc.constant(0),
   ends: fc.constantFrom(...ENDS),
   turns: fc.array(turn, { minLength: 1, maxLength: 5 }),
+  old: fc.constant(0),
 }
-export const diskInput: fc.Arbitrary<DiskInput> = fc.record(fields)
+export const diskInput: fc.Arbitrary<DiskInput> = fc
+  .record({ ...fields, old: fc.constantFrom(0, 0, 0, OLD_FILES) })
+  // A volume that is harmed shows what it had, and a rescue the old files too.
+  .map((input) => (input.old > 0 ? { ...input, harms: 0 } : input))
 
 /** The most flushes that may be out of order while a volume still opens, see `APART` in `root.ts`. */
 const LOOSE_MOST = 4

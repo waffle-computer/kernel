@@ -54,6 +54,11 @@ function statOf(store: SharedStore, path: string) {
   const errno = store.stat(ROOT_INO, path, false, stat)
   return errno < 0 ? errno : stat
 }
+function statOfOpen(store: SharedStore, handle: number) {
+  const stat = newStat()
+  expect(store.fstat(handle, stat)).toBe(0)
+  return stat
+}
 const isThere = (store: SharedStore, path: string): boolean => typeof statOf(store, path) !== "number"
 function namesIn(store: SharedStore, path: string): string[] {
   const handle = store.open(ROOT_INO, path, OpenFlag.DIRECTORY, 0)
@@ -76,10 +81,10 @@ function fill(store: SharedStore, files = FILES): void {
   put(store, "/home/mine", 3)
 }
 /** A volume whose `/tmp` has something. */
-function used(more: (store: SharedStore) => void = () => {}): MemoryFile {
+function used(more: (store: SharedStore) => void = () => {}, files = FILES): MemoryFile {
   const file = new MemoryFile()
   const system = open(file, undefined)
-  fill(system.store)
+  fill(system.store, files)
   more(system.store)
   rest(system)
   return new MemoryFile(file)
@@ -105,11 +110,17 @@ test("a start finds an empty folder, and everything else as it was", () => {
   expect(namesIn(store, "/tmp")).toEqual(["file0"])
 })
 
+const FLUSHES = 8
 test("all blocks of the old contents are free again", () => {
   const file = used()
   const system = open(file)
   const before = blocksOf(system)
   rest(system)
+  // A power cut can take the last flushes back, so blocks are free only a few of them later.
+  for (let i = 0; i < FLUSHES; i++) {
+    expect(system.store.chmod(ROOT_INO, "/home/mine", 0o600 + i)).toBe(0)
+    rest(system)
+  }
   // Every file had one page of its own.
   expect(before - blocksOf(system)).toBeGreaterThanOrEqual(FILES)
   const never = new MemoryFile()
@@ -186,12 +197,12 @@ test("without such a name nothing changes", () => {
 
 // ---- Files that also have a name elsewhere ----
 
-function linked(): MemoryFile {
+function linked(files = FILES): MemoryFile {
   return used((store) => {
     put(store, "/tmp/shared", 2)
     for (const path of ["/home/shared", "/tmp/a/again"])
       expect(store.link(ROOT_INO, "/tmp/shared", ROOT_INO, path)).toBe(0)
-  })
+  }, files)
 }
 test.each([false, true])("a file with a name elsewhere keeps that one, in memory: %p", (isInMemory) => {
   const file = linked()
@@ -214,13 +225,13 @@ test("a file whose name elsewhere goes meanwhile is freed when nobody has it ope
   const handle = store.open(ROOT_INO, "/home/shared", OpenFlag.READ, 0)
   expect(store.unlink(ROOT_INO, "/home/shared")).toBe(0)
   rest(system)
-  const stat = newStat()
-  expect(store.fstat(handle, stat)).toBe(0)
-  expect(stat.nlink).toBeGreaterThan(0)
+  expect(statOfOpen(store, handle)).toMatchObject({ nlink: 1 })
   const into = new Uint8Array(PAGE)
   expect(store.read(handle, into, PAGE)).toBe(PAGE)
   expect(into[0]).toBe("/tmp/shared".length)
-  isRight(system)
+  // Its last name is still in the old folder, where memory does not see it.
+  expect(checkDisk(store, disk)).toEqual([])
+  expect(check(store)).toEqual([`inode ${statOfOpen(store, handle).ino} nlink 1, want 0`])
   expect(store.close(handle)).toBe(0)
   for (let i = 0; i < 3; i++) rest(system)
   expect(disk.index.orphans()).toEqual([])
@@ -246,7 +257,8 @@ class WatchedFile extends MemoryFile {
   }
 }
 test("wherever a power cut ends the page, the next start finds an empty folder, and the rest of the old one goes", () => {
-  const start = linked()
+  // So many that they go in several steps, each with a commit.
+  const start = linked(700)
   const left: MemoryFile[] = []
   const random = dice(1)
   const file = new WatchedFile(start)
@@ -256,8 +268,7 @@ test("wherever a power cut ends the page, the next start finds an empty folder, 
   const system = open(file)
   put(system.store, "/home/new")
   const { store, disk } = system
-  // Small steps, so that there are many places to end.
-  while (disk.step()) if (disk.isGathering) disk.commit()
+  while (disk.step()) disk.commit()
   expect(store.sync()).toBe(0)
   expect(left.length).toBeGreaterThan(9)
 
@@ -350,8 +361,8 @@ test("damage anywhere in the old folder stops neither the start nor a commit", (
     file.write(whole.bytesAt(at, PAGE).map((byte) => byte ^ 0x55), { at })
     outcomes[outcomeOf(file)]++
   }
-  console.log(outcomes)
-  expect(outcomes.right).toBeGreaterThan(outcomes.closed + outcomes.readOnly)
+  // One block is the top of the tree, and without that no volume opens.
+  expect(outcomes).toMatchObject({ closed: 1, readOnly: 0 })
 })
 function outcomeOf(file: MemoryFile): "closed" | "right" | "readOnly" {
   let system: System

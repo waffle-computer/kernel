@@ -15,6 +15,8 @@ export const Trouble = {
   NO_FLUSH: "no flush from some moment on",
   /** The disk takes nothing from the moment on when `LAST_WORDS` should be saved, until the page says `go`. */
   FULL: "full from some moment on",
+  /** The volume's file cannot get longer. */
+  NO_GROWTH: "no more room",
   /** The disk Worker stops before a step of the start until the page says `go`. */
   PAUSE_ROOT: "pause at the root",
   PAUSE_LOCK: "pause at the lock",

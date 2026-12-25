@@ -96,6 +96,33 @@ export const mutants: readonly DiskDefect[] = [
     foundIn: "tree-takes-a-block-just-freed",
   },
   {
+    // The log would then lack what the tree already has.
+    name: "given-folder-not-in-the-log",
+    file: VOLUME,
+    find: "  leftovers.push(...given)\n",
+    replace: "",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "an-old-folder-is-freed-between-power-cuts",
+  },
+  {
+    // The names of its files are gone, and no mount knows of them any more.
+    name: "folder-goes-before-its-files",
+    file: diskFile("sweep.ts"),
+    find: "      putInode(out, file, withoutName(inode))\n",
+    replace: "      out.push(Record.DROP, file)\n",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "an-old-folder-is-freed-between-power-cuts",
+  },
+  {
+    // Its names count as gone, and they are still there.
+    name: "freed-names-not-counted",
+    file: diskFile("sweep.ts"),
+    find: "    inode[Saved.COUNT]! -= gone\n",
+    replace: "",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "an-old-folder-is-freed-between-power-cuts",
+  },
+  {
     name: "failed-flush-counts-as-done",
     file: DISK,
     find: `      failForGood(this.w)

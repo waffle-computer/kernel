@@ -8,6 +8,9 @@ import {
   type StoreStat as Stat,
   Time,
   Files,
+  Saved,
+  TYPE_SHIFT,
+  USER,
   FIRST_PROCESS_LOAD,
   kernelLayout,
   Waiter,
@@ -37,6 +40,8 @@ import { runDisk, type DiskSleep, type OpenFile } from "../../../store/disk/disk
 import { rescueLater, rescueVolume } from "../../../store/disk/rescue.ts"
 import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
 import { ROOT_BLOCKS } from "../../../store/disk/space.ts"
+import type { Emptied } from "../../../store/disk/emptied.ts"
+import { readInode } from "../../../store/disk/index.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import type { Elsewhere } from "./picture.ts"
 
@@ -59,6 +64,21 @@ export interface Clock {
   ahead: number
 }
 const FIRST_DATE = Date.UTC(2026, 0, 1)
+
+/** The folder that each mount empties, once `emptyOld` has said how many files it began with. No program touches it. */
+const OLD = "/old"
+/** Its mode is the one that a test's folders have, as far as a picture shows it. */
+const EMPTIED: Emptied = { name: OLD.slice(1), mode: 0o755, owner: USER }
+let oldFiles = 0
+export function emptyOld(files: number): void {
+  oldFiles = files
+}
+/** In this folder of it are most of its files. */
+const OLD_INSIDE = `${OLD}/inside`
+/** Of so many files one is beside that folder. */
+const OLD_APART = 5
+/** Files between two commits. There have to be fewer than the tables take. */
+const OLD_AT_ONCE = 50
 
 /** What the disk Worker needs from the page. */
 export interface DiskWaits {
@@ -194,7 +214,7 @@ export class Volume {
       const { disk, missing } = rescueVolume(memory, at, DISK, file)
       this.disk = disk
       this.saysAllIsThere = missing.nodes === 0 && !missing.isLogCut
-    } else this.disk = openVolume(memory, at, DISK, file)
+    } else this.disk = openVolume(memory, at, DISK, file, 0, oldFiles > 0 ? EMPTIED : undefined)
     this.store = new Files(memory, at, WRITER)
     this.w = this.store.w
     this.disk.checkpointAt = checkpointAt
@@ -263,6 +283,22 @@ export class Volume {
   /** Do what is due for the tree on disk. */
   rest(): void {
     while (this.disk.step());
+  }
+  /** An earlier mount has freed some of the old folder, and not all of it. */
+  get goesOnFreeing(): boolean {
+    const { index } = this.disk
+    const inodes = index.orphans().map((file) => readInode(index.tree, file)!)
+    const folders = inodes.filter((inode) => inode[Saved.MODE]! >>> TYPE_SHIFT === FileType.DIR)
+    const left = folders.reduce((names, inode) => names + inode[Saved.COUNT]!, 0)
+    return left > 0 && left !== Math.ceil(oldFiles / OLD_APART) + 1
+  }
+  /** Free all of the old folder. Returns what is wrong with the volume after that. */
+  freeOld(): readonly string[] {
+    this.rest()
+    const errno = this.saveNow()
+    const problems = this.disk.index.problems()
+    const saves = errno === 0 ? [] : [`nothing is saved any more: errno ${errno}`]
+    return problems.concat(saves, this.disk.index.orphans().length > 0 ? ["files without a name are left"] : [])
   }
 
   /** The disk Worker sleeps with its file open. Otherwise a program has to wait until it comes round to an answer. */
@@ -601,6 +637,21 @@ export async function openFile(storage: SiteStorage): Promise<VolumeFile> {
 
 export function mount(options: MountOptions): Volume {
   return new Volume(options)
+}
+/** The folder that later mounts empty, with so many files, half of them with contents. */
+export function fillOld(options: MountOptions, files: number): void {
+  const volume = new Volume(options)
+  const done = [volume.mkdir(OLD, 0o755), volume.mkdir(OLD_INSIDE, 0o755)]
+  for (let i = 0; i < files; i++) {
+    const handle = volume.open(`${i % OLD_APART === 0 ? OLD : OLD_INSIDE}/${i}`, 0o644)
+    done.push(Math.min(handle, 0))
+    if (i % 2 === 0) done.push(Math.min(volume.write(handle, new Uint8Array(PAGE).fill(i), 0), 0))
+    done.push(volume.close(handle))
+    if (i % OLD_AT_ONCE === 0) done.push(volume.saveNow())
+  }
+  done.push(volume.saveNow())
+  const errno = done.find((result) => result !== 0)
+  if (errno !== undefined) throw new Error(`the old folder cannot be filled: ${errno}`)
 }
 
 /** The first words of a piece of the log, as `segment-log.ts` writes them. */

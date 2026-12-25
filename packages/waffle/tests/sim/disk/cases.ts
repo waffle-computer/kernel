@@ -91,6 +91,7 @@ function scenario(engine: Engine, ...turns: readonly Turn[]): DiskInput {
     loose: 0,
     tabs: 3,
     inTurns: false,
+    old: 0,
   }
   return JSON.parse(JSON.stringify({ ...plain, ...everything, engine, turns })) as DiskInput
 }
@@ -99,6 +100,8 @@ const packed = (engine: Engine, ...turns: readonly Turn[]): DiskInput => ({
   ...scenario(engine, ...turns),
   isPacked: true,
 })
+/** With a folder that every mount empties. */
+const withOld = (input: DiskInput): DiskInput => ({ ...input, old: 600 })
 const { CHROMIUM, FIREFOX, WEBKIT } = Engine
 /** A tab that has only just opened the volume needs a page of `/a`, and meanwhile a second program goes on. */
 const waiting = (beside: readonly Op[]): DiskInput =>
@@ -1046,6 +1049,30 @@ export const cases = {
     turn([other, sync, unlinkOther, sync, rest, mkdir, sync], { ...NEW_TREES, ...refusedOnce }),
     turn([write, sync, rest, chmod, sync], NEW_TREES),
     turn([read]),
+  ),
+  /** A power cut before each flush of a start that frees an old folder, and the start after that goes on. */
+  "an-old-folder-is-freed-between-power-cuts": withOld(
+    scenario(
+      CHROMIUM,
+      turn([write, sync], { ...NEW_TREES, ...killedAtFlush(2), ...powerCut(), probes: 4 }),
+      turn([other, sync], { ...NEW_TREES, ...killedAtFlush(3), ...powerCut(), probes: 4 }),
+      turn([chmod, sync], { ...NEW_TREES, ...HIDDEN, probes: 4 }),
+      turn([read], SECOND),
+    ),
+  ),
+  /** The file ends while the old folder is read, and the open tab goes on where it was. */
+  "an-old-folder-is-freed-in-a-file-that-ends": withOld(
+    scenario(
+      WEBKIT,
+      turn([write, sync, rest, chmod, sync], {
+        ...NEW_TREES,
+        faults: [
+          fault({ call: IoCall.READ, nth: 2, kind: FaultKind.ENDED }),
+          fault({ call: IoCall.WRITE, nth: 9, kind: FaultKind.ENDED }),
+        ],
+      }),
+      turn([read]),
+    ),
   ),
 } satisfies Record<string, DiskInput>
 export type CaseName = keyof typeof cases

@@ -59,6 +59,7 @@ function pauseAtNames(): void {
     yield* keys.call(this)
   }
 }
+const full = (): Error => new DOMException("the test's disk is full", "QuotaExceededError")
 /** From the last words on nothing is written, until there is room. */
 function fillDisk(): void {
   const { write, flush, truncate, getSize } = FileSystemSyncAccessHandle.prototype
@@ -69,7 +70,7 @@ function fillDisk(): void {
   void gate.then((all) => (given = all))
   const refuseIf = (needsRoom: boolean): void => {
     if (isFull && needsRoom && given && Atomics.load(given.room, 0) === 0)
-      throw new DOMException("the test's disk is full", "QuotaExceededError")
+      throw full()
   }
   FileSystemSyncAccessHandle.prototype.write = function (from, options) {
     const areHere = hasPage(from as Uint8Array, words)
@@ -85,6 +86,13 @@ function fillDisk(): void {
   FileSystemSyncAccessHandle.prototype.flush = function () {
     flush.call(this)
     if (areWritten) given?.gate.postMessage(undefined)
+  }
+}
+function refuseGrowth(): void {
+  const { truncate, getSize } = FileSystemSyncAccessHandle.prototype
+  FileSystemSyncAccessHandle.prototype.truncate = function (size) {
+    if (size > getSize.call(this)) throw full()
+    truncate.call(this, size)
   }
 }
 const directories = FileSystemDirectoryHandle.prototype
@@ -117,6 +125,7 @@ const troubles: Readonly<Record<Trouble, () => void>> = {
     }
   },
   [Trouble.FULL]: fillDisk,
+  [Trouble.NO_GROWTH]: refuseGrowth,
   [Trouble.PAUSE_ROOT]: () => pauseAt(StorageManager.prototype, "getDirectory"),
   [Trouble.PAUSE_LOCK]: () => guardLocks("volume:", pause),
   [Trouble.PAUSE_COMPARE]: () => pauseAt(FileSystemHandle.prototype, "isSameEntry"),

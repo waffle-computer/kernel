@@ -21,6 +21,7 @@ const EINVAL = 22
 export const SYNC_WRITE = "sync-write"
 const PROGRAM = "/work/sync-write"
 const WRITTEN = "/work/written"
+const MIB = 1 << 20
 /** Less than a start waits for a file, and more than its first tries take. */
 const HELD_MS = 1500
 
@@ -368,9 +369,38 @@ const full: readonly PageCase[] = [
   },
 ]
 
+/** A volume whose old `/tmp` is most of it, and a file that has no room beside that. */
+const [OLD_BYTES, NEW_BYTES] = [16 * MIB, 12 * MIB]
+const emptied: readonly PageCase[] = [
+  {
+    name: "a volume on a full device opens, and what was in /tmp makes room",
+    async work(t, volume) {
+      const page = await withVolume(t, volume)
+      const { call } = page
+      await call("start", volume)
+      await call("write", "/tmp/old", "o".repeat(OLD_BYTES))
+      await stopped(page)
+      const failed = await call("start", volume, Trouble.NO_GROWTH)
+      t.check("the volume opens", failed === null, failed)
+      const old = await call("read", "/tmp/old")
+      t.check("/tmp is empty", old === null, old?.length)
+      const text = "n".repeat(NEW_BYTES)
+      await call("write", "/work/new", text)
+      await stopped(page)
+      const again = await call("start", volume)
+      t.check("the volume opens again", again === null, again)
+      const saved = await call("read", "/work/new")
+      t.check("all is saved", saved === text, saved?.length)
+      t.check("the other file too", await isKept(page), "lost")
+      await stopped(page)
+    },
+  },
+]
+
 export const PAGE_CASES: readonly PageCase[] = denials.concat(
   syncs,
   full,
+  emptied,
   waits,
   starts,
   erasures,

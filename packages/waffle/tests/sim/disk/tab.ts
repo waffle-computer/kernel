@@ -78,6 +78,8 @@ export interface Session {
   changes: number
   /** So often a write by any tab has changed a root record in the file. */
   roots: number
+  /** Files that were in the folder that each mount empties. */
+  readonly old: number
 }
 
 /** Sleeps with nothing to do before a turn counts as over. Retries of a full disk need some. */
@@ -194,6 +196,7 @@ export class Tab {
       this.volume = program.mount({ pages, checkpointAt: turn.checkpointAt, file, clock })
       device.mounted()
       world.note("mounted")
+      if (this.volume.goesOnFreeing) world.sometimes(DiskWitness.FREED_SOME)
       this.writer = this.newWriter(this.volume)
       this.volume.onPage = () => this.goOn()
       await this.volume.run({
