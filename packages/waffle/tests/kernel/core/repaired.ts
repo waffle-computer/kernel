@@ -763,6 +763,7 @@ const cases: Cases = {
     for (const isWatched of [false, true]) {
       const n = new Named(f, false)
       const { h } = n
+      h.addProc()
       eventsOf(h.world)
       const program = new WatchProgram(h)
       const says = (what: string, fd: number, name: string): void =>
