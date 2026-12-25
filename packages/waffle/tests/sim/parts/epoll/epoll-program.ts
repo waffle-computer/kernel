@@ -14,9 +14,10 @@ import {
 } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
 import { pipesOfPage, useRust, useRustInPage } from "../../rust/core.ts"
-import type { Context, Subject } from "../../threads.ts"
+import type { Context, Rules, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
+import { PartProperty } from "../rules.ts"
 import {
   formatTables,
   TABLES_BYTES,
@@ -114,6 +115,18 @@ async function endAndWrite(context: Context<EpollPlan>): Promise<void> {
   await kernel.whenFree(() => pipes.write(TO, byte))
 }
 
+/** Nobody may ask the kernel anything then. It would go round for ever on a list that leads in a circle. */
+function isBroken(rules: Rules, { words }: Kernel): boolean {
+  const [wrong] = brokenEpolls(words)
+  rules.always(
+    PartProperty.TABLES,
+    wrong === undefined,
+    "the tables of an epoll do not fit together",
+    wrong,
+  )
+  return wrong !== undefined
+}
+
 const { EPOLL_BASE, Epoll, MAX_EPOLLS, MAX_WATCHES, Watch, WATCH_BASE } = ModuleRows
 const isIn = (address: number, base: number, words: number): boolean =>
   address >= base && address < base + words
@@ -160,11 +173,11 @@ export const subject: Subject<EpollPlan> = {
   check(rules, { plan, memories: [memory], notes }) {
     const { kernel } = tablesFor(memory!, PAGE_OWNER)
     const epolls = new Epolls(kernel)
-    const wrong = Array.from(brokenEpolls(kernel.words))
+    if (isBroken(rules, kernel)) return
     const later = [heardNow(epolls), heardNow(epolls)]
     write(kernel)
     later.push(heardNow(epolls))
-    wrong.push(...brokenEpolls(kernel.words))
+    if (isBroken(rules, kernel)) return
     // The program has the epoll too, unless it has ended already.
     if (!plan.ends) kernel.end(PROGRAM_SLOT, 0)
     kernel.end(PARENT_SLOT, 0)
@@ -172,7 +185,7 @@ export const subject: Subject<EpollPlan> = {
       epolls: usedRows(kernel.words, EPOLL_BASE, MAX_EPOLLS, Epoll.WORDS, Epoll.State),
       watches: usedRows(kernel.words, WATCH_BASE, MAX_WATCHES, Watch.WORDS, Watch.Epoll),
     }
-    check(rules, notes, plan, memory!, { later, wrong, left })
+    check(rules, notes, plan, memory!, { later, left })
   },
   nameOf: (_memory, address) => nameOf(address),
   noteOf: (kind) => N[kind] ?? Saw[kind] ?? Called[kind] ?? Seen[kind]!,

@@ -10,7 +10,7 @@ const { TELLS } = EpollProperty
 export const faults = [
   fault(
     "row-of-a-watch-emptied-without-a-note",
-    TELLS,
+    PartProperty.TABLES,
     EPOLL,
     "    kernel.clear(row + 1, row + W.WORDS)\n",
     "    words.fill(0, row + 1, row + W.WORDS)\n",
