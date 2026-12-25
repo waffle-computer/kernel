@@ -27,6 +27,8 @@ export const RESERVE = 2
  * when all of them have changed, they can still be saved, and a deletion with them.
  */
 export const ASIDE = 16
+/** An empty segment that lacks one block is for contents on a full device. Once all of it was written, it belongs to the reserve. */
+const NOT_WHOLE = 1
 /** A log is in one segment and has the next one already. As long as it does not, contents may not take that one either. */
 const FOR_LOG = 2 + RESERVE
 
@@ -232,28 +234,46 @@ export class Space {
     this.fill(ROOT_BLOCKS, 1)
   }
   /**
-   * So many blocks for contents have a place on the device for certain. Those that are missing get one now. False when the device
-   * refuses that. Then it is full, and from here on everybody goes by what was written before.
+   * So many blocks for contents have a place on the device for certain. Those that are missing get one now, and no others. False
+   * when the device refuses that. Then it is full, and from here on everybody goes by what was written before.
    */
   secure(blocks: number): boolean {
     try {
       for (let from = ROOT_BLOCKS; !this.isDeviceFull && this.certain < blocks;)
-        from = this.fill(from, blocks - this.certain)
+        from = this.fill(from, blocks - this.certain, NOT_WHOLE)
     } catch (error) {
       if (!(error instanceof NotWritten)) throw error
     }
+    return this.isSecure(blocks)
+  }
+  isSecure(blocks: number): boolean {
     return this.certain >= blocks
   }
-  /** Write up to `most` blocks next to each other where the file has nothing yet, the first ones from there on. Returns their end. */
-  private fill(from: number, most: number): number {
+  /**
+   * Write up to `most` blocks next to each other where the file has nothing yet, the first ones from there on. Returns their end.
+   * An empty segment is left with `spared` blocks that have no place.
+   */
+  private fill(from: number, most: number, spared = 0): number {
     let block = from
-    while (block < this.segments * SEGMENT_BLOCKS && !this.isHollow(block)) block++
+    while (block < this.segments * SEGMENT_BLOCKS && !this.canFill(block, spared)) block++
     if (block === this.segments * SEGMENT_BLOCKS) this.grow()
-    const last = Math.min(block + most, (segmentOf(block) + 1) * SEGMENT_BLOCKS)
+    const segment = segmentOf(block)
+    const last = Math.min(
+      block + Math.min(most, this.lacking(segment) - spared),
+      (segment + 1) * SEGMENT_BLOCKS,
+    )
     let end = block + 1
     while (end < last && this.isHollow(end)) end++
     this.write(new Uint8Array((end - block) * PAGE), block)
     return end
+  }
+  /** So many blocks an empty segment lacks until all of it was written. No others are counted that way. */
+  private lacking(segment: number): number {
+    if (this.useOf(segment) !== SegmentUse.EMPTY) return Infinity
+    return SEGMENT_BLOCKS - this.written.countIn(segment)
+  }
+  private canFill(block: number, spared: number): boolean {
+    return this.isHollow(block) && this.lacking(segmentOf(block)) > spared
   }
   private isHollow(block: number): boolean {
     const isLog = this.useOf(segmentOf(block)) === SegmentUse.LOG

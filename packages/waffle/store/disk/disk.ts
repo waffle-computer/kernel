@@ -38,6 +38,8 @@ import { Trees } from "./trees.ts"
 
 /** Nodes of the tree that stay in memory: 4 MiB. */
 const NODES_KEPT = 1024
+/** Blocks for the log of a save that has to make room first, and of the commits that make it. */
+export const LOG_FIRST = 8
 /** So much may wait for one commit: 16 MiB of contents, and records that fit into one segment of the log. */
 const GATHERED_BLOCKS = 4096
 const GATHERED_WORDS = SEGMENT / 8
@@ -407,14 +409,13 @@ export class SharedDisk {
     return isFull && canWrite && this.space.mayGrow && this.sweep.isBusy
   }
   /**
-   * The same on a device that shows only in a write that it is full. What a save has taken off the lists goes into the log
-   * with its contents or not at all, and nothing can go there before it. So the device is asked before that, as long as such
-   * folders can still make room. When enough blocks were written before, there is nothing to ask.
+   * The same on a device that says only at a write that it is full. By then a save has taken its changes off the lists, and nothing
+   * can be saved before those, so the blocks it lacks are written with zeros first, while such folders can still make room.
    */
   private sweepFirst(): void {
     if (this.isRefused || !this.space.mayGrow) return
     const wanted = this.w[Head.DIRTY_PAGE_COUNT]!
-    while (this.sweep.isBusy && !this.space.secure(wanted)) {
+    while (this.sweep.isBusy && !this.secure(wanted)) {
       if (!this.makeReady(true, true)) return
       this.sweepNames(SWEEP_FOR_ROOM)
       // What is left waits for a name that this save brings.
@@ -422,6 +423,19 @@ export class SharedDisk {
       // The blocks of that are free after some more flushes. `makeReady` waits for them, here and in the save itself.
       this.saveChanges([], true)
     }
+  }
+  /**
+   * As `Space.secure`, but the log comes first. A device writes what still fits before it refuses, so the zeros could take the last
+   * blocks that it has. Without one for the log, nothing that makes room could be saved. When even those are refused, fewer may do.
+   */
+  private secure(blocks: number): boolean {
+    if (this.space.isSecure(blocks)) return true
+    try {
+      if (!this.space.isDeviceFull) this.log.secure(LOG_FIRST)
+    } catch (error) {
+      if (!(error instanceof NotWritten)) throw error
+    }
+    return this.space.secure(blocks)
   }
   /** Some blocks are free only after a few more flushes: those of the last commits, or of the tree before this one. */
   private get isWaitingForRoom(): boolean {

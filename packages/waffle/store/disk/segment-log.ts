@@ -234,6 +234,16 @@ export class SegmentLog {
     return words
   }
 
+  /** The next `count` blocks have a place on the device for certain, as far as the segment goes. Throws `NotWritten`. */
+  secure(count: number): void {
+    const { segment, at } = this.here
+    const next = segment * SEGMENT_BLOCKS + at / PAGE
+    const end = Math.min(next + count, (segment + 1) * SEGMENT_BLOCKS)
+    let from = next
+    while (from < end && this.space.written.has(from)) from++
+    if (from < end) this.space.write(new Uint8Array((end - from) * PAGE), from)
+  }
+
   /**
    * Leave nothing where the next group goes. The owner before may have written one there whose contents did not all
    * arrive, so that the mount left it out. The next one gets the same number and follows the same group. Should a crash
