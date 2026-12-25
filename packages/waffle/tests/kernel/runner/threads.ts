@@ -7,6 +7,7 @@ const LOOK_MS = 1000
 /** Linux counts a thread's time in hundredths of a second. */
 const TICK_MS = 10
 const SLEEPS = "S"
+const KIB_PER_MIB = 1024
 
 /** Where these are in `/proc/PID/stat`, behind the name. */
 const Field = { STATE: 0, USER_TICKS: 11, SYSTEM_TICKS: 12 } as const
@@ -51,6 +52,14 @@ function lineOf(pid: number, id: string, before: Thread, now: Thread): string | 
   const where = now.place === "" || now.place === "0" ? "" : ` in ${now.place}`
   return `  ${isFirst ? "first thread" : "thread"} ${now.name}: ${now.state}${where}, ran ${ranMs} of ${LOOK_MS} ms`
 }
+/** How much of the process is in memory. */
+async function memoryOf(pid: number): Promise<string> {
+  const status = await readFile(`/proc/${pid}/status`, "latin1").catch(() => "")
+  const mib = (kib: string | undefined): number => Math.round(Number(kib) / KIB_PER_MIB)
+  const [, most] = /^VmHWM:\s+(\d+) kB$/m.exec(status) ?? []
+  const [, now] = /^VmRSS:\s+(\d+) kB$/m.exec(status) ?? []
+  return now ? `${mib(now)} MiB in memory, ${mib(most)} at most` : "it has ended"
+}
 async function linesOf(pid: number): Promise<string[]> {
   const before = await threadsOf(pid)
   await Bun.sleep(LOOK_MS)
@@ -59,7 +68,7 @@ async function linesOf(pid: number): Promise<string[]> {
     lineOf(pid, id, before.get(id) ?? thread, thread),
   ).filter((line) => line !== undefined)
   const others = now.size - lines.length
-  return [`process ${pid}`].concat(lines, `  ${others} more threads sleep`)
+  return [`process ${pid}: ${await memoryOf(pid)}`].concat(lines, `  ${others} more threads sleep`)
 }
 
 /** So a thread sleeps that has nothing to do. Every engine's first one does. */
