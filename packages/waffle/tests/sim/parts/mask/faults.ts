@@ -25,8 +25,8 @@ export const faults = [
     "signal-stays-after-its-handler",
     ARRIVES,
     KERNEL,
-    "    this.set(from, words[from]! & ~bitOf(signal))\n",
-    "",
+    "    this.set(from, words[from]! & ~bitOf(signal))\n    this.set(row + P.Taken, this.isFromThread ? 0 : signal)\n",
+    "    this.set(row + P.Taken, this.isFromThread ? 0 : signal)\n",
   ),
   fault(
     "let-in-without-a-look-for-signals",
