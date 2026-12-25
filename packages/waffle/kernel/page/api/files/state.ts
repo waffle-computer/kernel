@@ -4,6 +4,7 @@ import {
   type SharedFilesystemStateObserver,
   SharedFilesystemStatus,
 } from "../../types/files.ts"
+import { report } from "../../own/callbacks.ts"
 import type { Page, Started } from "../page.ts"
 
 const asError = (reason: unknown): Error =>
@@ -48,7 +49,7 @@ export class FilesState {
       // Nobody waits for the one who looks on, and an error there is none of the files'.
       if (told) told.then(undefined, () => {})
     } catch (error) {
-      reportError(error)
+      report(error)
     }
   }
 }

@@ -67,8 +67,14 @@ class CapturedStreams implements Streams {
     return side
   }
   private async drain(screen: Screen, capture: Capture): Promise<void> {
-    for (let chunk = await screen.read(); chunk && !this.isOver; chunk = await screen.read())
+    for (;;) {
+      // As with a pipe: a read that began after `last` has taken all that is still wanted.
+      const { isLast } = screen
+      const chunk = await screen.read()
+      if (!chunk || this.isOver) return
       this.show(chunk, capture)
+      if (isLast) return
+    }
   }
   /** After a failure nobody is called any more. The other output may have a chunk on its way already. */
   private show(chunk: Uint8Array, capture: Capture): void {
@@ -83,8 +89,13 @@ class CapturedStreams implements Streams {
     for (const side of this.sides.splice(0)) await this.process.close(side)
     await this.pipes.handedOver()
   }
-  async carry(over: Promise<unknown>): Promise<void> {
+  async carry(over: Promise<unknown>, stopped?: Promise<unknown>): Promise<void> {
     const outputs = this.drains.map((drain) => drain())
+    const isLast = (): void => {
+      for (const screen of this.screens) screen.last()
+    }
+    // Any program can open these terminals by their names, and keep them open for good.
+    if (stopped) Promise.all([over, stopped]).then(isLast, () => {})
     try {
       await this.pipes.carry(Promise.all([over].concat(outputs)))
     } catch (error) {
