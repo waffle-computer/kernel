@@ -7,7 +7,7 @@ import { OwnerLossReason, VfsErrorCode } from "../../../../../vfs/runtime-error.
 import { DISK_OWNER, loseDisk } from "../../../core.ts"
 import { machineOf } from "../life/machine.ts"
 import { startLater } from "../start-later.ts"
-import { Disk, errnoOf, fileRuntime } from "./file-runtime.ts"
+import { Disk, errnoOf, type FileRuntime, fileRuntime } from "./file-runtime.ts"
 
 const SAVED: RuntimeOptions = { filesystem: { storage: "opfs", name: "project" } }
 const LOSS = { reason: OwnerLossReason.Superseded, message: "somebody took it" }
@@ -19,6 +19,19 @@ type Files = Runtime["filesystem"]
 /** Also after a failure, so that the next test can have the page. */
 const endAfterwards = (runtime: Runtime): void =>
   onTestFinished(() => runtime.dispose().catch(() => {}))
+
+/** The workspace is lost after the first step on the files from now on, as when the page's turn ends there. */
+function loseAfterOneStep({ files, life }: Pick<FileRuntime, "files" | "life">): void {
+  const patient = files.patient.bind(files)
+  files.patient = async (work) => {
+    const result = await patient(work)
+    if (!files.isLost) {
+      loseDisk(files.w, files.at, DISK_OWNER + 1)
+      life!.ownership.lose(LOSS)
+    }
+    return result
+  }
+}
 
 const calls: Readonly<Record<string, (files: Files) => Promise<unknown>>> = {
   readFile: (files) => files.readFile("/work/long"),
@@ -40,16 +53,7 @@ for (const [name, call] of Object.entries(calls))
     await filesystem.writeFile("/work/tree/a/x", "x")
     await filesystem.writeFile("/work/long", new Uint8Array(1024 * 1024))
     await filesystem.sync()
-    // After its first step, as when the page's turn ends there.
-    const patient = files.patient.bind(files)
-    files.patient = async (work) => {
-      const result = await patient(work)
-      if (!files.isLost) {
-        loseDisk(files.w, files.at, DISK_OWNER + 1)
-        life!.ownership.lose(LOSS)
-      }
-      return result
-    }
+    loseAfterOneStep({ files, life })
     expect(await errnoOf(call(filesystem))).toMatchObject(LOST)
   })
 test("calls that wait behind another one when the workspace is lost say so", async () => {
@@ -61,15 +65,7 @@ test("calls that wait behind another one when the workspace is lost say so", asy
   await filesystem.writeFile("/work/long", new Uint8Array(1024 * 1024))
   await filesystem.writeFile("/work/old", "old")
   await filesystem.sync()
-  const read = files.read.bind(files)
-  files.read = (...given) => {
-    queueMicrotask(() => {
-      loseDisk(files.w, files.at, DISK_OWNER + 1)
-      life!.ownership.lose(LOSS)
-    })
-    files.read = read
-    return read(...given)
-  }
+  loseAfterOneStep({ files, life })
   const waiting = [
     filesystem.readFile("/work/long"),
     // Neither of these has begun by then.

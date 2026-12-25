@@ -1,6 +1,7 @@
 /** What a call says that waits for something else than the disk when the workspace is lost, and a start that fails because of the loss. */
 import { expect, onTestFinished, spyOn, test } from "bun:test"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
+import type { MountSpec } from "../../../../../kernel/page/types/mounts.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { OwnerLossReason, VfsErrorCode } from "../../../../../vfs/runtime-error.ts"
 import { DISK_OWNER, Durable, Head, loseDisk, StoreErrno } from "../../../core.ts"
@@ -83,7 +84,12 @@ test.each([
   ["has been told of the loss", true],
   ["has not been told yet that the disk Worker has marked its end", false],
 ])("a start that fails when the page %s says so, and so do later calls", async (_, isTold) => {
-  const { runtime, life, lastCalls, resolve } = startLater({ ...SAVED, onError: () => {} })
+  // A start doesn't go on without a mount that the page asks for.
+  const mounts: readonly MountSpec[] = [
+    { at: "/", type: "diskfs" },
+    { at: "/tmp", type: "tmpfs" },
+  ]
+  const { runtime, life, lastCalls, resolve } = startLater({ ...SAVED, mounts, onError: () => {} })
   onTestFinished(() => runtime.dispose().catch(() => {}))
   const machine = machineOf(undefined, lastCalls)
   const { files } = machine
