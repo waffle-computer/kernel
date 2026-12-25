@@ -495,35 +495,18 @@ export class SharedDisk {
       left -= Math.max(1, Math.floor(records.length / NAME_RECORDS))
     }
   }
-  /** False when there is nothing to do. */
+  /**
+   * Go on with the old folders, but only after a save of our own. Whoever only reads writes nothing, or a hidden page that had
+   * this volume before could not go on with it. False when there is nothing to do.
+   */
   private sweepSome(): boolean {
-    if (!this.sweep.isBusy) return false
-    const hasToAsk = !this.isOurs || !this.hasTakenOver
-    if (hasToAsk && performance.now() < this.askAt) return false
-    // Whoever only reads writes nothing for a file that the next commit drops anyway.
-    if (!this.hasTakenOver && !this.sweep.isMoreThanPlain(SWEEP_NAMES)) return false
+    if (!this.isOurs || !this.hasTakenOver || !this.sweep.isBusy) return false
     if (this.hasManyRecords) {
       this.save()
       return true
     }
-    this.guarded(() => {
-      if (this.takeOverAhead()) this.sweepNames(SWEEP_NAMES)
-    })
+    this.guarded(() => this.sweepNames(SWEEP_NAMES))
     return true
-  }
-  private askAt = 0
-  /**
-   * Before any name goes, because a tree that leads away from a gap must be as the last commit left it. Nobody waits for this,
-   * so nobody hears of it when the disk refuses.
-   */
-  private takeOverAhead(): boolean {
-    try {
-      return this.takeOver()
-    } catch (error) {
-      if (!(error instanceof NotWritten)) throw error
-      this.askAt = performance.now() + PAUSE_MS
-      return false
-    }
   }
 
   private readonly freeing: BlockChanges = {

@@ -60,18 +60,6 @@ export class Sweep {
     this.waiting = 0
   }
 
-  private hasFolders: boolean | undefined
-  /** `dropPlain` with the same `most` would leave some, because there are more or they have something in them. Asked before it. */
-  isMoreThanPlain(most: number): boolean {
-    this.hasFolders ??=
-      this.nameless.length > most || this.nameless.some((file) => this.isFolderWithNames(file))
-    return this.hasFolders
-  }
-  private isFolderWithNames(file: number): boolean {
-    const inode = this.unlessDamaged(() => this.readAll(file))
-    return inode !== undefined && isFilled(inode)
-  }
-
   /**
    * The records that free those of the first `most` that have nothing in them, such as a file that was open when it was deleted.
    * Only before the first step.

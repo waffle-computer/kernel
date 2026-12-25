@@ -55,9 +55,15 @@ directories, the runtime starts without that mount, and `onError` hears of it.
 
 `/tmp` is a directory of the root with mode `01777`, so its files can leave memory, and a file can be renamed from there into
 any other directory of the root. It is empty at each start, also when the root is saved and when another tab takes the
-workspace over. A file that also has a name elsewhere keeps that one. The start doesn't wait until the old files are
-deleted: their space becomes free little by little while the runtime runs, and the next start goes on with the rest. A page can
-mount a `tmpfs` at `/tmp`. Its files stay in memory, and the limits below count for it.
+workspace over. A file that also has a name elsewhere keeps that one. A page can mount a `tmpfs` at `/tmp`. Its files stay in
+memory, and the limits below count for it.
+
+The start doesn't wait until the old files are deleted. Their space becomes free little by little once the runtime has saved
+something, or when a program needs it, and the next start goes on with the rest. Until then `statfs` counts them as used. A
+runtime that only reads leaves them on the disk.
+
+A link into `/tmp` leads nowhere after the next start. If `/work`, `/home/user` or a directory with programs is one, the start
+makes an empty directory where the link points.
 
 With `mounts`, a runtime has exactly what the list says, and the start fails when one of them can't be mounted. The first
 entry is `/`. Its type is `"tmpfs"` with `storage: "memory"`, and `"diskfs"` with `storage: "opfs"`.

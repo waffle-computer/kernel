@@ -223,7 +223,8 @@ function nameTerminals(files: Files): number {
 function programs(files: Files, image: SystemImage): Step[] {
   const known = newStat()
   const install = (path: string, { source, size }: ImageEntry): number => {
-    const errno = files.makeDirs(directoryOf(path)) || files.stat(ROOT_INO, path, false, known)
+    const errno =
+      files.makeDirs(directoryOf(path), true) || files.stat(ROOT_INO, path, false, known)
     if (
       errno === 0 &&
       known.type === FileType.FILE &&

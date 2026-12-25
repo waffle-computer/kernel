@@ -1,6 +1,6 @@
 /** A start asks a volume only for the names that it can't do without, and an erase asks for the same ones. */
 import { expect, test } from "bun:test"
-import { type Files, newStat, ROOT_INO, StoreErrno, USER } from "../../core.ts"
+import { type Files, FileType, newStat, ROOT_INO, StoreErrno, USER } from "../../core.ts"
 import type { MemoryFile } from "../../../store/memory-file.ts"
 import {
   blocksInUse,
@@ -146,3 +146,36 @@ test("a volume begins with an empty /tmp for everybody, and with what the page h
     expect(stat).toMatchObject({ mode: 0o1777, uid: USER, gid: USER })
   }
 })
+
+const INTO_TMP: readonly (readonly [string, string])[] = [
+  ["/work", "/tmp/deep/work"],
+  ["/home/user", "../tmp/home"],
+  ["/home", "/tmp/home"],
+  ["/usr/bin", "/tmp/programs"],
+  ["/bin", "/srv/bin"],
+]
+test.each(INTO_TMP)(
+  "a volume whose %s is a link to %s starts each time, and has its other files",
+  async (path, target) => {
+    const image = imageOf(SHELLS)
+    const kept = "/srv/kept"
+    const whole = usedVolume(image, (files) => {
+      files.putNow(kept, contentsOf(kept))
+      if (path === "/home") files.rmdir(ROOT_INO, "/home/user")
+      replace(files, path, target)
+      // A second link on the way, which leads into the old folder too.
+      files.makeDirs("/tmp/bin")
+      if (target === "/srv/bin") replace(files, target, "/tmp/bin")
+    })
+    for (let i = 0; i < 2; i++) {
+      const files = await start(whole, image)
+      const right = contentsOf(kept)
+      expect(await files.get(kept, right.length)).toEqual(right)
+      const stat = newStat()
+      expect(files.stat(ROOT_INO, path, false, stat)).toBe(0)
+      expect(stat.type).toBe(FileType.LINK)
+      files.putNow(`${path}/new`, right)
+      expect(files.namesIn(path)).toContain("new")
+    }
+  },
+)

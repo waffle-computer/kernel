@@ -291,6 +291,9 @@ export class Volume {
   }
   /** Free all of the old folder. Returns what is wrong with the volume after that. */
   freeOld(): readonly string[] {
+    // A mount that saves nothing of its own leaves it alone.
+    this.chmod("/", 0o755)
+    this.saveNow()
     this.rest()
     const errno = this.saveNow()
     const { index } = this.disk

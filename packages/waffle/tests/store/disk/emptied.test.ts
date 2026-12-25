@@ -47,8 +47,14 @@ function mount(file: MemoryFile, emptied: typeof EMPTIED | undefined): System {
   store.loader = disk.loader
   return { head: new Int32Array(memory, AT.base * Int32Array.BYTES_PER_ELEMENT), store, disk }
 }
-/** Everything that nobody waits for, with a commit after each step. */
+/** Saves something of its own. Only then may this mount delete what is left of the old folder. */
+function own({ store }: System): void {
+  expect(store.chmod(ROOT_INO, "/", 0o755)).toBe(0)
+  expect(store.sync()).toBe(0)
+}
+/** Saves what has changed. Then everything that nobody waits for, with a commit after each step. */
 function rest({ store, disk }: System): void {
+  expect(store.sync()).toBe(0)
   while (disk.step()) if (disk.isGathering) disk.commit()
   expect(store.sync()).toBe(0)
 }
@@ -174,7 +180,13 @@ test("all blocks of the old contents are free again", () => {
 test("a page that writes nothing leaves the volume as it was, and the next start does the same", () => {
   const file = used()
   const bytes = file.bytesAt(0, file.getSize())
-  for (let i = 0; i < 2; i++) expect(namesIn(open(file).store, "/tmp")).toEqual([])
+  for (let i = 0; i < 2; i++) {
+    const { store, disk } = open(file)
+    expect(namesIn(store, "/tmp")).toEqual([])
+    // However long it stays. A hidden page that the volume is from can go on with it.
+    while (disk.step());
+    expect(disk.commits).toBe(0)
+  }
   expect(Buffer.compare(file.bytesAt(0, file.getSize()), bytes)).toBe(0)
 })
 
@@ -219,6 +231,7 @@ test.each(Object.entries(OTHERS))("%s at the place becomes an empty folder", (_,
   expect(statOf(system.store, "/tmp")).toMatchObject({ type: FileType.DIR, mode: MODE, uid: USER })
   expect(namesIn(system.store, "/tmp")).toEqual([])
   expect(namesIn(system.store, "/").toSorted()).toEqual(others.concat("tmp").toSorted())
+  own(system)
   rest(system)
   isRight(system)
   if (others.length > 0)
@@ -254,6 +267,7 @@ test.each([false, true])(
     const file = linked()
     const system = open(file)
     if (isInMemory) expect(statOf(system.store, "/home/shared")).toMatchObject({ nlink: 4 })
+    own(system)
     rest(system)
     expect(statOf(system.store, "/home/shared")).toMatchObject({ nlink: 1, size: 2 * PAGE })
     isRight(system)
@@ -316,6 +330,7 @@ test("wherever a power cut ends the page, the next start finds an empty folder, 
   put(system.store, "/home/new")
   put(system.store, "/tmp/new")
   const { store, disk } = system
+  expect(store.sync()).toBe(0)
   while (disk.step()) disk.commit()
   expect(store.sync()).toBe(0)
   expect(left.length).toBeGreaterThan(9)
@@ -326,6 +341,7 @@ test("wherever a power cut ends the page, the next start finds an empty folder, 
     expect(namesIn(next.store, "/tmp")).toEqual([])
     if (next.disk.index.orphans().length > 0) unfinished++
     expect(next.disk.index.problems()).toEqual([])
+    own(next)
     rest(next)
     expect(next.disk.index.orphans()).toEqual([])
     isRight(next)
@@ -371,12 +387,13 @@ test("after a gap in the log the old folder goes too, wherever the next power cu
   }
   const system = open(file)
   expect(system.disk.volume.hasGap).toBe(true)
-  // Nobody writes anything.
+  own(system)
   rest(system)
   expect(system.disk.index.orphans()).toEqual([])
   isRight(system)
   for (const after of left.concat(new MemoryFile(file))) {
     const next = open(after)
+    own(next)
     rest(next)
     expect(next.disk.index.orphans()).toEqual([])
     expect(namesIn(next.store, "/tmp")).toEqual([])
@@ -386,22 +403,22 @@ test("after a gap in the log the old folder goes too, wherever the next power cu
   }
 })
 
-test("a disk that takes nothing while nobody waits is asked again later, and no program hears of it", () => {
+test("a first save that the disk refuses deletes nothing, and the one that it takes does", () => {
   const file = new MemoryFile(used())
   const system = open(file)
   const { disk, store } = system
-  // The last commit is written again first.
-  expect(disk.step()).toBe(true)
+  const old = disk.index.orphans()
+  expect(old.length).toBeGreaterThan(0)
   file.isDiskFull = true
+  put(store, "/home/new")
+  expect(store.sync()).toBeLessThan(0)
   for (let steps = 0; disk.step(); steps++) expect(steps).toBeLessThan(9)
-  expect([disk.isRefused, disk.isGathering]).toEqual([false, false])
+  expect(disk.index.orphans()).toEqual(old)
   expect(namesIn(store, "/tmp")).toEqual([])
   file.isDiskFull = false
-  // Whoever writes doesn't wait for that.
-  put(store, "/home/new")
-  expect(store.sync()).toBe(0)
   rest(system)
   expect(disk.index.orphans()).toEqual([])
+  expect(isThere(store, "/home/new")).toBe(true)
   isRight(system)
 })
 
@@ -440,6 +457,7 @@ function many(): MemoryFile {
 test("old files don't come into the tables, and programs go on between the steps", () => {
   const system = open(many())
   const { store, disk } = system
+  own(system)
   let steps = 0
   while (disk.step()) {
     put(store, `/tmp/new${steps++}`)
@@ -454,7 +472,7 @@ test("old files don't come into the tables, and programs go on between the steps
 
 /** Each name takes many words, because the file has one more elsewhere. */
 const LINKS = 9000
-test("a very large deletion goes into the log in parts, also when nobody saves", () => {
+test("a very large deletion goes into the log in parts, also when nobody saves any more", () => {
   const file = new MemoryFile()
   const before = openAsIs(file)
   expect(before.store.mkdir(ROOT_INO, "/tmp", 0o755)).toBe(0)
@@ -468,8 +486,10 @@ test("a very large deletion goes into the log in parts, also when nobody saves",
   rest(before)
   const system = open(file)
   const { disk, store } = system
+  own(system)
+  const { commits } = disk
   while (disk.step());
-  expect(disk.commits).toBeGreaterThan(0)
+  expect(disk.commits).toBeGreaterThan(commits)
   expect(statOf(store, "/mine")).toMatchObject({ nlink: 1 })
   rest(system)
   isRight(system)
@@ -594,6 +614,7 @@ function outcomeOf(file: MemoryFile): "closed" | "right" | "readOnly" {
   const errors = console.error
   console.error = () => {}
   try {
+    if (store.chmod(ROOT_INO, "/", 0o755) !== 0 || store.sync() !== 0) return "readOnly"
     while (disk.step()) if (disk.isGathering) disk.commit()
     return store.sync() === 0 ? "right" : "readOnly"
   } finally {
