@@ -7,21 +7,21 @@
 //! One that another process has too moves under the lock, together with the copy.
 //!
 //! For a page that is only on disk a read waits.
-use crate::calls::{Caller, begin};
+use crate::calls::{Behind, Caller, begin};
 use crate::held::{Step, keep, opened};
 use crate::inodes::has_disk_worker;
 use crate::loads::ask_for;
 use crate::needs::Need;
+use crate::notices::{is_heard, tell_open};
 use crate::pages::{Halt, page_index, page_offset, place_of};
-use crate::pipes;
-use crate::timers;
+use crate::{events, notices, pipes, proc, signal_files, sockets, terminals, timers};
 use abi::layout::{Device, Errno, FileKind, FileType, told};
 use abi::{Answer, LongAnswer, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
-use ground::ids::{FileId, HandleId, InodeId, PageId};
+use ground::ids::{FileId, HandleId, InodeId, Node, PageId};
 use ground::lock::{self, Locked, Outside};
 use ground::tables::area::STAGE_BYTES;
-use ground::tables::store::{Inode, PAGE_BYTES, Place, head};
+use ground::tables::store::{Inode, PAGE_BYTES, Place};
 use ground::word::Word;
 
 const TRIES: u32 = 64;
@@ -32,30 +32,68 @@ pub const NO_FILE: u32 = u32::MAX;
 #[unsafe(no_mangle)]
 pub extern "C" fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    read_to_stage(&mut outside, caller, me, fd, bytes, Step(how)).into()
+    let step = Step(how);
+    let file = match opened(me, fd, step) {
+        Ok(file) => file,
+        Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
+    };
+    // `read_file` says something else when it has taken more than its first step brings.
+    if bytes > STAGE_BYTES {
+        me.area().rest().put(NO_FILE);
+    }
+    // Not a `match`, for the same reason as in `write`.
+    let kind = file.row().kind().get();
+    if kind == Some(FileKind::Regular) || kind == Some(FileKind::Device) {
+        return read_stored(&mut outside, me, file, fd, bytes, step).into();
+    }
+    if kind == Some(FileKind::Computed) {
+        return proc::read(caller, fd, proc::AT_POSITION, bytes, step);
+    }
+    if kind == Some(FileKind::Tty) || kind == Some(FileKind::Master) {
+        return terminals::read(caller, fd, bytes, step);
+    }
+    read_elsewhere(&mut outside, me, kind, fd, bytes, step).into()
 }
+/// What is no file with a name, but for a FIFO.
 #[inline(always)]
-fn read_to_stage(
+fn read_elsewhere(
     outside: &mut Outside,
-    caller: u32,
     me: Caller,
+    kind: Option<FileKind>,
     fd: i32,
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    let file = opened(me, fd, step)?;
+    match Behind::of(kind) {
+        Behind::Event => events::read(outside, me.number(), fd, bytes, step).unpack(),
+        Behind::Timer => timers::read(outside, me.number(), fd, bytes, step).unpack(),
+        Behind::Signals => signal_files::read(outside, me.number(), fd, bytes, step).unpack(),
+        Behind::Socket => sockets::read(outside, me.number(), fd, bytes, step, 0).unpack(),
+        Behind::Watching => notices::read(outside, me.number(), fd, bytes, step).unpack(),
+        Behind::Epoll | Behind::Process => Err(Errno::EINVAL.into()),
+        _ => pipes::read(outside, me, fd, bytes, step),
+    }
+}
+/// A read for no bytes at all. A descriptor of `inotify` refuses that when it has something to tell, and waits as long as it has
+/// nothing. All others are for TypeScript.
+#[unsafe(no_mangle)]
+pub extern "C" fn read_nothing(caller: u32, fd: i32, how: u32) -> Reply {
+    let (_, mut outside) = begin(caller);
+    notices::read(&mut outside, caller, fd, 0, Step(how))
+        .unpack()
+        .into()
+}
+#[inline(always)]
+fn read_stored(
+    outside: &mut Outside,
+    me: Caller,
+    file: FileId,
+    fd: i32,
+    bytes: u32,
+    step: Step,
+) -> Result<u32, Stop> {
     let row = file.row();
-    if bytes > STAGE_BYTES {
-        me.area().rest().put(NO_FILE);
-    }
-    match row.kind().get() {
-        Some(FileKind::Regular | FileKind::Device) => {}
-        Some(FileKind::Timer) => return timers::read(outside, caller, fd, bytes, step).unpack(),
-        _ => return pipes::read(outside, me, fd, bytes, step),
-    }
-    // Whoever watches files wants to hear of reads.
-    let is_usual = row.flags().get().may_read() && head().watched().get() & told::READ == 0;
-    if !is_usual {
+    if !row.flags().get().may_read() {
         return Err(Refusal::NotHere.into());
     }
     if row.kind().is(FileKind::Device) {
@@ -67,31 +105,52 @@ fn read_to_stage(
 #[unsafe(no_mangle)]
 pub extern "C" fn read_at(caller: u32, fd: i32, position: f64, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    read_at_place(&mut outside, me, fd, position, bytes, Step(how)).into()
+    let step = Step(how);
+    let file = match opened(me, fd, step) {
+        Ok(file) => file,
+        Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
+    };
+    // Not a `match`, for the same reason as in `write`.
+    let kind = file.row().kind().get();
+    if kind == Some(FileKind::Regular) {
+        return read_at_place(&mut outside, me, file, fd, position, bytes, step).into();
+    }
+    if kind == Some(FileKind::Computed) {
+        return proc::read(caller, fd, position, bytes, step);
+    }
+    read_at_no_place(me, file, bytes).into()
+}
+/// What has no places in it.
+#[inline(always)]
+fn read_at_no_place(me: Caller, file: FileId, bytes: u32) -> Result<u32, Refusal> {
+    let row = file.row();
+    if !row.flags().get().may_read() {
+        return Err(Refusal::NotHere);
+    }
+    match row.kind().get() {
+        Some(FileKind::Device) => read_device(me, row.aux().get(), bytes),
+        Some(FileKind::Directory) => Err(Errno::EISDIR.into()),
+        kind => {
+            Behind::of(kind).stored_or(Errno::ESPIPE)?;
+            Err(Refusal::NotHere)
+        }
+    }
 }
 #[inline(always)]
 fn read_at_place(
     outside: &mut Outside,
     me: Caller,
+    file: FileId,
     fd: i32,
     position: f64,
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    let row = opened(me, fd, step)?.row();
-    let is_usual = row.flags().get().may_read() && head().watched().get() & told::READ == 0;
-    if !is_usual {
+    if !file.row().flags().get().may_read() {
         return Err(Refusal::NotHere.into());
     }
-    match row.kind().get() {
-        Some(FileKind::Regular) => {}
-        Some(FileKind::Device) => return Ok(read_device(me, row.aux().get(), bytes)?),
-        Some(FileKind::Directory) => return Err(Errno::EISDIR.into()),
-        Some(FileKind::PipeRead | FileKind::Terminal) => return Err(Errno::ESPIPE.into()),
-        _ => return Err(Refusal::NotHere.into()),
-    }
     for _ in 0..TRIES {
-        let copied = if me.is_alone() {
+        let copied = if me.is_alone() && !is_heard(told::READ) {
             Reader::of(opened(me, fd, step)?)?.look_at(me, position, bytes)
         } else {
             lock::with_hot(outside, me.worker, |locked| {
@@ -100,7 +159,10 @@ fn read_at_place(
                     return Err(Halt::Refused(Refusal::NotHere));
                 }
                 keep(locked, me, file, step);
-                Reader::of(file)?.copy_file(me.area().stage(), position, bytes)
+                let reader = Reader::of(file)?;
+                let count = reader.copy_file(me.area().stage(), position, bytes)?;
+                reader.tell(locked, count, step);
+                Ok(count)
             })
         };
         match copied {
@@ -162,8 +224,10 @@ fn read_file(
 ) -> Result<u32, Stop> {
     for _ in 0..TRIES {
         let file = opened(me, fd, step)?;
-        // Another thread may close it at any moment, and then the row is somebody else's.
-        let copied = if me.is_alone() && file.row().refs().is(1) {
+        // Another thread may close it at any moment, and then the row is somebody else's. And whoever watches files has to hear of
+        // the read, which is a change of the tables.
+        let is_alone = me.is_alone() && file.row().refs().is(1) && !is_heard(told::READ);
+        let copied = if is_alone {
             Reader::of(file)?.step_alone(me, bytes)
         } else {
             step_shared(outside, me, fd, bytes, step)
@@ -194,6 +258,7 @@ fn pages_from(first: u32, position: f64, bytes: u32) -> u32 {
 /// The file behind an open file.
 #[derive(Clone, Copy)]
 pub struct Reader {
+    handle: HandleId,
     pub inode: InodeId,
     row: &'static Inode,
     position: &'static Word<f64>,
@@ -204,10 +269,13 @@ impl Reader {
         Reader::behind(file.row().handle().get().ok_or(Refusal::NotHere)?)
     }
     #[inline(always)]
-    fn behind(handle: HandleId) -> Result<Reader, Refusal> {
-        let handle = handle.row();
-        let inode = handle.inode().get().ok_or(Refusal::NotHere)?;
+    fn behind(id: HandleId) -> Result<Reader, Refusal> {
+        let handle = id.row();
+        let Some(Node::Stored(inode)) = handle.node().get() else {
+            return Err(Refusal::NotHere);
+        };
         Ok(Reader {
+            handle: id,
             inode,
             row: inode.row(),
             position: handle.position(),
@@ -216,6 +284,13 @@ impl Reader {
     #[inline(always)]
     pub fn is_file(self) -> bool {
         self.row.mode().get().is(FileType::File)
+    }
+    /// Whoever watches the file hears once of the whole call.
+    #[inline(always)]
+    fn tell(self, me: Locked, count: u32, step: Step) {
+        if count > 0 && !step.is_later() {
+            tell_open(me, told::READ, self.inode, self.handle);
+        }
     }
     /// Without the lock: nobody else has this open file.
     #[inline(always)]
@@ -299,7 +374,7 @@ impl Reader {
         Ok(count)
     }
 }
-/// Nobody writes a file, moves its position or closes it while the lock is taken.
+/// Nobody writes a file, moves its position or closes it while the lock is taken. Whoever watches the file hears of the read.
 #[inline(always)]
 fn step_shared(
     outside: &mut Outside,
@@ -323,6 +398,7 @@ fn step_shared(
         keep(locked, me, file, step);
         let whole = reader.whole(me, from, bytes, count);
         locked.set_hot(reader.position, from + whole as f64);
+        reader.tell(locked, count, step);
         Ok(count)
     })
 }

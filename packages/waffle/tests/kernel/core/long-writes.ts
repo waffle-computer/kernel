@@ -35,10 +35,18 @@ import {
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { CheckedCore } from "./checked.ts"
-import { answerAll, type Cases, ColdFile, type Findings, hearOf, runCases } from "./findings.ts"
+import {
+  answerAll,
+  type Cases,
+  ColdFile,
+  type Findings,
+  hearOf,
+  isInRust,
+  runCases,
+} from "./findings.ts"
 import { BUFFER, type Piece, Program } from "./program.ts"
 import { childOf, thread } from "./relatives.ts"
-import { Dice } from "./together.ts"
+import { Dice } from "./dice.ts"
 import { chooseCore } from "./version.ts"
 
 const PATH = "/open/long"
@@ -526,7 +534,7 @@ const cases: Cases = {
         team.compare(`${way}, ${what}`)
       }
   },
-  "a longer write goes on in TypeScript when somebody begins to watch files"(f) {
+  "a longer write goes on in Rust when somebody begins to watch files"(f) {
     const LENGTH = 2 * STEP + 3000
     for (const way of [Way.POSITION, Way.PLACE, Way.END]) {
       const team = new Team(f, new Hand(false))
@@ -536,9 +544,10 @@ const cases: Cases = {
       const watch = (): void => hearOf(h, Change.WRITTEN)
       const isInTheMiddle = inTheMiddleOf(() => team.write(one, write), watch, 2)
       f.isTrue(`${way}: its first step is in Rust`, isInTheMiddle)
-      h.world.files.w[Head.WATCHED] = 0
+      hearOf(h, 0)
       team.expect(write)
       team.compare(way)
+      isInRust(f, h, "fd_write", "fd_pwrite")
     }
   },
   "others have their turn between two steps of a longer write"(f) {
@@ -560,12 +569,12 @@ const cases: Cases = {
       }
       one.budget.value = 2
       const write = long(way, LENGTH, 50)
-      const isInRust = inTheMiddleOf(
+      const hasAllSteps = inTheMiddleOf(
         () => team.write(one, write),
         () => {},
         STEPS,
       )
-      f.isTrue(`${way}: all its steps are in Rust`, isInRust)
+      f.isTrue(`${way}: all its steps are in Rust`, hasAllSteps)
       f.equal(`${way}: looks at the clock`, looks, 1)
       f.isTrue(`${way}: the other one has read`, (other.moved ?? 0) > 0)
       team.expect(write)

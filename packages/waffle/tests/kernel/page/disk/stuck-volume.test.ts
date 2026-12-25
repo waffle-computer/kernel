@@ -37,6 +37,29 @@ function browserWith(ends: Promise<void>, query?: () => Promise<LockManagerSnaps
 }
 const volumeIn = (locks: LockManager) => stuckVolume({ name: "one", life: "mine" }, locks)
 
+const [MINE, OTHER] = ["mine", "other"]
+const lock = (name: string, clientId = MINE): LockInfo => ({ name, clientId })
+test.each<LockManagerSnapshot & { who: string; isHeld: boolean }>([
+  { who: "the Worker has", held: [lock(LIFE), lock(VOLUME)], isHeld: true },
+  { who: "the Worker waits for", held: [lock(LIFE)], pending: [lock(VOLUME)], isHeld: true },
+  {
+    who: "somebody else has",
+    held: [lock(LIFE), lock(VOLUME, OTHER)],
+    pending: [lock(VOLUME, "third")],
+    isHeld: false,
+  },
+  { who: "somebody else has after the Worker's end", held: [lock(VOLUME, OTHER)], isHeld: false },
+  { who: "nobody has", held: [lock(LIFE)], isHeld: false },
+])("a page finds out that $who the volume", async ({ held = [], pending = [], isHeld }) => {
+  const { locks } = browserWith(NEVER, async () => ({ held, pending }))
+  expect(await volumeIn(locks).isHeld()).toBe(isHeld)
+})
+test("a Worker may have the volume as long as the browser doesn't say otherwise", async () => {
+  const says = (query: () => Promise<never>): Promise<boolean> =>
+    volumeIn(browserWith(NEVER, query).locks).isHeld()
+  expect(await says(() => Promise.reject(new Error("no locks")))).toBe(true)
+  expect(await says(() => NEVER)).toBe(true)
+})
 test("a Worker that the browser ends in a moment is waited for, and nothing is taken from anybody", async () => {
   const { promise, resolve } = Promise.withResolvers<void>()
   const { locks, stolen, waits } = browserWith(promise)

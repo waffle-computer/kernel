@@ -1,4 +1,5 @@
 /** What stands for contents that are not in the volume: eight words, a SHA-256 of them with its bytes in their order. */
+import { ownBytes } from "../../core/own-bytes.ts"
 
 export const hexOf = (source: Int32Array): string =>
   Array.from(new Uint8Array(source.buffer, source.byteOffset, source.byteLength), (byte) =>
@@ -17,7 +18,7 @@ export function wordsOf(hex: string): Int32Array {
 
 /** `bytes` may be shared or in a buffer that can grow, which the browser's own hash does not take. Of others it makes its own copy. */
 export async function sourceOf(bytes: Uint8Array): Promise<Int32Array> {
-  const own = isPlain(bytes) ? bytes : bytes.slice()
+  const own = isPlain(bytes) ? bytes : ownBytes(bytes)
   return new Int32Array(await crypto.subtle.digest("SHA-256", own))
 }
 const isPlain = (bytes: Uint8Array): bytes is Uint8Array<ArrayBuffer> =>

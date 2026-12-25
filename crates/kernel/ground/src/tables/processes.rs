@@ -1,6 +1,8 @@
 //! Processes and threads, and the Workers that run them. Each thread has a row. That of the first is the row of its process, and
 //! has what all of them share.
 use super::files::Descriptor;
+use super::memory_groups::{Loss, RunnerId};
+use super::terminals::AtTerminal;
 use crate::abi::Small;
 use crate::abi::layout::{
     ChildNews, Futex, Job, MemoryState, ProcessState, WorkerState, child_status, command, kernel,
@@ -15,7 +17,7 @@ use crate::ids::{
     AppId, BlockId, Fd, FileId, MemoryId, Owner, ProgramId, Slot, TerminalId, WorkerId,
 };
 use crate::rows::{Field, piece, row, row_at};
-use crate::word::{Named, OneMore, OrMinusOne, OrZero, Word};
+use crate::word::{Named, OneMore, OrMinusOne, OrNever, OrZero, Word};
 
 const WORD: u32 = 4;
 
@@ -46,6 +48,8 @@ row! {
         saved_mask: Word<SignalSet> = SAVED_MASK;
         /// The signal that has stopped it.
         stopped: Word<OrZero<Signal>> = STOPPED;
+        /// How often it was stopped. Who waits for the program outside compares that before and after a sleep.
+        stops: Word<u32> = STOPS;
         /// What its parent has not been told yet.
         news: Word<ChildNews> = NEWS;
         news_signal: Word<OrZero<Signal>> = NEWS_SIGNAL;
@@ -95,6 +99,8 @@ row! {
         /// How many programs it has begun. A copy of its parent has 0 until it begins one.
         executed: Word<u32> = EXECUTED;
         active: Word<bool> = ACTIVE;
+        /// The wake word with which it went to sleep, see `Process::sleeps`.
+        asleep: Word<i32> = ASLEEP;
         /// The thread that waits until no other one runs.
         still: Word<OrZero<Slot>> = STILL;
         memory: Word<OrZero<MemoryId>> = MEMORY;
@@ -115,6 +121,9 @@ row! {
         /// The open file of a call that has several steps, and a second one.
         uses: Word<OrZero<FileId>> = USES;
         uses_too: Word<OrZero<FileId>> = USES_TOO;
+        /// What a call of the thread at a terminal has begun, and when a `read` there gives up.
+        at_terminal: Word<AtTerminal> = TTY_CALL;
+        reads_until: Word<OrNever> = TTY_UNTIL;
         /// A file that no descriptor of the process has any more, and that is still to be closed.
         closing: Word<OrZero<FileId>> = CLOSING;
         taken: Word<OrZero<Signal>> = TAKEN;
@@ -126,6 +135,10 @@ row! {
         version: Word<i64> = VERSION;
         /// The Worker that was told to stop and may still write here.
         held_by: Word<OrZero<WorkerId>> = HELD_BY;
+        /// The Worker where its program runs, when that is not the one of `worker`. It may still write into the memory.
+        runner: Word<OrZero<RunnerId>> = RUNNER;
+        /// Which loss of a member its own was. None while it isn't over.
+        lost_at: Word<Loss> = LOST_AT;
         /// The command or app that it belongs to.
         app: Word<OrZero<AppId>> = APP;
         /// It is the page's own agent, which may take the last rows.
@@ -199,6 +212,11 @@ impl Process {
     #[inline(always)]
     pub(crate) fn before_wake(&self) -> &Bytes {
         piece(self, WORD, proc::WAKE - WORD)
+    }
+    /// Whether it waits, and nobody has woken it yet. While it waits for its turn it doesn't. TypeScript has this as `asleepAt`.
+    #[inline(always)]
+    pub fn sleeps(&self) -> bool {
+        self.asleep().is(self.wake().get() << 1 | 1)
     }
     #[inline(always)]
     pub(crate) fn after_wake(&self, fds: u32) -> &Bytes {
@@ -331,6 +349,12 @@ impl Named for Signal {
         self.0.get() as i32
     }
 }
+impl Signal {
+    #[inline(always)]
+    pub const fn number(self) -> u32 {
+        self.0.get()
+    }
+}
 macro_rules! signals {
     ($($NAME:ident)+) => {
         impl Signal {$(
@@ -341,7 +365,7 @@ macro_rules! signals {
         )+}
     };
 }
-signals! { HUP ILL TRAP BUS FPE KILL SEGV PIPE ALRM CHLD CONT STOP TSTP TTIN TTOU URG WINCH CANCEL SYS }
+signals! { HUP INT QUIT ILL TRAP BUS FPE KILL SEGV PIPE ALRM CHLD CONT STOP TSTP TTIN TTOU URG WINCH CANCEL SYS }
 
 /// Some signals, each at the bit of its number. `CANCEL` is at bit 0.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -466,6 +490,8 @@ row! {
         wake: Word<i32> = WAKE;
         /// A bit for each process of its that may go on.
         woken: [Word<u32>; kernel::MASK_WORDS as usize] = WOKEN;
+        /// Milliseconds for which programs have run there, also before the last start of this number.
+        ran: Word<u32> = RAN;
         /// How much memory its programs have, in pages, and how much of that it has given up. The Worker counts without the lock.
         pages: Word<u32> = PAGES;
         dropped: Word<u32> = DROPPED;
@@ -548,11 +574,14 @@ impl MemoryId {
     }
 }
 row! {
-    /// What `/proc` tells about a process: which file it runs, with which arguments, and since when.
+    /// What `/proc` tells about a process: which file it runs, with which arguments, and since when. A thread has only a name of
+    /// its own and its start.
     Command at command, kernel::COMMAND_WORDS as u32 * WORD, aligned 8 {
         /// Odd while the row changes. Readers take no lock.
         seq: Word<i32> = SEQ;
         started: Word<f64> = STARTED;
+        /// 15 bytes and a zero.
+        name: [Word<i64>; 2] = NAME;
         path_bytes: Word<u32> = PATH_BYTES;
         argument_bytes: Word<u32> = ARGUMENT_BYTES;
     }
@@ -572,6 +601,19 @@ impl Command {
             .wrapping_add(self.argument_bytes().get())
             .min(Command::TEXT_BYTES);
         self.named(Command::HEAD_BYTES + text.next_multiple_of(WORD))
+    }
+    /// The path of the program. A length that is torn is cut.
+    #[inline(always)]
+    pub fn path(&self) -> &Bytes {
+        let bytes = self.path_bytes().get().min(Command::TEXT_BYTES);
+        piece(self, command::TEXT, bytes)
+    }
+    /// Its arguments, with a zero after each.
+    #[inline(always)]
+    pub fn arguments(&self) -> &Bytes {
+        let from = self.path().len();
+        let bytes = self.argument_bytes().get().min(Command::TEXT_BYTES - from);
+        piece(self, command::TEXT + from, bytes)
     }
     /// So many bytes from the name on.
     #[inline(always)]

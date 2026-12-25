@@ -2,7 +2,7 @@
 import { createRuntime } from "../../../kernel/page/api/start.ts"
 import { type PageCase, Place } from "../../kernel/page/api/case.ts"
 import { codeOf, sh } from "../../kernel/page/api/life/in-page.ts"
-import { encoder, fullDisk, inVolume, leftBy, MARK } from "../../kernel/page/api/life/tools.ts"
+import { encoder, inVolume, leftBy, MARK } from "../../kernel/page/api/life/tools.ts"
 import { siteDisk } from "../../kernel/page/api/site-disk.ts"
 import { fullForNow, noRoom, Room } from "./disks.ts"
 import { saved } from "./end-cases.ts"
@@ -35,22 +35,6 @@ const CASES: readonly KnownCase[] = [
         said.push(await saved("save-again", `cat ${NEW}`))
       })
       return said.concat(left)
-    },
-  },
-  {
-    name: "an end that couldn't save names the volume",
-    known: "the error says that not all files were saved, and not which volume it was",
-    right: ["OWNER_LOST", true],
-    async got(place) {
-      await place.runtime.dispose()
-      const runtime = createRuntime(inVolume("save-named", { workers: { disk: fullDisk } }))
-      await sh(runtime, "sync")
-      await runtime.filesystem.writeFile(NEW, encoder.encode(MARK))
-      const failure = await runtime.dispose().then(
-        () => undefined,
-        (error: unknown) => error,
-      )
-      return [await codeOf(Promise.reject(failure)), String(failure).includes("save-named")]
     },
   },
 ]

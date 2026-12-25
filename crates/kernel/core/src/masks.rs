@@ -183,8 +183,8 @@ pub extern "C" fn critical(caller: u32, begins: i32) -> Answer {
 }
 /// A signal whose handler begins now.
 #[derive(Clone, Copy)]
-struct Claimed {
-    signal: Signal,
+pub struct Claimed {
+    pub signal: Signal,
     /// It was sent to this very thread, and not to the process.
     is_own: bool,
 }
@@ -192,7 +192,7 @@ impl Claimed {
     /// Only the process itself sends to one of its threads, with `pthread_kill` or `raise`. Whoever did may have ended since, so
     /// the other threads say nothing about that. The kernel sends one such signal by itself, for a pipe that nobody reads.
     #[inline(always)]
-    fn is_from_thread(self) -> bool {
+    pub fn is_from_thread(self) -> bool {
         self.is_own && self.signal != Signal::PIPE
     }
 }
@@ -209,7 +209,7 @@ impl Small for Claimed {
 }
 /// Takes the next of `signals` that waits, first of those that were sent to the thread itself.
 #[inline(always)]
-fn take_next(locked: Locked, me: Caller, signals: SignalSet) -> Option<Claimed> {
+pub fn take_next(locked: Locked, me: Caller, signals: SignalSet) -> Option<Claimed> {
     let (own, shared) = (me.thread.pending(), me.process.shared());
     // They wait for the next program.
     if !me.process.after().is(Job::None) {
