@@ -157,8 +157,11 @@ function cutChange(tables: Tables, cut: Cut, context: Context<LivesPlan>): void 
     if (!wasCutOff(error) || wasEnded(error)) throw error
     kernel.chaos = undefined
     if (cut.again !== undefined) cutOff(cut.again)
-    // The next change finds the lock still taken by this very Worker, and repairs what it has left.
-    if (!tidied(tables, context)) change(kernel, context)
+    if (tidied(tables, context)) return
+    // It may have heard there that it has to stop, before it was cut off again. That would hit the change instead.
+    cutOff(Infinity)
+    // This change finds the lock still taken by this very Worker, and repairs what it has left.
+    change(kernel, context)
   } finally {
     cutOff(Infinity)
   }
