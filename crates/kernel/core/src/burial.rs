@@ -3,7 +3,7 @@
 //! position of a file that only one process has. So all of that is kept from others until `bury`, which the page calls when the
 //! Worker has provably stopped. `revive` gives its number to another one.
 use crate::calls::begin;
-use crate::ends::{can_drop, can_leave, close_orphan, give_up_blocks, hand_over, leave, let_go};
+use crate::ends::{close_orphan, give_up_blocks, hand_over, leave, let_go};
 use crate::jobs::running_in;
 use crate::memories::{forget_memories, lose_memory};
 use crate::terminals;
@@ -13,20 +13,17 @@ use abi::layout::{FileKind, WorkerState, taken_over};
 use abi::times::Moment;
 use abi::{Answer, Refusal};
 use ground::ids::{FileId, Owner, Slot, WorkerId};
-use ground::lock::{self, Locked, Quiet};
+use ground::lock::{self, Locked};
 use ground::tables::files::BlockOwner;
 use ground::tables::global;
 use ground::tables::processes::{Programs, Signal, Status};
 
 /// Nobody has to wait for the browser to stop the Worker `gone`. It is not in the middle of a change now, because this has the
-/// lock, and it looks whether it was told to stop each time that it gets the lock. `NotHere` when an end is for TypeScript.
+/// lock, and it looks whether it was told to stop each time that it gets the lock.
 #[unsafe(no_mangle)]
 pub extern "C" fn condemn(caller: u32, gone: u32, now: Moment) -> Answer {
     let gone = WorkerId::at(gone);
     for_everybody(caller, |locked| {
-        if !can_end_programs(locked.quiet(), gone) {
-            return Err(Refusal::NotHere);
-        }
         locked.retire(gone);
         locked.set(gone.row().state(), WorkerState::Dead);
         end_programs(locked, gone, true, now);
@@ -47,14 +44,11 @@ pub unsafe extern "C" fn take_over(caller: u32, gone: u32) -> i32 {
     settled.unwrap_or(taken_over::NOT_THEIRS)
 }
 /// After `take_over`: the Worker `gone` writes nothing any more, so what it had can be somebody else's. Everybody looks again,
-/// because it may have changed something and told nobody. `NotHere` when an end is for TypeScript.
+/// because it may have changed something and told nobody.
 #[unsafe(no_mangle)]
 pub extern "C" fn bury(caller: u32, gone: u32, now: Moment) -> Answer {
     let gone = WorkerId::at(gone);
     for_everybody(caller, |locked| {
-        if !can_end_programs(locked.quiet(), gone) || !can_release(locked.quiet(), gone) {
-            return Err(Refusal::NotHere);
-        }
         close_orphans(locked);
         // The one that it was looking after may not be in order, and the note about that is gone.
         terminals::note_all(locked);
@@ -145,7 +139,7 @@ fn for_everybody(caller: u32, change: impl FnOnce(Locked) -> Result<(), Refusal>
     changed.into()
 }
 
-// What is asked before the first change
+// What it had
 
 /// The rows that nobody can have yet, because this Worker may still write into them.
 fn held_by(gone: WorkerId) -> impl Iterator<Item = Slot> {
@@ -155,14 +149,6 @@ fn held_by(gone: WorkerId) -> impl Iterator<Item = Slot> {
 fn orphans() -> impl Iterator<Item = FileId> {
     FileId::first(FileId::MOST)
         .filter(|file| file.row().refs().is(0) && !file.row().kind().is(FileKind::Free))
-}
-fn can_end_programs(quiet: Quiet, gone: WorkerId) -> bool {
-    running_in(gone).all(|slot| can_leave(quiet, slot))
-}
-/// What `let_go` and `close_orphan` close.
-fn can_release(quiet: Quiet, gone: WorkerId) -> bool {
-    held_by(gone).all(|slot| can_leave(quiet, slot))
-        && orphans().all(|file| can_drop(quiet, Some(file)))
 }
 
 // What happens to the programs of the Worker, and to what it had

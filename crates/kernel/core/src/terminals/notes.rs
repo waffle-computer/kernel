@@ -3,7 +3,6 @@ use super::line::{has_input, is_through};
 use super::screen::{is_stopped, room, shown_end, visible};
 use super::sessions::{Size, hang_up, resize};
 use crate::calls::begin;
-use crate::ends::can_all_end;
 use crate::waits::wake_waiters;
 use abi::layout::Master;
 use abi::{Answer, Refusal};
@@ -57,22 +56,18 @@ pub fn note_all(locked: Locked) {
     }
 }
 /// Looks after the terminals that somebody has left a note about: the page, or a call that had done enough. Whoever gives the lock
-/// back makes this call until there are no more. `BUSY` when somebody else has the lock by then, who does it after that. `NOT_HERE`
-/// when keys or a hang-up could end somebody whose end is for TypeScript.
+/// back makes this call until there are no more. `BUSY` when somebody else has the lock by then, who does it after that.
 #[unsafe(no_mangle)]
 pub extern "C" fn look_after(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        if !can_all_end(locked.quiet()) {
-            return Err(Refusal::NotHere);
-        }
         let noted = noted(locked);
         for terminal in TerminalId::first(TerminalId::MOST) {
             if noted.has(terminal) && terminal.row().is_used().get() {
                 serve(locked, terminal);
             }
         }
-        Ok(())
+        Ok::<_, Refusal>(())
     })
     .into()
 }

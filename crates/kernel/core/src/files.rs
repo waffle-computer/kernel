@@ -2,10 +2,11 @@
 //! changed: links to what is open without a name, and files whose bytes are elsewhere.
 use crate::calls::{Caller, Given, is_stored};
 use crate::create::{Maker, NewFile};
-use crate::ends::{can_close, put_descriptor};
+use crate::ends::put_descriptor;
 use crate::fifos;
 use crate::held::{hold, make_way};
 use crate::leaf::{Last, Leaf, entry_of};
+use crate::names::is_any_dying;
 use crate::notices::{is_told_of_end, tell_opened};
 use crate::path::*;
 use crate::proc;
@@ -715,8 +716,9 @@ fn dup_over(
     Ok(to)
 }
 
+/// Answers whether something is left to be freed, which [`crate::names::reap`] does.
 #[inline(always)]
-pub fn close(outside: &mut Outside, me: Caller, fd: i32) -> Result<(), Refusal> {
+pub fn close(outside: &mut Outside, me: Caller, fd: i32) -> Result<bool, Refusal> {
     /// No descriptor has this number, so nothing comes to the place.
     const NOTHING: i32 = -1;
     let fd = Fd::from_program(fd).ok_or(Errno::EBADF)?;
@@ -731,8 +733,11 @@ pub fn close(outside: &mut Outside, me: Caller, fd: i32) -> Result<(), Refusal> 
         },
     );
     match closed {
-        Err(Refusal::NotHere) => replace(outside, me.worker, me.process, fd, NOTHING, false),
-        _ => closed,
+        Err(Refusal::NotHere) => {
+            replace(outside, me.worker, me.process, fd, NOTHING, false)?;
+            Ok(is_any_dying())
+        }
+        _ => closed.map(|()| false),
     }
 }
 /// The same two calls for a file whose end takes more, see `ends::put_descriptor`. What `from` stands for comes to `place`.
@@ -747,8 +752,7 @@ fn replace(
 ) -> Result<(), Refusal> {
     let descriptor = |fd: Fd| process.fds().at(fd.index());
     lock::with(outside, worker, |locked| {
-        let old = descriptor(place).get().ok_or(Refusal::NotHere)?.file();
-        if !can_close(locked.quiet(), process, Some(old)) {
+        if descriptor(place).is(None) {
             return Err(Refusal::NotHere);
         }
         let next = match Fd::from_program(from) {
@@ -799,7 +803,7 @@ impl Dropped {
         let Some(Node::Stored(inode)) = handle.row().node().get() else {
             return Err(Refusal::NotHere);
         };
-        if !handle.row().flock().is(0) || inode.row().opens().is(1) && is_leaving(inode.row()) {
+        if inode.row().opens().is(1) && is_leaving(inode.row()) {
             return Err(Refusal::NotHere);
         }
         Ok(Dropped {
