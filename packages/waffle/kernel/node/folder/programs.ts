@@ -102,7 +102,10 @@ export function programsIn(calls: CombinedCalls): ProgramsElsewhere {
     const errno = mayUse(computer, found, May.RUN)
     if (errno !== 0) return errno
     const ticket = open.openOwn(() => computer.openData(end.file))
-    return ticket < 0 ? ticket : contentsOf(ticket, directory)
+    if (ticket < 0) return ticket
+    const contents = contentsOf(ticket, directory)
+    if (typeof contents === "number") open.close(ticket)
+    return contents
   }
   function contentsOf(ticket: number, directory: number): Contents | number {
     const contents = open.using(ticket, (row) => {

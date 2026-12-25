@@ -1,9 +1,9 @@
 /** What a call answers when somebody else changes, in the middle of it, what it is about. */
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { Access, ENOENT } from "../../../../../../kernel/abi/wire.ts"
+import { Access, EBADF, ENOENT, Open } from "../../../../../../kernel/abi/wire.ts"
 import { computer } from "../../../../../../kernel/node/folder/computer.ts"
 import { FOLDER } from "../../../../core/outside.ts"
-import { P, ROOT_INO, Volumes } from "../../../../core.ts"
+import { Kind, P, ROOT_INO, Volumes } from "../../../../core.ts"
 import { makeWorld, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
 import { openIn, Tree } from "./tree.ts"
@@ -46,6 +46,20 @@ test("the path of the working directory is never that of another open file", () 
   expect(calls.getcwd(proc)).toBe(`${FOLDER}/a`)
   // Otherwise nothing has happened here that could go wrong.
   expect(opened).toBe(left)
+})
+test("a call for a file is EBADF when its row has just become another file's", () => {
+  const { calls, kernel, seat } = world
+  const { proc } = seat
+  const fd = openFile("file")
+  const row = kernel.file(proc.home, fd)
+  expect(calls.close(proc, fd)).toBe(0)
+  const other = calls.openIn(proc, ROOT_INO, "/new", true, Open.CREAT, Access.READ, 0, 0o644)
+  expect(kernel.file(proc.home, other)).toBe(row)
+  // So the kernel goes on when it has looked at the kind of the file before that.
+  const { read, readAt, name } = calls.added[Kind.FOLDER]!
+  const into = new Uint8Array(1)
+  expect([read(proc, row, into, false), readAt!(proc, row, into, 0)]).toEqual([-EBADF, -EBADF])
+  expect(name!(row)).toBe("(unreachable)")
 })
 test("a file isn't opened when its folder was unmounted before the program had it", () => {
   let unmounted = -1

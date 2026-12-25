@@ -152,8 +152,12 @@ export class Table {
     this.words[at(row, Row.THREAD)] = 0
     return this.leave(row)
   }
-  /** Changes the state of a row that programs still have, if it is the same use of the row. */
+  /**
+   * Changes the state of a row that programs still have, if it is the same use of the row. Nobody has one without a ticket: another
+   * thread can close a file just before a call asks for its ticket.
+   */
   private change(ticket: number, to: (state: number) => number): boolean {
+    if (ticket === NONE) return false
     const { words } = this
     const row = ticket & ROW_MASK
     const state = at(row, Row.STATE)

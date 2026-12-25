@@ -1,7 +1,7 @@
 /** Which contents a program's file in a folder of the computer has, when somebody writes to it at a bad moment. */
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { renameSync, rmSync, utimesSync, writeFileSync } from "node:fs"
-import { ETXTBSY } from "../../../../../../kernel/abi/wire.ts"
+import { EIO, ETXTBSY } from "../../../../../../kernel/abi/wire.ts"
 import { computer, type Seen } from "../../../../../../kernel/node/folder/computer.ts"
 import { programsIn } from "../../../../../../kernel/node/folder/programs.ts"
 import type { Contents } from "../../../../../../kernel/worker/program-file.ts"
@@ -9,7 +9,7 @@ import { FOLDER } from "../../../../core/outside.ts"
 import { ROOT_INO } from "../../../../core.ts"
 import { makeWorld } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
-import { Tree } from "./tree.ts"
+import { openIn, Tree } from "./tree.ts"
 
 const RUNS = { mode: 0o755 }
 /** Long ago, so that nobody can have written to the file unseen since. */
@@ -17,15 +17,24 @@ const OLD_NS = 1_600_000_000n * 1_000_000_000n
 let tree: Tree
 /** What the computer says of when files have changed. */
 let changed: (seen: Seen) => bigint
-let find: () => Contents
+/** So many looks from now, the computer can't say what a file is. */
+let failsIn: number
+let search: () => Contents | number
+function find(): Contents {
+  const found = search()
+  if (typeof found === "number") throw new Error(`no program: ${found}`)
+  return found
+}
 
 beforeEach(() => {
   tree = new Tree()
   writeFileSync(tree.at("tool"), "old", RUNS)
   changed = () => OLD_NS
+  failsIn = 0
   const world = makeWorld()
   mountIn(world, tree, {
     look(file) {
+      if (--failsIn === 0) return -EIO
       const seen = computer.look(file)
       return typeof seen === "number" ? seen : { ...seen, ctimeNs: changed(seen) }
     },
@@ -33,14 +42,23 @@ beforeEach(() => {
   const elsewhere = programsIn(world.calls)
   const { slot } = world.seat.proc
   const look = (path: string): number => world.files.find(ROOT_INO, path, true)
-  find = () => {
-    const found = elsewhere.find(slot, `${FOLDER}/tool`, look)
-    if (typeof found === "number") throw new Error(`no program: ${found}`)
-    return found
-  }
+  search = () => elsewhere.find(slot, `${FOLDER}/tool`, look)
 })
 afterEach(() => tree.remove())
 
+test("a program that the computer can't look at isn't started, and isn't left open", () => {
+  find().close()
+  const before = openIn(tree)
+  let looks = 0
+  let found: Contents | number
+  do {
+    failsIn = ++looks
+    found = search()
+    if (typeof found === "number") expect([found, openIn(tree)]).toEqual([-EIO, before])
+  } while (typeof found === "number")
+  found.close()
+  expect(looks).toBeGreaterThan(2)
+})
 test("a program that was written to while it was read isn't started", () => {
   const program = find()
   expect(program.check()).toBe(0)

@@ -94,8 +94,9 @@ system, not of the computer. Know this before you choose one:
   read it, and what is put into it later.
 - Programs see the inode and device numbers of the computer, and how large and how full its disk is.
 - Without `crossMounts`, other file systems that are mounted in the directory look empty. `stat`
-  and `statvfs` still tell the mode, dates and size of their top directory, and how full they are.
-  A single file that something is mounted on can't be opened (`EACCES`).
+  and `statvfs` still tell the owner, mode, dates, size, inode and number of links of their top
+  directory, and how full they are. A single file that something is mounted on can't be opened or
+  looked at with `stat` (`EACCES`).
 - Directories in which upper and lower case are the same have not been tested.
 
 Choose a directory whose contents the guest may read. The next example exposes
