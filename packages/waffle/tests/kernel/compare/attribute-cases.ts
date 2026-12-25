@@ -1,16 +1,6 @@
 /** Calls that ask what a file is, or change its mode, its times or its size, and those that list and seek. */
 import { FdFlag, Open, SetTime, Whence } from "../../../kernel/abi/wire.ts"
-import {
-  FileType,
-  FOLLOW,
-  Head,
-  InodeField,
-  ON_DISK,
-  PAGE,
-  ROOT_INO,
-  STAT_BYTES,
-  STEP_PAGES,
-} from "../core.ts"
+import { FOLLOW, Head, InodeField, ON_DISK, PAGE, STAT_BYTES, STEP_PAGES } from "../core.ts"
 import { telling } from "../core/eventful.ts"
 import { keepInMemory, LONG } from "../world.ts"
 import {
@@ -518,7 +508,7 @@ export const ATTRIBUTE_CASES: Cases = {
   },
   "list a directory with a FIFO": {
     prepare: (p) => {
-      p.world.files.node(ROOT_INO, "/open/fifo", FileType.FIFO, 0o666, () => 0)
+      p.world.root.mkfifo("/open/fifo", 0o666)
       open(p, "/open")
     },
     call: (p) => list(p, 4096),
@@ -527,9 +517,9 @@ export const ATTRIBUTE_CASES: Cases = {
   "list files that are saved": {
     prepare: (p) => {
       open(p, "/home/u")
-      const { files } = p.world
-      const row = files.at.inode + files.find(ROOT_INO, "/home/u/file", true) * InodeField.WORDS
-      files.w[row + InodeField.FILE]! |= ON_DISK
+      const { at, store } = p.world
+      const row = at.inode + p.world.rowOf("/home/u/file") * InodeField.WORDS
+      store[row + InodeField.FILE]! |= ON_DISK
     },
     call: (p) => list(p, 4096),
   },

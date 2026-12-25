@@ -9,7 +9,12 @@ type Files = Pick<World, "files">
 /** Makes one thing of a list, with one call after another. */
 export function makerInTypeScript({ files }: Files): (order: Order) => number {
   let made: InTypeScript | undefined
-  return (order) => (made ??= new InTypeScript(files, new Volumes(files))).make(order)
+  return (order) => {
+    // Each call of the store acts for whoever the last one has acted for.
+    files.actFor(0, 0)
+    made ??= new InTypeScript(files, new Volumes(files))
+    return made.make(order)
+  }
 }
 /** Takes the lock from a lost Worker, takes back what it left, and gives the lock back. */
 export function takeOverInTypeScript({ files }: Files, gone: number): void {
@@ -31,7 +36,10 @@ export function openAlone({ files }: Files, path: string): number {
   return handle
 }
 /** Lets go of such a handle in a change of its own. Only then it shows what an earlier change in TypeScript has noted. */
-export function closeAlone({ kernel, files }: Pick<World, "kernel" | "files">, handle: number): void {
+export function closeAlone(
+  { kernel, files }: Pick<World, "kernel" | "files">,
+  handle: number,
+): void {
   kernel.update(() => files.release(handle))
 }
 /** What the host puts down after a call that was cut off. */

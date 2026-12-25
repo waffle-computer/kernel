@@ -4,23 +4,11 @@
  */
 import { ENOTSUP, ModeBit, Open } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
-import { FIRST_VOLUME, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+import { InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { ALL_CHANGES, Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import {
-  Change,
-  Errno,
-  F,
-  FOLLOW,
-  HandleField,
-  Head,
-  P,
-  PROC_BASE,
-  ROOT_INO,
-  StoreErrno,
-} from "../core.ts"
+import { Change, Errno, F, FOLLOW, HandleField, Head, P, PROC_BASE, StoreErrno } from "../core.ts"
 import { copyOf, differences, tablesOf } from "../compared-tables.ts"
 import { clock, stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
@@ -695,8 +683,8 @@ const cases: Cases = {
   "a file that is only in memory is saved at once, whatever the disk says"(f) {
     const h = new Hand(true)
     const program = new Program(h)
-    const { files } = h.world
-    f.isTrue("a volume in memory", new Volumes(files).mount("/open/d") > FIRST_VOLUME)
+    const { root, store } = h.world
+    root.mount("/open/d")
     const [flags, write] = [Open.CREAT, true]
     const inMemory = h.open("/open/d/file", { flags, write })
     const folder = h.open("/open/d", { flags: Open.DIRECTORY })
@@ -705,8 +693,8 @@ const cases: Cases = {
     let waits = 0
     program.onPark = () => {
       waits++
-      files.w[Head.SYNC_DONE] = files.w[Head.SYNC_WANT]!
-      files.w[Head.SYNC_ERRNO] = Errno.IO
+      store[Head.SYNC_DONE] = store[Head.SYNC_WANT]!
+      store[Head.SYNC_ERRNO] = Errno.IO
       h.world.kernel.wakeDiskWaiters()
     }
     const saves = (state: string, wantOnDisk: number, wantWaits: number): void => {
@@ -725,7 +713,7 @@ const cases: Cases = {
         }
     }
     saves("while the disk has no room", Errno.IO, 1)
-    files.w[Head.DISK_GONE] = 1
+    store[Head.DISK_GONE] = 1
     saves("when the disk is gone", Errno.IO, 0)
     f.isWhole(h)
   },
@@ -779,8 +767,8 @@ const cases: Cases = {
   },
   "no way leads up from a directory that is gone"(f) {
     const h = new Hand(false)
-    const { by, files } = h.world
-    const rowOf = (path: string): number => files.find(ROOT_INO, path, true)
+    const { by } = h.world
+    const rowOf = (path: string): number => h.world.rowOf(path)
     const [ABOVE, HERE, MANY] = ["/open/above", "/open/above/here", 100]
     mkdir(h, ABOVE)
     mkdir(h, HERE)

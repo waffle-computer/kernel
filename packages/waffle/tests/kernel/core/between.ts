@@ -247,6 +247,8 @@ function seekTogether(bad: string[]): string {
   h.open(PATH)
   const slot = h.world.kernel.fork(h.task.slot)
   const child = new Task(slot, h.world.kernel.proc(slot, P.Pid))
+  // Nobody comes between the steps of its calls.
+  const calm = newWorker(h.world.kernel.memory, h.world.at, WORKER, h.world.tasks)
   let moves = 0
   const move = (other: Hand): void => {
     moves += THEIR
@@ -254,7 +256,7 @@ function seekTogether(bad: string[]): string {
   }
   return atEachStep("seek while another process does", h, OWN, move, (step) => {
     const errno = seek(h, OWN, MINE, Whence.CUR)
-    const at = h.world.by.seek(h.task, OWN, 0, Whence.CUR)
+    const at = calm.by.seek(h.task, OWN, 0, Whence.CUR)
     if (errno !== 0 || at !== MINE + moves)
       bad.push(`seek at step ${step}: ${errno}, and it is at ${at}`)
     moves = 0

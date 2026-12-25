@@ -25,7 +25,6 @@ import {
 } from "../core.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { C } from "../../../kernel/core-ts/late/commands.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { LONGEST_PATH } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { answering, AT_CWD, clock, newWorker, OTHER, stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -198,12 +197,12 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "whoever works in a directory still knows its path when something is mounted on it"(f) {
     const look = new Look(f)
-    const { files, by } = look.h.world
-    files.makeDirs("/open/covered/deep")
+    const { by, root } = look.h.world
+    root.mkdir("/open/covered/deep")
     const child = look.child()
     f.equal("chdir", by.chdir(look.h.task, "/open/covered"), 0)
     f.equal("chdir deeper", by.chdir(child, "/open/covered/deep"), 0)
-    f.isTrue("mount", new Volumes(files).mount("/open/covered") > 0)
+    root.mount("/open/covered")
     f.equal("its path", look.program.readlink("/proc/self/cwd"), "/open/covered")
     const deep = look.program.readlink(`/proc/${child.pid}/cwd`)
     f.equal("the path deeper", deep, "/open/covered/deep")

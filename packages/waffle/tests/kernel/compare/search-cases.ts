@@ -1,5 +1,5 @@
 /** How a start finds the file of a program, and how its Worker reads that. JavaScript makes these calls, and no program does. */
-import { OpenFlag, P, type ProgramFacts, ProgramFiles, ROOT_INO, Unfinished } from "../core.ts"
+import { P, type ProgramFacts, ProgramFiles, Unfinished } from "../core.ts"
 import { type Cases, OWNER, STRANGER, unlink } from "./case.ts"
 import type { Program } from "./program.ts"
 
@@ -12,14 +12,13 @@ const NOT_OPEN = 77
 const filesOf = ({ world: { calls } }: Program): ProgramFiles => new ProgramFiles(calls)
 const by = ({ task: { slot } }: Program): Unfinished => new Unfinished(slot)
 const makes = (mode: number, path = PATH, uid = 0) => {
-  return ({ world: { files } }: Program): void => {
-    files.actFor(0, 0)
-    files.putNow(
+  return ({ world: { root } }: Program): void => {
+    root.put(
       path,
       Uint8Array.from({ length: SIZE }, (_, i) => i % 251),
       mode,
     )
-    if (uid !== 0) files.chown(ROOT_INO, path, uid, uid)
+    if (uid !== 0) root.give(path, { uid, gid: uid })
   }
 }
 const told = (facts: ProgramFacts | number): string =>
@@ -28,10 +27,8 @@ const finds = (path: string) => (p: Program) => told(filesOf(p).find(p.task, pat
 const opens = (path: string) => (p: Program) => told(filesOf(p).open(p.task, path, by(p)))
 
 /** Gives the file that `makes` has made another date. */
-function dates({ world: { files } }: Program): void {
-  const opened = files.open(ROOT_INO, PATH, OpenFlag.WRITE, 0)
-  files.utimes(opened, 1000n, 1000n)
-  files.close(opened)
+function dates({ world: { root } }: Program): void {
+  root.setTimes(PATH, 1000n)
 }
 /** What `prepare` has opened. Both sides give it the same number. */
 let handle = 0
@@ -117,7 +114,7 @@ export const SEARCH_CASES: Cases = {
   "look at an open program that was written to": {
     prepare: (p) => {
       hasOpen(p)
-      p.world.files.putNow(PATH, new Uint8Array(3), 0o755)
+      p.world.root.put(PATH, new Uint8Array(3), 0o755)
     },
     call: now,
   },

@@ -9,8 +9,7 @@ import { Open } from "../../../kernel/abi/wire.ts"
 import { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
-import { DiskState, FIRST_VOLUME } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+import { DiskState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
@@ -766,7 +765,7 @@ const cases: Cases = {
     const [PAGES, WRITE] = [256, 20]
     const cold = new Cold(f, { pages: PAGES })
     const { h, words } = cold
-    f.isTrue("a volume", new Volumes(h.world.files).mount("/open", { pages: PAGES }) > FIRST_VOLUME)
+    h.world.root.mount("/open", PAGES)
     const fd = cold.try(() => make(h, "/open/long"))
     for (let i = 0; i < PAGES / WRITE - 2; i++) {
       words[Head.DISK_IDLE] = DiskState.IDLE
@@ -1130,7 +1129,7 @@ const cases: Cases = {
     const by = new Unfinished(task.slot)
     const path = "/home/u/pub/program"
     const content = Uint8Array.from({ length: 40 * PAGE_BYTES - 5 }, (_, i) => i % 251)
-    world.files.putNow(path, content, 0o755)
+    world.root.put(path, content, 0o755)
     let handle = 0
     const finds = (look: () => ProgramFacts | number) => (): number => {
       const facts = untilDone(f, h, look)

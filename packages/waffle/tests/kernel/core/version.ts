@@ -13,6 +13,7 @@ import {
   type CombinedCalls,
   fiveCalls,
   type FiveCalls,
+  G,
   Head,
   type KernelLayout,
   PAGE_OWNER,
@@ -49,6 +50,8 @@ export const memories = new WeakMap<SharedArrayBuffer, WebAssembly.Memory>()
 /** What the calls needed, in the build for tests. */
 export const tallies: Tally[] = []
 const typescript = { ...answering }
+/** How often a lost Worker had the lock, and what was undone then. They are for the reports, and no part of what a call has left. */
+export const COUNTS = [G.LocksRecovered, G.UpdatesUndone, G.WordsUndone] as const
 /** From now on this core answers. With lanes, the tables have the room for their calls too. */
 export async function chooseCore(
   chosen: string | undefined,
@@ -71,7 +74,11 @@ export async function chooseCore(
     ({ kernel }) =>
     (order) =>
       madeInRust(kernel.core as RustCore, order)
-  answering.takeOver = ({ kernel }, gone) => void (kernel.core as RustCore).takeOver(gone)
+  answering.takeOver = ({ kernel, words }, gone) => {
+    const before = COUNTS.map((count) => words[count]!)
+    ;(kernel.core as RustCore).takeOver(gone)
+    for (const [i, count] of COUNTS.entries()) words[count] = before[i]!
+  }
   answering.five = (calls, seat, guest, step) =>
     besideWorld(
       { ...modules, tables: memories.get(calls.kernel.memory)! },

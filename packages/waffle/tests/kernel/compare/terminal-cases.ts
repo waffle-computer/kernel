@@ -62,7 +62,7 @@ const strange = (p: Program): void => terminal(p, PtyFlag.NOCTTY)
 /** The same, and it has a name. */
 function named(p: Program): void {
   strange(p)
-  p.world.files.device(NAME, PTY_MAJOR + FIRST)
+  p.world.root.device(NAME, PTY_MAJOR + FIRST)
 }
 const openNamed = (p: Program): Answer => open(p, NAME)
 const lock = (p: Program): Answer => ioctl(p, MASTER, Ioctl.TIOCSPTLCK, wordOf(1))

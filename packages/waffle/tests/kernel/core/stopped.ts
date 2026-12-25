@@ -67,8 +67,25 @@ import {
   W,
   WORKER_BASE,
 } from "../core.ts"
-import { copyInto, copyOf, differences, restore, type Tables, tablesOf } from "../compared-tables.ts"
-import { broken, clock, GONE, LONG, newWorker, OTHER, runsFile, WORKER, type World } from "../world.ts"
+import {
+  copyInto,
+  copyOf,
+  differences,
+  restore,
+  type Tables,
+  tablesOf,
+} from "../compared-tables.ts"
+import {
+  broken,
+  clock,
+  GONE,
+  LONG,
+  newWorker,
+  OTHER,
+  runsFile,
+  WORKER,
+  type World,
+} from "../world.ts"
 import { toRead, toWrite } from "./polling.ts"
 import { auditAdded, Command, dropOldNotes, FIFO, Flock, makeFifo } from "./added.ts"
 import {
@@ -291,7 +308,7 @@ function askDisk(h: Hand): void {
 /** One of its two threads makes the next call, in a directory whose names the page brings. */
 function worksWhereNamesCome(h: Hand): void {
   mkdir(h, NAMES_COME)
-  h.world.files.awaitNames(NAMES_COME)
+  h.world.root.awaitNames(NAMES_COME)
   chdir(h, NAMES_COME)
   thread(h, true)
 }
@@ -904,7 +921,7 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "read zeros": {
     prepare: (h) => {
-      h.world.files.device("/dev/zero", Device.ZERO)
+      h.world.root.device("/dev/zero", Device.ZERO)
       h.open("/dev/zero")
     },
     call: (h) => read(h, 0, 5000),
@@ -940,7 +957,7 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "mount a volume": { call: (h) => volumes(h).mount("/open/d") },
   "mount /proc": {
-    prepare: (h) => h.world.files.makeDirs("/proc"),
+    prepare: (h) => h.world.root.mkdir("/proc"),
     call: (h) => volumes(h).mount("/proc", { computed: true }),
   },
   // Its files go in changes of their own.

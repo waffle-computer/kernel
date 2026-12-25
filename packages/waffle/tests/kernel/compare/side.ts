@@ -29,8 +29,31 @@ import {
   WORD_BYTES,
   WORKER_BASE,
 } from "../core.ts"
-import { clearFreeFiles, clearFreeHandles, clearOpenedNames, clearTerminalModes, clearOldLinks, copyInto, copyOf, joinWaiting, restore, type Tables, tablesOf } from "../compared-tables.ts"
-import { type Answering, answering, broken, clock, makeWorld, newWorker, OTHER, WORKER, type World } from "../world.ts"
+import {
+  clearFreeFiles,
+  clearFreeHandles,
+  clearOpenedNames,
+  clearTerminalModes,
+  clearOldLinks,
+  copyInto,
+  copyOf,
+  joinWaiting,
+  restore,
+  type Tables,
+  tablesOf,
+} from "../compared-tables.ts"
+import {
+  type Answering,
+  answering,
+  broken,
+  clock,
+  inOneMoment,
+  makeWorld,
+  newWorker,
+  OTHER,
+  WORKER,
+  type World,
+} from "../world.ts"
 import type { Case } from "./case.ts"
 import { dropNotedEnds } from "../how-it-ends.ts"
 import { Program } from "./program.ts"
@@ -169,6 +192,7 @@ export class Side {
     if (tried.isLost) this.leaveAlone()
     tried.prepare?.(this.program)
     this.program.goOn()
+    inOneMoment(world)
     this.live = tablesOf(world)
     this.judge = this.newWorker(OTHER)
     this.slept = this.wakeWords()

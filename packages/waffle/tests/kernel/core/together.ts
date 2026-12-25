@@ -61,8 +61,37 @@ import {
   W,
   WORKER_BASE,
 } from "../core.ts"
-import { clearBehindEnds, clearFreeFiles, clearFreeHandles, clearOpenedNames, clearTerminalModes, clearOldLinks, copyOf, differences, joinWaiting, nextDifference, type Tables, tablesOf, unusedPages } from "../compared-tables.ts"
-import { answering, AT_CWD, broken, clock, FURNITURE, idle, LONGER, newTask, newProgramMemory, newWorkerWith, tablesFor, USERS, type World } from "../world.ts"
+import {
+  clearBehindEnds,
+  clearFreeFiles,
+  clearFreeHandles,
+  clearOpenedNames,
+  clearTerminalModes,
+  clearOldLinks,
+  copyOf,
+  differences,
+  joinWaiting,
+  nextDifference,
+  type Tables,
+  tablesOf,
+  unusedPages,
+} from "../compared-tables.ts"
+import {
+  answering,
+  AT_CWD,
+  broken,
+  clock,
+  FURNITURE,
+  idle,
+  inOneMoment,
+  LONGER,
+  newTask,
+  newProgramMemory,
+  newWorkerWith,
+  tablesFor,
+  USERS,
+  type World,
+} from "../world.ts"
 import { auditAdded, dropOldNotes, makeFifo } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
 import { eventsOf } from "./eventful.ts"
@@ -365,6 +394,7 @@ export class Side {
     const { volume } = habits
     if (volume)
       first.make([{ kind: Making.MOUNT, path: volume.at, mode: 0o755, pages: volume.pages ?? 0 }])
+    inOneMoment(first)
     this.tables = tablesOf(first)
     const { kernel } = first
     const slots = first.tasks.map(({ slot }) => slot)

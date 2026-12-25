@@ -201,7 +201,7 @@ const leftOf = (lanes: Lanes, { seat }: Behind): string =>
 /** `/open/long`, whose read takes several steps. */
 function longFile({ h }: Lanes): Uint8Array {
   const all = counted(5 * PAGE)
-  h.world.files.putNow(LONG, all, 0o666)
+  h.world.root.put(LONG, all, 0o666)
   return all
 }
 /** From now on only the disk knows what is in this empty directory. Answers what to do when it has told. */
@@ -562,11 +562,10 @@ const cases: Cases = {
       [USR1, 0],
     ] as const) {
       const lanes = new Lanes()
-      const { files, kernel } = lanes.h.world
+      const { files, kernel, root } = lanes.h.world
       const questions: Question[] = []
       const what = `signal ${signal}`
-      files.makeDirs(BROUGHT)
-      files.awaitNames(BROUGHT)
+      root.awaitNames(BROUGHT)
       files.questions.tell = (question) => questions.push(question)
       const [program, other] = [lanes.program(), lanes.child()]
       let handled = 0
@@ -586,7 +585,7 @@ const cases: Cases = {
       void other.kill(program.pid, signal)
       await lanes.settle()
       f.equal(`${what}: handlers`, handled, 1)
-      files.makeDirs(`${BROUGHT}/new`)
+      root.mkdir(`${BROUGHT}/new`)
       if (files.questions.answer(questions[0]!, 0)) kernel.wakeProcess(program.seat.proc.slot)
       f.equal(`${what}: stat`, await lanes.through(looking), answer)
       f.equal(`${what}: questions`, questions.map((question) => question.name).join(), "new")

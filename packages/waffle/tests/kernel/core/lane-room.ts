@@ -349,7 +349,7 @@ class Room {
   }
   /** One whose reads take several steps. */
   private openLong(): number {
-    this.h.world.files.putNow(LONG_FILE, new Uint8Array(LONG_BYTES), MODE)
+    this.h.world.root.put(LONG_FILE, new Uint8Array(LONG_BYTES), MODE)
     return this.h.open(LONG_FILE, { write: true })
   }
   /**

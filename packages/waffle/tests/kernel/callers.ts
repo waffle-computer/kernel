@@ -2,7 +2,14 @@
  * What a test makes happen in a system beside the call that it tries. Each of these is a call of a program, by the name of its
  * import, so they do the same whichever core answers. They answer 0 or a number that was asked for, and a negative errno.
  */
-import { FdFlag, FT_DIR, RIGHT_READ, RIGHT_WRITE, Whence } from "../../kernel/abi/wire.ts"
+import {
+  FdFlag,
+  FT_DIR,
+  RIGHT_READ,
+  RIGHT_WRITE,
+  SetTime,
+  type Whence,
+} from "../../kernel/abi/wire.ts"
 import { Making, type Order, type Owner } from "../../kernel/core/making.ts"
 import { failureOf } from "../../kernel/lane/shapes.ts"
 import { type Given, importOf, type InWorld, Program } from "./compare/program.ts"
@@ -11,8 +18,8 @@ import type { World } from "./world.ts"
 
 /** From the working directory, or from everything's root when a path begins with a slash. */
 export const AT_CWD = -2
-/** What `make_all` takes as the bytes of one file. */
-const PAGE_BYTES = 4096
+/** So many bytes find room in one order beside any path. A program writes more than that. */
+const SHORT_BYTES = 2048
 /** So much of a file goes in one call. */
 const PIECE_BYTES = 65536
 /** An entry of a directory has the number of the file and the length of the name in front of that. */
@@ -20,9 +27,12 @@ const ENTRY = { INO: 8, NAME_BYTES: 16, TYPE: 20, BYTES: 24 } as const
 const LIST_BYTES = 16384
 const PATH_BYTES = 4096
 const FILE_MODE = 0o644
+const DIRECTORY_MODE = 0o755
+const DEVICE_MODE = 0o666
 
-/** What `stat` says about a file. `ino` is also its row in the store. */
+/** What `stat` says about a file. Its row in the store has another number, see `World.rowOf`. */
 export interface Seen {
+  readonly dev: number
   readonly ino: number
   readonly type: number
   readonly nlink: number
@@ -36,6 +46,7 @@ function seenIn(view: DataView): Seen {
   const long = (at: number): number => Number(view.getBigUint64(at, true))
   const word = (at: number): number => view.getUint32(at, true)
   return {
+    dev: long(0),
     ino: long(8),
     type: long(16),
     nlink: long(24),
@@ -114,7 +125,7 @@ export class Callers {
   }
   /** All of the bytes, or as many as went in before something was in the way. */
   write(by: Task, fd: number, bytes: Uint8Array): number {
-    for (let done = 0; ; ) {
+    for (let done = 0; ;) {
       const piece = bytes.subarray(done, done + PIECE_BYTES)
       const errno = this.call(by, "fd_write", fd, this.program.pieceOf(piece))
       if (errno < 0) return done || errno
@@ -141,8 +152,7 @@ export class Callers {
   }
   /** When the file was last read, in nanoseconds since 1970. */
   setReadTime(by: Task, fd: number, time: bigint): number {
-    const READ_TIME = 1
-    return this.call(by, "fd_filestat_set_times", fd, time, 0n, READ_TIME)
+    return this.call(by, "fd_filestat_set_times", fd, time, 0n, SetTime.ATIME)
   }
   stat(by: Task, from: number, path: string, follow: boolean): Seen | number {
     const flags = follow ? FOLLOW : 0
@@ -194,7 +204,7 @@ export class Callers {
   /** All that is in an open directory. It is read from its start on, so its position moves. */
   list(by: Task, fd: number): readonly Named[] | number {
     const found: Named[] = []
-    for (let cookie = 0; ; ) {
+    for (let cookie = 0; ;) {
       const errno = this.call(by, "fd_readdir", fd, LIST_BYTES, cookie)
       if (errno < 0) return errno
       const bytes = this.results()
@@ -252,22 +262,42 @@ export class Root {
   }
   /** A file with these bytes. One that is there gets them, and keeps its mode. */
   put(path: string, bytes: Uint8Array, mode = FILE_MODE): void {
-    const first = bytes.subarray(0, PAGE_BYTES)
+    const isShort = bytes.length <= SHORT_BYTES
+    const first = isShort ? bytes : bytes.subarray(0, 0)
     this.make({ kind: Making.TEXT, path, mode, bytes: first, replaces: true })
-    if (bytes.length === first.length) return
-    const fd = this.opened(path, Access.Write, FdFlag.APPEND)
-    const rest = bytes.subarray(PAGE_BYTES)
-    if (this.by.write(this.me, fd, rest) !== rest.length) throw new Error(`no room for ${path}`)
+    if (isShort) return
+    const fd = this.opened(path, Access.Write)
+    if (this.by.write(this.me, fd, bytes) !== bytes.length) throw new Error(`no room for ${path}`)
     this.by.close(this.me, fd)
   }
   give(path: string, owner: Owner): void {
     this.make({ kind: Making.ATTRIBUTES, path, owner })
   }
+  /** A volume of its own in memory, whose files may fill so many pages. */
+  mount(path: string, pages = this.world.at.pages / 4, mode = DIRECTORY_MODE): void {
+    this.make({ kind: Making.MOUNT, path, mode, pages })
+  }
+  device(path: string, device: number, mode = DEVICE_MODE): void {
+    this.make({ kind: Making.DEVICE, path, device, mode })
+  }
+  /** Whoever looks for a name that is missing in this directory has to wait, because the page can still bring it. */
+  awaitNames(path: string): void {
+    this.make({ kind: Making.DIRECTORY, path, namesCome: true })
+  }
   symlink(target: string, path: string): void {
     this.make({ kind: Making.LINK, path, target })
   }
   mkfifo(path: string, mode: number): number {
-    return this.by.mkfifo(this.me, AT_CWD, path, mode) || this.chmod(path, mode)
+    const mask = this.by.umask(this.me, 0)
+    const made = this.by.mkfifo(this.me, AT_CWD, path, mode)
+    this.by.umask(this.me, mask)
+    return made
+  }
+  /** When it was last read and written, in nanoseconds since 1970. */
+  setTimes(path: string, time: bigint): void {
+    const given = [AT_CWD, FOLLOW, path, time, time, SetTime.ATIME | SetTime.MTIME] as const
+    const errno = this.by.call(this.me, "path_filestat_set_times", ...given)
+    if (errno !== 0) throw new Error(`${path} gets no times: ${errno}`)
   }
   chmod(path: string, mode: number): number {
     return this.by.chmod(this.me, AT_CWD, path, mode)
@@ -310,7 +340,7 @@ export class Root {
   read(path: string): Uint8Array {
     const fd = this.opened(path, Access.Read)
     const bytes = new Uint8Array(this.look(path).size)
-    for (let done = 0; done < bytes.length; ) {
+    for (let done = 0; done < bytes.length;) {
       const count = this.by.read(this.me, fd, bytes.subarray(done))
       if (count <= 0) throw new Error(`${path} ends too early: ${count}`)
       done += count

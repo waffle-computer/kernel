@@ -14,7 +14,6 @@ import {
   mountRow,
   PAGE,
   PLACES_LOST_LEAST,
-  ROOT_INO,
   STAT_BYTES,
 } from "../core.ts"
 import { telling } from "../core/eventful.ts"
@@ -50,8 +49,8 @@ const FIRST_MAPPED = 7 * PAGE
 const SECOND_MAPPED = (7 + 1024) * PAGE
 
 /** Where the row of a file begins among the words of the store. */
-const rowOf = ({ world: { files } }: Program, path: string): number =>
-  files.at.inode + files.find(ROOT_INO, path, true) * InodeField.WORDS
+const rowOf = ({ world }: Program, path: string): number =>
+  world.at.inode + world.rowOf(path) * InodeField.WORDS
 /** A new file is open, everything is saved, and on a page without storage all files together may get so many pages more. */
 function spent(p: Program, path: string, pages = 0): void {
   open(p, path, CREATE)
@@ -68,9 +67,10 @@ function onlyOnDisk(p: Program, path: string): void {
 }
 /** The same in memory, where the pages count. The next place on disk that is lost has to be looked at. */
 function onlyOnDiskInMemory(p: Program): void {
-  const volume = mountMemory(p)
+  mountMemory(p)
   onlyOnDisk(p, `${MEMORY}/file`)
   const { store: w } = p.world
+  const volume = w[rowOf(p, MEMORY) + InodeField.VOLUME]!
   for (const each of [volume, FIRST_VOLUME]) w[mountRow(each) + MountField.PAGES]! += 2
   w[Head.PLACES_LOST] = PLACES_LOST_LEAST - 2
 }
@@ -269,10 +269,9 @@ export const FILE_CASES: Cases = {
   "write a file in memory when the cache gets full": {
     prepare: (p) => {
       writtenInMemory(p)
-      const { files } = p.world
-      const { w, at } = files
+      const { at, root, store: w } = p.world
       const isMissing = (): boolean => w[Head.PAGES_LEFT]! > at.pages / 4
-      for (let i = 0; isMissing(); i++) files.putNow(`/open/large${i}`, new Uint8Array(PAGE))
+      for (let i = 0; isMissing(); i++) root.put(`/open/large${i}`, new Uint8Array(PAGE))
       w[Head.DISK_IDLE] = DiskState.IDLE
     },
     call: (p) => p.write(0, 100),
@@ -314,13 +313,12 @@ export const FILE_CASES: Cases = {
   // Whoever has taken many pages leaves the last ones to others, until everything is saved.
   "write a file when nearly all pages are in use, but the disk has just saved everything": {
     prepare: (p) => {
-      const { files } = p.world
-      const { w } = files
+      const { root, store: w } = p.world
       open(p, "/open/file", CREATE)
       for (let i = 0; i < 5; i++) p.write(0, PAGE)
       for (let i = 0; w[Head.PAGES_LEFT]! > 14; i++) {
         w[Head.COMMITS]!++
-        files.putNow(`/open/large${i}`, new Uint8Array(PAGE))
+        root.put(`/open/large${i}`, new Uint8Array(PAGE))
       }
       w[Head.COMMITS]!++
     },

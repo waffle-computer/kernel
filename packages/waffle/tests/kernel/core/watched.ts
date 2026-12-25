@@ -29,8 +29,8 @@ import {
   MOST_BLOCKS,
 } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
 import { watchPath } from "../../../kernel/core-ts/terminals/watch-calls.ts"
-import { Errno, P } from "../core.ts"
-import { LONG } from "../world.ts"
+import { Access, Errno, P } from "../core.ts"
+import { AT_CWD, LONG, USERS, type World } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
@@ -165,7 +165,7 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "what happens in a directory"(f) {
     const [h, program] = programOf()
-    const { files } = h.world
+    const { by } = h.world
     const fd = program.inotify(Flag.NONBLOCK)!
     f.equal("a directory", program.observe(fd, "/open", ALL_CHANGES), 1)
     f.equal("a file in it", program.observe(fd, "/open/a", ALL_CHANGES), 2)
@@ -181,8 +181,8 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("write", program.write(file), 0)
     f.equal("close", program.close(file), 0)
     tells(f, program, fd, "write and close", "1:2 a, 2:2, 1:8 a, 2:8")
-    works(f, "a new directory", files.mkdir(ROOT_INO, "/open/new-one", 0o755))
-    works(f, "another name", files.rename(ROOT_INO, "/open/new-one", ROOT_INO, "/open/two"))
+    works(f, "a new directory", by.mkdir(h.task, AT_CWD, "/open/new-one", 0o755))
+    works(f, "another name", by.rename(h.task, AT_CWD, "/open/new-one", AT_CWD, "/open/two"))
     const [made, from, to] = String(program.news(fd)).split(", ")
     f.equal("a directory", made, "1:40000100 new-one")
     const pair = from!.split("#")[1]
@@ -192,7 +192,7 @@ const cases: Readonly<Record<string, Case>> = {
       `${from}, ${to}`,
       `1:40000040 new-one #${pair}, 1:40000080 two #${pair}`,
     )
-    works(f, "a file goes", files.unlink(ROOT_INO, "/open/a"))
+    works(f, "a file goes", by.unlink(h.task, AT_CWD, "/open/a"))
     tells(f, program, fd, "a file goes", "1:200 a, 2:4, 2:400, 2:8000")
     isGood(f, h)
   },
@@ -435,7 +435,7 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a read in several steps"(f) {
     const [h, program] = programOf()
-    h.world.files.putNow("/open/big", new Uint8Array(40_000))
+    h.world.root.put("/open/big", new Uint8Array(40_000))
     const fd = program.inotify(Flag.NONBLOCK)!
     program.observe(fd, "/open", Change.READ)
     const file = h.open("/open/big")
@@ -450,19 +450,19 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "names of every length"(f) {
     const [h, program] = programOf()
-    const { files } = h.world
+    const { root } = h.world
     const fd = program.inotify(Flag.NONBLOCK)!
     program.observe(fd, "/open/d", Change.READ)
     for (const length of [1, 3, 4, 7, 8, 15, 16, 27, 28, 29, 31, 32, 87, 88, 89, 254, 255]) {
       const name = Array.from({ length }, (_, i) => String.fromCharCode(97 + (i % 26))).join("")
-      files.putNow(`/open/d/${name}`, new Uint8Array(3))
+      root.put(`/open/d/${name}`, new Uint8Array(3))
       const file = h.open(`/open/d/${name}`)
       readsFile(f, program, file)
       readsFile(f, program, file)
       tells(f, program, fd, `${length} bytes, once`, `1:1 ${name}`)
       // Another one that differs only at its end.
       const other = `${name.slice(0, -1)}_`
-      files.putNow(`/open/d/${other}`, new Uint8Array(3))
+      root.put(`/open/d/${other}`, new Uint8Array(3))
       const second = h.open(`/open/d/${other}`)
       for (const each of [file, second]) readsFile(f, program, each)
       tells(f, program, fd, `two of ${length} bytes`, `1:1 ${name}, 1:1 ${other}`)
@@ -472,14 +472,14 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a whole tree"(f) {
     const [h, program] = programOf()
-    const { files } = h.world
+    const { root } = h.world
     const fd = program.inotify(Flag.NONBLOCK)!
     const tree = Change.READ | Bit.RECURSIVE
     for (const path of ["/", "/home", "/home/u/pub"]) program.observe(fd, path, tree)
     f.equal("only itself", program.observe(fd, "/home/u", Change.READ), 4)
-    files.makeDirs(`/home/u/pub/deep/er/${LONG}/x`)
+    root.mkdir(`/home/u/pub/deep/er/${LONG}/x`)
     const at = `home/u/pub/deep/er/${LONG}/x/file`
-    files.putNow(`/${at}`, new Uint8Array(20_000))
+    root.put(`/${at}`, new Uint8Array(20_000))
     const file = h.open(`/${at}`)
     const below = (path: string): string => at.slice(path.length)
     readsFile(f, program, file)
@@ -505,35 +505,34 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a path that is too long"(f) {
     const [h, program] = programOf()
-    const { files } = h.world
+    const { by } = h.world
     const fd = program.inotify(Flag.NONBLOCK)!
     program.observe(fd, "/open", Change.READ | Bit.RECURSIVE)
     const name = "n".repeat(255)
     // From the watched directory on, 16 names and the slashes between them have exactly the 4096 bytes that a record has room for.
     let path = "/open/d"
-    let directory = files.find(ROOT_INO, "/open", true)
+    f.equal("where it begins", by.chdir(h.task, "/open"), 0)
     for (let i = 0; i < 15; i++) {
-      works(f, `directory ${i}`, files.mkdir(directory, name, 0o755))
-      directory = files.find(directory, name, true)
+      works(f, `directory ${i}`, by.mkdir(h.task, AT_CWD, name, 0o755))
+      works(f, `into directory ${i}`, by.chdir(h.task, name))
     }
     const reads = (file: string): void => {
-      f.equal("the directory", h.world.calls.enter(h.task.slot, directory, "."), 0)
       readsFile(f, program, h.open(file))
     }
     for (const [file, wanted] of [
       ["f".repeat(255), 4095],
       ["g".repeat(254), 4094],
     ] as const) {
-      works(f, "a file", putIn(h, directory, file))
+      works(f, "a file", putIn(h, file))
       reads(file)
       const told = String(program.news(fd, 8192))
       f.equal(`a path of ${wanted}`, told.length - "1:1 ".length, wanted)
       path = told
     }
     f.isTrue("it ends with the file", path.endsWith(`/${"g".repeat(254)}`))
-    works(f, "one more directory", files.mkdir(directory, "d", 0o755))
-    directory = files.find(directory, "d", true)
-    works(f, "a file", putIn(h, directory, "f".repeat(255)))
+    works(f, "one more directory", by.mkdir(h.task, AT_CWD, "d", 0o755))
+    works(f, "into that one", by.chdir(h.task, "d"))
+    works(f, "a file", putIn(h, "f".repeat(255)))
     reads("f".repeat(255))
     tells(f, program, fd, "no room for it", OVERFLOW)
     isGood(f, h)
@@ -638,14 +637,14 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a file that has lost the name by which it was opened"(f) {
     const [h, program] = programOf()
-    const { files } = h.world
+    const { by } = h.world
     const fd = program.inotify(Flag.NONBLOCK)!
     const file = h.open("/open/a")
-    works(f, "another name", files.link(ROOT_INO, "/open/a", ROOT_INO, "/open/other"))
+    works(f, "another name", by.link(h.task, AT_CWD, "/open/a", false, AT_CWD, "/open/other"))
     program.observe(fd, "/open", Change.READ)
     readsFile(f, program, file)
     tells(f, program, fd, "the name by which it was opened", "1:1 a")
-    works(f, "that name goes", files.unlink(ROOT_INO, "/open/a"))
+    works(f, "that name goes", by.unlink(h.task, AT_CWD, "/open/a"))
     readsFile(f, program, file)
     tells(f, program, fd, "the name that it still has", "1:1 other")
     isGood(f, h)
@@ -773,14 +772,14 @@ function toldOnce(
   at: number,
 ): boolean {
   const [h, program] = programOf()
-  const { files } = h.world
   const fd = program.inotify(Flag.NONBLOCK)!
   const file = longFile(f, h)
   program.observe(fd, "/open", Change.WRITTEN)
   let locks = 0
   const write = (): void => {
     h.world.meanwhile = ++locks < at ? write : undefined
-    if (locks === at) files.putNow("/open/b", new Uint8Array(3))
+    // Somebody in another Worker.
+    if (locks === at) writeInto(h.other, "/open/b")
   }
   h.world.meanwhile = write
   works(f, what, call(h, file))
@@ -791,12 +790,19 @@ function toldOnce(
   isGood(f, h, name)
   return true
 }
-/** Another file in a directory that has no short path. */
-function putIn({ world: { files } }: Hand, directory: number, name: string): number {
-  const handle = files.open(directory, name, 0x40 | 0x1, 0o644)
-  if (handle < 0) return handle
-  files.write(handle, new Uint8Array(3), 0)
-  return files.close(handle)
+/** Some other program does it. */
+function writeInto({ by, tasks }: World, path: string): void {
+  const writer = tasks.at(USERS.length - 1)!
+  const fd = by.open(writer, AT_CWD, path, true, 0, Access.Write, 0, 0)
+  if (by.write(writer, fd, new Uint8Array(3)) !== 3) throw new Error(`${path} can't be written`)
+  by.close(writer, fd)
+}
+/** Another file where the program works. */
+function putIn({ task, world: { by } }: Hand, name: string): number {
+  const fd = by.open(task, AT_CWD, name, true, Open.CREAT, Access.Write, 0, 0o644)
+  if (fd < 0) return fd
+  by.write(task, fd, new Uint8Array(3))
+  return by.close(task, fd)
 }
 
 /** This one acts between two steps of the module, which only the build for tests lets it do. */

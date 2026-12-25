@@ -28,8 +28,7 @@ import { FROM_THREAD, LIBC_CANCEL } from "../../../kernel/core-ts/combined/calls
 import { DupFlag, NO_DISPATCH } from "../../../kernel/core-ts/combined/core/five.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { FD_CLOEXEC, FD_FILE, PROC_BASE } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { FIRST_VOLUME, LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+import { LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { LockErrno, LockMode, NO_END } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import {
@@ -902,7 +901,7 @@ const cases: Readonly<Record<string, Case>> = {
   "a write with O_SYNC to a file in memory does not wait"(f) {
     const h = new Hand(true)
     const program = new Program(h)
-    f.isTrue("a volume in memory", new Volumes(h.world.files).mount("/open/d") > FIRST_VOLUME)
+    h.world.root.mount("/open/d")
     const inMemory = opensSaving(h, FdFlag.SYNC, "/open/d/file")
     program.list([BUFFER, LITTLE])
     f.equal("a file in memory", program.write(inMemory), 0)

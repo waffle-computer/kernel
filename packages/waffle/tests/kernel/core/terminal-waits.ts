@@ -538,7 +538,7 @@ const cases: Readonly<Record<string, Case>> = {
   "settings that wait for output reach their own terminal when TypeScript has to go on"(f) {
     for (const request of [Ioctl.TCSETSW, Ioctl.TCSETSF]) {
       const h = new Hand(false)
-      const { kernel, by, calls } = h.world
+      const { kernel, by } = h.world
       const [one, two, writer, typist] = [0, 1, 2, 3].map(() => new Program(h)) as Four
       const [master, slave] = one.terminal(PtyFlag.NOCTTY)
       const [otherMaster, other] = one.terminal(PtyFlag.NOCTTY)
@@ -702,10 +702,10 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a terminal opens by each of its names, and is the one of a session only when it may be"(f) {
     const h = new Hand(false)
-    const { files, kernel } = h.world
-    files.device(NEW, PTMX)
-    files.device(SIDE, PTY_MAJOR + FIRST)
-    files.device(NO_SIDE, PTY_MAJOR + FIRST + 1)
+    const { kernel, root } = h.world
+    root.device(NEW, PTMX)
+    root.device(SIDE, PTY_MAJOR + FIRST)
+    root.device(NO_SIDE, PTY_MAJOR + FIRST + 1)
     const program = new Program(h)
     program.by = childOf(h, h.task, WORKER)
     kernel.setsid(program.by.slot)

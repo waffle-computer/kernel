@@ -14,6 +14,7 @@ import {
   leftInMemory,
   LOCK_NUMBER,
   MountField,
+  ON_DISK,
   mountRow,
   SharedStore,
   ROOT_INO,
@@ -24,6 +25,7 @@ import {
   type Lifecycle,
   Device,
   Files,
+  FileType,
   Kernel,
   Locks,
   OpenFlag,
@@ -37,6 +39,7 @@ import {
   fiveCalls,
   type FiveCalls,
 } from "./core.ts"
+import { FileSystem } from "../../kernel/core-ts/combined/devices.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
 import { Making, type Order } from "../../kernel/core/making.ts"
 import { Callers, Root } from "./callers.ts"
@@ -111,7 +114,18 @@ export class World implements Parts {
   /** What root does, and what was there before a test begins. */
   readonly root = new Root(this)
   readonly maker: Maker
-  constructor({ seat, guest, calls, kernel, files, tasks, five, isForOneCall, stops, maker }: Parts) {
+  constructor({
+    seat,
+    guest,
+    calls,
+    kernel,
+    files,
+    tasks,
+    five,
+    isForOneCall,
+    stops,
+    maker,
+  }: Parts) {
     this.seat = seat
     this.guest = guest
     this.calls = calls
@@ -129,6 +143,19 @@ export class World implements Parts {
   /** The same Worker with something else in place of what it has. */
   with(more: Partial<Parts>): World {
     return new World({ ...this, ...more })
+  }
+  /** The row of the file at this path. Programs only see its number. */
+  rowOf(path: string): number {
+    const { store, at } = this
+    const { dev, ino } = this.root.look(path)
+    for (let row = 1; row < store[Head.INODE_HIGH]!; row++) {
+      const words = at.inode + row * I.WORDS
+      // Files in memory have numbers of their own, which files on disk may have too.
+      const isThere =
+        store[words + I.MODE] !== 0 && FileSystem.FILES + store[words + I.VOLUME]! === dev
+      if (isThere && (store[words + I.FILE]! & ~ON_DISK) === ino) return row
+    }
+    throw new Error(`${path} has no row`)
   }
   /** The number of the Worker that has the lock, one more than its own, or 0. */
   get lockHolder(): number {
@@ -325,7 +352,32 @@ export function worldOn(
   for (const user of USERS) tasks.push(newTask(world, user))
   world.root.put(LONGER.path, LONGER.bytes, LONGER.mode)
   world.seat.proc = tasks[0]!
+  inOneMoment(world)
   return world
+}
+
+const NS_PER_MS = 1_000_000n
+/**
+ * Everything that was made since the clock stands has one time from now on. Each change is a little later than the one before, and how
+ * many changes a list takes is up to the core that makes it. So this comes before the tables of two cores are compared.
+ */
+export function inOneMoment({ store, at }: World): void {
+  const times = new BigInt64Array(store.buffer, store.byteOffset, store.length >> 1)
+  const began = BigInt(clock.now) * NS_PER_MS
+  const latest = times[Head.LATEST >> 1]!
+  if (latest < began) return
+  for (let row = 1; row < store[Head.INODE_HIGH]!; row++) {
+    const inode = at.inode + row * I.WORDS
+    const mode = store[inode + I.MODE]!
+    if (mode === 0) continue
+    // A directory has something else where a file has the time of its contents.
+    const ofContents = mode >>> 16 === FileType.DIR ? [] : [I.CONTENTS]
+    for (const field of [I.ATIME, I.MTIME, I.CTIME].concat(ofContents)) {
+      const time = times[(inode + field) >> 1]!
+      if (time >= began && time <= latest) times[(inode + field) >> 1] = began
+    }
+  }
+  times[Head.LATEST >> 1] = began
 }
 
 /** A process of its own, with `/open` as its working directory. */

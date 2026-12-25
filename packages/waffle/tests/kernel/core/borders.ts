@@ -303,7 +303,7 @@ function changeBeforeEachLock(f: Findings, bytes: number, room: number): void {
   // Until a round in which the write was over before its lock number `k`.
   for (let k = 1, locks = k; locks >= k - 1 && k < 40; k++) {
     const h = new Hand(false)
-    const { files, kernel } = h.world
+    const { kernel } = h.world
     const [writer, reader] = [new Program(h), new Program(h)]
     writer.pipe()
     writer.pipe()
@@ -393,7 +393,6 @@ function swappedAfterOneStep(
   h: Hand,
   call: () => number | undefined,
 ): number | undefined {
-  const { files } = h.world
   let locks = 0
   const swap = (): void => {
     h.world.meanwhile = ++locks < 2 ? swap : undefined
@@ -1068,7 +1067,7 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "somebody has the lock when a long read goes on"(f) {
     const h = new Hand(false)
-    const { files, kernel, words, at } = h.world
+    const { kernel, words, at } = h.world
     const [writer, reader] = [new Program(h), new Program(h)]
     writer.pipe()
     writer.list([BUFFER, LONG])
@@ -1102,7 +1101,7 @@ const cases: Readonly<Record<string, Case>> = {
   "a SIGPIPE handler of a process with threads writes much to another pipe"(f) {
     for (const jumps of [false, true]) {
       const h = new Hand(false)
-      const { files, kernel } = h.world
+      const { kernel } = h.world
       const [writer, reader] = [new Program(h), new Program(h)]
       writer.pipe()
       writer.pipe()
@@ -1147,7 +1146,6 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "another thread changes the descriptor between two steps"(f) {
     const h = new Hand(false)
-    const { files } = h.world
     const [writer, reader] = [new Program(h), new Program(h)]
     writer.pipe()
     writer.pipe()
@@ -1169,7 +1167,7 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "another thread takes the last descriptor before an open of a FIFO gets it"(f) {
     const h = new Hand(false)
-    const { files, kernel } = h.world
+    const { kernel } = h.world
     makeFifo(h.world)
     const [program, other] = [new Program(h), new Program(h)]
     const { slot } = (other.by = childOf(h, h.task, WORKER))

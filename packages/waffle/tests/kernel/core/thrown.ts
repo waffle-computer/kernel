@@ -280,12 +280,13 @@ function breakDown(f: Findings, call: Broken["call"]): void {
 
 /** Calls that change the files. Each is cut off before every one of its steps. */
 const CUT: Readonly<Record<string, (h: Hand) => unknown>> = {
-  "makes a directory": ({ task, world: { by } }) =>
-    by.mkdir(task, AT_CWD, "/open/more", 0o755),
+  "makes a directory": ({ task, world: { by } }) => by.mkdir(task, AT_CWD, "/open/more", 0o755),
   "removes a file": ({ task, world: { by } }) => by.unlink(task, AT_CWD, "/open/b"),
   "moves a directory": ({ task, world: { by } }) =>
     by.rename(task, AT_CWD, "/open/d", AT_CWD, "/home/u/d"),
 }
+const cutOff = (name: string): string =>
+  `a call that ${name} is cut off, and somebody has typed Ctrl-C meanwhile`
 /** Each of them has more steps than this. */
 const FEWEST_STEPS = 40
 const LEADER = 2
@@ -326,7 +327,7 @@ function cutWhileTyping(f: Findings, call: (h: Hand) => unknown, step: number): 
   f.isTrue(`step ${step}: the signal has ended the other process`, isGone)
   h.with(other)
   f.isWhole(h)
-  f.equal("another Worker's change", other.calls.mkdir(h.task, AT_CWD, "/open/another", 0o755), 0)
+  f.equal("another Worker's change", other.by.mkdir(h.task, AT_CWD, "/open/another", 0o755), 0)
   f.isWhole(h)
   return true
 }
@@ -367,7 +368,7 @@ const cases: Readonly<Record<string, Case>> = {
   },
   ...Object.fromEntries(
     Object.entries(CUT).map(([name, call]): [string, Case] => [
-      `a call that ${name} is cut off, and somebody has typed Ctrl-C meanwhile`,
+      cutOff(name),
       (f) => {
         let step = 0
         while (f.wrong.length === 0 && cutWhileTyping(f, call, step)) step++
@@ -561,10 +562,12 @@ const NEEDS_RUST: ReadonlySet<string> = new Set(
       Object.entries(BROKEN).some(([call, { needsRust }]) => needsRust && name.startsWith(call)),
   ),
 )
+/** Only the build for tests can be cut off at any step. */
+const NEEDS_STEPS: ReadonlySet<string> = new Set([LEFT_WAIT].concat(Object.keys(CUT).map(cutOff)))
 stopClock()
 await chooseCore(chosen, coreFile)
 const isRust = chosen === Core.RUST || chosen === Core.CHECKED
 await runCases(
   cases,
-  (name) => (!isRust && NEEDS_RUST.has(name)) || (name === LEFT_WAIT && !answering.isStepped),
+  (name) => (!isRust && NEEDS_RUST.has(name)) || (!answering.isStepped && NEEDS_STEPS.has(name)),
 )

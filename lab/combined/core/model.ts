@@ -174,6 +174,7 @@ export class Model {
     return node
   }
   private base(p: Process, dirfd: number, path: string): Node | Failed {
+    if (path === "" && this.isRepaired) return -ENOENT
     if (path.startsWith("/")) return this.root
     if (dirfd === AT_CWD) return p.cwd
     return p.fds[dirfd]?.file.node ?? -EBADF
@@ -362,8 +363,10 @@ export class Model {
     if (leaf.name in kept) return directory ? kept[leaf.name]! : -EISDIR
     const node = leaf.directory.names.get(leaf.name)
     if (!node) return -ENOENT
-    if (!this.may(p, leaf.directory, May.WRITE | May.SEARCH)) return -EACCES
     const isDirectory = node.type === FileType.DIR
+    // Only a directory has such a name, and this call removes none.
+    if (this.isRepaired && leaf.hasSlash && !directory) return isDirectory ? -EISDIR : -ENOTDIR
+    if (!this.may(p, leaf.directory, May.WRITE | May.SEARCH)) return -EACCES
     if (isDirectory !== directory) return isDirectory ? -EISDIR : -ENOTDIR
     if (node.names.size > 0) return -NOTEMPTY
     this.change()
@@ -393,15 +396,9 @@ export class Model {
     const node = old.directory.names.get(old.name)
     if (!node) return -ENOENT
     const isDirectory = node.type === FileType.DIR
-    if (isDirectory && this.isWithin(next.directory, node)) return -EINVAL
     const over = next.directory.names.get(next.name)
-    if (over === node) return 0
-    const overIsDirectory = over?.type === FileType.DIR
-    if (over && overIsDirectory !== isDirectory) return overIsDirectory ? -EISDIR : -ENOTDIR
-    if (over && over.names.size > 0) return -NOTEMPTY
-    if (!this.may(p, old.directory, May.WRITE | May.SEARCH)) return -EACCES
-    if (next.directory.nlink === 0) return -ENOENT
-    if (!this.may(p, next.directory, May.WRITE | May.SEARCH)) return -EACCES
+    const refused = this.isRepaired ? this.refusesMove(p, old, next, node, over) : this.refusesMoveInTypeScript(p, old, next, node, over)
+    if (refused !== undefined) return refused
     this.change()
     old.directory.names.delete(old.name)
     next.directory.names.delete(next.name)
@@ -416,6 +413,32 @@ export class Model {
     this.touch(next.directory)
     if (over) this.lost(next.directory, over)
     return 0
+  }
+  /** What Linux asks before a move, in its order. No name has the sticky bit above it here. 0 when nothing has to be done. */
+  private refusesMove(p: Process, old: Leaf, next: Leaf, node: Node, over: Node | undefined): number | undefined {
+    const isDirectory = node.type === FileType.DIR
+    if (next.directory.nlink === 0) return -ENOENT
+    if (isDirectory && this.isWithin(next.directory, node)) return -EINVAL
+    if (over?.type === FileType.DIR && this.isWithin(old.directory, over)) return -NOTEMPTY
+    if ((old.hasSlash || next.hasSlash) && !isDirectory) return -ENOTDIR
+    if (over === node) return 0
+    if (![old, next].every(({ directory }) => this.may(p, directory, May.WRITE | May.SEARCH))) return -EACCES
+    const overIsDirectory = over?.type === FileType.DIR
+    if (over && overIsDirectory !== isDirectory) return overIsDirectory ? -EISDIR : -ENOTDIR
+    // A directory changes itself when it gets another one above it.
+    if (isDirectory && old.directory !== next.directory && !this.may(p, node, May.WRITE)) return -EACCES
+    return over && over.names.size > 0 ? -NOTEMPTY : undefined
+  }
+  private refusesMoveInTypeScript(p: Process, old: Leaf, next: Leaf, node: Node, over: Node | undefined): number | undefined {
+    const isDirectory = node.type === FileType.DIR
+    if (isDirectory && this.isWithin(next.directory, node)) return -EINVAL
+    if (over === node) return 0
+    const overIsDirectory = over?.type === FileType.DIR
+    if (over && overIsDirectory !== isDirectory) return overIsDirectory ? -EISDIR : -ENOTDIR
+    if (over && over.names.size > 0) return -NOTEMPTY
+    if (!this.may(p, old.directory, May.WRITE | May.SEARCH)) return -EACCES
+    if (next.directory.nlink === 0) return -ENOENT
+    return this.may(p, next.directory, May.WRITE | May.SEARCH) ? undefined : -EACCES
   }
   private isWithin(place: Node, directory: Node): boolean {
     for (let at = place; at !== this.root; at = at.parent!) if (at === directory) return true
