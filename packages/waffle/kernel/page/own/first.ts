@@ -18,8 +18,9 @@ export function startFirst(kernel: Kernel, page: number, request: Uint8Array): n
   kernel.savepoint()
   return startFor(kernel, page, request)
 }
-/** After a start that was refused, in a change of its own. */
+/** After a start that was refused, in a change of its own. Rust has taken everything back by itself then. */
 export function forgetFirst(kernel: Kernel): void {
+  if (kernel.words[G.First] === 0) return
   kernel.set(G.First, 0)
   kernel.set(G.NextPid, NEXT_PID)
 }

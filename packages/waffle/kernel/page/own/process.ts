@@ -181,24 +181,15 @@ export class PageProcess {
     mustGoOn = (): void => {},
   ): Promise<Program | undefined> {
     const starting = new Starting(this.kernel, this.slot, requestFor(plan))
-    const child = new Child()
-    try {
-      const enter = this.entering(child, signal, mustGoOn, () => starting.begin())
-      return this.programOf(await this.call(enter), plan, child)
-    } finally {
-      if (starting.isHalfDone) await this.unlessOver(() => starting.giveUp())
-    }
+    return this.begin(starting, plan, signal, mustGoOn)
   }
   /** The same for process number 1. There is one in the life of a system. */
   async startFirst(plan: StartPlan, mustGoOn: () => void): Promise<Program | undefined> {
     const { startFirst, forgetFirst } = await import("./first.ts")
     const { kernel, slot, ending } = this
-    const request = requestFor(plan)
-    const child = new Child()
-    const enter = this.entering(child, ending, mustGoOn, () => startFirst(kernel, slot, request))
+    const starting = new Starting(kernel, slot, requestFor(plan), startFirst)
     try {
-      // The lock is taken all the time, so nobody else gets the number.
-      return this.programOf(await this.change(enter), plan, child)
+      return await this.begin(starting, plan, ending, mustGoOn)
     } catch (error) {
       const forget = this.unlessStopped(() => forgetFirst(kernel))
       if (!(error instanceof KernelError && error.errno === Errno.EXIST))
@@ -206,24 +197,27 @@ export class PageProcess {
       throw error
     }
   }
-  /** One step that starts a program. It answers 0 when nobody wants it any more. */
-  private entering(
-    child: Child,
+  private async begin(
+    starting: Starting,
+    { path }: StartPlan,
     signal: AbortSignal,
     mustGoOn: () => void,
-    enter: () => number,
-  ): () => number {
-    const { programs, ending } = this
-    return () => {
+  ): Promise<Program | undefined> {
+    const { kernel, programs, ending } = this
+    const child = new Child()
+    const begin = (): number => {
       if (signal.aborted || ending.aborted) return 0
       mustGoOn()
-      const pid = enter()
+      const pid = starting.begin()
       if (pid > 0) programs.set(pid, child)
       return pid
     }
-  }
-  private programOf(pid: number, { path }: StartPlan, child: Child): Program | undefined {
-    const { kernel } = this
+    let pid: number
+    try {
+      pid = await this.call(begin)
+    } finally {
+      if (starting.isHalfDone) await this.unlessOver(() => starting.giveUp())
+    }
     if (must(pid, path) === 0) return undefined
     return {
       pid,

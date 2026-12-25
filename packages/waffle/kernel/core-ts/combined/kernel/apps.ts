@@ -53,11 +53,13 @@ export class Starting {
     private readonly kernel: Kernel,
     private readonly page: number,
     private readonly request: Uint8Array,
+    /** Only for process number 1 of a system: how TypeScript starts that. */
+    private readonly startFirst?: typeof startFor,
   ) {}
 
   begin(): number {
-    const { kernel, page, request } = this
-    return this.beginInRust() ?? kernel.update(() => start(kernel, page, request))
+    const { kernel, page, request, startFirst = start } = this
+    return this.beginInRust() ?? kernel.update(() => startFirst(kernel, page, request))
   }
   private beginInRust(): number | undefined {
     const { kernel, page, request, bytes } = this
@@ -66,7 +68,7 @@ export class Starting {
     // The terminals are here still.
     if (terminal !== NONE) return undefined
     if (!this.reserve()) return bytes > kernel.at.blocks * BLOCK_BYTES ? -Errno.NOMEM : -Errno.AGAIN
-    const pid = kernel.core?.startFor(page, this.block, bytes, { uid, gid, terminal, descriptors })
+    const pid = kernel.core?.startFor(page, this.block, bytes, { uid, gid, terminal, descriptors, isFirst: this.startFirst !== undefined })
     if (pid === undefined || pid < 0) {
       this.giveUp()
       return pid
