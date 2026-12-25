@@ -1,7 +1,6 @@
 /** Starts of programs, with somebody else who does something at one of their steps. */
 import { expect } from "bun:test"
 import { BLOCK } from "../../../../kernel/abi/calls.ts"
-import type { RustCore } from "../../../../kernel/core/core.ts"
 import { admit } from "../../../../kernel/worker/admission/admit.ts"
 import { compile } from "../../../../kernel/worker/compile.ts"
 import { type HostOptions, Spread } from "../../../../kernel/worker/options.ts"
@@ -15,6 +14,7 @@ import {
   Head,
   Kernel,
   NONE,
+  RustCore,
   Signal,
   signaled,
   startErrnoOf,

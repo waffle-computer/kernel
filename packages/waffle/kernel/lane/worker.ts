@@ -3,6 +3,7 @@
 import { admission } from "../worker/admission/office.ts"
 import { companion } from "../worker/companion.ts"
 import { compile } from "../worker/compile.ts"
+import { coreFrom, LaneCore } from "../core.ts"
 import { tellFailures } from "../worker/failures.ts"
 import { takeForkFile } from "../worker/fork-files.ts"
 import { join, Refusal, type WorkerSetup } from "../worker/join.ts"
@@ -24,6 +25,8 @@ async function start(
   if (joined === Refusal.Ended) return
   host = new LaneHost(joined.kernel, joined.files, new SystemImage(setup.image), {
     ...setup.options,
+    core: coreFrom(setup.options.core),
+    LaneCore,
     spare,
     spins,
     module,

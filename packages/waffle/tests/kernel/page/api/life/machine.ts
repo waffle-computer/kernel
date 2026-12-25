@@ -3,14 +3,7 @@ import { addedTo } from "../../../../../kernel/core-install.ts"
 import { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import type { Machine } from "../../../../../kernel/page/api/page.ts"
 import { PageFiles } from "../../../../../kernel/page/page-files.ts"
-import {
-  FilesInRust,
-  Kernel,
-  kernelLayout,
-  PAGE_OWNER,
-  SharedStore,
-  StoreErrno,
-} from "../../../core.ts"
+import { Kernel, kernelLayout, PAGE_OWNER, SharedStore, StoreErrno } from "../../../core.ts"
 import { memoryFor, pageCore } from "../memory.ts"
 import { NO_END } from "../start-later.ts"
 
@@ -27,7 +20,7 @@ export function machineOf(
   SharedStore.format(memory, at, false)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const core = pageCore(kernel, modules)
-  const files = new PageFiles(memory, at, lastCalls, core && new FilesInRust(core))
+  const files = new PageFiles(memory, at, lastCalls, core?.files)
   for (const path of FOLDERS) files.makeDirs(path)
   kernel.mutex.mayPark = false
   return {

@@ -1,6 +1,7 @@
 /** The code behind `filesystem.root()` comes with the first call that needs it. */
 import { expect, mock, test } from "bun:test"
 import type { Started } from "../../../../../kernel/page/api/page.ts"
+import { Ownership } from "../../../../../kernel/page/api/life/ownership.ts"
 import { rootedOf } from "../../../../../kernel/page/api/rooted.ts"
 import type { Rooted } from "../../../../../kernel/page/api/rooted/start.ts"
 import { Ending } from "../../../../../kernel/page/own/ending.ts"
@@ -19,7 +20,12 @@ test("code that couldn't be loaded once is asked for again", async () => {
   // Only `startRooted` looks at it.
   const afterFileCalls = async (): Promise<Started> => ({}) as Started
   const { root, reconcile } = rootedOf(
-    { afterFileCalls, ending: new Ending(), supplies: new Supplies() },
+    {
+      afterFileCalls,
+      ending: new Ending(),
+      supplies: new Supplies(),
+      life: { ownership: new Ownership() },
+    },
     download,
   )
   await expect(root("/")).rejects.toMatchObject({ name: "RuntimeFileError", cause: offline })

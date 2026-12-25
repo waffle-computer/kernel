@@ -8,6 +8,7 @@ import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import { OPFS_VFS, VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.ts"
 import { RuntimeStartupStage as Stage } from "../../../../vfs/shared/startup-stage.ts"
 import { CountedMemory } from "../../counted-memory.ts"
+import { hasLostVolume, lossOf } from "../../loss.ts"
 import { Ending } from "../../own/ending.ts"
 import { LastCalls } from "../../own/last-calls.ts"
 import { Supplies } from "../../own/supplies.ts"
@@ -24,6 +25,9 @@ import { stagesOf } from "./stages.ts"
 import { Fate, tellOfVolume } from "./volume-news.ts"
 
 const NOT_SAVED = "The runtime ended before all files were saved"
+/** The volume's file has the name that the app gave it, but escaped. */
+const notSaved = (volume: string | undefined): string =>
+  volume === undefined ? NOT_SAVED : `${NOT_SAVED} in the workspace "${decodeURIComponent(volume)}"`
 export type LifeApi = Pick<Runtime, "disposed" | "dispose" | "onDispose">
 
 /** What a runtime needs of its page. */
@@ -71,7 +75,7 @@ export function live(
     life.memory.endUnused()
   })
   const use = new Use()
-  const later = new Later(started, ending, supplies, loadLater, startLimit)
+  const later = new Later(started, { ending, life, supplies }, loadLater, startLimit)
   const afterFileCalls = async (): Promise<Started> => {
     await later.calls.done()
     return started
@@ -113,7 +117,7 @@ async function begin(
     if (life.plan.volume !== undefined) tellOfVolume({ fate: Fate.Starting, life: life.name })
     const machine = await start(options, onError, life, supplies)
     parking?.opened(machine.files.w)
-    const started = await orStopped(machine, ending, async () => {
+    const started = await orStopped(machine, { ending, life }, async () => {
       vouchForAll(machine, life.plan.receipts)
       // What has started the machine has this in the same file.
       const { furnished } = await import("../../own/machine.ts")
@@ -121,16 +125,25 @@ async function begin(
     })
     life.tellStage(Stage.Ready)
     return started
-  } catch (error) {
+  } catch (cause) {
+    const { isLost, lost } = life.ownership
+    // Without its volume a start fails with whatever it needs next from it.
+    const error = isLost ? lost.reason : cause
     life.tellStage(Stage.Failed, error)
     throw error
   }
 }
 /** What `work` answers. When it fails, the machine is stopped, and why it failed is what the calls tell. */
-async function orStopped<T>({ stop }: Machine, ending: Ending, work: () => Promise<T>): Promise<T> {
+async function orStopped<T>(
+  { files, stop }: Machine,
+  { ending, life }: Pick<Page, "ending" | "life">,
+  work: () => Promise<T>,
+): Promise<T> {
   try {
     return await work()
   } catch (error) {
+    // The disk Worker marks its end before the page hears of it, and nobody tells the page any more once the machine stops.
+    if (hasLostVolume(files)) life.ownership.lose(lossOf(files.w))
     // What goes wrong here is for `dispose()`, which asks for that end again.
     await stop().catch(() => ending.onClose(async () => void (await stop())))
     throw error
@@ -175,15 +188,15 @@ function apiOf(
     },
     onDispose: (hook) => ending.onDispose(hook),
     dispose: () => {
-      parking?.end()
-      return ending.end({ kill, save: async () => save(await all()), leave })
+      parking?.end(life.ownership.isLost)
+      return ending.end({ kill, save: async () => save(await all(), life.plan.volume), leave })
     },
   }
 }
-async function save(started: Started | undefined): Promise<void> {
+async function save(started: Started | undefined, volume: string | undefined): Promise<void> {
   if (!started) return
   const { process, notices, stop } = started
   await process.stop()
   notices.stop()
-  if (!(await stop())) throw new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, NOT_SAVED)
+  if (!(await stop())) throw new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, notSaved(volume))
 }

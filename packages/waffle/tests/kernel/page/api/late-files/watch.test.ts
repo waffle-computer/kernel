@@ -4,7 +4,8 @@ import type {
   FilesystemWatchHandle,
   FilesystemWatchOptions,
 } from "../../../../../kernel/page/types/files.ts"
-import { Kernel, nextTurn, ROOT_INO, USER, WatchesInRust } from "../../../core.ts"
+import { Kernel, nextTurn, ROOT_INO, USER } from "../../../core.ts"
+import { WatchesInRust } from "../../../../../kernel/core/watches-in-rust.ts"
 import { newWorker } from "../../../world.ts"
 import { Disk, type FileRuntime } from "../files/file-runtime.ts"
 import { bytesOf, endAll, start } from "../rooted/product.ts"

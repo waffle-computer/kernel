@@ -322,7 +322,7 @@
           "tests/kernel/runner/{part,fork-copies,shell-package,check-names}.ts",
           // Started by hand, when a recipe needs a new list of functions.
           "tests/kernel/runner/fork-functions.ts",
-          "tests/kernel/hosts/{adapter,core-page,new-page,system}.ts",
+          "tests/kernel/hosts/{adapter,core-from-in-rust,core-page,new-page,page-core-in-rust,system}.ts",
           "tests/kernel/adapters/{nothing,scripts}.ts",
           "tests/kernel/page/api/node/host.ts",
           // The core's tests that a suite or CI starts by path, or somebody by hand: with other sizes than in the suites, in V8,

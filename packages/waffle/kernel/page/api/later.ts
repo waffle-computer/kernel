@@ -5,16 +5,19 @@
  */
 import { memoizeLoad } from "../../../core/control/memoize-load.ts"
 import type { Ending } from "../own/ending.ts"
-import type { Supplies } from "../own/supplies.ts"
 import { loadScript } from "../runtime-files.ts"
 import type { StartLimit } from "../start-limit.ts"
 import type { FileCalls } from "./files/calls.ts"
 import { ComingCalls } from "./files/coming.ts"
-import type { Started } from "./page.ts"
+import type { Life, Page, Started } from "./page.ts"
 
 export type LaterCode = typeof import("./later/code.ts")
 export type Download = () => Promise<LaterCode>
 const download: Download = () => import("./later/code.ts")
+/** What this needs of its page. */
+interface Surroundings extends Pick<Page, "ending" | "supplies"> {
+  readonly life: Pick<Life, "ownership">
+}
 
 export class Later {
   /** One that failed is asked for again. A server that doesn't answer holds no call up for good. */
@@ -23,18 +26,19 @@ export class Later {
   readonly files: () => Promise<FileCalls>
   /** The page's own calls. */
   readonly calls: ComingCalls
+  private readonly ending: Pick<Ending, "hasBegun">
 
   constructor(
     started: Promise<Started>,
-    private readonly ending: Pick<Ending, "hasBegun">,
-    supplies: Supplies,
+    { ending, life, supplies }: Surroundings,
     get = download,
     startLimit?: StartLimit,
   ) {
+    this.ending = ending
     this.code = memoizeLoad(() => loadScript(get, import.meta.url, { startLimit }))
     this.files = memoizeLoad(async () => {
       const [all, { FileCalls }] = await Promise.all([started, this.code()])
-      return new FileCalls(all, supplies)
+      return new FileCalls(all, supplies, life.ownership.lost)
     })
     this.calls = new ComingCalls(this.files)
     started.then(({ process }) => process.spoken.then(this.prepare)).catch(() => {})

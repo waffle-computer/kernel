@@ -15,18 +15,23 @@ export class FilesState {
   observer: SharedFilesystemStateObserver | undefined
 
   constructor({ options, started, life }: Page) {
+    const { lost } = life.ownership
     this.observer = options.filesystem?.onStateChange
     void life.lockWaiting.then(() => this.change({ status: SharedFilesystemStatus.Waiting }))
+    // From the beginning: a start can lose its volume too, and then these files are never ready.
+    lost.addEventListener("abort", () => this.fail(lost.reason), { once: true })
     started.then(
       (all) => this.begin(all),
-      (reason: unknown) =>
-        this.change({ status: SharedFilesystemStatus.Failed, error: asError(reason) }),
+      (reason: unknown) => this.fail(reason),
     )
   }
   end(): void {
     this.change({ status: SharedFilesystemStatus.Disposed })
   }
 
+  private fail(reason: unknown): void {
+    this.change({ status: SharedFilesystemStatus.Failed, error: asError(reason) })
+  }
   private begin({ saving, notices }: Started): void {
     const status = SharedFilesystemStatus.Ready
     if (!saving.isDurable) return this.change({ status })
@@ -42,7 +47,11 @@ export class FilesState {
     })
   }
   private change(next: SharedFilesystemState): void {
-    if (this.current.status === SharedFilesystemStatus.Disposed) return
+    const { status } = this.current
+    if (status === SharedFilesystemStatus.Disposed) return
+    // A volume that is lost doesn't come back, whatever its file does.
+    if (status === SharedFilesystemStatus.Failed && next.status !== SharedFilesystemStatus.Disposed)
+      return
     this.current = Object.freeze(next)
     try {
       const told = this.observer?.(next)

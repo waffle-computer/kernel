@@ -6,12 +6,12 @@ import { LANES } from "../../../kernel/core.ts"
 import { loadImage, SystemImage } from "../../../kernel/late/system-image.ts"
 import type { Vouched } from "../../../kernel/late/vouched.ts"
 import { tellClock } from "../../../kernel/worker/page-clock.ts"
-import type { HostOptions } from "../../../kernel/worker/options.ts"
 import type { Compiled } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootImage } from "../check.ts"
 import { type Files, NONE } from "../core.ts"
 import type { FromLane, ToLane } from "./lane-worker.ts"
+import type { OwnCore } from "./own-core.ts"
 import { type Page, pageOn } from "./page.ts"
 
 /** What the page does with a program that was compiled here, and when it is asked for a Worker. */
@@ -35,7 +35,7 @@ export interface Lanes extends Page, Told {
 }
 /** The one that `bootImage` gives to a program behind a lane. */
 export const ADAPTER: NumberedAdapter = { number: 1, url: "/adapter.js" }
-export interface LanesOptions {
+export interface LanesOptions extends OwnCore {
   /** A program that this Worker is given before it exists. */
   readonly early?: string
   /** What is done meanwhile. */
@@ -48,8 +48,6 @@ export interface LanesOptions {
   readonly isStuck?: boolean
   /** Those of the page. */
   readonly Files?: typeof Files
-  /** The core of Worker 0, for a run with the one in Rust. */
-  readonly coreOf?: HostOptions["coreOf"]
 }
 
 /** Each program gets a Worker, which is kept in `workers` so that the test can end it. */

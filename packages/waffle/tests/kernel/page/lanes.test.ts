@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import type { PageAdapter } from "../../../kernel/lane/adapters.ts"
 import { makeBell, makeLane } from "../../../kernel/lane/layout.ts"
 import type { FromLaneWorker, ToLaneWorker } from "../../../kernel/lane/messages.ts"
-import { CORE_FILE, LANES_FILE } from "../../../kernel/core/core.ts"
+import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { LANES } from "../../../kernel/core.ts"
 import { packStart } from "../../../kernel/worker/start-request.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
@@ -14,6 +14,7 @@ import { SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { HOME, Kernel, newStat, NONE, PAGE_OWNER, Signal, startFor, versionOf } from "../core.ts"
 import { buildOf, Core } from "../core/builds.ts"
 import { coreFile, isInRust } from "../core/files.ts"
+import { sourceOf } from "../core/source.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
 import { PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 
@@ -139,11 +140,11 @@ test.skipIf(!isInRust())(
     let isThere = false
     const bytesOf = buildOf(Core.RUST, coreFile)
     const { system, errors } = await boot({
-      async core(file) {
+      core: sourceOf(async (file) => {
         asked.push(file)
         if (file === LANES_FILE && !isThere) throw new Error("the server has it not")
         return bytesOf(file)
-      },
+      }),
     })
     expect(asked).toEqual([CORE_FILE])
     await expect(system.openLanes()).rejects.toThrow("the server has it not")

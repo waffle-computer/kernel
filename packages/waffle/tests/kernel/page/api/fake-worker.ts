@@ -16,7 +16,6 @@ import {
   exited,
   F,
   Files,
-  FilesInRust,
   FileType,
   hasBegun,
   Kernel,
@@ -28,7 +27,6 @@ import {
   OpenFlag,
   P,
   PAGE_OWNER,
-  QuestionsInRust,
   ROOT_INO,
   SharedStore,
   signaled,
@@ -310,7 +308,7 @@ export function makeRuntime(
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, life, lastCalls, supplies, resolve, reject } = startLater(options, SEEN)
   const core = pageCore(kernel, modules)
-  const files = new PageFiles(memory, at, lastCalls, core && new FilesInRust(core))
+  const files = new PageFiles(memory, at, lastCalls, core?.files)
   for (const path of ["/bin", "/dev", "/etc", "/tmp"]) files.makeDirs(path)
   for (const path of Object.keys(programs)) files.putNow(path, WASM, RUNNABLE)
   // As in `System`: a page may not sleep.
@@ -330,7 +328,7 @@ export function makeRuntime(
       sent.push(bytes.buffer.byteLength)
       return files.patient(() => files.fillContents(ino, source, bytes))
     },
-    core && new QuestionsInRust(core),
+    core?.questions,
   )
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring

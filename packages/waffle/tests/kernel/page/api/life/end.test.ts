@@ -1,7 +1,10 @@
 /** The end of a runtime: nothing starts any more, and every hook gets its turn. */
 import { expect, test } from "bun:test"
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
+import { VfsErrorCode } from "../../../../../vfs/runtime-error.ts"
 import { makeRuntime } from "../fake-worker.ts"
+import { startLater } from "../start-later.ts"
+import { machineOf } from "./machine.ts"
 
 const LATE = "/bin/late"
 /** So many turns of the page lie between the call and the end in the longest case. A command begins within a few. */
@@ -47,10 +50,32 @@ test("after a start that failed, the hooks still run, and the end tells only wha
   expect(ran).toEqual(["second", "first"])
   expect(runtimeAvailability().state).toBe("free")
 })
-test("a hook can't begin to watch files, because nobody would end that", async () => {
+test("a watch that a hook or a later call opens ends at once, and without an error", async () => {
   const { runtime } = makeRuntime({})
   await runtime.filesystem.ready()
-  runtime.onDispose(() => void runtime.filesystem.watch("/tmp", {}))
-  expect(await runtime.dispose().catch(String)).toBe("Error: Runtime is disposed")
+  const heard: string[] = []
+  const watch = async (who: string): Promise<void> => {
+    const opened = runtime.filesystem.watch("/tmp", {
+      onError: (error) => void heard.push(`${who}: ${error}`),
+      // Whoever opens it has it by then.
+      onClose: () => void heard.push(`${who}: closed, ${opened.closed instanceof Promise}`),
+    })
+    await opened.closed
+  }
+  runtime.onDispose(() => watch("hook"))
+  await runtime.dispose()
+  await watch("late")
+  expect(heard).toEqual(["hook: closed, true", "late: closed, true"])
   expect(runtimeAvailability().state).toBe("free")
+})
+test("an end that couldn't save the files names the workspace as the app does", async () => {
+  const name = "my app 1.5"
+  const { runtime, resolve } = startLater({ filesystem: { storage: "opfs", name } })
+  resolve(machineOf(() => Promise.resolve(false)))
+  await runtime.filesystem.ready()
+  const failure: unknown = await runtime.dispose().catch((error: unknown) => error)
+  expect(failure).toMatchObject({
+    code: VfsErrorCode.OwnerLost,
+    message: `The runtime ended before all files were saved in the workspace "${name}"`,
+  })
 })

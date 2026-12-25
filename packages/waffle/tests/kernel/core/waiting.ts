@@ -88,6 +88,7 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "every call that Rust has asks for handlers when it is over",
   "a call that waits for a lock puts that aside for a handler",
   // What Linux does, and the TypeScript core never did.
+  "a read that is stopped while it waits ends for a handler, and leaves what came meanwhile",
   "a write with O_SYNC to a file in memory does not wait",
   "a FIFO that a handler finds isn't open",
   "other threads don't see a FIFO that is being opened",
@@ -534,6 +535,48 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a file that the thread still keeps", kept(h), 0)
     f.isWhole(h)
     isInRust(f, h, "fd_read")
+  },
+  "a read that is stopped while it waits ends for a handler, and leaves what came meanwhile"(f) {
+    for (const answer of [RAN, RAN_AND_RESTARTS]) {
+      const h = new Hand(false)
+      const [reader, writer] = [new Program(h), new Program(h)]
+      reader.pipe()
+      const child = (writer.by = childOf(h, h.task, WORKER))
+      const { kernel } = h.world
+      const { slot } = h.task
+      // A stop for the whole group is Rust's, which counts them. One for a process alone would be TypeScript's. The writer goes on.
+      setpgid(h, child.pid, child.pid)
+      const group = kernel.proc(slot, P.Group)
+      const handled = handles(h, reader, answer)
+      onFirstWait(reader, () => {
+        kernel.killGroup(group, Signal.STOP)
+        send(h)
+        writes(f, writer, 1, OLD)
+        f.isTrue("it is not stopped", kernel.isStopped(slot))
+        kernel.killGroup(group, Signal.CONT)
+      })
+      reader.list([BUFFER, LITTLE])
+      if (answer === RAN) f.equal("the read that was stopped", reader.read(0), Errno.INTR)
+      reads(f, reader, 0, OLD)
+      f.equal("handlers that ran", handled(), 1)
+      f.equal("a file that the thread still keeps", kept(h), 0)
+      f.isWhole(h)
+      isInRust(f, h, "fd_read")
+    }
+  },
+  "a read that nobody stops gets what came before the handler runs"(f) {
+    const h = new Hand(false)
+    const [reader, writer] = [new Program(h), new Program(h)]
+    reader.pipe()
+    writer.by = childOf(h, h.task, WORKER)
+    const handled = handles(h, reader, RAN)
+    onFirstWait(reader, () => {
+      send(h)
+      writes(f, writer, 1, OLD)
+    })
+    reads(f, reader, 0, OLD)
+    f.equal("handlers that ran", handled(), 1)
+    f.isWhole(h)
   },
   "programs that read one pipe are woken in turns, so that each gets something"(f) {
     const h = new Hand(false)
