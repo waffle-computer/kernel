@@ -21,9 +21,7 @@ export class FilesState {
     // From the beginning: a start can lose its volume too, and then these files are never ready.
     lost.addEventListener("abort", () => this.fail(lost.reason), { once: true })
     started.then(
-      (all) => {
-        if (!lost.aborted) this.begin(all)
-      },
+      (all) => this.begin(all),
       (reason: unknown) => this.fail(reason),
     )
   }
