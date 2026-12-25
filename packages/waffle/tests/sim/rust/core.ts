@@ -3,17 +3,20 @@ import { type CoreModules, type Imports, RustCore } from "../../../kernel/core/c
 import { answerOf } from "../../../kernel/core/reply.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import type { Waited } from "../../../kernel/core/host-calls.ts"
-import { addressesOf } from "../../../kernel/core/tables.ts"
+import { addressesOf, type Tables } from "../../../kernel/core/tables.ts"
 import { Errno, type Kernel } from "../../kernel/core.ts"
+import { AREAS } from "../../kernel/core/builds.ts"
 import type { WasmContext } from "../threads.ts"
 
 /** The part beside programs. Nobody has a program here, so it is a module without anything in it. */
 const nothing = (): WebAssembly.Module =>
   new WebAssembly.Module(Uint8Array.of(0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00))
+/** Every Worker that makes calls has a number below that of `AREAS`. */
+const tablesIn = ({ memory }: WasmContext): Tables => ({ tables: memory, workers: AREAS.workers })
 /** The module is also told which of its planted faults counts. */
-const told = ({ memory, numbers }: WasmContext, { at }: Kernel): Record<string, number> => ({
-  ...addressesOf(memory, at),
-  ...numbers,
+const told = (wasm: WasmContext, { at, worker }: Kernel): Record<string, number> => ({
+  ...addressesOf(tablesIn(wasm), at, worker),
+  ...wasm.numbers,
 })
 /**
  * In the system the core in Rust may leave any call to TypeScript, and nobody notices, because both cores keep the same rules. Here
@@ -62,7 +65,7 @@ class OnlyRust extends RustCore {
 function newCore(kernel: Kernel, wasm: WasmContext): RustCore {
   const { module, sim } = wasm.codes.core!
   const bridge = nothing()
-  const modules = { kernel: module, bridge, sharedBridge: bridge, tables: wasm.memory }
+  const modules = { kernel: module, bridge, sharedBridge: bridge, ...tablesIn(wasm) }
   return new OnlyRust(modules, kernel, { sim, at: told(wasm, kernel) })
 }
 /** As a Worker for programs has it. */
