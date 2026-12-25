@@ -215,6 +215,10 @@ export class CombinedCalls implements Calls<Task>, Beside {
   isStopped(p: Task): boolean {
     return this.kernel.isStopped(p.slot)
   }
+  /** With the TypeScript core a call that was stopped while it slept looks again before any handler runs, as it always did. */
+  stops(p: Task): number {
+    return this.kernel.core ? this.kernel.proc(p.home, P.Stops) : 0
+  }
   /** Moving many bytes costs as much of a program's turn as many calls. */
   moves(bytes: number): void {
     this.credit -= 1 + bytes / BYTES_PER_CALL
@@ -859,10 +863,12 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const target = source < 0 ? source : this.base(p, toFd, to)
     return this.files.waited(target < 0 ? target : this.files.rename(source, from, target, to))
   }
-  link(p: Task, fromFd: number, from: string, _follow: boolean, toFd: number, to: string): number {
+  link(p: Task, fromFd: number, from: string, follow: boolean, toFd: number, to: string): number {
     const source = this.base(p, fromFd, from)
     const target = source < 0 ? source : this.base(p, toFd, to)
-    return this.files.waited(target < 0 ? target : this.files.link(source, from, target, to))
+    const result = target < 0 ? target : this.files.link(source, from, target, to, follow)
+    // A pipe or terminal is in no folder, so no folder is on the same volume.
+    return this.files.waited(result === OPEN_FILE ? -Errno.XDEV : result)
   }
   symlink(p: Task, target: string, dirfd: number, path: string): number {
     const dir = this.base(p, dirfd, path)

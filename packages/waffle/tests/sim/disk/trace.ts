@@ -23,7 +23,7 @@ export interface TurnNote {
   /** Writes since the mount, and root records with it. */
   readonly writes: number
   readonly roots: number
-  /** So many of its planned stops and faults have not come. */
+  /** So many of its planned stops and faults have not come, and the write that a power cut was to pick was not there. */
   readonly missed: number
 }
 const isTurnNote = (note: unknown): note is TurnNote =>

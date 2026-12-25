@@ -48,6 +48,8 @@ row! {
         saved_mask: Word<SignalSet> = SAVED_MASK;
         /// The signal that has stopped it.
         stopped: Word<OrZero<Signal>> = STOPPED;
+        /// How often it was stopped. Who waits for the program outside compares that before and after a sleep.
+        stops: Word<u32> = STOPS;
         /// What its parent has not been told yet.
         news: Word<ChildNews> = NEWS;
         news_signal: Word<OrZero<Signal>> = NEWS_SIGNAL;

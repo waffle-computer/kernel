@@ -1,5 +1,7 @@
 /** The kernel's core for tests: all that `kernel/core.ts` has, and what only tests need. */
 export * from "../../kernel/core.ts"
+export { RustCore } from "../../kernel/core/core.ts"
+export { PageInRust } from "../../kernel/core/page-in-rust.ts"
 export { makeFast } from "../../kernel/core-ts/combined/core/fast.ts"
 export { ringAlarm } from "../../kernel/core-ts/combined/kernel/alarms.ts"
 export { LibcOpen } from "../../kernel/core-ts/combined/calls.ts"
@@ -44,7 +46,9 @@ export { check, checkDisk } from "../../../../lab/files/src/shared/check.ts"
 export {
   COLD_MAP,
   DIRECT_PAGES,
+  COMPUTED,
   DentryField,
+  DentryFlag,
   END,
   HAS_SOURCE,
   HandleField,
@@ -72,6 +76,7 @@ export {
   ownerWord,
   stayBit,
   stayWord,
+  NAME_REMOVED,
 } from "../../kernel/core-ts/files/src/shared/layout.ts"
 export { freePage } from "../../kernel/core-ts/files/src/shared/changes.ts"
 export { leftInMemory } from "../../kernel/core-ts/files/src/shared/disk-state.ts"

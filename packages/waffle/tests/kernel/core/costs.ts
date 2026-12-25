@@ -15,7 +15,8 @@ import {
   Whence,
 } from "../../../kernel/abi/wire.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
-import { type BytesOf, loadCore, wordsOf } from "../../../kernel/core/load.ts"
+import { type BytesOf, wordsOf } from "../../../kernel/core/source.ts"
+import { loadModules } from "../../../kernel/core/load.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { makePlace } from "../../../kernel/worker/program.ts"
@@ -97,7 +98,8 @@ const DEEP = "/open/one/two/three/four"
 /** A kernel as a Worker of a page has it. The one of `../world.ts` can be stopped at each step, and that costs time. */
 async function newKernel(core: Core, bytesOf: BytesOf): Promise<CombinedCalls> {
   const at = kernelLayout({ pages: PAGES, processes: PROCESSES })
-  const modules = core === Core.TYPESCRIPT ? undefined : await loadCore(buildOf(core, bytesOf), at)
+  const modules =
+    core === Core.TYPESCRIPT ? undefined : await loadModules(buildOf(core, bytesOf), at)
   const memory = modules ? wordsOf(modules) : newMemory(at)
   SharedStore.format(memory, at, false)
   const kernel = new Kernel(memory, at, WORKER)

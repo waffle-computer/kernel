@@ -1,5 +1,6 @@
 /** What a page does for a test that stands outside of it, see `../../../suites/page-life.ts`, or in another page. */
 import { type PageView, pageView, Sight } from "../../../../../kernel/page/api/life/parking.ts"
+import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { openSign } from "../../../../../store/disk/site-sign.ts"
@@ -97,6 +98,30 @@ export async function openBeside(): Promise<Beside> {
   await new Promise((resolve) => frame.addEventListener("load", resolve, { once: true }))
   const { life, Worker } = frame.contentWindow as unknown as Omit<Beside, "close">
   return { life, Worker, close: () => frame.remove() }
+}
+/** Each kind of call that starts a program, opens a folder or installs something. All find what `written` has written, or say what is missing. */
+const FINDERS: Readonly<Record<string, (runtime: Runtime) => Promise<unknown>>> = {
+  command: (runtime) => sh(runtime, "cat /tmp/a/b/file"),
+  terminal: async (runtime) => {
+    const terminal = runtime.openTerminal({ cols: 80, rows: 24 })
+    const { exit } = await runtime.run(DASH, ["-c", "test -e /tmp/a/b/file"], {
+      env: ENV,
+      terminal,
+    })
+    return exit?.status
+  },
+  root: async ({ filesystem }) => {
+    const folder = await filesystem.root("/tmp/a/b")
+    await folder.close()
+  },
+  handle: async ({ filesystem }) => (await filesystem.directoryHandle("/tmp/a/b")).release(),
+  install: (runtime) => {
+    const program = {
+      path: "/tmp/a/b/file",
+      source: () => Promise.reject(new Error("never asked")),
+    }
+    return installPrograms(runtime, [{ name: "taken", programs: [program] }])
+  },
 }
 /** Doesn't keep it. */
 let left: WeakRef<object> | undefined
@@ -201,6 +226,32 @@ const inPage = {
   /** The browser has taken its volume away. */
   isLost: (): boolean => live().filesystem.ownershipLost,
   sh: (script: string): Promise<string> => sh(live(), script),
+  /** What a call of this kind says when the page has written something just before, and hasn't waited for that. */
+  async found(kind: string): Promise<unknown> {
+    const { filesystem } = live()
+    const writing = [
+      filesystem.writeFile("/tmp/large", new Uint8Array(1 << 20)),
+      filesystem.writeFile("/tmp/a/b/file", "just written"),
+    ]
+    const found = await FINDERS[kind]!(live()).then(
+      (answer) => answer ?? "found",
+      (error: Error) => error.message,
+    )
+    await Promise.all(writing)
+    return found
+  },
+  /** Nothing, or the name of the error, the reason for it and its message. */
+  write: (path: string): Promise<readonly string[] | undefined> =>
+    live()
+      .filesystem.writeFile(path, "text")
+      .then(
+        () => undefined,
+        (error: Error & { readonly reason?: string }) => [
+          error.name,
+          String(error.reason),
+          error.message,
+        ],
+      ),
   /** Kills it once it has a process, whether a Worker has that yet or not. */
   async killed(script: string): Promise<unknown> {
     const command = live().spawn(DASH, ["-c", script], { env: ENV })

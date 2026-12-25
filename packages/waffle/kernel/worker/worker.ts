@@ -1,7 +1,14 @@
 /// <reference lib="webworker" />
 /** A Worker that runs programs. */
 import { admission } from "./admission/office.ts"
-import { auditFiles, type Files, type Kernel, type MountOptions, Volumes } from "../core.ts"
+import {
+  auditFiles,
+  coreFrom,
+  type Files,
+  type Kernel,
+  type MountOptions,
+  Volumes,
+} from "../core.ts"
 import { DASH, ENV, type ExitStatus, type Launch, run, sh } from "./driver.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { FromWorker, ToWorker } from "./messages.ts"
@@ -40,6 +47,7 @@ async function start(setup: WorkerSetup): Promise<boolean> {
   ;({ kernel, files } = joined)
   const all: HostOptions = {
     ...options,
+    core: coreFrom(options.core),
     ...own,
     companion,
     share: (compiled) => post({ compiled }),

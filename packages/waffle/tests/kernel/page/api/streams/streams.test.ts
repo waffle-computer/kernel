@@ -3,7 +3,8 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { StreamOptions, Streams } from "../../../../../kernel/page/api/streams.ts"
 import { openStreams } from "../../../../../kernel/page/api/streams.ts"
 import type { PageProcess } from "../../../../../kernel/page/own/process.ts"
-import { EventsInRust, Kernel, nextTurn } from "../../../core.ts"
+import { Kernel, nextTurn } from "../../../core.ts"
+import { EventsInRust } from "../../../../../kernel/core/events-in-rust.ts"
 import { type OwnPage, openPage } from "./page-process.ts"
 
 const PIPE_BYTES = 65_536

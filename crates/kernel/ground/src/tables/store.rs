@@ -191,12 +191,47 @@ row! {
         owner: Word<HandleOwner> = OWNER;
         /// Whether it has a lock on the file.
         flock: Word<i32> = FLOCK;
+        /// Of a directory: the name that its listing was at last, as a hint.
         dir_at: Word<i32> = DIR_AT;
+        /// Of any other file of the store. A move passes it on.
+        opened_by: Word<OpenedBy> = DIR_AT;
         /// Up to where a file of `/proc` has been read. A read from there goes on with the same text.
         text_at: Word<u32> = DIR_AT;
         next: Word<OrZero<HandleId>> = NEXT;
         position: Word<f64> = POSITION;
     }
+}
+/// By which name somebody has opened a file. It is nobody's when nothing has noted it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct OpenedBy(i32);
+impl OpenedBy {
+    pub const UNKNOWN: OpenedBy = OpenedBy(0);
+    /// The name is gone, also when the file has others.
+    pub const REMOVED: OpenedBy = OpenedBy(store::NAME_REMOVED);
+    #[inline(always)]
+    pub fn is_removed(self) -> bool {
+        self.0 & store::NAME_REMOVED != 0
+    }
+    /// The name, or only a hint for those who watch when that `is_removed`.
+    #[inline(always)]
+    pub fn name(self) -> Option<EntryId> {
+        EntryId::from_word(self.0 & !store::NAME_REMOVED)
+    }
+    /// With a name that somebody has looked up, which changes nothing about whether the one it was opened by is gone.
+    #[inline(always)]
+    pub fn or_by(self, found: Option<EntryId>) -> OpenedBy {
+        OpenedBy(self.0 & store::NAME_REMOVED | found.map_or(0, EntryId::word))
+    }
+}
+impl From<EntryId> for OpenedBy {
+    #[inline(always)]
+    fn from(name: EntryId) -> OpenedBy {
+        OpenedBy(name.word())
+    }
+}
+stored_as! {
+    OpenedBy: i32, OpenedBy, |by: OpenedBy| by.0;
 }
 /// Whose a handle is.
 #[derive(Clone, Copy, PartialEq, Eq)]
