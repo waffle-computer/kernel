@@ -73,7 +73,7 @@ export function live(
     life.memory.endUnused()
   })
   const use = new Use()
-  const later = new Later(started, ending, loadLater, startLimit)
+  const later = new Later(started, ending, supplies, loadLater, startLimit)
   const directories = sharedDirectories(started, ending)
   const page: Page = {
     options,

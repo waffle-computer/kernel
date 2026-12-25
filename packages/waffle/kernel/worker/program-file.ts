@@ -15,6 +15,7 @@ import {
 } from "../core.ts"
 import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import { nsAt } from "../../store/time.ts"
+import type { KnownPrograms } from "./known-programs.ts"
 import type { Held, MemoryBudget } from "./memory-budget.ts"
 import { type CompiledFile, compiledOf, type Program } from "./program.ts"
 
@@ -27,8 +28,10 @@ const MOST_BYTES = 1 << 30
  * Which file, and which contents of it. No two have the same, also when the contents were replaced under the same number and
  * with the same date: `cp -p` and `tar` set that, and no program can set when the contents changed.
  */
-export const keyOf = ({ volume, ino, times }: Stat): string =>
-  `${volume}:${ino}:${nsAt(times, Time.CONTENTS)}`
+export const keyOf = (stat: Stat): string => keyWith(stat, versionOf(stat))
+const versionOf = ({ times }: Stat): bigint => nsAt(times, Time.CONTENTS)
+const keyWith = ({ volume, ino }: Pick<Stat, "volume" | "ino">, version: bigint): string =>
+  `${volume}:${ino}:${version}`
 
 /** Whether a file that begins so is a program, and no script. */
 export function isWasm(bytes: Uint8Array): boolean {
@@ -49,6 +52,10 @@ export interface Lent extends Held {
 export class ProgramFile {
   /** Which contents it had when it was opened, or when they came. */
   readonly key: string
+  /** What tells them from others that this file has had. */
+  readonly version: bigint
+  /** The key of this file with the contents of another time. */
+  readonly keyAt: (version: bigint) => string
   /** Its contents are still to come. Until then the page may not know which they are, or how many bytes. */
   readonly isPending: boolean
   /** Where the store has it, for as long as it is open. */
@@ -66,7 +73,10 @@ export class ProgramFile {
     stat: Stat,
     private readonly budget: MemoryBudget,
   ) {
-    this.key = keyOf(stat)
+    const { volume, ino } = stat
+    this.version = versionOf(stat)
+    this.keyAt = (version) => keyWith({ volume, ino }, version)
+    this.key = this.keyAt(this.version)
     this.isPending = stat.aux !== 0
     this.row = stat.row
     this.size = stat.size
@@ -149,8 +159,7 @@ function roomFor(length: number): Uint8Array<ArrayBuffer> | undefined {
 export interface Compiler {
   readonly files: Files
   readonly budget: MemoryBudget
-  /** The program in the file with this key, also when nothing is known of it yet. */
-  readonly programIn: (key: string) => Program
+  readonly programs: KnownPrograms
   /** Begins to compile it. Whoever waits for it and finds that this has failed tries again. */
   readonly load: (program: Program, lent: Lent) => void
 }
@@ -180,8 +189,8 @@ async function compileOpen(compiler: Compiler, handle: number): Promise<Compiled
   // One of the image, or its contents are still to come.
   if (stat.type !== FileType.FILE || stat.aux !== 0) return undefined
   const key = keyOf(stat)
-  if (isNew(compiler.programIn(key))) await load(compiler, handle, key, stat.size)
-  const program = compiler.programIn(key)
+  if (isNew(compiler.programs.in(key))) await load(compiler, handle, key, stat.size)
+  const program = compiler.programs.in(key)
   await worked(program)
   const { toRun } = program
   if (!toRun.module) return undefined
@@ -195,7 +204,7 @@ async function load(compiler: Compiler, handle: number, key: string, size: numbe
   const held = budget.hold(size)
   if (!held) return
   const bytes = await readOpen(files, handle, size).catch(() => undefined)
-  const program = compiler.programIn(key)
+  const program = compiler.programs.in(key)
   // When somebody has written to it meanwhile, these may be parts of two programs.
   if (isNew(program) && bytes && isWasm(bytes) && keyOf(statOf(files, handle)) === key)
     return compiler.load(program, { bytes, back: held.back })

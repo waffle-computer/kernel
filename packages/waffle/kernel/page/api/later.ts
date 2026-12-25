@@ -5,6 +5,7 @@
  */
 import { memoizeLoad } from "../../../core/control/memoize-load.ts"
 import type { Ending } from "../own/ending.ts"
+import type { Supplies } from "../own/supplies.ts"
 import { loading } from "../runtime-files.ts"
 import type { StartLimit } from "../start-limit.ts"
 import type { FileCalls } from "./files/calls.ts"
@@ -23,6 +24,7 @@ export class Later {
   constructor(
     started: Promise<Started>,
     private readonly ending: Pick<Ending, "hasBegun">,
+    supplies: Supplies,
     get = download,
     startLimit?: StartLimit,
   ) {
@@ -30,7 +32,7 @@ export class Later {
     this.code = memoizeLoad(() => loading((load) => load(get, import.meta.url), { startLimit }))
     this.files = memoizeLoad(async () => {
       const [all, { FileCalls }] = await Promise.all([started, this.code()])
-      return new FileCalls(all)
+      return new FileCalls(all, supplies)
     })
     started.then(({ process }) => process.spoken.then(this.prepare)).catch(() => {})
   }

@@ -1,20 +1,26 @@
 /** The plain file calls of the page, once their arguments are checked and the system runs. */
 import { NONE } from "../../../core.ts"
+import { unlessAborted } from "../../own/aborts.ts"
 import type { Elsewhere } from "../../own/files/contents.ts"
+import { contentPending, isPending } from "../../own/late/elsewhere.ts"
 import { PageStore } from "../../own/store.ts"
+import type { Supplies } from "../../own/supplies.ts"
 import type { Entry, PathStat, ResolvedEntry } from "../../types/files.ts"
 import type { SyncResult } from "../../types/rooted.ts"
-import { notBuilt } from "../not-built.ts"
 import type { Started } from "../page.ts"
 import type { WriteOrder } from "./options.ts"
 import { entryOf, resolvedOf, statOf, syncResults } from "./views.ts"
 
+const NEVER = new AbortController().signal
+
 export class FileCalls {
   readonly store: PageStore
-  private readonly image: Started["image"]
-  constructor({ files, steps, saving, image }: Started) {
+  constructor(
+    private readonly started: Started,
+    private readonly supplies: Supplies,
+  ) {
+    const { files, steps, saving } = started
     this.store = new PageStore(files, steps, saving)
-    this.image = image
   }
   async read(
     path: string,
@@ -24,13 +30,19 @@ export class FileCalls {
     signal?.throwIfAborted()
     const found = await this.store.contents.read(path, maxBytes)
     signal?.throwIfAborted()
-    return found && "source" in found ? this.fromImage(found) : found
+    return found && "source" in found ? this.fromElsewhere(found, signal) : found
   }
-  /** The files of the system image are not in the store until somebody writes to them. */
-  private fromImage({ source }: Elsewhere): Uint8Array<ArrayBuffer> {
-    const index = this.image.find(source)
-    if (index === NONE) return notBuilt("filesystem.readFile of a file that comes later")()
-    return new Uint8Array(this.image.bytesOf(index))
+  /** The files of the system image are not in the store until somebody writes to them, and those of a package until somebody opens them. */
+  private async fromElsewhere(
+    { source }: Elsewhere,
+    signal: AbortSignal = NEVER,
+  ): Promise<Uint8Array<ArrayBuffer>> {
+    const { files, image } = this.started
+    const index = image.find(source)
+    if (index !== NONE) return new Uint8Array(image.bytesOf(index))
+    const bring = this.supplies.bringOf(source)
+    if (!bring) throw contentPending(files.isDurable)
+    return new Uint8Array(await unlessAborted(bring(source, signal), signal))
   }
   async write(path: string, order: WriteOrder): Promise<void> {
     const { contents, saving } = this.store
@@ -44,8 +56,9 @@ export class FileCalls {
     return expected ? contents.removeIf(path, expected) : tree.remove(path)
   }
   async stat(path: string, follow: boolean): Promise<PathStat | undefined> {
+    const { image } = this.started
     const found = await this.store.tree.find(path, follow)
-    return found && statOf(found)
+    return found && statOf(found, isPending({ image, supplies: this.supplies }, found.stat))
   }
   async lookup(path: string): Promise<Entry | undefined> {
     const found = await this.store.tree.lookup(path)
@@ -56,6 +69,10 @@ export class FileCalls {
     return found && resolvedOf(found)
   }
   async sync(): Promise<SyncResult[]> {
-    return syncResults(await this.store.saving.all())
+    try {
+      return syncResults(await this.store.saving.all())
+    } finally {
+      await this.started.tellWatchers()
+    }
   }
 }

@@ -42,8 +42,10 @@ export async function furnished(
         steps.step(ROOT, () => files.chmod(ROOT_INO, ROOT, rootMode)),
         signal,
       )
-    const openWatches = (): PageWatches => new PageWatches(kernel, files, watches()!)
-    return { ...machine, mounts, notices, process, steps, saving, openWatches }
+    let opened: PageWatches | undefined
+    const openWatches = (): PageWatches => (opened ??= new PageWatches(kernel, files, watches()!))
+    const tellWatchers = async (): Promise<void> => opened?.flush()
+    return { ...machine, mounts, notices, process, steps, saving, openWatches, tellWatchers }
   } catch (error) {
     notices.stop()
     throw error
