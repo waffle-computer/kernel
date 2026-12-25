@@ -38,6 +38,9 @@ const LOOK_MS = 10
 /** All browsers but Firefox have cleared a site by then. */
 const CLEAR_MS = 1000
 
+/** A disk Worker gives databases up that have said nothing for 20 s. */
+const NOT_EXPECTED_MS = 21_000
+
 /** Something that a disk Worker asks the browser for, for the first or a later time. */
 export interface Step {
   readonly owner: string
@@ -54,6 +57,26 @@ export async function ownVolume(name: string): Promise<() => void> {
     () => new Promise<void>((resolve) => taken.resolve(resolve)),
   )
   return taken.promise
+}
+
+/** As on a phone, where a page that nobody looks at gives its volume away. */
+function createHiding(options: RuntimeOptions) {
+  let tell = (_: Sight): void => {}
+  const listen: PageView["listen"] = (listener) => {
+    tell = listener
+    return () => {}
+  }
+  const created = createRuntime(options, undefined, {
+    ...pageView()!,
+    isStoppedWhenHidden: () => true,
+    listen,
+  })
+  runtime = created
+  const hide = async (): Promise<void> => {
+    tell(Sight.Hidden)
+    while ((await heldLocks()).some((name) => name.startsWith(volumeLock("")))) await sleep(LOOK_MS)
+  }
+  return { ready: created.filesystem.ready(), hide }
 }
 
 interface Beside {
@@ -141,25 +164,27 @@ const inPage = {
    */
   async beginBeforeSign(options: RuntimeOptions, isLeft: boolean): Promise<string | undefined> {
     const letGo = await holdSign()
-    let tell = (_: Sight): void => {}
-    const listen: PageView["listen"] = (listener) => {
-      tell = listener
-      return () => {}
-    }
-    runtime = createRuntime(options, undefined, {
-      ...pageView()!,
-      isStoppedWhenHidden: () => true,
-      listen,
-    })
-    const failure = await codeOf(runtime.filesystem.ready())
+    const { ready, hide } = createHiding(options)
+    const failure = await codeOf(ready)
     await letGo()
     if (failure !== undefined) return failure
     // The page has told its disk Worker by now, and that one answers no sync before it has looked itself.
-    await sh(runtime, "echo old >/work/file; sync")
-    if (isLeft) tell(Sight.Hidden)
-    while (isLeft && (await heldLocks()).some((name) => name.startsWith(volumeLock(""))))
-      await sleep(LOOK_MS)
+    await sh(live(), "echo old >/work/file; sync")
+    if (isLeft) await hide()
     return undefined
+  },
+  /** Nobody looks at the page any more, and its disk Worker expects no answer of the databases when they do answer. */
+  async beginLongBeforeSign(options: RuntimeOptions): Promise<string | undefined> {
+    const letGo = await holdSign()
+    const { ready, hide } = createHiding(options)
+    const failure = await codeOf(ready)
+    if (failure === undefined) {
+      await sh(live(), "echo old >/work/file; sync")
+      await hide()
+      await sleep(NOT_EXPECTED_MS)
+    }
+    await letGo()
+    return failure
   },
   /** Another page starts with the same volume and ends again. Tells how it started. */
   async beginBeside(options: RuntimeOptions): Promise<string | undefined> {

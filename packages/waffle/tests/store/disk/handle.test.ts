@@ -26,6 +26,7 @@ import { HandleLost, SiteCleared } from "../../../store/disk/disk-file.ts"
 import { doubtFile, fileState, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
 import { type DiskJob, type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import { readRoot } from "../../../store/disk/root.ts"
+import { SiteSign } from "../../../store/disk/site-sign.ts"
 import { openVolume, openWithRetries } from "../../../store/disk/volume.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
@@ -63,7 +64,10 @@ class EndingFile implements OpenFile {
   forgets = false
   /** Until it ends, everything is as in an earlier run that has looked at it already. */
   isRepeat = false
-  looking: Promise<void> | undefined
+  /** The browser still has something to say. */
+  owed: Promise<void> | undefined
+  /** Tells of a clear in place of `isCleared`. */
+  sign: SiteSign | undefined
   constructor(
     readonly memory: MemoryFile,
     private readonly endsAt: (call: number) => boolean = () => false,
@@ -106,8 +110,11 @@ class EndingFile implements OpenFile {
   close(): void {
     this.isLost = true
   }
+  get looking(): Promise<void> | undefined {
+    return this.owed ?? this.sign?.looking
+  }
   async isSiteKept(): Promise<boolean> {
-    return !this.isCleared
+    return this.sign?.isKept() ?? !this.isCleared
   }
   async isCurrent(): Promise<boolean> {
     if (this.saysFull) this.isLost = true
@@ -1544,8 +1551,8 @@ test.each(["before", "after"])(
 
 /** The browser answers this Worker while it is awake. Tells whether it has. */
 function owesAnswer(file: EndingFile): () => boolean {
-  file.looking = Bun.sleep(LATER_MS).then(() => void (file.looking = undefined))
-  return () => file.looking === undefined
+  file.owed = Bun.sleep(LATER_MS).then(() => void (file.owed = undefined))
+  return () => file.owed === undefined
 }
 test("while the browser owes an answer about the site's data, the disk Worker doesn't sleep where none reaches it", async () => {
   const file = new EndingFile(new MemoryFile())
@@ -1567,6 +1574,25 @@ test("while the browser owes an answer about the site's data, the disk Worker do
   }
   expect(await run(file, program, undefined, { onUnsaved })).toBe(FINISHED)
   expect(told).toEqual([0])
+})
+
+test("a doubt while the file is given up that the sign can't settle keeps the disk Worker awake for as long as a clear can take", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const how = await run(file, function* ({ w }) {
+    letGo(w)
+    while (fileState(w) !== FileState.CLOSED) yield
+    // Its databases have never answered.
+    file.sign = new SiteSign(() => new Promise(() => {}), undefined, 2 * LATER_MS)
+    for (let doubt = 0; doubt < 2; doubt++) {
+      // Firefox asks each Worker a moment after it has ended the connections, and finishes the clear only after that.
+      let isHeard = false
+      setTimeout(() => (isHeard = true), LATER_MS)
+      doubtFile(w)
+      yield
+      expect([isHeard, isInDoubt(w), file.looking]).toEqual([true, false, undefined])
+    }
+  })
+  expect(how).toBe(FINISHED)
 })
 
 test("a clear while the file is given up ends the mount at once, and nobody asks for the lock or the file again", async () => {

@@ -81,6 +81,10 @@ const beginIntoClear = (
 const beginBeforeSign = (
   given: Readonly<Parameters<LifeOfPage["beginBeforeSign"]>>,
 ): Promise<string | undefined> => (globalThis as unknown as InPage).life.beginBeforeSign(...given)
+const beginLongBeforeSign = (
+  options: Parameters<LifeOfPage["begin"]>[0],
+): Promise<string | undefined> =>
+  (globalThis as unknown as InPage).life.beginLongBeforeSign(options)
 const beginBeside = (options: Parameters<LifeOfPage["begin"]>[0]): Promise<string | undefined> =>
   (globalThis as unknown as InPage).life.beginBeside(options)
 const isLost = (): boolean => (globalThis as unknown as InPage).life.isLost()
@@ -398,16 +402,21 @@ async function clearBeforeLook({ tab }: Bench): Promise<string | undefined> {
 /** A start doesn't wait for databases that answer late. The disk Worker has to hear their answer all the same. Firefox waits for that one. */
 const clearAfterLateSign =
   (isLeft: boolean) =>
-  async ({ tab }: Bench): Promise<string | undefined> => {
-    const why = await tab.evaluate(beginBeforeSign, [SAVED, isLeft] as const)
-    if (why !== undefined) return `the start says ${why}`
-    const clearing = tab.evaluate(clear, `/${CLEAR}`)
-    // The page may be gone before that comes.
-    clearing.catch(() => {})
-    await untilObserved(() => tab.evaluate(isLost, undefined), "a page that knows of the clear")
-    await clearing
-    return unlike(await startAgain(tab), undefined)
-  }
+  async ({ tab }: Bench): Promise<string | undefined> =>
+    clearStarted(tab, await tab.evaluate(beginBeforeSign, [SAVED, isLeft] as const))
+/** `why` its start has failed, if it has. */
+async function clearStarted(tab: TestPage, why: string | undefined): Promise<string | undefined> {
+  if (why !== undefined) return `the start says ${why}`
+  const clearing = tab.evaluate(clear, `/${CLEAR}`)
+  // The page may be gone before that comes.
+  clearing.catch(() => {})
+  await untilObserved(() => tab.evaluate(isLost, undefined), "a page that knows of the clear")
+  await clearing
+  return unlike(await startAgain(tab), undefined)
+}
+/** The disk Worker sleeps by then, and can't tell a clear from other trouble when its page wakes it up. */
+const clearAfterLostSign = async ({ tab }: Bench): Promise<string | undefined> =>
+  clearStarted(tab, await tab.evaluate(beginLongBeforeSign, SAVED))
 /** Versions up to 0.0.212 never made that database, and a browser can throw away a site's databases alone. */
 async function startWithoutSign({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(begin, SAVED)
@@ -451,6 +460,8 @@ async function lateFileOfOldPage({ run, tab }: Bench): Promise<string | undefine
 interface LifeCase {
   readonly name: string
   readonly work: (bench: Bench) => ReturnType<Work>
+  /** One that takes long, and that no other browser can fail. */
+  readonly onlyIn?: Engine
 }
 const stepCases = Object.entries(STEPS).map(([name, step]): LifeCase => ({
   name: `a clear before ${name}`,
@@ -503,6 +514,11 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       name: "a hidden page and a clear after a start that the databases answered too late",
       work: clearAfterLateSign(true),
     },
+    {
+      name: "a hidden page and a clear after databases that nobody expected to answer any more",
+      work: clearAfterLostSign,
+      onlyIn: Engine.Firefox,
+    },
     { name: "a volume without the site's sign", work: startWithoutSign },
     {
       name: "a start after a clear while the page was busy and a program saved",
@@ -516,7 +532,9 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
   )
 
 async function pageLife(run: TestRun): Promise<void> {
-  const chosen = run.choose(CASES)
+  const chosen = run.choose(
+    CASES.filter(({ onlyIn = run.plan.engine }) => onlyIn === run.plan.engine),
+  )
   if (chosen.length === 0) return
   const server = new Server()
   const tab = await TestPage.open(run, Site.Calls, { ready: READY, respond: server.respond })

@@ -140,14 +140,15 @@ test.each(Object.entries(TROUBLES))(
     const databases = new PlayedDatabases()
     trouble(databases)
     const sign = (await SiteSign.find(databases, MOST_MS))!
-    expect([await says(sign), sign.isOld, sign.looking]).toEqual([[false, true], false, undefined])
+    expect(sign.looking).toBeUndefined()
+    expect([await says(sign), sign.isOld]).toEqual([[false, true], false])
   },
 )
 test("an answer that comes when nobody expects one any more still counts", async () => {
   const databases = new PlayedDatabases()
   const isOver = TROUBLES["don't answer"]!(databases)
   const sign = (await SiteSign.find(databases, MOST_MS))!
-  expect([await sign.isKept(), sign.looking, sign.isOld]).toEqual([true, undefined, false])
+  expect([sign.looking, await sign.isKept(), sign.isOld]).toEqual([undefined, true, false])
   isOver()
   while (!sign.isOld) await Bun.sleep(1)
   expect(await says(sign)).toEqual([true, true])
@@ -167,6 +168,37 @@ test("nobody waits long for databases that stay silent, and only the first time"
   expect(sign.looking).toBeDefined()
 })
 
+test("a question without an answer may come from a clear, so the browser is listened to until that is over, and no longer", async () => {
+  const databases = new PlayedDatabases()
+  const isOver = TROUBLES["don't answer"]!(databases)
+  const sign = (await SiteSign.find(databases, MOST_MS))!
+  await sign.isKept()
+  const { looking } = sign
+  let isLate = false
+  setTimeout(() => (isLate = true), 1.5 * MOST_MS)
+  await Bun.sleep(MOST_MS / 2)
+  // It begins anew with each question.
+  await sign.isKept()
+  expect(sign.looking).toBe(looking)
+  await looking
+  expect([isLate, sign.looking]).toEqual([true, undefined])
+  isOver()
+  while (!sign.isOld) await Bun.sleep(1)
+  expect([await sign.isKept(), sign.looking]).toEqual([true, undefined])
+})
+
+test("the browser is also listened to beyond the end of the first look, if somebody asked shortly before that", async () => {
+  const databases = new PlayedDatabases()
+  databases.ready = NEVER
+  // A little longer than a question waits.
+  const mostMs = 1600
+  const sign = (await SiteSign.find(databases, mostMs))!
+  expect(await sign.isKept()).toBe(true)
+  const askedAt = performance.now()
+  await sign.looking
+  expect(performance.now() - askedAt).toBeGreaterThan(mostMs / 2)
+})
+
 const gone = (): Promise<never> => Promise.reject(new Error("ended"))
 test.each([
   { what: "always fail", open: gone, read: gone },
@@ -183,6 +215,7 @@ test.each([
     const book: SignBook = { read: () => counted(read), close: () => {} }
     const sign = new SiteSign(() => counted(open), { book, sign: oldSign("one") }, MOST_MS)
     expect(await sign.isKept()).toBe(true)
+    expect(sign.looking).toBeDefined()
     const before = calls
     expect(await says(sign)).toEqual([false, true])
     expect(calls).toBe(before)

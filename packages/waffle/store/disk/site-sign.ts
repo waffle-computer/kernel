@@ -70,10 +70,14 @@ export interface KnownSign {
 export class SiteSign {
   /** Nothing can be found out here any more, so the folder has to tell. */
   private isBlind = false
-  private lookingAgain: Promise<boolean> | undefined
-  /** Settled when the first look is over, and gone then. The browser's answer reaches only a Worker that does not sleep. */
+  private lookingAgain: Promise<boolean | undefined> | undefined
+  /**
+   * There as long as the browser may still have something to say, and settled after that. It reaches only a Worker that does not sleep:
+   * with the first answer, and in a clear that can't be told from other trouble here. Firefox doesn't finish that one before.
+   */
   looking: Promise<void> | undefined
   private waitsUntil = 0
+  private listensUntil = 0
   constructor(
     private readonly open: OpenBook,
     private known?: KnownSign,
@@ -100,6 +104,16 @@ export class SiteSign {
     })
     // An answer that comes even later still counts.
     await within(this.mostMs, finding)
+    this.waitsUntil = 0
+    await this.listen()
+  }
+  /** Longer if somebody asks once more meanwhile. */
+  private async listen(): Promise<void> {
+    for (;;) {
+      const leftMs = this.listensUntil - performance.now()
+      if (leftMs <= 0) break
+      await new Promise((resolve) => setTimeout(resolve, leftMs))
+    }
     this.looking = undefined
   }
 
@@ -113,7 +127,8 @@ export class SiteSign {
   }
   /** Whether there is a sign. The first answer may be about to come. */
   private async isKnown(): Promise<boolean> {
-    if (this.looking) await within(Math.max(0, this.waitsUntil - performance.now()), this.looking)
+    const leftMs = this.waitsUntil - performance.now()
+    if (this.looking && leftMs > 0) await within(leftMs, this.looking)
     return this.known !== undefined
   }
   /** Nothing was cleared and nothing has started again, as of some moment after the call. False if that can't be said. */
@@ -130,14 +145,25 @@ export class SiteSign {
   }
   /** False once the site's data was cleared, as of some moment after the call. */
   async isKept(): Promise<boolean> {
-    if (!(await this.isKnown()) || (await this.isUnbroken()) || this.isBlind) return true
+    const answer = await this.ask()
+    if (answer !== undefined) return answer
+    // Whoever asks has a reason. So a clear may have begun, and this Worker has to be there for the browser until that must be over.
+    this.listensUntil = performance.now() + this.mostMs
+    this.looking ??= this.listen()
+    return true
+  }
+  /** Nothing if that can't be said. */
+  private async ask(): Promise<boolean | undefined> {
+    if (!(await this.isKnown())) return undefined
+    if (await this.isUnbroken()) return true
+    if (this.isBlind) return undefined
     return (this.lookingAgain ??= this.lookAgain(this.known!))
   }
-  private async lookAgain({ book, sign }: KnownSign): Promise<boolean> {
+  private async lookAgain({ book, sign }: KnownSign): Promise<boolean | undefined> {
     const found = await readWithin(this.mostMs, this.open)
     this.lookingAgain = undefined
     this.isBlind = found === undefined
-    if (!found) return true
+    if (!found) return undefined
     book.close()
     this.known = { book: found.book, sign }
     return found.sign?.text === sign.text
