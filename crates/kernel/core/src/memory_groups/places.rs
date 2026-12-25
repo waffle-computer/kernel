@@ -63,13 +63,17 @@ fn place_for(
     step: Units,
     bytes: u32,
 ) -> Option<Place> {
-    let gaps = || parts(quiet, memory).map(|part| Gap::behind(part, memory));
-    let is_area = |part| kind_in(memory, part) == Some(GroupRowKind::Area);
-    gaps()
-        .filter(|gap| kind == GroupRowKind::Area && is_area(gap.after))
-        .find_map(|gap| gap.place(step, bytes))
-        .or_else(|| gaps().find_map(|gap| gap.place(Units::STRIDE, bytes)))
-        .or_else(|| gaps().find_map(|gap| gap.place(step, bytes)))
+    let (mut at_stride, mut anywhere) = (None, None);
+    for part in parts(quiet, memory) {
+        let gap = Gap::behind(part, memory);
+        let place = gap.place(step, bytes);
+        if kind == GroupRowKind::Area && kind_in(memory, part) == Some(kind) && place.is_some() {
+            return place;
+        }
+        at_stride = at_stride.or(gap.place(Units::STRIDE, bytes));
+        anywhere = anywhere.or(place);
+    }
+    at_stride.or(anywhere)
 }
 /// Makes a new part of the memory, at a multiple of `step`, which is not more than [`Units::STRIDE`]. Who has it is still to be
 /// filled in. `ENOMEM` without a place, and `EAGAIN` without a row.
@@ -128,12 +132,7 @@ pub extern "C" fn grow_pages(caller: u32, pages: u32) -> Answer {
     lock::with(&mut outside, me.worker, |locked| {
         let (home, memory) = member(me)?;
         let bytes = bytes_of(pages)?;
-        let is_own = |part: &GroupRowId| {
-            kind_in(memory, *part) == Some(GroupRowKind::Pages) && part.row().owner().is(Some(home))
-        };
-        let room = parts(locked.quiet(), memory)
-            .filter(is_own)
-            .find_map(|part| Gap::behind(part, memory).place(Units::PAGE, bytes));
+        let room = place_behind_own(locked.quiet(), home, memory, bytes);
         let Some(Place { after, at }) = room else {
             return add_pages(locked, home, memory, bytes);
         };
@@ -141,6 +140,20 @@ pub extern "C" fn grow_pages(caller: u32, pages: u32) -> Answer {
         Ok(at)
     })
     .into()
+}
+#[inline(always)]
+fn place_behind_own(quiet: Quiet, home: Slot, memory: MemoryId, bytes: u32) -> Option<Place> {
+    for part in parts(quiet, memory) {
+        let is_pages = kind_in(memory, part) == Some(GroupRowKind::Pages);
+        if !is_pages || !part.row().owner().is(Some(home)) {
+            continue;
+        }
+        let place = Gap::behind(part, memory).place(Units::PAGE, bytes);
+        if place.is_some() {
+            return place;
+        }
+    }
+    None
 }
 #[inline(always)]
 fn add_pages(me: Locked, home: Slot, memory: MemoryId, bytes: u32) -> Result<Units, Refusal> {

@@ -15,14 +15,13 @@ pub fn rows(_: Quiet) -> impl Iterator<Item = GroupRowId> {
 }
 /// The parts of a memory, from the lowest place on. The first is the one that nobody gets.
 #[inline(always)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "`take` ends it, whatever the rows say"
+)]
 pub fn parts(_: Quiet, memory: MemoryId) -> impl Iterator<Item = GroupRowId> {
-    let mut next = Some(memory.group());
-    // It ends by itself. The count is for a list that is broken, which must not keep the lock.
-    (0..GroupRowId::count()).map_while(move |_| {
-        let part = next?;
-        next = part.row().next().get();
-        Some(part)
-    })
+    core::iter::successors(Some(memory.group()), |part| part.row().next().get())
+        .take(GroupRowId::count() as usize)
 }
 
 /// A free row, for this memory from now on. What is in it is still to be filled in. Nothing when all are in use, or when this group

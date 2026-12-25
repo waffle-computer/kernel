@@ -9,8 +9,8 @@ import {
   STRIDE_BYTES,
   UNIT_BYTES,
 } from "../../../../kernel/core/memory-groups.ts"
-import { Errno } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
-import { M, MAX_MEMORIES, MemoryState, P } from "../../core.ts"
+import { Errno, MemoryState } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
+import { M, MAX_MEMORIES, P } from "../../core.ts"
 import { type Area, Books, type Publication, type Range } from "./books.ts"
 import { brokenTable, endOf, limitOf, memoryWord, partsOf, rowsOf } from "./table.ts"
 import { halvesOf, isDone, MEMBERS, workerOf, type Workers } from "./workers.ts"

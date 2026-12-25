@@ -88,7 +88,7 @@ pub fn leave(me: Locked, slot: Slot, proven: Option<Writer>) {
     if !is_over(process) {
         lose(me, process, memory);
     }
-    let gone = Some(slot).filter(|_| !has_writer(process, proven));
+    let gone = (!has_writer(process, proven)).then_some(slot);
     drop_uses(me, memory, slot);
     clean(me, memory, gone);
     if gone.is_some() {
@@ -163,7 +163,7 @@ pub fn drop_use(me: Locked, row: GroupRowId) {
 pub fn clean(me: Locked, memory: MemoryId, gone: Option<Slot>) {
     let lost = last_loss(me.quiet(), memory, gone);
     let mut before = memory.group();
-    for part in parts(me.quiet(), memory).skip(1) {
+    for part in parts(me.quiet(), memory) {
         if is_wanted(memory, part, gone) {
             before = part;
             continue;
@@ -201,10 +201,11 @@ fn is_wanted(memory: MemoryId, part: GroupRowId, gone: Option<Slot>) -> bool {
     match kind {
         GroupRowKind::Pages => gone.is_none() || !row.owner().is(gone),
         GroupRowKind::Area => !row.uses().is(0) || is_pinned(memory, row),
+        // The first part, which nobody gets.
+        GroupRowKind::Memory => true,
         GroupRowKind::Kept
         | GroupRowKind::Hold
         | GroupRowKind::Publication
-        | GroupRowKind::Memory
         | GroupRowKind::Free
         | GroupRowKind::Retired => false,
     }
