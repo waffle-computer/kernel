@@ -92,6 +92,8 @@ export class PageProcess {
   private readonly wakeAt: number
   private readonly leave: () => void
   private waiting: (() => void)[] = []
+  /** How often `goOn` was called. */
+  private wakes = 0
   /** By their numbers. The first process of each has not ended. */
   private readonly programs = new Map<number, Child>()
   /** Their first process has ended, and others of the tree have not. */
@@ -243,12 +245,21 @@ export class PageProcess {
     if (typeof pairs === "number") throw new KernelError(-pairs, "no pipe")
     return pairs
   }
-  /** The next bytes of a pipe, at most `most`. Nothing when nobody can write to it any more. */
-  async take(fd: number, most: number): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  /**
+   * The next bytes of a pipe, at most `most`. Nothing when nobody can write to it any more, or when it is empty and that is
+   * enough. Whoever changes its mind about that calls `goOn`.
+   */
+  async take(
+    fd: number,
+    most: number,
+    isEnough = (): boolean => false,
+  ): Promise<Uint8Array<ArrayBuffer> | undefined> {
     const { kernel, pipesInRust } = this
-    const taken = await this.until(
-      () => pipesInRust?.read(fd, most) ?? kernel.update(() => this.takeHere(fd, most)),
-    )
+    const taken = await this.until(() => {
+      const isLast = isEnough()
+      const next = pipesInRust?.read(fd, most) ?? kernel.update(() => this.takeHere(fd, most))
+      return isLast && next === WOULD_BLOCK ? 0 : next
+    })
     if (typeof taken !== "number") return taken
     must(taken, "read")
     return undefined
@@ -357,14 +368,17 @@ export class PageProcess {
   private async until<T>(work: UnderLock<T | number>): Promise<T | number> {
     for (;;) {
       const seen = Atomics.load(this.words, this.wakeAt)
+      const { wakes } = this
       const result = await this.call(work)
       if (result !== WOULD_BLOCK) return result
-      // The end wakes those who wait already, and may have come since the look.
-      if (!this.isStopped && Atomics.load(this.words, this.wakeAt) === seen)
+      // `goOn` wakes those who wait already, and may have been called since the look.
+      if (this.wakes === wakes && Atomics.load(this.words, this.wakeAt) === seen)
         await new Promise<void>((resolve) => this.waiting.push(resolve))
     }
   }
-  private goOn(): void {
+  /** All calls that wait look again. */
+  goOn(): void {
+    this.wakes++
     for (const go of this.waiting.splice(0)) go()
   }
   private look(): void {

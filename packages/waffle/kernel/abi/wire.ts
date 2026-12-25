@@ -162,6 +162,13 @@ export enum ModeBit {
   /** In a directory with this bit, only who owns a file or the directory takes the file's name away. */
   STICKY = 0o1000,
 }
+const EITHER_ATIME = SetTime.ATIME | SetTime.ATIME_NOW
+const EITHER_MTIME = SetTime.MTIME | SetTime.MTIME_NOW
+/** Whether such flags exist. No time can be a given one and the present one at once. */
+export function saysTimes(flags: number): boolean {
+  if ((flags & ~(EITHER_ATIME | EITHER_MTIME)) !== 0) return false
+  return (flags & EITHER_ATIME) !== EITHER_ATIME && (flags & EITHER_MTIME) !== EITHER_MTIME
+}
 /** What a program wants for one of a file's times, for `Calls.setTimes`. */
 export function pickTime(
   flags: number,
@@ -175,6 +182,13 @@ export function pickTime(
 /** The three times of a `Stat`, as they are. */
 export function writeTimes(view: LentView, ptr: number, times: Int32Array): void {
   for (let i = 0; i < times.length; i++) view.setInt32(ptr + i * 4, times[i]!, true)
+}
+const NS_PER_S = 1e9
+/** What a `timespec` says, in milliseconds, or nothing when it isn't a time. */
+export function msOfTime(time: DataView): number | undefined {
+  const seconds = Number(time.getBigInt64(0, true))
+  const ns = time.getInt32(8, true)
+  return seconds < 0 || ns < 0 || ns >= NS_PER_S ? undefined : seconds * 1000 + ns / 1e6
 }
 export function msOfNs(ns: bigint): number {
   return Number(ns / 1000n) / 1000

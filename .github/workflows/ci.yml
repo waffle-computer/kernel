@@ -181,6 +181,7 @@ jobs:
           filters: |
             simulator:
               - "tools/waffle-sim/**"
+              - "packages/waffle/browser/net/net-constants.ts"
               - "packages/waffle/{core,interrupt,kernel,memory,proc,store}/**"
               - "lab/files/src/shared/**"
               - "lab/isolation/**"
@@ -1106,7 +1107,7 @@ jobs:
         working-directory: packages/waffle
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
-        run: bun tests/kernel/run.ts change ${{ matrix.engine }} new --side-by-side 2
+        run: bun tests/kernel/run.ts change ${{ matrix.engine }} new --side-by-side 2 --known-seconds 5
       - name: Run the browser matrix in one browser
         id: browser-tests
         if: needs.artifacts.outputs.browser == 'true'
@@ -1347,7 +1348,7 @@ jobs:
         working-directory: packages/waffle
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
-        run: bun tests/kernel/run.ts change webkit,bun new --side-by-side 2
+        run: bun tests/kernel/run.ts change webkit,bun new --side-by-side 2 --known-seconds 5
       - uses: ./.github/actions/ubuntu-main-archive
         if: needs.artifacts.outputs.browser == 'true'
       # They also run on Linux, in a system of their own that an ordinary user makes. Ubuntu forbids that by default.

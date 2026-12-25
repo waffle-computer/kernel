@@ -39,12 +39,24 @@ export interface StartedWith {
   readonly uid: number
   readonly gid: number
   readonly terminal: number
+  readonly gateway: number
   readonly descriptors: readonly [number, number, number]
   /** It is process number 1 of its system. */
   readonly isFirst: boolean
 }
-/** Block, bytes, user, group, terminal, the three descriptors and whether it is the first one. */
-type StartWords = readonly [number, number, number, number, number, number, number, number, number]
+/** Block, bytes, user, group, terminal, gateway, the three descriptors and whether it is the first one. */
+type StartWords = readonly [
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+]
 /** Bits of `SpawnHow`, the group, the mask and the signals without a handler. */
 type ChildWords = readonly [number, number, number, number]
 /** What an `open` asks for. */
@@ -602,8 +614,17 @@ export abstract class HostCalls {
 
   /** What the program finds is in blocks that `page` has reserved. They are still its own when this answers an errno. */
   startFor(page: number, block: number, bytes: number, how: StartedWith): number | undefined {
-    const { uid, gid, terminal, descriptors, isFirst } = how
-    const words = [block, bytes, uid, gid, terminal, ...descriptors, Number(isFirst)] as const
+    const { uid, gid, terminal, gateway, descriptors, isFirst } = how
+    const words = [
+      block,
+      bytes,
+      uid,
+      gid,
+      terminal,
+      gateway,
+      ...descriptors,
+      Number(isFirst),
+    ] as const
     return this.call("start_for", this.caller(page), sharedNow(), ...words)
   }
   endApp(app: number, signal: number): number | undefined {

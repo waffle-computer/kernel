@@ -4,6 +4,7 @@
  */
 import { ENOMEM, ETXTBSY } from "../abi/wire.ts"
 import type { ProgramFacts, ProgramFiles, Unfinished } from "../core.ts"
+import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import type { Held, MemoryBudget } from "./memory-budget.ts"
 
 /** Of a program's file at a time. Its pages have to be in memory together. */
@@ -108,7 +109,7 @@ function roomFor(length: number): Uint8Array<ArrayBuffer> | undefined {
   try {
     return new Uint8Array(length)
   } catch (error) {
-    if (error instanceof RangeError) return undefined
+    if (isFailedAllocation(error)) return undefined
     throw error
   }
 }

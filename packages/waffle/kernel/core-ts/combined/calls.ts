@@ -3,7 +3,7 @@
  * bytes in the file store, and every Worker changes both itself.
  */
 import {
-  BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, FileActionKind, GONE, type PollEntry, type SignalInfo, type SpawnRequest, Stat, type StringBlock,
+  BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, FileActionKind, GONE, NO_LIMIT, type PollEntry, type SignalInfo, type SpawnRequest, Stat, type StringBlock,
 } from "../abi/calls.ts"
 import { ofShared } from "../../../store/clock.ts"
 import { writeStat } from "../abi/imports.ts"
@@ -44,7 +44,7 @@ const RLIMIT_NPROC = 6
 const RLIMIT_NOFILE = 7
 /** Linux's limits have the numbers from 0 to 15. */
 const LAST_LIMIT = 15
-const UNLIMITED: readonly [number, number] = [Infinity, Infinity]
+const UNLIMITED = [NO_LIMIT, NO_LIMIT] as const
 export const SPACE_CHILD_STOP = 0x100
 export const SPACE_CHILD_WAIT = 0x200
 /** `SignalMode.CRITICAL_ENTER` of a program that is about to call `vfork`. */
@@ -982,21 +982,22 @@ export class CombinedCalls implements Calls<Task>, Beside {
     this.close(p, opened)
     return moved
   }
-  getLimit(p: Task, which: number): readonly [number, number] {
+  getLimit(p: Task, which: number): readonly [bigint, bigint] {
     const { kernel } = this
-    if (which === RLIMIT_NOFILE) return [descriptorsIn(kernel.proc(p.home, P.FileLimit)), descriptorsIn(kernel.proc(p.home, P.FileLimitHard))]
-    if (which === RLIMIT_NPROC) return [this.kernel.at.processes, this.kernel.at.processes]
+    if (which === RLIMIT_NOFILE) return [BigInt(descriptorsIn(kernel.proc(p.home, P.FileLimit))), BigInt(descriptorsIn(kernel.proc(p.home, P.FileLimitHard)))]
+    if (which === RLIMIT_NPROC) return [BigInt(kernel.at.processes), BigInt(kernel.at.processes)]
     return p.limits.get(which) ?? UNLIMITED
   }
-  setLimit(p: Task, which: number, soft: number, hard: number): number {
+  setLimit(p: Task, which: number, soft: bigint, hard: bigint): number {
     if (soft > hard || which > LAST_LIMIT) return -EINVAL
     if (hard > this.getLimit(p, which)[1]) return -EPERM
     if (which !== RLIMIT_NOFILE) {
       p.limits.set(which, [soft, hard])
       return 0
     }
-    this.kernel.setProc(p.home, P.FileLimit, soft)
-    this.kernel.setProc(p.home, P.FileLimitHard, hard)
+    // They are small, because no hard limit rises.
+    this.kernel.setProc(p.home, P.FileLimit, Number(soft))
+    this.kernel.setProc(p.home, P.FileLimitHard, Number(hard))
     return 0
   }
 

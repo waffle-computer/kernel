@@ -83,7 +83,6 @@ const chosen = coreNamed(process.env.LAB_CORE)
 const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "programs that read one pipe are woken in turns, so that each gets something",
   "a handler without SA_RESTART runs while a call waits for the disk, and the call goes on",
-  "a sleep for a time that is none, or with an unknown flag",
   "a handler is due, and runs before a call comes back",
   "every call that Rust has asks for handlers when it is over",
   "a call that waits for a lock puts that aside for a handler",

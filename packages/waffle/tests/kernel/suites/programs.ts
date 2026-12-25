@@ -1,7 +1,8 @@
 /** Runs the cases of `tests/programs` on Linux or on one of the kernels. */
 import { type Case, DASH, type ScriptCase, type TerminalCase } from "../../programs/case.ts"
 import { Core, coreNamed } from "../core/builds.ts"
-import { ENV, type Machine, programsOf, type Ran } from "../hosts/machine.ts"
+import { ENV, HUNG, type Machine, programsOf, type Ran } from "../hosts/machine.ts"
+import type { CaseTime } from "../runner/case-time.ts"
 import { cPrograms, findCases, type FoundCase } from "../runner/areas.ts"
 import { Engine, Kernel, When } from "../runner/names.ts"
 import { machineFor } from "../runner/machines.ts"
@@ -25,7 +26,7 @@ async function programs(run: TestRun): Promise<void> {
     const { name, each } = found
     const known = noteOf(run, each)
     const note = (text: string): void => run.note(`${name}: ${text}`)
-    await run.test(name, () => check(machine, found, known, note), { known })
+    await run.test(name, (time) => check(machine, found, { known, note, time }), { known })
   }
   const wrong = await machine.audit()
   if (wrong.length > 0)
@@ -40,21 +41,39 @@ function noteOf({ plan: { engine, kernel } }: TestRun, { fails }: Case): string 
   if (kernel === Kernel.Today || isInRust) return fails?.[kernel]
   return fails?.typescript ?? fails?.new
 }
-async function check(
+interface Trial {
+  readonly known?: string | undefined
+  readonly note: (text: string) => void
+  readonly time: CaseTime
+}
+/** Answers what is wrong. When the time of the case is over, nothing that it began goes on afterwards. */
+export async function check(
+  machine: Machine,
+  found: FoundCase,
+  trial: Trial,
+): Promise<string | undefined> {
+  const { time } = trial
+  const problem = await wrongIn(machine, found, trial)
+  if (problem === undefined || !time.isOver || time.isCut) return problem
+  await machine.boot()
+  time.cut()
+  return problem
+}
+async function wrongIn(
   machine: Machine,
   { area, shell, each }: FoundCase,
-  known: string | undefined,
-  note: (text: string) => void,
+  { known, note, time }: Trial,
 ): Promise<string | undefined> {
   // The programs of its own folder come first.
   const env = { ...each.env, PATH: `${programsOf(area)}:${each.env?.PATH ?? ENV.PATH}` }
   const own = { limitMs: longestFor(known), ...each, env }
-  if (!("script" in own)) return (await runTerminal(machine, own)) ?? (await leftOver(machine))
-  const { problem, untested } = await runScript(machine, shell, own)
+  if (!("script" in own))
+    return (await runTerminal(machine, own, time)) ?? (await leftOver(machine, time))
+  const { problem, untested } = await runScript(machine, shell, own, time)
   untested.forEach(note)
   // It is not right now only because nobody saw it fail.
   const unseen = known === undefined ? undefined : untested[0]
-  return problem ?? (await leftOver(machine)) ?? unseen
+  return problem ?? (await leftOver(machine, time)) ?? unseen
 }
 interface Seen {
   readonly problem: string | undefined
@@ -64,19 +83,31 @@ async function runScript(
   machine: Machine,
   shell: string,
   each: ScriptCase & { readonly limitMs: number },
+  time: CaseTime,
 ): Promise<Seen> {
   const { script, env, input, status = 0, out, files = {}, limitMs } = each
   await machine.begin(files)
-  const ran = await machine.run({ argv: [`/usr/bin/${shell}`, "-c", script], env, input, limitMs })
+  const ran = await machine.run({
+    argv: [`/usr/bin/${shell}`, "-c", script],
+    env,
+    input,
+    limitMs: time.atMost(limitMs),
+  })
+  // Then the machine has begun anew.
+  if (ran.status === HUNG) time.cut()
   const isRight = ran.out === out && ran.status === status
   return {
     problem: isRight ? undefined : difference(each, status, ran),
     untested: ran.err.split("\n").filter((line) => line.startsWith(UNTESTED)),
   }
 }
-async function runTerminal(machine: Machine, each: TerminalCase): Promise<string | undefined> {
+async function runTerminal(
+  machine: Machine,
+  each: TerminalCase,
+  time: CaseTime,
+): Promise<string | undefined> {
   await machine.begin({})
-  const terminal = await machine.open(each.argv ?? DASH, each.env)
+  const terminal = await machine.open(each.argv ?? DASH, each.env, time.atMost(Infinity))
   try {
     await each.talk(terminal)
   } catch (error) {
@@ -94,8 +125,8 @@ function difference({ script, out }: ScriptCase, status: number, ran: Ran): stri
   if (ran.err) parts.push(`errors:   ${JSON.stringify(ran.err)}`)
   return parts.join("\n")
 }
-async function leftOver(machine: Machine): Promise<string | undefined> {
-  const until = performance.now() + SETTLED_MS
+async function leftOver(machine: Machine, time: CaseTime): Promise<string | undefined> {
+  const until = performance.now() + time.atMost(SETTLED_MS)
   for (;;) {
     const left = await machine.left()
     if (left.length === 0) return undefined
