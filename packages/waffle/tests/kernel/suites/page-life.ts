@@ -339,20 +339,35 @@ const fileCallsAreGone =
       ["RuntimeFileError", "other-version", true, undefined, "text"],
     )
   }
-/** The connection may be all right again a moment later, so that is no reason to load the page again. */
-async function fileCallsFailOnce({ tab, server }: Bench): Promise<string | undefined> {
-  server.answer(FILE_CALLS, (asked) =>
-    asked === 1 ? new Response("", { status: 503 }) : undefined,
-  )
-  await tab.evaluate(begin, {})
-  const failure = await tab.evaluate(write, "/tmp/file")
-  const said = await tab.evaluate(say, "cat /tmp/file")
-  const ended = await tab.evaluate(end, undefined)
-  return unlike(
-    [failure, said, server.askedFor(FILE_CALLS), ended],
-    [undefined, "text", 2, undefined],
-  )
+const CUT_AFTER_MS = 50
+/** What goes wrong once with a script that the server has all the time. */
+const ONCE: Readonly<Record<string, Answer>> = {
+  "that the server refuses once": () => new Response("", { status: 503 }),
+  "that breaks off once": () => {
+    const body = new ReadableStream<Uint8Array>({
+      async start(out) {
+        out.enqueue(new TextEncoder().encode("export const a = 1;\n"))
+        await Bun.sleep(CUT_AFTER_MS)
+        out.error(new Error("the line broke"))
+      },
+    })
+    return new Response(body, { headers: { "content-type": "text/javascript" } })
+  },
 }
+/** No reason to load the page again: it may have something that nobody has saved. */
+const fileCallsFailOnce =
+  (answer: Answer) =>
+  async ({ tab, server }: Bench): Promise<string | undefined> => {
+    server.answer(FILE_CALLS, (asked) => (asked === 1 ? answer() : undefined))
+    await tab.evaluate(begin, {})
+    const failure = await tab.evaluate(write, "/tmp/file")
+    const said = await tab.evaluate(say, "cat /tmp/file")
+    const asked = server.askedFor(FILE_CALLS)
+    return unlike(
+      [failure, said, asked, await tab.evaluate(end, undefined)],
+      [undefined, "text", 2, undefined],
+    )
+  }
 const LINE_MS = 300
 /** What each kind of call says that comes right after a write, while the code for that is on its way. */
 const RIGHT_AFTER = {
@@ -406,10 +421,10 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       name: "the server has something else in place of the script for calls about files",
       work: fileCallsAreGone(GONE["is another file"]!),
     },
-    {
-      name: "a script for calls about files that fails once is asked for again",
-      work: fileCallsFailOnce,
-    },
+    ...Object.entries(ONCE).map(([what, answer]) => ({
+      name: `a script for calls about files ${what} is asked for again`,
+      work: fileCallsFailOnce(answer),
+    })),
     { name: "a server that needs longer than it may be silent", work: serverIsSlow },
     { name: "a closed page goes from memory, with a program that slept", work: otherGoes },
     ...WHAT_ENDS.map((what) => ({
