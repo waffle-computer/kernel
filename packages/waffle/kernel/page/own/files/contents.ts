@@ -13,7 +13,7 @@ import {
 import { above, fromStore, toStore } from "./paths.ts"
 import { ROOT } from "./rights.ts"
 import type { Saving } from "./saving.ts"
-import { failure, isErrno, isSame, must, orMissing, type Steps } from "./steps.ts"
+import { failure, type InRust, isErrno, isSame, must, orMissing, type Steps } from "./steps.ts"
 import type { Tree } from "./tree.ts"
 
 /** So much is read or written in one go, so that others get the lock in between. The store changes so much at once, or nothing. */
@@ -104,7 +104,9 @@ export class Contents {
     let at = 0
     while (at < size) {
       const part = bytes.subarray(at, at + STEP)
-      const count = await steps.step(name, () => files.read(handle, part, at))
+      const read = (): number => files.read(handle, part, at)
+      const inRust: InRust = (rust) => rust.read(handle, part, at)
+      const count = await steps.step(name, read, ROOT, inRust)
       // Somebody has cut it off meanwhile.
       if (count === 0) return bytes.slice(0, at)
       at += count
@@ -179,11 +181,9 @@ export class Contents {
     old: Uint8Array,
     seen: StoreStat,
   ): Promise<void> {
-    const { files } = this
     const { length } = bytes
     if (seen.size <= STEP) {
-      const cut = (): number => files.truncate(handle, length)
-      await this.change(handle, name, cut, seen)
+      await this.cut(handle, name, length, seen)
       return this.writeRange(handle, name, bytes, 0, length)
     }
     if (length > 0) return this.replace(handle, name, bytes, seen)
@@ -229,23 +229,21 @@ export class Contents {
     bytes: Uint8Array,
     seen?: StoreStat,
   ): Promise<void> {
-    const { files, steps } = this
-    const { size, aux, type } = seen ?? (await steps.statOpen(handle, name))
+    const { size, aux, type } = seen ?? (await this.steps.statOpen(handle, name))
     if (type !== FileType.FILE) throw failure(StoreErrno.NOTSUP, name)
-    const cut = (length: number): number => files.truncate(handle, length)
     const { length } = bytes
-    if (length === 0 || aux !== 0) await steps.step(name, () => cut(0))
+    if (length === 0 || aux !== 0) await this.cut(handle, name, 0)
     const old = aux === 0 ? size : 0
     if (length <= STEP || length <= old) {
       await this.writeRange(handle, name, bytes, 0, length, seen)
-      if (old > length) await steps.step(name, () => cut(length))
+      if (old > length) await this.cut(handle, name, length)
       return
     }
     // What the file grows by comes first: when that does not fit, the old contents are still there.
     try {
       await this.writeRange(handle, name, bytes, old, length, seen)
     } catch (error) {
-      if (!isErrno(error, Errno.EAGAIN)) await steps.attempt(() => cut(old))
+      if (!isErrno(error, Errno.EAGAIN)) await this.cut(handle, name, old).catch(() => {})
       throw error
     }
     await this.writeRange(handle, name, bytes, 0, old)
@@ -263,19 +261,25 @@ export class Contents {
     for (let at = from; at < to; condition = undefined) {
       const part = bytes.subarray(at, Math.min(to, at + STEP))
       const write = (): number => files.write(handle, part, at)
-      at += await this.change(handle, name, write, condition)
+      const inRust: InRust = (rust) => rust.write(handle, part, at, condition)
+      at += await this.change(handle, name, write, inRust, condition)
     }
+  }
+  private cut(handle: number, name: string, length: number, seen?: StoreStat): Promise<number> {
+    const cut = (): number => this.files.truncate(handle, length)
+    return this.change(handle, name, cut, (rust) => rust.truncate(handle, length, seen), seen)
   }
   /** A change of an open file. With `seen` only when it is still as it was then. */
   private async change(
     handle: number,
     name: string,
     work: () => number,
+    inRust: InRust,
     seen?: StoreStat,
   ): Promise<number> {
     const { steps } = this
-    if (!seen) return steps.step(name, work)
-    return must(await steps.inOneHold(() => steps.isStill({ handle, seen }), work), name)
+    if (!seen) return steps.step(name, work, ROOT, inRust)
+    return must(await steps.changeOpen({ handle, seen }, work, inRust), name)
   }
   /** Takes the name of a file away when it has these contents. */
   removeIf(path: string, expected: Uint8Array): Promise<boolean> {

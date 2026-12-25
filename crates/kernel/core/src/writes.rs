@@ -13,6 +13,7 @@ use crate::pages::{
     pages_of, place_of,
 };
 use crate::pipes;
+use crate::rights::expect_open;
 use crate::stat::Head64;
 use abi::layout::{Device, Errno, FileKind, FileType, may, open_flag, store, told};
 use abi::{Answer, Numbered, Refusal, Reply, Stop, TO_SAVE};
@@ -135,6 +136,7 @@ pub fn target_of(me: Caller, fd: i32, step: Step) -> Result<Target, Refusal> {
     if inode.is_computed() || !inode.row().mode().get().is(FileType::File) {
         return Err(Refusal::NotHere);
     }
+    expect_open(me, inode)?;
     Ok(Target {
         file: row,
         handle,

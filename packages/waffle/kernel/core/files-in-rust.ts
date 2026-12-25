@@ -5,6 +5,7 @@ import { FileSystem } from "../core-ts/combined/devices.ts"
 import { FOLLOW, STAT_BYTES, StatHas } from "../core-ts/combined/core/five.ts"
 import { Errno, USER } from "../core-ts/combined/kernel/layout.ts"
 import { FileType, OpenFlag, type Stat } from "../core-ts/files/src/store.ts"
+import { AREA } from "./area.ts"
 import { type Beside, FROM_ROOT, PAGE_ITSELF, type PageCalls, type PageCore } from "./page.ts"
 import { ActsAs, PageErrno } from "./shared-numbers.ts"
 
@@ -30,6 +31,13 @@ const At = {
 const FOR_PROGRAMS = OpenFlag.CREAT | OpenFlag.DIRECTORY | OpenFlag.EXCL | OpenFlag.TRUNC
 const TIME_WORDS = 6
 const WORD_BYTES = 4
+/** Where a list of pieces is, behind the count that the call answers. */
+const LIST_AT = 16
+/** An entry of a directory as `fd_readdir` gives it, in bytes: where the next one is found, then these. */
+const Entry = { INO: 8, LENGTH: 16, TYPE: 20, NAME: 24 } as const
+const AS_ITSELF: Beside = { acts: ActsAs.Itself }
+const whileAs = (seen: Stat | undefined): Beside =>
+  seen ? { acts: ActsAs.Itself, expected: seen, unchanged: seen } : AS_ITSELF
 
 export class FilesInRust {
   /** For whom the last change was made: root or the programs' user. */
@@ -42,13 +50,19 @@ export class FilesInRust {
     private readonly slot: number = PAGE_ITSELF,
   ) {}
 
-  /** As `Files.stat` with a path from the root. `undefined` when TypeScript has to make the call, with nothing changed. */
-  stat(path: string, follow: boolean, into: FileFacts): number | undefined {
+  /**
+   * As `Files.stat`, with a path from the root or from a directory that somebody has open. `undefined` when TypeScript has to make
+   * the call, with nothing changed.
+   */
+  stat(path: string, follow: boolean, into: FileFacts, from?: number): number | undefined {
     const { core, slot } = this
     const bytes = core.putPath(path)
     const flags = follow ? FOLLOW : 0
-    const errno = core.make(slot, ({ runtime_fs }) =>
-      runtime_fs.path_filestat_ext(FROM_ROOT, flags, core.path, bytes, core.answer, STAT_BYTES),
+    const errno = core.make(
+      slot,
+      ({ runtime_fs }) =>
+        runtime_fs.path_filestat_ext(FROM_ROOT, flags, core.path, bytes, core.answer, STAT_BYTES),
+      { acts: ActsAs.Itself, from },
     )
     if (errno === undefined || errno === BLOCK) return errno
     if (errno === 0) this.tell(into)
@@ -98,6 +112,94 @@ export class FilesInRust {
     return errno === 0 ? 0 : -Math.abs(errno)
   }
 
+  /** As `Files.read`, for a handle of `open` here. It may bring less than there is, but not nothing. */
+  read(handle: number, into: Uint8Array, place: number): number | undefined {
+    const fd = this.opened.get(handle)
+    return fd === undefined ? undefined : this.core.read(this.slot, fd, into, place)
+  }
+  /**
+   * As `Files.write`, for a handle of `open` here. What it answers for has become part of the file in one change. That is all, up
+   * to 4 MiB, unless few pages are left. With `seen` only while the file is still as it was then.
+   */
+  write(handle: number, from: Uint8Array, place: number, seen?: Stat): number | undefined {
+    const { core, slot } = this
+    const fd = this.opened.get(handle)
+    if (fd === undefined) return undefined
+    const beside = whileAs(seen)
+    if (from.length > AREA.STAGE_BYTES) {
+      const count = core.writeLong(slot, fd, from, place, beside)
+      if (count !== undefined) return count
+    }
+    const part = from.subarray(0, AREA.STAGE_BYTES)
+    const list = core.answer + LIST_AT
+    core.bytes.set(part, core.data)
+    core.view.setUint32(list, core.data, true)
+    core.view.setUint32(list + WORD_BYTES, part.length, true)
+    return this.counted(beside, ({ wasi_snapshot_preview1: wasi }) =>
+      wasi.fd_pwrite(fd, list, 1, BigInt(place), core.answer),
+    )
+  }
+  /** As `Files.truncate`, for a handle of `open` here. With `seen` only while the file is still as it was then. */
+  truncate(handle: number, bytes: number, seen?: Stat): number | undefined {
+    const fd = this.opened.get(handle)
+    if (fd === undefined) return undefined
+    return this.ended(whileAs(seen), ({ wasi_snapshot_preview1: wasi }) =>
+      wasi.fd_filestat_set_size(fd, BigInt(bytes)),
+    )
+  }
+  /** As `Files.readdir` from its start, for a handle of `open` here. */
+  readdir(
+    handle: number,
+    each: (name: string, ino: number, type: number) => void,
+  ): number | undefined {
+    const { core } = this
+    const fd = this.opened.get(handle)
+    if (fd === undefined) return undefined
+    for (let cookie = 0n; ;) {
+      const count = this.counted(AS_ITSELF, ({ wasi_snapshot_preview1: wasi }) =>
+        wasi.fd_readdir(fd, core.data, AREA.STAGE_BYTES, cookie, core.answer),
+      )
+      if (count === undefined || count < 0) return count
+      cookie = this.listed(count, each) ?? cookie
+      if (count < AREA.STAGE_BYTES) return 0
+    }
+  }
+  /** Tells of the whole entries, and answers where the next one is found. */
+  private listed(
+    bytes: number,
+    each: (name: string, ino: number, type: number) => void,
+  ): bigint | undefined {
+    const { view, data } = this.core
+    let next: bigint | undefined
+    for (let at = 0; at + Entry.NAME <= bytes;) {
+      const from = data + at
+      const length = view.getUint32(from + Entry.LENGTH, true)
+      at += Entry.NAME + length
+      if (at > bytes) break
+      const name = this.textAt(from + Entry.NAME, length)
+      each(
+        name,
+        Number(view.getBigUint64(from + Entry.INO, true)),
+        view.getUint8(from + Entry.TYPE),
+      )
+      next = view.getBigUint64(from, true)
+    }
+    return next
+  }
+  /** As `Files.readlink`, with a path as `stat`. */
+  readlink(path: string, from?: number): string | number | undefined {
+    const { core } = this
+    const bytes = core.putPath(path)
+    const count = this.counted({ acts: ActsAs.Itself, from }, ({ wasi_snapshot_preview1: wasi }) =>
+      wasi.path_readlink(FROM_ROOT, core.path, bytes, core.data, AREA.STAGE_BYTES, core.answer),
+    )
+    return count === undefined || count < 0 ? count : this.textAt(core.data, count)
+  }
+  /** Each character is one byte, as everywhere in the store. */
+  private textAt(at: number, length: number): string {
+    return String.fromCharCode(...this.core.bytes.subarray(at, at + length))
+  }
+
   mkdir(path: string, mode: number, beside: Beside): number | undefined {
     const { core } = this
     const bytes = core.putPath(path)
@@ -142,6 +244,17 @@ export class FilesInRust {
     const errno = isRefused ? core.make(slot, call, { ...beside, acts: ActsAs.User }) : first
     this.uid = isRefused || beside.acts === ActsAs.User ? USER : 0
     return errno === undefined || errno === BLOCK ? errno : -errno
+  }
+  /** 0 or a negative errno. */
+  private ended(beside: Beside, call: (calls: PageCalls) => number): number | undefined {
+    const errno = this.core.make(this.slot, call, beside)
+    return errno === undefined || errno === BLOCK ? errno : -errno
+  }
+  /** How many bytes the call has moved, or a negative errno. */
+  private counted(beside: Beside, call: (calls: PageCalls) => number): number | undefined {
+    const { core } = this
+    const ended = this.ended(beside, call)
+    return ended === 0 ? core.view.getUint32(core.answer, true) : ended
   }
   private tell(into: FileFacts): void {
     const { view, answer } = this.core

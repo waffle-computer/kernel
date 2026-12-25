@@ -182,6 +182,10 @@ export class Steps {
   changeFile(name: string, change: () => number, inRust?: InRust): Promise<number> {
     return this.changeAs(ActsAs.File, () => this.rights.toChange(name), change, inRust)
   }
+  /** Changes an open file while it still is as somebody saw it. */
+  changeOpen(unchanged: Unchanged, change: () => number, inRust?: InRust): Promise<number> {
+    return this.changeAs(ActsAs.Itself, () => this.isStill(unchanged), change, inRust)
+  }
   /** Takes a name away when it is still the one of this file, and with `unchanged` only if that still has these contents. */
   takeAway(name: string, file: FileFacts, unchanged?: Unchanged): Promise<number> {
     const look = (): number => {
@@ -233,10 +237,10 @@ export class Steps {
     const stat = newStat()
     let target = ""
     const errno = await this.attempt(() => {
-      const there = from === ROOT_INO ? files.inRust?.stat(name, follow, stat) : undefined
-      const missing = there ?? files.stat(from, name, follow, stat)
+      const { inRust } = files
+      const missing = inRust?.stat(name, follow, stat, from) ?? files.stat(from, name, follow, stat)
       if (missing < 0 || stat.type !== FileType.LINK) return missing
-      const text = files.readlink(from, name)
+      const text = inRust?.readlink(name, from) ?? files.readlink(from, name)
       if (typeof text === "number") return text
       target = text
       return 0

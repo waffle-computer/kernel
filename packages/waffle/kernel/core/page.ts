@@ -19,7 +19,7 @@ import { Errno, P, PAGE_OWNER, PROC_BASE } from "../core-ts/combined/kernel/layo
 import { type Stat, Time } from "../core-ts/files/src/store.ts"
 import { AREA, ROOM } from "./area.ts"
 import { type CoreModules, type Imports, offeredBy, RustCore } from "./core.ts"
-import { ActsAs, Answer } from "./shared-numbers.ts"
+import { ActsAs, Answer, Step } from "./shared-numbers.ts"
 import { areaOf, roomOf } from "./tables.ts"
 import type { Waits } from "./waits.ts"
 
@@ -70,6 +70,17 @@ export interface PageCalls {
   }
   readonly wasi_snapshot_preview1: {
     fd_close(fd: number): number
+    fd_pwrite(fd: number, pieces: number, count: number, place: bigint, out: number): number
+    fd_filestat_set_size(fd: number, bytes: bigint): number
+    fd_readdir(fd: number, to: number, room: number, cookie: bigint, out: number): number
+    path_readlink(
+      directory: number,
+      path: number,
+      pathBytes: number,
+      to: number,
+      room: number,
+      out: number,
+    ): number
     path_unlink_file(directory: number, path: number, pathBytes: number): number
     path_remove_directory(directory: number, path: number, pathBytes: number): number
     path_rename(
@@ -82,6 +93,19 @@ export interface PageCalls {
     ): number
   }
 }
+/**
+ * Calls of the module about the bytes of a file. The part beside a program copies these between its memory and the stage, or into
+ * the pages of a long write. The page has them in an array, so it does that itself, and they move once less. The upper half of an
+ * answer is a number of `Answer` or a negative errno, and the lower one how many bytes it is.
+ */
+interface ByteCalls {
+  read_at(caller: number, fd: number, place: number, bytes: number, how: number): bigint
+  take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
+  write_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
+}
+const HALF = 32n
+/** Above them is `TO_SAVE`, which is for a file that was opened with `O_SYNC`. The page saves by itself. */
+const COUNT_BITS = 31
 /** What the page says beside a call. */
 export interface Beside {
   /** For whom it acts at the end of the path. */
@@ -245,13 +269,15 @@ export class PageCore {
     call: (calls: PageCalls) => number,
     beside: Beside = AS_ITSELF,
   ): number | undefined {
-    if (this.kernel.mutex.held()) return undefined
-    const instance = this.instance ?? this.start()
-    if (!instance) return undefined
+    const process = this.ready(slot, beside)
+    return process === undefined ? undefined : this.run(this.instance!, process, call)
+  }
+  /** The process that calls, once the instance is there and knows what the page says beside the call. */
+  private ready(slot: number, beside: Beside): number | undefined {
+    if (this.kernel.mutex.held() || !(this.instance ?? this.start())) return undefined
     const process = slot === PAGE_ITSELF ? this.ownProcess() : slot
-    if (process === undefined) return undefined
-    this.say(beside)
-    return this.run(instance, process, call)
+    if (process !== undefined) this.say(beside)
+    return process
   }
   private say({ acts, expected, unchanged, from = 0 }: Beside): void {
     const { said, view } = this
@@ -296,6 +322,71 @@ export class PageCore {
     } catch (error) {
       if (error instanceof WouldWait) return BLOCK
       throw error
+    }
+  }
+  /**
+   * Reads an open file from `place` on, until `into` is full or the file is at its end. Answers how many bytes came, also when it
+   * would have to wait for the next ones. Otherwise as `make`, and an errno is below 0.
+   */
+  read(slot: number, fd: number, into: Uint8Array, place: number): number | undefined {
+    let done = 0
+    while (done < into.length) {
+      const left = into.length - done
+      const count = this.move(slot, AS_ITSELF, (calls, caller) =>
+        calls.read_at(caller, fd, place + done, left, Step.WHOLE),
+      )
+      if (count === undefined || count < 0) return done > 0 ? done : count
+      into.set(this.instance!.core.stage.subarray(0, count), done)
+      done += count
+      if (count < Math.min(left, AREA.STAGE_BYTES)) break
+    }
+    return done
+  }
+  /**
+   * Writes as many bytes at `place` as one change can, and answers how many. Nobody has the lock while the page copies them.
+   * `undefined` also when there are too few free pages, or when the disk has to make room first. Smaller writes ask it to.
+   */
+  writeLong(
+    slot: number,
+    fd: number,
+    from: Uint8Array,
+    place: number,
+    beside: Beside,
+  ): number | undefined {
+    const room = this.move(slot, beside, (calls, caller) =>
+      calls.take_pages(caller, fd, place, from.length, Step.WHOLE),
+    )
+    if (room === undefined || room < 0) return room
+    this.instance!.core.held.add(from.subarray(0, room))
+    return this.move(slot, beside, (calls, caller) =>
+      calls.write_pages(caller, fd, place, from.length, Step.WHOLE),
+    )
+  }
+  /** Makes one of the calls about bytes, as `make`. */
+  private move(
+    slot: number,
+    beside: Beside,
+    call: (calls: ByteCalls, caller: number) => bigint,
+  ): number | undefined {
+    const process = this.ready(slot, beside)
+    if (process === undefined) return undefined
+    const { core } = this.instance!
+    const caller = core.caller(process)
+    for (;;) {
+      const reply = call(core.kernel as unknown as ByteCalls, caller)
+      const answer = Number(reply >> HALF)
+      if (answer === Answer.BUSY) {
+        this.waiting.add(process)
+        core.around.awaitLock()
+        continue
+      }
+      if (answer === Answer.FROM_DISK) {
+        this.waiting.add(process)
+        return BLOCK
+      }
+      if (this.waiting.delete(process)) core.fileOver(process)
+      if (answer === Answer.NOT_HERE || answer === Answer.NEEDS) return undefined
+      return answer < 0 ? answer : Number(BigInt.asUintN(COUNT_BITS, reply))
     }
   }
   private elsewhere(): number | undefined {

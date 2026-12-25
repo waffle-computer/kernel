@@ -6,20 +6,13 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import { type FileFacts, FilesInRust } from "../../../kernel/core/files-in-rust.ts"
-import {
-  type Beside,
-  FROM_ROOT,
-  PAGE_ITSELF,
-  type PageCalls,
-  PageCore,
-} from "../../../kernel/core/page.ts"
+import type { FileFacts } from "../../../kernel/core/files-in-rust.ts"
+import { type Beside, FROM_ROOT, PAGE_ITSELF, type PageCalls } from "../../../kernel/core/page.ts"
 import { ActsAs, PageErrno } from "../../../kernel/core/shared-numbers.ts"
 import { areaOf } from "../../../kernel/core/tables.ts"
-import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { bare } from "../../../kernel/page/own/files/paths.ts"
 import { Rights } from "../../../kernel/page/own/files/rights.ts"
-import { PageFiles } from "../../../kernel/page/page-files.ts"
+import type { PageFiles } from "../../../kernel/page/page-files.ts"
 import {
   Errno,
   FileType,
@@ -27,14 +20,14 @@ import {
   MAX_FDS,
   newStat,
   OpenFlag,
-  PAGE_OWNER,
   ROOT_INO,
   type StoreStat,
   USER,
 } from "../core.ts"
-import { answering, newWorker, WORKER, type World } from "../world.ts"
+import { answering, WORKER } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
+import { OwnPage } from "./own-page.ts"
 import { mkdir } from "./programs.ts"
 import { Dice } from "./together.ts"
 import { chooseCore } from "./version.ts"
@@ -69,27 +62,10 @@ const NEEDS_STEPS = new Set([
   "a removal is over, also when somebody takes the lock before its file is freed",
 ])
 
-const fail = (error: unknown): never => {
-  throw error
-}
+/** For whom the page acts, in both versions. */
+class Both extends OwnPage {
+  private readonly rights = new Rights(this.files)
 
-/** The page's own look at the files, in both versions. */
-class Both {
-  readonly files: PageFiles
-  readonly core: PageCore
-  readonly rust: FilesInRust
-  private readonly rights: Rights
-  /** `step` runs at every step of what the page does. */
-  constructor(world: World, step?: () => void) {
-    const own = newWorker(world.kernel.memory, world.at, PAGE_OWNER, world.tasks, step)
-    const { kernel } = own
-    kernel.mutex.mayPark = own.files.lock.mayPark = false
-    const core = kernel.core as RustCore
-    this.core = new PageCore(kernel, core.modules, fail, () => core)
-    this.rust = new FilesInRust(this.core)
-    this.files = new PageFiles(kernel.memory, world.at, new LastCalls(0), this.rust)
-    this.rights = new Rights(this.files)
-  }
   /** For whom the page acts there, or which errno it gets. */
   inTypeScript(name: string, { acts, expected }: Beside): string {
     const { files, rights } = this

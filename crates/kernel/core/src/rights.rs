@@ -132,6 +132,15 @@ fn is_root_at(
     }
     Ok(acts == ActsAs::File || is_roots(inode))
 }
+/// The same for a file that is open.
+#[inline(always)]
+pub fn expect_open(me: Caller, inode: InodeId) -> Result<(), Refusal> {
+    if me.worker == Owner::PAGE {
+        expect(me.area(), Some(inode))
+    } else {
+        Ok(())
+    }
+}
 /// Whose a new file is. What the page makes in a directory of the system belongs to the programs' user from the start.
 #[inline(always)]
 pub fn owner_of_new(worker: Owner, maker: Who) -> Who {

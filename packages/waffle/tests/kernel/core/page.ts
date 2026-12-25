@@ -8,6 +8,7 @@ import { type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
+import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
 import {
   BYTES_AT_ONCE,
   FROM_ROOT,
@@ -287,6 +288,18 @@ const stops: Readonly<Record<string, Stop>> = {
   close: {
     prepare: before((page) => page.open("/etc/passwd")),
     call: onPage((page) => page.close(0)),
+  },
+  "write, read and cut a file": {
+    prepare: makeSlot,
+    call: onPage(({ files }) => {
+      const flags = OpenFlag.CREAT | OpenFlag.READ | OpenFlag.WRITE
+      const handle = files.open("/open/much", flags, MODE, { acts: ActsAs.Itself })!
+      files.write(handle, new Uint8Array(3 * BYTES_AT_ONCE).fill(7), 0)
+      files.read(handle, new Uint8Array(BYTES_AT_ONCE), 100)
+      files.truncate(handle, 1)
+      files.close(handle)
+    }),
+    several: true,
   },
   rename: { prepare: makeSlot, call: onPage((page) => page.rename("/open/a", "/open/c")) },
   pipe: { prepare: makeSlot, call: onPage((page) => page.pipe()) },

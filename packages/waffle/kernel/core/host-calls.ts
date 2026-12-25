@@ -120,7 +120,7 @@ export abstract class HostCalls {
   /** The memory with the tables. */
   protected abstract readonly words: Int32Array
   /** Where this Worker's calls put bytes on their way between a program and the tables. */
-  protected abstract readonly stage: Uint8Array
+  abstract readonly stage: Uint8Array
   protected abstract readonly around: {
     /** Waits until the lock is free. Whoever calls it takes the lock by itself then. */
     awaitLock(): void

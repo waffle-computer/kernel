@@ -82,11 +82,11 @@ const ACTS_AS = NEED_COUNT + 4
 const EXPECTED_VOLUME = ACTS_AS + 4
 const EXPECTED_FILE = EXPECTED_VOLUME + 4
 const PATH_FROM = EXPECTED_FILE + 4
-/** With an answer of the same name, eight bytes each: when a call that waits looks again, and how long it may wait. */
 const EXPECTED_SIZE = Math.ceil((PATH_FROM + 4) / 8) * 8
 const EXPECTED_SINCE = EXPECTED_SIZE + 8
 /** What the core says beside its answer: whether the last `open` of this Worker has made the file. */
 const HAS_MADE = EXPECTED_SINCE + 8
+/** With an answer of the same name, eight bytes each: when a call that waits looks again, and how long it may wait. */
 const LOOK_AT = HAS_MADE + 8
 const LIMIT = LOOK_AT + 8
 /** The second text of a call that has two, while the first path is followed. */

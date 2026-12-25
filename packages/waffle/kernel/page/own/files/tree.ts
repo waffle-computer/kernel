@@ -135,13 +135,19 @@ export class Tree {
   /** The names in a directory, in the order in which they were made. */
   private async listOpen(handle: number, name: string): Promise<Listed[]> {
     let all: Listed[] = []
-    await this.steps.step(name, () => {
+    const add = (each: string, ino: number, type: number): boolean => {
+      if (each !== "." && each !== "..") all.push({ name: each, ino, type })
+      return true
+    }
+    const inTypeScript = (): number => {
       all = []
-      return this.files.readdir(handle, 0, (each, ino, type) => {
-        if (each !== "." && each !== "..") all.push({ name: each, ino, type })
-        return true
-      })
-    })
+      return this.files.readdir(handle, 0, add)
+    }
+    const inRust: InRust = (rust) => {
+      all = []
+      return rust.readdir(handle, add)
+    }
+    await this.steps.step(name, inTypeScript, ROOT, inRust)
     return all
   }
   /** The paths of all that is below a directory and is no directory. Links in it are not followed. */

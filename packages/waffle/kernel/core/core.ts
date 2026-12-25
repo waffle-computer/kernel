@@ -95,9 +95,10 @@ export class RustCore extends HostCalls {
   readonly worker: number
   private readonly offered: readonly Offered[]
   /** Where this Worker's calls put bytes on their way between a program and the tables. */
-  protected readonly stage: Uint8Array
+  readonly stage: Uint8Array
   protected readonly words: Int32Array
-  private readonly held: HeldPages
+  /** Where the bytes of a long write go. */
+  readonly held: HeldPages
   /** How many more calls the programs of this Worker may make before one looks at the clock. */
   private budget: WebAssembly.Global | undefined
   /** `sim` is what the build for tests imports too. */
