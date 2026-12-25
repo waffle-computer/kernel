@@ -108,6 +108,7 @@ export { checksum } from "./core-ts/files/src/shared/checksum.ts"
 export {
   failForGood,
   isDirty,
+  isInDoubt,
   isSaved,
   loseDisk,
   type Room,
@@ -137,7 +138,6 @@ export {
   PAGE,
   PAGE_WORDS,
   ROOM_TRIES,
-  SiteState,
 } from "./core-ts/files/src/shared/layout.ts"
 export {
   LockTaken,
