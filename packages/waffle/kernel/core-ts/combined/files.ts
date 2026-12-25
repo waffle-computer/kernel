@@ -724,28 +724,43 @@ export class Files extends SharedStore implements Handles {
     return this.end()
   }
   /** 0, or why it could not be made. A new directory belongs to the owner of the one that it is in, for whom the caller acts from then on. */
-  makeDirs(path: string): number {
+  makeDirs(path: string, isNeeded = false): number {
     this.actForSystem()
     for (let end = path.indexOf("/", 1); end >= 0; end = path.indexOf("/", end + 1)) {
-      const errno = this.makeDir(path.slice(0, end))
+      const errno = this.makeDir(path.slice(0, end), isNeeded)
       if (errno < 0) return errno
     }
-    return this.makeDir(path)
+    return this.makeDir(path, isNeeded)
   }
-  private makeDir(path: string): number {
+  private makeDir(path: string, isNeeded: boolean): number {
     const { found } = this
     const made = this.mkdir(ROOT_INO, path, 0o755)
     if (made < 0 && made !== -Errno.EXIST) return made
     const errno = this.stat(ROOT_INO, path, true, found)
+    if (isNeeded && errno === -Errno.NOENT && made === -Errno.EXIST) return this.makeTarget(path)
     if (errno === 0) this.actFor(found.uid, found.gid)
     return errno
   }
-  /** A directory in which programs can write. */
+  /** What a link names is gone, such as a directory in a `/tmp` that was emptied. A volume that needs it could not start any more. */
+  private makeTarget(link: string): number {
+    const target = this.readlink(ROOT_INO, link)
+    if (typeof target === "number") return target
+    return this.makeDirs(target.startsWith("/") ? target : `${link.slice(0, link.lastIndexOf("/"))}/${target}`, true)
+  }
+  /** A directory in which programs can write. A link stays, and what it names is made. */
   giveDir(path: string): number {
-    const errno = this.makeDirs(path)
+    const errno = this.makeDirs(path, true)
     if (errno < 0 || this.uid === USER) return errno
     this.actForSystem()
     return this.chown(ROOT_INO, path, USER, USER)
+  }
+  /** Nothing is written when it has that mode. */
+  giveMode(path: string, mode: number): number {
+    const { found } = this
+    const errno = this.stat(ROOT_INO, path, true, found)
+    if (errno < 0 || found.mode === mode) return errno
+    this.actForSystem()
+    return this.chmod(ROOT_INO, path, mode)
   }
   /** Create or replace a whole file. An error names what went wrong. */
   async put(path: string, bytes: Uint8Array, mode = 0o644): Promise<void> {
