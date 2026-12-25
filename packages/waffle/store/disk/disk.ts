@@ -462,7 +462,7 @@ export class SharedDisk {
   private sweepNames(most: number): void {
     this.applyLeftovers()
     this.apply()
-    for (let left = most; left > 0 && this.sweep.isBusy; ) {
+    for (let left = most; left > 0 && this.sweep.isBusy;) {
       const records = this.sweep.step(left)
       if (records.length > 0) this.unlogged.push(records)
       this.apply()

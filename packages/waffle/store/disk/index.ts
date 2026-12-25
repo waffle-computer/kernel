@@ -279,7 +279,8 @@ export class Index implements Changes {
         bad.push(`file ${file} is ${orphans.has(file) ? "" : "not "}listed as one without a name`)
       const type = inode[Saved.MODE]! >>> TYPE_SHIFT
       const [nlink, led] = [inode[Saved.NLINK] ?? 0, wanted.get(file)?.length ?? 0]
-      const isReached = type === FileType.DIR ? file === ROOT_INO || nlink === 0 || led === 1 : nlink === led
+      const isReached =
+        type === FileType.DIR ? file === ROOT_INO || nlink === 0 || led === 1 : nlink === led
       if (!isReached) bad.push(`${led} names lead to file ${file}, which counts ${nlink}`)
       const source = (inode[Saved.AUX] ?? 0) === 0 ? 0 : SOURCE_WORDS
       if (type === FileType.FILE && (texts.get(file) ?? 0) !== source)

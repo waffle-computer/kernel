@@ -132,8 +132,7 @@ function findName(index: Index, name: string): Named | undefined {
     const type = words[at + SavedName.LENGTH]! >>> TYPE_SHIFT
     const length = words[at + SavedName.LENGTH]! & NAME_BYTES
     const isIt =
-      length === bytes.length &&
-      wanted.every((word, i) => word === words[at + SavedName.NAME + i])
+      length === bytes.length && wanted.every((word, i) => word === words[at + SavedName.NAME + i])
     if (isIt) found = { file: words[at + SavedName.CHILD]!, type, cookie, length, words: wanted }
     return !isIt
   })

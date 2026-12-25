@@ -69,8 +69,7 @@ function fillDisk(): void {
   let given: Gate | undefined
   void gate.then((all) => (given = all))
   const refuseIf = (needsRoom: boolean): void => {
-    if (isFull && needsRoom && given && Atomics.load(given.room, 0) === 0)
-      throw full()
+    if (isFull && needsRoom && given && Atomics.load(given.room, 0) === 0) throw full()
   }
   FileSystemSyncAccessHandle.prototype.write = function (from, options) {
     const areHere = hasPage(from as Uint8Array, words)

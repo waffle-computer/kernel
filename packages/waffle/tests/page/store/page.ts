@@ -40,7 +40,10 @@ class TestWorker extends Worker {
   override postMessage(message: unknown, options?: Transferable[] | StructuredSerializeOptions) {
     const { setup } = this
     const isPlain = setup.checkpointAt === undefined
-    super.postMessage(isPlain ? message : Object.assign({}, message, setup), options as Transferable[])
+    super.postMessage(
+      isPlain ? message : Object.assign({}, message, setup),
+      options as Transferable[],
+    )
   }
 }
 globalThis.Worker = TestWorker

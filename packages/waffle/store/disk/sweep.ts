@@ -30,8 +30,7 @@ const Fate = {
 } as const
 type Fate = (typeof Fate)[keyof typeof Fate]
 
-const isFolder = (inode: Int32Array): boolean =>
-  inode[Saved.MODE]! >>> TYPE_SHIFT === FileType.DIR
+const isFolder = (inode: Int32Array): boolean => inode[Saved.MODE]! >>> TYPE_SHIFT === FileType.DIR
 const isFilled = (inode: Int32Array): boolean => isFolder(inode) && inode[Saved.COUNT] !== 0
 
 /**
@@ -108,7 +107,11 @@ export class Sweep {
     // A file can have several names here.
     const inodes = new Map<number, Int32Array | undefined>()
     for (const { file } of found)
-      if (!inodes.has(file)) inodes.set(file, this.unlessDamaged(() => this.readAll(file)))
+      if (!inodes.has(file))
+        inodes.set(
+          file,
+          this.unlessDamaged(() => this.readAll(file)),
+        )
     const children = found.map((name): Child => ({ ...name, inode: inodes.get(name.file) }))
     return { children, isLast: found.length < most, isWhole: isWhole === true }
   }

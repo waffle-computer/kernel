@@ -73,7 +73,8 @@ function statOfOpen(store: SharedStore, handle: number) {
   expect(store.fstat(handle, stat)).toBe(0)
   return stat
 }
-const isThere = (store: SharedStore, path: string): boolean => typeof statOf(store, path) !== "number"
+const isThere = (store: SharedStore, path: string): boolean =>
+  typeof statOf(store, path) !== "number"
 function namesIn(store: SharedStore, path: string): string[] {
   const handle = store.open(ROOT_INO, path, OpenFlag.DIRECTORY, 0)
   expect(handle).toBeGreaterThan(0)
@@ -126,7 +127,13 @@ test("a start finds an empty folder, and everything else as it was", () => {
   const { store, disk } = system
   expect(changedAt(store, "/")).toBeGreaterThan(before)
   expect(namesIn(store, "/tmp")).toEqual([])
-  expect(statOf(store, "/tmp")).toMatchObject({ type: FileType.DIR, mode: MODE, uid: USER, gid: USER, nlink: 2 })
+  expect(statOf(store, "/tmp")).toMatchObject({
+    type: FileType.DIR,
+    mode: MODE,
+    uid: USER,
+    gid: USER,
+    nlink: 2,
+  })
   expect(statOf(store, "/home/mine")).toMatchObject({ size: 3 * PAGE })
   expect(namesIn(store, "/").toSorted()).toEqual(["home", "tmp"])
   put(store, "/tmp/file0", 2)
@@ -213,7 +220,10 @@ test.each(Object.entries(OTHERS))("%s at the place becomes an empty folder", (_,
   expect(namesIn(system.store, "/").toSorted()).toEqual(others.concat("tmp").toSorted())
   rest(system)
   isRight(system)
-  if (others.length > 0) expect(statOf(system.store, "/other")).toMatchObject({ nlink: make === OTHERS["a link"] ? 2 : 1 })
+  if (others.length > 0)
+    expect(statOf(system.store, "/other")).toMatchObject({
+      nlink: make === OTHERS["a link"] ? 2 : 1,
+    })
   expect(isThere(system.store, "/other/kept")).toBe(make === OTHERS["a link"])
 })
 
@@ -237,20 +247,23 @@ function linked(files = FILES): MemoryFile {
       expect(store.link(ROOT_INO, "/tmp/shared", ROOT_INO, path)).toBe(0)
   }, files)
 }
-test.each([false, true])("a file with a name elsewhere keeps that one, in memory: %p", (isInMemory) => {
-  const file = linked()
-  const system = open(file)
-  if (isInMemory) expect(statOf(system.store, "/home/shared")).toMatchObject({ nlink: 4 })
-  rest(system)
-  expect(statOf(system.store, "/home/shared")).toMatchObject({ nlink: 1, size: 2 * PAGE })
-  isRight(system)
-  expect(system.store.unlink(ROOT_INO, "/home/shared")).toBe(0)
-  rest(system)
-  isRight(system)
-  const after = open(file)
-  expect(isThere(after.store, "/home/shared")).toBe(false)
-  isRight(after)
-})
+test.each([false, true])(
+  "a file with a name elsewhere keeps that one, in memory: %p",
+  (isInMemory) => {
+    const file = linked()
+    const system = open(file)
+    if (isInMemory) expect(statOf(system.store, "/home/shared")).toMatchObject({ nlink: 4 })
+    rest(system)
+    expect(statOf(system.store, "/home/shared")).toMatchObject({ nlink: 1, size: 2 * PAGE })
+    isRight(system)
+    expect(system.store.unlink(ROOT_INO, "/home/shared")).toBe(0)
+    rest(system)
+    isRight(system)
+    const after = open(file)
+    expect(isThere(after.store, "/home/shared")).toBe(false)
+    isRight(after)
+  },
+)
 
 test("a file whose name elsewhere goes meanwhile is freed when nobody has it open any more", () => {
   const system = open(linked())
@@ -354,12 +367,14 @@ function many(): MemoryFile {
     put(store, `${folder}/${i}`, i % 2)
     if (i % 50 === 0) expect(store.sync()).toBe(0)
   }
-  rest(system)
-  // The older one of the two root records follows some commits later. Until then a mount goes by the log.
-  disk.checkpointAt = Infinity
-  for (let i = 0; i < FLUSHES; i++) {
-    expect(store.chmod(ROOT_INO, "/mine", 0o600 + i)).toBe(0)
-    rest(system)
+  // A tree gets everything only after the one before it has settled, and the older one of the two root records follows some
+  // commits later. Until then a mount goes by the log.
+  for (const checkpointAt of [1, Infinity]) {
+    disk.checkpointAt = checkpointAt
+    for (let i = 0; i < FLUSHES; i++) {
+      expect(store.chmod(ROOT_INO, "/mine", 0o600 + i)).toBe(0)
+      rest(system)
+    }
   }
   const [newest, older] = readRoots(file)
   expect(newest![R.TREE]).not.toBe(0)
@@ -456,7 +471,10 @@ test("damage anywhere in the old folder stops neither the start nor a commit", (
   for (let at = 0; at < whole.getSize(); at += PAGE) {
     if (whole.bytesAt(at, PAGE).every((byte) => byte === 0)) continue
     const file = new MemoryFile(whole)
-    file.write(whole.bytesAt(at, PAGE).map((byte) => byte ^ 0x55), { at })
+    file.write(
+      whole.bytesAt(at, PAGE).map((byte) => byte ^ 0x55),
+      { at },
+    )
     outcomes[outcomeOf(file)]++
   }
   expect(outcomes.right).toBeGreaterThan(outcomes.closed)
