@@ -20,7 +20,7 @@ function playedDisk(change: string): () => Worker {
     ${change}`
   return () => started(script)
 }
-function started(script: string): Worker {
+export function started(script: string): Worker {
   const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
   return new Worker(url, { type: "module" })
 }

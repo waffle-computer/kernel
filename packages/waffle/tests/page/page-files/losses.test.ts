@@ -69,8 +69,8 @@ test("a disk Worker is told how long to wait for the volume", async () => {
     patience: { onBusy: "wait", reloadGraceMs: 5, handoffTimeoutMs: 7 },
   })
 })
-// The page's signal is posted to the disk Worker along with how long to wait, and no browser can send a signal.
-test.failing("a start with the page's own signal reaches the disk Worker too", async () => {
+// The Worker gets a copy of what it is told, and no browser copies a signal.
+test("a start with the page's own signal reaches the disk Worker too", async () => {
   const { signal } = new AbortController()
   const setup = await setupIn(withDisk({ workspaceOwnership: { onBusy: "wait", signal } }))
   expect(setup).toMatchObject({ patience: { onBusy: "wait" } })
