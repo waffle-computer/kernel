@@ -32,8 +32,7 @@ const named = <Name extends string>(searches: Readonly<Record<Name, Search>>) =>
     Object.entries(searches).map(([name, search]) => [name + SUFFIX, search]),
   ) as Readonly<Record<`${Name}${typeof SUFFIX}`, Search>>
 
-export const lockSearchesInRust = named({
+export const rustSearches = named({
   ...turnSearchesOf(lockTurnsInRust),
   ...livesSearchesOf(lockLivesInRust),
 })
-export const rustSearches: Readonly<Record<string, Search>> = lockSearchesInRust

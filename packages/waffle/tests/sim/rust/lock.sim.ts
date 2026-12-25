@@ -1,6 +1,6 @@
 import { faultsForSeeds, testFaultsInOrders, testOrders } from "../lock/order-tests.ts"
 import { testFaults, testSeeds } from "../seed-tests.ts"
-import { lockLivesInRust, lockSearchesInRust, lockTurnsInRust } from "./suites.ts"
+import { lockLivesInRust, rustSearches, lockTurnsInRust } from "./suites.ts"
 
 /** As for the core in TypeScript. */
 const [TURNS, LIVES, FAULT_SEEDS] = [1_000, 500, 5_000] as const
@@ -14,8 +14,8 @@ const ONLY_IN_ORDERS = {
 testSeeds(lockTurnsInRust, TURNS)
 testSeeds(lockLivesInRust, LIVES)
 for (const suite of suites) testFaults(suite, faultsForSeeds(suite, ONLY_IN_ORDERS), FAULT_SEEDS)
-testFaultsInOrders(ONLY_IN_ORDERS, lockSearchesInRust, suites)
+testFaultsInOrders(ONLY_IN_ORDERS, rustSearches, suites)
 
 /** It has only a few hundred. The long run has the others. */
 const SHORT_LIST = "last-win-in-rust"
-testOrders(SHORT_LIST, lockSearchesInRust[SHORT_LIST])
+testOrders(SHORT_LIST, rustSearches[SHORT_LIST])
