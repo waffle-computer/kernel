@@ -222,6 +222,17 @@ test("while the site's sign is there, nobody asks for its folder", async () => {
   const { file, asked } = await openWithSign(new FakeStorage())
   expect([await file.isSiteKept(), await file.isCurrent(), asked()]).toEqual([true, true, 0])
 })
+test("a file that never opens again after a clear is not tried for long", async () => {
+  const storage = new FakeStorage()
+  const { file, sign, clears } = await openWithSign(storage)
+  spyOn(storage, "handle").mockImplementation(() => {
+    clears()
+    throw new DOMException("WebKit says no more than this", "UnknownError")
+  })
+  expect(await file.reopen()).toBe(false)
+  const root = await VolumeFile.root(storage)
+  await expect(VolumeFile.open("main", root, storage, sign)).rejects.toThrow(SiteCleared)
+})
 test("a sign that was made just now is not enough: the site's folder has to say too that nothing was cleared", async () => {
   const { file, asked } = await openWithSign(new FakeStorage(), Date.now())
   for (const count of [1, 2]) expect([await file.isCurrent(), asked()]).toEqual([true, count])

@@ -57,22 +57,24 @@ const LOOK_AGAIN_MS = 5
 const pause = (): Promise<void> => new Promise((again) => setTimeout(again, LOOK_AGAIN_MS))
 /**
  * Try until it works, for a while. A Worker that was just stopped may hold the file a moment longer, and the browser's
- * process for storage may be starting again. Only a file that is not there is an answer.
+ * process for storage may be starting again. Only a file that is not there is an answer, and a clear of the site's data, after which
+ * WebKit has the same error for ever.
  */
-async function insist<T>(work: () => Promise<T>): Promise<T> {
+async function insist<T>(work: () => Promise<T>, sign?: SiteSign): Promise<T> {
   const end = performance.now() + LIMIT_MS
   for (;;) {
     try {
       return await work()
     } catch (error) {
       if (performance.now() > end || nameOf(error) === NOT_THERE) throw error
+      if (sign && !(await sign.isKept())) throw new SiteCleared()
       await pause()
     }
   }
 }
 const bytesLeft = (file: DiskFile, at: number): number => Math.max(0, file.getSize() - at)
-const openHandle = (entry: unknown): Promise<DiskFile> =>
-  insist(() => (entry as Openable).createSyncAccessHandle())
+const openHandle = (entry: unknown, sign?: SiteSign): Promise<DiskFile> =>
+  insist(() => (entry as Openable).createSyncAccessHandle(), sign)
 
 /**
  * The root as the browser gives it now, if it is still the same one. Only a `false` that comes twice counts: WebKit also gives
@@ -164,7 +166,7 @@ export class VolumeFile implements DiskFile {
     const known = await pathIn(volume, root, storage)
     const path = known ?? `${volume}.${crypto.randomUUID()}`
     const entry = await root.getFileHandle(path, { create: true })
-    return new VolumeFile(storage, root, path, await openHandle(entry), sign)
+    return new VolumeFile(storage, root, path, await openHandle(entry, sign), sign)
   }
   /** The same for a volume that is there. Never makes a file. */
   static async find(
@@ -310,16 +312,16 @@ export class VolumeFile implements DiskFile {
   async reopen(): Promise<boolean> {
     if (!(await this.isSiteKept())) return false
     try {
-      await insist(() => this.openSame())
+      await insist(() => this.openSame(), this.sign)
       return true
     } catch (error) {
-      if (nameOf(error) === NOT_THERE) return false
+      if (error instanceof SiteCleared || nameOf(error) === NOT_THERE) return false
       throw error
     }
   }
   private async openSame(): Promise<void> {
     const root = await this.storage.getDirectory()
-    this.handle = await openHandle(await root.getFileHandle(this.path))
+    this.handle = await openHandle(await root.getFileHandle(this.path), this.sign)
     this.root = root
     this.isLost = false
   }
