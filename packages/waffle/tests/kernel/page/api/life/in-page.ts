@@ -35,6 +35,8 @@ export async function heldLocks(): Promise<string[]> {
 }
 
 const LOOK_MS = 10
+/** A disk Worker that is busy for so long hears of nothing meanwhile. */
+const NO_TIME_MS = 300
 /** All browsers but Firefox have cleared a site by then. */
 const CLEAR_MS = 1000
 
@@ -76,7 +78,7 @@ function createHiding(options: RuntimeOptions) {
     tell(Sight.Hidden)
     while ((await heldLocks()).some((name) => name.startsWith(volumeLock("")))) await sleep(LOOK_MS)
   }
-  return { ready: created.filesystem.ready(), hide }
+  return { ready: created.filesystem.ready(), hide, see: (sight: Sight) => tell(sight) }
 }
 
 interface Beside {
@@ -185,6 +187,37 @@ const inPage = {
     }
     await letGo()
     return failure
+  },
+  /**
+   * The page is hidden while it waits for its volume, and its turn comes before the disk Worker has said that it waits no more. Tells who
+   * has the volume when all of that is over, or why the start has failed.
+   */
+  async hideAtTurn(options: RuntimeOptions, volume: string): Promise<readonly string[]> {
+    const script = `
+      import ${JSON.stringify(new URL("/disk-worker.js", location.href).href)}
+      const { abort } = AbortController.prototype
+      AbortController.prototype.abort = function (...why) {
+        for (const end = performance.now() + ${NO_TIME_MS}; performance.now() < end;);
+        return abort.apply(this, why)
+      }`
+    const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
+    const disk = (): Worker => new Worker(url, { type: "module" })
+    const { ready, hide, see } = createHiding({ ...options, workers: { disk } })
+    const failure = await codeOf(ready)
+    if (failure !== undefined) return [failure]
+    await sh(live(), "echo old >/work/file; sync")
+    await hide()
+    const giveBack = await ownVolume(volume)
+    const lock = volumeLock(volume)
+    see(Sight.Visible)
+    const waits = async (): Promise<boolean> =>
+      (await navigator.locks.query()).pending!.some(({ name }) => name === lock)
+    while (!(await waits())) await sleep(LOOK_MS)
+    see(Sight.Hidden)
+    await sleep(NO_TIME_MS / 2)
+    giveBack()
+    await sleep(2 * NO_TIME_MS)
+    return (await heldLocks()).filter((name) => name === lock)
   },
   /** Another page starts with the same volume and ends again. Tells how it started. */
   async beginBeside(options: RuntimeOptions): Promise<string | undefined> {

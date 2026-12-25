@@ -85,6 +85,9 @@ const beginLongBeforeSign = (
   options: Parameters<LifeOfPage["begin"]>[0],
 ): Promise<string | undefined> =>
   (globalThis as unknown as InPage).life.beginLongBeforeSign(options)
+const hideAtTurn = (
+  given: Readonly<Parameters<LifeOfPage["hideAtTurn"]>>,
+): Promise<readonly string[]> => (globalThis as unknown as InPage).life.hideAtTurn(...given)
 const beginBeside = (options: Parameters<LifeOfPage["begin"]>[0]): Promise<string | undefined> =>
   (globalThis as unknown as InPage).life.beginBeside(options)
 const isLost = (): boolean => (globalThis as unknown as InPage).life.isLost()
@@ -520,6 +523,11 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       onlyIn: Engine.Firefox,
     },
     { name: "a volume without the site's sign", work: startWithoutSign },
+    {
+      name: "a page that is hidden just as its turn for the volume comes keeps nobody out",
+      work: async ({ tab }) =>
+        unlike(await tab.evaluate(hideAtTurn, [SAVED, SAVED.filesystem.name] as const), []),
+    },
     {
       name: "a start after a clear while the page was busy and a program saved",
       work: clearWhileBusy,
