@@ -29,8 +29,10 @@ to load and compile it as soon as the system has started:
 runtime.registerProgram("/usr/bin/tool", { source: () => fetchTool(), prepared: receipt, preload: true });
 ```
 
-`registerProgram` doesn't wait for that, and neither does any command. `onLoad` hears how it goes. If it
-fails, the first run loads the program again.
+`registerProgram` doesn't wait for that, and neither does any command. While the page's first command has
+printed nothing, only the download goes on, for up to two seconds, because storing and compiling a large
+program would slow that command down. Whoever runs the program meanwhile gets it at once. `onLoad` hears how
+it goes. If it fails, the first run loads the program again.
 
 To schedule work during idle time, call `preload` from your own idle callback and handle its promise. Waffle adds no implicit idle scheduler.
 

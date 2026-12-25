@@ -8,6 +8,7 @@ import { Errno, NONE, SOURCE_WORDS } from "../../../core.ts"
 import { CannotBring } from "../../../late/pending.ts"
 import { isSameSource, sourceOf } from "../../../late/source.ts"
 import type { SystemImage } from "../../../late/system-image.ts"
+import { unlessAborted } from "../../own/aborts.ts"
 import { tell } from "../../own/callbacks.ts"
 import { KernelError } from "../../own/kernel-error.ts"
 import type { PageStore } from "../../own/store.ts"
@@ -46,6 +47,8 @@ export class Payload {
   private bytes: Uint8Array | undefined
   private loading: Promise<void> | undefined
   private isLoaded = false
+  /** Settled when somebody has first waited for it. */
+  private readonly wanted = Promise.withResolvers<void>()
   private readonly closing = new AbortController()
   private readonly forget = new Map<Contents, () => void>()
 
@@ -57,18 +60,22 @@ export class Payload {
     this.answerFor(this.unknown)
   }
 
-  /** Loads the program and puts its bytes into one of its files. All who want it share this, and after a failure the next one tries again. */
-  load(): Promise<void> {
+  /**
+   * Loads the program and puts its bytes into one of its files. All who want it share this, and after a failure the next one tries
+   * again. With `mayGoOn` nobody waits for it: the bytes only go into the file after that, or when somebody does wait.
+   */
+  load(mayGoOn?: Promise<void>): Promise<void> {
+    if (!mayGoOn) this.wanted.resolve()
     if (this.closing.signal.aborted) return Promise.reject(uninstalled())
     if (this.loading) return this.loading
-    const loading = this.run()
+    const loading = this.run(mayGoOn)
     this.loading = loading
     loading.catch(() => (this.loading = undefined))
     return loading
   }
   /** The same for somebody who wants to run it under its own name. */
-  async preload(): Promise<void> {
-    await this.load()
+  async preload(mayGoOn?: Promise<void>): Promise<void> {
+    await this.load(mayGoOn)
     const [path] = this.plan.paths
     const { places } = await this.parts
     if (!(await places.isOurs(path))) throw replaced(path)
@@ -83,13 +90,13 @@ export class Payload {
     this.forget.clear()
   }
 
-  private async run(): Promise<void> {
+  private async run(mayGoOn = this.wanted.promise): Promise<void> {
     const { signal } = this.closing
     this.isLoaded = false
     this.tell({ kind: ProgramLoadKind.PREPARING })
     try {
       const bytes = await this.plan.load(signal)
-      signal.throwIfAborted()
+      await unlessAborted(Promise.race([mayGoOn, this.wanted.promise]), signal)
       await this.put(bytes)
       signal.throwIfAborted()
       this.isLoaded = true

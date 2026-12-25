@@ -23,6 +23,7 @@ import {
   wasmOf,
   World,
 } from "./world.ts"
+import type { Behaviour } from "../fake-worker.ts"
 import { MAX_PROGRAMS, NONE, SOURCE_WORDS } from "../../../core.ts"
 import { WAFFLIFY_REVISION } from "../../../../../core/wasi/prepared-receipt.ts"
 
@@ -362,6 +363,55 @@ test("a registered program is loaded and compiled before anybody starts it, if t
   expect(world.started).toEqual([])
   expect(await world.print("/bin/early")).toBe("/bin/early")
   expect(loads).toBe(1)
+})
+test("a program that is loaded ahead only gets its bytes before the first command has said something", async () => {
+  const mayTalk = Promise.withResolvers<void>()
+  const first: Behaviour = async ({ write }) => {
+    await mayTalk.promise
+    await write(1, "$ ")
+    return 0
+  }
+  const kinds: string[] = []
+  const loaded: string[] = []
+  let before: readonly string[] = []
+  const runs: Behaviour = async (program) => {
+    before = kinds.slice()
+    return tell(program)
+  }
+  const world = new World({ "/bin/first": first, "/bin/early": tell, "/bin/runs": runs })
+  const early = (name: string): void => {
+    const source = async (): Promise<Uint8Array> => (loaded.push(name), WASM)
+    const onLoad = ({ kind }: { kind: string }): void => void kinds.push(`${name} ${kind}`)
+    register(world, `/bin/${name}`, { source, preload: true, onLoad })
+  }
+  register(world, "/bin/first", { source: WASM })
+  const command = world.print("/bin/first")
+  early("early")
+  early("runs")
+  await until(() => loaded.length === 2)
+  await settle()
+  expect(kinds).toEqual(["early preparing", "runs preparing"])
+  // Whoever starts one of them doesn't wait for the first command.
+  expect(await world.print("/bin/runs")).toBe("/bin/runs")
+  expect(before).toEqual(["early preparing", "runs preparing", "runs loaded"])
+  await until(() => world.compiled.includes("/bin/early"))
+  mayTalk.resolve()
+  expect(await command).toBe("$ ")
+})
+test("nor does it wait for good for a first command that says nothing", async () => {
+  const world = new World({ "/bin/silent": ({ sleep }) => sleep(), "/bin/early": tell })
+  register(world, "/bin/silent", { source: WASM })
+  const silent = world.runtime.spawn("/bin/silent")
+  register(world, "/bin/early", { source: WASM, preload: true })
+  await until(() => world.compiled.includes("/bin/early"))
+  await silent.kill()
+})
+test("in a page that has started nothing, what is loaded ahead waits for nothing", async () => {
+  const world = new World()
+  register(world, "/bin/early", { source: WASM, preload: true })
+  const isCompiled = until(() => world.compiled.length > 0).then(() => "compiled")
+  // Less than what a silent first command would cost.
+  expect(await Promise.race([isCompiled, Bun.sleep(1000)])).toBe("compiled")
 })
 test("a first start tries a preload again that failed, and nobody waits for one", async () => {
   const world = new World({ "/bin/tool": tell, "/bin/other": tell })

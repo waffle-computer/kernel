@@ -2,6 +2,7 @@
 import type { PackageProgram, ProgramDefinition } from "../../types/programs.ts"
 import { NotBuiltYet } from "../not-built.ts"
 import type { Page } from "../page.ts"
+import { afterFirstCommand } from "./first-command.ts"
 import type { Installer } from "./installer.ts"
 
 /** The file is there as soon as a command looks for it, and gets its contents when it is first run. Its release takes the file away again. */
@@ -24,6 +25,6 @@ export const registering =
     const { placed, release } = installer.register(program, hear)
     page.installed = Promise.all([page.installed, placed])
     // `onLoad` hears of a failure, and the first start tries again.
-    if (preload) placed.then(() => installer.preload(path)).catch(() => {})
+    if (preload) placed.then(() => installer.preload(path, afterFirstCommand(page))).catch(() => {})
     return release
   }
