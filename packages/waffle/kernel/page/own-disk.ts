@@ -1,6 +1,7 @@
 /** The disk Worker that a page has for itself: how it starts, what it says, and how the page ends it once everything is saved. */
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 import { fileState, isAway, isComingBack, letGo } from "../../store/disk/disk-hold.ts"
+import { Flag, NO_ERROR } from "../../store/disk/head-values.ts"
 import { type OwnerLoss, OwnerLossReason } from "../../vfs/runtime-error.ts"
 import { FileState, Head, isSaved } from "../core.ts"
 import { waitOnPage } from "../events/page-waits.ts"
@@ -19,7 +20,6 @@ import { answerOr, type StuckVolume, stuckVolume } from "./stuck-volume.ts"
 
 /** WebKit loses some wake-ups. */
 const LOOK_MS = 50
-const NO_ERROR = 0
 
 export interface DiskHooks {
   readonly source: WorkerSource
@@ -144,8 +144,7 @@ export class OwnDisk {
   }
   private async saveLast(w: Int32Array, limitMs: number): Promise<boolean> {
     const wasClosed = hadLastSave(w)
-    // The file closes also when the disk has refused its last save.
-    const wasSaved = Atomics.load(w, Head.SYNC_ERRNO) === NO_ERROR
+    const wasSaved = wentWell(w)
     await this.whileIn(w, isComingBack, limitMs)
     if (wasClosed && !isOpen(w)) return wasSaved
     letGo(w)
@@ -168,6 +167,9 @@ export class OwnDisk {
     }
   }
 }
+/** The file closes also when the disk has refused its last save. `SYNC_ERRNO` says so only if a sync waited for that save. */
+const wentWell = (w: Int32Array): boolean =>
+  Atomics.load(w, Head.SYNC_ERRNO) === NO_ERROR && Atomics.load(w, Head.COMMITTING) === Flag.DOWN
 /** The disk Worker has done its last save, and nothing was refused or came later. */
 export const isAllSaved = (w: Int32Array): boolean => hadLastSave(w) && isSaved(w)
 const isOpen = (w: Int32Array): boolean =>

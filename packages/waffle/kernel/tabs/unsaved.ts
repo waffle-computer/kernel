@@ -4,6 +4,15 @@ import { Head, isDirty, isSaved, StoreErrno } from "../core.ts"
 
 const hasUnsaved = (w: Int32Array): boolean =>
   isDirty(w) || Atomics.load(w, Head.COMMITTING) !== Flag.DOWN
+/**
+ * Why the disk did not take the last changes, or 0. `SYNC_ERRNO` says it only if a sync waited for that save. `FULL` always does,
+ * but it is also there when a full disk has taken everything.
+ */
+function refusalOf(w: Int32Array): number {
+  const errno = Atomics.load(w, Head.SYNC_ERRNO)
+  if (errno !== NO_ERROR || Atomics.load(w, Head.COMMITTING) === Flag.DOWN) return errno
+  return Atomics.load(w, Head.FULL)
+}
 /** The store has failed. What is in memory can still be read, but nothing will be saved any more. */
 export const isOver = (w: Int32Array): boolean => Atomics.load(w, Head.FAILED) !== Flag.DOWN
 
@@ -95,7 +104,7 @@ export class Losses {
     }
     // A mount that is over has put an error of its own there.
     const isMounted = Atomics.load(w, Head.DISK_GONE) === Flag.DOWN
-    this.hear(isMounted ? Atomics.load(w, Head.SYNC_ERRNO) : (this.refusal ?? NO_ERROR))
+    this.hear(isMounted ? refusalOf(w) : (this.refusal ?? NO_ERROR))
     return !this.hasLost && this.now(w) === ""
   }
   /** The tab is closed, and its programs have ended. The same answer. From here on the note belongs to the next tab of this page. */

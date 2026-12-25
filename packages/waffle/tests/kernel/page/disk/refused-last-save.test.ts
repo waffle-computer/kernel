@@ -1,0 +1,94 @@
+/** A page or a tab ends after it gave its file up, and the disk did not take the last save. No sync has waited for that one. */
+import { expect, test } from "bun:test"
+import { fileState, letGo } from "../../../../store/disk/disk-hold.ts"
+import { Losses } from "../../../../kernel/tabs/unsaved.ts"
+import { LoopFile, liveDay, put, SIZES, synced, valueOf } from "../../../store/disk-day.ts"
+import { mounted } from "../../../store/mounted.ts"
+import { FileState } from "../../core.ts"
+import { mountedDisk } from "./quiet-worker.ts"
+
+const VALUE = 2
+/** In the disk Worker's own time, which costs nothing. */
+const MOST_MS = 10_000
+
+class RefusingFile extends LoopFile {
+  refuses: (() => Error) | undefined
+  override write(from: Uint8Array, options: { at: number }): number {
+    if (this.refuses) throw this.refuses()
+    return super.write(from, options)
+  }
+  override truncate(size: number): void {
+    if (this.refuses) throw this.refuses()
+    super.truncate(size)
+  }
+}
+interface LastSave {
+  readonly hasSavedBefore: boolean
+  readonly refuses?: () => Error
+}
+/** The words that the page shares with its disk Worker once the file is closed, and whether a new page finds the last file. */
+async function lastSave({ hasSavedBefore, refuses }: LastSave) {
+  const file = new RefusingFile()
+  let words: Int32Array | undefined
+  await liveDay(file, function* (day) {
+    const { store, w } = day
+    if (hasSavedBefore) {
+      put(store, "/before", 1)
+      expect(yield* synced(day)).toBe(0)
+    }
+    put(store, "/last", VALUE)
+    file.refuses = refuses
+    letGo(w)
+    for (let ms = 0; ms < MOST_MS && fileState(w) !== FileState.CLOSED; ms++) yield 1
+    // When the day is over, the disk Worker puts an error of its own there.
+    words = new Int32Array(new SharedArrayBuffer(w.byteLength))
+    words.set(w)
+  })
+  expect(fileState(words!)).toBe(FileState.CLOSED)
+  return { words: words!, isThere: valueOf(mounted(file, SIZES).store, "/last") === VALUE }
+}
+function noted() {
+  const notes = new Map<string, string>()
+  const losses = new Losses(
+    {
+      getItem: (key) => notes.get(key) ?? null,
+      setItem: (key, value) => void notes.set(key, value),
+      removeItem: (key) => void notes.delete(key),
+    },
+    "work",
+  )
+  return { losses, note: () => Array.from(notes.values()).join("") }
+}
+
+const full = (): Error => new DOMException("no more room", "QuotaExceededError")
+const broken = (): Error => new Error("the device failed")
+const ENDS = [
+  { how: "is full", refuses: full, note: "because the disk was full" },
+  { how: "fails", refuses: broken, note: "because the disk did not take them" },
+] as const
+
+for (const hasSavedBefore of [false, true]) {
+  const when = hasSavedBefore ? "a later save" : "the first save"
+  test.each(ENDS)(
+    `a disk that $how during ${when} has not saved everything, and the page and the tab say so`,
+    async ({ refuses, note }) => {
+      const { words, isThere } = await lastSave({ hasSavedBefore, refuses })
+      expect(isThere).toBe(false)
+      expect(await (await mountedDisk()).close(words, 1)).toBe(false)
+      const tab = noted()
+      tab.losses.begin(words)
+      expect(tab.losses.left()).toBe(false)
+      expect(tab.note()).toContain(note)
+      expect(tab.losses.endCleared()).toContain(note)
+    },
+  )
+  test(`everything is saved when the disk takes ${when} as the last one`, async () => {
+    const { words, isThere } = await lastSave({ hasSavedBefore })
+    expect(isThere).toBe(true)
+    expect(await (await mountedDisk()).close(words, 1)).toBe(true)
+    const tab = noted()
+    tab.losses.begin(words)
+    expect(tab.losses.left()).toBe(true)
+    expect(tab.note()).toBe("")
+  })
+}
