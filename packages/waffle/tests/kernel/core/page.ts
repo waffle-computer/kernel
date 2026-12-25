@@ -16,6 +16,7 @@ import {
   PageCore,
 } from "../../../kernel/core/page.ts"
 import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
+import { SocketsInRust } from "../../../kernel/core/sockets-in-rust.ts"
 import { FOLLOW } from "../../../kernel/core-ts/combined/core/five.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
 import { COLD_MAP } from "../../../kernel/core-ts/files/src/shared/layout.ts"
@@ -54,11 +55,12 @@ import {
   stopClock,
   tablesOf,
   USERS,
-  type User,
   type World,
 } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { type Case, runCases } from "./findings.ts"
+import { PAGE_SOCKET_CASES, PAGE_SOCKET_STOPS } from "./page-sockets.ts"
+import { coreOf, fail, pageBeside, pageProcess } from "./page-world.ts"
 import { chooseCore } from "./version.ts"
 
 /** More calls of a program that the page can make. */
@@ -97,27 +99,18 @@ const MODE = 0o644
 /** Where the list of a `read` or `write` is, behind the count or descriptor that a call answers. */
 const LIST = 16
 
-const fail = (error: unknown): never => {
-  throw error
-}
-/** With the instance that this world has already, which can be stopped at every step. */
-const coreOf = ({ kernel }: World): PageCore => {
-  const core = kernel.core as RustCore
-  return new PageCore(kernel, core.modules, fail, () => core)
-}
-
 /** The page of a world, with one process. */
 class Page {
   readonly core: PageCore
   readonly files: FilesInRust
+  readonly sockets: SocketsInRust
   constructor(
     readonly world: World,
     readonly slot: number,
   ) {
-    const { kernel, files } = world
-    kernel.mutex.mayPark = files.lock.mayPark = false
     this.core = coreOf(world)
     this.files = new FilesInRust(this.core, slot)
+    this.sockets = new SocketsInRust(this.core, slot)
   }
   /** What a call has put out, or an errno below zero. `undefined` when it is for TypeScript. */
   private ask(call: (calls: Calls) => number): number | undefined {
@@ -201,17 +194,9 @@ class Page {
     return this.core.bytes.slice(data, data + bytes)
   }
 }
-/** A process of the page, as the page makes one for each user that it acts for. */
-function pageProcess({ kernel }: World, { uid, gid }: User = USERS[0]!): number {
-  const slot = kernel.createHost(PAGE_OWNER)
-  if (slot < 0) throw new Error(`no row: ${slot}`)
-  kernel.setProc(slot, P.Uid, uid)
-  kernel.setProc(slot, P.Gid, gid)
-  return slot
-}
 /** The page's objects on the tables of `world`. `step` runs at every step of what they do. */
 const pageOf = (world: World, slot: number, step?: () => void): Page =>
-  new Page(newWorker(world.kernel.memory, world.at, PAGE_OWNER, world.tasks, step), slot)
+  new Page(pageBeside(world, step), slot)
 
 const NAMED_PIPE = "/open/fifo"
 const LONGEST = `/${"d/".repeat(2047)}`
@@ -285,12 +270,20 @@ const onPage =
     act(new Page(h.world, slot))
 /** What `prepare` does goes over another set of the page's objects, which is not stopped. */
 const before =
-  (act: (page: Page) => unknown) =>
+  (act: (page: Page, h: Hand) => unknown) =>
   (h: Hand): void => {
     makeSlot(h)
-    act(pageOf(h.world, slot))
+    act(pageOf(h.world, slot), h)
   }
+const ofSockets = Object.entries(PAGE_SOCKET_STOPS).map(([name, { prepare, call }]) => {
+  const stop: Stop = {
+    prepare: before(({ sockets }, h) => prepare(sockets, h)),
+    call: (h) => call(new Page(h.world, slot).sockets, h),
+  }
+  return [name, stop] as const
+})
 const stops: Readonly<Record<string, Stop>> = {
+  ...Object.fromEntries(ofSockets),
   stat: {
     prepare: makeSlot,
     call: onPage((page) => page.files.stat("/homel/file", true, newStat())),
@@ -423,6 +416,7 @@ async function emptyWhileSomebodySwaps(
 }
 
 const cases: Readonly<Record<string, Case>> = {
+  ...PAGE_SOCKET_CASES,
   "stat says the same as TypeScript"(f) {
     const { world } = new Hand(false)
     world.files.actFor(0, 0)
