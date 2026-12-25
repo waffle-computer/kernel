@@ -163,6 +163,9 @@ service worker that keeps the files for offline use has to. If a file is missing
 once more, past the browser's cache. If that answer is wrong too, `fork` fails, the console says why, and the next `fork`
 asks again.
 
+In Node and Bun a program can't find these files yet, and its `fork` fails with `EIO`. For a program that runs there, give
+`packing` the option `insideBytes`, the size in bytes up to which all copies are inside `app.wasm`.
+
 For a new list, stage the program with `WAFFLE_NAMED_PROGRAMS_DIR` set. Then run this in `packages/waffle`, which starts
 ordinary commands in a shell or in `git` and prints the names as JSON:
 

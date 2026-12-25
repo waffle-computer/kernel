@@ -5,7 +5,7 @@ import { modulesForPages } from "../core/files.ts"
 import type { Job } from "./command.ts"
 import { buildForLinux, type Guest } from "./guests.ts"
 import { Engine, isBrowser, Kernel } from "./names.ts"
-import { newLibrary } from "./places.ts"
+import { newLibrary, PACKAGE } from "./places.ts"
 import { planned } from "./plan.ts"
 import { buildPrograms, eachOnce, type GuestsOfSuites } from "./programs.ts"
 import { buildSite } from "./sites.ts"
@@ -16,6 +16,9 @@ export async function prepare(
   wanted: readonly string[],
   folder: string,
 ): Promise<void> {
+  // The ones that are there may be from another commit. The C programs are built with a tool among them, so not beside this.
+  if (jobs.some(({ suite }) => SUITES[suite]!.usesPackage))
+    await Bun.$`bun prepare.ts`.cwd(PACKAGE).quiet()
   const inBrowsers = jobs.filter(({ engine }) => isBrowser(engine))
   const sites = new Set(
     inBrowsers.flatMap(({ suite, kernel }) => SUITES[suite]!.site?.(kernel) ?? []),
@@ -40,7 +43,11 @@ export async function prepare(
     ),
   ])
 }
-async function guestsOf(jobs: readonly Job[], wanted: readonly string[]): Promise<GuestsOfSuites> {
+/** The C programs of all suites in a run. */
+export async function guestsOf(
+  jobs: readonly Job[],
+  wanted: readonly string[],
+): Promise<GuestsOfSuites> {
   const guests = new Map<string, readonly Guest[]>()
   for (const suite of new Set(jobs.map((job) => job.suite)))
     guests.set(suite, (await SUITES[suite]!.guests?.(wanted)) ?? [])
