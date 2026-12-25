@@ -530,14 +530,19 @@ impl Work<'_> {
         let edit = self.edit;
         edit.open(file);
         self.put_text(file, row.source(), order.text)?;
-        let is_empty = empty(edit, file, self.ms, None) == 0;
+        let left = empty(edit, file, self.ms, None);
         // That takes it for a change by somebody else.
         let bits = row.mode().get().bits() | mode_flag::OF_IMAGE as u32;
         edit.set(row.mode(), Mode::new(FileType::File, bits));
-        if is_empty {
+        if left == 0 {
             edit.set(row.size(), order.size());
+            return Ok(true);
         }
-        Ok(is_empty)
+        // What is left may be just as long as the new program, which would look whole then.
+        if row.size().get() == order.size() {
+            edit.set(row.size(), order.size() + 1.0);
+        }
+        Ok(false)
     }
     /// Gives a link another text.
     #[inline(always)]

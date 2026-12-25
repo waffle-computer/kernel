@@ -10,6 +10,7 @@ import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { type Made, makePart } from "../../../kernel/core/making-in-rust.ts"
 import { Making, ORDER, type Order, partsOf } from "../../../kernel/core/making.ts"
+import { InodeField, PAGE, STEP_PAGES } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { SIZE_MOST } from "../../../kernel/core-ts/files/src/shared/shared-store.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
@@ -20,6 +21,7 @@ import { DEVICE_LINKS, installNow, SystemImage } from "../../../kernel/late/syst
 import { OPEN_DIRS, TEMPORARY } from "../../../kernel/late/start-names.ts"
 import {
   Device,
+  isDirty,
   MAX_TERMINALS,
   newStat,
   PAGE_OWNER,
@@ -37,6 +39,7 @@ import {
   copyOf,
   differences,
   LONG,
+  makeWorld,
   restore,
   stopClock,
   type Tables,
@@ -561,10 +564,70 @@ function cold(): void {
     wrong.push(...broken(world).map((text) => `${what}: ${text}`))
     if (waits < LEAST_WAITS) wrong.push(`${what}: it waited only ${waits} times`)
   }
+  const start = startOf(image(100, 7000))
+  // The other orders have changed some of it.
+  for (const order of start) make(order)
+  for (const order of start) {
+    make(order)
+    if (isDirty(world.files.w)) wrong.push(`${told(order)}, again: the disk has something to save`)
+  }
   near.end()
 }
 interface AsksDisk {
   ask_disk(caller: number, asked: number): bigint
+}
+
+const LARGE_PAGES = STEP_PAGES + 44
+/** A program whose bytes are here has more pages than one step takes away. The new one may be as long as what that leaves. */
+function largeProgram(size: number): void {
+  const what = `${LARGE_PAGES} pages, and then ${size} bytes`
+  const world = makeWorld(true, 2 * LARGE_PAGES)
+  const { files } = world
+  const program = (first: number, bytes: number): Order => ({
+    kind: Making.LATER,
+    path: "/bin/large",
+    mode: 0o755,
+    size: bytes,
+    source: sourceOf(first),
+    isOfImage: true,
+  })
+  const bytes = new Uint8Array(LARGE_PAGES * PAGE).fill(7)
+  makeAll(coreOf(world), [program(1, bytes.length)])
+  const filled = files.fillContents(rowOf(world, "/bin/large"), sourceOf(1), bytes)
+  if (filled !== 0) wrong.push(`${what}: ${filled} for its bytes`)
+  const live = tablesOf(world)
+  const [old, before] = [timesIn(world), copyOf(live)]
+  clock.now += LATER
+  makeInTypeScript(new InTypeScript(files, new Volumes(files)), [program(2, size)])
+  const wanted = treeOf(world, old)
+  restore(live, before)
+  const { answer } = makeAll(coreOf(world), [program(2, size)])
+  if (answer !== 0) wrong.push(`${what}: ${answer}`)
+  const other = unlike(wanted, treeOf(world, old)).concat(broken(world))
+  wrong.push(...other.slice(0, 8).map((text) => `${what}: ${text}`))
+}
+function rowOf({ files }: World, path: string): number {
+  const found = newStat()
+  files.actFor(0, 0)
+  if (files.stat(ROOT_INO, path, false, found) !== 0) throw new Error(`${path} isn't there`)
+  return found.row
+}
+
+/** A link that says nothing misses no name. The one that the order before it has missed is none of this order. */
+function brokenLink(): void {
+  const { world } = new Hand(false)
+  const { files } = world
+  files.actFor(0, 0)
+  files.symlink("/etc", ROOT_INO, "/broken")
+  // Its size is no number then.
+  files.w[files.at.inode + rowOf(world, "/broken") * InodeField.WORDS + InodeField.SIZE + 1] = -1
+  const { answer, at } = makeAll(coreOf(world), [
+    { kind: Making.DIRECTORY, path: "/none/x" },
+    { kind: Making.DIRECTORY, path: "/broken/x", isNeeded: true },
+  ])
+  const names = String(files.namesIn("/none"))
+  if (answer !== -StoreErrno.NOENT || at !== 1 || names !== ".,..,x")
+    wrong.push(`behind a broken link: ${answer} at ${at}, and /none has ${names}`)
 }
 
 /** Only a page that is wrong makes such a list. The core reads nothing outside of it, and all before the wrong order is done. */
@@ -611,6 +674,8 @@ const begun = performance.now()
 for (const durable of [false, true]) starts(durable)
 cold()
 brokenLists()
+brokenLink()
+for (const size of [9, (LARGE_PAGES - STEP_PAGES) * PAGE]) largeProgram(size)
 for (let seed = 1; seed <= SEEDS && wrong.length < MOST_WRONG; seed++) {
   clock.now += seed
   const before = wrong.length
