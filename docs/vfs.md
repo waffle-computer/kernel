@@ -50,9 +50,13 @@ Without the option `mounts`, a runtime starts with these file systems beside its
 | `/dev`     | `devfs`  | Devices                                       |
 | `/dev/shm` | `tmpfs`  | Mode `01777`                                  |
 
-A `tmpfs` is only in memory, also when the root is saved. A volume from an older version can have a
-`/tmp` of its own: the mount hides it and doesn't delete it. If a saved file has the name of one of
-these directories, the runtime starts without that mount, and `onError` hears of it.
+A `tmpfs` is only in memory, also when the root is saved. `filesystem.move()` from there to a saved
+directory fails with `EXDEV`, as between any two mounts. If a saved file has the name of one of these
+directories, the runtime starts without that mount, and `onError` hears of it.
+
+A volume from an older version can have saved files in `/tmp` and `/run`. From the first start with this
+version on, the mounts hide them. They aren't deleted, and they still take room on the disk. To reach
+them, unmount the directory, or start with a `mounts` list that leaves it out.
 
 With `mounts`, a runtime has exactly what the list says, and the start fails when one of them can't be mounted. The first
 entry is `/`. Its type is `"tmpfs"` with `storage: "memory"`, and `"diskfs"` with `storage: "opfs"`.
@@ -95,6 +99,10 @@ await mounts.unmount(cache.id)
   have. Both count in pages of 4 KiB. A write past them fails with `ENOSPC`. Without a budget it is 512 MiB beside a saved
   root. Without a saved root it is 8 MiB for now, whatever a larger budget says. A budget below 8 MiB counts for each mount
   by itself.
+- **How many files.** Beside a saved root, all mounts in memory together may have 2,048 files, folders and links, and 4,096
+  names. A name of more than 28 bytes counts as two to six, and what a symbolic link says counts too, one for each 56 bytes
+  begun. Past either limit a program gets `ENOSPC`, and the saved files keep their room. Deleting files makes room again.
+  `statfs` tells how many still fit.
 - **Other types.** `procfs` can only be at `/proc` and `devfs` only at `/dev`. A second `diskfs`, `zoneinfofs` and `host`
   fail with `ENOTSUP`.
 
