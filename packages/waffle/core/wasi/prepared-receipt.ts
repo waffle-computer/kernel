@@ -26,6 +26,9 @@ export interface PreparedReceipt {
   /** Where each output function came from: the source's definitions and their rewind copies,
    * sorted by output index. */
   readonly functions: readonly FunctionRun[]
+  /** Where the files are that the build has made for the program's `fork`, first the usual one. Absolute addresses, which
+   * the generated module makes when it runs. Without them the page makes such copies itself, which takes longer. */
+  readonly copies?: readonly string[]
 }
 
 const SHA256_HEX = /^[a-f0-9]{64}$/
@@ -81,12 +84,23 @@ function functionRuns(value: unknown): readonly FunctionRun[] {
   )
 }
 
+/** Checks the addresses that come with a receipt. */
+export function readCopies(value: unknown): readonly string[] {
+  if (!Array.isArray(value) || !value.every(isAddress))
+    refuse("copies must be an array of absolute addresses")
+  return Object.freeze(Array.from(value as readonly string[]))
+}
+function isAddress(value: unknown): boolean {
+  return typeof value === "string" && URL.canParse(value)
+}
+
 /** Checks a receipt's shape. A receipt from another tool revision is refused, naming the
  * rebuild: processed bytes cannot be processed again. */
 export function readPreparedReceipt(value: unknown): PreparedReceipt {
   if (!isRecord(value)) return refuse("it must be an object")
-  exactKeys(value, RECEIPT_KEYS, "the receipt")
-  const { revision, source, output, profile: named, fork, functions } = value
+  const { copies, ...described } = value
+  exactKeys(described, RECEIPT_KEYS, "the receipt")
+  const { revision, source, output, profile: named, fork, functions } = described
   if (revision !== WAFFLIFY_REVISION) {
     throw new TypeError(
       `Prepared program is from wafflify revision ${String(revision)}; this runtime loads ` +
@@ -102,5 +116,6 @@ export function readPreparedReceipt(value: unknown): PreparedReceipt {
     profile: profile(named),
     fork,
     functions: functionRuns(functions),
+    ...(copies === undefined ? undefined : { copies: readCopies(copies) }),
   })
 }

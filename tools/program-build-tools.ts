@@ -909,11 +909,12 @@ export interface StageProgramOptions {
 
 /** The files `stageProgram` publishes for `<base>.wasm` under these options, the program
  * included. The tests of the preparation and the packing check the list against what staging
- * writes. A packed program can have files of copies, as many as its operation's `packed.copies`. */
+ * writes. `copies` is the number of files that a packed program has for `fork`, as many as its operation's
+ * `packed.copies`. Any other program has none. */
 export function stagedProgramFiles(
   base: string,
-  options: Pick<StageProgramOptions, "emitSymbols" | "emitReferences" | "prepare"> = {},
-  copies = 0,
+  options: Pick<StageProgramOptions, "emitSymbols" | "emitReferences" | "prepare">,
+  copies: number,
 ): readonly string[] {
   const symbols = options.emitSymbols ? [`${base}-symbols.json`] : []
   if (options.emitSymbols && options.emitReferences !== false) symbols.push(`${base}-symbols.ts`)

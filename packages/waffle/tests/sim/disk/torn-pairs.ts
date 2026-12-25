@@ -1,7 +1,14 @@
 import { parseArgs } from "node:util"
-import { APART } from "../../../store/disk/root.ts"
+import { APART } from "../../../store/disk/flushes.ts"
 import { prepareSubject } from "../engine.ts"
-import { refusedAndTorn, tornTwice, type RefusedAndTorn, type TornVisit } from "./cases.ts"
+import {
+  FIRST_COMMIT,
+  MARK,
+  refusedAndTorn,
+  tornTwice,
+  type RefusedAndTorn,
+  type TornVisit,
+} from "./cases.ts"
 import { chosenDefects } from "./defects.ts"
 import { FaultKind } from "./device.ts"
 import type { DiskInput } from "./scenario.ts"
@@ -31,7 +38,10 @@ const FOREVER = 1_000
 const FIRST_SAVES = [1, APART + 1] as const
 const KINDS = [FaultKind.TORN, FaultKind.TORN_ENDED] as const
 
-/** Each save can write a root record, and closing the volume one more. */
+const range = (count: number): number[] => Array.from({ length: count }, (_, i) => i)
+/** While an owner waits, the mark and one record before and after it. Then each save can write one, and closing the volume one more. */
+const rootsOf = (saves: number): number[] =>
+  [0, 1, MARK, MARK + 1].concat(range(saves + 1).map((i) => FIRST_COMMIT + i))
 function visits(
   savesMost: number,
   times: readonly number[],
@@ -40,7 +50,7 @@ function visits(
   const counts = Array.from({ length: savesMost }, (_, i) => i + 1)
   return [0, 1].flatMap((tab) =>
     counts
-      .flatMap((saves) => Array.from({ length: saves + 1 }, (_, root) => ({ tab, saves, root })))
+      .flatMap((saves) => rootsOf(saves).map((root) => ({ tab, saves, root })))
       .flatMap((visit) => LENGTHS.map((bytes) => ({ ...visit, tab, bytes })))
       .flatMap((visit) => times.map((times) => ({ ...visit, times })))
       .flatMap((visit) => kinds.map((kind) => ({ ...visit, kind }))),
@@ -50,11 +60,10 @@ const second = visits(2, [1, FOREVER], [FaultKind.TORN])
 const pairs = FIRST_SAVES.flatMap((saves) =>
   visits(3, [1, 2], KINDS).flatMap((one) => second.map((two) => [saves, [one, two]] as const)),
 )
-const range = (count: number): number[] => Array.from({ length: count }, (_, i) => i)
 const refusals: readonly RefusedAndTorn[] = [1, 2, 3, 5]
-  .flatMap((saves) => range(4 * (saves + 2)).map((nth) => ({ saves, nth })))
+  .flatMap((saves) => range(4 * (saves + 2) + FIRST_COMMIT).map((nth) => ({ saves, nth })))
   .flatMap((one) => [1, 4].map((times) => ({ ...one, times })))
-  .flatMap((one) => range(one.saves + 3).map((root) => ({ ...one, root })))
+  .flatMap((one) => range(one.saves + 3 + FIRST_COMMIT).map((root) => ({ ...one, root })))
   .flatMap((one) => range(3).map((again) => ({ ...one, again })))
   .flatMap((one) => [false, true].map((hasTrees) => ({ ...one, hasTrees })))
 function chosen(): readonly (() => DiskInput)[] {
