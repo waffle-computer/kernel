@@ -5,6 +5,8 @@ import { R } from "../../../store/disk/root.ts"
 import { Deed, type Order } from "./trouble.ts"
 
 const SUM_SEED = 1
+/** What browsers call the error of a file that somebody has open. The second one is WebKit's. */
+const HELD: readonly string[] = ["NoModificationAllowedError", "InvalidStateError"]
 /** Only for a file that nobody closes. */
 const HELD_MOST_MS = 10_000
 const LOOK_MS = 20
@@ -35,7 +37,7 @@ async function open(volume: string): Promise<FileSystemSyncAccessHandle> {
 }
 /** A Worker that has just ended can hold its file for a moment longer. A runtime waits for that too. */
 const isHeld = (error: unknown): boolean =>
-  error instanceof DOMException && error.name === "NoModificationAllowedError"
+  error instanceof DOMException && HELD.includes(error.name)
 async function using<T>(
   volume: string,
   work: (file: FileSystemSyncAccessHandle) => T | Promise<T>,
