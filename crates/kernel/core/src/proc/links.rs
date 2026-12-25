@@ -1,7 +1,7 @@
 //! What the links of `/proc` say, and the path of any file there.
 use super::names::{above, may_look, node_of, open_as};
 use super::{About, Subject, shapes};
-use crate::calls::{Caller, begin, is_stored};
+use crate::calls::{Caller, begin};
 use crate::commands::copy_path;
 use crate::path::walk_all;
 use crate::whole_path::{Called, TextBytes, say_entry, say_path as say_stored};
@@ -111,11 +111,10 @@ fn say_link(
         About::Entry(_) => Err(Errno::EINVAL.into()),
         About::Open(fd) => {
             let file = open_as(home, fd).ok_or(Errno::ENOENT)?;
-            if !is_stored(file.row().kind().get()) {
-                return Ok(say_nameless(text, file)?);
+            match node_of(file) {
+                Some(node) => say_file(quiet, text, node, called),
+                None => Ok(say_nameless(text, file)?),
             }
-            let node = node_of(file).ok_or(Errno::ENOENT)?;
-            say_file(quiet, text, node, called)
         }
     }
 }
@@ -168,7 +167,7 @@ fn say_exe(
 }
 /// What stands for a file without a name. Pipes and sockets say the number that `fstat` tells.
 #[inline(never)]
-fn say_nameless(text: Text, file: FileId) -> Result<(), Refusal> {
+fn say_nameless(text: Text, file: FileId) -> Result<(), Errno> {
     let row = file.row();
     match row.kind().get() {
         Some(FileKind::PipeRead | FileKind::PipeWrite) => {
@@ -192,18 +191,17 @@ fn say_nameless(text: Text, file: FileId) -> Result<(), Refusal> {
             text.number(row.terminal().get().index() as u64);
         }
         Some(FileKind::Master) => say!(text, "/dev/ptmx"),
-        // A named one has a path, and TypeScript knows it.
-        Some(FileKind::Fifo) => return Err(Refusal::NotHere),
-        // It has just been closed, or it is one of the store.
+        // It has just been closed, or it has a name.
         Some(
             FileKind::Free
             | FileKind::Regular
             | FileKind::Directory
             | FileKind::Device
             | FileKind::Image
-            | FileKind::Computed,
+            | FileKind::Computed
+            | FileKind::Fifo,
         )
-        | None => return Err(Errno::ENOENT.into()),
+        | None => return Err(Errno::ENOENT),
     }
     Ok(())
 }

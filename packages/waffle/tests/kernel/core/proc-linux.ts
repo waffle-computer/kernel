@@ -29,7 +29,17 @@ import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
 import { asText } from "./proc-scene.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
-import { chdir, fchdir, fstat, identityOf, mkdir, Rights, unlink } from "./programs.ts"
+import {
+  chdir,
+  fchdir,
+  fstat,
+  identityOf,
+  mkdir,
+  mkfifo,
+  Rights,
+  stat,
+  unlink,
+} from "./programs.ts"
 import { childOf, thread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
@@ -347,6 +357,27 @@ const cases: Readonly<Record<string, Case>> = {
     }
     f.equal("both ends", says[0], says[1])
     f.isWhole(look.h)
+  },
+  "the link of an open FIFO says its name, and leads to the same FIFO"(f) {
+    const look = new Look(f)
+    const { h, program } = look
+    const path = "/open/fifo"
+    f.equal("mkfifo", mkfifo(h, path), 0)
+    f.equal("open", program.open(path, Rights.BOTH), 0)
+    const fd = program.opened!
+    const link = `/proc/self/fd/${fd}`
+    f.equal("what it says", program.readlink(link), path)
+    fstat(h, fd)
+    const opened = identityOf(h)
+    f.equal("stat", stat(h, link), 0)
+    f.equal("what it leads to", identityOf(h), opened)
+    f.equal("open it again", program.open(link, Rights.BOTH), 0)
+    const again = program.opened!
+    f.equal("write to the one", look.write(fd, "round"), 0)
+    f.equal("read from the other", look.read(again), "round")
+    f.equal("unlink", unlink(h, path), 0)
+    f.equal("what it says then", program.readlink(link), "/ (deleted)")
+    f.isWhole(h)
   },
   "truncate needs a file, and first a size that a file can have"(f) {
     const look = new Look(f)

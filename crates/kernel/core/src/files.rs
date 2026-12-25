@@ -41,7 +41,7 @@ pub struct Wanted {
     pub mode: u32,
     /// The thread keeps the file for a call of several steps, and the program gets no descriptor.
     pub is_for_call: bool,
-    /// `finish_open` never comes, so nothing changes when it would have to.
+    /// No second step comes, neither `finish_open` nor the rest of a cut. So nothing changes where one would have to.
     pub is_whole: bool,
 }
 impl Wanted {
@@ -176,15 +176,15 @@ impl Opening {
             Target::There(Node::Stored(inode)) => {
                 may_open(question.who, inode.row(), wanted)?;
                 let is_half = wanted.meets(inode.row());
+                let has_steps =
+                    is_half || wanted.has(flag::TRUNC) && is_long(inode.row().size().get());
                 // Only a program's own `open` comes back with `finish_open`.
-                if is_half && (wanted.is_whole || wanted.is_for_call) {
+                if has_steps && wanted.is_whole || is_half && wanted.is_for_call {
                     return Err(Refusal::NotHere);
                 }
                 if is_half {
                     fd = None;
                 }
-                let has_steps =
-                    is_half || wanted.has(flag::TRUNC) && is_long(inode.row().size().get());
                 // An exception has ended an earlier call of the thread, and its file is still kept.
                 if (has_steps || wanted.is_for_call) && !me.thread.uses().is(None) {
                     return Err(Refusal::NotHere);

@@ -52,7 +52,7 @@ export const Step = {
 export const OpenHow = {
   ACCESS: 3,
   FOLLOW: 4,
-  /** `finish_open` never comes, so nothing changes when it would have to. */
+  /** No second step comes, neither `finish_open` nor the rest of a cut. So nothing changes where one would have to. */
   WHOLE: 8,
   /** The thread keeps the file for the time of a call, and the program gets no descriptor. */
   FOR_CALL: 16,

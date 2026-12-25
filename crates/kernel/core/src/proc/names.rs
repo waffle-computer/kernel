@@ -1,5 +1,6 @@
 //! Names in `/proc`: what a directory has, what is above it, and where a link leads. `path.rs` asks this where a path comes here.
 use super::{About, Subject, has_ended, shapes};
+use crate::calls::Behind;
 use crate::commands::{copy_path, steady};
 use abi::layout::{Errno, FileType, ProcEntry, may, open_flag};
 use ground::Cut;
@@ -258,10 +259,13 @@ pub fn may_look(uid: Uid, home: Slot) -> bool {
 #[inline(always)]
 pub fn node_of(file: FileId) -> Option<Node> {
     let row = file.row();
-    if !crate::calls::is_stored(row.kind().get()) {
-        return None;
-    }
-    row.handle().get()?.row().node().get()
+    let handle = match Behind::of(row.kind().get()) {
+        Behind::Store => row.handle(),
+        // Its bytes are in a pipe, and it has a name all the same.
+        Behind::Fifo => row.name(),
+        Behind::Pipe(_) | Behind::Terminal | Behind::Elsewhere => return None,
+    };
+    handle.get()?.row().node().get()
 }
 /// Puts the path of the program that a process runs at the start of `to`. How long it is, or 0 when that runs none.
 #[inline(always)]
