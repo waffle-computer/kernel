@@ -181,12 +181,13 @@ function apiOf(
     },
   }
 }
-async function save(started: Started | undefined, { volume = "" }: LifePlan): Promise<void> {
+async function save(started: Started | undefined, { volume }: LifePlan): Promise<void> {
   if (!started) return
   const { process, notices, stop } = started
   await process.stop()
   notices.stop()
   if (await stop()) return
-  const what = `The runtime ended before all files of the workspace "${decodeURIComponent(volume)}" were saved`
+  const where = volume === undefined ? "" : ` of the workspace "${decodeURIComponent(volume)}"`
+  const what = `The runtime ended before all files${where} were saved`
   throw new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, what)
 }

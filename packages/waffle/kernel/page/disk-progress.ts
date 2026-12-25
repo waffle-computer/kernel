@@ -15,7 +15,7 @@ export function progressTeller(w: Int32Array, tell: () => void): () => void {
     tell()
   }
 }
-/** The same file, and `onMoved` after each call that the device has finished. */
+/** The same file, and `onMoved` after each call that the device has finished. One that refuses has not hung either. */
 export class ToldFile implements OpenFile {
   /** Why the device could not read something. The store takes that for damage, and then the next start may still find it whole. */
   unread: { readonly error: unknown } | undefined
@@ -27,9 +27,7 @@ export class ToldFile implements OpenFile {
     return this.file.isLost
   }
   read(into: Uint8Array, options: { at: number }): number {
-    const count = this.readNow(into, options)
-    this.onMoved()
-    return count
+    return this.finished(() => this.readNow(into, options))
   }
   private readNow(into: Uint8Array, options: { at: number }): number {
     try {
@@ -40,17 +38,20 @@ export class ToldFile implements OpenFile {
     }
   }
   write(from: Uint8Array, options: { at: number }): number {
-    const count = this.file.write(from, options)
-    this.onMoved()
-    return count
+    return this.finished(() => this.file.write(from, options))
   }
   flush(): void {
-    this.file.flush()
-    this.onMoved()
+    this.finished(() => this.file.flush())
   }
   truncate(size: number): void {
-    this.file.truncate(size)
-    this.onMoved()
+    this.finished(() => this.file.truncate(size))
+  }
+  private finished<T>(call: () => T): T {
+    try {
+      return call()
+    } finally {
+      this.onMoved()
+    }
   }
   getSize(): number {
     return this.file.getSize()

@@ -1,12 +1,21 @@
-/** The end of a page whose disk refuses the last save, but not for good. */
-import { afterEach, expect, onTestFinished, spyOn, test } from "bun:test"
-import { Flag } from "../../../../store/disk/head-values.ts"
-import { setFileState } from "../../../../store/disk/disk-hold.ts"
+/** The end of a page whose disk refuses the last save. The disk Worker's loop is the real one. */
+import { afterEach, expect, test } from "bun:test"
+import { Park } from "../../../../kernel/page/api/life/options.ts"
+import { type PageView, Parking, Sight } from "../../../../kernel/page/api/life/parking.ts"
 import { isAllKept, type StoreWords } from "../../../../store/disk/unsaved.ts"
 import { put } from "../../../store/disk-day.ts"
-import { DiskHold, FileState, Head, layoutOf, PAGE_OWNER, SharedStore } from "../../core.ts"
-import { mountedDisk, QuietWorker, startMounted } from "./quiet-worker.ts"
-import { type LateFile, Moment, type RefusingDisk, SIZES, Told } from "./refusing-disk.ts"
+import { FileState, Head, layoutOf, PAGE_OWNER, SharedStore } from "../../core.ts"
+import { QuietWorker, startMounted } from "./quiet-worker.ts"
+import {
+  Device,
+  GONE,
+  LAST,
+  type LateFile,
+  Moment,
+  type RefusingDisk,
+  SIZES,
+  Told,
+} from "./refusing-disk.ts"
 
 /** Only for one that does not end. */
 const NEVER = 60_000
@@ -15,132 +24,148 @@ const SHORT_MS = 100
 let worker: Worker | undefined
 afterEach(() => worker?.terminate())
 
-/** What the disk Worker tells while a page with a new file ends, and what the page hears. */
-async function ended(refusals: number, limitMs: number, late?: LateFile, onSlow?: () => void) {
-  const memory = new SharedArrayBuffer(layoutOf(SIZES).bytes)
+/** Somebody looks at a page on a phone. */
+class Eyes implements PageView {
+  see: (sight: Sight) => void = () => {}
+  isHidden(): boolean {
+    return false
+  }
+  isStoppedWhenHidden(): boolean {
+    return true
+  }
+  listen(listener: (sight: Sight) => void): () => void {
+    this.see = listener
+    return () => (this.see = () => {})
+  }
+}
+/** What happens once the disk Worker has said it. */
+type Then = Partial<Readonly<Record<Told, () => void>>>
+interface Ending {
+  readonly eyes: Eyes
+  /** Ends a page with two new files. */
+  close(limitMs: number): Promise<boolean>
+  readonly words: StoreWords
+  /** Without what says only that the device goes on. */
+  readonly told: readonly Told[]
+  /** Until the disk Worker has said that it gave the lock back. The page can see sooner that the file is closed. */
+  untilGiven(): Promise<void>
+  /** The page had to end the disk Worker to have the lock. */
+  readonly isFreed: () => boolean
+}
+async function page(disk: Omit<RefusingDisk, "memory">, then: Then = {}): Promise<Ending> {
+  const at = layoutOf(SIZES)
+  const memory = new SharedArrayBuffer(at.bytes)
   const told: Told[] = []
+  const quiet = new QuietWorker()
   worker = new Worker(new URL("refusing-disk.ts", import.meta.url))
   const mounted = new Promise<void>((resolve) => {
     worker!.onmessage = ({ data }: MessageEvent<Told>) => {
-      if (data === Told.MOUNTED) resolve()
-      else if (data === Told.SLOW) onSlow?.()
-      else told.push(data)
+      if (data === Told.MOUNTED) return resolve()
+      if (data === Told.MOVED) return quiet.say({ moved: true })
+      told.push(data)
+      then[data]?.()
     }
   })
-  worker.postMessage({ memory, refusals, ...(late && { late }) } satisfies RefusingDisk)
+  worker.postMessage({ memory, ...disk } satisfies RefusingDisk)
   await mounted
-  const store = new SharedStore(memory, layoutOf(SIZES), PAGE_OWNER)
-  put(store, "/last", 2)
-  const words: StoreWords = { w: store.w, at: layoutOf(SIZES) }
-  const isSaved = await (await mountedDisk()).close(words, limitMs)
-  return { isSaved, isKept: isAllKept(words), told }
+  const store = new SharedStore(memory, at, PAGE_OWNER)
+  put(store, LAST, 2)
+  put(store, GONE, 2)
+  const words: StoreWords = { w: store.w, at }
+  let isFreed = false
+  const stuck = { isThere: async () => true, free: async () => void (isFreed = true) }
+  const own = await startMounted({ stuck }, quiet)
+  const eyes = new Eyes()
+  const parking = new Parking(eyes, Park.Auto)
+  parking.opened(store.w)
+  const close = async (limitMs: number): Promise<boolean> => {
+    parking.end()
+    const answer = await own.close(words, limitMs)
+    await own.end()
+    return answer
+  }
+  const untilGiven = async (): Promise<void> => {
+    while (!told.includes(Told.GIVEN)) await Bun.sleep(1)
+  }
+  return { eyes, close, words, told, untilGiven, isFreed: () => isFreed }
 }
+const full = (times: number): Omit<RefusingDisk, "memory"> => ({
+  writes: Array<Device>(times).fill(Device.FULL),
+  rest: Device.WELL,
+})
+const FULL = { writes: [], rest: Device.FULL }
 
-test.each([1, 2, 3])(
-  "a last save that the disk refuses is tried again, and so is the next one. Refused: %i",
+test.each([0, 1, 2, 3])(
+  "a last save that the disk refuses is tried again, and nobody else can have the volume before. Refused: %i",
   async (refusals) => {
-    const { isSaved, isKept, told } = await ended(refusals, NEVER)
-    expect([isSaved, isKept]).toEqual([true, true])
-    expect(told.slice(0, 2)).toEqual([Told.GIVEN, Told.TAKEN])
+    const { close, words, told, untilGiven, isFreed } = await page(full(refusals))
+    expect([await close(NEVER), isAllKept(words)]).toEqual([true, true])
+    await untilGiven()
+    expect(told).toEqual(Array<Told>(refusals).fill(Told.REFUSED).concat(Told.GIVEN))
+    expect(isFreed()).toBe(false)
   },
 )
-test("a disk that takes the last save is not asked for the volume again", async () => {
-  const { isSaved, told } = await ended(0, NEVER)
-  expect(isSaved).toBe(true)
-  expect(told).not.toContain(Told.TAKEN)
+test("a disk that has room again gets a longer file for the next try", async () => {
+  const { close, words } = await page({ ...full(1), isTight: true })
+  expect([await close(NEVER), isAllKept(words)]).toEqual([true, true])
 })
-test("a disk that never takes it is given up, and the page says so", async () => {
-  expect(await ended(Infinity, SHORT_MS)).toMatchObject({ isSaved: false, isKept: false })
+test("a disk that never takes it is given up in time, the page says so, and others can have the volume", async () => {
+  const { close, words, untilGiven, isFreed } = await page(FULL)
+  expect([await close(SHORT_MS), isAllKept(words)]).toEqual([false, false])
+  await untilGiven()
+  expect(isFreed()).toBe(false)
+})
+test("a disk that refuses once and then hangs is given up too", async () => {
+  const { close, told, isFreed } = await page({ writes: [Device.FULL], rest: Device.HANGS })
+  expect(await close(SHORT_MS)).toBe(false)
+  expect([told, isFreed()]).toEqual([[Told.REFUSED], true])
+})
+test("a store that has failed for good is not tried again", async () => {
+  const { close, words, told, untilGiven } = await page({ writes: [], rest: Device.BROKEN })
+  expect(await close(NEVER)).toBe(false)
+  await untilGiven()
+  expect([Atomics.load(words.w, Head.FAILED) !== 0, told]).toEqual([true, [Told.GIVEN]])
 })
 
-/** The page's clock is this much ahead from the moment that somebody calls the answer. */
-function skipLater(ms: number): () => void {
-  const now = performance.now.bind(performance)
-  let ahead = 0
-  const clock = spyOn(performance, "now").mockImplementation(() => now() + ahead)
-  onTestFinished(() => clock.mockRestore())
-  return () => (ahead = ms)
-}
+test.each([Sight.Hidden, Sight.Left])(
+  "a page that is %s when its end begins gives the volume to others at once, although the disk refuses",
+  async (sight) => {
+    const { close, eyes, untilGiven } = await page(FULL)
+    const answer = close(NEVER)
+    eyes.see(sight)
+    expect(await answer).toBe(false)
+    await untilGiven()
+  },
+)
+test.each([Sight.Hidden, Sight.Left])(
+  "so does a page that is %s while its end tries again, and it doesn't take the volume back",
+  async (sight) => {
+    let eyes: Eyes | undefined
+    const ending = await page(FULL, { [Told.REFUSED]: () => eyes?.see(sight) })
+    ;({ eyes } = ending)
+    expect(await ending.close(NEVER)).toBe(false)
+    await ending.untilGiven()
+    eyes.see(Sight.Visible)
+    await Bun.sleep(SHORT_MS)
+    expect(ending.told.at(-1)).toBe(Told.GIVEN)
+    expect(Atomics.load(ending.words.w, Head.FILE_STATE)).toBe(FileState.CLOSED)
+  },
+)
+
 test.each([
   { moment: Moment.REFUSED, isKept: true },
-  { moment: Moment.RETURNING, isKept: true },
   { moment: Moment.SAVING, isKept: true },
-  { moment: Moment.TOO_SLOW, isKept: true },
+  { moment: Moment.HIDDEN, isKept: true },
   // It comes after the last look of the disk Worker, so the page says that it is lost.
   { moment: Moment.CLOSING, isKept: false },
 ])(
   "what changes after a refused last save is saved, or the page says that it isn't. When: $moment",
   async ({ moment, isKept }) => {
     const isSaved = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
-    const answer = await ended(1, NEVER, { moment, isSaved }, skipLater(NEVER))
-    expect([answer.isSaved, Atomics.load(isSaved, 0) === 1]).toEqual([isKept, isKept])
+    const late: LateFile = { moment, isSaved }
+    let eyes: Eyes | undefined
+    const ending = await page({ ...full(1), late }, { [Told.SLOW]: () => eyes?.see(Sight.Hidden) })
+    ;({ eyes } = ending)
+    expect([await ending.close(NEVER), Atomics.load(isSaved, 0) === 1]).toEqual([isKept, isKept])
   },
 )
-
-/** The disk has refused the last save, and the file is closed. */
-async function refused(worker?: QuietWorker) {
-  const memory = new SharedArrayBuffer(layoutOf(SIZES).bytes)
-  const at = layoutOf(SIZES)
-  SharedStore.format(memory, at, false)
-  const w = new Int32Array(memory)
-  Atomics.store(w, Head.COMMITTING, Flag.UP)
-  const seen: boolean[] = []
-  const stuck = { isThere: async () => true, free: async () => void seen.push(true) }
-  const disk = await startMounted({ stuck }, worker)
-  const closing = (limitMs: number, gone?: Promise<void>): Promise<boolean> => {
-    const answer = disk.close({ w, at }, limitMs, gone)
-    setFileState(w, FileState.CLOSED)
-    return answer
-  }
-  return { w, disk, seen, closing }
-}
-const isHeld = (w: Int32Array): boolean => Atomics.load(w, Head.DISK_HOLD) === DiskHold.KEEP
-/** The page finds the file closed, and has asked for it again before any timer runs. */
-async function untilTriedAgain(w: Int32Array): Promise<void> {
-  await Bun.sleep(1)
-  expect(isHeld(w)).toBe(true)
-}
-
-test("when somebody else has the volume by then, the page waits no longer than its limit, and the disk Worker leaves the line", async () => {
-  const { w, disk, seen, closing } = await refused()
-  const answer = closing(SHORT_MS)
-  await untilTriedAgain(w)
-  setFileState(w, FileState.RETURNING)
-  while (isHeld(w)) await Bun.sleep(1)
-  setFileState(w, FileState.CLOSED)
-  expect(await answer).toBe(false)
-  await disk.end()
-  expect(seen).toEqual([])
-})
-test("a disk Worker that says nothing in line may still get the volume, so the page's end frees it", async () => {
-  const { w, disk, seen, closing } = await refused()
-  const answer = closing(SHORT_MS)
-  await untilTriedAgain(w)
-  setFileState(w, FileState.RETURNING)
-  expect(await answer).toBe(false)
-  await disk.end()
-  expect(seen).toEqual([true])
-})
-test("a store that has failed for good is not tried again", async () => {
-  const { w, closing } = await refused()
-  Atomics.store(w, Head.FAILED, Flag.UP)
-  expect(await closing(NEVER)).toBe(false)
-  expect(isHeld(w)).toBe(false)
-})
-test("a page whose volume was changed by somebody else meanwhile waits no longer", async () => {
-  const worker = new QuietWorker()
-  const { w, closing } = await refused(worker)
-  const answer = closing(NEVER)
-  await untilTriedAgain(w)
-  setFileState(w, FileState.CHANGED)
-  worker.say({ trouble: { code: "OWNER_LOST", message: "somebody else wrote to it" } })
-  expect(await answer).toBe(false)
-})
-test("nor does one whose disk Worker is gone by then", async () => {
-  const gone = Promise.withResolvers<void>()
-  const { w, closing } = await refused()
-  const answer = closing(NEVER, gone.promise)
-  await untilTriedAgain(w)
-  gone.resolve()
-  expect(await answer).toBe(false)
-})

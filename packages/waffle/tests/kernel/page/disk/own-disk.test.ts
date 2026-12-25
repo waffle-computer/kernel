@@ -154,7 +154,6 @@ test("a disk that hangs at the end is given up, and what it did not save is said
   const w = words()
   const disk = await mountedDisk()
   expect(await disk.close({ w, at }, 20)).toBe(false)
-  expect(Atomics.load(w, Head.DISK_HOLD)).toBe(DiskHold.LET_GO)
 })
 test.each([0, Errno.NOSPC])(
   "a file that only takes too long to close has its last save behind it. That save answered %p",

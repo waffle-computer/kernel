@@ -27,7 +27,7 @@ const FILE = "/work/kept"
 const LATE_FILE = "/work/late"
 const TEXT = "still here"
 /** What an app hears from `dispose()` when it has waited long enough for the disk. */
-const NOT_SAVED = "before all files were saved"
+const NOT_SAVED = "The runtime ended before all files"
 const LIMIT_MS = 60_000
 /** Every program that the build has not prepared needs it for its first fork. */
 const TOOL = "/wafflify.wasm"

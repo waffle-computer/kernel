@@ -26,20 +26,13 @@ const LARGE = 8 * 2 ** 20
 
 /** Long enough for a small save, also on a busy computer. */
 const SAVE_LIMIT_MS = 3000
-/** For a save that nobody makes. */
-const REFUSED_LIMIT_MS = 100
 
 /** One that has only a volume. Its disk Worker says nothing. */
-async function systemWith(
-  kernel: Kernel,
-  files: Files,
-  own = mountedDisk(),
-  saveLimitMs = SAVE_LIMIT_MS,
-): Promise<System> {
+async function systemWith(kernel: Kernel, files: Files, own = mountedDisk()): Promise<System> {
   return Object.assign(Object.create(System.prototype) as object, {
     kernel,
     files,
-    options: { volume: "one", saveLimitMs },
+    options: { volume: "one", saveLimitMs: SAVE_LIMIT_MS },
     own: await own,
     undertaker: {},
     remotes: new Map(),
@@ -49,7 +42,7 @@ async function systemWith(
   }) as unknown as System
 }
 /** A system with a volume that is open, whose disk Worker's part is done by the test. */
-async function openSystem(saveLimitMs?: number) {
+async function openSystem() {
   const at = kernelLayout()
   const memory = newMemory(at)
   const file = new MemoryFile()
@@ -57,19 +50,17 @@ async function openSystem(saveLimitMs?: number) {
   expect(disk.loader.names(ROOT_INO)).toBe(0)
   const files = new Files(memory, at, PAGE_OWNER + 1)
   files.lock.mayPark = false
-  const system = await systemWith(new Kernel(memory, at, PAGE_OWNER), files, undefined, saveLimitMs)
+  const system = await systemWith(new Kernel(memory, at, PAGE_OWNER), files)
   return { system, files, disk, file }
 }
 const isToldToClose = async (w: Int32Array): Promise<void> => {
-  while (Atomics.load(w, Head.DISK_HOLD) !== DiskHold.LET_GO) await Bun.sleep(1)
+  while (Atomics.load(w, Head.DISK_HOLD) === DiskHold.KEEP) await Bun.sleep(1)
 }
 
 test.each([0, Errno.NOSPC])(
   "a system that is given up says whether its last changes were saved. The last save answers %p",
   async (errno) => {
-    const { system, files, disk, file } = await openSystem(
-      errno === 0 ? undefined : REFUSED_LIMIT_MS,
-    )
+    const { system, files, disk, file } = await openSystem()
     const { w } = files
     files.putNow("/kept", new Uint8Array([1]))
     expect(disk.commit()).toBe(0)

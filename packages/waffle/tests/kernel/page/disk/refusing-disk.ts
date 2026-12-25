@@ -1,63 +1,81 @@
 /** A disk Worker over a file in memory that refuses to be written for some time. */
 import {
-  DiskHold,
   Head,
   isDirty,
   layoutOf,
   OpenFlag,
-  PAGE,
   PAGE_OWNER,
   ROOT_INO,
   SharedStore,
+  sleep,
   type StoreSizes,
 } from "../../core.ts"
-import { letGo, takeBack } from "../../../../store/disk/disk-hold.ts"
+import { progressTeller, ToldFile } from "../../../../kernel/page/disk-progress.ts"
+import { isOnceSaved } from "../../../../store/disk/disk-hold.ts"
+import type { SharedDisk } from "../../../../store/disk/disk.ts"
 import { type OpenFile, runDisk } from "../../../../store/disk/disk-loop.ts"
 import { openVolume } from "../../../../store/disk/volume.ts"
+import { put } from "../../../store/disk-day.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { mounted } from "../../../store/mounted.ts"
 
 export const SIZES: StoreSizes = { inodes: 64, dentries: 128, handles: 16, pages: 64 }
 const DISK = 9
-/** When a program makes one more file. */
+const FILE_PAGES = 8
+/** When a program deletes a file. A disk that refuses takes that too, unlike a new file. */
 export const Moment = {
-  /** The first last save is refused. The page has just been seen again, and lets go once more after that. */
+  /** The disk refuses the last save. */
   REFUSED: "refused",
-  /** The page has asked for its file once more, and it is about to open. */
-  RETURNING: "returning",
-  /** The next save is on its way, and has begun without this. */
+  /** The save after that is on its way, and has begun without this. */
   SAVING: "saving",
-  /** The same, but the page's time is over by then, and it lets go of the file during this save. */
-  TOO_SLOW: "too slow",
-  /** Everything is saved, and the file closes once more. */
+  /** The same, but the page is hidden during that save. */
+  HIDDEN: "hidden",
+  /** Everything is saved, and the file closes. */
   CLOSING: "closing",
 } as const
 export type Moment = (typeof Moment)[keyof typeof Moment]
+/** What the device does with a write. A broken one takes it, and fails with the flush. */
+export const Device = { WELL: "well", FULL: "full", BROKEN: "broken", HANGS: "hangs" } as const
+export type Device = (typeof Device)[keyof typeof Device]
 export interface RefusingDisk {
   readonly memory: SharedArrayBuffer
-  /** So many tries in a row fail once the volume is mounted. */
-  readonly refusals: number
+  /** What each write finds, once the volume is mounted. */
+  readonly writes: readonly Device[]
+  /** What any later one finds. */
+  readonly rest: Device
+  /** There is no room for what programs could still write, and the file can't grow before the disk has refused once. */
+  readonly isTight?: boolean
   readonly late?: LateFile
 }
 export interface LateFile {
   readonly moment: Moment
-  /** Whether the file on the disk has it, as of the last time that it closed. */
+  /** Whether the volume has all changes, as of the last time that its file closed. */
   readonly isSaved: Int32Array
 }
-/**
- * Told to whoever started it: that the volume is mounted, each time that the lock is given back or taken again, and that a save
- * goes on until the page lets go.
- */
-export const Told = { MOUNTED: "mounted", GIVEN: "given", TAKEN: "taken", SLOW: "slow" } as const
+/** Told to whoever started it. */
+export const Told = {
+  MOUNTED: "mounted",
+  /** The disk has refused a write. */
+  REFUSED: "refused",
+  /** The save goes on once the page has let go of the file. */
+  SLOW: "slow",
+  /** The lock is given back, or taken again. */
+  GIVEN: "given",
+  TAKEN: "taken",
+  /** The device has finished something while the page waits for the file. */
+  MOVED: "moved",
+} as const
 export type Told = (typeof Told)[keyof typeof Told]
 const tell = (what: Told): void => postMessage(what)
 
-const LATE = "/late"
-/** A program writes at a moment that the test has chosen, once. */
+/** The page has written both before it ends. */
+export const LAST = "/last"
+export const GONE = "/gone"
+/** Deletes one of them at a moment that the test has chosen. */
 class LateProgram {
   private readonly w: Int32Array
   private readonly store: SharedStore
-  private isBack = false
+  private hasRefused = false
   private isDone = false
   constructor(
     memory: SharedArrayBuffer,
@@ -69,51 +87,55 @@ class LateProgram {
   private isTime(moment: Moment): boolean {
     return !this.isDone && this.late?.moment === moment
   }
-  private write(): void {
+  private change(): void {
     this.isDone = true
-    const handle = this.store.open(ROOT_INO, LATE, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
-    this.store.write(handle, new Uint8Array(PAGE).fill(1), 0)
-    this.store.close(handle)
+    if (this.store.unlink(ROOT_INO, GONE) !== 0)
+      throw new Error("the program could not delete its file")
   }
   refused(): void {
-    if (!this.isTime(Moment.REFUSED)) return
-    takeBack(this.w)
-    this.write()
-    letGo(this.w)
-  }
-  returning(): void {
-    this.isBack = true
-    if (this.isTime(Moment.RETURNING)) this.write()
+    this.hasRefused = true
+    if (this.isTime(Moment.REFUSED)) this.change()
   }
   flushing(): void {
     // Until a save has taken what there is, it would take this too.
-    if (!this.isBack || isDirty(this.w)) return
-    if (this.isTime(Moment.SAVING)) this.write()
-    if (!this.isTime(Moment.TOO_SLOW)) return
+    if (!this.hasRefused || isDirty(this.w)) return
+    if (this.isTime(Moment.SAVING)) this.change()
+    if (!this.isTime(Moment.HIDDEN)) return
     tell(Told.SLOW)
-    Atomics.wait(this.w, Head.DISK_HOLD, DiskHold.KEEP)
-    this.write()
+    while (isOnceSaved(this.w)) sleep(this.w, Head.DISK_HOLD, Atomics.load(this.w, Head.DISK_HOLD))
+    this.change()
   }
   closing(file: MemoryFile): void {
     if (!this.late) return
     const { store } = mounted(new MemoryFile(file), SIZES)
-    Atomics.store(this.late.isSaved, 0, Number(store.open(ROOT_INO, LATE, OpenFlag.READ, 0) >= 0))
-    if (this.isBack && this.isTime(Moment.CLOSING)) this.write()
+    const isThere = (path: string): boolean => store.open(ROOT_INO, path, OpenFlag.READ, 0) >= 0
+    Atomics.store(this.late.isSaved, 0, Number(isThere(LAST) && !isThere(GONE)))
+    if (this.isTime(Moment.CLOSING)) this.change()
   }
 }
 
 class RefusingFile extends MemoryFile implements OpenFile {
   readonly isLost = false
-  refusals = 0
+  writes: Device[] = []
+  rest: Device = Device.WELL
   constructor(private readonly program: LateProgram) {
     super()
   }
-  override write(from: Uint8Array, options: { at: number }): number {
-    if (this.refusals-- <= 0) return super.write(from, options)
+  private ask(): void {
+    const device = this.writes.shift() ?? this.rest
+    if (device === Device.HANGS) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)
+    if (device !== Device.FULL) return
+    this.limit = Infinity
     this.program.refused()
+    tell(Told.REFUSED)
     throw new DOMException("no room for now", "QuotaExceededError")
   }
+  override write(from: Uint8Array, options: { at: number }): number {
+    this.ask()
+    return super.write(from, options)
+  }
   override flush(): void {
+    if (this.rest === Device.BROKEN) throw new Error("the device has failed")
     this.program.flushing()
     super.flush()
   }
@@ -124,31 +146,36 @@ class RefusingFile extends MemoryFile implements OpenFile {
     return true
   }
   async reopen(): Promise<boolean> {
-    this.program.returning()
     return true
   }
 }
 
-async function serve({ memory, refusals, late }: RefusingDisk): Promise<void> {
+/** With files that are saved, until there is less room than a store promises to its programs. */
+function fill(disk: SharedDisk, file: MemoryFile, store: SharedStore): void {
+  file.limit = file.getSize()
+  for (let i = 0; disk.space.free > SIZES.pages; i++) {
+    put(store, `/old${i}`, 1, FILE_PAGES)
+    if (disk.commit() !== 0) throw new Error("the volume was full before that")
+  }
+}
+async function serve({ memory, writes, rest, isTight, late }: RefusingDisk): Promise<void> {
   const at = layoutOf(SIZES)
-  const file = new RefusingFile(new LateProgram(memory, late))
+  const w = new Int32Array(memory)
+  const device = new RefusingFile(new LateProgram(memory, late))
+  const file = new ToldFile(
+    device,
+    progressTeller(w, () => tell(Told.MOVED)),
+  )
   const disk = openVolume(memory, at, DISK, file)
   // All names in memory, because the page can't wait for them.
   disk.loader.names(ROOT_INO)
   disk.commit()
-  file.refusals = refusals
+  if (isTight) fill(disk, device, new SharedStore(memory, at, PAGE_OWNER))
+  Object.assign(device, { writes: writes.slice(), rest })
   tell(Told.MOUNTED)
   const takeLock = async (): Promise<void> => tell(Told.TAKEN)
   const giveLockBack = async (): Promise<void> => tell(Told.GIVEN)
-  await runDisk({
-    w: new Int32Array(memory),
-    at,
-    owner: DISK,
-    disk,
-    file,
-    takeLock,
-    giveLockBack,
-  })
+  await runDisk({ w, at, owner: DISK, disk, file, takeLock, giveLockBack })
 }
 if (!Bun.isMainThread)
   addEventListener("message", ({ data }: MessageEvent<RefusingDisk>) => void serve(data))

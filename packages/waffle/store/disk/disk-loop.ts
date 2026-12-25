@@ -17,8 +17,17 @@ import {
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
-import { hearLetGo, isClosed, isHeard, isLetGo, setFileState, siteState } from "./disk-hold.ts"
+import {
+  hearLetGo,
+  isClosed,
+  isHeard,
+  isLetGo,
+  isOnceSaved,
+  setFileState,
+  siteState,
+} from "./disk-hold.ts"
 import { Flag } from "./head-values.ts"
+import { hasUnsaved } from "./unsaved.ts"
 
 /** Commit once programs have been quiet this long, as today. */
 const QUIET_MS = 40
@@ -176,7 +185,7 @@ class DiskLoop {
     return isLetGo(this.job.w)
   }
   private async workOrLetGo(wake: number): Promise<void> {
-    if (this.isGivenUp) await this.letGo()
+    if (this.isGivenUp) await this.letGo(wake)
     else await this.work(wake)
   }
 
@@ -335,7 +344,7 @@ class DiskLoop {
     // If saving throws, that is the error that counts.
     early?.catch(() => undefined)
     const isSync = want !== Atomics.load(w, Head.SYNC_DONE)
-    disk.save(isSync, isLast)
+    disk.save(isSync, isLast && !this.mayRetryLast)
     if (isSync) this.syncedAt = performance.now()
     // Before anything else: the page may end while the browser is asked.
     this.tellUnsaved()
@@ -365,17 +374,27 @@ class DiskLoop {
     }
   }
 
+  /** The page ends and has time, and the store is well. */
+  private get hasTime(): boolean {
+    const { w } = this.job
+    return isOnceSaved(w) && Atomics.load(w, Head.FAILED) === Flag.DOWN
+  }
+  /** The disk has refused the last save, and can have another try. The page is there meanwhile, so the file can grow. */
+  private get mayRetryLast(): boolean {
+    return this.hasTime && this.job.disk.isRefused
+  }
   /**
    * Save, close the file, and wait until somebody wants it back. Then go on, but only if it is as it was. The file goes also when
    * the disk did not take the last save: another tab may be the one in which somebody makes room.
    */
-  private async letGo(): Promise<void> {
+  private async letGo(wake: number): Promise<void> {
     const { w, disk, file, giveLockBack } = this.job
     hearLetGo(w)
     await this.commit(true)
     if (file.isLost) return
-    // A page that ends or is left lets go once more. What it has changed during this save goes into another one, with the next turn.
-    if (!isHeard(w)) return
+    if (this.mayRetryLast) return this.restInReach(wake)
+    // What was changed during this save goes into another one, with the next turn. A page that is left lets go once more for that.
+    if (!isHeard(w) || (this.hasTime && hasUnsaved(this.job))) return
     // WebKit closes it only when the page has time, and a page that is left has none before it knows this.
     setFileState(w, FileState.CLOSING)
     // Said first, looked second. A page that wants the file back asks for it first and looks second. So either it sees that it has
