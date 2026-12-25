@@ -1,5 +1,6 @@
 /** What a page's call answers that is under way when the workspace is lost, what a start tells that has lost it, and what goes on. */
 import { expect, onTestFinished, test } from "bun:test"
+import { Steps } from "../../../../../kernel/page/own/files/steps.ts"
 import { PageStore } from "../../../../../kernel/page/own/store.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
@@ -121,7 +122,8 @@ test("the end waits for the file that a lookup reads, and later ones read none",
   const { runtime, filesystem, files } = await fileRuntime()
   endAfterwards(runtime)
   await filesystem.writeFile("/etc/hosts", "10.1.2.3 box\n")
-  const store = new PageStore(files)
+  const steps = new Steps(files)
+  const store = new PageStore(files, steps)
   const goOn = Promise.withResolvers<void>()
   const patient = files.patient.bind(files)
   files.patient = async (work) => {
@@ -130,7 +132,7 @@ test("the end waits for the file that a lookup reads, and later ones read none",
   }
   const reading = store.contents.readAnyway("/etc/hosts", MOST)
   let isOver = false
-  const end = store.end().then(() => void (isOver = true))
+  const end = steps.end().then(() => void (isOver = true))
   await Bun.sleep(0)
   expect(isOver).toBe(false)
   goOn.resolve()
