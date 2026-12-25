@@ -116,7 +116,8 @@ test("a durable write is on the disk when it is done", async () => {
   expect(isDirty(files.w)).toBe(false)
   const [disk, ...rest] = await filesystem.sync()
   expect(disk).toMatchObject({ kind: "durable", volume: "0" })
-  expect(rest.map(({ kind }) => kind)).toEqual(["volatile", "volatile"])
+  const others = runtime.mounts.list().slice(1)
+  expect(rest.map(({ kind }) => kind)).toEqual(others.map(() => "volatile"))
   await runtime.dispose()
 })
 test("nothing is written when the disk could not keep it", async () => {

@@ -25,7 +25,7 @@ runtime no longer has.
 The process and file code of release 0.0.212 has been removed, and `createRuntime()` starts the
 kernel that replaces it. [Kernel architecture](architecture.md) describes the new one. The other
 pages here still describe the release. Install it from npm to use what they show. A call that isn't built yet throws an error that names it, such as
-`mounts.mount is not built yet`.
+`mounts.bind is not built yet`.
 
 | Works now                                                                                                                                    | Not built yet                                                                               |
 | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
@@ -34,11 +34,13 @@ pages here still describe the release. Install it from npm to use what they show
 | `run()` and commands with input, output and error streams                                                                                    |                                                                                             |
 | `openTerminal()` and a command's `terminal` option                                                                                           |                                                                                             |
 | `boot()` with its console, further terminals, `result` and `forceStop()`                                                                     | The option `graphics` of `boot()`                                                           |
-| Whole files by path: every `filesystem` call except those on the right                                                                       | Every `mounts` call                                                                         |
+| Whole files by path: every `filesystem` call except those on the right                                                                       | `mounts.bind()`, `noexec`, `maxBytes` of the root, and `detach` of a mount in use           |
 | `filesystem.root()` and `filesystem.reconcile()`: folders, open files, locks and replaced files                                              | `replaceContent`, `createPending`, `fillPending` and `watch` of a rooted folder             |
 | Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Shared memory, memory groups and linked modules in a program: these imports answer `ENOSYS` |
-| Files in memory or OPFS, `workspaces.eraseCorrupt()`, and `joinWorkspace()` with `lease.serve()` for tabs that share a workspace             |                                                                                             |
-| `network().listenLocal()`: a service of the page answers programs on a Unix socket, with bytes                                               | Files, pipes, file modes and `generation` of a local listener, every other `network()` call |
+| Files in memory or OPFS, `runtime.mounts`, `workspaces.eraseCorrupt()`, and `joinWorkspace()` with `lease.serve()` for several tabs          |                                                                                             |
+| `network().listenLocal()`: a service of the page answers programs on a Unix socket, with bytes                                               | Files, pipes, file modes and `generation` of a local listener                               |
+| `network().lookup()`: the addresses of a name, as `getaddrinfo` finds them in a program                                                      |                                                                                             |
+| `getListenerSnapshot()`, `subscribeListeners()` and `resolveListener()` of the network: the servers of programs, and a way to each           | Ways out of a command to other computers                                                    |
 |                                                                                                                                              | Windows, graphics and sound                                                                 |
 | Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Program adapters and launchers, `argv0`, and the option `memoryGroups`                      |
 | `sharedMemory.snapshot()`, `sharedMemory.check()`, and a system that doesn't fit the option `sharedMemory` doesn't start                     | Refusing a program whose shared memory is over the limit: it runs, and `onError` is told    |

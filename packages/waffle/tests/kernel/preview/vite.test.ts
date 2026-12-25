@@ -5,12 +5,12 @@ import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { build, createServer, preview } from "vite"
+import { listeningIn } from "../../../kernel/sockets/listening.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 import { ownersOf } from "../../../kernel/preview/owner.ts"
 import { routeTo } from "../../../kernel/preview/route.ts"
 import { PreviewRouter } from "../../../preview/preview.ts"
 import type { PreviewHostRelay } from "../../../preview/preview-host.ts"
-import { addedTo } from "../../../kernel/core-install.ts"
 import { startPreviewReferenceHost } from "../../preview-host-reference.ts"
 import { listenFor } from "./native.ts"
 import { Place, textOf, until } from "./place.ts"
@@ -49,7 +49,7 @@ async function shown(port: number, native: number) {
   const inside = await Outside.start(place.page)
   closers.push(() => inside.stop())
   const endListener = await listenFor(inside, port, native)
-  const listener = addedTo(place.page).sockets.listeners()[0]!
+  const listener = listeningIn(place.outside.sockets)[0]!
   expect(ownersOf(place.page).get(listener.number)).toEqual({ kind: "manual" })
 
   let origin = ""
