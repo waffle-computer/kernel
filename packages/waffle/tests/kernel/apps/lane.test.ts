@@ -44,6 +44,8 @@ const SEVEN = 7
 const OTHER_WORKER = 3
 /** Long enough for a start that should not happen to happen. */
 const SETTLE_MS = 40
+/** Two things that happen at once come in both orders. */
+const ROUNDS = 20
 const LANE = "/usr/bin/lane"
 const ROWS = [{ id: "lane", path: LANE, aliases: [] }]
 const NOTHING = build({ imports: [], functions: [{ code: [], export: "_start" }] })
@@ -219,6 +221,24 @@ test(
     const pid = start("/goes-on")
     expect(await ended()).toEqual([pid, exited(CANNOT_START)])
     expect(refused.map(({ why }) => why)).toEqual([REASON])
+    expect(kernel.audit()).toEqual([])
+  },
+  HANG_MS,
+)
+test(
+  "a program that is killed in the moment in which its adapter fails is reported as killed",
+  async () => {
+    const { start, ended, kernel } = await open({
+      wanted: played((caller) => {
+        kernel.kill(running, Signal.KILL)
+        caller.refuse(REASON)
+      }),
+    })
+    let running = NONE
+    for (let round = 0; round < ROUNDS; round++) {
+      running = start(LANE)
+      expect(await ended()).toEqual([running, signaled(Signal.KILL)])
+    }
     expect(kernel.audit()).toEqual([])
   },
   HANG_MS,

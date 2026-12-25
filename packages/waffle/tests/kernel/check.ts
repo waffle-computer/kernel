@@ -45,9 +45,9 @@ import {
   type ImageData,
   installImage,
   loadImage,
-  type ProgramRow,
   SystemImage,
 } from "../../kernel/late/system-image.ts"
+import type { ProgramRow } from "../../kernel/late/start-names.ts"
 import { VFORK_CASES } from "./cases/vfork-cases.ts"
 
 /** A disk may be slow, and that is no hang. */

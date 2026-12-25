@@ -33,8 +33,8 @@ const REPEATS = `return new Promise((done) => {
 const COUNTS = `return new Promise(() => {
   os.port.onmessage = ({ data: words }) => { for (;;) Atomics.add(words, 0, 1) }
 })`
-/** Asks nobody whether the page can keep up. */
-const FLOODS = "for (;;) os.port.postMessage(1)"
+/** Asks nobody whether the page can keep up. Not without end, because Safari could take all memory before the page hears of the first. */
+const FLOODS = "for (let i = 0; i < 1e5; i++) os.port.postMessage(1); for (;;);"
 /** Starts a program when the page says so, and lets it be. */
 const STARTS_LATER = `return new Promise((done) => {
   os.port.onmessage = ({ data: words }) => {
@@ -184,7 +184,7 @@ const shareCases: readonly PageCase[] = [
   },
   {
     name: "a page ends a program that floods it",
-    right: [1, "137\\n"],
+    right: [1, "137\n"],
     async got(place) {
       const programs: ConnectedProgram[] = []
       let heard = 0
@@ -209,7 +209,7 @@ const shareCases: readonly PageCase[] = [
   },
   {
     name: "a page ends one program in the middle of a call, and the shell that started it goes on",
-    right: "137\\n",
+    right: "137\n",
     async got(place) {
       const programs: ConnectedProgram[] = []
       await addScripts(place, JS, {

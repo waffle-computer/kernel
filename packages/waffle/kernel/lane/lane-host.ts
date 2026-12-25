@@ -56,10 +56,16 @@ import {
 import type { RefusedStart, RunnerInit, Starting } from "./messages.ts"
 import { ALWAYS, type Shape, SHAPES } from "./shapes.ts"
 
-/** Longest sleep without a break, and the one while a program is being compiled here. */
+/** Longest sleep while a program is being compiled here. */
 const LOADING_NAP_MS = 1
 /** How often messages get a turn while there is always something to do. */
 const TURN_MS = 5
+/**
+ * What the page sends can arrive after the wake that announces it, and a sleep would keep it out. So the first sleep after a wake
+ * is short, and each further one is twice as long as the last.
+ */
+const FIRST_NAP_MS = 10
+const LONGEST_NAP_MS = 1000
 const SPINS = 2000
 const CANNOT_START = 126
 const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?? (() => {})
@@ -166,6 +172,7 @@ export class LaneHost extends Host {
   private readonly turns = new Turns(() => this.turned())
   private turnAt = 0
   private seenWake: number
+  private napMs = FIRST_NAP_MS
   /**
    * This Worker itself gave one of its processes a signal or a program. Only others change its wake word. True at first,
    * because it may have been given a program before it was there to see that word change.
@@ -303,6 +310,7 @@ export class LaneHost extends Host {
     }
     if (this.isOwnWake || this.kernel.workerWake !== this.seenWake) {
       this.isOwnWake = false
+      this.napMs = FIRST_NAP_MS
       this.seenWake = this.kernel.workerWake
       found = this.look() || found
     }
@@ -341,7 +349,8 @@ export class LaneHost extends Host {
     let limit =
       this.isLoading || this.runners.some(({ isStarting }) => isStarting)
         ? LOADING_NAP_MS
-        : Infinity
+        : this.napMs
+    this.napMs = Math.min(this.napMs * 2, LONGEST_NAP_MS)
     for (const { p } of this.waiting.values()) limit = Math.min(limit, p.until - performance.now())
     for (const { alarm } of this.runners) limit = Math.min(limit, alarm - performance.now())
     kernel.helpStarving()
@@ -418,7 +427,8 @@ export class LaneHost extends Host {
     const text = new Uint8Array(lane.window).slice(WINDOW_START, WINDOW_START + length)
     const why = new TextDecoder().decode(text)
     this.own.onRefused({ program: this.nameOf(p), adapter, why })
-    p.over ??= this.notBegun(p, ENOEXEC)
+    // Whoever has killed it meanwhile hears that.
+    if (!this.calls.gone(p)) p.over = this.notBegun(p, ENOEXEC)
     this.leave(runner, LEAVE)
   }
   private nameOf({ slot }: Task): string {

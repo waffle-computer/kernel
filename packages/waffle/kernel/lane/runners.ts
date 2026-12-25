@@ -3,7 +3,7 @@ import { type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import type { BellOf } from "../core.ts"
 import type { CountedMemory } from "../page/counted-memory.ts"
 import { tellClock } from "../worker/page-clock.ts"
-import type { AdapterOptions } from "./adapters.ts"
+import { type AdapterOptions, textOf } from "./adapters.ts"
 import { Bell, L } from "./layout.ts"
 import type { Connection, RunnerInit, Starting } from "./messages.ts"
 
@@ -89,11 +89,14 @@ export class Runners {
     try {
       connect({ pid, parentPid, port: port1, ended: ended.signal, kill })
     } catch (error) {
-      answer = { failed: String(error) }
+      answer = { failed: textOf(error) }
     }
     running.worker.postMessage(answer, "port" in answer ? [answer.port] : [])
   }
-  /** The program of this one is gone. Its realm may be changed in any way, so nobody uses it again. */
+  /**
+   * The program of this one is gone. Its realm may be changed in any way, so nobody uses it again. Its lane stops counting now, although
+   * the browser may keep the Worker for a moment longer, and in WebKit for good. Only one with a port has a Web Lock that tells.
+   */
   end(number: number): void {
     const running = this.running.get(number)
     if (!running) return

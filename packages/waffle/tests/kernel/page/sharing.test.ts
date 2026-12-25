@@ -124,7 +124,8 @@ test("nobody waits for a Worker whose start has failed when others start after i
   first.demandWorker()
   await arrival(2)
   for (const worker of workers) worker.onerror!({ message: "" })
-  while (failures.length < 2) await Bun.sleep(1)
+  // The first one for programs and the one for lanes stay.
+  while (system.remotes.size > 2) await Bun.sleep(1)
   take()
   await arrival(3)
   queue(1)

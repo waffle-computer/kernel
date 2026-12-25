@@ -134,7 +134,8 @@ The kernel looks at the file that it has opened, not at the name:
 
 - Links to the program have its adapter, so `node` can be a link to `bun`.
 - A copy has none, and neither has another file that takes the program's place.
-- A program that somebody writes to loses its adapter, until the page registers it again.
+- A program that somebody writes to loses its adapter, and its file is no longer the page's. To get it back,
+  take the registration back, delete the file and register the program again.
 
 A page can have up to 128 paths with an adapter. Scripts can't have one. A script whose first line names
 such a program starts that one, with its adapter.

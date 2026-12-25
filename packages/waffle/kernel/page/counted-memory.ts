@@ -28,7 +28,7 @@ export class CountedMemory {
   }
   /**
    * For memory that somebody else makes. A memory that can grow counts with the most that it may have, because Safari takes all of
-   * it at once. Answers how to give it back before the end, when no Worker has it any more.
+   * it at once. Answers how to give it back before the end, when no Worker uses it any more.
    */
   add(length: number): () => void {
     this.mustGoOn()

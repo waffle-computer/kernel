@@ -36,10 +36,6 @@ export class Lanes {
     this.runners = new Runners(options, (killed) => this.send({ killed }))
   }
 
-  /** There may be programs that can't go on without the Worker that answers. */
-  get isUsed(): boolean {
-    return this.adapters.length > 0
-  }
   /** Programs start from this file with the adapter from now on, as long as it has the contents that it has. Answers how to take that back, or nothing when there is no room. */
   adapt(file: AdaptedFile, adapter: PageAdapter): (() => void) | undefined {
     return this.options.adapted.add(file, this.numberOf(adapter))

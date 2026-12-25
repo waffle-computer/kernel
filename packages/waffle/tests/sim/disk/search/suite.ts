@@ -65,8 +65,8 @@ export function searchSuite<Input>({
         async run(world, input) {
           const worker = world.spawn("search", built)
           const checked = new Set<string>()
-          await world.call(worker, "play", ({ play }) =>
-            judge(world, checked, play(input, refereeOf(world, checked))),
+          await world.call(worker, "play", async ({ play }) =>
+            judge(world, checked, await play(input, refereeOf(world, checked))),
           )
         },
       }

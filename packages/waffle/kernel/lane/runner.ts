@@ -7,7 +7,7 @@ import { LEAVE } from "../abi/trap.ts"
 import { Guest } from "../abi/wire.ts"
 import { Ask } from "../worker/first-memory.ts"
 import { takePageClock } from "../worker/page-clock.ts"
-import { type Adapter, makerAt } from "./adapters.ts"
+import { type Adapter, makerAt, textOf } from "./adapters.ts"
 import { Caller } from "./caller.ts"
 import type { RunnerStart } from "./lane-host.ts"
 import type { Connection, RunnerInit, ToRunner } from "./messages.ts"
@@ -94,7 +94,7 @@ async function prepare(
     caller.begins()
     return { adapter, imports, exit }
   } catch (error) {
-    if (error !== LEAVE) leave(() => caller.refuse(String(error)))
+    if (error !== LEAVE) leave(() => caller.refuse(textOf(error)))
     return undefined
   }
 }
@@ -124,7 +124,7 @@ async function run(caller: Caller, guest: Guest, start: RunnerStart): Promise<vo
     exit((await adapter.after?.(instance)) ?? 0)
   } catch (error) {
     if (error === LEAVE) return
-    report(`${name}: ${String(error)}`)
+    report(`${name}: ${textOf(error)}`)
     const overflow = error instanceof RangeError || (error as Error)?.name === "InternalError"
     leave(() => caller.end(overflow ? SIGSEGV : 0, FAULT))
   }

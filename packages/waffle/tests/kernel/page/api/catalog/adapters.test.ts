@@ -150,6 +150,21 @@ test("the release of a program takes its adapter back, also under another name",
   expect(await world.print(TOOL)).toBe(TOOL)
   expect([TOOL, "/tmp/hard"].map((path) => adapterOf(world, path))).toEqual([SECOND, NO_ADAPTER])
 })
+test("a program whose file was written to gets its adapter back when the page deletes the file and registers it again", async () => {
+  const world = open()
+  const { filesystem } = world.runtime
+  const release = register(world)
+  await world.exit(TOOL)
+  await filesystem.writeFile(TOOL, bytesOf("#!/bin/sh\n"))
+  release()
+  // It is not the page's any more, so the release leaves it.
+  await expect(registerAgain(world, {})).rejects.toThrow()
+  expect(adapterOf(world, TOOL)).toBe(NO_ADAPTER)
+  await filesystem.remove(TOOL)
+  await registerAgain(world, {})
+  expect(await world.print(TOOL)).toBe(TOOL)
+  expect(adapterOf(world, TOOL)).toBe(FIRST)
+})
 test("the release of an adapter leaves the programs that have it as they are", async () => {
   const world = new World({ [TOOL]: tell })
   const release = world.runtime.registerAdapter("bun", URL_OF_BUN)
@@ -199,6 +214,9 @@ test("a script can't have one, and a program can't when there is no room for it"
   const heard: unknown[] = []
   const onLoad: ProgramDefinition["onLoad"] = (state) =>
     state.kind === "error" && heard.push(String(state.error))
+  const script = { interpreter: TOOL, prepare: async () => {} }
+  // @ts-expect-error it has the one of its interpreter
+  expect(() => world.runtime.registerProgram("/bin/script", { adapter: "bun", script })).toThrow()
   const release = register(world, { source: bytesOf("#!/bin/sh\n"), onLoad })
   expect(await world.exit(TOOL)).toMatchObject(REFUSED)
   release()

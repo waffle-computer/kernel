@@ -18,7 +18,6 @@ const later: Record<string, () => unknown> = {
   "network.getListenerSnapshot": async () => (await runtime.network()).getListenerSnapshot(),
   "network.subscribeListeners": async () => (await runtime.network()).subscribeListeners(() => {}),
   "mounts.list": () => mounts.list(),
-  eraseCorrupt: () => entry.images.eraseCorrupt("x"),
   joinWorkspace: () => entry.joinWorkspace("x", { start: () => Promise.reject(new Error()) }),
 }
 test.each(Object.entries(later))("%s says that it is not built yet", async (name, call) => {

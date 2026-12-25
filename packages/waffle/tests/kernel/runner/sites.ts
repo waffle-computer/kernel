@@ -27,6 +27,8 @@ export const Site = {
   Package: "package",
   /** Each call of the page, with the same Workers. */
   Calls: "calls",
+  /** It shows a page of a server inside, with the Workers that the package ships. */
+  Preview: "preview",
 } as const
 export type Site = (typeof Site)[keyof typeof Site]
 
@@ -84,6 +86,7 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
     ...ADAPTER_FILES,
     "page.js": join(HOSTS, "../page/api/browser.ts"),
   }),
+  [Site.Preview]: () => ({ ...SHIPPED, "page.js": join(HOSTS, "../preview/page.ts") }),
   [Site.Package]: () => SHIPPED,
 }
 
