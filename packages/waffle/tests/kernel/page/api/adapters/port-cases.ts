@@ -182,7 +182,7 @@ const startCases: readonly PageCase[] = [
       const heard: string[] = []
       const tell = (error: unknown): void => void heard.push(String(error))
       const thief = new Worker(moduleOf(THIEF))
-      return withOptions(place, { onError: tell, onNeedsReload: tell }, async (own) => {
+      return withOptions(place, { onError: tell }, async (own) => {
         await own.sh("true")
         const name = await lockOfPage()
         const connect = (): void => {
