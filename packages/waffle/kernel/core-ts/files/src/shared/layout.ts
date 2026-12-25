@@ -188,6 +188,8 @@ export enum DiskHold {
   LET_GO = 1,
   /** The disk Worker has begun its last save since. */
   HEARD = 2,
+  /** The page ends. The file closes once everything is saved, and a disk that refuses is asked again until then. */
+  ONCE_SAVED = 3,
 }
 export enum FileState {
   OPEN = 0,

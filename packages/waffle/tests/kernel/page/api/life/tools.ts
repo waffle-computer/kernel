@@ -30,11 +30,15 @@ export class Timers {
   private readonly stop = globalThis.clearTimeout
   constructor() {
     const { running, start, stop } = this
-    const count = (work: () => void, ms?: number): number => {
+    const count = <T extends readonly unknown[]>(
+      work: (...given: T) => void,
+      ms?: number,
+      ...given: T
+    ): number => {
       const timer: number = Number(
         start(() => {
           running.delete(timer)
-          work()
+          work(...given)
         }, ms),
       )
       running.set(timer, ms)
