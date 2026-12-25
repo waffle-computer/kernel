@@ -138,6 +138,12 @@ const CLOSES: Readonly<Record<string, (h: Hand, core: HostCalls) => unknown>> = 
     hasLost(h)
     return core.condemn(GONE)
   },
+  // Until its burial it may still move the position of the file, so that stays open.
+  "the burial of a Worker that was told to stop"(h, core) {
+    hasLost(h)
+    core.condemn(GONE)
+    return core.bury(GONE)
+  },
   "the burial of a Worker"(h, core) {
     hasLost(h)
     return core.bury(GONE)
