@@ -3464,9 +3464,7 @@ or disappears during the call is either opened as an existing file or replaced b
 
 `path_mkfifo` is POSIX `mkfifo`: it creates a FIFO at a relative pathname from `dirfd`, which
 must hold `RIGHT_PATH_CREATE_FILE`, with permission bits `mode & 0777 & ~umask`. Set-user-ID,
-set-group-ID and sticky bits in the request are dropped: the filesystem keeps
-set-group-ID and sticky bits only on directories and set-user-ID on no inode, and `chmod` refuses
-them on a FIFO with `ENOTSUP`. It reports
+set-group-ID and sticky bits in the request are dropped, and `chmod` can set them later. It reports
 errors in Linux's order: a walk error, then `EEXIST` for any existing entry (a dangling symbolic
 link included, never followed), then `ENOENT` for a trailing slash, then `EROFS` for a read-only
 mount, then `EACCES` without write and search permission on the parent. `path_open` opens a
