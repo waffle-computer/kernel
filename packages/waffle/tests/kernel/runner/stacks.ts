@@ -6,7 +6,8 @@ import { basename } from "node:path"
 const LIMIT_MS = 30_000
 /** The first thread of a browser's process runs its page, or its network. */
 const FRAMES_OF_FIRST = 40
-const FRAMES_OF_OTHERS = 8
+/** The first eight or so are only about waiting itself, and the next ones say for what. */
+const FRAMES_OF_OTHERS = 16
 
 /** What a debugger is asked for. The process goes on running afterwards. */
 const GDB = [
