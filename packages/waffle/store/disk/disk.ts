@@ -124,9 +124,9 @@ export class SharedDisk {
     this.bytes = new Uint8Array(memory, base)
     this.lock = new SharedLock(this.w, owner)
     this.space = volume.space
-    this.aside = new Aside(this.space)
     this.index = volume.index
     this.log = volume.log
+    this.aside = new Aside(this.space, this.log)
     this.root = volume.root
     this.isOurs = volume.isNew
     this.hasTakenOver = volume.isNew
@@ -200,6 +200,7 @@ export class SharedDisk {
     if (!this.claim()) return false
     if (this.hasTakenOver) return true
     if (!this.flushUntil(() => this.root.isNewestSafe)) return false
+    this.aside.look()
     this.hasTakenOver = !this.volume.hasGap || this.startOver()
     return this.hasTakenOver
   }
@@ -260,15 +261,9 @@ export class SharedDisk {
     if (this.w[Head.FAILED] !== 0) return
     this.retries.begin()
     this.space.beginSave(mustFit)
-    const wasFull = this.space.isDeviceFull
     this.guarded(() => this.saveAll(isSync))
     // The device has no room where the file had nothing yet. Perhaps there is enough where something was.
-    if (this.space.isDeviceFull && !wasFull)
-      this.guarded(() => {
-        // Nobody may have asked yet what an earlier owner has set aside.
-        this.aside.look(Infinity)
-        this.saveAll(isSync)
-      })
+    if (this.space.hasLearned) this.guarded(() => this.saveAll(isSync))
     // The disk refused a write, although blocks that it has room for already only wait for some more flushes.
     if (this.canHaveRoom && (isSync || this.hasChanges))
       this.guarded(() => {
@@ -807,12 +802,12 @@ export class SharedDisk {
 
   /**
    * Room on the device is missing for what a deletion needs once the device is full, see `Aside`. Only an owner who has saved
-   * something, and has nothing more to save now, sees to that.
+   * something for a program, and has nothing more to save now, sees to that.
    */
   get lacksAside(): boolean {
-    if (this.space.isInMemory || !this.isProven || !this.isOurs) return false
+    if (this.space.isInMemory || this.commits === 0 || !this.isProven) return false
     if (
-      !this.hasTakenOver ||
+      !this.isOurs ||
       this.hasChanges ||
       this.isRefused ||
       this.w[Head.FAILED] !== 0 ||

@@ -103,6 +103,8 @@ export enum Head {
    * saved volume there is a limit on both, see `mostInMemory`.
    */
   MEMORY_INODES = 341, MEMORY_SLOTS = 342,
+  /** 1 while nobody can see the page. Then the disk Worker leaves undone what no program needs. */
+  PAGE_HIDDEN = 348,
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
   MOUNTS = 352,
   /** Last, because `Sizes.loads` says how many there are: one request for pages or names that are only on disk for each who can wait for them. */

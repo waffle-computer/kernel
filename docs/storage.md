@@ -290,12 +290,16 @@ everything is saved.
 A volume keeps a few MiB of its file back, so that a deletion can be saved when the quota has nothing
 left. That isn't enough on a device that is full itself. A browser lets a file get longer there, but gives
 it a place on the device only when something is written, and the few blocks that a deletion needs would
-be refused. So every volume that programs write to takes about 16 MiB more. The runtime writes zeros
-there, once, in short pieces, after a second in which no program has synced. No save waits for all of it,
-and a volume that is only read writes nothing. It is as much as the runtime usually keeps in memory of
-its files, so a deletion can be saved also when all of that has changed and waits. If the quota or the
-device has no room for it, the volume works without it: on a full device a deletion is then saved only
-once there is room again.
+be refused. So every volume that programs write to takes about 20 MiB more on the device: 16 MiB, and the
+few that were only kept back before. The runtime writes zeros there, once and in short pieces. It begins
+after a program's first save, goes on only while nothing has been saved for a second, and stops while the
+page is hidden. No save waits for all of it, and a volume that is only read writes nothing. 16 MiB is as
+much as the runtime usually keeps in memory of its files, so a deletion can be saved also when all of that
+has changed and waits.
+
+When the tab closes before all of it is written, the next one goes on after its own first save. Until it
+is complete, and also when the quota or the device has no room for it, the volume works without it: on a
+full device a deletion may then be saved only once there is room again.
 
 The blocks of a deleted file are free after the save and four more flushes. Until then a power cut could
 bring the file back. When programs need these blocks, they wait for the flushes. When more blocks wait

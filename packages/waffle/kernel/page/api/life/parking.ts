@@ -11,6 +11,7 @@ import {
   isComingBack,
   letGo,
   takeBack,
+  tellHidden,
 } from "../../../../store/disk/disk-hold.ts"
 import { FileState, Head } from "../../../core.ts"
 import { changeOrLook } from "../../../events/page-waits.ts"
@@ -71,6 +72,7 @@ export class Parking {
   /** The page has the volume, and `w` are the words of its files. */
   opened(w: Int32Array): void {
     this.w = w
+    tellHidden(w, this.view.isHidden())
   }
   /** The runtime ends. Only a page that is left still hurries its disk Worker: to take the volume back now would keep the end from its own. */
   end(): void {
@@ -86,6 +88,7 @@ export class Parking {
   }
 
   private see(sight: Sight): void {
+    if (this.w) tellHidden(this.w, this.view.isHidden())
     if (sight === Sight.Left) return this.leave()
     if (this.isEnding) return
     if (sight === Sight.Hidden) return this.hide()

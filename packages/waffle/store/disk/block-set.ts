@@ -47,12 +47,32 @@ export class BlockSet {
       count += bitsIn((this.bits[segment * this.words + i]! |= word))
     this.counts[segment] = count
   }
+  /** Those of the first segments that `others` has. */
+  addAll(others: BlockSet, segments: number): void {
+    const bits = others.picture(segments)
+    for (let segment = 0; segment < segments; segment++)
+      this.addBits(segment, bits.subarray(segment * this.words, (segment + 1) * this.words))
+  }
   /** The bits of the first segments. */
   picture(segments: number): Int32Array {
     return this.bits.slice(0, segments * this.words)
   }
   countIn(segment: number): number {
     return this.counts[segment]!
+  }
+  /** Those of a segment that `others` does not have. */
+  countWithout(others: BlockSet, segment: number): number {
+    const first = segment * this.words
+    let count = 0
+    for (let i = first; i < first + this.words; i++)
+      count += bitsIn(this.bits[i]! & ~others.bits[i]!)
+    return count
+  }
+  /** Take those of a segment out that `others` does not have. */
+  keepOnly(others: BlockSet, segment: number): void {
+    const first = segment * this.words
+    this.counts[segment]! -= this.countWithout(others, segment)
+    for (let i = first; i < first + this.words; i++) this.bits[i]! &= others.bits[i]!
   }
   isWhole(segment: number): boolean {
     return this.counts[segment] === this.perSegment

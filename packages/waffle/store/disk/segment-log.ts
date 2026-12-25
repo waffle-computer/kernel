@@ -100,9 +100,15 @@ export class SegmentLog {
     this.here = found?.here ?? { ...place, ...UNWRITTEN }
     this.segments = found?.segments ?? [place.segment]
     this.before = found?.before ?? place
-    for (const segment of this.segments)
-      if (found) space.foundLog(segment)
-      else space.markLog(segment)
+    for (const segment of this.segments) {
+      space.markLog(segment)
+      space.wrote(segment * SEGMENT_BLOCKS, this.writtenIn(segment))
+    }
+  }
+  /** So many blocks from its start on: the log goes through a segment from end to end, and leaves it only when it is full. */
+  private writtenIn(segment: number): number {
+    if (segment === this.here.segment) return this.here.at / PAGE
+    return segment === this.here.next ? 0 : SEGMENT_BLOCKS
   }
 
   /** Bytes in this log so far, since it was opened. */
@@ -135,6 +141,12 @@ export class SegmentLog {
   get place(): LogPlace {
     const { segment, at, group, sum } = this.here
     return { segment, at, group, sum }
+  }
+
+  /** The segments that the next groups go to. Behind the last one, they hold nothing that anybody needs. */
+  get ahead(): readonly number[] {
+    const { segment, next } = this.here
+    return next === 0 ? [segment] : [segment, next]
   }
 
   /** No mount reads what is before this place any more. Some segments may be `kept` for another reason. */

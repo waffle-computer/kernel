@@ -1,5 +1,6 @@
 import { msAt } from "../time.ts"
 import { DiskHold, FileState, Head, LossState, type SiteState } from "../../kernel/core.ts"
+import { Flag } from "./head-values.ts"
 
 /**
  * A tab that is hidden has to let go of the volume's file, so that another one can have it. Its programs live on. For
@@ -26,6 +27,13 @@ export function tellSite(w: Int32Array, state: SiteState): void {
   Atomics.store(w, Head.SITE, state)
   doubtFile(w)
 }
+/** Nobody can see the page, or somebody can again. A program that runs on in a hidden one is served as before. */
+export function tellHidden(w: Int32Array, isHidden: boolean): void {
+  const flag = isHidden ? Flag.UP : Flag.DOWN
+  // What was left undone is due once somebody looks.
+  if (Atomics.exchange(w, Head.PAGE_HIDDEN, flag) !== flag) wake(w)
+}
+export const isHidden = (w: Int32Array): boolean => Atomics.load(w, Head.PAGE_HIDDEN) !== Flag.DOWN
 export const siteState = (w: Int32Array): SiteState => Atomics.load(w, Head.SITE) as SiteState
 /** Since when changes that were saved are missing, in ms since 1970, or undefined when none are. 0 when nothing is left. See `Loss`. */
 export function lostSince(w: Int32Array): number | undefined {

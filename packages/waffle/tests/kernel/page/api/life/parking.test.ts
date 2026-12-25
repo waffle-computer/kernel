@@ -5,7 +5,7 @@ import { type PageView, Sight } from "../../../../../kernel/page/api/life/parkin
 import { Fate, hearOfVolume } from "../../../../../kernel/page/api/life/volume-news.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
-import { fileState, setFileState } from "../../../../../store/disk/disk-hold.ts"
+import { fileState, isHidden, setFileState } from "../../../../../store/disk/disk-hold.ts"
 import { OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
 import { DiskHold, FileState, Head } from "../../../core.ts"
 import { quiet, until } from "../tabs/played-site.ts"
@@ -73,6 +73,21 @@ test.each([
   expect(isAway()).toBe(parks)
   eyes.see(Sight.Visible)
   expect(isAway()).toBe(false)
+})
+test("the disk Worker hears whether anybody can see the page, also when that keeps its volume", async () => {
+  const eyes = new Eyes()
+  const { w } = await running(eyes, saved("never"))
+  expect(isHidden(w)).toBe(false)
+  eyes.see(Sight.Hidden)
+  expect(isHidden(w)).toBe(true)
+  const wake = Atomics.load(w, Head.DISK_WAKE)
+  eyes.see(Sight.Visible)
+  expect(isHidden(w)).toBe(false)
+  expect(Atomics.load(w, Head.DISK_WAKE)).not.toBe(wake)
+})
+test("the disk Worker of a page that is hidden from its start hears that too", async () => {
+  const { w } = await running(new Eyes(false), saved("never"))
+  expect(isHidden(w)).toBe(true)
 })
 test("a page that is left hurries its disk Worker, whatever it was told, and has its files again when somebody goes back", async () => {
   const eyes = new Eyes()

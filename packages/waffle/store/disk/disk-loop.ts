@@ -18,7 +18,7 @@ import {
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
-import { fileState, setFileState, siteState } from "./disk-hold.ts"
+import { fileState, isHidden, setFileState, siteState } from "./disk-hold.ts"
 import { Flag } from "./head-values.ts"
 
 /** Commit once programs have been quiet this long, as today. */
@@ -210,7 +210,8 @@ class DiskLoop {
     // Whoever has just synced may do so again, and would wait for this too.
     const calmMs = disk.isShortOfFree ? this.syncedAt + QUIET_MS - now : Infinity
     if (calmMs <= 0) return disk.freeSome()
-    const asideMs = disk.lacksAside ? this.savedAt + ASIDE_AFTER_MS - now : Infinity
+    const hasTime = !isHidden(this.job.w) && disk.lacksAside
+    const asideMs = hasTime ? this.savedAt + ASIDE_AFTER_MS - now : Infinity
     if (asideMs <= 0) return this.setAside()
     const limitMs = Math.min(leftMs, calmMs, asideMs)
     if (!this.asking) return this.rest(wake, limitMs)
