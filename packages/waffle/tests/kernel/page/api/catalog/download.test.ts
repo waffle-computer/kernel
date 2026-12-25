@@ -1,6 +1,7 @@
 /** Programs that come from a URL, from a server that answers as badly as servers do. */
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
+import { downloadOf } from "../../../../../kernel/page/api/catalog/download.ts"
 import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
 import { endWorlds, failureOf, one, settle, tell, until, WASM, World } from "./world.ts"
 
@@ -206,4 +207,29 @@ test("a start that somebody stops leaves the download to a preload that waits to
   await loading
   expect(programs.get("tool")!.state.kind).toBe("loaded")
   await command.result
+})
+
+test.each([
+  ["as the response says", 48],
+  ["more than it says, as with a compressed file", 20],
+  ["fewer than it says", 60],
+  ["and it says nothing", undefined],
+  ["and it says nonsense", "many"],
+])("all bytes come, %s, in a buffer of just their size", async (_what, said) => {
+  const all = Uint8Array.from({ length: 48 }, (_, at) => at)
+  const pieces = [all.subarray(0, 12), all.subarray(12, 12), all.subarray(12, 30), all.subarray(30)]
+  const headers: Record<string, string> = said === undefined ? {} : { "Content-Length": `${said}` }
+  new Site(async (site) => new Response(site.body(pieces), { headers }))
+  const bytes = await downloadOf(URL_OF_TOOL)(new AbortController().signal)
+  expect(bytes).toEqual(all)
+  expect(bytes.buffer.byteLength).toBe(all.length)
+})
+test("a program that an app has among other bytes goes to the Worker without those", async () => {
+  const around = new Uint8Array(MIB)
+  around.set(WASM, 8)
+  const source = async (): Promise<Uint8Array> => around.subarray(8, 8 + WASM.length)
+  const world = make()
+  await world.runtime.programs.preload(one("tool", { source }))
+  expect(world.sent).toEqual([WASM.length])
+  expect(await world.exit("/bin/tool")).toMatchObject({ code: 0 })
 })

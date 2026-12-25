@@ -42,6 +42,10 @@ const aborted = (signal: AbortSignal): Promise<never> =>
 const FILL_TRIES = 240
 const NEXT_TRY_MS = 50
 
+/** They go to a Worker, and a message takes all of a buffer along, also what is around these bytes. */
+const cut = (bytes: Uint8Array): Uint8Array =>
+  bytes.byteLength === bytes.buffer.byteLength ? bytes : bytes.slice()
+
 export class Pending {
   private readonly downloads = new Map<string, Download>()
   /** Downloads, and those that were stopped but still hold their file. */
@@ -94,7 +98,7 @@ export class Pending {
     if (handle <= 0) return handle
     try {
       const bytes = await Promise.race([supplier.contents(source, signal), aborted(signal)])
-      return await this.fillAgain(ino, source, bytes, signal)
+      return await this.fillAgain(ino, source, cut(bytes), signal)
     } finally {
       await files.patient(() => files.close(handle))
     }

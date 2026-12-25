@@ -250,6 +250,8 @@ export interface Made {
   readonly image: SystemImage
   /** Paths of the programs that the page wanted compiled before anybody started them. */
   readonly compiled: readonly string[]
+  /** How large the buffers were in which contents went to the Workers. */
+  readonly sent: readonly number[]
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
   /** For a test that keeps the lock for good. A real Worker would sleep then, and this one is on the thread of the test. */
@@ -278,9 +280,11 @@ export function makeRuntime(
   own.handles = ownFiles
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
   const worker = FakeWorker.start(own, ownFiles, { ...programs, ...later })
-  const pending = new Pending(kernel, files, supplies, (ino, source, bytes) =>
-    files.patient(() => files.fillContents(ino, source, bytes)),
-  )
+  const sent: number[] = []
+  const pending = new Pending(kernel, files, supplies, (ino, source, bytes) => {
+    sent.push(bytes.buffer.byteLength)
+    return files.patient(() => files.fillContents(ino, source, bytes))
+  })
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring
   const compiled: string[] = []
@@ -306,6 +310,7 @@ export function makeRuntime(
     worker: own,
     image,
     compiled,
+    sent,
     started: worker.started,
     stopWorker: () => worker.stop(),
   }
