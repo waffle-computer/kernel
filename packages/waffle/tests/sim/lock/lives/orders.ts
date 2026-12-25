@@ -2,12 +2,12 @@
  * The page tells a Worker to stop, and that one still wins the lock once more, while somebody else waits for the lock. What goes
  * wrong there needs each of the three before one certain access, and hardly any seed brings that about.
  */
-import { LOCK_OWNER } from "../../../kernel/core.ts"
-import { type Access, type Case, Op, type Outcome, type Switch } from "../../engine.ts"
-import { Happened, type Note } from "../../threads.ts"
+import { type Case, Op } from "../../engine.ts"
+import { Happened } from "../../threads.ts"
+import { isAtLock, LockOrders, type Script } from "../lock-orders.ts"
 import { FROM_STOPPED } from "../properties.ts"
-import { Scripted, searchOf } from "../scripted.ts"
-import { isAboutLock, LOCK, MICROSECONDS, Seen } from "../watch.ts"
+import { searchOf } from "../scripted.ts"
+import { LOCK, MICROSECONDS } from "../watch.ts"
 import { End, type Life, type LivesPlan, N, PAGE } from "./plan.ts"
 import { LivesMoment } from "./rules.ts"
 import { lockLives } from "./suite.ts"
@@ -22,42 +22,7 @@ const PAGE_READY = 1.5 * MICROSECONDS
 /** Every fourth Worker, about, goes on for long after `terminate`. */
 const SEEDS_MOST = 100
 
-type Script = readonly Switch[]
-/** Between two of these it makes no difference to the lock when somebody else goes on. */
-const isAtLock = ({ address }: Access): boolean => isAboutLock(address)
-
-class LastWins extends Scripted<LivesPlan> {
-  private notes: readonly Note[] = []
-  private readonly look = (script: Script, more?: Partial<Case<LivesPlan>>): Outcome<LivesPlan> => {
-    const outcome = this.run(this.caseWith(script, more))
-    this.notes = outcome.notes
-    return outcome
-  }
-  private noted(who: number, kind: number, after = 0): Note | undefined {
-    return this.notes.find((note) => note.actor === who && note.kind === kind && note.step > after)
-  }
-  private accessesOf(who: number, after = 0): readonly Access[] {
-    return Array.from(this.accesses()).filter(({ actor, step }) => actor === who && step > after)
-  }
-  /** The first access after step `after` of the run with which `who` takes the lock. */
-  private takes(who: number, after = 0): Access | undefined {
-    return this.changes(who, after, (now) => now !== 0)
-  }
-  private givesBack(who: number, after = 0): Access | undefined {
-    return this.changes(who, after, (now) => now === 0)
-  }
-  private changes(who: number, after: number, isIt: (now: number) => boolean): Access | undefined {
-    const found = this.notes.find(
-      ({ actor, kind, a: old, b: now, step }) =>
-        actor === who &&
-        kind === (Seen.LOCK as number) &&
-        step > after &&
-        ((old ^ now) & LOCK_OWNER) !== 0 &&
-        isIt(now),
-    )
-    return found && this.accessesOf(who).find(({ step }) => step === found.step)
-  }
-
+class LastWins extends LockOrders<LivesPlan> {
   /** The heir has just given the lock back when the page comes to end the victim. */
   private pageComes(): Script {
     this.look([])
