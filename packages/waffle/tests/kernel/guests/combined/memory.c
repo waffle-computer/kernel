@@ -1,6 +1,7 @@
 /* What a program finds in its memory, and what one leaves behind that keeps to no rule. */
 #include <errno.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -102,6 +103,18 @@ static int insist(char *file, int borrows) {
     fflush(stdout);
   }
 }
+/* Asks for the program in `file` without a rest, until somebody ends it. Says only the first time why it gets none. */
+static int repeat(char *file, int spawns) {
+  char *none[] = {file, NULL};
+  for (int said = 0;; said = 1) {
+    pid_t child;
+    int error = spawns ? posix_spawn(&child, file, NULL, NULL, none, none + 1) : (execv(file, none), errno);
+    if (!error) return puts("there was room") < 0;
+    if (said) continue;
+    puts(strerror(error));
+    fflush(stdout);
+  }
+}
 /* A child of a signal handler gets a memory of its own also after `vfork`. */
 static void insists(int signal) {
   (void)signal;
@@ -110,6 +123,22 @@ static void insists(int signal) {
 static int handle(void) {
   signal(SIGUSR1, insists);
   return raise(SIGUSR1);
+}
+static volatile sig_atomic_t forked;
+static void forks(int signal) {
+  (void)signal;
+  pid_t child = fork();
+  if (child == 0) _exit(0);
+  forked = child > 0 && waitpid(child, NULL, 0) == child;
+}
+/* Forks in a signal handler, says so, and stays until there is a file `stop`. */
+static int stay(void) {
+  signal(SIGUSR1, forks);
+  raise(SIGUSR1);
+  puts(forked ? "forked" : "refused");
+  fflush(stdout);
+  while (access("stop", F_OK)) usleep(1000);
+  return 0;
 }
 /* Each child goes on for its parent. It rests a moment, so the parent needs a memory of its own. The last one sees a file `stop`. */
 static int chain(void) {
@@ -153,7 +182,9 @@ int main(int argc, char **argv) {
   if (!strcmp(what, "rests")) return rests(arg, argc > 3 ? atoi(argv[3]) : 1);
   if (strcmp(grow((size_t)atol(arg)), "zeros")) return 2;
   if (!strcmp(what, "insist")) return insist(argc > 3 ? argv[3] : NULL, 0);
+  if (!strcmp(what, "repeat")) return repeat(argv[3], argc > 4);
   if (!strcmp(what, "handle")) return handle();
+  if (!strcmp(what, "stay")) return stay();
   if (!strcmp(what, "chain")) return chain();
   return 64;
 }

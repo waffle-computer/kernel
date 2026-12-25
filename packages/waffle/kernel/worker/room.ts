@@ -10,9 +10,6 @@ import { type MemoryBudget, NoRoom, type Waiting } from "./memory-budget.ts"
 import { type Image, pagesOf, type Program, sizeOf } from "./program.ts"
 import { grow } from "./shared-images.ts"
 
-/** For so long after somebody got no memory, a fork first takes what its parent may need, and nothing goes to another Worker. */
-const SCARCE_MS = 10_000
-
 /** How many pages a process of `program` begins with, or had, that count. */
 const countedOf = ({ shared, first }: Program, had = first.pages): number => (shared ? 0 : had)
 
@@ -29,7 +26,8 @@ export interface Supply {
 }
 
 export class Room {
-  private scarceUntil = 0
+  /** So many pages the engine itself has refused here, and has given nobody as many since. What all programs may have says nothing then. */
+  private refused = Infinity
   /** Why the last attempt has failed, unless all programs together have too much. */
   private failure: unknown
   private readonly reserved = new Map<Task, Image>()
@@ -39,12 +37,9 @@ export class Room {
     private readonly supply: Supply,
   ) {}
 
-  /** Whether a Worker of this page got no memory just now. */
-  get isScarce(): boolean {
-    return performance.now() < this.scarceUntil
-  }
-  set isScarce(is: boolean) {
-    this.scarceUntil = is ? performance.now() + SCARCE_MS : 0
+  /** Whether a small program would find room, as far as anybody knows. */
+  get isAmple(): boolean {
+    return this.refused === Infinity && this.budget.hasRoomForSmall()
   }
 
   // Instances
@@ -74,33 +69,41 @@ export class Room {
   private reserve(p: Task, program: Program, pages = 0): number {
     if (this.reserved.get(p)?.program === program) return 0
     this.drop(p)
+    const needed = Math.max(pages, program.first.pages)
     program.runs++
     try {
       this.reserved.set(p, this.supply.make(program, p, pages))
+      if (needed >= this.refused) this.refused = Infinity
       return 0
     } catch (error) {
       // That run is still to come.
       program.runs--
       if (error instanceof NoRoom) return BLOCK
       this.failure = error
-      return -startErrno(error)
+      const errno = -startErrno(error)
+      if (errno === -ENOMEM) this.refused = Math.min(this.refused, needed)
+      return errno
     }
   }
 
   // Exec
 
   /**
-   * Reserves an instance for the next `program` of `p`, for a call of `caller`. 0, `BLOCK`, or why there is none. When only
-   * one of the two fits into what all programs may have, nothing is reserved: the next one begins once `p` has given its
-   * memory back.
+   * Reserves an instance for the next `program` of `p`, for a call of `caller`. 0, `BLOCK`, or why there is none. When
+   * nobody gives up anything more and only one of the two fits into what all programs may have, nothing is reserved: the next
+   * one begins once `p` has given its memory back.
    */
   toBecome(p: Task, program: Program, caller: Task, at: Waiting): number {
     const attempt = (): number => this.reserveNext(p, program)
-    return this.asked(program, () => this.budget.roomFor(caller, at, countedOf(program), attempt))
+    return this.asked(program, () => {
+      const errno = this.budget.roomFor(caller, at, countedOf(program), attempt)
+      const isFull = errno === -ENOMEM && this.failure === undefined
+      return isFull && this.fitsOnlyAfter(p, program) ? 0 : errno
+    })
   }
   private reserveNext(p: Task, program: Program): number {
     const { image } = p
-    if (!program.shared || !image || image.number === NONE) return this.reserveBeside(p, program)
+    if (!program.shared || !image || image.number === NONE) return this.reserve(p, program)
     const lender = image.lenders.at(-1)
     // It keeps its memory, which only has to be large enough.
     if (!lender) return this.fits(image, program) ? 0 : -ENOMEM
@@ -112,10 +115,6 @@ export class Room {
     kernel.releaseMemory(p.slot)
     kernel.passMemory(lender.proc.home, p.home)
     return errno
-  }
-  private reserveBeside(p: Task, program: Program): number {
-    const errno = this.reserve(p, program)
-    return errno === BLOCK && this.fitsOnlyAfter(p, program) ? 0 : errno
   }
   private fits({ memory }: Image, { first }: Program): boolean {
     try {
@@ -145,8 +144,8 @@ export class Room {
     return isItsOwn ? sizeOf(image) : 0
   }
   /**
-   * `p` becomes `program` in another Worker. When that fits only once the memory of `p` has gone, this Worker doesn't keep
-   * it for later: the other one would have to ask for it, and this one may be busy then.
+   * `p` becomes `program`, and nothing is reserved. When that fits only once the memory of `p` has gone, this Worker doesn't
+   * keep it for later: whoever starts the program would have to ask for it, and somebody else could be faster.
    */
   makeWay(p: Task, program: Program): void {
     if (this.fitsOnlyAfter(p, program)) p.image!.spoiled = true
@@ -155,18 +154,25 @@ export class Room {
   // Fork
 
   /**
-   * 0 when the memory of `p` can be saved while its child has `image`, `BLOCK`, or why it can't. When memory is scarce, `p`
-   * also gets an instance to go on in. One with a shared memory can't have that before it has lent the first.
+   * 0 when `p` can fork, `BLOCK`, or why it can't. Its child goes on in `image`, and the memory of `p` is saved meanwhile. One
+   * that `isApart` gets a memory of its own at once, so that is reserved here.
    */
-  toFork(p: Task, image: Image): number {
+  toFork(p: Task, image: Image, isApart: boolean): number {
     const pages = pagesOf(image)
-    return this.budget.roomFor(p, p, pages, () => this.canSave(p, image, pages))
+    // A process has one shared memory, so the child has to be there before it can get its own.
+    const reservesNow = image.number === NONE && (isApart || pages >= this.refused)
+    const attempt = (): number =>
+      reservesNow ? this.reserveForFork(p, image, isApart) : this.canSave(pages)
+    return this.budget.roomFor(p, p, pages, attempt)
   }
-  private canSave(p: Task, { program, number }: Image, pages: number): number {
-    if (!this.budget.hasRoom(pages)) return BLOCK
-    if (!this.isScarce || number !== NONE) return 0
-    const errno = this.reserve(p, program, pages)
-    if (errno !== 0 || this.budget.hasRoom(pages)) return errno
+  private canSave(pages: number): number {
+    return this.budget.hasRoom(pages) ? 0 : BLOCK
+  }
+  /** After the engine has refused as much, `p` gets the one in which it goes on when its child stays, while it can still be told. */
+  private reserveForFork(p: Task, image: Image, isApart: boolean): number {
+    const pages = pagesOf(image)
+    const errno = this.reserve(p, image.program, pages)
+    if (errno !== 0 || isApart || this.budget.hasRoom(pages)) return errno
     this.drop(p)
     return BLOCK
   }
@@ -176,17 +182,17 @@ export class Room {
     const needed = countedOf(program, pages)
     return this.asked(program, () => this.budget.roomToGoOn(p, at, needed, attempt))
   }
-  /** The same in a Worker that can't let it wait. */
-  toGoOnNow(p: Task, program: Program, pages: number): number {
-    const attempt = (): number => this.reserve(p, program, pages)
-    const needed = countedOf(program, pages)
-    return this.asked(program, () => this.budget.roomNow(p, needed, attempt))
+  /** The same for a child whose parent can still hear that there is none. So nobody waits. */
+  toCopy(child: Task, program: Program, pages: number): number {
+    return this.asked(program, () => {
+      const errno = this.reserve(child, program, pages)
+      return errno === BLOCK ? -ENOMEM : errno
+    })
   }
   private asked({ name }: Program, ask: () => number): number {
     this.failure = undefined
     const errno = ask()
     if (errno === 0 || errno === BLOCK) return errno
-    if (errno === -ENOMEM) this.isScarce = true
     this.supply.diagnostic?.(`no instance of ${name}: ${this.failure ?? new NoRoom()}\n`)
     return errno
   }

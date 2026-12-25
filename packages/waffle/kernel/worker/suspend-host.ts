@@ -893,6 +893,9 @@ export class SuspendHost extends Host {
       this.bury(lender, lenders)
     }
   }
+  protected goOnWithRoom(program: Program, saved: Snapshot, at: Waiting): undefined {
+    void this.moveInWithRoom(program, [], saved, at)
+  }
   /** The same once there is room for `first`. */
   private async moveInWithRoom(
     program: Program,

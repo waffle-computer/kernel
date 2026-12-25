@@ -155,6 +155,10 @@ export class MemoryBudget {
       return false
     }
   }
+  /** Whether the largest program that counts as small would fit. */
+  hasRoomForSmall(): boolean {
+    return this.hasRoom(this.limits.small)
+  }
   /** Whether there is room for so many `pages`, once `leaving` others have gone. */
   hasRoom(pages: number, leaving = 0): boolean {
     const has = (): boolean => this.kernel.memoryHeld() - leaving + pages <= this.mostFor(pages)
@@ -170,19 +174,6 @@ export class MemoryBudget {
   /** The same for a process that was let in before, or whose program is gone. It would end, so it also waits for others to end. */
   roomToGoOn(p: Task, at: Waiting, pages: number, attempt: () => number): number {
     return this.room(p, at, { pages, most: this.limits.pages, attempt, isLast: true })
-  }
-  /** The same for one that can't wait here. This Worker stops until it is certain. */
-  roomNow(p: Task, pages: number, attempt: () => number): number {
-    const at: Waiting = { rounds: undefined }
-    const { pages: most } = this.limits
-    let errno = BLOCK
-    while (errno === BLOCK) {
-      errno = this.room(p, at, { pages, most, attempt, isLast: false })
-      if (errno === BLOCK) this.kernel.nap(ROOM_WAIT_MS)
-    }
-    p.needsRoom = false
-    p.deadline = Infinity
-    return errno
   }
   /** Whoever has to wait makes the call again, until the others have nothing left to give. */
   private room(p: Task, at: Waiting, { pages, most, attempt, isLast }: Wish): number {

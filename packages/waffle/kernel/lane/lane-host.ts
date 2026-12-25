@@ -667,6 +667,9 @@ export class LaneHost extends Host {
   protected launchWithRoom(): never {
     return this.enter()
   }
+  protected goOnWithRoom(): never {
+    return this.enter()
+  }
   protected startCommand(): never {
     return this.enter()
   }

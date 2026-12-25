@@ -170,10 +170,7 @@ export abstract class Host implements Lifecycle {
     this.shared = new SharedImages(kernel, options.mostPages ?? MOST_PAGES, (known) =>
       options.shareMemory?.(known),
     )
-    kernel.onStarving = () => {
-      this.room.isScarce = true
-      this.slots.makeRoom()
-    }
+    kernel.onStarving = () => this.slots.makeRoom()
     files.questions.tell = options.want
     engine.doing = (what) => kernel.doing(what)
     // The buffer of a host before this one, as tests have it, counts for the kernel of that one.
@@ -554,6 +551,8 @@ export abstract class Host implements Lifecycle {
   }
   /** Starts `p` once there is room for its program, or ends it when there will be none. */
   protected abstract launchWithRoom(p: Task, program: Program, at: Waiting): undefined
+  /** The same for a saved process of another Worker. */
+  protected abstract goOnWithRoom(program: Program, saved: Snapshot, at: Waiting): undefined
   /** The program before it is gone, so only a command of the page can still say why. */
   private notLaunched(p: Task, errno: number): undefined {
     p.over = isBeginning(this.kernel, p.slot) ? notStarted(errno) : signaled(Signal.KILL)
@@ -789,15 +788,18 @@ export abstract class Host implements Lifecycle {
     const failure = this.takeForkFailure(program, p)
     const isCovered = this.coversCallers(program, p)
     if (!isCovered) return failure === 0 ? this.awaitCompanion(p, program) : -failure
-    const errno = this.lendsMemory(p) ? 0 : this.room.toFork(p, image)
+    const errno = this.lendsMemory(p) ? 0 : this.room.toFork(p, image, this.forksApart(p))
     if (errno !== 0) return errno
     if (this.getsCopies(image)) return 0
     this.room.drop(p)
     return -ENOMEM
   }
   /** Its next child borrows its memory. One of a signal handler, or beside other threads, always gets its own, see `copyApart`. */
-  private lendsMemory({ borrowed, handlers, slot }: Task): boolean {
-    return borrowed && handlers === 0 && !this.kernel.hasThreads(slot)
+  private lendsMemory(p: Task): boolean {
+    return p.borrowed && !this.forksApart(p)
+  }
+  private forksApart({ handlers, slot }: Task): boolean {
+    return handlers > 0 || this.kernel.hasThreads(slot)
   }
   /** That takes about as long as a fork itself. So a program that forks often gets all copies, and nobody waits for them. */
   private lookAtStack(image: Image): { readonly functions: Callers } {
@@ -967,9 +969,8 @@ export abstract class Host implements Lifecycle {
     if (slot < 0) return undefined
     const child = this.child(parent, slot)
     const pages = pagesOf(image)
-    // When memory is scarce, its parent has reserved one.
     const { program } = image
-    const copy = this.room.take(parent, program) ?? this.second(program, child, pages)
+    const copy = this.room.take(parent, program) ?? this.copyFor(child, program, pages)
     if (!copy) {
       child.over = signaled(Signal.KILL)
       this.kernel.forgetChild(slot)
@@ -1002,9 +1003,11 @@ export abstract class Host implements Lifecycle {
     this.kernel.setLoad(this.tasks.size)
     return task
   }
-  /** An instance for a saved program, which had `pages`. Undefined when there is no room for all of it. */
-  protected second(program: Program, p: Task, pages: number): Image | undefined {
-    return this.room.toGoOnNow(p, program, pages) === 0 ? this.room.take(p, program) : undefined
+  /** An instance for a child of a program that had `pages`. Undefined when there is no room for all of it. */
+  private copyFor(child: Task, program: Program, pages: number): Image | undefined {
+    return this.room.toCopy(child, program, pages) === 0
+      ? this.room.take(child, program)
+      : undefined
   }
   /** An instance on a memory that already has what the process needs. */
   private onMemory(program: Program, memory: number): Image | undefined {
@@ -1193,9 +1196,9 @@ export abstract class Host implements Lifecycle {
     p.alarm = alarmOf(this.kernel, p.slot)
     // With a shared memory for its next program it has returned the one before already.
     if (p.image && !this.room.hasShared(p)) this.returnMemory(p.image, p)
-    const isTaken = !this.room.has(p) && this.isTaken(p, program)
-    if (isTaken) this.room.makeWay(p, program)
-    if (!isTaken || !this.send(p, program)) p.next = program
+    const mayLeave = !this.room.has(p)
+    if (mayLeave && program.module) this.room.makeWay(p, program)
+    if (!mayLeave || !this.isTaken(p, program) || !this.send(p, program)) p.next = program
     return GONE
   }
   /**
@@ -1206,8 +1209,8 @@ export abstract class Host implements Lifecycle {
   private leavesEarly(p: Task, program: Program): boolean {
     const isInImage = program.id !== NONE && program.id < this.image.entries.length
     if (program.module || program.failure || !isInImage || this.hasLane(program)) return false
-    // How much memory it needs is known only then.
-    if (this.room.isScarce) return false
+    // How much memory it needs is known only then, and nobody could tell it that there is none.
+    if (!this.room.isAmple) return false
     if (this.kernel.hasThreads(p.slot) || !p.image || p.image.lenders.length === 0) return false
     return this.compilesLater(this.image.bytesOf(program.id))
   }
@@ -1307,8 +1310,6 @@ export abstract class Host implements Lifecycle {
   protected goesAway(p: Task): boolean {
     // The first program of a command was sent here just now.
     if (this.spread === Spread.NONE || isBeginning(this.kernel, p.slot)) return false
-    // Without room there, nobody would be left to hear it.
-    if (this.room.isScarce) return false
     return (
       this.isCrowded(p) ||
       (this.spread !== Spread.CROWDED && this.kernel.isBackground(p.slot)) ||
@@ -1359,7 +1360,7 @@ export abstract class Host implements Lifecycle {
   protected sendCaptured(program: Program, snapshot: Snapshot, queue: boolean): boolean {
     const { proc: p, bytes, ranges, arena, pages } = snapshot
     // Nobody could tell it that there is no room.
-    if (this.room.isScarce || !this.budget.hasRoom(pages)) return false
+    if (!this.budget.hasRoom(pages)) return false
     const { from, end } = ranges[0]!
     if (
       !this.handOver(
@@ -1508,20 +1509,22 @@ export abstract class Host implements Lifecycle {
     const end = job.from + data.length
     const memory = kernel.memoryOf(slot)
     const pages = memory === NONE ? end / PAGE : kernel.memoryPages(memory)
-    const image =
-      memory === NONE ? this.second(program, task, pages) : this.onMemory(program, memory)
+    const ranges = [{ from: job.from, end }]
+    const saved = { proc: task, bytes: data, ranges, pages, arena: job.arena, shared: false }
+    const at: Waiting = { rounds: undefined }
+    task.forkResult = job.value
+    const errno = memory === NONE ? this.room.toGoOn(task, program, at, pages) : 0
+    if (errno === BLOCK) {
+      const kept = { ...saved, bytes: data.slice() }
+      this.budget.count(heldBy(kept))
+      kernel.finishJob(slot)
+      return this.goOnWithRoom(program, kept, at)
+    }
+    const image = memory === NONE ? this.room.take(task, program) : this.onMemory(program, memory)
     // It has run before, so it did not fail to start, and an exit would be one that it never made.
     if (!image) return this.cannotStart(task, signaled(Signal.KILL))
-    task.forkResult = job.value
     this.occupy(image, task)
-    restore(image, {
-      proc: task,
-      bytes: data,
-      ranges: [{ from: job.from, end }],
-      pages,
-      arena: job.arena,
-      shared: false,
-    })
+    restore(image, saved)
     rewind(image, job.arena, task.entry, this.entrance)
     kernel.finishJob(slot)
     return image

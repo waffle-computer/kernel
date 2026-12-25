@@ -88,6 +88,31 @@ test.each([
   HANG_MS,
 )
 
+test(
+  "nobody takes the room between a program and the one that replaces it",
+  async () => {
+    const compiled: HostOptions["compile"] = (id, source, checked, signal) =>
+      compile(id, source, ADMISSION, checked, signal)
+    const host = await boot({ memory: LIMITS, compile: compiled, checked: true })
+    const page = await withPrograms(host, {
+      first: execs("next", { pages: OWN }),
+      next: ending(LOOKED_AT, KIB, { pages: OWN + FREE }),
+    })
+    const { kernel } = host
+    const others = new Kernel(kernel.memory, kernel.at, 1)
+    others.countMemory(LIMITS.pages - OWN - FREE)
+    const { starve } = kernel
+    // Somebody else waits for nearly as much, and gets it as soon as it is free while this Worker waits.
+    kernel.starve = (...given) => {
+      starve.apply(kernel, given)
+      others.reserveMemory(OWN + 1, LIMITS.pages)
+    }
+    page.start("/work/first", { cwd: "/work" })
+    expect(endOf((await page.ended())[1])).toBe(LOOKED_AT)
+  },
+  HANG_MS,
+)
+
 class Waited extends SuspendHost {
   /** How often a process has begun to wait for a program. */
   waits = 0
