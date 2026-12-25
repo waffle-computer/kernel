@@ -43,12 +43,9 @@ const THREADED = wordsOf(`
   libc-proc-threads thread-signal-mask thread-kill-signals close-visibility pipe-reads pipe-short-reads
   pipe-unread-bytes libc-ppoll-threads tty-edge-events libc-mmap-shared`)
 
-/**
- * Tests of the C library that need something else: a component, a network outside or a folder of the computer.
- * `time_and_times` wants a new program to have used the processor already, which is so only most of the time.
- */
+/** Tests of the C library that need something else: a component, a network outside or a folder of the computer. */
 const NOT_OURS =
-  /^(coop_|sockets-|udp|tcp|poll-connect|poll-nonblocking|setsockopt|getaddrinfo|initial_cwd_|external_entrypoint|multi_tls|task_|futex_|busywait|pthread_(cond|mutex|tsd|timedwait)|cwd_relative_threads|test-|link_|stdio-dup2-fflush|strcspn|strspn|time_and_times)/
+  /^(coop_|sockets-|udp|tcp|poll-connect|poll-nonblocking|setsockopt|getaddrinfo|initial_cwd_|external_entrypoint|multi_tls|task_|futex_|busywait|pthread_(cond|mutex|tsd|timedwait)|cwd_relative_threads|test-|link_|stdio-dup2-fflush|strcspn|strspn)/
 /** The version of `libc-test` that the tests of our C library were written for. The library's own build names it too. */
 const LIBC_TEST_COMMIT = "18e28496adee3d84fefdda6efcb9c5b8996a2398"
 const LIBC_TEST: Remote = {

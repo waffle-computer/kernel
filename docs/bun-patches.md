@@ -561,7 +561,7 @@ Original Waffle files:
 - `libc-bottom-half/sources/waffle-abort.c`: `__waffle_abort` raises `SIGABRT` and then calls `runtime_proc.signal(SIGABRT, RP_SIGNAL_ABORT)`, which ends the process by `SIGABRT` without reading the handler, disposition or mask. It imports nothing else, so `abort()`-only commands never pull the signal dispatch export or `signal_mask`.
 - `libc-bottom-half/headers/private/wasi/waffle_signal_modes.h`: the `runtime_proc.signal` mode numbers (`RP_SIGNAL_*`), shared by the signal, abort and fork sources.
 - `libc-bottom-half/sources/waffle-signal-ops.c`: `pthread_sigmask`, `sigpending`, `raise`, `sigsuspend`, and `pause` over `runtime_proc.{signal,signal_mask,signal_pending,sigsuspend}` without pulling `claim_signal` or the dispatch export.
-- `libc-bottom-half/sources/waffle-signal-dispatch.s`: exports `__waffle_signal_dispatch() -> i32` in its own archive member, anchored only when `sigaction()` or `signal()` is linked (`--gc-sections` clean). It lowers the stack pointer by 128 bytes around the dispatcher, because LLVM lets a function that calls nothing keep up to 128 bytes below the stack pointer, and the host can deliver a signal inside such a function. It is assembly because in C the compiler decides when the pointer moves.
+- `libc-bottom-half/sources/waffle-signal-dispatch.s`: exports `__waffle_signal_dispatch() -> i32` in its own archive member, anchored only when `sigaction()` or `signal()` is linked (`--gc-sections` clean). It lowers the stack pointer by 240 bytes around the dispatcher, because LLVM lets a function that calls nothing keep its locals up to that far below the stack pointer, and the host can deliver a signal inside such a function. Arrays of variable length and `alloca` can lie deeper and need a [compiler flag](cpp.md). It is assembly because in C the compiler decides when the pointer moves.
 - `libc-bottom-half/sources/waffle-signal.c`: linearizable `sigaction` (`actions[_NSIG]` + `action_set[_NSIG]` under `sigaction_lock` and `RP_SIGNAL_CRITICAL_ENTER/EXIT` with full `(actions[sig], action_set[sig])` rollback on kernel error), host-invoked `__waffle_signal_dispatch_impl` reading the 24-byte `waffle_raw_siginfo` from `runtime_proc.claim_signal` and returning `RP_DISPATCH_RAN` with `RP_DISPATCH_SA_RESTART` for a restarting handler or `RP_DISPATCH_NO_RESTART` for a cancel that must end the call, `SA_NOCLDSTOP`/`SA_NOCLDWAIT` encoding on `SIGCHLD`, `RP_SIGMASK_NO_DISPATCH` prelude/epilogue mask updates, defensive null/sentinel handler guards, fork `+1` landing checks via weak `__waffle_fork_longjmp`, and hidden `__waffle_signal_defer_{enter,exit}` hooks for heap-buffered `sendmsg`/`recvmsg` cleanup.
 - `libc-bottom-half/signal/empty.c`: an empty unit, so `-lwasi-emulated-signal` keeps resolving.
 - `libc-bottom-half/sources/waffle-process.c` selects the archive hooks for the command profile, including the signal path for `abort`.
@@ -918,7 +918,7 @@ the verified source archive and compares both modes with Linux.
 
 ## Start records and Linux answers in shared libc
 
-`waffle-computer/wasi-libc` (`waffle` branch, fork pull requests 81 to 88, pinned by `packages/waffle/scripts/wasi-libc.json`) against [`WebAssembly/wasi-libc`](https://github.com/WebAssembly/wasi-libc/tree/1b72a152edb329d7b8400d03d5db85ede3dd13ac) at revision `1b72a152edb329d7b8400d03d5db85ede3dd13ac` (Apache-2.0 with LLVM Exception / MIT; cloudlibc BSD-2-Clause; musl MIT).
+`waffle-computer/wasi-libc` (`waffle` branch, fork pull requests 81 to 90, pinned by `packages/waffle/scripts/wasi-libc.json`) against [`WebAssembly/wasi-libc`](https://github.com/WebAssembly/wasi-libc/tree/1b72a152edb329d7b8400d03d5db85ede3dd13ac) at revision `1b72a152edb329d7b8400d03d5db85ede3dd13ac` (Apache-2.0 with LLVM Exception / MIT; cloudlibc BSD-2-Clause; musl MIT).
 
 Adapted upstream files:
 
@@ -927,13 +927,18 @@ Adapted upstream files:
 - `libc-top-half/musl/src/thread/common/__timedwait.c`: a cancel ends the wait of `sem_wait`, `pthread_cond_wait` and `pthread_join`.
 - `libc-bottom-half/cloudlibc/src/libc/fcntl/openat.c`: in a program with `waffle-process.o` an open no longer asks `fd_fdstat_get` for the rights of the directory. The kernel looks at the directory itself.
 - `libc-bottom-half/sources/isatty.c`: `isatty` asks the terminal for its settings, so it is 0 with `EIO` after a hang-up. Stdio keeps upstream's check of the file type.
-- `libc-top-half/CMakeLists.txt`: installs musl's unchanged `<sys/inotify.h>`.
+- `libc-bottom-half/cloudlibc/src/common/clock.h`, `cloudlibc/src/libc/time/clock_nanosleep.c` and `headers/public/__header_time.h`: `CLOCK_PROCESS_CPUTIME_ID` and `CLOCK_THREAD_CPUTIME_ID` are the clocks 2 and 3 of Preview 1. `clock_nanosleep` refuses the first with `ENOTSUP` and the second with `EINVAL`.
+- `libc-top-half/musl/src/{time/clock_getcpuclockid,thread/common/pthread_getcpuclockid}.c` and `musl/include/{time,unistd}.h`: a process and a thread get only the clock of their own time.
+- `libc-bottom-half/clocks/{clock,times,getrusage}.c`: count the CPU time of the process instead of the time since its start. `times` counts 100 ticks a second.
+- `libc-top-half/CMakeLists.txt`: builds `clock_getcpuclockid.c` and installs musl's unchanged `<sys/inotify.h>`.
 
 Original Waffle code:
 
 - `libc-bottom-half/headers/private/wasi/waffle_start.h`: the records that `execve` and `posix_spawn` hand to the kernel ([contract](host-abi.md#start-records)). They replace JSON.
 - `libc-bottom-half/sources/waffle-inotify.c`: the four calls of `<sys/inotify.h>` over `runtime_fs.inotify_*`.
 - `libc-bottom-half/sources/waffle-process.c`: `wait3` and `wait4` report the time that `runtime_proc.waitid` gives with `WUSAGE`.
+- `libc-bottom-half/clocks/children-time.h` and `libc-bottom-half/sources/waffle-process.c`: `times` and `getrusage(RUSAGE_CHILDREN)` ask `runtime_proc.children_cpu_time` for the time of the children that were waited for.
+- `libc-bottom-half/cloudlibc/src/libc/time/CLOCK_{PROCESS,THREAD}_CPUTIME_ID.c`: the two clocks.
 - `libc-bottom-half/sources/waffle-continuation-fork.c`: without threads, `vfork` tells the kernel that the child borrows the memory of its parent.
 
 ## Named semaphores in shared libc
