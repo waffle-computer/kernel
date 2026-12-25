@@ -288,7 +288,7 @@ export class Index implements Changes {
     return bad
   }
 
-  /** Files that were open without a name when this was saved, and are garbage after a mount. */
+  /** Files without a name: those that were open when this was saved, and folders that are being emptied. After a mount all of them can go. */
   orphans(): number[] {
     const found: number[] = []
     this.tree.scan(NO_FILE, Item.ORPHAN, 0, (file, kind, arg) => {
@@ -298,6 +298,14 @@ export class Index implements Changes {
     })
     return found
   }
+}
+
+/** All words of an inode, or `undefined` when there is no such file. */
+export function readInode(tree: Tree, file: number): Int32Array | undefined {
+  if (!tree.find(file, Item.INODE, 0)) return undefined
+  const inode = new Int32Array(Saved.WORDS)
+  inode.set(tree.words.subarray(tree.at, tree.at + tree.length))
+  return inode
 }
 
 export const firstPageOf = (stretch: number): number => stretch * STRETCH

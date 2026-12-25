@@ -107,6 +107,7 @@ export {
 export {
   DiskHold,
   DiskState,
+  FIRST_COOKIE,
   FIRST_VOLUME,
   FileState,
   Head,

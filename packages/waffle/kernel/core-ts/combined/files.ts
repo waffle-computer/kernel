@@ -741,6 +741,14 @@ export class Files extends SharedStore implements Handles {
     this.actForSystem()
     return this.chown(ROOT_INO, path, USER, USER)
   }
+  /** Nothing is written when it has that mode. */
+  giveMode(path: string, mode: number): number {
+    const { found } = this
+    const errno = this.stat(ROOT_INO, path, true, found)
+    if (errno < 0 || found.mode === mode) return errno
+    this.actForSystem()
+    return this.chmod(ROOT_INO, path, mode)
+  }
   /** Create or replace a whole file. An error names what went wrong. */
   async put(path: string, bytes: Uint8Array, mode = 0o644): Promise<void> {
     const handle = await this.patient(() => this.openToPut(path, mode))

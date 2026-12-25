@@ -29,12 +29,13 @@ import { Damaged } from "./damage.ts"
 import { HandleLost } from "./disk-file.ts"
 import { Flag, NO_ERROR } from "./head-values.ts"
 import type { Held } from "./held.ts"
-import type { Index } from "./index.ts"
+import type { BlockChanges, Index } from "./index.ts"
 import { type Kept, type Loss, writeLoss } from "./loss.ts"
 import { Retries } from "./retries.ts"
 import { APART, R, type Root } from "./root.ts"
 import type { LogPlace, SegmentLog } from "./segment-log.ts"
 import { NotWritten, SEGMENT, SEGMENT_BLOCKS, type Space } from "./space.ts"
+import { Sweep } from "./sweep.ts"
 
 /** Bring the tree on disk up to date once the log has grown by this much. A mount reads at most about this much of it. */
 const CHECKPOINT_BYTES = 4 << 20
@@ -45,6 +46,11 @@ const GATHERED_BLOCKS = 4096
 const GATHERED_WORDS = SEGMENT / 8
 /** Blocks that may wait to be free again: what the last few of the largest commits can have written over. After more, flush at once. */
 const HELD_MOST = APART * GATHERED_BLOCKS
+/** Names that go away in one step while nobody waits, and in one when programs wait for room. */
+const SWEEP_NAMES = 256
+const SWEEP_FOR_ROOM = 8192
+/** Words of the records that a name and its file go away with. */
+const NAME_RECORDS = 5
 /** Wait this long before the file is asked to grow again, or the next tree begins, after that did not work. */
 const PAUSE_MS = 1000
 
@@ -56,8 +62,10 @@ export interface Volume {
   readonly root: Root
   /** Blocks of the map that the root record names. */
   readonly mapBlocks: readonly number[]
-  /** Records that go with the first commit: what a crash left behind. */
+  /** Records that go with the first commit: what the mount has changed. */
   readonly leftovers: Int32Array
+  /** Files and folders that no name leads to, with all that is in them. They go in steps, see `Sweep`. */
+  readonly nameless: readonly number[]
   readonly isNew: boolean
   /**
    * What the mount goes by, or has to wipe, can be from the last few flushes before it. If a power cut takes that back
@@ -99,6 +107,7 @@ export class SharedDisk {
   readonly memory: MemoryPages
   readonly names: NameCache
   private readonly changes: Changes
+  private readonly sweep: Sweep
   readonly space: Space
   readonly index: Index
   readonly log: SegmentLog
@@ -143,6 +152,7 @@ export class SharedDisk {
       this.index,
       () => this.applied === this.unlogged.length,
     )
+    this.sweep = new Sweep(this.index, Array.from(volume.nameless), this.names)
     this.changes = new Changes(this.w, at, this.locked, this.names)
     this.memory = new MemoryPages(this.w, at, this.locked, new MemoryPlaces(places))
     this.cache = new PageCache(this.w, at, this.locked, this.space.file, this.index, this.memory)
@@ -255,6 +265,11 @@ export class SharedDisk {
         this.freeHeld()
         this.saveAll(isSync)
       })
+    while (this.canSweepForRoom)
+      this.guarded(() => {
+        this.sweepNames(SWEEP_FOR_ROOM)
+        this.saveAll(isSync)
+      })
     this.retries.end(this.isRefusing)
     this.settle()
   }
@@ -356,6 +371,13 @@ export class SharedDisk {
   private get canHaveRoom(): boolean {
     return this.w[Head.FULL] === Errno.NOSPC && this.isProven && this.isWaitingForRoom
   }
+  /** The device is full, and folders that nobody can reach still have something. Not in the last save, which a page waits for. */
+  private get canSweepForRoom(): boolean {
+    const { w } = this
+    const isFull = w[Head.FULL] === Errno.NOSPC && w[Head.FAILED] === 0
+    const canWrite = this.isProven && !this.mustStartOver && w[Head.SYNC_ERRNO] === NO_ERROR
+    return isFull && canWrite && this.space.mayGrow && this.sweep.isBusy
+  }
   /** Some blocks are free only after a few more flushes: those of the last commits, or of the tree before this one. */
   private get isWaitingForRoom(): boolean {
     return this.held.count > 0 || this.outdated !== undefined
@@ -422,14 +444,43 @@ export class SharedDisk {
     if (!isCommit) this.gatheredBlocks += copies.length
     if (!isCommit || !this.flush()) return
     this.commits++
+    this.sweep.committed()
     Atomics.add(this.w, Head.COMMITS, 1)
     Atomics.store(this.w, Head.SYNC_ERRNO, NO_ERROR)
   }
 
+  /** What the mount has changed comes before everything else. */
+  private applyLeftovers(): void {
+    if (this.leftovers.length === 0) return
+    this.unlogged.unshift(this.leftovers)
+    this.leftovers = this.leftovers.subarray(0, 0)
+  }
+  /** Take some names away in folders that nobody can reach. The next commit saves that. */
+  private sweepNames(most: number): void {
+    this.applyLeftovers()
+    this.apply()
+    for (let left = most; left > 0 && this.sweep.isBusy; ) {
+      const records = this.sweep.step(left)
+      if (records.length > 0) this.unlogged.push(records)
+      this.apply()
+      // About what a name takes with the file behind it. One without any counts too.
+      left -= Math.max(1, Math.floor(records.length / NAME_RECORDS))
+    }
+  }
+  /** False when there is nothing to do. */
+  private sweepSome(): boolean {
+    if (!this.sweep.isBusy || this.mustStartOver) return false
+    this.guarded(() => this.sweepNames(SWEEP_NAMES))
+    return true
+  }
+
+  private readonly freeing: BlockChanges = {
+    placed: () => {},
+    freed: (block: number) => void this.freed.push(block),
+  }
   private apply(): void {
-    const blocks = { placed: () => {}, freed: (block: number) => void this.freed.push(block) }
     for (; this.applied < this.unlogged.length; this.applied++)
-      this.index.apply(this.unlogged[this.applied]!, blocks)
+      this.index.apply(this.unlogged[this.applied]!, this.freeing)
     this.index.tree.trim(NODES_KEPT)
   }
 
@@ -519,8 +570,8 @@ export class SharedDisk {
     const w = this.w
     // A disk that has failed for good says that, and not that it is full.
     if (w[Head.FAILED] !== 0) return
-    // As long as something only waits to be free, whoever wants to write has to ask, and gets it flushed.
-    const canAsk = errno === Errno.NOSPC && this.isWaitingForRoom
+    // As long as something only waits to be free or to be emptied, whoever wants to write has to ask, and gets it flushed.
+    const canAsk = errno === Errno.NOSPC && (this.isWaitingForRoom || this.sweep.isBusy)
     w[Head.FULL_AT] = Atomics.load(w, Head.CHANGES) - (canAsk ? 1 : 0)
     Atomics.store(w, Head.FULL, errno)
   }
@@ -548,8 +599,7 @@ export class SharedDisk {
     let done = 0
     try {
       // Because a program may need a map of its file made from the tree meanwhile. What was cut off must be gone there.
-      if (this.leftovers.length > 0) this.unlogged.unshift(this.leftovers)
-      this.leftovers = this.leftovers.subarray(0, 0)
+      this.applyLeftovers()
       this.apply()
       this.claim()
       while (done < copies.length) {
@@ -805,7 +855,8 @@ export class SharedDisk {
     if (this.memory.step()) return true
     if (w[Head.FAILED] !== 0 || w[Head.SYNC_ERRNO] !== 0 || performance.now() < this.pausedUntil)
       return false
-    if (this.isProven) return this.advance()
+    // The tree first, or the log would grow for as long as there is something to take away.
+    if (this.isProven) return this.advance() || this.sweepSome()
     this.guarded(() => void this.prove())
     this.tellClean()
     return true

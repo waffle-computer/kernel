@@ -2,10 +2,12 @@
 import { Damaged, VolumeError } from "../../store/disk/damage.ts"
 import type { SharedDisk } from "../../store/disk/disk.ts"
 import { openWithRetries } from "../../store/disk/volume.ts"
-import { type KernelLayout, newStat, ROOT_INO, SharedStore, StoreErrno } from "../core.ts"
-import { OPEN_DIRS } from "../late/start-names.ts"
+import { type KernelLayout, newStat, ROOT_INO, SharedStore, StoreErrno, USER } from "../core.ts"
+import { OPEN_DIRS, TEMPORARY } from "../late/start-names.ts"
 import type { ToldFile } from "./disk-progress.ts"
 import { STORE_OWNER } from "./disk-sleep.ts"
+
+const EMPTIED = { name: TEMPORARY.path.slice(1), mode: TEMPORARY.mode, owner: USER }
 
 /**
  * Rejects with a `VolumeError` when the volume is damaged where a start of this page needs it, and with the device's own error when that
@@ -20,7 +22,7 @@ export async function mountVolume(
 ): Promise<SharedDisk> {
   const check = (disk: SharedDisk): void => lookAtNames(memory, at, disk, programs)
   try {
-    return await openWithRetries(memory, at, STORE_OWNER, file, places, check)
+    return await openWithRetries(memory, at, STORE_OWNER, file, places, check, EMPTIED)
   } catch (error) {
     throw error instanceof VolumeError && file.unread ? file.unread.error : error
   }
