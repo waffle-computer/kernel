@@ -56,7 +56,8 @@ fn ask_disk(outside: &mut Outside, me: Caller) -> Result<u64, Refusal> {
     if head.is_disk_gone().load() {
         return Err(Errno::EIO.into());
     }
-    if head.durable().is(Durable::No) {
+    // Without a disk nothing can be saved, so nobody waits for it, as on Linux.
+    if !head.durable().is(Durable::Disk) {
         return Ok(NOTHING);
     }
     let is_saved = lock::with(outside, me.worker, |locked| {

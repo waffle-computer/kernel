@@ -13,7 +13,7 @@ import {
   STAT_BYTES,
   STEP_PAGES,
 } from "../core.ts"
-import { LONG } from "../world.ts"
+import { keepInMemory, LONG } from "../world.ts"
 import {
   allSaved,
   type Cases,
@@ -551,6 +551,21 @@ export const ATTRIBUTE_CASES: Cases = {
   },
   "save everything": { prepare: (p) => file(p, 100), call: (p) => p.call("sync") },
   "save a directory": { prepare: (p) => open(p, "/open"), call: (p) => p.call("fd_sync", 0) },
+  "save a file on a page without storage": {
+    prepare: (p) => {
+      file(p, 100)
+      keepInMemory(p.world, 1)
+    },
+    call: (p) => [p.call("fd_sync", 0), p.call("fd_datasync", 0), p.call("sync")],
+  },
+  "save a file on a page without storage when the disk Worker is gone": {
+    prepare: (p) => {
+      file(p, 100)
+      keepInMemory(p.world, 1)
+      p.world.files.w[Head.DISK_GONE] = 1
+    },
+    call: (p) => [p.call("fd_sync", 0), p.call("sync")],
+  },
   "save a file when nothing has changed": {
     prepare: (p) => {
       open(p, "/open/a")
