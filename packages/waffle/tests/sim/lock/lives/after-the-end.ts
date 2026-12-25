@@ -55,8 +55,8 @@ abstract class GoesOn extends LastWins {
  * page or the heir goes on in the middle of that, and the victim in the middle of what that one does.
  */
 export class TidiesAfterLastWin extends GoesOn {
-  /** Its call breaks down as many accesses after it has won, and then what tidies up, after `again` more. */
-  private withCuts(steps: number, again: number): LivesPlan {
+  /** Its call breaks down as many accesses after it has won, and then perhaps what tidies up, after `again` more. */
+  private withCuts(steps: number, again?: number): LivesPlan {
     const lives = this.whole.lives.with(0, [{ ...victim, cut: { change: 1, steps, again } }])
     return { ...this.whole, lives }
   }
@@ -76,6 +76,14 @@ export class TidiesAfterLastWin extends GoesOn {
       for (const between of this.between(beside, more)) yield this.caseWith(between, more)
     }
   }
+  /** Somebody else may be in the middle of a change when the victim tidies up, and has the lock then. */
+  private *broken(script: Script, steps: number): Generator<Case<LivesPlan>> {
+    const more: More = { plan: this.withCuts(steps) }
+    for (const beside of this.beside(script, more)) {
+      yield this.caseWith(beside, more)
+      for (const between of this.between(beside, more)) yield this.caseWith(between, more)
+    }
+  }
   private *brokenTwice(script: Script, steps: number): Generator<Case<LivesPlan>> {
     for (let again = 0; again < MOST_AGAIN; again++) {
       const more: More = { plan: this.withCuts(steps, again) }
@@ -88,6 +96,7 @@ export class TidiesAfterLastWin extends GoesOn {
       this.chooseSeed(script)
       const last = this.lastSteps(script)
       for (const own of last) yield* this.endedAt(script, own)
+      for (const own of last) yield* this.broken(script, own - last[0]! + 1)
       for (const own of last) yield* this.brokenTwice(script, own - last[0]! + 1)
     }
   }
