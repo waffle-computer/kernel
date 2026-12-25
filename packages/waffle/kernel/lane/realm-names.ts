@@ -30,4 +30,7 @@ const MEASURING = words(`
   PerformanceEntry PerformanceMark PerformanceMeasure PerformanceObserver PerformanceObserverEntryList PerformanceResourceTiming
   PerformanceServerTiming gc`)
 
-export const MAY_STAY: ReadonlySet<string> = new Set(LANGUAGE.concat(COMMON, MEASURING))
+/** Two numbers of an old storage interface, which Chromium does not let go. */
+const FIXED = words(`PERSISTENT TEMPORARY`)
+
+export const MAY_STAY: ReadonlySet<string> = new Set(LANGUAGE.concat(COMMON, MEASURING, FIXED))
