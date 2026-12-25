@@ -340,6 +340,7 @@ const first: readonly Case[] = [
       "eventfd: the user root's, the group root's, mode 600",
       "epoll: the user root's, the group root's, mode 600",
     ),
+    fails: { linux: "root has no number of its own in the sandbox of the tests" },
   },
   {
     name: "`access` asks the file that a path-only descriptor names",
@@ -506,7 +507,11 @@ const without: readonly Case[] = [
     name: "a terminal gets another mode by the name of its descriptor, and its other side doesn't",
     script: "itself modes",
     out: lines("a program's side: ok", "its mode: 600", "the other side: EPERM"),
-    fails: { typescript: "only a descriptor changes the mode of a terminal" },
+    fails: {
+      typescript: "only a descriptor changes the mode of a terminal",
+      linux:
+        "the sandbox of the tests has a `/dev/pts` of its own, and the other side belongs to its user",
+    },
   },
   {
     name: "a program watches names in /proc like others",
