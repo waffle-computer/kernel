@@ -74,7 +74,7 @@ async function sharing(
   const file = `/tmp/held-${shared++}`
   const [here, held] = [Promise.withResolvers<string>(), Promise.withResolvers<string>()]
   const tells = ({ resolve }: typeof here) => ({
-    onChunk: (bytes: Uint8Array): undefined => resolve(textOf(bytes)),
+    onChunk: (bytes: Uint8Array): undefined => void resolve(textOf(bytes)),
   })
   const waits = `echo here; until [ -e ${file} ]; do sleep 0.02; done; ${goesOn}`
   const command = runtime.spawn(DASH, ["-c", waits], {
