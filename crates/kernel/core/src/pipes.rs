@@ -2,6 +2,7 @@
 //! leaves them there. They get from there into the ring and back while the lock is taken, in one step with the count that says
 //! so. So nobody reads a byte that is announced and not there yet, and a write of up to `PIPE_BUF` goes in whole or not at all.
 use crate::calls::{Caller, begin};
+use crate::fifos;
 use crate::files::{bind, new_file};
 use crate::held::{Step, keep, opened};
 use crate::waits::{MOST_BESIDE_WAKES, wait_if_it_may, wake_waiters};
@@ -15,6 +16,8 @@ use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::{Loaded, STAGE_BYTES};
 use ground::tables::files::{BlockOwner, File, FileFlags, Pipe, WaitList};
 use ground::tables::global;
+use ground::tables::processes::Process;
+use ground::undo::Notes;
 
 pub const PIPE_BUF: u32 = kernel::PIPE_BUF as u32;
 const SMALL_BYTES: u32 = kernel::SMALL_PIPE_BYTES as u32;
@@ -69,14 +72,19 @@ pub fn wait_for_room(me: Locked, pipe: PipeId) -> &'static WaitList {
 
 // Reading and writing
 
-/// The pipe behind an open file that is this end of one, open for this. Anything else is not for here.
+/// The pipe behind an open file that is this end of one or a FIFO, open for this. Anything else is not for here.
 #[inline(always)]
 fn end_of(row: &File, end: FileKind, is_open: bool) -> Result<PipeId, Refusal> {
-    if row.kind().is(end) && is_open {
-        Ok(row.pipe().get())
-    } else {
-        Err(Refusal::NotHere)
+    if !is_open {
+        return Err(Refusal::NotHere);
     }
+    if row.kind().is(end) {
+        return Ok(row.pipe().get());
+    }
+    if row.kind().is(FileKind::Fifo) {
+        return Ok(fifos::pipe_behind(row));
+    }
+    Err(Refusal::NotHere)
 }
 /// A part of the ring from a position of the stream on, and what goes around its end.
 #[inline(always)]
@@ -322,12 +330,9 @@ impl Small for Ends {
 }
 #[inline(always)]
 fn make(me: Locked, caller: Caller, closes_with_exec: bool) -> Result<Ends, Refusal> {
-    let kept = if caller.process.is_page().get() {
-        0
-    } else {
-        kept_rows::PIPES as u32
-    };
-    let pipe = new_pipe(me, PipeId::count() - kept).ok_or(Errno::ENFILE)?;
+    let new = free_pipe(me.quiet(), caller.process).ok_or(Errno::ENFILE)?;
+    let pipe = new.id();
+    start(&mut me.notes(), new, 1, 1);
     let reads = new_end(me, caller, FileKind::PipeRead, pipe, access::READ)?;
     let writes = new_end(me, caller, FileKind::PipeWrite, pipe, access::WRITE)?;
     Ok(Ends {
@@ -335,36 +340,59 @@ fn make(me: Locked, caller: Caller, closes_with_exec: bool) -> Result<Ends, Refu
         writes: bind(me, caller, writes, closes_with_exec)?,
     })
 }
-/// One of the first `count` pipes, with a reader and a writer. Whoever asked for it closes both with `close_end`.
+/// A new pipe with nothing in it, which so many open files have an end of.
 #[inline(always)]
-fn new_pipe(me: Locked, count: u32) -> Option<PipeId> {
-    let new = free_pipe(me.quiet(), count)?;
+pub fn start(notes: &mut Notes, new: Fresh<PipeId>, readers: u32, writers: u32) {
     let pipe = new.id();
-    new.clear(me.quiet());
-    me.fill(new.field(Pipe::block), None);
-    me.fill(new.field(Pipe::bytes), SMALL_BYTES);
-    me.fill(new.field(Pipe::readers), 1);
-    me.fill(new.field(Pipe::writers), 1);
-    me.set(pipe.row().is_used(), true);
-    me.fill(
-        global::pipe_hint(),
-        PipeId::at((pipe.index() + 1) % PipeId::count()),
-    );
-    Some(pipe)
+    new.clear(notes.quiet());
+    let is_used = notes.note(pipe.row().is_used());
+    let marked = notes.mark();
+    marked.fill(new.field(Pipe::block), None);
+    marked.fill(new.field(Pipe::bytes), SMALL_BYTES);
+    marked.fill(new.field(Pipe::readers), readers);
+    marked.fill(new.field(Pipe::writers), writers);
+    marked.put(is_used, true);
+    marked.fill(global::pipe_hint(), after(pipe));
 }
-/// A pipe for a socket. The last ones are for what the page asks for.
+/// The next one, and behind the last one the first. Without `%`, whose panic would be data of the module.
+#[inline(always)]
+fn after(pipe: PipeId) -> PipeId {
+    let next = pipe.index() + 1;
+    PipeId::at(if next < PipeId::count() { next } else { 0 })
+}
+/// How many there are for programs. The last ones are for what the page asks for.
+#[inline(always)]
+fn for_programs() -> u32 {
+    PipeId::count() - kept_rows::PIPES as u32
+}
+/// A pipe for a socket, with a reader and a writer. Whoever asks for it closes both with `close_end`.
 #[inline(never)]
 pub fn new_pipe_within(me: Locked) -> Option<PipeId> {
-    new_pipe(me, PipeId::count() - kept_rows::PIPES as u32)
+    let new = free_within(me.quiet(), for_programs())?;
+    let pipe = new.id();
+    start(&mut me.notes(), new, 1, 1);
+    Some(pipe)
 }
+#[inline(always)]
+pub fn free_pipe(quiet: Quiet, process: &Process) -> Option<Fresh<PipeId>> {
+    let count = if process.is_page().get() {
+        PipeId::count()
+    } else {
+        for_programs()
+    };
+    free_within(quiet, count)
+}
+/// One of the first `count`.
+///
 /// An `epoll` may still watch a socket for room in a pipe that both of its sides have left. The pipe isn't free until that watch is
 /// gone, or the watch would later take those with it that have come to the same list for another pipe.
 #[inline(always)]
-fn free_pipe(quiet: Quiet, count: u32) -> Option<Fresh<PipeId>> {
+fn free_within(quiet: Quiet, count: u32) -> Option<Fresh<PipeId>> {
     let hint = global::pipe_hint().get().index();
     let is_unwatched = |pipe: PipeId| pipe.row().write_wait().watch.get().is_none();
     (0..count)
-        .map(|index| PipeId::at((hint + index) % count))
+        .filter_map(|index| (hint + index).checked_rem(count))
+        .map(PipeId::at)
         .find_map(|pipe| Fresh::of(quiet, pipe).filter(|_| is_unwatched(pipe)))
 }
 #[inline(always)]

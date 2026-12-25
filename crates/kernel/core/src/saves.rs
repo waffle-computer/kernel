@@ -35,7 +35,7 @@ fn has_a_place(me: Caller, fd: i32) -> Result<(), Refusal> {
     let file = me.file(fd)?;
     match Behind::of(file.kind().get()) {
         Behind::Store => Ok(()),
-        Behind::Pipe(_) | Behind::Terminal => Err(Errno::EINVAL.into()),
+        Behind::Pipe(_) | Behind::Fifo | Behind::Terminal => Err(Errno::EINVAL.into()),
         Behind::Event
         | Behind::Timer
         | Behind::Signals

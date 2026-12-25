@@ -148,6 +148,26 @@ test("ranges count from the start, the position or the end, and backwards too", 
   ]
   for (const [request, errno] of wrong) expect(await errnoOf(file.lock(request))).toBe(errno)
 })
+test("a range stays the same while the call waits for it, wherever the position and the end go", async () => {
+  const all = await start()
+  const [file] = (await files(all, 1)) as [OpenFile]
+  const program = new Program(all, "/data")
+  const cases: [LockRequest["whence"], () => Promise<unknown>][] = [
+    ["current", () => file.seek(4n, "start")],
+    ["end", () => file.truncate(5n)],
+  ]
+  for (const [whence, move] of cases) {
+    await file.seek(0n, "end")
+    expect(program.lock(LockKind.PROCESS, LockMode.WRITE)).toBe(0)
+    const wait = file.lock(patient({ ...bytes("exclusive", 0n, 1n), whence }))
+    expect(await waits(wait)).toBe(true)
+    await move()
+    expect(program.lock(LockKind.PROCESS, LockMode.NONE)).toBe(0)
+    await wait
+    expect(program.hinders(LockKind.PROCESS)).toEqual([10, 10])
+    await file.lock(bytes("unlock", 0n, 0n))
+  }
+})
 test("closing any file of the page drops its ranges on that file, and no other locks", async () => {
   const all = await start()
   const [one, other, third] = (await files(all, 3)) as [OpenFile, OpenFile, OpenFile]
@@ -162,6 +182,27 @@ test("closing any file of the page drops its ranges on that file, and no other l
   expect(program.hinders(LockKind.PROCESS, [0, 50])).toBeUndefined()
   expect(program.hinders(LockKind.FLOCK)).toBeDefined()
   expect(program.hinders(LockKind.PROCESS)).toEqual([100, 100])
+})
+test("whatever the page does with its locks waits until the tables are free", async () => {
+  const all = await start()
+  const [file, twin] = (await files(all, 2)) as [OpenFile, OpenFile]
+  const program = new Program(all, "/data")
+  await file.lock(bytes("exclusive", 0n, 4n))
+  const { mutex } = new Kernel(all.memory, all.at, PAGE_OWNER + 4)
+  const steps: [() => Promise<unknown>, Range | undefined][] = [
+    [() => file.lock(bytes("exclusive", 0n, 8n)), [0, 7]],
+    [() => twin.close(), undefined],
+    [() => file.lock({ style: "ofd", type: "exclusive", start: 2n, length: 1n }), [2, 2]],
+    [() => file.close(), undefined],
+  ]
+  for (const [step, range] of steps) {
+    mutex.take()
+    const done = step()
+    expect(await waits(done)).toBe(true)
+    mutex.drop()
+    await done
+    expect(program.hinders(LockKind.PROCESS)).toEqual(range)
+  }
 })
 test("two who wait for each other's ranges hear of it", async () => {
   const all = await start()

@@ -127,6 +127,8 @@ pub enum Behind {
     Store,
     /// One end of a pipe.
     Pipe(End),
+    /// A name in the store, and a pipe.
+    Fifo,
     /// A terminal, which stays when nobody has it open.
     Terminal,
     /// An `eventfd`.
@@ -157,16 +159,15 @@ impl Behind {
             FileKind::PipeRead => Behind::Pipe(End::Read),
             FileKind::PipeWrite => Behind::Pipe(End::Write),
             FileKind::Terminal => Behind::Terminal,
+            FileKind::Fifo => Behind::Fifo,
             FileKind::Event => Behind::Event,
             FileKind::Timer => Behind::Timer,
             FileKind::Signal => Behind::Signals,
             FileKind::Epoll => Behind::Epoll,
             FileKind::Socket => Behind::Socket,
-            FileKind::Free
-            | FileKind::Tty
-            | FileKind::Master
-            | FileKind::Fifo
-            | FileKind::Inotify => Behind::Elsewhere,
+            FileKind::Free | FileKind::Tty | FileKind::Master | FileKind::Inotify => {
+                Behind::Elsewhere
+            }
         }
     }
 }
@@ -319,6 +320,7 @@ pub extern "C" fn open(
         access: how & open_how::ACCESS,
         fd_flags: how >> open_how::FD_FLAGS_SHIFT,
         mode: mode as u32,
+        is_whole: how & open_how::WHOLE != 0,
     };
     let given = Given {
         directory,

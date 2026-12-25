@@ -84,6 +84,7 @@ import { InotifyState } from "../kernel/core-ts/terminals/kernel/watches.ts"
 import { HANGUP, RDHUP_MARK, REVENTS_MARK, REVENTS_SHIFT, Sub } from "../kernel/abi/imports.ts"
 import * as socketWire from "../kernel/abi/socket-wire.ts"
 import * as wire from "../kernel/abi/wire.ts"
+import { CONSOLE } from "../kernel/devices/number.ts"
 
 /** The type that the constants have in Rust. */
 export enum RustType {
@@ -282,7 +283,7 @@ const features: readonly Numbers[] = [
   values("feature", constantsOf(rows)),
   values("region", constantsOf(regions)),
   states("Device", Device),
-  values("terminal_device", { PTY_MAJOR }),
+  values("terminal_device", { PTY_MAJOR, CONSOLE }),
   values("file_system", FileSystem),
 ]
 /** What programs say, and what they are told. */

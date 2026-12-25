@@ -36,7 +36,7 @@ const PATH = "/open/name"
 const [OWNER, STRANGER] = [1, 3] as const
 const pathOf = (...bytes: readonly number[]): Uint8Array =>
   Uint8Array.of(Domain.UNIX, ...new TextEncoder().encode("/open/"), ...bytes)
-const [READ, READ_WRITE] = [0x2n, 0x42n] as const
+const [READ, READ_WRITE] = [0x2, 0x42] as const
 /** The end of `::ffff:127.0.0.1`. */
 const MAPPED = [0xff, 0xff, 127, 0, 0, 1] as const
 const LIMIT_MS = 20
@@ -276,7 +276,7 @@ const cases = {
       [Open.CREAT, READ_WRITE],
       [Open.TRUNC, READ_WRITE],
     ] as const) {
-      const errno = talker.program.open(PATH, flags, rights)
+      const errno = talker.program.open(PATH, rights, 0, flags)
       f.equal(`open with ${flags} and ${rights}`, errno, ENXIO)
     }
     f.isWhole(h)

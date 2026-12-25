@@ -40,6 +40,16 @@ export interface PageCalls {
       out: number,
       outBytes: number,
     ): number
+    fd_flock(fd: number, operation: number): number
+    fd_lock(
+      fd: number,
+      command: number,
+      mode: number,
+      whence: number,
+      start: bigint,
+      length: bigint,
+      out: number,
+    ): number
   }
   readonly runtime_net: {
     socket(domain: number, type: number, protocol: number, out: number): number
@@ -71,6 +81,7 @@ export interface PageCalls {
     ): number
   }
   readonly wasi_snapshot_preview1: {
+    fd_close(fd: number): number
     fd_read(fd: number, pieces: number, count: number, out: number): number
     fd_write(fd: number, pieces: number, count: number, out: number): number
   }
@@ -89,8 +100,9 @@ interface Instance {
   readonly calls: PageCalls
   enter(slot: number): void
 }
-/** After a start that failed there is no other one for so long, and after each more that fails for twice as long. */
+/** After a start that failed there is no other one for so long, and after each more that fails for twice as long, up to a minute. */
 const FIRST_PAUSE_MS = 1000
+const LONGEST_PAUSE_MS = 60_000
 
 /** The system makes one and keeps it, for every part of the page that has calls in Rust. */
 export class PageCore {
@@ -115,12 +127,13 @@ export class PageCore {
   /** Processes with a call that would have waited and is not over. */
   private readonly waiting = new Set<number>()
 
-  /** `onError` hears why there is no instance. The calls go to TypeScript then. */
+  /** `onError` hears why there is no instance. The calls go to TypeScript then. `now` is the clock of the pauses. */
   constructor(
     private readonly kernel: Kernel,
     private readonly modules: CoreModules,
     private readonly onError: (error: unknown) => void,
     private readonly makeCore: () => RustCore = () => new RustCore(modules, kernel),
+    private readonly now: () => number = () => performance.now(),
   ) {
     this.bytes = new Uint8Array(modules.tables.buffer)
     this.view = new DataView(modules.tables.buffer)
@@ -145,7 +158,7 @@ export class PageCore {
     return { core, calls: imports as unknown as PageCalls, enter }
   }
   private start(): Instance | undefined {
-    if (performance.now() < this.notBefore) return undefined
+    if (this.now() < this.notBefore) return undefined
     try {
       this.instance = this.begin()
     } catch (error) {
@@ -155,13 +168,13 @@ export class PageCore {
     return this.instance
   }
   private pause(): void {
-    this.notBefore = performance.now() + this.pauseMs
-    this.pauseMs *= 2
+    this.notBefore = this.now() + this.pauseMs
+    this.pauseMs = Math.min(this.pauseMs * 2, LONGEST_PAUSE_MS)
   }
   /** With the instance there already, so that one that can't be made takes no process. */
   private ownProcess(): number | undefined {
     if (this.itself !== undefined) return this.itself
-    if (performance.now() < this.notBefore) return undefined
+    if (this.now() < this.notBefore) return undefined
     const { kernel } = this
     const slot = kernel.createHost(kernel.worker)
     if (slot >= 0) this.itself = slot

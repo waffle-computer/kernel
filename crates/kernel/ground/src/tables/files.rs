@@ -3,8 +3,8 @@ use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, pipe, terminal
 use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{
-    BlockId, EpollId, EventId, FileId, HandleId, PipeId, SignalFileId, Slot, SocketId, TerminalId,
-    TimerId, WatchId, WorkerId,
+    BlockId, EpollId, EventId, FifoId, FileId, HandleId, PipeId, SignalFileId, Slot, SocketId,
+    TerminalId, TimerId, WatchId, WorkerId,
 };
 use crate::rows::{Field, piece, row, row_at};
 use crate::tables::processes::Pid;
@@ -20,7 +20,8 @@ row! {
         kind: Word<FileKind> = KIND;
         refs: Word<u32> = REFS;
         flags: Word<FileFlags> = FLAGS;
-        /// What it is open on: a handle of the store, a pipe, or whatever else its kind says.
+        /// What it is open on: a handle of the store, a pipe, a FIFO, or whatever else its kind says.
+        target: Word<i32> = TARGET;
         handle: Word<OrZero<HandleId>> = TARGET;
         pipe: Word<PipeId> = TARGET;
         terminal: Word<TerminalId> = TARGET;
@@ -29,8 +30,13 @@ row! {
         signals: Word<SignalFileId> = TARGET;
         epoll: Word<EpollId> = TARGET;
         socket: Word<SocketId> = TARGET;
+        fifo: Word<FifoId> = TARGET;
         /// A device number, or 0.
         aux: Word<i32> = AUX;
+        /// The handle on the name of a FIFO.
+        name: Word<OrZero<HandleId>> = AUX;
+        /// How often the other end of a FIFO had been opened when this one was. Whoever finds another number there has met somebody.
+        others: Word<u32> = OWN;
         /// How many want to hear of it as long as it is open.
         watches: Word<u32> = WATCHES;
         mark: Word<i32> = MARK;

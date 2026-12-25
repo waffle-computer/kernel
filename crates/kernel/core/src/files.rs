@@ -1,8 +1,9 @@
 //! Open files: `open`, `dup` and `close`. Each is one change under the lock. What is rare goes back to TypeScript with nothing
-//! changed: terminals, FIFOs, files whose bytes are elsewhere, and files that somebody watches or has locked.
+//! changed: terminals, files whose bytes are elsewhere, and files that somebody watches.
 use crate::calls::{Caller, Given, is_stored};
 use crate::create::{Maker, NewFile};
 use crate::ends::{can_close, put_descriptor};
+use crate::fifos;
 use crate::leaf::{Last, Leaf, entry_of, walk_locked};
 use crate::path::*;
 use crate::stat::Question;
@@ -11,7 +12,7 @@ use abi::layout::{
     Device, Errno, FileKind, FileType, access, fd_flag, kept_rows, may, open, open_flag as flag,
     store,
 };
-use abi::{Refusal, makes_directory};
+use abi::{HALF_OPEN, Refusal, Small, makes_directory};
 use ground::Cut;
 use ground::change::commit_hot;
 use ground::edit::{Edit, edit_hot};
@@ -36,6 +37,8 @@ pub struct Wanted {
     /// Of the bits in `layout::fd_flag`.
     pub fd_flags: i32,
     pub mode: u32,
+    /// `finish_open` never comes, so nothing changes when it would have to.
+    pub is_whole: bool,
 }
 impl Wanted {
     /// `O_PATH` opens a name: it makes, empties and reads nothing, whatever else is asked, as on Linux.
@@ -94,14 +97,30 @@ impl Wanted {
 
 // Opening
 
-/// The new descriptor.
+/// What an `open` has made.
+pub enum Opened {
+    At(Fd),
+    /// It is on a FIFO, and the thread keeps it. `finish_open` gives it a descriptor, which closes with `exec` or not.
+    Half {
+        closes_with_exec: bool,
+    },
+}
+impl Small for Opened {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        match self {
+            Opened::At(fd) => fd.index(),
+            Opened::Half { closes_with_exec } => HALF_OPEN + closes_with_exec as u32,
+        }
+    }
+}
 #[inline(always)]
 pub fn open(
     outside: &mut Outside,
     me: Caller,
     given: Given,
     wanted: Wanted,
-) -> Result<Fd, Refusal> {
+) -> Result<Opened, Refusal> {
     let wanted = wanted.sane()?;
     let ms = if wanted.has(flag::CREAT | flag::TRUNC) {
         host::now(outside)
@@ -111,7 +130,7 @@ pub fn open(
     let opened = edit_hot(outside, me.worker, |edit| {
         let question = given.by(edit.quiet(), me)?;
         let opening = Opening::plan(edit.quiet(), me, question, wanted)?;
-        Ok(opening.make(edit, me, question, wanted, ms))
+        opening.make(edit, me, question, wanted, ms)
     });
     charge_links(outside, me.area());
     opened
@@ -166,7 +185,14 @@ impl Opening {
         })
     }
     #[inline(always)]
-    fn make(self, edit: Edit, me: Caller, question: Question, wanted: Wanted, ms: f64) -> Fd {
+    fn make(
+        self,
+        edit: Edit,
+        me: Caller,
+        question: Question,
+        wanted: Wanted,
+        ms: f64,
+    ) -> Result<Opened, Refusal> {
         let Opening {
             fd,
             file,
@@ -237,8 +263,23 @@ impl Opening {
         if fd.index() >= high.get() {
             marked.put(high, fd.index() + 1);
         }
-        marked.fill(global::file_hint(), to.next());
-        fd
+        let is_half = kind == Some(FileType::Fifo) && !wanted.has(flag::PATH);
+        if is_half {
+            // An exception may have ended an earlier call of the thread, and then it still keeps the file of that.
+            if wanted.is_whole || !me.thread.uses().is(None) {
+                return Err(Refusal::NotHere);
+            }
+            fifos::attach(*edit, me.process, to)?;
+            edit.set(me.place(fd), None);
+            edit.set(me.thread.uses(), Some(to));
+        }
+        // Last, because nothing takes it back when a FIFO can't be opened.
+        edit.fill(global::file_hint(), to.next());
+        if is_half {
+            let closes_with_exec = wanted.has(open::CLOEXEC);
+            return Ok(Opened::Half { closes_with_exec });
+        }
+        Ok(Opened::At(fd))
     }
 }
 /// Whether the file at `row` can be opened as asked. `NotHere` when TypeScript has to do it.
@@ -273,9 +314,8 @@ fn may_open(who: Who, row: &Inode, wanted: Wanted) -> Result<(), Refusal> {
         Some(FileType::File) => {
             row.aux().is(0) && !(wanted.has(flag::TRUNC) && is_long(row.size().get()))
         }
-        Some(FileType::Link | FileType::Fifo | FileType::Socket | FileType::Unknown) | None => {
-            false
-        }
+        Some(FileType::Fifo) => true,
+        Some(FileType::Link | FileType::Socket | FileType::Unknown) | None => false,
     };
     if is_plain {
         Ok(())
@@ -296,7 +336,7 @@ fn kind_of(kind: Option<FileType>) -> FileKind {
     match kind {
         Some(FileType::Dir) => FileKind::Directory,
         Some(FileType::Char) => FileKind::Device,
-        // `may_open` lets no other through, but for `O_PATH`, which needs only the name.
+        // `may_open` lets no other through, but for `O_PATH`, which needs only the name, and a FIFO, which `attach` makes one.
         Some(
             FileType::File | FileType::Link | FileType::Fifo | FileType::Socket | FileType::Unknown,
         )
@@ -591,10 +631,11 @@ pub struct Dropped {
     last: Option<(HandleId, InodeId)>,
 }
 impl Dropped {
-    /// With a descriptor that closes a process gives up all locks that it has on the file, and that is not for here.
+    /// With a descriptor that closes a process gives up all locks that it has on the file, so while there are any, that is not for
+    /// here.
     #[inline(always)]
     fn with_a_descriptor(quiet: Quiet, file: FileId) -> Result<Dropped, Refusal> {
-        if global::locks().get() {
+        if !global::locks().is(0) {
             return Err(Refusal::NotHere);
         }
         Dropped::of(quiet, file)

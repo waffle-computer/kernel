@@ -167,6 +167,7 @@ const ROWS: readonly Rows[] = [
     count: rows.MAX_SOCKETS,
     state: rows.Socket.State,
   },
+  { first: rows.FIFO_BASE, words: rows.Fifo.WORDS, count: rows.MAX_FIFOS, state: rows.Fifo.Inode },
 ]
 /** Where the row with this word says whether it is free. */
 function stateOf(word: number): number | undefined {

@@ -1,4 +1,4 @@
-//! Changes of names: `mkdir`, `symlink`, `link`, `rename`, `unlink` and `rmdir`. Each is one change under the lock, so nobody sees a
+//! Changes of names: `mkdir`, `mkfifo`, `symlink`, `link`, `rename`, `unlink` and `rmdir`. Each is one change under the lock, so nobody sees a
 //! file with two names during a `rename`, or with none.
 use crate::calls::{Caller, Given, begin, with_paths};
 use crate::create::make_named;
@@ -10,7 +10,7 @@ use crate::path::{Name, Who};
 use crate::stat::{Head64, Question};
 use crate::writes::empty;
 use abi::layout::{Errno, FileType, area, may, store};
-use abi::{Answer, Refusal};
+use abi::{Answer, MAKE_FIFO, Refusal};
 use core::arch::wasm32::v128;
 use ground::bytes::Bytes;
 use ground::edit::{Edit, Names, edit};
@@ -22,9 +22,9 @@ use ground::tables::processes::Uid;
 use ground::tables::store::{Mode, head};
 use ground::word::Named;
 
-/// Makes a directory.
+/// Makes a directory, or a FIFO when the mode has [`abi::MAKE_FIFO`].
 #[unsafe(no_mangle)]
-pub extern "C" fn mkdir(
+pub extern "C" fn mknod(
     caller: u32,
     directory: i32,
     mode: u32,
@@ -35,9 +35,7 @@ pub extern "C" fn mkdir(
     d: v128,
 ) -> Answer {
     let given = named(directory, bytes, Head64(a, b, c, d));
-    with_paths(caller, |outside, me| {
-        make_directory(outside, me, given, mode)
-    })
+    with_paths(caller, |outside, me| make_node(outside, me, given, mode))
 }
 /// Takes a name away, of a directory or of anything else. The answer is 1 when [`reap`] has something to do.
 #[unsafe(no_mangle)]
@@ -212,26 +210,27 @@ fn is_same_volume(one: InodeId, other: InodeId) -> bool {
 // Making
 
 #[inline(always)]
-fn make_directory(
-    outside: &mut Outside,
-    me: Caller,
-    given: Given,
-    mode: u32,
-) -> Result<(), Refusal> {
+fn make_node(outside: &mut Outside, me: Caller, given: Given, mode: u32) -> Result<(), Refusal> {
     /// Those of a program's mode that a new directory takes. The others come from the directory that it is in, as on Linux.
-    const FROM_MODE: u32 = 0o1777;
+    const OF_DIRECTORY: u32 = 0o1777;
+    const OF_FIFO: u32 = 0o777;
+    let (kind, from_mode) = if mode & MAKE_FIFO == 0 {
+        (FileType::Dir, OF_DIRECTORY)
+    } else {
+        (FileType::Fifo, OF_FIFO)
+    };
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
         unwatched()?;
         let question = given.by(edit.quiet(), me)?;
         question.lay_out();
-        let mode = mode & FROM_MODE & !me.process.umask().get();
+        let mode = mode & from_mode & !me.process.umask().get();
         make_named(
             edit,
             me.number(),
             question.start,
             question.bytes,
-            FileType::Dir,
+            kind,
             mode,
             0,
             ms,

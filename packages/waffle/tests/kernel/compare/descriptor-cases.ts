@@ -1,6 +1,6 @@
 /** Calls that ask about descriptors and change them, and `umask`. */
 import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
-import { DupFlag, F, FD_PREOPEN, LockKind, LockMode, Locks, NO_END, P, PROC_BASE } from "../core.ts"
+import { DupFlag, FD_PREOPEN, LockKind, P, PROC_BASE } from "../core.ts"
 import {
   as,
   type Cases,
@@ -14,6 +14,7 @@ import {
   READ_WRITE,
   thread,
   unlink,
+  lockAll,
 } from "./case.ts"
 import type { Answer, Program } from "./program.ts"
 
@@ -157,11 +158,7 @@ const copy = (p: Program, fd: number, from: number, flags = 0): Answer =>
 function somebodyLocks(p: Program): void {
   const child = childOf(p)
   as(p, child, () => open(p, "/open/b"))
-  const { files, kernel } = p.world
-  const file = kernel.file(child.slot, 0)
-  const inode = files.inoOf(kernel.fileWord(file, F.Target))
-  const all = { kind: LockKind.FLOCK, inode, mode: LockMode.WRITE, start: 0, end: NO_END }
-  if (new Locks(kernel).change(child.slot, file, all, false) !== 0) throw new Error("no lock")
+  lockAll(p, child.slot, 0, LockKind.FLOCK)
 }
 const ENDS: Cases = {
   // One is the last end of a pipe, which has to tell the other end.
@@ -205,12 +202,12 @@ const ENDS: Cases = {
     call: (p) => p.kernel.prepareExec(p.task.slot),
   },
   "close a file while somebody has a lock": {
-    notInRust: true,
+    isInPieces: true,
     prepare: (p) => [somebodyLocks(p), open(p, "/open/a")],
     call: (p) => close(p, 0),
   },
   "copy a file onto another while somebody has a lock": {
-    notInRust: true,
+    isInPieces: true,
     prepare: (p) => [somebodyLocks(p), open(p, "/open/a"), open(p, "/etc")],
     call: (p) => dup2(p, 0, 1),
   },

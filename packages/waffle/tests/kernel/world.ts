@@ -35,6 +35,7 @@ import {
   MAX_FILES,
   MAX_SOCKETS,
   MAX_TERMINALS,
+  ModuleRows,
   MODULE_BASE,
   MOST_PROCS,
   OpenFlag,
@@ -59,6 +60,8 @@ import {
 } from "./core.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
 
+const { Fifo, FIFO_BASE, INOTIFY_BASE, Lock, LOCK_BASE, LOCK_WAIT_BASE, MAX_FIFOS, MAX_LOCKS } =
+  ModuleRows
 export const AT_CWD = -2
 /** The Worker whose calls are tried, and one that recovers what it leaves. */
 export const WORKER = 1
@@ -619,7 +622,7 @@ export function differences(left: Tables, right: Tables, undone = false): string
       from: FILE_BASE,
       rows: MAX_FILES,
       words: F.WORDS,
-      idle: [F.Refs, F.Flags, F.Target, F.Aux],
+      idle: [F.Refs, F.Flags, F.Target, F.Aux, F.Own],
       isFree: (table, row) => table[row + F.Kind] === FileKind.Free,
     },
     {
@@ -676,11 +679,36 @@ export function differences(left: Tables, right: Tables, undone = false): string
       isUnused: isBehindName,
     },
     {
-      name: "after the sockets",
+      name: "lock",
       of: "kernel",
-      from: AFTER_SOCKETS,
+      from: LOCK_BASE,
+      rows: MAX_LOCKS,
+      words: Lock.WORDS,
+      idle: upTo(Lock.WORDS),
+      isFree: (table, row) => table[row + Lock.Kind] === 0,
+    },
+    {
+      name: "waiting for locks",
+      of: "kernel",
+      from: LOCK_WAIT_BASE,
       rows: 1,
-      words: PROC_BASE - AFTER_SOCKETS,
+      words: FIFO_BASE - LOCK_WAIT_BASE,
+    },
+    {
+      name: "FIFO",
+      of: "kernel",
+      from: FIFO_BASE,
+      rows: MAX_FIFOS,
+      words: Fifo.WORDS,
+      idle: [Fifo.Pipe],
+      isFree: (table, row) => table[row + Fifo.Inode] === 0,
+    },
+    {
+      name: "modules behind FIFOs",
+      of: "kernel",
+      from: INOTIFY_BASE,
+      rows: 1,
+      words: PROC_BASE - INOTIFY_BASE,
     },
     {
       name: "store head",

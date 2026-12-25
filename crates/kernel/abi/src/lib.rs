@@ -7,6 +7,7 @@
 pub mod fdstat;
 #[allow(dead_code)]
 pub mod layout;
+pub mod locks;
 pub mod questions;
 pub mod stored;
 pub mod times;
@@ -215,6 +216,13 @@ impl<T: Small> From<Result<T, Refusal>> for Answer {
         result.map_or_else(Answer::from, |value| Answer(value.small() as i32))
     }
 }
+/// `open` answers this for a FIFO, and one more when the descriptor is to close with `exec`. There is none before `finish_open` has
+/// made it. No descriptor is as large.
+pub const HALF_OPEN: u32 = 1 << 16;
+const _: () = assert!(HALF_OPEN >= layout::kernel::MAX_FDS as u32);
+/// `mknod` finds this in the mode when it is to make a FIFO and not a directory. No permission has this bit.
+pub const MAKE_FIFO: u32 = 1 << 16;
+
 /// As an [`Answer`], for a result that doesn't fit into one: a place in a file, or two numbers. It is below 2⁶³.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]

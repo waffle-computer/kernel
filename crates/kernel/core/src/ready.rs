@@ -4,7 +4,8 @@
 //! [`lists_of`] which lists somebody has to be on to hear when that may have changed. Whoever changes such a file calls
 //! [`wake_waiters`](crate::waits::wake_waiters) for these lists. What the answers rest on is in the file of the feature.
 //!
-//! A kind that Rust doesn't know yet is [`Behind::Elsewhere`], and then TypeScript makes the whole call.
+//! A kind that Rust doesn't know yet is [`Behind::Elsewhere`], and then TypeScript makes the whole call. For a FIFO it does that
+//! too.
 use crate::calls::{Behind, Caller};
 use crate::pipes::{self, End};
 use crate::waits::look_again_at;
@@ -177,7 +178,7 @@ fn readiness_of(
             reads.only_if(want.reads() && epoll::has_news(locked, thread, now, epoll)?)
         }
         Behind::Socket => sockets::readiness(locked, row.socket().get(), want),
-        Behind::Elsewhere => return Err(Unsaid::Elsewhere),
+        Behind::Fifo | Behind::Elsewhere => return Err(Unsaid::Elsewhere),
     })
 }
 
@@ -208,6 +209,6 @@ pub fn lists_of(locked: Locked, file: FileId, want: Want) -> Result<Lists, Unsai
         Behind::Signals => only(row.signals().get().row().wait()),
         Behind::Epoll => only(row.epoll().get().row().wait()),
         Behind::Socket => sockets::lists_of(locked, row.socket().get(), want),
-        Behind::Elsewhere => return Err(Unsaid::Elsewhere),
+        Behind::Fifo | Behind::Elsewhere => return Err(Unsaid::Elsewhere),
     })
 }

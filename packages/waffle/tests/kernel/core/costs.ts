@@ -30,7 +30,9 @@ import {
   Task,
   THREAD_OVER,
 } from "../core.ts"
+import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { AT_CWD, idle, newTask, USERS, WORKER } from "../world.ts"
+import { Command, Flock } from "./added.ts"
 import { buildOf, Core } from "./builds.ts"
 import { callerOf, type Made, type Turns } from "./caller.ts"
 import { type Name as SocketName, socketCosts, WANTED as FOR_SOCKETS } from "./costs-sockets.ts"
@@ -47,6 +49,9 @@ const WANTED = [
   [FS, "path_filestat_set_mode"],
   [FS, "path_open_mode"],
   [FS, "path_create_directory_mode"],
+  [FS, "path_mkfifo"],
+  [FS, "fd_flock"],
+  [FS, "fd_lock"],
   [WASI, "path_link"],
   [WASI, "path_readlink"],
   [WASI, "path_remove_directory"],
@@ -248,6 +253,12 @@ function costsOf(calls: CombinedCalls): readonly Costs[] {
     program.call("path_rename", AT_CWD, ...from, AT_CWD, ...to)
   const unlink = (path: readonly [number, number]): Made =>
     program.call("path_unlink_file", AT_CWD, ...path)
+  const mkfifo = (path: readonly [number, number]): Made =>
+    program.call("path_mkfifo", AT_CWD, ...path, MODE)
+  program.once(mkfifo(program.text("/open/fifo")))
+  const flock = (operation: Flock): Made => program.call("fd_flock", written, operation)
+  const lock = (mode: LockMode): Made =>
+    program.call("fd_lock", written, Command.SET, mode, Whence.SET, 0n, 1n, out)
   const signals = signalsOf(new Program(calls, childOf(calls, task), () => {}))
   const link = program.text("/open/link")
   program.once(program.call("path_symlink", ...here, AT_CWD, ...link))
@@ -305,6 +316,10 @@ function costsOf(calls: CombinedCalls): readonly Costs[] {
     "give a file another name and take it away": {
       calls: [program.call("path_link", AT_CWD, 0, ...here, AT_CWD, ...made), unlink(made)],
     },
+    "make and remove a FIFO": { calls: [mkfifo(made), unlink(made)] },
+    "open and close a FIFO": { calls: [open("/open/fifo", 0, READ_WRITE), close] },
+    "flock and unlock": { calls: [flock(Flock.EXCLUSIVE), flock(Flock.UNLOCK)] },
+    "lock a byte and unlock it": { calls: [lock(LockMode.WRITE), lock(LockMode.NONE)] },
     "rename a file there and back": { calls: [rename(here, there), rename(there, here)] },
     "empty a file and write 64 bytes": {
       calls: [

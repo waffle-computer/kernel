@@ -19,6 +19,7 @@ import pageCalls from "../suites/page-calls.ts"
 import pageLife from "../suites/page-life.ts"
 import packaged from "../suites/package.ts"
 import pageStore from "../../page/store/suite.ts"
+import pageTabs from "../suites/page-tabs.ts"
 import preview from "../suites/preview.ts"
 import programs from "../suites/programs.ts"
 import runnerCheck from "../suites/runner-check.ts"
@@ -59,6 +60,7 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   costs,
   "page-calls": pageCalls,
   "page-life": pageLife,
+  "page-tabs": pageTabs,
   preview,
   speed,
   "runner-check": runnerCheck,
