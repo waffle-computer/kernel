@@ -4,6 +4,7 @@
  */
 import { synthesizerOf } from "../../interrupt/wafflify.ts"
 import { untilAborted } from "../../core/control/until-aborted.ts"
+import type { PreparedIdentity } from "../../core/wasi/prepared-receipt.ts"
 import type { Synthesize } from "./compile.ts"
 import { NoForkFile } from "./fork-errno.ts"
 
@@ -13,7 +14,7 @@ export interface CopiesFile {
   readonly program: number
   readonly file: number
   /** What it has to contain, as the program says. */
-  readonly sha256: string
+  readonly content: PreparedIdentity
 }
 /** To the page. Each Worker counts its requests. */
 export interface ForkFileRequest {
