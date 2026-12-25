@@ -90,6 +90,19 @@ export interface NetworkEgress {
   readonly resolve?: NetResolve
 }
 
+/** A frozen copy of `egress`, each capability read once. */
+export function snapshotEgress({ connect, datagram, resolve }: NetworkEgress): NetworkEgress {
+  if (connect !== undefined && typeof connect !== "function")
+    throw new TypeError("Network connect policy must be a function")
+  if (resolve !== undefined && typeof resolve !== "function")
+    throw new TypeError("Network resolve policy must be a function")
+  return Object.freeze({
+    ...(connect && { connect }),
+    ...(datagram && { datagram }),
+    ...(resolve && { resolve }),
+  })
+}
+
 export type NetConnectErrorCode =
   | "EACCES"
   | "ECONNREFUSED"
