@@ -1,10 +1,20 @@
-import { testOrders } from "../lock/order-tests.ts"
+import { faultsForSeeds, testFaultsInOrders, testOrders } from "../lock/order-tests.ts"
 import { testFaults, testSeeds } from "../seed-tests.ts"
-import { lockLivesInRust, lockSearchesInRust } from "./suites.ts"
+import { lockLivesInRust, lockSearchesInRust, lockTurnsInRust } from "./suites.ts"
 
 /** As for the core in TypeScript. */
-const [SEEDS, FAULT_SEEDS] = [500, 5_000] as const
+const [TURNS, LIVES, FAULT_SEEDS] = [1_000, 500, 5_000] as const
+const suites = [lockTurnsInRust, lockLivesInRust]
+/** The same fault needs the same list there. */
+const ONLY_IN_ORDERS = {
+  "freed-for-a-stopped-one-and-nobody-told": "last-win-in-rust",
+} as const
 
-testSeeds(lockLivesInRust, SEEDS)
-testFaults(lockLivesInRust, undefined, FAULT_SEEDS)
-for (const [name, search] of Object.entries(lockSearchesInRust)) testOrders(name, search)
+testSeeds(lockTurnsInRust, TURNS)
+testSeeds(lockLivesInRust, LIVES)
+for (const suite of suites) testFaults(suite, faultsForSeeds(suite, ONLY_IN_ORDERS), FAULT_SEEDS)
+testFaultsInOrders(ONLY_IN_ORDERS, lockSearchesInRust, suites)
+
+/** It has only a few hundred. The long run has the others. */
+const SHORT_LIST = "last-win-in-rust"
+testOrders(SHORT_LIST, lockSearchesInRust[SHORT_LIST])
