@@ -34,6 +34,7 @@ const MOST_PAGES = 65536
 const START = 64
 const BUFFER = 32768
 const ALIGNED = 8
+const PIECE_BYTES = 8
 /** What nobody has written yet. */
 const UNTOUCHED = 0xee
 const PROC = "runtime_proc"
@@ -203,6 +204,10 @@ export class Program {
     lengths: readonly number[],
     ...position: number[]
   ): Answer {
+    // With any other shape the call would get another number of pieces than the case names, or none.
+    const takesPieces = ({ kind, bytes }: Part): boolean =>
+      kind === Kind.Input && bytes === PIECE_BYTES
+    if (!importOf(name).parts.some(takesPieces)) throw new Error(`${name} takes no list of pieces`)
     const list = new Uint32Array(lengths.flatMap((length) => [BUFFER, length]))
     let at = BUFFER
     lengths.forEach((length, i) => {
