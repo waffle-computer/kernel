@@ -59,8 +59,7 @@ export async function openBeside(): Promise<Beside> {
   const { life, Worker } = frame.contentWindow as unknown as Omit<Beside, "close">
   return { life, Worker, close: () => frame.remove() }
 }
-const encoder = new TextEncoder()
-/** Each kind of call that starts a program or looks at files. All find what `written` has written, or say what is missing. */
+/** Each kind of call that starts a program, opens a folder or installs something. All find what `written` has written, or say what is missing. */
 const FINDERS: Readonly<Record<string, (runtime: Runtime) => Promise<unknown>>> = {
   command: (runtime) => sh(runtime, "cat /tmp/a/b/file"),
   terminal: async (runtime) => {
@@ -76,10 +75,6 @@ const FINDERS: Readonly<Record<string, (runtime: Runtime) => Promise<unknown>>> 
     await folder.close()
   },
   handle: async ({ filesystem }) => (await filesystem.directoryHandle("/tmp/a/b")).release(),
-  mount: async ({ mounts }) => {
-    const { id } = await mounts.mount({ type: "tmpfs", at: encoder.encode("/tmp/a/c") })
-    await mounts.unmount(id)
-  },
   install: (runtime) => {
     const program = {
       path: "/tmp/a/b/file",
@@ -118,7 +113,6 @@ const inPage = {
     const { filesystem } = live()
     const writing = [
       filesystem.writeFile("/tmp/large", new Uint8Array(1 << 20)),
-      filesystem.mkdirp("/tmp/a/c"),
       filesystem.writeFile("/tmp/a/b/file", "just written"),
     ]
     const found = await FINDERS[kind]!(live()).then(

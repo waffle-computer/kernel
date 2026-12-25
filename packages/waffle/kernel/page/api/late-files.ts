@@ -134,7 +134,7 @@ class Watch implements FilesystemWatchHandle {
   ): Promise<void> {
     const { recursive = true } = this.options
     try {
-      const watches = watchesOf(await page.afterFileCalls())
+      const watches = watchesOf(await page.started)
       const leave = await watches.watch(path, { recursive, onBatch: (batch) => this.hear(batch) })
       if (this.isClosed) return await leave()
       this.leave = leave

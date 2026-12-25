@@ -93,7 +93,8 @@ export interface Page {
   readonly later: Later
   /**
    * The same as `started`, once the plain file calls that the page made before this one are done with the files. Whatever starts a
-   * program or looks at a file waits for this, so it finds what the page has just written, also when nobody has waited for that.
+   * program, opens a folder or installs something waits for this, so it finds what the page has just written, also when nobody has
+   * waited for that. A mount and a watch don't.
    */
   readonly afterFileCalls: () => Promise<Started>
   /** The directories that callers hold open by a number. All groups have the same ones, and the first need of them loads them. */

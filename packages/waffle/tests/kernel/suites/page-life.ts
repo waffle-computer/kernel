@@ -327,7 +327,6 @@ const RIGHT_AFTER = {
   terminal: 0,
   root: "found",
   handle: "found",
-  mount: "found",
   install: "Cannot install program at /tmp/a/b/file: another entry already exists",
 } as const
 type Kind = keyof typeof RIGHT_AFTER

@@ -1,11 +1,10 @@
-/** What the page starts or looks at finds what the page's own file calls did before, also when nobody has waited for those. */
+/** What the page starts or opens finds what the page's own file calls did before, also when nobody has waited for those. */
 import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import { bootOf } from "../../../../kernel/page/api/boot.ts"
 import { installPrograms } from "../../../../kernel/page/api/catalog.ts"
-import { lateFilesOf } from "../../../../kernel/page/api/late-files.ts"
 import type { LaterCode } from "../../../../kernel/page/api/later.ts"
 import * as code from "../../../../kernel/page/api/later/code.ts"
-import { foldersOf, mountsOf } from "../../../../kernel/page/api/mounts.ts"
+import { foldersOf } from "../../../../kernel/page/api/mounts.ts"
 import { lookupIn } from "../../../../kernel/page/api/network/lookup.ts"
 import type { Page } from "../../../../kernel/page/api/page.ts"
 import { programsOf } from "../../../../kernel/page/api/programs.ts"
@@ -23,7 +22,6 @@ afterEach(async () => {
   await endWorlds()
 })
 
-const encoder = new TextEncoder()
 const TOOL = "/tmp/tool"
 /** Long enough that it isn't done when the next call begins. */
 const FOLDER = "/tmp/one/two/three/four"
@@ -54,7 +52,7 @@ async function finds({ page }: Made, start: () => Promise<unknown>): Promise<boo
 const works = async (work: Promise<unknown>): Promise<boolean> =>
   (await failureOf(work)) === undefined
 
-/** Everything that starts a program or looks at files. Each answers whether it has found what was written before it. */
+/** What starts a program, opens a folder, installs or looks a name up. Each answers whether it has found what was written before it. */
 const kinds: Readonly<Record<string, (world: Made) => Promise<boolean>>> = {
   "a command": (world) => finds(world, () => spawn(world.page)),
   "a command on a terminal": (world) =>
@@ -67,21 +65,6 @@ const kinds: Readonly<Record<string, (world: Made) => Promise<boolean>>> = {
   "a system": (world) => finds(world, () => bootOf(world.page).boot(TOOL)),
   "filesystem.root()": ({ page }) => works(rootedOf(page).root(FOLDER)),
   "a directory's handle": ({ page }) => works(foldersOf(page).directoryHandle(FOLDER)),
-  "a mount": ({ page }) =>
-    works(mountsOf(page).mounts.mount({ type: "tmpfs", at: encoder.encode(FOLDER) })),
-  "a watch": async ({ page }) => {
-    const { promise, resolve } = Promise.withResolvers<boolean>()
-    const { openWatches } = await page.started
-    const watches = openWatches()
-    const watch = watches.watch.bind(watches)
-    spyOn(watches, "watch").mockImplementation(async (...given) => {
-      const leave = watch(...given)
-      resolve(works(leave))
-      return leave
-    })
-    lateFilesOf(page).watch(FOLDER)
-    return promise
-  },
   "an installation": async ({ catalog }) =>
     (await failureOf(installPrograms(catalog, [one("named")]))) instanceof ProgramConflictError,
   "a lookup": async ({ page }) => {
