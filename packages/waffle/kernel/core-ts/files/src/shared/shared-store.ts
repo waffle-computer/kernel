@@ -586,6 +586,11 @@ export class SharedStore implements Store {
     if (d === 0) return parent
     return d < 0 ? d : -Errno.EXIST
   }
+  /** The same for anything but a directory. A slash at the end asks for one, so nothing else gets such a name. */
+  placeForOther(dir: number, path: string): number {
+    const parent = this.placeFor(dir, path)
+    return parent >= 0 && this.paths.who[Who.SLASH_BEHIND] !== 0 ? -Errno.NOENT : parent
+  }
   /**
    * The slot of the name that was looked up last, or 0. In a computed directory nobody can change names: there it is `-there`
    * when the name exists, or why it does not.
@@ -2005,7 +2010,7 @@ export class SharedStore implements Store {
     this.begin()
     const ino = this.find(fromDir, from, false)
     if (ino < 0) return this.abort(ino)
-    const parent = this.placeFor(toDir, to)
+    const parent = this.placeForOther(toDir, to)
     if (parent < 0) return this.abort(parent)
     if (ino >= COMPUTED || this.volumeOf(ino) !== this.volumeOf(parent)) return this.abort(-Errno.XDEV)
     const refused = this.refuseNew(parent)
@@ -2035,7 +2040,7 @@ export class SharedStore implements Store {
 
   private symlinkStep(target: string, dir: number, path: string): number {
     this.begin()
-    const parent = this.placeFor(dir, path)
+    const parent = this.placeForOther(dir, path)
     if (parent < 0) return this.abort(parent)
     const ino = this.add(parent, FileType.LINK, 0o777)
     if (ino < 0) return this.abort(ino)

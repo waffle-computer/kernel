@@ -456,7 +456,6 @@ const cases: readonly ScriptCase[] = [
       'link("dir/", "new/"): ENOENT',
       "lstat new: ENOENT",
     ),
-    fails: { typescript: "link and symlink don't see the slash at the end" },
   },
   {
     name: "the root can't be removed, moved, replaced or written",

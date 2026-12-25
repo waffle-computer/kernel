@@ -2,7 +2,7 @@
 import { Errno } from "../../../../vfs/errno.ts"
 import { FileSizeLimitError } from "../../types/files.ts"
 import { type Files, FileType, OpenFlag, Proc, StoreErrno, type StoreStat } from "../../../core.ts"
-import { above, fromStore, toStore } from "./paths.ts"
+import { above, bare, fromStore, toStore } from "./paths.ts"
 import { ROOT } from "./rights.ts"
 import type { Saving } from "./saving.ts"
 import { failure, type InRust, isErrno, isSame, must, orMissing, type Steps } from "./steps.ts"
@@ -145,6 +145,7 @@ export class Contents {
   writeIf(path: string, expected: Uint8Array, bytes: Uint8Array, toDisk = false): Promise<void> {
     return this.whole(async () => {
       const name = toStore(path)
+      if (await this.isForDirectory(name)) throw failure(StoreErrno.AGAIN, name)
       if (toDisk) await this.mustKeep(name)
       const flags = OpenFlag.WRITE | OpenFlag.NOFOLLOW
       const { steps } = this
@@ -278,6 +279,7 @@ export class Contents {
     return this.whole(async () => {
       const name = toStore(path)
       const { steps } = this
+      if (await this.isForDirectory(name)) return false
       const there = await steps.look(name, false)
       if (there?.type !== FileType.FILE) return false
       const flags = OpenFlag.READ | OpenFlag.NOFOLLOW
@@ -293,6 +295,12 @@ export class Contents {
         return true
       })
     })
+  }
+  /** With a slash at its end a name is no file's, whatever has it. Throws when the path leads through a file. */
+  private async isForDirectory(name: string): Promise<boolean> {
+    if (!name.endsWith("/")) return false
+    await this.steps.look(bare(name), false)
+    return true
   }
   /** What the open file is, when it has these contents. */
   private async seenWith(

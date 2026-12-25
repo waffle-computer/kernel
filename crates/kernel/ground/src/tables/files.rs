@@ -6,7 +6,7 @@ use crate::ids::{
     BlockId, FifoId, FileId, HandleId, PipeId, Slot, TerminalId, TimerId, WatchId, WorkerId,
 };
 use crate::rows::{Field, piece, row, row_at};
-use crate::tables::processes::Pid;
+use crate::tables::processes::{Gid, Pid, Uid};
 use crate::word::{Named, OrMinusOne, OrZero, Word};
 use core::num::NonZeroU32;
 
@@ -32,6 +32,9 @@ row! {
         name: Word<OrZero<HandleId>> = AUX;
         /// How often the other end of a FIFO had been opened when this one was. Whoever finds another number there has met somebody.
         others: Word<u32> = OWN;
+        /// Who made it. Only a pipe and a socket have this, in the place of `aux` and `others`.
+        uid: Word<Uid> = UID;
+        gid: Word<Gid> = GID;
         /// How many want to hear of it as long as it is open.
         watches: Word<u32> = WATCHES;
         mark: Word<i32> = MARK;

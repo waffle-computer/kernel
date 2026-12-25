@@ -21,6 +21,7 @@ import noMemory from "../../page/processes/no-memory.ts"
 import pageCalls from "../suites/page-calls.ts"
 import pageLife from "../suites/page-life.ts"
 import packaged from "../suites/package.ts"
+import pagePlaces from "../../page/page-life/places.ts"
 import pageStore from "../../page/store/suite.ts"
 import pageTabs from "../suites/page-tabs.ts"
 import preview from "../suites/preview.ts"
@@ -66,6 +67,7 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   costs,
   "page-calls": pageCalls,
   "page-life": pageLife,
+  "page-places": pagePlaces,
   "page-tabs": pageTabs,
   preview,
   speed,
