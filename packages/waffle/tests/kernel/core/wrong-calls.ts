@@ -1,18 +1,22 @@
 /**
- * Calls with something that can't be right: an address outside the memory, an option or a clock that nobody knows. Rust says so
- * itself, and says the same as TypeScript. In a process of its own:
+ * Calls with something that can't be right: an address outside the memory, an option or a clock that nobody knows, a descriptor that
+ * nobody has open. Rust says so itself, and says the same as TypeScript. But a call that waits has its file already, whatever
+ * becomes of the descriptor. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/wrong-calls.ts [CASE...]`.
  */
 import { ENOTSUP, Open, RIGHT_WRITE } from "../../../kernel/abi/wire.ts"
+import { Ioctl } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Errno, StoreErrno } from "../core.ts"
+import { Errno, F, StoreErrno } from "../core.ts"
 import { AT_CWD, stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore, type Tally } from "./checked.ts"
+import { EventProgram } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, type Findings, runCases } from "./findings.ts"
-import { BUFFER, FS, OUT, PATH, PROC, Program, SECOND_PATH, WASI } from "./program.ts"
+import { type Cases, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
+import { BUFFER, FS, OUT, PATH, PROC, SECOND_PATH, WASI } from "./program.ts"
 import { putText } from "./put-text.ts"
+import { secondThread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
 const chosen = coreNamed(process.env.LAB_CORE)
@@ -21,6 +25,8 @@ const OUTSIDE = 0xffff_fff0 | 0
 /** Where a record is that says 0 everywhere. */
 const ZEROS = 2048
 const NOTHING_OPEN = 77
+const NOTHING = -1
+const PIPE_BYTES = 65536
 const LONGEST_PATH = 4095
 const { BADF, FAULT, INVAL, NOENT, NOSPC, SPIPE } = Errno
 const { NAMETOOLONG } = StoreErrno
@@ -49,15 +55,16 @@ interface Opened {
 }
 
 /** Its calls are made as they stand here. */
-class Caller extends Program {
+class Caller extends EventProgram {
   make({ module, name, args }: Wrong): number | undefined {
     const result = this.call(module, name, ...args)
     // Preview 1 returns an errno, and Waffle's own calls for processes one below zero.
     return module === PROC && result !== undefined ? 0 - result : result
   }
-  /** A new `eventfd`. */
-  event(): number {
-    return this.call(PROC, "eventfd", 0, 0)!
+  /** The two that `pipe` has made: where it is read, and where it is written. */
+  get ends(): readonly [from: number, to: number] {
+    const { view } = this
+    return [view.getUint32(OUT, true), view.getUint32(OUT + 4, true)]
   }
   /** Opens a file for writing alone. */
   openToWrite(path: string): number {
@@ -223,9 +230,8 @@ function readsAndWrites(f: Findings): void {
   const nothing = caller.openToWrite("/dev/null")
   const full = caller.openToWrite("/dev/full")
   f.equal("a pipe", caller.pipe(), 0)
-  const { view } = caller
-  const [from, to] = [view.getUint32(OUT, true), view.getUint32(OUT + 4, true)]
-  const event = caller.event()
+  const [from, to] = caller.ends
+  const event = caller.eventfd(0)!
   const before = missed(tally)
   caller.list([BUFFER, 4])
   f.equal("read what is open for writing", caller.read(written), BADF)
@@ -246,10 +252,87 @@ function readsAndWrites(f: Findings): void {
   f.equal("calls in TypeScript", missed(tally) - before, 0)
   f.isWhole(h)
 }
+/** The rest of the calls that look for an open file first. */
+const atNothing = (): readonly Wrong[] => [
+  { module: WASI, name: "fd_filestat_set_size", args: [NOTHING_OPEN, 4n], errno: BADF },
+  { module: PROC, name: "epoll_pwait", args: [NOTHING_OPEN, ZEROS, 4, 0n, 0, OUT], errno: BADF },
+  { module: PROC, name: "timerfd_settime", args: [NOTHING_OPEN, 0, ZEROS, 0], errno: BADF },
+  { module: PROC, name: "tty_ioctl", args: [NOTHING_OPEN, Ioctl.TCGETS, OUT], errno: BADF },
+]
+function movesAtNothing(f: Findings): void {
+  tryAll(f, atNothing)
+  const h = new Hand(false)
+  const caller = new Caller(h)
+  const { core } = h.world.kernel
+  const tally = core instanceof CheckedCore ? core.tally : undefined
+  for (const bytes of [0, 4, LONG]) {
+    caller.list([BUFFER, bytes])
+    f.equal(`read ${bytes} bytes`, caller.read(NOTHING_OPEN), BADF)
+    f.equal(`read ${bytes} bytes at a place`, caller.readAt(NOTHING_OPEN, 0), BADF)
+    f.equal(`write ${bytes} bytes`, caller.write(NOTHING_OPEN), BADF)
+    f.equal(`write ${bytes} bytes at a place`, caller.writeAt(NOTHING_OPEN, 0), BADF)
+  }
+  f.equal("calls in TypeScript", missed(tally), 0)
+  f.isWhole(h)
+}
+/** What another thread puts where the descriptor of a call was that waits. */
+const leaving: Readonly<Record<string, (other: Caller) => number>> = {
+  "is closed": () => NOTHING,
+  "stands for another file": (other) => other.eventfd(0)!,
+}
+/** Linux looks for the open file once, when the call begins, and the call goes on with that. */
+function leftMeanwhile(f: Findings, what: string): void {
+  const h = new Hand(false)
+  const { kernel } = h.world
+  const [caller, other] = [new Caller(h), new Caller(h)]
+  other.by = secondThread(h)
+  const leave = (fd: number): void => {
+    f.equal(`close ${fd}`, other.close(fd), 0)
+    const now = leaving[what]!(other)
+    if (now !== NOTHING) f.equal(`another file at ${fd}`, now, fd)
+  }
+  const event = caller.eventfd(0)!
+  const epoll = caller.epoll()!
+  f.equal("watch the number", caller.watch(epoll, event), 0)
+  const file = kernel.file(h.task.home, epoll)
+  onWaits(caller, () => {
+    leave(epoll)
+    f.equal("add to the number", other.add(event, 1n), 0)
+  })
+  f.equal(`an epoll whose descriptor ${what}`, caller.wait(epoll, -1), 0)
+  f.equal("what it tells", caller.told, `${event} in`)
+  f.equal("the epoll is closed afterwards", kernel.fileWord(file, F.Kind), 0)
+
+  caller.pipe()
+  const [from, to] = caller.ends
+  onWaits(caller, () => {
+    leave(from)
+    f.equal("write", other.writeText(to, "hello"), 0)
+  })
+  f.equal(`a read whose descriptor ${what}`, caller.readText(from), "hello")
+
+  caller.pipe()
+  const [out, into] = caller.ends
+  caller.list([BUFFER, PIPE_BYTES])
+  f.equal("fill the pipe", caller.write(into), 0)
+  onWaits(caller, () => {
+    leave(into)
+    other.list([BUFFER, PIPE_BYTES])
+    f.equal("empty the pipe", other.read(out), 0)
+  })
+  f.equal(`a write whose descriptor ${what}`, caller.writeText(into, "hello"), 0)
+  f.equal("what it wrote", other.readText(out), "hello")
+  isInRust(f, h, "fd_read", "fd_write", "epoll_pwait")
+  f.isWhole(h)
+}
 const cases: Cases = {
   "wrong calls for files": (f) => tryAll(f, inFiles),
   "wrong calls for processes": (f) => tryAll(f, inProcesses),
   "reads and writes of what isn't open for that": readsAndWrites,
+  "calls for a descriptor that nobody has open": movesAtNothing,
+  "a call that waits, and whose descriptor is closed": (f) => leftMeanwhile(f, "is closed"),
+  "a call that waits, and whose descriptor stands for another file": (f) =>
+    leftMeanwhile(f, "stands for another file"),
 }
 
 stopClock()
