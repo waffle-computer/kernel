@@ -1790,7 +1790,11 @@ const KEEPS_FIRST = [
   "fstat of a file that others have",
 ].concat(SOCKETS_KEEP_FIRST)
 /** Whoever watches a file hears of a read in a change of its own. */
-const TELLS_APART = ["read a file that is watched", "tell of a change in the next block"]
+const TELLS_APART = [
+  "read a file that is watched",
+  "read a file that is watched at a place",
+  "tell of a change in the next block",
+]
 /** An event that TypeScript has told is a change of its own. */
 const TELLS_ONE_BY_ONE = [
   "epoll tells of all kinds of files",
@@ -1823,7 +1827,12 @@ const SPAWNS_FIRST = [
   "spawn a child with a group, a mask and no handlers",
 ]
 /** TypeScript opens a file for a call that names it, in a change of its own. */
-const OPENS_FIRST = ["utimensat", "truncate"]
+const OPENS_FIRST = [
+  "utimensat",
+  "truncate",
+  "set the times of a file that is watched",
+  "cut a file that is watched",
+]
 const IN_TWO_CHANGES = new Set(
   KEEPS_FIRST.concat(
     TELLS_APART,

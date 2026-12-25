@@ -186,15 +186,6 @@ pub fn new_name(
         None => Ok((leaf.parent, name)),
     }
 }
-/// `NotHere` when somebody wants to hear of what this changes.
-#[inline(always)]
-pub fn unwatched() -> Result<(), Refusal> {
-    if head().watched().is(0) {
-        Ok(())
-    } else {
-        Err(Refusal::NotHere)
-    }
-}
 #[inline(always)]
 fn child_of(entry: EntryId) -> Result<InodeId, Refusal> {
     entry.row().child().get().ok_or(Refusal::NotHere)

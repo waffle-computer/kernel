@@ -6,8 +6,7 @@ use crate::files::find;
 use crate::held::{Step, keep, opened};
 use crate::inodes::{Times, lacks_room, touch_file};
 use crate::loads::ask_for;
-use crate::names::unwatched;
-use crate::notices::tell_open;
+use crate::notices::{tell_found, tell_open};
 use crate::pages::{
     Extent, Halt, LARGEST, Spared, cut_pages, free_page, page_index, page_offset, page_to_write,
     pages_of, place_of,
@@ -335,10 +334,14 @@ fn resize_open(
         }
         let file = opened(me, fd, step)?;
         can_resize(file.row())?;
-        let (_, inode) = file_of(me, fd, step)?;
-        let left = resize(edit, inode, size_of_file(size)?, ms)?;
+        let (handle, inode) = file_of(me, fd, step)?;
+        let is_more_left = resize(edit, inode, size_of_file(size)?, ms)?;
         keep(*edit, me, file, step);
-        Ok(left)
+        // Once for the whole call.
+        if !is_more_left {
+            tell_open(*edit, told::WRITTEN, inode, handle);
+        }
+        Ok(is_more_left)
     });
     match resized {
         Ok(is_more_left) => Ok(is_more_left as u32),
@@ -377,7 +380,6 @@ pub extern "C" fn truncate_at(
     with_paths(caller, |outside, me| {
         let ms = host::now(outside);
         edit(outside, me.worker, |edit| {
-            unwatched()?;
             let question = given.by(edit.quiet(), me)?;
             let inode = find(edit.quiet(), question)?;
             let row = inode.row();
@@ -397,11 +399,12 @@ pub extern "C" fn truncate_at(
             if is_long(row.size().get() - size) {
                 return Err(Refusal::NotHere);
             }
-            let resized = resize(edit, inode, size, ms);
-            resized.map(|_| ()).map_err(|halt| match halt {
+            resize(edit, inode, size, ms).map_err(|halt| match halt {
                 Halt::Refused(refusal) => refusal,
                 Halt::Cold(_) | Halt::Torn => Refusal::NotHere,
-            })
+            })?;
+            tell_found(*edit, told::WRITTEN, inode, question);
+            Ok(())
         })
     })
 }

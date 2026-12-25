@@ -1,9 +1,10 @@
 //! What is told when a file is opened and closed. While somebody watches, an open file remembers the name by which it was found, so
 //! that nobody has to go through all names later.
+use super::telling::{By, tell_watchers};
 use super::{is_heard, tell_open};
 use crate::leaf::{Last, Leaf, entry_of};
-use crate::path::{LOOP_MAX, SLASH, lay_out_link, size_of_link};
-use crate::stat::Question;
+use crate::path::{LOOP_MAX, SLASH, Who, lay_out_link, size_of_link};
+use crate::stat::{Head64, Question};
 use abi::layout::{FileType, open_flag, told};
 use ground::ids::{EntryId, HandleId, InodeId};
 use ground::lock::{Locked, Quiet};
@@ -59,6 +60,37 @@ pub fn name_behind(quiet: Quiet, question: Question, inode: InodeId) -> Option<E
         };
     }
     None
+}
+/// Something happened to a file that `question` has led to, and that no program has opened for it. `change` is one of the bits in
+/// `layout::told`.
+#[inline(always)]
+pub fn tell_found(me: Locked, change: i32, inode: InodeId, question: Question) {
+    if is_heard(change) {
+        question.lay_out();
+        tell_by_path(
+            me,
+            change,
+            inode,
+            question.who,
+            question.start,
+            question.bytes,
+        );
+    }
+}
+/// The path is in the area.
+#[inline(never)]
+fn tell_by_path(me: Locked, change: i32, inode: InodeId, who: Who, start: InodeId, bytes: u32) {
+    let area = me.worker().area();
+    let question = Question {
+        area,
+        who,
+        start,
+        bytes,
+        follow: true,
+        path: Head64::at(area.path(Side::First)),
+    };
+    let name = name_behind(me.quiet(), question, inode);
+    tell_watchers(me, change, inode, name.map_or(By::Unknown, By::Name), 0);
 }
 /// A path has led to this file, and `handle` is new. `is_emptied`: what was in it is gone.
 #[inline(always)]

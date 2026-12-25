@@ -105,7 +105,7 @@ fn tell_of_handle(me: Locked, change: i32, inode: InodeId, handle: HandleId) {
     tell_watchers(me, change, inode, by.unwrap_or(By::Unknown), 0);
 }
 #[inline(never)]
-fn tell_watchers(me: Locked, change: i32, inode: InodeId, by: By, pair: i32) {
+pub fn tell_watchers(me: Locked, change: i32, inode: InodeId, by: By, pair: i32) {
     let what = if is_directory(inode) && change != told::MOVED {
         change | watch_bit::ISDIR
     } else {

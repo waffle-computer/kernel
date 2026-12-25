@@ -6,9 +6,14 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { F, FD_CLOEXEC, G } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { Head } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import {
+  Head,
+  PAGE as STORE_PAGE,
+  PAGE_WORDS,
+  STEP_LOOKS,
+} from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
-import { Open } from "../../../kernel/abi/wire.ts"
+import { Open, SetTime } from "../../../kernel/abi/wire.ts"
 import { ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import {
@@ -32,15 +37,33 @@ import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
 import { toRead } from "./polling.ts"
 import { BUFFER } from "./program.ts"
-import { link, mkdir, rename, rmdir, symlink, unlink } from "./programs.ts"
+import {
+  chmod,
+  fchmod,
+  fillAt,
+  link,
+  mkdir,
+  readAt,
+  rename,
+  resize,
+  rmdir,
+  setTimes,
+  setTimesOpen,
+  symlink,
+  truncate,
+  unlink,
+} from "./programs.ts"
 import { childOf, secondThread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 import { WatchProgram } from "./watching-program.ts"
 
+const NO_FOLLOW = 0
 const NO_SUCH_FD = 40
 const LONG_MS = 100_000
 const BLOCK_BYTES = 65536
 const PAGE = 65536
+/** One change looks at so many places of the maps of a file. When it is longer, cutting it takes several. */
+const FAR = STEP_LOOKS * STORE_PAGE
 const OVERFLOW = `-1:${Bit.OVERFLOW.toString(16)}`
 const CALLS = ["inotify_init1", "inotify_add_watch", "inotify_rm_watch", "fd_read"] as const
 
@@ -279,6 +302,73 @@ const cases: Readonly<Record<string, Case>> = {
     writes(3)
     tells(f, program, fd, "only the file", "2:2")
     isGood(f, h, "fd_write", "path_rename", "path_unlink_file")
+  },
+  // Which change each of them is called is what Linux says.
+  "modes, times and sizes"(f) {
+    const [h, program] = programOf()
+    const fd = program.inotify(Flag.NONBLOCK)!
+    const ALL = Change.READ | Change.WRITTEN | Change.ATTRIBUTES
+    for (const path of ["/open", "/open/b", "/etc"]) program.observe(fd, path, ALL)
+    const file = h.open("/open/b", { write: true })
+    const { ATIME, MTIME, ATIME_NOW, MTIME_NOW } = SetTime
+    const BOTH = ATIME | MTIME
+    const calls: readonly (readonly [what: string, call: () => number, want: string])[] = [
+      ["chmod", () => chmod(h, "/open/b", 0o600), "1:4 b, 2:4"],
+      ["chmod behind two links", () => chmod(h, "/l2", 0o600), "3:4 passwd"],
+      ["chmod of a directory", () => chmod(h, "/open/d", 0o700), "1:40000004 d"],
+      ["chmod of a watched one", () => chmod(h, "/open", 0o777), "1:40000004"],
+      ["fchmod", () => fchmod(h, file, 0o666), "1:4 b, 2:4"],
+      ["both times", () => setTimes(h, "/open/b"), "1:4 b, 2:4"],
+      ["the last read", () => setTimes(h, "/open/b", ATIME), "1:1 b, 2:1"],
+      ["the last write", () => setTimes(h, "/open/b", MTIME), "1:2 b, 2:2"],
+      ["neither", () => setTimes(h, "/open/b", 0), ""],
+      ["both of a link itself", () => setTimes(h, "/open/slash", BOTH, NO_FOLLOW), "1:4 slash"],
+      ["both by the descriptor", () => setTimesOpen(h, file), "1:4 b, 2:4"],
+      ["the last read now", () => setTimesOpen(h, file, ATIME_NOW), "1:1 b, 2:1"],
+      ["the last write now", () => setTimesOpen(h, file, MTIME_NOW), "1:2 b, 2:2"],
+      ["ftruncate", () => resize(h, file, 40_000), "1:2 b, 2:2"],
+      ["truncate", () => truncate(h, "/open/b", 7), "1:2 b, 2:2"],
+      ["pread", () => readAt(h, h.open("/open/b"), 2, 3), "1:1 b, 2:1"],
+      ["pread at the end", () => readAt(h, h.open("/open/b"), 7, 3), ""],
+    ]
+    for (const [what, call, want] of calls) {
+      works(f, what, call())
+      const told = program.news(fd)
+      f.equal(`what ${what} tells`, told === Errno.AGAIN ? "" : told, want)
+    }
+    isGood(f, h, "path_filestat_set_mode", "fd_filestat_set_mode", "path_truncate", "fd_pread")
+    isGood(f, h, "path_filestat_set_times", "fd_filestat_set_times", "fd_filestat_set_size")
+  },
+  "a file that has lost the name by which its size changes"(f) {
+    const [h, program] = programOf()
+    const fd = program.inotify(Flag.NONBLOCK)!
+    for (const path of ["/open", "/open/d"])
+      program.observe(fd, path, Change.WRITTEN | Change.ATTRIBUTES)
+    const file = h.open("/open/b", { write: true })
+    works(f, "another name", link(h, "/open/b", "/open/d/c"))
+    program.news(fd)
+    works(f, "truncate", truncate(h, "/open/d/c", 5))
+    tells(f, program, fd, "by the name of the path", "2:2 c")
+    works(f, "chmod", chmod(h, "/open/d/c", 0o600))
+    tells(f, program, fd, "that one too", "2:4 c")
+    works(f, "ftruncate", resize(h, file, 6))
+    tells(f, program, fd, "by the name with which it was opened", "1:2 b")
+    works(f, "without the first name", unlink(h, "/open/b"))
+    program.news(fd)
+    works(f, "fchmod", fchmod(h, file, 0o666))
+    tells(f, program, fd, "by the name that is left", "2:4 c")
+    isGood(f, h)
+  },
+  "a cut in several steps"(f) {
+    const [h, program] = programOf()
+    const fd = program.inotify(Flag.NONBLOCK)!
+    const file = h.open("/open/big", { write: true, flags: Open.CREAT })
+    for (let place = 0; place <= FAR; place += PAGE_WORDS * STORE_PAGE)
+      works(f, `a byte at ${place}`, fillAt(h, file, place, 1))
+    program.observe(fd, "/open", Change.WRITTEN)
+    works(f, "ftruncate", resize(h, file, 1))
+    tells(f, program, fd, "told once", "1:2 big")
+    isGood(f, h, "fd_filestat_set_size")
   },
   "a read in several steps"(f) {
     const [h, program] = programOf()

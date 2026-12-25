@@ -2,11 +2,11 @@
 use crate::calls::{Behind, Caller, Given, begin, with_paths};
 use crate::files::find;
 use crate::inodes::{Times, dirty_inode};
-use crate::names::unwatched;
+use crate::notices::{tell_found, tell_open};
 use crate::path::Who;
 use crate::pipes::held;
 use crate::stat::{Head64, is_terminal, read_row};
-use abi::layout::{Errno, FileType, file_system, may, set_time, store, terminal_device};
+use abi::layout::{Errno, FileType, file_system, may, set_time, store, terminal_device, told};
 use abi::{Answer, Refusal};
 use core::arch::wasm32::v128;
 use ground::edit::{Edit, Names, edit};
@@ -110,6 +110,12 @@ fn tell_nameless(out: &Found, index: u32, system: i32, kind: FileType) {
 pub fn inode_behind(file: &File) -> Result<InodeId, Refusal> {
     inode_of(file.handle())
 }
+/// The same with the handle, which knows by which name the file was found.
+#[inline(always)]
+fn opened_inode(file: &File) -> Result<(HandleId, InodeId), Refusal> {
+    let handle = file.handle().get().ok_or(Refusal::NotHere)?;
+    Ok((handle, inode_behind(file)?))
+}
 #[inline(always)]
 fn inode_of(handle: &Word<OrZero<HandleId>>) -> Result<InodeId, Refusal> {
     let handle = handle.get().ok_or(Refusal::NotHere)?.row();
@@ -144,7 +150,9 @@ pub extern "C" fn chmod(
             if inode.row().mode().get().is(FileType::Link) {
                 return Err(Errno::ENOTSUP.into());
             }
-            set_mode(edit, question.who, inode, mode, ms)
+            set_mode(edit, question.who, inode, mode, ms)?;
+            tell_found(*edit, told::ATTRIBUTES, inode, question);
+            Ok(())
         })
     })
 }
@@ -156,7 +164,10 @@ pub extern "C" fn chmod_open(caller: u32, fd: i32, mode: u32) -> Answer {
     edit(&mut outside, me.worker, |edit| {
         let file = me.file(fd)?;
         Behind::of(file.kind().get()).stored_or(Errno::ESPIPE)?;
-        set_mode(edit, Who::of(me.process), inode_behind(file)?, mode, ms)
+        let (handle, inode) = opened_inode(file)?;
+        set_mode(edit, Who::of(me.process), inode, mode, ms)?;
+        tell_open(*edit, told::ATTRIBUTES, inode, handle);
+        Ok(())
     })
     .into()
 }
@@ -169,7 +180,6 @@ fn set_mode(
     ms: f64,
 ) -> Result<(), Refusal> {
     const SEARCH: u32 = 0o111;
-    unwatched()?;
     let row = inode.row();
     if !owns(who, row) {
         return Err(Errno::EPERM.into());
@@ -221,6 +231,18 @@ impl NewTimes {
         }
         self.has(set_time::MTIME).then_some(self.modified)
     }
+    /// What it is called on Linux, one of the bits in `layout::told`. Nothing when it changes neither time.
+    #[inline(always)]
+    fn change(self) -> Option<i32> {
+        let has_accessed = self.has(set_time::ATIME | set_time::ATIME_NOW);
+        let has_modified = self.has(set_time::MTIME | set_time::MTIME_NOW);
+        match (has_accessed, has_modified) {
+            (true, true) => Some(told::ATTRIBUTES),
+            (true, false) => Some(told::READ),
+            (false, true) => Some(told::WRITTEN),
+            (false, false) => None,
+        }
+    }
     /// Whoever may write a file may do that, and everything else is for its owner.
     #[inline(always)]
     fn are_both_now(self) -> bool {
@@ -246,7 +268,11 @@ pub extern "C" fn set_times(
     edit(&mut outside, me.worker, |edit| {
         let file = me.file(fd)?;
         Behind::of(file.kind().get()).stored_or(Errno::EBADF)?;
-        give_times(edit, Who::of(me.process), inode_behind(file)?, new, ms)
+        let (handle, inode) = opened_inode(file)?;
+        if let Some(change) = give_times(edit, Who::of(me.process), inode, new, ms)? {
+            tell_open(*edit, change, inode, handle);
+        }
+        Ok(())
     })
     .into()
 }
@@ -276,17 +302,25 @@ pub extern "C" fn set_times_at(
         edit(outside, me.worker, |edit| {
             let question = given.by(edit.quiet(), me)?;
             let inode = find(edit.quiet(), question)?;
-            give_times(edit, question.who, inode, new, ms)
+            if let Some(change) = give_times(edit, question.who, inode, new, ms)? {
+                tell_found(*edit, change, inode, question);
+            }
+            Ok(())
         })
     })
 }
+/// Answers what those hear who watch the file, if anything has changed.
 #[inline(always)]
-fn give_times(edit: Edit, who: Who, inode: InodeId, new: NewTimes, ms: f64) -> Result<(), Refusal> {
-    unwatched()?;
-    const ANY: i32 = set_time::ATIME | set_time::ATIME_NOW | set_time::MTIME | set_time::MTIME_NOW;
-    if !new.has(ANY) {
-        return Ok(());
-    }
+fn give_times(
+    edit: Edit,
+    who: Who,
+    inode: InodeId,
+    new: NewTimes,
+    ms: f64,
+) -> Result<Option<i32>, Refusal> {
+    let Some(change) = new.change() else {
+        return Ok(None);
+    };
     let row = inode.row();
     if !owns(who, row) {
         if !new.are_both_now() {
@@ -306,7 +340,7 @@ fn give_times(edit: Edit, who: Who, inode: InodeId, new: NewTimes, ms: f64) -> R
         edit.set(row.modified(), modified);
     }
     dirty_inode(edit, inode);
-    Ok(())
+    Ok(Some(change))
 }
 
 // Whether somebody may use a file

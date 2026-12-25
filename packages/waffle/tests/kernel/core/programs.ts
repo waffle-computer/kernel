@@ -442,11 +442,13 @@ export const fchmod = (h: Hand, fd: number, mode: number): number =>
   made(h, FS, "fd_filestat_set_mode", fd, mode)
 export const access = (h: Hand, path: string, mode: number): number =>
   made(h, FS, "path_access", AT_CWD, ...text(h, 0, path), mode, FOLLOW)
-const TIMES = [1_234_567_890_123n, 9_876_543_210_987n, SetTime.ATIME | SetTime.MTIME] as const
-export const setTimes = (h: Hand, path: string): number =>
-  made(h, WASI, "path_filestat_set_times", AT_CWD, FOLLOW, ...text(h, 0, path), ...TIMES)
-export const setTimesOpen = (h: Hand, fd: number): number =>
-  made(h, WASI, "fd_filestat_set_times", fd, ...TIMES)
+const TIMES = [1_234_567_890_123n, 9_876_543_210_987n] as const
+const BOTH_TIMES: number = SetTime.ATIME | SetTime.MTIME
+/** `which` has the bits of `SetTime`. */
+export const setTimes = (h: Hand, path: string, which = BOTH_TIMES, lookup = FOLLOW): number =>
+  made(h, WASI, "path_filestat_set_times", AT_CWD, lookup, ...text(h, 0, path), ...TIMES, which)
+export const setTimesOpen = (h: Hand, fd: number, which: number = BOTH_TIMES): number =>
+  made(h, WASI, "fd_filestat_set_times", fd, ...TIMES, which)
 export const seek = (h: Hand, fd: number, offset: number, whence: number = Whence.SET): number =>
   made(h, WASI, "fd_seek", fd, BigInt(offset), whence, OUT)
 export const resize = (h: Hand, fd: number, size: number): number =>

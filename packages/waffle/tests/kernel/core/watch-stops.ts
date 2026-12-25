@@ -17,7 +17,21 @@ import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { eventsOf, telling } from "./eventful.ts"
 import { sleeps, works } from "./event-stops.ts"
 import { BUFFER } from "./program.ts"
-import { fill, link, mkdir, rename, rmdir, unlink } from "./programs.ts"
+import {
+  chmod,
+  fchmod,
+  fill,
+  link,
+  mkdir,
+  readAt,
+  rename,
+  resize,
+  rmdir,
+  setTimes,
+  setTimesOpen,
+  truncate,
+  unlink,
+} from "./programs.ts"
 import { childOf, thread } from "./relatives.ts"
 import { WatchProgram } from "./watching-program.ts"
 
@@ -62,6 +76,10 @@ function watchInThread(h: Hand): void {
   works(program.inotify(), program.observe(FIRST, "/open", Change.READ))
   thread(h, h.task, true)
   h.task.threaded = true
+}
+function openWatched(h: Hand): void {
+  watching(h, ALL_CHANGES, "/open", "/open/a")
+  works(h.open("/open/a", { write: true }))
 }
 const coreOf = (h: Hand): RustCore | undefined => h.world.kernel.core as RustCore | undefined
 function twoFiles(h: Hand): void {
@@ -197,6 +215,34 @@ export const watchStops: Readonly<Record<string, Stop>> = {
     },
     call: (h) => works(-fill(telling(h), SECOND, 20)),
     inPlace: true,
+  },
+  "read a file that is watched at a place": {
+    prepare: openWatched,
+    call: (h) => works(-readAt(telling(h), SECOND, 3, 20)),
+  },
+  "chmod a file that is watched": {
+    prepare: (h) => void watching(h, ALL_CHANGES, "/etc", "/etc/passwd"),
+    call: (h) => works(-chmod(telling(h), "/l2", 0o600)),
+  },
+  "fchmod a file that is watched": {
+    prepare: openWatched,
+    call: (h) => works(-fchmod(telling(h), SECOND, 0o600)),
+  },
+  "set the times of a file that is watched": {
+    prepare: openWatched,
+    call: (h) => works(-setTimes(telling(h), "/open/a")),
+  },
+  "set the times of an open file that is watched": {
+    prepare: openWatched,
+    call: (h) => works(-setTimesOpen(telling(h), SECOND)),
+  },
+  "cut a file that is watched": {
+    prepare: openWatched,
+    call: (h) => works(-truncate(telling(h), "/open/a", 1)),
+  },
+  "cut an open file that is watched": {
+    prepare: openWatched,
+    call: (h) => works(-resize(telling(h), SECOND, 1)),
   },
   "unlink a file that is open where somebody watches": {
     prepare: (h) => works(watching(h, ALL_CHANGES, "/open") && h.open("/open/a")),
