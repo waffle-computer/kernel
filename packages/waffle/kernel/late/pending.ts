@@ -7,7 +7,7 @@ import {
   type Kernel,
   type Question,
 } from "../core.ts"
-import { unlessAborted } from "../page/own/aborts.ts"
+import { unlessAborted } from "./aborts.ts"
 import { hexOf } from "./source.ts"
 import { type Waiter, Waiting } from "./waiting.ts"
 

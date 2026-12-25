@@ -3,7 +3,7 @@ import { OPFS_VFS, VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.
 import { FileType, NONE, type StoreStat } from "../../../core.ts"
 import type { SystemImage } from "../../../late/system-image.ts"
 import type { Machine } from "../../api/page.ts"
-import { unlessAborted } from "../aborts.ts"
+import { unlessAborted } from "../../../late/aborts.ts"
 import { must } from "../files/steps.ts"
 import type { Supplies } from "../supplies.ts"
 
