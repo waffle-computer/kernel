@@ -2,18 +2,20 @@
 import { existsSync } from "node:fs"
 import { mkdir, rename, rm } from "node:fs/promises"
 import { basename, join, resolve } from "node:path"
+import { programCopySuffixes } from "../../../../../tools/program-pack.ts"
 import {
   fetchPinnedCatalog,
   fetchVerifiedArtifact,
   SMOKE_RELEASE,
+  type SmokeCatalogProgram,
 } from "../../../../../tools/program-release.ts"
 import { MANIFEST, PYTHON, RECEIPTS } from "../hosts/programs.ts"
 
 export const PACKAGE = resolve(import.meta.dir, "../../..")
 export const REPOSITORY = resolve(PACKAGE, "../..")
 export const LAB = join(REPOSITORY, "lab")
-/** Which copies of its functions a program needs for most forks. */
-export const FORK_LISTS = join(PACKAGE, "tests/kernel/worker/fork-lists")
+/** In the folder of `bash` that `fork-copies.ts` makes: the `BashFunctions` of the released one. */
+export const BASH_FUNCTIONS = "functions.json"
 export const PROGRAM_CASES = join(PACKAGE, "tests/programs")
 /** Kept between runs, and never in the repository. */
 export const BUILT = join(REPOSITORY, ".build")
@@ -54,8 +56,12 @@ async function download(folder: string): Promise<void> {
   const python = families
     .flatMap((family) => family.payloads.map(({ name, filename }) => ({ family, name, filename })))
     .find(({ family, name }) => family.name === "python" && name === "stdlib")!
+  const filesOf = ({ id, wasm, copies = [] }: SmokeCatalogProgram): [string, string][] =>
+    copies
+      .map((file, at): [string, string] => [id + programCopySuffixes[at]!, file.wasm])
+      .concat([[`${id}.wasm`, wasm]])
   const wanted = programs
-    .map(({ id, wasm }): [string, string] => [`${id}.wasm`, wasm])
+    .flatMap(filesOf)
     .concat([[PYTHON, python.filename]])
     .values()
   await Promise.all(
@@ -70,7 +76,12 @@ async function download(folder: string): Promise<void> {
     }),
   )
   const receipts = programs.map(({ prepared }) => prepared)
-  const rows = programs.map(({ id, path, aliases }) => ({ id, path, aliases }))
+  const rows = programs.map(({ id, path, aliases, copies }) => ({
+    id,
+    path,
+    aliases,
+    copies: copies?.map((_, at) => id + programCopySuffixes[at]!),
+  }))
   await Bun.write(join(early, RECEIPTS), JSON.stringify(receipts))
   await Bun.write(join(early, MANIFEST), JSON.stringify({ programs: rows }))
   try {

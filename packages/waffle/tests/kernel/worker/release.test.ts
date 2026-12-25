@@ -3,6 +3,7 @@ import { expect } from "bun:test"
 import { pathToFileURL } from "node:url"
 import { loadWafflifyCompanion } from "../../../interrupt/wafflify.ts"
 import { companionOf } from "../../../kernel/worker/compile.ts"
+import { undone } from "../../../kernel/worker/undo.ts"
 import { bootReleased } from "../check.ts"
 import { ENV, sh } from "../../../kernel/worker/driver.ts"
 import { WAFFLIFY } from "../places.ts"
@@ -91,7 +92,7 @@ testReleased(
     const host = await bootReleased({
       companion: async ({ bytes }) => {
         if (++asked === 1) throw new Error("not found")
-        const copies = companionOf(bytes(), (from) => synthesize(from).bytes)
+        const copies = companionOf(undone(bytes()), (from) => synthesize(from).bytes)
         return { module: await WebAssembly.compile(copies), hasAll: true }
       },
     })

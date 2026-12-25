@@ -26,6 +26,8 @@ export interface SmokeCatalogProgram {
   readonly path: string
   readonly aliases: readonly string[]
   readonly wasm: string
+  /** The files with copies of its functions for `fork`. First the one that most forks need. Without them, `fork` still works. */
+  readonly copies?: readonly { readonly wasm: string }[]
   readonly prepared: PreparedReceipt
 }
 

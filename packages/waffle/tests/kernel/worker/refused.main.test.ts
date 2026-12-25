@@ -1,10 +1,9 @@
 /** The module that a forked process goes on in comes later than its program. Here the browser refuses it. */
 import { expect } from "bun:test"
-import { loadWafflifyCompanion } from "../../../interrupt/wafflify.ts"
 import { bootWith } from "../check.ts"
-import { RELEASE, WAFFLIFY } from "../places.ts"
+import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
-import { companionOf } from "../../../kernel/worker/compile.ts"
+import { forkInside } from "../../../kernel/worker/packed.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import type { Copies, Forking, HostOptions } from "../../../kernel/worker/options.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
@@ -20,21 +19,36 @@ const refuses: MakeCompanion = async () => ({
   module: await WebAssembly.compile(REFUSED),
   hasAll: true,
 })
-async function makes({ bytes }: Forking): Promise<Copies> {
-  const synthesize = await loadWafflifyCompanion(Bun.pathToFileURL(WAFFLIFY))
-  const copies = companionOf(bytes(), (from) => synthesize(from).bytes)
-  return { module: await WebAssembly.compile(copies), hasAll: true }
-}
+/** The one that the build has put into the program. */
+const isInside = async ({ module }: Forking): Promise<Copies> => ({
+  module: await WebAssembly.compile(forkInside(module)!),
+  hasAll: false,
+})
 
-/** A machine with `dash`, and all that it says about programs that can't fork. */
+/**
+ * A machine with `dash`, and all that it says about programs that can't fork. A module inside a program is compiled as soon
+ * as that starts. It is refused here before anything forks, so that each fork asks `companion` for it.
+ */
 async function start(companion: MakeCompanion): Promise<{ host: SuspendHost; said: string[] }> {
   const said: string[] = []
+  const early = Promise.withResolvers<void>()
+  let isEarly = true
   const host = await bootWith(
     [{ id: "dash", path: "/usr/bin/dash", aliases: [] }],
     () => `${RELEASE}/dash.wasm`,
     undefined,
-    { companion, diagnostic: (text) => void said.push(text) },
+    {
+      companion: (...given) => (isEarly ? refuses : companion)(...given),
+      diagnostic: (text) => {
+        said.push(text)
+        early.resolve()
+      },
+    },
   )
+  await sh(host, ":")
+  await early.promise
+  isEarly = false
+  said.length = 0
   return { host, said }
 }
 
@@ -60,7 +74,7 @@ testReleased(
 testReleased("a program can fork as soon as the module for its child is right", async () => {
   let asked = 0
   const { host, said } = await start((...given) =>
-    asked++ === 0 ? refuses(...given) : makes(given[0]),
+    asked++ === 0 ? refuses(...given) : isInside(given[0]),
   )
   expect((await sh(host, "(echo child); echo after")).err).toContain("Cannot fork")
   expect(await sh(host, "(echo child); echo after")).toMatchObject({

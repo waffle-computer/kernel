@@ -13,8 +13,10 @@ import {
 } from "../../../kernel/worker/packed.ts"
 import { undone, UNDO_SECTION, undoOf } from "../../../kernel/worker/undo.ts"
 import { joined, u32 } from "../../../kernel/worker/wasm-code.ts"
+import { copiesIn } from "../../../kernel/worker/fork-stack.ts"
+import { programCopySuffixes } from "../../../../../tools/program-pack.ts"
 import { NONE } from "../core.ts"
-import { APART, sha256Of, type ForkList, packed } from "../packed.ts"
+import { APART, sha256Of, packed } from "../packed.ts"
 import { RELEASE, WAFFLIFY } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 
@@ -84,18 +86,21 @@ for (const cut of [1, 2, 3])
   })
 testReleased("copies that a page makes of a packed program are those of the build", async () => {
   const synthesize = await loadWafflifyCompanion(Bun.pathToFileURL(WAFFLIFY))
-  const copiesOf = (program: Uint8Array): string =>
-    sha256Of(companionOf(program, (from) => synthesize(from).bytes))
-  for (const id of ["dash", "bash"]) {
+  const numbersIn = (file: Bytes): readonly number[] => copiesIn(new WebAssembly.Module(file))
+  for (const id of ["bash", "git"]) {
     const program = await released(id)
-    const list = (await Bun.file(`${import.meta.dir}/fork-lists/${id}.json`).json()) as ForkList
-    const { bytes, copies } = await packed(id, program, { ...APART, list })
-    const known = copies.map((file) => ({ bytes: file.length, sha256: sha256Of(file) }))
-    expect(packedIn(bytes).fork?.copies).toEqual(known)
-    expect(filesBeside(bytes)).toBe(copies.length)
-    const back = undone(bytes)
-    expect(sha256Of(back)).toBe(list.build)
-    expect(copiesOf(back)).toBe(copiesOf(program))
+    const files = await Promise.all(
+      programCopySuffixes.map((suffix) => Bun.file(`${RELEASE}/${id}${suffix}`).bytes()),
+    )
+    const known = files.map((file) => ({ bytes: file.length, sha256: sha256Of(file) }))
+    expect(packedIn(program).fork?.copies).toEqual(known)
+    expect(filesBeside(program)).toBe(files.length)
+    const source = undone(program)
+    const all = companionOf(source, (from) => synthesize(from).bytes)
+    expect(numbersIn(all)).toEqual(files.flatMap(numbersIn).toSorted((a, b) => a - b))
+    const again = await packed(id, source, { ...APART, usual: numbersIn(files[0]!) })
+    expect(again.copies.map(numbersIn)).toEqual(files.map(numbersIn))
+    expect(sha256Of(undone(again.bytes))).toBe(sha256Of(source))
   }
 })
 
@@ -117,7 +122,7 @@ const admission = { admitter: async () => (source: Bytes) => source }
 testReleased(
   "a program for another kernel is refused, and the reason says what to do",
   async () => {
-    const { bytes } = await packed("dash", await released("dash"))
+    const bytes = await released("dash")
     expect(versionProblem(packedIn(bytes))).toBeUndefined()
     expect(filesBeside(bytes)).toBe(0)
     for (const [what, number] of [
@@ -141,7 +146,7 @@ testReleased(
 testReleased(
   "what a program says about itself means nothing when nobody vouches for it",
   async () => {
-    const { bytes } = await packed("dash", await released("dash"))
+    const bytes = await released("dash")
     const other = markedAs(bytes, "version", PACK_VERSION + 1)
     for (const source of [bytes, other]) {
       const refused = await compile(NONE, source, admission).then(String, (error: unknown) => error)

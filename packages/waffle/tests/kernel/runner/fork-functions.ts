@@ -10,48 +10,18 @@
  */
 import { basename } from "node:path"
 import { FORK_SCRIPTS, GIT_SCRIPTS, TYPED } from "../../../../../lab/programs/fork-scripts.ts"
-import { walkArena } from "../../../interrupt/arena-walk.ts"
-import { extractRewindMap, type RewindMap } from "../../../interrupt/rewind-map.ts"
+import { extractRewindMap } from "../../../interrupt/rewind-map.ts"
 import { ENV, run, sh, type Terminal } from "../../../kernel/worker/driver.ts"
-import { arenaOf, type Image } from "../../../kernel/worker/program.ts"
-import type { Task } from "../../../kernel/core.ts"
-import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { type PackedProgramOperation, preparedNames } from "../../../../../tools/program-pack.ts"
 import { bootWith, releasedPrograms as rowsIn } from "../check.ts"
+import { type Noted, notingHost } from "../noted-forks.ts"
 import { releasedPrograms } from "./places.ts"
 
 /** From one typed line to the next. */
 const TYPING_MS = 250
 const LIMIT_MS = 60_000
 const GIT = "git"
-
-/** Notes what each fork of one program saved. */
-class NotingHost extends SuspendHost {
-  static watched = ""
-  static map: RewindMap
-  /** The functions, by their index in the program. */
-  static readonly seen = new Set<number>()
-  static forks = 0
-  private note(image: Image): void {
-    if (image.program.name !== NotingHost.watched) return
-    const { map, seen } = NotingHost
-    NotingHost.forks++
-    const { lazyOrdinals } = walkArena(image.place.guest.bytes, arenaOf(image), map)
-    for (const ordinal of lazyOrdinals) seen.add(map.closures[ordinal]!.finalFuncIdx)
-  }
-  protected override lend(image: Image): void {
-    this.note(image)
-    super.lend(image)
-  }
-  protected override copyApart(
-    image: Image,
-    parent: Task,
-    goOn: (copy: Image, child: Task) => void,
-  ): Image | undefined {
-    this.note(image)
-    return super.copyApart(image, parent, goOn)
-  }
-}
 
 /** Lines at a shell's prompt, one after the other, whatever it answers. */
 async function type(host: SuspendHost, shell: string, lines: readonly string[]): Promise<void> {
@@ -82,21 +52,21 @@ async function inTime<T>(work: Promise<T>, what: string): Promise<T> {
   }
 }
 
-/** The names of the functions that were on the stack of this program, sorted. */
+/** The names of the functions that were on the stack of this program, sorted, and how often it forked. */
 export async function functionsInForks(
   path: string,
   named: Uint8Array,
   { functions }: PackedProgramOperation["receipt"],
   others: string,
-): Promise<readonly string[]> {
+): Promise<{ readonly names: readonly string[]; readonly forks: Noted["forks"] }> {
   const id = basename(path, ".wasm")
-  NotingHost.watched = id
-  NotingHost.map = extractRewindMap(await Bun.file(path).bytes())
+  const map = extractRewindMap(await Bun.file(path).bytes())
+  const { Host, noted } = notingHost(id, map)
   const host = await bootWith(
     await rowsIn(others),
     (program) => (program === id ? path : `${others}/${program}.wasm`),
     undefined,
-    { Host: NotingHost },
+    { Host },
   )
   const shell = id === GIT ? "dash" : id
   const scripts =
@@ -107,10 +77,12 @@ export async function functionsInForks(
   for (const script of scripts)
     await inTime(sh(host, script, { argv: [`/usr/bin/${shell}`, "-c", script] }), script)
   await type(host, id, TYPED[id] ?? [])
-  const names = preparedNames(named, functions)
-  return Array.from(new Set(Array.from(NotingHost.seen, (index) => names.get(index) ?? "")))
-    .filter(Boolean)
-    .toSorted()
+  const nameOf = preparedNames(named, functions)
+  const names = Array.from(
+    noted.functions,
+    (ordinal) => nameOf.get(map.closures[ordinal]!.finalFuncIdx) ?? "",
+  )
+  return { names: Array.from(new Set(names)).filter(Boolean).toSorted(), forks: noted.forks }
 }
 
 if (import.meta.main) {
@@ -121,9 +93,14 @@ if (import.meta.main) {
   ]
   const derivation = await Bun.file(path.replace(/\.wasm$/, "-program.json")).json()
   const { receipt } = derivation.operations.at(-1) as PackedProgramOperation
-  const names = await functionsInForks(path, await Bun.file(named).bytes(), receipt, others)
+  const { names, forks } = await functionsInForks(
+    path,
+    await Bun.file(named).bytes(),
+    receipt,
+    others,
+  )
   if (names.length === 0) throw new Error(`${path} had no function on its stack in a fork`)
-  console.error(`${NotingHost.forks} forks, ${names.length} functions`)
+  console.error(`${forks} forks, ${names.length} functions`)
   console.log(JSON.stringify(names, null, 2))
   process.exit(0)
 }

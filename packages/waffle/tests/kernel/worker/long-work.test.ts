@@ -1,5 +1,5 @@
 /** One instruction or one call that moves very much must let others have their turn, and still do what it says. */
-import { readdir, readFile } from "node:fs/promises"
+import { readFile } from "node:fs/promises"
 import { afterEach, expect, test } from "bun:test"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { bootReleased } from "../check.ts"
@@ -11,6 +11,7 @@ import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import { prepare } from "../../../kernel/worker/prepare.ts"
 import { type SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+import { undone } from "../../../kernel/worker/undo.ts"
 import { get, I32, Misc, Op } from "../../../kernel/worker/wasm-code.ts"
 import { OpenFlag } from "../core.ts"
 import { build, call, constant, type Func, I64, type Import, type Shape, wide } from "./module.ts"
@@ -209,10 +210,9 @@ test("each call of a function with many locals counts them", () => {
 testReleased(
   "a copy of any program without threads can be prepared as one that nobody vouches for",
   async () => {
-    const names = (await readdir(RELEASE)).filter((name) => name.endsWith(".wasm"))
-    expect(names.length).toBeGreaterThan(5)
-    for (const name of names) {
-      const source = new Uint8Array(await readFile(`${RELEASE}/${name}`))
+    // Of the released programs only these can become again what they were before the build packed them. `git` has threads.
+    for (const name of ["bash.wasm", "git.wasm"]) {
+      const source = undone(await readFile(`${RELEASE}/${name}`))
       const known = tryPrepare(source, false)
       if (typeof known === "string") continue
       const strict = tryPrepare(withChecks(source), true)
