@@ -1,4 +1,4 @@
-/** Programs from outside that do harm if they can. `suites/foreign.ts` runs them in browsers, `foreign.test.ts` in Bun. */
+/** Programs from outside that do harm if they can. `suites/foreign.ts` runs them in browsers, and the tests of this folder in Bun. */
 
 export enum Ends {
   /** Never. It must still run when everybody else is through, and end when it is killed. */

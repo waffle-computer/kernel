@@ -274,6 +274,34 @@ testReleased(
   60_000,
 )
 testReleased(
+  "a Worker keeps only some instances of programs with threads, and the tables of the others count no more",
+  async () => {
+    const programs = Array.from({ length: 8 }, (_, mark) => `threads${mark}`)
+    const host = await withFiles(
+      LIMITS,
+      Object.fromEntries(
+        programs.map((name, mark) => [
+          name,
+          meeting(1, { table: MANY, customs: [["mark", Uint8Array.of(mark)]] }),
+        ]),
+      ),
+    )
+    const { kernel, shared, slots } = host
+    const counted: number[] = []
+    for (const name of programs) {
+      expect(await started(host, name)).toBe("0\n")
+      counted.push(kernel.memoryHeld() - slots.held)
+    }
+    const [one, all] = [counted[0]!, counted.at(-1)!]
+    expect(one).toBeGreaterThan(0)
+    expect(shared.counts.made).toBe(2 * programs.length)
+    expect(all).toBeLessThan(one * programs.length)
+    slots.makeRoom()
+    expect(kernel.memoryHeld()).toBe(0)
+  },
+  60_000,
+)
+testReleased(
   "a program that begins in the memory of another one has only its own tables",
   async () => {
     const admission = { admitter: async () => rewriteInterruptsOwned, outside: true }

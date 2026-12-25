@@ -1,21 +1,17 @@
 /** A program with threads that comes from outside starts all of them from the file that it began with, which it may change. */
 import { expect } from "bun:test"
+import { sh } from "../../../kernel/worker/driver.ts"
 import type { Program } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+import { bootReleased } from "../check.ts"
+import { bytesOf, EXIT, WRITE } from "../foreign/code.ts"
 import { testReleased } from "../program-tests.ts"
-import { build, constant, type Import, call } from "./module.ts"
+import { build, constant, call, DROP } from "./module.ts"
 import { Neighbourhood } from "./neighbour.ts"
-import { goesOnAs, ITS, JOINED, joins, rewrites, takesPlace } from "./threaded.ts"
-import { I32 } from "../../../kernel/worker/wasm-code.ts"
+import { goesOnAs, ITS, JOINED, joins, printsOnce, rewrites, takesPlace } from "./threaded.ts"
 
 const HANG_MS = 60_000
 const KILLED = 137
-const EXIT: Import = {
-  module: "wasi_snapshot_preview1",
-  name: "proc_exit",
-  params: [I32],
-  results: [],
-}
 /** A Worker that has none of these programs yet when it takes a thread. */
 class Elsewhere extends SuspendHost {
   protected override settled(): Program | undefined {
@@ -75,6 +71,41 @@ testReleased(
       expect([result?.out, wrong]).toEqual([`${JOINED}\n`, []])
     }
     expect(files.handles().length).toBe(before)
+  },
+  HANG_MS,
+)
+const [LIST, WRITTEN, LETTERS] = [16, 24, 32]
+/** Prints a line and ends. */
+const prints = build({
+  imports: [EXIT, WRITE],
+  functions: [
+    {
+      code: [1, LIST, 1, WRITTEN].flatMap(constant).concat(call(1), DROP, constant(0), call(0)),
+      export: "_start",
+    },
+  ],
+  data: [
+    { at: LIST, bytes: bytesOf(LETTERS, 2) },
+    { at: LETTERS, bytes: new TextEncoder().encode("a\n") },
+  ],
+})
+testReleased(
+  "only a program with threads has its own file open while it runs",
+  async () => {
+    const host = await bootReleased()
+    const { files } = host
+    files.makeDirs("/work")
+    await files.put("/work/alone", prints, 0o755)
+    await files.put("/work/threads", printsOnce, 0o755)
+    await files.put("/work/becomes-alone", goesOnAs("/work/alone"), 0o755)
+    await files.put("/work/becomes-echo", goesOnAs("/usr/bin/echo"), 0o755)
+    const open: number[] = []
+    // Each of them is in the middle of its write then.
+    const stdout = (): void => void open.push(files.handles().length)
+    const script = "echo; /work/threads; /work/alone; /work/becomes-alone; /work/becomes-echo; echo"
+    expect(await sh(host, script, { stdout, atOnce: true })).toMatchObject({ status: 0 })
+    const [before] = open as [number]
+    expect(open).toEqual([before, before + 1, before, before, before, before])
   },
   HANG_MS,
 )
