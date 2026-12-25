@@ -1,5 +1,5 @@
 import { swiftShaderArgs } from "./gpu-browser-qualification.js"
-import { expect, jest, setDefaultTimeout, spyOn, test } from "bun:test"
+import { expect, jest, spyOn, test } from "bun:test"
 import { existsSync } from "node:fs"
 import * as fsPromises from "node:fs/promises"
 import { mkdir, mkdtemp, readdir, realpath, rm, stat, writeFile } from "node:fs/promises"
@@ -22,9 +22,7 @@ import {
 } from "../testing/browser-runner-lifecycle.ts"
 import { browserLaunchTimeoutMs } from "../testing/browser-timeouts.ts"
 import type { BrowserResourceOwner } from "../testing/process-recycling-browser-runner-control.ts"
-import { CHILD_LIMIT_MS, SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
-
-setDefaultTimeout(SUBPROCESS_TEST_MS)
+import { CHILD_LIMIT_MS } from "./subprocess-caps.ts"
 
 function nextTurn(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0))
@@ -177,7 +175,6 @@ test.skipIf(process.platform === "win32")(
       await rm(root, { recursive: true, force: true })
     }
   },
-  SUBPROCESS_TEST_MS,
 )
 
 for (const engine of ["chromium", "firefox", "webkit"] as const) {

@@ -279,7 +279,7 @@ test("hundreds of connections that one program has left behind give everything b
   await line.connected()
   expect(line.write(1)).toBe(1)
   await next.end()
-}, 30_000)
+})
 test("a thread leaves through the way of its process", async () => {
   const { one, outside } = await world()
   const { sockets } = addedTo(one)
