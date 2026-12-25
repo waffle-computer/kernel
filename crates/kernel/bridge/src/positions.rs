@@ -65,18 +65,23 @@ pub extern "C" fn fd_filestat_set_size(fd: i32, size: i64) -> Done {
 }
 #[inline(always)]
 fn resize_open(fd: i32, size: i64) -> Here<()> {
-    cut(Tries::new(Handled::GoesOn).saying(step::MORE), fd, size)
+    let mut tries = Tries::new(Handled::GoesOn).saying(step::MORE);
+    let resized = cut(&mut tries, fd, size);
+    if resized.is_none() {
+        tries.hand_over(0, fd);
+    }
+    resized
 }
 /// Goes on with a long file that `O_TRUNC` has begun to empty. The first step was allowed to, so nothing stops the others.
 #[inline(never)]
 pub fn empty(fd: i32) {
     let mut tries = Tries::new(Handled::GoesOn).saying(step::MORE);
     tries.goes_on(0);
-    cut(tries, fd, 0);
+    cut(&mut tries, fd, 0);
 }
 /// Gives an open file another size, in as many steps as it takes.
 #[inline(always)]
-fn cut(mut tries: Tries, fd: i32, size: i64) -> Here<()> {
+fn cut(tries: &mut Tries, fd: i32, size: i64) -> Here<()> {
     loop {
         match tries.after(kernel::truncate(caller(), fd, size, tries.how())) {
             // It moves no bytes.
@@ -113,13 +118,13 @@ fn resize(directory: i32, path: u32, bytes: u32, size: i64) -> Here<()> {
 fn resize_long(directory: i32, path: u32, bytes: u32, size: i64) -> Here<()> {
     const HOW: i32 = access::WRITE | open_how::FOLLOW | open_how::FOR_CALL;
     let path = Path::of(path, bytes)?;
-    let tries = Tries::new(Handled::GoesOn).saying(step::MORE | step::AGAIN);
+    let mut tries = Tries::new(Handled::GoesOn).saying(step::MORE | step::AGAIN);
     let opened = once_free(|| {
         path.send();
         registers::open(directory, 0, HOW, 0, path)
     })?;
     match opened {
-        Ok(_) => cut(tries, NONE, size),
+        Ok(_) => cut(&mut tries, NONE, size),
         Err(failure) => Some(Err(failure)),
     }
 }

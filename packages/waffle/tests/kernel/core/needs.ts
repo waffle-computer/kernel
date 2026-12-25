@@ -14,6 +14,7 @@ import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import {
+  Change,
   DISK_OWNER,
   Disposition,
   Errno,
@@ -36,7 +37,7 @@ import { newWorker, stopClock, WORKER, worldOn } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, type Findings, runCases } from "./findings.ts"
+import { type Cases, type Findings, hearOf, runCases } from "./findings.ts"
 import {
   access,
   bytesOf,
@@ -50,6 +51,7 @@ import {
   moved,
   open,
   parking,
+  read,
   readAt,
   readlink,
   rename,
@@ -74,6 +76,8 @@ const MOST_PARKS = 5000
 const FEW_PAGES = 100
 /** What a program's dispatcher answers after a handler. */
 const RAN = 1
+/** For a call that would sleep and never come back. */
+const NO_ANSWER = -1
 
 /** A file that the browser can no longer read. */
 class BadFile extends MemoryFile {
@@ -433,13 +437,21 @@ const cases: Cases = {
     const LONG = 5 * PAGE_BYTES
     const forPage = (cold: Cold): void => cold.near.forget()
     const forRoom = (cold: Cold): void => cold.fillUp(true)
+    const reads = (h: Hand): number => (read(h, 1, LONG) === 0 ? moved(h) : NO_ANSWER)
     const waits = {
-      "longer again": [forPage, (h: Hand) => resize(h, 1, 5000), 5000],
-      "longer on a full disk": [forRoom, (h: Hand) => resize(h, 1, 5000), 5000],
-      "a write on a full disk": [forRoom, (h: Hand) => fill(h, 1, 50), BEFORE],
-      "a long write on a full disk": [forRoom, (h: Hand) => fill(h, 1, LONG), LONG],
+      "longer again": [forPage, (h: Hand) => resize(h, 1, 5000), 5000, 0],
+      "longer on a full disk": [forRoom, (h: Hand) => resize(h, 1, 5000), 5000, 0],
+      "a write on a full disk": [forRoom, (h: Hand) => fill(h, 1, 5000), 5000, 0],
+      "a long write on a full disk": [forRoom, (h: Hand) => fill(h, 1, LONG), LONG, 0],
+      "a read": [forPage, reads, BEFORE, BEFORE],
     } as const
-    for (const [what, [prepare, call, size]] of Object.entries(waits)) {
+    // Whoever watches files hears from TypeScript alone, which goes on with a call that Rust has begun.
+    const ways = Object.entries(waits).flatMap(([what, wait]) => [
+      { what, wait, isWatched: false },
+      { what: `${what}, watched from then on`, wait, isWatched: true },
+    ])
+    for (const { what, wait, isWatched } of ways) {
+      const [prepare, call, size, want] = wait
       const cold = new Cold(f)
       const { h } = cold
       for (const [fd, path] of [second, first].entries()) {
@@ -451,10 +463,11 @@ const cases: Cases = {
       thread(h, h.task, true)
       h.task.threaded = true
       prepare(cold)
-      cold.gives(what, call, 0, () => {
+      cold.gives(what, call, want, () => {
         cold.serve()
         if (cold.parks > 1) return
         f.equal("dup by the other thread", h.world.calls.dup(h.task, 0, 1, true, false), 1)
+        if (isWatched) hearOf(h, Change.READ | Change.WRITTEN)
       })
       f.isTrue(`${what}: it waited for nothing`, cold.parks > 0)
       f.equal(`${what}: the first file`, cold.look(first).size, size)
