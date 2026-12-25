@@ -8,14 +8,16 @@ import {
   ATTACK_SCRIPT,
   attacks,
   CALL_CASES,
+  HARM_CASES,
   LANE_CASES,
+  RINGER,
 } from "../../../../../lab/threads/lane/cases.ts"
 import type { ScriptCase } from "../../programs/case.ts"
 import { programsOf } from "../hosts/machine.ts"
-import { measureCopies } from "../lane/copies.ts"
 import { measureCosts } from "../lane/costs.ts"
 import { openFirst } from "../lane/first-open.ts"
-import { measurePlaces } from "../lane/places.ts"
+import { checkNames } from "../lane/realm-names.ts"
+import { startStrangers } from "../lane/strangers.ts"
 import { endWorkers, KILLED_FROM_OUTSIDE } from "../lane/worker-ends.ts"
 import { cPrograms, findCases } from "../runner/areas.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
@@ -37,13 +39,14 @@ const AREA = "lane"
 const OTHER_BYTES = ["-Wl,-z,stack-size=1114112"]
 /** This part runs only when somebody asks for it. */
 const COSTS = "costs"
-/** So does this one. */
-const PLACES = "places"
-const COPIES = "copies"
 /** The Worker that answers is ended by the page. */
 const ENDS = "ends"
 /** What a program opens has to come from the disk or the page. */
 const FIRST = "first"
+/** Nobody has compiled what a program starts. */
+const STRANGERS = "strangers"
+/** What a browser gives to the Worker of a program. */
+const REALM = "realm"
 /** After each attack the kernel must still work. */
 const ALIVE: Script = ["echo still here; ls /usr/bin | wc -l > /dev/null", "still here\n"]
 interface Part {
@@ -69,10 +72,13 @@ const PARTS: Readonly<Record<string, Part>> = {
     lanes: ["jsguest"],
     groups: {
       attacks: attacks(ATTACKS).flatMap((script): Script[] => [[script, ""], ALIVE]),
+      harm: HARM_CASES,
       afterwards: LANE_CASES,
     },
   },
 }
+/** JavaScript that computes makes no call which could hold it. Whoever stops it hears of that all the same. */
+const HELD: Script = [`stops jsguest -e 'os.write("up"); for (;;);'`, "stopped by 19\nended by 9\n"]
 /** The cases of `AREA`, where every program has a lane, and so has whatever it starts. */
 async function programsPart(): Promise<Part> {
   const cases = await findCases([`${AREA}/`])
@@ -86,8 +92,10 @@ async function programsPart(): Promise<Part> {
     return withPath([script, out, status])
   })
   return {
-    lanes: cPrograms(cases).map(({ name }) => name),
-    groups: { [AREA]: scripts, killed: [withPath(KILLED_FROM_OUTSIDE)] },
+    lanes: cPrograms(cases)
+      .map(({ name }) => name)
+      .concat("jsguest"),
+    groups: { [AREA]: scripts, killed: [withPath(KILLED_FROM_OUTSIDE)], held: [withPath(HELD)] },
   }
 }
 
@@ -102,11 +110,11 @@ const suite: Suite = {
   engines: PAGES,
   kernels: ONLY_NEW,
   usesNewLibrary: true,
-  parts: Object.keys(PARTS).concat("programs", FIRST, ENDS, COSTS, PLACES, COPIES),
+  parts: Object.keys(PARTS).concat("programs", FIRST, STRANGERS, REALM, ENDS, COSTS),
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   site: () => Site.New,
-  // For `FIRST`, whose page is asked for files.
+  // For `FIRST` and `STRANGERS`, whose page is asked for files and vouches for programs.
   build: (folder) => buildSite(Site.Late, planned.site(folder, Site.Late), { isChecked: true }),
   guests: async () =>
     kernelGuests(...USUAL, "jsguest", "costs", "late").concat(
@@ -116,11 +124,12 @@ const suite: Suite = {
   async run(run: TestRun): Promise<void> {
     const { part } = run.plan
     if (part === COSTS) return run.plan.wanted.includes(COSTS) ? measureCosts(run) : undefined
-    if (part === PLACES) return run.plan.wanted.includes(PLACES) ? measurePlaces(run) : undefined
-    if (part === COPIES) return run.plan.wanted.includes(COPIES) ? measureCopies(run) : undefined
+    if (part === STRANGERS) return startStrangers(run)
+    if (part === REALM) return checkNames(run)
     const { lanes, groups, needNewLibrary = {} } = PARTS[part] ?? (await programsPart())
     if (part === FIRST) return openFirst(run, lanes, programsOf(AREA), await lateCases())
-    if (part === ENDS) return endWorkers(run, lanes, programsOf(AREA), groups[AREA]!)
+    if (part === ENDS)
+      return endWorkers(run, lanes, programsOf(AREA), { scripts: groups[AREA]!, ringer: RINGER })
     const chosen = withNewLibrary(run, groups, needNewLibrary)
     await runInPage(run, named(part, chosen), async () => {
       const page = await KernelPage.open(run)

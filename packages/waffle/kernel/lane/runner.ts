@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 /** A Worker for one program that runs JavaScript in its realm. It has a lane and nothing else of the kernel. */
+import { holdLock } from "../../store/disk/web-locks.ts"
 import { wrapped } from "../abi/gate.ts"
 import type { GuestImport } from "../abi/imports.ts"
 import { LEAVE } from "../abi/trap.ts"
@@ -9,56 +10,18 @@ import { takePageClock } from "../worker/page-clock.ts"
 import { type Adapter, adapterOf } from "./adapters.ts"
 import { Caller } from "./caller.ts"
 import type { RunnerStart } from "./lane-host.ts"
-import { Handled } from "./layout.ts"
-import type { RunnerInit } from "./messages.ts"
-import { report } from "./realm.ts"
+import { FAULT, Handled } from "./layout.ts"
+import type { RunnerLives, RunnerSetup } from "./messages.ts"
+import { closeRealm, report } from "./realm.ts"
 import { ALWAYS } from "./shapes.ts"
 
 const SIGSEGV = 11
-const FAULT = 1
 
 interface Exports {
   readonly memory: WebAssembly.Memory
   readonly _start: () => void
   readonly __waffle_signal_dispatch?: () => number
   readonly __waffle_ask: WebAssembly.Table
-}
-
-/**
- * What a script could do harm with, although it cannot reach the kernel's memory. The locks of the browser tell the kernel
- * which Workers live, its files are in the origin's storage, and a Worker of its own would have all of this again.
- */
-const KEPT_BACK: readonly (readonly [holder: object | undefined, names: readonly string[]])[] = [
-  [navigator, ["locks", "storage", "storageBuckets", "serviceWorker"]],
-  [
-    globalThis,
-    [
-      "Worker",
-      "SharedWorker",
-      "indexedDB",
-      "caches",
-      "webkitIndexedDB",
-      "BroadcastChannel",
-      "LockManager",
-      "StorageManager",
-      "FileSystemDirectoryHandle",
-      "FileSystemFileHandle",
-    ],
-  ],
-]
-function closeRealm(): void {
-  for (const [holder, names] of KEPT_BACK)
-    for (
-      let owner = holder;
-      owner && owner !== Object.prototype;
-      owner = Object.getPrototypeOf(owner) as object | undefined
-    )
-      takeAway(owner, names)
-}
-function takeAway(owner: object, names: readonly string[]): void {
-  for (const name of names)
-    if (Object.hasOwn(owner, name) && !Reflect.deleteProperty(owner, name))
-      throw new Error(`${name} stays`)
 }
 
 async function run(
@@ -125,9 +88,16 @@ function leave(end: () => never): void {
     if (error !== LEAVE) throw error
   }
 }
-onmessage = ({ data: { lane, port, spins } }: MessageEvent<RunnerInit>) => {
+onmessage = ({ data: { lane, port, spins, lockName } }: MessageEvent<RunnerSetup>) => {
+  // No program begins before the page can see that this Worker lives, for the program could end it.
+  const lives = holdLock(navigator.locks, lockName).then(() =>
+    postMessage({ lives: true } satisfies RunnerLives),
+  )
   takePageClock((question) => postMessage(question))
   const guest = new Guest()
   const caller = new Caller(lane, guest, { spins })
-  port.onmessage = ({ data }: MessageEvent<RunnerStart>) => void run(caller, guest, data)
+  port.onmessage = async ({ data }: MessageEvent<RunnerStart>) => {
+    await lives
+    await run(caller, guest, data)
+  }
 }

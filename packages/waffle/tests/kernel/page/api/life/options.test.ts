@@ -21,6 +21,7 @@ test("without options the files are in memory, and nobody waits for anything for
     signal: undefined,
     shutdownTimeoutMs: 10_000,
     receipts: [],
+    mounts: { given: undefined, rootMode: undefined, budgetBytes: undefined },
   })
   expect(machineId).toMatch(/^[0-9a-f]{32}$/)
   expect(readLife({}).machineId).not.toBe(machineId)
