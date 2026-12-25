@@ -236,6 +236,9 @@ export class FileLocks {
     const { handle } = file
     const { files } = this
     const { locks } = addedTo(this.kernel)
+    // As on Linux, it stays the same while the call waits, whatever happens to the position and the end of the file.
+    const [start, end] =
+      kind === LockKind.FLOCK ? EVERYTHING : rangeOf(files.seekBase(handle, whence), order)
     if (kind === LockKind.PROCESS) this.hasRanges = true
     const mustBeWanted = (): void => {
       if (closed.aborted) throw bad(Errno.EBADF, "The file is closed")
@@ -248,8 +251,6 @@ export class FileLocks {
     const fd = await this.descriptorOf(file, holder)
     const change: HolderWork = (slot, row) => {
       mustBeWanted()
-      const [start, end] =
-        kind === LockKind.FLOCK ? EVERYTHING : rangeOf(files.seekBase(handle, whence), order)
       const request = { kind, inode: files.inoOf(handle), mode, start, end }
       return locks.change(slot, row, request, mayWait)
     }

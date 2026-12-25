@@ -148,6 +148,26 @@ test("ranges count from the start, the position or the end, and backwards too", 
   ]
   for (const [request, errno] of wrong) expect(await errnoOf(file.lock(request))).toBe(errno)
 })
+test("a range stays the same while the call waits for it, wherever the position and the end go", async () => {
+  const all = await start()
+  const [file] = (await files(all, 1)) as [OpenFile]
+  const program = new Program(all, "/data")
+  const cases: [LockRequest["whence"], () => Promise<unknown>][] = [
+    ["current", () => file.seek(4n, "start")],
+    ["end", () => file.truncate(5n)],
+  ]
+  for (const [whence, move] of cases) {
+    await file.seek(0n, "end")
+    expect(program.lock(LockKind.PROCESS, LockMode.WRITE)).toBe(0)
+    const wait = file.lock(patient({ ...bytes("exclusive", 0n, 1n), whence }))
+    expect(await waits(wait)).toBe(true)
+    await move()
+    expect(program.lock(LockKind.PROCESS, LockMode.NONE)).toBe(0)
+    await wait
+    expect(program.hinders(LockKind.PROCESS)).toEqual([10, 10])
+    await file.lock(bytes("unlock", 0n, 0n))
+  }
+})
 test("closing any file of the page drops its ranges on that file, and no other locks", async () => {
   const all = await start()
   const [one, other, third] = (await files(all, 3)) as [OpenFile, OpenFile, OpenFile]
