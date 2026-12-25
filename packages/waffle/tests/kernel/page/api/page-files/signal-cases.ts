@@ -1,8 +1,8 @@
 /** A page that changes its mind while its start waits, with `workspaceOwnership.signal`. */
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { PageCase } from "../case.ts"
-import { codeOf } from "../life/in-page.ts"
-import { encoder, inVolume, leftBy, ownVolume, withRuntime } from "../life/tools.ts"
+import { codeOf, ownVolume } from "../life/in-page.ts"
+import { encoder, inVolume, leftBy, withRuntime } from "../life/tools.ts"
 import { started } from "./disks.ts"
 
 const FILE = "/work/file"
