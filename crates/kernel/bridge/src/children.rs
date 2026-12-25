@@ -1,5 +1,5 @@
 //! `pipe2`, and `waitid`, which may have to wait for a child.
-use crate::program::Span;
+use crate::program::{Span, bad_address};
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tries};
 use crate::{Here, once_free, or_negative, registers};
@@ -43,7 +43,9 @@ fn make_pipe(out: u32, flags: i32) -> Here<u32> {
     if flags & !CLOSES_WITH_EXEC != 0 {
         return Some(Err(Errno::EINVAL.into()));
     }
-    let out = Span::of(out, BYTES)?;
+    let Some(out) = Span::of(out, BYTES) else {
+        return bad_address();
+    };
     let made = once_free(|| kernel::pipe(caller(), flags))?;
     Some(made.map(|ends| {
         out.put_word::<0>(ends & pipe_ends::READS);
@@ -73,16 +75,18 @@ fn wait(kind: i32, id: i32, options: i32, out: u32) -> Here<u32> {
     /// The kernel counts in hundredths of a millisecond.
     const NS_PER_UNIT: u64 = 10_000;
     turns(0);
-    let how = asked(options)?;
     let has_usage = options & wait_option::WUSAGE != 0;
-    let out = Span::of(
-        out,
-        if has_usage {
-            LONG_INFO_BYTES
-        } else {
-            INFO_BYTES
-        },
-    )?;
+    let info_bytes = if has_usage {
+        LONG_INFO_BYTES
+    } else {
+        INFO_BYTES
+    };
+    let Some(out) = Span::of(out, info_bytes) else {
+        return bad_address();
+    };
+    let Some(how) = asked(options) else {
+        return Some(Err(Errno::EINVAL.into()));
+    };
     let tries = Tries::new(Handled::Restarts).for_child();
     let (mut status, mut time) = (0, 0);
     let waited = tries.until_over(|_| {

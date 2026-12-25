@@ -1,8 +1,9 @@
 //! The memory of the program. Every look into it is in this file or in `registers`: other threads may write it at any moment, so
 //! what is read once is used once, and only a [`Span`] leads there.
+use crate::Here;
 use crate::registers::{put_whole, take_into};
 use crate::turns::caller;
-use abi::layout::{area, wire};
+use abi::layout::{Errno, area, wire};
 use abi::{ON_STAGE, REGISTERS};
 use core::arch::asm;
 use memory::{holds, start};
@@ -82,6 +83,11 @@ mod memory {
 pub struct Span {
     at: u32,
     bytes: u32,
+}
+/// What a call answers that names bytes outside the memory.
+#[inline(always)]
+pub fn bad_address<T>() -> Here<T> {
+    Some(Err(Errno::EFAULT.into()))
 }
 impl Span {
     const NONE: Span = Span { at: 0, bytes: 0 };
@@ -337,11 +343,11 @@ pub struct Path {
     bytes: u32,
 }
 impl Path {
-    /// Nothing for one that is too long, or that is not in the memory. JavaScript tells the program so.
+    /// Nothing for one that is not in the memory.
     #[inline(always)]
     pub fn of(at: u32, bytes: u32) -> Option<Path> {
         if bytes > area::LONGEST_PATH {
-            return None;
+            return Path::too_long(at, bytes);
         }
         let whole = if bytes <= REGISTERS {
             REGISTERS
@@ -359,6 +365,15 @@ impl Path {
             }),
             None => Path::at_the_end(at, bytes),
         }
+    }
+    /// The kernel refuses this one by its length, between its other checks. So nobody reads the text.
+    #[inline(never)]
+    fn too_long(at: u32, bytes: u32) -> Option<Path> {
+        Some(Path {
+            registers: Span::of(at, bytes)?.first(REGISTERS),
+            text: Span::NONE,
+            bytes: area::LONGEST_PATH + 1,
+        })
     }
     /// One so close to the end of the memory that a whole piece cannot be read.
     #[inline(always)]

@@ -1,11 +1,11 @@
 //! `epoll_create1`, `epoll_ctl` and `epoll_pwait`.
 use crate::events::make;
-use crate::program::Span;
+use crate::program::{Span, bad_address};
 use crate::signals::Masked;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
 use crate::{Here, host, once_free, or_negative};
-use abi::layout::{EpollControl, FileKind, record, step};
+use abi::layout::{EpollControl, Errno, FileKind, record, step};
 use abi::{Numbered, Reply};
 
 mod kernel {
@@ -69,7 +69,9 @@ fn control(epoll: i32, how: i32, fd: i32, event: u32) -> Here<u32> {
     let (events, data) = if how == EpollControl::Del.number() {
         (0, 0)
     } else {
-        let event = Span::of(event, EVENT_BYTES)?.unless_at_zero()?;
+        let Some(event) = Span::of(event, EVENT_BYTES).and_then(Span::unless_at_zero) else {
+            return bad_address();
+        };
         (event.word::<0>() as i32, event.long::<8>())
     };
     once_free(|| kernel::epoll_control(caller(), epoll, how, fd, events, data))
@@ -96,13 +98,17 @@ pub extern "C" fn epoll_pwait(
 fn wait(epoll: i32, events: u32, most: i32, timeout: i64, mask: u32, count: u32) -> Here<u32> {
     const NS_PER_MS: f64 = 1e6;
     turns(0);
-    let _masked = Masked::at(mask)?;
     if most <= 0 {
-        return None;
+        return Some(Err(Errno::EINVAL.into()));
     }
     let most = most as u32;
-    let mut events = Span::of(events, most.checked_mul(EVENT_BYTES)?)?;
-    let count = Span::of(count, size_of::<u32>() as u32)?;
+    let room = most
+        .checked_mul(EVENT_BYTES)
+        .and_then(|bytes| Span::of(events, bytes));
+    let (Some(mut events), Some(count)) = (room, Span::of(count, size_of::<u32>() as u32)) else {
+        return bad_address();
+    };
+    let _masked = Masked::at(mask)?;
     let time = if timeout < 0 {
         f64::INFINITY
     } else {

@@ -1,5 +1,5 @@
 //! `close`, `dup` and `fcntl`, and `umask`.
-use crate::program::Span;
+use crate::program::{Span, bad_address};
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::{Here, errno_of, once_free, or_negative};
 use abi::fdstat::FdStat;
@@ -108,20 +108,24 @@ fn fdstat(fd: i32, out: u32) -> Here<()> {
     const RECORD_BYTES: u32 = 24;
     const FLAGS: u32 = 16;
     turns(0);
-    let out = Span::of(out, RECORD_BYTES)?;
-    let told = once_free(|| kernel::fdstat(caller(), fd))?;
-    Some(told.map(|found| {
-        let found = FdStat::from_small(found);
-        // What another program may do with it that inherits it: everything.
-        let inheriting = FdStat {
-            access: access::READ | access::WRITE,
-            has_position: true,
-            ..found
-        };
-        out.put_long::<0>((found.kind | found.flags << FLAGS) as u64);
-        out.put_long::<8>(found.rights() as u64);
-        out.put_long::<16>(inheriting.rights() as u64);
-    }))
+    let found = match once_free(|| kernel::fdstat(caller(), fd))? {
+        Ok(found) => found,
+        Err(failure) => return Some(Err(failure)),
+    };
+    let Some(out) = Span::of(out, RECORD_BYTES) else {
+        return bad_address();
+    };
+    let found = FdStat::from_small(found);
+    // What another program may do with it that inherits it: everything.
+    let inheriting = FdStat {
+        access: access::READ | access::WRITE,
+        has_position: true,
+        ..found
+    };
+    out.put_long::<0>((found.kind | found.flags << FLAGS) as u64);
+    out.put_long::<8>(found.rights() as u64);
+    out.put_long::<16>(inheriting.rights() as u64);
+    Some(Ok(()))
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_fdstat_set_flags")]
 pub extern "C" fn fd_fdstat_set_flags(fd: i32, flags: i32) -> Done {
@@ -152,7 +156,9 @@ pub extern "C" fn umask(mask: u32, out: u32) -> Done {
 fn change_umask(mask: u32, out: u32) -> Here<()> {
     const BYTES: u32 = size_of::<u32>() as u32;
     turns(0);
-    let out = Span::of(out, BYTES)?;
+    let Some(out) = Span::of(out, BYTES) else {
+        return bad_address();
+    };
     let old = once_free(|| kernel::umask(caller(), mask))?;
     Some(old.map(|old| out.put_word::<0>(old)))
 }
