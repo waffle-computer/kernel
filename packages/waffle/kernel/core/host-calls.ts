@@ -6,6 +6,7 @@ import type { Job } from "../core-ts/combined/kernel/layout.ts"
 import { sharedNow } from "../../store/clock.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
 import { AREA } from "./area.ts"
+import { answerOf, valueOf } from "./reply.ts"
 import {
   Answer,
   Caller,
@@ -142,9 +143,9 @@ export interface WithoutLock {
 
 /** The number of an open file whose size changes in several steps, what the next step gives it, and the bits of `Step`. */
 type Cut = [caller: number, fd: number, size: bigint, how: number]
-/** What the module offers with an answer of two numbers: one of `Answer` or a negative errno, and whether there is more to do. */
+/** What the module offers with an answer of two numbers, see `answerOf`. The second says whether there is more to do. */
 interface InSteps {
-  truncate(...given: Cut): [answer: number, more: number]
+  truncate(...given: Cut): bigint
 }
 
 /** Only programs wait for the disk, so none of the calls here may need it. `open` leaves that to TypeScript. */
@@ -272,9 +273,10 @@ export abstract class HostCalls {
   private empty(caller: number, fd: number): void {
     const steps = this.kernel as unknown as InSteps
     for (;;) {
-      const [answer, more] = steps.truncate(caller, fd, 0n, Step.MORE | Step.LATER)
+      const reply = steps.truncate(caller, fd, 0n, Step.MORE | Step.LATER)
+      const answer = answerOf(reply)
       if (answer === Answer.BUSY) this.around.awaitLock()
-      else if (answer < 0 || more === 0) return
+      else if (answer < 0 || valueOf(reply) === 0) return
     }
   }
   /** Puts a path where the module takes it from, and tells how long it is. The module refuses one that has no room there. */

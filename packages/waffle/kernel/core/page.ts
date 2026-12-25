@@ -19,6 +19,7 @@ import { Errno, P, PAGE_OWNER, PROC_BASE } from "../core-ts/combined/kernel/layo
 import { type Stat, Time } from "../core-ts/files/src/store.ts"
 import { AREA, ASKED, ROOM } from "./area.ts"
 import { type CoreModules, type Imports, offeredBy, RustCore } from "./core.ts"
+import { answerOf } from "./reply.ts"
 import { ActsAs, Answer, Step } from "./shared-numbers.ts"
 import { areaOf, roomOf } from "./tables.ts"
 import type { Waits } from "./waits.ts"
@@ -121,7 +122,6 @@ interface ByteCalls {
   take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   write_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
 }
-const HALF = 32n
 /** Above them is `TO_SAVE`, which is for a file that was opened with `O_SYNC`. The page saves by itself. */
 const COUNT_BITS = 31
 /** A path that does not leave the directory where it begins, see `core/src/rooted.rs`. */
@@ -433,7 +433,7 @@ export class PageCore {
     const caller = core.caller(process)
     for (;;) {
       const reply = call(core.kernel as unknown as ByteCalls, caller)
-      const answer = Number(reply >> HALF)
+      const answer = answerOf(reply)
       if (answer === Answer.BUSY) {
         this.waiting.add(process)
         core.around.awaitLock()

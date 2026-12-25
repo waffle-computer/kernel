@@ -147,7 +147,7 @@ export class FilesInRust {
       wasi.fd_filestat_set_size(fd, BigInt(bytes)),
     )
   }
-  /** As `Files.readdir` from its start, for a handle of `open` here. */
+  /** As `Files.readdir` from its start, for a handle of `open` here. A FIFO has the type `UNKNOWN`, as programs hear it. */
   readdir(
     handle: number,
     each: (name: string, ino: number, type: number) => void,
