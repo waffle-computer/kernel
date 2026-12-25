@@ -2255,19 +2255,61 @@ const cases: Readonly<Record<string, Case>> = {
     isInRust(f, h, "fd_lock")
   },
   "another thread closes the descriptor while a lock on bytes waits"(f) {
-    const h = new Hand(false)
-    const [program, other] = lockers(h, 2) as [Program, Program]
-    const helper = secondThread(h)
-    f.equal("a lock on other bytes", program.lock(0, Command.SET, WRITE, 20, 1), 0)
-    f.equal("bytes of the other", other.lock(0, Command.SET, WRITE, 0, 10), 0)
-    onFirstWait(program, () => {
-      f.equal("close", h.world.calls.close(helper, 0), 0)
-      f.equal("unlock", other.lock(0, Command.SET, NONE_THERE), 0)
-    })
-    f.equal("the wait", program.lock(0, Command.SET_WAIT, WRITE, 0, 1), Errno.BADF)
-    f.equal("nothing is left", h.world.words[G.Locks], 0)
-    f.equal("a file that the thread still keeps", kept(h), 0)
-    f.isWhole(h)
+    const ways = {
+      close: (h: Hand, helper: Task) => h.world.calls.close(helper, 0),
+      "another file there": (h: Hand, helper: Task) => h.world.calls.dup(helper, 1, 0, true, false),
+    } as const
+    for (const [way, closes] of Object.entries(ways)) {
+      const h = new Hand(false)
+      const [program, other] = lockers(h, 2) as [Program, Program]
+      f.equal("open", program.open(FILES.other, Rights.BOTH, 0, Open.CREAT), 0)
+      const helper = secondThread(h)
+      f.equal("a lock on other bytes", program.lock(0, Command.SET, WRITE, 20, 1), 0)
+      f.equal("bytes of the other", other.lock(0, Command.SET, WRITE, 0, 10), 0)
+      onFirstWait(program, () => {
+        f.equal(way, closes(h, helper), 0)
+        f.equal("unlock", other.lock(0, Command.SET, NONE_THERE), 0)
+      })
+      const answer = program.lock(0, Command.SET_WAIT, WRITE, 0, 1)
+      f.equal(`${way}: the wait`, answer, Errno.BADF)
+      f.equal(`${way}: nothing is left`, h.world.words[G.Locks], 0)
+      f.equal(`${way}: a file that the thread still keeps`, kept(h), 0)
+      f.isWhole(h)
+    }
+  },
+  "another thread puts another file at the descriptor while a lock of the open file waits"(f) {
+    const locks = {
+      fd_flock: {
+        takes: (program: Program, fd: number) =>
+          program.flock(fd, Flock.EXCLUSIVE | Flock.NONBLOCK),
+        waits: (program: Program) => program.flock(0, Flock.EXCLUSIVE),
+        gives: (program: Program) => program.flock(0, Flock.UNLOCK),
+      },
+      fd_lock: {
+        takes: (program: Program, fd: number) => program.lock(fd, Command.SET_FILE, WRITE, 0, 1),
+        waits: (program: Program) => program.lock(0, Command.SET_WAIT_FILE, WRITE, 0, 1),
+        gives: (program: Program) => program.lock(0, Command.SET_FILE, NONE_THERE),
+      },
+    } as const
+    for (const [what, { takes, waits, gives }] of Object.entries(locks)) {
+      const h = new Hand(false)
+      const [program, other] = lockers(h, 2) as [Program, Program]
+      for (const each of [program, other])
+        f.equal("open", each.open(FILES.other, Rights.BOTH, 0, Open.CREAT), 0)
+      f.equal("the first file stays open", program.dup(0, 2), 2)
+      const helper = secondThread(h)
+      f.equal(`${what}: the other has it`, takes(other, 0), 0)
+      onFirstWait(program, () => {
+        f.equal(`${what}: dup`, h.world.calls.dup(helper, 1, 0, true, false), 0)
+        f.equal(`${what}: unlock`, gives(other), 0)
+      })
+      f.equal(`${what}: the wait`, waits(program), 0)
+      f.equal(`${what}: the first file is locked`, takes(other, 0), LockErrno.AGAIN)
+      f.equal(`${what}: the other file is not`, takes(other, 1), 0)
+      f.equal(`${what}: a file that the thread still keeps`, kept(h), 0)
+      f.isWhole(h)
+      isInRust(f, h, what)
+    }
   },
   "flock looks at the operation before the descriptor"(f) {
     const h = new Hand(false)

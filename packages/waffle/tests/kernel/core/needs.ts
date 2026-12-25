@@ -31,6 +31,7 @@ import {
   Task,
   type ProgramFacts,
   ProgramFiles,
+  THREAD_OVER,
   Unfinished,
 } from "../core.ts"
 import { NearDisk } from "../late/near-disk.ts"
@@ -376,15 +377,19 @@ function thrownBy(act: () => unknown): string {
   return "nothing"
 }
 
-/** Another thread of the program. What it answers takes that one to the directory behind descriptor `fd`, with the whole program. */
-function anotherThread(f: Findings, h: Hand): (fd: number) => void {
+/**
+ * Another thread of the program. What it answers takes that one to the directory behind descriptor `fd`, with the whole program. It
+ * may end after that.
+ */
+function anotherThread(f: Findings, h: Hand): (fd: number, ends?: boolean) => void {
   const { calls } = h.world
   const other = new Task(thread(h, h.task, true), h.task.pid, h.task.slot)
   other.threaded = h.task.threaded = true
-  return (fd) => {
+  return (fd, ends = false) => {
     const goes: FileAction = { kind: FileActionKind.FCHDIR, fd }
     f.equal("fchdir by another thread", calls.act(other, goes, new Unfinished(other.slot)), 0)
     calls.letGo(other, 0)
+    if (ends) h.world.kernel.end(other.slot, THREAD_OVER)
   }
 }
 /** Makes two directories in the one at `path`, which the program has open as 0 and 1 then. It works in the first. */
@@ -642,6 +647,23 @@ const cases: Cases = {
           )
     }
     f.isTrue(`${LONGER}: it waited only once`, twice.has(LONGER))
+  },
+  "a call goes on from the directory where it began when the thread that has left it is over"(f) {
+    const cold = new Cold(f)
+    const { h } = cold
+    // Nobody has to bring the names of an empty directory.
+    makeTwo(f, cold, "/open", (path) => cold.gives("mkdir", () => mkdir(h, `${path}/in`), 0))
+    const goesTo = anotherThread(f, h)
+    cold.near.forget()
+    const park = (): void => {
+      cold.serve()
+      if (cold.parks === 1) goesTo(1, true)
+    }
+    cold.gives("mkdir", () => mkdir(h, "new"), 0, park)
+    f.isTrue("it waited for nothing", cold.parks > 0)
+    cold.gives("stat where it began", () => stat(h, "/open/one/new"), 0)
+    cold.gives("stat where the program is now", () => stat(h, "/open/two/new"), Errno.NOENT)
+    f.isWhole(h)
   },
   "an open of a FIFO that has waited for its directory waits for the other end of that very one"(
     f,
