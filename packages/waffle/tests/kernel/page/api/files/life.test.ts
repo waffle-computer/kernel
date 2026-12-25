@@ -247,6 +247,8 @@ test("files that were only in memory are no volume, so without their Worker the 
   const { runtime, filesystem, files } = await fileRuntime()
   await filesystem.writeFile("/work/file", "x")
   loseDisk(files.w, files.at, DISK_OWNER + 1)
+  // What the page still has in its memory is as good as before.
+  expect(await filesystem.readText("/work/file")).toBe("x")
   expect(await errnoOf(filesystem.sync())).toBe(Errno.EIO)
   await runtime.dispose().catch(() => {})
 })
