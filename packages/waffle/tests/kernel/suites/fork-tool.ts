@@ -11,6 +11,7 @@ import { When } from "../runner/names.ts"
 import { Site } from "../runner/sites.ts"
 import { MINUTE_MS, ONLY_NEW, PAGES, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
+import { listenIn, type Told, toldIn } from "./told.ts"
 
 const TOOL = "/wafflify.wasm"
 /** Prepares large programs that somebody has brought along. */
@@ -38,13 +39,6 @@ const EMPTY_MODULE = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])
 const HTML = { "content-type": "text/html" }
 const KEEP = { "cache-control": "public, max-age=3600" }
 
-/** What the page's owner hears. */
-interface Told {
-  readonly name: string
-  readonly url?: string
-  readonly status?: number
-  readonly reason?: string
-}
 type Answer = () => Response | Promise<Response>
 const refuses =
   (status: number, headers?: Record<string, string>): Answer =>
@@ -86,29 +80,17 @@ class ToolPage {
     return opened
   }
   /** A fresh page, which gets these answers before it gets the tool. */
-  async begin(answers: readonly Answer[], forkToolMs?: number): Promise<void> {
+  async begin(answers: readonly Answer[], forkFileMs?: number): Promise<void> {
     this.answers = Array.from(answers)
     this.requests = 0
     const { tab } = this.page
     await tab.page.unroute(`**${TOOL}`)
     await tab.reload()
-    await tab.evaluate(listen, undefined)
-    await this.page.boot({ workers: 2, warm: 2, forkToolMs })
+    await listenIn(tab)
+    await this.page.boot({ workers: 2, warm: 2, forkFileMs })
   }
-  told = (): Promise<readonly Told[]> =>
-    this.page.tab.evaluate(() => (globalThis as unknown as { told: Told[] }).told, undefined)
+  told = (): Promise<readonly Told[]> => toldIn(this.page.tab)
   fork = (worker = 0): Promise<Ended> => this.page.call("on", worker, "sh", "", { argv: [FORKER] })
-}
-/** Runs in the page, before the kernel looks for `console.error`. */
-function listen(): void {
-  const told: Told[] = []
-  const { error } = console
-  Object.assign(globalThis, { told })
-  console.error = (...what: unknown[]) => {
-    error(...what)
-    const { name, url, status, reason } = what[0] as Told
-    told.push({ name, url, status, reason })
-  }
 }
 /** Answers the lines of what differs. */
 function differences(pairs: readonly (readonly [what: string, got: unknown, wanted: unknown])[]) {

@@ -1,6 +1,6 @@
 /** What the page, the Workers that run programs and the one that checks large programs send each other. */
 import type { Question } from "../core.ts"
-import type { ToolReply, ToolRequest } from "./fork-tool.ts"
+import type { ForkFileReply, ForkFileRequest } from "./fork-files.ts"
 import type { WorkerSetup } from "./join.ts"
 import type { Prepared } from "./prepare.ts"
 import type { Compiled } from "./program.ts"
@@ -11,7 +11,7 @@ export type ToWorker =
   | { readonly setup: WorkerSetup }
   | { readonly compiled: Compiled }
   | { readonly shared: KnownMemory }
-  | ToolReply
+  | ForkFileReply
   | { readonly id: number; readonly op: string; readonly args: readonly unknown[] }
 /** To the page. */
 export type FromWorker =
@@ -22,7 +22,9 @@ export type FromWorker =
   /** A process waits for something that the page has to bring. */
   | { readonly asked: Question }
   | { readonly shared: KnownMemory }
-  | ToolRequest
+  | ForkFileRequest
+  /** For the page's owner, who can put it right. */
+  | { readonly problem: string }
   | {
       readonly id: number
       readonly value?: unknown
