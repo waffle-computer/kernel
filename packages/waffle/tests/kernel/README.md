@@ -14,6 +14,7 @@ bun tests/kernel/run.ts threads firefox new "opfs: git"      # one suite, one en
 - `new` is the kernel in this package, and what runs when you name none. `today` is the one before it. See [The kernel before this one](#the-kernel-before-this-one).
 - A case runs when its name has one of your words in it.
 - `--times 10` runs everything ten times, to find cases that are only right most of the time.
+- `--known-seconds 5` ends each case that is known to fail after five seconds, as a whole, and names those that it ended. CI runs so. When you repair something slow, leave it out: then such a case has as long as before, and you see that it is right now.
 - `change` instead of a suite stands for all that CI runs on every change, `night` for the longer ones, and `all` for both.
 - Without arguments the command lists all suites, with their engines.
 - It prints what was wrong and what was expected. It ends with 0 only if everything was right.
@@ -68,9 +69,11 @@ export default cases
 
 **A C program** goes beside it, as `NAME.c`. It is the command `NAME` for the scripts of this folder. With a file `NAME.expected` it is a case by itself, which prints exactly that and ends with 0. See `tests/programs/pipes/pipe-ends.c`.
 
+- `NAME.WHAT.library.c` is a library of the program `NAME`. Both become one module, as the kernel joins them, and on Linux the library is a shared object. See `tests/programs/linking/`.
 - Every case begins with an empty `/work` and an empty `/tmp`, as an ordinary user.
 - Print facts, not times, process numbers or addresses.
 - In Bun the new kernel has one thread. Cases with threads run on it only in browsers. The runner sees that by the headers of the C program that a command starts, also behind `command`, `exec`, `env` and `watch`. For another program, such as Python, or one that a program starts, say `threads: true`.
+- Two threads may share a core for as long as a case lasts, and then they never do anything at once. A case doesn't fail for that. It writes a line to its error output that begins with `not tested: `, and the runner shows it. See `descriptors/helper.h`.
 - One program may check many small things and print a line for each. That is faster than many programs.
 - All fields are in `tests/programs/case.ts`.
 
@@ -78,7 +81,7 @@ export default cases
 
 1. Run it on `linux`. If it is wrong there, the case is wrong.
 2. Run it in `bun`, and at the end in `browsers`, with `--times 3`.
-3. If the kernel fails it, write down why: `fails: { new: "no statfs yet" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away.
+3. If the kernel fails it, write down why: `fails: { new: "no statfs yet" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away. In CI it has five seconds for that, and one that takes longer is only named in the summary.
 4. See it fail once: break the kernel where the case looks, run it, and put the kernel back.
 
 ## A call in both versions of the core

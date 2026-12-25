@@ -10,6 +10,7 @@ import { APART } from "../../../../store/disk/root.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { isContents, isLog, isRoot, Recorder, type Write } from "../../../store/recorder.ts"
 import { Known } from "../known.ts"
+import { pageWithoutTime } from "./busy-page.ts"
 import { FixedCheck } from "./checks.ts"
 import { type FixedInput, FixedSearch } from "./fixed-input.ts"
 import {
@@ -344,6 +345,10 @@ const SEARCHES: Readonly<Record<FixedSearch, FixedHistory>> = {
     run: idleFlushes,
   },
   [FixedSearch.ONE_MORE_TREE]: { checks: [FixedCheck.SAVED, FixedCheck.ROOM], run: oneMoreTree },
+  [FixedSearch.PAGE_WITHOUT_TIME]: {
+    checks: [FixedCheck.SAVED, FixedCheck.ROOM, FixedCheck.SOON, FixedCheck.TRUST],
+    run: pageWithoutTime,
+  },
 }
 export function play({ search }: FixedInput, referee: Referee): Promise<Finding | undefined> {
   const { checks, run } = SEARCHES[search]

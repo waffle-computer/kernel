@@ -84,7 +84,7 @@ export interface LeaderLease {
   readonly signal: AbortSignal
   /**
    * Serve followers' views for this tenure: `grants` answers what the follower whose view has
-   * that id may use. Followers that attached before this call get their views now. Call again
+   * that id may use. Pages that follow already get their terminals now. Call again
    * to change what is granted: every attached view gains and loses terminals to match. Views end
    * with the tenure, and a later tenure serves nothing until `serve` is called on its lease.
    */
@@ -102,8 +102,8 @@ export interface WorkspacePresence {
   readonly lease: LeaderLease | undefined
   /**
    * This page's view of the leader while it follows one of the same revision. It stays the same
-   * object while the page follows that leader: its terminals come and go as the view attaches,
-   * which happens while the leader is ready and this page is visible.
+   * object while the page follows that leader. Its terminals are those that the leader serves. While
+   * this page is hidden they stand still, and they go on once it is shown.
    */
   readonly view: RuntimeView | undefined
   /** Dispose this page's runtime, if it started one, and stop taking part. */
@@ -120,8 +120,8 @@ export interface ViewGrants {
 
 export interface ShareTerminalOptions {
   /**
-   * Bytes of recent output kept for a view that attaches or falls behind, and the most output a
-   * view may hold unread. Defaults to 64 KiB.
+   * Bytes of recent output kept for a view that comes later. Defaults to 64 KiB. Once a view has
+   * shown the terminal, at least 1 MiB is kept, so that it can be slow or hidden for a while.
    */
   readonly scrollbackBytes?: number
   /** A name viewers can show for the terminal. */
@@ -172,11 +172,17 @@ export interface RemoteTerminal {
   readonly title: string
   /** The view may only watch: `write` accepts nothing. */
   readonly readOnly: boolean
-  /** The terminal's output: first `ESC c` and the recent scrollback, then live output. */
+  /**
+   * The terminal's output: first `ESC c` and what is kept of it, then live output. A view that has
+   * missed more than is kept starts anew in the same way.
+   */
   readonly output: ReadableStream<Uint8Array>
-  /** Queue input for the leader. Returns the bytes accepted, 0 while the input window is full. */
+  /**
+   * Queue input for the leader. Returns the bytes accepted, 0 while 16 KiB are on their way or this
+   * page is hidden. Bytes accepted before the page hid still reach the terminal.
+   */
   write(bytes: Uint8Array): number
-  /** Resolves once the input window has room; rejects once the view's end is closed. */
+  /** Resolves once `write` accepts bytes again; rejects once the view's end is closed. */
   writable(): Promise<void>
   /** This view's size. It applies once this view has typed, until another party types. */
   resize(cols: number, rows: number): void

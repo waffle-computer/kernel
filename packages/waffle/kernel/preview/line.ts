@@ -1,19 +1,22 @@
 /** One connection from the page to a server in here, for code that is called back instead of waiting. */
 import type { ConnectionSink } from "../../preview/connection.ts"
-import { Errno, NetErrno, newAddress, Option, Shut, Socket } from "../core.ts"
-import { type Connection, type Outside, SocketError } from "../sockets/outside.ts"
+import { Errno, NetErrno, Option, Shut, Socket } from "../core.ts"
+import { type Connection, type Outside, type Server, SocketError } from "../sockets/outside.ts"
 
-/** One listener. Its number is never used again, so it tells it from another one that has the port later. */
-export interface Listener {
-  readonly port: number
-  readonly number: number
-}
 enum State {
   Open,
   /** What was written still goes out. The sink hears only of a write that has failed. */
   Draining,
   Closed,
 }
+/**
+ * With so much waiting for the server, the next write ends the connection. Whoever waits for the receipts never comes near
+ * it, and one write may be larger.
+ */
+const MOST_WAITING = 1 << 20
+/** So many bytes a message counts besides its own, because each one that waits needs objects too. */
+const MESSAGE_COST = 512
+const UNREAD = "the server does not read what it is sent"
 const GONE = "no server listens on this port any more"
 const MESSAGES: Readonly<Record<number, string>> = {
   [NetErrno.CONNREFUSED]: GONE,
@@ -25,42 +28,48 @@ const messageOf = (error: unknown): string =>
   error instanceof SocketError ? (MESSAGES[error.errno] ?? error.message) : String(error)
 
 /**
- * Whether whoever connects to this port gets this listener. Two can have the same port, and then the first one gets all
- * connections. Without the lock this is only true for the moment.
- */
-export const isThere = ({ sockets }: Outside, { port, number }: Listener): boolean =>
-  sockets.listeners().find((one) => one.port === port)?.number === number
-
-/**
  * `sink` hears at most once how it ended, by `end` or by `error`. After `close` it hears only of a write that has failed, and
- * after `cancel` and `release` nothing. As with TCP, bytes for a server that has just closed can be lost without a word.
+ * after `cancel`, an abort and `release` nothing. As with TCP, bytes for a server that has just closed can be lost without a
+ * word.
  */
 export class Line {
   private state = State.Open
   private connection: Connection | undefined
   private sending: Promise<void>
+  /** What was written and has found no room yet, in bytes. */
+  private waiting = 0
   /** The sink was told that the server says no more. */
   private isTold = false
 
   constructor(
     private readonly outside: Outside,
-    private readonly listener: Listener,
+    private readonly listener: Server,
     private readonly sink: ConnectionSink,
+    private readonly signal?: AbortSignal,
   ) {
     const opening = this.open()
     this.sending = opening.then(() => {})
     // Whoever reads hears of it.
     this.sending.catch(() => {})
     opening.then((connection) => this.receive(connection)).catch((error) => this.fail(error))
+    if (signal?.aborted) this.cancel()
+    else signal?.addEventListener("abort", this.cancel)
   }
 
-  /** Copies the bytes, and sends them after those from before. */
-  write(bytes: Uint8Array): void {
-    if (this.state !== State.Open) return
+  /** Copies the bytes, and sends them after those from before. The receipt comes when they have found room, or are lost. */
+  write(bytes: Uint8Array): Promise<void> {
+    if (this.state !== State.Open) return Promise.resolve()
+    if (this.waiting >= MOST_WAITING) {
+      this.fail(UNREAD)
+      return Promise.resolve()
+    }
+    const cost = bytes.length + MESSAGE_COST
     const owned = new Uint8Array(bytes)
+    this.waiting += cost
     this.sending = this.sending.then(() => this.connection?.write(owned))
-    // The one who reads gets all that the server has still said, and then hears the same.
-    this.sending.catch(() => {})
+    const settle = (): void => void (this.waiting -= cost)
+    // The one who reads gets all that the server has still said, and then hears of what was lost.
+    return this.sending.then(settle, settle)
   }
   /** Ends it after what was written. The sink gets no more bytes. */
   close(): void {
@@ -71,28 +80,19 @@ export class Line {
       (error: unknown) => this.fail(error),
     )
   }
-  /** Drops what was not sent. The server hears of a reset. */
-  cancel(): void {
-    this.leave(true)
-  }
+  /** Drops what was not sent. The server hears of a reset. The signal calls it too. */
+  readonly cancel = (): void => this.leave(true)
   /** The same without a reset, for one that needs no more because the server has said everything. */
   release(): void {
     this.leave(false)
   }
 
-  private async open(): Promise<Connection> {
-    const { outside, listener } = this
-    const { sockets, slot } = outside
-    const connection = await outside.socket()
-    this.connection = connection
-    // It was given up before it had a socket.
-    if (this.isClosed()) await outside.close(connection)
-    await outside.wait(connection, (file) =>
-      isThere(outside, listener)
-        ? sockets.connect(slot, file, { ...newAddress(), port: listener.port }, false)
-        : -NetErrno.CONNREFUSED,
-    )
-    return connection
+  private open(): Promise<Connection> {
+    return this.outside.dial(this.listener, (connection) => {
+      this.connection = connection
+      // It was given up before it had a socket.
+      if (this.isClosed()) connection.close().catch(() => {})
+    })
   }
   /** The next bytes are read when the sink has taken the last ones, so a slow one slows the server. */
   private async receive(connection: Connection): Promise<void> {
@@ -134,7 +134,8 @@ export class Line {
   private leave(isLost: boolean): void {
     if (this.isClosed()) return
     this.state = State.Closed
-    const { connection, outside } = this
+    const { connection, outside, signal } = this
+    signal?.removeEventListener("abort", this.cancel)
     // Nobody has to hear of it when the runtime has ended first.
     if (connection) void letGo(outside, connection, isLost).catch(() => {})
   }

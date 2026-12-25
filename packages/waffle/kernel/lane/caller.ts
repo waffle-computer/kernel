@@ -102,6 +102,8 @@ export class Caller implements LaneCalls, Cut {
   private readonly results: Result[] = []
   private readonly spins: number
   isCut = false
+  /** Signal handlers that run now, inside each other. */
+  private depth = 0
   /** The program's signal dispatcher, once there is an instance. Until then a signal stays where it is. */
   dispatch = (): number => 0
 
@@ -144,6 +146,7 @@ export class Caller implements LaneCalls, Cut {
   private ask(index: number): number {
     const { words } = this
     words[L.Import] = index
+    words[L.Depth] = this.depth
     for (;;) {
       Atomics.store(words, L.Turn, Turn.Kernel)
       ring(this.bell)
@@ -154,6 +157,7 @@ export class Caller implements LaneCalls, Cut {
       const flags = this.handle()
       words[L.Import] = Special.Handled
       words[L.Args] = flags
+      words[L.Depth] = this.depth + 1
     }
   }
   private await(): void {
@@ -171,12 +175,21 @@ export class Caller implements LaneCalls, Cut {
     const { top, isCut } = this
     const kept = this.window.slice(0, top)
     const results = this.results.splice(0)
-    const flags = this.dispatch()
+    const flags = this.run()
     this.window.set(kept)
     this.top = top
     this.results.push(...results)
     this.isCut = isCut || endsWaits(flags)
     return flags
+  }
+  /** A handler can jump out, and then this call never returns to the program. */
+  private run(): number {
+    this.depth++
+    try {
+      return this.dispatch()
+    } finally {
+      this.depth--
+    }
   }
   /** The program returned or threw. The answer is that it is gone, which this throws. */
   end(signal: number, code: number): never {
@@ -403,9 +416,8 @@ export class Caller implements LaneCalls, Cut {
   private buffers(iovs: number, count: number): Uint32Array | number {
     const { guest } = this
     if (count >>> 0 > MOST_PIECES) return EINVAL
-    const copy = guest.take(iovs, count * IOVEC_BYTES)
-    if (!copy) return EFAULT
-    const list = new Uint32Array(copy.buffer)
+    const list = guest.pieces(iovs, count)?.slice(0, count * 2)
+    if (!list) return EFAULT
     for (let i = 0; i < list.length; i += 2) if (!guest.holds(list[i]!, list[i + 1]!)) return EFAULT
     return list
   }
@@ -485,6 +497,8 @@ export class Caller implements LaneCalls, Cut {
     do {
       const bytes = Math.min(total - done, this.largest)
       const at = this.piece(fd, bytes)
+      // One empty piece is a `read` or `write`, and the kernel looks at more for those than for an empty list.
+      if (total === 0 && count !== 1 && !place) this.put(2, 0)
       place?.(WINDOW_START, done)
       if (!isRead) this.spread(list, done, bytes, at, false)
       const errno = this.ask(index)

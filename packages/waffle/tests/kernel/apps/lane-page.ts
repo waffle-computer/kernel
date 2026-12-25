@@ -5,6 +5,7 @@ import type { RunnerInit } from "../../../kernel/lane/messages.ts"
 import { LANES } from "../../../kernel/core.ts"
 import { loadImage, SystemImage } from "../../../kernel/late/system-image.ts"
 import { makeVouched, type Vouched } from "../../../kernel/late/vouched.ts"
+import { tellClock } from "../../../kernel/worker/page-clock.ts"
 import type { Compiled } from "../../../kernel/worker/program.ts"
 import { bootWith } from "../check.ts"
 import { NONE } from "../core.ts"
@@ -27,6 +28,18 @@ export interface Lanes extends Page {
   /** Ends the Worker that answers. */
   close(): void
 }
+
+/** Each program gets a Worker, which is kept in `workers` so that the test can end it. */
+export const givesWorkers = (workers: Worker[]): Plan => ({
+  compiled: ({ send }, compiled) => send({ compiled }),
+  wanted: ({ send }, number, init) => {
+    const runner = new Worker(new URL("./lane-runner.ts", import.meta.url))
+    workers.push(runner)
+    tellClock(runner)
+    runner.onerror = () => send({ lost: number, hasLived: false })
+    runner.postMessage(init, [init.port])
+  },
+})
 
 /** `lanes` are those of the `programs` that run behind a lane, and `early` is one that this Worker is given before it exists. */
 export async function openLanes(
