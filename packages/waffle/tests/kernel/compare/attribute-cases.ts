@@ -22,7 +22,6 @@ import {
   CWD,
   dup2,
   fillFarApart,
-  freezePages,
   GROUP,
   MEMORY,
   mountMemory,
