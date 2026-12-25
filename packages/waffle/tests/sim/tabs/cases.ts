@@ -98,10 +98,22 @@ export const knownCases: Readonly<Record<Known, TabsInput>> = {
     step(Act.HIDE, 0, 1500),
     step(Act.WRITE, 1, 1500),
     step(Act.HIDE, 1, 1500),
-    step(Act.SHOW, 0, 20),
-    step(Act.SHOW, 1, 300),
+    step(Act.SHOW, 0, 300),
+    step(Act.SHOW, 1, 1000),
     step(Act.SUSPEND, 1, REST_MS),
   ),
+  // The first tab is hidden from the start. The site is loaded anew after the clear, with other locks. A third tab asks who leads, just
+  // before the browser stops the first one. That one hears the answer, and looks at its own lock, which is free.
+  [Known.STOPPED_WHILE_ASKING]: {
+    engine: Engine.Chromium,
+    tabs: [{ ...PHONE, startsHidden: true }],
+    steps: [
+      step(Act.WRITE, 0, 1000),
+      step(Act.CLEAR, 0, 3000, 2),
+      step(Act.SUSPEND, 0, 75),
+      step(Act.OPEN, 0, REST_MS, 1),
+    ],
+  },
   // The first tab has given its volume to the second one. It asks for it, and is hidden and stopped before it has it.
   [Known.STOPPED_IN_LINE]: phone(
     step(Act.HIDE, 0, 1500),

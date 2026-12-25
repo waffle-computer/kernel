@@ -119,13 +119,11 @@ export class Rules {
   }
   over(tab: Tab, what: Over, reason: unknown): void {
     const { message = "" } = (reason ?? {}) as Partial<Error>
-    const { tabs, now } = this.site
-    const { locks } = tab.page
-    const hasRival = tabs.some((other) => other !== tab && other.hadLockIn(locks, now - LAG_MS))
+    const hasRival = this.hasRival(tab)
     const isOwn =
       what === Over.Start && !hasRival && tab.holder !== undefined && RIVAL.test(message)
     if (isOwn) return this.reach(Known.TAKES_OWN_LOCK)
-    const facts = { hasRival, isBroken: this.isBroken, hasOldRival: this.hasOldRival(tab) }
+    const facts = { hasRival, isBroken: this.isBroken, hasOldRival: this.hadOldRival(tab) }
     const isTold = REASONS[what].some(([says, isTrue]) => says.test(message) && isTrue(tab, facts))
     this.check(Rule.TELLS_WHY, isTold, `a ${what} ends with "${message}"`, tab)
   }
@@ -135,7 +133,7 @@ export class Rules {
     if (tab.clearedOpening && BROWSERS_ERROR.test(error.message))
       return this.reach(Known.CLEARED_WHILE_OPENING)
     if (this.isBroken && RESTART.test(error.message)) return
-    if (this.hasOldRival(tab) && STILL_HELD.test(error.message))
+    if (this.hadOldRival(tab) && STILL_HELD.test(error.message))
       return this.reach(Known.OLD_TAB_HAS_NEW_FILE)
     const isTold =
       (tab.clears > 0 && CLEARED.test(error.message)) ||
@@ -191,6 +189,7 @@ export class Rules {
     const open = this.site.tabs.filter(({ isOpen }) => isOpen)
     for (const tab of open) {
       tab.lookAtLock(this.site.now)
+      if (this.hasOldRival(tab)) tab.oldRivalAt = this.site.now
       const hasJustLost = !tab.holder && this.site.now - tab.heldAt <= LOOK_MS
       tab.lostUnaware ||= hasJustLost && !tab.isRunning
       this.lookAt(tab)
@@ -210,6 +209,7 @@ export class Rules {
     const isWrong = givesUp && tab.hasVolume && !tab.stoppedSaving
     if (isWrong && tab.stoppedInLine) return this.reach(Known.STOPPED_IN_LINE)
     if (isWrong && tab.stoppedOpening) return this.reach(Known.STOPPED_WHILE_OPENING)
+    if (isWrong && tab.stoppedAsking) return this.reach(Known.STOPPED_WHILE_ASKING)
     if (isWrong && tab.isKept && tab.leftStarting && !tab.kind.parks)
       return this.reach(Known.KEPT_WHILE_STARTING)
     this.check(Rule.STOPS_WITHOUT, !isWrong, "a tab is stopped with the volume", tab)
@@ -278,6 +278,19 @@ export class Rules {
     return this.site.tabs.some(
       (other) =>
         other !== tab && other.clearedOpening && other.isOpen && other.holder !== undefined,
+    )
+  }
+  /** The same, now or just before: a tab that can't open the file has to end its disk Worker before it says so. */
+  private hadOldRival(tab: Tab): boolean {
+    return this.hasOldRival(tab) || this.site.now - tab.oldRivalAt <= ENDING_MS
+  }
+  /** Another tab has the volume, or had it just now. A tab from before a clear also has a rival in one from after it, which has other locks. */
+  private hasRival(tab: Tab): boolean {
+    const since = this.site.now - LAG_MS
+    return this.site.tabs.some(
+      (other) =>
+        other !== tab &&
+        other.hadLockIn(other.clears < tab.clears ? undefined : tab.page.locks, since),
     )
   }
   /** Whoever has the volume can't answer, or doesn't know that its files are gone. Nobody else can do anything about it. */

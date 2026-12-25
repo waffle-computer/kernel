@@ -80,6 +80,8 @@ export class Tab {
   /** When it last had the volume, in ms, and which of the browser's locks that was. */
   heldAt = -Infinity
   private heldIn: FakeLocks | undefined
+  /** When a tab from before a clear last had the new file, in ms. See `Known.OLD_TAB_HAS_NEW_FILE`. */
+  oldRivalAt = -Infinity
   /**
    * When the browser stopped it, its disk Worker was at work on a save, or was waiting to have the volume again. See
    * `Known.STOPPED_IN_LINE`.
@@ -88,6 +90,8 @@ export class Tab {
   stoppedInLine = false
   /** The same for one that had the lock, but not its file. See `Known.STOPPED_WHILE_OPENING`. */
   stoppedOpening = false
+  /** The same for a page that was looking whether somebody has the volume. See `Known.STOPPED_WHILE_ASKING`. */
+  stoppedAsking = false
   /** It was left while its runtime was starting. See `Known.KEPT_WHILE_STARTING`. */
   leftStarting = false
   /** The site's data went while it was opening the volume's file, for the first time or once more. See `Known.CLEARED_WHILE_OPENING`. */
@@ -143,14 +147,21 @@ export class Tab {
     this.heldAt = now
     this.heldIn = holder.locks
   }
-  /** Whether it has the volume by these locks, or had it at this time or later. */
-  hadLockIn(locks: FakeLocks, since: number): boolean {
-    return this.holder?.locks === locks || (this.heldIn === locks && this.heldAt >= since)
+  /** Whether it has the volume by these locks, or by any, or had it at this time or later. */
+  hadLockIn(locks: FakeLocks | undefined, since: number): boolean {
+    const isMeant = (own: FakeLocks | undefined): boolean =>
+      own !== undefined && own === (locks ?? own)
+    return isMeant(this.holder?.locks) || (isMeant(this.heldIn) && this.heldAt >= since)
   }
   /** Whether the browser's lock is with the page itself, or with a disk Worker that nobody has ended. */
   get hasVolume(): boolean {
     const { actor, locks } = this.page
     return holderIn(locks) === actor.name || this.holder?.isEnding === false
+  }
+  /** Whether the page has the lock only to look whether it is free. Whoever wants the volume for itself has it alone. */
+  get isAsking(): boolean {
+    const { actor, locks } = this.page
+    return holderIn(locks) === actor.name && locks.mode(LOCK) === "shared"
   }
   /** Whether the page or one of its Workers waits for the volume. */
   get isInLine(): boolean {
