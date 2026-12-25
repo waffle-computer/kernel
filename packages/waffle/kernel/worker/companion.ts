@@ -1,16 +1,42 @@
-/** Where a Worker gets the second module of a program, which its forked processes go on in. */
-import { companionOf, fetchCopies, forkInside, isPacked } from "./compile.ts"
-import { forkTool } from "./fork-tool.ts"
+/** Where a Worker gets what the forked processes of a program go on in: copies of its functions, in modules of their own. */
+import { companionOf } from "./compile.ts"
+import { NoForkFile } from "./fork-errno.ts"
+import { forkCopies, forkTool } from "./fork-files.ts"
+import { ENOMEM } from "../abi/wire.ts"
+import type { Copies, Forking } from "./options.ts"
+import { forkInside, isPackedModule, packedOf } from "./packed.ts"
+import { undone } from "./undo.ts"
 
-/** It comes with a program that the build has prepared, and is made here for any other one. */
+/** The build has made them for a packed program. When the page can't get its file, and for any other program, they are made here. */
 export async function companion(
-  source: Uint8Array<ArrayBuffer>,
-  module: WebAssembly.Module,
+  program: Forking,
   file: number,
   signal: AbortSignal,
-): Promise<WebAssembly.Module> {
-  const inside = forkInside(module)
-  if (inside) return WebAssembly.compile(inside)
-  if (isPacked(source)) return fetchCopies(module, file, (name) => `/programs/${name}`, signal)
-  return WebAssembly.compile(companionOf(source, await forkTool(signal)))
+): Promise<Copies> {
+  const inside = forkInside(program.module)
+  const module = await (inside ? WebAssembly.compile(inside) : fromBuild(program, file, signal))
+  return module ? { module, hasAll: false } : { module: await made(program, signal), hasAll: true }
+}
+async function fromBuild(
+  { id, module }: Forking,
+  file: number,
+  signal: AbortSignal,
+): Promise<WebAssembly.Module | undefined> {
+  if (!isPackedModule(module)) return undefined
+  const sha256 = packedOf(module).fork!.copies[file]!
+  try {
+    return await forkCopies({ program: id, file, sha256 }, signal)
+  } catch (error) {
+    // Without memory for them there is none to make them either.
+    if (error instanceof NoForkFile && error.errno !== ENOMEM) return undefined
+    throw error
+  }
+}
+/** All of them, whatever files the build has. That takes a while, and happens once in a page. */
+async function made({ module, bytes }: Forking, signal: AbortSignal): Promise<WebAssembly.Module> {
+  const synthesize = await forkTool(signal)
+  const source = bytes()
+  return WebAssembly.compile(
+    companionOf(isPackedModule(module) ? undone(source) : source, synthesize),
+  )
 }

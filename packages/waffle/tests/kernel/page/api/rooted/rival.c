@@ -70,6 +70,7 @@ static int look(void) {
     if (size != BYTES) return failed("size");
     for (size_t at = 1; at < size; at++)
       if (bytes[at] != bytes[0]) return failed("a part of another one");
+    if (looks == 0 && note("/work/looks")) return failed("note");
   }
   puts(looks > 0 ? "all whole" : "not once");
   return 0;

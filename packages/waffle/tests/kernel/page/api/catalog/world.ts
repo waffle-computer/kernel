@@ -36,12 +36,14 @@ export class World {
   readonly runtime: Runtime
   readonly files: Files
   readonly image: SystemImage
+  readonly placed: readonly (readonly [number, readonly string[]])[]
   readonly started: readonly string[]
   constructor(later: Readonly<Record<string, Behaviour>> = {}, options: RuntimeOptions = {}) {
-    const { runtime, files, image, started } = makeRuntime({}, options, undefined, later)
+    const { runtime, files, image, placed, started } = makeRuntime({}, options, undefined, later)
     this.runtime = runtime
     this.files = files
     this.image = image
+    this.placed = placed
     this.started = started
     worlds.push(this)
   }
