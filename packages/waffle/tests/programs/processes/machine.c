@@ -1,6 +1,7 @@
 /* The files of `/proc` that speak of the whole machine. */
 #include "common.h"
 #include <signal.h>
+#include <sys/utsname.h>
 
 static const char *const files[] = {"uptime", "loadavg", "stat", "meminfo", "cpuinfo", "sys/kernel/osrelease"};
 enum { FILES = sizeof files / sizeof *files, LOOKS_MS = 11000 };
@@ -38,6 +39,16 @@ static void folders(char **args) {
     must(stat(path_at(names[at]), &about), names[at]);
     printf("%s: folder %d, mode %o, links %d\n", names[at], S_ISDIR(about.st_mode), about.st_mode & 07777, (int)about.st_nlink);
   }
+}
+static void release(char **args) {
+  (void)args;
+  static char text[TEXT];
+  struct utsname about;
+  must(uname(&about), "uname");
+  read_path("/proc/sys/kernel/osrelease", text, sizeof text);
+  text[strcspn(text, "\n")] = 0;
+  if (strcmp(about.release, text) != 0) printf("uname says %s, and /proc says %s\n", about.release, text);
+  printf("one release: %d\n", *text != 0 && strcmp(about.release, text) == 0);
 }
 /* The last number of `loadavg` is that of the newest process, and `processes` of `stat` counts all that began. */
 static long newest(void) {
@@ -97,6 +108,6 @@ static void memory(char **args) {
 
 int main(int count, char **args) {
   (void)count;
-  return play((const struct scene[]){{"modes", modes}, {"ends", ends}, {"folders", folders}, {"memory", memory}, {"counts", counts},
+  return play((const struct scene[]){{"modes", modes}, {"ends", ends}, {"folders", folders}, {"release", release}, {"memory", memory}, {"counts", counts},
                                      {"load", load}, {0}}, args);
 }
