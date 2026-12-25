@@ -197,8 +197,8 @@ and releases the workspace lock only once the Worker's exit is proven. Firefox c
 the handles a moment later, so the next owner's opens and removals wait for them within the handoff
 budget. Closing the handles one by one would cost Firefox a storage round trip for each.
 
-`dispose()` rejects when it could not save the workspace. To learn of a failure sooner, call `sync()`
-on a root or file, or `filesystem.sync()`.
+`dispose()` rejects when it could not save the workspace, and the message names it. To learn of a
+failure sooner, call `sync()` on a root or file, or `filesystem.sync()`.
 
 ### Start another runtime on the same page
 

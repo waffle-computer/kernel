@@ -23,6 +23,9 @@ import { type PageView, Parking } from "./parking.ts"
 import { stagesOf } from "./stages.ts"
 
 const NOT_SAVED = "The runtime ended before all files were saved"
+/** The volume's file has the name that the app gave it, but escaped. */
+const notSaved = (volume: string | undefined): string =>
+  volume === undefined ? NOT_SAVED : `${NOT_SAVED} in the workspace "${decodeURIComponent(volume)}"`
 export type LifeApi = Pick<Runtime, "disposed" | "dispose" | "onDispose">
 type LoadFurnished = () => Promise<Pick<typeof import("../../own/furnished.ts"), "furnished">>
 const loadFurnished: LoadFurnished = () => import("../../own/furnished.ts")
@@ -175,14 +178,14 @@ function apiOf(
     onDispose: (hook) => ending.onDispose(hook),
     dispose: () => {
       parking?.end()
-      return ending.end({ kill, save: async () => save(await all()), leave })
+      return ending.end({ kill, save: async () => save(await all(), life.plan.volume), leave })
     },
   }
 }
-async function save(started: Started | undefined): Promise<void> {
+async function save(started: Started | undefined, volume: string | undefined): Promise<void> {
   if (!started) return
   const { process, notices, stop } = started
   await process.stop()
   notices.stop()
-  if (!(await stop())) throw new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, NOT_SAVED)
+  if (!(await stop())) throw new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, notSaved(volume))
 }

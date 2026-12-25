@@ -44,10 +44,12 @@ class Watch implements FilesystemWatchHandle {
     const { promise, resolve } = Promise.withResolvers<void>()
     this.closed = promise
     this.settle = resolve
-    // A hook may use files, but the watches are closed before it runs.
-    page.ending.mustGoOn()
-    page.ending.signal.addEventListener("abort", this.close, { once: true })
-    void this.open(page, watchesOf, path)
+    // During the end nobody would close it, and the caller first gets it in hand.
+    if (page.ending.hasBegun) queueMicrotask(this.close)
+    else {
+      page.ending.signal.addEventListener("abort", this.close, { once: true })
+      void this.open(page, watchesOf, path)
+    }
   }
   private async open(
     page: Page,
