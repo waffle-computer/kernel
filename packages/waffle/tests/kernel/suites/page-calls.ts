@@ -20,6 +20,7 @@ const BROUGHT: readonly Guest[] = [
 ].map((guest) => ({ ...guest, isApart: true }))
 const GUESTS = BROUGHT.concat(
   [
+    "boot/first.c",
     "commands/tree.c",
     "life/ticking-threads.c",
     "network/addresses.c",
@@ -30,6 +31,7 @@ const GUESTS = BROUGHT.concat(
     "terminals/glass.c",
     "../../guests/terminals/names.c",
   ].map((file) => guestOf(join(API, file))),
+  guestOf(join(import.meta.dir, "../../fixtures/pid1-boot-guest.c")),
 )
 /** Older C programs that a product's `run` starts here. The suite `c-programs` has all of them, and starts them in its own way. */
 const WITH_RUN = [

@@ -35,6 +35,7 @@ export function programsOf(page: Page, open: OpenStreams, openGateway: OpenGatew
     page.ending.mustGoOn()
     const input = snapshotCommand(executable, { ...options, args, filesystem: "runtime-root" })
     refuse(input, ["graphics", "audio", "media"])
+    page.use.start()
     const wayOut = new WayOut(openGateway, input.networkEgress)
     return new Command(page, streamsFor(page, input.terminal, open), wayOut, executable, input)
   }
