@@ -13,16 +13,16 @@ The kernel has no Worker of its own. Its tables (processes, open files, pipes, t
 and the file store lie in shared memory. Every Worker that runs programs works on them directly,
 under one lock, so most system calls send no message.
 
-| Part             | Work                                                                             | Entry in `packages/waffle/`         |
-| ---------------- | -------------------------------------------------------------------------------- | ----------------------------------- |
-| Page             | Makes the shared memory, starts Workers when they are wanted, and ends them      | `kernel/page/`, `runtime.ts`        |
-| Program Workers  | Compile, start and run programs, and answer their system calls                   | `kernel/worker/worker.ts`           |
-| Lane Worker      | Answers the system calls of programs that run JavaScript in their Worker's realm | `kernel/lane/worker.ts`             |
-| Disk Worker      | The only one that touches OPFS. Without storage, it keeps the files in its memory   | `kernel/page/disk-worker.ts`        |
-| Admission Worker | Checks and rewrites large programs, so that no program waits for it              | `kernel/worker/admission-worker.ts` |
-| Core             | The tables, the file store in memory, and the calls that work on both            | `kernel/core.ts`                    |
-| Volume           | The file format on disk: a log, a tree of files, and a map of the space in use   | `store/disk/`                       |
-| Display service  | Presents shared pixels and replays WebGPU commands                               | `browser/display/`, `browser/gpu/`  |
+| Part             | Work                                                                              | Entry in `packages/waffle/`         |
+| ---------------- | --------------------------------------------------------------------------------- | ----------------------------------- |
+| Page             | Makes the shared memory, starts the first Workers at once and others when wanted  | `kernel/page/`, `runtime.ts`        |
+| Program Workers  | Compile, start and run programs, and answer their system calls                    | `kernel/worker/worker.ts`           |
+| Lane Worker      | Answers the system calls of programs that run JavaScript in their Worker's realm  | `kernel/lane/worker.ts`             |
+| Disk Worker      | The only one that touches OPFS. Without storage, it keeps the files in its memory | `kernel/page/disk-worker.ts`        |
+| Admission Worker | Checks and rewrites large programs, so that no program waits for it               | `kernel/worker/admission/worker.ts` |
+| Core             | The tables, the file store in memory, and the calls that work on both             | `kernel/core.ts`                    |
+| Volume           | The file format on disk: a log, a tree of files, and a map of the space in use    | `store/disk/`                       |
+| Display service  | Presents shared pixels and replays WebGPU commands                                | `browser/display/`, `browser/gpu/`  |
 
 All other code reaches the core only through `kernel/core.ts` and `kernel/core-install.ts`.
 `kernel/abi/imports.ts` holds the imports a program can call. One that isn't built yet answers

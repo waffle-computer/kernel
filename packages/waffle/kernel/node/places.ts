@@ -4,7 +4,7 @@
 export const PROGRAM = new URL("../worker/worker.ts", import.meta.url)
 /** Keeps the files in its memory when there are more than the threads share. */
 export const DISK = new URL("../page/disk-worker.ts", import.meta.url)
-const ADMISSION = new URL("../worker/admission-worker.ts", import.meta.url)
+const ADMISSION = new URL("../worker/admission/worker.ts", import.meta.url)
 export const FORK_TOOL = new URL("../../interrupt/wafflify.wasm", import.meta.url)
 
 /** What the kernel's Workers start themselves. They name it as a page's server does. */
