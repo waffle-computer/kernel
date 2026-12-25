@@ -10,7 +10,7 @@ import {
 import { MountOver } from "../../store/disk/disk-loop.ts"
 import { holdVolume, isVolumeTaken } from "../../store/disk/disk-watch.ts"
 import { SiteSign } from "../../store/disk/site-sign.ts"
-import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
+import { answered, type GiveBack } from "../../store/disk/web-locks.ts"
 import { patiently } from "../../store/patience.ts"
 import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
 import { RuntimeStartupStage as Stage } from "../../vfs/shared/startup-stage.ts"
@@ -43,11 +43,17 @@ export interface VolumeLock {
   /** Something that the browser answers after it has given out what was free. */
   answered(): Promise<unknown>
 }
-/** The browser answers questions about locks in their order. So nobody else has the lock, or this comes first. */
-export const lockOf = (name: string): VolumeLock => ({
-  take: (signal) => holdVolume(name, signal),
-  isTaken: () => isVolumeTaken(name),
-  answered: () => isTaken(navigator.locks, `asked-${crypto.randomUUID()}`),
+/**
+ * The browser answers questions about locks in their order. So nobody else has the lock, or this comes first. It asks twice because
+ * whoever has got the lock asks once more, see `holdVolume`.
+ */
+export const lockOf = (
+  name: string,
+  locks: Pick<LockManager, "query" | "request"> = navigator.locks,
+): VolumeLock => ({
+  take: (signal) => holdVolume(name, signal, locks),
+  isTaken: () => isVolumeTaken(name, locks),
+  answered: () => answered(locks).then(() => answered(locks)),
 })
 
 /** Waits for the volume as long as `patience` says, or until nobody wants it any more. */
