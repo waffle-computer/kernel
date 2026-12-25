@@ -1099,8 +1099,10 @@ regular file and leaves a terminal, pipe, devfs device such as `/dev/zero` or `/
 stream alone, so a shell's `echo x > /dev/stderr` works and `O_WRONLY | O_TRUNC` opens
 `/dev/full`, whose write then fails with `ENOSPC` (51). As on Linux, `O_TRUNC` asks for write
 permission on the file (`EACCES`, 2, otherwise) and empties it even in a read-only open, in
-`path_open` and spawn open actions alike. `fd_pread` of a devfs device reads what `fd_read` reads:
-zeros from `/dev/zero` and `/dev/full`.
+`path_open` and spawn open actions alike. A file of more than 1 MiB is emptied in several steps, and
+others can use the files between two of them. The call stays with the file that its path led to
+first, also when that file is renamed, removed or replaced meanwhile. `fd_pread` of a devfs device
+reads what `fd_read` reads: zeros from `/dev/zero` and `/dev/full`.
 
 Devfs installs Linux's symbolic links for these names: `/dev/fd` to `/proc/self/fd`, and
 `/dev/stdin`, `/dev/stdout` and `/dev/stderr` to `/proc/self/fd/0`, `1` and `2`. `path_readlink`
@@ -2294,7 +2296,8 @@ blocking child-only `runtime_proc.poll` calls with `timeout = -1` and only
 set `SA_RESTART`, as on Linux, where only the first signal taken meets the interrupted call; non-restartable imports (`NOHAND`: `poll_oneoff`, `ppoll`, generic or
 timed `runtime_proc.poll`, `epoll_pwait`, `connect`, and timed sockets) return `EINTR` (or `0` for
 `runtime_proc.poll`) whenever any handler ran. When none ran, because another thread took the
-signal first or it is blocked, the wait resumes instead of returning `EINTR`. Raw Wasm guests that do not export
+signal first, it is blocked, or the dispatcher left it pending, as libc does while it holds a lock of
+its own, the wait resumes instead of returning `EINTR`. Raw Wasm guests that do not export
 `__waffle_signal_dispatch` receive immediate `EINTR` (or `0` for `runtime_proc.poll`) with the
 signal left pending for explicit `interrupted()` / `claim_signal()` polling.
 
@@ -2581,6 +2584,9 @@ therefore asks guests to stop through the process outcome, which they poll:
 - What to poll: `runtime_proc.signal(0, 4)` (or the link loader's injected fatal checkpoint,
   which reads the same state). Poll it periodically while running guest code with no host
   calls, such as from a JavaScript engine's interrupt handler.
+  Programs share Workers, so this call is also where such code lets the others run: when the
+  program's turn is over, the call returns after theirs. It can therefore suspend the program. In a
+  program that shares its Worker, no JavaScript may stand between this call and the program's entry.
 - What means stop: the call throws instead of returning `0` once the process outcome is
   `signaled`. It never consumes a handled signal, and it ignores the interrupt cell.
 - The interrupt cell is not a stop flag. It is one Int32 word in the process's shared control
