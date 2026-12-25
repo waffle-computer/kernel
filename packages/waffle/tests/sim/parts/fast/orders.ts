@@ -75,14 +75,18 @@ class TakenOver extends LockOrders<FastPlan> {
   }
 }
 
+const EACH_BY_ITSELF = Object.values(BY_ITSELF)
+
 export const fastSearches = {
-  "taken-over-in-a-fast-call": searchOf(fastCalls, [FROM_STOPPED, HEARD, BY_ITSELF], (runner) =>
-    new TakenOver(runner, fastCalls, plan, VICTIM).all(),
+  "taken-over-in-a-fast-call": searchOf(
+    fastCalls,
+    [FROM_STOPPED, HEARD, ...EACH_BY_ITSELF],
+    (runner) => new TakenOver(runner, fastCalls, plan, VICTIM).all(),
   ),
   "every-end-of-a-fast-call": everyEndOf(fastCalls, {
     plans: [{ ...plan, times: 1 }],
     mortal: VICTIM,
     first: VICTIM,
-    reaches: [UNDONE, BY_ITSELF],
+    reaches: [UNDONE, ...EACH_BY_ITSELF],
   }),
 }

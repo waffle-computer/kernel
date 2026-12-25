@@ -62,8 +62,8 @@ export const faults = [
     "page-gives-up-and-keeps-the-lock",
     FREE,
     LIVES,
-    "    await kernel.whenFree(dismiss, LAST_LOCK_MS)\n",
-    "    await kernel.whenFree(dismiss, LAST_LOCK_MS)\n    kernel.mutex.tryTake()\n",
+    "    if (isWhole) await this.closeVolume()\n",
+    "    if (isWhole) await this.closeVolume()\n    kernel.mutex.tryTake()\n",
   ),
   fault(
     "half-a-change-left",
@@ -116,6 +116,36 @@ export const faults = [
     LOCK,
     "  if (seen !== 0) Atomics.notify(w, Head.LOCK, 1)\n",
     "",
+  ),
+  // One that was told to stop looks at its mark wherever it gets the lock: in a promise, after a broken call, and when it still has it.
+  fault(
+    "told-to-stop-and-takes-the-lock-to-free-files",
+    ALONE,
+    LOCK,
+    "    if (this.words[Head.RETIRED + this.owner] !== this.alive) this.leave()\n    // After an earlier",
+    "    // After an earlier",
+  ),
+  fault(
+    "told-to-stop-and-tidies-up-under-the-lock",
+    ALONE,
+    KERNEL,
+    "    if (this.mutex.held() && this.mutex.take()) {\n",
+    "    if (this.mutex.held()) {\n",
+  ),
+  // Beside the exception for one that breaks down with a lock that it won after it was told to stop.
+  fault(
+    "told-to-stop-and-keeps-the-lock",
+    FREE,
+    LOCK,
+    "    this.releaseFor(this.owner)\n    this.onRetired()\n",
+    "    this.onRetired()\n",
+  ),
+  fault(
+    "told-to-stop-and-keeps-what-it-had-left",
+    ALONE,
+    LOCK,
+    "    if (this.words[Head.RETIRED + this.owner] !== this.alive) this.leave()\n    // It may have been cut short",
+    "    if (!isLeft && this.words[Head.RETIRED + this.owner] !== this.alive) this.leave()\n    // It may have been cut short",
   ),
   fault(
     "number-free-with-its-mark",
