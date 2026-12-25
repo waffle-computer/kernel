@@ -1,6 +1,6 @@
 /** When a page starts another Worker after one was lost or did not start, and what it tells of that. The clock is played. */
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { WorkerStarts } from "../../../kernel/page/worker-starts.ts"
+import { WorkerStarts } from "../../../kernel/worker-starts.ts"
 import { PlayedClock } from "./played.ts"
 
 const SHORT_MS = 250
