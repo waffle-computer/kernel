@@ -1,4 +1,7 @@
-/** Processes at one pipe, and the page, which ends the process of the one whose Worker has ended. Each has a Worker of its own, and calls the kernel's tables as the imports of a program do. */
+/**
+ * Processes at one pipe, and the page, which ends the process of the one whose Worker has ended. Each has a Worker of its own, and
+ * calls the kernel's tables as the imports of a program do.
+ */
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import {
   BLOCK_BYTES,
