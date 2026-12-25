@@ -36,6 +36,7 @@ export function programsOf(page: Page, open: OpenStreams, graphics: GraphicsProg
     const input = snapshotCommand(executable, { ...options, args, filesystem: "runtime-root" })
     refuse(input, ["audio", "media"])
     if (input.graphics) graphics.check(input.graphics)
+    page.use.start()
     return new Command(page, streamsFor(page, input.terminal, open), executable, input, graphics)
   }
   return { spawn, run: async (...given) => spawn(...given).result }

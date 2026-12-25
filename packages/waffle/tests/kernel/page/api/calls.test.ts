@@ -11,7 +11,6 @@ afterAll(() => runtime.dispose())
 
 const later: Record<string, () => unknown> = {
   audio: () => runtime.audio(),
-  boot: () => runtime.boot("/sbin/init"),
   media: () => runtime.media(),
   "network.lookup": async () => (await runtime.network()).lookup("localhost"),
   "network.getListenerSnapshot": async () => (await runtime.network()).getListenerSnapshot(),
