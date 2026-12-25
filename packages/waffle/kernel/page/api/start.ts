@@ -15,7 +15,7 @@ import { ownershipOf } from "./life/ownership.ts"
 import { sharesMemory, takePage } from "./life/page-owner.ts"
 import { type PageView, pageView } from "./life/parking.ts"
 import { live } from "./life/run.ts"
-import { foldersOf, MOUNT_OPTIONS, mountsOf } from "./mounts.ts"
+import { foldersOf, mountsOf } from "./mounts.ts"
 import { networkOf } from "./network.ts"
 import { startOnHost } from "./node.ts"
 import { refuse } from "./not-built.ts"
@@ -93,8 +93,6 @@ function runtimeOf(
 ): Runtime {
   refuse(options.workers ?? {}, WORKER_OPTIONS)
   refuse(options, CATALOG_OPTIONS)
-  refuse(options, MOUNT_OPTIONS)
-  refuse(options.filesystem ?? {}, MOUNT_OPTIONS)
   const around = { start, view, leavePage, onError: errorsOf(options) }
   const { page, api } = live(options, readLife(options), around)
   return joined(

@@ -101,7 +101,7 @@ export interface SystemOptions extends Sizes {
   readonly workers?: number
   readonly warm?: number
   readonly restMs?: number
-  /** Pages of files in memory, as in `/tmp`, that the disk Worker keeps when the cache has no room for them. */
+  /** Pages of files in memory, as in `/run`, that the disk Worker keeps when the cache has no room for them. */
   readonly memoryPlaces?: number
   readonly host?: Partial<HostOptions>
   /** Workers for programs in `host.lanes` that are started before one is wanted. */

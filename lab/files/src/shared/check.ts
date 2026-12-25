@@ -1,5 +1,5 @@
 import { FileType, ROOT_INO } from "../../../../packages/waffle/kernel/core-ts/files/src/store.ts"
-import { DentryField as D, DentryFlag, DIRECT_PAGES, END, fileAt, FIRST_VOLUME, isStaying, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, MountField, MountState, OVERFLOW_WORDS, OverflowField, PAGE, PAGE_WORDS, PageField as P, PageState } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
+import { DentryField as D, DentryFlag, DIRECT_PAGES, END, fileAt, FIRST_VOLUME, isStaying, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, MountField, MountState, NAME_LENGTH, OVERFLOW_WORDS, OverflowField, PAGE, PAGE_WORDS, PageField as P, PageState } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
 import type { SharedDisk } from "./disk.ts"
 import { mountRow, volumeIn, volumesOf } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/mounts.ts"
 import { slotOf } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/page-cache.ts"
@@ -191,6 +191,9 @@ function inspect(store: SharedStore): string[] {
     map(w[r + I.INDIRECT]!, (page) => own(page, ino))
     map(w[r + I.DOUBLE]!, (middle) => map(middle, (page) => own(page, ino)))
   }
+  const { inodes, slots: slotsUsed } = countOfMemory(store)
+  if (w[Head.MEMORY_INODES] !== inodes) say(`${w[Head.MEMORY_INODES]} inodes of files in memory counted, there are ${inodes}`)
+  if (w[Head.MEMORY_SLOTS] !== slotsUsed) say(`${w[Head.MEMORY_SLOTS]} slots of files in memory counted, there are ${slotsUsed}`)
   if (w[mountRow(FIRST_VOLUME) + MountField.MAPS] !== maps) say(`${w[mountRow(FIRST_VOLUME) + MountField.MAPS]} maps of files in memory counted, there are ${maps}`)
   used.set(FIRST_VOLUME, volumesOf(w).reduce((sum, volume) => sum + (used.get(volume) ?? 0), 0))
   for (const volume of volumesOf(w).concat(FIRST_VOLUME)) {
@@ -214,6 +217,33 @@ function inspect(store: SharedStore): string[] {
   if (w[Head.PAGES_LEFT] !== left) say(`${w[Head.PAGES_LEFT]} pages left, want ${left}`)
   if (w[Head.DIRTY_PAGE_COUNT] !== dirtyPages.size) say(`${w[Head.DIRTY_PAGE_COUNT]} dirty pages, list has ${dirtyPages.size}`)
   return bad
+}
+
+/** The inodes of all volumes in memory, and the slots that their names, links and sources take. */
+function countOfMemory({ w, at }: SharedStore): { inodes: number; slots: number } {
+  const isInMemory = (ino: number): boolean => volumeIn(w, at, ino) !== FIRST_VOLUME
+  const chainFrom = (first: number): number => {
+    let count = 0
+    for (let slot = first; slot !== 0; slot = w[at.dentry + slot * D.WORDS + OverflowField.NEXT]!) count++
+    return count
+  }
+  let inodes = 0
+  let slots = 0
+  for (let ino = 1; ino < w[Head.INODE_HIGH]!; ino++) {
+    const r = at.inode + ino * I.WORDS
+    const type = w[r + I.MODE]! >>> 16
+    if (type === 0 || !isInMemory(ino)) continue
+    inodes++
+    if (type === FileType.LINK) slots += chainFrom(w[r + I.DIRECT]!)
+    if (type === FileType.FILE) slots += chainFrom(w[r + I.AUX]!)
+    if (type !== FileType.DIR) continue
+    for (let d = w[r + I.FIRST]!; d !== 0; d = w[at.dentry + d * D.WORDS + D.NEXT]!) {
+      const e = at.dentry + d * D.WORDS
+      const isLong = (w[e + D.LENGTH]! & NAME_LENGTH) > INLINE_NAME_WORDS * 4
+      slots += 1 + (isLong ? chainFrom(w[e + D.NAME]!) : 0)
+    }
+  }
+  return { inodes, slots }
 }
 
 /**
