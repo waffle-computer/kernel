@@ -11,6 +11,7 @@ import {
   type Task,
   Time,
 } from "../core.ts"
+import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import { nsAt } from "../../store/time.ts"
 import type { Held, MemoryBudget } from "./memory-budget.ts"
 
@@ -128,7 +129,7 @@ function roomFor(length: number): Uint8Array<ArrayBuffer> | undefined {
   try {
     return new Uint8Array(length)
   } catch (error) {
-    if (error instanceof RangeError) return undefined
+    if (isFailedAllocation(error)) return undefined
     throw error
   }
 }

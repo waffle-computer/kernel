@@ -46,6 +46,7 @@ import {
   Task,
   type ThreadEntry,
 } from "../core.ts"
+import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import { grow, type KnownMemory, MOST_PAGES, SharedImages } from "./shared-images.ts"
 import { compileNow, forkInside, isMadeFor } from "./compile.ts"
 import { type Callers, callersNow, copiesIn, ForkMap } from "./fork-stack.ts"
@@ -481,13 +482,13 @@ export abstract class Host implements Lifecycle {
    * The same, and stop this Worker for a moment until the others have done so too. Answers whether there may be room now. An
    * engine can still collect garbage, but the budget has nothing more unless somebody has given something up.
    */
-  private makeRoom(error: RangeError): boolean {
+  private makeRoom(isOverBudget: boolean): boolean {
     const { kernel } = this
     const held = kernel.memoryHeld()
     this.giveUpKept()
     kernel.starve()
     kernel.nap(ROOM_WAIT_MS)
-    return !(error instanceof NoRoom) || kernel.memoryHeld() < held
+    return !isOverBudget || kernel.memoryHeld() < held
   }
   /** The errno for the last program that got none, or `BLOCK` when it has to wait for room. */
   private whyNoInstance = ENOMEM
@@ -502,13 +503,15 @@ export abstract class Host implements Lifecycle {
         if (program.shared) return this.sharedInstance(program, p, pages)
         return this.ownInstance(program, pages)
       } catch (error) {
-        if (mayWait && error instanceof NoRoom) {
+        const isOverBudget = error instanceof NoRoom
+        if (mayWait && isOverBudget) {
           // This run is still to come.
           program.runs--
           this.whyNoInstance = BLOCK
           return undefined
         }
-        if (error instanceof RangeError && tries < ROOM_TRIES && this.makeRoom(error)) continue
+        const isMemory = isOverBudget || isFailedAllocation(error)
+        if (isMemory && tries < ROOM_TRIES && this.makeRoom(isOverBudget)) continue
         this.options.diagnostic?.(`no instance of ${program.name}: ${String(error)}\n`)
         this.whyNoInstance = reasonOf(error)
         return undefined
@@ -544,11 +547,13 @@ export abstract class Host implements Lifecycle {
     const kept = this.shared.take(program, memory.number)
     if (kept) return kept
     this.shared.counts.made++
-    return instantiate(
-      program,
-      makePlace(program, this.calls, this.placement, this.core, memory.memory),
-      this.entrance,
-      memory,
+    return memory.makeOn(() =>
+      instantiate(
+        program,
+        makePlace(program, this.calls, this.placement, this.core, memory.memory),
+        this.entrance,
+        memory,
+      ),
     )
   }
   /** An instance for the program that `p` has become. Undefined when there is none, or not yet. */
