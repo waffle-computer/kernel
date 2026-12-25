@@ -73,9 +73,10 @@ pub fn with<T, E: Ending>(
     }
     result
 }
-/// Takes the lock from the Worker `gone`, puts right what it left half done, and gives the lock back. Answers what `settle` did. Nothing when that Worker doesn't have the lock, or no longer: one that was told to stop may have
-/// won it once more, and whoever waits may take it from there at any moment. What the list says is theirs then. So the swap comes
-/// first, and only who wins it gets to the list. There is no other way to `settle`.
+/// Takes the lock from the Worker `gone`, puts right what it left half done, and gives the lock back. Answers what `settle` did.
+/// Nothing when that Worker doesn't have the lock, or no longer: one that was told to stop may have won it once more, and whoever
+/// waits may take it from there at any moment. What the list says is theirs then. So the swap comes first, and only who wins it
+/// gets to the list.
 ///
 /// # Safety
 ///
@@ -93,6 +94,23 @@ pub unsafe fn take_over(_: &mut Outside, worker: WorkerId, gone: WorkerId) -> Op
     let settled = settle();
     held.finish();
     Some(settled)
+}
+
+/// After a call of this Worker that was cut off, as by a full stack: takes its change back, or finishes it when it was done but for
+/// its readers, gives the lock back, and wakes whoever the change was going to wake. Without this nobody else gets the lock until
+/// this Worker makes its next change, and it may have nothing to do for long. A call that left nothing needs nothing, so this may
+/// follow any error.
+#[inline(always)]
+pub fn abandon(_: &mut Outside, worker: WorkerId) {
+    let mine = owner_word(worker, life(worker));
+    // Nobody works under it any more: that call is over, and `Outside` says that no other has begun.
+    if is_owned_as(mine) && may_keep(worker, mine) {
+        // It may have been a call in TypeScript, which says that it is at work.
+        head().at_work().put(0);
+        settle();
+        unlock();
+    }
+    wake_marked(worker);
 }
 
 /// The lock is this Worker's. It has to be given back with one of the functions that take it. Dropping it any other way calls an
@@ -144,9 +162,7 @@ impl Held {
     pub(crate) fn release(self) {
         let worker = ManuallyDrop::new(self).worker;
         unlock();
-        if worker.area().has_wakes().get() {
-            wake_all(worker);
-        }
+        wake_marked(worker);
     }
 }
 // SAFETY: it takes nothing and gives nothing. No page offers it, so a module that has it is not even made.
@@ -248,9 +264,16 @@ pub fn bit_of(slot: Slot) -> u32 {
 
 // Waking
 
-/// The lock is free. Each mark goes after its wake, and the one that says that there are any goes last. JavaScript hears of
-/// some, and a full stack may cut that short: then the marks are still there, and the next call that gives the lock back makes up
-/// for it. To wake somebody twice does no harm. If this Worker ends before it is through, whoever buries it wakes everybody.
+/// The lock is free, and whoever a change was going to wake is woken.
+#[inline(always)]
+fn wake_marked(worker: WorkerId) {
+    if worker.area().has_wakes().get() {
+        wake_all(worker);
+    }
+}
+/// Each mark goes after its wake, and the one that says that there are any goes last. JavaScript hears of some, and a full stack
+/// may cut that short: then the marks are still there, and `abandon` makes up for it, or the next call that gives the lock back.
+/// To wake somebody twice does no harm. If this Worker ends before it is through, whoever buries it wakes everybody.
 #[inline(never)]
 fn wake_all(worker: WorkerId) {
     let area = worker.area();
@@ -316,7 +339,12 @@ fn take(worker: WorkerId) -> bool {
     if !head().lock().exchange(0, mine) && !spin(worker, mine) {
         return false;
     }
-    // Not before it has the lock: whoever tells it to stop has the lock at that moment.
+    may_keep(worker, mine)
+}
+/// Whether this Worker goes on with the lock that it has just found to be its own. One that was told to stop gives it back. Not
+/// before it has the lock: whoever tells it to stop has the lock at that moment.
+#[inline(always)]
+fn may_keep(worker: WorkerId, mine: i32) -> bool {
     if life(worker) & store::IS_RETIRED != 0 {
         release_for(mine);
         return false;
@@ -326,7 +354,7 @@ fn take(worker: WorkerId) -> bool {
 #[inline(never)]
 fn spin(worker: WorkerId, mine: i32) -> bool {
     let lock = head().lock();
-    if lock.load() & store::LOCK_OWNER == mine {
+    if is_owned_as(mine) {
         return false;
     }
     if (0..SPINS).any(|_| lock.load() == 0 && lock.exchange(0, mine)) {
@@ -378,6 +406,11 @@ fn unlock() {
     if global::notes().load() {
         host::notes();
     }
+}
+/// Whether the lock belongs to the Worker with this word.
+#[inline(always)]
+fn is_owned_as(mine: i32) -> bool {
+    head().lock().load() & store::LOCK_OWNER == mine
 }
 /// Whether anybody has the lock.
 #[inline(always)]
