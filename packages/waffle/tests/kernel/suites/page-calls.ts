@@ -93,7 +93,7 @@ const suite: Suite = {
   about: "The page's own calls: commands, files, terminals and the like",
   engines: PAGES,
   kernels: ONLY_NEW,
-  parts: shares(2),
+  parts: shares(3),
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Calls,
