@@ -92,7 +92,13 @@ import { CheckedCore } from "./checked.ts"
 import { eventsOf } from "./eventful.ts"
 import { type Asked, inTime, putQuestions } from "./polling.ts"
 import { watchStep } from "./watch-step.ts"
-import { Network, NETWORK_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import {
+  MAX_WATCHES,
+  Network,
+  NETWORK_BASE,
+  Watch,
+  WATCH_BASE,
+} from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { argumentsFor, Forgotten, forgetLingers, remind } from "./left-out.ts"
 import { NEVER_WAIT, SOCKET_IMPORTS, socketStep } from "./socket-steps.ts"
 import "./sockets.ts"
@@ -972,8 +978,32 @@ export type Given = (
   args: readonly number[],
   put?: (view: DataView) => void,
 ) => Step
+/** Who calls, and what the call may be about. */
+interface About {
+  readonly side: Side
+  readonly slot: number
+  readonly fd: number
+  readonly pid: number
+}
+/**
+ * An `epoll` begins, changes or ends a watch. One around another `epoll` always wants to hear of all that can be read: whoever wants
+ * only changes hears more of them in Rust.
+ */
+function watchingStep(dice: Dice, { side, slot, fd }: About, epoll: number, given: Given): Step {
+  const how = dice.of([Ctl.ADD, Ctl.ADD, Ctl.MOD, Ctl.DEL])
+  const events = dice.of([Ready.In, Ready.Out, Ready.In | Ready.Out]) | dice.of(WATCH_BITS)
+  const isInner = side.isOf(slot, fd, Kind.EPOLL)
+  const wanted = isInner ? Ready.In | (events & EpollBit.ONESHOT) : events
+  const isKept = how === Ctl.MOD && new Repairs(side).hasNews(slot, epoll, fd)
+  const does = isKept ? Ctl.DEL : how
+  return given("watch", `${epoll} ${does} ${fd} ${wanted}`, [epoll, does, fd, EVENT], (view) => {
+    view.setInt32(EVENT, wanted, true)
+    view.setBigUint64(EVENT + 8, BigInt(fd), true)
+  })
+}
 /** `eventfd`, `timerfd`, `signalfd`, `pidfd_open`, `epoll` and `inotify`. */
-function eventStep(dice: Dice, fd: number, pid: number, given: Given): Step {
+function eventStep(dice: Dice, about: About, given: Given): Step {
+  const { fd, pid } = about
   const MOST_EVENTS = 8
   const flags = dice.of([0, 0, Flag.CLOEXEC, Flag.NONBLOCK])
   const epoll = dice.below(9)
@@ -1011,14 +1041,8 @@ function eventStep(dice: Dice, fd: number, pid: number, given: Given): Step {
       return given("epoll", "", [flags & Flag.CLOEXEC])
     case 6:
     case 7:
-    case 8: {
-      const how = dice.of([Ctl.ADD, Ctl.ADD, Ctl.MOD, Ctl.DEL])
-      const events = dice.of([Ready.In, Ready.Out, Ready.In | Ready.Out]) | dice.of(WATCH_BITS)
-      return given("watch", `${epoll} ${how} ${fd} ${events}`, [epoll, how, fd, EVENT], (view) => {
-        view.setInt32(EVENT, events, true)
-        view.setBigUint64(EVENT + 8, BigInt(fd), true)
-      })
-    }
+    case 8:
+      return watchingStep(dice, about, epoll, given)
     case 9:
     case 10:
     case 11:
@@ -1097,6 +1121,20 @@ export class Repairs {
   /** Whether a second thread could take what the first one has sent itself. */
   isAtThread(slot: number): boolean {
     return this.isAlone(slot) && this.waits(slot, -1)
+  }
+  /** Whether this watch of an `epoll` has something to tell. A change makes it a new one in TypeScript, and in Rust it keeps its place. */
+  hasNews(slot: number, epoll: number, fd: number): boolean {
+    const { kernel } = this
+    const [own, file] = [kernel.file(slot, epoll), kernel.file(slot, fd)]
+    if (own < 0 || file < 0) return false
+    const wanted = [kernel.fileWord(own, F.Target) + 1, file, fd]
+    return Array.from({ length: MAX_WATCHES }, (_, watch) => WATCH_BASE + watch * Watch.WORDS).some(
+      (row) =>
+        kernel.words[row + Watch.IsReady] !== 0 &&
+        [Watch.Epoll, Watch.File, Watch.Fd].every(
+          (field, i) => kernel.words[row + field] === wanted[i],
+        ),
+    )
   }
   private isAlone(slot: number): boolean {
     return this.home(slot, P.Threads) === 0
@@ -1339,7 +1377,11 @@ export function stepOf(dice: Dice, side: Side, slot: number, index: number): Ste
       }
     }
     default:
-      return eventStep(dice, fd, pidOf(dice.of(Array.from(side.runners.values()))), given)
+      return eventStep(
+        dice,
+        { side, slot, fd, pid: pidOf(dice.of(Array.from(side.runners.values()))) },
+        given,
+      )
   }
 }
 
