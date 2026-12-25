@@ -11,7 +11,7 @@ import { defaultSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { Errno, type VfsErrnoError } from "../../../vfs/errno.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
-import { Head, HOME, Kernel, PAGE, SharedStore } from "../core.ts"
+import { Head, HOME, Kernel, LOCK_OWNER, PAGE, SharedStore } from "../core.ts"
 import { PlayedLocks, PlayedWorker } from "./played.ts"
 
 /** The first Worker has so long, and the one after it twice. */
@@ -289,6 +289,24 @@ test.each([
     await system.diskLost
   },
 )
+test("a Worker that is being ended has the lock when its system ends: the page gets it once that Worker is gone", async () => {
+  const booting = boot()
+  const worker = await started(workers, 1)
+  const { setup } = worker.told[0] as { setup: WorkerSetup }
+  const gone = Promise.withResolvers<void>()
+  void locks.request(setup.lockName, {}, () => gone.promise)
+  worker.says(READY)
+  const system = await booting
+  const { w } = system.files
+  Atomics.store(w, Head.LOCK, HOME + 1)
+  const ending = system.kill(HOME)
+  const stopping = system.stop()
+  while (!worker.isEnded) await Bun.sleep(1)
+  expect(Atomics.load(w, Head.LOCK) & LOCK_OWNER).toBe(HOME + 1)
+  gone.resolve()
+  await Promise.all([ending, stopping])
+  expect(system.isCutShort).toBe(false)
+})
 const SAID = "it could not go on"
 test.each([
   ["has ended", { ready: 0, lostSince: undefined }, "The files in memory are lost"],
