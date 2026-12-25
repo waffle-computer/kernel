@@ -2,7 +2,7 @@
 import { expect } from "bun:test"
 import { STDERR } from "../../../kernel/abi/last-words.ts"
 import { DASH, ENV, run, sh } from "../../../kernel/worker/driver.ts"
-import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { Op } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
 import { testReleased } from "../program-tests.ts"
