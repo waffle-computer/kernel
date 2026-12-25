@@ -105,6 +105,8 @@ class Runner {
   readonly handling: ((flags: number) => void)[] = []
   task: Task | undefined
   seat: Seat<Task> | undefined
+  /** Its program counts as running, so a stop is only reported once this Worker takes that back. */
+  runs = false
   /** The wake word of its process, as the program last heard of it. */
   heard = 0
   /** When a file that its program has only looked at gets ready by itself, such as a timer. */
@@ -156,6 +158,8 @@ export class LaneHost extends Host {
    * because it may have been given a program before it was there to see that word change.
    */
   private isOwnWake = true
+  /** Those that waited here and were woken from here. They go on after the call that woke them, not in the middle of it. */
+  private readonly wokenHere: number[] = []
   private readonly spins: number
   /**
    * The answer of the call that was just made, when it has to wait. Between the lane and a call there may be a function in
@@ -208,8 +212,9 @@ export class LaneHost extends Host {
         throw new Error("the Worker of a program does this")
       },
     }
-    kernel.onWake = () => {
-      this.isOwnWake = true
+    kernel.onWake = (slot) => {
+      if (this.waiting.has(slot)) this.wokenHere.push(slot)
+      else this.isOwnWake = true
     }
   }
   /**
@@ -275,6 +280,8 @@ export class LaneHost extends Host {
       found = true
       this.answer(runner)
     }
+    for (const slot of this.wokenHere) this.woken(slot)
+    this.wokenHere.length = 0
     if (this.isOwnWake || this.kernel.workerWake !== this.seenWake) {
       this.isOwnWake = false
       this.seenWake = this.kernel.workerWake
@@ -290,7 +297,7 @@ export class LaneHost extends Host {
       await undefined
     }
     // A child that has just ended, for example, woke its parent. That rings no bell, so nothing would end a sleep now.
-    return this.place() || found || this.isOwnWake
+    return this.place() || found || this.isOwnWake || this.wokenHere.length > 0
   }
   private isRung(rings: number): boolean {
     for (let i = 0; i < this.spins; i++) {
@@ -327,6 +334,7 @@ export class LaneHost extends Host {
   }
   private turn(): Promise<void> {
     const { askTurn } = this.options
+    this.standAllStill()
     return new Promise((resolve) => {
       this.turned = () => {
         this.turnAt = performance.now()
@@ -335,6 +343,14 @@ export class LaneHost extends Host {
       if (askTurn) askTurn(this.turned)
       else this.turns.ask()
     })
+  }
+  /** Nobody wakes a program that runs to stop it. So those that make no call now say here that they stand still. */
+  private standAllStill(): void {
+    for (const runner of this.runners) {
+      if (!runner.runs || runner.busy) continue
+      runner.runs = false
+      this.standStill(runner.task!)
+    }
   }
   /** Something woke processes of this Worker, or gave it one. */
   private look(): boolean {
@@ -379,13 +395,17 @@ export class LaneHost extends Host {
     runner.busy = true
     if (!runner.began) hasBegun(this.kernel, p.slot)
     runner.began = true
-    if (this.mayRun(p)) return this.perform(runner)
+    if (this.mayGoOn(runner, p)) return this.perform(runner)
     this.holdBack(runner, p).catch((error: unknown) => this.leave(runner, error))
   }
   /**
-   * Others see nothing of a program here but its calls, so it counts as running only while one is being answered. A stop
-   * holds it at its next call. Its parent hears of the stop at once, although the program's own code may go on computing.
+   * A stop holds a program here at its next call, for others see nothing of it but its calls. To count as running only while
+   * one is answered would cost as much as the shortest calls do. So it does until it waits, or until the next turn.
    */
+  private mayGoOn(runner: Runner, p: Task): boolean {
+    if (!runner.runs || this.kernel.isStopped(p.slot)) runner.runs = this.mayRun(p)
+    return runner.runs
+  }
   private async holdBack(runner: Runner, p: Task): Promise<void> {
     await this.wait(p)
     if (this.calls.gone(p)) return this.leave(runner, LEAVE)
@@ -460,7 +480,6 @@ export class LaneHost extends Host {
     runner.moving = false
     Atomics.store(words, L.Turn, Turn.Program)
     if (Atomics.load(words, L.Asleep) !== Flag.Down) Atomics.notify(words, L.Turn)
-    if (runner.task) this.standStill(runner.task)
   }
   private handled(runner: Runner, flags: number): void {
     const done = runner.handling.pop()
@@ -498,9 +517,9 @@ export class LaneHost extends Host {
     p.seen = this.kernel.parkedAt
     const runner = this.runnerOf(p)
     return new Promise((resolve) => {
-      if (runner) runner.moving = false
+      if (runner) runner.moving = runner.runs = false
       const go = (): void => {
-        if (runner) runner.moving = true
+        if (runner) runner.moving = runner.runs = true
         p.deadline = Infinity
         resolve()
       }
