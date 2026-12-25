@@ -404,7 +404,7 @@ const loadedCases: readonly PageCase[] = [
       const { filesystem } = runtime
       const right = await digestOf(new Uint8Array(await (await fetch(TOOL_URL)).arrayBuffer()))
       const isRead = async (bytes: Uint8Array | undefined): Promise<boolean> =>
-        bytes !== undefined && (await digestOf(bytes)) === right
+        bytes !== undefined && (await digestOf(bytes.slice())) === right
       const other = await isRead(await filesystem.readFile("/opt/tools/other"))
       const own = await isRead(await filesystem.readFile("/usr/bin/tool"))
       const reader = await (await filesystem.root("/opt/tools")).openRevision("other")
