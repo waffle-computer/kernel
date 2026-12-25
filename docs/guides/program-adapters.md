@@ -58,9 +58,7 @@ It belongs to this one file, also when yours has another name or place (`files` 
   their addresses there. The program's scripts can then ask at these addresses too.
 - **Leave the rest as it is.** It lets the adapter and its scripts run code from text, WebAssembly, and
   modules from `blob:` addresses. None of these sends a request.
-- **Give neither the adapter nor the runner a `blob:` address.** A runner from such an address has no header
-  of its own. And a script can take the address back with `URL.revokeObjectURL()`, after which no program
-  with this adapter starts.
+- **Don't give the runner a `blob:` address.** A Worker from such an address has no header of its own.
 
 [What the program's scripts can reach](#what-the-programs-scripts-can-reach) says what the runtime closes by
 itself.

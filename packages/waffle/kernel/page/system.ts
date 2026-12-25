@@ -779,6 +779,18 @@ export class System {
   }
   private async startLanes(): Promise<Lanes> {
     if (this.starts.isOver) throw new NeedsReload()
+    this.lanes ??= await this.loadLanes()
+    try {
+      await this.startNeeded(LANES)
+    } catch (error) {
+      if (!this.isEnding) this.tellFailedStart(error)
+      throw error
+    }
+    if (this.isEnding) throw new Error(GIVEN_UP)
+    return this.lanes
+  }
+  /** No Worker has failed when a file is missing, so the others start without a pause. */
+  private async loadLanes(): Promise<Lanes> {
     const { kernel, bell, options, startLimit, locks, pageLock } = this
     const { core, counted, runners: spare, laneSpins: spins, onError = console.error } = options
     const { adapted } = new SystemImage(this.image)
@@ -800,14 +812,11 @@ export class System {
             startLimit,
           }),
       ])
-      this.lanes ??= new Lanes({ ...own, kernel, bell, adapted, module, spare, spins, onError })
-      await this.startNeeded(LANES)
+      return new Lanes({ ...own, kernel, bell, adapted, module, spare, spins, onError })
     } catch (error) {
-      if (!this.isEnding) this.tellFailedStart(error)
+      if (!this.isEnding) this.tellFailure(error)
       throw error
     }
-    if (this.isEnding) throw new Error(GIVEN_UP)
-    return this.lanes
   }
   /** False when it could not be started. Whoever needs it still does after the pause. */
   private async startOrPause(number: number): Promise<boolean> {
