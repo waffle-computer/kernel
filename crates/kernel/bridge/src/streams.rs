@@ -147,7 +147,8 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
             reply
         },
     );
-    if !moved.has_begun() {
+    // A socket for datagrams says at the first try that it is one.
+    if !moved.has_begun() && !tries.has_begun() {
         tries.let_go();
         moved = messages::moved(messages::read_one(fd, pieces, count));
     }
@@ -320,7 +321,8 @@ pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
         }
     }
     let mut moved = write_at_position(&mut tries, fd, list, total);
-    if !moved.has_begun() {
+    // A socket for datagrams says at the first try that it is one.
+    if !moved.has_begun() && !tries.has_begun() {
         tries.let_go();
         moved = messages::moved(messages::write_one(fd, pieces, count));
     }
