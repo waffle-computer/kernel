@@ -31,7 +31,10 @@ interface System {
   readonly store: SharedStore
   readonly disk: SharedDisk
 }
-function open(file: MemoryFile, emptied: typeof EMPTIED | undefined = EMPTIED): System {
+const open = (file: MemoryFile): System => mount(file, EMPTIED)
+/** As a volume that has no folder to empty. */
+const openAsIs = (file: MemoryFile): System => mount(file, undefined)
+function mount(file: MemoryFile, emptied: typeof EMPTIED | undefined): System {
   const memory = new SharedArrayBuffer(AT.bytes)
   const disk = openVolume(memory, AT, DISK, file, 0, emptied)
   const store = new SharedStore(memory, AT, PROGRAMS)
@@ -100,7 +103,7 @@ function fill(store: SharedStore, files = FILES): void {
 /** A volume whose `/tmp` has something. */
 function used(more: (store: SharedStore) => void = () => {}, files = FILES): MemoryFile {
   const file = new MemoryFile()
-  const system = open(file, undefined)
+  const system = openAsIs(file)
   fill(system.store, files)
   more(system.store)
   rest(system)
@@ -114,7 +117,7 @@ function isRight(system: System): void {
 
 test("a start finds an empty folder, and everything else as it was", () => {
   const file = used()
-  const before = changedAt(open(file, undefined).store, "/")
+  const before = changedAt(openAsIs(file).store, "/")
   const system = open(file)
   const { store, disk } = system
   expect(changedAt(store, "/")).toBeGreaterThan(before)
@@ -144,7 +147,7 @@ test("all blocks of the old contents are free again", () => {
   // Every file had one page of its own.
   expect(before - blocksOf(system)).toBeGreaterThanOrEqual(FILES)
   const never = new MemoryFile()
-  const other = open(never, undefined)
+  const other = openAsIs(never)
   expect(other.store.mkdir(ROOT_INO, "/home", 0o755)).toBe(0)
   put(other.store, "/home/mine", 3)
   rest(other)
@@ -196,7 +199,7 @@ const OTHERS: Readonly<Record<string, (store: SharedStore) => void>> = {
 }
 test.each(Object.entries(OTHERS))("%s at the place becomes an empty folder", (_, make) => {
   const file = new MemoryFile()
-  const before = open(file, undefined)
+  const before = openAsIs(file)
   make(before.store)
   rest(before)
   const others = namesIn(before.store, "/").filter((name) => name !== "tmp")
@@ -212,7 +215,7 @@ test.each(Object.entries(OTHERS))("%s at the place becomes an empty folder", (_,
 
 test("without such a name nothing changes", () => {
   const file = new MemoryFile()
-  const before = open(file, undefined)
+  const before = openAsIs(file)
   put(before.store, "/mine")
   rest(before)
   const system = open(new MemoryFile(file))
@@ -332,7 +335,7 @@ test("a start with an unfinished folder can be rescued too", () => {
 const MANY = 1500
 function many(): MemoryFile {
   const file = new MemoryFile()
-  const { store, disk } = open(file, undefined)
+  const { store, disk } = openAsIs(file)
   disk.checkpointAt = 1
   expect(store.mkdir(ROOT_INO, "/tmp", 0o755)).toBe(0)
   put(store, "/mine")
@@ -373,7 +376,7 @@ function writeLarge(store: SharedStore, path: string, pages: number): number {
 }
 test("on a full device the old files make room for whoever waits", () => {
   const file = new MemoryFile()
-  const before = open(file, undefined)
+  const before = openAsIs(file)
   expect(before.store.mkdir(ROOT_INO, "/tmp", 0o755)).toBe(0)
   expect(writeLarge(before.store, "/tmp/large", OLD_PAGES)).toBe(0)
   rest(before)
@@ -382,7 +385,7 @@ test("on a full device the old files make room for whoever waits", () => {
   const pages = before.disk.space.free + OLD_PAGES / 2
   const full = new MemoryFile(file)
   full.limit = file.limit
-  expect(writeLarge(open(full, undefined).store, "/large", pages)).toBe(-StoreErrno.NOSPC)
+  expect(writeLarge(openAsIs(full).store, "/large", pages)).toBe(-StoreErrno.NOSPC)
 
   // Nobody has made a step yet.
   const system = open(file)
@@ -411,7 +414,7 @@ function outcomeOf(file: MemoryFile): "closed" | "right" | "readOnly" {
     system = open(file)
   } catch {
     // Without anything to give away it does not open either.
-    expect(() => namesIn(open(file, undefined).store, "/")).toThrow()
+    expect(() => namesIn(openAsIs(file).store, "/")).toThrow()
     return "closed"
   }
   const { store, disk } = system
