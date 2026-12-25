@@ -84,6 +84,18 @@ directory, with `readOnly: true`. They can also run what is in it, unless you se
 Without `readOnly`, `mounts.mount()` fails with `ENOTSUP`, and so do calls of `runtime.filesystem`
 for a path in the directory. To use the same files in your own code, read them with `node:fs`.
 
+A path never leads a program out of the directory. A link in it names a path of the programs'
+system, not of the computer. Know this before you choose one:
+
+- A file that is also linked from the directory can be read, wherever its other names are.
+- When another process moves a directory away while a program has it open, the program can still
+  read it, and what is put into it later.
+- Programs see the inode and device numbers of the computer, and how large and how full its disk is.
+- Without `crossMounts`, other file systems that are mounted in the directory look empty. `stat`
+  and `statvfs` still tell the mode, dates and size of their top directory, and how full they are.
+  A single file that something is mounted on can't be opened (`EACCES`).
+- Directories in which upper and lower case are the same have not been tested.
+
 Choose a directory whose contents the guest may read. The next example exposes
 the current working directory at `/work`. Put it inside a `try` that disposes the runtime.
 
