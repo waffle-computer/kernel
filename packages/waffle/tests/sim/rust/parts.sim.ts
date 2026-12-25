@@ -28,6 +28,7 @@ const ONLY_IN_ORDERS = {
   "notes-of-the-page-forgotten-when-a-worker-ends": "a-writer-that-sees-to-the-page-in-rust",
   "newer-size-forgotten": "a-writer-that-sees-to-the-page-in-rust",
   "no-second-look-at-the-room": "every-stop-of-a-writer-without-room-in-rust",
+  "output-of-an-ended-writer-never-told": "every-end-of-a-writer-in-rust",
 } as const
 /** Those that take a few seconds. */
 const SHORT_LISTS = [
@@ -45,6 +46,7 @@ const SHORT_LISTS = [
   "every-end-of-one-epoll-change-in-rust",
   "a-writer-that-sees-to-the-page-in-rust",
   "every-stop-of-a-writer-without-room-in-rust",
+  "every-stop-of-the-page-in-its-first-look-in-rust",
   "keys-after-the-output-is-stopped-in-rust",
   "keys-while-the-settings-change-in-rust",
   "keys-while-the-input-is-thrown-away-in-rust",
