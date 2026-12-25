@@ -1,7 +1,6 @@
 /** Everything behind `filesystem.root()`. The page loads it with the first folder that it opens. */
 import { FileType, NONE, type StoreStat } from "../../../core.ts"
-import { must } from "../../own/files/steps.ts"
-import { contentPending, isPending } from "../../own/late/elsewhere.ts"
+import { bringLate, contentPending, isPending } from "../../own/late/elsewhere.ts"
 import { Folder } from "../../own/rooted/folder.ts"
 import { FileLocks } from "../../own/rooted/locks.ts"
 import { Replacing } from "../../own/rooted/replacing.ts"
@@ -34,19 +33,18 @@ export function startRooted(
     if (index === NONE) throw contentPending(files.isDurable)
     return image.bytesOf(index)
   }
-  const isLate = (stat: StoreStat): boolean => isPending({ image, supplies }, stat)
-  const bringLate = async (stat: StoreStat): Promise<boolean> => {
-    const { aux, row, source, type } = stat
+  const bringContents = async (stat: StoreStat, name: string): Promise<boolean> => {
+    const { aux, source, type } = stat
     if (type !== FileType.FILE || aux === 0 || image.find(source) !== NONE) return false
-    if (isLate(stat)) throw contentPending(files.isDurable)
-    must(await bring(row, source, NEVER), "")
+    await bringLate({ bring, files, supplies }, stat, name, NEVER)
     return true
   }
   const { steps, saving } = session
   const replacing = new Replacing(session)
   const folders = new WeakMap<RootedFilesystem, Folder>()
   const stages = new WeakMap<FileStage, Stage>()
-  const parts = { session, locks, steps, saving, imageBytes, bringLate, replacing }
+  const parts = { session, locks, steps, saving, imageBytes, bringContents, replacing }
+  const isLate = (stat: StoreStat): boolean => isPending({ image, supplies }, stat)
   const shared: Shared = { ...parts, bring, folders, isPending: isLate, stages, tellWatchers }
   return {
     root: (path, options = {}) =>

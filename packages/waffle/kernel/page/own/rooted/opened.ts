@@ -89,7 +89,7 @@ export interface OpenedParts {
    * Puts the contents of a file into the store. False when they are there or in the image. After true the file has them or awaits
    * others, as that of a program does once it is loaded. Throws when the page can't get them.
    */
-  readonly bringLate: (stat: StoreStat) => Promise<boolean>
+  readonly bringContents: (stat: StoreStat, name: string) => Promise<boolean>
 }
 /** What all duplicates share. The last one that is closed closes it. */
 export class OpenedFile {
@@ -144,7 +144,7 @@ export class OpenedFile {
   mustHaveContents(): Promise<void> {
     const look = (): Promise<StoreStat> => this.steps.statOpen(this.handle, this.path)
     return this.during(async () => {
-      while (await this.parts.bringLate(await look()));
+      while (await this.parts.bringContents(await look(), this.path));
     })
   }
   stat(): Promise<StoreStat> {

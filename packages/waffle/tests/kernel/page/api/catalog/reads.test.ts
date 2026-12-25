@@ -1,7 +1,19 @@
 /** The page reads the files of installed programs, also those that nobody has run yet. */
 import { afterEach, expect, test } from "bun:test"
+import { FileSizeLimitError } from "../../../../../kernel/page/types/files.ts"
 import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
-import { endWorlds, failureOf, Tool, TOOL_PATHS, wasmOf, World } from "./world.ts"
+import { Errno } from "../../../../../vfs/errno.ts"
+import { errnoOf } from "../files/file-runtime.ts"
+import {
+  endWorlds,
+  failureOf,
+  receiptFor,
+  Tool,
+  TOOL_PATHS,
+  until,
+  wasmOf,
+  World,
+} from "./world.ts"
 
 afterEach(endWorlds)
 
@@ -11,6 +23,11 @@ const WAYS: readonly (readonly [string, Read])[] = [
   [
     "the whole file",
     ({ runtime }, directory, name) => runtime.filesystem.readFile(`${directory}/${name}`),
+  ],
+  [
+    "the whole file below a folder",
+    async ({ runtime }, directory, name) =>
+      (await (await runtime.filesystem.root(directory)).readFile(name)).bytes,
   ],
   [
     "an open file",
@@ -60,3 +77,59 @@ test.each(WAYS)(
     expect(await read(world, "/usr/bin", "tool")).toEqual(BYTES)
   },
 )
+
+/** What both calls say of its size. */
+const sizesOf = async ({ runtime: { filesystem } }: World): Promise<unknown> => {
+  const [plain, below] = [
+    await filesystem.stat("/usr/bin/tool"),
+    await (await filesystem.root("/usr/bin")).stat("tool"),
+  ]
+  return [plain?.size, plain?.pending, Number(below.size), below.pending]
+}
+test("with a receipt the size is right before anybody has loaded the program", async () => {
+  const tool = new Tool({ bytes: BYTES, prepared: await receiptFor(BYTES) })
+  const world = await added(tool.pkg)
+  const right = [BYTES.length, undefined, BYTES.length, undefined]
+  expect(await sizesOf(world)).toEqual(right)
+  expect(tool.loads).toBe(0)
+  await world.runtime.programs.preload("tool")
+  expect(await sizesOf(world)).toEqual(right)
+})
+test("without one the page hears that nobody knows the size, until the program is loaded", async () => {
+  const tool = new Tool({ bytes: BYTES })
+  const world = await added(tool.pkg)
+  expect(await sizesOf(world)).toEqual([1, true, 1, true])
+  expect(tool.loads).toBe(0)
+  await world.runtime.filesystem.readFile("/usr/bin/tool")
+  expect(await sizesOf(world)).toEqual([BYTES.length, undefined, BYTES.length, undefined])
+})
+test("a limit counts for the real size", async () => {
+  const world = await added(new Tool({ bytes: BYTES }).pkg)
+  const { filesystem } = world.runtime
+  const read = (maxBytes: number) => filesystem.readFile("/bin/tool", { maxBytes })
+  expect(await failureOf(read(BYTES.length - 1))).toBeInstanceOf(FileSizeLimitError)
+  expect(await read(BYTES.length)).toEqual(BYTES)
+})
+test("a read that is given up fails at once, and the load goes on for the next one", async () => {
+  const gate = Promise.withResolvers<void>()
+  const tool = new Tool({ bytes: BYTES, gate: gate.promise })
+  const { filesystem } = (await added(tool.pkg)).runtime
+  const stop = new AbortController()
+  const read = failureOf(filesystem.readFile("/usr/bin/tool", { signal: stop.signal }))
+  await until(() => tool.loads > 0)
+  const reason = new Error("no longer")
+  stop.abort(reason)
+  expect(await read).toBe(reason)
+  const next = filesystem.readFile("/usr/bin/tool")
+  gate.resolve()
+  expect(await next).toEqual(BYTES)
+  expect(tool.loads).toBe(1)
+})
+test("a program that was moved before anybody ran it has no bytes, and a read says so", async () => {
+  const tool = new Tool({ bytes: BYTES })
+  const { filesystem } = (await added(tool.pkg)).runtime
+  await filesystem.move("/usr/bin/tool", "/tmp/moved")
+  expect(await errnoOf(filesystem.readFile("/tmp/moved"))).toBe(Errno.EIO)
+  expect(await filesystem.readFile("/bin/tool")).toEqual(BYTES)
+  expect(await errnoOf(filesystem.readFile("/tmp/moved"))).toBe(Errno.EIO)
+})

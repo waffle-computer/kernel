@@ -87,6 +87,12 @@ const RECEIPTS_URL = "/programs/receipts.json"
 export const digestOf = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> =>
   new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)).toHex()
 
+/** Says of bytes whether they are those of the tool. */
+async function compareTool(): Promise<(bytes: Uint8Array | undefined) => Promise<boolean>> {
+  const right = await digestOf(new Uint8Array(await (await fetch(TOOL_URL)).arrayBuffer()))
+  return async (bytes) => bytes !== undefined && (await digestOf(bytes.slice())) === right
+}
+
 interface Built {
   readonly url: URL
   readonly bytes: Uint8Array<ArrayBuffer>
@@ -402,16 +408,55 @@ const loadedCases: readonly PageCase[] = [
       const { pkg, seen } = toolPackage()
       await runtime.programs.onDemand(pkg)
       const { filesystem } = runtime
-      const right = await digestOf(new Uint8Array(await (await fetch(TOOL_URL)).arrayBuffer()))
-      const isRead = async (bytes: Uint8Array | undefined): Promise<boolean> =>
-        bytes !== undefined && (await digestOf(bytes.slice())) === right
-      const other = await isRead(await filesystem.readFile("/opt/tools/other"))
-      const own = await isRead(await filesystem.readFile("/usr/bin/tool"))
+      const isWhole = await compareTool()
+      const other = await isWhole(await filesystem.readFile("/opt/tools/other"))
+      const own = await isWhole(await filesystem.readFile("/usr/bin/tool"))
       const reader = await (await filesystem.root("/opt/tools")).openRevision("other")
       const open = new Uint8Array(Number(reader.size))
       await reader.read(open, 0n)
       await reader.close()
-      return [other, own, await isRead(open), seen.loads]
+      return [other, own, await isWhole(open), seen.loads]
+    },
+  },
+  {
+    name: "programs copy and count one that nobody has run yet, also under its second name",
+    right: [true, true, true, 1],
+    async got(place) {
+      const { pkg, seen } = toolPackage()
+      await place.runtime.programs.onDemand(pkg)
+      const { filesystem } = place.runtime
+      const isWhole = await compareTool()
+      const { out } = await place.sh(
+        "cp /opt/tools/other /work/one; wc -c </usr/bin/tool; cat /usr/bin/tool >/work/two",
+      )
+      const [one, two] = [
+        await filesystem.readFile("/work/one"),
+        await filesystem.readFile("/work/two"),
+      ]
+      return [await isWhole(one), await isWhole(two), Number(out) === one!.length, seen.loads]
+    },
+  },
+  {
+    name: "the next page reads a program that this one has not run, and without its package it hears that the bytes are missing",
+    right: [
+      ["CONTENT_PENDING", true],
+      [true, 1],
+    ],
+    async got(place) {
+      const { pkg, seen } = toolPackage()
+      const options = saved("catalog-unread")
+      const isWhole = await compareTool()
+      await withOptions(place, options, (own) => own.runtime.programs.onDemand(pkg))
+      const without = await withOptions(place, options, async ({ runtime: { filesystem } }) => {
+        const read = filesystem.readFile("/usr/bin/tool")
+        const code = await read.then(String, (error: { readonly code?: unknown }) => error.code)
+        return [code, (await filesystem.stat("/usr/bin/tool"))?.pending]
+      })
+      const next = await withOptions(place, options, async ({ runtime }) => {
+        await runtime.programs.onDemand(pkg)
+        return [await isWhole(await runtime.filesystem.readFile("/usr/bin/tool")), seen.loads]
+      })
+      return [without, next]
     },
   },
   {
