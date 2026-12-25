@@ -13,7 +13,7 @@ import { Survival } from "./medium.ts"
 import { LastCommitFault, lastCommitMutants } from "./mutants.ts"
 import { fates } from "./order.ts"
 import type { DiskInput } from "./scenario.ts"
-import { HANG_MS } from "./seed-tests.ts"
+import { HANG_MS } from "../seed-tests.ts"
 import { orderSuite } from "./suite.ts"
 
 const suite = { ...orderSuite, mutants: lastCommitMutants }
