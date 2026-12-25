@@ -107,6 +107,7 @@ export {
 export {
   DiskHold,
   DiskState,
+  Durable,
   FIRST_VOLUME,
   FileState,
   Head,

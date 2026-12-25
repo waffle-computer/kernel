@@ -11,11 +11,12 @@ import type {
   EraseSetup,
   FromDisk,
   GoAhead,
+  MemorySetup,
   OwnDiskSetup,
   TellStage,
 } from "./disk-messages.ts"
 import { type StartLimit, within } from "./start-limit.ts"
-import { answerOr, type StuckVolume, stuckVolume } from "./stuck-volume.ts"
+import { answerOr, NEVER_STUCK, type StuckVolume, stuckVolume } from "./stuck-volume.ts"
 
 /** WebKit loses some wake-ups. */
 const LOOK_MS = 50
@@ -27,6 +28,8 @@ export interface DiskHooks {
   readonly onError: (error: Error) => void
   /** Ends the wait for the volume, and with it the Worker. */
   readonly signal: AbortSignal | undefined
+  /** From now on the Worker may touch the store. Before that, whatever ends it changes nothing there. */
+  readonly onGoAhead?: (() => void) | undefined
   /** For its first word. The volume may be taken for much longer. */
   readonly startLimit?: StartLimit
   /** Settled when the Worker is gone. It has said that it is there before. The signal ends the wait. */
@@ -60,14 +63,14 @@ export class OwnDisk {
       this.opened.reject(new Error(`disk Worker: ${reasonOf(hooks.source, event)}`))
   }
   /** Settled when the volume is mounted, or erased. Rejects with why it can't be, or with `OTHER_LOCKS`, once the Worker is ended. */
-  static async start(setup: OwnDiskSetup | EraseSetup, hooks: DiskHooks): Promise<OwnDisk> {
+  static async start(
+    setup: OwnDiskSetup | MemorySetup | EraseSetup,
+    hooks: DiskHooks,
+  ): Promise<OwnDisk> {
     const { signal } = hooks
     signal?.throwIfAborted()
-    const disk = new OwnDisk(
-      createModuleWorker(hooks.source),
-      hooks,
-      hooks.stuck ?? stuckVolume(setup),
-    )
+    const { stuck = setup.name === undefined ? NEVER_STUCK : stuckVolume(setup) } = hooks
+    const disk = new OwnDisk(createModuleWorker(hooks.source), hooks, stuck)
     const over = new AbortController()
     const stop = (): void => disk.opened.reject(signal?.reason)
     signal?.addEventListener("abort", stop, { once: true })
@@ -75,6 +78,7 @@ export class OwnDisk {
       disk.worker.postMessage(setup)
       const speaking = Promise.race([disk.here.promise, disk.opened.promise])
       await within(speaking, "the disk Worker", hooks.startLimit)
+      hooks.onGoAhead?.()
       disk.worker.postMessage({ goAhead: true } satisfies GoAhead)
       void disk.watch(over.signal)
       await disk.opened.promise
