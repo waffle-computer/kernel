@@ -260,9 +260,10 @@ export class SharedDisk {
     if (this.w[Head.FAILED] !== 0) return
     this.retries.begin()
     this.space.beginSave(mustFit)
+    const wasFull = this.space.isDeviceFull
     this.guarded(() => this.saveAll(isSync))
     // The device has no room where the file had nothing yet. Perhaps there is enough where something was.
-    if (this.space.isDeviceFull && this.space.hasFilledUp)
+    if (this.space.isDeviceFull && !wasFull)
       this.guarded(() => {
         // Nobody may have asked yet what an earlier owner has set aside.
         this.aside.look(Infinity)
