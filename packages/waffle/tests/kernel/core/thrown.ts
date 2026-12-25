@@ -91,15 +91,22 @@ function fileOf(h: Hand, program: Program, byte: number): number {
   program.seekTo(fd, 0)
   return fd
 }
-/** Fills the pipe 1 but for `ROOM`, and begins a write of `LONG` bytes to it. When that waits, everything is read and a signal comes. */
+/**
+ * Fills the pipe 1 but for `ROOM`, and begins a write of `LONG` bytes to it. When that waits, a signal comes. Everything is read only
+ * when its handler runs, because a write that finds room again goes on before any handler.
+ */
 function interrupt(h: Hand, writer: Program, reader: Program, begins = (): void => {}): void {
   writer.list([BUFFER, PIPE_BYTES - ROOM])
   writer.write(1)
   writer.list([BUFFER, LONG])
-  writer.onPark = () => {
+  writer.onPark = () => void h.world.kernel.kill(h.task.pid, Signal.INT)
+  const { seat } = writer.place
+  const { dispatch } = seat
+  seat.dispatch = () => {
+    seat.dispatch = dispatch
     reader.list([BUFFER, PIPE_BYTES])
     reader.read(0)
-    h.world.kernel.kill(h.task.pid, Signal.INT)
+    return dispatch!()
   }
   begins()
   writer.write(1)

@@ -11,7 +11,7 @@
 import { beforeStores } from "./between-stores.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Calls } from "../../../kernel/abi/calls.ts"
-import { parkPlacement } from "../../../kernel/abi/placement.ts"
+import { causeOf, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { addressesOf, newTables } from "../../../kernel/core/tables.ts"
@@ -141,7 +141,11 @@ function fstat(world: World, fd: number): number {
   place.seat.proc = task
   place.beside?.enter(task.slot)
   const call = place.imports["runtime_fs"]![FSTAT] as unknown as (...args: number[]) => number
-  return call(fd, OUT_AT, STAT_BYTES)
+  try {
+    return call(fd, OUT_AT, STAT_BYTES)
+  } catch (error) {
+    throw causeOf(place.seat, error)
+  }
 }
 /** What a Worker is told about one of `LOOKS`. */
 function look(world: World, what: string | number): string {
