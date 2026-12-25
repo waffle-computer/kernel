@@ -13,7 +13,6 @@ import {
   type,
   typeAll,
 } from "./looking.ts"
-import { pageTests } from "./page-tests.ts"
 
 const MB = 1_000_000
 const CTRL_C = "\x03"
@@ -58,7 +57,7 @@ async function shell({ runtime }: Place) {
   }
 }
 
-const cases: readonly PageCase[] = [
+export const terminalCases: readonly PageCase[] = [
   {
     name: "a shell runs programs, and a signal from the keyboard ends only those",
     right: ["one two\r\n", "^C\r\n", "still here\r\n", exited(0)],
@@ -353,7 +352,7 @@ const cases: readonly PageCase[] = [
   },
 ]
 /** Ends a runtime while one terminal is read, one isn't, and one waits for room. Answers what those hear who wait. */
-async function endBusy(own: Place): Promise<unknown[]> {
+export async function endBusy(own: Place): Promise<unknown[]> {
   const read = begin(own, ["forever"])
   await read.screen.until("xyz")
   begin(own, ["forever"])
@@ -364,4 +363,3 @@ async function endBusy(own: Place): Promise<unknown[]> {
   await own.runtime.dispose()
   return [...(await Promise.all(ends)), await room]
 }
-export const terminalCases: readonly PageCase[] = cases.concat(pageTests)

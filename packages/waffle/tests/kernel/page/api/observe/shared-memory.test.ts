@@ -14,13 +14,14 @@ import {
   SharedMemoryAdmissionError,
 } from "../../../../../memory/reservations.ts"
 import type { Runtime } from "../../../../../runtime.ts"
+import { MAX_WORKERS } from "../../../../../kernel/core.ts"
 import { makeRuntime } from "../fake-worker.ts"
 import { startLater } from "../start-later.ts"
 
 const MIB = 2 ** 20
-/** What the kernel makes for every program with threads. */
-const THREADS_MEMORY = 256 * MIB
 const PAGE_BYTES = 65536
+/** What the kernel makes for every program with threads: what the program may use, and in WebKit, whose engine Bun has, a page for each Worker. */
+const THREADS_MEMORY = 256 * MIB + MAX_WORKERS * PAGE_BYTES
 const ALL_KINDS: CountedKinds = { fixedBuffer: true, sharedMemory: true, privateMemory: true }
 
 const ends: (() => Promise<void> | void)[] = []
