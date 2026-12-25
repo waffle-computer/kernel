@@ -72,9 +72,9 @@ export const actorsOf = ({ lives, disk }: LivesPlan): number =>
 /** Numbers of Workers begin with 1. */
 export const actorOf = ({ lives }: LivesPlan, number: number, life: number): number =>
   1 + lives.slice(0, number - 1).flat().length + life
-/** The number of this Worker in the lock and in its handles. It is one higher than the other one, because 0 is nobody there. */
-export const ownerOf = ({ lives }: LivesPlan, actor: number): number | undefined =>
-  lives.flatMap((own, row) => own.map(() => row + 2))[actor - 1]
+/** Which number this actor's Worker has. */
+export const numberOf = ({ lives }: LivesPlan, actor: number): number | undefined =>
+  lives.flatMap((own, row) => own.map(() => row + 1))[actor - 1]
 export const diskActor = ({ lives }: LivesPlan): number => 1 + lives.flat().length
 
 /** What the page tells a Worker that it starts. */
