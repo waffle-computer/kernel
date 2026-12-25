@@ -251,9 +251,9 @@ const BREAKS: Readonly<Record<string, (host: SuspendHost, fault: () => never) =>
     }
   },
   "it goes to its directory": ({ calls }, fault) => {
-    const { chdir } = calls
-    calls.chdir = () => {
-      calls.chdir = chdir
+    const { workIn } = calls
+    calls.workIn = () => {
+      calls.workIn = workIn
       return fault()
     }
   },
@@ -301,9 +301,9 @@ const UNFINISHED: Readonly<Record<string, (kernel: Kernel, fault: () => never) =
 }
 /** The next child finds no directory, and `then` comes before it hears of that. */
 function refuse({ calls }: SuspendHost, then: () => void): void {
-  const { chdir } = calls
-  calls.chdir = () => {
-    calls.chdir = chdir
+  const { workIn } = calls
+  calls.workIn = () => {
+    calls.workIn = workIn
     then()
     return -ENOENT
   }
