@@ -287,6 +287,9 @@ export enum F {
   /** A number that no other open file had or will have, for one that had to be told from the others, and otherwise 0. */
   Mark = 7,
   WORDS = 8,
+  /** Who made it, for a pipe or a socket. Those have neither of the two things that these words are for otherwise. */
+  Uid = Aux,
+  Gid = Own,
 }
 export enum FileKind {
   Free = 0,

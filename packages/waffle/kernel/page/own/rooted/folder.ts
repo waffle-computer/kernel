@@ -59,6 +59,11 @@ export function mustBeThere(walk: Walk): number {
   if (!walk.isThere) return -StoreErrno.NOENT
   return walk.hasSlash && !isDirectory(walk) ? -StoreErrno.NOTDIR : walk.user
 }
+/** An errno when something has the name, or when a slash asks for a directory. What gets a name here is none. */
+function mustBeFree({ hasSlash, isThere, user }: Walk): number {
+  if (isThere) return -StoreErrno.EXIST
+  return hasSlash ? -StoreErrno.NOENT : user
+}
 
 export class Folder {
   private state: "open" | "moved" | "closed" = "open"
@@ -220,15 +225,14 @@ export class Folder {
   async link(source: Folder, from: string, to: string): Promise<void> {
     const look = (old: Walk, next: Walk): void => {
       if (old.hasSlash && !isDirectory(old)) throw failure(StoreErrno.NOTDIR, from)
-      if (next.hasSlash) throw failure(StoreErrno.NOTDIR, to)
+      must(mustBeFree(next), to)
     }
     await this.between(source, [from, to], look, (old, next) =>
       this.files.link(old.directory, old.step, next.directory, next.step),
     )
   }
   async makeLink(target: string, path: string): Promise<void> {
-    const look: Look = ({ hasSlash, user }) => (hasSlash ? -StoreErrno.NOTDIR : user)
-    await this.at(path, End.NAME, look, ({ directory, step }) =>
+    await this.at(path, End.NAME, mustBeFree, ({ directory, step }) =>
       this.files.symlink(target, directory, step),
     )
   }

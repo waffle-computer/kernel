@@ -14,7 +14,6 @@ import {
   F,
   FD_CLOEXEC,
   FD_PREOPEN,
-  FILE_ACCESS,
   FileKind,
   type Kernel,
   type Lifecycle,
@@ -268,14 +267,14 @@ export class PageProcess {
   private newPair(): PipePair | number {
     const pipe = this.kernel.newPipe(this.slot)
     if (pipe === NONE) return -Errno.NFILE
-    const read = this.openEnd(pipe, FileKind.PipeRead, Access.Read)
+    const read = this.openEnd(pipe, FileKind.PipeRead)
     if (read < 0) return read
-    const write = this.openEnd(pipe, FileKind.PipeWrite, Access.Write)
+    const write = this.openEnd(pipe, FileKind.PipeWrite)
     return write < 0 ? write : [read, write]
   }
-  private openEnd(pipe: number, kind: FileKind, access: Access): number {
+  private openEnd(pipe: number, kind: FileKind.PipeRead | FileKind.PipeWrite): number {
     const { kernel, slot } = this
-    const file = kernel.newFile(kind, pipe, access << FILE_ACCESS, slot)
+    const file = kernel.newEnd(kind, pipe, slot)
     return file === NONE ? -Errno.NFILE : kernel.bind(slot, 0, file, FD_CLOEXEC)
   }
   /**
