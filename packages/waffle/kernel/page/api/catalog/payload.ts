@@ -16,7 +16,7 @@ import type { Machine } from "../page.ts"
 import { check, type Load, NotRunnable } from "./loads.ts"
 import type { Contents, Places } from "./places.ts"
 
-export interface PayloadParts extends Pick<Machine, "image" | "bring"> {
+export interface PayloadParts extends Pick<Machine, "image" | "bring" | "knowForkFiles"> {
   readonly places: Places
   readonly store: PageStore
 }
@@ -26,6 +26,8 @@ export interface PayloadPlan {
   readonly load: Load
   /** What the build says that the bytes are. */
   readonly receipt: unknown
+  /** Where the copies are that the bytes need for `fork`. */
+  readonly forkFiles: readonly string[]
   readonly onLoad: ((state: ProgramLoadState) => void) | undefined
 }
 const NOTHING = new Uint8Array(0)
@@ -101,14 +103,15 @@ export class Payload {
   }
   private async put(bytes: Uint8Array): Promise<void> {
     const contents = { source: await sourceOf(bytes), size: bytes.length }
-    const { receipt, paths } = this.plan
+    const { receipt, paths, forkFiles } = this.plan
     const [path] = paths
     check(path, bytes, contents, receipt)
-    const { image, bring } = await this.parts
+    const { image, bring, knowForkFiles } = await this.parts
     // Every Worker has the system's own programs already, and vouches for them.
     const isOfSystem = image.find(contents.source) !== NONE
     // Before a file has the bytes, or a Worker could take them for those of a stranger.
-    if (receipt !== undefined && !isOfSystem) vouchFor(image, path, contents)
+    const number = receipt === undefined || isOfSystem ? NONE : vouchFor(image, path, contents)
+    if (number !== NONE && forkFiles.length > 0) knowForkFiles(number, forkFiles)
     const row = await this.give(contents)
     this.bytes = bytes
     if (isOfSystem) return
@@ -179,9 +182,10 @@ export class Payload {
   }
 }
 /** Then every Worker runs it as it is, also if it forks or has threads. */
-function vouchFor({ vouched }: SystemImage, path: string, { source, size }: Contents): void {
-  if (!vouched.add(source, size))
-    throw new NotRunnable(path, "is one more than the kernel can know")
+function vouchFor({ vouched }: SystemImage, path: string, { source, size }: Contents): number {
+  const number = vouched.add(source, size)
+  if (number === NONE) throw new NotRunnable(path, "is one more than the kernel can know")
+  return number
 }
 const uninstalled = (): Error => new Error("Program is being uninstalled")
 const replaced = (path: string): ProgramConflictError =>

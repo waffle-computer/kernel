@@ -15,7 +15,7 @@ import { PACKAGE } from "../runner/places.ts"
 import { programFile } from "../runner/programs.ts"
 import { MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
-import { checkOutput, OF_CASES, olderPrograms } from "./page-calls.ts"
+import { checkOutput, OF_CASES, olderPrograms, PACKED } from "./page-calls.ts"
 
 const Host = { Bun: "bun", Node: "node" } as const
 type Host = (typeof Host)[keyof typeof Host]
@@ -171,7 +171,9 @@ async function setupOf({ plan }: TestRun): Promise<string> {
   const listed = async (name: string) => Bun.file(await programFile(plan, name)).json()
   const { programs: rows } = await listed(MANIFEST)
   const receipts = await listed(RECEIPTS)
-  const names = (rows as HostSetup["rows"]).map(({ id }) => id).concat(APART, ENDLESS.name)
+  const names = (rows as HostSetup["rows"])
+    .map(({ id }) => id)
+    .concat(APART, ENDLESS.name, PACKED.name)
   const files = await Promise.all(
     names.map(async (id) => [id, await programFile(plan, `${id}.wasm`)] as const),
   )
@@ -248,6 +250,7 @@ const suite: Suite = {
     guestsApart(...APART).concat(
       kernelGuests("clock"),
       ENDLESS,
+      { ...PACKED, isApart: true },
       OF_CASES,
       (await olderPrograms()).map(({ guest }) => guest),
     ),

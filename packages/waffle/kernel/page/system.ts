@@ -57,6 +57,7 @@ import { tellClock } from "../worker/page-clock.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
 import { oneInEach, type ProgramRow } from "../late/start-names.ts"
 import type { Compiled, CompiledFile } from "../worker/program.ts"
+import type { FilesRequest } from "../worker/fork-files.ts"
 import type { ToolRequest } from "../worker/fork-tool.ts"
 import { reasonOf } from "../worker/script-error.ts"
 import { type ImageData, installImage, loadImage, SystemImage } from "../late/system-image.ts"
@@ -210,6 +211,8 @@ export class System {
   private readonly burying = new Set<number>()
   private readonly compiled: Compiled[] = []
   private readonly compiledFiles: CompiledFile[] = []
+  /** By the number of the program, as its package said. */
+  private readonly forkFiles = new Map<number, readonly string[]>()
   private readonly memories: KnownMemory[] = []
   /** The Web Locks of all Workers that may still be there. */
   private readonly lockNames = new Set<string>()
@@ -486,6 +489,7 @@ export class System {
       else if ("asked" in data) this.pending.ask(data.asked)
       else if ("shared" in data) this.shareMemory(data.shared, number)
       else if ("forkTool" in data) this.hearAboutTool(remote, data)
+      else if ("forkFilesOf" in data) this.tellForkFiles(remote, data)
       else this.receive(data)
     }
     this.kernel.allow(number, birth)
@@ -554,6 +558,12 @@ export class System {
   private hearAboutTool(remote: Remote, request: ToolRequest): void {
     if (this.stopped || this.remotes.get(remote.number) !== remote) return
     this.forkTool.hear(remote.worker, request)
+  }
+  knowForkFiles(program: number, urls: readonly string[]): void {
+    this.forkFiles.set(program, urls)
+  }
+  private tellForkFiles(remote: Remote, { forkFilesOf }: FilesRequest): void {
+    this.send(remote, { forkFilesOf, urls: this.forkFiles.get(forkFilesOf) ?? [] })
   }
   /** It runs nothing and never will. */
   private drop(remote: Remote): void {

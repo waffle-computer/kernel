@@ -34,7 +34,7 @@ export function vouchForAll(image: SystemImage, receipts: readonly PreparedRecei
     const source = wordsOf(output.sha256)
     // Every Worker has the system's own programs already, and vouches for them.
     if (image.find(source) !== NONE) continue
-    if (!image.vouched.add(source, output.bytes))
+    if (image.vouched.add(source, output.bytes) === NONE)
       throw new RangeError("preparedReceipts has more programs than the kernel can know")
   }
 }

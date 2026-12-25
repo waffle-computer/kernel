@@ -8,7 +8,7 @@ import type { Installer } from "./installer.ts"
 export const registering =
   (page: Page, installer: Installer) =>
   (path: string, definition: ProgramDefinition): (() => void) => {
-    const { adapter, script, source, prepared, preload, onLoad } = definition
+    const { adapter, script, source, prepared, forkFiles, preload, onLoad } = definition
     if (adapter !== undefined) throw new NotBuiltYet("registerProgram with an adapter")
     if (script || !source) throw new NotBuiltYet("registerProgram with a script")
     // The page may change its own bytes later.
@@ -17,6 +17,7 @@ export const registering =
       path,
       source: async (signal) => (typeof own === "function" ? own(signal) : own),
       prepared,
+      forkFiles,
     }
     const hear =
       onLoad && ((_: PackageProgram, state: Parameters<typeof onLoad>[0]) => onLoad(state))

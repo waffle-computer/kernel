@@ -28,6 +28,8 @@ export interface Machine {
   readonly bring: (ino: number, source: Int32Array, signal: AbortSignal) => Promise<number>
   /** Compiles the program at `path` before anybody starts it. Never rejects. */
   readonly compileAhead: (path: string) => Promise<void>
+  /** Where the copies are that a program with this number needs for `fork`. */
+  readonly knowForkFiles: (program: number, urls: readonly string[]) => void
   /** Answers whether all files were saved. */
   readonly stop: () => Promise<boolean>
 }

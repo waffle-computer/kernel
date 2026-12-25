@@ -872,7 +872,8 @@ export abstract class Host implements Lifecycle {
     const file = program.companions.length
     void this.workOn(
       program,
-      (signal) => this.options.companion(this.sourceOf(program), program.module!, file, signal),
+      (signal) =>
+        this.options.companion(this.sourceOf(program), program.module!, file, signal, program.id),
       (companion) => this.madeCompanion(program, companion, file),
       (error) => this.noCompanion(program, error),
     )

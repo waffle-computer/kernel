@@ -49,6 +49,27 @@ const pkg = defineProgramPackage({
 });
 ```
 
+### Programs that fork
+
+A build can [make the copies for `fork`](../contributor/program-builds.md#make-the-copies-for-fork-in-the-build). When they
+are large, they are one or two files beside the program. Name them in `forkFiles`, in this order:
+
+```ts
+const shell = {
+  path: "/usr/bin/shell",
+  wasm: new URL("./shell.wasm", import.meta.url),
+  prepared: receipt,
+  forkFiles: [
+    new URL("./shell.fork.wasm", import.meta.url),
+    new URL("./shell.fork-rest.wasm", import.meta.url),
+  ],
+};
+```
+
+Nothing loads them before a `fork` needs one. If a file is missing or from another build, that `fork` fails with `EIO`,
+the console says why, and the program goes on. `registerProgram` takes `forkFiles` too. In Node and Bun they can be files
+of this computer, like `wasm`.
+
 ## Install into a runtime
 
 The simplest way is passing packages directly to `createRuntime()` or `runtime.programs.onDemand()`:

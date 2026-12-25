@@ -250,6 +250,8 @@ export interface Made {
   readonly image: SystemImage
   /** Paths of the programs that the page wanted compiled before anybody started them. */
   readonly compiled: readonly string[]
+  /** What the Workers could ask the page about programs that fork, by their numbers. */
+  readonly forkFiles: ReadonlyMap<number, readonly string[]>
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
   /** For a test that keeps the lock for good. A real Worker would sleep then, and this one is on the thread of the test. */
@@ -284,6 +286,7 @@ export function makeRuntime(
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring
   const compiled: string[] = []
+  const forkFiles = new Map<number, readonly string[]>()
   const machine: Machine = {
     kernel,
     files,
@@ -293,6 +296,7 @@ export function makeRuntime(
     async compileAhead(path) {
       compiled.push(path)
     },
+    knowForkFiles: (program, urls) => void forkFiles.set(program, urls),
     stop: () => {
       worker.stop()
       return Promise.resolve(true)
@@ -305,6 +309,7 @@ export function makeRuntime(
     worker: own,
     image,
     compiled,
+    forkFiles,
     started: worker.started,
     stopWorker: () => worker.stop(),
   }

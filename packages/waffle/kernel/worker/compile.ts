@@ -10,6 +10,7 @@ import { ContinuationAbi } from "../../interrupt/continuation-abi.ts"
 import { extractRewindMap } from "../../interrupt/rewind-map.ts"
 import { type Admit, admitted } from "./admission.ts"
 import { type FirstMemory, MAIN } from "./first-memory.ts"
+import { fetchAny } from "../any-fetch.ts"
 import { memoryOutside, NONE } from "../core.ts"
 import { prepare, prepareCompanion, type Prepared } from "./prepare.ts"
 import { type Compiled, type ForkParts, wantedBy } from "./program.ts"
@@ -52,30 +53,39 @@ export const forkFile = (id: string, file: number): string =>
 export type UrlOf = (file: string) => string
 /** A program waits for this, and a connection that has died without a word would keep it for minutes. */
 const FETCH_MS = 60_000
+export const nameOfCopies = (module: WebAssembly.Module, file: number): string =>
+  forkFile(packedOf(module).id, file)
+/** For a program of the system. The build is in the address, so a cache keeps the files of two builds apart. */
+export function copiesUrl(module: WebAssembly.Module, file: number, urlOf: UrlOf): string {
+  const url = new URL(new Request(urlOf(nameOfCopies(module, file))).url)
+  url.searchParams.set("build", packedOf(module).build)
+  return url.href
+}
 /**
- * The build is in the address, so a cache keeps the files of two builds apart. It can still have a wrong answer, from a
- * server that didn't have the right file yet. So a second try goes past the cache. `signal` comes when nobody waits any
- * more.
+ * A cache can still have a wrong answer, from a server that didn't have the right file yet. So a second try goes past it.
+ * `signal` comes when nobody waits any more.
  */
 export async function fetchCopies(
   module: WebAssembly.Module,
-  file: number,
-  urlOf: UrlOf,
+  url: string,
   signal: AbortSignal,
 ): Promise<WebAssembly.Module> {
-  const { id, build } = packedOf(module)
-  const url = new URL(new Request(urlOf(forkFile(id, file))).url)
-  url.searchParams.set("build", build)
   const limit = AbortSignal.any([signal, AbortSignal.timeout(FETCH_MS)])
   const ask = async (cache: RequestCache): Promise<WebAssembly.Module> => {
-    const response = await fetch(url, { signal: limit, cache })
+    const response = await fetchAny(url, { signal: limit, cache })
     if (!response.ok) throw new Error(`${url} has the status ${response.status}`)
-    const copies = await WebAssembly.compileStreaming(response)
+    const copies = await compileResponse(response)
     if (!isMadeFor(module, copies)) throw new Error(`${url} is from another build`)
     return copies
   }
   return ask("default").catch(() => ask("reload"))
 }
+/** Not every server that has a package's files knows their type, and a stream needs it. */
+const compileResponse = async (response: Response): Promise<WebAssembly.Module> =>
+  response.headers.get("Content-Type") === WASM_TYPE
+    ? WebAssembly.compileStreaming(response)
+    : WebAssembly.compile(await response.arrayBuffer())
+const WASM_TYPE = "application/wasm"
 /** Every file of copies says which build it is from. */
 export const BUILD_SECTION = "waffle.build"
 /** Whether the build made these copies together with this program. They fit too when they were made here. */

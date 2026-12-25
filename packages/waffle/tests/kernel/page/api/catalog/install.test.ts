@@ -169,6 +169,8 @@ test("a wrong path, a wrong limit and a program without bytes fail before anythi
     [{ aliases: ["bin/tool"] }, TypeError],
     [{ aliases: ["/bin/../tool"] }, TypeError],
     [{ source: undefined }, TypeError],
+    [{ forkFiles: new URL("https://example.com/tool.fork.wasm") }, TypeError],
+    [{ forkFiles: ["/tool.fork.wasm"] }, TypeError],
     [{ source: undefined, wasm, maxDownloadBytes: 0 }, RangeError],
     [{ source: undefined, wasm, maxDownloadBytes: 1.5 }, RangeError],
   ]

@@ -70,12 +70,16 @@ export interface HostOptions {
   ) => Promise<Compiled>
   /** Makes programs from files ready in a Worker that cannot wait for it. */
   readonly admit?: Admit
-  /** Get the module that its forked processes go on in. Asked for when it first forks, and again for the second `file`. */
+  /**
+   * Get the module that its forked processes go on in. Asked for when it first forks, and again for the second `file`.
+   * `program` is its number.
+   */
   readonly companion: (
     source: Uint8Array<ArrayBuffer>,
     module: WebAssembly.Module,
     file: number,
     signal: AbortSignal,
+    program: number,
   ) => Promise<WebAssembly.Module>
   /** False: don't look at the stack before a fork, so that a missing copy is found after it. For tests. */
   readonly foresees?: boolean

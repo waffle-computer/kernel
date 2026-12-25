@@ -54,10 +54,10 @@ export class Installer {
 
   constructor(private readonly page: Page) {
     this.parts = page.started.then((started) => {
-      const { files, image, store, bring, compileAhead } = started
+      const { files, image, store, bring, compileAhead, knowForkFiles } = started
       const users = new Users(started)
       const places = new Places(files, image)
-      return { files, image, store, bring, compileAhead, places, users }
+      return { files, image, store, bring, compileAhead, knowForkFiles, places, users }
     })
     // Whoever installs something hears of a failed start.
     this.parts.catch(() => {})
@@ -166,13 +166,14 @@ export class Installer {
   }
   private planOf(program: PackageProgram, onLoad: InstallProgramsOptions["onLoad"]) {
     refuse(program, LATER_IN_PROGRAM)
-    const { path, aliases = [], script, prepared } = program
+    const { path, aliases = [], script, prepared, forkFiles } = program
     return {
       paths: [path, ...aliases] as const,
       load: loadOf(program),
       interpreter: script?.interpreter,
       // The page may change its own one later. This throws a `TypeError` when it isn't plain data.
       receipt: copyOf(prepared),
+      forkFiles: addressesOf(path, forkFiles),
       onLoad: onLoad && ((state: Parameters<typeof onLoad>[1]) => onLoad(program, state)),
     }
   }
@@ -262,6 +263,12 @@ const isCanonical = (path: string): boolean =>
     .slice(1)
     .split("/")
     .every((name) => name !== "" && name !== "." && name !== "..")
+/** The page may change a URL later. */
+function addressesOf(path: string, urls: readonly URL[] = []): readonly string[] {
+  if (Array.isArray(urls) && urls.every((url) => url instanceof URL))
+    return urls.map(({ href }) => href)
+  throw new TypeError(`Program ${path} must give its forkFiles as a list of URLs`)
+}
 function copyOf(receipt: unknown): unknown {
   try {
     return structuredClone(receipt)

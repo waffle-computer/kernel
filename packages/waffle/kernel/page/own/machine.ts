@@ -45,6 +45,7 @@ export async function startSystem(
     watches: () => addedTo(kernel).watches,
     bring: (...file) => system.pending.bringContents(...file),
     compileAhead: (path) => system.compileAhead(path),
+    knowForkFiles: (program, urls) => system.knowForkFiles(program, urls),
     // Whoever has lost the volume was told of it, and has nothing left to save.
     stop: async () => (await system.stop()) || system.loss !== undefined,
   }

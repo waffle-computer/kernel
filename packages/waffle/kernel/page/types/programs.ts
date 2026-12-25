@@ -26,6 +26,10 @@ export type ProgramDefinition = {
       /** The receipt `wafflify process --receipt` wrote when the build prepared these bytes. The
        * loader checks the bytes against it and compiles them without the interrupt rewrite. */
       readonly prepared?: PreparedReceipt
+      /** The files that the build wrote beside a packed program: `NAME.fork.wasm`, and `NAME.fork-rest.wasm`
+       * if there is one, in this order. One is loaded when a `fork` first needs it, and without it that `fork` fails.
+       * Write each as `new URL("./NAME.fork.wasm", import.meta.url)`, so that bundlers emit it. */
+      readonly forkFiles?: readonly URL[]
       readonly script?: never
     }
   | {
@@ -33,6 +37,7 @@ export type ProgramDefinition = {
       readonly script: { readonly interpreter: string; readonly prepare: () => Promise<void> }
       readonly source?: never
       readonly prepared?: never
+      readonly forkFiles?: never
     }
 )
 
@@ -74,6 +79,10 @@ export type PackageProgram = {
       readonly maxDownloadBytes?: number
       /** The receipt of a module the build already prepared with `wafflify process`. */
       readonly prepared?: PreparedReceipt
+      /** The files that the build wrote beside a packed program: `NAME.fork.wasm`, and `NAME.fork-rest.wasm`
+       * if there is one, in this order. One is loaded when a `fork` first needs it, and without it that `fork` fails.
+       * Write each as `new URL("./NAME.fork.wasm", import.meta.url)`, so that bundlers emit it. */
+      readonly forkFiles?: readonly URL[]
       readonly source?: never
       readonly script?: never
     }
@@ -86,6 +95,10 @@ export type PackageProgram = {
       readonly source: (signal: AbortSignal) => Promise<Uint8Array>
       /** The receipt of a module the build already prepared with `wafflify process`. */
       readonly prepared?: PreparedReceipt
+      /** The files that the build wrote beside a packed program: `NAME.fork.wasm`, and `NAME.fork-rest.wasm`
+       * if there is one, in this order. One is loaded when a `fork` first needs it, and without it that `fork` fails.
+       * Write each as `new URL("./NAME.fork.wasm", import.meta.url)`, so that bundlers emit it. */
+      readonly forkFiles?: readonly URL[]
       readonly wasm?: never
       readonly maxDownloadBytes?: never
       readonly script?: never
@@ -101,6 +114,7 @@ export type PackageProgram = {
       readonly maxDownloadBytes?: never
       readonly source?: never
       readonly prepared?: never
+      readonly forkFiles?: never
     }
 )
 

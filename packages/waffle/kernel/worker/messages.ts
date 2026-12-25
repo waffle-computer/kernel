@@ -1,5 +1,6 @@
 /** What the page, the Workers that run programs and the one that checks large programs send each other. */
 import type { Question } from "../core.ts"
+import type { FilesReply, FilesRequest } from "./fork-files.ts"
 import type { ToolReply, ToolRequest } from "./fork-tool.ts"
 import type { WorkerSetup } from "./join.ts"
 import type { Prepared } from "./prepare.ts"
@@ -13,6 +14,7 @@ export type ToWorker =
   | { readonly compiledFile: CompiledFile }
   | { readonly shared: KnownMemory }
   | ToolReply
+  | FilesReply
   | { readonly id: number; readonly op: string; readonly args: readonly unknown[] }
 /** To the page. */
 export type FromWorker =
@@ -25,6 +27,7 @@ export type FromWorker =
   | { readonly asked: Question }
   | { readonly shared: KnownMemory }
   | ToolRequest
+  | FilesRequest
   | {
       readonly id: number
       readonly value?: unknown

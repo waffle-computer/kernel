@@ -1,8 +1,9 @@
 /// <reference lib="webworker" />
 /** The Worker that answers all lanes. */
 import { admission } from "../worker/admission-office.ts"
-import { companion } from "../worker/companion.ts"
+import { companionBeside } from "../worker/companion.ts"
 import { compile } from "../worker/compile.ts"
+import { takeForkFiles } from "../worker/fork-files.ts"
 import { takeForkTool } from "../worker/fork-tool.ts"
 import { join, Refusal, type WorkerSetup } from "../worker/join.ts"
 import { SystemImage } from "../late/system-image.ts"
@@ -23,7 +24,7 @@ async function start(setup: WorkerSetup, { spare, spins }: LaneSetup): Promise<v
     spare,
     spins,
     compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
-    companion,
+    companion: companionBeside(setup.image.entries.length),
     share: (compiled) => post({ compiled }),
     want: (asked) => post({ asked }),
     diagnostic: (text) => console.error(text),
@@ -44,6 +45,7 @@ function take(message: ToLaneWorker): void {
 onmessage = ({ data }: MessageEvent<ToLaneWorker>) => {
   if ("setup" in data) return void start(data.setup, data.lanes)
   if ("forkTool" in data) return takeForkTool(data)
+  if ("forkFilesOf" in data) return takeForkFiles(data)
   if (host) take(data)
   else early.push(data)
 }

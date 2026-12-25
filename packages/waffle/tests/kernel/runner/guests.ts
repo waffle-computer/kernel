@@ -9,6 +9,11 @@ import {
   type WasiTarget,
 } from "../../../../../tools/wasi-libc-install.ts"
 import { InterruptProfile } from "../../../core/interrupt-profile.ts"
+import {
+  loadProgramPacking,
+  loadWafflifyPreparation,
+  stripWasmNames,
+} from "../../../../../tools/program-build-tools.ts"
 import { loadWafflify } from "../../../interrupt/wafflify-prepare.ts"
 import { developmentSysroot, pinnedFixtureSysroot } from "../../../scripts/fixture-sysroot.ts"
 import { fetchedSource, PACKAGE, type Remote } from "./places.ts"
@@ -31,6 +36,8 @@ export interface Guest {
   readonly sysroot?: string | undefined
   /** Nobody has prepared it for the kernel, as when a user brings it. */
   readonly isUnprepared?: boolean
+  /** Its copies for `fork` are two files beside it, as from a program build that got this list of functions for the first. */
+  readonly usualForks?: readonly string[]
   /** The page gets it as `/NAME.wasm`, and it isn't among the installed programs. */
   readonly isApart?: boolean
 }
@@ -121,6 +128,8 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
     )
     const made = await Bun.file(raw).bytes()
     const profile = target === THREADS ? InterruptProfile.Supervised : InterruptProfile.Ordinary
+    if (guest.usualForks)
+      return { guest, receipt: await pack(guest.name, made, guest.usualForks, out) }
     const { bytes, receipt } =
       (guest.isUnprepared ?? isEngine(text))
         ? { bytes: made, receipt: undefined }
@@ -128,6 +137,28 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
     await Bun.write(join(out, `${guest.name}.wasm`), bytes)
     return { guest, receipt }
   })
+}
+/** Up to so many bytes, copies would be inside the program. */
+const APART = { insideBytes: 0 }
+/** Writes `out/ID.wasm` with its two files of copies, and answers its receipt. */
+async function pack(
+  id: string,
+  named: Uint8Array,
+  usualForks: readonly string[],
+  out: string,
+): Promise<unknown> {
+  const [packing, preparation] = await Promise.all([
+    loadProgramPacking(),
+    loadWafflifyPreparation(),
+  ])
+  const {
+    bytes,
+    files = [],
+    operation,
+  } = packing(preparation, { id, usualForks, ...APART }).prepare(stripWasmNames(named), named)
+  const all = [{ suffix: ".wasm", bytes }].concat(files)
+  await Promise.all(all.map((file) => Bun.write(join(out, id + file.suffix), file.bytes)))
+  return operation.receipt
 }
 
 /** Compiles each of them with the C compiler of this computer, to its path below `out`. */

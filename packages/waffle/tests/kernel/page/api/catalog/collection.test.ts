@@ -469,3 +469,32 @@ test("the page vouches for a program with a receipt before its file has the byte
   expect(await image.vouched.numberOf(plain)).toBe(NONE)
   expect(await image.vouched.numberOf(wrong)).toBe(NONE)
 })
+
+test("Workers can ask for the files of a program's copies once it is loaded, by the number they know it by", async () => {
+  const { runtime, image, forkFiles } = new World()
+  const urls = ["tool.fork.wasm", "tool.fork-rest.wasm"].map(
+    (name) => new URL(name, "https://example.com/"),
+  )
+  const addresses = urls.map(({ href }) => href)
+  const all = [20, 21, 22, 23].map((size) => wasmOf(size))
+  const [packaged, registered, stranger, silent] = await Promise.all(
+    all.map(async (bytes) => ({ source: async () => bytes, prepared: await receiptFor(bytes) })),
+  )
+  await runtime.programs.onDemand(
+    one("packaged", { ...packaged, forkFiles: urls }),
+    // Nobody vouches for it, so no Worker would run it as it is.
+    one("stranger", { source: stranger!.source, forkFiles: urls }),
+    one("silent", silent),
+  )
+  runtime.registerProgram("/bin/registered", { ...registered!, forkFiles: urls, preload: true })
+  // The app may use its own ones for something else.
+  for (const url of urls) url.pathname = "/changed"
+  await runtime.programs.preload("stranger", "silent", "packaged")
+  await until(() => forkFiles.size === 2)
+  const numbers = await Promise.all(all.map((bytes) => image.vouched.numberOf(bytes)))
+  expect(numbers[2]).toBe(NONE)
+  expect(Object.fromEntries(forkFiles)).toEqual({
+    [numbers[0]!]: addresses,
+    [numbers[1]!]: addresses,
+  })
+})

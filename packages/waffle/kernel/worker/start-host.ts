@@ -2,6 +2,7 @@
 import {
   type Admission,
   compile,
+  copiesUrl,
   fetchCopies,
   forkInside,
   packedOf,
@@ -109,7 +110,9 @@ function copiesFor(
   signal: AbortSignal,
 ): Promise<WebAssembly.Module> {
   const inside = forkInside(module)
-  return inside ? WebAssembly.compile(inside) : fetchCopies(module, file, urlOf, signal)
+  return inside
+    ? WebAssembly.compile(inside)
+    : fetchCopies(module, copiesUrl(module, file, urlOf), signal)
 }
 /** A program that a user made or brought along. What it needs comes with the first of them. */
 async function compileOther(

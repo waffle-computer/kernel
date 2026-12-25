@@ -14,8 +14,9 @@ import type { KnownMemory } from "./shared-images.ts"
 import type { FromWorker, ToWorker } from "./messages.ts"
 import type { HostOptions } from "./options.ts"
 import { join, Refusal, type WorkerSetup } from "./join.ts"
-import { companion } from "./companion.ts"
+import { companionBeside } from "./companion.ts"
 import { compile } from "./compile.ts"
+import { takeForkFiles } from "./fork-files.ts"
 import { takeForkTool } from "./fork-tool.ts"
 import type { Compiled, CompiledFile } from "./program.ts"
 import { SuspendHost } from "./suspend-host.ts"
@@ -48,7 +49,7 @@ async function start(setup: WorkerSetup): Promise<boolean> {
   const all: HostOptions = {
     ...options,
     ...own,
-    companion,
+    companion: companionBeside(image.entries.length),
     share: (compiled) => post({ compiled }),
     shareFile: (compiledFile) => post({ compiledFile }),
     want: (asked) => post({ asked }),
@@ -136,6 +137,7 @@ onmessage = async ({ data }: MessageEvent<ToWorker>) => {
   }
   if ("id" in data) return serve(data.id, data.op, data.args)
   if ("forkTool" in data) return takeForkTool(data)
+  if ("forkFilesOf" in data) return takeForkFiles(data)
   if ("shared" in data)
     return void (host ? host.learnMemory(data.shared) : earlyMemories.push(data.shared))
   if ("compiledFile" in data)

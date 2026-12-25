@@ -187,6 +187,10 @@ async function runIn({ runtime }: Place, file: string): Promise<string> {
 }
 const PROGRAM = { mode: 0o755 }
 
+/** The build knew only of the first fork of `two-ways`, so the copies for the other one are in the second file. */
+const COPIES = ["fork", "fork-rest"].map((kind) => new URL(`/two-ways.${kind}.wasm`, location.href))
+const OFTEN = "often 4 5\n"
+const SELDOM = "seldom 46 200\n"
 const preparedCases: readonly PageCase[] = [
   {
     name: "a prepared program runs with its receipt, also in several Workers at once",
@@ -226,6 +230,43 @@ const preparedCases: readonly PageCase[] = [
     async got(place) {
       await installPrograms(place.runtime, [await prepared("forks")])
       return [await runIn(place, "/usr/bin/forks"), (await place.sh(inMany("forks"))).out]
+    },
+  },
+  {
+    name: "a packed program forks with the files that its package names, also in several Workers at once",
+    right: [OFTEN, SELDOM, " 8 " + SELDOM, SELDOM],
+    async got(place) {
+      const pkg = await prepared("two-ways", { forkFiles: COPIES })
+      await installPrograms(place.runtime, [pkg])
+      const seen = [
+        (await place.sh("two-ways often")).out,
+        (await place.sh("two-ways seldom")).out,
+        (await place.sh(inMany("two-ways seldom"))).out,
+      ]
+      const { bytes, receipt } = await builtProgram("two-ways")
+      return withOptions(place, {}, async (own) => {
+        const more = { prepared: receipt, forkFiles: COPIES }
+        own.runtime.registerProgram("/opt/two-ways", { source: async () => bytes, ...more })
+        return seen.concat((await own.sh("/opt/two-ways seldom")).out)
+      })
+    },
+  },
+  {
+    name: "without a file of its copies a packed program goes on, and only its fork fails",
+    right: [OFTEN, "seldom -1 200\n", OFTEN, "often -1 5\n", "goes on\n"],
+    async got(place) {
+      const missing = [COPIES[0], new URL("/no-such-file.wasm", location.href)]
+      const pkg = await prepared("two-ways", { forkFiles: missing })
+      const installation = await installPrograms(place.runtime, [pkg])
+      const seen: string[] = []
+      for (const way of ["often", "seldom", "often"])
+        seen.push((await place.sh(`two-ways ${way}`)).out)
+      await installation.dispose()
+      return withOptions(place, {}, async (own) => {
+        await installPrograms(own.runtime, [await prepared("two-ways")])
+        const failed = (await own.sh("two-ways often")).out
+        return seen.concat(failed, (await own.sh("echo goes on")).out)
+      })
     },
   },
   {

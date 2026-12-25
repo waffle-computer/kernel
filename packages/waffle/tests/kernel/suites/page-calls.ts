@@ -11,12 +11,18 @@ import type { TestRun } from "../runner/test-run.ts"
 
 const API = join(import.meta.dir, "../page/api")
 const tool = guestOf(join(API, "catalog/tool.c"))
+/** It forks from two functions, and the copies for the second one are in the second file. */
+export const PACKED: Guest = {
+  ...guestOf(join(import.meta.dir, "../guests/forks/two-ways.c")),
+  usualForks: ["_start", "__main_void", "main", "fork", "often"],
+}
 /** The page brings these itself, as it would programs from somewhere else. All but the first are prepared, and have a receipt. */
 const BROUGHT: readonly Guest[] = [
   { ...tool, isUnprepared: true },
   { ...tool, name: "prepared" },
   guestOf(join(API, "catalog/forks.c")),
   guestOf(join(API, "catalog/counting-threads.c")),
+  PACKED,
 ].map((guest) => ({ ...guest, isApart: true }))
 /** What the groups' cases run beside the system's programs, in a page as in Node and Bun. */
 export const OF_CASES: readonly Guest[] = [
@@ -100,6 +106,7 @@ const suite: Suite = {
   engines: PAGES,
   kernels: ONLY_NEW,
   parts: shares(2),
+  usesPackage: true,
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Calls,

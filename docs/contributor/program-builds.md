@@ -156,15 +156,17 @@ the list there is one file with all copies. Copies of up to 128 KiB are inside `
 that the list lacks costs a second request, never a wrong child. Names that no function has are in `packed.unknownForks`
 of the last operation in `app-program.json`.
 
-Serve the files beside the program, as `/programs/<id>.fork.wasm` and `/programs/<id>.fork-rest.wasm`. `id` is the name in
+A package names its files in `forkFiles`, see
+[Programs that fork](../guides/install-program-packages.md#programs-that-fork). For a program of the system, serve the
+files beside it, as `/programs/<id>.fork.wasm` and `/programs/<id>.fork-rest.wasm`. `id` is the name in
 that URL. The program and its files carry one hash of all of them together. A new list also changes the program, so publish
 the files of one build together. A page asks for `<id>.fork.wasm?build=<hash>`. A server may ignore the query, and a
 service worker that keeps the files for offline use has to. If a file is missing or comes from another build, the page asks
 once more, past the browser's cache. If that answer is wrong too, `fork` fails, the console says why, and the next `fork`
 asks again.
 
-In Node and Bun a program can't find these files yet, and its `fork` fails with `EIO`. For a program that runs there, give
-`packing` the option `insideBytes`, the size in bytes up to which all copies are inside `app.wasm`.
+To have no files at all, give `packing` the option `insideBytes`, the size in bytes up to which all copies are inside
+`app.wasm`.
 
 For a new list, stage the program with `WAFFLE_NAMED_PROGRAMS_DIR` set. Then run this in `packages/waffle`, which starts
 ordinary commands in a shell or in `git` and prints the names as JSON:

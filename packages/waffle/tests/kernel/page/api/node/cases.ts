@@ -165,6 +165,27 @@ export const hostCases: readonly PageCase[] = [
     },
   },
   {
+    name: "a packed program forks with files of this computer, and without them only its fork fails",
+    right: ["often 4 5\n", 0, "seldom 46 200\n", 0, "often -1 5\n", 0],
+    async got(place) {
+      const packed = await prepared("two-ways")
+      const forkFiles = ["fork", "fork-rest"].map(
+        (kind) => new URL(packed.wasm.href.replace(/wasm$/, `${kind}.wasm`)),
+      )
+      const install = (name: string, more: object) => {
+        const programs = [{ path: `/opt/${name}`, ...packed, ...more }]
+        return installPrograms(place.runtime, [{ name, programs }])
+      }
+      const without = await install("without", {})
+      const failed = await runs(place, "/opt/without", "often")
+      await without.dispose()
+      await install("tool", { forkFiles })
+      const often = await runs(place, "/opt/tool", "often")
+      const seldom = await runs(place, "/opt/tool", "seldom")
+      return [often, seldom, failed].flat()
+    },
+  },
+  {
     name: "an option that only a page can serve is refused",
     right: [
       'StorageUnavailableError: Only a page can keep files with storage: "opfs"',
