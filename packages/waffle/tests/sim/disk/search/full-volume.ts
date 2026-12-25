@@ -2,6 +2,7 @@ import {
   DiskHold,
   FileState,
   Head,
+  isDirty,
   ROOT_INO,
   type SharedStore,
   StoreErrno as Errno,
@@ -10,7 +11,7 @@ import {
 import { fileState, letGo, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { SEGMENT, SEGMENT_BLOCKS } from "../../../../store/disk/space.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
-import { isLog, Recorder } from "../../../store/recorder.ts"
+import { isLog, Recorder, type Write } from "../../../store/recorder.ts"
 import { FixedCheck } from "./checks.ts"
 import { live, synced } from "./day.ts"
 import { lastStep, tabOn } from "./recorded.ts"
@@ -67,13 +68,16 @@ function fullWithGap(): Start {
   const told = new Told()
   fill(file, told, GAP_MIB, GAP_PAGES)
   const { store } = tabOn(file, SIZES)
-  let [missing, shown] = [0, told]
+  let missing: readonly Write[] = []
+  let shown = told
   for (let i = 1; i <= DELETED; i++) {
-    if (i === MISSING) [missing, shown] = [lastStep(file), told.settled()]
+    const before = file.steps.flat().length
+    if (i === MISSING) shown = told.settled()
     told.remove(store, old(i))
     save(store, file, told)
+    if (i === MISSING) missing = file.steps.flat().slice(before).filter(isLog)
   }
-  const left = file.after((step, write) => step !== missing || !isLog(write))
+  const left = file.after((_, write) => !missing.includes(write))
   left.limit = file.limit
   const mount = tabOn(left, SIZES)
   if (!mount.disk.volume.hasGap || mount.store.w[Head.FULL] !== Errno.NOSPC)
@@ -161,7 +165,8 @@ async function deletedAfterLastSave(start: Start, then: Then): Promise<void> {
     const hidden = told.picture
     if (then === Then.LAST_FLUSH)
       file.flushed = () => {
-        if (Atomics.load(w, Head.DISK_HOLD) !== DiskHold.LET_GO) return
+        // The flushes before that one come while everything that has changed still waits.
+        if (Atomics.load(w, Head.DISK_HOLD) !== DiskHold.LET_GO || isDirty(w)) return
         told.put(store, "/large", 2, LARGE_PAGES)
       }
     yield* waitFor(FileState.CLOSED)
