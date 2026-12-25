@@ -57,6 +57,9 @@ async function errorAt(place: Place, path: string): Promise<string> {
   return exit && "error" in exit ? String(exit.error) : `${exit?.kind} ${exit?.code}`
 }
 const ECHO = "/programs/echo.wasm"
+const CAT = "/programs/cat.wasm"
+const SPACED = "/tmp/two words"
+const ONE_ARGUMENT = `#!${APP} ${SPACED}\n`
 const NOT_PLAIN = ["app", "./app", "/usr/../bin/app", "/usr/bin/", "/usr//app", ""]
 
 export const programCases: readonly PageCase[] = [
@@ -173,7 +176,7 @@ export const programCases: readonly PageCase[] = [
     },
   },
   {
-    // execve(2): everything behind the interpreter is one argument, then comes the path of the script.
+    // execve(2): behind the interpreter's own argument comes the path of the script.
     name: "a registered program runs a script that names it, with the arguments of Linux",
     right: [`${APP} -x y ${SCRIPT} argument\n`, `${APP} -x y ./script argument\n`, 1],
     async got(place) {
@@ -184,6 +187,18 @@ export const programCases: readonly PageCase[] = [
       const byPage = await run(place, SCRIPT, ["argument"])
       const { out } = await place.sh("cd /tmp; ./script argument")
       return [byPage, out, app.loads]
+    },
+  },
+  {
+    // execve(2) of Linux: the rest of the first line is one argument, so `cat` finds the file with a space in its name.
+    name: "everything behind the interpreter of a script is one argument",
+    right: [`one file\n${ONE_ARGUMENT}`, `one file\n${ONE_ARGUMENT}`],
+    async got(place) {
+      const { filesystem } = place.runtime
+      place.runtime.registerProgram(APP, counted(CAT))
+      await filesystem.writeFile(SPACED, "one file\n")
+      await filesystem.writeFile(SCRIPT, encoder.encode(ONE_ARGUMENT), { mode: 0o755 })
+      return [await run(place, SCRIPT), (await place.sh(SCRIPT)).out]
     },
   },
   {
