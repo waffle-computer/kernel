@@ -1,7 +1,8 @@
 /**
  * Somebody pastes more than a terminal has room for, and a Worker is lost while it takes some of the keys: at each of its stores. The
- * page types at once where there is room, before anybody takes back what the lost one had half done. Then another program reads all
- * that is left. It has to get each key once, and the rest of the paste must not wait for ever.
+ * page types where there is room before anybody takes back what the lost one had half done. Or it has looked before all that, and
+ * waits until somebody tells it of room. Then another program reads all that is left. It has to get each key once, and the rest of the
+ * paste must not wait for ever.
  *
  * The terminal shows nothing of what is typed, because its output would tell the page to look again.
  *
@@ -149,14 +150,24 @@ const some = (keys: Uint8Array, from: number): string =>
   new TextDecoder().decode(keys.subarray(from, from + SOME_KEYS))
 const happened = { typedAtOnce: 0, takenBack: 0 }
 
+/** When the page looks for the last time without being told to. */
+enum Looks {
+  BEFORE = "before the loss",
+  THEN = "at the loss",
+}
 /** What is wrong when the Worker is lost at this step. Nothing at all when its call is over before that. */
-async function lostAt(stop: number): Promise<readonly string[] | undefined> {
+async function lostAt(stop: number, looks: Looks): Promise<readonly string[] | undefined> {
   restore(live, before)
   rings.set(ringsBefore)
-  const isLost = doomed.isLostAt(stop, (other) => read(as(hand.with(other), lost), FD, COUNT))
-  if (!isLost) return undefined
-  const head = words[row + T.Rules + L.RawHead]
   const page = new Page(paste.subarray(FULL))
+  await page.settle()
+  const isLost = doomed.isLostAt(stop, (other) => read(as(hand.with(other), lost), FD, COUNT))
+  if (!isLost) {
+    page.leave()
+    return undefined
+  }
+  const head = words[row + T.Rules + L.RawHead]
+  if (looks === Looks.THEN) await page.settle()
   if (words[row + T.Rules + L.RawHead] !== head) happened.typedAtOnce++
   const judge = newWorker(memory, at, OTHER, tasks)
   const tail = words[row + T.Rules + L.RawTail]
@@ -183,11 +194,13 @@ async function lostAt(stop: number): Promise<readonly string[] | undefined> {
 
 const wrong: string[] = []
 let steps = 0
-for (; ; steps++) {
-  const bad = await lostAt(steps)
-  if (!bad) break
-  wrong.push(...bad.map((text) => `lost at step ${steps}: ${text}`))
-}
+for (const looks of Object.values(Looks))
+  for (let stop = 0; ; stop++) {
+    const bad = await lostAt(stop, looks)
+    if (!bad) break
+    steps++
+    wrong.push(...bad.map((text) => `lost at step ${stop}, the page looks ${looks}: ${text}`))
+  }
 if (steps === 0) wrong.push("the lost one changes nothing")
 for (const [what, times] of Object.entries(happened))
   if (times === 0) wrong.push(`it never came to that: ${what}`)
