@@ -28,13 +28,14 @@ pub fn errno_of_bringing(asked: u32) -> i32 {
         Ok(what) => errno_of_waiting(what),
         Err(RefusalOf::Errno(failure)) => failure.number(),
         // It takes no lock and is there for every call that can say `Needs`.
-        Err(RefusalOf::Busy | RefusalOf::NotHere | RefusalOf::Needs) => {
+        Err(RefusalOf::Busy | RefusalOf::NotHere | RefusalOf::FromPage | RefusalOf::Needs) => {
             core::arch::wasm32::unreachable()
         }
     }
 }
 #[inline(always)]
 fn errno_of_waiting(what: u64) -> i32 {
+    let mut is_again = false;
     loop {
         let stop = match kernel::is_brought(caller(), what).result() {
             Ok(_) => return 0,
@@ -42,9 +43,11 @@ fn errno_of_waiting(what: u64) -> i32 {
         };
         match stop {
             StopOf::NotYet(seen) => {
-                if let Err(failure) = host::wait(seen, f64::INFINITY, false, Handled::GoesOn) {
+                let waited = host::wait(seen, f64::INFINITY, false, is_again, Handled::GoesOn);
+                if let Err(failure) = waited {
                     return failure.number();
                 }
+                is_again = true;
             }
             StopOf::Refused(RefusalOf::Busy) => host::wait_for_lock(),
             StopOf::Refused(RefusalOf::Errno(failure)) => return failure.number(),

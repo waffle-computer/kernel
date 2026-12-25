@@ -5,11 +5,11 @@
  * `RUSTFLAGS_ADDED` tries another option of the compiler on all of them.
  */
 import { spawnSync } from "node:child_process"
-import { appendFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { basename, join, resolve } from "node:path"
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs"
+import { join, resolve } from "node:path"
 import { compile, KERNEL } from "../../../scripts/build-kernel.ts"
 import { finishModule } from "../../../scripts/kernel-module.ts"
-import { SCRATCH } from "../places.ts"
+import { copyCrates, CRATES } from "./planted.ts"
 
 const [CALLS, LOCK] = ["core/src/calls.rs", "ground/src/lock.rs"]
 interface Planted {
@@ -119,16 +119,7 @@ const cases: Readonly<Record<string, Planted>> = {
   },
 }
 
-const repository = resolve(import.meta.dirname, "../../../../..")
-const CRATES = "crates/kernel"
-const scratch = mkdtempSync(join(SCRATCH, "waffle-refused-"))
-process.on("exit", () => rmSync(scratch, { recursive: true }))
-process.env.CARGO_TARGET_DIR ??= join(scratch, "target")
-cpSync(join(repository, CRATES), join(scratch, CRATES), {
-  recursive: true,
-  filter: (path) => basename(path) !== "target",
-})
-cpSync(join(repository, "rust-toolchain.toml"), join(scratch, "rust-toolchain.toml"))
+const scratch = copyCrates("waffle-refused-")
 const added = process.env.RUSTFLAGS_ADDED
 if (added) {
   const config = join(scratch, CRATES, ".cargo/config.toml")

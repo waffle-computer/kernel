@@ -29,7 +29,7 @@ bun run size
 ```
 
 - `bun run quality` runs lint, format check, three TypeScript configurations, the landing site's type check, unused-code detection, duplicate detection and the probes that prove each gate fails when it should. [Quality gates](quality.md) lists what each one covers.
-- `bun run test` runs the unit tests and gives each test 30 s, unless it sets its own limit, before it counts as hung. CI uses the same limit. To run one file, pass its path: `bun test packages/waffle/tests/runtime-size.test.ts`.
+- `bun run test` runs the unit tests and gives each test 30 s, unless it sets its own limit, before it counts as hung. CI uses the same limit. To run one file, pass its path: `bun test packages/waffle/tests/runtime-size.test.ts`. The limit is the same then, because both `bunfig.toml` load `packages/waffle/scripts/hang-cap.ts`.
 - `bun run size` measures what a page loads of the runtime. Bun builds minified browser ESM, and JavaScript is measured with gzip level 9.
 - `bun run size:gpu` measures the gzip sizes of the display owner, split display service (static dependency closure without lazy WebGPU replay), GPU guest, and full display/GPU service bundles. CI combines the four measurements in the core job summary and compares each result with the pull request merge base.
 - `bun run --cwd packages/waffle format` rewrites files that `bun run format:check` rejects. The formatter covers every page in `docs/`, so run it after editing Markdown.

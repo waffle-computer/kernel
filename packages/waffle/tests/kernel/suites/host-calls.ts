@@ -47,6 +47,8 @@ const ONLY_IN_PAGE: readonly string[] = [
   "observe: the system counts, a program with threads adds its memory once, and nothing is left",
   "observe: a page with a limit hears what still fits",
   "mounts: what is saved comes back, and files in memory do not",
+  "mounts: /tmp is on the saved disk, and empty at each start",
+  "mounts: a tab that takes a volume over finds an empty /tmp",
   "mounts: a service listens again in /run after its page was closed without an end",
   "mounts: all files in memory share the budget, and it is as much as was said",
   "mounts: a program can fill /run or a mounted /tmp with files, and the saved ones keep their room",

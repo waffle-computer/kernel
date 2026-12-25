@@ -20,7 +20,6 @@ import {
   P,
   PAGE_OWNER,
   kernelLayout,
-  newMemory,
   SharedStore,
   type Address,
   Domain,
@@ -34,6 +33,7 @@ import {
 import { addedTo } from "../../../kernel/core-install.ts"
 import { DNS_PORT } from "../../../browser/net/net-constants.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
+import { memoryFor, pageCore } from "../page/api/memory.ts"
 import { Names } from "../page/api/network/names.ts"
 
 const TABLE: Table = {
@@ -54,11 +54,12 @@ let one: Kernel
 let sockets: Sockets
 beforeEach(async () => {
   const layout = kernelLayout({ pages: 64 })
-  const memory = newMemory(layout)
+  const { memory, core: modules } = memoryFor(layout)
   SharedStore.format(memory, layout, false)
   one = new Kernel(memory, layout, 0)
   sockets = addedTo(one).sockets
-  outside = await Outside.start(new Kernel(memory, layout, PAGE_OWNER))
+  const page = new Kernel(memory, layout, PAGE_OWNER)
+  outside = await Outside.start(page, { core: pageCore(page, modules) })
 })
 afterEach(() => outside.stop())
 
@@ -157,6 +158,19 @@ test("a program hears the answer under its own number, and its connection carrie
   ])
 })
 
+test("an answer that the page keeps in a Buffer stays as it was", async () => {
+  // Its `slice` makes no copy, and the program hears the answer under its own number.
+  let kept = Buffer.alloc(0)
+  let id = 0
+  const gateway = await outside.gateway({
+    resolve: async (query, signal) => {
+      id = u16(query, 0)
+      return (kept = Buffer.from(await fromTable(query, signal)))
+    },
+  })
+  expect(u16(await answerOf(gateway, question("one.test", 7)), 0)).toBe(7)
+  expect(u16(kept, 0)).toBe(id)
+})
 test("each question goes the way of the process that sent it, and one without a way learns nothing", async () => {
   const asked: string[] = []
   const way = (name: string): Promise<number> =>

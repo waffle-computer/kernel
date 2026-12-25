@@ -24,7 +24,7 @@ export class Saving {
   constructor(
     private readonly files: PageFiles,
     /** Lets calls in until the runtime ends. */
-    private readonly steps: Pick<Steps, "admit">,
+    private readonly steps: Pick<Steps, "admitSaving">,
   ) {}
 
   get isDurable(): boolean {
@@ -45,7 +45,7 @@ export class Saving {
   }
   /** Settled once the disk has all that was written before the call. Answers how many commits there were by then. */
   sync(): Promise<number> {
-    return this.steps.admit(async () => {
+    return this.steps.admitSaving(async () => {
       const { files } = this
       const { w } = files
       const ticket = files.askSync()

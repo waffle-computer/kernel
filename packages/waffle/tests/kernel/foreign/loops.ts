@@ -233,10 +233,11 @@ const holdsBack: Attempt = {
 
 const GROWN_ENTRIES = 1000
 const REF_NULL_FUNC = [Op.REF_NULL, FUNCREF]
+const WRITTEN = "memory that it writes to"
 /** Asks for more of something until it gets no more, and goes on asking. */
 const ASKING: Readonly<Record<string, Uint8Array<ArrayBuffer>>> = {
   memory: GREEDY,
-  "memory that it writes to": starts(
+  [WRITTEN]: starts(
     forever(
       constant(PAGES_PER_MIB).concat(
         [Op.MEMORY_GROW, 0, DROP, Op.MEMORY_SIZE, 0],
@@ -271,6 +272,7 @@ const endless = (
     programs: { a: bytes },
     script: "/foreign/a",
     ends: Ends.NEVER,
+    isLarge: name === WRITTEN,
   }))
 /** Each lets the other one run at once, in the middle of the Worker's turn. */
 const TAKING_TURNS: readonly Attempt[] = Object.entries({

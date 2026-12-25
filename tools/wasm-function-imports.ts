@@ -10,9 +10,19 @@ export interface WasmFunctionImport {
   readonly name: string
 }
 
+/** The limits of a memory or a table. A memory counts in pages of 64 KiB. */
+export interface WasmLimits {
+  readonly initial: number
+  readonly maximum: number | undefined
+  /** Only a memory can be shared. */
+  readonly isShared: boolean
+}
+
 /** One import of any kind; `kind` is a `WasmImportKind` value. */
 export interface WasmImport extends WasmFunctionImport {
   readonly kind: number
+  /** Only of a memory. */
+  readonly limits: WasmLimits | undefined
 }
 
 /** The magic number and version that open every module. */
@@ -24,6 +34,8 @@ const LEB_CONTINUES = 0x80
 const LEB_MAX_SHIFT = 63
 /** The limits flag bit that says a maximum follows the minimum. */
 const LIMITS_HAS_MAXIMUM = 1
+/** The one that says threads share it. */
+const LIMITS_SHARED = 2
 
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 
@@ -68,33 +80,34 @@ function skipValueType(cursor: Cursor, format: WasmFormat): void {
   if (type === format.WasmValType.Ref || type === format.WasmValType.RefNull) cursor.leb()
 }
 
-function skipLimits(cursor: Cursor): void {
+function readLimits(cursor: Cursor): WasmLimits {
   const flags = cursor.leb()
-  cursor.leb()
-  if (flags & LIMITS_HAS_MAXIMUM) cursor.leb()
+  const initial = cursor.leb()
+  const maximum = flags & LIMITS_HAS_MAXIMUM ? cursor.leb() : undefined
+  return { initial, maximum, isShared: (flags & LIMITS_SHARED) !== 0 }
 }
 
-function skipDescriptor(cursor: Cursor, kind: number, format: WasmFormat): void {
+/** Passes what an import says about its type, and answers a memory's limits. */
+function readDescriptor(cursor: Cursor, kind: number, format: WasmFormat): WasmLimits | undefined {
   const { WasmImportKind } = format
   switch (kind) {
     case WasmImportKind.Function:
       cursor.leb()
-      return
+      return undefined
     case WasmImportKind.Table:
       skipValueType(cursor, format)
-      skipLimits(cursor)
-      return
+      readLimits(cursor)
+      return undefined
     case WasmImportKind.Memory:
-      skipLimits(cursor)
-      return
+      return readLimits(cursor)
     case WasmImportKind.Global:
       skipValueType(cursor, format)
       cursor.byte()
-      return
+      return undefined
     case WasmImportKind.Tag:
       cursor.byte()
       cursor.leb()
-      return
+      return undefined
     default:
       assert.fail(`Unknown WebAssembly import kind ${kind}`)
   }
@@ -111,8 +124,7 @@ function importSection(
     const name = section.text()
     assert.notEqual(module, forbiddenModule, `Unexpected import ${module}.${name}`)
     const kind = section.byte()
-    imports.push({ module, name, kind })
-    skipDescriptor(section, kind, format)
+    imports.push({ module, name, kind, limits: readDescriptor(section, kind, format) })
   }
   assert.ok(section.done, "Trailing WebAssembly import section bytes")
   return imports

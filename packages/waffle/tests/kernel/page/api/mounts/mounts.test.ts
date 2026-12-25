@@ -52,6 +52,7 @@ test("programs find the file systems that every Linux has", async () => {
   expect(stats.map((stat) => stat!.mode).filter((_, at) => [1, 4].includes(at))).toEqual([
     0o755, 0o1777,
   ])
+  expect((await filesystem.stat("/tmp"))?.mode).toBe(0o1777)
   expect(new Set(all.map(({ id }) => id)).size).toBe(all.length)
   expect(new Set(all.map(({ volume }) => volume)).size).toBe(all.length)
 })

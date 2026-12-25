@@ -31,7 +31,7 @@ const cases: readonly Case[] = [
     name: "the name in `/dev/fd` of a number that always has a file always leads to one",
     script: "swaps names",
     out: lines("open: wrong 0", "stat: wrong 0", "readlink: wrong 0"),
-    fails: { new: "the name is gone for a moment while `dup2` changes the number" },
+    fails: { typescript: "the name is gone for a moment while `dup2` changes the number" },
   },
   {
     name: "what is made in a folder that changes is made once",

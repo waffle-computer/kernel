@@ -14,6 +14,9 @@ crate-type = ["cdylib"]
 [features]
 # Tells a test which calls needed JavaScript.
 checked = []
+# The build for all programs behind lanes. It sees no memory of a program, but a copy of what a call names, in some room of the
+# memory with the tables.
+lane = []
 
 [dependencies]
 abi = { package = "waffle-kernel-abi", path = "../abi" }

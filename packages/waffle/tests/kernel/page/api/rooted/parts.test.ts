@@ -47,7 +47,7 @@ test("whoever waits for a lock hears at once that nobody wants it, and the locks
     const how = { flags: FLAGS, mustBeNew: false, follow: true, empty: false }
     const { handle } = await openIn(folder, "data", how)
     return new OpenedFile(
-      { steps, saving, imageBytes: () => new Uint8Array(), bringLate: () => Promise.resolve() },
+      { steps, saving, imageBytes: () => new Uint8Array(), bringContents: async () => false },
       handle,
       "data",
       FLAGS,

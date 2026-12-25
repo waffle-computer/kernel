@@ -153,13 +153,13 @@ volume's file only if that open fails `CORRUPT_DISK`:
 | Another OPFS root than before it took the lock                    | Fails `OWNER_LOST`, and needs a page reload |
 | No volume of that name                                            | Resolves                                    |
 
-Only the first row deletes anything. A start needs the home folder, `/tmp`, `/work` and the folders
-that your programs go into. Damage elsewhere, such as in `/etc` or in one file's contents, doesn't stop a
-start and isn't a reason to erase. To know your programs, the call loads the same list of them as a
+Only the first row deletes anything. A start needs the home folder, `/work` and the folders
+that your programs go into. Damage elsewhere, such as in `/etc`, in `/tmp` or in one file's contents, doesn't
+stop a start and isn't a reason to erase. To know your programs, the call loads the same list of them as a
 start, and rejects when it can't. A page without Workers, Web Locks or OPFS gets `ENOTSUP`.
 
-The call starts a disk Worker for as long as it takes. If your app passes `workers.disk` to
-`createRuntime()`, pass the same here: `workspaces.eraseCorrupt(name, { workers })`.
+The call starts a disk Worker for as long as it takes. If your app passes `files` or `workers.disk`
+to `createRuntime()`, pass the same here: `workspaces.eraseCorrupt(name, { files, workers })`.
 
 ## Dispose a runtime
 
@@ -175,15 +175,14 @@ used without a runtime ends those waits too. From then on `filesystem.shutdownTi
 10,000 ms) limits how long the page may see no answer and no finished storage call while any request
 waits on the kernel. Each answer restarts that time. So does each finished storage call the page
 sees, such as opening, writing, flushing or closing a file, whether it succeeded or failed, so a
-slow disk can take longer in all. The page looks for finished calls ten times per limit, and the
-time restarts when it sees one, not when the call finished. So a stuck kernel can be stopped
-somewhat later than the limit, and later still if the page itself was paused. Waits on guest code,
-such as an open filesystem section, never count. A kernel the page hears nothing from for that long,
-or one that cannot be sent that first request, is stopped, which releases its workspace locks, and
-`dispose()` rejects saying writes it had not synced may be lost. A single storage call that takes
-longer than the limit can cause that too: the page cannot tell a slow call from a stuck one. Raise
-the limit for such a disk. It takes a number of milliseconds from 0 to 2,147,483,647, the longest
-delay a timer honors; anything else, `null` included, fails `EINVAL`.
+slow disk can take longer in all. The page hears of finished calls at most every 100 ms, and allows for
+that. So a stuck kernel can be stopped somewhat later than the limit, and later still if the page itself
+was paused. Waits on guest code, such as an open filesystem section, never count. A kernel the page
+hears nothing from for that long, or one that cannot be sent that first request, is stopped, which
+releases its workspace locks, and `dispose()` rejects saying writes it had not synced may be lost. A
+single storage call that takes longer than the limit can cause that too: the page cannot tell a slow
+call from a stuck one. Raise the limit for such a disk. It takes a number of milliseconds from 0 to
+2,147,483,647, the longest delay a timer honors; anything else, `null` included, fails `EINVAL`.
 
 Storage calls that disposal does not wait for must not hide a stuck volume for ever. So once disposal
 begins, the filesystem of every runtime view is revoked, and a volume whose background save failed
@@ -197,8 +196,9 @@ and releases the workspace lock only once the Worker's exit is proven. Firefox c
 the handles a moment later, so the next owner's opens and removals wait for them within the handoff
 budget. Closing the handles one by one would cost Firefox a storage round trip for each.
 
-`dispose()` rejects when it could not save the workspace. To learn of a failure sooner, call `sync()`
-on a root or file, or `filesystem.sync()`.
+`dispose()` rejects when it could not save the workspace, and the message names it. To learn of a
+failure sooner, call `sync()` on a root or file, or `filesystem.sync()`. Once the workspace is lost,
+`dispose()` resolves, although changes that weren't saved are gone: the loss has told the page of that.
 
 ### Start another runtime on the same page
 
@@ -279,8 +279,9 @@ wrote is lost then. It stays in memory, and the runtime tries again:
   every 30 seconds. So the data is also saved when room comes from elsewhere.
 - What programs change meanwhile stays in the memory of the tab, and grows with each change until the disk
   takes a save.
-- `dispose()` tries once more and then reports what it could not save. That is gone, as it is when the
-  tab closes first.
+- `dispose()` goes on trying for `filesystem.shutdownTimeoutMs`, or until the page is hidden or left and gives
+  the volume to others. It also stops as soon as it hears that the site's data was cleared. Then it reports
+  that it could not save everything. What is left is gone, as it is when the tab closes first.
 
 A page finds out by calling `runtime.filesystem.sync()` after work that must not get lost. When that
 fails, keep the page open, and tell the person that their last changes are only in this tab until there
@@ -319,7 +320,7 @@ With `storage: "memory"`, all files of a runtime are in the page's memory and en
   no more memory to give, a call that only replaces bytes fails too.
 - **Memory** is taken as files grow, in parts of 1 MiB, and given back when they go. A page with few
   small files keeps them in the shared memory that it has anyway. For more, it starts the disk
-  Worker from `/disk-worker.js`, so the app has to serve that file. The Worker opens no storage. In
+  Worker from the same file as for saved volumes ([which file that is](guides/bundlers.md#without-vite)). The Worker opens no storage. In
   Node and Bun it is one more thread, and the file is the package's own.
 - **If the Worker can't start,** for example because its script doesn't load, nothing is lost. Files
   then have only the room of the shared memory, 16 MiB, and calls that need more fail with `ENOSPC`.
@@ -383,6 +384,9 @@ an `OwnerLoss` with one of these reasons:
 | `"superseded"`   | Another owner holds the lock, removed the workspace, or wrote it while this page was parked.                              |
 | `"storage-lost"` | The volume's storage is gone or was replaced, such as after the site's data was cleared.                                  |
 | `"fault"`        | The kernel Worker failed, a storage I/O Worker failed after startup, or a volume could not let go of its storage cleanly. |
+
+Programs go on. They can read what is still in memory, and whatever needs the storage fails with `EIO`.
+Name lookups with `runtime.network()` go on too.
 
 Storage lost while the runtime is still starting is reported the same way: `ownershipLost` is `true`
 and `onOwnershipLost` has run with `"storage-lost"` before `ready()` rejects with the same error. A

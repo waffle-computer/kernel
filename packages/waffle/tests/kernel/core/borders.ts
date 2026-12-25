@@ -3,6 +3,7 @@
  * the answers between them. In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/borders.ts [CASE...]`.
  */
 import { Worker } from "node:worker_threads"
+import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { SLOW } from "../../../kernel/abi/gate.ts"
 import {
   ENXIO,
@@ -46,7 +47,9 @@ import {
   I as Pipe,
   IS_RETIRED,
   Job,
+  LibcOpen,
   MaskChange,
+  NONE,
   ONE_TURN,
   P,
   PIPE_BASE,
@@ -57,6 +60,7 @@ import {
   Signal,
   Task,
   THREAD_OVER,
+  Unfinished,
   WaitResult,
   WOULD_BLOCK,
 } from "../core.ts"
@@ -64,6 +68,7 @@ import { answering, idle, makeWorld, newWorker, OTHER, stopClock, WORKER } from 
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
+import { eventsOf } from "./eventful.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
 import { childOf, thread } from "./relatives.ts"
 import { Asleep, BUFFER, isLeft, JUMP, type Piece, Program, threadsMemory } from "./program.ts"
@@ -88,7 +93,7 @@ import {
   write,
 } from "./programs.ts"
 import { chooseCore } from "./version.ts"
-import { epollsOf, Watching } from "./watching.ts"
+import { Watching } from "./watching.ts"
 
 const PIPE_BYTES = 65536
 const PIPE_BUF = 4096
@@ -745,7 +750,7 @@ const cases: Readonly<Record<string, Case>> = {
   "a limit of descriptors holds for every call that opens something"(f) {
     const h = new Hand(false)
     const { slot } = h.task
-    const epolls = epollsOf(h.world.kernel)
+    const { epolls } = eventsOf(h.world)
     f.equal("the limit", setLimits(h, Resource.DESCRIPTORS, [2n, 4n]), 0)
     f.equal("the first one", epolls.create(slot, false), 0)
     f.equal("the last one", epolls.create(slot, false), 1)
@@ -1197,6 +1202,21 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "another file gets the name of the one that open empties in several steps"(f) {
     for (let when = 1; when <= 4; when++) renamedMeanwhile(f, when, 0, emptied)
+  },
+  // Not in the comparison: TypeScript keeps the file by a second handle meanwhile, so the rows have other numbers after it.
+  "a file is emptied in several steps for a child"(f) {
+    const [fd, path] = [1, "/open/own"]
+    const h = new Hand(false)
+    const { calls, five, kernel } = h.world
+    five.close(longFile(f, h, path))
+    const child = childOf(h, h.task)
+    const oflags = LibcOpen.WRITE | (Open.TRUNC << LibcOpen.OFLAGS_SHIFT)
+    const opens: FileAction = { kind: FileActionKind.OPEN, fd, path, oflags, mode: 0 }
+    f.equal("the descriptor", calls.act(child, opens, new Unfinished(h.task.slot)), fd)
+    f.equal("the size", h.look(path).size, 0)
+    f.isTrue("the child has it open", kernel.file(child.slot, fd) >= 0)
+    f.equal("what the parent has there", kernel.file(h.task.slot, fd), NONE)
+    f.isWhole(h)
   },
   "a file that is cut in several steps gets another name"(f) {
     for (const [cut, size] of [

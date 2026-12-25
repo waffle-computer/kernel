@@ -14,12 +14,14 @@ import { FILE_CASES } from "./file-cases.ts"
 import { FOLDER_CASES } from "./folder-cases.ts"
 import { JOB_CASES } from "./job-cases.ts"
 import { NAME_CASES } from "./name-cases.ts"
+import { OPENED_NAME_CASES } from "./opened-name-cases.ts"
 import { PROCESS_CASES } from "./process-cases.ts"
 import { ROOM_CASES } from "./room-cases.ts"
 import { SEARCH_CASES } from "./search-cases.ts"
 import { SIGNAL_CASES } from "./signal-cases.ts"
 import { START_CASES } from "./start-cases.ts"
 import { SYSTEM_CASES } from "./system-cases.ts"
+import { TERMINAL_CASES } from "./terminal-cases.ts"
 
 export const CASES: ReadonlyMap<string, Case> = new Map(
   [
@@ -30,11 +32,13 @@ export const CASES: ReadonlyMap<string, Case> = new Map(
     FOLDER_CASES,
     JOB_CASES,
     NAME_CASES,
+    OPENED_NAME_CASES,
     PROCESS_CASES,
     ROOM_CASES,
     SEARCH_CASES,
     SIGNAL_CASES,
     START_CASES,
     SYSTEM_CASES,
+    TERMINAL_CASES,
   ].flatMap((cases) => Object.entries(cases)),
 )

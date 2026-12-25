@@ -114,6 +114,39 @@ for (const [what, jobs, count] of [
     HANG_MS,
   )
 }
+/** Commands that each of the loops starts, and how long all others together may compute for each. */
+const [COMMANDS_EACH, MOST_MS] = [100, 25]
+/**
+ * Five times as long as usual. On a slow computer a command takes longer, and with short slices it would need more of them.
+ * Then the others would compute more for each, although nothing is wrong.
+ */
+const LONG_SLICES = { sliceMs: 20, sharedSliceMs: 5, lentSliceMs: 5, wakeSliceMs: 2.5 }
+for (const [what, loops] of [
+  ["one loop", 1],
+  ["six loops", 6],
+] as const) {
+  testReleased(
+    `${what} of short commands need not wait for a crowd that computes`,
+    async () => {
+      const host = await bootReleased({ spread: Spread.NONE, ...LONG_SLICES })
+      const loop = (rounds: number, command: string): string =>
+        `i=0; while [ $i -lt ${rounds} ]; do ${command}i=$((i+1)); done`
+      const each = `(${loop(COMMANDS_EACH, "/usr/bin/echo >o; ")}) & all="$all $!";`
+      // The first loop lasts until everybody in the crowd has used up a slice.
+      const times = await jobTimes(
+        host,
+        `/usr/bin/echo >o; ${ENDLESS.repeat(CROWD)} ${loop(20_000, "")}; echo; ${each.repeat(loops)} wait $all; echo; kill -9 0`,
+        () => {},
+        KILLED,
+      )
+      expect(times).toHaveLength(2 * CROWD)
+      const sum = (all: readonly number[]): number => all.reduce((before, time) => before + time)
+      const passed = sum(times.slice(CROWD)) - sum(times.slice(0, CROWD))
+      expect(passed / UNITS_PER_MS / COMMANDS_EACH).toBeLessThan(MOST_MS)
+    },
+    HANG_MS,
+  )
+}
 testReleased(
   "programs that compute side by side have not run for longer than their Worker",
   async () => {

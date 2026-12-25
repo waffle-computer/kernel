@@ -47,13 +47,14 @@ test(
   async () => {
     const locks = new PlayedLocks()
     const [disks, programs] = [new Maker(), new Maker()]
-    const lost = Promise.withResolvers<{ loss: OwnerLoss; isEnded: boolean }>()
+    const lost = Promise.withResolvers<{ loss: OwnerLoss; isEnded: boolean; mark: number }>()
     const booting = System.boot({
       volume: "one",
       locks,
       sources: { program: programs.make, disk: disks.make },
       saveLimitMs: 20,
-      onLost: (loss) => lost.resolve({ loss, isEnded: disk.isEnded }),
+      onLost: (loss) =>
+        lost.resolve({ loss, isEnded: disk.isEnded, mark: system.files.w[Head.DISK_GONE]! }),
     })
     const disk = await disks.made
     const { memory, at, life } = await setupOf(disk)
@@ -66,11 +67,12 @@ test(
     expect(system.files.w[Head.DISK_GONE]).toBe(0)
 
     disk.says({ trouble: { code: "OWNER_LOST", message: "the site was cleared" } })
-    const { loss, isEnded } = await lost.promise
+    const { loss, isEnded, mark } = await lost.promise
     expect(loss.message).toBe("the site was cleared")
     expect(isEnded).toBe(true)
+    // What the page calls in the same moment finds the volume gone.
+    expect(mark).toBe(1)
     await system.diskLost
-    expect(system.files.w[Head.DISK_GONE]).toBe(1)
     await system.stop()
   },
   HANG_MS,

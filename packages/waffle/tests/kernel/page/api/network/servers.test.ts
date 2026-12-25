@@ -26,6 +26,8 @@ import { endAll, start } from "../rooted/product.ts"
 afterEach(endAll)
 
 const PORT = 3000
+/** `::ffff:127.0.0.1` */
+const IPV4_IN_IPV6 = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1)
 /** So long the page may take to see something that no word of the tables tells it. */
 const MOMENT_MS = 30
 
@@ -251,7 +253,7 @@ test("the end of the runtime ends the list and every way at once, and says so", 
   expect(seen).toEqual([[]])
 })
 
-test("a listener has the address and the family that it was bound to, and one without a port isn't there", async () => {
+test("a listener has the address and the family that reach it, and one without a port isn't there", async () => {
   const { network, worker, program } = await world()
   const { sockets } = addedTo(worker)
   const { slot } = program()
@@ -268,6 +270,7 @@ test("a listener has the address and the family that it was bound to, and one wi
   listen(2, { isAny: true })
   listen(3, { domain: Domain.INET6 })
   listen(4, { domain: Domain.INET6, isAny: true })
+  listen(6, { domain: Domain.INET6, host: IPV4_IN_IPV6 })
   listen(0, { domain: Domain.UNIX, name: bytesOf("\0name") })
   // It has a port, but nobody can connect to it.
   const file = worker.file(slot, sockets.open(slot, Domain.INET4, SocketType.STREAM, true, true))
@@ -277,20 +280,21 @@ test("a listener has the address and the family that it was bound to, and one wi
     [2, "IPv4", "0.0.0.0"],
     [3, "IPv6", "::1"],
     [4, "IPv6", "::"],
+    [6, "IPv4", "127.0.0.1"],
   ])
   const all = network.getListenerSnapshot()
-  expect(all.length).toBe(4)
+  expect(all.length).toBe(5)
   // The page reaches each of them, whatever its family.
   for (const { route } of all) {
     network.resolveListener(route)!.connect(sink, {})
     const file = files.get(route.port)!
     await until(() => sockets.accept(slot, file, false, true, true) >= 0)
   }
-  // And in its own family: of two connections with IPv6, both ends have it.
+  // And in its own family: of two connections with IPv6, both ends have it. The server at port 6 has a socket for IPv6 too.
   const withIpv6 = Array.from({ length: MAX_SOCKETS }, (_, socket) => socket).filter(
     (socket) =>
       sockets.get(socket, Socket.State) === SocketState.CONNECTED &&
       sockets.get(socket, Socket.Domain) === Domain.INET6,
   )
-  expect(withIpv6.length).toBe(4)
+  expect(withIpv6.length).toBe(5)
 })

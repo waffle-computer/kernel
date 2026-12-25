@@ -18,6 +18,7 @@ import {
   Time,
   USER,
 } from "../../../core.ts"
+import { mustHaveVolume } from "../../loss.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { canceled } from "../last-calls.ts"
 import { fromStore } from "./paths.ts"
@@ -98,6 +99,8 @@ export type InRust = (files: FilesInRust, acts: ActsAs) => number | undefined
 
 export class Steps {
   private readonly running = new Set<Promise<unknown>>()
+  /** Calls that only wait for the disk. */
+  private readonly saving = new Set<Promise<unknown>>()
   private isOver = false
 
   readonly rights: Rights
@@ -106,21 +109,42 @@ export class Steps {
     this.rights = new Rights(files)
   }
 
-  /** A call of the page, which the end of the runtime waits for. */
-  async admit<T>(call: () => Promise<T>): Promise<T> {
+  /** A file call of the page. When the volume is lost by its end, that is its answer, whatever it has found or done. */
+  admit<T>(call: () => Promise<T>, running = this.running): Promise<T> {
+    return this.run(async () => {
+      mustHaveVolume(this.files)
+      try {
+        return await call()
+      } finally {
+        mustHaveVolume(this.files)
+      }
+    }, running)
+  }
+  /** What the end of the runtime waits for. */
+  async run<T>(call: () => Promise<T>, running = this.running): Promise<T> {
     if (this.isOver) throw canceled()
     const work = call()
-    this.running.add(work)
+    running.add(work)
     try {
       return await work
     } finally {
-      this.running.delete(work)
+      running.delete(work)
     }
+  }
+  /** The same for a call that changes nothing and only waits for the disk, which can take long. `settled` doesn't wait for it. */
+  admitSaving<T>(call: () => Promise<T>): Promise<T> {
+    return this.admit(call, this.saving)
+  }
+  /** Settled when the calls so far are done with the files. None of them waits for a program or for a function of the app. */
+  async settled(): Promise<void> {
+    await Promise.allSettled(this.running)
   }
   /** No more calls from here on. Settled when none runs any more, so none has a file open. `LastCalls` ends those that take too long. */
   async end(): Promise<void> {
     this.isOver = true
-    while (this.running.size > 0) await Promise.allSettled(this.running)
+    const { running, saving } = this
+    while (running.size + saving.size > 0)
+      await Promise.allSettled(Array.from(running).concat(Array.from(saving)))
   }
 
   /** What `work` answers, once it need not wait. Below zero that is an errno of the store. */

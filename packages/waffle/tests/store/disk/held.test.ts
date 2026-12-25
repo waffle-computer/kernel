@@ -567,7 +567,7 @@ test("the same when the crash has left a file without a name, which only the nex
   const file = new Recorder(first.after((step) => step !== missing))
   const before = readRoots(file)
   const opened = volume(file)
-  expect([opened.disk.volume.hasGap, opened.disk.volume.leftovers.length > 0]).toEqual([true, true])
+  expect([opened.disk.volume.hasGap, opened.disk.volume.nameless.length]).toEqual([true, 1])
   const flushes = file.steps.length
   for (let turn = 0; turn < 8; turn++) {
     opened.disk.save()
@@ -576,7 +576,7 @@ test("the same when the crash has left a file without a name, which only the nex
   expect([file.steps.length - flushes, readRoots(file)]).toEqual([1, before])
   save(opened.store, "/new", 5)
   const next = volume(file)
-  expect([next.disk.volume.leftovers.length, look(next.store, "/old")]).toEqual([0, 1])
+  expect([next.disk.volume.nameless.length, look(next.store, "/old")]).toEqual([0, 1])
   allRight(next)
 })
 

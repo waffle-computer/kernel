@@ -21,6 +21,9 @@ global_asm!(
     ".functype open (i32, i32, i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
     ".import_module open, kernel",
     ".import_name open, open",
+    ".functype watch_file (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
+    ".import_module watch_file, kernel",
+    ".import_name watch_file, watch_file",
     ".functype mknod (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
     ".import_module mknod, kernel",
     ".import_name mknod, mknod",
@@ -294,6 +297,8 @@ with_path! {
     access;
     /// The number means nothing.
     readlink;
+    /// In place of the directory it takes a descriptor of `inotify`, and the number is the mask. Answers the number of the watch.
+    watch_file;
     /// Neither number means anything.
     chdir;
 }

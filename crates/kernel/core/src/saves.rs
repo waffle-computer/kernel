@@ -5,6 +5,7 @@ use crate::waits::wait_on;
 use abi::layout::{DiskState, Durable, Errno, SiteState, store};
 use abi::{LongAnswer, Numbered, Refusal, Reply, Stop};
 use ground::edit::Edit;
+use ground::ids::Node;
 use ground::lock::{self, Outside, Quiet};
 use ground::tables::global;
 use ground::tables::store::head;
@@ -32,18 +33,16 @@ pub extern "C" fn saved(caller: u32, ticket: i32) -> Reply {
 
 const NOTHING: u64 = 0;
 
-/// Whether the file is in the volume that a disk can have. The others are only in memory, and what is in `/proc` is nowhere.
+/// Whether the file is in the volume that a disk can have. The others are only in memory, and nobody can save what is in `/proc`.
 #[inline(always)]
 fn is_open_for_disk(me: Caller, fd: i32) -> Result<bool, Refusal> {
     let file = me.file(fd)?;
-    match Behind::of(file.kind().get()) {
-        Behind::Store => {}
-        Behind::Pipe(_) | Behind::Fifo | Behind::Terminal => return Err(Errno::EINVAL.into()),
-        Behind::Elsewhere => return Err(Refusal::NotHere),
-    }
+    Behind::of(file.kind().get()).stored_or(Errno::EINVAL)?;
     let handle = file.handle().get().ok_or(Refusal::NotHere)?;
-    let inode = handle.row().inode().get().ok_or(Refusal::NotHere)?;
-    Ok(!inode.is_computed() && inode.row().volume().is(store::FIRST_VOLUME))
+    match handle.row().node().get().ok_or(Refusal::NotHere)? {
+        Node::Stored(inode) => Ok(inode.row().volume().is(store::FIRST_VOLUME)),
+        Node::Computed(_) => Err(Errno::EINVAL.into()),
+    }
 }
 /// Both calls come here, and what looks under the lock would need a stack if each of them had a copy.
 #[inline(never)]

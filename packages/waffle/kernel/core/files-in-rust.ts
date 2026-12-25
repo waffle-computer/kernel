@@ -8,6 +8,7 @@ import { FileType, OpenFlag, type Stat } from "../core-ts/files/src/store.ts"
 import { AREA } from "./area.ts"
 import { type Beside, FROM_ROOT, PAGE_ITSELF, type PageCalls, type PageCore } from "./page.ts"
 import { ActsAs, PageErrno } from "./shared-numbers.ts"
+import { VolumesInRust } from "./volumes-in-rust.ts"
 
 /** What a program learns about a file. It gets three times, and not the one of the contents. */
 export type FileFacts = Pick<
@@ -40,6 +41,8 @@ const whileAs = (seen: Stat | undefined): Beside =>
   seen ? { acts: ActsAs.Itself, expected: seen, unchanged: seen } : AS_ITSELF
 
 export class FilesInRust {
+  /** For `Volumes`. */
+  readonly volumes: VolumesInRust
   /** For whom the last change was made: root or the programs' user. */
   uid = 0
   /** The descriptors of the files that are open through this, by their handles. */
@@ -48,7 +51,9 @@ export class FilesInRust {
   constructor(
     private readonly core: PageCore,
     private readonly slot: number = PAGE_ITSELF,
-  ) {}
+  ) {
+    this.volumes = new VolumesInRust(core)
+  }
 
   /**
    * As `Files.stat`, with a path from the root or from a directory that somebody has open. `undefined` when TypeScript has to make
@@ -67,6 +72,10 @@ export class FilesInRust {
     if (errno === undefined || errno === BLOCK) return errno
     if (errno === 0) this.tell(into)
     return -errno
+  }
+  /** All that a file of `/proc` says, or a negative errno. `handle` is what the page has open there, with a look at its rights. */
+  textOf(handle: number): Uint8Array<ArrayBuffer> | number | undefined {
+    return this.core.ask((core) => core.textOf(handle))
   }
 
   /**

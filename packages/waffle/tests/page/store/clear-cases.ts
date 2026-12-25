@@ -116,6 +116,8 @@ const broken: readonly PageCase[] = [
     async work(t, volume) {
       const [failed, isBroken] = await startInBrokenSite(t, volume)
       const code = isBroken ? "STORAGE_RESTART_REQUIRED" : undefined
+      // The next case in this browser needs storage that works.
+      await clear(t)
       t.check("the code", failed?.code === code, { failed, isBroken })
     },
   },

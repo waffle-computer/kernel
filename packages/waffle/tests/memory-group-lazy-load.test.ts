@@ -21,4 +21,4 @@ test("group state loads with the first group plan a page prepares, not with the 
     linkEntry: false,
     groupPlan: true,
   })
-}, 30_000)
+})

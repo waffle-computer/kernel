@@ -1,6 +1,6 @@
 /*
  * A thread of a job in the background holds SIGTTIN and SIGTTOU back. Its own calls are decided by its own mask, and the
- * signals that others of the process cause go to the thread that takes them.
+ * signals that others of the process cause go to the thread that takes them, whenever that is.
  */
 #include "common.h"
 #include <pthread.h>
@@ -142,7 +142,51 @@ static void parked_there(void) {
 }
 static void parked(void) { in_session(parked_there); }
 
+/*
+ * The second thread makes call after call that only the foreground may make. The first one is busy, and may take the signal for one
+ * of them and handle it before the second one waits. No call may wait for ever then.
+ */
+enum { ROUNDS = 10000, BUSY_CALLS = 100, STUCK_MS = 5000 };
+static atomic_int rounds;
+static char way;
+static void on_stop(int signal) {}
+static void calls_once(const struct termios *modes) {
+  char byte = 'x';
+  if (way == 'r') read(slave, &byte, 1);
+  if (way == 'w') write(slave, &byte, 1);
+  if (way == 'c') tcsetattr(slave, TCSANOW, modes);
+}
+static void *goes_round(void *none) {
+  struct termios modes;
+  tcgetattr(slave, &modes);
+  for (; rounds < ROUNDS; rounds++) calls_once(&modes);
+  return NULL;
+}
+static void is_busy_beside(void) {
+  handle(way == 'r' ? SIGTTIN : SIGTTOU, on_stop, 0);
+  begun(goes_round);
+  for (int seen = 0, since = now_ms(); rounds < ROUNDS && now_ms() - since < STUCK_MS;) {
+    for (int at = 0; at < BUSY_CALLS; at++) getppid();
+    if (rounds == seen) continue;
+    seen = rounds;
+    since = now_ms();
+  }
+  say(rounds == ROUNDS ? "each call ends" : "one never ends");
+}
+static void raced_there(void) {
+  enum { ALL_MS = 60000 };
+  local_modes(slave, TOSTOP, 0);
+  for (const char *ways = "rwc"; *ways; ways++) {
+    way = *ways;
+    struct job job = start(is_busy_beside, OWN_GROUP);
+    printf("%s: ", way == 'r' ? "reads" : way == 'w' ? "writes" : "changes");
+    printf("%s, ", line_within(job.from, ALL_MS));
+    puts(end_of(job));
+  }
+}
+static void raced(void) { in_session(raced_there); }
+
 int main(int count, char **args) {
-  static const struct scene scenes[] = {{"deaf", deaf_thread}, {"stopped", stopped}, {"two-reads", two_reads}, {"parked", parked}, {0}};
+  static const struct scene scenes[] = {{"deaf", deaf_thread}, {"stopped", stopped}, {"two-reads", two_reads}, {"parked", parked}, {"raced", raced}, {0}};
   return play(count, args, scenes);
 }

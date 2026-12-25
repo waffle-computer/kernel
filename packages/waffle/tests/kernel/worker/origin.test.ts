@@ -3,7 +3,7 @@ import { expect, test } from "bun:test"
 import { readFile } from "node:fs/promises"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { loadImage, SystemImage } from "../../../kernel/late/system-image.ts"
-import { compile } from "../../../kernel/worker/compile.ts"
+import { compile, compileNow } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { sectionOf } from "../../../kernel/worker/packed.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
@@ -20,13 +20,13 @@ const OTHER = spin(2)
 const DASH = { id: "dash", path: "/usr/bin/dash", aliases: [] }
 const TOOL = { id: "tool", path: "/usr/bin/tool", aliases: [] }
 
-/** What a program says about itself here. Its memory has one page. */
+/** What a program says about itself here. Its memory has one page. It is shared, because what a file says about a private one is checked. */
 const CLAIMED_PAGES = 77
 const NOTE: Parameters<typeof sectionOf>[0] = {
   id: "tool",
   first: { pages: CLAIMED_PAGES, from: 0, length: 0 },
   again: true,
-  shared: false,
+  shared: true,
   long: false,
   fork: undefined,
 }
@@ -34,6 +34,9 @@ const boastful = (): Uint8Array<ArrayBuffer> => {
   const [name, content] = sectionOf(NOTE)
   return build({
     functions: [{ code: [], export: "_start" }],
+    pages: 1,
+    most: 1,
+    shared: true,
     customs: [[name, new TextEncoder().encode(content)]],
   })
 }
@@ -52,6 +55,10 @@ test("a file that says it was prepared is prepared, unless it is known by its by
   expect(asked).toBe(1)
   expect(await pagesOf(0)).toBe(CLAIMED_PAGES)
   expect(asked).toBe(1)
+  const pagesNow = (id: number): number =>
+    compileNow(id, boastful(), rewriteInterruptsOwned).first.pages
+  expect(pagesNow(NONE)).toBe(1)
+  expect(pagesNow(0)).toBe(CLAIMED_PAGES)
 })
 
 /** The image of a page, which has only the hashes: whoever looks at the bytes of a program here gets none. */

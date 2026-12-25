@@ -2,11 +2,10 @@
 import type { SystemOptions } from "../../../../../lab/combined/page.ts"
 import { type PageOptions, TestPage } from "./page.ts"
 import { Site } from "./sites.ts"
-import type { TestRun, Work } from "./test-run.ts"
+import { answerOf, type TestRun, type Work } from "./test-run.ts"
 
 /** The page has one function for everything. */
 const GLOBAL = "lab"
-const LOOK_MS = 1000
 
 export type BootOptions = Omit<Partial<SystemOptions>, "host"> & { readonly host?: object }
 /** What a script did in the page. */
@@ -50,12 +49,11 @@ export class KernelPage {
     await this.tab.reload()
     await this.boot(options)
   }
-  /** Where everything is, for a page that doesn't answer. */
+  /** Where everything is, for a case that hangs. When the page itself stands still, only its browser's processes can be looked at. */
   async describe(): Promise<string> {
-    const asked = ["whereabouts", "describe"].map((op) =>
-      Promise.race([this.call(op), Bun.sleep(LOOK_MS)]).catch(String),
-    )
-    return (await Promise.all(asked)).join("\n")
+    const asked = ["whereabouts", "describe"].map((op) => answerOf(this.call<string>(op)))
+    const said = (await Promise.all(asked)).filter((answer) => answer !== undefined)
+    return said.length > 0 ? said.join("\n") : this.tab.silent()
   }
   /** One case. When it hangs, the next one gets a fresh page. */
   async test(name: string, work: Work, limitMs: number): Promise<boolean> {

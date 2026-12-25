@@ -7,11 +7,11 @@ use abi::{Failure, Seen};
 #[link(wasm_import_module = "host")]
 unsafe extern "C" {
     #[link_name = "wait"]
-    safe fn wait_and_restart(seen: Seen, until: f64, is_for_child: bool) -> i32;
+    safe fn wait_and_restart(seen: Seen, until: f64, is_for_child: bool, is_again: bool) -> i32;
     #[link_name = "wait_once"]
-    safe fn wait_and_end(seen: Seen, until: f64, is_for_child: bool) -> i32;
+    safe fn wait_and_end(seen: Seen, until: f64, is_for_child: bool, is_again: bool) -> i32;
     #[link_name = "wait_on"]
-    safe fn wait_and_go_on(seen: Seen, until: f64, is_for_child: bool) -> i32;
+    safe fn wait_and_go_on(seen: Seen, until: f64, is_for_child: bool, is_again: bool) -> i32;
     #[link_name = "called"]
     safe fn run_due_handlers() -> i32;
     /// The clock of all time limits, in milliseconds.
@@ -34,26 +34,48 @@ unsafe extern "C" {
     pub safe fn handles(signal: i32);
     #[link_name = "broken_pipe"]
     safe fn tell_broken_pipe() -> i32;
-    /// The `read` or `write` with `fd` that is made next has moved so many bytes already. It goes on in the open file that this
-    /// call kept.
+    /// A call on a stack of its own is over, with this result. JavaScript takes what it has told the program out of the room now,
+    /// because the next call uses the same room.
+    #[cfg(feature = "lane")]
+    pub safe fn over(result: i32);
+    /// See `again`. Whether this try can't wait, so that another one follows.
+    #[cfg(feature = "lane")]
+    pub safe fn hands_on(done: u32) -> bool;
+    /// What the try before this one has handed on, or 0. It says so once.
+    #[cfg(feature = "lane")]
+    pub safe fn done_before() -> u32;
+    /// The call with `fd` that is made next has moved so many bytes already. It goes on in the open file that this call kept.
     pub safe fn progress(bytes: u32, fd: i32);
     /// The call with paths that is made next has waited already. It goes on from the directories that this one has kept for the
     /// descriptors `from` and `to`, or `start::AT_CWD`.
     pub safe fn go_on_from(from: i32, to: i32);
 }
 /// Wait until the caller's wake word is no longer `seen` or the clock says `until`, and run the signal handlers that are due. Then
-/// the call is made again, or it ends with an errno. This does not return to a program that has ended.
+/// the call is made again, or it ends with an errno. This does not return to a program that has ended. `is_again` says that this
+/// call has waited before.
 #[inline(always)]
-pub fn wait(seen: Seen, until: f64, is_for_child: bool, handled: Handled) -> Result<(), Failure> {
-    Failure::from_wait(errno_of_wait(seen, until, is_for_child, handled))
+pub fn wait(
+    seen: Seen,
+    until: f64,
+    is_for_child: bool,
+    is_again: bool,
+    handled: Handled,
+) -> Result<(), Failure> {
+    Failure::from_wait(errno_of_wait(seen, until, is_for_child, is_again, handled))
 }
 /// Not inlined, because every call that can wait has this. A `Result` would need a stack here.
 #[inline(never)]
-fn errno_of_wait(seen: Seen, until: f64, is_for_child: bool, handled: Handled) -> i32 {
+fn errno_of_wait(
+    seen: Seen,
+    until: f64,
+    is_for_child: bool,
+    is_again: bool,
+    handled: Handled,
+) -> i32 {
     match handled {
-        Handled::Restarts => wait_and_restart(seen, until, is_for_child),
-        Handled::Ends => wait_and_end(seen, until, is_for_child),
-        Handled::GoesOn => wait_and_go_on(seen, until, is_for_child),
+        Handled::Restarts => wait_and_restart(seen, until, is_for_child, is_again),
+        Handled::Ends => wait_and_end(seen, until, is_for_child, is_again),
+        Handled::GoesOn => wait_and_go_on(seen, until, is_for_child, is_again),
     }
 }
 /// Runs the signal handlers that are due. A program that is stopped goes on after this when it is continued, and one that has ended

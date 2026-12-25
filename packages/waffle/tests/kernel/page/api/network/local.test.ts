@@ -392,4 +392,4 @@ test("the runtime ends also when a Worker keeps the kernel's lock for good", asy
   expect(await Promise.race([end, Bun.sleep(HANG_MS)])).toBe("ended")
   await close
   for (const asked of [receive, send]) expect(await asked).toMatchObject({ errno: ECANCELED })
-}, 30_000)
+})

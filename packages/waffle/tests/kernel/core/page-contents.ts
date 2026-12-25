@@ -12,7 +12,7 @@ import { answering, makeWorld, newWorker, OTHER, type World } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { answerAll, type Cases, ColdFile, type Findings, runCases } from "./findings.ts"
 import { OwnPage } from "./own-page.ts"
-import { Dice } from "./together.ts"
+import { Dice } from "./dice.ts"
 import { chooseCore } from "./version.ts"
 
 const PAGE = 4096

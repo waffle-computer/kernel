@@ -1,10 +1,12 @@
 /** What a page hears from its disk Worker, and how long it waits for it at the end. */
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import { errorOf, SavesLost } from "../../../../kernel/page/disk-errors.ts"
 import { progressTeller } from "../../../../kernel/page/disk-progress.ts"
 import { DiskRefusal, troubleOf } from "../../../../kernel/page/disk-trouble.ts"
-import { lossOf, OTHER_LOCKS } from "../../../../kernel/page/own-disk.ts"
+import { lossOf } from "../../../../kernel/page/loss.ts"
+import { OTHER_LOCKS } from "../../../../kernel/page/own-disk.ts"
+import type { StuckVolume } from "../../../../kernel/page/stuck-volume.ts"
 import { Trouble, VolumeError } from "../../../../store/disk/damage.ts"
 import { SiteCleared } from "../../../../store/disk/disk-file.ts"
 import { letGo, setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
@@ -33,6 +35,12 @@ const QUIET_MS = 20
 /** Long enough for a test to change something meanwhile. */
 const LIMIT_MS = 1000
 const DEVICE = { errno: PageErrno.EIO, message: "device" } as const
+/** The browser lets others have the volume at once. */
+const FREE: StuckVolume = {
+  isThere: async () => true,
+  isHeld: async () => false,
+  free: async () => {},
+}
 const reasonOf = (work: Promise<unknown>): Promise<unknown> =>
   work.then(
     () => undefined,
@@ -154,7 +162,6 @@ test("a disk that hangs at the end is given up, and what it did not save is said
   const w = words()
   const disk = await mountedDisk()
   expect(await disk.close({ w, at }, 20)).toBe(false)
-  expect(Atomics.load(w, Head.DISK_HOLD)).toBe(DiskHold.LET_GO)
 })
 test.each([0, Errno.NOSPC])(
   "a file that only takes too long to close has its last save behind it. That save answered %p",
@@ -172,15 +179,15 @@ test.each([
   { what: "is looked for in vain", isThere: () => new Promise<boolean>(() => {}) },
 ])("nothing is saved when the file $what by then", async ({ isThere }) => {
   const w = words()
-  const disk = await startMounted({ stuck: { isThere, free: async () => {} } })
+  const disk = await startMounted({ stuck: { ...FREE, isThere } })
   setFileState(w, FileState.CLOSING)
   expect(await disk.close({ w, at }, 20)).toBe(false)
 })
 /** Notes each time that a page wants to let others have the volume whether its Worker was told to end by then. */
-function noteFree(worker: QuietWorker) {
+function noteFree(worker: QuietWorker, isHeld = false) {
   const seen: boolean[] = []
   const free = async (): Promise<void> => void seen.push(worker.isEnded)
-  return { seen, stuck: { isThere: async () => true, free } }
+  return { seen, stuck: { ...FREE, isHeld: async () => isHeld, free } }
 }
 test.each([
   { how: "hangs", last: FileState.OPEN, waits: true },
@@ -188,12 +195,18 @@ test.each([
   { how: "was lost", last: FileState.CLEARED, waits: true },
   { how: "was on its way back until now", last: FileState.RETURNING, waits: true },
   { how: "has let go of its volume", last: FileState.CLOSED, waits: false },
+  {
+    how: "is closed before it is out of the line",
+    last: FileState.CLOSED,
+    isHeld: true,
+    waits: true,
+  },
 ])(
   "the end of a Worker whose file $how waits only if others can't have the volume yet",
-  async ({ last, waits }) => {
+  async ({ last, isHeld, waits }) => {
     const w = words()
     const worker = new QuietWorker()
-    const { seen, stuck } = noteFree(worker)
+    const { seen, stuck } = noteFree(worker, isHeld)
     const disk = await startMounted({ stuck }, worker)
     letGo(w)
     setFileState(w, last)
@@ -219,7 +232,7 @@ test("a start fails only once others can have the volume", async () => {
   const worker = new QuietWorker()
   let hasFailed = false
   const starting = reasonOf(
-    startQuiet(worker, { stuck: { isThere: async () => true, free: () => freed.promise } }),
+    startQuiet(worker, { stuck: { ...FREE, free: () => freed.promise } }),
   ).finally(() => (hasFailed = true))
   worker.say({ trouble: DEVICE })
   await Bun.sleep(QUIET_MS)
@@ -234,7 +247,7 @@ test.each([
   const w = words()
   let asked = 0
   const isThere = async (): Promise<boolean> => ++asked < 0
-  const disk = await startMounted({ stuck: { isThere, free: async () => {} } })
+  const disk = await startMounted({ stuck: { ...FREE, isThere } })
   const closing = disk.close({ w, at }, LIMIT_MS)
   await Bun.sleep(QUIET_MS)
   setFileState(w, last)
@@ -255,6 +268,29 @@ test("a slow disk has longer than that, as long as it takes something", async ()
   setFileState(w, FileState.CLOSED)
   expect(await closing).toBe(true)
 })
+test("so has a disk whose every call is short, when the page may wait for no longer than two of them", async () => {
+  const w = words()
+  const worker = new QuietWorker()
+  const disk = await mountedDisk(worker)
+  let ms = 0
+  const clock = spyOn(performance, "now").mockImplementation(() => ms)
+  try {
+    const [callMs, calls] = [10, 100]
+    const closing = disk.close({ w, at }, 2 * callMs)
+    const moved = progressTeller(w, () => worker.say({ moved: true }))
+    for (let i = 0; i < calls; i++) {
+      ms += callMs
+      moved()
+      // The page looks at each millisecond that this clock shows.
+      Atomics.notify(w, Head.FILE_STATE)
+      await Bun.sleep(0)
+    }
+    setFileState(w, FileState.CLOSED)
+    expect(await closing).toBe(true)
+  } finally {
+    clock.mockRestore()
+  }
+})
 test("a disk that fails at the end is not waited for", async () => {
   const w = words()
   const worker = new QuietWorker()
@@ -263,6 +299,25 @@ test("a disk that fails at the end is not waited for", async () => {
   worker.say({ trouble: DEVICE })
   expect(await closing).toBe(false)
 })
+/** Not told by itself: the browser has ended it. */
+test.each([
+  { what: "saves", first: FileState.OPEN, last: FileState.OPEN, isSaved: false },
+  { what: "closes its file", first: FileState.OPEN, last: FileState.CLOSING, isSaved: true },
+  { what: "opens it again", first: FileState.CLOSED, last: FileState.CLOSED, isSaved: true },
+])(
+  "a disk Worker that is gone while it $what is not waited for",
+  async ({ first, last, isSaved }) => {
+    const w = words()
+    const disk = await mountedDisk()
+    const gone = Promise.withResolvers<void>()
+    setFileState(w, first)
+    const closing = disk.close({ w, at }, NEVER, gone.promise)
+    await Bun.sleep(QUIET_MS)
+    setFileState(w, last)
+    gone.resolve()
+    expect(await closing).toBe(isSaved)
+  },
+)
 test.each([0, Errno.NOSPC])(
   "a page that had given its volume away ends without it, and knows whether that was saved: %p",
   async (errno) => {

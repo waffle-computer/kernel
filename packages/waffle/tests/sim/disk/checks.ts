@@ -59,6 +59,8 @@ export const DiskWitness = {
   DISPLACED: "disk.displaced",
   /** The names went into a new tree on the disk. */
   NEW_TREE: "disk.new-tree",
+  /** A mount went on freeing a folder that an earlier one had given away. */
+  FREED_SOME: "disk.freed-some",
 } as const
 
 export const TornWitness = {

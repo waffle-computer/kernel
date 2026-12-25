@@ -16,6 +16,7 @@ import {
   Time,
   Volumes,
 } from "../../core.ts"
+import type { PageFiles } from "../page-files.ts"
 import type { AsRoot } from "./as-root.ts"
 import type { Supplies } from "./supplies.ts"
 
@@ -33,7 +34,7 @@ const isOurs = ({ type, times }: Stat): boolean =>
   type === FileType.LINK && times[Time.MODIFIED] === 0 && times[Time.MODIFIED + 1] === 0
 
 export class Zones {
-  private root!: AsRoot
+  private root!: AsRoot<PageFiles>
   /** The contents that `supplies` knows. Some zones have the same. */
   private readonly given = new Set<number>()
 
@@ -45,7 +46,7 @@ export class Zones {
   ) {}
 
   /** Before the first program. */
-  async open(root: AsRoot): Promise<void> {
+  async open(root: AsRoot<PageFiles>): Promise<void> {
     this.root = root
     const { files } = root
     await root.act(ZONES, () => files.makeDirs(ZONES))
@@ -67,8 +68,9 @@ export class Zones {
   private async mount(): Promise<void> {
     const { root } = this
     const { files } = root
+    const volumes = new Volumes(files, files.inRust?.volumes)
     const options = { pages: SYSTEM_PAGES, hasOwnRoom: true }
-    await root.act(ZONES, () => new Volumes(files).mount(ZONES, options))
+    await root.act(ZONES, () => volumes.mount(ZONES, options))
     await root.act(ZONES, () => files.awaitNames(ZONES))
   }
   private async link(): Promise<void> {

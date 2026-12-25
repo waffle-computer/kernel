@@ -23,3 +23,10 @@ export function thread(h: Hand, task: Task, runs: boolean): number {
   if (runs) kernel.finishJob(kernel.nextJob())
   return (kernel as unknown as { nextThread(slot: number): number }).nextThread(task.slot)
 }
+/** Another thread of a process, of the one that calls or of `first`, as somebody who can make calls too. From now on both keep the files that they use. */
+export function secondThread(h: Hand, first = h.task): Task {
+  const slot = thread(h, first, true)
+  const second = new Task(slot, first.pid, first.slot, h.world.kernel.proc(slot, P.Thread))
+  first.threaded = second.threaded = true
+  return second
+}

@@ -105,4 +105,4 @@ test("browser fixtures use the shared navigation admission helper", () => {
     }
   }
   expect(direct).toEqual([])
-}, 30_000)
+})

@@ -54,6 +54,7 @@ function scene() {
     pending: { stop: () => {} },
     ended: new AbortController(),
     keeperEnd: new AbortController(),
+    watchEnd: new AbortController(),
     pageLock: { release: () => {} },
   }) as unknown as System
   return { page, files, undertaker, eager, slot, system }

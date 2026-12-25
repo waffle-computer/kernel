@@ -52,6 +52,11 @@ const cases: readonly Case[] = [
     out: lines("some of it or an error: 1, then EIO", "exited with 0", "status 0"),
   },
   {
+    name: "a hang-up ends a program that computes, whatever it calls next",
+    script: "hang-up computing; echo status $?",
+    out: lines("ended by SIGHUP: 60", "status 0"),
+  },
+  {
     name: "the master reads the rest after the last program has left",
     script: "hang-up slave-leaves; echo status $?",
     out: lines('"bye\\r\\n", then EIO', '"back\\r\\n"', "status 0"),

@@ -37,6 +37,12 @@ async function start(): Promise<FileRuntime> {
   others.actFor(USER, USER)
   return made
 }
+/** By root, for a program may not. */
+function plantSecondName({ others }: FileRuntime): void {
+  others.actFor(0, 0)
+  expect(others.link(ROOT_INO, GIT, ROOT_INO, SECOND)).toBe(0)
+  others.actFor(USER, USER)
+}
 /** All that the system has in `/usr`: names, owners, modes and contents. */
 async function system({ filesystem, files }: FileRuntime): Promise<unknown> {
   const stat = newStat()
@@ -135,7 +141,7 @@ for (const [what, [errno, call]] of Object.entries(CASES))
     const { filesystem, others } = all
     for (const [name, target] of Object.entries(PLANTED))
       expect(others.symlink(target, ROOT_INO, name)).toBe(0)
-    expect(others.link(ROOT_INO, GIT, ROOT_INO, SECOND)).toBe(0)
+    plantSecondName(all)
     const before = await system(all)
     expect(await errnoOf(call(filesystem))).toBe(errno)
     expect(await system(all)).toEqual(before)
@@ -160,8 +166,9 @@ test("behind a link the page may do what a program may", async () => {
   expect(await filesystem.readText("/work/real/new/file")).toBe("x")
 })
 test("where a path says it word for word, the page changes the system", async () => {
-  const { filesystem, files, others } = await start()
-  expect(others.link(ROOT_INO, GIT, ROOT_INO, SECOND)).toBe(0)
+  const all = await start()
+  const { filesystem, files } = all
+  plantSecondName(all)
   await filesystem.writeFile("//usr/./bin/../bin//git", "the page's git")
   expect(await filesystem.readText(GIT)).toBe("the page's git")
   await filesystem.chmod(GIT, 0o700)

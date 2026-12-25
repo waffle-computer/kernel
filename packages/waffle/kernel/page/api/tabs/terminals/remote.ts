@@ -6,6 +6,7 @@ import type { RemoteTerminal } from "../../../types/tabs.ts"
 import { checked } from "../../terminals/size.ts"
 import { NOTHING_YET } from "./kept-output.ts"
 import { type Ended, type FromViewer, type Granted, type Output, ViewerSays } from "./messages.ts"
+import { ownBytes } from "../../../../../core/own-bytes.ts"
 
 /** `ESC c`: a screen starts anew. */
 const RESET = Uint8Array.of(0x1b, 0x63)
@@ -134,7 +135,7 @@ export class Remote implements RemoteTerminal {
     const { copy } = this
     if (copy === undefined || this.isPaused || this.readOnly) return 0
     // A copy, because all of the app's buffer would be sent with a part of it.
-    const taken = bytes.slice(0, MOST_KEYS - this.keys)
+    const taken = ownBytes(bytes.subarray(0, MOST_KEYS - this.keys))
     if (taken.length === 0) return 0
     this.keys += taken.length
     this.say({ kind: ViewerSays.Type, copy, bytes: taken })
