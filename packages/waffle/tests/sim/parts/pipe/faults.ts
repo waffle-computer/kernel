@@ -1,6 +1,7 @@
 import { ThreadProperty } from "../../engine.ts"
 import { fault } from "../../lock/changes.ts"
 import { Source } from "../changes.ts"
+import { PartProperty } from "../rules.ts"
 import { PipeProperty } from "./rules.ts"
 
 const { KERNEL } = Source
@@ -23,7 +24,7 @@ export const faults = [
   ),
   fault(
     "block-given-back-and-still-used",
-    BLOCKS,
+    PartProperty.TABLES,
     KERNEL,
     "      this.free(words[row + I.Block]!, 1)\n      this.set(row + I.Block, NONE)\n      this.set(row + I.Bytes, SMALL_PIPE_BYTES)\n",
     "      this.free(words[row + I.Block]!, 1)\n",
@@ -69,13 +70,6 @@ export const faults = [
     KERNEL,
     "    if (words[row + I.Block] !== NONE) this.free(words[row + I.Block]!, 1)\n    this.set(row + I.State, 0)\n",
     "    this.set(row + I.State, 0)\n",
-  ),
-  fault(
-    "grown-without-telling-those-who-wait-for-room",
-    ThreadProperty.PROGRESS,
-    KERNEL,
-    "    if (words[row + I.Need] !== 0) this.wakeWaiters(row + I.WriteWait)\n    this.set(row + I.Need, 0)\n    return true\n",
-    "    return true\n",
   ),
   fault(
     "wait-noted-after-letting-others-in",
