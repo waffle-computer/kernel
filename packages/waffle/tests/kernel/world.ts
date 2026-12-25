@@ -57,6 +57,7 @@ import {
   SocketState,
   T,
   TERMINAL_BASE,
+  TerminalRow,
   WORD_BYTES,
   WORKER_BASE,
   STARTED_FIELDS,
@@ -654,6 +655,11 @@ export function clearOpenedNames({ at, store, kernel: words }: Tables): void {
     // Of a file of `/proc` this word says how far somebody has read.
     if (ino < COMPUTED && !isDirectoryIn(store, at, ino)) store[row + H.DIR_AT] = 0
   }
+}
+/** The modes of terminals. Only Rust has them, see `core/terminal-names.ts`. TypeScript goes before it would need them. */
+export function clearTerminalModes(words: Int32Array): void {
+  for (let terminal = 0; terminal < MAX_TERMINALS; terminal++)
+    words[TERMINAL_BASE + terminal * T.WORDS + TerminalRow.Mode] = 0
 }
 const isDirectoryIn = (store: Int32Array, at: Layout, ino: number): boolean =>
   ino > 0 && ino < COMPUTED && store[at.inode + ino * I.WORDS + I.MODE]! >>> 16 === FileType.DIR

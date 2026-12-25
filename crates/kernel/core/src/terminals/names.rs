@@ -10,6 +10,7 @@ use abi::layout::{
 };
 use abi::{Numbered, Refusal};
 use ground::ids::TerminalId;
+use ground::lock::Locked;
 use ground::packed::Packed;
 use ground::say;
 use ground::tables::area::Found;
@@ -93,15 +94,18 @@ impl TerminalName {
             TerminalName::Other(terminal) => has_master(terminal.row()),
         }
     }
-    /// Who may use it. None where the node says that.
+    /// The terminal that says who may use it. None where the node says that.
+    #[inline(always)]
+    fn terminal(self) -> Option<TerminalId> {
+        match self {
+            TerminalName::Own | TerminalName::New => None,
+            TerminalName::Console => console(),
+            TerminalName::Other(terminal) => Some(terminal),
+        }
+    }
     #[inline(always)]
     fn rights(self) -> Option<Rights> {
-        let terminal = match self {
-            TerminalName::Own | TerminalName::New => return None,
-            TerminalName::Console => console()?,
-            TerminalName::Other(terminal) => terminal,
-        };
-        Some(rights_of(terminal.row()))
+        self.terminal().map(|terminal| rights_of(terminal.row()))
     }
 }
 #[inline(always)]
@@ -121,14 +125,25 @@ pub fn console() -> Option<TerminalId> {
 
 /// The group of all terminals.
 const GROUP: Gid = Gid(5);
-/// A side belongs to whoever has opened the master. Others of its group may write to its user, and read nothing.
+/// Of a new terminal. Others of its group may write to its user, and read nothing.
+#[inline(always)]
+pub fn usual_mode() -> Mode {
+    const OWN: u32 = 0o620;
+    Mode::new(FileType::Char, OWN)
+}
+/// A side belongs to whoever has opened the master.
 #[inline(always)]
 fn rights_of(terminal: &Terminal) -> Rights {
-    const OWN: u32 = 0o620;
+    let mode = terminal.mode().get();
     Rights {
         uid: terminal.owner().get(),
         gid: GROUP,
-        mode: Mode::new(FileType::Char, OWN),
+        // One without any permissions still says that it is a device.
+        mode: if mode == Mode::FREE {
+            usual_mode()
+        } else {
+            mode
+        },
     }
 }
 /// Everybody may open these, and what they get is their own.
@@ -148,6 +163,50 @@ fn look_at(node: &Inode) -> Result<Rights, Refusal> {
         return Err(Errno::ENOENT.into());
     }
     Ok(name.rights().unwrap_or(Rights::of(node)))
+}
+
+// Changing that
+
+/// The terminal whose mode `chmod` changes for this node. None when the node has its own, as every file that is no terminal.
+#[inline(always)]
+pub fn behind(node: &Inode) -> Result<Option<TerminalId>, Refusal> {
+    let Some(name) = TerminalName::at(node) else {
+        return Ok(None);
+    };
+    if !name.is_there() {
+        return Err(Errno::ENOENT.into());
+    }
+    Ok(name.terminal())
+}
+/// It decides who can open the terminal from now on, and nothing for those who have it open.
+#[inline(always)]
+pub fn set_mode(
+    locked: Locked,
+    who: Who,
+    terminal: TerminalId,
+    permissions: u32,
+) -> Result<(), Refusal> {
+    let row = terminal.row();
+    locked.set(row.mode(), rights_of(row).permitting(who, permissions)?);
+    Ok(())
+}
+/// `fchmod`, for a side of a terminal.
+#[inline(never)]
+pub fn set_open_mode(
+    locked: Locked,
+    who: Who,
+    file: &File,
+    permissions: u32,
+) -> Packed<Result<(), Refusal>> {
+    let changed = match TerminalName::of_open(file) {
+        TerminalName::Console | TerminalName::Other(_) => {
+            set_mode(locked, who, file.terminal().get(), permissions)
+        }
+        // Nothing here leads to the node of the name. On Linux root changes that.
+        TerminalName::Own | TerminalName::New if who.uid == Uid::ROOT => Err(Errno::EROFS.into()),
+        TerminalName::Own | TerminalName::New => Err(Errno::EPERM.into()),
+    };
+    Packed::new(changed)
 }
 
 // What they say of themselves
