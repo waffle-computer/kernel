@@ -41,6 +41,7 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["repaired", Core.TYPESCRIPT],
   ["times", Core.RUST],
   ["readers", Core.CHECKED],
+  ["mid-look", Core.LOADS],
   ["thrown", Core.CHECKED],
   ["thrown", Core.RUST],
 ]
