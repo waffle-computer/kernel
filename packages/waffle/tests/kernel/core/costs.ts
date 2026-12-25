@@ -181,7 +181,6 @@ const [NAMES, LIST_BYTES] = [100, 8 * KIB] as const
 function costsOf(calls: CombinedCalls): readonly Costs[] {
   const { files, kernel } = calls
   const task = newTaskIn(calls)
-  calls.chdir(task, "/")
   // Before a file is open, because one that a child has too is read in another way.
   const [first, second] = childWithThreads(calls, task)
   const threaded = new Program(calls, first, () => {})
