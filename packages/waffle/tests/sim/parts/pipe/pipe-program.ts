@@ -74,10 +74,11 @@ function writeAll({ me, plan, note }: Context<PipePlan>, calls: PipeCalls): void
     calls.endWrite()
   }
 }
-/** Says for all bytes who wrote them, and where they no longer count on. */
-function tell({ note }: Context<PipePlan>, bytes: Uint8Array): void {
+/** Says for all bytes who wrote them, and where they no longer count on. False when they can't be what somebody wrote. */
+function tell({ note }: Context<PipePlan>, bytes: Uint8Array): boolean {
   let from = 0
-  for (let at = 1, runs = 0; at <= bytes.length && runs < MOST_RUNS; at++) {
+  let runs = 0
+  for (let at = 1; at <= bytes.length && runs < MOST_RUNS; at++) {
     const [first, now] = [bytes[from]!, bytes[at]]
     const writer = Math.floor(first / LETTERS)
     if (now === letterOf(writer, (first % LETTERS) + at - from)) continue
@@ -85,6 +86,7 @@ function tell({ note }: Context<PipePlan>, bytes: Uint8Array): void {
     from = at
     runs++
   }
+  return runs < MOST_RUNS
 }
 function read(context: Context<PipePlan>, kernel: Kernel, calls: PipeCalls): void {
   const { me, plan, note } = context
@@ -96,7 +98,7 @@ function read(context: Context<PipePlan>, kernel: Kernel, calls: PipeCalls): voi
     const count = calls.read(into)
     note(N.GOT, count)
     if (count <= 0) return
-    tell(context, into.subarray(0, count))
+    if (!tell(context, into.subarray(0, count))) break
   }
   stopReading(context, kernel)
 }
@@ -153,7 +155,7 @@ async function takeAll(
     }
     if (typeof came === "number") return context.note(N.GOT, came)
     context.note(N.GOT, came!.length)
-    tell(context, came!)
+    if (!tell(context, came!)) return
     time++
   }
 }

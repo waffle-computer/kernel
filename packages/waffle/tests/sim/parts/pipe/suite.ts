@@ -11,7 +11,7 @@ import { PipeMoment, PipeProperty } from "./rules.ts"
 
 /** Around the sizes at which a pipe does something else: a write that goes in as a whole, and one that fills its small ring or its block. */
 const WRITES = [1, 100, PIPE_BUF - 1, PIPE_BUF, PIPE_BUF + 1, 20_000, 65_536, 70_000] as const
-const READS = [1000, PIPE_BUF, 65_536, 100_000] as const
+const READS = [1000, PIPE_BUF, 20_000, 65_536, 100_000] as const
 /** Many, the last one that a pipe may have, one that is kept for others, and none. */
 const FREE = [AT.blocks, KEPT_BLOCKS + 1, KEPT_BLOCKS + 1, KEPT_BLOCKS, 1, 0] as const
 /** How often a reader reads before it goes away. Most of them read until the end. */

@@ -27,23 +27,23 @@ const [plan, ...plans] = CHANGES.flatMap((change) =>
   NEWS.map((news) => planOf(change, news)),
 ).concat(NEWS.filter(({ hasBytes }) => hasBytes).map((news) => planOf(CHANGES[0]!, news, true)))
 
-/** Here an undone change has to bring news back of which the parent has heard already. */
-const undone = plans.find(({ how, isHeard }) => how === Ctl.MOD && isHeard)!
-const reaches = [EpollMoment.UNDONE, KEPT, EpollMoment.WOKEN] as const
+/** The parent has heard of all bytes and sleeps, and the change is news for it. When that is undone, it has to hear once more. */
+const wakes = (change: Ctl): EpollPlan =>
+  plans.find(({ how, isHeard }) => how === change && isHeard)!
 
 /** The parent goes first, so it sleeps when there is no news. */
 export const epollSearches = {
-  /** The first of all plans adds a watch. */
   "every-end-of-one-epoll-change": everyEndOf(epoll, {
-    plans: [undone, plan!],
+    plans: [wakes(Ctl.MOD), wakes(Ctl.ADD)],
     mortal: PROGRAM,
     first: PARENT,
-    reaches,
+    reaches: [EpollMoment.UNDONE, KEPT, EpollMoment.WOKEN],
   }),
   "every-end-of-an-epoll-change": everyEndOf(epoll, {
     plans: [plan!, ...plans],
     mortal: PROGRAM,
     first: PARENT,
-    reaches,
+    // Not every change is news.
+    reaches: [EpollMoment.UNDONE, KEPT],
   }),
 }
