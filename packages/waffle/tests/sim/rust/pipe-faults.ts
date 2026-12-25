@@ -6,7 +6,7 @@ import { PartProperty } from "../parts/rules.ts"
 import { Crate } from "./crates.ts"
 
 const { CALLS, ENDS, LOCK, PIPES, READS, WRITES } = Crate
-const { ANSWERS, BLOCKS, END, LEFT, ORDER, WAITS, WHOLE } = PipeProperty
+const { ANSWERS, BLOCKS, END, LEFT, ORDER, UNREAD, WAITS, WHOLE } = PipeProperty
 
 export const pipeFaults = [
   fault(
@@ -22,6 +22,13 @@ export const pipeFaults = [
     PIPES,
     "        position = position.wrapping_add(count);\n",
     "        position = head;\n",
+  ),
+  fault(
+    "block-taken-without-a-note",
+    PartProperty.TABLES,
+    PIPES,
+    "    me.set(row.block(), Some(block));\n",
+    "    row.block().without_lock().put(Some(block));\n",
   ),
   fault(
     "block-given-back-and-still-used",
@@ -79,6 +86,27 @@ export const pipeFaults = [
     WRITES,
     "pipes::write(outside, me, fd, bytes.min(STAGE_BYTES), step)",
     "pipes::write(outside, me, fd, bytes.min(STAGE_BYTES), step).map(|_| bytes.min(STAGE_BYTES))",
+  ),
+  fault(
+    "written-although-nobody-reads",
+    UNREAD,
+    PIPES,
+    "        if row.readers().is(0) {\n            return Err(Errno::EPIPE.into());\n        }\n",
+    "",
+  ),
+  fault(
+    "nobody-reads-told-while-one-does",
+    UNREAD,
+    PIPES,
+    "        if row.readers().is(0) {\n            return Err(Errno::EPIPE.into());\n        }\n",
+    "        if row.readers().get() <= 1 && row.head().get() > 0 {\n            return Err(Errno::EPIPE.into());\n        }\n",
+  ),
+  fault(
+    "writers-not-called-by-the-last-reader",
+    WAITS,
+    PIPES,
+    "    wake_waiters(me, others);\n",
+    "    if end == End::Write {\n        wake_waiters(me, others);\n    }\n",
   ),
   fault(
     "end-told-while-bytes-are-left",
