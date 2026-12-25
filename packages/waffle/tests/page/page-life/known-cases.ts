@@ -3,6 +3,7 @@ import { createRuntime } from "../../../kernel/page/api/start.ts"
 import { type PageCase, Place } from "../../kernel/page/api/case.ts"
 import { codeOf, sh } from "../../kernel/page/api/life/in-page.ts"
 import { encoder, fullDisk, inVolume, leftBy, MARK } from "../../kernel/page/api/life/tools.ts"
+import { siteDisk } from "../../kernel/page/api/site-disk.ts"
 import { fullForNow, noRoom, Room } from "./disks.ts"
 import { saved } from "./end-cases.ts"
 
@@ -58,12 +59,14 @@ const inPage = {
   /** Answers what is wrong, or nothing. */
   async run(name: string): Promise<string | undefined> {
     const { right, got } = CASES.find((one) => one.name === name)!
+    const before = await siteDisk.names()
     const place = new Place()
     try {
       const [answer, wanted] = [JSON.stringify(await got(place)), JSON.stringify(right)]
       return answer === wanted ? undefined : `got ${answer}, not ${wanted}`
     } finally {
       await place.runtime.dispose()
+      await siteDisk.removeOthers(before)
     }
   },
 }
