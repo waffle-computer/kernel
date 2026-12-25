@@ -79,7 +79,7 @@ class Unread extends Uint8Array<ArrayBuffer> {
     source: Uint8Array<ArrayBuffer>,
     private readonly error: unknown,
   ) {
-    super(source)
+    super(source.slice().buffer)
   }
   override subarray(): never {
     throw this.error
