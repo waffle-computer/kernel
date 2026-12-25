@@ -2,8 +2,8 @@
  * A case for the page's calls, as a product would write it. It runs in a real browser, with a runtime of its own on the real
  * programs. The suite `page-calls` finds it through `browser.ts`.
  */
-import type { Machine, StartMachine } from "../../../../kernel/page/api/page.ts"
 import { startMachine } from "../../../../kernel/page/own/machine.ts"
+import type { Machine, StartMachine } from "../../../../kernel/page/api/page.ts"
 import { createRuntime, startWith } from "../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import type { Kernel } from "../../core.ts"
@@ -23,14 +23,15 @@ export interface PageCase {
 }
 /** One runtime, and what it holds. */
 export class Place {
+  /** Without a page there is another one. */
+  static start: StartMachine = startWith(async () => ({ startMachine }))
   private machine: Machine | undefined
   readonly runtime: Runtime
   constructor(options: RuntimeOptions = {}) {
-    const start: StartMachine = async (...given) => (this.machine = await startMachine(...given))
-    this.runtime = createRuntime(
-      options,
-      startWith(async () => ({ startMachine: start })),
-    )
+    this.runtime = createRuntime(options, async (...given) => {
+      this.machine = await Place.start(...given)
+      return this.machine
+    })
   }
   /** Its output as text and how it ended. */
   async sh(script: string, options = {}): Promise<{ out: string; err: string; exit: unknown }> {
@@ -75,3 +76,10 @@ const isMore = (now: Counts, before: Counts): boolean =>
 export const textOf = (bytes: Uint8Array): string => decoder.decode(bytes)
 export const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms))
+/** Whether something comes within this time. No timer is left behind. */
+export function comes(what: Promise<unknown>, withinMs: number): Promise<boolean> {
+  const answer = Promise.withResolvers<boolean>()
+  const timer = setTimeout(answer.resolve, withinMs, false)
+  void what.then(() => answer.resolve(true))
+  return answer.promise.finally(() => clearTimeout(timer))
+}
