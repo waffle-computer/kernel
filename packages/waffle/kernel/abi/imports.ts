@@ -588,8 +588,10 @@ export function makeImports<P>(
 
   seat.notes.push({
     putAside: () => calls.putMaskAside?.(seat.proc) ?? nothing,
-    // After a jump out of a handler the wait is over, and the program has the mask that it has set itself.
-    forget: () => void calls.putMaskAside?.(seat.proc),
+    // Whoever waits with a mask puts the old one back, also after the wait of a call that then goes on.
+    forget: nothing,
+    // After a jump out of a handler nobody does, and the program has the mask that it has set itself.
+    leave: () => void calls.putMaskAside?.(seat.proc),
   })
   /** `poll` with another signal mask while it waits. Its errors are negative. */
   function maskedPoll(

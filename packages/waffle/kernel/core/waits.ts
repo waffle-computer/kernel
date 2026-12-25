@@ -4,7 +4,6 @@ import { BLOCK, GONE } from "../abi/calls.ts"
 import { type Placement, Restart, type Seat } from "../abi/placement.ts"
 import { EINTR } from "../abi/wire.ts"
 import type { CombinedCalls } from "../core-ts/combined/calls.ts"
-import { P } from "../core-ts/combined/kernel/layout.ts"
 import type { Task } from "../core-ts/combined/task.ts"
 
 /** Imports of the module beside a program, see `host` in `crates/kernel/bridge/src/host.rs`. */
@@ -30,14 +29,8 @@ export type Waits = Readonly<
 
 const interrupted = (): number => EINTR
 export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Placement<Task>): Waits {
-  const { kernel } = calls
-  const letGo = (): void => kernel.releaseFiles(seat.proc.slot)
   /** What a call keeps for its next step: an open file, and on a terminal its turn to print. */
-  function endCall(): void {
-    const { slot } = seat.proc
-    const keepsNothing = kernel.proc(slot, P.Uses) === 0 && kernel.proc(slot, P.TtyCall) === 0
-    if (!keepsNothing) letGo()
-  }
+  const letGo = (): void => calls.kernel.releaseFiles(seat.proc.slot)
   // A wait is a part of the program's call and not its end, so it is an import that seldom waits: that one leaves alone what the
   // call has noted. Asked first, it has to wait. Asked again, the wait is over, and the program makes its call once more. After an
   // exception between the two the next wait is over at once, and its call only looks once more.
@@ -47,15 +40,13 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
     // a wait in the handler must not count as the answer to this one, or the call would sleep on what the handler has changed.
     // Nor does the program wait for a lock meanwhile, which it would seem to.
     putAside() {
-      endCall()
+      letGo()
       const was = isAsked
       isAsked = false
       return () => void (isAsked = was)
     },
-    forget() {
-      isAsked = false
-    },
-    leave: endCall,
+    forget: () => void (isAsked = false),
+    leave: letGo,
   })
   const ask = ((seen: number, until: number, isForChild: number): number => {
     isAsked = !isAsked
