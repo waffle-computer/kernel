@@ -7,7 +7,7 @@ use crate::calls::{Caller, begin};
 use crate::fifos;
 use crate::files::{bind, new_file, note_maker};
 use crate::held::{Step, keep, opened};
-use crate::waits::{MOST_BESIDE_WAKES, wait_if_it_may, wake_waiters};
+use crate::waits::{MOST_BESIDE_WAKES, tell_watchers, wait_if_it_may, wake_waiters};
 use abi::layout::{Errno, FileKind, access, kept_rows, kernel, pipe_ends, shown};
 use abi::{Answer, Refusal, Small, Stop};
 use ground::Cut;
@@ -514,18 +514,21 @@ pub fn open_end(
     closes_with_exec: bool,
 ) -> Result<Fd, Errno> {
     let pipe = open.pipe().get();
-    let (end, count) = match (flags.may_read(), flags.may_write()) {
-        (true, false) => (FileKind::PipeRead, pipe.row().readers()),
-        (false, true) => (FileKind::PipeWrite, pipe.row().writers()),
+    let (kind, end) = match (flags.may_read(), flags.may_write()) {
+        (true, false) => (FileKind::PipeRead, End::Read),
+        (false, true) => (FileKind::PipeWrite, End::Write),
         // Linux has open files that are both ends. Here only those of a FIFO are.
         (true, true) => return Err(Errno::EACCES),
         (false, false) => return Err(Errno::EINVAL),
     };
-    let new = new_end(me, caller, end, pipe, flags, |new| {
+    let new = new_end(me, caller, kind, pipe, flags, |new| {
         me.fill(new.field(File::uid), open.uid().get());
         me.fill(new.field(File::gid), open.gid().get());
     })?;
-    me.add(count, 1);
+    match end {
+        End::Read => me.add(pipe.row().readers(), 1),
+        End::Write => add_writer(me, pipe),
+    }
     bind(me, caller, new, closes_with_exec)
 }
 
@@ -534,6 +537,16 @@ pub fn open_end(
 pub enum End {
     Read,
     Write,
+}
+/// One more has it open for writing. As on Linux, an edge watch of the other end hears once more of what is still in there when there
+/// was no writer any more.
+#[inline(always)]
+pub fn add_writer(me: Locked, pipe: PipeId) {
+    let row = pipe.row();
+    if row.writers().is(0) {
+        tell_watchers(me, row.read_wait());
+    }
+    me.add(row.writers(), 1);
 }
 pub fn close_end(me: Locked, pipe: PipeId, end: End) {
     let row = pipe.row();

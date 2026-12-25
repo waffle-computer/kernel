@@ -1,10 +1,10 @@
 /**
- * What a timer, a `signalfd` and an `eventfd` tell an `epoll` that wants to hear only of changes, and how far a timer counts. The
- * order is that of Linux. The core in TypeScript stays as it is, so most of this is only in Rust.
+ * What a timer, a `signalfd`, an `eventfd` and a pipe tell an `epoll` that wants to hear only of changes, and how far a timer counts.
+ * The order is that of Linux. The core in TypeScript stays as it is, so most of this is only in Rust.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/only-changes.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Clock } from "../../../kernel/abi/wire.ts"
+import { Clock, FdFlag } from "../../../kernel/abi/wire.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Access, Job, PROC_BASE } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { Flag, TimerFlag } from "../../../kernel/core-ts/terminals/event-calls.ts"
@@ -12,12 +12,14 @@ import { Timer, TIMER_BASE } from "../../../kernel/core-ts/terminals/kernel/rows
 import { sharedNow, wallNow } from "../../../store/clock.ts"
 import { Errno, F, P, Signal } from "../core.ts"
 import { stopClock } from "../world.ts"
+import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { EDGE, EventProgram, inMs, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
-import { kill } from "./programs.ts"
+import { BUFFER } from "./program.ts"
+import { kill, openAs, Rights } from "./programs.ts"
 import { secondThread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
@@ -249,6 +251,36 @@ const cases: Readonly<Record<string, Case>> = {
     tells(f, program, epoll, "that is news too", "0 in")
     tells(f, program, room, "but not of room", "")
     f.equal("the number", program.take(event), 1n)
+    isGood(f, h)
+  },
+  "a writer again, while bytes are left"(f) {
+    const [h, program] = programOf()
+    h.addProc()
+    makeFifo(h.world)
+    f.equal("a pipe", program.pipe(), 0)
+    const [reads, writes] = [0, 1]
+    const fifo = openAs(h, FIFO, Rights.READ, FdFlag.NONBLOCK)
+    for (const [fd, path, first] of [
+      [reads, `/proc/self/fd/${reads}`, writes],
+      [fifo, FIFO, openAs(h, FIFO, Rights.WRITE)],
+    ] as const) {
+      const epoll = hearsChanges(f, program, fd)
+      const [some, over] = [`${fd} in`, `${fd} in+hup`]
+      program.list([BUFFER, 1])
+      f.equal("write", program.write(first), 0)
+      tells(f, program, epoll, `${path}: a byte`, some)
+      f.equal("close", program.close(first), 0)
+      tells(f, program, epoll, `${path}: no writer is left`, over)
+      const writer = openAs(h, path, Rights.WRITE)
+      tells(f, program, epoll, `${path}: one comes`, some)
+      const second = openAs(h, path, Rights.WRITE)
+      tells(f, program, epoll, `${path}: and another one`, "")
+      f.equal("read", program.read(fd), 0)
+      for (const each of [writer, second]) f.equal("close", program.close(each), 0)
+      tells(f, program, epoll, `${path}: they go`, `${fd} hup`)
+      f.isTrue("one comes when all is read", openAs(h, path, Rights.WRITE) > 0)
+      tells(f, program, epoll, `${path}: there is nothing`, "")
+    }
     isGood(f, h)
   },
 }

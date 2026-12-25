@@ -1,5 +1,15 @@
-/** What a signalfd, a timer and an eventfd tell those who want to hear only of changes. */
+/** What a signalfd, a timer, an eventfd and a pipe tell those who want to hear only of changes. */
 import { type Case, lines } from "../case.ts"
+
+const OF_WRITERS = [
+  "a byte: 1 0",
+  "the last writer goes: 1 0",
+  "a new one comes: 1 0",
+  "and a second one: 0 0",
+  "all is read, and they go: 1 0",
+  "one comes, and there is nothing: 0 0",
+  "it goes: 1 0",
+]
 
 const cases: readonly Case[] = [
   {
@@ -77,6 +87,12 @@ const cases: readonly Case[] = [
     script: "only-changes refusals",
     out: lines("not open: EBADF", "an unknown flag: EINVAL", "a time that is none: EINVAL"),
     fails: { typescript: "it looks for the timer first" },
+  },
+  {
+    name: "a pipe tells again what is left in it when there is a writer again",
+    script: "only-changes writers",
+    out: lines("a pipe", ...OF_WRITERS, "a FIFO", ...OF_WRITERS),
+    fails: { typescript: "it tells nothing of a new writer" },
   },
 ]
 export default cases

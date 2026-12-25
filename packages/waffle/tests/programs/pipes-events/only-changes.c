@@ -1,4 +1,4 @@
-/* Who wants to hear only of changes, with EPOLLET, and what a signalfd, a timer and an eventfd tell them. */
+/* Who wants to hear only of changes, with EPOLLET, and what a signalfd, a timer, an eventfd and a pipe tell them. */
 #include "common.h"
 #include <pthread.h>
 #include <sys/epoll.h>
@@ -175,6 +175,40 @@ static void numbers(void) {
   say("whoever wants to read", reads);
 }
 
+/* Bytes are left when the last writer goes, and somebody opens it for writing again. */
+static void hears_of_writers(const char *what, int fd, int writer, const char *path) {
+  const int events = new_watch(fd, EPOLLIN | EPOLLET);
+  printf("%s\n", what);
+  tell(writer, 'x');
+  say("a byte", events);
+  close(writer);
+  say("the last writer goes", events);
+  writer = sure(open(path, O_WRONLY), path);
+  say("a new one comes", events);
+  const int second = sure(open(path, O_WRONLY), path);
+  say("and a second one", events);
+  hear(fd);
+  close(second);
+  close(writer);
+  say("all is read, and they go", events);
+  writer = sure(open(path, O_WRONLY), path);
+  say("one comes, and there is nothing", events);
+  close(writer);
+  say("it goes", events);
+}
+static void writers(void) {
+  static const char FIFO[] = "a-fifo";
+  int ends[2];
+  char name[32];
+  sure(pipe(ends), "pipe");
+  snprintf(name, sizeof name, "/proc/self/fd/%d", ends[0]);
+  hears_of_writers("a pipe", ends[0], ends[1], name);
+  sure(mkfifo(FIFO, 0600), "mkfifo");
+  const int fd = sure(open(FIFO, O_RDONLY | O_NONBLOCK), "open");
+  hears_of_writers("a FIFO", fd, sure(open(FIFO, O_WRONLY), "open"), FIFO);
+  unlink(FIFO);
+}
+
 static const char *refused(int fd, int flags, const struct itimerspec *time) {
   return timerfd_settime(fd, flags, time, NULL) < 0 ? error_name(errno) : "taken";
 }
@@ -190,6 +224,7 @@ int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"signals", signals}, {"timers", timers}, {"read-elsewhere", read_elsewhere},
       {"many-times", many_times}, {"numbers", numbers}, {"refusals", refusals},
+      {"writers", writers},
   };
   begin();
   return PLAY(scenes, count > 1 ? args[1] : NULL);
