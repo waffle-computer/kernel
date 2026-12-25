@@ -7,6 +7,7 @@ import { CannotBring, Pending } from "../../../../kernel/late/pending.ts"
 import { SystemImage } from "../../../../kernel/late/system-image.ts"
 import type { Machine } from "../../../../kernel/page/api/page.ts"
 import { PageFiles } from "../../../../kernel/page/page-files.ts"
+import { packedProblem } from "../../../../kernel/worker/packed.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import {
   Errno,
@@ -247,6 +248,8 @@ export interface Made {
   readonly worker: Kernel
   /** What the Workers would know about programs. */
   readonly image: SystemImage
+  /** Where the page says that files of copies for `fork` are, by the number of the program. */
+  readonly placed: readonly (readonly [number, readonly string[]])[]
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
   /** For a test that keeps the lock for good. A real Worker would sleep then, and this one is on the thread of the test. */
@@ -280,12 +283,15 @@ export function makeRuntime(
   )
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring
+  const placed: (readonly [number, readonly string[]])[] = []
   const machine: Machine = {
     kernel,
     files,
     image,
     watches: () => addedTo(kernel).watches,
     bring,
+    placeCopies: (...given) => void placed.push(given),
+    packedProblem,
     stop: () => {
       worker.stop()
       return Promise.resolve(true)
@@ -297,6 +303,7 @@ export function makeRuntime(
     files,
     worker: own,
     image,
+    placed,
     started: worker.started,
     stopWorker: () => worker.stop(),
   }

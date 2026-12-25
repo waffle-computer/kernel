@@ -2,6 +2,7 @@
 import { readFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
+import { programCopySuffixes } from "../../../../tools/program-pack.ts"
 import { loadWafflifyCompanion } from "../../interrupt/wafflify.ts"
 import {
   type BellOf,
@@ -20,15 +21,8 @@ import { coreFile } from "./core/files.ts"
 import { CASES } from "./cases/shell-cases.ts"
 import type { Admit } from "../../kernel/worker/admission/admitted.ts"
 import { admit } from "../../kernel/worker/admission/admit.ts"
-import {
-  type Admission,
-  companionOf,
-  compile,
-  forkFile,
-  forkInside,
-  isPacked,
-  packedOf,
-} from "../../kernel/worker/compile.ts"
+import { type Admission, companionOf, compile } from "../../kernel/worker/compile.ts"
+import { forkInside, isPackedModule, packedOf } from "../../kernel/worker/packed.ts"
 import { sh } from "../../kernel/worker/driver.ts"
 import { addFeatures } from "../../kernel/features.ts"
 import { nearDisk, openNear } from "./late/near-disk.ts"
@@ -133,7 +127,7 @@ export async function bootWith(
     const { id } = packedOf(module)
     const from = fileOf(id)
     if (typeof from !== "string") throw new Error(`nothing is beside ${id}, which is no file`)
-    return readFile(join(dirname(from), forkFile(id, file)))
+    return readFile(join(dirname(from), `${id}${programCopySuffixes[file]!}`))
   }
   addFeatures()
   const host = new Host(new Kernel(memory, at, 0, bell), files, image, {
@@ -146,13 +140,11 @@ export async function bootWith(
     }),
     compile: (id, source, checked, signal) =>
       compile(id, source, { admitter, away, outside: core !== undefined }, checked, signal),
-    companion: async (source, module, file) =>
-      WebAssembly.compile(
-        forkInside(module) ??
-          (isPacked(source)
-            ? await copiesOf(module, file)
-            : companionOf(source, (from) => synthesize(from).bytes)),
-      ),
+    companion: async ({ module, bytes }, file) => {
+      const built = isPackedModule(module) && (forkInside(module) ?? (await copiesOf(module, file)))
+      const copies = built || companionOf(bytes(), (from) => synthesize(from).bytes)
+      return { module: await WebAssembly.compile(copies), hasAll: !built }
+    },
     diagnostic: (text) => process.stderr.write(text),
     ...more,
   })

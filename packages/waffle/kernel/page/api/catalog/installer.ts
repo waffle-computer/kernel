@@ -7,6 +7,7 @@ import {
   type ProgramPackage,
   ProgramRollbackError,
 } from "../../types/programs.ts"
+import { readCopies } from "../../../../core/wasi/prepared-receipt.ts"
 import { ProgramLoadKind } from "../../../../proc/types.ts"
 import { tell } from "../../own/callbacks.ts"
 import { refuse } from "../not-built.ts"
@@ -54,9 +55,10 @@ export class Installer {
 
   constructor(private readonly page: Page) {
     this.parts = page.started.then((started) => {
-      const { files, image, store, bring } = started
+      const { files, image, store, bring, placeCopies, packedProblem } = started
       const users = new Users(started)
-      return { files, image, store, bring, places: new Places(files, image), users }
+      const places = new Places(files, image)
+      return { image, store, bring, placeCopies, packedProblem, places, users }
     })
     // Whoever installs something hears of a failed start.
     this.parts.catch(() => {})
@@ -164,13 +166,13 @@ export class Installer {
   }
   private planOf(program: PackageProgram, onLoad: InstallProgramsOptions["onLoad"]) {
     refuse(program, LATER_IN_PROGRAM)
-    const { path, aliases = [], script, prepared } = program
+    const { path, aliases = [], script } = program
     return {
       paths: [path, ...aliases] as const,
       load: loadOf(program),
       interpreter: script?.interpreter,
       // The page may change its own one later. This throws a `TypeError` when it isn't plain data.
-      receipt: copyOf(prepared),
+      receipt: receiptOf(program),
       onLoad: onLoad && ((state: Parameters<typeof onLoad>[1]) => onLoad(program, state)),
     }
   }
@@ -258,6 +260,12 @@ function copyOf(receipt: unknown): unknown {
   } catch (cause) {
     throw new TypeError("A prepared program's receipt must be plain data", { cause })
   }
+}
+/** A relative address would be one of the page, and not of the package, so it is a mistake in the package. */
+function receiptOf({ prepared }: PackageProgram): unknown {
+  const receipt = copyOf(prepared) as PackageProgram["prepared"]
+  if (receipt?.copies !== undefined) readCopies(receipt.copies)
+  return receipt
 }
 /** Waits for all, and then fails if one did. */
 async function settleAll(all: readonly Promise<void>[]): Promise<void> {
