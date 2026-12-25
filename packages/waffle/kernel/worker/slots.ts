@@ -5,6 +5,7 @@
  * `takeMemory`.
  */
 import { GLOBAL_PREFIX } from "./first-memory.ts"
+import { isPackedModule } from "./packed.ts"
 import { dropLarge, type Image, PAGE, type Program, sizeOf } from "./program.ts"
 
 export interface SlotLimits {
@@ -221,6 +222,8 @@ function differentGlobal(image: Image, fresh: Image): string | undefined {
     ({ exports }) => exports as unknown as Record<string, () => unknown>,
   ) as [Record<string, () => unknown>, Record<string, () => unknown>]
   const names = Object.keys(values).filter((name) => name.startsWith(GLOBAL_PREFIX))
+  // Whoever prepares a program here can ask for functions that show them. The build of a packed one leaves those out.
+  if (names.length === 0 && isPackedModule(image.program.module!)) return undefined
   if (names.length === 0) return "no globals to compare"
   const other = names.find((name) => !Object.is(values[name]!(), first[name]!()))
   return other && `${other} is ${String(values[other]!())} and not ${String(first[other]!())}`
