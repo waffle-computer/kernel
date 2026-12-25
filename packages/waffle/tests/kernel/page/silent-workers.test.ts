@@ -362,3 +362,13 @@ test(
   },
   PATIENT_MS,
 )
+test("a system with a volume that ends while somebody keeps the lock says that not everything is saved", async () => {
+  const { startDisk, stick, end } = mounted()
+  const booting = boot({ volume: "one", startDisk })
+  ;(await started(workers, 1)).says(READY)
+  const system = await booting
+  stick()
+  expect(await system.stop()).toBe(false)
+  expect(system.isCutShort).toBe(true)
+  end()
+})
