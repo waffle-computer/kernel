@@ -62,6 +62,7 @@ function cutRound(
     if (again !== undefined) cutOff(again)
     const isTidy = tidy(kernel, context)
     cutOff(Infinity)
+    if (plan.asks) kernel.heed()
     // The host ends the process then. That finds the lock still taken by this very Worker, and repairs what is left.
     if (!isTidy) kernel.awaitLock()
   } finally {
@@ -93,7 +94,7 @@ function work(context: Context<FastPlan>): void {
     const isTold = error instanceof Condemned
     if (!isTold && !wasEnded(error)) throw error
     if (isTold) note(N.STOPPED)
-    // The host does so after every error, also after the one that tells this Worker to stop.
+    // This comes after every error, also after the one that tells this Worker to stop.
     tidy(kernel, context)
   }
 }

@@ -51,8 +51,9 @@ abstract class GoesOn extends LastWins {
   }
 }
 /**
- * The victim has won the lock once more, and there its code is cut off. What tidies up after a broken call runs all the same. The
- * page or the heir goes on in the middle of that, and the victim in the middle of what that one does.
+ * The victim has won the lock once more, and there its code is cut off. What tidies up after a broken call runs all the same, and
+ * does not ask first whether it was told to stop. The page or the heir goes on in the middle of that, and the victim in the middle
+ * of what that one does.
  */
 export class TidiesAfterLastWin extends GoesOn {
   /** Its call breaks down as many accesses after it has won, and then perhaps what tidies up, after `again` more. */

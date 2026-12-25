@@ -31,15 +31,17 @@ function planOf(dice: Dice): FastPlan {
     ...(dice.chance(0.3) && { isMixed: true }),
     ...(dice.chance(0.3) && { cut: cutOf(dice, workers, times) }),
     ...(dice.chance(0.4) && { goesOn: dice.pick([4, 12, 100]) }),
+    ...(dice.chance(0.5) && { asks: true }),
   }
 }
 
 function* smaller(plan: FastPlan): Generator<FastPlan> {
-  const { workers, times, after, givesUp, isMixed, cut, goesOn } = plan
+  const { workers, times, after, givesUp, isMixed, cut, goesOn, asks } = plan
   if (givesUp) yield { ...plan, givesUp: undefined }
   if (isMixed) yield { ...plan, isMixed: undefined }
   if (cut) yield { ...plan, cut: undefined }
   if (goesOn !== undefined) yield { ...plan, goesOn: undefined }
+  if (asks) yield { ...plan, asks: undefined }
   if (workers > FEWEST) yield { ...plan, workers: workers - 1 }
   if (times > 1) yield { ...plan, times: times - 1 }
   if (after > 0) yield { ...plan, after: 0 }
