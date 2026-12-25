@@ -1,4 +1,4 @@
-/** What the threads of a browser do while one of its pages gives no answer. Such a page can't say it itself. */
+/** What the threads of a browser do while a case hangs. A page can't say it itself. */
 import { readdir, readFile } from "node:fs/promises"
 import { stacksOf } from "./stacks.ts"
 
@@ -80,7 +80,7 @@ async function isIdle(pid: number): Promise<boolean> {
 }
 
 /**
- * For a page that doesn't answer: which threads of these processes run and where the others wait. Of the processes that are stuck also
+ * For a case that hangs: which threads of these processes run and where the others wait. Of the processes that are stuck also
  * the stacks, if there is a debugger. When none is, it is not the page that stands still, and all are shown.
  */
 export async function describeThreads(pids: readonly number[]): Promise<string> {
