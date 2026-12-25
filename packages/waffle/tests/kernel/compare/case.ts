@@ -53,6 +53,11 @@ export interface Case {
    * what is still to be done, and `ends` in `core/stopped.ts` shows that somebody does it.
    */
   readonly isInPieces?: true
+  /**
+   * What has changed may have made room, so the call waits. Rust asks the disk Worker for a save. TypeScript asks it for room, which on
+   * a page without storage never ends the save that is under way, so the call asks until it gives up. Only the questions differ.
+   */
+  readonly waitsForSave?: true
   /** Only a program whose threads share its memory makes this call. */
   readonly needsThreads?: true
 }

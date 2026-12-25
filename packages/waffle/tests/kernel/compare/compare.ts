@@ -12,7 +12,7 @@ import {
 } from "../world.ts"
 import type { Case } from "./case.ts"
 import { Ended } from "./program.ts"
-import { comparable, Side, type Version } from "./side.ts"
+import { Side, type Version } from "./side.ts"
 
 /** So much is said about one difference. */
 const MOST_TOLD = 6
@@ -32,7 +32,7 @@ function differencesNow(sides: readonly [Side, Side]): string[] {
   const inPipes = firstDifference(one.blocks(), two.blocks())
   const [woken, wokenToo] = [one.woken(), two.woken()]
   const [changed, changedToo] = [one.hasChanged(), two.hasChanged()]
-  return differences(comparable(one.live), comparable(two.live)).concat(
+  return differences(one.tables(), two.tables()).concat(
     inMemory ? [`the program's memory ${inMemory}`] : [],
     inPipes ? [`what is in the pipes ${inPipes}`] : [],
     woken === wokenToo ? [] : [`woken were ${woken} and ${wokenToo}`],
@@ -115,7 +115,7 @@ interface Left {
 }
 /** The tables go to `room`, if there is some. */
 function leftBy(side: Side, room?: Tables): Left {
-  const tables = comparable(side.live, room)
+  const tables = side.tables(room)
   clearListHints(tables)
   return { tables, onTerminals: side.onTerminals() }
 }
