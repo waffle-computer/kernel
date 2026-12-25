@@ -192,6 +192,7 @@ export abstract class Host implements Lifecycle {
     this.calls.proc.refresh = measure
     if (this.core) this.core.onMeasure = measure
     this.core?.askThrough(files.questions)
+    this.core?.readFrom(image)
   }
 
   abstract tick(p: Task): number
@@ -1142,7 +1143,7 @@ export abstract class Host implements Lifecycle {
     if (typeof now === "number") return now
     const known = this.inImage(now)
     if (known !== NONE) return start.finds(this.programs.of(known))
-    if (now.source) return this.whole(p, now.row)
+    if (now.source) return this.programFiles.bring(now.handle, start.by) ?? this.whole(p, now.row)
     return start.opens(this.fileOf(p, now, start.by))
   }
   /** Whether another Worker will read this program. It has no number by which that one could know it. */

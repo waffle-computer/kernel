@@ -1,0 +1,218 @@
+//! Copies the contents of a file into the store that are elsewhere: a program of the system image that somebody changes, or what the page
+//! has brought. As a long write it has steps of up to 4 MiB, and each of them has two calls:
+//!
+//! 1. [`take_to_fill`] takes empty pages for this Worker, and JavaScript copies the bytes into them. Nobody has the lock then.
+//! 2. [`fill`] puts the pages into the file as one change.
+//!
+//! Until the last step the file says that its contents are elsewhere, and nobody reads or writes what is there of them. So whoever is
+//! cut short leaves it as it was, but for some pages that nobody sees. The next one puts its own in their place, or the end of the file
+//! frees them. Two that fill one file at the same time do the same work twice. The last step of the first one ends that: the other finds
+//! that the file waits for nothing any more, and gives its pages back.
+//!
+//! Each step looks whether it is still the same file, and still waits for the same contents. It can be gone by now, or be another one in
+//! the same row, or somebody has emptied it. That is no error: whoever wanted the contents looks again.
+//!
+//! No program can call this. The part beside it does, or JavaScript for the page.
+use crate::asks::{identity, is_same, source_of};
+use crate::calls::{Caller, begin};
+use crate::inodes::{dirty_inode, lacks_room, no_room};
+use crate::long_writes::{Hanging, Part, Stopped, free_all, give_back, most_pages, take_empty};
+use crate::needs::Need;
+use crate::pages::{Halt, Spared, one_step, pages_of, pages_of_step};
+use crate::writes::forget_source;
+use abi::layout::Errno;
+use abi::{Answer, Refusal, Small};
+use ground::bytes::Bytes;
+use ground::edit::{Edit, edit};
+use ground::held_pages::{Unused, first_held};
+use ground::host;
+use ground::ids::{InodeId, Owner, ProgramId};
+use ground::lock::Outside;
+use ground::tables::area::Area;
+use ground::tables::store::PAGE_BYTES;
+use ground::word::Named;
+
+/// What a call answers when there is nothing to do any more: the file has its contents, or waits for others, or is gone.
+const OVER: Count = Count(0);
+/// So many bytes or pages, which are less than 2³¹.
+struct Count(u32);
+impl Small for Count {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self.0
+    }
+}
+
+/// Which file, and what its contents are.
+#[derive(Clone, Copy)]
+struct Filling {
+    inode: Option<InodeId>,
+    /// The number of the file. Another one may be in its row by now.
+    file: i32,
+    /// Where the contents are. Nothing for those that JavaScript has for the page.
+    program: Option<ProgramId>,
+    /// The page where this step begins.
+    first: u32,
+}
+impl Filling {
+    #[inline(always)]
+    fn new(row: i32, file: i32, program: i32, first: u32) -> Filling {
+        Filling {
+            inode: InodeId::from_word(row),
+            file,
+            program: ProgramId::from_word(program),
+            first,
+        }
+    }
+    /// The file, while its contents are elsewhere, and what stands for them.
+    #[inline(always)]
+    fn waiting(self) -> Option<(InodeId, &'static Bytes)> {
+        let inode = self.inode?;
+        let source = source_of(inode)?;
+        (identity(inode.row()) == self.file).then_some((inode, source))
+    }
+}
+
+/// Takes pages for the step from the page `first` on, and has JavaScript copy the bytes there. Answers how many bytes these are, or 0
+/// when there is nothing to do any more.
+#[unsafe(no_mangle)]
+pub extern "C" fn take_to_fill(
+    caller: u32,
+    row: i32,
+    file: i32,
+    program: i32,
+    first: u32,
+) -> Answer {
+    let (me, mut outside) = begin(caller);
+    take(&mut outside, me, Filling::new(row, file, program, first)).into()
+}
+#[inline(always)]
+fn take(outside: &mut Outside, me: Caller, filling: Filling) -> Result<Count, Refusal> {
+    // Those of an earlier step that has waited for something.
+    give_back(outside, me.worker)?;
+    let mut most = most_pages();
+    let bytes = loop {
+        match take_pages(outside, me.worker, filling, most) {
+            // There may be enough for a shorter step, and the next one finds more.
+            Err(Refusal::Needs | Refusal::Errno(Errno::ENOSPC)) if most > one_step() => {
+                most = one_step();
+            }
+            taken => break taken?,
+        }
+    };
+    if bytes == 0 {
+        return Ok(OVER);
+    }
+    let from = filling.first as f64 * PAGE_BYTES as f64;
+    let wanted = me.area().wanted();
+    let size = host::pour(outside, filling.program, from, bytes, wanted.source());
+    wanted.length().put(size as u32);
+    // What was there says nothing about these.
+    wanted.program().put(None);
+    Ok(Count(bytes))
+}
+/// Up to `most` pages. Answers how many bytes go there.
+#[inline(always)]
+fn take_pages(
+    outside: &mut Outside,
+    worker: Owner,
+    filling: Filling,
+    most: u32,
+) -> Result<u32, Refusal> {
+    edit(outside, worker, |edit| {
+        let Some((inode, _)) = filling.waiting() else {
+            return Ok(0);
+        };
+        let row = inode.row();
+        let (size, volume) = (row.size().get(), row.volume().get());
+        let count = pages_of(size).saturating_sub(filling.first).min(most);
+        if count == 0 {
+            // It is as long as before the first step, unless it waits for something else by now.
+            if size == 0.0 {
+                finish(edit, inode);
+            }
+            return Ok(0);
+        }
+        if lacks_room(volume) {
+            return Err(no_room(edit, volume, 0));
+        }
+        let first = take_empty(edit, volume, count)
+            .ok_or_else(|| no_room(edit, volume, pages_of_step(volume)))?;
+        first.begin_copy(worker.area(), 0);
+        let from = filling.first as f64 * PAGE_BYTES as f64;
+        Ok((size - from).min(count as f64 * PAGE_BYTES as f64) as u32)
+    })
+}
+
+/// Puts these pages into the file. Answers the page where the next step begins, or 0 when there is nothing to do any more.
+#[unsafe(no_mangle)]
+pub extern "C" fn fill(caller: u32, row: i32, file: i32, program: i32, first: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    put(&mut outside, me, Filling::new(row, file, program, first)).into()
+}
+#[inline(always)]
+fn put(outside: &mut Outside, me: Caller, filling: Filling) -> Result<Count, Refusal> {
+    let area = me.area();
+    let filled = edit(outside, me.worker, |edit| put_pages(edit, area, filling));
+    let refusal = match filled {
+        Ok(next) => return Ok(Count(next)),
+        // The next try finds the pages where they are.
+        Err(Stopped::Halt(Halt::Refused(Refusal::Busy))) => return Err(Refusal::Busy),
+        Err(Stopped::Halt(Halt::Refused(refusal))) => refusal,
+        Err(Stopped::Halt(Halt::Cold(page))) => match filling.inode {
+            Some(inode) => Need::Page(inode, page).note(area),
+            None => Refusal::NotHere,
+        },
+        // Nobody changes a file while this has the lock.
+        Err(Stopped::Halt(Halt::Torn)) => Refusal::NotHere,
+        Err(Stopped::Room(_)) => Errno::ENOSPC.into(),
+    };
+    give_back(outside, me.worker)?;
+    Err(refusal)
+}
+#[inline(always)]
+fn put_pages(edit: Edit, area: &Area, filling: Filling) -> Result<u32, Stopped> {
+    let Some(first) = first_held(*edit) else {
+        return Ok(0);
+    };
+    let wanted = area.wanted();
+    let waiting = filling.waiting();
+    let Some((inode, _)) = waiting.filter(|(_, source)| is_same(source, wanted.source())) else {
+        free_all(edit, Some(first), Unused::NONE);
+        return Ok(0);
+    };
+    let row = inode.row();
+    let (size, volume) = (row.size().get(), row.volume().get());
+    if size != wanted.length().get() as f64 {
+        return Err(Errno::EIO.into());
+    }
+    if lacks_room(volume) {
+        return Err(no_room(edit, volume, 0).into());
+    }
+    edit.open(inode);
+    let bytes = area.copied().get();
+    let part = Part {
+        inode,
+        volume,
+        size,
+        first: filling.first,
+        from: 0,
+        until: bytes,
+    };
+    let mut hanging = Hanging::from(first, Unused::NONE);
+    part.hang(edit, Spared::by(edit, 1), &mut hanging)?;
+    hanging.end(edit, volume, first, 0);
+    let next = filling.first + bytes.div_ceil(PAGE_BYTES);
+    if next >= pages_of(size) {
+        finish(edit, inode);
+        return Ok(0);
+    }
+    dirty_inode(edit, inode);
+    Ok(next)
+}
+/// The file has all of its contents. Its times stay, and nobody hears of it: they were its contents before.
+#[inline(always)]
+fn finish(edit: Edit, inode: InodeId) {
+    forget_source(edit, inode);
+    dirty_inode(edit, inode);
+}

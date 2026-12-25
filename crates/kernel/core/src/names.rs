@@ -674,16 +674,7 @@ fn take_what_it_has(edit: Edit, inode: InodeId, ms: f64) -> bool {
             edit.set(row.text(), None);
             true
         }
-        kind => {
-            let left = empty(edit, inode, ms, None);
-            if kind == Some(FileType::File) && !row.aux().is(0) {
-                // Its contents were elsewhere, and this says where.
-                let first = EntryId::from_word(row.aux().get());
-                free_pieces(edit, row.volume().get(), first);
-                edit.set(row.aux(), 0);
-            }
-            left == 0
-        }
+        _ => empty(edit, inode, ms, None) == 0,
     }
 }
 /// The first dying file has nothing any more.

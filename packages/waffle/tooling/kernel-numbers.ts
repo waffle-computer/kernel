@@ -33,6 +33,7 @@ import {
   Step,
   TakenOver,
   WaitHow,
+  Wants,
 } from "../kernel/core/shared-numbers.ts"
 import {
   EVERYBODY,
@@ -445,6 +446,7 @@ const core: readonly Numbers[] = [
   unsigned("area", AREA),
   unsigned("lane", { WINDOW_BYTES }),
   fields("kept", KEPT),
+  states("Wants", Wants),
   fields("wanted", WANTED_NAME),
   fields("asked", ASKED),
   fields("program", PROGRAM),

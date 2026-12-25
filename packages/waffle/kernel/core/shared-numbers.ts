@@ -19,7 +19,7 @@ export const Answer = {
   LIMITED: -0x1_0003,
   /** And this one ends with `EINTR` after every signal handler. */
   LIMITED_ONCE: -0x1_0004,
-  /** A name is missing that the page may bring, see `ask` in `asks.rs` of the core. The call has changed nothing. */
+  /** A name or the contents of a file are missing, and the page may bring them, see `asks.rs` of the core. The call has changed nothing. */
   FROM_PAGE: -0x1_0005,
   /** This Worker could not get the lock at once, or something of an earlier call has to be repaired first. */
   BUSY: -(2 ** 31) + 1,
@@ -67,6 +67,16 @@ export const Shown = {
 } as const
 /** A bit beside the count of a step that has read some bytes, when the call still waits for more of them. */
 export const NEEDS_MORE = 1 << 30
+
+/** What a call needs that only the page or the system image has. */
+export const Wants = {
+  /** A name in a directory. */
+  NAME: 0,
+  /** The contents of a file, to read them. Those of a program stay where they are. */
+  TO_READ: 1,
+  /** The same, and the store has to have them, because somebody changes them. */
+  TO_CHANGE: 2,
+} as const
 
 /** How `open` takes a path. The lowest bits are those of its access, and from `FD_FLAGS_SHIFT` on are the flags of the descriptor. */
 export const OpenHow = {

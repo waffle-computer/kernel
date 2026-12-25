@@ -1,7 +1,9 @@
 //! `write`, and the writing of files. The bytes are on the Worker's stage, and go into the file as one change. So who reads
 //! meanwhile sees all of them or none, and somebody who is cut short leaves the file as it was. A longer write is in
 //! `long_writes`, unless there are too few pages for it.
+use crate::asks::{self, source_of};
 use crate::calls::{Behind, Caller, Given, begin, with_paths};
+use crate::entries::free_pieces;
 use crate::files::find_node;
 use crate::held::{Step, keep, opened};
 use crate::inodes::{Times, is_kept, lacks_room, no_room, touch_file};
@@ -15,18 +17,19 @@ use crate::pages::{
 use crate::rights::expect_open;
 use crate::stat::Head64;
 use crate::{events, pipes, proc, sockets, terminals};
-use abi::layout::{Device, Errno, FileKind, FileType, may, open_flag, store, told};
+use abi::layout::{Device, Errno, FileKind, FileType, Wants, may, open_flag, store, told};
 use abi::{Answer, Numbered, Refusal, Reply, Stop, TO_SAVE};
 use core::arch::wasm32::v128;
 use ground::bytes::Bytes;
 use ground::edit::{Edit, edit, edit_hot};
 use ground::host;
-use ground::ids::{FileId, HandleId, InodeId, Node, PageId};
+use ground::ids::{EntryId, FileId, HandleId, InodeId, Node, PageId};
 use ground::lock::Outside;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::File;
 use ground::tables::processes::Process;
 use ground::tables::store::{Handle, PAGE_BYTES, Place};
+use ground::word::Named;
 
 /// The first `bytes` of the stage go out, or as many as there is room for. More than the stage holds means that it is full, and
 /// that the program has so many in all. They go to `place`, as `pwrite` wants it, or where the position of the open file is when
@@ -198,6 +201,10 @@ fn write_from(
     let volume = row.volume().get();
     if lacks_room(volume) {
         return Err(no_room(edit, volume, 0).into());
+    }
+    // The page has replaced the file since it was opened. What is written now would be lost once the new contents come.
+    if !row.aux().is(0) {
+        return Err(Errno::EIO.into());
     }
     let size = row.size().get();
     let start = if handle.flags().get() & open_flag::APPEND != 0 {
@@ -467,6 +474,11 @@ pub extern "C" fn truncate_at(
                 return Err(Errno::EACCES.into());
             }
             let size = size_of_file(size)?;
+            // Before the file is opened for a call of several steps, because that has no path to wait with.
+            if size > 0.0 && !row.aux().is(0) {
+                let found = asks::contents(me.area(), inode, Wants::ToChange);
+                return Err(found.unpack().err().unwrap_or(Refusal::NotHere));
+            }
             if is_long(row.size().get() - size) {
                 return Ok(true);
             }
@@ -495,13 +507,17 @@ fn size_of_file(size: i64) -> Result<f64, Errno> {
     }
     Ok(size)
 }
-/// Gives a file another size. Of a long one it only cuts off a part, which leaves it whole, and answers that there is more.
+/// Gives a file another size. Of a long one it only cuts off a part, which leaves it whole, and answers that there is more. Contents that are
+/// elsewhere have to be there before that, unless none of them stay. Only a file that was replaced while somebody had it open comes here
+/// without them.
 #[inline(always)]
 fn resize(edit: Edit, by: &Process, inode: InodeId, size: f64, ms: f64) -> Result<bool, Halt> {
     let row = inode.row();
-    // Its bytes are elsewhere, so somebody has to bring what stays.
+    if size == 0.0 {
+        return Ok(empty(edit, inode, ms, Some(by)) > 0);
+    }
     if !row.aux().is(0) {
-        return Err(Refusal::NotHere.into());
+        return Err(Errno::EIO.into());
     }
     let old = row.size().get();
     let volume = row.volume().get();
@@ -531,12 +547,27 @@ fn resize(edit: Edit, by: &Process, inode: InodeId, size: f64, ms: f64) -> Resul
 pub fn is_long(size: f64) -> bool {
     size > (store::STEP_PAGES * store::PAGE_BYTES) as f64
 }
-/// Takes a file's bytes away, or of a long one as many as one change can. Answers how many pages are left.
+/// Takes a file's bytes away, or of a long one as many as one change can. Answers how many pages are left. Contents that are elsewhere are
+/// gone with the first step: what is left of the file is as good as any other then.
 #[inline(always)]
 pub fn empty(edit: Edit, inode: InodeId, ms: f64, by: Option<&Process>) -> u32 {
     edit.open(inode);
+    if source_of(inode).is_some() {
+        forget_source(edit, inode);
+    }
     let left = cut_pages(edit, inode, pages_of(inode.row().size().get()), 0);
     let size = left as f64 * PAGE_BYTES as f64;
     touch_file(edit, inode, size, Times::take(edit.quiet(), ms), by);
     left
+}
+/// Nothing stands for its contents any more.
+#[inline(never)]
+pub fn forget_source(edit: Edit, inode: InodeId) {
+    let row = inode.row();
+    free_pieces(
+        edit,
+        row.volume().get(),
+        EntryId::from_word(row.aux().get()),
+    );
+    edit.set(row.aux(), 0);
 }

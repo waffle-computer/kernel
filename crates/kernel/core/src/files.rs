@@ -1,5 +1,7 @@
-//! Open files: `open`, `dup` and `close`. Each is one change under the lock. What is rare goes back to TypeScript with nothing
-//! changed: links to what is open without a name, and files whose bytes are elsewhere.
+//! Open files: `open`, `dup` and `close`. Each is one change under the lock. Links to what is open without a name are rare, and go
+//! back to TypeScript with nothing changed. A file whose contents are elsewhere has to get them first, see `asks`, unless nobody needs
+//! them: for `O_PATH`, for `O_TRUNC`, and for who only reads a program of the system image.
+use crate::asks;
 use crate::calls::{Caller, Given, is_stored};
 use crate::create::{Maker, NewFile};
 use crate::ends::put_descriptor;
@@ -14,8 +16,8 @@ use crate::stat::Question;
 use crate::terminals::{self, TerminalName};
 use crate::writes::empty;
 use abi::layout::{
-    Device, Errno, FileKind, FileType, access, fd_flag, kept_rows, may, open, open_flag as flag,
-    store,
+    Device, Errno, FileKind, FileType, Wants, access, fd_flag, kept_rows, may, open,
+    open_flag as flag, store,
 };
 use abi::{Opened, Refusal, makes_directory};
 use ground::Cut;
@@ -23,7 +25,7 @@ use ground::change::commit_hot;
 use ground::edit::{Edit, edit_hot};
 use ground::free::{Free, Fresh};
 use ground::host;
-use ground::ids::{Fd, FileId, HandleId, InodeId, Node, Owner, ProcId};
+use ground::ids::{Fd, FileId, HandleId, InodeId, Node, Owner, ProcId, ProgramId};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::Side;
 use ground::tables::files::{Descriptor, File, FileFlags};
@@ -31,6 +33,7 @@ use ground::tables::global;
 use ground::tables::processes::Process;
 use ground::tables::store::{Handle, HandleOwner, Inode, OpenedBy, head};
 use ground::undo::{Marked, Notes};
+use ground::word::Named;
 
 /// What a program asks for.
 #[derive(Clone, Copy)]
@@ -145,6 +148,8 @@ struct Opening {
 #[derive(Clone, Copy)]
 enum Way {
     Whole,
+    /// It is a program of the system image, and is read there.
+    InImage(ProgramId),
     /// A FIFO waits for its other end, and has no descriptor before that.
     Half,
     /// A terminal has rows of its own, and needs none of the store.
@@ -190,7 +195,7 @@ impl Opening {
             opened_itself(found, question.follow)?.into()
         };
         let way = match target {
-            Target::There(inode, _) => way_into(question.who, inode.row(), wanted)?,
+            Target::There(inode, _) => way_into(me, question.who, inode, wanted)?,
             Target::Computed(file) => {
                 proc::may_open(quiet, question.who.uid, file, wanted.for_store(true))?;
                 Way::Whole
@@ -261,10 +266,16 @@ impl Opening {
         };
         let (row, to, behind) = (inode.row(), file.id(), handle.id.row());
         let kind = row.mode().get().kind();
-        let (aux, name) = if kind == Some(FileType::Dir) {
-            (0, OpenedBy::UNKNOWN)
-        } else {
-            (row.aux().get(), name)
+        let (aux, name) = match (way, kind) {
+            (Way::InImage(program), _) => (program.word(), name),
+            // For `O_PATH` its contents may be elsewhere still. What stands for them is not for the open file.
+            (_, Some(FileType::File)) => (0, name),
+            (_, Some(FileType::Dir)) => (0, OpenedBy::UNKNOWN),
+            _ => (row.aux().get(), name),
+        };
+        let kind = match way {
+            Way::InImage(_) => FileKind::Image,
+            Way::Whole | Way::Half | Way::Terminal(_) => kind_of(kind),
         };
         let mut notes = edit.notes();
         let taking = handle.note(&mut notes);
@@ -292,7 +303,7 @@ impl Opening {
         );
         marked.put(opened, Some(Node::Stored(inode)));
         marked.put(opens, opens.get() + 1);
-        marked.put(file_kind, kind_of(kind));
+        marked.put(file_kind, kind);
         // That a long one is empty is told with the last step.
         tell_opened(*edit, handle.id, inode, is_emptied && left == 0);
         let Some((fd, descriptor, high)) = placed else {
@@ -409,9 +420,10 @@ pub fn fill_handle(
     marked.fill(new.field(Handle::opened_by), name);
     marked.fill(new.field(Handle::position), 0.0);
 }
-/// How the file at `row` opens, if that can be as asked. `NotHere` when TypeScript has to do it.
+/// How a file opens, if that can be as asked. `NotHere` when TypeScript has to do it.
 #[inline(always)]
-fn way_into(who: Who, row: &Inode, wanted: Wanted) -> Result<Way, Refusal> {
+fn way_into(me: Caller, who: Who, inode: InodeId, wanted: Wanted) -> Result<Way, Refusal> {
+    let row = inode.row();
     let mode = row.mode().get();
     let kind = mode.kind();
     let is_directory = kind == Some(FileType::Dir);
@@ -437,13 +449,32 @@ fn way_into(who: Who, row: &Inode, wanted: Wanted) -> Result<Way, Refusal> {
         Some(FileType::Dir) => Some(Way::Whole),
         Some(FileType::Char) => way_to_device(row.aux().get())
             .filter(|way| matches!(way, Way::Whole) || !only_name && !wanted.is_for_call),
-        // One whose bytes are in the system image, or still with the page, says so here.
-        Some(FileType::File) => row.aux().is(0).then_some(Way::Whole),
+        Some(FileType::File) if row.aux().is(0) => Some(Way::Whole),
+        // A call that opens it for itself looks then what it needs.
+        Some(FileType::File) if only_name || wanted.has(flag::TRUNC) || wanted.is_for_call => {
+            Some(Way::Whole)
+        }
+        Some(FileType::File) => Some(way_to_contents(me, inode, wanted)?),
         Some(FileType::Fifo) if wanted.is_for_call => None,
         Some(FileType::Fifo) => Some(if only_name { Way::Whole } else { Way::Half }),
         Some(FileType::Link | FileType::Socket | FileType::Unknown) | None => None,
     };
     way.ok_or(Refusal::NotHere)
+}
+/// Its contents are in the system image, or still with the page. The page itself waits in TypeScript for them.
+#[inline(always)]
+fn way_to_contents(me: Caller, inode: InodeId, wanted: Wanted) -> Result<Way, Refusal> {
+    if me.worker == Owner::PAGE {
+        return Err(Refusal::NotHere);
+    }
+    let what = if wanted.writes() {
+        Wants::ToChange
+    } else {
+        Wants::ToRead
+    };
+    asks::contents(me.area(), inode, what)
+        .unpack()
+        .map(Way::InImage)
 }
 /// Most devices are nothing but their number.
 #[inline(always)]

@@ -146,6 +146,7 @@ import {
 } from "./programs.ts"
 import { dropNotedEnds, withOwnEnd } from "../how-it-ends.ts"
 import { eventStops, followed, watchAll } from "./event-stops.ts"
+import { Image, programOf } from "./image.ts"
 import { TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
 import { hasDeleted, hasLongDeleted, LAST_CLOSES } from "./last-close.ts"
 import { HOST_STOPS, setAlarmOf } from "./stopped-hosts.ts"
@@ -265,15 +266,40 @@ function openAt(h: Hand, path: string, place: number, flags = 0): number {
   if (at !== place) throw new Error(`${path}: ${at} instead of ${place}`)
   return fd
 }
-/** The two calls of the Rust module that a program doesn't make by itself. */
+/** The calls of the Rust module that a program doesn't make by itself. */
 interface Halves {
   take_pages(caller: number, fd: number, place: number, bytes: number, how: number): number
   give_pages_back(caller: number): number
+  take_to_fill(caller: number, ...filling: Filling): number
+  fill(caller: number, ...filling: Filling): number
 }
+/** A row and the number of its file, a program counted from 1, and a page of it. */
+type Filling = readonly [row: number, file: number, program: number, first: number]
 function inRust({ world, task }: Hand, act: (halves: Halves, caller: number) => number): void {
   const core = world.kernel.core as RustCore | undefined
   if (core) act(core.kernel as unknown as Halves, core.caller(task.slot))
 }
+const TOOL = "/open/tool"
+/** The first one is copied in one step, and the second one takes several. */
+const IMAGE = new Image([programOf(PAGE + 1, 0), programOf(40 * PAGE, 1)])
+const installs =
+  (program: number) =>
+  (h: Hand): void =>
+    IMAGE.install(h.world, TOOL, program)
+/** The Worker that is going to be lost is another one than the one that has made everything ready. */
+function withImage<T>(call: (h: Hand) => T): (h: Hand) => T {
+  return (h) => {
+    IMAGE.giveTo(h.world)
+    return call(h)
+  }
+}
+/** One of the two calls that copy the first program into its file. */
+const copies = (name: "take_to_fill" | "fill"): ((h: Hand) => void) =>
+  withImage((h) => {
+    const row = h.look(TOOL).ino
+    const file = h.world.files.identityOf(row)
+    inRust(h, (core, caller) => core[name](caller, row, file, 1, 0))
+  })
 /** Without a disk there is nothing to save, and so nothing to wait for. */
 const savesOr = (h: Hand, call: () => number): unknown => (h.durable ? waits(call) : call())
 /** One step looks at so many places of the maps of a file, and nearly all of these are holes. */
@@ -1148,6 +1174,41 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => inRust(h, ({ give_pages_back }, caller) => give_pages_back(caller)),
     quiet: true,
+  },
+  "take pages for a program that somebody changes": {
+    prepare: installs(0),
+    call: copies("take_to_fill"),
+    several: true,
+  },
+  "copy a program into its file": {
+    prepare: (h) => {
+      installs(0)(h)
+      copies("take_to_fill")(h)
+    },
+    call: copies("fill"),
+  },
+  "open a program of several steps to change it": {
+    prepare: installs(1),
+    call: withImage((h) => h.open(TOOL, { write: true })),
+    several: true,
+  },
+  "read a program where it is": {
+    prepare: (h) => {
+      installs(0)(h)
+      withImage(() => h.open(TOOL))(h)
+    },
+    call: withImage((h) => read(h, 0, 100)),
+  },
+  // Its open file reads the contents of the file from then on.
+  "read a program that somebody has changed": {
+    prepare: (h) => {
+      installs(0)(h)
+      withImage(() => h.open(TOOL))(h)
+      h.open(TOOL, { write: true })
+      fillAt(h, 1, 0, 100)
+    },
+    call: withImage((h) => read(h, 0, 100)),
+    several: true,
   },
   "ftruncate to less": {
     prepare: (h) => void openAt(h, "/home/u/file", 0),
@@ -2109,8 +2170,15 @@ const READS_PROC = [
   "read it for the page",
 ]
 const IN_NO_STEP = new Set(READS_PROC.concat("list", SOCKETS_ONLY_IN_RUST))
-/** In TypeScript the page makes several calls for it. */
-const ONLY_IN_RUST = new Set(["the page's process begins in the root directory"])
+/** In TypeScript the page makes several calls for it, or these calls are none of their own. */
+const ONLY_IN_RUST = new Set([
+  "the page's process begins in the root directory",
+  "take pages for a program that somebody changes",
+  "copy a program into its file",
+  "open a program of several steps to change it",
+  "read a program where it is",
+  "read a program that somebody has changed",
+])
 
 /** What the kernel does after a Worker that is lost, and has no name for outside of it. */
 interface Finishing {

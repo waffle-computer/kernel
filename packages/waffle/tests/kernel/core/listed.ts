@@ -263,6 +263,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   read_at: ["pread", "pread of several steps in a thread"],
   take_pages: ["long write", "long write in a thread"],
   write_pages: ["long write", "long write in a thread", "long write at the end of a full file"],
+  take_to_fill: ["take pages for a program that somebody changes"],
+  fill: ["copy a program into its file", "open a program of several steps to change it"],
   give_pages_back: ["what an exception has left of a long write"],
   truncate: [
     "ftruncate to less",
@@ -421,6 +423,7 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   take: "bytes from the stage",
   take_long: "bytes from the stage",
   asked_over: "the question of the thread, which only its own Worker writes",
+  asked_file: "it only reads the question of the thread",
   answer: "one word, and then a wake, and nobody waits any more when the page is gone",
   file_over: "the row for questions to the disk, which is the process's own",
   is_called: "it only looks at the signals of the thread",

@@ -72,6 +72,10 @@ export class SystemImage {
     const { at, size } = this.entries[index]!
     return this.bytes.subarray(at, at + size)
   }
+  /** What stands for the bytes of this one. */
+  sourceOf(index: number): Int32Array {
+    return this.entries[index]!.source
+  }
   /**
    * The program that has exactly these bytes, or `NONE`. Their hash says so, since the bytes of the program itself may not
    * be here. A file of another size than all programs has is not looked at.

@@ -4,11 +4,12 @@ import { type Broken, JS_TAG } from "../abi/gate.ts"
 import { WasmWaitImport } from "../../memory/wasm-format.ts"
 import { G } from "../core-ts/combined/kernel/layout.ts"
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
-import { Questions } from "../core-ts/late/questions.ts"
+import { SOURCE_WORDS } from "../core-ts/files/src/store.ts"
+import { type Question, Questions } from "../core-ts/late/questions.ts"
 import { ring } from "../lane/layout.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { AREA } from "./area.ts"
-import { HostCalls, isOutOfStack } from "./host-calls.ts"
+import { type Contents, HostCalls, isOutOfStack } from "./host-calls.ts"
 import { Answer } from "./shared-numbers.ts"
 import { addressesOf, areaOf, HeldPages } from "./tables.ts"
 import { type Waits, waitsOf } from "./waits.ts"
@@ -104,6 +105,18 @@ interface AtOnce {
   version(): number
   file_over(caller: number): void
 }
+/** What the core needs of a `SystemImage`. */
+export interface Programs {
+  /** The number of the program for whose bytes this stands, or -1. */
+  find(source: Int32Array): number
+  bytesOf(program: number): Uint8Array
+  sourceOf(program: number): Int32Array
+}
+const NO_PROGRAMS: Programs = {
+  find: () => -1,
+  bytesOf: () => new Uint8Array(),
+  sourceOf: () => new Int32Array(SOURCE_WORDS),
+}
 /** Nobody has asked the lock's next holder for anything. */
 const NO_NOTES = 0
 const ALL_TERMINALS = -1
@@ -148,7 +161,21 @@ export class RustCore extends HostCalls {
       notes: () => this.notes(),
       measure: (slot: number) => this.measure(slot),
       ask: (slot: number, ino: number, what: number, hash: number, text: number, length: number) =>
-        this.request(slot, ino, what, hash, this.textAt(text, length)),
+        this.request(slot, ino, what, hash, { name: this.textAt(text, length) }),
+      ask_contents: (slot: number, ino: number, what: number, hash: number, source: number) =>
+        this.request(slot, ino, what, hash, { source: this.sourceAt(source).slice() }),
+      program_of: (source: number) => this.contents.find(this.sourceAt(source)) + 1,
+      show: (program: number, from: number, bytes: number) => {
+        const all = this.contents.bytesOf(program - 1)
+        this.stage.set(all.subarray(from, from + bytes))
+        return all.length
+      },
+      pour: (program: number, from: number, bytes: number, source: number) => {
+        const { bytes: all, source: is } = this.contentsOf(program - 1)
+        this.held.add(all.subarray(from, from + bytes))
+        this.sourceAt(source).set(is)
+        return all.length
+      },
       asked_over: (slot: number) => this.questions.withdraw(slot),
       spend: (calls: number) => this.spend(calls),
     }
@@ -215,8 +242,27 @@ export class RustCore extends HostCalls {
     this.questions = questions
   }
   /** 1 when the process has to wait for the answer. */
-  protected request(slot: number, ino: number, what: number, hash: number, name: string): number {
-    return this.questions.request(slot, ino, what, hash, name) ? 1 : 0
+  protected request(
+    slot: number,
+    ino: number,
+    what: number,
+    hash: number,
+    more: Pick<Question, "name" | "source">,
+  ): number {
+    return this.questions.request(slot, ino, what, hash, more) ? 1 : 0
+  }
+  /** The programs of the system. Files of them have their bytes only once somebody changes them. */
+  private contents: Programs = NO_PROGRAMS
+  readFrom(programs: Programs): void {
+    this.contents = programs
+  }
+  private contentsOf(program: number): Contents {
+    return { bytes: this.contents.bytesOf(program), source: this.contents.sourceOf(program) }
+  }
+  /** What stands for the contents of a file, at this place in the memory. */
+  private sourceAt(address: number): Int32Array {
+    const at = address / Int32Array.BYTES_PER_ELEMENT
+    return this.words.subarray(at, at + SOURCE_WORDS)
   }
   /** A name as a string with a character per byte. */
   private textAt(from: number, length: number): string {
