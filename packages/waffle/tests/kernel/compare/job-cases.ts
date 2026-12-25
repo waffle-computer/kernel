@@ -6,6 +6,7 @@ import {
   G,
   Job,
   type JobRequest,
+  Kernel,
   M,
   MaskChange,
   MAX_MEMORIES,
@@ -583,8 +584,9 @@ const PAGES: Cases = {
   "ask all Workers for a memory": {
     isInPieces: true,
     prepare: comes,
-    call: ({ kernel, world: { at, tasks } }) => {
-      const { kernel: other } = newWorker(kernel.memory, at, OTHER, tasks)
+    call: ({ kernel, world: { at } }) => {
+      // It only looks at the tables, so it needs no core of its own.
+      const other = new Kernel(kernel.memory, at, OTHER)
       const heard: boolean[] = []
       for (const each of [kernel, other])
         each.onStarving = (isExhausted) => void heard.push(isExhausted)

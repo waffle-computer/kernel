@@ -3,17 +3,7 @@
  * several changes in Rust. Whoever finds it cut short buries that Worker again, and `ends` in `core/stopped.ts` shows that nothing
  * is lost by that.
  */
-import {
-  BLOCK_BYTES,
-  F,
-  FILE_BASE,
-  Job,
-  LockKind,
-  NONE,
-  P,
-  PROC_BASE,
-  type Task,
-} from "../core.ts"
+import { BLOCK_BYTES, F, FILE_BASE, Job, LockKind, NONE, P, PROC_BASE, type Task } from "../core.ts"
 import { GONE, newWorker, WORKER, type World } from "../world.ts"
 import { type Cases, childOf, lockAll, open, pipe, thread } from "./case.ts"
 import type { Program } from "./program.ts"

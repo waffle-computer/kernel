@@ -3,7 +3,7 @@ use super::files::WaitList;
 use super::processes::{Pid, Status};
 use crate::ids::{FileId, PipeId, Slot};
 use crate::layout::{Over, global};
-use crate::rows::{Cut, Field};
+use crate::rows::Field;
 use crate::word::{Hint, OrZero, Word};
 
 macro_rules! globals {
