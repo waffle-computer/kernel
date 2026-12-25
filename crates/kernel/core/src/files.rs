@@ -38,8 +38,6 @@ pub struct Wanted {
     /// Of the bits in `layout::fd_flag`.
     pub fd_flags: i32,
     pub mode: u32,
-    /// `finish_open` never comes, so nothing changes when it would have to.
-    pub is_whole: bool,
     /// The thread keeps the file for a call of several steps, and the program gets no descriptor.
     pub is_for_call: bool,
 }
@@ -176,9 +174,6 @@ impl Opening {
             let keeps_file = is_half || has_steps || wanted.is_for_call;
             // An exception has ended an earlier call of the thread, and its file is still kept.
             if keeps_file && !me.thread.uses().is(None) {
-                return Err(Refusal::NotHere);
-            }
-            if is_half && wanted.is_whole {
                 return Err(Refusal::NotHere);
             }
         }

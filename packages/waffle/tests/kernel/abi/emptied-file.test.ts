@@ -21,6 +21,7 @@ import {
   STEP_PAGES,
   StoreErrno,
   truncatePath,
+  Unfinished,
 } from "../core.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { coreFile } from "../core/files.ts"
@@ -101,7 +102,8 @@ const asAction =
   (oflags: number): Opens =>
   ({ calls, kernel, seat: { proc } }) => {
     const fd = kernel.proc(proc.slot, P.FdHigh)
-    return calls.act(proc, { kind: FileActionKind.OPEN, fd, path: LOG, oflags, mode: MODE })
+    const action = { kind: FileActionKind.OPEN, fd, path: LOG, oflags, mode: MODE } as const
+    return calls.act(proc, action, new Unfinished(proc.slot))
   }
 const HOW: Readonly<Record<string, Opens>> = {
   "open with O_TRUNC": asProgram(Open.TRUNC),

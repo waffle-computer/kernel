@@ -1,5 +1,6 @@
 /** What a Worker keeps about a process that lives in it. Everything others may need is in the shared tables. */
 import type { SpawnRequest, StringBlock } from "../abi/calls.ts"
+import type { Unfinished } from "./unfinished.ts"
 import { MAIN_THREAD } from "./kernel/layout.ts"
 import type { Callers } from "./fork-stack.ts"
 import type { Image, Program, Starting } from "./program.ts"
@@ -12,6 +13,8 @@ export interface Preparing {
   readonly child: Task
   /** How many of the file actions are done. */
   done: number
+  /** What the call of the next one remembers while the parent waits. */
+  readonly unfinished: Unfinished
 }
 
 export interface ThreadEntry {

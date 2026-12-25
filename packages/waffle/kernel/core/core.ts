@@ -77,6 +77,8 @@ export interface Around {
   readonly bell?: { readonly words: Int32Array } | undefined
   /** The page has left something for whoever has the lock next. */
   readonly mutex: { readonly onDropped?: (() => void) | undefined; readonly holder?: number }
+  /** The wake word of a thread that has to wait, as it was before anybody could wake it. */
+  parkedAt: number
   /**
    * Waits until the lock is free, undoes what an earlier call of this Worker left half done, and throws in a Worker that was told
    * to stop. Whoever calls it takes the lock by itself then.

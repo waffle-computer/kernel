@@ -1,6 +1,7 @@
 /** What a Worker asks the kernel for itself, and what the page asks, for `stopped.ts`: no program makes these calls. */
 import { RebootCommand } from "../../../core/control/boot-types.ts"
-import { FileActionKind } from "../../../kernel/abi/calls.ts"
+import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
+import { Access, FdFlag } from "../../../kernel/abi/wire.ts"
 import type { ChildStart } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { startFirst } from "../../../kernel/page/own/first.ts"
@@ -24,8 +25,10 @@ import {
   W,
   WORKER_BASE,
   WorkerState,
+  Unfinished,
 } from "../core.ts"
-import { OTHER } from "../world.ts"
+import { AT_CWD, OTHER, WORKER } from "../world.ts"
+import { FIFO, makeFifo } from "./added.ts"
 import { joinApp, pipe, takeSignal } from "./programs.ts"
 import { childOf } from "./relatives.ts"
 
@@ -56,12 +59,30 @@ const SPAWNS: Readonly<Record<string, Stop>> = {
     call: (h) => spawn(h, { group: 0, mask: 1 << Signal.INT, defaults: -1 }),
   },
 }
+const opens = (path: string, oflags: number): FileAction => ({
+  kind: FileActionKind.OPEN,
+  fd: 0,
+  path,
+  oflags,
+  mode: 0,
+})
+function act({ task, world: { calls } }: Hand, action: FileAction): void {
+  calls.act(task, action, new Unfinished(task.slot))
+}
 const OPENS: Readonly<Record<string, Stop>> = {
   "open a file for a child": {
-    call: ({ task, world: { calls } }) => {
-      const oflags = LibcOpen.READ
-      calls.act(task, { kind: FileActionKind.OPEN, fd: 0, path: "/open/a", oflags, mode: 0 })
+    call: (h) => act(h, opens("/open/a", LibcOpen.READ)),
+  },
+  "open a FIFO for a child, whose other end is open": {
+    prepare: (h) => {
+      makeFifo(h.world)
+      const reader = childOf(h, h.task, WORKER)
+      h.world.calls.open(reader, AT_CWD, FIFO, true, 0, Access.READ, FdFlag.NONBLOCK, 0)
     },
+    call: (h) => act(h, opens(FIFO, LibcOpen.WRITE)),
+  },
+  "the directory of a child": {
+    call: (h) => act(h, { kind: FileActionKind.CHDIR, path: "/open" }),
   },
 }
 const MASKS: Readonly<Record<string, Stop>> = {

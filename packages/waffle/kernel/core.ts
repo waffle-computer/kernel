@@ -96,6 +96,7 @@ export {
   truncatePath,
 } from "./core-ts/combined/more-calls.ts"
 export { type Preparing, Task, type ThreadEntry } from "./core-ts/combined/task.ts"
+export { Unfinished } from "./core-ts/combined/unfinished.ts"
 export { Changes, type Copy } from "./core-ts/files/src/shared/changes.ts"
 export { checksum } from "./core-ts/files/src/shared/checksum.ts"
 export {

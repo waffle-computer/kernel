@@ -3,7 +3,7 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/waiting.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { FileActionKind } from "../../../kernel/abi/calls.ts"
+import { BLOCK, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
   Access,
@@ -45,6 +45,7 @@ import {
   W,
   WaitResult,
   WORKER_BASE,
+  Unfinished,
 } from "../core.ts"
 import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
 import { AT_CWD, OTHER, stopClock, WORKER, type World } from "../world.ts"
@@ -87,6 +88,7 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "an exception ends a read that waits, and an open of a FIFO follows",
   "a FIFO that a handler finds isn't open",
   "other threads don't see a FIFO that is being opened",
+  "a child of posix_spawn gets its end of a FIFO when somebody opens the other, and its parent waits",
   "another thread takes the last descriptor while an open of a FIFO waits",
   "another thread starts a program while an open of a FIFO waits",
   "a thread leaves while its lock on bytes waits, and its process goes on",
@@ -1631,8 +1633,9 @@ const cases: Readonly<Record<string, Case>> = {
     isInRust(f, h, "path_open_mode")
     f.isWhole(h)
   },
-  // Nobody is there who could wait in its place, or take the second step of an open.
-  "a child of posix_spawn gets its end of a FIFO without waiting for the other"(f) {
+  "a child of posix_spawn gets its end of a FIFO when somebody opens the other, and its parent waits"(
+    f,
+  ) {
     for (const [oflags, others] of [
       [LibcOpen.READ, Rights.WRITE],
       [LibcOpen.WRITE, Rights.READ],
@@ -1640,12 +1643,23 @@ const cases: Readonly<Record<string, Case>> = {
       const h = new Hand(false)
       makeFifo(h.world)
       const [child, other] = [new Program(h), new Program(h)]
-      child.by = childOf(h, h.task)
+      const by = childOf(h, h.task)
+      child.by = by
       other.by = childOf(h, h.task, WORKER)
-      const opens = { kind: FileActionKind.OPEN, fd: 3, path: FIFO, oflags, mode: 0 } as const
-      f.equal("its descriptor", h.world.calls.act(child.by, opens), 3)
-      f.equal("a file that the child still keeps", h.world.kernel.proc(child.by.slot, P.Uses), 0)
+      const { calls, kernel } = h.world
+      const unfinished = new Unfinished(h.task.slot)
+      const action = { kind: FileActionKind.OPEN, fd: 3, path: FIFO, oflags, mode: 0 } as const
+      const opens = (): number => calls.act(by, action, unfinished)
+      const wakes = (): number => kernel.proc(h.task.slot, P.Wake)
+      for (const time of ["first", "second"]) {
+        f.equal(`the ${time} try`, opens(), BLOCK)
+        f.equal("the wake word that the parent has to see", kernel.parkedAt, wakes())
+        f.equal("a descriptor of the child", kernel.fdHigh(by.slot) > 3, false)
+      }
       f.equal("the other end", other.open(FIFO, others), 0)
+      f.isTrue("nobody has woken the parent", kernel.parkedAt !== wakes())
+      f.equal("its descriptor", opens(), 3)
+      f.equal("a file that the child still keeps", kernel.proc(by.slot, P.Uses), 0)
       const [reader, writer] = others === Rights.WRITE ? [child, other] : [other, child]
       writes(f, writer, writer === child ? 3 : 0, NEW)
       reads(f, reader, reader === child ? 3 : 0, NEW)

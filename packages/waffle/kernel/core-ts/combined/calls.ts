@@ -29,6 +29,7 @@ import { fchdir } from "./more-calls.ts"
 import { host } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
 import type { Task } from "./task.ts"
+import type { Unfinished } from "./unfinished.ts"
 
 /** `AT_FDCWD` in Waffle's libc. */
 const AT_CWD = -2
@@ -939,10 +940,10 @@ export class CombinedCalls implements Calls<Task>, Beside {
     return p.forkResult
   }
   /** One `posix_spawn` file action, in the child. */
-  act(p: Task, action: FileAction): number {
+  act(p: Task, action: FileAction, by: Unfinished): number {
     switch (action.kind) {
       case FileActionKind.OPEN:
-        return this.openAt(p, action)
+        return this.openAt(p, action, by)
       case FileActionKind.CLOSE:
         // As on Linux, one that is not open is no error.
         this.close(p, action.fd)
@@ -955,12 +956,16 @@ export class CombinedCalls implements Calls<Task>, Beside {
         if (action.source === action.fd) return this.cloexec(p, action.fd, 0)
         return this.dup(p, action.source, action.fd, true, false)
       case FileActionKind.CHDIR:
-        return this.chdir(p, action.path)
+        return this.workIn(p, action.path, by)
       case FileActionKind.FCHDIR:
-        return fchdir(this, p, action.fd)
+        return this.kernel.core?.fchdir(p.slot, action.fd) ?? fchdir(this, p, action.fd)
     }
   }
-  private openAt(p: Task, { fd, path, oflags, mode }: FileAction & { kind: FileActionKind.OPEN }): number {
+  /** `chdir` for a process that runs no program yet. */
+  workIn(p: Task, path: string, by: Unfinished): number {
+    return this.kernel.core?.chdir(p.slot, path, by) ?? this.chdir(p, path)
+  }
+  private openAt(p: Task, { fd, path, oflags, mode }: FileAction & { kind: FileActionKind.OPEN }, by: Unfinished): number {
     // First, because `path` may be `/dev/fd/9`, and the room for descriptors may be just enough.
     this.close(p, fd)
     const follow = (oflags & LibcOpen.NOFOLLOW) === 0
@@ -968,7 +973,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const access = accessOfFlags(oflags)
     const fdFlags = oflags & LibcOpen.FDFLAGS
     const permissions = mode & 0o7777
-    const opened = this.kernel.core?.open(p.slot, path, { flags, access, follow, fdFlags, mode: permissions })
+    const opened = this.kernel.core?.open(p.slot, path, { flags, access, follow, fdFlags, mode: permissions }, by)
       ?? this.open(p, AT_CWD, path, follow, flags, access, fdFlags, permissions)
     // The child does not wait for the other end of a FIFO, and nobody else may do it for this one.
     this.halfOpen = 0

@@ -1,5 +1,5 @@
 //! Where a process works: `chdir` and `fchdir`. It has that directory open, so nobody gets the row while it works there.
-use crate::calls::{AT_CWD, Caller, Given, begin, inode_of, with_paths};
+use crate::calls::{AT_CWD, Caller, Given, begin, inode_of, staged_path, with_paths};
 use crate::files::{Dropped, find, free_file};
 use crate::path::Who;
 use crate::stat::Head64;
@@ -32,6 +32,13 @@ pub extern "C" fn chdir(
             work_in(edit, me, inode)
         })
     })
+}
+/// The same for a call that JavaScript makes, with the path on the stage.
+#[unsafe(no_mangle)]
+pub extern "C" fn chdir_staged(caller: u32, bytes: u32) -> Answer {
+    const UNUSED: i32 = 0;
+    let Head64(a, b, c, d) = staged_path(caller);
+    chdir(caller, UNUSED, UNUSED, bytes, a, b, c, d)
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn fchdir(caller: u32, fd: i32) -> Answer {

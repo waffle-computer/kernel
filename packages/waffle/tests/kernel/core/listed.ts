@@ -27,6 +27,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "open both ends of a FIFO",
   ],
   open_staged: ["open a file for a child"],
+  finish_open_for: ["open a FIFO for a child, whose other end is open"],
+  chdir_staged: ["the directory of a child"],
   close: [
     "close one of two",
     "close the last",

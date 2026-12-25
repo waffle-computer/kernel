@@ -43,6 +43,7 @@ import {
   type Preparing,
   Task,
   type ThreadEntry,
+  Unfinished,
 } from "../core.ts"
 import { grow, type KnownMemory, MOST_PAGES, SharedImages } from "./shared-images.ts"
 import { compileNow, forkInside, isMadeFor } from "./compile.ts"
@@ -1522,7 +1523,8 @@ export abstract class Host implements Lifecycle {
     if (typeof names !== "number" && this.loaded(p, request, names) === BLOCK) return BLOCK
     const slot = this.calls.spawnChild(p, request)
     if (slot < 0) return slot
-    p.preparing = { request, child: this.child(p, slot), done: 0 }
+    const unfinished = new Unfinished(p.slot)
+    p.preparing = { request, child: this.child(p, slot), done: 0, unfinished }
     return 0
   }
   /** Do what is left for the child. `GONE` when its program can start, `BLOCK` when `p` has to wait first, or why it cannot. */
@@ -1536,9 +1538,9 @@ export abstract class Host implements Lifecycle {
   }
   /** 0 when all file actions of the child are done. */
   private actFor(preparing: Preparing): number {
-    const { request, child } = preparing
+    const { request, child, unfinished } = preparing
     while (preparing.done < request.fileActions.length) {
-      const result = this.calls.act(child, request.fileActions[preparing.done]!)
+      const result = this.calls.act(child, request.fileActions[preparing.done]!, unfinished)
       if (result < 0) return result
       preparing.done++
     }

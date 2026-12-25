@@ -354,7 +354,6 @@ pub extern "C" fn open(
         access: how & open_how::ACCESS,
         fd_flags: how >> open_how::FD_FLAGS_SHIFT,
         mode: mode as u32,
-        is_whole: how & open_how::WHOLE != 0,
         is_for_call: how & open_how::FOR_CALL != 0,
     };
     let given = Given::new(
@@ -365,10 +364,15 @@ pub extern "C" fn open(
     );
     files::open(&mut outside, me, given, wanted).into()
 }
-/// The same for a call that JavaScript makes. It has no vectors to hand over, so all of the path is on the stage.
+/// The path of a call that JavaScript makes. It has no vectors to hand over, so all of the path is on the stage.
+#[inline(always)]
+pub fn staged_path(caller: u32) -> Head64 {
+    Head64::at(owner_of(caller).area().staged(0))
+}
+/// The same for a call that JavaScript makes.
 #[unsafe(no_mangle)]
 pub extern "C" fn open_staged(caller: u32, flags: i32, how: i32, mode: i32, bytes: u32) -> Answer {
-    let Head64(a, b, c, d) = Head64::at(owner_of(caller).area().staged(0));
+    let Head64(a, b, c, d) = staged_path(caller);
     open(caller, AT_CWD, flags, how, mode, bytes, a, b, c, d)
 }
 

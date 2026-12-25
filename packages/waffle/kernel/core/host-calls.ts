@@ -5,6 +5,7 @@ import { WaitResult } from "../core-ts/combined/kernel/kernel.ts"
 import type { Job } from "../core-ts/combined/kernel/layout.ts"
 import { sharedNow } from "../../store/clock.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
+import { BLOCK } from "../abi/calls.ts"
 import { AREA } from "./area.ts"
 import { answerOf, valueOf } from "./reply.ts"
 import {
@@ -18,6 +19,7 @@ import {
   Step,
   TakenOver,
 } from "./shared-numbers.ts"
+import type { Unfinished } from "../core-ts/combined/unfinished.ts"
 
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
 /** The words of a job: its kind, program, block, value, bytes, arena and from. */
@@ -87,6 +89,8 @@ export interface KernelExports {
   dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
   pipes(caller: number, count: number): number
   open_staged(caller: number, flags: number, how: number, mode: number, bytes: number): number
+  chdir_staged(caller: number, bytes: number): number
+  fchdir(caller: number, fd: number): number
   replace(caller: number, only: number, ...more: [...JobWords, number, number]): number
   runs(caller: number, pathBytes: number, argumentBytes: number): number
   release_memory(caller: number): number
@@ -146,12 +150,16 @@ export interface WithoutLock {
 
 /** The number of an open file whose size changes in several steps, what the next step gives it, and the bits of `Step`. */
 type Cut = [caller: number, fd: number, size: bigint, how: number]
-/** What the module offers with an answer of two numbers, see `answerOf`. The second says whether there is more to do. */
+/** What the module offers with an answer of two numbers, see `answerOf`. */
 interface InSteps {
+  /** The second number says whether there is more to do. */
   truncate(...given: Cut): bigint
+  /** One number: for what to wait with `is_brought`, or an errno below zero. */
+  ask_disk(caller: number, asked: number): bigint
+  is_brought(caller: number, what: bigint): bigint
+  finish_open_for(waiter: number, child: number, closesWithExec: number): bigint
 }
-
-/** Only programs wait for the disk, so none of the calls here may need it. `open` leaves that to TypeScript. */
+/** Nobody waits in the calls here that take no `Unfinished`, so they may not need the disk. */
 const needsDisk = (name: string): Error => new Error(`${name} needs something from the disk`)
 
 /** All of them take the lock by themselves, so nobody calls one who has it already. */
@@ -165,10 +173,15 @@ export abstract class HostCalls {
   protected abstract readonly around: {
     /** Waits until the lock is free. Whoever calls it takes the lock by itself then. */
     awaitLock(): void
+    /** The wake word of a thread that has to wait, as it was before anybody could wake it. */
+    parkedAt: number
   }
 
   private get calls(): KernelExports {
     return this.kernel as unknown as KernelExports
+  }
+  private get steps(): InSteps {
+    return this.kernel as unknown as InSteps
   }
   caller(slot: number): number {
     return slot | (this.worker << Caller.SLOT_BITS)
@@ -181,6 +194,40 @@ export abstract class HostCalls {
     const answer = this.locked(name, ...given)
     if (answer === Answer.NEEDS) throw needsDisk(name)
     return answer === Answer.NOT_HERE ? undefined : answer
+  }
+  /**
+   * Makes a call for which the disk Worker may have to bring something first. `BLOCK` when `by.waiter` has to wait for that. The
+   * same call comes here again then.
+   */
+  private withDisk(by: Unfinished, call: () => number): number | undefined {
+    for (;;) {
+      const why = by.what === undefined ? Answer.DONE : this.brought(by, by.what)
+      if (why < 0) return why
+      const answer = call()
+      if (answer !== Answer.NEEDS) return answer === Answer.NOT_HERE ? undefined : answer
+      by.what = this.steps.ask_disk(this.caller(by.waiter), by.asked++)
+    }
+  }
+  /** 0 when it is there, `BLOCK`, or why it can't be. */
+  private brought(by: Unfinished, what: bigint): number {
+    const waiter = this.caller(by.waiter)
+    const answer =
+      what < 0n ? Number(what) : this.parks(this.replied(() => this.steps.is_brought(waiter, what)))
+    if (answer !== BLOCK) by.what = undefined
+    return answer
+  }
+  /** The first number of `reply`. With `BLOCK` its thread waits for what comes with that. */
+  private parks(reply: bigint): number {
+    const answer = answerOf(reply)
+    if (answer === BLOCK) this.around.parkedAt = valueOf(reply) | 0
+    return answer
+  }
+  private replied(call: () => bigint): bigint {
+    for (;;) {
+      const reply = call()
+      if (answerOf(reply) !== Answer.BUSY) return reply
+      this.around.awaitLock()
+    }
   }
   /** Makes a call again until it has got the lock. */
   private locked<Name extends keyof KernelExports>(
@@ -260,33 +307,46 @@ export abstract class HostCalls {
   close(slot: number, fd: number): number | undefined {
     return this.call("close", this.caller(slot), fd)
   }
-  /** The descriptor or a negative errno, or `undefined` when TypeScript has to do it. */
+  /** The descriptor or a negative errno, `BLOCK`, or `undefined` when TypeScript has to do it. */
   open(
     slot: number,
     path: string,
     { flags, access, follow, fdFlags, mode }: Opens,
+    by: Unfinished,
   ): number | undefined {
-    // Nobody here could wait until somebody opens the other end of a FIFO.
-    const whole = OpenHow.WHOLE | (follow ? OpenHow.FOLLOW : 0)
-    const how = access | whole | (fdFlags << OpenHow.FD_FLAGS_SHIFT)
     const caller = this.caller(slot)
-    const opened = this.locked("open_staged", caller, flags, how, mode, this.stagePath(path))
-    // TypeScript can wait for the disk here.
-    if (opened === Answer.NOT_HERE || opened === Answer.NEEDS) return undefined
-    if (opened < 0 || (opened & OpenHas.TOO_LONG) === 0) return opened
-    const fd = opened & ~OpenHas.TOO_LONG
+    if (by.half !== undefined) return this.finishOpen(caller, by, by.half)
+    const how = access | (follow ? OpenHow.FOLLOW : 0) | (fdFlags << OpenHow.FD_FLAGS_SHIFT)
+    const opened = this.withDisk(by, () =>
+      this.locked("open_staged", caller, flags, how, mode, this.stagePath(path)),
+    )
+    if (opened === undefined || opened < OpenHas.HALF) return opened
+    if (opened < OpenHas.TOO_LONG) return this.finishOpen(caller, by, opened - OpenHas.HALF)
+    const fd = opened - OpenHas.TOO_LONG
     this.empty(caller, fd)
     return fd
   }
+  /** The process has opened a FIFO, and gets a descriptor when somebody has opened the other end. */
+  private finishOpen(caller: number, by: Unfinished, half: number): number {
+    const waiter = this.caller(by.waiter)
+    const reply = this.replied(() => this.steps.finish_open_for(waiter, caller, half))
+    const answer = this.parks(reply)
+    by.half = answer === BLOCK ? half : undefined
+    return answer === Answer.DONE ? valueOf(reply) : answer
+  }
+  /** 0 or a negative errno, `BLOCK`, or `undefined` when TypeScript has to do it. */
+  chdir(slot: number, path: string, by: Unfinished): number | undefined {
+    const caller = this.caller(slot)
+    return this.withDisk(by, () => this.locked("chdir_staged", caller, this.stagePath(path)))
+  }
+  fchdir(slot: number, fd: number): number | undefined {
+    return this.call("fchdir", this.caller(slot), fd)
+  }
   /** Goes on with a long file that `open` has begun to empty. That was allowed to, so nothing stops the other steps. */
   private empty(caller: number, fd: number): void {
-    const steps = this.kernel as unknown as InSteps
-    for (;;) {
-      const reply = steps.truncate(caller, fd, 0n, Step.MORE | Step.LATER)
-      const answer = answerOf(reply)
-      if (answer === Answer.BUSY) this.around.awaitLock()
-      else if (answer < 0 || valueOf(reply) === 0) return
-    }
+    let reply: bigint
+    do reply = this.replied(() => this.steps.truncate(caller, fd, 0n, Step.MORE | Step.LATER))
+    while (answerOf(reply) === Answer.DONE && valueOf(reply) !== 0)
   }
   /** Puts a path where the module takes it from, and tells how long it is. The module refuses one that has no room there. */
   private stagePath(path: string): number {

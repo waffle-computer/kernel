@@ -3,9 +3,11 @@
  * which answers where a program would sleep. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/needs.ts [CASE...]`.
  */
-import { Access, Open } from "../../../kernel/abi/wire.ts"
+import { BLOCK, type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
+import { Open } from "../../../kernel/abi/wire.ts"
 import { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
+import type { Task } from "../../../kernel/core-ts/combined/task.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
 import { DiskState, FIRST_VOLUME } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
@@ -16,6 +18,7 @@ import {
   Disposition,
   Errno,
   Head,
+  LibcOpen,
   LoadField,
   LoadState,
   loseDisk,
@@ -23,6 +26,7 @@ import {
   PROC_BASE,
   Signal,
   type Sizes,
+  Unfinished,
 } from "../core.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { newWorker, stopClock, WORKER, worldOn } from "../world.ts"
@@ -56,7 +60,7 @@ import {
   unlink,
 } from "./programs.ts"
 import { Program } from "./program.ts"
-import { thread } from "./relatives.ts"
+import { childOf, thread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
 const chosen = coreNamed(process.env.LAB_CORE)
@@ -291,15 +295,42 @@ function callWith(
 
 /** The calls of a host, with a core that needs the disk for each of them. */
 class Needy extends HostCalls {
-  readonly kernel = {
-    create_host: () => Answer.NEEDS,
-    wait_into: () => 0,
-    open_staged: () => Answer.NEEDS,
-  }
+  readonly kernel = { create_host: () => Answer.NEEDS, wait_into: () => 0 }
   readonly worker = WORKER
   protected readonly words = Int32Array.of(Answer.NEEDS, 0, 0)
   readonly stage = new Uint8Array(0)
-  protected readonly around = { awaitLock() {} }
+  protected readonly around = { awaitLock() {}, parkedAt: 0 }
+}
+/**
+ * One step of a `posix_spawn`, which the Worker takes for `child` while its parent waits where a program would sleep. The answer is
+ * a descriptor or a negative errno.
+ */
+const forChild =
+  (f: Findings, child: Task, action: FileAction) =>
+  ({ task, world: { calls, kernel } }: Hand): number => {
+    const unfinished = new Unfinished(task.slot)
+    const wakes = (): number => kernel.proc(task.slot, P.Wake)
+    calls.caller = task
+    try {
+      for (;;) {
+        const answer = calls.act(child, action, unfinished)
+        if (answer !== BLOCK) return answer
+        f.equal("the wake word that the parent has to see", kernel.parkedAt, wakes())
+        parking.park!()
+        f.isTrue("nobody has woken the parent", kernel.parkedAt !== wakes())
+      }
+    } finally {
+      calls.caller = undefined
+    }
+  }
+/** With a core in Rust, the files of a child are not for TypeScript. */
+function inRustAlone({ world: { calls } }: Hand): void {
+  if (chosen === Core.TYPESCRIPT) return
+  const never = (): never => {
+    throw new Error("this goes on in TypeScript")
+  }
+  calls.open = never
+  calls.chdir = never
 }
 function thrownBy(act: () => unknown): string {
   try {
@@ -719,9 +750,36 @@ const cases: Cases = {
       thrownBy(() => host.wait(0, 0, 0, 0)),
       `Error: wait_into ${why}`,
     )
-    // A program that starts may have files that only the disk has, and TypeScript waits for it.
-    const asked = { flags: 0, access: Access.WRITE, follow: true, fdFlags: 0, mode: 0 }
-    f.equal("a file for a program that starts", host.open(0, "/", asked), undefined)
+  },
+  "a parent waits for what the disk has to bring before its child has its files and its directory"(
+    f,
+  ) {
+    const cold = new Cold(f)
+    const { h } = cold
+    const child = childOf(h, h.task)
+    inRustAlone(h)
+    const does = (what: string, action: FileAction, want = 0, park?: () => void): void => {
+      cold.near.forget()
+      cold.gives(what, forChild(f, child, action), want, park)
+      f.isTrue(`${what}: it waited for nothing`, cold.parks > 0)
+      const left = cold.words[cold.question + LoadField.STATE]
+      if (chosen !== Core.TYPESCRIPT) f.equal(`${what}: the question that is left`, left, 0)
+    }
+    const opens = (path: string, fd: number, oflags: number = LibcOpen.READ): FileAction => {
+      return { kind: FileActionKind.OPEN, fd, path, oflags, mode: 0o600 }
+    }
+    const MAKES = LibcOpen.WRITE | (Open.CREAT << LibcOpen.OFLAGS_SHIFT)
+    does("a file", opens("/home/u/file", 5), 5)
+    does("a file in the place of that", opens("/home/u/ro", 5), 5)
+    does("a new file", opens("/home/u/pub/made", 6, MAKES), 6)
+    does("a file that isn't there", opens("/home/u/pub/nothing", 7), -Errno.NOENT)
+    does("a directory", { kind: FileActionKind.CHDIR, path: "/home/u/pub/deep" })
+    does("a file from there", opens("../../group", 7), 7)
+    does("a directory that isn't there", { kind: FileActionKind.CHDIR, path: "no" }, -Errno.NOENT)
+    const gone = { kind: FileActionKind.CHDIR, path: "/home/v" } as const
+    does("a directory that the disk can't bring", gone, -Errno.IO, () => cold.answer(-Errno.IO))
+    does("the same once it can", gone)
+    f.isWhole(h)
   },
 }
 /** What TypeScript gets wrong. That core is a copy that goes when the last call is in Rust, so it stays as it is. */
