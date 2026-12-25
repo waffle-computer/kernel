@@ -883,7 +883,8 @@ const cases: Readonly<Record<string, Case>> = {
     w[map] = kept
     w[question + LoadField.STATE] = LoadState.DONE
     f.equal("the read afterwards", page.read(fd), 100)
-    f.equal("the question afterwards", w[question + LoadField.STATE], LoadState.NONE)
+    page.files.over()
+    f.equal("the question after that step", w[question + LoadField.STATE], LoadState.NONE)
     f.isWhole(h)
   },
   "a lock that somebody has is there for the page when they give it back"(f) {
@@ -1047,7 +1048,8 @@ const cases: Readonly<Record<string, Case>> = {
     const { files: rust, core } = cold.page
     const { kernel, at } = cold.h.world
     const files = new Counting(kernel.memory, at, new LastCalls(0), rust)
-    const NAME = "/open/link"
+    // Nobody has anything in this directory in use, so its names can leave.
+    const NAME = "/home/u/pub/link"
     f.equal(
       "the link",
       cold.brought(() => rust.symlink("text", NAME, { acts: ActsAs.Itself })),
