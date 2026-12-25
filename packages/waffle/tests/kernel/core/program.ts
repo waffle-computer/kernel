@@ -27,6 +27,7 @@ const WANTED = [
   [WASI, "fd_datasync"],
   [FS, "sync"],
   [FS, "path_filestat_ext"],
+  [FS, "fd_filestat_ext"],
   [FS, "path_open_mode"],
   [FS, "fd_flock"],
   [FS, "fd_lock"],
@@ -65,8 +66,10 @@ const LOCK = 352
 const LOCK_BYTES = 24
 const PATH = 512
 const STAT = 1024
-/** Where the size is in what `stat` tells. */
+/** Where the size, the user and the group are in what `stat` tells. */
 const STAT_SIZE = STAT + 32
+const STAT_USER = STAT + 72
+const STAT_GROUP = STAT + 76
 const COUNT_UNTOUCHED = 0xdead
 export const BUFFER = 4096
 /** What a `poll` asks and hears, each up to the next one or the end of this page. */
@@ -201,6 +204,12 @@ export class Program {
     const written = this.path(path)
     this.view.setBigInt64(STAT_SIZE, -1n, true)
     return this.call(FS, "path_filestat_ext", AT_CWD, FOLLOW, PATH, written, STAT, STAT_BYTES)
+  }
+  /** The user and the group that `fstat` names for a descriptor, or its errno. */
+  ownerOf(fd: number): string {
+    const errno = this.call(FS, "fd_filestat_ext", fd, STAT, STAT_BYTES)
+    if (errno !== 0) return `errno ${errno}`
+    return [STAT_USER, STAT_GROUP].map((at) => this.view.getUint32(at, true)).join(":")
   }
   /** The size of the file that the last `stat` found, or `undefined` when it did not say. */
   get size(): number | undefined {

@@ -148,7 +148,9 @@ const cases: Readonly<Record<string, Case>> = {
         const file = kernel.file(slot, fd)
         return `${kernel.fileWord(file, F.Uid)}:${kernel.fileWord(file, F.Gid)}`
       })
-      f.equal(`the makers for ${uid}`, makers.join(), fds.map(() => `${uid}:${gid}`).join())
+      const wanted = fds.map(() => `${uid}:${gid}`).join()
+      f.equal(`the makers for ${uid}`, makers.join(), wanted)
+      f.equal(`what fstat says to ${uid}`, fds.map((fd) => program.ownerOf(fd)).join(), wanted)
     }
     f.isWhole(h)
     isInRust(f, h, "socket", "socketpair", "accept4")
