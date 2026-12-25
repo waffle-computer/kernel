@@ -8,7 +8,7 @@ import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Access, Open, Whence } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
-import { Errno, Head, newStat, OpenFlag, ROOT_INO, type StoreStat } from "../core.ts"
+import { Errno, Head, OpenFlag, ROOT_INO, type StoreStat } from "../core.ts"
 import { answering, AT_CWD, makeWorld, newWorker, OTHER, type World } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { answerAll, type Cases, ColdFile, type Findings, runCases } from "./findings.ts"
@@ -87,9 +87,7 @@ class OpenFile {
     return this.world.root.read(this.name)
   }
   look(): StoreStat {
-    const stat = newStat()
-    this.f.equal("a look", this.looks.rust.stat(this.name, false, stat), 0)
-    return stat
+    return this.looks.factsOf(this.name)
   }
   get size(): number {
     return this.look().size
@@ -369,7 +367,11 @@ const cases: Cases = {
     const { page } = new OpenFile(f, h.world)
     const from = h.world.rowOf("/open/links")
     const wanted: readonly (readonly [string, string | number])[] = texts
-      .map((text, i): readonly [string, string | number] => [`${i}`, text])
+      // The page has one character for each byte.
+      .map((text, i): readonly [string, string | number] => [
+        `${i}`,
+        Buffer.from(text).toString("latin1"),
+      ])
       .concat([
         ["none", -Errno.NOENT],
         [".", -Errno.INVAL],

@@ -299,11 +299,7 @@ const cases: Cases = {
     const { rust } = both
     const { root } = h.world
     const NAME = "/seen"
-    const look = (): StoreStat => {
-      const seen = newStat()
-      f.equal("a look", rust.stat(NAME, false, seen), 0)
-      return seen
-    }
+    const look = (): StoreStat => both.factsOf(NAME)
     const take = (seen: StoreStat): number | undefined =>
       rust.unlink(NAME, { acts: ActsAs.Name, expected: seen, unchanged: seen })
     root.put(NAME, Uint8Array.of(1, 2, 3))
