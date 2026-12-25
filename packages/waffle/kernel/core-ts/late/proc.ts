@@ -8,7 +8,7 @@
 import { sharedNow } from "../../../store/clock.ts"
 import type { Files } from "../combined/files.ts"
 import type { Kernel } from "../combined/kernel/kernel.ts"
-import { Access, F, FILE_ACCESS, FileKind, isStored, MAX_FDS, NONE, P, ProcState } from "../combined/kernel/layout.ts"
+import { Access, F, FILE_ACCESS, FileKind, isStored, LAST_PID, MAX_FDS, NONE, P, ProcState } from "../combined/kernel/layout.ts"
 import type { ComputedFiles } from "../files/src/shared/computed.ts"
 import { COMPUTED, InodeField as I, ModeFlag, MountField as M } from "../files/src/shared/layout.ts"
 import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
@@ -30,9 +30,7 @@ export enum Entry {
   FD = 64,
 }
 /** More than `Entry.FD` and all descriptors. */
-const ENTRIES = 2048
-/** All numbers up to here have room between `COMPUTED` and the end of a word. */
-export const LAST_PID = COMPUTED / ENTRIES - 1
+export const ENTRIES = 2048
 const NS_PER_MS = 1e6
 /** What the store answers below this is no errno, and whoever asked it knows what to do then. */
 const LOWEST_ERRNO = -4095
@@ -94,7 +92,7 @@ export class Proc implements ComputedFiles {
   refresh: (slot: number) => void = () => {}
   /** What an open file is called that is no file of the store, or nothing. */
   nameOfOpen: (file: number) => string | undefined = () => undefined
-  /** The row of the open file behind `OPEN_FILE`, and the process and descriptor that have it. */
+  /** The row of the open file that a link was about last, as behind `OPEN_FILE`, and the process and descriptor that have it. */
   readonly opened = { file: NONE, slot: NONE, fd: NONE }
   /** The text that somebody reads in pieces. A file is computed when its first byte is read. */
   private kept = { handle: 0, node: 0, text: new Uint8Array(0) }
@@ -295,11 +293,11 @@ export class Proc implements ComputedFiles {
     const { kernel } = this
     const row = kernel.file(slot, fd)
     if (row < 0) return ENOENT
+    Object.assign(this.opened, { file: row, slot, fd })
     if (isStored(kernel.fileWord(row, F.Kind))) {
       const ino = this.files.inoOf(kernel.fileWord(row, F.Target))
       return ino > 0 && kernel.file(slot, fd) === row ? ino : ENOENT
     }
-    Object.assign(this.opened, { file: row, slot, fd })
     return OPEN_FILE
   }
   linkText(node: number): string | number {
@@ -314,7 +312,7 @@ export class Proc implements ComputedFiles {
     if (entry === Entry.EXE) return this.exeOf(slot)
     const ino = this.behind(slot, entry - Entry.FD)
     if (ino !== OPEN_FILE) {
-      const name = this.nameOf(ino)
+      const name = ino < 0 ? ino : this.files.pathOfOpen(ino, this.kernel.fileWord(this.opened.file, F.Target))
       return name === ENOENT ? NAMELESS : name
     }
     const { kernel, opened } = this

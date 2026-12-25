@@ -9,7 +9,8 @@
 import { execFileSync } from "node:child_process"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
-import { BRIDGE_SECTION, CORE_FILE, LANES_FILE } from "../kernel/core/core.ts"
+import { BRIDGE_SECTION } from "../kernel/core/core.ts"
+import { CORE_FILE, LANES_FILE } from "../kernel/core/source.ts"
 import {
   type Allowed,
   finishModule,
@@ -31,10 +32,14 @@ export const KERNEL: Allowed = {
     "at.*",
     "host.now",
     "host.moment",
+    "host.of_wall",
     "host.woken",
     "host.ring",
     "host.notes",
     "host.spend",
+    "host.ask",
+    "host.asked_over",
+    "host.measure",
   ],
   variables: [],
 }

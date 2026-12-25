@@ -8,6 +8,16 @@ import { DiskHold, FileState, Head, LossState, type SiteState } from "../../kern
 
 /** Save everything, close the file and give the volume's lock back. Programs that need the disk wait from then on. */
 export const letGo = (w: Int32Array): void => tell(w, DiskHold.LET_GO)
+/**
+ * The same for a page that ends and has time: a disk that refuses the last save is asked again, and until it takes that, the file stays
+ * open. `letGo` ends this. A file that was given up already goes as before.
+ */
+export function letGoOnceSaved(w: Int32Array): void {
+  const before = Atomics.compareExchange(w, Head.DISK_HOLD, DiskHold.KEEP, DiskHold.ONCE_SAVED)
+  if (before !== DiskHold.KEEP) return letGo(w)
+  Atomics.notify(w, Head.DISK_HOLD)
+  wake(w)
+}
 /** Take the lock and open the file again. Goes on only if nobody else has written to the volume since. */
 export const takeBack = (w: Int32Array): void => tell(w, DiskHold.KEEP)
 
@@ -51,9 +61,12 @@ export const isLetGo = (w: Int32Array): boolean => Atomics.load(w, Head.DISK_HOL
 /** The last save begins, and has everything that was changed before the page has let go. */
 export const hearLetGo = (w: Int32Array): void =>
   void Atomics.compareExchange(w, Head.DISK_HOLD, DiskHold.LET_GO, DiskHold.HEARD)
-/** The page has not let go once more since then, and hasn't asked for the file back. */
+/** The page ends, and gives the disk time to take the last save. */
+export const isOnceSaved = (w: Int32Array): boolean =>
+  Atomics.load(w, Head.DISK_HOLD) === DiskHold.ONCE_SAVED
+/** The page has not let go once more since then, and hasn't asked for the file back. One that ends does so only once. */
 export const isHeard = (w: Int32Array): boolean =>
-  Atomics.load(w, Head.DISK_HOLD) === DiskHold.HEARD
+  Atomics.load(w, Head.DISK_HOLD) === DiskHold.HEARD || isOnceSaved(w)
 /** Its last save is done, and nobody can use the file. It may be on its way back. */
 export const isClosed = (w: Int32Array): boolean =>
   fileState(w) === FileState.CLOSED || fileState(w) === FileState.RETURNING

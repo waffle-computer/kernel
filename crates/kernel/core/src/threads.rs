@@ -3,7 +3,7 @@ use crate::calls::{Caller, begin};
 use crate::jobs::{Request, place, set_job};
 use crate::limits;
 use crate::memories::memory_of;
-use crate::processes::{begin_row, free_slot, is_at_limit};
+use crate::processes::{begin_row, begin_thread, free_slot, is_at_limit};
 use crate::signals::{pass_on, send_to_thread, stands_still, threads_of, wake_threads};
 use abi::layout::{ChildNews, Errno, Job, kernel};
 use abi::stored::Stored;
@@ -101,6 +101,7 @@ pub extern "C" fn spawn_thread(
     let version = (version_high as i64) << u32::BITS | version_low as i64;
     lock::with(&mut outside, me.worker, |locked| {
         let (slot, number) = make_thread(locked, me, version)?;
+        begin_thread(me.slot, slot, now.0);
         let memory = memory_of(me.thread).get();
         let job = Request {
             kind: Job::Thread,
@@ -126,7 +127,7 @@ fn has_all_threads(quiet: Quiet, home: Slot) -> bool {
 }
 /// The threads beside the first. One that has said its last call doesn't count, though it keeps its row until its Worker has left it.
 #[inline(never)]
-fn threads_beside(quiet: Quiet, home: Slot) -> u32 {
+pub fn threads_beside(quiet: Quiet, home: Slot) -> u32 {
     threads_of(quiet, home)
         .filter(|&slot| slot != home && !slot.row().thread().is(NO_THREAD))
         .count() as u32

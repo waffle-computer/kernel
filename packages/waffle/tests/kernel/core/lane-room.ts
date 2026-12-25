@@ -21,6 +21,7 @@ import {
   Whence,
 } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
+import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { type Imports, offeredBy, type RustCore } from "../../../kernel/core/core.ts"
@@ -29,7 +30,7 @@ import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
 import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { buildPauses, watchLanes } from "../../../scripts/build-kernel.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Errno, MaskChange, Signal } from "../core.ts"
+import { Change, Errno, MaskChange, Ready, Signal } from "../core.ts"
 import { AT_CWD } from "../world.ts"
 import { Command } from "./added.ts"
 import { coreFile } from "./files.ts"
@@ -53,8 +54,8 @@ const PAGES = 5
 /** What is in the memory around the room. */
 const AROUND = 0xa5
 /** Where a call finds what is right about it, far from both ends. */
-const [LIST, FIRST, SECOND, THIRD, OUT, NUMBERS, NEXT, INFO, BUFFER] = [
-  1024, 2048, 3072, 4096, 8192, 10240, 10304, 10368, 16384,
+const [LIST, FIRST, SECOND, THIRD, OUT, NUMBERS, NEXT, INFO, EVENT, BUFFER] = [
+  1024, 2048, 3072, 4096, 8192, 10240, 10304, 10368, 10432, 16384,
 ]
 /** Calls with other addresses leave something at the ends of the room. */
 const END_BYTES = 1024
@@ -79,6 +80,7 @@ const PAIRS: readonly Kind[] = [Kind.Input, Kind.Output, Kind.Partial]
 const MOVES = ["fd_read", "fd_write", "fd_pread", "fd_pwrite"].map((name) => `${WASI}.${name}`)
 const WRITES = ["fd_write", "fd_pwrite"].map((name) => `${WASI}.${name}`)
 const LIST_NAMES = `${WASI}.fd_readdir`
+const READ = `${WASI}.fd_read`
 /** How a call goes that has two pieces. */
 interface Way {
   readonly first: number
@@ -90,13 +92,15 @@ interface Way {
 }
 const SHORT_WAY: Way = { first: BYTES, second: BYTES }
 const EMPTY_FIRST: Way = { first: 0, second: BYTES }
+/** As many bytes as an `eventfd` takes, and not together. */
+const IN_HALVES: Way = { first: 4, second: 4 }
 /** A first piece that is empty, or as long as one step: then the module looks at the second one in another place. */
 const LONG_WAYS: readonly Way[] = [
   { first: LONG_PIECE, second: BYTES },
   { first: AREA.STAGE_BYTES, second: BYTES },
   { first: 0, second: AREA.STAGE_BYTES + BYTES },
 ]
-const WAYS: readonly Way[] = [SHORT_WAY, EMPTY_FIRST].concat(
+const WAYS: readonly Way[] = [SHORT_WAY, EMPTY_FIRST, IN_HALVES].concat(
   LONG_WAYS,
   LONG_WAYS.map((way) => ({ ...way, hasPages: true })),
   { first: LONG_PIECE, second: BYTES, hasPages: true, isWhole: true },
@@ -154,6 +158,13 @@ interface Right {
   /** What has to be so for it to come to its end. */
   readonly before?: () => void
 }
+/** Descriptors of what tells its reader something. The first one always does. */
+interface Events {
+  readonly event: number
+  readonly epoll: number
+  readonly timer: number
+  readonly watcher: number
+}
 /** What the addresses of a module came to. */
 interface Seen {
   /** By the address that a call was given, see `addresses`. */
@@ -200,6 +211,7 @@ class Room {
   private readonly free = this.h.open("/open/a", { write: true })
   private readonly directory = this.h.open("/open", { flags: Open.DIRECTORY })
   private readonly child = childOf(this.h, this.h.task)
+  private readonly events: Events
   private readonly rights: Readonly<Record<string, Right>>
 
   constructor(
@@ -225,10 +237,25 @@ class Room {
     this.exports = exports as unknown as Record<string, Export>
     this.current = exports.current as WebAssembly.Global<"i32">
     this.apart = exports.apart as WebAssembly.Global<"i32">
+    this.events = this.newEvents()
     this.rights = this.allRights()
     this.prepare()
   }
 
+  private newEvents(): Events {
+    this.enter(this.h.task.slot)
+    const { exports } = this
+    const [event, epoll, timer, watcher] = [
+      exports[`${PROC}.eventfd`]!(1, 0),
+      exports[`${PROC}.epoll_create1`]!(0),
+      exports[`${PROC}.timerfd_create`]!(Clock.MONOTONIC, 0),
+      exports[`${FS}.inotify_init1`]!(0),
+    ]
+    this.numbers()
+    const errno = exports[`${PROC}.epoll_ctl`]!(epoll, Ctl.ADD, event, EVENT)
+    if (errno !== 0) this.errors.push(`epoll_ctl: ${errno}`)
+    return { event, epoll, timer, watcher }
+  }
   /** One whose reads take several steps. */
   private openLong(): number {
     this.h.world.files.putNow(LONG_FILE, new Uint8Array(LONG_BYTES), MODE)
@@ -237,7 +264,8 @@ class Room {
   /**
    * The kernel's, but a call that may have several steps gets only a part of each one out, as into a pipe that is nearly full or a
    * file on a full disk. Without the limit a list may have gigabytes, and all of those go at once. The names of a directory come in
-   * several steps too, and the disk has none for the second one when the list begins at `SOME_NAMES`.
+   * several steps too, and the disk has none for the second one when the list begins at `SOME_NAMES`. A read for no bytes is right,
+   * while the kernel's own one always refuses it or waits.
    */
   private writes(): Imports[string] {
     type Made = (...args: Args) => bigint
@@ -254,6 +282,7 @@ class Room {
         return from === NO_MORE ? BigInt(Answer.NEEDS) : list(caller, fd, from, room)
       },
       ask_disk: () => BigInt(-Errno.IO),
+      read_nothing: () => 0n,
       write: (caller: number, fd: number, at: number, bytes: number, how: number) =>
         how & Step.MORE ? BigInt(some(bytes)) : write(caller, fd, at, bytes, how),
       take_pages: (_caller: number, _fd: number, _at: number, bytes: number) =>
@@ -345,6 +374,7 @@ class Room {
   }
   private allRights(): Readonly<Record<string, Right>> {
     const { file, directory } = this
+    const { event, epoll, timer, watcher } = this.events
     const known = this.path(FIRST, "/open/a")
     const from = [AT_CWD, FOLLOW] as const
     const fresh = this.path(FIRST, "/open/a")
@@ -364,7 +394,12 @@ class Room {
     const send = (signal: Signal) => (): void =>
       void this.exports[`${PROC}.kill`]!(this.h.task.pid, signal)
     const link = (): void => void this.path(FIRST, "/l1")
+    const change = [epoll, Ctl.MOD, event, EVENT] as const
+    // A call with another address has asked for something else.
+    const hear = (): void => void this.exports[`${PROC}.epoll_ctl`]!(...change)
     const times = [0n, 0n, 0] as const
+    const folder = this.path(THIRD, "/open")
+    const enterFolder = (): void => void this.exports[`${FS}.chdir`]!(...this.path(THIRD, "/open"))
     const wasi: Readonly<Record<string, Right>> = {
       fd_fdstat_get: { args: [file, OUT] },
       fd_filestat_get: { args: [file, OUT] },
@@ -387,12 +422,15 @@ class Room {
       path_unlink_file: { args: [AT_CWD, ...other] },
     }
     const fs: Readonly<Record<string, Right>> = {
-      chdir: { args: this.path(THIRD, "/open"), before: () => void this.path(THIRD, "/open") },
+      chdir: { args: folder, before: () => void this.path(THIRD, "/open") },
       fd_filestat_ext: { args: [file, OUT, STAT_BYTES] },
       fd_lock: {
         args: [file, Command.GET, LockMode.WRITE, Whence.SET, 0n, 0n, OUT],
         other: [this.free, Command.GET, LockMode.WRITE, Whence.SET, 0n, 0n, OUT],
       },
+      // As long as the answer, so that the last byte of the room is used. The same for the one event of `epoll_pwait`.
+      getcwd: { args: [BUFFER, folder[1], OUT], before: enterFolder },
+      inotify_add_watch: { args: [watcher, ...known, Change.GONE] },
       path_access: { args: [AT_CWD, ...known, 0, FOLLOW] },
       path_create_directory_mode: { args: [AT_CWD, ...fresh, MODE] },
       path_filestat_ext: { args: [...from, ...known, OUT, STAT_BYTES] },
@@ -410,12 +448,17 @@ class Room {
     const proc: Readonly<Record<string, Right>> = {
       claim_signal: { args: [OUT], before: send(Signal.INT) },
       clock_nanosleep: { args: [Clock.MONOTONIC, 0, NUMBERS, OUT] },
+      epoll_ctl: { args: change },
+      epoll_pwait: { args: [epoll, BUFFER, 1, 0n, NUMBERS + 8, OUT], before: hear },
       pipe2: { args: [OUT, 0] },
       prlimit: { args: [0, Resource.PROCESSES, NEXT, OUT] },
       signal_mask: { args: [MaskChange.Block, NUMBERS + 8, OUT] },
       signal_pending: { args: [OUT] },
+      signalfd: { args: [-1, NUMBERS + 8, 0] },
       sigsuspend: { args: [NUMBERS + 8, 8] },
       sigtimedwait: { args: [INFO, OUT, BUFFER, NUMBERS], before: send(Signal.HUP) },
+      timerfd_gettime: { args: [timer, OUT] },
+      timerfd_settime: { args: [timer, 0, NUMBERS, OUT] },
       waitid: { args: [WaitId.ALL, 0, EXITED | NOHANG | NOWAIT | WUSAGE, OUT] },
     }
     const named = (space: string, calls: typeof wasi): [string, Right][] =>
@@ -442,8 +485,8 @@ class Room {
     h.world.kernel.end(childOf(h, h.task).slot, 0)
   }
   /**
-   * The numbers that a call finds at an address: a second and no signal, limits that anybody may set again, and
-   * the signal that is asked for.
+   * The numbers that a call finds at an address: a second and no signal, limits that anybody may set again, the signal that is
+   * asked for, and that somebody wants to read.
    */
   private numbers(): void {
     const { view } = this
@@ -451,6 +494,7 @@ class Room {
     view.setBigUint64(NUMBERS + 8, 0n, true)
     for (const at of [NEXT, NEXT + 8]) view.setBigUint64(at, 0n, true)
     view.setBigUint64(INFO, SENT, true)
+    view.setUint32(EVENT, Ready.In, true)
   }
   private piece(index: number, at: number, bytes: number): void {
     this.view.setUint32(LIST + index * PIECE_BYTES, at, true)
@@ -488,10 +532,11 @@ class Room {
     this.forget()
     return answer
   }
-  /** Closes what an `open` or `pipe2` has left, and takes the signal that nobody has taken: it would keep the mask as it is. */
+  /** Closes what a call that opens something has left, and takes the signal that nobody has taken: it would keep the mask as it is. */
   private forget(): void {
     const { five } = this.h.world
-    for (const fd of [1, 2]) five.close(Math.max(this.file, this.free, this.directory) + fd)
+    const last = Math.max(this.file, this.free, this.directory, ...Object.values(this.events))
+    for (const fd of [1, 2]) five.close(last + fd)
     this.exports[`${PROC}.claim_signal`]!(OUT)
   }
   private *changed(args: Args, { kind, at: i, bytes }: Part): Generator<Args> {
@@ -572,6 +617,18 @@ class Room {
     if (this.view.getUint32(OUT, true) !== BYTES) this.errors.push(`${call} loses its first names`)
     return this.now
   }
+  /** A read of one piece that is empty. It asks the file all the same. */
+  private emptied(call: string, { args }: Right): string {
+    const out = args.length - 1
+    this.now = `${call}: argument ${out} when it reads nothing`
+    this.way = EMPTY_FIRST
+    this.view.setUint32(OUT, BYTES, true)
+    for (const at of addressesFor(BYTES_OF_COUNT).concat(OUT))
+      this.make(call, args.with(out - 1, 1).with(out, at))
+    if (this.view.getUint32(OUT, true) !== 0)
+      this.errors.push(`${call} does not say that it read 0`)
+    return this.now
+  }
   sweep(): Seen {
     const calls = Object.keys(this.exports).filter((name) =>
       SHAPES.get(name)?.parts.some(({ kind }) => kind !== Kind.I32 && kind !== Kind.I64),
@@ -596,6 +653,7 @@ class Room {
     }
     for (const call of WRITES) addresses.add(this.saved(call, this.rights[call]!))
     addresses.add(this.cutShort(LIST_NAMES, this.rights[LIST_NAMES]!))
+    addresses.add(this.emptied(READ, this.rights[READ]!))
     const { bytes, sites, strays, errors, reached } = this
     const isAround = (_: number, at: number): boolean => at < START || at >= START + WINDOW_BYTES
     if (strays.size === 0 && bytes.some((byte, at) => isAround(byte, at) && byte !== AROUND))
@@ -627,7 +685,7 @@ const isCaught =
   (limit: string, but: readonly string[] = []) =>
   async (f: Findings): Promise<void> => {
     const { strays, addresses } = await seenWith(limit)
-    const missed = addresses.filter((address) => !strays.has(address))
+    const missed = addresses.filter((address) => !strays.has(address)).toSorted()
     f.equal("addresses that nobody has caught", missed.join("; "), but.join("; "))
   }
 const cases: Cases = {
@@ -645,6 +703,7 @@ const cases: Cases = {
     `${PROC}.clock_nanosleep: argument 2`,
     `${PROC}.clock_nanosleep: argument 3`,
     `${PROC}.sigtimedwait: argument 3`,
+    `${PROC}.timerfd_settime: argument 2`,
   ]),
 }
 await chooseCore(process.env.LAB_CORE, coreFile)

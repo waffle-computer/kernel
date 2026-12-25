@@ -4,9 +4,9 @@ import {
   FD_CLOEXEC,
   FILE_ACCESS,
   type Kernel,
-  type PageCore,
+  type PageInRust,
   type Terminals,
-  TerminalsInRust,
+  type TerminalsInRust,
   type UnderLock,
   USER,
 } from "../../core.ts"
@@ -27,7 +27,7 @@ export interface Owner {
   readonly slot: number
   readonly notices: Notices
   /** Nothing in a system whose core is in TypeScript. */
-  readonly core: PageCore | undefined
+  readonly core: PageInRust | undefined
   /**
    * `work` makes one change of the kernel's tables that takes the lock by itself. It is made again until the lock is free, and this
    * throws when it isn't after `limitMs`.
@@ -49,7 +49,7 @@ export class PageTerminals {
   constructor(private readonly owner: Owner) {
     const { core, kernel, notices } = owner
     this.terminals = addedTo(kernel).terminals
-    this.inRust = core && new TerminalsInRust(core, this.terminals)
+    this.inRust = core?.terminalsOf(this.terminals)
     this.screens = new Screens(this.inRust ?? this.terminals, notices)
   }
   /** One for a person, who types `input`. */

@@ -4,6 +4,7 @@
  */
 import { type Case, lines, Shell } from "../case.ts"
 
+const OPENED_BY_ANY_NAME = "only the core in Rust notes by which name it opens a file"
 /** What `/dev/fd/N` and `/proc/self/fd/N` do alike. */
 const REOPENS = [
   {
@@ -491,7 +492,9 @@ const cases: readonly Case[] = first.concat(
         "signalfd: anon_inode:[signalfd]",
         "epoll: anon_inode:[eventpoll]",
       ),
-      fails: { new: "they all say `pipe:[N]`, and the ends of a pipe have different inodes" },
+      fails: {
+        typescript: "they all say `pipe:[N]`, and the ends of a pipe have different inodes",
+      },
     },
     {
       name: "the link of a file has the name that the file has now",
@@ -505,6 +508,122 @@ const cases: readonly Case[] = first.concat(
         "the file with a new name: /work/moved",
         "an unlinked file ends with (deleted): 1",
       ),
+    },
+    {
+      name: "the link of a file with several names has the one that it was opened by",
+      script: "opened-names each",
+      out: lines(
+        "the first name: /work/a/one",
+        "the second name: /work/b/two",
+        "the second name once more: /work/b/two",
+        "by the number of the process: /work/b/two",
+        "by the link itself: /work/b/two",
+        "after a third name: /work/b/two",
+      ),
+      fails: { typescript: OPENED_BY_ANY_NAME },
+    },
+    {
+      name: "it has that name however the file was opened",
+      script: "opened-names ways",
+      out: lines(
+        "the first name: /work/a/one",
+        "through a link: /work/b/two",
+        "through the link of a folder: /work/b/two",
+        "after stat: /work/b/two",
+        "from a folder: /work/b/two",
+        "only the name: /work/b/two",
+        "the link itself: /work/a/link",
+        "O_CREAT: /work/b/two",
+        "O_CREAT through a link: /work/b/two",
+        "O_TRUNC: /work/b/two",
+        "a new file: /work/b/new",
+        "a long file with O_TRUNC: /work/b/two",
+      ),
+      fails: { typescript: OPENED_BY_ANY_NAME },
+    },
+    {
+      name: "it follows that name when it is moved",
+      script: "opened-names moved",
+      out: lines(
+        "another name in its folder: /work/b/new",
+        "the other one stays: /work/a/one",
+        "another folder: /work/a/new",
+        "a folder with another name: /work/c/new",
+        "a move to another name of the same file: /work/c/new",
+        "which moves nothing: /work/c/one",
+      ),
+      fails: { typescript: OPENED_BY_ANY_NAME },
+    },
+    {
+      name: "it says when that name is gone, also while the file has another one",
+      script: "opened-names gone",
+      out: lines(
+        "the name is gone: deleted",
+        "the other one stays: /work/a/one",
+        "the file has that name again: deleted",
+        "for who opens it now: /work/b/two",
+        "another file has its place: deleted",
+        "and says so: /work/b/two",
+        "no name is left: deleted",
+      ),
+      fails: { typescript: OPENED_BY_ANY_NAME },
+    },
+    {
+      name: "a file that is opened again through its descriptor has that name too",
+      script: "opened-names again",
+      out: lines(
+        "through a descriptor: /work/b/two",
+        "with O_CREAT: /work/b/two",
+        "when the name is gone: deleted",
+      ),
+      fails: { typescript: OPENED_BY_ANY_NAME },
+    },
+    {
+      name: "a name that a file got after it was opened is not the one it was opened by",
+      script: "opened-names one-name",
+      out: lines("only a later name is left: deleted", "none is left: deleted"),
+      fails: { typescript: OPENED_BY_ANY_NAME },
+    },
+    {
+      name: "a descriptor can give its file another name, and keeps its own",
+      script: "opened-names link",
+      out: lines(
+        "a name for a descriptor: ok",
+        "it: /work/b/two",
+        "the new name: /work/a/new",
+        "without following: EXDEV",
+        "a name for a pipe: EXDEV",
+        "after its own name is gone: ok",
+        "it: deleted",
+        "after all are gone: ENOENT",
+      ),
+      fails: { typescript: OPENED_BY_ANY_NAME },
+    },
+    {
+      name: "whoever gets a descriptor sees the name that it was opened by",
+      script: "opened-names passed",
+      out: lines(
+        "the first name: /work/a/one",
+        "dup: /work/b/two",
+        "fork: /work/b/two",
+        "a move by the child: /work/b/new",
+        "exec: /work/b/new",
+        "exited with 0",
+      ),
+      fails: { typescript: OPENED_BY_ANY_NAME },
+    },
+    {
+      name: "a descriptor that is on its way through a socket keeps its name",
+      script: "opened-names sent",
+      out: lines("moved on its way: /work/b/new", "removed on its way: deleted"),
+      fails: { new: "files in messages aren't there yet" },
+    },
+    {
+      name: "a program with two names is the one that was started",
+      script:
+        'cp "$(command -v opened-names)" one; ./one names; ./two program; ./one program; ./link program',
+      out: lines("the program: /work/two", "the program: /work/one", "the program: /work/two"),
+      fails: { typescript: OPENED_BY_ANY_NAME },
     },
     {
       name: "the link of a file in memory has its name",

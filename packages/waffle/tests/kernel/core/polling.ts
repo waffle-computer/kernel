@@ -5,7 +5,7 @@ import {
   REVENTS_MARK,
   REVENTS_SHIFT,
   Sub,
-} from "../../../kernel/abi/imports.ts"
+} from "../../../kernel/abi/poll-wire.ts"
 import type { Clock } from "../../../kernel/abi/wire.ts"
 
 const NS_PER_MS = 1e6

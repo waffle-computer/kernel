@@ -22,10 +22,14 @@
 #![feature(asm_experimental_arch)]
 
 mod again;
+mod asks;
 mod attributes;
 mod children;
+mod cwd;
 mod descriptors;
 mod disk;
+mod epoll;
+mod events;
 mod fifos;
 mod folder;
 // Nobody shares the memory of a program behind a lane.
@@ -42,6 +46,7 @@ mod locks;
 #[cfg(not(feature = "lane"))]
 mod messages;
 mod names;
+mod notices;
 mod paths;
 #[cfg(not(feature = "lane"))]
 mod polls;
@@ -90,7 +95,8 @@ fn until_free<T>(mut call: impl FnMut() -> Result<T, RefusalOf<Failure>>) -> Her
         match call() {
             Ok(value) => return Some(Ok(value)),
             Err(RefusalOf::Errno(failure)) => return Some(Err(failure)),
-            Err(RefusalOf::NotHere) => return None,
+            // Calls with a path have `Starts` for that. Those of sockets go on in TypeScript, which asks the page.
+            Err(RefusalOf::NotHere | RefusalOf::FromPage) => return None,
             Err(RefusalOf::Busy) => host::wait_for_lock(),
             Err(RefusalOf::Needs) => {
                 if let Err(failure) = disk::bring(asked) {

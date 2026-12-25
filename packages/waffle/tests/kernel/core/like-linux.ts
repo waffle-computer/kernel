@@ -480,11 +480,11 @@ const cases = {
     talker.must("listen", aloneAt(talker, SocketType.STREAM), 4)
     const listener = talker.listener(HERE)
     const client = talker.socket()
-    // TypeScript makes the connections of such a one.
     watching.control(watching.create(), Ctl.ADD, client)
     f.equal("connect", talker.connect(client, HERE), 0)
     f.equal("accept", talker.accept(listener), 0)
     f.isWhole(h)
+    isInRust(f, h, "connect")
   },
   "a datagram finds the socket for its kind of address, also when TypeScript sends it"(f) {
     const h = new Hand(false)

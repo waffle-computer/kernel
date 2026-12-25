@@ -49,6 +49,8 @@ export interface PageOptions {
   readonly respond?: (path: string) => Response | Promise<Response | undefined> | undefined
   /** The global that the page sets when it is ready. */
   readonly ready: string
+  /** Where the page is in its site, which `respond` then has to answer. */
+  readonly path?: string
   readonly firefoxUserPrefs?: BrowserSettings["firefoxUserPrefs"]
   /** Whose programs the page gets, when it is another than the kernel of the run. */
   readonly kernel?: Kernel
@@ -157,7 +159,8 @@ export class TestPage {
   }
   /** A fresh page. */
   async reload(): Promise<void> {
-    await navigateTestPage(this.page, this.url, { timeout: OPEN_MS })
+    const { href } = new URL(this.options.path ?? "", this.url)
+    await navigateTestPage(this.page, href, { timeout: OPEN_MS })
     await this.whenReady(this.page)
   }
   async whenReady(page: Page): Promise<void> {
@@ -172,7 +175,11 @@ export class TestPage {
   /** For a case that hangs: what the page says of itself, or what its browser does when it gives no answer. */
   async describe(work: () => string): Promise<string> {
     const said = await answerOf(this.evaluate(work, undefined))
-    return said ?? `The page gives no answer.\n${await this.threads()}`
+    return said ?? this.silent()
+  }
+  /** For a page that has given no answer. */
+  async silent(): Promise<string> {
+    return `The page gives no answer.\n${await this.threads()}`
   }
   /** A page that gives no answer either runs without end, or waits for something. */
   async threads(): Promise<string> {

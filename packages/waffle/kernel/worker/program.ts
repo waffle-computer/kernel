@@ -11,7 +11,6 @@ import {
   type RustCore,
   type Task,
   type ThreadEntry,
-  waitsOf,
 } from "../core.ts"
 import { makeGuestImports } from "../calls/imports.ts"
 import {
@@ -286,7 +285,13 @@ export function makePlace(
   const memory = given ?? (program.outside && new WebAssembly.Memory(program.outside))
   const beside =
     memory &&
-    core?.beside(memory, imports, placement.budget, waitsOf(seat, calls, placement), seat.broken)
+    core?.beside(
+      memory,
+      imports,
+      placement.budget,
+      core.waitsOf(seat, calls, placement),
+      seat.broken,
+    )
   return { seat, guest, wake, imports, pause: () => placement.pause(seat), memory, beside }
 }
 

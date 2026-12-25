@@ -1,4 +1,4 @@
-/** `runtime.programs`: the programs of one runtime by name, each with its state. Every program is an installation of its own, so each can go alone. */
+/** Behind `runtime.programs`: the programs of one runtime by name, each with its state. Every program is an installation of its own, so each can go alone. */
 import type {
   PackageProgram,
   ProgramHandle,
@@ -7,7 +7,6 @@ import type {
   ProgramPackage,
   ProgramsOptions,
   ProgramState,
-  RuntimePrograms,
 } from "../../types/programs.ts"
 import { ProgramConflictError, ProgramRollbackError } from "../../types/programs.ts"
 import { ProgramLoadKind } from "../../../../proc/types.ts"
@@ -44,10 +43,9 @@ interface Plan {
 }
 
 export class Collection {
-  readonly view: RuntimePrograms
   /** Settled when the programs of the options can be found, or could not be put there. */
   readonly installed: Promise<unknown>
-  private readonly ready: Promise<void>
+  readonly ready: Promise<void>
   private readonly members = new Set<Member>()
   private readonly families = new Map<string, Family>()
   /** One call at a time changes what there is. */
@@ -56,7 +54,7 @@ export class Collection {
   constructor(
     private readonly page: Page,
     private readonly installer: Installer,
-    { onDemand = [], preload = [] }: ProgramsOptions,
+    { onDemand, preload }: Required<Pick<ProgramsOptions, "onDemand" | "preload">>,
   ) {
     this.last = page.started
     const added = this.add(onDemand.concat(preload))
@@ -64,32 +62,20 @@ export class Collection {
     this.ready = added.then(() => this.loadAll(preload))
     // Whoever doesn't ask need not hear of it.
     this.ready.catch(() => {})
-    this.view = this.makeView()
   }
-  private makeView(): RuntimePrograms {
-    const { ready, installer } = this
-    const all = (): readonly ProgramHandle[] => Array.from(this.members, ({ handle }) => handle)
-    return Object.freeze({
-      ready,
-      get path() {
-        return installer.path
-      },
-      onDemand: async (...packages: ProgramPackage[]) => {
-        await this.add(packages)
-        for (const member of packages.flatMap((pkg) => this.select(pkg)))
-          member.mode = Mode.OnDemand
-      },
-      preload: async (...targets: (ProgramPackage | string)[]) => {
-        await this.add(targets.filter((target) => typeof target !== "string"))
-        await this.loadAll(targets)
-      },
-      get: (name: string) => this.find(name)?.handle,
-      status: all,
-      forEach: (callback: (program: ProgramHandle) => void) => {
-        for (const handle of all()) callback(handle)
-      },
-      [Symbol.iterator]: () => all()[Symbol.iterator](),
-    })
+  get handles(): readonly ProgramHandle[] {
+    return Array.from(this.members, ({ handle }) => handle)
+  }
+  get(name: string): ProgramHandle | undefined {
+    return this.find(name)?.handle
+  }
+  async onDemand(packages: readonly ProgramPackage[]): Promise<void> {
+    await this.add(packages)
+    for (const member of packages.flatMap((pkg) => this.select(pkg))) member.mode = Mode.OnDemand
+  }
+  async preload(targets: readonly (ProgramPackage | string)[]): Promise<void> {
+    await this.add(targets.filter((target) => typeof target !== "string"))
+    await this.loadAll(targets)
   }
   /** Takes everything away, and lets each package release what it has. */
   async close(): Promise<void> {

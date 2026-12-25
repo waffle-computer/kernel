@@ -67,9 +67,51 @@ test("a page that loads the runtime loads no program Worker, sound, media or lin
   expect(inputs.filter((path) => path.startsWith("link/"))).toEqual([])
 })
 
+const CORE = "kernel/core/"
+/**
+ * The files of `kernel/core/` that every page and Worker may have: numbers, sizes and small helpers. The others call the core in
+ * Rust or are only for those that do. A new file is one of them until it is added here.
+ */
+const WITHOUT_RUST = new Set(
+  ["area.ts", "core-from.ts", "long-times.ts", "shared-numbers.ts", "source.ts"].map(
+    (file) => `${CORE}${file}`,
+  ),
+)
+
+test("neither the page nor a Worker has the JavaScript for the core in Rust, which nobody asks for", async () => {
+  for (const entry of ["index.ts", ...KERNEL_WORKERS]) {
+    const ofTheCore = (await inputsOf(entry)).filter((path) => path.startsWith(CORE))
+    // Every one of them has the numbers. Without any, the test would look in the wrong place.
+    expect(ofTheCore, entry).toContain(`${CORE}shared-numbers.ts`)
+    expect(
+      ofTheCore.filter((path) => !WITHOUT_RUST.has(path)),
+      entry,
+    ).toEqual([])
+  }
+})
+
 test("the sizes measure every Worker of the kernel and both device entries", async () => {
   const sizes = await runtimeSize()
   // An entry that holds only types leaves an empty file, which still has some bytes.
   for (const [name, gzip] of Object.entries(sizes)) expect(gzip, name).toBeGreaterThan(1000)
   expect(sizes.runtimeEagerGzip).toBeLessThanOrEqual(sizes.runtimeGzip)
+})
+
+/** Two are the page's own, and the others the start with what it shares with downloads that need no system or little of it. */
+const MOST_FILES = 10
+const FOR_LATER = [
+  "kernel/page/api/files/calls.ts",
+  "kernel/page/own/files/contents.ts",
+  "kernel/page/api/catalog/collection.ts",
+  "kernel/page/api/catalog/installer.ts",
+] as const
+test("a page starts with few files, because what it loads later doesn't cut the start up", async () => {
+  // `kernel/page/own/machine.ts` says how. Each file more can keep the first prompt waiting over HTTP/1.1.
+  const graph = await splitGraph(["index.ts"])
+  const start = graph.flowChunks(["kernel/page/own/machine.ts"])
+  expect(start.size).toBeLessThanOrEqual(MOST_FILES)
+  // Nor does it bring what is for later, see `kernel/page/api/later.ts`.
+  const modules = Array.from(start).flatMap((chunk) => graph.inputs(chunk))
+  expect(modules).toContain("kernel/page/system.ts")
+  for (const later of FOR_LATER) expect(modules).not.toContain(later)
 })

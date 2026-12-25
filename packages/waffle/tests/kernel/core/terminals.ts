@@ -14,7 +14,7 @@ import { Disposition, P, T, Task, TERMINAL_BASE } from "../core.ts"
 import { OTHER } from "../world.ts"
 import { StillWaits } from "../still-waits.ts"
 import { pageSide } from "./page-terminals.ts"
-import { made, moved, putText, read, setsid, waits, wordAt, write } from "./programs.ts"
+import { fillText, made, moved, read, setsid, waits, wordAt, write } from "./programs.ts"
 import { terminalsOf } from "./with-terminals.ts"
 
 const PROC = "runtime_proc"
@@ -39,8 +39,8 @@ export function terminal(h: Hand, flags: number = PtyFlag.NOCTTY): void {
 }
 /** The caller leads a session from the start, and this makes the terminal its. */
 const own = (h: Hand): void => terminal(h, 0)
-export const type = (h: Hand, keys: string): number => write(h, MASTER, putText(h, keys))
-export const print = (h: Hand, text: string): number => write(h, SLAVE, putText(h, text))
+export const type = (h: Hand, keys: string): number => write(h, MASTER, fillText(h, keys))
+export const print = (h: Hand, text: string): number => write(h, SLAVE, fillText(h, text))
 /** Turns these bits of the settings over, as `tcsetattr` does it. */
 function turn(h: Hand, bits: number, request: Ioctl): number {
   ioctl(h, SLAVE, Ioctl.TCGETS, SETTINGS)
@@ -78,7 +78,7 @@ function pageAsks(h: Hand, word: Y, value: number): void {
 /** The caller has printed `text` on a terminal of the page, which is its first descriptor. */
 function printedForPage(h: Hand, text: string): void {
   ofPage(h)
-  write(h, 0, putText(h, text))
+  write(h, 0, fillText(h, text))
 }
 /** Takes one piece of what was printed. The last one comes with the end of the terminal. */
 function takeRest({ task, world: { kernel } }: Hand): void {
@@ -264,7 +264,7 @@ export const TERMINAL_ENDS: Readonly<Record<string, TerminalEnd>> = {
       ofPage(h)
       NEXT.writer = inChild(h, () => {})
     },
-    call: (h) => write(h, 0, putText(h, "last!")),
+    call: (h) => write(h, 0, fillText(h, "last!")),
     afterwards: (h) => hasAllRoom(h, NEXT.writer!),
   },
 }

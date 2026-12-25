@@ -1,14 +1,21 @@
 /// <reference lib="webworker" />
 /** A Worker that runs programs. */
-import { admission } from "./admission/office.ts"
-import { auditFiles, type Files, type Kernel, type MountOptions, Volumes } from "../core.ts"
+import { admissionBy } from "./admission/office.ts"
+import {
+  auditFiles,
+  coreFrom,
+  type Files,
+  type Kernel,
+  type MountOptions,
+  Volumes,
+} from "../core.ts"
 import { DASH, ENV, type ExitStatus, type Launch, run, sh } from "./driver.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { FromWorker, ToWorker } from "./messages.ts"
 import type { HostOptions } from "./options.ts"
 import { join, Refusal, type WorkerSetup } from "./join.ts"
 import { companion } from "./companion.ts"
-import { compile } from "./compile.ts"
+import { type Admission, compile } from "./compile.ts"
 import { tellFailures } from "./failures.ts"
 import { takeForkFile } from "./fork-files.ts"
 import type { Compiled, CompiledFile } from "./program.ts"
@@ -22,6 +29,7 @@ export const own: { compile: HostOptions["compile"] } = {
   compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
 }
 let host: SuspendHost
+let admission: Admission
 let kernel: Kernel
 let files: Files
 let diagnostics = ""
@@ -38,8 +46,10 @@ async function start(setup: WorkerSetup): Promise<boolean> {
   if (joined === Refusal.OtherLocks) post({ otherLocks: true })
   if (typeof joined === "string") return false
   ;({ kernel, files } = joined)
+  admission = admissionBy(setup.admission)
   const all: HostOptions = {
     ...options,
+    core: coreFrom(options.core),
     ...own,
     companion,
     share: (compiled) => post({ compiled }),
@@ -98,8 +108,8 @@ export const ops = {
   awaitNames: (path: string) => files.patient(() => files.awaitNames(path)),
   /** Put an empty volume in memory on a directory, and take it away with all that is in it. */
   mount: (path: string, options?: MountOptions) =>
-    files.patient(() => new Volumes(files).mount(path, options)),
-  unmount: (path: string) => files.patient(() => new Volumes(files).unmount(path)),
+    files.patient(() => new Volumes(files, host.core).mount(path, options)),
+  unmount: (path: string) => files.patient(() => new Volumes(files, host.core).unmount(path)),
   compileAhead: (path: string) => host.compileAhead(path),
   counters: async () => ({ ...host.counters }),
   counts: async () => kernel.counts(),

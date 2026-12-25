@@ -300,6 +300,22 @@ async function crowd(page: KernelPage): Promise<string | undefined> {
   const all = CROWD.map((n) => `on${n}`).join(" ")
   return out === `${all}\n` ? undefined : `only these got on: ${JSON.stringify(out)} ${err}`
 }
+/** Short commands beside many programs that never stop. Those write a line whenever they have come a bit further. */
+const MANY = 16
+const [LOOPS, COMMANDS_EACH] = [4, 100]
+const MOST_LINES = 300
+const SHORT = `for n in $(seq ${MANY}); do (
+i=0; while :; do i=$((i+1)); [ $((i%1000)) -ne 0 ] || echo >>on; done) & crowd="$crowd $!"; done
+/usr/bin/echo >o; i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; from=$(wc -l <on)
+for n in $(seq ${LOOPS}); do (
+i=0; while [ $i -lt ${COMMANDS_EACH} ]; do /usr/bin/echo >o; i=$((i+1)); done) & loops="$loops $!"; done
+wait $loops; to=$(wc -l <on); kill -9 $crowd; wait; rm on o; echo $((to-from))`
+async function shortBesideMany(page: KernelPage, run: TestRun): Promise<string | undefined> {
+  const { out, err } = await page.sh(SHORT)
+  run.note(`the others came ${out.trim()} lines further meanwhile`)
+  const isRight = /^\d+\n$/.test(out) && Number(out) < MOST_LINES
+  return isRight ? undefined : `the others came ${JSON.stringify(out)} lines further ${err}`
+}
 async function afterwards(page: KernelPage): Promise<string> {
   const { out } = await page.sh("clear >/dev/null; echo alive")
   const { processes } = await page.call<{ processes: number }>("counts")
@@ -342,7 +358,10 @@ async function abuse(run: TestRun): Promise<void> {
       : { "jobs keep their Workers after somebody was refused": (page) => spreads(page, part) }),
     "programs that no compiler made": outside,
     // With more Workers it would also be up to the computer.
-    ...(part === "one" && { "many programs that compute": crowd }),
+    ...(part === "one" && {
+      "many programs that compute": crowd,
+      "short commands beside many programs that compute": (page) => shortBesideMany(page, run),
+    }),
   }
   const tests = {
     ...(part === TWO_WORKERS
