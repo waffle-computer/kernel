@@ -29,6 +29,18 @@ const cases: readonly Case[] = [
     limitMs: UNTAKEN_MS,
   },
   {
+    name: "calls with a mask end in time beside a signal that a program leaves for later",
+    script: "leaves-limited",
+    out: lines(
+      "ppoll with 0 ms: 0, not early",
+      "epoll_pwait with 0 ms: 0, not early",
+      "ppoll with 200 ms: 0, not early",
+      "epoll_pwait with 200 ms: 0, not early",
+      "something to read: 1 1",
+    ),
+    limitMs: UNTAKEN_MS,
+  },
+  {
     name: "a FIFO that is opened for the first time",
     script: "mkdir deep; first make deep/fifo; first read deep/fifo; rm -r deep",
     out: OPENED,
@@ -39,6 +51,12 @@ const cases: readonly Case[] = [
     script: "breaks 2>err; echo status $?; grep -ci unreachable err; rm err",
     out: lines("before", "status 1", 1),
     fails: { linux: "a signal ends it, and nobody writes a message" },
+  },
+  {
+    // One call for one piece, one for two empty pieces, and one for none.
+    name: "only one empty piece is refused for a folder",
+    script: "empty",
+    out: lines("a folder: EISDIR 0 0", "closed: EBADF EBADF EBADF"),
   },
   {
     name: "an alarm while the program computes",
