@@ -4,7 +4,7 @@ import { Happened, type Note, type Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { PartRules } from "../rules.ts"
 import { hearings, When, WHENS } from "./model.ts"
-import { type EpollPlan, N, PAGE, PARENT, PROGRAM } from "./plan.ts"
+import { type EpollPlan, N, PAGE, PARENT, PROGRAM, Saw } from "./plan.ts"
 
 export const EpollProperty = {
   /** All that the parent hears fits the epoll as it was, or all of it fits what the program made of it. */
@@ -43,12 +43,13 @@ class Story {
   readonly parts: PartRules
   readonly first: number[] = []
   private answer: number | undefined
-  /** The program has ended, and whether it had the lock then or at any time before. */
+  /** The program has ended, and whether it had the lock then. */
   private isDead = false
   private isHalf = false
+  /** It has changed something. To have had the lock says less, because a program also takes it when it only waits for it. */
   private hasBegun = false
   private hasSlept = false
-  /** The program had the lock before the parent last had it. */
+  /** The program had changed something before the parent last had the lock. */
   private wasFirst = false
   /** The same when the parent first heard of something. It may only say so after it has given the lock back. */
   private isAhead = false
@@ -59,14 +60,15 @@ class Story {
     const { actor, kind, a, b, step } = note
     this.parts.add(note)
     const { holder } = this.parts.lock.owners
-    const hasLock = holder === PROGRAM
     if (kind === Happened.DIED && actor === PROGRAM) {
       this.isDead = true
-      this.isHalf = hasLock
+      this.isHalf = holder === PROGRAM
     }
-    this.hasBegun ||= hasLock
     if (holder === PARENT) this.wasFirst = this.hasBegun
     switch (kind) {
+      case Saw.WORD:
+        this.hasBegun ||= actor === PROGRAM
+        return
       case Called.SLEEPS:
         this.hasSlept ||= actor === PARENT
         return
@@ -88,16 +90,17 @@ class Story {
   }
   /** Whether the change may have been made. It is one step under the lock, and only in the middle of that nobody can tell. */
   get changes(): readonly boolean[] {
-    if (this.isHalf) return [false, true]
+    if (this.isHalf && this.hasBegun) return [false, true]
     return [this.hasBegun]
   }
-  /** A change that was made came before the parent heard of something if the program had the lock before that, and else after it. */
+  /** A change that was made came before the parent heard of something if the program had begun before that, and else after it. */
   isInTime({ isChanged, when }: Way): boolean {
     return !isChanged || this.isAhead === (when !== When.BEFORE_THE_CHANGE)
   }
   reaches({ isChanged, when }: Way): void {
     const isUnheard = this.isDead && this.answer === undefined
-    if (isUnheard && this.isHalf && !isChanged) this.rules.sometimes(EpollMoment.UNDONE)
+    if (isUnheard && this.isHalf && this.hasBegun && !isChanged)
+      this.rules.sometimes(EpollMoment.UNDONE)
     if (isUnheard && isChanged) this.rules.sometimes(KEPT)
     if (this.hasSlept && when === When.AFTER_THE_CHANGE && isChanged)
       this.rules.sometimes(EpollMoment.WOKEN)

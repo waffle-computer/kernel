@@ -33,6 +33,7 @@ import {
   oldNumber,
   PARENT,
   PROGRAM,
+  Saw,
   Trigger,
   WATCHES,
 } from "./plan.ts"
@@ -113,6 +114,22 @@ async function endAndWrite(context: Context<EpollPlan>): Promise<void> {
   await kernel.whenFree(() => pipes.write(TO, byte))
 }
 
+const { EPOLL_BASE, Epoll, MAX_EPOLLS, MAX_WATCHES, Watch, WATCH_BASE } = ModuleRows
+const isIn = (address: number, base: number, words: number): boolean =>
+  address >= base && address < base + words
+/** The first pipe is the only one. */
+const TAIL = KernelRows.PIPE_BASE + KernelRows.I.Tail
+class EpollWatch extends CallWatch {
+  override stored(address: number, old: number, now: number): void {
+    super.stored(address, old, now)
+    const isAboutNews =
+      address === TAIL ||
+      isIn(address, EPOLL_BASE, MAX_EPOLLS * Epoll.WORDS) ||
+      isIn(address, WATCH_BASE, MAX_WATCHES * Watch.WORDS)
+    if (isAboutNews) this.watching.note(Saw.WORD, address)
+  }
+}
+
 export const subject: Subject<EpollPlan> = {
   sizes: [TABLES_BYTES],
   setUp([memory], { old, hasBytes, isHeard }) {
@@ -138,7 +155,7 @@ export const subject: Subject<EpollPlan> = {
     if (me === PARENT) return hear(context, tablesFor(memories[0]!, me))
     return endAndWrite(context)
   },
-  watch: (watching) => new CallWatch(watching),
+  watch: (watching) => new EpollWatch(watching),
   check(rules, { plan, memories: [memory], notes }) {
     const { kernel } = tablesFor(memory!, PAGE_OWNER)
     const epolls = new Epolls(kernel)
@@ -150,7 +167,6 @@ export const subject: Subject<EpollPlan> = {
     // The program has the epoll too, unless it has ended already.
     if (!plan.ends) kernel.end(PROGRAM_SLOT, 0)
     kernel.end(PARENT_SLOT, 0)
-    const { EPOLL_BASE, Epoll, MAX_EPOLLS, MAX_WATCHES, Watch, WATCH_BASE } = ModuleRows
     const left = {
       epolls: usedRows(kernel.words, EPOLL_BASE, MAX_EPOLLS, Epoll.WORDS, Epoll.State),
       watches: usedRows(kernel.words, WATCH_BASE, MAX_WATCHES, Watch.WORDS, Watch.Epoll),
@@ -158,5 +174,5 @@ export const subject: Subject<EpollPlan> = {
     check(rules, notes, plan, memory!, { later, wrong, left })
   },
   nameOf: (_memory, address) => nameOf(address),
-  noteOf: (kind) => N[kind] ?? Called[kind] ?? Seen[kind]!,
+  noteOf: (kind) => N[kind] ?? Saw[kind] ?? Called[kind] ?? Seen[kind]!,
 }
