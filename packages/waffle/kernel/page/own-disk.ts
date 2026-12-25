@@ -1,7 +1,7 @@
 /** The disk Worker that a page has for itself: how it starts, what it says, and how the page ends it once everything is saved. */
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
-import { fileState, isAway, isComingBack, letGo } from "../../store/disk/disk-hold.ts"
-import { NO_ERROR } from "../../store/disk/head-values.ts"
+import { fileState, isAway, isComingBack, letGo, takeBack } from "../../store/disk/disk-hold.ts"
+import { Flag, NO_ERROR } from "../../store/disk/head-values.ts"
 import { hasUnsaved, isAllKept, type StoreWords } from "../../store/disk/unsaved.ts"
 import { type OwnerLoss, OwnerLossReason } from "../../vfs/runtime-error.ts"
 import { FileState, Head } from "../core.ts"
@@ -139,8 +139,8 @@ export class OwnDisk {
   /**
    * Has it save everything and close the file. Waits as long as the device takes something, and then for `limitMs`. Answers
    * whether all is saved: a file that takes long only to close has its last save behind it. A page that has given its file to
-   * others doesn't take it back for that: what its programs wrote since is lost as in a crash, and like what the disk refused
-   * before, it is not saved.
+   * others before doesn't take it back for that: what its programs wrote since is lost as in a crash, and like what the disk
+   * refused by then, it is not saved.
    */
   async close(store: StoreWords, limitMs: number): Promise<boolean> {
     const isKept = await this.saveLast(store, limitMs)
@@ -157,10 +157,26 @@ export class OwnDisk {
     if (wasClosed && !isOpen(w)) return wasSaved && !hasUnsaved(store)
     letGo(w)
     await this.whileIn(w, isOpen, limitMs)
+    if (fileState(w) === FileState.CLOSED) await this.tryAgain(store, limitMs)
     const isSavedNow = isAllSaved(store)
     if (this.trouble || fileState(w) !== FileState.CLOSING) return isSavedNow
     // A file that never finishes closing may be gone, with all that was saved.
     return isSavedNow && (await answerOr(this.stuck.isThere(), false))
+  }
+  /**
+   * The disk may take in a moment what it has refused in the last save. So the file is opened once more, and as while programs run,
+   * its Worker tries again by itself. If somebody else has the volume by now, nobody can.
+   */
+  private async tryAgain(store: StoreWords, limitMs: number): Promise<void> {
+    const { w } = store
+    const canHelp = (): boolean => !isAllKept(store) && !hasFailed(w) && !this.trouble
+    if (!canHelp()) return
+    const end = performance.now() + limitMs
+    takeBack(w)
+    while (canHelp() && performance.now() < end) await fileChange(w, LOOK_MS)
+    if (isComingBack(w)) return
+    letGo(w)
+    await this.whileIn(w, isOpen, limitMs)
   }
   private async whileIn(
     w: Int32Array,
@@ -175,6 +191,8 @@ export class OwnDisk {
     }
   }
 }
+/** The store takes no change any more, whatever the disk does. */
+const hasFailed = (w: Int32Array): boolean => Atomics.load(w, Head.FAILED) !== Flag.DOWN
 /** The disk Worker has done its last save, and nothing was refused or came later. */
 export const isAllSaved = (store: StoreWords): boolean => hadLastSave(store.w) && isAllKept(store)
 const isOpen = (w: Int32Array): boolean =>

@@ -186,7 +186,10 @@ export const endCases: readonly PageCase[] = [
         const name = `end-full-${isHidden}`
         const eyes = new Eyes()
         const runtime = createRuntime(
-          inVolume(name, { workers: { disk: fullDisk } }),
+          inVolume(name, {
+            workers: { disk: fullDisk },
+            filesystem: { shutdownTimeoutMs: IMPATIENT_MS },
+          }),
           undefined,
           eyes,
         )
