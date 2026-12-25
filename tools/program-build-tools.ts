@@ -1561,6 +1561,7 @@ function verifyProfile(
   bytes: Uint8Array,
   module: WebAssembly.Module,
   names: Map<string, number>,
+  hasScanner: boolean,
   mode?: ProfileVerification,
 ) {
   const imports = WebAssembly.Module.imports(module)
@@ -1583,8 +1584,9 @@ function verifyProfile(
     names.has("__wasilibc_absolutize") ||
     names.has("chdir") ||
     names.has("fchdir")
-  // libc leaves paths to the kernel when this hook is linked. Without it they resolve in libc.
-  if (resolver)
+  // A list of preopens and no kernel directory: the program is linked without the profile, and
+  // libc resolves its paths.
+  if (resolver && hasScanner)
     verifyRequiredImports(path, imports, [`${WasmImportModule.RuntimeFs}.${GETCWD_IMPORT}`])
 }
 
@@ -1648,8 +1650,10 @@ export function verifyWasiGuest(path: string, options: WasiGuestVerification = {
       (entry) => entry.module === WasmImportModule.WasiPreview1 && entry.name === "fd_prestat_get",
     )
   if (hasScanner) verifyPatchedScanner(path, disassemble, names)
-  else verifyMissingScanner(path, module, names, options.filesystemAdapter)
-  verifyProfile(path, bytes, module, names, options.profile)
+  // With the shared profile the kernel resolves paths, so a program needs no scanner for them.
+  else if (options.profile !== VerificationMode.Shared)
+    verifyMissingScanner(path, module, names, options.filesystemAdapter)
+  verifyProfile(path, bytes, module, names, hasScanner, options.profile)
   verifyRequiredImports(path, imports, options.requiredImports)
   // A Waffle command link resolves abort's SIGABRT hook whenever abort is linked.
   const commandAbort = options.profile === VerificationMode.Shared && names.has("abort")

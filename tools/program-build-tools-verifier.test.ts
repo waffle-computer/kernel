@@ -366,6 +366,8 @@ function profileModuleBytes(options: {
   /** Further `runtime_proc` function imports, after `cwd`. */
   readonly runtimeImports?: readonly string[]
   readonly getcwdImport?: boolean
+  /** Imports of Preview 1, before the others. */
+  readonly previewImports?: readonly string[]
 }) {
   const {
     runtimeImports = [],
@@ -373,16 +375,18 @@ function profileModuleBytes(options: {
     definedNames = ["_start"],
     uncappedMemory = false,
     getcwdImport = false,
+    previewImports = [],
   } = options
-  const importEntries = runtimeImports
-    .map((name) => text("runtime_proc").concat(text(name), [0, 0]))
+  const importEntries = previewImports
+    .map((name) => text("wasi_snapshot_preview1").concat(text(name), [0, 0]))
+    .concat(runtimeImports.map((name) => text("runtime_proc").concat(text(name), [0, 0])))
     .concat(getcwdImport ? [text("runtime_fs").concat(text("getcwd"), [0, 1])] : [])
   const imports = integer(importEntries.length).concat(importEntries.flat())
   const base = importEntries.length
-  const nameEntries = definedNames.flatMap((name, index) =>
-    integer(base + index).concat(text(name)),
-  )
-  const names = integer(definedNames.length).concat(nameEntries)
+  const nameEntries = previewImports
+    .map((name, index) => integer(index).concat(text(`__wasi_${name}`)))
+    .concat(definedNames.map((name, index) => integer(base + index).concat(text(name))))
+  const names = integer(nameEntries.length).concat(nameEntries.flat())
   const exportsSection = exportStart
     ? section(7, [1].concat(text("_start"), [0], integer(base)))
     : []
@@ -390,9 +394,7 @@ function profileModuleBytes(options: {
   const memorySection = uncappedMemory
     ? section(5, [1, 0, 2])
     : section(5, [1, 1, 1].concat(integer(4096)))
-  const types = getcwdImport
-    ? [2, 0x60, 0, 0, 0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7f]
-    : [1, 0x60, 0, 0]
+  const types = getcwdImport ? [2, 0x60, 0, 0, 0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7f] : [1, 0x60, 0, 0]
   return new Uint8Array(
     [0, 97, 115, 109, 1, 0, 0, 0].concat(
       section(1, types),
@@ -406,22 +408,36 @@ function profileModuleBytes(options: {
   )
 }
 
-test("shared profile requires runtime_fs.getcwd whenever libc path resolvers are retained", () => {
+test("a shared program with a list of preopens needs the kernel's working directory", () => {
+  const previewImports = ["fd_prestat_get", "fd_fdstat_get"]
   fixture((path, sdk) => {
     for (const symbol of ["__wasilibc_resolve_paths", "__wasilibc_absolutize"]) {
-      writeFileSync(path, profileModuleBytes({ definedNames: ["_start", symbol] }))
+      const definedNames = ["_start", symbol, "__wasilibc_populate_preopens"]
+      writeFileSync(path, profileModuleBytes({ definedNames, previewImports }))
       assert.throws(
         () => verifyWasiGuest(path, { sdk, profile: "shared" }),
         /missing required import runtime_fs\.getcwd/,
       )
-      writeFileSync(
-        path,
-        profileModuleBytes({ definedNames: ["_start", symbol], getcwdImport: true }),
-      )
+      writeFileSync(path, profileModuleBytes({ definedNames, previewImports, getcwdImport: true }))
       verifyWasiGuest(path, { sdk, profile: "shared" })
     }
     writeFileSync(path, profileModuleBytes({ definedNames: ["_start", "__main_void"] }))
     verifyWasiGuest(path, { sdk, profile: "shared" })
+  })
+})
+
+test("a shared program that leaves its paths to the kernel needs no list of preopens", () => {
+  fixture((path, sdk) => {
+    const definedNames = ["_start", "chdir", "__wasilibc_resolve_paths"]
+    writeFileSync(
+      path,
+      profileModuleBytes({ definedNames, previewImports: ["path_open", "fd_prestat_get"] }),
+    )
+    verifyWasiGuest(path, { sdk, profile: "shared" })
+    assert.throws(
+      () => verifyWasiGuest(path, { sdk }),
+      /filesystem imports remain but libc scanner is missing/,
+    )
   })
 })
 
