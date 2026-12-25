@@ -2,7 +2,7 @@
  * What calls with files do in Rust as Linux does it, and not in TypeScript, so that the comparison of both leaves it out. In a
  * process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/file-rules.ts [CASE...]`.
  */
-import { ENOTSUP, Open } from "../../../kernel/abi/wire.ts"
+import { ENOTSUP, ModeBit, Open } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { FIRST_VOLUME, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
@@ -393,6 +393,43 @@ const cases: Cases = {
     five(h).close(h.open("/open/team/ours", runs))
     f.equal("who is in it makes one", h.look("/open/team/ours").mode & 0o7777, SET_GROUP | 0o755)
     f.isWhole(h)
+  },
+  "whoever changes a file and isn't root takes the bits away that make it run as somebody else"(f) {
+    const [PATH, SIZE] = ["/open/tool", 100]
+    const { SET_USER, SET_GROUP, STICKY } = ModeBit
+    const calls = {
+      write: (h: Hand, fd: number) => fill(h, fd, 10),
+      "a long write": (h: Hand, fd: number) => fill(h, fd, 2 * AREA.STAGE_BYTES),
+      pwrite: (h: Hand, fd: number) => writeAt(h, fd, 50, 10),
+      "ftruncate to the same size": (h: Hand, fd: number) => resize(h, fd, SIZE),
+      truncate: (h: Hand) => truncate(h, PATH, 5),
+      O_TRUNC: (h: Hand) => five(h).close(h.open(PATH, { flags: Open.TRUNC, write: true })),
+    } as const
+    const tries = [
+      [OWNER, SET_USER | 0o666, 0o666],
+      [OWNER, SET_USER | SET_GROUP | 0o777, 0o777],
+      [OWNER, SET_GROUP | 0o777, 0o777],
+      // Nobody can run it as the group, so for who is in that this bit means something else.
+      [OWNER, SET_GROUP | 0o666, SET_GROUP | 0o666],
+      [STRANGER, SET_USER | SET_GROUP | 0o666, 0o666],
+      [OWNER, STICKY | 0o666, STICKY | 0o666],
+      [ROOT, SET_USER | SET_GROUP | 0o777, SET_USER | SET_GROUP | 0o777],
+    ] as const
+    for (const [what, call] of Object.entries(calls))
+      for (const [user, mode, left] of tries) {
+        const h = new Hand(false)
+        const made = h.as(OWNER).open(PATH, { flags: Open.CREAT, write: true })
+        f.equal("a file", fill(h, made, SIZE), 0)
+        h.as(ROOT).chmod(PATH, mode)
+        const fd = h.as(user).open(PATH, { write: true })
+        const said = `${what} by ${user}, ${mode.toString(8)}`
+        const seen = (): string => (h.look(PATH).mode & 0o7777).toString(8)
+        f.equal(`${said}: a write of nothing`, write(h, fd, 0), 0)
+        f.equal(`${said}: leaves all`, seen(), mode.toString(8))
+        f.equal(said, call(h, fd), 0)
+        f.equal(`${said}: the mode`, seen(), left.toString(8))
+        f.isWhole(h)
+      }
   },
   "a directory gets another one above it only from who may write to it"(f) {
     const h = new Hand(false)

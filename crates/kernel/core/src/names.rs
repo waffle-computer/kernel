@@ -594,7 +594,7 @@ fn take_what_it_has(edit: Edit, inode: InodeId, ms: f64) -> bool {
             true
         }
         kind => {
-            let left = empty(edit, inode, ms);
+            let left = empty(edit, inode, ms, None);
             if kind == Some(FileType::File) && !row.aux().is(0) {
                 // Its contents were elsewhere, and this says where.
                 let first = EntryId::from_word(row.aux().get());

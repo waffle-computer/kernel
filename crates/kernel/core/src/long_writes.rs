@@ -315,7 +315,8 @@ impl Write {
             edit.set(handle.position(), end + left as f64);
         }
         let size = if end > size { end } else { size };
-        touch_file(edit, inode, size, Times::take(edit.quiet(), self.ms));
+        let times = Times::take(edit.quiet(), self.ms);
+        touch_file(edit, inode, size, times, Some(me.process));
         Ok(Written::All(count))
     }
     /// How many bytes the later steps have, which go to the places behind this one. The position is behind all of them at once, so

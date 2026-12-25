@@ -206,7 +206,7 @@ impl Opening {
             Target::There(inode) => {
                 // An empty one is written anew too: programs look at its time.
                 if wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File) {
-                    left = empty(edit, inode, ms);
+                    left = empty(edit, inode, ms, Some(me.process));
                 }
                 inode
             }
