@@ -102,7 +102,8 @@ async function ringerEnds(
   const wrong = await wrongAfter(page, script)
   if (wrong) return wrong
   const text = await page.call<string>("printed")
-  if (text !== `${ready}137\nstatus 0 `) return `the shell printed ${JSON.stringify(text)}`
+  // The shell itself says "Killed", to its errors.
+  if (text !== `${ready}137\nstatus 0 Killed\n`) return `the shell printed ${JSON.stringify(text)}`
   const isAlone = await isSoon(async () => (await livingRunners(page)) === SPARE)
   return isAlone ? undefined : "a Worker of the old lanes is still there"
 }
