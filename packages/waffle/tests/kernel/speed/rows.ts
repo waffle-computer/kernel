@@ -108,6 +108,14 @@ export const ROWS: readonly Row[] = [
     body: (turns) => `file-calls stat ${turns} ${FILE}`,
   },
   {
+    name: "open and close",
+    stage: Stage.Warm,
+    turns: 100_000,
+    turnsToday: 1000,
+    setup: makeTree(TREE),
+    body: (turns) => `file-calls open ${turns} ${FILE}`,
+  },
+  {
     name: "small read",
     stage: Stage.Warm,
     turns: 200_000,

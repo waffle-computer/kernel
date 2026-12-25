@@ -3,6 +3,7 @@
  * event is there exactly when the change is, in the same order, whoever is ended in between. A reader that is too slow
  * loses events, and is then told so, after all that came before.
  */
+import { NAME_REMOVED } from "../../files/src/shared/lookup.ts"
 import { type Change, Change as C, type Witness } from "../../files/src/shared/witness.ts"
 import { DentryField as D, DentryFlag, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as N, type Layout, NAME_LENGTH, OVERFLOW_WORDS, OverflowField as O, isStaying, stayBit, stayWord } from "../../files/src/shared/layout.ts"
 import { FileType as StoreType, ROOT_INO } from "../../files/src/store.ts"
@@ -287,10 +288,11 @@ export class FileWatches implements FileType, Witness {
     const { at, w } = this.store
     if (w[at.inode + ino * N.WORDS + N.MODE]! >>> 16 === StoreType.DIR) return this.tell(change, ino, 0)
     const hint = at.handle + handle * H.WORDS + H.DIR_AT
-    let entry = w[hint]!
+    const removed = w[hint]! & NAME_REMOVED
+    let entry = w[hint]! ^ removed
     if (!this.isNameOf(entry, ino)) {
       entry = this.anyName(ino)
-      this.kernel.set(at.base + hint, entry)
+      this.kernel.set(at.base + hint, entry | removed)
     }
     this.tell(change, ino, entry)
   }
@@ -388,7 +390,7 @@ export class FileWatches implements FileType, Witness {
     this.named[hint] = entry
     return entry
   }
-  /** Goes through all names. Only for a file that was opened before anybody watched, that got another name since, or that a link led to. */
+  /** Goes through all names. Only for an open file whose own name is gone, or a file that a link led to. */
   private anyName(ino: number): number {
     const { at, w } = this.store
     if (w[at.inode + ino * N.WORDS + N.NLINK] === 0) return 0

@@ -238,7 +238,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     } else {
       ino = files.opened(view, limit, dir, at, length, flags, mode & ~w[row + P.Umask]!)
       if (ino < 0) return refused(home, files.abort(ino), access, fdBits)
-      if (files.isHalfEmptied) return openLong(home, view, limit, dir, at, length, ino, flags, fileFlags, fdBits)
+      if (files.isHalfEmptied) return openLong(home, ino, flags, fileFlags, fdBits)
       if (ino >= COMPUTED) return openComputed(home, fd, file, ino, flags, fileFlags, fdBits)
       isNew = files.created
     }
@@ -260,10 +260,10 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
       }
       const node = beside.nodes[type]
       if (node !== undefined) {
-        const own = files.newHandle(ino, flags, file + 1)
+        const own = files.newHandle(ino, flags, file + 1, files.entryFound(ino))
         const errno = node.attach(home, fd, file, ino, own, fileFlags, fdBits)
         if (errno !== 0) return files.abort(errno)
-        files.tellOpened(own, isNew, view, limit, dir, at, length)
+        files.tellOpened(own, isNew)
         files.end()
         beside.halfOpen = fd + 1
         return fd
@@ -274,25 +274,26 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     noteOpening(noted, row, fd, file, handle, r + I.OPENS)
     mark(noted + OPENING)
     fillOpening(row, fd, fdBits, file, kind, fileFlags, kind === FileKind.Device ? aux : program + 1, handle, flags, ino, r + I.OPENS)
-    files.tellOpened(handle, isNew, view, limit, dir, at, length)
+    files.tellOpened(handle, isNew)
     if (noted === 0 && !files.hears(OF_OPEN_FILES)) end()
     else files.end()
     return fd
   }
   /**
    * A long file, which is emptied in several steps. Inside the change of the first one. A handle keeps the file meanwhile, and the
-   * descriptor is for that one, whatever its name means by then. The tables can have become full in between.
+   * descriptor is for that one and has its name, whatever the path means by then. The tables can have become full in between.
    */
-  function openLong(home: number, view: DataView, limit: number, dir: number, at: number, length: number, ino: number, flags: number, fileFlags: number, fdBits: number): number {
-    if (files.keep(ino) === 0) return files.abort(-Errno.NFILE)
+  function openLong(home: number, ino: number, flags: number, fileFlags: number, fdBits: number): number {
+    const kept = files.keep(ino, files.entryFound(ino))
+    if (kept === 0) return files.abort(-Errno.NFILE)
     files.emptyRest(ino)
     const row = PROCS + home * P.WORDS
     const fd = freeFd(row)
     const file = freeFile(row)
-    const handle = fd < 0 || file < 0 ? 0 : files.newHandle(ino, flags, file + 1)
+    const handle = fd < 0 || file < 0 ? 0 : files.newHandle(ino, flags, file + 1, files.entryOfOpen(kept))
     if (handle !== 0) {
       kernel.openAs(home, fd, file, FileKind.Regular, handle, 0, fileFlags, fdBits)
-      files.tellOpened(handle, false, view, limit, dir, at, length)
+      files.tellOpened(handle, false)
     }
     files.endKeeping()
     if (fd < 0) return -Errno.MFILE
@@ -346,7 +347,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     w[h + H.FLAGS] = flags
     w[h + H.OWNER] = file + 1
     w[h + H.FLOCK] = 0
-    w[h + H.DIR_AT] = 0
+    w[h + H.DIR_AT] = kind === FileKind.Directory ? 0 : who[Who.ENTRY]!
     w[h + H.POSITION] = 0
     w[h + H.POSITION + 1] = 0
     w[h + H.INODE] = ino

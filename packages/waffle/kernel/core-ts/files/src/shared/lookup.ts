@@ -15,6 +15,8 @@ import { hashOf, Mix } from "./name-hash.ts"
 export const NAMELESS = -100_002
 /** Nobody has this name, in a directory where that is not the last word: see `ModeFlag`. Never an errno. */
 export const UNKNOWN = -100_003
+/** In `HandleField.DIR_AT`. */
+export const NAME_REMOVED = 1 << 30
 
 const SLASH = 47
 const SLASHES = 0x2f2f2f2f
@@ -59,13 +61,16 @@ enum Entry {
   /** What `Head.NAMES` and `Head.MOVED` were before the lookup. */
   NAMES = 5,
   MOVED = 6,
-  /** The length, and above it for which `follow` this is right. Only a link at the end makes a difference. */
+  /** The length, above it for which `follow` this is right, and above that `Who.ENTRY`. Only a link at the end makes a difference. */
   SHAPE = 7,
   PATH = 8,
   WORDS = 32,
 }
 const HOLDS = 256
 const HOLDS_FOR_BOTH = 3 * HOLDS
+/** Where `Who.ENTRY` begins in `Entry.SHAPE`, which has room for so many names. */
+const ENTRY_SHIFT = 10
+const MOST_NAMES = 2 ** (32 - ENTRY_SHIFT)
 const ENTRY_BITS = 10
 const LONGEST_KEPT = (Entry.WORDS - Entry.PATH) * 4
 
@@ -96,7 +101,9 @@ export enum Who {
   FLEETING = 12,
   /** The process that `/proc/self` stands for, or -1. */
   SELF = 13,
-  WORDS = 14,
+  /** The name by which the last answer was reached, as `HandleField.DIR_AT` has it. Of a directory it means nothing. */
+  ENTRY = 14,
+  WORDS = 15,
 }
 
 /** What a lookup needs beside the tables. */
@@ -150,6 +157,7 @@ export interface Lookup {
 
 /** Once in each Worker. An engine then takes the tables for what they are, constants, and puts their address into the code. */
 export function makeLookup(w: Int32Array, layout: Layout, around: Around): Lookup {
+  if (layout.dentries > MOST_NAMES) throw new RangeError(`${layout.dentries} names: ${MOST_NAMES} are possible`)
   const HEAD = layout.base
   const BUCKETS = layout.buckets
   const INODES = HEAD + layout.inode
@@ -217,6 +225,7 @@ export function makeLookup(w: Int32Array, layout: Layout, around: Around): Looku
         }
         if (from >= last && kept[word] === tail) {
           who[Who.MOVED] = moved
+          who[Who.ENTRY] = kept[slot + Entry.SHAPE]! >>> ENTRY_SHIFT
           return ino
         }
       }
@@ -236,7 +245,7 @@ export function makeLookup(w: Int32Array, layout: Layout, around: Around): Looku
     kept[slot + Entry.INO] = ino
     kept[slot + Entry.NAMES] = names
     kept[slot + Entry.MOVED] = who[Who.MOVED]!
-    kept[slot + Entry.SHAPE] = length | (who[Who.ENDS_IN_LINK] !== 0 ? HOLDS << follow : HOLDS_FOR_BOTH)
+    kept[slot + Entry.SHAPE] = length | (who[Who.ENDS_IN_LINK] !== 0 ? HOLDS << follow : HOLDS_FOR_BOTH) | (who[Who.ENTRY]! << ENTRY_SHIFT)
     let word = slot + Entry.PATH
     for (let from = path; from < last; from += 4) kept[word++] = view.getInt32(from, true)
     kept[word] = tail
@@ -273,6 +282,7 @@ export function makeLookup(w: Int32Array, layout: Layout, around: Around): Looku
     who[Who.LINKS] = 0
     who[Who.LINKED] = 0
     who[Who.FLEETING] = 0
+    who[Who.ENTRY] = 0
     return walk(view, dir, at, end, follow, 1)
   }
 
@@ -330,6 +340,7 @@ export function makeLookup(w: Int32Array, layout: Layout, around: Around): Looku
       const d = entry(ino)
       if (d < 0) return d
       if (d === 0) return (mode & ModeFlag.NAMES_COMPUTED) !== 0 ? walkComputed(view, ino, from, end, follow, depth) : missing(ino)
+      who[Who.ENTRY] = d
       const child = w[DENTRIES + d * D.WORDS + D.CHILD]!
       const childMode = w[INODES + child * I.WORDS + I.MODE]!
       if (childMode >>> 16 !== FileType.LINK) {

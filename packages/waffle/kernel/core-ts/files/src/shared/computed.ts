@@ -9,7 +9,7 @@ export interface ComputedFiles {
   /** The path of a directory. */
   pathOf(directory: number): number | string
   typeOf(file: number): number
-  /** Where a link leads: another file, or a path to walk. */
+  /** Where a link leads: another file, whose name it leaves in `Who.ENTRY`, or a path to walk. */
   follow(link: number): number | string
   linkText(link: number): number | string
   maySearch(directory: number): boolean

@@ -817,10 +817,10 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const target = source < 0 ? source : this.base(p, toFd, to)
     return this.files.waited(target < 0 ? target : this.files.rename(source, from, target, to))
   }
-  link(p: Task, fromFd: number, from: string, _follow: boolean, toFd: number, to: string): number {
+  link(p: Task, fromFd: number, from: string, follow: boolean, toFd: number, to: string): number {
     const source = this.base(p, fromFd, from)
     const target = source < 0 ? source : this.base(p, toFd, to)
-    return this.files.waited(target < 0 ? target : this.files.link(source, from, target, to))
+    return this.files.waited(target < 0 ? target : this.files.link(source, from, target, to, follow))
   }
   symlink(p: Task, target: string, dirfd: number, path: string): number {
     const dir = this.base(p, dirfd, path)

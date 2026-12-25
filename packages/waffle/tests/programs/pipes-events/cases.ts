@@ -1015,6 +1015,16 @@ const cases: readonly Case[] = sent.concat([
     ),
   },
   {
+    name: "a file with two names that was open before the watch began",
+    script: "watches opened-before",
+    out: lines(
+      "written, its first directory: nothing",
+      "  its second directory: 1 modify b;",
+      "moved and written, its first directory: nothing",
+      "  its second directory: 1 from b; 1 to c; 1 modify c;",
+    ),
+  },
+  {
     name: "a change has the name that the file had then",
     script: "watches name-at-the-time",
     out: lines(

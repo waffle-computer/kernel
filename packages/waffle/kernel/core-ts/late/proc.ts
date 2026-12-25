@@ -11,6 +11,7 @@ import type { Kernel } from "../combined/kernel/kernel.ts"
 import { Access, F, FILE_ACCESS, FileKind, isStored, MAX_FDS, NONE, P, ProcState } from "../combined/kernel/layout.ts"
 import type { ComputedFiles } from "../files/src/shared/computed.ts"
 import { COMPUTED, InodeField as I, ModeFlag, MountField as M } from "../files/src/shared/layout.ts"
+import { Who } from "../files/src/shared/lookup.ts"
 import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
 import { type DirSink, Errno, FileType, OpenFlag, ROOT_INO, type Stat, Time } from "../files/src/store.ts"
 import { nsAt } from "../files/src/time.ts"
@@ -94,7 +95,7 @@ export class Proc implements ComputedFiles {
   refresh: (slot: number) => void = () => {}
   /** What an open file is called that is no file of the store, or nothing. */
   nameOfOpen: (file: number) => string | undefined = () => undefined
-  /** The row of the open file behind `OPEN_FILE`, and the process and descriptor that have it. */
+  /** The row of the open file that `follow` or a link was about last, as behind `OPEN_FILE`, and the process and descriptor that have it. */
   readonly opened = { file: NONE, slot: NONE, fd: NONE }
   /** The text that somebody reads in pieces. A file is computed when its first byte is read. */
   private kept = { handle: 0, node: 0, text: new Uint8Array(0) }
@@ -284,14 +285,16 @@ export class Proc implements ComputedFiles {
   }
   /** The file itself, also when no name leads there any more. */
   private behind(slot: number, fd: number): number {
-    const { kernel } = this
+    const { files, kernel } = this
     const row = kernel.file(slot, fd)
     if (row < 0) return ENOENT
+    Object.assign(this.opened, { file: row, slot, fd })
     if (isStored(kernel.fileWord(row, F.Kind))) {
-      const ino = this.files.inoOf(kernel.fileWord(row, F.Target))
+      const handle = kernel.fileWord(row, F.Target)
+      const ino = files.inoOf(handle)
+      files.paths.who[Who.ENTRY] = files.entryOfOpen(handle)
       return ino > 0 && kernel.file(slot, fd) === row ? ino : ENOENT
     }
-    Object.assign(this.opened, { file: row, slot, fd })
     return OPEN_FILE
   }
   linkText(node: number): string | number {
@@ -302,25 +305,26 @@ export class Proc implements ComputedFiles {
     if (slot === NONE || !this.mayLook(slot)) return -Errno.ACCES
     if (this.present(node) !== 0) return ENOENT
     if (entry === Entry.ROOT) return "/"
-    if (entry === Entry.CWD) return this.nameOf(this.cwdOf(slot))
+    if (entry === Entry.CWD) return this.folderOf(slot)
     if (entry === Entry.EXE) return this.exeOf(slot)
     const ino = this.behind(slot, entry - Entry.FD)
     if (ino !== OPEN_FILE) {
-      const name = this.nameOf(ino)
+      const name = ino < 0 ? ino : this.files.pathOfOpen(ino, this.kernel.fileWord(this.opened.file, F.Target))
       return name === ENOENT ? NAMELESS : name
     }
     const { kernel, opened } = this
     const isTerminal = (kernel.fileWord(opened.file, F.Kind) as FileKind) === FileKind.Terminal
     return this.nameOfOpen(opened.file) ?? (isTerminal ? "/dev/tty" : `pipe:[${kernel.fileWord(opened.file, F.Target)}]`)
   }
-  private nameOf(ino: number): string | number {
-    return ino < 0 ? ino : this.files.pathNow(ino)
+  private folderOf(slot: number): string | number {
+    const ino = this.cwdOf(slot)
+    return ino < 0 ? ino : this.files.pathOf(ino)
   }
   private exeOf(slot: number): string | number {
     const { path } = this.kernel.commands.of(slot)
     // The path may have gone through links. Whoever asked has looked up its own path by now.
     const ino = this.files.find(ROOT_INO, path, true)
-    if (ino >= 0) return this.nameOf(ino)
+    if (ino >= 0) return this.files.pathNow(ino, this.files.paths.who[Who.ENTRY]!)
     return ino < LOWEST_ERRNO ? ino : `${path} (deleted)`
   }
 
