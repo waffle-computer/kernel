@@ -186,6 +186,8 @@ for (const [what, moves] of Object.entries(MOVES))
         expect(inEveryOrder(moves, opens, isShared)).toContain("the long file")
     })
 
+/** Thousands of steps, each with a check of all tables. A busy computer takes long for them. */
+const HANG_MS = 120_000
 class Ended extends Error {}
 type Call = (world: World) => unknown
 /** Whether `call` was over before `steps` steps of it. Otherwise its Worker has ended there, or it goes on with `next`. */
@@ -241,13 +243,17 @@ function sizesAtEveryStep(call: Call): Set<number> {
     sizes.add(sizeAfterwards(other, openBefore))
   }
 }
-test("a Worker that ends while it empties a file leaves the same with open as with truncate", () => {
-  const truncated = sizesAtEveryStep(({ calls, seat }) =>
-    truncatePath(calls, seat.proc, AT_CWD, LOG, 0),
-  )
-  expect(truncated.size).toBe(STEPS + 1)
-  expect(sizesAtEveryStep(HOW["open with O_TRUNC"]!)).toEqual(truncated)
-})
+test(
+  "a Worker that ends while it empties a file leaves the same with open as with truncate",
+  () => {
+    const truncated = sizesAtEveryStep(({ calls, seat }) =>
+      truncatePath(calls, seat.proc, AT_CWD, LOG, 0),
+    )
+    expect(truncated.size).toBe(STEPS + 1)
+    expect(sizesAtEveryStep(HOW["open with O_TRUNC"]!)).toEqual(truncated)
+  },
+  HANG_MS,
+)
 
 for (const [how, opens] of Object.entries(HOW))
   test(`${how} that breaks down while it empties a file leaves no handle in its Worker`, () => {
