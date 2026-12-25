@@ -190,6 +190,13 @@ const SELDOM_WAIT = new Set([
 ])
 /** Handlers run at once, and the call goes on after them. */
 export const GOES_ON: SeldomWaits = { restart: Restart.NOINTR, interrupted: () => EINTR }
+/** It asks whether a file may run, and ends as `exec` would while that file is on its way. */
+const EXEC_ACCESS = "exec_access"
+const LIKE_EXEC: SeldomWaits = { restart: Restart.DOWNLOAD, interrupted: () => -EINTR }
+const waitsOf = (name: string): SeldomWaits | undefined => {
+  if (name === EXEC_ACCESS) return LIKE_EXEC
+  return SELDOM_WAIT.has(name) ? GOES_ON : undefined
+}
 /** Stubs with fewer arguments than the guest passes. */
 const UNMETERED = new Set(["fd_get_seals", "fd_add_seals", "start_status", "release_start_status"])
 /** Both `path_open` and `path_open_mode` carry more arguments than a waiting call may have. */
@@ -570,7 +577,11 @@ export function makeImports<P>(
     return 0
   }
 
-  seat.notes.push({ putAside: () => calls.putMaskAside?.(seat.proc) ?? nothing, forget: nothing })
+  seat.notes.push({
+    putAside: () => calls.putMaskAside?.(seat.proc) ?? nothing,
+    // After a jump out of a handler the wait is over, and the program has the mask that it has set itself.
+    forget: () => void calls.putMaskAside?.(seat.proc),
+  })
   /** `poll` with another signal mask while it waits. Its errors are negative. */
   function maskedPoll(
     inPtr: number,
@@ -723,7 +734,7 @@ export function makeImports<P>(
       ...waits(
         2,
         starting(readAnyExec, (proc, request) => calls.exec(proc, request)),
-        Restart.NOINTR,
+        Restart.DOWNLOAD,
       ),
       holdsBack: isHeld,
     },
@@ -1011,7 +1022,7 @@ export function makeImports<P>(
   const metered = (name: string, call: WebAssembly.ImportValue): WebAssembly.ImportValue => {
     if (UNMETERED.has(name)) return call
     const signature = WIDE[name] ?? "i".repeat((call as (...args: never[]) => unknown).length)
-    return placement.plain(seat, call, signature, SELDOM_WAIT.has(name) ? GOES_ON : undefined)
+    return placement.plain(seat, call, signature, waitsOf(name))
   }
   /** Made only for a program that still has them. */
   let old: ReturnType<typeof releasedImports> | undefined
