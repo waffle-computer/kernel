@@ -5,6 +5,8 @@ import {
   OpenFlag,
   PAGE,
   ROOT_INO,
+  type Room,
+  RoomKind,
   StoreErrno as Errno,
   type SharedStore,
   type StoreSizes as Sizes,
@@ -212,7 +214,9 @@ test(
     const file = new SparseFile()
     const { store, disk } = filled(file)
     file.room = 0
-    expect(store.unlink(ROOT_INO, `/new${fillUp(store)}`) || store.sync()).toBe(0)
+    // The last one may have a name already, or none.
+    store.unlink(ROOT_INO, `/new${fillUp(store)}`)
+    expect(store.sync()).toBe(0)
     // Each takes a block of the log at least, and that is more than two segments of it.
     for (let i = 0; i < 3 * SEGMENT_BLOCKS; i++) {
       expect(store.chmod(ROOT_INO, "/old0", 0o600 + (i % 64)) || store.sync()).toBe(0)
@@ -291,15 +295,18 @@ test(
   "what is set aside stays when a large volume gets empty and its file shorter",
   () => {
     const file = new SparseFile()
-    const { store, disk } = filled(file)
-    for (let i = 0; i < 160; i++) expect(put(store, `/new${i}`, 50, PIECE) || store.sync()).toBe(0)
+    const first = filled(file).store
+    for (let i = 0; i < 160; i++) expect(put(first, `/new${i}`, 50, PIECE) || first.sync()).toBe(0)
     const size = file.getSize()
-    for (let i = 0; i < 160; i++) expect(store.unlink(ROOT_INO, `/new${i}`)).toBe(0)
-    for (let i = 0; i < 10; i++) {
-      expect(put(store, "/a", 1 + i, 1) || store.sync()).toBe(0)
+    for (let i = 0; i < 160; i++) expect(first.unlink(ROOT_INO, `/new${i}`)).toBe(0)
+    expect(first.sync()).toBe(0)
+    const { store, disk } = nextTab(file)
+    // Until neither the log nor the tree is at the end of the file any more.
+    for (let i = 0; i < 3 * SEGMENT_BLOCKS; i++) {
+      expect(store.chmod(ROOT_INO, "/old0", 0o600 + (i % 64)) || store.sync()).toBe(0)
       while (disk.step());
     }
-    expect(file.getSize()).toBeLessThan(size)
+    expect(file.getSize()).toBeLessThan((size * 2) / 3)
     expect(zerosWritten(file, () => setAside(disk))).toBeLessThan(SEGMENT)
   },
   HANG_MS,
@@ -364,21 +371,42 @@ test(
   HANG_MS,
 )
 
-test.each([6, 20, 40])(
-  "when the device gets full after %i steps of that, programs get all the room there is",
+test.each([20, 40])(
+  "when the device gets full after %i steps of that, programs lose no more than was written for it",
   (steps) => {
     const [plain, other] = [new SparseFile(), new SparseFile()]
     plain.room = other.room = 12 * SEGMENT_BLOCKS
     const { store, disk } = mounted(other, SIZES)
     expect(put(store, "/a", 1, 1) || store.sync()).toBe(0)
-    for (let i = 0; i < steps; i++)
-      if (disk.needsRoomAside) disk.growForAside()
-      else disk.setAside()
+    const written = zerosWritten(other, () => {
+      for (let i = 0; i < steps; i++)
+        if (disk.needsRoomAside) disk.growForAside()
+        else disk.setAside()
+    })
     expect(disk.lacksAside).toBe(true)
-    expect(fillUp(store)).toBe(fitting(plain, false))
+    const count = fillUp(store)
+    expect(count).toBeGreaterThanOrEqual(fitting(plain, false) - Math.ceil(written / PAGE / PIECE))
+    expect(check(store).concat(checkDisk(store, disk))).toEqual([])
   },
   HANG_MS,
 )
+
+/** Blocks that programs hear are free. */
+function freeIn(store: SharedStore): number {
+  const room: Room = { kind: RoomKind.MEMORY, blocks: 0, free: 0, available: 0 }
+  store.room(0, room)
+  return room.free
+}
+test("a device without room for it does not look full afterwards", () => {
+  const file = new SparseFile()
+  file.room = 12 * SEGMENT_BLOCKS
+  const { store, disk } = mounted(file, SIZES)
+  expect(put(store, "/a", 1, 1) || store.sync()).toBe(0)
+  const before = freeIn(store)
+  setAside(disk)
+  expect(put(store, "/a", 2, 1) || store.sync()).toBe(0)
+  expect(freeIn(store)).toBeGreaterThan(before - SEGMENT_BLOCKS)
+})
 
 test.each([12, 20, 40])(
   "with a quota of %i MiB, nobody hears of it, and just as much fits",

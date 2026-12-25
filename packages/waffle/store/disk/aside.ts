@@ -87,8 +87,9 @@ export class Aside {
   }
 
   /**
-   * The device has no room for all of it. Then programs get what there is, as if nothing had been set aside. Once all of it
-   * was there it stays, because the device may be full by now, and this is what it was for. True when it was given back.
+   * The device has no room for all of it. Then programs get what there is at the end of the file, as if nothing had been set
+   * aside. Once all of it was there it stays, because the device may be full by now, and this is what it was for. True when
+   * it was given back.
    */
   giveBack(): boolean {
     if (this.wasDone) return false

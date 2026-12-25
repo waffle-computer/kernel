@@ -262,7 +262,6 @@ export class SharedDisk {
       this.guarded(() => {
         // Nobody may have asked yet what an earlier owner has set aside.
         this.aside.look(Infinity)
-        this.giveBackAside()
         this.saveAll(isSync)
       })
     // The disk refused a write, although blocks that it has room for already only wait for some more flushes.

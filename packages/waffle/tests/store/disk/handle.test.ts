@@ -1177,7 +1177,7 @@ test("a file that was given up while the page had no time comes back, and nothin
   expect(file.reopened).toBe(1)
 })
 
-/** A volume whose file lost its end in a crash, and with it only zeros. The first save makes it whole. `gone` large files are deleted. */
+/** A volume whose file lost its end in a crash, and with it only zeros. `gone` large files are deleted. */
 function endLost(gone: number): MemoryFile {
   const file = new MemoryFile()
   const { store, disk } = mounted(file, { ...SIZES, pages: 1024 })
@@ -1198,34 +1198,30 @@ function endLost(gone: number): MemoryFile {
   left.flush()
   return left
 }
+const MANY_PAGES: Sizes = { ...SIZES, pages: 8192 }
 /**
- * With one page changed the file has to grow before the next save. That page fits into it as it is, but not what may come
- * later. Which of these volumes is like that depends on where the store puts its blocks.
+ * How many pages have to change right after opening until the file has to grow before they are saved. They fit into it as it is,
+ * but not what may come later. That depends on where the store puts its blocks.
  */
-function tightAfterLoss(): { memory: MemoryFile; sizes: Sizes } {
-  for (let gone = 3; gone < 14; gone++) {
-    const memory = endLost(gone)
-    if (memory.getSize() % SEGMENT === 0) continue
-    for (let pages = 1024; pages <= 3072; pages += 128) {
-      const sizes: Sizes = { ...SIZES, pages }
-      const { store, disk } = mounted(new MemoryFile(memory), sizes)
-      if (disk.isTight) continue
-      put(store, "/new", 2, 1)
-      if (disk.isTight && disk.space.isEnough(0, 1)) return { memory, sizes }
-    }
+function tightAfter(memory: MemoryFile): number {
+  const { store, disk } = mounted(new MemoryFile(memory), MANY_PAGES)
+  for (let pages = 128; pages < MANY_PAGES.pages >> 2; pages += 256) {
+    put(store, "/new", 2, pages)
+    if (disk.isTight && disk.space.isEnough(0, pages)) return pages
   }
-  throw new Error("no such volume")
+  throw new Error("this volume has too much room")
 }
 
 test("the first save after opening waits until the page has time, because it can make the file longer", async () => {
-  const { memory, sizes } = tightAfterLoss()
+  const memory = endLost(8)
+  const pages = tightAfter(memory)
   const file = new AskingFile(memory)
-  const size = file.memory.getSize()
+  let size = 0
   const program: Program = function* (system) {
     const { disk, w } = system
     while (!file.isBusy) yield
     expect(disk.isTight).toBe(true)
-    expect(disk.space.isEnough(0, 1)).toBe(true)
+    expect(disk.space.isEnough(0, pages)).toBe(true)
     for (let i = 0; i < 100; i++) yield
     expect(Atomics.load(w, Head.SYNC_DONE)).not.toBe(Atomics.load(w, Head.SYNC_WANT))
     expect({ isBusy: file.isBusy, size: file.memory.getSize() }).toEqual({ isBusy: true, size })
@@ -1234,12 +1230,14 @@ test("the first save after opening waits until the page has time, because it can
     expect(file.memory.getSize()).toBeGreaterThan(size)
   }
   const before = (store: SharedStore): void => {
+    // Opening it made it longer already.
+    size = file.memory.getSize()
     file.onAsked = () => void setTimeout(() => (file.isBusy = false), BUSY_MS)
     file.answers = 0
-    put(store, "/new", 2, 1)
+    put(store, "/new", 2, pages)
     store.askSync()
   }
-  const how = await run(file, program, undefined, { sizes, before })
+  const how = await run(file, program, undefined, { sizes: MANY_PAGES, before })
   expect(how).toBe(FINISHED)
   expect({ stuck: file.stuck, late: file.late }).toEqual({ stuck: 0, late: 0 })
 })
@@ -1254,8 +1252,9 @@ test("room for deletions is set aside a second after the last sync, and the file
     const from = performance.now()
     const works = spyOn(disk, "setAside")
     // Whoever syncs again and again never meets it.
-    for (let i = 0; performance.now() - from < 1500; i++) {
-      put(store, "/a", i)
+    for (let next = from; next < from + 1500; next += 50) {
+      while (performance.now() < next) yield
+      put(store, "/a", 2)
       yield* sync(system)
     }
     expect(works).not.toHaveBeenCalled()
