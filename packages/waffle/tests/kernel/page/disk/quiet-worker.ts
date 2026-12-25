@@ -35,7 +35,7 @@ export function startQuiet(
     },
     signal: undefined,
     whenGone: () => new Promise(() => {}),
-    stuck: { isThere: async () => true, isHeld: async () => false, free: async () => {} },
+    stuck: { isThere: async () => true, free: async () => {} },
     ...hooks,
   })
 }

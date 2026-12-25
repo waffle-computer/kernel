@@ -132,6 +132,10 @@ browser refuses one. These rules replace those below about the liveness lock, th
   So a page holds `taking:` and the workspace's name while it looks and takes. A disk Worker that has just got
   the workspace waits for that lock, for a second at most, before it opens a file. If its lock was taken by
   then, it gets in line again.
+- A page that ends its disk Worker waits for that Worker's own lock, and asks `query()` only if the browser
+  hasn't ended the Worker after a second. Chromium can stop the page just as it takes the workspace lock.
+  Then that page has the workspace until somebody looks at it or closes it, as if it were a leader that
+  Chromium has stopped.
 - A page no longer listens for 1 second before the first start, nor waits for a page from before a
   clear. Each volume made after a clear has a new file name, which an old page doesn't know, and a
   leader ends its disk Worker as soon as it notices the clear. The leader and that Worker keep a small

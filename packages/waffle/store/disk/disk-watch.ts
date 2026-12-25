@@ -12,7 +12,6 @@ import {
   isTaken,
   type Locks,
   locksBeside,
-  mayHaveLock,
   pause,
   whenReleased,
 } from "./web-locks.ts"
@@ -126,12 +125,6 @@ export const isVolumeWith = (
   life: string,
   locks: Pick<LockManager, "query"> = navigator.locks,
 ): Promise<boolean> => insist(() => haveSameHolder(locks, volumeLock(volume), lifeLock(life)))
-/** Whether the disk Worker with this `life` has the volume, or can still get it. Fails when the browser doesn't say. */
-export const mayHaveVolume = (
-  volume: string,
-  life: string,
-  locks: Pick<LockManager, "query">,
-): Promise<boolean> => mayHaveLock(locks, volumeLock(volume), lifeLock(life))
 /** Where a page waits until a disk Worker doesn't have the volume any more. */
 export class VolumeLine {
   /** What the Worker with this `life` had beside the volume. Nobody else ever has a lock with that name, so an old one misleads nobody. */
@@ -171,8 +164,6 @@ export async function freeVolume(
   life: string,
   locks: AllLocks = navigator.locks,
 ): Promise<void> {
-  // Nearly always it is gone. Then nobody has to wait for this page.
-  if (!(await haveSameHolder(locks, volumeLock(volume), lifeLock(life)))) return
   await locks.request(takingLock(volume), {}, () => takeFrom(volume, life, locks))
 }
 async function takeFrom(volume: string, life: string, locks: AllLocks): Promise<void> {

@@ -14,6 +14,7 @@ function browserWith(ends: Promise<void>, query?: () => Promise<LockManagerSnaps
   const holders = new Map([LIFE, VOLUME].map((name) => [name, WORKER]))
   const stolen: string[] = []
   let waiting = 0
+  let looks = 0
   const gone = ends.then(() => holders.clear())
   const untilFree = async (signal: AbortSignal | undefined): Promise<void> => {
     waiting++
@@ -32,37 +33,15 @@ function browserWith(ends: Promise<void>, query?: () => Promise<LockManagerSnaps
   return {
     stolen,
     waits: () => waiting,
-    locks: { request, query: query ?? held } as unknown as LockManager,
+    looks: () => looks,
+    locks: { request, query: () => (looks++, (query ?? held)()) } as unknown as LockManager,
   }
 }
 const volumeIn = (locks: LockManager) => stuckVolume({ name: "one", life: "mine" }, locks)
 
-const [MINE, OTHER] = ["mine", "other"]
-const lock = (name: string, clientId = MINE): LockInfo => ({ name, clientId })
-test.each<LockManagerSnapshot & { who: string; isHeld: boolean }>([
-  { who: "the Worker has", held: [lock(LIFE), lock(VOLUME)], isHeld: true },
-  { who: "the Worker waits for", held: [lock(LIFE)], pending: [lock(VOLUME)], isHeld: true },
-  {
-    who: "somebody else has",
-    held: [lock(LIFE), lock(VOLUME, OTHER)],
-    pending: [lock(VOLUME, "third")],
-    isHeld: false,
-  },
-  { who: "somebody else has after the Worker's end", held: [lock(VOLUME, OTHER)], isHeld: false },
-  { who: "nobody has", held: [lock(LIFE)], isHeld: false },
-])("a page finds out that $who the volume", async ({ held = [], pending = [], isHeld }) => {
-  const { locks } = browserWith(NEVER, async () => ({ held, pending }))
-  expect(await volumeIn(locks).isHeld()).toBe(isHeld)
-})
-test("a Worker may have the volume as long as the browser doesn't say otherwise", async () => {
-  const says = (query: () => Promise<never>): Promise<boolean> =>
-    volumeIn(browserWith(NEVER, query).locks).isHeld()
-  expect(await says(() => Promise.reject(new Error("no locks")))).toBe(true)
-  expect(await says(() => NEVER)).toBe(true)
-})
-test("a Worker that the browser ends in a moment is waited for, and nothing is taken from anybody", async () => {
+test("a Worker that the browser ends in a moment is waited for. Nothing is taken from anybody, and nobody asks who has which lock", async () => {
   const { promise, resolve } = Promise.withResolvers<void>()
-  const { locks, stolen, waits } = browserWith(promise)
+  const { locks, stolen, waits, looks } = browserWith(promise)
   let isFree = false
   const freeing = volumeIn(locks)
     .free()
@@ -71,7 +50,8 @@ test("a Worker that the browser ends in a moment is waited for, and nothing is t
   expect([isFree, waits()]).toEqual([false, 1])
   resolve()
   await freeing
-  expect(stolen).toEqual([])
+  // At that question Chromium ends the pages that it keeps for going back.
+  expect([stolen, looks()]).toEqual([[], 0])
 })
 test(
   "the volume is taken from a Worker that the browser lets go on, and no request for its lock stays behind",

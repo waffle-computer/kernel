@@ -205,51 +205,48 @@ test("who waits for the end of a leader hears of it also when the browser doesn'
   expect(locks.heldNames()).toEqual([lifeLock(LIFE)])
 })
 
-/** The page of a disk Worker that it has ended, as `freeVolume` finds it. `atLook`: what happens right after the browser has answered so many looks. */
+/** The page of a disk Worker that it has ended, as `freeVolume` finds it. `meanwhile`: what happens right after the browser has answered its first look. */
 function pageThatLooks(
   locks: FakeLocks,
-  atLook: number,
   meanwhile: () => Promise<void>,
 ): Pick<LockManager, "query" | "request"> {
   const page = locks.manager("page")
-  let looks = 0
+  let hasLooked = false
   const query = async (): Promise<LockManagerSnapshot> => {
     const answer = await page.query()
-    if (++looks === atLook) await meanwhile()
+    if (!hasLooked) await meanwhile()
+    hasLooked = true
     return answer
   }
   return { request: page.request, query }
 }
-test.each([1, 2])(
-  "a page that takes the volume from its ended disk Worker takes it from nobody who gets it just then. That one gets it after look %d",
-  async (atLook) => {
-    const locks = await siteWithDisk()
-    await holdVolume(VOLUME, undefined, locks.manager("disk"))
-    let hasVolume = false
-    const next = holdVolume(VOLUME, undefined, locks.manager("next"))
-    void next.then(() => (hasVolume = true))
-    await locks.whenQueued(LOCK)
-    const page = pageThatLooks(locks, atLook, async () => {
-      locks.exit("disk")
-      await settled()
-      // It believes that only while no page may take the volume away.
-      expect([locks.holder(LOCK), hasVolume]).toEqual(["next", atLook === 1])
-    })
-    await freeVolume(VOLUME, LIFE, page)
-    const giveBack = await next
-    expect([hasVolume, locks.holder(LOCK), locks.entries("page")]).toEqual([true, "next", 0])
-    expect(locks.heldNames().filter(isTurn)).toHaveLength(1)
-    await giveBack()
-    expect(locks.heldNames()).toEqual([])
-  },
-)
+test("a page that takes the volume from its ended disk Worker takes it from nobody who gets it just then", async () => {
+  const locks = await siteWithDisk()
+  await holdVolume(VOLUME, undefined, locks.manager("disk"))
+  let hasVolume = false
+  const next = holdVolume(VOLUME, undefined, locks.manager("next"))
+  void next.then(() => (hasVolume = true))
+  await locks.whenQueued(LOCK)
+  const page = pageThatLooks(locks, async () => {
+    locks.exit("disk")
+    await settled()
+    // It believes that only while no page may take the volume away.
+    expect([locks.holder(LOCK), hasVolume]).toEqual(["next", false])
+  })
+  await freeVolume(VOLUME, LIFE, page)
+  const giveBack = await next
+  expect([hasVolume, locks.holder(LOCK), locks.entries("page")]).toEqual([true, "next", 0])
+  expect(locks.heldNames().filter(isTurn)).toHaveLength(1)
+  await giveBack()
+  expect(locks.heldNames()).toEqual([])
+})
 test("a page without time keeps nobody from the volume for long, and later it takes nothing away from others", async () => {
   const locks = await siteWithDisk()
   await holdVolume(VOLUME, undefined, locks.manager("disk"))
   const next = holdVolume(VOLUME, undefined, locks.manager("next"))
   await locks.whenQueued(LOCK)
   let isOpen = false
-  const page = pageThatLooks(locks, 2, async () => {
+  const page = pageThatLooks(locks, async () => {
     locks.exit("disk")
     // It hears the answer only after the next one has begun to work.
     await next
@@ -282,7 +279,7 @@ test("a disk Worker without the other locks notices too that its volume was take
   await holdVolume(VOLUME, undefined, locks.manager("disk"))
   const next = holdVolume(VOLUME, undefined, locks.manager("next"))
   await locks.whenQueued(LOCK)
-  const page = pageThatLooks(locks, 2, async () => {
+  const page = pageThatLooks(locks, async () => {
     locks.exit("disk")
     await settled()
   })
@@ -315,7 +312,7 @@ test("a disk Worker that waits for such a page no longer still hears what that o
   const next = holdVolume(VOLUME, undefined, hearsLate(locks.manager("next")))
   await locks.whenQueued(LOCK)
   const goOn = Promise.withResolvers<void>()
-  const page = pageThatLooks(locks, 2, async () => {
+  const page = pageThatLooks(locks, async () => {
     locks.exit("disk")
     await settled()
   })
@@ -339,7 +336,7 @@ test("a disk Worker that is given up while a page may take the volume away leave
   const over = new AbortController()
   const next = holdVolume(VOLUME, over.signal, locks.manager("next"))
   next.catch(() => {})
-  const page = pageThatLooks(locks, 2, async () => {
+  const page = pageThatLooks(locks, async () => {
     locks.exit("disk")
     await settled()
     over.abort(new Error("no longer wanted"))
