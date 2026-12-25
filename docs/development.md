@@ -150,6 +150,8 @@ Some things do not happen in these suites yet:
 - `epoll`: no watched file is closed, replaced or read empty, nobody hears of a hangup, and all watches wait
   for bytes in a pipe.
 - `file-locks`: all programs of a run use the same kind of lock, and none closes a file before it ends.
+- `terminal`: one program reads at most, and it always waits for what is typed. When a Worker hears that it
+  has to stop, nothing tidies up after the call that was cut short.
 
 They all use the kernel's lock too, and its checks hold there as well. In the end the rules in
 `lab/isolation/rules.ts` look at all tables. `test:sim` goes through the short lists, and
