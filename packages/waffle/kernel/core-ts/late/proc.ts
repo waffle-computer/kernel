@@ -92,7 +92,7 @@ export class Proc implements ComputedFiles {
   refresh: (slot: number) => void = () => {}
   /** What an open file is called that is no file of the store, or nothing. */
   nameOfOpen: (file: number) => string | undefined = () => undefined
-  /** The row of the open file behind `OPEN_FILE`, and the process and descriptor that have it. */
+  /** The row of the open file that a link was about last, as behind `OPEN_FILE`, and the process and descriptor that have it. */
   readonly opened = { file: NONE, slot: NONE, fd: NONE }
   /** The text that somebody reads in pieces. A file is computed when its first byte is read. */
   private kept = { handle: 0, node: 0, text: new Uint8Array(0) }
@@ -293,11 +293,11 @@ export class Proc implements ComputedFiles {
     const { kernel } = this
     const row = kernel.file(slot, fd)
     if (row < 0) return ENOENT
+    Object.assign(this.opened, { file: row, slot, fd })
     if (isStored(kernel.fileWord(row, F.Kind))) {
       const ino = this.files.inoOf(kernel.fileWord(row, F.Target))
       return ino > 0 && kernel.file(slot, fd) === row ? ino : ENOENT
     }
-    Object.assign(this.opened, { file: row, slot, fd })
     return OPEN_FILE
   }
   linkText(node: number): string | number {
@@ -312,7 +312,7 @@ export class Proc implements ComputedFiles {
     if (entry === Entry.EXE) return this.exeOf(slot)
     const ino = this.behind(slot, entry - Entry.FD)
     if (ino !== OPEN_FILE) {
-      const name = this.nameOf(ino)
+      const name = ino < 0 ? ino : this.files.pathOfOpen(ino, this.kernel.fileWord(this.opened.file, F.Target))
       return name === ENOENT ? NAMELESS : name
     }
     const { kernel, opened } = this

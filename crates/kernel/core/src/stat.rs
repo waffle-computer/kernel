@@ -1,9 +1,9 @@
 //! `stat` without the lock, and the paths that this Worker remembers.
 use crate::calls::{Caller, Given};
-use crate::path::{Everywhere, Miss, Walk, Who, charge_links, count_links_anew, walk_all};
+use crate::path::{Everywhere, Goal, Miss, Walk, Who, charge_links, count_links_anew, walk_all};
 use crate::proc;
 use abi::Refusal;
-use abi::layout::{FileType, area, file_system, store, terminal_device};
+use abi::layout::{Errno, FileType, area, file_system, store, terminal_device};
 use core::arch::wasm32::*;
 use ground::bytes::Bytes;
 use ground::ids::{InodeId, Node};
@@ -109,9 +109,13 @@ impl Question {
     }
     /// Where the path leads, when that is remembered and still so.
     #[inline(always)]
-    pub fn known(self) -> Option<Led> {
+    pub fn known(self) -> Option<Result<Goal, Errno>> {
         let entry = self.entry();
-        self.recall(entry).filter(|&led| is_current(entry, led))
+        let led = self.recall(entry).filter(|&led| is_current(entry, led))?;
+        Some(match led {
+            Led::To(inode) => Ok(Goal::new(Node::Stored(inode), entry.name().get())),
+            Led::Nowhere(errno) => Err(errno),
+        })
     }
     /// The answer that this Worker remembers. `Torn` when it has none, or when that is no longer right.
     #[inline(always)]
@@ -122,7 +126,7 @@ impl Question {
     }
     /// Follows the path, which is laid out, also through `/proc`. `follow` is about a link at its end.
     #[inline(always)]
-    pub fn walk(self, quiet: Quiet, follow: bool) -> Result<Node, Refusal> {
+    pub fn walk(self, quiet: Quiet, follow: bool) -> Result<Goal, Refusal> {
         let Question {
             area,
             who,
@@ -218,7 +222,7 @@ fn look_locked(quiet: Quiet, question: Question) -> Result<&'static Found, Refus
         ..
     } = question;
     let out = area.out();
-    match question.walk(quiet, question.follow)? {
+    match question.walk(quiet, question.follow)?.node() {
         Node::Stored(inode) => {
             let row = inode.row();
             if is_terminal(row) || !read_row(area, out, inode, row.seq().get()) {
@@ -343,6 +347,7 @@ fn stat_by_name(
             HOLDS_EITHER
         });
         entry.led().put(led);
+        entry.name().put(walk.name);
         entry.uid().put(uid);
         entry.gid().put(gid);
         entry.seq().put(before);
