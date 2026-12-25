@@ -702,6 +702,15 @@ do echo $mode; watch $guest $mode; done`,
     fails: { new: "signals 33 to 64 are missing", linux: "all of them wait" },
   },
   {
+    name: "a signal ends a sleep of any length, and what is left is never negative",
+    script: "long-sleep",
+    out: lines(
+      "a hundred years: EINTR, what is left is right",
+      "a thousand years: EINTR, what is left is right",
+      "the most seconds that there are: EINTR, what is left is right",
+    ),
+  },
+  {
     name: "a file that is no program",
     script: "start-errors text",
     out: lines("a file that is no program: ENOEXEC"),
