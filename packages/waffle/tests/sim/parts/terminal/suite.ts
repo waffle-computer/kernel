@@ -22,7 +22,7 @@ import {
   type Typed,
   type Writer,
 } from "./plan.ts"
-import { Known, TerminalMoment, TerminalProperty } from "./properties.ts"
+import { TerminalMoment, TerminalProperty } from "./properties.ts"
 
 /** Around what fits into the ring for output, which has 32 KiB. */
 const SIZES = [1, 5, 300, 16_383, 32_766, 40_000, 70_000] as const
@@ -164,8 +164,7 @@ export const terminal: ThreadSuite<TerminalPlan> = {
     Object.values(PartProperty),
     Object.values(ThreadProperty),
   ),
-  // Whoever repairs a known fault finds that no seed comes to it any more. Then it goes, here and in the rules.
-  sometimes: Object.values<string>(TerminalMoment).concat(Object.values(Known)),
+  sometimes: Object.values(TerminalMoment),
   mutants: faults,
   changes: CHANGES,
   globals: checks,

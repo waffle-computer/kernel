@@ -6,7 +6,7 @@ import { Queue, type Run } from "../runs.ts"
 import type { Changed } from "./changed.ts"
 import { bytesIn, callsOf, NEW_LINE, NOBODYS, runsIn, shownAs } from "./letters.ts"
 import { Key, Saw, type TerminalPlan } from "./plan.ts"
-import { TerminalMoment, TerminalProperty } from "./properties.ts"
+import { MUTED, TerminalMoment, TerminalProperty } from "./properties.ts"
 
 const { ANSWERS, ECHO, SCREEN, STOPS, TURNS } = TerminalProperty
 
@@ -175,7 +175,7 @@ export class Output {
     this.put(echo.runs, true)
     this.flow = echo.flow
     this.takeBack(echo.length - length, change)
-    if (this.flow.isMuted) this.rules.sometimes(TerminalMoment.STOPPED)
+    if (this.flow.isMuted) this.rules.sometimes(MUTED)
     return undefined
   }
   /** Whether the terminal says the same of its flow. Before the key that interrupts it may go on, to have room for that. */

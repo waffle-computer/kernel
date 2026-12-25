@@ -17,7 +17,7 @@ export const partSearches = {
 } satisfies Readonly<Record<string, Search>>
 type Name = keyof typeof partSearches
 
-/** Those that take at most ten seconds. Together with the seeds they come to all rare states. */
+/** Those that take about ten seconds at the most. Together with the seeds they come to all rare states. */
 export const SHORT_LISTS: readonly Name[] = [
   "every-turn-of-a-mask-change",
   "sent-while-it-is-held-back",
@@ -27,6 +27,10 @@ export const SHORT_LISTS: readonly Name[] = [
   "a-pipe-that-grows",
   "every-end-of-one-epoll-change",
   "every-turn-of-two-file-locks",
+  "a-writer-that-sees-to-the-page",
+  "keys-after-the-output-is-stopped",
+  "keys-while-the-settings-change",
+  "every-end-of-a-shell",
 ]
 export const ONLY_IN_ORDERS = {
   "only-the-first-thread-looks-at-a-signal-for-all": "every-turn-of-a-mask-change",
@@ -42,4 +46,7 @@ export const ONLY_IN_ORDERS = {
   "nobody-looks-again-after-a-death": "every-end-of-a-lock-change",
   "row-used-again-without-a-note": "every-end-of-a-lock-change",
   "lock-counted-without-a-note": "every-end-of-a-lock-change",
+  "every-group-without-a-shell-is-hung-up": "every-end-of-a-shell",
+  "notes-of-the-page-forgotten-when-a-worker-ends": "a-writer-that-sees-to-the-page",
+  "newer-size-forgotten": "a-writer-that-sees-to-the-page",
 } satisfies Readonly<Record<string, Name>>

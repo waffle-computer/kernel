@@ -31,8 +31,6 @@ export const TerminalMoment = {
   WAITED: "terminal.waited-for-its-turn",
   /** A writer lost its turn in the middle of a call, because it was stopped or ended. */
   BROKEN: "terminal.turn-lost",
-  /** The output was stopped, and keys that came then could not be shown for want of room. */
-  STOPPED: "terminal.stopped",
   /** The key that interrupts took back what earlier keys had shown. */
   TAKEN_BACK: "terminal.echo-taken-back",
   /** Input was thrown away: by that key, and because the shell asked for it. */
@@ -46,8 +44,11 @@ export const TerminalMoment = {
   UNDONE: "terminal.undone",
 } as const
 
-/** The shell was gone, and a group with a stopped program was ended because nobody could let it go on. Only a list has to come to it. */
+// Only lists of orders have to come to these two, and to what is known to be wrong.
+/** The shell was gone, and a group with a stopped program was ended because nobody could let it go on. */
 export const HUNG_UP = "terminal.hung-up"
+/** The output was stopped, and keys that came then could not be shown for want of room. */
+export const MUTED = "terminal.muted"
 
 /** Wrong in the kernel and not repaired yet. The rules go on past it only where everything is exactly as it says here. */
 export const Known = {

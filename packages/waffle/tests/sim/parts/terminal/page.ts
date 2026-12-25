@@ -11,7 +11,9 @@ import { actorFor, type Ended, N, numberOf, sizeOf, type TerminalPlan, workersOf
 import { tell } from "./programs.ts"
 import { LEADER, modeOf, ROW, slotOf, type Tables, tablesOfPage, TERMINAL } from "./tables.ts"
 
-const { T } = KernelRows
+const { G, T } = KernelRows
+/** Nobody has to see to anything for the page. */
+const NO_NOTES = 0
 const LONGEST_LOOK_MS = 100
 /**
  * By then everybody is through who can be. It is longer than the page waits for the lock of a Worker that it ends and that has
@@ -132,10 +134,22 @@ export class Page {
       await Promise.all(this.burials)
     }
   }
+  /**
+   * What the page has asked for may still be noted for whoever has the lock, who sees to it after giving that back. If the page
+   * gets the lock first, it does so itself. Each Worker may come in between once more.
+   */
+  private async notesAreDone(): Promise<void> {
+    const { kernel } = this.tables
+    for (let i = 0; i <= workersOf(this.context.plan); i++) {
+      if (Atomics.load(kernel.words, G.Notes) === NO_NOTES) return
+      await kernel.whenTaken(() => {})
+    }
+  }
   /** What the terminal says in the end. With the lock, or somebody may be about to change it. */
   private async looksAtTheEnd(): Promise<void> {
     const { kernel } = this.tables
     const { plan, note } = this.context
+    await this.notesAreDone()
     await kernel.whenTaken(() => {
       note(N.SIZE, kernel.words[ROW + T.Rows], kernel.words[ROW + T.Columns])
       note(N.MODE, modeOf(kernel, plan))

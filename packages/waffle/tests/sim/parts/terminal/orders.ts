@@ -1,4 +1,4 @@
-/** A program at the terminal or its shell ends before each of its accesses, while others want to print or somebody types. */
+/** Somebody at the terminal ends before each of its accesses or stands still with the lock, while others print or the page types. */
 import { Signal } from "../../../kernel/core.ts"
 import type { Case, Pause } from "../../engine.ts"
 import { LockOrders } from "../../lock/lock-orders.ts"
@@ -6,7 +6,9 @@ import { searchOf } from "../../lock/scripted.ts"
 import { everyEndOf } from "../every-end.ts"
 import {
   actorFor,
+  Asks,
   FIRST_PROGRAM,
+  Key,
   Mode,
   PAGE,
   senderOf,
@@ -14,7 +16,7 @@ import {
   type TerminalPlan,
   type Writer,
 } from "./plan.ts"
-import { HUNG_UP, Known, TerminalMoment } from "./properties.ts"
+import { HUNG_UP, Known, MUTED, TerminalMoment } from "./properties.ts"
 import { terminal } from "./suite.ts"
 
 const WRITER = FIRST_PROGRAM
@@ -37,8 +39,10 @@ const ONE: TerminalPlan = {
 }
 const TWO: TerminalPlan = { ...ONE, writers: [writer(LONG), writer(1)], groups: [0, 0] }
 
+/** The page only asks for a size. After a key it would look again as soon as it has shown something. */
+const SIZED: TerminalPlan = { ...ONE, sizes: [0] }
 /** The page types and asks for a size at once, or also for another one later. */
-const ASKED: TerminalPlan = { ...ONE, types: [{ afterMs: 0, letters: 1 }], sizes: [0] }
+const ASKED: TerminalPlan = { ...SIZED, types: [{ afterMs: 0, letters: 1 }] }
 const ASKED_TWICE: TerminalPlan = { ...ASKED, sizes: [0, 3] }
 /** Somebody waits for what the page types. */
 const READ: TerminalPlan = { ...ASKED, reads: true, groups: [0, 0] }
@@ -50,7 +54,7 @@ const [FIRST_MS, BOTH_MS] = [2, 5] as const
  */
 class Served extends LockOrders<TerminalPlan> {
   *all(): Generator<Case<TerminalPlan>> {
-    for (const plan of [ASKED, READ])
+    for (const plan of [SIZED, ASKED, READ])
       for (const [held, own] of this.serves(plan))
         yield this.caseWith([], { plan, pauses: [held], deaths: [[WRITER, own]] })
     for (const [held, own] of this.serves(ASKED))
@@ -66,6 +70,29 @@ class Served extends LockOrders<TerminalPlan> {
     return this.accessesOf(WRITER, gives.step)
       .filter(({ step }) => step <= last.step + 1)
       .map(({ own }) => [held, own])
+  }
+}
+const STOP = { afterMs: 0, letters: 0, key: Key.STOP }
+const START = { afterMs: 20, letters: 0, key: Key.START }
+/** A key stops the output, and others come before it goes on. */
+const MUTES: TerminalPlan = {
+  ...ONE,
+  writers: [writer(2 * LONG)],
+  types: [STOP, { afterMs: 0, letters: 3 }, START],
+}
+/** The shell throws the input away with its new settings, and the page types the key that interrupts a little later. */
+const DROPS: TerminalPlan = {
+  ...ONE,
+  writers: [writer(LONG)],
+  asks: [{ afterMs: 0, what: Asks.FRESH, value: Mode.SILENT }],
+  types: [{ afterMs: 1, letters: 0, key: Key.INTERRUPT }],
+}
+/** Somebody stands still each time it has just got the lock. The page types meanwhile, and the terminal looks at all keys at once. */
+class HeldUp extends LockOrders<TerminalPlan> {
+  *all(who: number): Generator<Case<TerminalPlan>> {
+    this.look([])
+    for (const { own } of this.allTakes(who))
+      yield this.caseWith([], { pauses: [[who, own + 1, BOTH_MS]] })
   }
 }
 /** A program is stopped, and one in another group has not begun when the shell ends. */
@@ -87,6 +114,12 @@ export const terminalSearches = {
   }),
   "a-writer-that-sees-to-the-page": searchOf(terminal, [TerminalMoment.UNDONE], (runner) =>
     new Served(runner, terminal, ASKED, PAGE).all(),
+  ),
+  "keys-after-the-output-is-stopped": searchOf(terminal, [MUTED], (runner) =>
+    new HeldUp(runner, terminal, MUTES, PAGE).all(WRITER),
+  ),
+  "keys-while-the-settings-change": searchOf(terminal, [Known.UNSEEN_KEYS], (runner) =>
+    new HeldUp(runner, terminal, DROPS, PAGE).all(actorFor(shellOf(DROPS))),
   ),
   "every-end-of-a-shell": everyEndOf(terminal, {
     plans: [STOPPED],

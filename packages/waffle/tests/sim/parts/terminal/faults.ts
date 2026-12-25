@@ -174,7 +174,7 @@ const ofPrograms = [
 const ofTheRow = [
   fault(
     "notes-of-the-page-forgotten-when-a-worker-ends",
-    GOES_ON,
+    SETTINGS,
     TTY,
     "    kernel.onRecovered = () => this.noteAll()\n",
     "",
