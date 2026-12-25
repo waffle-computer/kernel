@@ -1,5 +1,5 @@
 /** Everything behind `filesystem.root()`. The page loads it with the first folder that it opens. */
-import { FileType, NONE, type StoreStat } from "../../../core.ts"
+import { FileType, LocksInRust, NONE, type StoreStat } from "../../../core.ts"
 import { must } from "../../own/files/steps.ts"
 import { contentPending, isPending } from "../../own/late/elsewhere.ts"
 import { Folder } from "../../own/rooted/folder.ts"
@@ -24,11 +24,11 @@ export interface Rooted {
 const NEVER = new AbortController().signal
 
 export function startRooted(
-  { bring, files, image, kernel, notices, tellWatchers }: Started,
+  { bring, core, files, image, kernel, notices, tellWatchers }: Started,
   supplies: Supplies,
 ): Rooted {
   const session = new Session(files)
-  const locks = new FileLocks(kernel, files, notices)
+  const locks = new FileLocks(kernel, files, notices, core && new LocksInRust(core))
   const imageBytes = (source: Int32Array): Uint8Array => {
     const index = image.find(source)
     if (index === NONE) throw contentPending(files.isDurable)

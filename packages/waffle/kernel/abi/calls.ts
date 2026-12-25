@@ -125,6 +125,8 @@ export interface Calls<P> {
   gone(p: P): boolean
   /** A handled signal can be delivered now. */
   deliverable(p: P): boolean
+  /** It is stopped, and goes on when it is told to. */
+  isStopped?(p: P): boolean
   /** The loop checkpoint. `BLOCK` asks the program to give way. */
   tick(p: P): number
   /** The calls it made have used up its turn, and it gives way after this one. */
