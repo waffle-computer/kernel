@@ -105,11 +105,15 @@ function change(
   }
   kernel.commit()
 }
-/** One in which nothing else happens. With the core in Rust a Worker makes it there, and before that one that is refused. */
+/** One in which nothing else happens. With the core in Rust a Worker makes it there. */
 function changeAlone({ kernel, pair }: Tables, context: Context<LivesPlan>): void {
-  if (!pair) return change(kernel, context)
-  pair.refuse()
-  pair.change()
+  if (pair) return pair.change()
+  change(kernel, context)
+}
+/** The one that breaks down. In Rust every other one is one that is refused. */
+function changeUntilCut(tables: Tables, cut: Cut, context: Context<LivesPlan>): void {
+  if (tables.pair && cut.change % 2 === 1) return tables.pair.refuse()
+  changeAlone(tables, context)
 }
 class Halfway extends Error {}
 /** Two open files without a name, as a program has them that nobody else shall find. Each has a page, which is free again after it. */
@@ -130,10 +134,13 @@ function openNameless(files: Files, me: number): readonly number[] {
   }
   return handles
 }
-/** Each of its changes, which may close files that nobody names. */
+/** Each of its changes, which may close files that nobody names. In Rust one that is refused comes before each of the others. */
 function nextChange(tables: Tables, context: Context<LivesPlan>, frees = false): void {
-  const { kernel, files } = tables
-  if (!frees || !files) return changeAlone(tables, context)
+  const { kernel, files, pair } = tables
+  if (!frees || !files) {
+    pair?.refuse()
+    return changeAlone(tables, context)
+  }
   const handles = openNameless(files, context.me)
   change(kernel, context, () => {
     for (const handle of handles) files.release(handle)
@@ -172,7 +179,7 @@ function cutChange(tables: Tables, cut: Cut, context: Context<LivesPlan>): void 
   const { plan, cutOff, wasCutOff, wasEnded } = context
   cutOff(cut.steps)
   try {
-    changeAlone(tables, context)
+    changeUntilCut(tables, cut, context)
   } catch (error) {
     if (!wasCutOff(error) || wasEnded(error)) throw error
     kernel.chaos = undefined
@@ -181,7 +188,8 @@ function cutChange(tables: Tables, cut: Cut, context: Context<LivesPlan>): void 
     // It may have heard there that it has to stop, before it was cut off again. That would hit the change instead.
     cutOff(Infinity)
     if (plan.asks) kernel.heed()
-    // This change finds the lock still taken by this very Worker, and repairs what it has left.
+    // This change finds the lock still taken by this very Worker, and repairs what it has left. One that is refused would do that
+    // by itself, with whatever the core does here.
     changeAlone(tables, context)
   } finally {
     cutOff(Infinity)
