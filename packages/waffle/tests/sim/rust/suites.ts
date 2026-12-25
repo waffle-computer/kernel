@@ -27,10 +27,13 @@ export const lockTurnsInRust = inRust(lockTurns, RustFaults.TURNS)
 /** They need Rust's compiler, so they only run when somebody asks for them by name. */
 export const rustSuites: readonly AnySuite[] = [lockTurnsInRust, lockLivesInRust]
 
-const all: Readonly<Record<string, Search>> = {
+const named = <Name extends string>(searches: Readonly<Record<Name, Search>>) =>
+  Object.fromEntries(
+    Object.entries(searches).map(([name, search]) => [name + SUFFIX, search]),
+  ) as Readonly<Record<`${Name}${typeof SUFFIX}`, Search>>
+
+export const lockSearchesInRust = named({
   ...turnSearchesOf(lockTurnsInRust),
   ...livesSearchesOf(lockLivesInRust),
-}
-export const rustSearches: Readonly<Record<string, Search>> = Object.fromEntries(
-  Object.entries(all).map(([name, search]) => [name + SUFFIX, search]),
-)
+})
+export const rustSearches: Readonly<Record<string, Search>> = lockSearchesInRust
