@@ -103,6 +103,10 @@ static void others(void) {
   printf("that and an unknown limit: %s\n", answer(limits(child, NO_RESOURCE, &found)));
   printf("an unknown limit: %s\n", answer(limits(0, NO_RESOURCE, &found)));
 }
+static void parent(void) {
+  struct rlimit found;
+  printf("a parent: %s\n", answer(limits(getppid(), CORE, &found)));
+}
 
 #ifdef __wasi__
 enum { ATIME = 1, ATIME_NOW = 2, MTIME = 4, MTIME_NOW = 8, UNKNOWN = 16, ROOT = 3, SECOND = 1000000000 };
@@ -126,7 +130,6 @@ static void times(void) {
 static void differs(void) {
   nap("an unknown flag", MONOTONIC, OTHER_FLAG, 0, 0);
   struct rlimit found;
-  printf("the limits of a parent: %s\n", answer(limits(getppid(), CORE, &found)));
   printf("the limits of the first process: %s\n", answer(limits(1, CORE, &found)));
 }
 #else
@@ -139,7 +142,7 @@ int main(int count, char **args) {
   static const struct {
     const char *name;
     void (*run)(void);
-  } scenes[] = {{"pieces", pieces}, {"naps", naps}, {"others", others}, {"times", times}, {"differs", differs}};
+  } scenes[] = {{"pieces", pieces}, {"naps", naps}, {"others", others}, {"parent", parent}, {"times", times}, {"differs", differs}};
   for (size_t at = 0; count > 1 && at < sizeof scenes / sizeof *scenes; at++)
     if (strcmp(args[1], scenes[at].name) == 0) scenes[at].run();
   return 0;

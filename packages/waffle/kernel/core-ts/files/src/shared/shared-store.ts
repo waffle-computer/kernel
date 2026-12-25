@@ -229,6 +229,7 @@ export class SharedStore implements Store {
   protected repair(): number {
     this.repairs++
     const undone = settle(this.all, this.at)
+    this.fresh()
     this.mayReap = true
     // The change may have been over, and only the disk not told yet.
     if (this.durable) this.tellDisk()
@@ -243,7 +244,8 @@ export class SharedStore implements Store {
     this.isShortOfPages = false
     this.fresh()
   }
-  private fresh(): void {
+  /** What is noted here about a change goes, because that is over or taken back. */
+  protected fresh(): void {
     this.oddCount = 0
     this.released = 0
     this.spared = 0
@@ -846,6 +848,24 @@ export class SharedStore implements Store {
     this.set(Head.PAGES_LEFT, w[Head.PAGES_LEFT]! + 1)
   }
 
+  /** Pages that a Worker which is gone had taken for a long write. True while there are more. */
+  freeHeld(worker: number): boolean {
+    const first = Head.HELD + worker
+    this.begin()
+    for (let freed = 0; freed < STEP_PAGES && this.w[first] !== 0; freed++) {
+      const page = this.w[first]!
+      const r = this.at.pageTable + page * P.WORDS
+      this.set(first, this.w[r + P.AGAIN]!)
+      this.set(r + P.STATE, this.w[r + P.STATE]! & ~PageState.HELD)
+      // A write that was taken back may have left the name of its file, which never counted this page.
+      this.set(r + P.INODE, 0)
+      this.freePage(page)
+    }
+    const hasMore = this.w[first] !== 0
+    this.end()
+    return hasMore
+  }
+
   // ---- A file's page map ----
 
   /** Word that holds the page number of page `index`, 0 when its map page is missing, or `COLD_MAP`. `make` adds missing ones. */
@@ -1284,6 +1304,11 @@ export class SharedStore implements Store {
   }
   async reapLater(): Promise<void> {
     while (this.mayReap) await this.lock.whenTaken(() => this.reapLocked())
+  }
+  /** The same once a Worker is lost. It may have removed the last name or handle of a file and not got to the file itself. */
+  async reapLeft(): Promise<void> {
+    if (load(this.w, Head.DYING) !== 0) this.mayReap = true
+    await this.reapLater()
   }
   /** One step of it by a caller that has the lock already, and gives it back. */
   private reapLocked(): void {
@@ -2295,7 +2320,8 @@ export class SharedStore implements Store {
    * catches the throw calls it. No program can: it ends by such a call, and then `Kernel.abandon` does this.
    */
   rollback(): number {
-    if (!this.lock.held()) return 0
+    // A Worker that was told to stop hears of it in `take` and changes nothing.
+    if (!this.lock.held() || !this.lock.take()) return 0
     const undone = this.repair()
     this.leave()
     return undone

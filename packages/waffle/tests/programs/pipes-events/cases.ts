@@ -511,13 +511,18 @@ const cases: readonly Case[] = sent.concat([
       "the time of the thread is there: 1, and none of the first one: 1",
       "the process has both: 1",
     ),
-    fails: { new: "the program goes on with the time of the first thread" },
+    fails: { typescript: "the program goes on with the time of the first thread" },
   },
   // Waits
   {
-    name: "a wait without time lets a signal in",
+    name: "of the waits without time, only ppoll lets a signal in",
     script: "wait-masks no-time",
-    out: lines("ppoll: EINTR, handled 1, blocked 1"),
+    out: lines(
+      "ppoll: EINTR, handled 1, it waits 0, blocked 1",
+      "  a moment later: 0, handled 1",
+      "epoll_pwait: 0, handled 0, it waits 1, blocked 1",
+      "  a moment later: EINTR, handled 1",
+    ),
   },
   {
     name: "a jump out of a handler keeps the mask of the wait",
@@ -763,13 +768,12 @@ const cases: readonly Case[] = sent.concat([
     name: "what epoll refuses besides",
     script: "event-files more-refusals",
     out: lines("written: EINVAL", "EPOLLEXCLUSIVE and EPOLLONESHOT: EINVAL"),
-    fails: { new: "a write to an epoll is EBADF, and it takes EPOLLEXCLUSIVE with EPOLLONESHOT" },
   },
   {
     name: "the name of an epoll in /proc",
     script: "event-files its-name",
     out: lines("anon_inode:[eventpoll]"),
-    fails: { new: "in /proc an epoll has the name of a pipe" },
+    fails: { typescript: "in /proc an epoll has the name of a pipe" },
   },
   {
     name: "what can't be written is neither read nor told",
@@ -819,6 +823,59 @@ const cases: readonly Case[] = sent.concat([
       "epoll is ready: 1, and still tells it: 1",
     ),
     fails: { new: "sockets can't carry descriptors yet" },
+  },
+  {
+    name: "lseek leaves a descriptor of events at its start",
+    script: "event-files at-the-start",
+    out: lines(
+      "eventfd: taken 0",
+      "timerfd: taken 0",
+      "signalfd: taken 0",
+      "epoll: taken 0",
+      "inotify: taken 0",
+    ),
+    fails: { new: "lseek of a descriptor of events is refused" },
+  },
+  // Descriptors that stand for a process
+  {
+    name: "a descriptor of a process says that it has ended, and then that it is gone",
+    script: "process-files life",
+    out: lines(
+      "it runs: nothing",
+      "read EINVAL, write EINVAL",
+      "it ends: in",
+      "exited with 3",
+      "then: in and hup",
+      "again: ESRCH",
+      "this one: nothing",
+    ),
+  },
+  {
+    name: "pidfd_open refuses what is no process, and flags that it doesn't know",
+    script: "process-files refused",
+    out: lines("process 0: EINVAL", "process -1: EINVAL", "another flag: EINVAL"),
+  },
+  {
+    name: "one epoll waits for the ends of several children",
+    script: "process-files many",
+    out: lines(
+      "1: child 4 exited with 5",
+      "1: child 3 exited with 4",
+      "1: child 2 exited with 3",
+      "1: child 1 exited with 2",
+      "1: child 0 exited with 1",
+      "nothing is left: 0",
+    ),
+  },
+  {
+    name: "a process waits for the end of one that isn't its child",
+    script: "process-files sister",
+    out: lines("the sister: exited with 7"),
+  },
+  {
+    name: "a descriptor of a process ends with an exec",
+    script: "process-files after-exec",
+    out: lines("it is EBADF"),
   },
   // Timers
   {
@@ -1095,6 +1152,70 @@ const cases: readonly Case[] = sent.concat([
       "no such watch: EINVAL",
       "the watch: 1 create file;",
     ),
+  },
+  {
+    name: "a watch may name no change at all, but no bit that nobody knows",
+    script: "watches masks",
+    out: lines(
+      "only once: it works",
+      "only of directories: it works",
+      "only that nothing is mounted any more: it works",
+      "only a directory: it works",
+      "a bit that nobody knows: EINVAL",
+      "the same with a change: EINVAL",
+      "nothing, with no descriptor: EINVAL",
+      "add and create, with no descriptor: EBADF",
+      "changes that nobody asked for: nothing",
+      "the directory goes: 1 end;",
+    ),
+    fails: {
+      typescript: "a mask without a change is refused, and a bit that nobody knows is taken",
+    },
+  },
+  {
+    name: "a read of a watcher for no bytes",
+    script: "watches for-nothing",
+    out: lines(
+      "nothing is there: EAGAIN",
+      "something is there: EINVAL",
+      "two empty pieces: it works",
+      "it is still there: 1 create file;",
+    ),
+    fails: { typescript: "a read for no bytes always works" },
+  },
+  {
+    name: "a file that is removed and still written goes on telling its directory",
+    script: "watches still-written",
+    out: lines(
+      "one goes and another one is replaced: 1 delete a; 1 to b;",
+      "  only of files that are there: 1 delete a; 1 to b;",
+      "  the file: 1 attributes;",
+      "written: 1 modify a; 1 modify b; 1 modify a;",
+      "  only of files that are there: nothing",
+      "  the file: nothing",
+    ),
+    fails: {
+      typescript: "nobody hears of a file without a name but those who watch the file itself",
+    },
+  },
+  {
+    name: "a file that is removed and still open tells its directory of all that becomes of it",
+    script: "watches still-open",
+    out: lines(
+      "one goes and another one is replaced: 1 delete a; 1 to b;",
+      "  only of files that are there: 1 delete a; 1 to b;",
+      "  the file: 1 attributes;",
+      "changed: 1 attributes a;",
+      "  only of files that are there: 1 attributes a;",
+      "  the file: 1 attributes;",
+      "cut: 1 modify b;",
+      "  only of files that are there: 1 modify b;",
+      "  the file: nothing",
+      "closed: 1 close a; 1 close b;",
+      "  only of files that are there: nothing",
+      "  the file: 1 gone; 1 end;",
+    ),
+    fails: { new: "nobody hears of a file without a name but those who watch the file itself" },
   },
   {
     name: "a change is told to each watch that it is about, and to no other",

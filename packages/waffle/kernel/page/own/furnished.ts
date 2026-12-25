@@ -1,7 +1,8 @@
 /** The page's side of a system that has started. A page loads it, with all that it needs, only when a runtime starts. */
+import { WatchesInRust } from "../../core.ts"
 import type { Life, Machine, Started } from "../api/page.ts"
 import { PageWatches } from "../page-watch.ts"
-import { unlessAborted } from "./aborts.ts"
+import { unlessAborted } from "../../late/aborts.ts"
 import { layOut } from "./mounts/layout.ts"
 import { Mounts } from "./mounts/mounts.ts"
 import { StartSteps } from "./mounts/start-steps.ts"
@@ -15,7 +16,7 @@ export async function furnished(
   life: Life,
   onError: (error: unknown) => void,
 ): Promise<Started> {
-  const { kernel, files, image, watches } = machine
+  const { core, kernel, files, image, watches } = machine
   const { plan, signal } = life
   const store = new PageStore(files)
   const steps = new StartSteps(files, signal)
@@ -28,13 +29,14 @@ export async function furnished(
   await unlessAborted(layOut({ steps, mounts }, plan.mounts, onMissing), signal)
   const notices = new Notices(kernel.words)
   try {
-    const opening = PageProcess.open(kernel, files, image, notices, life)
+    const opening = PageProcess.open(kernel, files, image, notices, life, core)
     const process = await unlessAborted(opening, signal)
     const { rootMode } = plan.mounts
     // The page's process has the root open by now, so it may be one that nobody can list.
     if (rootMode !== undefined) await unlessAborted(store.tree.chmod("/", rootMode), signal)
     let opened: PageWatches | undefined
-    const openWatches = (): PageWatches => (opened ??= new PageWatches(kernel, files, watches()!))
+    const openWatches = (): PageWatches =>
+      (opened ??= new PageWatches(kernel, files, watches()!, core && new WatchesInRust(core)))
     const tellWatchers = async (): Promise<void> => opened?.flush()
     return { ...machine, mounts, notices, process, store, openWatches, tellWatchers }
   } catch (error) {

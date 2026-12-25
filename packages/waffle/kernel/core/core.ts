@@ -1,42 +1,57 @@
-/** The Rust module in one Worker, and the small module beside each program that calls it. */
-import { sharedNow } from "../../store/clock.ts"
+/** The Rust module in one Worker or in the page, and the small module beside each program that calls it. */
+import { ofWall, sharedNow, toShared } from "../../store/clock.ts"
 import { type Broken, JS_TAG } from "../abi/gate.ts"
+import { WasmWaitImport } from "../../memory/wasm-format.ts"
+import { G } from "../core-ts/combined/kernel/layout.ts"
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
+import { Questions } from "../core-ts/late/questions.ts"
 import { ring } from "../lane/layout.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { AREA } from "./area.ts"
-import { Answer, Caller } from "./shared-numbers.ts"
-import { addressesOf, areaOf } from "./tables.ts"
+import { HostCalls } from "./host-calls.ts"
+import { Answer } from "./shared-numbers.ts"
+import { addressesOf, areaOf, HeldPages } from "./tables.ts"
 import type { Waits } from "./waits.ts"
 
 /** The file that a page loads, which `scripts/build-kernel.ts` makes. */
 export const CORE_FILE = "kernel.wasm"
-/** Custom sections of that file with the small modules beside programs, because each file that a page asks for delays its start. */
-export const BridgeSection = { OWN: "bridge", SHARED: "bridge-shared" } as const
-export type BridgeSection = (typeof BridgeSection)[keyof typeof BridgeSection]
+/** The small module for programs behind lanes, which a page loads only when it has lanes. */
+export const LANES_FILE = "kernel-lanes.wasm"
+/** The custom section of `CORE_FILE` with the small module beside programs, because each file that a page asks for delays its start. */
+export const BRIDGE_SECTION = "bridge"
 
 /** Compiled once by the page and sent to every Worker, with the memory that has the tables. */
 export interface CoreModules {
   readonly kernel: WebAssembly.Module
   readonly bridge: WebAssembly.Module
-  /** The same for a program whose threads share its memory: a module has to say which kind it wants. */
+  /** The same code for a program whose threads share its memory: a module has to say which kind it wants. */
   readonly sharedBridge: WebAssembly.Module
+  /** The same code for programs behind lanes, in a system that has lanes. */
+  readonly lanes?: WebAssembly.Module | undefined
   readonly tables: WebAssembly.Memory
 }
 /** What the module beside a program has for a call that broke down, and the import that says what an exception is. */
 export const CUT_OFF = "cut_off"
 export const THROWN = ["turns", "thrown"] as const
+type Wake = (address: number, count: number, offset: number) => number
 interface BridgeExports {
   readonly current: WebAssembly.Global<"i32">
+  readonly wake: Wake
 }
 export type Imports = Record<string, Record<string, WebAssembly.ImportValue>>
 
 /** The part beside one instance of a program. */
 export class Beside {
+  /** Wakes threads of the program that wait for a word of its memory. A Wasm function, for the program's own table. */
+  readonly wake: Wake
+  private readonly current: WebAssembly.Global<"i32">
   constructor(
-    private readonly current: WebAssembly.Global<"i32">,
+    exports: BridgeExports,
     private readonly core: RustCore,
-  ) {}
+  ) {
+    this.current = exports.current
+    this.wake = exports.wake
+  }
   /** From now on this process calls. Nothing that a program can reach sets it. */
   enter(slot: number): void {
     this.current.value = this.core.caller(slot)
@@ -48,15 +63,17 @@ interface Offered {
   readonly module: string
   readonly name: string
 }
-function offeredBy(bridge: WebAssembly.Module): readonly Offered[] {
+export function offeredBy(bridge: WebAssembly.Module): readonly Offered[] {
   const functions = WebAssembly.Module.exports(bridge).filter(
-    ({ kind, name }) => kind === "function" && name !== CUT_OFF,
+    ({ kind, name }) => kind === "function" && name.includes("."),
   )
   return functions.map(({ name: whole }) => {
     const dot = whole.indexOf(".")
     return { whole, module: whole.slice(0, dot), name: whole.slice(dot + 1) }
   })
 }
+/** Waits for a word of the memory. Where no thread shares it they end the program, and the imports that were there before do that. */
+const WAITS: ReadonlySet<string> = new Set(Object.values(WasmWaitImport))
 const missing = (): never => {
   throw new Error("the program does not import this")
 }
@@ -71,43 +88,71 @@ export interface Around {
   readonly bell?: { readonly words: Int32Array } | undefined
   /** The page has left something for whoever has the lock next. */
   readonly mutex: { readonly onDropped?: (() => void) | undefined; readonly holder?: number }
+  /** The wake word of a thread that has to wait, as it was before anybody could wake it. */
+  parkedAt: number
   /**
    * Waits until the lock is free, undoes what an earlier call of this Worker left half done, and throws in a Worker that was told
    * to stop. Whoever calls it takes the lock by itself then.
    */
   awaitLock(): void
+  /** The file store, which notes things about a change that it is making. */
+  readonly handles?: { forgetChange(): void } | undefined
 }
-interface KernelExports {
-  abandon(caller: number): void
-  fork(caller: number, now: number): number
-  end(caller: number, status: number): number
+/** What the module offers that takes no lock, so it always has an answer. */
+interface AtOnce {
   version(): number
+  file_over(caller: number): void
 }
+/** V8 and JavaScriptCore throw a `RangeError`, and Firefox an error of its own. */
+const isOutOfStack = (error: unknown): boolean =>
+  /call stack|too much recursion/.test(String(error))
+/** Nobody has asked the lock's next holder for anything. */
+const NO_NOTES = 0
+const ALL_TERMINALS = -1
 
-export class RustCore {
+export class RustCore extends HostCalls {
   /** What the module offers. Programs reach only what the part beside them passes on. */
   readonly kernel: WebAssembly.Exports
   readonly worker: number
   private readonly offered: readonly Offered[]
   /** Where this Worker's calls put bytes on their way between a program and the tables. */
-  private readonly stage: Uint8Array
+  readonly stage: Uint8Array
+  protected readonly words: Int32Array
+  /** Where the bytes of a long write go. */
+  readonly held: HeldPages
+  /** Whether this Worker looks after terminals, and whether there was one more note since it began to. */
+  private isServing = false
+  private isNoted = false
+  /** How many more calls the programs of this Worker may make before one looks at the clock. */
+  private budget: WebAssembly.Global | undefined
   /** `sim` is what the build for tests imports too. */
   constructor(
-    private readonly modules: CoreModules,
+    readonly modules: CoreModules,
     public around: Around,
     sim: Imports = {},
   ) {
+    super()
     const { at, worker } = around
     this.worker = worker
+    this.words = new Int32Array(modules.tables.buffer)
+    this.questions = new Questions(this.words.subarray(at.base))
     this.offered = offeredBy(modules.bridge)
     // An earlier Worker with this number may have been ended while it wrote down a path.
     const area = areaOf(modules.tables, at, worker).fill(0)
     this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
+    this.held = new HeldPages(area, at)
     const host = {
       now: () => this.now(),
+      moment: () => this.moment(),
+      of_wall: (ms: number) => toShared(ofWall(ms)),
       woken: (slot: number) => this.woken(slot),
       ring: () => this.ring(),
       notes: () => this.notes(),
+      measure: (slot: number) => this.measure(slot),
+      ask: (slot: number, ino: number, what: number, hash: number, text: number, length: number) =>
+        this.request(slot, ino, what, hash, this.textAt(text, length)),
+      asked_over: (slot: number) => this.questions.withdraw(slot),
+      spend: (calls: number) => this.spend(calls),
     }
     this.kernel = new WebAssembly.Instance(modules.kernel, {
       kernel: { memory: modules.tables },
@@ -116,11 +161,15 @@ export class RustCore {
       ...sim,
     }).exports
     // One from another build, such as an old one in a cache, would write into the wrong words.
-    if (this.calls.version() !== TABLES_VERSION)
+    if (this.atOnce.version() !== TABLES_VERSION)
       throw new Error("the kernel's module was built for other tables")
   }
   protected now(): number {
     return Date.now()
+  }
+  /** On the clock of the times in the tables, which nobody sets. Those of files are on the other one. */
+  protected moment(): number {
+    return sharedNow()
   }
   protected woken(slot: number): void {
     this.around.onWake?.(slot)
@@ -129,54 +178,72 @@ export class RustCore {
     const { bell } = this.around
     if (bell) ring(bell.words)
   }
-  protected notes(): void {
-    this.around.mutex.onDropped?.()
-  }
-  private get calls(): KernelExports {
-    return this.kernel as unknown as KernelExports
-  }
-  caller(slot: number): number {
-    return slot | (this.worker << Caller.SLOT_BITS)
+  /** The page has done something without the lock, and somebody may have to go on from there. */
+  lookAfter(): void {
+    if (Atomics.load(this.words, G.Notes) !== NO_NOTES) this.notes()
   }
   /**
-   * Comes after each call that was cut off, as by a full stack: takes back what it left half done, and gives the lock back, for which
-   * others may wait. It may run out of stack too. Then the lock stays with this Worker, whose next call repairs it.
+   * The page or a call has left a note about a terminal, and nobody has the lock. When somebody has taken it by now, they do this
+   * after giving it back.
    */
-  abandon(): void {
-    // Whose call it was makes no difference.
-    this.calls.abandon(this.caller(0))
-  }
-  private whole(call: () => number): number {
+  protected notes(): void {
+    this.isNoted = true
+    if (this.isServing) return
+    this.isServing = true
     try {
-      return call()
+      while (this.isNoted) {
+        this.isNoted = false
+        const answer = this.lookAfterTerminals()
+        // As after a change in TypeScript. That doesn't wait for the lock either, because the call before this one is over.
+        if (answer === Answer.NOT_HERE) return this.around.mutex.onDropped?.()
+        if (answer !== Answer.DONE) return
+      }
     } catch (error) {
-      this.abandon()
-      throw error
+      // It was cut off somewhere, so whoever has the lock next looks after all of them.
+      Atomics.or(this.words, G.Notes, ALL_TERMINALS)
+      // The call before this one is over, and must not fail because its program's stack has no room for more.
+      if (!isOutOfStack(error)) throw error
+    } finally {
+      this.isServing = false
     }
   }
-  /** Makes a call again until it has got the lock. `undefined` when TypeScript has to do it, with nothing changed. */
-  private onceFree(call: () => number): number | undefined {
-    for (;;) {
-      const answer = this.whole(call)
-      if (answer === Answer.NOT_HERE) return undefined
-      if (answer !== Answer.BUSY) return answer
-      this.around.awaitLock()
-    }
+  /** Notes in the tables how long a thread of this Worker has run until now, and how large its memory is. The host knows that. */
+  onMeasure: ((slot: number) => void) | undefined
+  protected measure(slot: number): void {
+    this.onMeasure?.(slot)
   }
-  /** The child's row or a negative errno, or `undefined` when TypeScript has to do it. */
-  fork(caller: number): number | undefined {
-    return this.onceFree(() => this.calls.fork(this.caller(caller), sharedNow()))
+  /** What the processes of this Worker want from the page. */
+  private questions: Questions
+  /** The host has one that also tells the page. This uses it from now on. */
+  askThrough(questions: Questions): void {
+    this.questions = questions
   }
-  /** False when TypeScript has to do it. */
-  end(slot: number, status: number): boolean {
-    return this.onceFree(() => this.calls.end(this.caller(slot), status)) !== undefined
+  /** 1 when the process has to wait for the answer. */
+  protected request(slot: number, ino: number, what: number, hash: number, name: string): number {
+    return this.questions.request(slot, ino, what, hash, name) ? 1 : 0
+  }
+  /** A name as a string with a character per byte. */
+  private textAt(from: number, length: number): string {
+    return String.fromCharCode(...new Uint8Array(this.modules.tables.buffer, from, length))
+  }
+  /** A call has done the work of so many more. */
+  private spend(calls: number): void {
+    if (this.budget) this.budget.value -= calls
+  }
+  private get atOnce(): AtOnce {
+    return this.kernel as unknown as AtOnce
+  }
+  /** A call of this process that has waited for the disk is over, so what the disk has answered is of no use any more. */
+  fileOver(slot: number): void {
+    this.atOnce.file_over(this.caller(slot))
   }
   /**
-   * Copies between the stage and a program's memory, for calls that move much. Nobody has the lock then. The part beside the
-   * program has looked that the bytes are in the memory, and the stage ends where it ends.
+   * Copies between the stage and a program's memory, for calls that move much, and from there into the pages that a long write
+   * has taken. Nobody has the lock then. The part beside the program has looked that the bytes are in the memory, and the stage
+   * ends where it ends.
    */
   private copies(memory: WebAssembly.Memory): Imports[string] {
-    const { stage } = this
+    const { stage, held } = this
     let program = new Uint8Array(memory.buffer)
     // A memory that has grown has another buffer. The old one is empty then, or when threads share it, shorter.
     const bytesAt = (at: number, bytes: number): Uint8Array => {
@@ -188,7 +255,12 @@ export class RustCore {
       stage.set(bytesAt(from, bytes), offset)
     const empty = (offset: number, to: number, bytes: number): void =>
       bytesAt(to, bytes).set(stage.subarray(offset, offset + bytes))
-    return { fill: fill as WebAssembly.ImportValue, empty: empty as WebAssembly.ImportValue }
+    const pour = (from: number, bytes: number): void => held.add(bytesAt(from, bytes))
+    return {
+      fill: fill as WebAssembly.ImportValue,
+      empty: empty as WebAssembly.ImportValue,
+      pour: pour as WebAssembly.ImportValue,
+    }
   }
   /** What the part beside a program imports for a test. */
   protected test(_memory: WebAssembly.Memory): Imports {
@@ -206,7 +278,9 @@ export class RustCore {
     waits: Waits,
     broken: Broken,
   ): Beside {
+    this.budget = budget
     const own = imports as Imports
+    const isShared = memory.buffer instanceof SharedArrayBuffer
     const wanted = this.offered.map(({ whole, module, name }) => ({
       whole,
       from: own[module],
@@ -215,7 +289,6 @@ export class RustCore {
     const slow = Object.fromEntries(
       wanted.map(({ whole, from, name }) => [whole, from?.[name] ?? missing]),
     )
-    const isShared = memory.buffer instanceof SharedArrayBuffer
     const { exports } = new WebAssembly.Instance(
       isShared ? this.modules.sharedBridge : this.modules.bridge,
       {
@@ -228,8 +301,8 @@ export class RustCore {
         ...this.test(memory),
       },
     )
-    for (const { whole, from, name } of wanted) if (from?.[name]) from[name] = exports[whole]!
-    const { current } = exports as unknown as BridgeExports
-    return new Beside(current, this)
+    for (const { whole, from, name } of wanted)
+      if (from?.[name] && (isShared || !WAITS.has(name))) from[name] = exports[whole]!
+    return new Beside(exports as unknown as BridgeExports, this)
   }
 }

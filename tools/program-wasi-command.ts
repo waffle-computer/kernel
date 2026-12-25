@@ -48,13 +48,12 @@ import {
   ENOSYS,
   ENOTTY,
 } from "../packages/waffle/core/control/errno.ts"
-import { answerProgram, ASK_TABLE } from "./program-wasi-ask.ts"
+import { answerProgram, ASK_TABLE, memoryForProgram, memoryLimits } from "./program-wasi-ask.ts"
 import { loadStockLocks, type StockLockPreview1, type StockLocks } from "./program-wasi-locks.ts"
 import { guestPathOf, refuseKernelCommand, type DirectoryGrant } from "./program-wasi-kernel.ts"
-import { wasmImports } from "./wasm-function-imports.ts"
 import * as wasmFormat from "../packages/waffle/memory/wasm-format.ts"
 
-export { ENOSYS }
+export { ENOSYS, memoryForProgram }
 const unsupported = () => ENOSYS
 
 /** The Preview 1 calls a stock host serves the profile's opens and truncates with. */
@@ -506,6 +505,7 @@ export function commandProcessImports(
     timerfd_settime: noSystem,
     timerfd_gettime: noSystem,
     signalfd: noSystem,
+    pidfd_open: noSystem,
     epoll_create1: noSystem,
     epoll_ctl: noSystem,
     epoll_pwait: noSystem,
@@ -604,7 +604,12 @@ export class StockHostUnavailableError extends Error {
 }
 
 export function runWasiCommand(bytes: Uint8Array, options: WasiCommandOptions): number {
-  const abi = inspectDefaultLauncherAbi(bytes, { rewritten: true, privateCommand: true })
+  const own = memoryForProgram(bytes)
+  const abi = inspectDefaultLauncherAbi(bytes, {
+    rewritten: true,
+    privateCommand: true,
+    hostMemory: own !== undefined,
+  })
   if (!abi.valid) throw new TypeError(abi.reason)
   if (process.versions.bun !== undefined) throw new StockHostUnavailableError()
   const module = new WebAssembly.Module(bytes as Uint8Array<ArrayBuffer>)
@@ -632,6 +637,7 @@ export function runWasiCommand(bytes: Uint8Array, options: WasiCommandOptions): 
       runtime_proc: commandProcessImports(guestMemory, () => guest.dispatch),
       runtime_fs: { ...fs, ...locks.runtimeFs },
       runtime_net: { ...stockRuntimeNet },
+      ...(own && { env: { memory: own } }),
     },
     fs.cwd_route,
   )
@@ -672,12 +678,8 @@ function directoryGrants(values: readonly string[]): DirectoryGrant[] {
   return Object.entries(assignments(values, "--dir")).map(([guest, host]) => ({ guest, host }))
 }
 
-/** Every guest that imports its memory shares it with threads or other images: the kernel's job. */
-function importsMemory(bytes: Uint8Array): boolean {
-  return wasmImports(bytes, wasmFormat).some(
-    (entry) => entry.kind === wasmFormat.WasmImportKind.Memory,
-  )
-}
+/** A guest that shares its memory with threads or other images is the kernel's job. */
+const sharesMemory = (bytes: Uint8Array): boolean => memoryLimits(bytes)?.isShared ?? false
 
 /** A host that cannot run the stock path is the runner's "cannot execute" status, not a crash. */
 function stockStatus(run: () => number): number {
@@ -711,10 +713,12 @@ if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === imp
   const directories = directoryGrants(values.dir)
   const cwd = commandCwd(values.cwd, directories)
   const env = assignments(values.env, "--env")
-  if (importsMemory(bytes)) {
+  if (sharesMemory(bytes)) {
     const stockOnly = Object.values(StockOnlyFlag).filter((flag) => values[flag] !== undefined)
     if (stockOnly.length)
-      throw new Error(`--${stockOnly.join(", --")} applies only to guests that define their memory`)
+      throw new Error(
+        `--${stockOnly.join(", --")} applies only to guests with a memory of their own`,
+      )
     refuseKernelCommand(path)
   } else {
     const options = {

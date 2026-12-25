@@ -8,6 +8,7 @@ import {
   holdLock,
   insist,
   isTaken,
+  mayHaveLock,
   whenReleased,
 } from "./web-locks.ts"
 
@@ -33,6 +34,12 @@ export const isVolumeWith = (
   life: string,
   locks: Pick<LockManager, "query"> = navigator.locks,
 ): Promise<boolean> => insist(() => haveSameHolder(locks, volumeLock(volume), lifeLock(life)))
+/** Whether the disk Worker with this `life` has the volume, or can still get it. Fails when the browser doesn't say. */
+export const mayHaveVolume = (
+  volume: string,
+  life: string,
+  locks: Pick<LockManager, "query">,
+): Promise<boolean> => mayHaveLock(locks, volumeLock(volume), lifeLock(life))
 /** Resolves when nobody has the volume. Whoever waits stands in line for it, and holds up those behind while its page is frozen. */
 export const whenVolumeFree = (volume: string, signal: AbortSignal): Promise<void> =>
   whenReleased(navigator.locks, volumeLock(volume), signal)
