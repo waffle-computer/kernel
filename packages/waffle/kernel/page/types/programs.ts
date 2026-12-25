@@ -63,8 +63,6 @@ export type PackageProgram = {
   readonly path: string
   /** More absolute paths that run the same program, for example /bin/ls. */
   readonly aliases?: readonly string[]
-  /** Replaces only argv[0] at launch; the rest of argv, env, cwd and descriptors pass through. */
-  readonly argv0?: string
 } & (
   | {
       /** The program's WASI preview1 module, fetched on first exec. Write it as

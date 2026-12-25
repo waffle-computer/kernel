@@ -183,11 +183,8 @@ test("what needs a Worker of its own is refused by name", async () => {
   const launch = (): never => {
     throw new Error("nobody asks")
   }
-  const programs = [{ launch }, { argv0: "/python" }]
-  for (const more of programs)
-    expect(String(await failureOf(installPrograms(world.runtime, [one("tool", more)])))).toContain(
-      Object.keys(more)[0]!,
-    )
+  const program = await failureOf(installPrograms(world.runtime, [one("tool", { launch })]))
+  expect(String(program)).toContain("launch")
   const launcher = await failureOf(
     installPrograms(world.runtime, [one("tool")], { launcher: launch }),
   )

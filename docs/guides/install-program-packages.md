@@ -44,7 +44,7 @@ A package that needs to stage extra files (such as Python's standard library) pa
 ```ts
 const pkg = defineProgramPackage({
   name: "python",
-  programs: [{ path: "/usr/bin/python", argv0: python.argv0, source: python.source }],
+  programs: [{ path: "/usr/bin/python", source: python.source }],
   dispose: python.dispose,
 });
 ```
