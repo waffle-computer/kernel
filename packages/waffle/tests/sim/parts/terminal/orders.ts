@@ -12,6 +12,7 @@ import {
   FIRST_PROGRAM,
   Key,
   Mode,
+  N,
   PAGE,
   Saw,
   senderOf,
@@ -19,7 +20,7 @@ import {
   type TerminalPlan,
   type Writer,
 } from "./plan.ts"
-import { HUNG_UP, MUTED, SEEN_FIRST, TerminalMoment, TOLD_LATER } from "./properties.ts"
+import { HUNG_UP, MUTED, SEEN_FIRST, SHOWN_LATE, TerminalMoment, TOLD_LATER } from "./properties.ts"
 
 const WRITER = FIRST_PROGRAM
 const writer = (letters: number): Writer => ({ calls: [letters], piece: 1 << 20, polls: false })
@@ -114,6 +115,17 @@ class OutOfRoom extends LockOrders<TerminalPlan> {
     }
   }
 }
+/** Until the writer begins, the page stands still before each of its accesses. The writer prints then, and all leave the terminal. */
+class LateLook extends LockOrders<TerminalPlan> {
+  *all(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
+    this.look([], { plan })
+    const begins = this.noted(WRITER, N.BEGINS)!.step
+    for (const { own, step } of this.accessesOf(PAGE)) {
+      if (step > begins) return
+      yield this.caseWith([], { plan, pauses: [[PAGE, own, BOTH_MS]] })
+    }
+  }
+}
 /** More than the ring for typed keys holds, and a program that reads all of it. The page types the rest as soon as it hears of room. */
 const PASTE: TerminalPlan = {
   ...ONE,
@@ -198,6 +210,9 @@ export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
     ),
     "every-stop-of-a-writer-without-room": searchOf(suite, [TerminalMoment.FULL], (runner) =>
       new OutOfRoom(runner, suite, FULL, PAGE).all(FULL),
+    ),
+    "every-stop-of-the-page-in-its-first-look": searchOf(suite, [SHOWN_LATE], (runner) =>
+      new LateLook(runner, suite, ONE, PAGE).all(ONE),
     ),
     "a-paste-longer-than-its-ring": searchOf(
       suite,

@@ -53,3 +53,5 @@ export const MUTED = "terminal.muted"
 export const SEEN_FIRST = "terminal.interrupted-before-input-is-dropped"
 /** A Worker had ended between a change that prints and the word that tells the page, and somebody else told it. */
 export const TOLD_LATER = "terminal.output-told-by-another-one"
+/** The page took output when the shell had already seen its last program end. */
+export const SHOWN_LATE = "terminal.shown-after-the-last-one-has-left"

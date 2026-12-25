@@ -100,7 +100,11 @@ export class Ends {
   }
   /** The terminal no longer belongs to a shell, or soon won't. */
   get isLeft(): boolean {
-    return this.isShut || this.shellGoneAt < NEVER || this.isDone(shellOf(this.plan))
+    return this.isShut || this.shellGoneAt < NEVER || this.hasLeft
+  }
+  /** The shell leaves when all its programs have. */
+  get hasLeft(): boolean {
+    return this.isDone(shellOf(this.plan))
   }
   isDone(program: number): boolean {
     return this.of(program).some(({ kind }) => kind === N.DONE)
