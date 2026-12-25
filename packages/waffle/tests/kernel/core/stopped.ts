@@ -1329,6 +1329,8 @@ interface End {
   /** Which thread leaves, or the process itself. */
   readonly slot?: (h: Hand) => number
   readonly status?: number
+  /** What somebody else still has to get done after each stop, and what is wrong with it. */
+  afterwards?(h: Hand): readonly string[]
 }
 const STATUS = 5 << 8
 /** Of a child that has `signal` still to take, in a group of its own. */
@@ -1684,6 +1686,7 @@ function comparable(live: Tables): Tables {
   words.fill(0, QUEUE_BASE, QUEUE_BASE + at.processes)
   for (const word of [
     G.OverWake,
+    G.ScreenWake,
     G.Demand,
     G.Deaths,
     G.LocksRecovered,
@@ -1697,7 +1700,7 @@ function comparable(live: Tables): Tables {
 /** What `recover` makes of a stop at any step is what it makes of the tables before the call, or after it. */
 async function tryEnd(
   name: string,
-  { prepare, call, gone, slot = (h) => h.task.slot, status = STATUS }: End,
+  { prepare, call, gone, slot = (h) => h.task.slot, status = STATUS, afterwards }: End,
 ): Promise<{ steps: number; bad: string[]; each: string }> {
   clock.now = 1_700_000_000_000
   const hand = new Hand(false)
@@ -1773,6 +1776,7 @@ async function tryEnd(
     if (notOld.length > 0 && notDone.length > 0)
       for (const text of notOld.concat("or", notDone)) say(text)
     if (kernel.proc(me.slot, P.State) === ProcState.Running) say("it still runs")
+    for (const text of afterwards?.(hand.with(judge)) ?? []) say(text)
   }
   return {
     steps,

@@ -12,7 +12,9 @@ import {
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { Disposition, P, T, Task, TERMINAL_BASE } from "../core.ts"
 import { OTHER } from "../world.ts"
-import { made, putText, read, setsid, waits, wordAt, write } from "./programs.ts"
+import { StillWaits } from "../still-waits.ts"
+import { pageSide } from "./page-terminals.ts"
+import { made, moved, putText, read, setsid, waits, wordAt, write } from "./programs.ts"
 import { terminalsOf } from "./with-terminals.ts"
 
 const PROC = "runtime_proc"
@@ -47,15 +49,17 @@ function turn(h: Hand, bits: number, request: Ioctl): number {
   return ioctl(h, SLAVE, request, SETTINGS)
 }
 /** What a child of the caller does in a Worker that is not lost. */
-function inChild(h: Hand, act: () => void): void {
+function inChild(h: Hand, act: () => void): Task {
   const { kernel, seat } = h.world
   const slot = kernel.fork(h.task.slot)
   if (slot < 0) throw new Error(`fork: ${slot}`)
   kernel.setProc(slot, P.Worker, OTHER)
   const { task } = h
-  seat.proc = new Task(slot, kernel.proc(slot, P.Pid))
+  const child = new Task(slot, kernel.proc(slot, P.Pid))
+  seat.proc = child
   act()
   seat.proc = task
+  return child
 }
 /** The caller gets a terminal of the page as its first descriptor. */
 function ofPage(h: Hand): void {
@@ -84,6 +88,22 @@ function takeRest({ task, world: { kernel } }: Hand): void {
     terminals.line(FIRST).takeOutput(new Uint8Array(OUT_RING))
     terminals.hangUp(FIRST)
   })
+}
+/** The page takes all that it can see, and then `writer` fills the whole ring. It has no reason to wait. */
+function hasAllRoom(h: Hand, writer: Task): readonly string[] {
+  const { kernel, seat } = h.world
+  pageSide(kernel).look(FIRST, new Uint8Array(OUT_RING))
+  seat.proc = writer
+  try {
+    const errno = write(h, 0, OUT_RING)
+    const count = moved(h)
+    if (errno === 0 && count === OUT_RING) return []
+    return [`the next one printed ${count} bytes and got error ${errno}`]
+  } catch (error) {
+    if (!(error instanceof StillWaits)) throw error
+    error.over()
+    return ["the page saw all that it can, and the next one waits for room"]
+  }
 }
 const hears = (h: Hand, signal: Signal): void =>
   void h.world.kernel.dispose(h.task.slot, signal, Disposition.Handle, false)
@@ -208,8 +228,13 @@ export const TERMINAL_STOPS: Readonly<Record<string, Stop>> = {
   },
 }
 
-/** The Worker is lost while its process, which ends then too, closes one side of a terminal. Somebody else has the other one. */
-export const TERMINAL_ENDS: Readonly<Record<string, Required<Pick<Stop, "prepare" | "call">>>> = {
+interface TerminalEnd extends Required<Pick<Stop, "prepare" | "call">> {
+  afterwards?(h: Hand): readonly string[]
+}
+/** Whoever prints after the lost one. */
+const NEXT: { writer: Task | undefined } = { writer: undefined }
+/** The Worker is lost in a call on a terminal, and its process ends then too. Somebody else has the other side, or the same one. */
+export const TERMINAL_ENDS: Readonly<Record<string, TerminalEnd>> = {
   "close the master of somebody's terminal, and be lost": {
     prepare: (h) => {
       terminal(h)
@@ -233,5 +258,13 @@ export const TERMINAL_ENDS: Readonly<Record<string, Required<Pick<Stop, "prepare
       })
     },
     call: (h) => h.world.five.close(SLAVE),
+  },
+  "print for the page, and be lost": {
+    prepare: (h) => {
+      ofPage(h)
+      NEXT.writer = inChild(h, () => {})
+    },
+    call: (h) => write(h, 0, putText(h, "last!")),
+    afterwards: (h) => hasAllRoom(h, NEXT.writer!),
   },
 }
