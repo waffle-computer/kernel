@@ -8,7 +8,7 @@ import { Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kerne
 import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
 import { MAX_FDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { MaskChange } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { Errno, Job, MAX_THREADS, NONE, P, Task } from "../core.ts"
+import { Errno, MAX_THREADS, NONE, P, Task, THREAD_OVER } from "../core.ts"
 import { stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -28,7 +28,7 @@ import {
   threadKill,
 } from "./programs.ts"
 import { OUT, Program } from "./program.ts"
-import { childOf, thread } from "./relatives.ts"
+import { childOf, NEXT, START, thread } from "./relatives.ts"
 import { socketCases } from "./repaired-sockets.ts"
 import "./timers.ts"
 import { chooseCore } from "./version.ts"
@@ -45,10 +45,6 @@ const [CORE, MEMORY] = [4, 9]
 /** Signals in a mask of the tables. */
 const maskOf = (...signals: readonly number[]): number =>
   signals.reduce((mask, one) => mask | (1 << one), 0)
-
-/** What a thread starts. */
-const START = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
-const NEXT = { path: "/bin/next", args: new Uint8Array(4), name: "next" }
 
 /** A child in a group of its own, so that its parent can stop it, with two threads that hold back these signals. */
 function twoThreads(h: Hand, ...held: readonly number[]): Task {
@@ -130,6 +126,30 @@ const cases: Cases = {
     world.kernel.changeMask(task.slot, MaskChange.Unblock, mask)
     const handled = [1, 2, 3].map(() => world.kernel.claimSignal(task.slot))
     f.equal("what the handlers are called for", handled.join(), [Signal.INT, Signal.INT, 0].join())
+    f.isWhole(h)
+  },
+  "a signal says that a thread sent it, also when that one has ended since"(f) {
+    const h = new Hand(false)
+    const { task, world } = h
+    const { kernel } = world
+    const program = new Program(h)
+    const takes = (what: string, ...told: readonly number[]): void => {
+      f.equal(what, program.claimSignal(), told[0])
+      f.equal(`who sent ${what}`, program.taken.join(), told.join())
+    }
+    for (const one of [Signal.INT, Signal.PIPE]) signal(h, one, SignalMode.HANDLE)
+    const second = thread(h, task, true)
+    as(h, new Task(second, task.pid, task.slot), () => threadKill(h, FIRST_THREAD, Signal.INT))
+    kernel.end(second, THREAD_OVER)
+    takes("the signal of the other thread", Signal.INT, FROM_THREAD, task.pid, 0)
+    signal(h, Signal.INT, SignalMode.RAISE)
+    takes("its own signal", Signal.INT, FROM_THREAD, task.pid, 0)
+    kill(h, task.pid, Signal.INT)
+    takes("a signal to its process", Signal.INT, 0, 0, 0)
+    kernel.kill(task.pid, Signal.INT)
+    takes("one that TypeScript sends", Signal.INT, 0, 0, 0)
+    kernel.tell(task.slot, FIRST_THREAD, Signal.PIPE)
+    takes("the signal for a pipe that nobody reads", Signal.PIPE, 0, 0, 0)
     f.isWhole(h)
   },
   "what waits for the first thread alone ends with it when another one starts a program"(f) {

@@ -334,7 +334,7 @@ macro_rules! signals {
         )+}
     };
 }
-signals! { HUP ILL TRAP BUS FPE KILL SEGV ALRM CHLD CONT STOP TSTP TTIN TTOU URG WINCH CANCEL SYS }
+signals! { HUP ILL TRAP BUS FPE KILL SEGV PIPE ALRM CHLD CONT STOP TSTP TTIN TTOU URG WINCH CANCEL SYS }
 
 /// Some signals, each at the bit of its number. `CANCEL` is at bit 0.
 #[derive(Clone, Copy, PartialEq, Eq)]
