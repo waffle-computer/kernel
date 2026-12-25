@@ -11,11 +11,14 @@ import {
   newStat,
   OpenFlag,
 } from "../../kernel/core.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { ROOT_BLOCKS, SEGMENT } from "../../../store/disk/space.ts"
 import { MemoryFile, SECTOR } from "../memory-file.ts"
 import { type Mounted, mounted, type Sizes } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
+
+await chooseForFile()
 
 const SIZES: Sizes = { inodes: 256, pages: 256 }
 interface Volume extends Mounted {

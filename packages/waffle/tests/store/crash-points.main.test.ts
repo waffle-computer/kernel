@@ -4,11 +4,14 @@
  */
 import { expect, test } from "bun:test"
 import { newStat, OpenFlag, PAGE, StoreErrno as Errno } from "../kernel/core.ts"
+import { chooseForFile } from "../kernel/scene.ts"
 import { Trouble, VolumeError } from "../../store/disk/damage.ts"
 import { MemoryFile, SECTOR } from "./memory-file.ts"
 import { type Mounted, mounted, type Sizes } from "./mounted.ts"
 import { put, valueOf } from "./one-value.ts"
 import type { Programs } from "./programs.ts"
+
+await chooseForFile()
 
 const SIZES: Sizes = { inodes: 256, pages: 256 }
 const PAGES = 3

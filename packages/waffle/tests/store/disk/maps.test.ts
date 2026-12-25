@@ -12,9 +12,12 @@ import {
   newStat,
   OpenFlag,
 } from "../../kernel/core.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { inMemory, type Mounted, mounted, type Sizes } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
+
+await chooseForFile()
 
 const SIZES: Sizes = { inodes: 512, pages: 256 }
 const OLD = OpenFlag.WRITE | OpenFlag.READ

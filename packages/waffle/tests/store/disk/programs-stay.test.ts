@@ -6,11 +6,14 @@ import {
   SOURCE_WORDS,
   StoreErrno as Errno,
 } from "../../kernel/core.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { imageFile } from "../elsewhere.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { beside, type Mounted, mounted, type Sizes } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
+
+await chooseForFile()
 
 /** Commands start also when the disk is gone: the names of the system's programs don't leave memory with those of other files. */
 

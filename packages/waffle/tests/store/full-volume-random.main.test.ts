@@ -1,10 +1,13 @@
 /** Programs that go on while the disk refuses their changes, takes some, and refuses again. */
 import { expect, test } from "bun:test"
 import { check, checkDisk, OpenFlag, PAGE, StoreErrno as Errno } from "../kernel/core.ts"
+import { chooseForFile } from "../kernel/scene.ts"
 import { MemoryFile } from "./memory-file.ts"
 import { mounted, type Sizes } from "./mounted.ts"
 import { put, sizeOf, valueOf } from "./one-value.ts"
 import type { Programs } from "./programs.ts"
+
+await chooseForFile()
 
 const SIZES: Sizes = { inodes: 256, pages: 256 }
 /** What a new page finds when the power fails now, and nothing is kept that was not flushed. */

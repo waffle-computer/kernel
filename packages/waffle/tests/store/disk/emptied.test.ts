@@ -12,12 +12,15 @@ import {
   Time,
   USER,
 } from "../../kernel/core.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
 import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
 import { nsAt } from "../../../store/time.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { type Mounted, mounted, rescued } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 import { isLog, Recorder } from "../recorder.ts"
+
+await chooseForFile()
 
 const SIZES = { inodes: 512, pages: 512 }
 const MODE = 0o1777

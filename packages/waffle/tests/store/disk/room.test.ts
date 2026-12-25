@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test"
 import { check, Head, PAGE, newStat, OpenFlag } from "../../kernel/core.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { beside, inMemory, mounted } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
+
+await chooseForFile()
 
 const FEW = { inodes: 32, pages: 64 }
 

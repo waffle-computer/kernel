@@ -1,3 +1,4 @@
+/** Small volumes and the programs that use them. A test file chooses its core first, see `chooseForFile` in `../kernel/scene.ts`. */
 import {
   DISK_OWNER,
   type KernelLayout,
@@ -10,12 +11,8 @@ import type { DiskFile } from "../../store/disk/disk-file.ts"
 import type { Emptied } from "../../store/disk/emptied.ts"
 import { type Rescued, rescueVolume } from "../../store/disk/rescue.ts"
 import { openVolume } from "../../store/disk/volume.ts"
-import { coreFile } from "../kernel/core/files.ts"
-import { chooseCore } from "../kernel/core/version.ts"
 import { newWorker, OTHER, tablesFor, WORKER } from "../kernel/world.ts"
 import { Programs } from "./programs.ts"
-
-await chooseCore(process.env.LAB_CORE, coreFile)
 
 /** The lock knows each Worker by a number that is one more than its own. */
 const DISK = DISK_OWNER + 1

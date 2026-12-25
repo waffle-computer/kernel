@@ -11,10 +11,13 @@ import {
   newStat,
   OpenFlag,
 } from "../../kernel/core.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted, type Sizes } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
+
+await chooseForFile()
 
 /** A volume with more names than the tables in memory have room for. */
 

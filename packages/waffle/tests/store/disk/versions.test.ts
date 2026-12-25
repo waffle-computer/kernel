@@ -15,11 +15,14 @@ import {
   type StoreStat as Stat,
   Time,
 } from "../../kernel/core.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
 import { Item } from "../../../store/disk/items.ts"
 import { nsAt, TIME_NOW } from "../../../store/time.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { type Mounted, mounted, type Sizes } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
+
+await chooseForFile()
 
 const SIZES: Sizes = { inodes: 256, pages: 256 }
 interface Volume extends Mounted {
