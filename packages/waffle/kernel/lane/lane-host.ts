@@ -23,7 +23,6 @@ import {
   type Limits,
   hasBegun,
   isBeginning,
-  MAX_SIGNAL,
   NONE,
   notStarted,
   P,
@@ -685,10 +684,10 @@ export class LaneHost extends Host {
   }
 }
 
-/** The program writes both words itself. Anything that no process can end with is a fault. */
+/** The program writes both words itself. Its Worker reports no signal but the one for a full stack, so any other is a fault. */
 function endOf(signal: number, code: number): number {
   if (signal === 0) return exited(code)
-  return signal > 0 && signal <= MAX_SIGNAL ? signaled(signal) : exited(FAULT)
+  return signal === (Signal.SEGV as number) ? signaled(signal) : exited(FAULT)
 }
 /** The arguments of a call, copied out of the lane, which the program may go on writing. */
 const argumentsOf = (shape: Shape, words: Int32Array, wide: BigInt64Array): (number | bigint)[] =>

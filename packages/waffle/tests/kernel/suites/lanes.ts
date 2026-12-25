@@ -16,7 +16,7 @@ import type { ScriptCase } from "../../programs/case.ts"
 import { programsOf } from "../hosts/machine.ts"
 import { measureCosts } from "../lane/costs.ts"
 import { openFirst } from "../lane/first-open.ts"
-import { checkNames } from "../lane/realm-names.ts"
+import { checkRealm } from "../lane/realm.ts"
 import { startStrangers } from "../lane/strangers.ts"
 import { endWorkers, KILLED_FROM_OUTSIDE } from "../lane/worker-ends.ts"
 import { cPrograms, findCases } from "../runner/areas.ts"
@@ -125,7 +125,7 @@ const suite: Suite = {
     const { part } = run.plan
     if (part === COSTS) return run.plan.wanted.includes(COSTS) ? measureCosts(run) : undefined
     if (part === STRANGERS) return startStrangers(run)
-    if (part === REALM) return checkNames(run)
+    if (part === REALM) return checkRealm(run)
     const { lanes, groups, needNewLibrary = {} } = PARTS[part] ?? (await programsPart())
     if (part === FIRST) return openFirst(run, lanes, programsOf(AREA), await lateCases())
     if (part === ENDS)

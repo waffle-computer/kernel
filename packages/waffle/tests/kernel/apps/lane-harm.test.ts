@@ -15,7 +15,7 @@ import {
   WORDS_PER_ARGUMENT,
 } from "../../../kernel/lane/layout.ts"
 import { ALWAYS } from "../../../kernel/lane/shapes.ts"
-import { exited, MAX_SIGNAL, signaled } from "../core.ts"
+import { exited, signaled } from "../core.ts"
 import { build } from "../worker/module.ts"
 import { type Lanes, openLanes, type Told } from "./lane-page.ts"
 
@@ -162,10 +162,10 @@ test(
     const FAULTED = exited(1)
     const ends = [
       { signal: 0, status: exited(STATUS) },
-      { signal: Signal.KILL, status: signaled(Signal.KILL) },
-      { signal: MAX_SIGNAL, status: signaled(MAX_SIGNAL) },
-      { signal: MAX_SIGNAL + 1, status: FAULTED },
-      // For a parent these are a program that has stopped, one that never began, and nothing at all.
+      { signal: Signal.SEGV, status: signaled(Signal.SEGV) },
+      // It ends no process. For a parent the next ones are a program that has stopped, one that never began, and nothing at all.
+      { signal: Signal.CHLD, status: FAULTED },
+      { signal: Signal.STOP, status: FAULTED },
       { signal: 0x137f, status: FAULTED },
       { signal: 0x6027e00, status: FAULTED },
       { signal: -1, status: FAULTED },

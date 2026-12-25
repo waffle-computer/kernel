@@ -16,25 +16,62 @@ const ownersOf = (owner: object | null): readonly object[] =>
     ? []
     : [owner].concat(ownersOf(Object.getPrototypeOf(owner) as object | null))
 /** A number or a text that cannot be taken away can do no harm. So a browser that adds one still runs programs. */
-function isConstant(owner: object, name: string): boolean {
-  const { configurable, get, value } = Object.getOwnPropertyDescriptor(owner, name)!
-  return !configurable && !get && Object(value) !== value
+const isConstant = ({ configurable, get, value }: PropertyDescriptor): boolean =>
+  !configurable && !get && Object(value) !== value
+
+interface Closing {
+  readonly owner: object
+  readonly name: string
+  /** What the browser has put there. */
+  readonly was: PropertyDescriptor
 }
-/** What the browser has put here. An adapter comes later, and what it adds stays. */
-const closing = ownersOf(globalThis).map((owner) => ({
-  owner,
-  names: Object.getOwnPropertyNames(owner).filter(
-    (name) => !MAY_STAY.has(name) && !isConstant(owner, name),
-  ),
-}))
+/** Noted before an adapter comes, so that what it adds or puts in place of these can stay. */
+const closing: readonly Closing[] = ownersOf(globalThis).flatMap((owner) =>
+  Object.entries(Object.getOwnPropertyDescriptors(owner))
+    .filter(([name, was]) => !MAY_STAY.has(name) && !isConstant(was))
+    .map(([name, was]) => ({ owner, name, was })),
+)
+function isStillThere({ owner, name, was }: Closing): boolean {
+  const now = Object.getOwnPropertyDescriptor(owner, name)
+  return (
+    now !== undefined &&
+    Object.is(now.value, was.value) &&
+    now.get === was.get &&
+    now.set === was.set
+  )
+}
 
 /**
  * Takes away what a script could do harm with, although it cannot reach the kernel's memory. The locks of the browser tell the
  * kernel which Workers live, its files are in the origin's storage, requests would go past its network, and a Worker of the
  * script's own would have all of this again. An adapter that needs one of the names for itself reads it before.
+ *
+ * `import()` is no name, and still reaches the network. Only a `Content-Security-Policy` on this Worker's script closes it, with
+ * the exact addresses of the adapter's files: `script-src https://site/adapter.js blob: 'unsafe-eval' 'wasm-unsafe-eval';
+ * connect-src 'none'`.
  */
 export function closeRealm(): void {
-  for (const { owner, names } of closing)
-    for (const name of names)
-      if (!Reflect.deleteProperty(owner, name)) throw new Error(`${name} stays`)
+  for (const each of closing)
+    if (isStillThere(each) && !Reflect.deleteProperty(each.owner, each.name))
+      throw new Error(`${each.name} stays`)
 }
+
+/** The addresses that `URL` has made here. No script can change what `in` does with it. */
+const made = Object.create(null) as Record<string, true>
+const makeAddress = URL.createObjectURL.bind(URL)
+const revokeAddress = URL.revokeObjectURL.bind(URL)
+/** Such addresses belong to the whole origin, and any realm of it can revoke them. This one can revoke only its own. */
+Object.assign(URL, {
+  createObjectURL(from: Blob): string {
+    const address = makeAddress(from)
+    made[address] = true
+    return address
+  },
+  revokeObjectURL(which: string): void {
+    // Once, and without a function that a script could replace.
+    const address = `${which}`
+    if (!(address in made)) return
+    delete made[address]
+    revokeAddress(address)
+  },
+})
