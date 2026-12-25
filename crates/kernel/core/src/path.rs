@@ -83,16 +83,56 @@ impl Who {
 }
 #[inline(never)]
 fn is_allowed(uid: Uid, gid: Gid, row: &Inode, mode: Mode, want: u32) -> bool {
-    const OWNER: u32 = 6;
-    const GROUP: u32 = 3;
-    let bits = if row.uid().is(uid) {
-        mode.bits() >> OWNER
-    } else if row.gid().is(gid) {
-        mode.bits() >> GROUP
-    } else {
-        mode.bits()
+    let rights = Rights {
+        mode,
+        ..Rights::of(row)
     };
-    bits & want == want
+    rights.have(Who { uid, gid }, want)
+}
+/// Whom a file belongs to, and what its mode lets them and others do.
+#[derive(Clone, Copy)]
+pub struct Rights {
+    pub uid: Uid,
+    pub gid: Gid,
+    pub mode: Mode,
+}
+impl Rights {
+    #[inline(always)]
+    pub fn of(row: &Inode) -> Rights {
+        Rights {
+            uid: row.uid().get(),
+            gid: row.gid().get(),
+            mode: row.mode().get(),
+        }
+    }
+    /// Whether they have all of `want` for this user. Nobody is root here.
+    #[inline(always)]
+    fn have(self, who: Who, want: u32) -> bool {
+        const OWNER: u32 = 6;
+        const GROUP: u32 = 3;
+        let bits = if self.uid == who.uid {
+            self.mode.bits() >> OWNER
+        } else if self.gid == who.gid {
+            self.mode.bits() >> GROUP
+        } else {
+            self.mode.bits()
+        };
+        bits & want == want
+    }
+    /// What `access` says to this user. `wanted` has bits as `layout::may` has them, and others that don't count here.
+    #[inline(always)]
+    pub fn let_use(self, who: Who, wanted: i32) -> Result<(), Refusal> {
+        const ANY_RUN: u32 = 0o111;
+        const EVERY: i32 = may::READ | may::WRITE | may::SEARCH;
+        // Root runs a file only when its mode lets somebody run it.
+        let runs = wanted & may::SEARCH != 0 && !self.mode.is(FileType::Dir);
+        let is_for_nobody = runs && self.mode.bits() & ANY_RUN == 0;
+        let has_all = who.uid == Uid::ROOT || self.have(who, (wanted & EVERY) as u32);
+        if is_for_nobody || !has_all {
+            return Err(Errno::EACCES.into());
+        }
+        Ok(())
+    }
 }
 
 /// A name in the path, with the hash that the tables use.

@@ -643,9 +643,11 @@ export function clearFreeHandles({ at, store }: Tables): void {
 }
 /**
  * By which name a file was opened. Only Rust notes that, for `/proc/PID/fd/N`. The core in TypeScript says any name of the file, as it
- * always did, because it goes when the last call is in Rust. `core/repaired.ts` has the cases for it.
+ * always did, because it goes when the last call is in Rust. `core/repaired.ts` and `core/terminal-names.ts` have the cases for it.
  */
-export function clearOpenedNames({ at, store }: Tables): void {
+export function clearOpenedNames({ at, store, kernel: words }: Tables): void {
+  for (let row = FILE_BASE; row < FILE_BASE + MAX_FILES * F.WORDS; row += F.WORDS)
+    if (words[row + F.Kind] === Kind.TERMINAL) words[row + F.Aux] = 0
   for (let handle = 1; handle < store[Head.HANDLE_HIGH]!; handle++) {
     const row = at.handle + handle * H.WORDS
     const ino = store[row + H.INODE]!

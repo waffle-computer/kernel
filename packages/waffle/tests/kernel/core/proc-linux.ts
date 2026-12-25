@@ -23,7 +23,6 @@ import {
   W,
   WORKER_BASE,
 } from "../core.ts"
-import { Device } from "../../../kernel/core-ts/combined/devices.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { C } from "../../../kernel/core-ts/late/commands.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
@@ -535,24 +534,20 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("pipe", look.program.pipe(), 0)
     const fd = look.program.view.getInt32(OUT, true)
     const { h } = look
-    const kinds: readonly (readonly [kind: Kind, aux: number, says: string])[] = [
-      [Kind.EVENT, 0, "anon_inode:[eventfd]"],
-      [Kind.TIMER, 0, "anon_inode:[timerfd]"],
-      [Kind.SIGNAL, 0, "anon_inode:[signalfd]"],
-      [Kind.EPOLL, 0, "anon_inode:[eventpoll]"],
-      [Kind.INOTIFY, 0, "anon_inode:inotify"],
-      [Kind.TERMINAL, 0, "/dev/pts/0"],
-      [Kind.TERMINAL, Device.TTY, "/dev/tty"],
-      [Kind.MASTER, 0, "/dev/ptmx"],
+    const kinds: readonly (readonly [kind: Kind, says: string])[] = [
+      [Kind.EVENT, "anon_inode:[eventfd]"],
+      [Kind.TIMER, "anon_inode:[timerfd]"],
+      [Kind.SIGNAL, "anon_inode:[signalfd]"],
+      [Kind.EPOLL, "anon_inode:[eventpoll]"],
+      [Kind.INOTIFY, "anon_inode:inotify"],
     ]
     const { kernel } = h.world
     const at = FILE_BASE + kernel.file(h.task.slot, fd) * F.WORDS
     const row = kernel.words.subarray(at, at + F.WORDS)
     const before = row.slice()
     row[F.Target] = 0
-    for (const [kind, aux, says] of kinds) {
+    for (const [kind, says] of kinds) {
       row[F.Kind] = kind
-      row[F.Aux] = aux
       f.equal(says, look.program.readlink(`/proc/self/fd/${fd}`), says)
     }
     row.set(before)

@@ -263,11 +263,16 @@ pub fn node_of(file: FileId) -> Option<Node> {
 /// By which name the file was opened that a link of `/proc` leads to.
 #[inline(never)]
 pub fn opened_by(quiet: Quiet, link: ProcId) -> OpenedBy {
-    let open = Subject::of(link).and_then(|subject| match subject.about {
+    open_file(quiet, link).map_or(OpenedBy::UNKNOWN, name_of)
+}
+/// The open file that a link is about.
+#[inline(always)]
+pub fn open_file(quiet: Quiet, link: ProcId) -> Option<FileId> {
+    let subject = Subject::of(link)?;
+    match subject.about {
         About::Open(fd) => open_as(subject.home(quiet)?, fd),
         About::Entry(_) => None,
-    });
-    open.map_or(OpenedBy::UNKNOWN, name_of)
+    }
 }
 /// By which name an open file was opened. A directory has only one.
 #[inline(always)]

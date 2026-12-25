@@ -329,7 +329,7 @@
           "tests/kernel/core/{borders,borders-node,epolls,events,file-rules,full-disk,hard-tests,lane-calls,lane-room,like-linux,listed,long-writes,masked}.ts",
           "tests/kernel/core/{meeting,memory-groups,messages,mid-look,needs,nested-epolls,page,page-contents,page-names,polls,proc-files}.ts",
           "tests/kernel/core/{proc-linux,proc-names,process-files,readers,refused,repaired,rights,rooted,second-module,second-names,shares,talks}.ts",
-          "tests/kernel/core/{terminal-waits,thrown,times,two-builds,volumes,waiting,watched}.ts",
+          "tests/kernel/core/{terminal-names,terminal-waits,thrown,times,two-builds,volumes,waiting,watched}.ts",
           "tests/programs/*/{,*.}cases.ts",
           // Workers, pages and hosts that tests bundle or start by path. They are listed by name so
           // an orphaned fixture is still reported as unused.
