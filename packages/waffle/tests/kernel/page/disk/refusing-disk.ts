@@ -143,8 +143,8 @@ class RefusingFile extends MemoryFile implements OpenFile {
     return super.write(from, options)
   }
   override flush(): void {
-    if (this.rest === Device.BROKEN) throw new Error("the device has failed")
     this.program.flushing()
+    if (this.rest === Device.BROKEN) throw new Error("the device has failed")
     super.flush()
   }
   override close(): void {

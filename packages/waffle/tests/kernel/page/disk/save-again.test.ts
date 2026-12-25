@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test"
 import { Park } from "../../../../kernel/page/api/life/options.ts"
 import { type PageView, Parking, Sight } from "../../../../kernel/page/api/life/parking.ts"
 import { tellSite } from "../../../../store/disk/disk-hold.ts"
-import { isAllKept, type StoreWords } from "../../../../store/disk/unsaved.ts"
+import { hasUnsaved, isAllKept, type StoreWords } from "../../../../store/disk/unsaved.ts"
 import { put } from "../../../store/one-value.ts"
 import { FileState, Head, layoutOf, PAGE, PAGE_OWNER, SharedStore, SiteState } from "../../core.ts"
 import { QuietWorker, startMounted } from "./quiet-worker.ts"
@@ -143,6 +143,19 @@ test("a store that has failed for good is not tried again", async () => {
   expect(await close(NEVER)).toBe(false)
   await untilGiven()
   expect([Atomics.load(words.w, Head.FAILED) !== 0, told]).toEqual([true, [Told.GIVEN]])
+})
+test("nor is one that fails in the second try, although something changed meanwhile that nobody can save any more", async () => {
+  const isSaved = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+  const late: LateFile = { moment: Moment.SAVING, isSaved }
+  const { close, words, told, untilGiven } = await page({
+    writes: [Device.FULL],
+    rest: Device.BROKEN,
+    late,
+  })
+  expect(await close(NEVER)).toBe(false)
+  await untilGiven()
+  expect([Atomics.load(words.w, Head.FAILED) !== 0, hasUnsaved(words)]).toEqual([true, true])
+  expect(told).toEqual([Told.REFUSED, Told.GIVEN])
 })
 
 test.each([0, 1])(
