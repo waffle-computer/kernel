@@ -23,6 +23,7 @@ import {
   LoadState,
   layoutOf,
   newMemory,
+  newStat,
   OpenFlag,
   PAGE,
   type Room,
@@ -211,6 +212,19 @@ test("files that come and go at random never take much more memory than they may
   }
   expect(peak).toBeLessThan(LARGE_LIMIT * PAGE + MOST_BESIDE / 2)
   expect(check(store)).toEqual([])
+})
+
+test("one question brings more pages back than a disk would be asked for at once", () => {
+  const { store, keeper, fill, counts } = world()
+  const pages = SIZES.pages / 2
+  fill("/a", pages)
+  fill("/b", SIZES.pages * 2)
+  const stat = newStat()
+  expect(store.stat(ROOT_INO, "/a", true, stat)).toBe(0)
+  const before = { ...counts(), loaded: keeper().loaded }
+  expect(store.loader!.load(stat.row, 0, pages)).toBe(0)
+  expect(counts().asked - before.asked).toBe(1)
+  expect(keeper().loaded - before.loaded).toBe(pages)
 })
 
 test("a volume that is mounted has as much room as the page allows", () => {
