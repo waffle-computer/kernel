@@ -27,14 +27,18 @@ export const pause = (): Promise<void> => new Promise((resolve) => setTimeout(re
 
 /** Resolves when the lock is free for others. */
 export type GiveBack = () => Promise<void>
-/** Resolves when this agent has the lock. It then keeps it until it gives it back, or ends. `signal` ends the wait, with an `AbortError`. */
+/**
+ * Resolves when this agent has the lock. It then keeps it until it gives it back, or ends. `signal` ends the wait, with an `AbortError`.
+ * `onTaken`: somebody has taken the lock away from it.
+ */
 export async function holdLock(
   locks: Locks,
   name: string,
   signal?: AbortSignal,
+  onTaken?: () => void,
 ): Promise<GiveBack> {
   try {
-    return await requestLock(locks, name, signal)
+    return await requestLock(locks, name, signal, onTaken)
   } catch (error) {
     if (signal?.aborted) await answered(locks).catch(() => undefined)
     throw error
@@ -46,20 +50,27 @@ export async function holdLock(
  */
 export const answered = (locks: Locks): Promise<boolean> =>
   isTaken(locks, `asked-${crypto.randomUUID()}`)
-function requestLock(locks: Locks, name: string, signal?: AbortSignal): Promise<GiveBack> {
+function requestLock(
+  locks: Locks,
+  name: string,
+  signal?: AbortSignal,
+  onTaken = (): void => {},
+): Promise<GiveBack> {
   return insist(
     () =>
       new Promise<GiveBack>((held, failed) => {
+        let isHeld = false
         const keep = (): Promise<void> =>
-          new Promise((end) =>
+          new Promise((end) => {
+            isHeld = true
             held(() => {
               end()
               // Only then has the browser been told. An agent that goes to sleep before that keeps the lock.
               return whole.catch(() => undefined)
-            }),
-          )
+            })
+          })
         const whole = locks.request(name, { signal }, keep)
-        whole.catch(failed)
+        whole.catch((error: unknown) => (isHeld ? onTaken() : failed(error)))
       }),
     signal,
   )

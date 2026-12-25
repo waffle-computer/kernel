@@ -1,13 +1,16 @@
 /** How a disk Worker comes by a volume that somebody else may still have. */
 import { expect, test } from "bun:test"
+import { FakeLocks } from "../../../../../../tools/waffle-sim/origin/locks.ts"
 import {
   HandoffStorage,
+  lockOf,
   lookFirst,
   openOwn,
   takeAgain,
   takeVolume,
   type VolumeLock,
 } from "../../../../kernel/page/disk-open.ts"
+import { Busy } from "../../../../kernel/page/disk-messages.ts"
 import { ToldFile } from "../../../../kernel/page/disk-progress.ts"
 import { DiskRefusal } from "../../../../kernel/page/disk-trouble.ts"
 import { Errno } from "../../../../vfs/errno.ts"
@@ -57,6 +60,22 @@ function toldStages(): { readonly told: string[]; readonly tell: (stage: string)
   return { told, tell: (stage) => told.push(stage) }
 }
 
+test("the browser's locks say at once that a volume is free, or that somebody has it", async () => {
+  // A browser gives each answer in a task of its own.
+  const locks = new FakeLocks({ post: (_client, answer) => void setTimeout(answer) })
+  const { told, tell } = toldStages()
+  const taking = (page: string, onBusy: Busy) =>
+    takeVolume(lockOf("one", locks.manager(page)), { onBusy, reloadGraceMs: 0 }, tell)
+  const first = await taking("first", Busy.Wait)
+  expect(told).toEqual([])
+  expect(await codeOf(taking("second", Busy.Error))).toBe("WORKSPACE_BUSY")
+  const second = taking("second", Busy.Wait)
+  await first()
+  await (
+    await second
+  )()
+  expect([told, locks.heldNames()]).toEqual([["lock-waiting"], []])
+})
 test("a free volume is taken, and nobody is told of a wait", async () => {
   const { told, tell } = toldStages()
   const patience = { onBusy: "error", reloadGraceMs: NEVER } as const

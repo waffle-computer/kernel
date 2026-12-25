@@ -121,6 +121,11 @@ browser refuses one. These rules replace those below about the liveness lock, th
 - A disk Worker holds one more lock while it has the workspace, `turn:` and a new random name each time.
   Followers wait for that one, in shared mode, and look again once they have it. When they have it doesn't
   matter to anybody else, because its name is never used again. A follower waits only while it is visible.
+- A page takes the workspace lock away from its own disk Worker when that one doesn't end. The browser can
+  still end the Worker between the page's look and that request, and then the request hits the next owner.
+  So a page holds `taking:` and the workspace's name while it looks and takes. A disk Worker that has just got
+  the workspace waits for that lock, for a second at most, before it opens a file. If its lock was taken by
+  then, it gets in line again.
 - A page no longer listens for 1 second before the first start, nor waits for a page from before a
   clear. Each volume made after a clear has a new file name, which an old page doesn't know, and a
   leader ends its disk Worker as soon as it notices the clear. The leader and that Worker keep a small

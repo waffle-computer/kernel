@@ -37,7 +37,7 @@ test("while a disk Worker has a volume it has one more lock, each time with anot
 test("the other lock is asked for first, so whoever sees the volume taken sees that too", async () => {
   const locks = new FakeLocks()
   await holdVolume(VOLUME, undefined, locks.manager("disk"))
-  expect(locks.requested.map(isTurn)).toEqual([true, false])
+  expect(locks.requested.map(isTurn)).toEqual([true, false, false])
 })
 test("who gives up waiting for a volume leaves nothing behind", async () => {
   const locks = new FakeLocks()
@@ -147,4 +147,74 @@ test("who waits for the end of a leader hears of it also when the browser doesn'
   await freeVolume(VOLUME, LIFE, locks.manager("leader"))
   expect(await isFree).toBe(true)
   expect(locks.heldNames()).toEqual([lifeLock(LIFE)])
+})
+
+/** The page of a disk Worker that it has ended, as `freeVolume` finds it. `atLook`: what happens right after the browser has answered so many looks. */
+function pageThatLooks(
+  locks: FakeLocks,
+  atLook: number,
+  meanwhile: () => Promise<void>,
+): Pick<LockManager, "query" | "request"> {
+  const page = locks.manager("page")
+  let looks = 0
+  const query = async (): Promise<LockManagerSnapshot> => {
+    const answer = await page.query()
+    if (++looks === atLook) await meanwhile()
+    return answer
+  }
+  return { request: page.request, query }
+}
+test.each([1, 2])(
+  "a page that takes the volume from its ended disk Worker takes it from nobody who gets it just then. That one gets it after look %d",
+  async (atLook) => {
+    const locks = await siteWithDisk()
+    await holdVolume(VOLUME, undefined, locks.manager("disk"))
+    let hasVolume = false
+    const next = holdVolume(VOLUME, undefined, locks.manager("next"))
+    void next.then(() => (hasVolume = true))
+    await locks.whenQueued(LOCK)
+    const page = pageThatLooks(locks, atLook, async () => {
+      locks.exit("disk")
+      await settled()
+      // It believes that only while no page may take the volume away.
+      expect([locks.holder(LOCK), hasVolume]).toEqual(["next", atLook === 1])
+    })
+    await freeVolume(VOLUME, LIFE, page)
+    const giveBack = await next
+    expect([hasVolume, locks.holder(LOCK), locks.entries("page")]).toEqual([true, "next", 0])
+    expect(locks.heldNames().filter(isTurn)).toHaveLength(1)
+    await giveBack()
+    expect(locks.heldNames()).toEqual([])
+  },
+)
+test("a page without time keeps nobody from the volume for long, and later it takes nothing away from others", async () => {
+  const locks = await siteWithDisk()
+  await holdVolume(VOLUME, undefined, locks.manager("disk"))
+  const next = holdVolume(VOLUME, undefined, locks.manager("next"))
+  await locks.whenQueued(LOCK)
+  let isOpen = false
+  const page = pageThatLooks(locks, 2, async () => {
+    locks.exit("disk")
+    // It hears the answer only after the next one has begun to work.
+    await next
+    isOpen = true
+  })
+  await freeVolume(VOLUME, LIFE, page)
+  expect([isOpen, locks.holder(LOCK), locks.entries("page")]).toEqual([true, "next", 0])
+})
+test("a disk Worker that is given up while a page may take the volume away leaves nothing behind", async () => {
+  const locks = await siteWithDisk()
+  await holdVolume(VOLUME, undefined, locks.manager("disk"))
+  const over = new AbortController()
+  const next = holdVolume(VOLUME, over.signal, locks.manager("next"))
+  next.catch(() => {})
+  const page = pageThatLooks(locks, 2, async () => {
+    locks.exit("disk")
+    await settled()
+    over.abort(new Error("no longer wanted"))
+    await expect(next).rejects.toThrow("no longer wanted")
+    expect(locks.entries("next")).toBe(0)
+  })
+  await freeVolume(VOLUME, LIFE, page)
+  expect(locks.heldNames()).toEqual([])
 })

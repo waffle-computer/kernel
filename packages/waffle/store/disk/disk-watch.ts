@@ -4,6 +4,7 @@ import { LIMIT_MS, patiently } from "../patience.ts"
 import { doubtFile } from "./disk-hold.ts"
 import { openSign, readSign, type Sign, SITE_SIGN, youthLeft } from "./site-sign.ts"
 import {
+  answered,
   type GiveBack,
   haveSameHolder,
   holdLock,
@@ -26,6 +27,15 @@ export const holdLife = async (life: string): Promise<void> =>
   void (await holdLock(navigator.locks, lifeLock(life)))
 
 const TURN = "turn:"
+/**
+ * A page has this while it takes a volume's lock away. Nobody can tell the browser from whom, so it can hit whoever has got the volume
+ * just then. That one waits for this lock, and then knows whether it still has the volume.
+ */
+const takingLock = (volume: string): string => `taking:${volume}`
+/** A page may have no time for a while after it has looked who has a volume. What it saw longer ago than this doesn't count. */
+const LOOK_COUNTS_MS = 500
+/** So nobody has to wait longer than this for such a page. */
+const TAKING_MS = 1000
 type AllLocks = Pick<LockManager, "query" | "request">
 /**
  * Whoever has a volume's file open holds this. It keeps a second owner out. Only disk Workers may wait for it. The browser gives a
@@ -38,6 +48,17 @@ export async function holdVolume(
   signal?: AbortSignal,
   locks: AllLocks = navigator.locks,
 ): Promise<GiveBack> {
+  for (;;) {
+    const giveBack = await holdUnlessTaken(volume, signal, locks)
+    if (giveBack) return giveBack
+  }
+}
+/** Undefined when a page has taken the volume away again. It meant its own disk Worker, which had the volume before. */
+async function holdUnlessTaken(
+  volume: string,
+  signal: AbortSignal | undefined,
+  locks: AllLocks,
+): Promise<GiveBack | undefined> {
   // The browser gives it at once. Asked for first, it is there before anybody sees who has the volume.
   const over = new AbortController()
   const turn = holdLock(locks, TURN + crypto.randomUUID(), over.signal)
@@ -47,13 +68,43 @@ export async function holdVolume(
     const giveBack = await turn.catch(() => undefined)
     await giveBack?.()
   }
-  try {
-    const giveBack = await holdLock(locks, volumeLock(volume), signal)
-    return () => giveBack().then(endTurn)
-  } catch (error) {
+  let isMine = true
+  let endVolume: GiveBack | undefined
+  const giveBack = async (): Promise<void> => {
+    await endVolume?.()
     await endTurn()
+  }
+  try {
+    endVolume = await holdLock(locks, volumeLock(volume), signal, () => (isMine = false))
+    await whenNobodyTakes(volume, signal, locks)
+  } catch (error) {
+    await giveBack()
     throw error
   }
+  if (isMine) return giveBack
+  await giveBack()
+  return undefined
+}
+/** Resolves when no page takes the volume away. If one has, this disk Worker has heard of it by then. */
+async function whenNobodyTakes(
+  volume: string,
+  signal: AbortSignal | undefined,
+  locks: AllLocks,
+): Promise<void> {
+  const late = new AbortController()
+  const timer = setTimeout(() => late.abort(), TAKING_MS)
+  const over = signal ? AbortSignal.any([late.signal, signal]) : late.signal
+  try {
+    // Shared, because nobody has to wait for another one that only looks.
+    await whenReleased(locks, takingLock(volume), over, "shared")
+  } catch (error) {
+    // The browser may have answered already, or have said meanwhile that the volume was taken away.
+    await answered(locks).catch(() => undefined)
+    if (!late.signal.aborted) throw error
+  } finally {
+    clearTimeout(timer)
+  }
+  signal?.throwIfAborted()
 }
 export const isVolumeTaken = (
   volume: string,
@@ -93,21 +144,30 @@ export async function whenVolumeLeft(
 }
 
 /**
- * Takes the volume's lock away from the disk Worker with this `life`, for one that the browser doesn't end. Nobody can tell the
- * browser whom to take a lock from. So whoever gets it just between the look and the request loses it too, but still has the
- * only open file.
+ * Takes the volume's lock away from the disk Worker with this `life`, for one that the browser doesn't end. That one may end all the
+ * same between the look and the request. Whoever has got the volume by then loses it, notices that, and gets in line again.
  */
 export async function freeVolume(
   volume: string,
   life: string,
   locks: AllLocks = navigator.locks,
 ): Promise<void> {
-  const names = await locksBeside(locks, volumeLock(volume))
-  if (!names.includes(lifeLock(life))) return
-  // That Worker's turn goes last. Pages look at the volume when it is over.
-  const turns = names.filter((name) => name.startsWith(TURN))
-  for (const name of [volumeLock(volume)].concat(turns))
-    await locks.request(name, { steal: true }, () => undefined)
+  // Nearly always it is gone. Then nobody has to wait for this page.
+  if (!(await haveSameHolder(locks, volumeLock(volume), lifeLock(life)))) return
+  await locks.request(takingLock(volume), {}, () => takeFrom(volume, life, locks))
+}
+async function takeFrom(volume: string, life: string, locks: AllLocks): Promise<void> {
+  for (;;) {
+    const askedAt = performance.now()
+    const names = await locksBeside(locks, volumeLock(volume))
+    if (!names.includes(lifeLock(life))) return
+    if (performance.now() - askedAt > LOOK_COUNTS_MS) continue
+    // That Worker's turn goes last. Pages look at the volume when it is over.
+    const turns = names.filter((name) => name.startsWith(TURN))
+    for (const name of [volumeLock(volume)].concat(turns))
+      await locks.request(name, { steal: true }, () => undefined)
+    return
+  }
 }
 
 /**
