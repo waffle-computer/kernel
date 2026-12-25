@@ -12,7 +12,6 @@ import { TAB_LOSS_CASES } from "./tab-loss-cases.ts"
 const LIMIT_MS = 2 * MINUTE_MS
 /** Cases that need something only one engine has. */
 const ONLY_IN: Readonly<Record<string, PlaywrightEngine>> = {
-  "cleared while frozen": Engine.Chromium,
   "only the files deleted": Engine.Chromium,
   "network process restarted": Engine.WebKit,
 }

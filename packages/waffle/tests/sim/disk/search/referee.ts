@@ -29,10 +29,14 @@ export class Wrong extends Error {
   }
 }
 
+export const fails = (check: string, cause: string, detail = ""): never => {
+  throw new Wrong({ check, cause, detail })
+}
+
 /** Run a search to its end or to the first thing that is wrong. Any other error is one of the code under test. */
-export function findingOf(work: () => void): Finding | undefined {
+export async function findingOf(work: () => void | Promise<void>): Promise<Finding | undefined> {
   try {
-    work()
+    await work()
     return undefined
   } catch (error) {
     if (error instanceof Wrong) return error.finding
@@ -42,5 +46,5 @@ export function findingOf(work: () => void): Finding | undefined {
 
 /** What a search's program gives its suite. */
 export interface Search<Input> {
-  play(input: Input, referee: Referee): Finding | undefined
+  play(input: Input, referee: Referee): Promise<Finding | undefined>
 }

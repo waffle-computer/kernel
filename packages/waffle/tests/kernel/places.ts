@@ -16,7 +16,5 @@ export const RELEASE = process.env.WAFFLE_TEST_PROGRAMS ?? ""
 export const CORE_MODULES = process.env.LAB_CORE_MODULES ?? ""
 export const WAFFLIFY =
   process.env.LAB_WAFFLIFY ?? `${import.meta.dir}/../../interrupt/wafflify.wasm`
-/** The tool in `lab/programs/fork-modules`, built with `cargo build --release`. */
-export const FORK_TOOL = process.env.LAB_FORK_TOOL ?? ""
 /** For what a run makes and deletes. */
 export const SCRATCH = process.env.LAB_SCRATCH ?? tmpdir()
