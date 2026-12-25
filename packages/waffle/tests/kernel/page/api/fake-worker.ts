@@ -252,6 +252,8 @@ export interface Made {
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
   readonly lanes: FakeLanes
+  /** For a test that keeps the lock for good. A real Worker would sleep then, and this one is on the thread of the test. */
+  stopWorker(): void
 }
 /** Where the page says which files have an adapter. No program starts with one here. */
 export class FakeLanes {
@@ -285,7 +287,7 @@ export function makeRuntime(
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, lastCalls, supplies, resolve, reject } = startLater(options)
   const files = new PageFiles(memory, at, lastCalls)
-  for (const path of ["/bin", "/etc", "/tmp"]) files.makeDirs(path)
+  for (const path of ["/bin", "/dev", "/etc", "/tmp"]) files.makeDirs(path)
   for (const path of Object.keys(programs)) files.putNow(path, WASM, RUNNABLE)
   // As in `System`: a page may not sleep.
   kernel.mutex.mayPark = false
@@ -314,5 +316,13 @@ export function makeRuntime(
     },
   }
   Promise.resolve(beside?.(memory, at)).then(() => resolve(machine), reject)
-  return { runtime, files, worker: own, image, started: worker.started, lanes }
+  return {
+    runtime,
+    files,
+    worker: own,
+    image,
+    started: worker.started,
+    lanes,
+    stopWorker: () => worker.stop(),
+  }
 }

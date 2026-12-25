@@ -23,15 +23,12 @@ export interface PageCase {
 }
 /** One runtime, and what it holds. */
 export class Place {
-  private kernel: Kernel | undefined
-  private files: Machine["files"] | undefined
+  private machine: Machine | undefined
   readonly runtime: Runtime
   constructor(options: RuntimeOptions = {}) {
     this.runtime = createRuntime(options, async (...given) => {
-      const machine = await startMachine(...given)
-      this.kernel = machine.kernel
-      this.files = machine.files
-      return machine
+      this.machine = await startMachine(...given)
+      return this.machine
     })
   }
   /** Its output as text and how it ended. */
@@ -44,7 +41,7 @@ export class Place {
   }
   /** What a program can do with files and the page's calls can't. There has to be a system already. */
   async inFiles(work: (files: Machine["files"]) => number): Promise<void> {
-    const files = this.files!
+    const { files } = this
     const errno = await files.patient(() => {
       files.actFor(0, 0)
       return work(files)
@@ -53,7 +50,11 @@ export class Place {
   }
   /** Processes, open files, pipes and blocks in use. */
   counts(): Counts {
-    return this.kernel!.counts()
+    return this.machine!.kernel.counts()
+  }
+  /** Without the page's own calls, once the runtime has started. */
+  get files(): Machine["files"] {
+    return this.machine!.files
   }
   /** What is still there of what `work` has used, after a moment. Nothing is right. */
   async left(work: () => Promise<unknown>): Promise<Partial<Counts>> {

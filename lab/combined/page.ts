@@ -81,6 +81,10 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async pageAudit() {
     return system!.audit()
   },
+  /** How many pages of 64 KiB count for the programs of all Workers together. */
+  async memoryHeld() {
+    return system!.kernel.memoryHeld()
+  },
   async storm(plan: StormPlan) {
     return storm(system!, plan)
   },
@@ -102,7 +106,8 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   /** Settled when a system with a process number 1 is over. */
   async over() {
-    return whenOver(system!.kernel)
+    // The page that asks never stops its system in another way.
+    return whenOver(system!.kernel, { signal: new AbortController().signal })
   },
   /** End the disk Worker in the middle of whatever it does. */
   async killDisk() {

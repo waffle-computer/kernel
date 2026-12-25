@@ -16,6 +16,7 @@ import type { PageWatches } from "../page-watch.ts"
 import type { LifePlan } from "./life/options.ts"
 import type { Ownership } from "./life/ownership.ts"
 import type { Stages } from "./life/stages.ts"
+import type { Use } from "./use.ts"
 
 /** A system with its Workers. A test may give one without any. */
 export interface Machine {
@@ -63,6 +64,7 @@ export interface Page {
   readonly ending: Ending
   readonly life: Life
   readonly supplies: Supplies
+  readonly use: Use
   /** The directories that callers hold open by a number. All groups have the same ones, and the first need of them loads them. */
   readonly directories: () => Promise<Directories>
   /** Settled when the programs that the options name can be found. The first command waits for it. */
