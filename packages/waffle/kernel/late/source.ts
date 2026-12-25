@@ -1,5 +1,5 @@
 /** What stands for contents that are not in the volume: eight words, a SHA-256 of them with its bytes in their order. */
-import { ownBytes } from "../own-bytes.ts"
+import { ownBytes } from "../../core/own-bytes.ts"
 
 export const hexOf = (source: Int32Array): string =>
   Array.from(new Uint8Array(source.buffer, source.byteOffset, source.byteLength), (byte) =>

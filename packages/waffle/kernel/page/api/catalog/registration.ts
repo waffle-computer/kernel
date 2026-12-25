@@ -4,7 +4,7 @@ import { NotBuiltYet } from "../not-built.ts"
 import type { Page } from "../page.ts"
 import { afterFirstCommand } from "./first-command.ts"
 import type { Installer } from "./installer.ts"
-import { ownBytes } from "../../../own-bytes.ts"
+import { ownBytes } from "../../../../core/own-bytes.ts"
 
 /** The file is there as soon as a command looks for it, and gets its contents when it is first run. Its release takes the file away again. */
 export const registering =

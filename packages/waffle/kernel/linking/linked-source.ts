@@ -1,6 +1,6 @@
 /** The bytes of a program with libraries, for `registerProgram`. Nothing is loaded before somebody first runs it. */
 import type { LinkMemberSource } from "../../link/check.ts"
-import { ownBytes } from "../own-bytes.ts"
+import { ownBytes } from "../../core/own-bytes.ts"
 
 /** Bytes, or a function that gets them. Nobody may change what it answers before the program is loaded. */
 type Bytes = Uint8Array | ((signal: AbortSignal) => Uint8Array | Promise<Uint8Array>)

@@ -18,7 +18,7 @@ import type {
 import { notBuiltLater } from "../not-built.ts"
 import { mustBeOwn, pathOf, stageMode, wrong } from "./input.ts"
 import { fileOrder, linkOrder, operationOf } from "./publish-input.ts"
-import { ownBytes } from "../../../own-bytes.ts"
+import { ownBytes } from "../../../../core/own-bytes.ts"
 
 export interface PublishingParts extends OpenedParts {
   readonly session: Session

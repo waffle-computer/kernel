@@ -9,7 +9,7 @@ import {
 } from "../core.ts"
 import { hexOf } from "./source.ts"
 import { type Waiter, Waiting } from "./waiting.ts"
-import { ownBytes } from "../own-bytes.ts"
+import { ownBytes } from "../../core/own-bytes.ts"
 
 /** Who knows where files come from. What it throws, a program sees as `EIO`, or as the errno of a `CannotBring`. */
 export interface Supplier {

@@ -3,7 +3,7 @@ import { CommandLeaderExit } from "../../../proc/types.ts"
 import type { CommandOptions, CommandOutputOptions } from "../types/commands.ts"
 import type { RuntimeTerminal } from "../types/terminals.ts"
 import { heldAs } from "./terminals/held.ts"
-import { ownBytes } from "../../own-bytes.ts"
+import { ownBytes } from "../../../core/own-bytes.ts"
 
 function text(value: unknown): value is string {
   return (
