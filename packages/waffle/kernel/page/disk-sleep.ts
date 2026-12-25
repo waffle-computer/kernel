@@ -24,7 +24,7 @@ export interface OpenVolume {
   readonly file: OpenFile
   /** Gives its lock back to other tabs, and gets it again. */
   readonly giveBack: GiveBack
-  readonly take: () => Promise<GiveBack>
+  readonly take: (signal: AbortSignal) => Promise<GiveBack>
 }
 /** Save what programs write until the page is gone, and let other tabs have the volume when nothing happens. */
 export async function keepSaving(open: OpenVolume): Promise<void> {
@@ -38,7 +38,7 @@ export async function keepSaving(open: OpenVolume): Promise<void> {
     disk,
     file,
     sleep: diskSleep(w, kernel),
-    takeLock: async () => void (giveBack = await take()),
+    takeLock: async (signal) => void (giveBack = await take(signal)),
     giveLockBack: () => giveBack(),
   })
 }

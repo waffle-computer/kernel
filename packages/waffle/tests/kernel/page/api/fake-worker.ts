@@ -254,6 +254,8 @@ export interface Made {
   readonly image: SystemImage
   /** Paths of the programs that the page wanted compiled before anybody started them. */
   readonly compiled: readonly string[]
+  /** How large the buffers were in which contents went to the Workers. */
+  readonly sent: readonly number[]
   /** Whom programs ask for files that come later. */
   readonly pending: Pending
   /** Where the page says that files of copies for `fork` are, by the number of the program. */
@@ -288,9 +290,11 @@ export function makeRuntime(
   own.handles = ownFiles
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
   const worker = FakeWorker.start(own, ownFiles, { ...programs, ...later })
-  const pending = new Pending(kernel, files, supplies, (ino, source, bytes) =>
-    files.patient(() => files.fillContents(ino, source, bytes)),
-  )
+  const sent: number[] = []
+  const pending = new Pending(kernel, files, supplies, (ino, source, bytes) => {
+    sent.push(bytes.buffer.byteLength)
+    return files.patient(() => files.fillContents(ino, source, bytes))
+  })
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring
   const compiled: string[] = []
@@ -320,6 +324,7 @@ export function makeRuntime(
     worker: own,
     image,
     compiled,
+    sent,
     pending,
     placed,
     started: worker.started,
