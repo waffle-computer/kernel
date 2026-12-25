@@ -30,6 +30,11 @@ static void in_child(void) {
   pid_t child = fork();
   if (child < 0) _exit(NO_CHILD);
   if (child > 0) return;
+  // The page sends its signals to the whole command, and this one is to outlive the signal that ends its parent.
+  sigset_t ending;
+  sigemptyset(&ending);
+  sigaddset(&ending, SIGTERM);
+  if (sigprocmask(SIG_BLOCK, &ending, NULL)) _exit(NO_CHILD);
   execl("/usr/bin/sleep", "sleep", "1000", (char *)NULL);
   _exit(NO_CHILD);
 }

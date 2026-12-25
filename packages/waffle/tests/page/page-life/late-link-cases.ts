@@ -51,6 +51,12 @@ const SCENES: Readonly<Record<string, Scene>> = {
     asked: [`${PREFIX}/alias`, PROGRAM],
   },
 }
+/** A folder of the page ends where another file system begins, so each link is made in its own directory. */
+async function makeLink({ filesystem }: Runtime, target: string, path: string): Promise<void> {
+  const end = path.lastIndexOf("/")
+  const folder = await filesystem.root(path.slice(0, end))
+  await folder.symlink(target, path.slice(end + 1))
+}
 /** Answers the names that the page is asked for from now on. */
 async function prepare(
   { runtime }: Place,
@@ -58,9 +64,8 @@ async function prepare(
 ): Promise<string[]> {
   const { filesystem } = runtime
   const program = new Uint8Array(await (await fetch(CAT_URL)).arrayBuffer())
-  const root = await filesystem.root("/")
   if (!isBare) await filesystem.mkdirp(`${PREFIX}/bin`)
-  await root.symlink(target, path.slice(1))
+  await makeLink(runtime, target, path)
   await filesystem.writeFile("/tmp/text", TEXT)
   await filesystem.writeFile(SCRIPT, new TextEncoder().encode("#!/tmp/cat\n"), { mode: 0o755 })
   const asked: string[] = []
@@ -68,7 +73,7 @@ async function prepare(
     asked.push(path)
     if (failing !== undefined) throw new VfsErrnoError(failing, "not for this test")
     const next = links[path]
-    if (next) return void (await root.symlink(next, path.slice(1)))
+    if (next) return makeLink(runtime, next, path)
     if (path === PROGRAM) return filesystem.writeFile(path, program, { mode: 0o755 })
     if (PROGRAM.startsWith(`${path}/`)) return void (await filesystem.mkdirp(path))
   })
@@ -154,13 +159,13 @@ const read = (root: string): string =>
   `for d in a b; do for n in 0 1 2 3 4 5; do for l in "" /0 /3; do cat ${root}/$d/$n$l 2>/dev/null || echo none; done; done; done`
 /** The same tree twice: one is there, and the other one comes name by name. */
 async function sameAsWhole(place: Place, seed: number): Promise<string | undefined> {
-  const { filesystem } = place.runtime
+  const { runtime } = place
+  const { filesystem } = runtime
   const { links, files } = treeOf(seed)
   const [whole, lazy] = [`/tmp/whole${seed}`, `/tmp/lazy${seed}`]
-  const root = await filesystem.root("/")
   const make = async (tree: string, path: string): Promise<void> => {
     const target = links[path]
-    if (target) return void (await root.symlink(target, `${tree.slice(1)}/${path}`))
+    if (target) return makeLink(runtime, target, `${tree}/${path}`)
     if (files.includes(path)) await filesystem.writeFile(`${tree}/${path}`, `${path}\n`)
   }
   for (const directory of ["a", "b"])
