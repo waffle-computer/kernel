@@ -100,7 +100,6 @@ export class VolumeLine {
       if (this.turn?.life === life) {
         // Shared, because others wait for it too.
         await whenReleased(locks, this.turn.name, signal, "shared")
-        signal.throwIfAborted()
         if (!(await hasVolumeOwner(volume, locks))) return
       }
       const names = await insist(() => locksBeside(locks, volumeLock(volume)), signal)

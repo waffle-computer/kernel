@@ -40,7 +40,7 @@ class BusyPage implements OriginTasks {
   }
 }
 
-test("while a disk Worker has a volume it has two more locks, one each time with another name, and gives that back last", async () => {
+test("while a disk Worker has a volume it has two more locks, one each time with another name, and gives that one back last", async () => {
   const locks = new FakeLocks()
   const disk = locks.manager("disk")
   const names = new Set<string>()
@@ -49,9 +49,11 @@ test("while a disk Worker has a volume it has two more locks, one each time with
     const [turn, ...more] = locks.heldNames().filter(isTurn)
     expect([more, locks.held(LOCK), locks.held(OWNER)]).toEqual([[], true, true])
     names.add(turn!)
-    const heldThen = locks.whenFree(turn!).then(() => Array.from(locks.heldNames()))
+    const over: string[] = []
+    for (const name of [turn!, OWNER, LOCK]) void locks.whenFree(name).then(() => over.push(name))
     await giveBack()
-    expect(await heldThen).toEqual([])
+    // A page that hears that the turn is over looks at the other one at once.
+    expect(over).toEqual([LOCK, OWNER, turn!])
     expect(locks.heldNames()).toEqual([])
   }
   expect(names.size).toBe(3)
@@ -220,6 +222,34 @@ test("a page that waits again behind the same disk Worker doesn't ask who has wh
   await waiting
   expect([locks.queries, locks.entries("page")]).toEqual([1, 0])
 })
+test("the wait for a leader isn't a wait for the one before it", async () => {
+  const locks = await siteWithDisk()
+  await holdVolume(VOLUME, undefined, locks.manager("disk"))
+  const line = new VolumeLine(VOLUME, locks.manager("page"))
+  const over = new AbortController()
+  const waiting = line.whenLeft(LIFE, over.signal)
+  await settled()
+  over.abort(new Error("another one leads"))
+  await expect(waiting).rejects.toThrow("another one leads")
+  // What the page heard of the next leader is old by now: the first one has the volume again.
+  await line.whenLeft("next", new AbortController().signal)
+  expect([locks.holder(LOCK), locks.entries("page")]).toEqual(["disk", 0])
+})
+test("behind a disk Worker that got no turn a page looks again and again, until nobody waits any more", async () => {
+  const locks = await siteWithDisk()
+  locks.refuse = isTurn
+  const giveBack = await holdVolume(VOLUME, undefined, locks.manager("disk"))
+  const line = new VolumeLine(VOLUME, locks.manager("page"))
+  const over = new AbortController()
+  const givenUp = line.whenLeft(LIFE, over.signal)
+  over.abort(new Error("nobody looks at the page"))
+  await expect(givenUp).rejects.toThrow("nobody looks at the page")
+  const waiting = line.whenLeft(LIFE, new AbortController().signal)
+  await settled()
+  await giveBack()
+  await waiting
+  expect(locks.heldNames()).toEqual([lifeLock(LIFE)])
+})
 test("a page that loses its time while it takes the volume from its disk Worker keeps nobody waiting for the turn alone", async () => {
   const locks = await siteWithDisk()
   await holdVolume(VOLUME, undefined, locks.manager("disk"))
@@ -234,7 +264,8 @@ test("a page that loses its time while it takes the volume from its disk Worker 
   }
   const freeing = freeVolume(VOLUME, LIFE, { ...page, request: request as LockManager["request"] })
   await settled()
-  expect([taken.length, locks.heldNames()]).toEqual([3, [lifeLock(LIFE)]])
+  expect(taken).toEqual([LOCK, OWNER, expect.stringMatching(/^turn:/)])
+  expect(locks.heldNames()).toEqual([lifeLock(LIFE)])
   goOn.resolve()
   await freeing
 })
