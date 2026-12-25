@@ -59,8 +59,9 @@ import { PageFiles } from "./page-files.ts"
 import { programRows } from "./program-rows.ts"
 import { fetchBytes, type Load, loading } from "./runtime-files.ts"
 import { startOwnDisk } from "./start-own.ts"
-import { excuse, NeedsReload } from "./needs-reload.ts"
+import { excuse, NeedsReload, OtherBuild } from "./needs-reload.ts"
 import { type StartLimit, TookTooLong, within, withSecond } from "./start-limit.ts"
+import { TABLES_VERSION } from "../tables-version.ts"
 import { WorkerStarts } from "../worker-starts.ts"
 import type { SentOptions } from "../worker/options.ts"
 import { tellClock } from "../worker/page-clock.ts"
@@ -459,7 +460,15 @@ export class System {
     const { memory, at, options, pageLock, bell } = this
     const { name: life } = pageLock
     const places = memoryLimit(options)
-    const setup: MemorySetup = { memory, at, life, pageLock: life, places, bell }
+    const setup: MemorySetup = {
+      version: TABLES_VERSION,
+      memory,
+      at,
+      life,
+      pageLock: life,
+      places,
+      bell,
+    }
     let hasBegun = false
     const onGoAhead = (): void => void (hasBegun = true)
     try {
@@ -467,7 +476,7 @@ export class System {
       return await startOwnDisk(setup, pageLock, quiet)
     } catch (error) {
       if (hasBegun || this.stopped) throw error
-      const news = this.keeperStarts.failed(error)
+      const news = error instanceof NeedsReload ? error : this.keeperStarts.failed(error)
       if (news !== undefined) this.tellFailure(news)
       return undefined
     }
@@ -536,6 +545,7 @@ export class System {
       if ("ready" in data) settle(true)
       else if (isRunnerNews(data)) this.hearAboutRunner(remote, data)
       else if ("otherLocks" in data) settle(false)
+      else if ("otherBuild" in data) giveUp(new OtherBuild(`Worker ${number}`))
       else if ("compiled" in data) this.share(data.compiled, number)
       else if ("compiledFile" in data) this.shareFile(data.compiledFile, number)
       else if ("asked" in data) this.pending.ask(data.asked)
@@ -546,6 +556,7 @@ export class System {
     }
     this.kernel.allow(number, birth)
     const setup = {
+      version: TABLES_VERSION,
       memory: this.memory,
       at: this.at,
       image: this.image,
@@ -1029,6 +1040,7 @@ async function openFiles(
     return {}
   }
   const setup: DiskSetup = {
+    version: TABLES_VERSION,
     memory,
     at,
     name: volume,

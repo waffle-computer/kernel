@@ -11,6 +11,7 @@ import { FileInMemory } from "../../store/disk/memory-file.ts"
 import { openInMemory } from "../../store/disk/volume.ts"
 import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
 import { DISK_OWNER, Kernel } from "../core.ts"
+import { TABLES_VERSION } from "../tables-version.ts"
 import { eraseVolume } from "./disk-erase.ts"
 import type {
   EraseSetup,
@@ -39,7 +40,8 @@ addEventListener("message", ({ data }: MessageEvent<Setup | EraseSetup | GoAhead
   else void serve(data)
 })
 async function serve(setup: Setup): Promise<void> {
-  const { memory, at, life, pageLock, bell } = setup
+  const { version, memory, at, life, pageLock, bell } = setup
+  if (version !== TABLES_VERSION) return post({ otherBuild: true })
   let kernel: Kernel | undefined
   try {
     if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
