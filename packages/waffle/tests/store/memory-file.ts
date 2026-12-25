@@ -5,9 +5,13 @@ export const SECTOR = 512
 /** Only parts of this size that somebody has written to take memory. A small volume has megabytes of others. */
 const PART = 1 << 16
 
-/** Bytes of any number, where most of them are 0. */
+/** Bytes of any number, where most of them are 0. A copy shares all parts, until one of the two changes one. */
 class Bytes {
   private readonly parts = new Map<number, Uint8Array<ArrayBuffer>>()
+  /** Those that no copy has. */
+  private readonly own = new Set<number>()
+  /** Somebody outside may change the bytes, see `inOne`. No copy can share them then. */
+  private isLent = false
   constructor(public size = 0) {}
 
   read(into: Uint8Array, at: number): number {
@@ -30,31 +34,43 @@ class Bytes {
       next = to
     }
   }
+  /** To be changed. */
   private part(i: number): Uint8Array {
-    const part = this.parts.get(i) ?? new Uint8Array(PART)
-    this.parts.set(i, part)
+    const known = this.parts.get(i)
+    if (known && this.own.has(i)) return known
+    const part = known?.slice() ?? new Uint8Array(PART)
+    this.keep(i, part)
     return part
+  }
+  private keep(i: number, part: Uint8Array<ArrayBuffer>): void {
+    this.parts.set(i, part)
+    this.own.add(i)
   }
   /** What is cut off is gone, also when it gets longer again. */
   resize(size: number): void {
     this.size = size
-    for (const [i, part] of this.parts) {
+    for (const i of this.parts.keys()) {
       if (i * PART >= size) this.parts.delete(i)
-      else part.fill(0, Math.min(size - i * PART, PART))
+      else if ((i + 1) * PART > size) this.part(i).fill(0, size - i * PART)
     }
   }
   copy(size = this.size): Bytes {
     const copy = new Bytes(this.size)
-    for (const [i, part] of this.parts) copy.parts.set(i, part.slice())
+    if (this.isLent) for (const [i, part] of this.parts) copy.keep(i, part.slice())
+    else this.share(copy)
     if (size !== this.size) copy.resize(size)
     return copy
+  }
+  private share(copy: Bytes): void {
+    for (const [i, part] of this.parts) copy.parts.set(i, part)
+    this.own.clear()
   }
   /** All in one array, which is what `read` and `write` use from now on, until the size changes. */
   inOne(): Uint8Array<ArrayBuffer> {
     const all = new Uint8Array(Math.ceil(this.size / PART) * PART)
     this.read(all, 0)
-    for (let i = 0; i * PART < this.size; i++)
-      this.parts.set(i, all.subarray(i * PART, (i + 1) * PART))
+    for (let i = 0; i * PART < this.size; i++) this.keep(i, all.subarray(i * PART, (i + 1) * PART))
+    this.isLent = true
     return all.subarray(0, this.size)
   }
 }
