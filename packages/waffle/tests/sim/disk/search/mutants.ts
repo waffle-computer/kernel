@@ -345,8 +345,8 @@ export const fixedMutants: readonly FixedMutant[] = [
     // Whoever wants to add something asks with a sync, and takes that answer for a full disk.
     name: "disk-is-called-full-while-the-page-has-no-time",
     file: DISK,
-    find: " || this.mustStartOver || w[Head.FULL] !== 0) return false\n",
-    replace: " || this.mustStartOver) return false\n",
+    find: " || !this.hasTakenOver || w[Head.FULL] !== 0) return false\n",
+    replace: " || !this.hasTakenOver) return false\n",
     caughtBy: FixedCheck.ROOM,
     foundIn: FixedSearch.PAGE_WITHOUT_TIME,
   },
