@@ -15,9 +15,12 @@ export function wordsOf(hex: string): Int32Array {
   return new Int32Array(Uint8Array.from({ length: hex.length / DIGITS }, byteAt).buffer)
 }
 
-/** `bytes` may be shared, which the browser's own hash does not take. */
+/** `bytes` may be shared or in a buffer that can grow, which the browser's own hash does not take. Of others it makes its own copy. */
 export async function sourceOf(bytes: Uint8Array): Promise<Int32Array> {
-  return new Int32Array(await crypto.subtle.digest("SHA-256", bytes.slice()))
+  const own = isPlain(bytes) ? bytes : bytes.slice()
+  return new Int32Array(await crypto.subtle.digest("SHA-256", own))
 }
+const isPlain = (bytes: Uint8Array): bytes is Uint8Array<ArrayBuffer> =>
+  bytes.buffer instanceof ArrayBuffer && !bytes.buffer.resizable
 export const isSameSource = (one: Int32Array, other: Int32Array): boolean =>
   one.every((word, i) => word === other[i])

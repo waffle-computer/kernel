@@ -407,6 +407,14 @@ pub mod follow {
     /// Of `access`, above what somebody wants to do with the file.
     pub const WITH_RIGHTS: i32 = (may::READ | may::WRITE | may::SEARCH) + 1;
 }
+/// Where a relative path starts, when that is no descriptor.
+pub mod start {
+    /// Where the process works.
+    pub const AT_CWD: i32 = -2;
+    /// What the thread has kept since its call has waited for the disk, for the first path of the call and for the second.
+    pub const KEPT: i32 = -3;
+    pub const KEPT_TOO: i32 = -4;
+}
 /// What the kernel answers to one step of a call when there is more to do.
 pub const MORE: u32 = true as u32;
 

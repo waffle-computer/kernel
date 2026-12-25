@@ -283,6 +283,15 @@ function fillFarApart(h: Hand, path: string): void {
     h.world.five.close(0)
   }
 }
+/** Makes one whose names are only on the disk, if there is one. */
+function aColdDirectory(h: Hand): void {
+  const { files, at } = h.world
+  mkdir(h, "/open/cold")
+  if (!h.durable) return
+  const row = at.inode + h.look("/open/cold").ino * InodeField.WORDS
+  files.w[row + InodeField.ABSENT] = 1
+  files.w[row + InodeField.COUNT] = 1
+}
 /** The first process waits for a page of its file that only the disk has, and is woken without it. */
 function askDisk(h: Hand): void {
   const { files, kernel, calls } = h.world
@@ -1096,13 +1105,16 @@ const single: Readonly<Record<string, Stop>> = {
     quiet: true,
   },
   "stat that has to wait for names": {
+    prepare: aColdDirectory,
+    call: (h) => savesOr(h, () => stat(h, "/open/cold/nothing")),
+    several: true,
+    quiet: true,
+  },
+  // Its thread keeps the directory where the program works.
+  "stat in a thread that has to wait for names": {
     prepare: (h) => {
-      const { files, at } = h.world
-      mkdir(h, "/open/cold")
-      if (!h.durable) return
-      const row = at.inode + h.look("/open/cold").ino * InodeField.WORDS
-      files.w[row + InodeField.ABSENT] = 1
-      files.w[row + InodeField.COUNT] = 1
+      aColdDirectory(h)
+      thread(h, true)
     },
     call: (h) => savesOr(h, () => stat(h, "/open/cold/nothing")),
     several: true,

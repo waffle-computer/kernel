@@ -45,7 +45,11 @@ pub extern "C" fn list(caller: u32, fd: i32, cookie: i64, room: u32) -> LongAnsw
 }
 #[inline(always)]
 fn list_from(locked: Locked, me: Caller, fd: i32, cookie: i64, room: u32) -> Result<u64, Refusal> {
-    let file = me.file(fd)?;
+    let file = me.directory(fd).filter(|_| fd != AT_CWD);
+    let file = file.ok_or(Errno::EBADF)?.row();
+    if file.flags().get().is_path_only() {
+        return Err(Errno::EBADF.into());
+    }
     if !file.kind().is(FileKind::Directory) {
         return Err(Errno::ENOTDIR.into());
     }
