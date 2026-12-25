@@ -115,7 +115,7 @@ interface Said {
  * The browser's locks and the Workers for programs, as in Safari when it suspends a page. The page's lock is taken away each time
  * that a Worker begins, and the page asks for it again only when the Worker has looked for it. A browser may be as slow.
  */
-class Thefts implements Locks {
+class Thefts {
   /** The page's lock. */
   name = ""
   /** So many Workers have looked in vain. */
@@ -127,17 +127,16 @@ class Thefts implements Locks {
   private readonly script = moduleOf(
     `import "${moduleOf(STOPS)}"\nimport "${location.origin}/runner.js"`,
   )
-  readonly start = startWith(async () => ({
-    startMachine: ({ workers }, ...rest) => startSystem({ sources: workers, locks: this }, ...rest),
-  }))
-  async request<T>(
-    name: string,
-    options: LockOptions,
-    use: (lock: Lock | null) => T,
-  ): Promise<Awaited<T>> {
-    if (name === this.name && !options.ifAvailable) await this.away
-    return navigator.locks.request(name, options, use)
+  private readonly locks: Locks = {
+    request: async (name, options, use) => {
+      if (name === this.name && !options.ifAvailable) await this.away
+      return navigator.locks.request(name, options, use)
+    },
   }
+  readonly start = startWith(async () => ({
+    startMachine: ({ workers }, ...rest) =>
+      startSystem({ sources: workers, locks: this.locks }, ...rest),
+  }))
   readonly runner = (): Worker => {
     const worker = new Worker(this.script, { type: "module" })
     const begins = Promise.withResolvers<Int32Array>()
