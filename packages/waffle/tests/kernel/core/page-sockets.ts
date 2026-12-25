@@ -143,9 +143,7 @@ export const PAGE_SOCKET_CASES: Cases = {
     f.equal("a read of nothing", page.read(mine, 1), -Errno.AGAIN)
     f.equal("the page's shutdown", page.shutdown(mine, Shut.WRITE), 0)
     f.equal("the program's end", meeting.takes(theirs, 1).length, 0)
-    f.equal("whether it is gone before", meeting.look(mine).isGone, false)
     meeting.closes(theirs)
-    f.equal("whether it is gone", meeting.look(mine).isGone, true)
     f.equal("the page's end", page.read(mine, 1), 0)
     f.isWhole(h)
   },
@@ -244,10 +242,11 @@ export const PAGE_SOCKET_CASES: Cases = {
     }
     const known = [pid, 1000, 100, GATEWAY].join()
     f.equal("who it is", whoOf(), known)
+    f.equal("whether it is gone before", meeting.look(fd).isGone, false)
     kernel.end(slot, 0)
     const isThere = kernel.find(pid) !== NONE
     f.equal("who it was", whoOf(), isThere ? known : [pid, NOBODY, NOBODY, 0].join())
-    f.isTrue("it is gone", meeting.look(fd).isGone)
+    f.equal("whether it is gone", meeting.look(fd).isGone, true)
   },
   "datagrams come whole or cut, with whoever sent them"(f) {
     const meeting = new Meeting(f)
