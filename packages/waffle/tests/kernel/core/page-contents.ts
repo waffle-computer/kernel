@@ -291,7 +291,13 @@ const cases: Cases = {
       const [got, want]: [string[], string[]] = [[], []]
       const errno = page.rust.readdir(handle, (...entry) => void got.push(entry.join()))
       f.equal(`${name}: the list`, errno, 0)
-      page.files.readdir(handle, 0, (...entry) => want.push(entry.slice(0, 3).join()) > 0)
+      // As a program, the page hears nothing about a FIFO but that it is no file and no directory.
+      const typeOf = (type: number): number => (type === FileType.FIFO ? FileType.UNKNOWN : type)
+      page.files.readdir(
+        handle,
+        0,
+        (each, ino, type) => want.push([each, ino, typeOf(type)].join()) > 0,
+      )
       const at = want.findIndex((entry, index) => entry !== got[index])
       f.equal(`${name}: entry ${at}`, got[at], want[at])
       f.equal(`${name}: how many`, got.length, want.length)

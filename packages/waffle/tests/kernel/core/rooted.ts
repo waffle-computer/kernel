@@ -25,6 +25,7 @@ import {
   Errno,
   FileType,
   type Files,
+  InodeField,
   newStat,
   OpenFlag,
   PAGE_OWNER,
@@ -37,12 +38,20 @@ import {
 import { answering, newWorker, OTHER } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
-import { grow, pathBy, TOP } from "./grown-tree.ts"
+import { grow, type Growth, pathBy, TOP } from "./grown-tree.ts"
 import { OwnPage } from "./own-page.ts"
 import { Dice } from "./together.ts"
 import { chooseCore } from "./version.ts"
 
 const IS_THERE = 0
+/**
+ * Only Rust asks at `.` and `..` whether the directory may be searched, as Linux does. So no path comes to a closed directory that way.
+ * "to search a directory…" has a case for it.
+ */
+const GROWTHS: readonly Growth[] = [
+  { hasClosed: true, hasDots: false },
+  { hasClosed: false, hasDots: true },
+]
 const [TREES, PATHS] = [40, 400] as const
 const [MODE, SECRET] = [0o755, 0o700] as const
 /** That many a path may lead through. */
@@ -99,14 +108,24 @@ class Both extends OwnPage {
     const { directory, isThere } = this.walk
     return place(user, directory, isThere)
   }
+  /** Whether the programs' user may search the directory where the walk has ended. */
+  isOpen(): boolean {
+    const { files, walk } = this
+    const [OWNERS, GROUPS, OTHERS] = [0o100, 0o010, 0o001]
+    const directory = newStat()
+    files.stat(walk.directory, ".", false, directory)
+    const { uid, gid, mode } = directory
+    if (uid === USER) return (mode & OWNERS) !== 0
+    return (mode & (gid === USER ? GROUPS : OTHERS)) !== 0
+  }
   /** What `access` answers when nobody has seen anything there before. */
   inRust(start: Start, path: string, end: End): string {
     const rooted = { how: howOf(start, end), parent: 0, moved: 0 }
     const asked = { from: start.row, rooted }
     this.words[AREA.ASKED / 4 + ASKED.LED] = 0
-    const first = this.access(path, ActsAs.Name, asked)
+    const first = this.access(path || ".", ActsAs.Name, asked)
     const isRefused = first === PageErrno.NOTCAPABLE
-    const answer = isRefused ? this.access(path, ActsAs.User, asked) : first
+    const answer = isRefused ? this.access(path || ".", ActsAs.User, asked) : first
     const led = this.words[AREA.ASKED / 4 + ASKED.LED]!
     return led === 0 ? errno(answer ?? 0) : place(isRefused ? USER : 0, led, answer !== Errno.NOENT)
   }
@@ -122,6 +141,11 @@ class Both extends OwnPage {
   /** The walk's path once more, when that found something. */
   again(acts: Acts, isUnchanged = false, change = (asked: AskedPath) => asked): number | undefined {
     return this.walk.again((path, asked) => this.access(path, acts, change(asked)), isUnchanged)
+  }
+  /** `chown` would follow a link. */
+  giveLink(path: string): void {
+    const { files } = this
+    files.w[files.at.inode + this.stat(path).row * InodeField.WORDS + InodeField.UID] = USER
   }
   stat(path: string): StoreStat {
     const stat = newStat()
@@ -166,7 +190,13 @@ function mountIn(files: Files, dice: Dice): void {
 }
 
 /** Paths from the top of the tree or from a directory in it. Counts what came of them. */
-function compare(f: Findings, both: Both, dice: Dice, said: Map<string, number>): void {
+function compare(
+  f: Findings,
+  both: Both,
+  dice: Dice,
+  growth: Growth,
+  said: Map<string, number>,
+): void {
   const count = (what: string): void => void said.set(what, (said.get(what) ?? 0) + 1)
   for (let i = 0; i < PATHS; i++) {
     const top = newStat()
@@ -176,17 +206,21 @@ function compare(f: Findings, both: Both, dice: Dice, said: Map<string, number>)
     const links = dice.of([Links.FOLLOWED, Links.FOLLOWED, Links.RELATIVE, Links.NONE])
     const start = { ...startAt(top, links), user: dice.of([0, 0, 0, USER]) }
     const end = dice.of([End.FILE, End.ITSELF, End.NAME])
-    const path = `${dice.of(["", "", "/"])}${pathBy(dice, 7)}`
+    const path = `${dice.of(["", "", "/"])}${pathBy(dice, 7, growth)}`
     const what = `${path} from ${both.files.pathOf(top.row)}, ${links}, ${end}, ${start.user}`
-    const { user, want, owner, mayChange } = both.follow(start, path, end, (to) => ({
+    const { user, seen, owner, mayChange, isOpen } = both.follow(start, path, end, (to) => ({
       user: to,
-      want: both.seen(to),
+      seen: both.seen(to),
       owner: to < 0 || !both.walk.isThere ? to : both.walk.owner(),
       mayChange: to < 0 ? to : both.walk.mayChangeNames(),
+      isOpen: to < 0 || both.isOpen(),
     }))
+    // As on Linux, only who may search a directory comes to what `.` is there. The page finds that out in its next call.
+    const isShut = user === USER && both.walk.name === "" && !isOpen
+    const want = isShut ? errno(Errno.ACCES) : seen
     f.equal(what, both.inRust(start, path, end), want)
     count(want.startsWith("errno") ? want : want.replace(/ in \d+/, ""))
-    if (user >= 0) again(f, both, what, { user, owner, mayChange })
+    if (user >= 0 && !isShut) again(f, both, what, { user, owner, mayChange, isOpen })
   }
 }
 interface Allowed {
@@ -195,15 +229,18 @@ interface Allowed {
   readonly owner: number
   /** 0 when that user may change names in the directory. */
   readonly mayChange: number
+  /** Whether the programs' user may search the directory. */
+  readonly isOpen: boolean
 }
 /** With what the page has seen, and with something else. */
-function again(f: Findings, both: Both, what: string, { user, owner, mayChange }: Allowed): void {
+function again(f: Findings, both: Both, what: string, allowed: Allowed): void {
+  const { user, owner, mayChange, isOpen } = allowed
   const { isThere } = both.walk
   const found = isThere ? 0 : Errno.NOENT
   const { NOTCAPABLE } = PageErrno
   f.equal(`${what}: a name`, both.again(ActsAs.Name), user === 0 ? found : NOTCAPABLE)
   f.equal(`${what}: a file`, both.again(ActsAs.File, true), owner === 0 ? found : NOTCAPABLE)
-  f.equal(`${what}: as the user`, both.again(ActsAs.User), found)
+  f.equal(`${what}: as the user`, both.again(ActsAs.User), isOpen ? found : Errno.ACCES)
   const forUser = mayChange === 0 ? found : -mayChange
   f.equal(`${what}: for the user`, both.again(ActsAs.ForUser), user === 0 ? Errno.AGAIN : forUser)
   const elsewhere = (asked: AskedPath): AskedPath => ({
@@ -398,9 +435,10 @@ const cases: Cases = {
     for (let i = 0; i < TREES; i++) {
       const h = new Hand(false)
       const both = new Both(h)
-      grow(both.files, dice)
+      const growth = GROWTHS[i % GROWTHS.length]!
+      grow(both.files, dice, growth)
       mountIn(both.files, dice)
-      compare(f, both, dice, said)
+      compare(f, both, dice, growth, said)
       f.isWhole(h)
     }
     console.log(
@@ -412,6 +450,20 @@ const cases: Cases = {
     for (const number of [Errno.NOENT, Errno.LOOP, Errno.ACCES, StoreErrno.XDEV, Errno.NOTDIR])
       often.push(errno(number))
     for (const what of often) f.isTrue(`hardly ever: ${what}`, (said.get(what) ?? 0) > 50)
+  },
+  "to search a directory is a right, also for `.` and `..`"(f) {
+    const h = new Hand(false)
+    const both = new Both(h)
+    const { files } = both
+    for (const path of [TOP, `${TOP}/closed`, `${TOP}/open`]) files.mkdir(ROOT_INO, path, MODE)
+    files.chmod(ROOT_INO, `${TOP}/closed`, SECRET)
+    const start = { ...startAt(both.stat(TOP)), user: USER }
+    const inside = both.stat(`${TOP}/open`).row
+    for (const path of ["closed/.", "closed/..", "closed/../open", "closed/./x"])
+      f.equal(path, both.inRust(start, path, End.FILE), errno(Errno.ACCES))
+    f.equal("closed/", both.inRust(start, "closed/", End.FILE), place(USER, start.row, true))
+    f.equal("open/.", both.inRust(start, "open/.", End.FILE), place(USER, inside, true))
+    f.isWhole(h)
   },
   "a path may lead through forty links and not one more"(f) {
     const h = new Hand(false)
@@ -569,7 +621,7 @@ const cases: Cases = {
     files.chown(ROOT_INO, `${TOP}/theirs`, USER, USER)
     for (const name of ["theirs", "system"]) {
       files.symlink(name, ROOT_INO, `${TOP}/to-${name}`)
-      files.chown(ROOT_INO, `${TOP}/to-${name}`, USER, USER)
+      both.giveLink(`${TOP}/to-${name}`)
     }
     const from = both.stat(own).row
     const top = startAt(both.stat(TOP))

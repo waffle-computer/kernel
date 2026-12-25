@@ -367,7 +367,8 @@ const cases: Cases = {
     five(h).close(h.open("/open/tool", runs))
     const theirs = { gid: 200, uid: 1002 }
     for (const [path, gid, mode] of [
-      ["/open/team/folder", TEAM, SET_GROUP | ALL],
+      // This call makes a directory for its owner alone.
+      ["/open/team/folder", TEAM, SET_GROUP | 0o700],
       ["/open/team/link", TEAM, ALL],
       ["/open/team/folder/file", TEAM, 0o666],
       // Who isn't in the group makes no program that runs as it.
@@ -420,6 +421,7 @@ const cases: Cases = {
       "/open/none",
     ])
       f.equal(`mkdir ${path}`, mkdir(h, path), 0)
+    h.chmod("/open/d/in", 0o755)
     symlink(h, "text", "/open/d/link")
     h.as(STRANGER)
     for (const [from, to, want] of [

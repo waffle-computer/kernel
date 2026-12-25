@@ -80,16 +80,16 @@ class Both extends OwnPage {
       (calls as Calls).runtime_fs.path_access(FROM_ROOT, core.path, bytes, IS_THERE, 0)
     const errno = core.make(PAGE_ITSELF, look, beside)
     if (errno === undefined) return "for TypeScript"
-    if (errno !== PageErrno.NOTCAPABLE) {
-      const isOther = beside.expected && errno === Errno.NOENT
-      return isOther ? userOf(-errno) : userOf(0)
-    }
+    // Without a file that the page expects, whoever is root there finds the same errno in the call itself.
+    if (errno !== PageErrno.NOTCAPABLE) return userOf(beside.expected ? -errno : 0)
     if (!beside.expected) return userOf(USER)
     // The page asks again as the user, and then hears whether it is still that file.
     const again = core.make(PAGE_ITSELF, look, { ...beside, acts: ActsAs.User })
     return again === Errno.NOENT ? userOf(-again) : userOf(USER)
   }
 }
+/** The path ends in a directory itself. */
+const DOTS = /(^|\/)\.\.?\/*$/
 const userOf = (answer: number): string => {
   if (answer < 0) return `errno ${-answer}`
   return answer === 0 ? "root" : "the user"
@@ -107,13 +107,14 @@ function compare(f: Findings, both: Both, dice: Dice, said: Map<string, number>)
       said.set(`${acts}: ${want}`, (said.get(`${acts}: ${want}`) ?? 0) + 1)
     }
     const from = dice.below(2) === 0 ? name : `${TOP}/${pathBy(dice, 3)}`
-    if (both.files.stat(ROOT_INO, bare(from), false, other) < 0) continue
+    // Nobody takes `.` or `..` away.
+    if (DOTS.test(name) || both.files.stat(ROOT_INO, bare(from), false, other) < 0) continue
     const beside = { acts: ActsAs.Name, expected: { ...other } }
     const want = both.inTypeScript(name, beside)
-    // Without a last name the two differ in which errno it is, and nobody takes `.` away.
-    const isErrno = want.startsWith("errno")
     const got = both.inRust(name, beside)
-    f.equal(`${name}, still ${from}`, isErrno ? got.startsWith("errno") : got, isErrno || want)
+    // The two may differ in which errno it is.
+    const isSame = want.startsWith("errno") ? got.startsWith("errno") : got === want
+    f.isTrue(`${name}, still ${from}: ${got} instead of ${want}`, isSame)
     said.set(`still: ${want}`, (said.get(`still: ${want}`) ?? 0) + 1)
   }
 }
@@ -289,13 +290,14 @@ const cases: Cases = {
     const long = (name: string): string => `/keep/${"./".repeat(100)}${name}`
     files.mkdir(ROOT_INO, "/keep", 0o755)
     files.mkdir(ROOT_INO, "/keep/one", 0o755)
+    files.mkdir(ROOT_INO, "/keep/two", 0o755)
     files.symlink("/keep", ROOT_INO, "/way")
     const behind = `/way/${"./".repeat(100)}two`
     const acts = ActsAs.Name
     f.equal("to behind a link", rust.rename(long("one"), behind, { acts }), -Errno.ACCES)
     f.equal("from behind a link", rust.rename(behind, long("one"), { acts }), -Errno.ACCES)
-    f.equal("without a link", rust.rename(long("one"), long("two"), { acts }), 0)
-    f.equal("the new name", files.stat(ROOT_INO, "/keep/two", false, newStat()), 0)
+    f.equal("without a link", rust.rename(long("one"), long("three"), { acts }), 0)
+    f.equal("the new name", files.stat(ROOT_INO, "/keep/three", false, newStat()), 0)
     f.isWhole(h)
   },
   "the look at rights leaves a path as many links as the call may follow"(f) {

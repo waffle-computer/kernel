@@ -370,7 +370,10 @@ function goOnAfterEach(
 /** The page on a system whose files are on a disk that has forgotten all names, and what a look at one of them needs. */
 class ColdPage {
   readonly h: Hand
+  readonly other: World
   readonly near: NearDisk
+  /** On the way of the look: directories of which nobody knows the names. Others stay known, because a program is in them. */
+  readonly forgotten: number
   readonly page: Page
   private readonly state: number
   constructor() {
@@ -378,10 +381,19 @@ class ColdPage {
     const world = worldOn((memory, at) => void disks.push(new NearDisk(memory, at, false)))
     this.near = disks[0]!
     this.h = new Hand(false).with(world)
+    this.other = newWorker(world.kernel.memory, world.at, OTHER, world.tasks)
     this.page = pageOf(world, pageProcess(world))
     const row = FIRST_PROCESS_LOAD + this.page.slot
     this.state = Head.LOADS + row * LoadField.WORDS + LoadField.STATE
+    const { files } = world
+    files.actFor(0, 0)
+    const rows = ["/", "/home", "/home/u", "/home/u/pub"].map((path) => {
+      const stat = newStat()
+      files.stat(ROOT_INO, path, true, stat)
+      return files.at.inode + stat.row * InodeField.WORDS
+    })
     this.near.forget()
+    this.forgotten = rows.filter((row) => files.w[row + InodeField.ABSENT] !== 0).length
   }
   look(): number | undefined {
     return this.page.files.stat("/home/u/pub/deep", true, newStat())
@@ -692,8 +704,8 @@ const cases: Readonly<Record<string, Case>> = {
     let answers = 0
     do cold.near.disk.serveLoads()
     while (++answers < 10 && cold.look() === BLOCK)
-    // One for each directory on the way.
-    f.equal("answers", answers, 4)
+    f.isTrue("nearly all names are only on the disk", cold.forgotten > 2)
+    f.equal("answers", answers, cold.forgotten)
     f.equal("a look afterwards", cold.look(), 0)
     f.equal("the question afterwards", cold.question, LoadState.NONE)
     f.isWhole(cold.h)
@@ -709,7 +721,7 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a question that somebody with the lock kept from waiting is answered too"(f) {
     const cold = new ColdPage()
-    const { mutex } = cold.h.other.kernel
+    const { mutex } = cold.other.kernel
     mutex.take()
     let error: unknown
     try {
