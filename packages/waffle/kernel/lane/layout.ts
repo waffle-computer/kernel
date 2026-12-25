@@ -18,12 +18,14 @@ export enum L {
   Result = 5,
   /** Counts what happened to the process: a child that ended, a signal, or a descriptor that it has asked about. */
   News = 6,
+  /** How many signal handlers run inside each other, the one that has just returned too. One that has jumped out isn't among them. */
+  Depth = 7,
   /** `WORDS_PER_ARGUMENT` for each argument. */
   Args = 8,
   WORDS = 32,
 }
 export const WORDS_PER_ARGUMENT = 2
-/** What `L.Asleep`, `L.Attention` and `Bell.Asleep` say. */
+/** What `L.Asleep` and `L.Attention` say. */
 export enum Flag {
   Down = 0,
   Up = 1,
@@ -59,12 +61,16 @@ export enum Handled {
 export const endsWaits = (flags: number): boolean =>
   (flags & Handled.RAN) !== 0 &&
   (flags & (Handled.RESTARTS | Handled.NO_RESTART)) !== (Handled.RESTARTS as number)
-/** What the answering Worker sleeps on. All lanes and all Workers with the tables ring it. */
+/**
+ * What the answering Worker sleeps on. All lanes and all Workers with the tables ring it. Every program behind a lane can write
+ * anything into it, so it only says that there may be something to do, and a ring can go unheard.
+ */
 export enum Bell {
   Rings = 0,
-  Asleep = 1,
   WORDS = 16,
 }
+/** How a program ends after an error that nothing has caught. */
+export const FAULT = 1
 /** The first bytes of a window are not used, so that no pointer into it is null. */
 export const WINDOW_START = 8
 export const WINDOW_BYTES = 128 * 1024
@@ -92,8 +98,11 @@ export function makeLane(bell: SharedArrayBuffer): LaneBuffers {
 export const makeBell = (): SharedArrayBuffer =>
   new SharedArrayBuffer(Bell.WORDS * Int32Array.BYTES_PER_ELEMENT)
 
-/** Say that there is something to do. Whoever only rings needs no answer. */
+/**
+ * Say that there is something to do. Whoever only rings needs no answer. It always wakes, because a program could change a word
+ * that says whether anybody sleeps.
+ */
 export function ring(bell: Int32Array): void {
   Atomics.add(bell, Bell.Rings, 1)
-  if (Atomics.load(bell, Bell.Asleep) !== Flag.Down) Atomics.notify(bell, Bell.Rings)
+  Atomics.notify(bell, Bell.Rings)
 }
