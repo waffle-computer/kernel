@@ -52,6 +52,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "connect to a listener that is full",
     "connect that doesn't wait and is refused",
     "connect that is refused at once and hears of it later",
+    "connect a socket that two epolls watch",
+    "hear that nobody took a connection, with a watch",
   ],
   accept: ["accept a connection, for somebody who waits for room", "accept when nobody comes"],
   shutdown: ["shut down a connection for somebody who waits"],

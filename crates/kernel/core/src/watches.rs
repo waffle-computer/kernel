@@ -1,7 +1,8 @@
 //! The files that an `epoll` watches. Each watch is on the lists of its file, so that whoever changes the file finds it there.
 use crate::calls::Behind;
 use crate::epoll::news_of;
-use crate::ready::{Halt, Now, Unsaid, lists_of, readiness};
+use crate::ready::{Halt, Lists, Now, Unsaid, lists_of, readiness};
+use crate::sockets;
 use crate::waits::wake_waiters;
 use abi::layout::{Errno, FileKind, feature};
 use abi::questions::Want;
@@ -112,25 +113,63 @@ pub fn drop_all_in(me: Locked, epoll: EpollId) {
         }
     }
 }
+/// So many watches move in one change. Each writes down up to 22 words, and there is room for 16384 of them. A program that has more
+/// for one socket hears that there is no room.
+const MOST_MOVED: u32 = 256;
+/// A socket has got pipes or lost them, and with them its lists are others. Those who watch it go there, and look what it says now.
+#[inline(always)]
+pub fn follow(me: Locked, file: FileId) -> Result<(), Errno> {
+    let count = file.row().watches().get();
+    if count > MOST_MOVED {
+        return Err(Errno::ENOBUFS);
+    }
+    if count > 0 {
+        move_all_of(me, file);
+    }
+    Ok(())
+}
+#[inline(never)]
+fn move_all_of(me: Locked, file: FileId) {
+    for watch in WatchId::first(WatchId::MOST) {
+        let row = watch.row();
+        if row.epoll().is(None) || !row.file().is(file) {
+            continue;
+        }
+        let [first, second] = row.links();
+        leave(me, first);
+        leave(me, second);
+        let want = row.events().get().want();
+        join_these(
+            me,
+            watch,
+            sockets::lists_of(me, file.row().socket().get(), want),
+        );
+        tell_last(me, watch);
+    }
+}
 
 // The lists of a file
 
 fn join_lists(me: Locked, watch: WatchId) -> Result<(), Unsaid> {
     let row = watch.row();
     let file = row.file().get();
-    let [first, second] = row.links();
-    let [some, more] = lists_of(me, file, row.events().get().want())?;
+    let [_, second] = row.links();
+    join_these(me, watch, lists_of(me, file, row.events().get().want())?);
+    let epoll = row.epoll().get().filter(|_| is_quiet(file));
+    if let Some(epoll) = epoll {
+        join(me, watch, second, epoll.row().looked());
+    }
+    Ok(())
+}
+#[inline(always)]
+fn join_these(me: Locked, watch: WatchId, [some, more]: Lists) {
+    let [first, second] = watch.row().links();
     if let Some(list) = some {
         join(me, watch, first, &list.watch);
     }
     if let Some(list) = more {
         join(me, watch, second, &list.watch);
     }
-    let epoll = row.epoll().get().filter(|_| is_quiet(file));
-    if let Some(epoll) = epoll {
-        join(me, watch, second, epoll.row().looked());
-    }
-    Ok(())
 }
 /// Whether nobody says when such a file gets ready, so that the `epoll` has to look. Each has one list only.
 #[inline(always)]

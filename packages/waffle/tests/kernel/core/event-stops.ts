@@ -1,4 +1,5 @@
 /** The calls of `eventfd`, `timerfd`, `signalfd` and `epoll` for `stopped.ts`, which ends the Worker at each of their steps. */
+import { TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { Clock, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { BLOCK_BYTES } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
@@ -8,13 +9,15 @@ import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { Timer, TIMER_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { F, P, Signal } from "../core.ts"
 import { eventsOf } from "./eventful.ts"
 import { EDGE, EventProgram, inMs, ONCE, setOf } from "./eventful-program.ts"
 import { toRead } from "./polling.ts"
 import { BUFFER } from "./program.ts"
-import { locksAll, socketPair } from "./programs.ts"
+import { locksAll, net, netWith, socketPair } from "./programs.ts"
 import { childOf, thread } from "./relatives.ts"
+import { inet, RESULT } from "./socket-steps.ts"
 
 /** Long over on the clock of the timers, and so far away that no test gets there. */
 const [PAST_MS, LONG_MS] = [1, 1e9]
@@ -24,6 +27,16 @@ const DUE = inMs(PAST_MS, 4e12)
 const [FIRST, SECOND, THIRD, FOURTH, FIFTH] = [0, 1, 2, 3, 4] as const
 /** The one that `watchAll` leaves. */
 const ALL = 6
+
+const HERE = inet(5000)
+function newSocket(h: Hand, ways = 0): void {
+  works(-net(h, "socket", Domain.INET4, SocketType.STREAM | ways, 0, RESULT))
+}
+/** Descriptor 0 takes connections. */
+function listens(h: Hand): void {
+  newSocket(h)
+  works(-netWith(h, "bind", FIRST, HERE), -net(h, "listen", FIRST, 1))
+}
 
 /** A program of the calling process, or of a child of it. */
 function programOf(h: Hand, isOther = false): EventProgram {
@@ -296,6 +309,36 @@ export const eventStops: Readonly<Record<string, Stop>> = {
 
   // The watches of a socket
 
+  "connect a socket that two epolls watch": {
+    prepare: (h) => {
+      const program = programOf(h)
+      listens(h)
+      newSocket(h)
+      works(program.epoll(), program.epoll())
+      works(program.watch(THIRD, SECOND, Ready.Out | EDGE))
+      works(program.wait(THIRD, 0))
+      works(program.watch(FOURTH, SECOND, Ready.In | EDGE))
+      works(program.wait(FOURTH, 0))
+      sleeps(programOf(h, true).wait(THIRD, -1))
+    },
+    call: (h) => works(-netWith(h, "connect", SECOND, HERE)),
+    wakes: true,
+  },
+  "hear that nobody took a connection, with a watch": {
+    prepare: (h) => {
+      const program = programOf(h)
+      newSocket(h, TypeFlag.NONBLOCK)
+      netWith(h, "connect", FIRST, HERE)
+      works(
+        program.epoll(),
+        program.watch(SECOND, FIRST, Ready.Out | EDGE),
+        program.wait(SECOND, 0),
+      )
+      sleeps(programOf(h, true).wait(SECOND, -1))
+    },
+    call: (h) => netWith(h, "connect", FIRST, HERE),
+    wakes: true,
+  },
   "close a socket that is watched, while somebody has a lock on a file": {
     prepare: (h) => {
       const program = programOf(h)

@@ -3,6 +3,7 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/epolls.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { Message, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { Clock } from "../../../kernel/abi/wire.ts"
 import { FD_CLOEXEC } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
@@ -10,6 +11,7 @@ import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import * as rows from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { Domain, NetErrno, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Disposition, Errno, F, P, Signal } from "../core.ts"
 import { stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
@@ -19,9 +21,14 @@ import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
 import { ANSWERS, Asleep, BUFFER } from "./program.ts"
 import { childOf, secondThread } from "./relatives.ts"
+import { inet, unix } from "./socket-steps.ts"
+import { Talker } from "./talker.ts"
 import { chooseCore } from "./version.ts"
 
 const PIPE_BYTES = 65536
+const PORT = 5000
+/** Of the watches of one socket so many move in a change. */
+const MOST_MOVED = 256
 const NO_SUCH_FD = 40
 const [SHORT_MS, LONG_MS] = [20, 100_000]
 const RAN_AND_RESTARTS = 1 | 2
@@ -260,6 +267,57 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("it has room", program.told, "2 out")
     f.equal("a page is needed", waits(), 2)
     isGood(f, h)
+  },
+  "a socket that connects takes its watches with it"(f) {
+    const [h, program] = programOf()
+    const talker = new Talker(f, h)
+    const epoll = program.epoll()!
+    for (const [index, domain] of [Domain.INET4, Domain.UNIX].entries()) {
+      const there = domain === Domain.UNIX ? unix("\0there") : inet(PORT)
+      const listener = talker.listener(there)
+      const client = talker.socket(domain)
+      const copies = Array.from({ length: MOST_MOVED - 1 }, () => h.world.five.dup(client, 0, 0))
+      program.watch(epoll, client, Ready.In | Ready.Out | EDGE)
+      for (const fd of copies) program.control(epoll, Ctl.ADD, fd, Ready.Out | ONCE)
+      program.wait(epoll, 0, MOST_MOVED)
+      f.equal("all are told of a new socket", program.moved, MOST_MOVED)
+      tells(f, program, epoll, "and nothing more", "")
+      f.equal("connect", talker.connect(client, there), 0)
+      tells(f, program, epoll, "a connection", `${client} out`)
+      f.equal("accept", talker.accept(listener), 0)
+      const taken = talker.told
+      f.equal("send", talker.send(taken, index), 0)
+      tells(f, program, epoll, "what comes", `${client} in+out`)
+      f.equal("fill", talker.send(client, index, PIPE_BYTES * 2, Message.DONTWAIT), 0)
+      f.equal("receive", talker.receive(taken, PIPE_BYTES), 0)
+      tells(f, program, epoll, "room", `${client} in+out`)
+      for (const fd of [client, listener, taken, ...copies])
+        f.equal(`close ${fd}`, program.close(fd), 0)
+      tells(f, program, epoll, "all are closed", "")
+    }
+    isGood(f, h)
+    isInRust(f, h, "connect")
+  },
+  "a socket whose connect was refused keeps its watches"(f) {
+    const [h, program] = programOf()
+    const talker = new Talker(f, h)
+    const epoll = program.epoll()!
+    const client = talker.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
+    program.watch(epoll, client, Ready.In | Ready.Out | EDGE)
+    tells(f, program, epoll, "a new socket", `${client} out+hup`)
+    const there = inet(PORT)
+    f.equal("connect to nobody", talker.connect(client, there), NetErrno.INPROGRESS)
+    tells(f, program, epoll, "nobody was there", `${client} in+out+err+hup`)
+    f.equal("the second connect", talker.connect(client, there), NetErrno.CONNREFUSED)
+    tells(f, program, epoll, "it is as new", `${client} out+hup`)
+    const listener = talker.listener(there)
+    f.equal("the third connect", talker.connect(client, there), 0)
+    tells(f, program, epoll, "a connection", `${client} out`)
+    f.equal("accept", talker.accept(listener), 0)
+    f.equal("send", talker.send(talker.told, 1), 0)
+    tells(f, program, epoll, "what comes", `${client} in+out`)
+    isGood(f, h)
+    isInRust(f, h, "connect")
   },
   "a wait"(f) {
     const [h, program] = programOf()

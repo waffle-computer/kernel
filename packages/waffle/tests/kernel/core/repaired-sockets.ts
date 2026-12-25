@@ -50,6 +50,8 @@ const KINDS = [
   [Domain.UNIX, "of this computer"],
 ] as const
 
+/** This one only Rust says. */
+const ENOBUFS = 42
 /** Errors and the end of the other side are told in any case. */
 const NOTHING = 0
 /** An `epoll` of the first process. The core that is tried makes its calls. */
@@ -188,6 +190,47 @@ export const socketCases: Cases = {
       f.isWhole(h)
     }
   }),
+  ...ofBoth(
+    "a socket that is watched since before its connect gets pipes of its own",
+    (f, domain) => {
+      const h = new Hand(false)
+      const talker = new Talker(f, h)
+      const watcher = new Watcher(talker)
+      const listener = talker.listener(addressFor(domain))
+      const [gone, there] = ends(talker, domain, inet(5001))
+      watcher.watch(gone, Ready.Out | EDGE)
+      talker.must("shutdown", gone, Shut.WRITE)
+      f.equal("close", talker.program.close(there), 0)
+      const client = talker.socket(domain)
+      watcher.watch(client, Ready.Out | EDGE)
+      f.equal("connect", talker.connect(client, addressFor(domain)), 0)
+      f.equal("accept", talker.accept(listener), 0)
+      const taken = talker.told
+      fill(talker, client)
+      watcher.look()
+      f.equal("close of the one that nobody hears", talker.program.close(gone), 0)
+      f.equal("receive", talker.receive(taken, TOO_MUCH), 0)
+      watcher.tells("of room", `${client} out`)
+      f.isWhole(h)
+    },
+  ),
+  "a connect of a socket that has too many watches says so, and nothing has changed"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const listener = talker.listener(HERE)
+    const client = talker.socket()
+    const copies = Array.from({ length: 31 }, () => h.world.five.dup(client, 0, 0))
+    const watchers = Array.from({ length: 64 }, () => new Watcher(talker))
+    for (const watcher of watchers)
+      for (const fd of [client, ...copies]) watcher.watch(fd, Ready.Out | EDGE)
+    f.equal("connect", talker.connect(client, HERE), ENOBUFS)
+    f.isWhole(h)
+    // As many as a program may have.
+    for (const { program, epoll } of watchers.slice(8)) f.equal("close", program.close(epoll), 0)
+    f.equal("connect with fewer", talker.connect(client, HERE), 0)
+    f.equal("accept", talker.accept(listener), 0)
+    f.isWhole(h)
+  },
   ...ofBoth("a watch for room in a pipe that is gone leaves other watches alone", (f, domain) => {
     const h = new Hand(false)
     const talker = new Talker(f, h)
