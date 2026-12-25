@@ -1,5 +1,6 @@
 /** How a page starts and ends when the server or the browser's storage fails it. Cases that a page can't play by itself. */
 import type { LifeOfPage } from "../page/api/life/in-page.ts"
+import type { Over } from "../page/api/life/over.ts"
 import { Engine, When } from "../runner/names.ts"
 import { CLEAR, TestPage } from "../runner/page.ts"
 import { isSilenced, silenceFirst } from "../runner/silent-worker.ts"
@@ -70,13 +71,17 @@ const end = (): Promise<string | undefined> => (globalThis as unknown as InPage)
 const locks = (): Promise<string[]> => (globalThis as unknown as InPage).life.heldLocks()
 const type = (text: string): void => void ((globalThis as unknown as InPage).kept = text)
 const typed = (): string | undefined => (globalThis as unknown as InPage).kept
+const takeVolume = (name: string): Promise<void> =>
+  (globalThis as unknown as InPage).life.takeVolume(name)
+const giveVolume = (): void => (globalThis as unknown as InPage).life.giveVolume()
 const loop = (): void => (globalThis as unknown as InPage).life.loop()
 const killed = (script: string): Promise<unknown> =>
   (globalThis as unknown as InPage).life.killed(script)
 const trouble = (): Promise<string | undefined> =>
   (globalThis as unknown as InPage).life.storageTrouble()
 const leaveOther = (): Promise<void> => (globalThis as unknown as InPage).life.leaveOther()
-const isOtherGone = (): boolean => (globalThis as unknown as InPage).life.isOtherGone()
+const leave = (what: Over): Promise<void> => (globalThis as unknown as InPage).life.leave(what)
+const isGone = (): boolean => (globalThis as unknown as InPage).life.isGone()
 const clearWithLateFile = (path: string): Promise<void> =>
   (globalThis as unknown as InPage).life.clearWithLateFile(path)
 const lateFileBesideOther = ([path, options]: readonly [
@@ -131,11 +136,14 @@ async function held(
     over.resolve()
   }
 }
+/** As the browser says. A Worker that nobody has told anything holds no lock. */
+const noWorkerIsLeft = ({ page }: TestPage): Promise<void> =>
+  untilObserved(() => Promise.resolve(page.workers().length === 0), "a browser without Workers")
 const startIsHeld =
   (path: string) =>
-  (bench: Bench): Promise<string | undefined> =>
-    held(bench, path, 1, async () => {
-      const { tab, server } = bench
+  async (bench: Bench): Promise<string | undefined> => {
+    const { tab, server } = bench
+    const wrong = await held(bench, path, 1, async () => {
       const starting = tab.evaluate(begin, SAVED)
       await server.whenAsked(path, 1)
       const ended = await tab.evaluate(end, undefined)
@@ -146,6 +154,23 @@ const startIsHeld =
       )
       return unlike([await starting, ended], ["Runtime is disposed", undefined])
     })
+    // Only now, because Firefox has a Worker that was ended on its list until the script comes.
+    await noWorkerIsLeft(tab)
+    return wrong
+  }
+/** The start says so at once, and keeps nothing for it. */
+async function volumeIsTaken({ tab }: Bench): Promise<string | undefined> {
+  await tab.evaluate(takeVolume, SAVED.filesystem.name)
+  const why = await tab.evaluate(begin, SAVED)
+  await noWorkerIsLeft(tab)
+  const ended = await tab.evaluate(end, undefined)
+  await tab.evaluate(giveVolume, undefined)
+  const again = await tab.evaluate(begin, SAVED)
+  return unlike(
+    [why, ended, again, await tab.evaluate(end, undefined)],
+    ["WORKSPACE_BUSY", undefined, undefined, undefined],
+  )
+}
 const secondIsHeld = (bench: Bench): Promise<string | undefined> =>
   held(bench, PROGRAMS, 2, async () => {
     const { tab, server } = bench
@@ -232,11 +257,28 @@ async function otherGoes({ run, tab }: Bench): Promise<void> {
   if (run.plan.engine === Engine.WebKit)
     return run.note("a closed page's memory isn't looked at: WebKit keeps even an empty frame")
   await tab.evaluate(leaveOther, undefined)
-  await untilObserved(async () => {
-    await tab.page.requestGC()
-    return tab.evaluate(isOtherGone, undefined)
-  }, "a closed page that the browser has forgotten")
+  await untilForgotten(tab, "a closed page")
 }
+const untilForgotten = (tab: TestPage, what: string): Promise<void> =>
+  untilObserved(async () => {
+    await tab.page.requestGC()
+    return tab.evaluate(isGone, undefined)
+  }, `${what} that the browser has forgotten`)
+/** WebKit frees no stream whose source leads back to it, see `core/control/outlet.ts`. */
+const WHAT_ENDS: readonly Over[] = [
+  "a runtime without a terminal",
+  "a runtime with a terminal",
+  "a runtime whose terminal was closed before",
+  "a terminal of another tab",
+  "a terminal that other tabs may show",
+  "a response of a preview",
+]
+const goesAtEnd =
+  (what: Over) =>
+  async ({ tab }: Bench): Promise<void> => {
+    await tab.evaluate(leave, what)
+    await untilForgotten(tab, what)
+  }
 /** The browser may take seconds to say that a site's storage is broken. The start itself must not wait for anybody then. */
 const AFTER_CLEAR = { ...SAVED, workspaceOwnership: { handoffTimeoutMs: 10 * MINUTE_MS } }
 const clear = (path: string): Promise<void> => fetch(path).then(() => {})
@@ -289,6 +331,11 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       }),
   )
   .concat(
+    {
+      name: "a runtime ends while its page still loads what starts the Workers",
+      work: startIsHeld(MACHINE),
+    },
+    { name: "a start that is refused because another page has the volume", work: volumeIsTaken },
     { name: "a program is killed while the second Worker doesn't come", work: secondIsHeld },
     { name: "a second Worker that fails once is asked for again", work: secondFailsOnce },
     { name: "a first Worker for programs that stays silent", work: firstIsSilent(PROGRAMS) },
@@ -297,6 +344,10 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     { name: "a server that never sends what starts the Workers", work: neverComes(MACHINE, PAGE) },
     { name: "a server that needs longer than it may be silent", work: serverIsSlow },
     { name: "a closed page goes from memory, with a program that slept", work: otherGoes },
+    ...WHAT_ENDS.map((what) => ({
+      name: `${what} goes from memory at its end`,
+      work: goesAtEnd(what),
+    })),
     {
       name: "a start after a clear in which somebody used an old folder",
       work: clearWithOldFolder,

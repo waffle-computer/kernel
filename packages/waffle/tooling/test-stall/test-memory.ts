@@ -21,6 +21,9 @@ export function limitMemory(atEnd: typeof afterAll): void {
 }
 
 function checkMemory(): void {
+  if (process.memoryUsage.rss() <= TOO_MUCH) return
+  // Much of it can be garbage that the engine hasn't collected yet. The next file begins without that, so it does no harm.
+  Bun.gc(true)
   const used = process.memoryUsage.rss()
   if (used <= TOO_MUCH) return
   throw new Error(

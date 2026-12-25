@@ -1,5 +1,5 @@
 /** Erasing a volume: only one that no start can open, and never because of a device that fails. */
-import { expect, test } from "bun:test"
+import { expect, setDefaultTimeout, test } from "bun:test"
 import { eraseVolume } from "../../../../kernel/page/disk-erase.ts"
 import { openThere } from "../../../../kernel/page/disk-open.ts"
 import { DiskRefusal, troubleOf } from "../../../../kernel/page/disk-trouble.ts"
@@ -21,6 +21,10 @@ import {
   start,
   usedVolume,
 } from "./used-volume.ts"
+
+/** Only for a start that never ends. These tests start a volume a few hundred times, which takes seconds on a busy computer. */
+const HANG_MS = 120_000
+setDefaultTimeout(HANG_MS)
 
 /** So many that their names and those of the files take several blocks. */
 const PROGRAMS = 150
