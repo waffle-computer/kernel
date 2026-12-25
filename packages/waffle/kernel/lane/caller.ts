@@ -331,8 +331,8 @@ export class Caller implements LaneCalls, Cut {
         return true
       case Kind.Input:
       case Kind.Output: {
-        const count = (args[i + 1] as number) >>> 0
-        this.put(i + 1, count)
+        const count = (args[part.count] as number) >>> 0
+        this.put(part.count, count)
         return this.pass(i, value as number, count * size, kind === Kind.Output)
       }
       case Kind.Partial:

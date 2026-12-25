@@ -1,7 +1,7 @@
 //! What `/proc` tells about a process beyond its row: which file it runs, with which arguments, under which name, and since when.
 //!
-//! The one thread of a process writes this without the lock, because nobody else does. So whoever reads it looks at the sequence
-//! word before and after, also with the lock.
+//! Everybody here has the lock for it. In TypeScript the one thread of a process writes this without, because nobody else does. So
+//! whoever reads it looks at the sequence word before and after, also with the lock.
 use ground::bytes::Bytes;
 use ground::ids::Slot;
 use ground::lock::Locked;
