@@ -14,7 +14,7 @@ import {
   versionProblem,
 } from "../../../kernel/worker/packed.ts"
 import { undone, UNDO_SECTION, undoOf } from "../../../kernel/worker/undo.ts"
-import { joined, u32 } from "../../../kernel/worker/wasm-code.ts"
+import { HAS_MAXIMUM, joined, Kind, u32 } from "../../../kernel/worker/wasm-code.ts"
 import { NONE } from "../core.ts"
 import { APART, sha256Of, type ForkList, packed } from "../packed.ts"
 import { RELEASE, WAFFLIFY } from "../places.ts"
@@ -106,6 +106,8 @@ testReleased("copies that a page makes of a packed program are those of the buil
 // Its memory
 
 const [PAGES, MOST] = [40, 200] as const
+/** The limits of a memory that threads share, which always has a maximum. */
+const SHARED = 2 | HAS_MAXIMUM
 const small = (most?: number): Bytes =>
   build({ functions: [{ export: "_start", code: [] }], pages: PAGES, most })
 /** Whether the engine lets a memory of this size and maximum in. */
@@ -176,11 +178,24 @@ test("a packed program whose memory is not as the build writes it is refused", a
     expect(() => compileNow(NUMBER, bytes, undefined), what).toThrow("another memory")
   }
 })
+/** The import of its shared memory, so that nobody shares it. */
+function unshared(source: Bytes): Bytes {
+  const bytes = source.slice()
+  const flags = bytes.findIndex((byte, at) => byte === SHARED && bytes[at - 1] === Kind.MEMORY)
+  bytes[flags] = HAS_MAXIMUM
+  return bytes
+}
 test("nobody gets a memory for an import that only looks like that of the build", async () => {
-  const { bytes } = prepare(small(MOST))
-  expect(WebAssembly.validate(bytes)).toBe(true)
+  const bytes = unshared(shared())
+  expect(takes(new WebAssembly.Module(bytes), { initial: PAGES, maximum: MOST })).toBe(true)
+  await expect(compile(NUMBER, bytes, admission)).rejects.toThrow("memory that is not shared")
+  await expect(compile(NONE, bytes, admission)).rejects.toThrow(
+    "a program from outside with a memory",
+  )
   for (const id of [NUMBER, NONE])
-    await expect(compile(id, bytes, admission)).rejects.toThrow(WebAssembly.CompileError)
+    await expect(compile(id, prepare(small(MOST)).bytes, admission)).rejects.toThrow(
+      WebAssembly.CompileError,
+    )
 })
 
 // For which kernel it is

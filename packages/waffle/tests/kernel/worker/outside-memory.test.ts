@@ -183,6 +183,34 @@ testReleased(
   },
   60_000,
 )
+testReleased("a program gets its memory only when the page has counted it", async () => {
+  const memory = { pages: LIMITS.pages, spare: 0, small: LIMITS.small }
+  const host = await bootReleased({ memory, checked: true })
+  const clear = async (): Promise<number> =>
+    (await sh(host, "", { argv: ["/usr/bin/clear"] })).status
+  expect(await clear()).toBe(0)
+  const program = host.programOf(host.image.entries.findIndex(({ name }) => name === "clear"))
+  const { initial, maximum } = program.outside!
+  let made = 0
+  program.outside = {
+    // Only who makes a memory asks for its size.
+    get initial() {
+      made++
+      return initial
+    },
+    maximum,
+  }
+  host.slots.makeRoom()
+  memory.pages = initial - 1
+  expect(await clear()).not.toBe(0)
+  expect(host.counters.starved).toBeGreaterThan(0)
+  expect(made).toBe(0)
+  isRight(host)
+  memory.pages = initial
+  expect(await clear()).toBe(0)
+  expect(made).toBe(1)
+  isRight(host)
+})
 /** Make the file of a program as long as this, without anything in it. */
 function lengthen({ files }: SuspendHost, name: string, bytes: number): void {
   const handle = files.open(ROOT_INO, `/work/${name}`, OpenFlag.WRITE, 0)
