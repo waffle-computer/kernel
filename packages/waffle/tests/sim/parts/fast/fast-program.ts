@@ -98,7 +98,7 @@ function work(context: Context<FastPlan>): void {
     tidy(kernel, context)
   }
 }
-/** As `System.stop` does it. The Workers may still be there when the page takes the lock once more. */
+/** As `System.stop` does it. The change takes the lock by itself. The Workers may still be there when the page takes it once more. */
 async function giveUp({ kernel, files }: Tables, context: Context<FastPlan>): Promise<void> {
   const { plan, note, terminate } = context
   const dismiss = (): true => {
@@ -106,7 +106,7 @@ async function giveUp({ kernel, files }: Tables, context: Context<FastPlan>): Pr
     note(N.GIVEN_UP)
     return true
   }
-  const isWhole = await kernel.whenTaken(dismiss, LAST_LOCK_MS)
+  const isWhole = await kernel.whenFree(dismiss, LAST_LOCK_MS)
   for (let worker = 0; worker < plan.workers; worker++) terminate(worker, plan.goesOn)
   if (isWhole) await files.reapLater()
 }

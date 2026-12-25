@@ -122,8 +122,8 @@ those, `orders.ts` beside each suite writes the orders down. In `lock/turns/` so
 the middle of a long write, at one step after the other. In `lock/lives/` a Worker wins the lock once more
 after it was told to stop, while another one waits. That list is short, and `test:sim` goes through it to the
 end. In two more lists that Worker still tidies up or frees files, and the page or another Worker goes on in
-the middle of that. All lists but the short one take minutes. `test:sim` uses two of them to find a planted
-fault, and `sim:long` goes through all of them to the end.
+the middle of that. All lists but the short one take minutes. `test:sim` uses three of them to find planted
+faults, and `sim:long` goes through all of them to the end.
 
 The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel each, on its real tables:
 
