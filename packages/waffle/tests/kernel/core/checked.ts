@@ -175,25 +175,32 @@ export class CheckedCore extends RustCore {
     this.mustBeFree("notes")
     super.notes()
   }
+  /** For what the host asks for by itself. No call that a program makes in Wasm comes here. */
+  private byHost<T>(work: () => T): T {
+    ownWork.depth++
+    try {
+      return work()
+    } finally {
+      ownWork.depth--
+    }
+  }
+  override whole<T>(work: () => T): T {
+    return this.byHost(() => super.whole(work))
+  }
   protected override locked<Name extends keyof KernelExports>(
     name: Name,
     ...given: Parameters<KernelExports[Name]>
   ): number {
-    ownWork.depth++
-    try {
-      const answer = super.locked(name, ...given)
-      this.mustBeFree(name)
-      this.tally.count(name, answer !== Answer.NOT_HERE)
-      return answer
-    } finally {
-      ownWork.depth--
-    }
+    const answer = super.locked(name, ...given)
+    this.mustBeFree(name)
+    this.tally.count(name, answer !== Answer.NOT_HERE)
+    return answer
   }
   protected override withoutLock<Name extends keyof WithoutLock>(
     name: Name,
     ...given: Parameters<WithoutLock[Name]>
   ): number | undefined {
-    const answer = super.withoutLock(name, ...given)
+    const answer = this.byHost(() => super.withoutLock(name, ...given))
     this.tally.count(name, true)
     return answer
   }
