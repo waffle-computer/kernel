@@ -304,7 +304,7 @@ const failures: readonly Case[] = [
     name: "a program with shared memory runs without preparation",
     script: `nodes program shared ${SHARED}; try ./shared`,
     out: lines(...refused(OK)),
-    fails: { linux: NO_WASM, new: "it is refused with ENOEXEC" },
+    fails: { linux: NO_WASM },
   },
   {
     name: "a trap ends the program with status 1, and what it wrote stays",
