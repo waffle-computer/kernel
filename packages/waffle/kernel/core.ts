@@ -186,7 +186,12 @@ export {
   newReceived,
 } from "./core-ts/terminals/kernel/sockets.ts"
 export { Lflag, Oflag, TermiosWord } from "./core-ts/terminals/kernel/termios.ts"
-export { Master, type Terminals, Y as TerminalRow } from "./core-ts/terminals/kernel/tty.ts"
+export {
+  Master,
+  PTY_MAJOR,
+  type Terminals,
+  Y as TerminalRow,
+} from "./core-ts/terminals/kernel/tty.ts"
 export {
   Bit,
   EVENT_BYTES,
@@ -194,4 +199,5 @@ export {
   type FileWatches,
   InotifyState,
 } from "./core-ts/terminals/kernel/watches.ts"
+export { PTMX } from "./core-ts/terminals/terminal-calls.ts"
 export { watchPath } from "./core-ts/terminals/watch-calls.ts"
