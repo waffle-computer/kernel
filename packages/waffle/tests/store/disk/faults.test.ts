@@ -10,6 +10,7 @@ import {
   ROOT_INO,
 } from "../../kernel/core.ts"
 import { Trouble, type VolumeError } from "../../../store/disk/damage.ts"
+import { APART } from "../../../store/disk/flushes.ts"
 import { R, readRoot } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
@@ -50,9 +51,17 @@ function random(seed: number): (below: number) => number {
   }
 }
 
-/** What the power leaves behind for each seed when it goes at the first flush of a mount that builds on such a commit. */
+/** What was there is written once more, the new owner's record gets old enough, and then comes the commit. */
+const FLUSHES = 1 + APART + 1
+/** One in so many sectors is lost. With half of them gone hardly any commit counts, and with nearly all there each does. */
+const LOSSES = [2, 40]
+/** What the power leaves behind for each seed when it goes at one of the flushes of a mount that builds on such a commit. */
 function cutsAfterKill(seeds: readonly number[]): MemoryFile[] {
   const file = new MemoryFile()
+  // The first two records of a volume are equally young, so its second owner flushes more often than any later one.
+  const start = volume(file)
+  put(start.store, "/a", 0)
+  expect(start.store.sync()).toBe(0)
   const first = volume(file)
   put(first.store, "/a", 1)
   expect(first.store.sync()).toBe(0)
@@ -66,15 +75,19 @@ function cutsAfterKill(seeds: readonly number[]): MemoryFile[] {
   const second = volume(file)
   expect(valueOf(second.store, "/a")).toBe(2)
   put(second.store, "/b", 3)
-  let cuts: MemoryFile[] | undefined
+  const cuts: MemoryFile[] = []
+  let flushes = 0
   file.flush = () => {
-    cuts ??= seeds.map((seed) => {
+    for (const seed of seeds.filter((seed) => seed % FLUSHES === flushes)) {
       const r = random(seed)
-      return file.crashed(() => r(2) === 0, seed % 2 === 0)
-    })
+      const loss = LOSSES[r(LOSSES.length)]!
+      cuts.push(file.crashed(() => r(loss) !== 0, r(2) === 0))
+    }
+    flushes++
+    MemoryFile.prototype.flush.call(file)
   }
-  second.store.sync()
-  return cuts!
+  expect([second.store.sync(), flushes]).toEqual([0, FLUSHES])
+  return cuts
 }
 
 test("a commit that a killed Worker had written but not flushed is safe before the next mount builds on it", () => {
@@ -88,7 +101,7 @@ test("a commit that a killed Worker had written but not flushed is safe before t
       seen.add(`${valueOf(store, "/a")} ${valueOf(store, "/b")}`)
     }
   }
-  for (const state of seen) expect(["1 none", "2 none", "2 3"]).toContain(state)
+  expect(Array.from(seen).toSorted()).toEqual(["1 none", "2 3", "2 none"])
 })
 
 /** The simulator found this one and calls it `rejected-commit-comes-back`. */

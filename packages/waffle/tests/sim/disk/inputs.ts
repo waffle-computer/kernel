@@ -270,7 +270,7 @@ const fields = {
 }
 export const diskInput: fc.Arbitrary<DiskInput> = fc.record(fields)
 
-/** The most flushes that may be out of order while a volume still opens, see `APART` in `root.ts`. */
+/** The most flushes that may be out of order while a volume still opens, see `APART` in `flushes.ts`. */
 const LOOSE_MOST = 4
 const PROBES = 3
 /** The same on a disk that does not keep the order of flushes. The power cuts come before each flush, on copies. */
@@ -288,8 +288,13 @@ export const orderInput = (looseMost = LOOSE_MOST): fc.Arbitrary<DiskInput> =>
 
 // ---- Torn root records ----
 
-/** Each owner writes its mark first, and then one record for some of its commits. */
-const atRoot: fc.Arbitrary<IoPoint> = fc.record({ root: fc.constantFrom(0, 0, 0, 1, 1, 2, 3, 4) })
+/**
+ * Each owner writes the newest record again, then its mark, which can be number 1 or 4. That gets old enough with some more
+ * writes, and its first commit can bring number 5 or 8.
+ */
+const atRoot: fc.Arbitrary<IoPoint> = fc.record({
+  root: fc.constantFrom(0, 0, 0, 1, 1, 2, 3, 4, 5, 8),
+})
 const tornRoot: fc.Arbitrary<Fault> = fc.record({
   point: atRoot,
   kind: fc.constantFrom<FaultKind>(TORN, TORN, TORN_ENDED),
