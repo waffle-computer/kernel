@@ -16,7 +16,7 @@ import {
 } from "../../../kernel/worker/packed.ts"
 import { undone, UNDO_SECTION, undoOf } from "../../../kernel/worker/undo.ts"
 import { wantedBy } from "../../../kernel/worker/wanted.ts"
-import { HAS_MAXIMUM, joined, Kind, u32 } from "../../../kernel/worker/wasm-code.ts"
+import { HAS_MAXIMUM, joined, Kind, Section, u32 } from "../../../kernel/worker/wasm-code.ts"
 import { NONE } from "../core.ts"
 import { APART, sha256Of, type ForkList, packed } from "../packed.ts"
 import { RELEASE, WAFFLIFY } from "../places.ts"
@@ -260,8 +260,48 @@ testReleased(
 )
 test("a refused file that only ends like a packed one, or doesn't, has no such reason", () => {
   const last = new TextEncoder().encode('{"waffle":"prepared"}')
-  const files = [last, joined([EMPTY, last]), withSection(EMPTY, "other", last), EMPTY]
-  for (const file of files) expect(strangerProblem(file)).toBeUndefined()
   const nothing = withSection(EMPTY, "waffle.start", last)
+  const files = [
+    last,
+    joined([EMPTY, last]),
+    withSection(EMPTY, "other", last),
+    withSection(EMPTY, "waffle.start.", last),
+    EMPTY,
+    // Its last section ends one byte too early, so that a next one begins with the last byte, and one byte too late.
+    joined([EMPTY, [Section.CUSTOM, last.length - 1], last]),
+    nothing.with(EMPTY.length + 1, nothing[EMPTY.length + 1]! + 1),
+  ]
+  for (const file of files) expect(strangerProblem(file)).toBeUndefined()
   expect(strangerProblem(nothing)).toContain("another version")
+})
+/** The same bytes for the same seed. Every other one is small, so that many are sizes that fit. */
+function randomBytes(seed: number): Uint8Array {
+  let state = seed
+  return new Uint8Array(1 + (seed % 40)).map(() => {
+    state = Math.imul(state ^ (state >>> 13), 0x5bd1e995) + 0x6d2b79f5
+    const byte = (state >>> 16) & 0xff
+    return state & 1 ? byte : byte & 0xf
+  })
+}
+test("whatever a short file has before that end, the kernel has an answer", () => {
+  const end = new TextEncoder().encode('"waffle":"prepared"}')
+  const right = withSection(
+    EMPTY,
+    "waffle.start",
+    new TextEncoder().encode('{"waffle":"prepared"}'),
+  )
+  for (let seed = 0; seed < 5000; seed++) {
+    const bytes = randomBytes(seed)
+    expect(strangerProblem(joined([EMPTY, bytes, end])), `seed ${seed}`).toBeUndefined()
+    const changed = right.with(EMPTY.length + (seed % 16), bytes[0]!)
+    expect([undefined, strangerProblem(right)], `seed ${seed}`).toContain(strangerProblem(changed))
+  }
+})
+test("nobody looks for the reason behind more sections than a compiler writes", () => {
+  const last = new TextEncoder().encode('{"waffle":"prepared"}')
+  // An empty section has two bytes, and both are 0.
+  const after = (sections: number): Bytes =>
+    withSection(joined([EMPTY, new Uint8Array(2 * sections)]), "waffle.start", last)
+  expect(strangerProblem(after(999))).toContain("another version")
+  expect(strangerProblem(after(1000))).toBeUndefined()
 })

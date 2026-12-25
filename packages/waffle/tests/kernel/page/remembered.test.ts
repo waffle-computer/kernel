@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test"
 import { WAFFLIFY_REVISION } from "../../../core/wasi/prepared-receipt.ts"
 import { hexOf, sourceOf } from "../../../kernel/late/source.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
-import { makeVouched } from "../../../kernel/late/vouched.ts"
+import { FOREIGN, makeVouched } from "../../../kernel/late/vouched.ts"
 import {
   type Book,
   MOST_ROWS,
@@ -12,7 +12,7 @@ import {
   surplus,
 } from "../../../kernel/page/remembered.ts"
 import { PACK_VERSION } from "../../../kernel/worker/packed.ts"
-import { NONE } from "../core.ts"
+import { NONE, SOURCE_WORDS } from "../core.ts"
 
 const TODAY = Math.floor(Date.now() / 86_400_000)
 const bytesOf = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text)
@@ -46,10 +46,12 @@ async function pageWith({ read = async () => [], write = async () => {} }: Answe
     vouched: makeVouched(),
   })
   const written: Row[] = []
+  let writes = 0
   const errors: unknown[] = []
   const book: Book = {
     read,
     write: (more) => {
+      writes++
       written.push(...more)
       return write()
     },
@@ -57,11 +59,12 @@ async function pageWith({ read = async () => [], write = async () => {} }: Answe
   const remembered = new Remembered(book, image, (error) => void errors.push(error), ended.signal)
   const { vouched } = image
   const numberOf = (text: string): Promise<number> => vouched.numberOf(bytesOf(text))
+  /** The page names them one after the other. */
   const note = async (...texts: string[]): Promise<void> => {
-    remembered.note(await Promise.all(texts.map(contentsOf)))
+    for (const contents of await Promise.all(texts.map(contentsOf))) remembered.note([contents])
     await Bun.sleep(1)
   }
-  return { vouched, written, errors, note, numberOf }
+  return { vouched, written, errors, note, numberOf, writes: () => writes }
 }
 
 test("programs of earlier pages are known, and those for another kernel are not", async () => {
@@ -94,6 +97,7 @@ test("whatever else is in the database counts for nothing", async () => {
     { ...good, sha256: sha256.repeat(2) },
     { ...good, sha256: 1 },
     { ...good, size: "3" },
+    { ...good, day: "1" },
   ]
   const { numberOf, vouched } = await pageWith({ read: async () => wrong.concat(good) })
   expect(await numberOf("one")).toBe(1)
@@ -108,10 +112,12 @@ test("a program of the system keeps its own number", async () => {
 })
 test("a page writes down what it vouches for, once a day", async () => {
   const rows = [await rowOf("today"), await rowOf("before", { day: TODAY - 1 })]
-  const { note, written } = await pageWith({ read: async () => rows })
+  const { note, written, writes } = await pageWith({ read: async () => rows })
   await note("today", "before", "new")
   await note("before", "new")
   expect(written).toEqual([await rowOf("before"), await rowOf("new")])
+  // Each write opens the database.
+  expect(writes()).toBe(1)
 })
 test("a program that was for another kernel is for this one from when a page vouches for it", async () => {
   const rows = [await rowOf("one", { tool: WAFFLIFY_REVISION - 1 })]
@@ -165,6 +171,15 @@ test("the rows that go are those that no page has vouched for longest", async ()
       rowOf(`${at}`, { day: (at + 5) % (MOST_ROWS + 2) }),
     ),
   )
-  expect(surplus(rows).map(({ day }) => day)).toEqual([0, 1])
+  expect(surplus(rows).map(({ day }) => day)).toEqual([1, 0])
   expect(surplus(rows.slice(2))).toEqual([])
+})
+test("when few numbers are left, the programs that a page has vouched for last get them", async () => {
+  const late = Promise.withResolvers<readonly unknown[]>()
+  const { vouched, numberOf } = await pageWith({ read: () => late.promise })
+  while (vouched.count < FOREIGN - 3)
+    vouched.add(new Int32Array(SOURCE_WORDS).fill(vouched.count), 1)
+  late.resolve(await Promise.all([1, 3, 2].map((day) => rowOf(`day ${day}`, { day }))))
+  const numbers = await Promise.all([1, 2, 3].map((day) => numberOf(`day ${day}`)))
+  expect(numbers).toEqual([NONE, FOREIGN - 1, FOREIGN - 2])
 })

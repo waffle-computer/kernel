@@ -55,7 +55,8 @@ with a saved workspace writes the hashes down in the site's IndexedDB (`kernel/p
 next one puts them into its table. Only programs of the system image and of receipts get there, never what is
 in a file, and programs can't reach the browser's databases. A row counts only for the revision of
 Wafflify and the format that the page itself runs. There are at most 512, and the one that no page has
-vouched for longest goes first. A clear of the site's data takes them away together with the workspace.
+vouched for longest goes first. The page's own programs never lack a number because of them: when the
+table is full, one of its own takes the place of a hash that nobody has looked for yet. A clear of the site's data takes them away together with the workspace.
 The page starts without waiting for the database. A Worker that finds an unknown program in the first
 moments waits for the answer, for one second at most.
 

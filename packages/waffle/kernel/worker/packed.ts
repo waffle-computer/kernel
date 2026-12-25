@@ -6,7 +6,16 @@ import { type PreparedIdentity, WAFFLIFY_REVISION } from "../../core/wasi/prepar
 import { type FirstMemory, MEMORY_IMPORT, type OutsideMemory } from "./first-memory.ts"
 import { isPacked, PACKED_END } from "./prepare/packed-end.ts"
 import type { ForkParts } from "./program.ts"
-import { Cursor, HAS_MAXIMUM, Kind, limits, Section, sections } from "./wasm-code.ts"
+import {
+  Cursor,
+  HAS_MAXIMUM,
+  Kind,
+  limits,
+  name,
+  Section,
+  sections,
+  sectionsOfStranger,
+} from "./wasm-code.ts"
 
 /** Of what `pack` makes of a program. Another one may mean other things, so each kernel runs only its own. A new one needs a new `waffleHostInterface`, see `docs/host-abi.md`. */
 export const PACK_VERSION = 3
@@ -68,19 +77,23 @@ const OLD_STRANGER =
 const UNKNOWN_STRANGER =
   "A prepared program in the workspace can't run, because this page has no receipt for it. " +
   "Install it again, or give its receipt to the page in `preparedReceipts`."
+/** How the last section of a packed program begins, and how it begins when it is for this kernel. */
+const START = textOf(new Uint8Array(name(SECTION)))
+const START_OF_OURS = `${START}{"version":${PACK_VERSION},"tool":${WAFFLIFY_REVISION},`
 /**
  * What a person has to know when the kernel refuses this file, which no page has vouched for, and which says that a build has
- * packed it. Such a file can say what it likes. So nothing else depends on this, and no words of the file are in the text.
+ * packed it. Such a file can say what it likes, and be of any size. So nothing else depends on this, no words of the file are in
+ * the text, and only these few bytes of the section are read.
  */
 export function strangerProblem(source: Uint8Array): string | undefined {
   if (!isPacked(source)) return undefined
-  try {
-    return versionProblem(packedIn(source)) ? OLD_STRANGER : UNKNOWN_STRANGER
-  } catch {
-    return undefined
-  }
+  const last = sectionsOfStranger(source)?.at(-1)
+  if (last?.id !== Section.CUSTOM || last.end !== source.length) return undefined
+  const start = textOf(source.subarray(last.from, last.from + START_OF_OURS.length))
+  if (!start.startsWith(START)) return undefined
+  return start === START_OF_OURS ? UNKNOWN_STRANGER : OLD_STRANGER
 }
-/** The same as `packedOf`, before it is compiled. */
+/** The same as `packedOf`, before it is compiled. The page has to vouch for the file. */
 export function packedIn(source: Uint8Array): Packed {
   const { id, from, end } = sections(source).at(-1)!
   const cursor = new Cursor(source, from)

@@ -12,9 +12,9 @@ import { hexOf, wordsOf } from "../late/source.ts"
 import type { ImageEntry, SystemImage } from "../late/system-image.ts"
 import { PACK_VERSION } from "../worker/packed.ts"
 
-/** The database, and the only store in it. */
-export const PROGRAMS = "programs"
-/** Half of the numbers that the kernel has for programs. The others are for those that a page brings itself. */
+/** The database, and the only store in it. The site has databases of its own beside it. */
+export const PROGRAMS = "waffle-programs"
+/** Half of the numbers that the kernel has for programs. Those that a page brings itself need theirs first, see `Vouched`. */
 export const MOST_ROWS = 512
 /** Nobody waits for the database longer than this. What it says later counts from then on. */
 const LATE_MS = 1000
@@ -67,14 +67,17 @@ async function inPrograms<T>(use: (database: IDBDatabase) => Promise<T>): Promis
     database.close()
   }
 }
+/** First those that a page has vouched for last. */
+const newestFirst = (rows: readonly Row[]): readonly Row[] =>
+  rows.toSorted((one, other) => other.day - one.day)
 /** The rows that are too many: those that no page has vouched for longest. */
-export const surplus = (rows: readonly Row[]): readonly Row[] =>
-  rows.toSorted((one, other) => one.day - other.day).slice(0, Math.max(0, rows.length - MOST_ROWS))
+export const surplus = (rows: readonly Row[]): readonly Row[] => newestFirst(rows).slice(MOST_ROWS)
 
 /** Any script of the site can write into its databases. */
 function isRow(value: unknown): value is Row {
-  const { sha256, size } = (value ?? {}) as Partial<Row>
-  return typeof sha256 === "string" && SHA256_HEX.test(sha256) && Number.isSafeInteger(size)
+  const { sha256, size, day } = (value ?? {}) as Partial<Row>
+  const areNumbers = [size, day].every(Number.isSafeInteger)
+  return typeof sha256 === "string" && SHA256_HEX.test(sha256) && areNumbers
 }
 /** A clear of the site's data ends what is under way. The volume with the copies is gone as well then. */
 const isCleared = (error: unknown): boolean =>
@@ -85,6 +88,8 @@ export class Remembered {
   private readonly rows = new Map<string, Row>()
   /** Whether the rows could be read. */
   private readonly isRead: Promise<boolean>
+  /** What the page vouches for, and nobody has begun to write yet. */
+  private noted: Contents[] = []
 
   /** Before any program starts: from here on, a Worker that finds a stranger waits for the rows, but not for long. */
   constructor(
@@ -108,7 +113,7 @@ export class Remembered {
     const late = setTimeout(goOn, LATE_MS)
     signal.addEventListener("abort", goOn)
     try {
-      for (const row of await this.book.read()) if (isRow(row)) this.learn(row)
+      for (const row of newestFirst((await this.book.read()).filter(isRow))) this.learn(row)
       return true
     } catch {
       return false
@@ -122,17 +127,23 @@ export class Remembered {
     const { image } = this
     const source = wordsOf(row.sha256)
     // Every Worker has the system's own programs already.
-    if (image.find(source) === NONE) image.vouched.add(source, row.size)
+    if (image.find(source) === NONE) image.vouched.addSpare(source, row.size)
   }
 
-  /** The page vouches for these. Nobody waits until that is written. */
+  /** The page vouches for these. Nobody waits until that is written. A page with many receipts names one after the other, and they are written together. */
   note(programs: readonly Contents[]): void {
-    this.write(programs).catch((error: unknown) => {
+    const isFirst = this.noted.length === 0
+    for (const program of programs) this.noted.push(program)
+    if (!isFirst) return
+    this.write().catch((error: unknown) => {
       if (!isCleared(error)) this.onError(error)
     })
   }
-  private async write(programs: readonly Contents[]): Promise<void> {
-    if (!(await this.isRead) || this.signal.aborted) return
+  private async write(): Promise<void> {
+    const isRead = await this.isRead
+    const programs = this.noted
+    this.noted = []
+    if (!isRead || this.signal.aborted) return
     const { rows } = this
     const day = Math.floor(Date.now() / DAY_MS)
     const today = programs

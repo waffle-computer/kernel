@@ -1,6 +1,6 @@
 /**
- * The programs from outside that the page vouches for, because it has the receipt of the build that prepared them. A Worker
- * knows one by its bytes and never by its file, which other programs can write to.
+ * The programs from outside that the page vouches for, because it has the receipt of the build that prepared them, or because an
+ * earlier page had it. A Worker knows one by its bytes and never by its file, which other programs can write to.
  *
  * All Workers map this one table. Once a program is in it, whoever sees its file afterwards finds it here too. A message could
  * still be on its way to a Worker that computes.
@@ -19,10 +19,18 @@ const ROWS = 2
 const Looking = { OVER: 0, ON: 1 } as const
 /** Some browsers lose a wake-up now and then. */
 const LOOK_MS = 50
-/** What a row has: the size of the program, and what stands for its bytes. */
-const SIZE = 0
-const SOURCE = 1
+/** What a row has: whose it is, the size of the program, and what stands for its bytes. */
+const OWNER = 0
+const SIZE = 1
+const SOURCE = 2
 const ROW_WORDS = SOURCE + SOURCE_WORDS
+
+/**
+ * A kept row never changes again, so its number always means the same program. A spare one is that of a program which only an
+ * earlier page has vouched for, and which nobody has looked for yet. When no row is left, the page changes a spare one into that
+ * of a program of its own. No row becomes spare again.
+ */
+const Owner = { KEPT: 0, SPARE: 1, CHANGING: 2 } as const
 
 export const makeVouched = (): SharedArrayBuffer =>
   new SharedArrayBuffer((ROWS + FOREIGN * ROW_WORDS) * Int32Array.BYTES_PER_ELEMENT)
@@ -30,27 +38,48 @@ export const makeVouched = (): SharedArrayBuffer =>
 /** Each program has a number, as those of the system image do, and keeps it. Workers tell each other of compiled programs by it. */
 export class Vouched {
   private readonly words: Int32Array
+  /** How many rows it can have. */
+  private readonly room: number
   /** `first` is the first number that the system image does not use. */
   constructor(
     buffer: SharedArrayBuffer,
     private readonly first: number,
   ) {
     this.words = new Int32Array(buffer)
+    this.room = FOREIGN - first
   }
   /** Only the page does this, and before it puts the bytes into a file. Answers the program's number, or `NONE` when none is left. */
   add(source: Int32Array, size: number): number {
-    const { words, count } = this
     const known = this.find(source, size)
     if (known !== NONE) return known
-    if (this.first + count === FOREIGN) return NONE
-    const at = rowAt(count)
+    const index = this.count < this.room ? this.count : this.takeSpare()
+    if (index < 0) return NONE
+    this.write(index, source, size, Owner.KEPT)
+    return this.first + index
+  }
+  /** The same for a program that an earlier page has vouched for. It gets nothing that a program of this page needs, now or later. */
+  addSpare(source: Int32Array, size: number): void {
+    if (this.count >= this.room || this.rows.some((at) => this.isAt(at, source, size))) return
+    this.write(this.count, source, size, Owner.SPARE)
+  }
+  /** The last one, because those that matter most came first. From here on no Worker finds what was in it. */
+  private takeSpare(): number {
+    return this.rows.findLastIndex((at) => this.change(at, Owner.CHANGING) === Owner.SPARE)
+  }
+  /** Changes a spare row, and answers what it was. */
+  private change(at: number, owner: number): number {
+    return Atomics.compareExchange(this.words, at + OWNER, Owner.SPARE, owner)
+  }
+  private write(index: number, source: Int32Array, size: number, owner: number): void {
+    const { words } = this
+    const at = rowAt(index)
     words[at + SIZE] = size
     words.set(source, at + SOURCE)
-    // Whoever sees the new count sees the row.
-    Atomics.store(words, COUNT, count + 1)
-    return this.first + count
+    // Whoever sees the owner, or the new count, sees the rest of the row.
+    Atomics.store(words, at + OWNER, owner)
+    Atomics.store(words, COUNT, this.count + 1)
   }
-  /** How many there are. It only grows, so a Worker need not look for a stranger again before it has. */
+  /** How many were added. It only grows, so a Worker need not look for a stranger again before it has. */
   get count(): number {
     return Atomics.load(this.words, COUNT)
   }
@@ -76,17 +105,28 @@ export class Vouched {
     const isPossible = this.rows.some((at) => this.words[at + SIZE] === bytes.length)
     return isPossible ? this.find(await sourceOf(bytes), bytes.length) : NONE
   }
+  /** From then on the number is that of this program for good. */
   private find(source: Int32Array, size: number): number {
-    const { words } = this
-    const index = this.rows.findIndex(
-      (at) =>
-        words[at + SIZE] === size &&
-        isSameSource(source, words.subarray(at + SOURCE, at + ROW_WORDS)),
-    )
+    const index = this.rows.findIndex((at) => this.keep(at, source, size))
     return index < 0 ? NONE : this.first + index
   }
+  /** Keeps the row if it is that of this program, and answers whether it is. */
+  private keep(at: number, source: Int32Array, size: number): boolean {
+    // Before the bytes, which can change as long as the row is not kept.
+    const owner = Atomics.load(this.words, at + OWNER)
+    if (owner === Owner.CHANGING || !this.isAt(at, source, size)) return false
+    if (owner === Owner.KEPT || this.change(at, Owner.KEPT) === Owner.SPARE) return true
+    // Meanwhile another Worker has kept it, or the page has taken it.
+    return this.keep(at, source, size)
+  }
+  private isAt(at: number, source: Int32Array, size: number): boolean {
+    const { words } = this
+    return (
+      words[at + SIZE] === size && isSameSource(source, words.subarray(at + SOURCE, at + ROW_WORDS))
+    )
+  }
   private get rows(): readonly number[] {
-    return Array.from({ length: this.count }, (_, index) => rowAt(index))
+    return Array.from({ length: Math.min(this.count, this.room) }, (_, index) => rowAt(index))
   }
 }
 const rowAt = (index: number): number => ROWS + index * ROW_WORDS

@@ -35,6 +35,18 @@ async function rowOfShell(): Promise<Row> {
   }
 }
 
+/** As if the site had vouched for so many others on that day. */
+const rowsOf = (count: number, now: Row, day: number): Promise<Row[]> =>
+  Promise.all(
+    Array.from({ length: count }, async (_, at) => ({
+      ...now,
+      sha256: await digestOf(new TextEncoder().encode(String(at))),
+      day,
+    })),
+  )
+/** More than the numbers that are left for programs when each row has one. */
+const MANY_RECEIPTS = 600
+
 /** An earlier page, whose user has made a copy of the package's shell. */
 async function leaveCopy(place: Place, volume: string): Promise<Row> {
   const pkg = packageOf(await receiptOfBuild())
@@ -130,19 +142,36 @@ export const rememberedCases: readonly PageCase[] = [
     right: [MOST_ROWS, false, true],
     async got(place) {
       await place.runtime.dispose()
-      const { sha256, ...now } = await leaveCopy(place, "many")
-      const old = await Promise.all(
-        Array.from({ length: MOST_ROWS }, async (_, at): Promise<Row> => {
-          const hash = await digestOf(new TextEncoder().encode(String(at)))
-          return { ...now, sha256: hash, day: at === 0 ? 0 : ONE_DAY }
-        }),
-      )
+      const row = await leaveCopy(place, "many")
+      const { sha256 } = row
+      const old = await rowsOf(MOST_ROWS, row, ONE_DAY)
+      old[0] = { ...old[0]!, day: 0 }
       await answerOf(indexedDB.deleteDatabase(PROGRAMS))
       await write(old)
       await leaveCopy(place, "many")
       const rows = await read()
       const has = (one: string): boolean => rows.some((row) => row.sha256 === one)
       return [rows.length, has(old[0]!.sha256), has(sha256)]
+    },
+  },
+  {
+    name: "a page with many receipts starts, however many programs the site knows from earlier pages",
+    right: [MOST_ROWS, "up\n"],
+    async got(place) {
+      const row = await leaveCopy(place, "many-receipts")
+      await place.runtime.dispose()
+      await write(await rowsOf(MOST_ROWS, row, row.day))
+      const { copies, ...receipt } = await receiptOfBuild()
+      const preparedReceipts = Array.from({ length: MANY_RECEIPTS }, (_, at) => ({
+        ...receipt,
+        output: { ...receipt.output, sha256: at.toString(16).padStart(row.sha256.length, "0") },
+      }))
+      const known = (await read()).length
+      const options = { ...saved("many-receipts"), preparedReceipts }
+      const { out } = await withOptions(place, options, (own) => own.sh("echo up"))
+      // Its rows are as new as those of the next case, which would lose some of its own.
+      await answerOf(indexedDB.deleteDatabase(PROGRAMS))
+      return [known, out]
     },
   },
   {

@@ -216,6 +216,31 @@ export function sections(bytes: Uint8Array): Part[] {
   }
   return parts
 }
+/** Far more than compilers write: up to 26 were found, half of them with debug information. */
+const MOST_SECTIONS = 1000
+const LEB_BITS = 7
+const MOST_LEB_BITS = 35
+/**
+ * The same for bytes of which nobody knows whether they are a module at all. It comes to an end whatever they are, and the last
+ * section may end behind them. Undefined when there are too many.
+ */
+export function sectionsOfStranger(bytes: Uint8Array): Part[] | undefined {
+  const parts: Part[] = []
+  let at = HEADER_BYTES
+  while (at < bytes.length) {
+    if (parts.length === MOST_SECTIONS) return undefined
+    const id: Section = bytes[at++]!
+    let size = 0
+    for (let shift = 0, more = true; more && shift < MOST_LEB_BITS; shift += LEB_BITS) {
+      const byte = bytes[at++] ?? 0
+      size += (byte & 0x7f) * 2 ** shift
+      more = byte > 0x7f
+    }
+    parts.push({ id, from: at, end: at + size })
+    at += size
+  }
+  return parts
+}
 
 const BLOCK_TYPE_SIGN = 0x40
 const TYPED_REFS: ReadonlySet<number> = new Set([0x63, 0x64])
