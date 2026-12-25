@@ -58,7 +58,6 @@ import {
   arenaOf,
   type Compiled,
   type CompiledFile,
-  compiledOf,
   copyMemory,
   dropLarge,
   engine,
@@ -84,7 +83,7 @@ import {
   wholeFrom,
 } from "./program.ts"
 import { pack, packState, unpack, unpackState } from "./hand-over.ts"
-import { keyOf, type Lent, ProgramFile, READ_BYTES } from "./program-file.ts"
+import { compileAhead, isWasm, keyOf, type Lent, ProgramFile, worked } from "./program-file.ts"
 import { SCRIPT_LINE, Starting } from "./starting.ts"
 import { MemoryBudget, ROOM_TRIES } from "./memory-budget.ts"
 import { type Copies, type Counters, type HostOptions, Spread } from "./options.ts"
@@ -431,66 +430,18 @@ export abstract class Host implements Lifecycle {
     this.load(program, this.image.bytesOf(id))
     return worked(program)
   }
-  /**
-   * Compiles the program in the file at `path` before anybody starts it, and tells the other Workers. When it can't be compiled
-   * nobody hears of it here: whoever starts it tries again, and is told.
-   */
+  /** The other Workers hear of the program in this file, if it could be compiled. */
   async compileAhead(path: string): Promise<void> {
-    const { files } = this
-    const handle = await files.patient(() => {
-      files.actFor(0, 0)
-      return files.open(ROOT_INO, path, OpenFlag.READ, 0)
-    })
-    if (handle < 0) return
-    try {
-      await this.compileOpen(handle)
-    } finally {
-      await files.patient(() => files.close(handle))
-    }
-  }
-  private async compileOpen(handle: number): Promise<void> {
-    const stat = this.statOf(handle)
-    // One of the image, or its contents are still to come.
-    if (stat.type !== FileType.FILE || stat.aux !== 0) return
-    const key = keyOf(stat)
-    if (!this.settled(key)) await this.loadAhead(handle, key, stat.size)
-    const program = this.programIn(key)
-    await worked(program)
-    const { toRun } = program
-    if (toRun.module) this.options.shareFile?.({ key, compiled: compiledOf(toRun) })
-  }
-  private statOf(handle: number): Stat {
-    const stat = newStat()
-    this.files.fstat(handle, stat)
-    return stat
-  }
-  /** Begins to compile it, unless it is a script, somebody else has while it was read, or there is no memory for it. */
-  private async loadAhead(handle: number, key: string, size: number): Promise<void> {
-    const held = this.budget.hold(size)
-    if (!held) return
-    const bytes = await this.readOpen(handle, size).catch(() => undefined)
-    const program = this.programIn(key)
-    const isNews = !program.work && !program.module && !program.failure
-    // When somebody has written to it meanwhile, these may be parts of two programs.
-    if (isNews && bytes && isWasm(bytes) && keyOf(this.statOf(handle)) === key)
-      return this.loadFile(program, { bytes, back: held.back }, (error) => {
+    const { files, budget } = this
+    const programIn = (key: string): Program => this.programIn(key)
+    const load = (program: Program, lent: Lent): void =>
+      this.loadFile(program, lent, (error) => {
         this.refuse(program, error)
         // A start would end by this one, and the next time it may work. So whoever waits here finds no failure, and tries again.
         this.failureOf(program)
       })
-    held.back()
-  }
-  /** Undefined when not all of them can be read. */
-  private async readOpen(
-    handle: number,
-    size: number,
-  ): Promise<Uint8Array<ArrayBuffer> | undefined> {
-    const { files } = this
-    const bytes = new Uint8Array(size)
-    let at = 0
-    for (let n = 1; n > 0 && at < size; at += Math.max(0, n))
-      n = await files.patient(() => files.readAt(handle, bytes.subarray(at, at + READ_BYTES), at))
-    return at === size ? bytes : undefined
+    const file = await compileAhead({ files, budget, programIn, load }, path)
+    if (file) this.options.shareFile?.(file)
   }
   /** `BLOCK` while the program is compiled, for a host whose programs can suspend. */
   protected abstract await(p: Task, program: Program, bytes: () => Uint8Array): number
@@ -1727,21 +1678,5 @@ function reasonOf(error: unknown): number {
   if (error instanceof CompileError || error instanceof LinkError) return ENOEXEC
   return error instanceof TypeError ? Errno.IO : ENOMEM
 }
-/** Resolves when nothing is under way for it any more. */
-const worked = (program: Program): Promise<void> =>
-  new Promise((resolve) => {
-    const look = (): void => void (program.work ? setTimeout(look, 1) : resolve())
-    look()
-  })
 /** Nothing is under way for it. */
 const isSettled = ({ work }: Program): boolean => work === undefined
-
-function isWasm(bytes: Uint8Array): boolean {
-  return (
-    bytes.length >= 8 &&
-    bytes[0] === 0 &&
-    bytes[1] === 0x61 &&
-    bytes[2] === 0x73 &&
-    bytes[3] === 0x6d
-  )
-}
