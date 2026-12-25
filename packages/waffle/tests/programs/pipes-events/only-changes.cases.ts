@@ -19,7 +19,9 @@ const cases: readonly Case[] = [
       "with an epoll between: 0 0",
       "a signal: 1 0",
     ),
-    fails: { typescript: "it tells a signal again until somebody takes it" },
+    fails: {
+      typescript: "it tells a signal again, and takes one for the thread for one for the process",
+    },
   },
   {
     name: "a timer that nobody reads tells only the first time to whoever wants to hear only of changes",
@@ -48,7 +50,7 @@ const cases: readonly Case[] = [
       "somebody looks: exited with 0",
       "it is read, with an epoll between: exited with 0",
     ),
-    fails: { typescript: "nobody wakes it" },
+    fails: { typescript: "nobody wakes it when an epoll is between" },
   },
   {
     name: "a timer counts further than 32 bits",

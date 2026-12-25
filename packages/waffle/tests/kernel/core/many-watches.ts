@@ -120,12 +120,14 @@ const cases: Readonly<Record<string, Case>> = {
   "a reader hears nothing after a loss before it was told of it"(f) {
     const [h, program, readers] = crowd(f)
     const [first, second] = [h.open("/open/a"), h.open("/open/b")]
+    const last = readers.at(-1)!
     readsFile(f, program, first)
-    for (const fd of readers.slice(1)) allNews(program, fd)
+    // From now on there is room for the news of both that are left.
+    for (const fd of readers.slice(1, -1)) program.close(fd)
+    allNews(program, last)
     readsFile(f, program, second)
-    f.equal("one that has lost nothing", program.news(readers.at(-1)!), "1:1 b")
+    f.equal("one that has lost nothing", program.news(last), "1:1 b")
     f.equal("one that has", program.news(0), OVERFLOW)
-    for (const fd of readers.slice(1)) program.close(fd)
     readsFile(f, program, second)
     f.equal("from then on it is told again", program.news(0), "1:1 b")
     isGood(f, h)
