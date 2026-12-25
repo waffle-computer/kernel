@@ -28,6 +28,9 @@ mod slow {
 const MS_PER_SECOND: f64 = 1e3;
 const NS_PER_MS: f64 = 1e6;
 const NS_PER_SECOND: u32 = 1_000_000_000;
+/// Linux counts nanoseconds in 63 bits, so nobody hears of more than that, about 292 years. More would be a negative number of
+/// seconds.
+const LONGEST_REST_MS: f64 = 9_223_372_036_000.0;
 /// `struct timespec`: seconds in 64 bits, and nanoseconds in 32.
 pub const TIME_BYTES: u32 = 16;
 
@@ -65,7 +68,7 @@ fn sleep(clock: i32, flags: i32, time: u32, left: u32) -> Here<u32> {
     let slept = tries.until_over(|how| kernel::pause(caller(), how))?;
     let is_cut = slept.is_err_and(|failure| failure.is(Errno::EINTR));
     if let Some(left) = left.filter(|_| is_cut && !is_absolute) {
-        tell(left, until - host::now());
+        tell(left, (until - host::now()).min(LONGEST_REST_MS));
     }
     Some(slept)
 }

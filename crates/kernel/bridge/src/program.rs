@@ -414,7 +414,12 @@ impl Pieces {
         self.walk(most, |_, _| {});
     }
 }
+/// An empty one may have any address, as on Linux.
 #[inline(always)]
 fn piece(entry: Span) -> Option<Span> {
-    Span::of(entry.word::<0>(), entry.word::<4>())
+    let bytes = entry.word::<4>();
+    if bytes == 0 {
+        return Some(Span::NONE);
+    }
+    Span::of(entry.word::<0>(), bytes)
 }
