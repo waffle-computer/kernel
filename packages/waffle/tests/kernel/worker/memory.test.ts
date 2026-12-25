@@ -12,8 +12,9 @@ import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { I32, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { build, call, constant, DROP, type Shape } from "./module.ts"
 import { liveIn } from "./neighbour.ts"
+import { growsShared } from "./threaded.ts"
 
-const LIMITS: MemoryLimits = { pages: 6144, spare: 2048, small: 256 }
+const LIMITS: MemoryLimits = { pages: 6144, spare: 2048, small: 256, shared: 1024 }
 const STEP = 256
 const REST_MS = 300
 const FULL = 33
@@ -370,6 +371,40 @@ testReleased(
   60_000,
 )
 
+testReleased(
+  "memory that threads share counts for all programs, and stays when its program is over",
+  async () => {
+    const host = await withPrograms({ rest: growOnce(LIMITS.pages - LIMITS.spare - 600) })
+    await host.files.put("/work/shared", growsShared(STEP), 0o755)
+    const { kernel, shared, slots } = host
+    const status = async (script: string): Promise<string> =>
+      (await sh(host, `${script}; echo $?`)).out
+    expect(await status("/work/rest")).toBe("0\n")
+    // It begins with one page, so a fourth step would be too much.
+    expect(await status("/work/shared")).toBe(`${Math.floor((LIMITS.shared - 1) / STEP)}\n`)
+    expect(shared.held).toBe(1 + 3 * STEP)
+    expect(kernel.memoryHeld()).toBe(slots.held)
+    expect(await status("/work/rest")).toBe(`${FULL}\n`)
+    // The next one gets the same memory, which is as large already.
+    expect(await status("/work/shared")).toBe("3\n")
+    expect(shared.held).toBe(1 + 3 * STEP)
+    expect(brokenRules(kernel, host.files)).toEqual([])
+  },
+  60_000,
+)
+testReleased(
+  "a program with threads is refused at once when their memories may have no more",
+  async () => {
+    const host = await withPrograms({}, { ...LIMITS, shared: 0 })
+    await host.files.put("/work/shared", growsShared(STEP), 0o755)
+    expect((await sh(host, "/work/shared; echo $?")).out).not.toBe("0\n")
+    // Nobody was asked to give something up for it.
+    expect(host.counters.starved).toBe(0)
+    expect(host.shared.held).toBe(0)
+  },
+  60_000,
+)
+
 /** Shells that wait for each other, so that several need an instance at the same time. */
 const NESTED =
   "( ( ( sleep 0.02; echo a ); echo b | cat ); echo c ) | cat; echo $(sleep 0.02; echo d)"
@@ -379,7 +414,7 @@ testReleased(
     const ends: string[] = []
     for (let pages = 8; pages <= 4096; pages = Math.ceil(pages * 1.5)) {
       const host = await bootReleased({
-        memory: { pages, spare: 0, small: 0 },
+        memory: { pages, spare: 0, small: 0, shared: pages },
         diagnostic: () => {},
       })
       host.files.makeDirs("/work")

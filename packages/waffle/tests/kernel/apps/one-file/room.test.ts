@@ -13,7 +13,7 @@ import { ending, LOOKED_AT, ONE } from "./programs.ts"
 import { ApartHost, beside, boot, compileChecked, countIsRight, HANG_MS } from "./world.ts"
 
 const KIB = 1024
-const LIMITS: MemoryLimits = { pages: 1000, spare: 100, small: 256 }
+const LIMITS: MemoryLimits = { pages: 1000, spare: 100, small: 256, shared: 100 }
 /** What a program keeps of them after its end. */
 const KEPT = 250
 const ADMISSION = { admitter: async () => rewriteInterruptsOwned }

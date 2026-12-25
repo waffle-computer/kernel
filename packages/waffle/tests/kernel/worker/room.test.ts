@@ -2,12 +2,14 @@
 import { expect, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { ENOMEM } from "../../../kernel/abi/wire.ts"
-import { MemoryBudget, ROOM_TRIES } from "../../../kernel/worker/memory-budget.ts"
+import { MemoryBudget, NoRoom, ROOM_TRIES } from "../../../kernel/worker/memory-budget.ts"
 import { PAGE } from "../../../kernel/worker/program.ts"
 import { Kernel, kernelLayout, newMemory, Task } from "../core.ts"
 
 /** There is room for two that are large, but not beside what somebody keeps or for a third one. */
 const [ALL, LARGE, KEPT] = [150, 60, 40]
+/** The most that the memories of programs with threads have together. */
+const SHARED = 100
 
 interface Worker {
   readonly kernel: Kernel
@@ -24,19 +26,20 @@ function worker(kernel: Kernel): Worker {
   }
   return made
 }
-/** Two Workers. In the first one a large program wants to fork. */
-function scene() {
+/** Two Workers. In the first one a large program wants to fork. The memories of programs with threads have `shared` pages. */
+function scene(shared = 0) {
   const at = kernelLayout({})
   const memory = newMemory(at)
   const [mine, other] = [0, 1].map((number) => worker(new Kernel(memory, at, number))) as [
     Worker,
     Worker,
   ]
-  const budget = new MemoryBudget(mine.kernel, () => mine.kernel.onStarving?.(), {
-    pages: ALL,
-    spare: 0,
-    small: 0,
-  })
+  const budget = new MemoryBudget(
+    mine.kernel,
+    () => shared,
+    () => mine.kernel.onStarving?.(),
+    { pages: ALL, spare: 0, small: 0, shared: SHARED },
+  )
   const p = new Task(0, 1)
   mine.kernel.countMemory(LARGE)
   const fork = (): number => {
@@ -47,6 +50,16 @@ function scene() {
   return { mine, other, budget, p, fork }
 }
 type Scene = ReturnType<typeof scene>
+const [NONE, FOR_NOW, FOR_GOOD] = ["none", "for now", "for good"]
+function refusal(call: () => void): string {
+  try {
+    call()
+    return NONE
+  } catch (error) {
+    if (!(error instanceof NoRoom)) throw error
+    return error.isForGood ? FOR_GOOD : FOR_NOW
+  }
+}
 const keeps = (one: Worker): void => {
   one.kept = KEPT
   one.kernel.countMemory(KEPT)
@@ -123,4 +136,32 @@ test("the bytes of a program wait for room like a fork, and count once there is 
   if (typeof held === "number") throw new Error(`refused: ${held}`)
   held.back()
   expect(mine.kernel.memoryHeld()).toBe(LARGE)
+})
+test("memories that threads share count for everybody", async () => {
+  // Without them there would be room for the child.
+  const all = scene(KEPT)
+  waits(all)
+  await untilOver(all)
+  expect(all.fork()).toBe(-ENOMEM)
+})
+test("nobody waits when only they are in the way, because no engine gives one back", () => {
+  const { mine, budget, p, fork } = scene(ALL - LARGE + 1)
+  mine.kernel.countMemory(-LARGE)
+  expect(fork()).toBe(-ENOMEM)
+  expect(budget.hold(p, { rounds: undefined }, LARGE * PAGE)).toBe(-ENOMEM)
+  expect(mine.asked).toBe(0)
+})
+test("one more of them is refused for good when they have all that they may", () => {
+  const { mine, budget } = scene(SHARED)
+  mine.kernel.countMemory(-LARGE)
+  const share = (pages: number): string => refusal(() => budget.share(pages, pages, () => {}))
+  expect([share(0), share(1)]).toEqual([NONE, FOR_GOOD])
+  expect(mine.kernel.memoryHeld()).toBe(0)
+})
+test("one of them may go in later when a program is in the way", () => {
+  const { mine, budget } = scene(KEPT)
+  const share = (): string => refusal(() => budget.share(LARGE, LARGE, () => {}))
+  expect(share()).toBe(FOR_NOW)
+  mine.kernel.countMemory(-LARGE)
+  expect(share()).toBe(NONE)
 })
