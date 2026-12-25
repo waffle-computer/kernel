@@ -3,7 +3,7 @@ import type { SharedDisk } from "../../../../store/disk/disk.ts"
 import type { DiskFile } from "../../../../store/disk/disk-file.ts"
 import { openVolume } from "../../../../store/disk/volume.ts"
 
-const DISK = 9
+export const DISK = 9
 const PROGRAMS = 1
 
 // The store logs what it could not read or write, which these searches cause on purpose.

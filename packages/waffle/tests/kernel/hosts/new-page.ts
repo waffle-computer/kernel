@@ -1,7 +1,6 @@
 /** The new kernel in a page. */
 import type { ExitStatus, Result } from "../../../kernel/worker/driver.ts"
 import { current, ops } from "../../../../../lab/combined/page.ts"
-import { addDevices } from "../../../../../lab/terminals/devices.ts"
 import { CASES, runCases } from "../../../../../lab/terminals/cases.ts"
 import { place, screens } from "../../../../../lab/terminals/page.ts"
 import type { Terminal } from "../../programs/case.ts"
@@ -37,7 +36,6 @@ class NewMachine implements Machine {
   async boot(): Promise<void> {
     await ops.boot!({ guests: [], volume: `cases${volumes++}` } as never)
     screens()
-    await addDevices(current().files)
     if (this.hasPython) await this.addPython()
   }
   async addPython(): Promise<void> {

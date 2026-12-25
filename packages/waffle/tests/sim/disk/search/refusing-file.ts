@@ -1,14 +1,17 @@
-import { type DiskFile, HandleLost } from "../../../../store/disk/disk-file.ts"
+import { HandleLost } from "../../../../store/disk/disk-file.ts"
+import type { OpenFile } from "../../../../store/disk/disk-loop.ts"
 import type { MemoryFile } from "../../../store/memory-file.ts"
 import { isLog } from "../../../store/recorder.ts"
 
 /** The volume's file as one tab has it open, on a disk that does not do all it is told. */
-export class RefusingFile implements DiskFile {
+export class RefusingFile implements OpenFile {
   isLost = false
   /** There is no room for any write. */
   isRefusing = false
   /** The file ends right after the log's next write, all of which arrives. */
   endsAfterLog = false
+  /** After a flush has returned, and before whoever asked for it goes on. */
+  flushed = (): void => {}
   constructor(private readonly medium: MemoryFile) {}
 
   private assertOpen(): void {
@@ -30,6 +33,7 @@ export class RefusingFile implements DiskFile {
   flush(): void {
     this.assertOpen()
     this.medium.flush()
+    this.flushed()
   }
   getSize(): number {
     this.assertOpen()
@@ -41,5 +45,12 @@ export class RefusingFile implements DiskFile {
   }
   close(): void {
     this.isLost = true
+  }
+  async isCurrent(): Promise<boolean> {
+    return !this.isLost
+  }
+  async reopen(): Promise<boolean> {
+    this.isLost = false
+    return true
   }
 }
