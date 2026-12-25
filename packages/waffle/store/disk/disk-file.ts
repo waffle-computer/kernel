@@ -93,20 +93,39 @@ export class SiteCleared extends Error {
     super("the site's data was cleared, so this page has to be loaded again")
   }
 }
+/** What tells later whether the site's data was cleared. Whoever opens a volume looks for it before the file. */
+export interface FirstLook {
+  readonly root: Promise<Directory>
+  readonly sign: Promise<SiteSign | undefined>
+}
 /**
  * A clear can come between any two steps while a volume is being opened, and each browser has other errors for that. So whoever opens
- * it asks the sign what an error meant.
+ * it asks the sign what an error meant. One that is still young can have been made after the clear, and then the root tells.
  */
 export async function openUnlessCleared<T>(
   open: () => Promise<T>,
-  finding?: SiteSign | Promise<SiteSign | undefined>,
+  look: Partial<FirstLook>,
+  storage = siteStorage(),
 ): Promise<T> {
   try {
     return await open()
   } catch (error) {
-    const sign = await finding
+    const sign = await look.sign
     if (sign && !(await sign.isKept())) throw new SiteCleared()
-    throw error
+    if (sign?.isOld || (await isKnownRoot(storage, look.root))) throw error
+    throw new SiteCleared()
+  }
+}
+/** Where none was found, and where the browser doesn't answer, nothing speaks for a clear. */
+async function isKnownRoot(
+  storage: SiteStorage,
+  looking: Promise<Directory> | undefined,
+): Promise<boolean> {
+  try {
+    const root = await looking
+    return root === undefined || (await isSameRoot(storage, root))
+  } catch {
+    return true
   }
 }
 

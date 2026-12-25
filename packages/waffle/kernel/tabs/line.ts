@@ -121,7 +121,7 @@ export class Line<F = VolumeFile> {
    */
   private openFile(sign: SiteSign): Promise<F> {
     const open = (): Promise<F> => this.browser.openFile(this.at.file, sign)
-    return patiently(() => openUnlessCleared(open, sign), {
+    return patiently(() => openUnlessCleared(open, { sign: Promise.resolve(sign) }), {
       limitMs: this.limitMs,
       isAnswer: (error) => error instanceof SiteCleared,
     })

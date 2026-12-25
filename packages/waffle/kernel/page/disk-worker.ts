@@ -4,6 +4,7 @@
  * volume it does the same with a file in its own memory, and nothing is saved.
  */
 import "../core-install.ts"
+import type { FirstLook } from "../../store/disk/disk-file.ts"
 import { lostSince } from "../../store/disk/disk-hold.ts"
 import { runDisk } from "../../store/disk/disk-loop.ts"
 import { holdLife } from "../../store/disk/disk-watch.ts"
@@ -21,7 +22,7 @@ import type {
   TellStage,
 } from "./disk-messages.ts"
 import { mountVolume } from "./disk-mount.ts"
-import { type FirstLook, lookFirst, openOwn, takeAgain } from "./disk-open.ts"
+import { lookFirst, openOwn, takeAgain } from "./disk-open.ts"
 import { progressTeller, ToldFile } from "./disk-progress.ts"
 import { diskSleep, keepSaving, STORE_OWNER } from "./disk-sleep.ts"
 import { troubleOf } from "./disk-trouble.ts"

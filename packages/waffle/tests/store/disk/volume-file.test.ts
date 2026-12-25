@@ -182,7 +182,39 @@ test.each(HAPPENS)(
       else restarts()
       throw new DOMException("no such file", "NotFoundError")
     })
-    const opening = openUnlessCleared(() => VolumeFile.open("main", root, storage, sign), sign)
+    const opening = openUnlessCleared(
+      () => VolumeFile.open("main", root, storage, sign),
+      {
+        sign: Promise.resolve(sign),
+      },
+      storage,
+    )
+    await expect(opening).rejects.toThrow(says)
+  },
+)
+const cleared = new SiteCleared().message
+const TOLD = [
+  { of: "a young sign and another folder", madeAt: "now", isMoved: true, says: cleared },
+  { of: "a young sign and the same folder", madeAt: "now", isMoved: false, says: "no such file" },
+  { of: "an old sign", madeAt: "before", isMoved: true, says: "no such file" },
+  { of: "another folder, without a sign", isMoved: true, says: cleared },
+  { of: "nothing, because the first look had failed", isLost: true, says: "no such file" },
+]
+test.each(TOLD)(
+  "what an opening that fails says because of $of",
+  async ({ madeAt, isMoved, isLost, says }) => {
+    const storage = new FakeStorage()
+    const root = isLost ? Promise.reject(new Error("no folder")) : VolumeFile.root(storage)
+    const { sign } = madeAt === undefined ? {} : playedSign(madeAt === "now" ? Date.now() : 0)
+    const opening = openUnlessCleared(
+      async () => {
+        await root.catch(() => {})
+        if (isMoved) storage.site++
+        throw new DOMException("no such file", "NotFoundError")
+      },
+      { root, sign: Promise.resolve(sign) },
+      storage,
+    )
     await expect(opening).rejects.toThrow(says)
   },
 )

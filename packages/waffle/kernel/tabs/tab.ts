@@ -228,6 +228,8 @@ export class Tab<S extends TabSystem = System> {
   /** What becomes of the file while a system runs, the disk Worker says through one word of the store. */
   private async watchFile(system: S): Promise<void> {
     const { w } = system.files
+    // What happened to the site's data before this, nobody has told its disk Worker.
+    const stopDoubting = doubtUntilOld(w, this.record)
     for (let seen: FileState = FileState.OPEN; this.system === system;) {
       await changeOrLook(w, Head.FILE_STATE, seen, LOOK_MS)
       const now = fileState(w)
@@ -243,6 +245,7 @@ export class Tab<S extends TabSystem = System> {
           "the device fails, so this tab can't save any more and its programs have ended",
         )
     }
+    stopDoubting()
   }
 
   // Leading
@@ -258,8 +261,6 @@ export class Tab<S extends TabSystem = System> {
       if (!system) return
       this.system = system
       this.losses.begin(system.files)
-      // What happened to the site's data before this, nobody has told its disk Worker.
-      doubtUntilOld(system.files.w, this.record)
       void this.watchFile(system)
     } catch (error) {
       if (this.disk === disk) this.startAgain(`the start failed: ${String(error)}`)

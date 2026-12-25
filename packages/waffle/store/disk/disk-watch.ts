@@ -62,18 +62,14 @@ export function watchDisk(
 }
 
 /**
- * Has the disk Worker look now, and once more when a clear that may have been under way as the site's sign was made is over. The page
- * may have ended by then, and nothing here keeps its memory.
+ * Has the disk Worker look now, and once more when a clear that may have been under way as the site's sign was made is over. Gives back
+ * what ends the wait for that.
  */
-export function doubtUntilOld(w: Int32Array, sign: Pick<Sign, "madeAt">): void {
+export function doubtUntilOld(w: Int32Array, sign: Pick<Sign, "madeAt">): () => void {
   doubtFile(w)
   const ms = youthLeft(sign)
-  if (ms === 0) return
-  const words = new WeakRef(w)
-  setTimeout(() => {
-    const still = words.deref()
-    if (still) doubtFile(still)
-  }, ms)
+  const later = ms > 0 ? setTimeout(doubtFile, ms, w) : undefined
+  return () => clearTimeout(later)
 }
 /** The page has its sign within milliseconds, unless a clear is under way. */
 const LATE_MS = 500
@@ -117,5 +113,7 @@ export async function watchSite(
     return patiently(open, { limitMs, isAnswer: () => signal.aborted })
   }
   // A clear ends a look that is under way.
-  doubtUntilOld(w, await open().catch(() => openAgain()))
+  const stop = doubtUntilOld(w, await open().catch(() => openAgain()))
+  if (signal.aborted) stop()
+  else signal.addEventListener("abort", stop)
 }

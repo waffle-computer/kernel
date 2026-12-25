@@ -2,6 +2,7 @@
 import {
   type Directory,
   type DiskFile,
+  type FirstLook,
   type SiteStorage,
   VolumeFile,
   openUnlessCleared,
@@ -208,16 +209,11 @@ type OpenVolume<File> = (
   lock?: VolumeLock,
   site?: SiteStorage,
 ) => Promise<OwnVolume<File>>
-/** What a disk Worker looks for before anything else. */
-export interface FirstLook {
-  /** Can fail. */
-  readonly root: Promise<Directory>
-  readonly sign: Promise<SiteSign | undefined>
-}
 /**
- * Resolves when the root is there, or has failed. That has to be before this Worker asks for its first Web Lock. After a clear Chromium gives new pages other locks under the
- * same names, and whoever has used the old ones keeps them. A volume is opened only in the root from before the locks, so nobody
- * opens a new one with old locks, which would keep nobody else out.
+ * For a disk Worker, before anything else. Resolves when the root is there, or has failed. That has to be before this Worker asks for
+ * its first Web Lock. After a clear Chromium gives new pages other locks under the same names, and whoever has used the old ones keeps
+ * them. A volume is opened only in the root from before the locks, so nobody opens a new one with old locks, which would keep nobody
+ * else out.
  */
 export async function lookFirst(site = siteStorage()): Promise<FirstLook> {
   const look = { root: rootOf(site), sign: SiteSign.find() }
@@ -231,10 +227,11 @@ export async function lookFirst(site = siteStorage()): Promise<FirstLook> {
  */
 export const openOwn =
   ({ root, sign }: Partial<FirstLook> = {}): OpenVolume<VolumeFile> =>
-  (...given) => {
-    const open: OpenFile<VolumeFile> = async (name, inside, storage) =>
-      VolumeFile.open(name, inside, storage, await sign)
-    return openUnlessCleared(() => openWith(open, root, ...given), sign)
+  (name, patience, tellStage, lock, site) => {
+    const open: OpenFile<VolumeFile> = async (volume, inside, storage) =>
+      VolumeFile.open(volume, inside, storage, await sign)
+    const work = () => openWith(open, root, name, patience, tellStage, lock, site)
+    return openUnlessCleared(work, { root, sign }, site)
   }
 /** The same without a sign, and it never makes a file. */
 export const openThere: OpenVolume<VolumeFile | undefined> = (...given) =>
