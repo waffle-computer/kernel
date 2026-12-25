@@ -50,6 +50,8 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   [FS, "fd_filestat_ext"],
   [FS, "path_open_mode"],
   [FS, "path_access"],
+  [FS, "path_filestat_set_mode"],
+  [FS, "fd_filestat_set_mode"],
   [WASI, "path_link"],
   [FS, "fd_flock"],
   [FS, "fd_lock"],
@@ -286,6 +288,13 @@ export class Program {
   }
   fstat(fd: number): number | undefined {
     return this.call(FS, "fd_filestat_ext", fd, STAT, STAT_BYTES)
+  }
+  chmod(path: string, mode: number): number | undefined {
+    const [at, bytes] = this.path(path)
+    return this.call(FS, "path_filestat_set_mode", this.from, at, bytes, FOLLOW, mode)
+  }
+  fchmod(fd: number, mode: number): number | undefined {
+    return this.call(FS, "fd_filestat_set_mode", fd, mode)
   }
   access(path: string, mode = 0): number | undefined {
     return this.call(FS, "path_access", this.from, ...this.path(path), mode, FOLLOW)

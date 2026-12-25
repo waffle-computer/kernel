@@ -137,7 +137,7 @@ const cases: readonly Case[] = [
       "with the bits of a file ok: 0622 by its path, 0622 by its descriptor",
       "status 0",
     ),
-    fails: { new: MODES },
+    fails: { typescript: MODES },
   },
   {
     name: "the mode of a terminal decides who can open it",
@@ -148,7 +148,7 @@ const cases: readonly Case[] = [
       "0200: open to read EACCES, to write ok",
       "status 0",
     ),
-    fails: { new: MODES },
+    fails: { typescript: MODES },
   },
   {
     name: "the mode of /dev/tty can't be changed by a user",

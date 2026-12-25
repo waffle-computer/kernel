@@ -4,7 +4,7 @@ use crate::asks::missed;
 use crate::needs::Need;
 use crate::proc::{self, Lead};
 use abi::Refusal;
-use abi::layout::{Errno, FileType, may, mode_flag, store};
+use abi::layout::{Errno, FileType, may, mode_bit, mode_flag, store};
 use core::arch::wasm32::{i8x16_bitmask, i8x16_eq, u8x16_splat};
 use ground::Cut;
 use ground::bytes::Bytes;
@@ -118,6 +118,18 @@ impl Rights {
             self.mode.bits()
         };
         bits & want == want
+    }
+    /// The mode with other permissions, which only the owner and root can give a file.
+    #[inline(always)]
+    pub fn permitting(self, who: Who, permissions: u32) -> Result<Mode, Errno> {
+        let is_root = who.uid == Uid::ROOT;
+        if !is_root && self.uid != who.uid {
+            return Err(Errno::EPERM);
+        }
+        // Nobody runs a file as a group that its owner isn't in.
+        let is_member = is_root || self.gid == who.gid;
+        let refused = if is_member { 0 } else { mode_bit::SET_GROUP };
+        Ok(self.mode.permitting(permissions & !refused))
     }
     /// What `access` says to this user. `wanted` has bits as `layout::may` has them, and others that don't count here.
     #[inline(always)]

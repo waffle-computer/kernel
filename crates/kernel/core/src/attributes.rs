@@ -8,9 +8,7 @@ use crate::pipes::held;
 use crate::proc;
 use crate::stat::{Head64, read_row};
 use crate::terminals::{self, TerminalName};
-use abi::layout::{
-    Errno, FileType, file_system, may, mode_bit, set_time, store, terminal_device, told,
-};
+use abi::layout::{Errno, FileType, file_system, may, set_time, store, terminal_device, told};
 use abi::{Answer, Refusal, follow};
 use core::arch::wasm32::v128;
 use ground::edit::{Edit, Names, edit};
@@ -185,7 +183,11 @@ pub extern "C" fn chmod(
             if inode.row().mode().get().is(FileType::Link) {
                 return Err(Errno::ENOTSUP.into());
             }
-            set_mode(edit, question.who, inode, mode, ms)?;
+            if let Some(terminal) = terminals::behind(inode.row())? {
+                terminals::set_mode(*edit, question.who, terminal, mode)?;
+            } else {
+                set_mode(edit, question.who, inode, mode, ms)?;
+            }
             tell_found(*edit, told::ATTRIBUTES, inode, question);
             Ok(())
         })
@@ -198,9 +200,14 @@ pub extern "C" fn chmod_open(caller: u32, fd: i32, mode: u32) -> Answer {
     let ms = host::now(&outside);
     edit(&mut outside, me.worker, |edit| {
         let file = me.file(fd)?;
-        Behind::of(file.kind().get()).stored_or(Errno::ESPIPE)?;
+        let who = Who::of(me.process);
+        let behind = Behind::of(file.kind().get());
+        if let Behind::Tty | Behind::Master = behind {
+            return terminals::set_open_mode(*edit, who, file, mode).unpack();
+        }
+        behind.stored_or(Errno::ESPIPE)?;
         let (handle, inode) = opened_inode(file)?;
-        set_mode(edit, Who::of(me.process), inode, mode, ms)?;
+        set_mode(edit, who, inode, mode, ms)?;
         tell_open(*edit, told::ATTRIBUTES, inode, handle);
         Ok(())
     })
@@ -216,14 +223,8 @@ fn set_mode(
 ) -> Result<(), Refusal> {
     const SEARCH: u32 = 0o111;
     let row = inode.row();
-    if !owns(who, row) {
-        return Err(Errno::EPERM.into());
-    }
     let old = row.mode().get();
-    // Nobody runs a file as a group that its owner isn't in.
-    let is_member = who.uid == Uid::ROOT || row.gid().is(who.gid);
-    let refused = if is_member { 0 } else { mode_bit::SET_GROUP };
-    let new = old.permitting(permissions & !refused);
+    let new = Rights::of(row).permitting(who, permissions)?;
     if old.is(FileType::Dir) && (old.bits() ^ new.bits()) & SEARCH != 0 {
         edit.open_names(Names::Stay, inode, inode);
     } else {

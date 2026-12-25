@@ -27,9 +27,12 @@ const [FIRST_SIDE, SECOND_SIDE, INNER] = [`${FOLDER}/0`, `${FOLDER}/1`, `${FOLDE
 const CONSOLE_NAME = "/dev/console"
 /** The group of all terminals, and a user of programs who is in none of the groups here. */
 const [TTY, USER] = [5, 1000] as const
-const [FOR_ALL, ITS_OWN] = [0o666, 0o620] as const
+const [FOR_ALL, ITS_OWN, READABLE] = [0o666, 0o620, 0o644] as const
+/** The type of a file and the bit for its group, as C has them above the permissions. */
+const [OF_A_FILE, SET_GROUP] = [0o100000, 0o2000] as const
 const [READ_WRITE, ANY] = [May.READ | May.WRITE, 0] as const
 const CALLS = ["path_filestat_ext", "fd_filestat_ext", "path_access", "path_readlink"] as const
+const CHANGES = ["path_filestat_set_mode", "fd_filestat_set_mode"] as const
 
 /** A program in a session of its own, with the names that a system has in `/dev`. */
 function scene(f: Findings): readonly [h: Hand, program: Program] {
@@ -219,6 +222,70 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("open the inner one", program.open(INNER, Rights.BOTH), ACCES)
     isGood(f, h, "path_open_mode")
   },
+  "a terminal has a mode, which its owner changes by its name or by a descriptor"(f) {
+    const [h, program] = scene(f)
+    becomes(program, USER)
+    const [master, side] = program.terminal(PtyFlag.NOCTTY)
+    const says = (what: string, mode: number): void => {
+      for (const ask of [() => program.stat(FIRST_SIDE), () => program.fstat(side)]) {
+        f.equal(what, ask(), 0)
+        f.equal(`the mode, ${what}`, program.facts.mode.toString(8), mode.toString(8))
+      }
+    }
+    says("a new one", ITS_OWN)
+    f.equal("nobody may use it", program.chmod(FIRST_SIDE, 0), 0)
+    says("without permissions", 0)
+    f.equal("open it then", program.open(FIRST_SIDE, Rights.READ, 0, Open.NOCTTY), Errno.ACCES)
+    f.equal("print where it is open", program.writeText(side, "hello"), 0)
+    f.equal("everybody may read it", program.fchmod(side, READABLE), 0)
+    says("for readers", READABLE)
+    f.equal("a type in front of it", program.chmod(FIRST_SIDE, OF_A_FILE | ITS_OWN), 0)
+    says("without the type", ITS_OWN)
+    f.equal("the bit of another group", program.chmod(FIRST_SIDE, SET_GROUP | READABLE), 0)
+    says("without that bit", READABLE)
+    becomes(program, USER, TTY)
+    f.equal("the bit of its group", program.chmod(FIRST_SIDE, SET_GROUP | READABLE), 0)
+    says("with that bit", SET_GROUP | READABLE)
+    becomes(program, USER + 1)
+    f.equal("somebody else by its name", program.chmod(FIRST_SIDE, FOR_ALL), Errno.PERM)
+    f.equal("somebody else by a descriptor", program.fchmod(side, FOR_ALL), Errno.PERM)
+    becomes(program, 0)
+    f.equal("root", program.chmod(FIRST_SIDE, FOR_ALL), 0)
+    says("for all", FOR_ALL)
+    isGood(f, h, ...CHANGES)
+    f.equal("close the master", program.close(master), 0)
+    f.equal("chmod without a name", program.chmod(FIRST_SIDE, ITS_OWN), Errno.NOENT)
+    f.equal("fchmod without a name", program.fchmod(side, READABLE), 0)
+    f.equal("fstat without a name", program.fstat(side), 0)
+    f.equal("the mode without a name", program.facts.mode, READABLE)
+    f.equal("close the side", program.close(side), 0)
+    program.terminal(PtyFlag.NOCTTY)
+    f.equal("the next one with this number", program.stat(FIRST_SIDE), 0)
+    f.equal("the mode of the next one", program.facts.mode, ITS_OWN)
+    isGood(f, h, ...CHANGES)
+  },
+  "nobody changes the mode of `/dev/tty` or `/dev/ptmx` by a descriptor"(f) {
+    const [h, program] = scene(f)
+    const [master] = program.terminal(0)
+    const own = opens(f, program, OWN)
+    for (const fd of [master, own]) f.equal("root", program.fchmod(fd, 0), Errno.ROFS)
+    becomes(program, USER)
+    for (const fd of [master, own]) f.equal("a user", program.fchmod(fd, 0), Errno.PERM)
+    for (const name of [NEW, OWN]) f.equal(name, program.chmod(name, 0), Errno.PERM)
+    has(f, program, FIRST_SIDE, { mode: ITS_OWN, owner: `0:${TTY}`, device: PTY_MAJOR })
+    isGood(f, h, ...CHANGES)
+  },
+  "a terminal that TypeScript has made has the usual mode, until somebody changes it"(f) {
+    const [h, program] = scene(f)
+    const { kernel } = h.world
+    const made = kernel.update(() => terminalsOf(kernel).createForPage(24, 80, 0, false))
+    f.equal("its number", made, 0)
+    const want = { mode: ITS_OWN, owner: `0:${TTY}`, device: PTY_MAJOR }
+    has(f, program, FIRST_SIDE, want)
+    f.equal("nobody may use it", program.chmod(FIRST_SIDE, 0), 0)
+    has(f, program, FIRST_SIDE, { ...want, mode: 0 })
+    isGood(f, h, ...CHANGES)
+  },
   "the console is the terminal with which a system begins, and nothing after that is closed"(f) {
     const [h, program] = scene(f)
     const { kernel } = h.world
@@ -237,7 +304,12 @@ const cases: Readonly<Record<string, Case>> = {
     becomes(program, USER)
     f.equal("somebody else reads it", program.access(CONSOLE_NAME, May.READ), Errno.ACCES)
     f.equal("somebody else opens it", program.open(CONSOLE_NAME, Rights.BOTH), Errno.ACCES)
+    f.equal("somebody else changes it", program.chmod(CONSOLE_NAME, FOR_ALL), Errno.PERM)
     becomes(program, 0)
+    f.equal("change its mode", program.chmod(CONSOLE_NAME, READABLE), 0)
+    has(f, program, FIRST_SIDE, { mode: READABLE, owner: `0:${TTY}`, device: PTY_MAJOR })
+    f.equal("change it back", program.fchmod(console, ITS_OWN), 0)
+    has(f, program, CONSOLE_NAME, { mode: ITS_OWN, owner: `0:${TTY}`, device: CONSOLE })
     f.equal("print there", program.writeText(console, "hello"), 0)
     kernel.update(() => terminalsOf(kernel).hangUp(0))
     has(f, program, CONSOLE_NAME, usual)
