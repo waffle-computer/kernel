@@ -78,8 +78,11 @@ export class PageWatches {
   private add(path: string, mask: number): number {
     const { files, watches } = this
     files.actFor(0, 0)
-    this.inotify ??= this.watches.open(InotifyState.PAGE)
-    return watchPath(files, watches, this.inotify, ROOT_INO, path, mask)
+    const inotify = this.inotify ?? watches.open(InotifyState.PAGE)
+    // None is free now, and the next call may find one.
+    if (inotify < 0) return inotify
+    this.inotify = inotify
+    return watchPath(files, watches, inotify, ROOT_INO, path, mask)
   }
   /** Nothing when TypeScript has to do it. */
   private addInRust(path: string, mask: number): number | undefined {

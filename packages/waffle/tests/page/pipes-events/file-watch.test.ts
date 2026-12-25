@@ -1,9 +1,10 @@
 /** `runtime.filesystem.watch`: what the page hears of changes, by itself and by programs. The tables are real ones. */
 import { afterEach, expect, test } from "bun:test"
 import type { WatchBatch } from "../../../kernel/page/watch-batch.ts"
-import type { Files } from "../../kernel/core.ts"
+import { watchesFor } from "../../../kernel/core-install.ts"
+import { type Files, InotifyState } from "../../kernel/core.ts"
 import { type Made, makeRuntime } from "../../kernel/page/api/fake-worker.ts"
-import { newWorker } from "../../kernel/world.ts"
+import { newWorker, type World } from "../../kernel/world.ts"
 
 /** The page and the Worker of `makeRuntime` have the numbers before it. */
 const PROGRAM_OWNER = 5
@@ -20,15 +21,18 @@ afterEach(async () => {
 interface Page extends Made {
   /** The files as a program in a Worker has them. */
   readonly program: Files
+  /** All that this program has. */
+  readonly worker: World
 }
 async function start(): Promise<Page> {
-  const own = Promise.withResolvers<Files>()
+  const own = Promise.withResolvers<World>()
   const page = makeRuntime({}, {}, async (memory, at) => {
-    own.resolve(newWorker(memory, at, PROGRAM_OWNER, []).files)
+    own.resolve(newWorker(memory, at, PROGRAM_OWNER, []))
   })
   made.push(page)
   await page.runtime.filesystem.mkdirp("/tmp/in/below")
-  return { ...page, program: await own.promise }
+  const worker = await own.promise
+  return { ...page, program: worker.files, worker }
 }
 
 class Heard {
@@ -148,4 +152,20 @@ test("a watch ends with its directory, and with the runtime", async () => {
   expect(long.closes).toBe(0)
   await page.runtime.dispose()
   expect([short.closes, long.closes]).toEqual([1, 1])
+})
+
+test("a page that finds no free watcher is told so, and watches as soon as there is one", async () => {
+  const page = await start()
+  const { kernel, files } = page.worker
+  const tables = watchesFor(kernel, files)
+  const take = (): number => kernel.update(() => tables.open(InotifyState.DESCRIPTOR))
+  let last = take()
+  for (let next = last; next >= 0; next = take()) last = next
+  const refused = Promise.withResolvers<Error>()
+  page.runtime.filesystem.watch("/tmp/in", { onError: refused.resolve })
+  expect((await refused.promise).message).toContain("cannot watch /tmp/in")
+  kernel.update(() => tables.end(last))
+  const heard = await Heard.on(page, "/tmp/in")
+  page.program.putNow("/tmp/in/later", encoder.encode("x"))
+  await heard.until("rename later")
 })
