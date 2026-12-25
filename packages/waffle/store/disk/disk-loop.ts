@@ -390,7 +390,7 @@ class DiskLoop {
     hearLetGo(w)
     await this.commit(true)
     if (file.isLost) return
-    if (this.hasTime && (disk.isRefused || hasUnsaved(this.job))) {
+    if (this.hasTime && hasUnsaved(this.job)) {
       // The disk may soon take what it has refused, and no save counts before the page knows what a sign of a clear meant.
       if (disk.isRefused || this.hasToWait()) await this.restInReach(wake)
       // What was only changed during this save goes into another one at once.
