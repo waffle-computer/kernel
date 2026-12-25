@@ -107,7 +107,10 @@ export const ROOM_CASES: Cases = {
     },
     call: succeeds(1, (p) => p.write(0, 100)),
   },
+  // Rust takes the pages first. After a stop they belong to the lost Worker, until somebody gives them back.
+  // `long-writes.ts` has those that find room for only a part.
   "write several pages of a system's file when all others may have one more": {
+    isInPieces: true,
     prepare: (p) => {
       systemFile(p)
       leave(p, 1)
@@ -136,13 +139,6 @@ export const ROOM_CASES: Cases = {
       leave(p, 9)
     },
     call: (p) => counting(p, 0, () => p.write(0, 100)),
-  },
-  "write more of a system's file than its volume has room for": {
-    prepare: (p) => {
-      systemFile(p, 2)
-      leave(p, 0)
-    },
-    call: succeeds(2, (p) => p.write(0, 3 * PAGE)),
   },
   "empty a system's file": { prepare: mappedFile, call: succeeds(-PAGES_AT_THE_MAP, empty) },
   "remove a system's file": {
