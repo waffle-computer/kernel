@@ -11,11 +11,11 @@ use ground::tables::global;
 use ground::tables::processes::{Memory, Process};
 use ground::word::Word;
 
-/// This Worker has so many pages more, or fewer. Only it writes the word, so it needs no lock. It is there until the Worker has
+/// This Worker has so many pages more, or fewer. Answers how many it has then. Only it writes the word, so it needs no lock. It is there until the Worker has
 /// provably stopped, because its memory is in use until then.
 #[unsafe(no_mangle)]
-pub extern "C" fn count_memory(caller: u32, pages: i32) {
-    worker_of(caller).row().pages().without_lock().count(pages);
+pub extern "C" fn count_memory(caller: u32, pages: i32) -> i32 {
+    worker_of(caller).row().pages().without_lock().count(pages)
 }
 /// Counts so many pages more, unless all Workers together would then have more than `most`. Two that ask at once may both hear no.
 #[unsafe(no_mangle)]

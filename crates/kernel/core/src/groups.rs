@@ -73,29 +73,32 @@ fn number_of(caller: u32, pid: Pid, field: impl FnOnce(&Process) -> &Word<Pid>) 
 pub extern "C" fn setsid(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        let row = me.process;
-        let pid = row.pid().get();
-        if processes(locked.quiet()).any(|slot| slot.row().group().is(pid)) {
-            return Err(Errno::EPERM.into());
-        }
-        locked.set(row.session(), pid);
-        locked.set(row.group(), pid);
-        locked.set(row.terminal(), Controls::Nothing);
-        Ok(pid)
+        begin_session(locked, me.process).map_err(Refusal::from)
     })
     .into()
+}
+#[inline(always)]
+pub fn begin_session(me: Locked, row: &Process) -> Result<Pid, Errno> {
+    let pid = row.pid().get();
+    if processes(me.quiet()).any(|slot| slot.row().group().is(pid)) {
+        return Err(Errno::EPERM);
+    }
+    me.set(row.session(), pid);
+    me.set(row.group(), pid);
+    me.set(row.terminal(), Controls::Nothing);
+    Ok(pid)
 }
 /// A process may move itself or a child, but the child only until that runs a program of its own.
 #[unsafe(no_mangle)]
 pub extern "C" fn setpgid(caller: u32, pid: i32, group: i32) -> Answer {
     let (me, mut outside) = begin(caller);
-    move_to(&mut outside, me, Pid(pid), Pid(group)).into()
+    group_from(group)
+        .map_err(Refusal::from)
+        .and_then(|group| move_to(&mut outside, me, Pid(pid), group))
+        .into()
 }
 #[inline(always)]
 fn move_to(outside: &mut Outside, me: Caller, pid: Pid, group: Pid) -> Result<(), Refusal> {
-    if group.0 < 0 {
-        return Err(Errno::EINVAL.into());
-    }
     lock::with(outside, me.worker, |locked| {
         let own = me.thread.home().get();
         let slot = find(locked, own, pid).ok_or(Errno::ESRCH)?;
@@ -104,16 +107,29 @@ fn move_to(outside: &mut Outside, me: Caller, pid: Pid, group: Pid) -> Result<()
         if slot != own {
             may_move(row, own, session)?;
         }
-        let pid = row.pid().get();
-        let group = if group == OWN { pid } else { group };
-        let to = Group { group, session };
-        let is_there = || processes(locked.quiet()).any(|slot| Group::of(slot.row()) == to);
-        if row.session().is(pid) || group != pid && !is_there() {
-            return Err(Errno::EPERM.into());
-        }
-        locked.set(row.group(), group);
-        Ok(())
+        join(locked, row, session, group).map_err(Refusal::from)
     })
+}
+/// The group that a program names. [`OWN`] is one of the process's own.
+#[inline(always)]
+pub fn group_from(number: i32) -> Result<Pid, Errno> {
+    if number < 0 {
+        return Err(Errno::EINVAL);
+    }
+    Ok(Pid(number))
+}
+/// Moves the process to `group` of the session, which it is in too, or to one of its own.
+#[inline(always)]
+pub fn join(me: Locked, row: &Process, session: Pid, group: Pid) -> Result<(), Errno> {
+    let pid = row.pid().get();
+    let group = if group == OWN { pid } else { group };
+    let to = Group { group, session };
+    let is_there = || processes(me.quiet()).any(|slot| Group::of(slot.row()) == to);
+    if row.session().is(pid) || group != pid && !is_there() {
+        return Err(Errno::EPERM);
+    }
+    me.set(row.group(), group);
+    Ok(())
 }
 #[inline(always)]
 fn may_move(child: &Process, parent: Slot, session: Pid) -> Result<(), Errno> {

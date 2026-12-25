@@ -125,7 +125,7 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
     name: "ignoring a signal drops it although it is blocked",
     script: "pending ignore",
     out: lines("pending 1, then ignored 0", "ignoring a blocked signal drops both: nothing"),
-    fails: { new: KEEPS },
+    fails: { typescript: KEEPS },
   },
   {
     name: "an ignored signal waits while it is blocked, and goes when it is let through",
@@ -494,6 +494,11 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
     fails: { new: LATER },
   },
   {
+    name: "a program goes on when a signal comes in the middle of malloc",
+    script: "while-allocating",
+    out: lines("heard all, not allocated: 0"),
+  },
+  {
     name: "a timer's signal has its value",
     script: "timers wait",
     out: lines("14, from a timer 1, with 42, rung too often 0"),
@@ -584,7 +589,6 @@ for mode in separate shared exec-process timers withdrawn ignored; do echo $mode
     name: "a stop that waited holds as soon as the program lets it through",
     script: "stop-at-once waits",
     out: lines("stopped 100 of 100"),
-    fails: { new: "it runs on for a moment" },
   },
   {
     name: "one thread takes the process's signal, and a ready descriptor goes before it",

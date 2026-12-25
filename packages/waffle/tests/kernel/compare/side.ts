@@ -5,6 +5,7 @@ import {
   Flow,
   Futex,
   G,
+  Head,
   LineWord,
   MAX_TERMINALS,
   MAX_WORKERS,
@@ -23,6 +24,7 @@ import {
   type Answering,
   answering,
   broken,
+  clearFreeHandles,
   clock,
   copyOf,
   joinWaiting,
@@ -57,8 +59,9 @@ const COUNTERS = [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.Wor
 const OF_A_THREAD = [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall]
 
 /**
- * The tables without what the versions need not have in common: how often somebody was woken, the time of day, where a thread has
- * waited for a word that doesn't any more, and what is left of a step that is over.
+ * The tables without what the versions need not have in common: how often somebody was woken, the time of day, where a thread has waited
+ * for a word that doesn't any more, what is left of a step that is over, what free handles say, and how many changes the call was.
+ * TypeScript frees a file in a change of its own, after the one that takes its last name.
  */
 export function comparable(live: Tables): Tables {
   const tables = copyOf(live)
@@ -85,6 +88,8 @@ export function comparable(live: Tables): Tables {
   }
   words.fill(0, QUEUE_BASE, QUEUE_BASE + at.processes)
   for (const word of COUNTERS) words[word] = 0
+  clearFreeHandles(tables)
+  tables.store[Head.CHANGES] = 0
   joinWaiting(tables)
   return tables
 }
@@ -117,6 +122,7 @@ export class Side {
   /** A Worker that goes on when the other one has ended. */
   private readonly judge: World
   private readonly slept: readonly number[]
+  private readonly changes: number
   constructor(
     readonly version: Version,
     private readonly tried: Case,
@@ -133,6 +139,7 @@ export class Side {
     this.live = tablesOf(world)
     this.judge = this.newWorker(OTHER)
     this.slept = this.wakeWords()
+    this.changes = this.live.store[Head.CHANGES]!
     clock.now = NOW
   }
   /** Everybody but the caller lives in the Worker that is not lost. */
@@ -160,9 +167,10 @@ export class Side {
   /** What another Worker makes of a Worker that has ended there. */
   async mend(): Promise<void> {
     const { files, kernel } = this.judge
-    if (this.tried.isLost) return void (await kernel.recover(WORKER))
     const { lock } = files
-    if (lock.takeOver(WORKER + 1)) {
+    if (this.tried.isLost) {
+      await kernel.recover(WORKER)
+    } else if (lock.takeOver(WORKER + 1)) {
       files.mend()
       // As `recover` does it: every terminal is looked after, because the note about one may be lost with that Worker.
       kernel.onRecovered?.()
@@ -170,6 +178,8 @@ export class Side {
     // Whoever gives the lock back looks after the terminals with a note, also when the Worker ended before it could do that.
     lock.drop()
     if (this.tried.buries !== undefined) await kernel.recover(this.tried.buries)
+    // TypeScript opens a file for a call that names it, and may have ended before it could close that.
+    for (const handle of files.orphansOf(WORKER)) files.close(handle)
   }
   /** The check takes the lock, and whoever gives it back looks after the terminals with a note. That is for the calls to do. */
   broken(): readonly string[] {
@@ -204,8 +214,8 @@ export class Side {
       for (const { live, was } of taken) live.set(was)
     }
   }
-  /** What is typed or printed and not yet taken. The tables only say where it is, and no undo brings back what was there before. */
-  onTerminals(): Uint8Array {
+  /** How much is typed or printed and not yet taken, and the bytes. The tables only say where it is, and no undo brings back what was there before. */
+  onTerminals(): Int32Array {
     const { words, kernel } = this.program.world
     const rows = Array.from({ length: MAX_TERMINALS }, (_, i) => TERMINAL_BASE + i * T.WORDS)
     const parts = rows
@@ -218,7 +228,12 @@ export class Side {
           return Uint8Array.from({ length }, (_, i) => block[from + ((first + i) % bytes)]!)
         })
       })
-    return Uint8Array.from(parts.flatMap((part) => Array.from(part)))
+    const bytes = parts.flatMap((part) => Array.from(part))
+    return Int32Array.from([bytes.length].concat(bytes))
+  }
+  /** Whether there is something new for the disk since the preparations. */
+  hasChanged(): boolean {
+    return this.live.store[Head.CHANGES] !== this.changes
   }
   /** What is in the pipes, and in the blocks of programs that begin. Nobody reads what is left in a free block. */
   blocks(): Int32Array {

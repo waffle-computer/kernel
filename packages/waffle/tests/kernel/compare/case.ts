@@ -5,15 +5,24 @@ import {
   END,
   FIRST_VOLUME,
   FOLLOW,
+  freePage,
   Head,
   Job,
   type MaskChange,
   NONE,
+  PAGE,
+  PAGE_WORDS,
   PageField,
   PageState,
   STAT_BYTES,
+  STEP_LOOKS,
   type Task,
   Volumes,
+  F,
+  type LockKind,
+  LockMode,
+  Locks,
+  NO_END,
 } from "../core.ts"
 import { AT_CWD } from "../world.ts"
 import type { Answer, Program } from "./program.ts"
@@ -65,6 +74,12 @@ export function open(p: Program, path: string, how: How = {}): Answer {
   return p.call("path_open_mode", dir, follow, path, flags, rights, 0, fdflags, mode)
 }
 export const CREATE = { flags: Open.CREAT, rights: READ_WRITE } as const
+/** A new file with a few bytes in many places. One step of a cut looks at fewer places than there are, also when one page stays. */
+export function fillFarApart(p: Program, path: string): void {
+  open(p, path, CREATE)
+  for (let i = 0; i <= STEP_LOOKS / PAGE_WORDS + 1; i++) p.writeAt(0, i * PAGE_WORDS * PAGE, 1)
+  close(p, 0)
+}
 export const stat = (p: Program, path: string, follow: number = FOLLOW): Answer =>
   p.call("path_filestat_ext", CWD, follow, path, STAT_BYTES)
 export const unlink = (p: Program, path: string): Answer => p.call("path_unlink_file", CWD, path)
@@ -124,9 +139,21 @@ export function freezePages({ world: { files } }: Program): void {
   const { w, at } = files
   for (let page = w[Head.DIRTY_PAGES]!; page !== END;) {
     const row = at.pageTable + page * PageField.WORDS
-    w[row + PageField.STATE] = PageState.FROZEN
-    page = w[row + PageField.NEXT]!
+    const next = w[row + PageField.NEXT]!
+    // Nobody needs its bytes any more.
+    if ((w[row + PageField.STATE]! & PageState.DROPPED) !== 0) freePage(w, row, page)
+    else w[row + PageField.STATE] = PageState.FROZEN
+    page = next
   }
   w[Head.DIRTY_PAGES] = END
   w[Head.DIRTY_PAGE_COUNT] = 0
+  w[Head.PAGE_AGAIN] = 0
+}
+/** Locks all of an open file, for the process or for whoever has that file. */
+export function lockAll(p: Program, slot: number, fd: number, kind: LockKind): void {
+  const { files, kernel } = p.world
+  const file = kernel.file(slot, fd)
+  const inode = files.inoOf(kernel.fileWord(file, F.Target))
+  const all = { kind, inode, mode: LockMode.WRITE, start: 0, end: NO_END }
+  if (new Locks(kernel).change(slot, file, all, false) !== 0) throw new Error("no lock")
 }

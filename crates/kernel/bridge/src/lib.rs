@@ -11,18 +11,24 @@
 #![no_std]
 #![feature(asm_experimental_arch)]
 
+mod attributes;
 mod children;
 mod descriptors;
+mod fifos;
 mod futexes;
 mod groups;
 mod host;
 mod kill;
 mod limits;
+mod listing;
+mod locks;
 mod names;
 mod paths;
 mod polls;
+mod positions;
 mod program;
 mod registers;
+mod saves;
 mod signals;
 mod sleeps;
 mod streams;
@@ -31,7 +37,8 @@ mod threads;
 mod turns;
 mod waits;
 
-use abi::{Answer, Failure, RefusalOf};
+use abi::{Answer, Failure, LongAnswer, RefusalOf};
+use program::Path;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -44,14 +51,33 @@ type Here<T> = Option<Result<T, Failure>>;
 /// Makes a call of the kernel, and again for as long as it cannot get the lock.
 #[inline(always)]
 fn once_free(mut call: impl FnMut() -> Answer) -> Here<u32> {
+    until_free(|| call().result())
+}
+/// The same for one with a [`LongAnswer`].
+#[inline(always)]
+fn once_free_long(mut call: impl FnMut() -> LongAnswer) -> Here<u64> {
+    until_free(|| call().result())
+}
+#[inline(always)]
+fn until_free<T>(mut call: impl FnMut() -> Result<T, RefusalOf<Failure>>) -> Here<T> {
     loop {
-        match call().result() {
+        match call() {
             Ok(value) => return Some(Ok(value)),
             Err(RefusalOf::Errno(failure)) => return Some(Err(failure)),
             Err(RefusalOf::NotHere) => return None,
             Err(RefusalOf::Busy) => host::wait_for_lock(),
         }
     }
+}
+/// A call with one path.
+#[inline(always)]
+fn with_path(path: u32, bytes: u32, call: impl Fn(Path) -> Answer) -> Here<u32> {
+    turns::turns(bytes);
+    let path = Path::of(path, bytes)?;
+    once_free(|| {
+        path.send();
+        call(path)
+    })
 }
 /// The errno of a call that has nothing else to tell, as Preview 1 returns it.
 #[inline(always)]

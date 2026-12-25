@@ -4,11 +4,12 @@ use crate::abi::layout::{FileKind, MemoryState, ProcessState};
 use crate::abi::stored::Stored;
 use crate::at;
 use crate::ids::{
-    EntryId, EpollId, EventId, FileId, HandleId, InodeId, MemoryId, PageId, PipeId, SignalFileId,
-    Slot, TerminalId, TimerId, WatchId,
+    EntryId, EpollId, EventId, FifoId, FileId, HandleId, InodeId, MemoryId, PageId, PipeId,
+    SignalFileId, Slot, TerminalId, TimerId, WatchId,
 };
 use crate::lock::{Locked, Quiet};
 use crate::tables::events::{Epoll, Event, SignalFile, Timer};
+use crate::tables::fifos::Fifo;
 use crate::tables::files::{File, Pipe};
 use crate::tables::processes::{Memory, Process};
 use crate::tables::store::{Entry, Handle, Inode, PageRow, head};
@@ -41,6 +42,7 @@ tables! {
     FileId: File;
     PipeId: Pipe;
     TerminalId: Terminal;
+    FifoId: Fifo;
     MemoryId: Memory;
     InodeId: Inode;
     EntryId: Entry;
@@ -83,6 +85,12 @@ macro_rules! used {
     )+};
 }
 used! { PipeId TerminalId EventId TimerId SignalFileId EpollId }
+impl HasState for FifoId {
+    #[inline(always)]
+    fn is_free(self) -> bool {
+        self.row().inode().is(None)
+    }
+}
 impl HasState for MemoryId {
     /// Nobody has made a memory with this number yet.
     #[inline(always)]

@@ -118,9 +118,10 @@ impl Word<i32> {
     pub(crate) fn swap(&self, value: i32) -> i32 {
         self.atomic().swap(value, SeqCst)
     }
+    /// Answers what it says then.
     #[inline(always)]
-    pub(crate) fn add_one(&self) {
-        self.atomic().fetch_add(1, SeqCst);
+    pub(crate) fn add_one(&self) -> i32 {
+        self.atomic().fetch_add(1, SeqCst).wrapping_add(1)
     }
     /// Wakes up to `count` of those who sleep on it.
     #[inline(always)]
@@ -206,9 +207,10 @@ impl<T: Count> WithoutLock<'_, T> {
     }
 }
 impl WithoutLock<'_, i32> {
+    /// Answers what it says then.
     #[inline(always)]
-    pub fn add_one(self) {
-        self.0.add_one();
+    pub fn add_one(self) -> i32 {
+        self.0.add_one()
     }
     #[inline(always)]
     pub fn wake(self) {

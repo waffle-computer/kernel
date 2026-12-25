@@ -118,7 +118,6 @@ const cases: readonly Case[] = [
     out: lines("/dev/ptmx: group 5", "/dev/tty: group 5", "status 0"),
     fails: {
       linux: "the devices in the sandbox have other groups",
-      new: "devices belong to the group of root",
     },
   },
   {
@@ -155,7 +154,6 @@ const cases: readonly Case[] = [
     out: lines("0000, open EACCES", "status 0"),
     fails: {
       linux: "the folder of terminals in the sandbox lets everybody in",
-      new: "there is no /dev/pts/ptmx",
     },
   },
   {

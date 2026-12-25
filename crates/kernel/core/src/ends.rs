@@ -1,11 +1,14 @@
 //! `exit` and `wait`: a thread leaves, its process ends with the last one, and the parent collects it.
+use crate::alarms::pass_alarm_on;
 use crate::apps::leave_app;
 use crate::calls::{Behind, Caller, begin, is_stored};
 use crate::exec::go_on;
+use crate::fifos;
 use crate::files::{Dropped, is_leaving, is_watched};
 use crate::first::end_system;
 use crate::futexes::stop_waiting;
 use crate::groups::leave_groups;
+use crate::locks;
 use crate::memories::free_memory;
 use crate::pipes::close_end;
 use crate::signals::{
@@ -19,12 +22,13 @@ use abi::layout::{
 use abi::times::Moment;
 use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use ground::Cut;
-use ground::ids::{BlockId, FileId, Slot};
+use ground::ids::{BlockId, FileId, HandleId, Slot};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::Loaded;
 use ground::tables::files::{BlockOwner, Descriptor};
 use ground::tables::global;
 use ground::tables::processes::{Controls, Lives, Pid, Process, Reason, Signal, SignalSet, Status};
+use ground::tables::store::head;
 use ground::word::{OrZero, Word};
 
 /// The program of a thread is over. With `THREAD_OVER` only the thread is, or else its whole process, unless that goes on with
@@ -64,7 +68,7 @@ pub fn can_signal(quiet: Quiet, mut homes: impl Iterator<Item = Slot>) -> bool {
     !homes.any(|home| home.row().first_left().get()) || can_all_end(quiet)
 }
 pub fn can_anybody_end() -> bool {
-    !global::locks().get() && !is_watched()
+    !is_watched()
 }
 /// Whether the end of a process sends a signal to anybody but its parent: SIGHUP to stopped groups that nobody looks after any
 /// more, and to those of its terminal, and the end of number 1 sends SIGKILL to everybody. That is seldom.
@@ -129,20 +133,20 @@ fn closing(file: Option<FileId>) -> Closing {
         return Closing::Quiet;
     };
     let row = file.row();
-    // Whoever lets go of a file may give up locks on it, and that is not for here.
-    if !row.watches().is(0) || global::locks().get() {
+    if !row.watches().is(0) {
         return Closing::NotHere;
     }
-    match Behind::of(row.kind().get()) {
+    let handle = match Behind::of(row.kind().get()) {
         Behind::Pipe(_) | Behind::Terminal | Behind::Tty => return Closing::Quiet,
         Behind::Master => return Closing::HangsUp,
-        Behind::Store => {}
+        Behind::Store => row.handle().get(),
+        Behind::Fifo => row.name().get(),
         Behind::Event | Behind::Timer | Behind::Signals | Behind::Epoll | Behind::Elsewhere => {
             return Closing::NotHere;
         }
-    }
-    // Nor is it for here to tell somebody who watches files.
-    let Some(handle) = row.handle().get().filter(|_| !is_watched()) else {
+    };
+    // Whoever watches files wants to hear of it.
+    let Some(handle) = handle.filter(|_| !is_watched()) else {
         return Closing::NotHere;
     };
     let Some(inode) = handle.row().inode().get() else {
@@ -167,6 +171,7 @@ pub fn can_drop(quiet: Quiet, file: Option<FileId>) -> bool {
 pub fn drop_file(me: Locked, file: FileId) {
     let row = file.row();
     let behind = Behind::of(row.kind().get());
+    locks::reference_dropped(me, file);
     if let Behind::Store = behind {
         return drop_stored(me, file);
     }
@@ -177,6 +182,9 @@ pub fn drop_file(me: Locked, file: FileId) {
 }
 /// Closes an open file that nobody has any more. A Worker was lost before it was through with that.
 pub fn close_orphan(me: Locked, file: FileId) {
+    if !global::locks().is(0) {
+        locks::closed(me, file);
+    }
     match Behind::of(file.row().kind().get()) {
         Behind::Store => drop_stored(me, file),
         behind => close_apart(me, file, behind),
@@ -193,6 +201,10 @@ fn close_file(me: Locked, file: FileId, behind: Behind) {
     me.set_hot(row.kind(), FileKind::Free);
     match behind {
         Behind::Pipe(end) => close_end(me, row.pipe().get(), end),
+        Behind::Fifo => {
+            fifos::closed(me, file);
+            release_handle(me, row.name().get());
+        }
         Behind::Terminal => {}
         Behind::Tty => terminals::close_slave(me, row.terminal().get()),
         Behind::Master => terminals::close_master(me, row.terminal().get()),
@@ -239,6 +251,9 @@ pub fn put_descriptor(
 /// again. What ends with the file itself goes into `drop_file`: a file without holders that isn't free is closed by whoever clears
 /// up after this Worker.
 fn finish_closing(me: Locked, process: &Process) {
+    if let Some(file) = process.closing().get() {
+        locks::descriptor_closed(me, process.pid().get(), file);
+    }
     drop_from(me, process.closing());
 }
 /// As `close` does it. The words written down before it stay so.
@@ -248,6 +263,20 @@ fn drop_stored(me: Locked, file: FileId) {
         ground::trap();
     };
     dropped.go(&mut me.notes());
+}
+/// The store forgets an open file that was on more than a handle.
+#[inline(always)]
+fn release_handle(me: Locked, handle: Option<HandleId>) {
+    let Some(handle) = handle else {
+        ground::trap();
+    };
+    let opened = handle.row().inode();
+    if let Some(inode) = opened.get() {
+        me.add(inode.row().opens(), -1);
+    }
+    me.set(opened, None);
+    me.set(handle.row().next(), head().handle_free().get());
+    me.set(head().handle_free(), Some(handle));
 }
 
 // Leaving
@@ -260,6 +289,8 @@ pub fn leave(me: Locked, slot: Slot, status: Status, now: Moment) {
     terminals::end_call(me, slot);
     drop_use(me, row, row.uses());
     drop_use(me, row, row.uses_too());
+    // Its process may go on with another program, and that waits for nobody.
+    locks::stop_waiting(me, slot);
     // Its next program may have to wait for the Worker of this thread, so with one it is written down that this thread has left.
     let is_over = slot == home && row.threads().is(0) && row.after().is(Job::None);
     if is_over {
@@ -333,6 +364,7 @@ fn finish(me: Locked, home: Slot, status: Status) {
 fn leave_first(me: Locked, row: &Process, status: Status) {
     me.set(row.first_left(), true);
     me.set(row.worker(), Lives::Nowhere);
+    pass_alarm_on(me, row.home().get());
     if status == Status::THREAD_OVER {
         me.set(row.thread(), 0);
         me.set(row.blocked(), SignalSet::ALL);
@@ -342,6 +374,7 @@ fn drop_thread(me: Locked, slot: Slot) {
     let row = slot.row();
     let home = row.home().get();
     let process = home.row();
+    pass_alarm_on(me, slot);
     me.add(process.cpu_past(), row.cpu().get() as i32);
     let Some(before) =
         threads_of(me.quiet(), home).find(|before| before.row().next_thread().is(Some(slot)))
@@ -399,11 +432,15 @@ pub fn end_process(me: Locked, slot: Slot, status: Status) {
     finish_closing(me, row);
     for fd in 0..row.fd_high().get() {
         let place = row.fds().at(fd);
-        let has_to_close = |old: Descriptor| !stays_open(row, old.file());
-        if place.get().is_some_and(has_to_close) {
+        let Some(old) = place.get() else {
+            continue;
+        };
+        if stays_open(row, old.file()) {
+            locks::stays_open(me, slot, old.file());
+        } else {
             put_descriptor(me, row, place, None);
-            me.savepoint();
         }
+        me.savepoint();
     }
     drop_from(me, row.cwd());
     me.savepoint();

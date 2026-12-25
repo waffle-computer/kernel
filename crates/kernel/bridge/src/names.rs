@@ -1,9 +1,10 @@
-//! Calls that change names: `mkdir`, `symlink`, `link`, `rename`, `unlink` and `rmdir`.
-use crate::program::Path;
+//! Calls that change names: `mkdir`, `mkfifo`, `symlink`, `link`, `rename`, `unlink` and `rmdir`.
+use crate::program::{Path, Span};
 use crate::registers;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
-use crate::{Here, errno_of, once_free};
-use abi::Answer;
+use crate::{Here, errno_of, once_free, with_path};
+use abi::layout::{Errno, wire};
+use abi::{Answer, MAKE_FIFO};
 
 mod kernel {
     use abi::Answer;
@@ -27,6 +28,8 @@ mod slow {
             bytes: u32,
             mode: i32,
         ) -> i32;
+        #[link_name = "runtime_fs.path_mkfifo"]
+        pub safe fn path_mkfifo(directory: i32, path: u32, bytes: u32, mode: i32) -> i32;
         #[link_name = "wasi_snapshot_preview1.path_symlink"]
         pub safe fn path_symlink(
             text: u32,
@@ -61,16 +64,6 @@ mod slow {
     }
 }
 
-/// A call with one path.
-#[inline(always)]
-fn with_path(path: u32, bytes: u32, call: impl Fn(Path) -> Answer) -> Here<u32> {
-    turns(bytes);
-    let path = Path::of(path, bytes)?;
-    once_free(|| {
-        path.send();
-        call(path)
-    })
-}
 /// A call with two, or with a path and a text.
 #[inline(always)]
 fn with_both(
@@ -110,7 +103,7 @@ const PRIVATE: i32 = 0o700;
 pub extern "C" fn path_create_directory(directory: i32, path: u32, bytes: u32) -> Done {
     const CALL: Call = Call::MakeDirectoryPrivately;
     match with_path(path, bytes, |path| {
-        registers::mkdir(directory, PRIVATE, path)
+        registers::mknod(directory, PRIVATE, path)
     }) {
         Some(made) => finish(CALL, bytes, errno_of(made)),
         None => elsewhere(CALL, path, bytes, || {
@@ -126,10 +119,25 @@ pub extern "C" fn path_create_directory_mode(
     mode: i32,
 ) -> Done {
     const CALL: Call = Call::MakeDirectory;
-    match with_path(path, bytes, |path| registers::mkdir(directory, mode, path)) {
+    let mode_only = mode & !(MAKE_FIFO as i32);
+    match with_path(path, bytes, |path| {
+        registers::mknod(directory, mode_only, path)
+    }) {
         Some(made) => finish(CALL, bytes, errno_of(made)),
         None => elsewhere(CALL, path, bytes, || {
             slow::path_create_directory_mode(directory, path, bytes, mode)
+        }),
+    }
+}
+#[unsafe(export_name = "runtime_fs.path_mkfifo")]
+pub extern "C" fn path_mkfifo(directory: i32, path: u32, bytes: u32, mode: i32) -> Done {
+    const CALL: Call = Call::MakeFifo;
+    match with_path(path, bytes, |path| {
+        registers::mknod(directory, mode | MAKE_FIFO as i32, path)
+    }) {
+        Some(made) => finish(CALL, bytes, errno_of(made)),
+        None => elsewhere(CALL, path, bytes, || {
+            slow::path_mkfifo(directory, path, bytes, mode)
         }),
     }
 }
@@ -141,6 +149,10 @@ pub extern "C" fn path_symlink(
     path: u32,
     bytes: u32,
 ) -> Done {
+    if Span::of(text, text_bytes).is_none() {
+        turns(0);
+        return finish(Call::Symlink, 0, Errno::EFAULT as i32);
+    }
     let made = with_both(path, bytes, text, text_bytes, |path, text| {
         registers::symlink(directory, path, 0, text)
     });
@@ -162,7 +174,7 @@ pub extern "C" fn path_link(
     other_bytes: u32,
 ) -> Done {
     let linked = with_both(path, bytes, other, other_bytes, |path, other| {
-        registers::link(from, path, to, other)
+        registers::link(flags & wire::FOLLOW, from, path, to, other)
     });
     match linked {
         Some(linked) => finish(Call::Link, bytes + other_bytes, errno_of(linked)),

@@ -5,7 +5,6 @@
  */
 import "../core-install.ts"
 import { diskSleep, STORE_OWNER } from "../page/disk-sleep.ts"
-import { explained } from "../page/disk-trouble.ts"
 import type { DiskSetup } from "../page/disk-messages.ts"
 import { Kernel, DISK_OWNER } from "../core.ts"
 import { SiteCleared, type VolumeFile } from "../../store/disk/disk-file.ts"
@@ -36,8 +35,6 @@ async function lineUp(at: LineUp): Promise<void> {
     })
     file = opened.file
     tell(DiskNews.MINE, { lockAt: opened.lockAt, openAt: opened.openAt })
-  } catch (error) {
-    throw explained(error, at.file)
   } finally {
     clearTimeout(late)
   }

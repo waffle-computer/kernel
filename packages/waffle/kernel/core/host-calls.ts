@@ -1,11 +1,20 @@
 /** The calls of the module that a Worker makes by itself, and not for a call of a program. */
-import type { JobRequest, Kernel } from "../core-ts/combined/kernel/kernel.ts"
+import type { AlarmSetting } from "../core-ts/combined/kernel/alarms.ts"
+import type { ChildStart, JobRequest, Kernel } from "../core-ts/combined/kernel/kernel.ts"
 import { WaitResult } from "../core-ts/combined/kernel/kernel.ts"
 import type { Job } from "../core-ts/combined/kernel/layout.ts"
 import { sharedNow } from "../../store/clock.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
 import { AREA } from "./area.ts"
-import { Answer, Caller, Claimed, TakenOver } from "./shared-numbers.ts"
+import {
+  Answer,
+  Caller,
+  Claimed,
+  OpenHow,
+  PipeEnds,
+  SpawnHow,
+  TakenOver,
+} from "./shared-numbers.ts"
 
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
 /** The words of a job: its kind, program, block, value, bytes, arena and from. */
@@ -25,9 +34,26 @@ export interface StartedWith {
   readonly gid: number
   readonly terminal: number
   readonly descriptors: readonly [number, number, number]
+  /** It is process number 1 of its system. */
+  readonly isFirst: boolean
 }
-/** Block, bytes, user, group, terminal and the three descriptors. */
-type StartWords = readonly [number, number, number, number, number, number, number, number]
+/** Block, bytes, user, group, terminal, the three descriptors and whether it is the first one. */
+type StartWords = readonly [number, number, number, number, number, number, number, number, number]
+/** Bits of `SpawnHow`, the group, the mask and the signals without a handler. */
+type ChildWords = readonly [number, number, number, number]
+/** What an `open` asks for. */
+export interface Opens {
+  /** Preview 1's flags, with those that Waffle adds. */
+  readonly flags: number
+  /** Bits of `Access`. */
+  readonly access: number
+  readonly follow: boolean
+  /** The flags of the open file. */
+  readonly fdFlags: number
+  readonly mode: number
+}
+/** Two descriptors: the one to read from, and the one to write to. */
+export type PipePair = readonly [read: number, write: number]
 /** What `wait` said: a number of `Answer` or a negative errno, then the child, or the wake word to wait for, and its status. */
 export interface Waited {
   readonly answer: number
@@ -37,6 +63,7 @@ export interface Waited {
 /** What the module offers to the Worker around it. */
 export interface KernelExports {
   fork(caller: number, now: number): number
+  spawn_child(caller: number, now: number, ...start: ChildWords): number
   end(caller: number, status: number, now: number): number
   look_after(caller: number): number
   make_terminal(
@@ -60,8 +87,11 @@ export interface KernelExports {
   prepare_exec(caller: number): number
   close_program(caller: number): number
   let_go(caller: number): number
+  unlock_ranges(caller: number, inode: number): number
   close(caller: number, fd: number): number
   dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
+  pipes(caller: number, count: number): number
+  open_staged(caller: number, flags: number, how: number, mode: number, bytes: number): number
   replace(caller: number, only: number, ...more: [...JobWords, number, number]): number
   runs(caller: number, pathBytes: number, argumentBytes: number): number
   release_memory(caller: number): number
@@ -82,6 +112,8 @@ export interface KernelExports {
   set_suspended(caller: number, isSuspended: number, saved: number): number
   claim_signal(caller: number): number
   signal_group(caller: number, group: number, signal: number): number
+  alarm_into(caller: number, changes: number, left: number, every: number): number
+  ring_alarm(caller: number): number
   start_for(caller: number, now: number, ...how: StartWords): number
   end_app(caller: number, app: number, signal: number): number
   app_count(caller: number, app: number): number
@@ -95,10 +127,12 @@ export interface KernelExports {
   bury(caller: number, gone: number, now: number): number
   revive(caller: number, gone: number): number
   end_disk_waits(caller: number): number
+  end_resting(caller: number, worker: number, stamp: number): number
+  dismiss_all(caller: number): number
 }
 /** These need no lock, so they always do what they are asked for. */
 export interface WithoutLock {
-  count_memory(caller: number, pages: number): undefined
+  count_memory(caller: number, pages: number): number
   reserve_memory(caller: number, pages: number, most: number): number
   set_memory_pages(memory: number, pages: number): undefined
   grow_memory(memory: number, from: number, to: number): number
@@ -237,6 +271,13 @@ export abstract class HostCalls {
   endDiskWaits(): true | undefined {
     return this.call("end_disk_waits", this.caller(0)) === undefined ? undefined : true
   }
+  /** Whether the page has ended the Worker `resting`, because it has had nothing to do since `stamp`. */
+  endResting(resting: number, stamp: number): boolean {
+    return this.ask("end_resting", this.caller(0), resting, stamp) !== 0
+  }
+  dismissAll(): true {
+    return this.do("dismiss_all", this.caller(0))
+  }
   /** `undefined` when TypeScript has to do it. */
   prepareExec(slot: number): true | undefined {
     return this.call("prepare_exec", this.caller(slot)) === undefined ? undefined : true
@@ -248,15 +289,46 @@ export abstract class HostCalls {
   releaseFiles(slot: number): true | undefined {
     return this.call("let_go", this.caller(slot)) === undefined ? undefined : true
   }
+  /** The process loses its locks on ranges of this file, as with a descriptor that it closes. */
+  unlockRanges(slot: number, inode: number): true {
+    return this.do("unlock_ranges", this.caller(slot), inode)
+  }
 
   /** 0 or a negative errno, or `undefined` when TypeScript has to do it. */
   close(slot: number, fd: number): number | undefined {
     return this.call("close", this.caller(slot), fd)
   }
+  /** The descriptor or a negative errno, or `undefined` when TypeScript has to do it. */
+  open(
+    slot: number,
+    path: string,
+    { flags, access, follow, fdFlags, mode }: Opens,
+  ): number | undefined {
+    // Nobody here could wait until somebody opens the other end of a FIFO.
+    const whole = OpenHow.WHOLE | (follow ? OpenHow.FOLLOW : 0)
+    const how = access | whole | (fdFlags << OpenHow.FD_FLAGS_SHIFT)
+    return this.call("open_staged", this.caller(slot), flags, how, mode, this.stagePath(path))
+  }
+  /** Puts a path where the module takes it from, and tells how long it is. The module refuses one that has no room there. */
+  private stagePath(path: string): number {
+    const bytes = Math.min(path.length, AREA.PATH_BYTES)
+    for (let i = 0; i < bytes; i++) this.stage[i] = path.charCodeAt(i)
+    return path.length
+  }
   /** The new descriptor or a negative errno, or `undefined` when TypeScript has to do it. */
   dup(...[slot, fd, target, exact, closesWithExec]: Parameters<Kernel["dup"]>): number | undefined {
     const how = [Number(exact), Number(closesWithExec)] as const
     return this.call("dup", this.caller(slot), fd, target, ...how)
+  }
+
+  /** So many pipes at once, or a negative errno and none. */
+  pipes(slot: number, count: number): readonly PipePair[] | number {
+    const at = this.ask("pipes", this.caller(slot), count)
+    if (at < 0) return at
+    return Array.from({ length: count }, (_, index): PipePair => {
+      const ends = this.words[at / WORD_BYTES + index]!
+      return [ends & PipeEnds.READS, ends >>> PipeEnds.WRITES_SHIFT]
+    })
   }
 
   /** A call that is all in Rust. */
@@ -278,6 +350,15 @@ export abstract class HostCalls {
   }
   forgetChild(slot: number): true {
     return this.do("forget_child", this.caller(slot))
+  }
+  /** The row of a child for `posix_spawn`. Or a negative errno, and then there is no child. */
+  spawnChild(slot: number, { beginsSession, group, mask, defaults }: ChildStart): number {
+    const how =
+      (beginsSession ? SpawnHow.BEGINS_SESSION : 0) |
+      (group === undefined ? 0 : SpawnHow.HAS_GROUP) |
+      (mask === undefined ? 0 : SpawnHow.HAS_MASK)
+    const start: ChildWords = [how, group ?? 0, mask ?? 0, defaults]
+    return this.ask("spawn_child", this.caller(slot), sharedNow(), ...start)
   }
   /** Another thread for the process of `slot`. Answers its number or a negative errno. */
   spawnThread(slot: number, program: number, argument: number): number {
@@ -388,6 +469,19 @@ export abstract class HostCalls {
       isFromThread: (claimed & Claimed.FROM_THREAD) !== 0,
     }
   }
+  /** Puts the alarm of the process into `old`, and sets it anew if there is a `next`. */
+  exchangeAlarm(slot: number, old: AlarmSetting, next?: Readonly<AlarmSetting>): true {
+    const [left, every] = [next?.left ?? 0, next?.every ?? 0]
+    const at = this.ask("alarm_into", this.caller(slot), Number(next !== undefined), left, every)
+    const told = new Float64Array(this.words.buffer, at, 2)
+    old.left = told[0]!
+    old.every = told[1]!
+    return true
+  }
+  /** `undefined` when TypeScript has to do it. */
+  ringAlarm(slot: number): true | undefined {
+    return this.call("ring_alarm", this.caller(slot)) === undefined ? undefined : true
+  }
   /** For the system, which may signal everybody. `undefined` when TypeScript has to do it. */
   signalGroup(group: number, signal: number): number | undefined {
     return this.call("signal_group", this.caller(0), group, signal)
@@ -397,8 +491,8 @@ export abstract class HostCalls {
 
   /** What the program finds is in blocks that `page` has reserved. They are still its own when this answers an errno. */
   startFor(page: number, block: number, bytes: number, how: StartedWith): number | undefined {
-    const { uid, gid, terminal, descriptors } = how
-    const words = [block, bytes, uid, gid, terminal, ...descriptors] as const
+    const { uid, gid, terminal, descriptors, isFirst } = how
+    const words = [block, bytes, uid, gid, terminal, ...descriptors, Number(isFirst)] as const
     return this.call("start_for", this.caller(page), sharedNow(), ...words)
   }
   endApp(app: number, signal: number): number | undefined {
@@ -464,9 +558,8 @@ export abstract class HostCalls {
 
   // Memories of programs. The first six take no lock.
 
-  countMemory(pages: number): true {
-    this.withoutLock("count_memory", this.caller(0), pages)
-    return true
+  countMemory(pages: number): number | undefined {
+    return this.withoutLock("count_memory", this.caller(0), pages)
   }
   reserveMemory(pages: number, most: number): boolean {
     return this.withoutLock("reserve_memory", this.caller(0), pages, most) !== 0

@@ -17,7 +17,7 @@ concurrency:
 env:
   GITHUB_TOKEN: ${{ github.token }}
   BUN_VERSION: "1.4.4"
-  NODE_VERSION: "26.14.0"
+  NODE_RELEASE: "26.14.0-46561881984"
   WASI_SDK_SHA256: 92848e3c1e3ba924d88489232ab916af7e7ff143ae9dd5f0e437ee0ba4e88d72
 
 jobs:
@@ -173,7 +173,7 @@ jobs:
           filters: |
             simulator:
               - "tools/waffle-sim/**"
-              - "packages/waffle/{core,interrupt,kernel,proc,store}/**"
+              - "packages/waffle/{core,interrupt,kernel,memory,proc,store}/**"
               - "lab/files/src/shared/**"
               - "lab/isolation/**"
               - "packages/waffle/tests/{kernel,sim,store}/**"
@@ -251,13 +251,14 @@ jobs:
               - "packages/waffle/scripts/{wasi-libc.json,build-wasi-libc.sh,owned-command.ts,build-wafflify.ts,pack-runtime.ts,runtime-archive.ts}"
               - "packages/waffle/scripts/packed-source/**"
               - "packages/waffle/tests/fixtures/n1-wasm-programs.ts"
+              - "packages/waffle/tests/kernel/guests/forks/**"
               - "packages/waffle/tooling/{ci-paths.test,host-interface,program-tools-package,libc/program-sdk-smoke,fixtures/program-sdk-consumer}.ts"
               - "packages/waffle/tooling/program/**"
               - "tools/ci-*.ts"
               - "tools/fixtures/{stock-locks,stock-process,threaded-fork-roots,threaded-generator}.c"
               - "tools/tsconfig.kernel-tools.json"
               - "tools/{cargo-about,runtime-source,stage-wafflify-release,tar-gz,wafflify-companion-check,wafflify-companions,threads-guest-module,wafflify-fork-fixture,wafflify-threaded-fixture,wasi-artifact-fixture,wasi-libc-install,wasi-sjlj-flags-fixture,wasm-format,wasm-function-imports}.ts"
-              - "tools/program-{build-tools,derivation,derivation-fixture,derivation.test,fork-*,inline-fixture,name-section.test,optimize,optimize.test,preparation,release,release.test,symbols,symbols-fixture,wafflify,wafflify.test,wasi-*}.ts"
+              - "tools/program-{build-tools,derivation,derivation-fixture,derivation.test,fork-*,inline-fixture,name-section.test,optimize,optimize.test,pack,pack.test,preparation,release,release.test,symbols,symbols-fixture,wafflify,wafflify.test,wasi-*}.ts"
               - "tools/waffle-process.cfg"
               - "tools/wasi-cxx-sysroot-outputs.txt"
             site:
@@ -310,6 +311,7 @@ jobs:
               - "packages/waffle/interrupt/**"
               - "packages/waffle/memory/**"
               - "packages/waffle/browser/**"
+              - "packages/waffle/preview/**"
               - "packages/waffle/group/**"
               - "packages/waffle/link/**"
               - "packages/waffle/runtime.ts"
@@ -342,6 +344,7 @@ jobs:
               - "tools/program-fork-verifier.ts"
               - "tools/program-fork-wasm.ts"
               - "tools/program-optimize.ts"
+              - "tools/program-pack.ts"
               - "tools/program-symbols.ts"
               - "packages/waffle/tooling/build-gpu-fixture.ts"
               - "packages/waffle/tooling/{gpu-*,program-tools-package}.ts"
@@ -383,6 +386,7 @@ jobs:
               - "packages/waffle/memory/**"
               - "packages/waffle/programs/**"
               - "tools/program-optimize.ts"
+              - "tools/program-pack.ts"
               - "tools/program-wasi-clock.ts"
               - "packages/waffle/core/wasi/poll-layout.ts"
               - "packages/waffle/core/wasi/cwd-writer.ts"
@@ -491,7 +495,7 @@ jobs:
               - "crates/Cargo.{toml,lock}"
               - ".github/actions/wafflify-wasm/**"
               # The core in TypeScript, which has to do the same, and what the tests of both need.
-              - "packages/waffle/{core,interrupt,kernel,memory,proc,store}/**"
+              - "packages/waffle/{core,interrupt,kernel,memory,proc,store,vfs}/**"
               - "packages/waffle/tests/kernel/**"
               - "lab/**"
               - "packages/waffle/scripts/{build-kernel,kernel-module}.ts"
@@ -502,10 +506,15 @@ jobs:
               - "packages/waffle/package.json"
               # What the tests' runner and the tools for its programs are made of.
               - "packages/waffle/browser/net/**"
+              - "packages/waffle/preview/preview-protocol.ts"
               - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command}.ts"
               - "packages/waffle/testing/**"
-              - "packages/waffle/tests/{page,programs}/**/*.ts"
+              - "packages/waffle/tests/{helpers,page,programs,store}/**/*.ts"
               - "packages/waffle/tests/{collect-garbage,precise-retainers}.ts"
+              # And what those of the page's API import besides.
+              - "packages/waffle/support.ts"
+              - "packages/waffle/browser/worker/source.ts"
+              - "tools/waffle-sim/**"
               - "tools/{program-*,tar-gz,wasi-libc-install,wasm-function-imports}.ts"
       - name: Select CI checks and shared artifacts
         id: select
@@ -686,7 +695,7 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           bun-version: ${{ env.BUN_VERSION }}
-          node-version: ${{ env.NODE_VERSION }}
+          node-release: ${{ env.NODE_RELEASE }}
       # Needs only Bun and the full history fetched above, so it fails before the install.
       - name: Require a changeset for published package changes
         if: github.event_name == 'pull_request'
@@ -854,9 +863,6 @@ jobs:
           path: packages/waffle/.build/unit-test-timings.json
           key: ${{ runner.os }}-${{ runner.arch }}-unit-test-timings-v1-${{ hashFiles('packages/waffle/tests/**/*.test.ts') }}
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-unit-test-timings-v1-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.98.1
       # Without them the kernel's tests fail in CI. Elsewhere they are left out.
       - name: Get the programs that the kernel's tests start
         run: bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"
@@ -965,7 +971,7 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           bun-version: ${{ env.BUN_VERSION }}
-          node-version: ${{ env.NODE_VERSION }}
+          node-release: ${{ env.NODE_RELEASE }}
       - name: Restore Bun package downloads
         uses: actions/cache/restore@v4
         with:
@@ -1043,7 +1049,7 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           bun-version: ${{ env.BUN_VERSION }}
-          node-version: ${{ env.NODE_VERSION }}
+          node-release: ${{ env.NODE_RELEASE }}
       - name: Restore Bun package downloads
         uses: actions/cache/restore@v4
         with:
@@ -1125,10 +1131,10 @@ jobs:
           name: browser-protocol-${{ matrix.engine }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/waffle-browser-parallel-protocol.log
           retention-days: 7
-      # The kernel records memory faults and its own OOM kills; other process deaths leave nothing here.
+      # The kernel records memory faults, traps such as a browser's failed check, and its own OOM kills. An abort leaves nothing here.
       - name: Show kernel crash and out-of-memory records
         if: failure() && needs.artifacts.outputs.browser == 'true'
-        run: sudo -n dmesg --ctime | grep -i -E 'segfault|general protection|out of memory|killed process' | tail -n 40 || true
+        run: sudo -n dmesg --ctime | grep -i -E 'traps:|segfault|general protection|out of memory|killed process' | tail -n 40 || true
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 
@@ -1147,7 +1153,7 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           bun-version: ${{ env.BUN_VERSION }}
-          node-version: ${{ env.NODE_VERSION }}
+          node-release: ${{ env.NODE_RELEASE }}
       - name: Restore Bun package downloads
         uses: actions/cache/restore@v4
         with:
@@ -1379,10 +1385,10 @@ jobs:
           name: browser-protocol-webkit-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/waffle-browser-webkit-protocol.log
           retention-days: 7
-      # The kernel records memory faults and its own OOM kills; other process deaths leave nothing here.
+      # The kernel records memory faults, traps such as a browser's failed check, and its own OOM kills. An abort leaves nothing here.
       - name: Show kernel crash and out-of-memory records
         if: failure() && needs.artifacts.outputs.browser == 'true'
-        run: sudo -n dmesg --ctime | grep -i -E 'segfault|general protection|out of memory|killed process' | tail -n 40 || true
+        run: sudo -n dmesg --ctime | grep -i -E 'traps:|segfault|general protection|out of memory|killed process' | tail -n 40 || true
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 
@@ -1398,7 +1404,7 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           bun-version: ${{ env.BUN_VERSION }}
-          node-version: ${{ env.NODE_VERSION }}
+          node-release: ${{ env.NODE_RELEASE }}
       - name: Restore Bun package downloads
         uses: actions/cache/restore@v4
         with:
@@ -1591,7 +1597,7 @@ jobs:
     name: Kernel core in Rust
     needs: artifacts
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.kernel_core == 'true'
     env:
       LAB_CORE_MODULES: ${{ github.workspace }}/crates/kernel/target/modules
@@ -1605,8 +1611,7 @@ jobs:
             ~/.cargo/registry
             crates/kernel/target
             crates/kernel/pauses/target
-            .build/fork-modules
-          key: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'rust-toolchain.toml') }}-${{ hashFiles('crates/kernel/**', 'crates/wafflify/**', 'lab/programs/fork-modules/**') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'rust-toolchain.toml') }}-${{ hashFiles('crates/kernel/**') }}
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'rust-toolchain.toml') }}-
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -1631,53 +1636,21 @@ jobs:
           cargo clippy --locked --manifest-path crates/kernel/pauses/Cargo.toml -- -D warnings
       - name: Build the core and look at what came out
         run: bun packages/waffle/scripts/build-kernel.ts "$LAB_CORE_MODULES"
-      - name: Check that the build refuses a module with data of its own
-        run: bun packages/waffle/tests/kernel/core/refused.ts
-      - name: Test the borders of the core, how its calls wait, those that an exception cuts off, and the page's
+      # Every part is a process with tables of its own that keeps one processor busy. Bun has the engine of Safari, and every
+      # browser has `contract` and `compare` too, for whoever changes the core. Each part leaves in a folder which lines of the
+      # core it came to. The last script names every line that changes the tables and that none of them came to.
+      - name: Try the core alone and beside the one in TypeScript, stop it at each store, and name the stores without a test
         env:
-          LAB_CORE: rust
-        run: |
-          bun packages/waffle/tests/kernel/core/borders.ts
-          bun packages/waffle/tests/kernel/core/thrown.ts
-          bun packages/waffle/tests/kernel/core/waiting.ts
-          bun packages/waffle/tests/kernel/core/page.ts
-          bun packages/waffle/tests/kernel/core/times.ts
-          bun packages/waffle/tests/kernel/core/polls.ts
-          bun packages/waffle/tests/kernel/core/repaired.ts
-      # Each test leaves in a folder which lines of the core it came to.
-      - name: Test the same on the build with checks, and stop it at each store
-        env:
-          LAB_CORE: rust-checked
           LAB_REACHED: ${{ runner.temp }}/reached
         run: |
           mkdir "$LAB_REACHED"
-          bun packages/waffle/tests/kernel/core/borders.ts
-          bun packages/waffle/tests/kernel/core/thrown.ts
-          bun packages/waffle/tests/kernel/core/waiting.ts
-          bun packages/waffle/tests/kernel/core/page.ts
-          bun packages/waffle/tests/kernel/core/second-module.ts
-          bun packages/waffle/tests/kernel/core/readers.ts
-          bun packages/waffle/tests/kernel/core/polls.ts
-          bun packages/waffle/tests/kernel/core/repaired.ts
-          bun packages/waffle/tests/kernel/core/terminal-waits.ts
-          bun packages/waffle/tests/kernel/core/hard-tests.ts noted
-          bun packages/waffle/tests/kernel/core/hard-tests.ts stopped
-          bun packages/waffle/tests/kernel/core/hard-tests.ts terminals 1 6 3000
-      # Bun has the engine of Safari. Every browser has these suites too, for whoever changes the core.
-      - name: Try both versions of the core, also stopped at each step
-        working-directory: packages/waffle
-        env:
-          LAB_REACHED: ${{ runner.temp }}/reached
-        run: bun tests/kernel/run.ts contract,compare bun
-      - name: Name every line of the core that changes the tables and that no test came to
-        env:
-          LAB_CORE: rust-checked
-          LAB_REACHED: ${{ runner.temp }}/reached
-        run: bun packages/waffle/tests/kernel/core/listed.ts
+          (cd packages/waffle && bun tests/kernel/run.ts contract,core-scripts,compare bun --side-by-side "$(nproc)")
+          bun packages/waffle/tests/kernel/core/listed.ts
       - name: Get the programs that the kernel's tests start
         run: bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"
-      # The package's tests in the Core job are the same with the core in TypeScript.
-      - name: Run the tests with real programs on both builds of the core, and those of the page's API
+      # The package's tests in the Core job are the same with the core in TypeScript. No page of an app gets the checked build, so
+      # those of the page's API run on the other one alone.
+      - name: Run the tests with real programs on both builds of the core
         working-directory: packages/waffle
         env:
           LAB_SCRATCH: ${{ runner.temp }}

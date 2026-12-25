@@ -7,10 +7,11 @@
 pub mod fdstat;
 #[allow(dead_code)]
 pub mod layout;
+pub mod locks;
 pub mod questions;
 pub mod stored;
 pub mod times;
-use layout::{Errno, answer};
+use layout::{Errno, answer, open};
 
 /// One of several states or kinds, which has a number between the modules and in the tables.
 pub trait Numbered: Copy + 'static {
@@ -91,6 +92,13 @@ macro_rules! numbered {
 }
 use numbered;
 
+/// `O_CREAT` with `O_DIRECTORY`. No open makes a directory, so it says `EINVAL` before it looks at the path, as on Linux. With
+/// `O_PATH` nothing is made at all.
+#[inline(always)]
+pub const fn makes_directory(flags: i32) -> bool {
+    const BOTH: i32 = open::CREAT | open::DIRECTORY;
+    flags & (BOTH | open::PATH) == BOTH
+}
 /// Why a call ends without its result. With an [`Errno`] this is one register: the last two are numbers that no errno has.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RefusalOf<E> {
@@ -206,6 +214,34 @@ impl<T: Small> From<Result<T, Refusal>> for Answer {
     #[inline(always)]
     fn from(result: Result<T, Refusal>) -> Answer {
         result.map_or_else(Answer::from, |value| Answer(value.small() as i32))
+    }
+}
+/// `open` answers this for a FIFO, and one more when the descriptor is to close with `exec`. There is none before `finish_open` has
+/// made it. No descriptor is as large.
+pub const HALF_OPEN: u32 = 1 << 16;
+const _: () = assert!(HALF_OPEN >= layout::kernel::MAX_FDS as u32);
+/// `mknod` finds this in the mode when it is to make a FIFO and not a directory. No permission has this bit.
+pub const MAKE_FIFO: u32 = 1 << 16;
+
+/// As an [`Answer`], for a result that doesn't fit into one: a place in a file, or two numbers. It is below 2⁶³.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+#[must_use]
+pub struct LongAnswer(i64);
+impl LongAnswer {
+    /// As whoever made the call takes it.
+    #[inline(always)]
+    pub const fn result(self) -> Result<u64, RefusalOf<Failure>> {
+        match Answer(self.0 as i32).result() {
+            Err(refusal) if self.0 < 0 => Err(refusal),
+            _ => Ok(self.0 as u64),
+        }
+    }
+}
+impl From<Result<u64, Refusal>> for LongAnswer {
+    #[inline(always)]
+    fn from(result: Result<u64, Refusal>) -> LongAnswer {
+        LongAnswer(result.map_or_else(|refusal| refusal.number() as i64, |value| value as i64))
     }
 }
 /// A result that fits beside the errors: a number below 2³¹, or none.

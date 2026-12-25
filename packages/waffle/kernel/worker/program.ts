@@ -93,6 +93,8 @@ export class Program {
   first: FirstMemory = { pages: 0, from: 0, bytes: new Uint8Array(0), length: 0 }
   /** Whether an instance can run it more than once. */
   again = false
+  /** How many processes have begun with it in this Worker. */
+  runs = 0
   /** Whether it has threads, and so a shared memory. */
   shared = false
   /** Whether it has instructions that can take long, and so the table for `Place.pause`. A program could have an export of that name itself. */
@@ -222,21 +224,29 @@ export function adopt(
 
 /** The memories of programs. A test may give them one that changes while a call reads it. */
 export const guests = { make: (): Guest => new Guest() }
-/** `shared` is the memory of a program with threads. Without `core` TypeScript answers all calls. */
+const READ = "fd_read"
+const READS_ON = { module: "wasi_snapshot_preview1", name: "fd_pread" }
+/** A long read of a file that Rust has begun goes on with this one in TypeScript, also in a program that never asks for it. */
+function withReads(wanted: readonly GuestImport[]): readonly GuestImport[] {
+  const has = (which: string): boolean => wanted.some(({ name }) => name === which)
+  return has(READ) && !has(READS_ON.name) ? wanted.concat(READS_ON) : wanted
+}
+/** `given` is the memory of a program with threads, or one that another program has left. Without `core` TypeScript answers all calls. */
 export function makePlace(
   program: Pick<Program, "wanted"> & Partial<Pick<Program, "outside">>,
   calls: CombinedCalls,
   placement: Placement<Task>,
   core?: RustCore,
-  shared?: WebAssembly.Memory,
+  given?: WebAssembly.Memory,
 ): Place {
   const seat = newSeat(undefined as unknown as Task)
   const guest = guests.make()
   // The start function wakes the threads that wait for it. When the kernel calls it there are none, and no process yet.
   const wake = (address: number, count: number, offset: number): number =>
     host.calling ? 0 : calls.wakeAt(seat.proc, (address >>> 0) + (offset >>> 0), count >>> 0)
-  const imports = makeGuestImports(program.wanted, seat, guest, calls, placement)
-  const memory = shared ?? (program.outside && new WebAssembly.Memory(program.outside))
+  const wanted = core ? withReads(program.wanted) : program.wanted
+  const imports = makeGuestImports(wanted, seat, guest, calls, placement)
+  const memory = given ?? (program.outside && new WebAssembly.Memory(program.outside))
   const beside =
     memory && core?.beside(memory, imports, placement.budget, waitsOf(seat, calls, placement))
   return { seat, guest, wake, imports, pause: () => placement.pause(seat), memory, beside }
@@ -391,7 +401,8 @@ export function forget({ bytes }: Snapshot): void {
 export const heldBy = ({ ranges }: Snapshot): number =>
   Math.ceil(ranges.reduce((sum, { from, end }) => sum + end - from, 0) / PAGE)
 
-function direct<T>(call: () => T): T {
+/** Calls functions of a program that aren't part of what it does. */
+export function direct<T>(call: () => T): T {
   host.calling = true
   try {
     return call()
@@ -422,9 +433,12 @@ export function rewind(
     ? entrance.thread(run, arena, number, argument)
     : () => run(arena, number, argument)
 }
-/** Give `image`, on a memory of its own, all that a program with threads has in `from`. */
+/** Give `image` a copy of the memory of `from`, which has `pages`. */
 export const copyMemory = (from: Image, image: Image, pages: number): void =>
-  image.place.guest.bytes.set(from.place.guest.bytes.subarray(0, pages * PAGE))
+  direct(() => {
+    resize(image, pages)
+    image.place.guest.bytes.set(from.place.guest.bytes.subarray(0, pages * PAGE))
+  })
 
 /**
  * Save the memory of a captured program. A `vfork` child may change its parent's memory, so then only
@@ -458,10 +472,11 @@ function copyOut(image: Image, proc: Task, stackOnly: boolean): Snapshot {
   }
   return { proc, bytes, ranges, pages, arena, shared: stackOnly }
 }
-function putBack(memory: Uint8Array, { bytes, ranges }: Snapshot): void {
+/** `memory` begins at the address `start`. */
+function putBack(memory: Uint8Array, { bytes, ranges }: Snapshot, start = 0): void {
   let at = 0
   for (const { from, end } of ranges) {
-    memory.set(bytes.subarray(at, at + end - from), from)
+    memory.set(bytes.subarray(at, at + end - from), from - start)
     at += end - from
   }
 }
@@ -476,6 +491,22 @@ export function whole(image: Image, snapshot: Snapshot): Snapshot {
   const bytes = room(end - from)
   bytes.set(memory.subarray(from, end))
   return { ...snapshot, bytes, ranges: [{ from, end }], pages, shared: false }
+}
+/**
+ * The same when the child is gone and had lent the instance itself: then the memory they shared is what was saved of the
+ * child. It takes the place of both.
+ */
+export function wholeFrom(child: Snapshot, parent: Snapshot): Snapshot {
+  const { from: childFrom, end } = child.ranges[0]!
+  // Either may have more on the stack than the other.
+  const from = Math.min(childFrom, parent.ranges[0]!.from)
+  const isRoomy = child.bytes.length >= end - from
+  const bytes = isRoomy ? child.bytes : room(end - from)
+  bytes.set(child.bytes.subarray(0, end - childFrom), childFrom - from)
+  putBack(bytes, parent, from)
+  if (!isRoomy) forget(child)
+  forget(parent)
+  return { ...parent, bytes, ranges: [{ from, end }], pages: child.pages, shared: false }
 }
 /**
  * Give the program in `image` another size. What a larger one before it had beyond that is cleared, and in a private memory

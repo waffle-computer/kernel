@@ -10,17 +10,22 @@ import {
   ENOTSUP,
   ERANGE,
   type GuestMemory,
+  KERNEL_RELEASE,
   pickTime,
   SetTime,
   writeByteString,
   writeU64,
 } from "../abi/wire.ts"
 import {
+  alarmOf,
+  type AlarmSetting,
   type CombinedCalls,
   chmodOpen,
   fchdir,
   pendingSignals,
+  readAlarm,
   renumber,
+  setAlarm,
   setPathTimes,
   truncatePath,
   type Task,
@@ -28,7 +33,6 @@ import {
 
 const ITIMER_BYTES = 32
 const FOLLOW = 1
-const RELEASE = "6.12.0-waffle"
 const RESOLUTION_NS = 1_000_000
 const MAX_ADVICE = 5
 /** Linux's `struct sysinfo` on a 32-bit system. What the kernel does not know stays 0. */
@@ -98,10 +102,9 @@ export function moreImports(
 
   // The alarm clock
 
+  const now: AlarmSetting = { left: 0, every: 0 }
   function writeTimer(at: number): void {
-    const { alarm, alarmEvery } = seat.proc
-    const left = alarm === Infinity ? 0 : Math.max(1e-3, alarm - performance.now())
-    for (const [i, ms] of [alarmEvery, left].entries()) {
+    for (const [i, ms] of [now.every, now.left].entries()) {
       writeU64(guest.view, at + i * 16, Math.floor(ms / 1000))
       writeU64(guest.view, at + i * 16 + 8, Math.floor((ms % 1000) * 1000))
     }
@@ -114,6 +117,7 @@ export function moreImports(
     const errno = timerErrno(which)
     if (errno !== 0) return errno
     if (!guest.holds(out >>> 0, ITIMER_BYTES)) return -EFAULT
+    readAlarm(calls.kernel, seat.proc.slot, now)
     writeTimer(out >>> 0)
     return 0
   }
@@ -123,11 +127,12 @@ export function moreImports(
     const asked = guest.take(next >>> 0, ITIMER_BYTES)
     if (!asked || !guest.holds(old >>> 0, ITIMER_BYTES)) return -EFAULT
     const every = timeIn(asked, 0)
-    const first = timeIn(asked, 16)
-    if (every < 0 || first < 0) return -EINVAL
+    const left = timeIn(asked, 16)
+    if (every < 0 || left < 0) return -EINVAL
+    const { proc } = seat
+    setAlarm(calls.kernel, proc.slot, { left, every }, now)
+    proc.alarm = alarmOf(calls.kernel, proc.slot)
     if (old) writeTimer(old >>> 0)
-    seat.proc.alarmEvery = every
-    seat.proc.alarm = first === 0 ? Infinity : performance.now() + first
     return 0
   }
 
@@ -172,8 +177,8 @@ export function moreImports(
       "ii",
       (out: number, capacity: number) => {
         if (!guest.holds(out >>> 0, capacity >>> 0)) return EFAULT
-        if (capacity >>> 0 <= RELEASE.length) return ERANGE
-        writeByteString(`${RELEASE}\0`, guest.bytes, out >>> 0)
+        if (capacity >>> 0 <= KERNEL_RELEASE.length) return ERANGE
+        writeByteString(`${KERNEL_RELEASE}\0`, guest.bytes, out >>> 0)
         return 0
       },
     ],

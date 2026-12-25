@@ -19,6 +19,7 @@ use ground::free::Fresh;
 use ground::ids::{AppId, BlockId, Slot};
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::files::Descriptor;
+use ground::tables::global;
 use ground::tables::processes::{Gid, Pid, Process, Uid};
 
 /// Where programs find the root directory, behind the usual three descriptors. The page has it there too.
@@ -29,7 +30,7 @@ const ROOT_FD: u32 = 3;
 ///
 /// What it runs is in blocks that the caller has reserved, and they are the caller's still when this fails. `input`, `output` and
 /// `errors` are the caller's descriptors that the program gets as 0, 1 and 2, or -1 for one that is closed. A `terminal` belongs to
-/// its session then, or -1 for none.
+/// its session then, or -1 for none. When it `is_first`, it is process number 1 of its system.
 #[unsafe(no_mangle)]
 pub extern "C" fn start_for(
     caller: u32,
@@ -42,9 +43,13 @@ pub extern "C" fn start_for(
     input: i32,
     output: i32,
     errors: i32,
+    is_first: i32,
 ) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
+        if is_first != 0 {
+            take_first_number(locked)?;
+        }
         let standard = [given(me, input)?, given(me, output)?, given(me, errors)?];
         let quiet = locked.quiet();
         let app = AppId::first(AppId::MOST).find(|app| app.row().first().is(NOBODY));
@@ -74,6 +79,9 @@ pub extern "C" fn start_for(
         if let Some(terminal) = terminal {
             terminals::control(locked, slot.row(), terminal);
         }
+        if is_first != 0 {
+            locked.set(global::first(), Some(slot));
+        }
         be_born(None, slot, now.0);
         let job = Request {
             kind: Job::Begin,
@@ -89,6 +97,16 @@ pub extern "C" fn start_for(
         Ok(slot.row().pid().get())
     })
     .into()
+}
+/// The next process gets number 1, which there is once in the life of a system. The page has a number already, so those after that
+/// have to be looked for.
+fn take_first_number(me: Locked) -> Result<(), Refusal> {
+    if !global::first().is(None) {
+        return Err(Errno::EEXIST.into());
+    }
+    me.set(global::next_pid(), Pid(kernel::INIT_PID));
+    me.set(global::pids_again(), true);
+    Ok(())
 }
 /// What the page calls so. The program finds it as an ordinary descriptor.
 #[inline(always)]

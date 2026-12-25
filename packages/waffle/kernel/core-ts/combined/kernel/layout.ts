@@ -18,6 +18,8 @@ export const MASK_WORDS = MOST_PROCS / 32
  */
 export const LIST_WORDS = MASK_WORDS + 1
 export const MAX_WORKERS = 64
+/** The number of the Worker that answers all lanes. It takes no processes. */
+export const LANES = MAX_WORKERS - 1
 /** The page and the disk Worker take the lock too, as two more owners. */
 export const PAGE_OWNER = MAX_WORKERS
 export const DISK_OWNER = MAX_WORKERS + 1
@@ -30,6 +32,8 @@ export const LIMITS = 16
 const LIMIT_WORDS = 4
 /** Beside a limit of descriptors, so that it can be 0. */
 export const LIMIT_IS_SET = 1 << 16
+/** How many descriptors a process may have, by its word `FileLimit` or `FileLimitHard`. */
+export const descriptorsIn = (limit: number): number => limit === 0 ? MAX_FDS : Math.min(MAX_FDS, limit & ~LIMIT_IS_SET)
 export const MAX_FILES = 4096
 export const MAX_TERMINALS = 32
 /** Programs of the system image. All others are read from their files. */
@@ -225,6 +229,11 @@ export enum P {
   App = 67,
   /** The signal mask of the program that it goes on with. `Blocked` stays that of the first thread, which may still change it until it has left. */
   AfterMask = 68,
+  /** The alarm of the process, see `alarms.ts`: the thread that sees to it, as a row number plus one, or 0 if none is set. */
+  AlarmBy = 69,
+  /** When it rings, on the clock that all Workers share, and how long after that it rings again, or 0. Both are doubles. */
+  AlarmAt = 70,
+  AlarmEvery = 72,
   /** When its `read` on a terminal gives up, two words: a moment on the clock of `kernel/clock.ts`, or 0. */
   TtyUntil = 74,
   /** How far its `read` or `write` on a terminal has come, or 0 for none, see `TtyCall` in `terminals/kernel/tty.ts`. */
@@ -361,11 +370,13 @@ export enum T {
 }
 export const TERMIOS_WORDS = 15
 
+/** No start of a Worker, see `W.Birth`. */
+export const NO_BIRTH = 0
 export enum W {
   State = 0,
   Wake = 1,
   Used = 2,
-  /** Which start of this number may touch the tables, or 0 for none. */
+  /** Which start of this number may touch the tables, or `NO_BIRTH`. */
   Birth = 3,
   /** Wasm pages the Worker can still reach, and pages it has let go since it started. */
   Pages = 4,
@@ -522,6 +533,7 @@ export enum Signal {
   KILL = 9,
   SEGV = 11,
   PIPE = 13,
+  ALRM = 14,
   CHLD = 17,
   CONT = 18,
   STOP = 19,

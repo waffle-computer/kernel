@@ -192,7 +192,7 @@ fn readiness_of(
             let epoll = row.epoll().get();
             reads.only_if(want.reads() && epoll::has_news(locked, thread, now, epoll)?)
         }
-        Behind::Elsewhere => return Err(Unsaid::Elsewhere),
+        Behind::Fifo | Behind::Elsewhere => return Err(Unsaid::Elsewhere),
     })
 }
 
@@ -230,6 +230,6 @@ pub fn lists_of(locked: Locked, file: FileId, want: Want) -> Result<Lists, Unsai
         Behind::Timer => only(row.timer().get().row().wait()),
         Behind::Signals => only(row.signals().get().row().wait()),
         Behind::Epoll => only(row.epoll().get().row().wait()),
-        Behind::Elsewhere => return Err(Unsaid::Elsewhere),
+        Behind::Fifo | Behind::Elsewhere => return Err(Unsaid::Elsewhere),
     })
 }

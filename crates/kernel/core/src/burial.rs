@@ -92,6 +92,36 @@ fn forget(me: Locked, programs: &Programs) {
         }
     }
 }
+/// The page gives this Worker nothing any more, if it has still had nothing to do since `stamp` and no process lives there, such as
+/// one without a program that holds connections. Answers whether that is so.
+#[unsafe(no_mangle)]
+pub extern "C" fn end_resting(caller: u32, resting: u32, stamp: i32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let resting = WorkerId::at(resting);
+    lock::with(&mut outside, me.worker, |locked| {
+        let row = resting.row();
+        let rests = row.state().is(WorkerState::Idle)
+            && row.load().is(0)
+            && row.used().is(stamp)
+            && running_in(resting).next().is_none();
+        if rests {
+            locked.set(row.state(), WorkerState::Dead);
+        }
+        Ok::<_, Refusal>(rests)
+    })
+    .into()
+}
+/// The page gives up the whole system, and nobody uses the tables afterwards. Every Worker is told to stop and woken, so that none
+/// sleeps when the page ends it: Chromium would keep a sleeping one for two seconds.
+#[unsafe(no_mangle)]
+pub extern "C" fn dismiss_all(caller: u32) -> Answer {
+    for_everybody(caller, |locked| {
+        for worker in WorkerId::first(WorkerId::MOST) {
+            locked.retire(worker);
+        }
+        Ok(())
+    })
+}
 /// The disk Worker is gone, and what it was doing has ended. It may have taken some from the list of who waits for it, and told
 /// them nothing.
 #[unsafe(no_mangle)]

@@ -4,7 +4,6 @@ import { BLOCK, GONE } from "../abi/calls.ts"
 import { type Placement, Restart, type Seat } from "../abi/placement.ts"
 import { EINTR } from "../abi/wire.ts"
 import type { CombinedCalls } from "../core-ts/combined/calls.ts"
-import { P } from "../core-ts/combined/kernel/layout.ts"
 import type { Task } from "../core-ts/combined/task.ts"
 
 /** Imports of the module beside a program, see `host` in `crates/kernel/bridge/src/host.rs`. */
@@ -44,6 +43,7 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
   seat.notes.push({
     // The calls of a handler use files of their own. The call that waits looks its descriptor up anew after that, as on Linux. And
     // a wait in the handler must not count as the answer to this one, or the call would sleep on what the handler has changed.
+    // Nor does the program wait for a lock meanwhile, which it would seem to.
     putAside() {
       endCall()
       const was = isAsked

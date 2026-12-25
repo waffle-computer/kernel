@@ -1,16 +1,16 @@
-//! Changes of names: `mkdir`, `symlink`, `link`, `rename`, `unlink` and `rmdir`. Each is one change under the lock, so nobody sees a
+//! Changes of names: `mkdir`, `mkfifo`, `symlink`, `link`, `rename`, `unlink` and `rmdir`. Each is one change under the lock, so nobody sees a
 //! file with two names during a `rename`, or with none.
-use crate::calls::{Caller, Given, begin};
+use crate::calls::{Caller, Given, begin, with_paths};
 use crate::create::{Maker, NewFile, put_link_text};
 use crate::entries::{MAY_CHANGE, NewEntry, free_pieces, may_add, take_away};
 use crate::files::{find, is_watched};
 use crate::inodes::{Times, dirty_inode, is_kept, lacks_room, no_room, touch_directory};
 use crate::leaf::{Last, Leaf, entry_of};
-use crate::path::{Name, Who, charge_links};
+use crate::path::{Name, Who};
 use crate::stat::{Head64, Question};
 use crate::writes::empty;
 use abi::layout::{Errno, FileType, area, may, store};
-use abi::{Answer, Refusal, Small};
+use abi::{Answer, MAKE_FIFO, Refusal};
 use core::arch::wasm32::v128;
 use ground::bytes::Bytes;
 use ground::edit::{Edit, Names, edit};
@@ -22,9 +22,9 @@ use ground::tables::processes::Uid;
 use ground::tables::store::{Mode, head};
 use ground::word::Named;
 
-/// Makes a directory.
+/// Makes a directory, or a FIFO when the mode has [`abi::MAKE_FIFO`].
 #[unsafe(no_mangle)]
-pub extern "C" fn mkdir(
+pub extern "C" fn mknod(
     caller: u32,
     directory: i32,
     mode: u32,
@@ -35,9 +35,7 @@ pub extern "C" fn mkdir(
     d: v128,
 ) -> Answer {
     let given = named(directory, bytes, Head64(a, b, c, d));
-    change(caller, |outside, me| {
-        make_directory(outside, me, given, mode)
-    })
+    with_paths(caller, |outside, me| make_node(outside, me, given, mode))
 }
 /// Takes a name away, of a directory or of anything else. The answer is 1 when [`reap`] has something to do.
 #[unsafe(no_mangle)]
@@ -52,7 +50,7 @@ pub extern "C" fn remove(
     d: v128,
 ) -> Answer {
     let given = named(directory, bytes, Head64(a, b, c, d));
-    change(caller, |outside, me| {
+    with_paths(caller, |outside, me| {
         remove_name(outside, me, given, is_directory != 0)
     })
 }
@@ -75,14 +73,15 @@ pub extern "C" fn rename(
 ) -> Answer {
     let given = named(from, from_bytes, Head64(a, b, c, d));
     let other = named(to, to_bytes, Head64(e, f, g, h));
-    change(caller, |outside, me| {
+    with_paths(caller, |outside, me| {
         move_name(outside, me, given, other, Aside::put(me, other))
     })
 }
-/// Gives the file at the first path the second as another name.
+/// Gives the file at the first path the second as another name. `follow` is for a link at the end of the first.
 #[unsafe(no_mangle)]
 pub extern "C" fn link(
     caller: u32,
+    follow: i32,
     from: i32,
     from_bytes: u32,
     to: i32,
@@ -96,9 +95,9 @@ pub extern "C" fn link(
     g: v128,
     h: v128,
 ) -> Answer {
-    let given = named(from, from_bytes, Head64(a, b, c, d));
+    let given = Given::new(from, follow != 0, from_bytes, Head64(a, b, c, d));
     let other = named(to, to_bytes, Head64(e, f, g, h));
-    change(caller, |outside, me| {
+    with_paths(caller, |outside, me| {
         add_name(outside, me, given, other, Aside::put(me, other))
     })
 }
@@ -121,7 +120,7 @@ pub extern "C" fn symlink(
 ) -> Answer {
     let given = named(directory, bytes, Head64(a, b, c, d));
     let text = named(0, text_bytes, Head64(e, f, g, h));
-    change(caller, |outside, me| {
+    with_paths(caller, |outside, me| {
         make_link(outside, me, given, Aside::put(me, text))
     })
 }
@@ -138,22 +137,7 @@ pub extern "C" fn reap(caller: u32) -> Answer {
 /// None of these calls follows a link that is the last name.
 #[inline(always)]
 fn named(directory: i32, bytes: u32, path: Head64) -> Given {
-    Given {
-        directory,
-        follow: false,
-        bytes,
-        path,
-    }
-}
-#[inline(always)]
-fn change<T: Small>(
-    caller: u32,
-    make: impl FnOnce(&mut Outside, Caller) -> Result<T, Refusal>,
-) -> Answer {
-    let (me, mut outside) = begin(caller);
-    let made = make(&mut outside, me);
-    charge_links(&outside, me.area());
-    made.into()
+    Given::new(directory, false, bytes, path)
 }
 
 /// The second text of a call: another path, or what a link is to say. It waits in a place of its own, because a walk along the
@@ -203,7 +187,7 @@ fn new_name(
 }
 /// `NotHere` when somebody wants to hear of what this changes.
 #[inline(always)]
-fn unwatched() -> Result<(), Refusal> {
+pub fn unwatched() -> Result<(), Refusal> {
     if is_watched() {
         Err(Refusal::NotHere)
     } else {
@@ -226,27 +210,28 @@ fn is_same_volume(one: InodeId, other: InodeId) -> bool {
 // Making
 
 #[inline(always)]
-fn make_directory(
-    outside: &mut Outside,
-    me: Caller,
-    given: Given,
-    mode: u32,
-) -> Result<(), Refusal> {
+fn make_node(outside: &mut Outside, me: Caller, given: Given, mode: u32) -> Result<(), Refusal> {
     /// Those of a program's mode that a new directory takes. The others come from the directory that it is in, as on Linux.
-    const FROM_MODE: u32 = 0o1777;
+    const OF_DIRECTORY: u32 = 0o1777;
+    const OF_FIFO: u32 = 0o777;
+    let (kind, from_mode) = if mode & MAKE_FIFO == 0 {
+        (FileType::Dir, OF_DIRECTORY)
+    } else {
+        (FileType::Fifo, OF_FIFO)
+    };
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
         unwatched()?;
-        let question = given.by(me)?;
+        let question = given.by(edit.quiet(), me)?;
         question.lay_out();
-        let (parent, name) = new_name(edit.quiet(), question, true)?;
+        let (parent, name) = new_name(edit.quiet(), question, kind == FileType::Dir)?;
         let new = NewFile::plan(edit.quiet(), question.who, parent, name, 0)?;
         new.make(
             edit,
             Maker {
-                kind: FileType::Dir,
+                kind,
                 who: question.who,
-                permissions: mode & FROM_MODE & !me.process.umask().get(),
+                permissions: mode & from_mode & !me.process.umask().get(),
                 ms,
             },
         );
@@ -262,7 +247,7 @@ fn make_link(outside: &mut Outside, me: Caller, given: Given, text: Aside) -> Re
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
         unwatched()?;
-        let question = given.by(me)?;
+        let question = given.by(edit.quiet(), me)?;
         question.lay_out();
         let (parent, name) = new_name(edit.quiet(), question, false)?;
         let new = NewFile::plan(edit.quiet(), question.who, parent, name, text.bytes)?;
@@ -289,8 +274,9 @@ fn add_name(
     edit(outside, me.worker, |edit| {
         unwatched()?;
         let quiet = edit.quiet();
-        let (first, second) = (given.by(me)?, other.by(me)?);
-        let inode = find(quiet, first)?;
+        let inode = find(quiet, given.by(quiet, me)?)?;
+        // What is wrong with the first path is told before anything about the second, as on Linux.
+        let second = other.by(quiet, me)?;
         text.lay_out();
         let (parent, name) = new_name(quiet, second, false)?;
         if !is_same_volume(inode, parent) {
@@ -356,13 +342,15 @@ fn move_name(
     edit(outside, me.worker, |edit| {
         unwatched()?;
         let quiet = edit.quiet();
-        let (first, second) = (given.by(me)?, other.by(me)?);
+        let first = given.by(quiet, me)?;
         first.lay_out();
         let source = Leaf::of(quiet, first)?;
         let entry = match source.last {
             Last::Name(name) => entry_of(quiet, source.parent, name)?.ok_or(Errno::ENOENT),
             Last::Nothing | Last::Here | Last::Above => Err(Errno::EBUSY),
         };
+        // As in `add_name`. Whether the first name is there comes after both directories.
+        let second = other.by(quiet, me)?;
         text.lay_out();
         let target = Leaf::of(quiet, second)?;
         let (from, to) = (source.parent, target.parent);
@@ -473,7 +461,7 @@ fn remove_name(
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
         unwatched()?;
-        let question = given.by(me)?;
+        let question = given.by(edit.quiet(), me)?;
         question.lay_out();
         let leaf = Leaf::of(edit.quiet(), question)?;
         let parent = leaf.parent;

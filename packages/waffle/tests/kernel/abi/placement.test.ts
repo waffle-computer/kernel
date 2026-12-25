@@ -1,14 +1,16 @@
-import { expect, test } from "bun:test"
-import { BLOCK, type Calls } from "../../../kernel/abi/calls.ts"
+import { describe, expect, test } from "bun:test"
+import { BLOCK, type Calls, GONE } from "../../../kernel/abi/calls.ts"
 import {
   type BlockingImport,
   Jspi,
   jspiPlacement,
   newSeat,
+  parkPlacement,
   type Placement,
   Restart,
   type Seat,
 } from "../../../kernel/abi/placement.ts"
+import { LEAVE } from "../../../kernel/abi/trap.ts"
 
 interface Proc {
   readonly name: string
@@ -70,6 +72,25 @@ test("a call with a 64-bit argument waits like any other", async () => {
   expect(await result).toBe(39)
 })
 
+test("a program with a signal that is due runs its handler before it leaves", async () => {
+  const { signal, seat, calls } = oneSignal({ name: "a" })
+  let handled = -1
+  const exit: BlockingImport = {
+    arity: 1,
+    restart: Restart.NOINTR,
+    interrupted: never,
+    holdsBack: () => signal.isDue,
+    isVoid: true,
+    call: () => {
+      handled = signal.handled
+      return GONE
+    },
+  }
+  const leaves = run(jspiPlacement<Proc>(calls, atOnce).blocking(seat, exit))(0)
+  await expect(leaves).rejects.toBe(LEAVE)
+  expect(handled).toBe(1)
+})
+
 test("a call that seldom waits is made again after its wait", async () => {
   const placement = jspiPlacement<Proc>(quiet, waiting, 256)
   const [one, other]: Proc[] = [{ name: "a" }, { name: "b" }]
@@ -129,7 +150,6 @@ test("a program that leaves its signal where it is still makes such a call", asy
 })
 
 test("a wait does not begin after a handler that lets no call go on", async () => {
-  const CUT = -27
   const { signal, seat, calls } = oneSignal({ name: "a" })
   const handler = seat.dispatch!
   seat.dispatch = async () => (await handler()) | NO_RESTART
@@ -194,6 +214,25 @@ test("a call that was stopped lets a handler run before it looks again, and ends
   })
   expect(await Promise.all(results)).toEqual([112, 112, CUT, CUT])
 })
+for (const isSeldom of [false, true])
+  test(`others get a turn when a call that ${isSeldom ? "seldom " : ""}waits can't run its handler yet`, async () => {
+    const { seat, calls } = oneSignal({ name: "a" })
+    let [asked, isOver] = [0, false]
+    seat.dispatch = async () => {
+      if (++asked > 9) throw new Error("the others get no turn")
+      return 0
+    }
+    const wait = async (): Promise<void> => void (isOver = true)
+    // Its turn is over.
+    const tick = (): number => (isOver ? 0 : BLOCK)
+    const placement = jspiPlacement<Proc>({ ...calls, tick }, wait, 256)
+    const call = (): number => (isOver ? 5 : BLOCK)
+    const waits = { restart: Restart.NOINTR, interrupted: never }
+    const made = isSeldom
+      ? placement.plain(seat, call as never, "ii", waits)
+      : placement.blocking(seat, { arity: 2, call, ...waits })
+    expect(await run(made)(0, 0)).toBe(5)
+  })
 
 for (const isSpent of [false, true])
   test(`a quiet call leaves the signal for later, ${isSpent ? "after a turn of others" : "at once"}`, async () => {
@@ -209,3 +248,78 @@ for (const isSpent of [false, true])
     expect(await call(1, 3)).toBe(4)
     expect(signal.handled).toBe(1)
   })
+
+/** From the wait `from` on, a signal is due that nobody takes. `dispatch` is the program's dispatcher. */
+function untaken(dispatch?: () => number, from = 0) {
+  const did = { asked: 0, waits: 0, ticks: 0 }
+  const seat = newSeat<Proc>({ name: "a" })
+  if (dispatch)
+    seat.dispatch = () => {
+      did.asked++
+      return dispatch()
+    }
+  const calls = {
+    ...quiet,
+    deliverable: () => did.waits >= from,
+    tick() {
+      did.ticks++
+      return 0
+    },
+  } as unknown as Calls<Proc>
+  const placement = jspiPlacement<Proc>(calls, async () => void did.waits++)
+  const parked = parkPlacement<Proc>(calls, () => void did.waits++)
+  return { did, seat, placements: { placement, parked } }
+}
+/** The call is made once more before it waits, because what it waits for may have come while the program was asked. */
+function twice(more: Partial<BlockingImport> = {}): BlockingImport {
+  let asked = 0
+  return once(0, { call: () => (asked++ < 2 ? BLOCK : 5), ...more })
+}
+const CUT = -27
+const NEVER_ENDS = { restart: Restart.NOINTR, interrupted: never }
+const leaves = (): number => 0
+/** How a program makes a call that may wait, in each placement. */
+const begins = {
+  placement: run,
+  parked: (call: WebAssembly.ImportValue) => call as unknown as (...args: unknown[]) => unknown,
+}
+describe.each(["placement", "parked"] as const)("a signal that nobody takes, %s", (kind) => {
+  test.each([Restart.SYS, Restart.NOHAND])(
+    "ends a wait without a dispatcher, %p",
+    async (restart) => {
+      const { did, seat, placements } = untaken()
+      const spec = once(0, { restart, interrupted: () => CUT })
+      expect(await begins[kind](placements[kind].blocking(seat, spec))(0, 0)).toBe(CUT)
+      expect(did.waits).toBe(0)
+    },
+  )
+  test("ends the wait in which it comes", async () => {
+    const { did, seat, placements } = untaken(undefined, 1)
+    // It was woken for nothing else, so it would wait again.
+    const spec = twice({ restart: Restart.SYS, interrupted: () => CUT })
+    expect(await begins[kind](placements[kind].blocking(seat, spec))(0, 0)).toBe(CUT)
+    expect(did.waits).toBe(1)
+  })
+  test("lets a call wait that goes on for every signal", async () => {
+    const { did, seat, placements } = untaken()
+    const placement = placements[kind]
+    expect(await begins[kind](placement.blocking(seat, twice()))(0, 0)).toBe(5)
+    expect(did.waits).toBe(1)
+    const seldom = placement.plain(seat, once(0).call as never, "ii", NEVER_ENDS)
+    expect(await run(seldom)(1, 2)).toBe(12)
+    expect(did.waits).toBe(2)
+  })
+  test("lets every call wait when the dispatcher leaves it", async () => {
+    const { did, seat, placements } = untaken(leaves)
+    const spec = twice({ restart: Restart.SYS })
+    expect(await begins[kind](placements[kind].blocking(seat, spec))(0, 0)).toBe(5)
+    expect(did.waits).toBe(1)
+  })
+  test("gives way each time that a dispatcher leaves it", async () => {
+    const { did, seat, placements } = untaken(leaves)
+    const seldom = placements[kind].plain(seat, once(0).call as never, "ii", NEVER_ENDS)
+    expect(await run(seldom)(1, 2)).toBe(12)
+    expect(did.asked).toBeGreaterThan(0)
+    expect(did.ticks).toBe(did.asked)
+  })
+})

@@ -68,8 +68,8 @@ globals! {
     /// Terminals with something to draw that the page has not looked at yet, and the word that wakes it.
     screens: Word<u32> = SCREENS;
     screen_wake: Word<i32> = SCREEN_WAKE;
-    /// Whether any process has a lock on a file.
-    locks: Word<bool> = LOCKS;
+    /// How many locks there are on files.
+    locks: Word<u32> = LOCKS;
     /// All rows from here on are free.
     proc_high: Word<u32> = PROC_HIGH;
     /// Who waits for the disk Worker.

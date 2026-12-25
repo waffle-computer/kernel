@@ -3,6 +3,7 @@
 //! the same two words for it, and the end of a thread lets go of both.
 use crate::calls::{Caller, begin};
 use crate::ends::{can_drop, drop_use};
+use crate::locks;
 use crate::terminals;
 use abi::layout::step;
 use abi::{Answer, Refusal};
@@ -84,12 +85,16 @@ pub extern "C" fn let_go(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     let kept = [me.thread.uses(), me.thread.uses_too()];
     let is_used = kept.iter().any(|word| !word.is(None));
-    if !is_used && me.thread.at_terminal().is(AtTerminal::Nothing) {
+    let has_note = !me.slot.lock_wait().waiter().is(None);
+    if !is_used && !has_note && me.thread.at_terminal().is(AtTerminal::Nothing) {
         return Answer::DONE;
     }
     lock::with_hot(&mut outside, me.worker, |locked| {
         terminals::end_call(locked, me.slot);
-        // That is done, also when a file is for TypeScript.
+        if has_note {
+            locks::stop_waiting(locked, me.slot);
+        }
+        // This stays, whoever has to do the rest.
         locked.savepoint();
         if !kept.iter().all(|word| can_drop(locked.quiet(), word.get())) {
             return Err(Refusal::NotHere);

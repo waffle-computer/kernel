@@ -49,7 +49,7 @@ export class TerminalsInRust implements PageSide {
     )
   }
   isLeft(terminal: number): boolean {
-    const rust = this.core.rust()
+    const rust = this.core.ready
     return rust ? rust.hasLeft(terminal) : this.inTypeScript.isLeft(terminal)
   }
   /** Somebody may have left a note that nobody looked after. */
@@ -61,7 +61,7 @@ export class TerminalsInRust implements PageSide {
   }
   /** What the page has done may matter to somebody else. If the lock is taken, whoever has it finds the note. */
   private noting<R>(inRust: (rust: RustCore) => R, inTypeScript: () => R): R {
-    const rust = this.core.rust()
+    const rust = this.core.ready
     if (!rust) return inTypeScript()
     const result = inRust(rust)
     rust.lookAfter()

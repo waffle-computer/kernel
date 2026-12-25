@@ -16,7 +16,6 @@ import {
   loseDisk,
   newMemory,
 } from "../core.ts"
-import { Care } from "../../../kernel/page/care.ts"
 
 /** Numbers of Workers. In the lock they are one more. */
 const [OTHER, GONE] = [2, 3] as const
@@ -154,19 +153,9 @@ test("the disk Worker is gone with the lock, and somebody notes that they wait: 
 
 test("nobody is told to stop in the middle of a change when the page gives everything up", async () => {
   const { page, files, other } = scene()
-  const care = new Care({
-    memory: page.memory,
-    at: page.at,
-    run: "",
-    options: {},
-    more: new Map(),
-    starting: 0,
-    tables: () => page,
-    startMore() {},
-  })
   const before = beginChange(other)
   const mark = Head.RETIRED + OTHER + 1
-  const stopped = care.stop()
+  const stopped = page.whenFree(() => page.dismissAll())
   expect(files.w[mark]).toBe(other.mutex.alive)
   endChange(other, before)
   await stopped
@@ -212,7 +201,7 @@ test("a full stack cuts a call short when it has the lock and hasn't noted its w
 test("whoever tells a Worker to stop must have the lock", () => {
   const { page, other } = scene()
   beginChange(other)
-  expect(() => page.dismissAll()).toThrow("tells 1 to stop, and 3 has the lock")
+  expect(() => page.mutex.retire(1)).toThrow("tells 1 to stop, and 3 has the lock")
 })
 
 test("whoever gives a Worker's number free must have the lock", () => {

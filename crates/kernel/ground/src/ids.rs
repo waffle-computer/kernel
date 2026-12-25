@@ -90,6 +90,10 @@ rows_of! {
     TimerId below feature::MAX_TIMERS;
     /// A `signalfd`.
     SignalFileId below feature::MAX_SIGNAL_FILES;
+    /// A FIFO that somebody has open.
+    FifoId below feature::MAX_FIFOS;
+    /// A lock on a file.
+    LockId below feature::MAX_LOCKS;
 }
 impl WorkerId {
     /// The Worker for programs without the tables. No other one has this number.

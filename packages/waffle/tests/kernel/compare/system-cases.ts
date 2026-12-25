@@ -1,13 +1,12 @@
 /** What the page asks for: its own process, the programs that it starts, the first process of a system, and the end of it all. */
 import { RebootCommand } from "../../../core/control/boot-types.ts"
 import { Signal } from "../../../kernel/abi/wire.ts"
+import { startFirst } from "../../../kernel/page/own/first.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
 import {
   appCount,
   endApp,
-  endEverybody,
   FD_PREOPEN,
-  forceStop,
   G,
   hasBegun,
   Job,
@@ -19,12 +18,16 @@ import {
   PROC_BASE,
   Signal as KernelSignal,
   startFor,
+  Starting,
   Task,
+  W,
+  WORKER_BASE,
+  WorkerState,
 } from "../core.ts"
 import { terminalsOf } from "../core/with-terminals.ts"
 import { newWorker, OTHER, WORKER } from "../world.ts"
 import { as, type Cases, childOf, mask, open, pipe } from "./case.ts"
-import type { Program } from "./program.ts"
+import type { Answer, Program } from "./program.ts"
 
 const [NOBODY, NOT_A_SIGNAL, FIRST_TERMINAL, ROOT_FD] = [9999, 77, 0, 3] as const
 const STATUS = 5 << 8
@@ -33,8 +36,59 @@ const host = (p: Program): number => p.kernel.createHost(WORKER)
 function fillAll(call: () => number): void {
   while (call() >= 0);
 }
+const severalPipes = (p: Program, count = 3): Answer => {
+  const made = p.kernel.pipes(p.task.slot, count)
+  if (typeof made === "number") return made
+  return made.flat().reduce((all, fd) => all * 100 + fd, 0)
+}
+const isPage = (p: Program): void => p.kernel.setProc(p.task.slot, P.IsPage, 1)
+/** A Worker that nobody plays has had nothing to do since the use with this number. */
+const [RESTING, SINCE] = [20, 5] as const
+function rests({ world: { words } }: Program): void {
+  words[WORKER_BASE + RESTING * W.WORDS + W.State] = WorkerState.Idle
+  words[WORKER_BASE + RESTING * W.WORDS + W.Used] = SINCE
+}
+const endResting = ({ kernel }: Program, stamp: number = SINCE): Answer =>
+  Number(kernel.retire(RESTING, stamp))
 const HOSTS: Cases = {
   "a process of the page": { call: host },
+  "a process of the page for a user": { call: (p) => p.kernel.createHost(WORKER, 1000, 100) },
+  "several pipes of the page": { prepare: isPage, call: severalPipes },
+  "no pipe of the page": { prepare: isPage, call: (p) => severalPipes(p, 0) },
+  "several pipes with room for one": {
+    prepare: (p) => {
+      isPage(p)
+      while (typeof p.kernel.pipes(p.task.slot, 1) !== "number");
+      for (const fd of [0, 1]) p.kernel.close(p.task.slot, fd)
+    },
+    call: severalPipes,
+  },
+  "end a Worker that rests": { prepare: rests, call: endResting },
+  "end a Worker that has had something to do": {
+    prepare: rests,
+    call: (p) => endResting(p, SINCE - 1),
+  },
+  "end a Worker that holds a process": {
+    prepare: (p) => {
+      rests(p)
+      p.kernel.setProc(childOf(p).slot, P.Worker, RESTING)
+    },
+    call: endResting,
+  },
+  "end a Worker that is busy": {
+    prepare: (p) => {
+      rests(p)
+      p.world.words[WORKER_BASE + RESTING * W.WORDS + W.State] = WorkerState.Busy
+    },
+    call: (p) => endResting(p),
+  },
+  "end a Worker that has programs": {
+    prepare: (p) => {
+      rests(p)
+      p.world.words[WORKER_BASE + RESTING * W.WORDS + W.Load] = 1
+    },
+    call: (p) => endResting(p),
+  },
   "a process of the page when all rows are taken": {
     prepare: (p) => fillAll(() => host(p)),
     call: host,
@@ -63,11 +117,8 @@ const GROUPS: Cases = {
 
 const first = (p: Program): number => p.kernel.beFirst(p.task.slot)
 const off = (p: Program): number => p.kernel.reboot(RebootCommand.POWER_OFF)
-/** These two run with the lock in TypeScript, and take it by themselves in Rust. */
-const stop = ({ kernel }: Program): void =>
-  void (kernel.core?.forceStop() ?? kernel.update(() => forceStop(kernel)))
-const endAll = ({ kernel }: Program): void =>
-  void (kernel.core?.endEverybody() ?? kernel.update(() => endEverybody(kernel)))
+const stop = ({ kernel }: Program): void => kernel.forceStop()
+const endAll = ({ kernel }: Program): void => kernel.endEverybody()
 /** The first process and some children, one of which holds all back. */
 function system(p: Program): void {
   first(p)
@@ -137,6 +188,9 @@ const REQUEST: StartRequest = {
 }
 const start = (p: Program, more: Partial<StartRequest> = {}): number =>
   startFor(p.kernel, p.task.slot, packStart({ ...REQUEST, ...more }))
+const startFirstWith = (p: Program, more: Partial<StartRequest> = {}): number =>
+  new Starting(p.kernel, p.task.slot, packStart({ ...REQUEST, ...more }), startFirst).begin()
+const startsFirst = (p: Program): number => startFirstWith(p)
 /** An app of three processes. Answers its number. */
 function app(p: Program): number {
   page(p)
@@ -158,6 +212,28 @@ const APPS: Cases = {
       const { kernel } = newWorker(p.kernel.memory, p.world.at, OTHER, p.world.tasks)
       kernel.begin()
       kernel.addModule(0, Job.Begin)
+    },
+    call: (p) => start(p),
+  },
+  "start process number 1": { isInPieces: true, prepare: page, call: startsFirst },
+  "start process number 1 when there is one": {
+    isInPieces: true,
+    prepare: (p) => {
+      page(p)
+      startsFirst(p)
+    },
+    call: startsFirst,
+  },
+  "start process number 1 with a descriptor that is not there": {
+    isInPieces: true,
+    prepare: page,
+    call: (p) => startFirstWith(p, { descriptors: [99, NONE, NONE] }),
+  },
+  "start a program after process number 1": {
+    isInPieces: true,
+    prepare: (p) => {
+      page(p)
+      startsFirst(p)
     },
     call: (p) => start(p),
   },
