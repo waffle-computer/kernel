@@ -219,9 +219,10 @@ class Page {
     const words = new Int32Array(memories[0]!)
     await gone(who)
     const undo = (): true => {
-      const isHalf = words[FIRST] !== words[SECOND]
-      if (isHalf) words[FIRST] = words[SECOND]!
-      // A change in Rust has written down what this has put back.
+      // A change in Rust is over once its undo log is empty, and before that both words may be new.
+      const isLogged = words[COUNT] !== 0
+      const isHalf = isLogged || words[FIRST] !== words[SECOND]
+      if (isHalf) words[FIRST] = words[SECOND] = words[isLogged ? seenBy(who) : SECOND]!
       words[COUNT] = 0
       note(N.RECOVERED, who, Number(isHalf))
       this.lock.drop()

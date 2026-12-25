@@ -123,14 +123,11 @@ function leftIn(words: Int32Array): Left {
 }
 
 class RowWatch extends CallWatch {
-  stored(address: number, _old: number, now: number): void {
+  /** Also from whoever undoes a change, with an atomic store for each word. */
+  override stored(address: number, old: number, now: number): void {
+    super.stored(address, old, now)
     const word = address - LOCK_BASE
     if (word >= 0 && word < MAX_LOCKS * Lock.WORDS) this.watching.note(Saw.ROW, word, now)
-  }
-  /** Whoever undoes a change writes each word with an atomic store. */
-  override changed(address: number, old: number, now: number): void {
-    super.changed(address, old, now)
-    this.stored(address, old, now)
   }
 }
 

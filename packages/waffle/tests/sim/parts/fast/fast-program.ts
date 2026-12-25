@@ -125,7 +125,8 @@ async function endThem(context: Context<FastPlan>): Promise<void> {
 
 const NOTED = AT.base + Head.UNDO
 class FastWatch extends CallWatch {
-  stored(address: number, old: number, now: number): void {
+  override stored(address: number, old: number, now: number): void {
+    super.stored(address, old, now)
     if (address === NOTED && old === 0 && now > 1) this.watching.note(Saw.AT_ONCE, now)
     const slot = Math.floor((address - rowOf(0)) / P.WORDS)
     if (slot < 0 || slot >= AT.processes || address !== rowOf(slot) + P.Fds + COPY) return

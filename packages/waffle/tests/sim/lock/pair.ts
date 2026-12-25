@@ -35,13 +35,10 @@ export abstract class PairWatch extends LockWatch {
   protected abstract enters(first: number, second: number): void
   /** The change is made, and the lock not given back yet. */
   protected abstract leaves(): void
-  stored(address: number, _old: number, now: number): void {
+  override stored(address: number, old: number, now: number): void {
+    super.stored(address, old, now)
     this.begins(address)
     if (address === COUNT && now === 0) this.ends()
-  }
-  override changed(address: number, old: number, now: number): void {
-    super.changed(address, old, now)
-    this.stored(address, old, now)
   }
   private begins(address: number): void {
     const { watching } = this

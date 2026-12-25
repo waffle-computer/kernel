@@ -39,15 +39,16 @@ type Play = (
 ) => void | Promise<void>
 const later = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 const nothing = (): void => {}
-/** Both do this. The first one sees what came of it. */
+/** Both do this. The first one sees what came of it, once the other one is through too. */
 async function addAll(
-  { me, note, gone }: Context<SteppedPlan>,
+  { me, note, post, receive }: Context<SteppedPlan>,
   words: Int32Array,
   add: () => unknown,
 ): Promise<void> {
+  const isThrough = new Promise<void>((resolve) => receive(() => resolve()))
   for (let i = 0; i < TIMES; i++) add()
-  if (me === 1) return
-  await gone(1)
+  if (me === 1) return post(0, "through")
+  await isThrough
   note(words[0]!)
 }
 const addPlainly: Play = (context, code, words) => addAll(context, words, () => code.add(0))
@@ -84,7 +85,7 @@ const first: Readonly<Record<Scene, Play>> = {
     await later(0)
     terminate(1)
     await gone(1)
-    const long = Array.from(words.subarray(LONG, LONG + LONG_WORDS))
+    const long = Array.from({ length: LONG_WORDS }, (_, i) => words[LONG + i]!)
     await later(LONG_MS)
     const isSame = long.every((word, i) => word === words[LONG + i])
     note(Number(isSame), new Set(long).size)
