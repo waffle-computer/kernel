@@ -91,8 +91,8 @@ const ends = build({
 /** Where the program below has the record that names `ends`, and where it is told how that ended. */
 const [RECORD, STRINGS, NAME, INFO] = [0, 48, 64, 128]
 const RECORD_BYTES = 36
-/** It computes for about a millisecond in each round, then starts a program with `posix_spawn` and waits for it. */
-const [ROUNDS, LOOPS] = [100, 1_000_000]
+/** It computes for some milliseconds in each round, then starts a program with `posix_spawn` and waits for it. */
+const [ROUNDS, LOOPS] = [40, 3_000_000]
 const starts = build({
   imports: [EXIT, SPAWN, WAITID],
   functions: [
@@ -124,7 +124,8 @@ testReleased("a program that starts others has all the time that it has computed
   /** The time that has passed, and the time of all programs, before and after it. */
   const seen: { at: number; ran: number }[] = []
   try {
-    const host = await bootReleased({ spread: Spread.NONE })
+    // Its time is counted only where it stops, and here that is never because a slice is over.
+    const host = await bootReleased({ spread: Spread.NONE, sliceMs: Infinity })
     const { files, kernel } = host
     files.makeDirs("/work")
     await files.put("/work/ends", ends, 0o755)
