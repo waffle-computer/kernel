@@ -30,16 +30,19 @@ function open(...paths: string[]): World {
 const register = (world: World, more: Partial<WithBytes> = {}): (() => void) =>
   world.runtime.registerProgram(TOOL, { adapter: "bun", source: WASM, ...more })
 /** The path is free a moment after its last program is released. */
-const registerAgain = (world: World, more: Partial<WithBytes>): Promise<void> =>
-  until(() => {
+async function registerAgain(world: World, more: Partial<WithBytes> = {}): Promise<() => void> {
+  let release: (() => void) | undefined
+  await until(() => {
     try {
-      register(world, more)
+      release = register(world, more)
       return true
     } catch (error) {
       if (error instanceof ProgramConflictError) return false
       throw error
     }
   })
+  return release!
+}
 /** The number of the adapter of what a path leads to. */
 function adapterOf({ files, image }: World, path: string): number {
   files.actFor(0, 0)
@@ -157,11 +160,17 @@ test("a program whose file was written to gets its adapter back when the page de
   await world.exit(TOOL)
   await filesystem.writeFile(TOOL, bytesOf("#!/bin/sh\n"))
   release()
-  // It is not the page's any more, so the release leaves it.
-  await expect(registerAgain(world, {})).rejects.toThrow()
+  // The file is not the page's any more, so it stays where it is.
+  const heard: unknown[] = []
+  const onLoad: ProgramDefinition["onLoad"] = (state) =>
+    state.kind === "error" && heard.push(state.error)
+  const releaseAgain = await registerAgain(world, { onLoad })
+  await until(() => heard.length > 0)
+  expect(heard[0]).toBeInstanceOf(ProgramConflictError)
   expect(adapterOf(world, TOOL)).toBe(NO_ADAPTER)
+  releaseAgain()
   await filesystem.remove(TOOL)
-  await registerAgain(world, {})
+  await registerAgain(world)
   expect(await world.print(TOOL)).toBe(TOOL)
   expect(adapterOf(world, TOOL)).toBe(FIRST)
 })
