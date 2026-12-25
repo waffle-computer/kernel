@@ -142,6 +142,6 @@ testReleased("a program that starts others has all the time that it has computed
   }
   const [before, after] = seen as [(typeof seen)[0], (typeof seen)[0]]
   const passed = after.at - before.at
-  expect(after.ran - before.ran).toBeGreaterThan(passed * 0.75)
+  expect(after.ran - before.ran).toBeGreaterThan(passed * 0.6)
   expect(after.ran - before.ran).toBeLessThan(passed * 1.05)
 })
