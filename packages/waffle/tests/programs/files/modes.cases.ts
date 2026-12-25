@@ -480,6 +480,7 @@ const cases: readonly ScriptCase[] = [
       "fchown(ends[1], KEEP, KEEP): ok",
       "fchown(ends[0], STRANGER, KEEP): EPERM",
     ),
+    fails: { linux: "the container knows no other user" },
   },
   {
     name: "naming the owner again is a change of the file",
