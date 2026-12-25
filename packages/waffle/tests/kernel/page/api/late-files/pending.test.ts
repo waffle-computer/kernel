@@ -119,6 +119,8 @@ test("a program hears why a download failed, and the next one tries again", asyn
     () => Promise.reject(new Error("network")),
     () => Promise.reject(new VfsErrnoError(Errno.ENOSPC)),
     () => Promise.reject(new VfsErrnoError(Errno.ENOENT)),
+    // To a process it would say that the page has brought something.
+    () => Promise.reject(new VfsErrnoError(Errno.EAGAIN)),
     () => Promise.resolve(),
     () => {
       throw new VfsErrnoError(Errno.EACCES)
@@ -130,8 +132,8 @@ test("a program hears why a download failed, and the next one tries again", asyn
     await fill(root, file, TEXT)
   })
   const heard: string[] = []
-  for (let turn = 0; turn < 6; turn++) heard.push(await program("cat", "/tool"))
-  expect(heard).toEqual(["IO", "NOSPC", "IO", "IO", "ACCES", TEXT])
+  for (let turn = 0; turn < 7; turn++) heard.push(await program("cat", "/tool"))
+  expect(heard).toEqual(["IO", "NOSPC", "IO", "IO", "IO", "ACCES", TEXT])
 })
 
 test("a file that is emptied or loses its name keeps nobody waiting", async () => {

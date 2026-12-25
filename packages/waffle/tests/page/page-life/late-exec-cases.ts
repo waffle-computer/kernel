@@ -4,13 +4,12 @@
  */
 import { Signal } from "../../../proc/types.ts"
 import { Errno } from "../../../vfs/errno.ts"
-import { ENV, type Place, sleep, textOf } from "../../kernel/page/api/case.ts"
+import { ENV, type PageCase, type Place, sleep, textOf } from "../../kernel/page/api/case.ts"
 import {
   Act,
   Downloads,
   Fate,
   type Handling,
-  type LateCase,
   NO_HANDLER,
   OTHER,
   SETTLE_MS,
@@ -34,13 +33,6 @@ const EXITED = 5
 const nameOf = (signal: Signal): string =>
   Object.entries(Signal).find(([, number]) => number === signal)![0]
 
-/** Such a signal ends no exec now, so all these programs wait on. */
-const NEVER_ENDS =
-  "an exec begins again after every handler, also one for a signal that asks the program to end"
-/** The kernel keeps one question to the page for each process. */
-const ONE_AT_A_TIME =
-  "an exec in a handler takes the place of the outer one, whose download is stopped"
-
 interface Scene {
   readonly downloads: Downloads
   readonly waiter: Watched
@@ -60,9 +52,8 @@ async function goesOn({ downloads, waiter }: Scene): Promise<readonly unknown[]>
   return [fates].concat((await waiter.ended()) as never)
 }
 
-const endingCases = ENDING.map((signal): LateCase => ({
+const endingCases = ENDING.map((signal): PageCase => ({
   name: `a handler for ${nameOf(signal)} ends an exec that waits for a download`,
-  known: NEVER_ENDS,
   right: [`${word(signal)}EINTR\ngoes on\n`, [Fate.ABORTED]],
   async got(place) {
     const { downloads, waiter } = await waiting(place, { signals: [signal] })
@@ -72,7 +63,7 @@ const endingCases = ENDING.map((signal): LateCase => ({
     return [await waiter.kill(), downloads.fates(TOOL)]
   },
 }))
-const otherCases = OTHERS.map((signal): LateCase => ({
+const otherCases = OTHERS.map((signal): PageCase => ({
   name: `a handler for ${nameOf(signal)} runs during the download, and the exec goes on`,
   right: [[Fate.GOES_ON], `${HANDLED}${HANDLED}${DONE}`, 0],
   async got(place) {
@@ -86,7 +77,7 @@ const otherCases = OTHERS.map((signal): LateCase => ({
   },
 }))
 
-export const lateExecCases: readonly LateCase[] = endingCases.concat(otherCases, [
+export const lateExecCases: readonly PageCase[] = endingCases.concat(otherCases, [
   {
     name: "a signal without a handler ends the program and its download",
     right: ["", 128 + SIGTERM, [Fate.ABORTED]],
@@ -110,7 +101,6 @@ export const lateExecCases: readonly LateCase[] = endingCases.concat(otherCases,
   },
   {
     name: "SIGINT still ends an exec that has gone on after another signal",
-    known: NEVER_ENDS,
     right: [`${HANDLED}${INTERRUPTED}EINTR\ngoes on\n`, [Fate.ABORTED]],
     async got(place) {
       const { downloads, waiter } = await waiting(place, { signals: [SIGUSR1, SIGINT] })
@@ -167,7 +157,6 @@ export const lateExecCases: readonly LateCase[] = endingCases.concat(otherCases,
   },
   {
     name: "an exec in a handler keeps its own download through more signals, and the outer one too",
-    known: ONE_AT_A_TIME,
     right: [[Fate.GOES_ON], [Fate.GOES_ON], `${HANDLED}${HANDLED}tool other\n`, 0],
     async got(place) {
       const { downloads, waiter } = await waiting(place, {
@@ -186,7 +175,6 @@ export const lateExecCases: readonly LateCase[] = endingCases.concat(otherCases,
   },
   {
     name: "an exec that fails in a handler leaves the outer download alone",
-    known: ONE_AT_A_TIME,
     right: [[Fate.GOES_ON], `${HANDLED}other: ENOENT\n${DONE}`, 0],
     async got(place) {
       const scene = await waiting(place, { signals: [SIGUSR1], act: Act.RUNS_OTHER })
@@ -201,7 +189,6 @@ export const lateExecCases: readonly LateCase[] = endingCases.concat(otherCases,
   },
   {
     name: "so does one that a signal went through before it failed",
-    known: ONE_AT_A_TIME,
     right: [[Fate.GOES_ON], `${HANDLED}${HANDLED}other: ENOENT\n${DONE}`, 0],
     async got(place) {
       const scene = await waiting(place, { signals: [SIGUSR1, SIGALRM], act: Act.RUNS_OTHER })
@@ -276,7 +263,6 @@ export const lateExecCases: readonly LateCase[] = endingCases.concat(otherCases,
   },
   {
     name: "a download that another program waits for too outlives the exec that let go of it",
-    known: NEVER_ENDS,
     right: [[Fate.GOES_ON], `${INTERRUPTED}EINTR\ngoes on\n`, DONE, 0],
     async got(place) {
       const { downloads, waiter } = await waiting(place, { signals: [SIGINT] })

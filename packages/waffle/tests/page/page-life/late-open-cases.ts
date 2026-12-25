@@ -1,7 +1,7 @@
 /** An open that waits for its file while something happens to its directory or to the program. A lookup keeps the directory that it began in, as on Linux. */
 import { Signal } from "../../../proc/types.ts"
-import { type Place, sleep } from "../../kernel/page/api/case.ts"
-import { Downloads, Fate, LATE, type LateCase, SETTLE_MS, Watched } from "./late-tools.ts"
+import { type PageCase, type Place, sleep } from "../../kernel/page/api/case.ts"
+import { Downloads, Fate, LATE, SETTLE_MS, Watched } from "./late-tools.ts"
 
 /** `open-waits.c` */
 const OPENS = "/usr/bin/open-waits"
@@ -26,7 +26,7 @@ async function readsIt({ downloads, program }: Awaited<ReturnType<typeof opening
   await downloads.bring(FILE, encoder.encode(TEXT))
   return [fates].concat((await program.ended()) as never)
 }
-const moves = (way: string, name: string): LateCase => ({
+const moves = (way: string, name: string): PageCase => ({
   name,
   right: [[Fate.GOES_ON], MOVED + TEXT, 0],
   async got(place) {
@@ -36,14 +36,11 @@ const moves = (way: string, name: string): LateCase => ({
     return readsIt(scene)
   },
 })
-export const lateOpenCases: readonly LateCase[] = [
-  {
-    ...moves(
-      "chdir",
-      "an open from the working directory still finds its file when another thread has left that one",
-    ),
-    known: "the open looks the name up again when it has come, from where the process is by then",
-  },
+export const lateOpenCases: readonly PageCase[] = [
+  moves(
+    "chdir",
+    "an open from the working directory still finds its file when another thread has left that one",
+  ),
   moves(
     "reuse",
     "an open through a descriptor still finds its file when another thread gave the number to another directory",

@@ -66,12 +66,16 @@ export class Task {
   handlers = 0
   /** The signal of its process that it has taken last, until the handler begins. */
   taken = 0
+  /** The signal of the handler that runs, or 0 before it is taken, see `CombinedCalls.handling`. */
+  handled = 0
   /** The process of the code around the kernel, which runs no program. */
   outside = false
   /** The child of the `posix_spawn` that it waits in. */
   preparing: Preparing | undefined
   /** What its `exec` or `posix_spawn` knows of the program while it waits for the rest. */
   starting: Starting | undefined
+  /** The same of the calls whose handlers run, the outermost first. */
+  readonly startsAside: (Starting | undefined)[] = []
   /** It has an event loop, so it also hears of the descriptors that it only looked at. */
   hears = false
   /** Lets others write where its `write` has begun and isn't through. */

@@ -5,11 +5,10 @@ import {
   ROOT_INO,
   type Files,
   type Kernel,
-  P,
-  ProcState,
   type Question,
 } from "../core.ts"
 import { hexOf } from "./source.ts"
+import { type Waiter, Waiting } from "./waiting.ts"
 
 /** Who knows where files come from. What it throws, a program sees as `EIO`, or as the errno of a `CannotBring`. */
 export interface Supplier {
@@ -32,13 +31,12 @@ export class CannotBring extends Error {
     super(`cannot bring it: errno ${errno}`)
   }
 }
+/** Programs learn nothing from `EAGAIN`, which only says that they have to look again. */
+const errnoOf = (error: unknown): number =>
+  error instanceof CannotBring && error.errno !== Errno.AGAIN ? -error.errno : -Errno.IO
 /** Writes contents into a pending file, in some Worker. 0 or -errno. It throws when that Worker ended meanwhile. */
 export type Fill = (ino: number, source: Int32Array, bytes: Uint8Array) => Promise<number>
 
-interface Waiter {
-  readonly question: Question
-  readonly pid: number
-}
 interface Download {
   readonly key: string
   /** The row of the file, or of the directory. */
@@ -70,20 +68,23 @@ export class Pending {
   /** Downloads, and those that were stopped but still hold their file. */
   running = 0
   private isStopped = false
+  private readonly waiting: Waiting
 
   constructor(
     private readonly kernel: Kernel,
     private readonly files: Files,
     private readonly supplier: Supplier,
     private readonly fill: Fill,
-  ) {}
+  ) {
+    this.waiting = new Waiting(kernel, files.questions)
+  }
 
   /** A process waits for something. All that want the same share one download. */
   ask(question: Question): void {
     // A Worker that is being ended may still ask, but nobody waits there for the answer.
     if (this.isStopped) return
     const key = `${question.what}:${question.source ? hexOf(question.source) : question.name}`
-    const waiter = { question, pid: this.kernel.proc(question.slot, P.Pid) }
+    const waiter = this.waiting.of(question)
     const known = this.downloads.get(key)
     if (known) return void known.waiting.push(waiter)
     const download: Download = {
@@ -100,17 +101,13 @@ export class Pending {
   }
   private async run(download: Download, question: Question): Promise<void> {
     this.running++
-    const errno = await this.bring(question, download).catch((error: unknown) =>
-      error instanceof CannotBring ? -error.errno : -Errno.IO,
-    )
+    const errno = await this.bring(question, download).catch(errnoOf)
     this.running--
     this.settle(download, errno)
   }
   private settle(download: Download, errno: number): void {
     this.forget(download)
-    for (const waiter of download.waiting.splice(0))
-      if (this.files.questions.answer(waiter.question, errno))
-        this.kernel.wakeProcess(waiter.question.slot)
+    for (const waiter of download.waiting.splice(0)) this.waiting.answer(waiter, errno)
   }
   private forget(download: Download): void {
     if (this.downloads.get(download.key) === download) this.downloads.delete(download.key)
@@ -213,8 +210,9 @@ export class Pending {
   /** Stop downloads that nobody waits for any more, or whose file has changed. The page calls it now and then. */
   look(): void {
     this.supplier.look?.()
+    this.waiting.answerAgain()
     for (const download of Array.from(this.downloads.values())) {
-      download.waiting = download.waiting.filter((waiter) => this.waits(waiter))
+      download.waiting = download.waiting.filter((waiter) => this.waiting.has(waiter))
       if (download.waiting.length === 0) this.drop(download)
       // The end of the runtime can come in between, and ends the download too.
       else void this.lookAtFile(download).catch(() => {})
@@ -237,16 +235,6 @@ export class Pending {
     const hasLostName = download.hadName && stat.nlink === 0
     if (isEmptied || hasLostName) return this.drop(download)
     if (stat.aux === 0) download.filled.resolve(undefined)
-  }
-  private waits({ question, pid }: Waiter): boolean {
-    const { kernel, files } = this
-    const { slot } = question
-    const state: ProcState = kernel.proc(slot, P.State)
-    const lives =
-      (state === ProcState.Running || state === ProcState.Ready) &&
-      kernel.proc(slot, P.Pid) === pid &&
-      kernel.proc(slot, P.Kill) === 0
-    return lives && files.questions.isOpen(question)
   }
   stop(): void {
     this.isStopped = true

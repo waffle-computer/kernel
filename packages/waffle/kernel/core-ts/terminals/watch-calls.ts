@@ -4,7 +4,7 @@ import { EBADF, EFAULT, EINVAL, ENOENT, FT_UNKNOWN, type Guest } from "../abi/wi
 import type { CombinedCalls } from "../combined/calls.ts"
 import type { Files } from "../combined/files.ts"
 import type { Kernel } from "../combined/kernel/kernel.ts"
-import { F } from "../combined/kernel/layout.ts"
+import { AT_CWD, F } from "../combined/kernel/layout.ts"
 import type { AddedImport } from "../combined/modules.ts"
 import type { Task } from "../combined/task.ts"
 import { InodeField as I } from "../files/src/shared/layout.ts"
@@ -16,7 +16,6 @@ enum Flag {
   CLOEXEC = 1,
   NONBLOCK = 2,
 }
-const AT_CWD = -2
 const MAY_READ = 4
 
 /** Whoever changes files through `files` tells those who watch, from here on. */
