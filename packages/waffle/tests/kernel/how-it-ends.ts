@@ -2,7 +2,7 @@
  * How a program ends whose Worker is lost in the middle of its `exit`. In Rust that is as it was going to, because it notes that
  * before it closes the first file. In TypeScript it is as one that was killed.
  */
-import { Job, P, PROC_BASE, Signal } from "../../kernel/core-ts/combined/kernel/layout.ts"
+import { Job, P, PROC_BASE, Signal } from "./core.ts"
 import { copyOf, type Tables } from "./world.ts"
 
 /** Of a process with one thread and no next program only Rust notes it. */
