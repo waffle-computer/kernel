@@ -37,14 +37,11 @@ import {
   LoadField,
   LoadState,
   LOCK_WAITERS,
-  Lflag,
   LockErrno,
   LockKind,
   LockMode,
-  Master,
   newStat,
   NO_END,
-  Oflag,
   OpenFlag,
   P,
   PAGE_OWNER,
@@ -56,8 +53,6 @@ import {
   T,
   Task,
   TERMINAL_BASE,
-  TerminalRow,
-  TermiosWord,
   THREAD_OVER,
 } from "../core.ts"
 import {
@@ -880,15 +875,7 @@ const cases: Readonly<Record<string, Case>> = {
       pageOf(mine.world, PAGE_ITSELF).makeTerminal(isUnseen)
       const { kernel } = theirs.world
       const terminals = terminalsOf(kernel)
-      const turnOff = (word: TermiosWord, bit: number): void =>
-        terminals.put(FIRST, T.Termios + word, terminals.get(FIRST, T.Termios + word) & ~bit)
-      kernel.update(() => {
-        terminals.create(Master.PAGE, ROWS, COLUMNS, USERS[1]!.uid)
-        if (!isUnseen) return
-        turnOff(TermiosWord.OFLAG, Oflag.OPOST)
-        turnOff(TermiosWord.LFLAG, Lflag.ECHO)
-        terminals.put(FIRST, TerminalRow.InputOver, 1)
-      })
+      kernel.update(() => terminals.createForPage(ROWS, COLUMNS, USERS[1]!.uid, isUnseen))
       const [got, want] = [mine, theirs].map(({ world }) =>
         world.words.slice(TERMINAL_BASE, TERMINAL_BASE + T.WORDS).join(),
       )

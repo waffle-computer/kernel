@@ -161,7 +161,7 @@ function makeForPage(kernel: Kernel, slot: number): number {
   const terminals = terminalsOf(kernel)
   const made = rust
     ? rust.makeTerminal(24, 80, 0)
-    : kernel.update(() => terminals.create(Master.PAGE, 24, 80))
+    : kernel.update(() => terminals.createForPage(24, 80, 0, false))
   if (made < 0) return made
   return rust
     ? rust.openSide(slot, made, 0)

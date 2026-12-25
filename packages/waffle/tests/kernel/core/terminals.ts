@@ -185,7 +185,7 @@ export const TERMINAL_STOPS: Readonly<Record<string, Stop>> = {
   "the page makes a terminal that nobody sees": {
     call: ({ world: { kernel } }) => {
       if (kernel.core) return kernel.core.makeTerminal(ROWS, COLUMNS, 0, true)
-      return kernel.update(() => terminalsOf(kernel).create(Master.PAGE, ROWS, COLUMNS))
+      return kernel.update(() => terminalsOf(kernel).createForPage(ROWS, COLUMNS, 0, true))
     },
   },
   "the page opens the side of programs": {

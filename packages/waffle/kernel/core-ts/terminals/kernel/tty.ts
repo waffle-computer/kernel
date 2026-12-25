@@ -3,6 +3,7 @@
  * without ever waiting for the lock: it leaves a note, and whoever has the lock next carries it out, which is
  * nearly always the page itself.
  */
+import { CONSOLE_TERMINAL } from "../../../devices/number.ts"
 import { signalGroup, isOrphaned, sessionOfGroup } from "../../combined/kernel/jobs.ts"
 import { type FileType, type Kernel, MODULE_TAG, Ready } from "../../combined/kernel/kernel.ts"
 import {
@@ -10,7 +11,7 @@ import {
 } from "../../combined/kernel/layout.ts"
 import { Kind } from "./kinds.ts"
 import { L, Line, NOTHING, RINGS } from "./line.ts"
-import { Cc, defaultTermios, FlowCall, Flush, Ioctl, Lflag, PtyFlag, TermiosWord } from "./termios.ts"
+import { Cc, defaultTermios, FlowCall, Flush, Ioctl, Lflag, Oflag, PtyFlag, TermiosWord } from "./termios.ts"
 
 /**
  * Words of a terminal's row after those of its rules. Each says its value: Bun compiles one file at a time, and a member
@@ -165,15 +166,15 @@ export class Terminals implements FileType {
     this.blocks[terminal] = block
     return line
   }
-  /** A new terminal, or an errno. */
   ownerOf(terminal: number): number {
     return this.get(terminal, Y.Owner)
   }
-  create(master: Master, rows: number, columns: number, owner = 0): number {
+  /** A new terminal, or an errno. It gets the lowest free number, but none below `first`. */
+  create(master: Master, rows: number, columns: number, owner = 0, first = 0): number {
     const { kernel } = this
     const { words } = kernel
     const end = master === Master.PAGE ? MAX_TERMINALS : MAX_TERMINALS - Kept.Terminals
-    for (let terminal = 0; terminal < end; terminal++) {
+    for (let terminal = first; terminal < end; terminal++) {
       const row = rowOf(terminal)
       if (words[row + T.State]) continue
       const block = kernel.allocate(1, MODULE_TAG + terminal, master === Master.PAGE)
@@ -190,6 +191,24 @@ export class Terminals implements FileType {
       return terminal
     }
     return -Errno.NOSPC
+  }
+  /**
+   * One that the page holds. An unseen one shows output as it was written, and its input is over from the start.
+   *
+   * In a booted system no other one that is seen gets the number of the console, also when that was closed. `/dev/console` would lead
+   * to it.
+   */
+  createForPage(rows: number, columns: number, owner: number, isUnseen: boolean): number {
+    const sparesConsole = !isUnseen && this.kernel.words[G.First] !== 0
+    const made = this.create(Master.PAGE, rows, columns, owner, sparesConsole ? CONSOLE_TERMINAL + 1 : 0)
+    if (made < 0 || !isUnseen) return made
+    this.turnOff(made, TermiosWord.OFLAG, Oflag.OPOST)
+    this.turnOff(made, TermiosWord.LFLAG, Lflag.ECHO)
+    this.put(made, Y.InputOver, 1)
+    return made
+  }
+  private turnOff(terminal: number, word: TermiosWord, flag: number): void {
+    this.put(terminal, T.Termios + word, this.get(terminal, T.Termios + word) & ~flag)
   }
   /** Nobody types, and nobody has it open. A `hangUp` whose signal ends the leader at once finds it free already. */
   private freeIfUnused(terminal: number): void {

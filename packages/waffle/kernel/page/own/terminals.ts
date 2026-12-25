@@ -3,22 +3,14 @@ import {
   Access,
   FD_CLOEXEC,
   FILE_ACCESS,
-  G,
   type Kernel,
-  Lflag,
-  Master,
-  Oflag,
   type PageCore,
-  T,
-  TerminalRow,
-  TermiosWord,
   type Terminals,
   TerminalsInRust,
   type UnderLock,
   USER,
 } from "../../core.ts"
 import { addedTo } from "../../core-install.ts"
-import { CONSOLE_TERMINAL } from "../../devices/number.ts"
 import { type Screen, Screens } from "../../terminals/screen.ts"
 import type { Input } from "../../terminals/typed.ts"
 import { KernelError } from "./kernel-error.ts"
@@ -61,47 +53,21 @@ export class PageTerminals {
     this.screens = new Screens(this.inRust ?? this.terminals, notices)
   }
   /** One for a person, who types `input`. */
-  async open({ rows, cols }: Size, input: Input): Promise<Screen> {
-    const { inRust } = this
-    const terminal = await this.make(
-      () => inRust?.make(rows, cols, USER, false),
-      () => this.create(rows, cols),
-    )
-    return this.screens.attach(terminal, input)
-  }
-  /** In a booted system, the number of the console stays free after that was closed, or `/dev/console` would lead here. */
-  private create(rows: number, cols: number): number {
-    const { terminals } = this
-    const made = terminals.create(Master.PAGE, rows, cols, USER)
-    if (made !== CONSOLE_TERMINAL || this.owner.kernel.words[G.First] === 0) return made
-    const next = terminals.create(Master.PAGE, rows, cols, USER)
-    terminals.hangUp(made)
-    return next
+  async open(size: Size, input: Input): Promise<Screen> {
+    return this.screens.attach(await this.makeOne(size, false), input)
   }
   /**
    * One that shows a program's output just as it was written, until the last program has closed it. Its input is over from
    * the start.
    */
   async openUnseen(): Promise<Screen> {
-    const { inRust } = this
-    const terminal = await this.make(
-      () => inRust?.make(UNSEEN.rows, UNSEEN.cols, USER, true),
-      () => this.createUnseen(),
+    return this.screens.attach(await this.makeOne(UNSEEN, true), NO_KEYS, true)
+  }
+  private makeOne({ rows, cols }: Size, isUnseen: boolean): Promise<number> {
+    return this.make(
+      () => this.inRust?.make(rows, cols, USER, isUnseen),
+      () => this.terminals.createForPage(rows, cols, USER, isUnseen),
     )
-    return this.screens.attach(terminal, NO_KEYS, true)
-  }
-  private createUnseen(): number {
-    const { terminals } = this
-    const made = terminals.create(Master.PAGE, UNSEEN.rows, UNSEEN.cols, USER)
-    if (made < 0) return made
-    this.turnOff(made, TermiosWord.OFLAG, Oflag.OPOST)
-    this.turnOff(made, TermiosWord.LFLAG, Lflag.ECHO)
-    terminals.put(made, TerminalRow.InputOver, 1)
-    return made
-  }
-  private turnOff(terminal: number, word: TermiosWord, flag: number): void {
-    const at = T.Termios + word
-    this.terminals.put(terminal, at, this.terminals.get(terminal, at) & ~flag)
   }
   /**
    * A descriptor of the page for the side that programs have. `mustGoOn` throws when the screen was closed. It is asked in the

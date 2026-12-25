@@ -36,6 +36,10 @@ pub extern "C" fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
         Ok(file) => file,
         Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
     };
+    // `read_file` says something else when it has taken more than its first step brings.
+    if bytes > STAGE_BYTES {
+        me.area().rest().put(NO_FILE);
+    }
     // Not a `match`, for the same reason as in `write`.
     let kind = file.row().kind().get();
     if kind == Some(FileKind::Regular) || kind == Some(FileKind::Device) {
@@ -61,9 +65,6 @@ fn read_stored(
     step: Step,
 ) -> Result<u32, Stop> {
     let row = file.row();
-    if bytes > STAGE_BYTES {
-        me.area().rest().put(NO_FILE);
-    }
     // Whoever watches files wants to hear of reads.
     let is_usual = row.flags().get().may_read() && head().watched().get() & told::READ == 0;
     if !is_usual {
