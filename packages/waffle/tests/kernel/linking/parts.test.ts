@@ -3,7 +3,7 @@ import { expect, test } from "bun:test"
 import { linkedSource } from "../../../kernel/linking/linked-source.ts"
 import { mergeLinked } from "../../../kernel/linking/merge.ts"
 import { HEADER_BYTES, name, Section, u32 } from "../../../kernel/worker/wasm-code.ts"
-import type { LinkMemberSource } from "../../../link/index.ts"
+import type { LinkMemberSource } from "../../../link/check.ts"
 import { compileWat } from "../../fixtures/compile-wat.ts"
 import { core, coreMember, library, member } from "./members.ts"
 
