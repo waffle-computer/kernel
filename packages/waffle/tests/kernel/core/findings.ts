@@ -7,7 +7,7 @@ import {
   LoadState,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Head } from "../core.ts"
+import { Change, Head } from "../core.ts"
 import { broken } from "../world.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 
@@ -29,10 +29,14 @@ export class Findings {
 export type Case = (f: Findings) => void | Promise<void>
 export type Cases = Readonly<Record<string, Case>>
 
-/** Somebody wants to hear of `change` from now on. Only TypeScript tells such things, so calls go on there. */
-export function hearOf({ world: { files } }: Hand, change: number): void {
-  files.witness = { tell() {}, tellOpen() {}, tellGone() {}, spread() {} }
-  files.w[Head.WATCHED] = change
+/** Somebody wants to hear of `changes` from now on. Only TypeScript tells such things, so calls go on there. */
+export function hearOf(
+  { world: { files } }: Hand,
+  changes: number,
+  tell: (change: Change) => void = () => {},
+): void {
+  files.witness = { tell, tellOpen: tell, tellGone: () => tell(Change.GONE), spread() {} }
+  files.w[Head.WATCHED] = changes
 }
 
 /** A file of which only the disk has a page, the first one or another. The test is the disk, and answers the first process. */

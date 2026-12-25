@@ -40,6 +40,7 @@ import {
   mkdir,
   modeOf,
   moved,
+  open,
   pipe,
   placeless,
   read,
@@ -836,6 +837,43 @@ const cases: Cases = {
     child.list([BUFFER, 3 * STEP])
     f.equal("the next read", child.read(fd), 0)
     f.equal("begins where the child wanted", child.moved, STEP - THEIRS)
+    f.isWhole(h)
+  },
+  // Rust can't tell it, so each of these calls has to ask whether somebody wants to hear.
+  "whoever watches files hears of every call that changes one"(f) {
+    const h = new Hand(false)
+    const { five } = h.world
+    const told = new Set<Change>()
+    const ALL = -1
+    hearOf(h, ALL, (change) => void told.add(change))
+    const fd = open(h, "/open/seen", Open.CREAT)
+    f.isTrue("a new file", told.has(Change.CREATED))
+    const calls: readonly (readonly [what: string, call: () => number, wanted: Change])[] = [
+      ["write", () => fill(h, fd, 100), Change.WRITTEN],
+      ["pread", () => readAt(h, fd, 0, 10), Change.READ],
+      ["pwrite", () => writeAt(h, fd, 50, 100), Change.WRITTEN],
+      ["ftruncate", () => resize(h, fd, 80), Change.WRITTEN],
+      ["truncate", () => truncate(h, "/open/seen", 60), Change.WRITTEN],
+      ["truncate to more", () => truncate(h, "/open/seen", 70), Change.WRITTEN],
+      ["O_TRUNC", () => five.close(open(h, "/open/seen", Open.TRUNC)), Change.WRITTEN],
+      ["chmod", () => chmod(h, "/open/seen", 0o600), Change.ATTRIBUTES],
+      ["fchmod", () => fchmod(h, fd, 0o644), Change.ATTRIBUTES],
+      ["utimensat", () => setTimes(h, "/open/seen"), Change.ATTRIBUTES],
+      ["futimens", () => setTimesOpen(h, fd), Change.ATTRIBUTES],
+      ["link", () => link(h, "/open/seen", "/open/other"), Change.CREATED],
+      ["symlink", () => symlink(h, "seen", "/open/way"), Change.CREATED],
+      ["mkdir", () => mkdir(h, "/open/fresh"), Change.CREATED],
+      ["rename", () => rename(h, "/open/other", "/open/fresh/other"), Change.MOVED_TO],
+      ["unlink", () => unlink(h, "/open/fresh/other"), Change.DELETED],
+      ["rmdir", () => rmdir(h, "/open/fresh"), Change.DELETED],
+      ["unlink of the last name", () => unlink(h, "/open/seen"), Change.DELETED],
+      ["close", () => five.close(fd), Change.GONE],
+    ]
+    for (const [what, call, wanted] of calls) {
+      told.clear()
+      f.equal(what, call(), 0)
+      f.isTrue(`${what}: nobody is told of ${Change[wanted]}`, told.has(wanted))
+    }
     f.isWhole(h)
   },
   // `access` said yes to everything but running a file.

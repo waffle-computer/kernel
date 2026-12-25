@@ -6,7 +6,7 @@ import { MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
 /** Those that take longest come first, so that none of them is left at the end. */
-const SCRIPTS: readonly (readonly [script: string, core: Core])[] = [
+const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[]])[] = [
   ["second-module", Core.CHECKED],
   // It builds the core with faults in it, and asks for none of the builds.
   ["refused", Core.CHECKED],
@@ -17,6 +17,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core])[] = [
   ["waiting", Core.TYPESCRIPT],
   ["page", Core.CHECKED],
   ["page", Core.RUST],
+  // Random programs beside a Worker that saves what they change.
+  ["hard-tests", Core.CHECKED, "disk"],
   ["needs", Core.CHECKED],
   ["needs", Core.RUST],
   ["long-writes", Core.CHECKED],
@@ -38,14 +40,20 @@ const SCRIPTS: readonly (readonly [script: string, core: Core])[] = [
   ["thrown", Core.CHECKED],
   ["thrown", Core.RUST],
 ]
-const PARTS = new Map(SCRIPTS.map((row) => [`${row[0]} with ${row[1]}`, row]))
+const PARTS = new Map(
+  SCRIPTS.map((row) => {
+    const [script, core, ...given] = row
+    return [`${[script].concat(given).join(" ")} with ${core}`, row]
+  }),
+)
 
 async function runScript(run: TestRun): Promise<void> {
   const name = run.plan.part
   if (run.choose([{ name }]).length === 0) return
-  const [script, core] = PARTS.get(name)!
+  const [script, core, ...given] = PARTS.get(name)!
   await run.test(name, async () => {
-    const child = Bun.spawn([process.execPath, join(import.meta.dir, "../core", `${script}.ts`)], {
+    const path = join(import.meta.dir, "../core", `${script}.ts`)
+    const child = Bun.spawn([process.execPath, path].concat(given), {
       env: { ...process.env, LAB_CORE: core },
       stdout: "pipe",
       stderr: "pipe",
