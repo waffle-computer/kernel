@@ -12,19 +12,13 @@ import { testReleased } from "../program-tests.ts"
 
 type Instead = (signal: AbortSignal) => Promise<Compiled>
 
-/**
- * No turn ends, neither a program's own nor that of a child in its parent's instance. The parent gets an instance of its own
- * when one does, and on a busy computer even `echo` takes that long.
- */
-const ENDLESS_TURNS = { sliceMs: Infinity, lentSliceMs: Infinity }
-
 interface Given {
   /** Before the script begins. */
   readonly prepare?: (host: SuspendHost) => void
   readonly instead?: Instead
   /** One more Worker may come once the kernel traces such a call. */
   readonly roomFrom?: string
-  readonly turns?: Pick<HostOptions, "sliceMs" | "lentSliceMs">
+  readonly options?: Pick<HostOptions, "sliceMs">
 }
 
 /** The next copy of a whole program of the image finds no memory. */
@@ -46,7 +40,7 @@ function failCopyOnce(image: SystemImage, name: string): void {
 }
 
 /** Runs a script on a new kernel where something else happens when `cat` is compiled. */
-async function run(script: string, { prepare, instead, roomFrom, turns }: Given = {}) {
+async function run(script: string, { prepare, instead, roomFrom, options }: Given = {}) {
   const rows = await releasedPrograms(RELEASE)
   const admission = { admitter: () => Promise.reject(new Error("no program comes from outside")) }
   const trace = (line: string): void => {
@@ -60,7 +54,7 @@ async function run(script: string, { prepare, instead, roomFrom, turns }: Given 
       instead && rows[id]?.id === "cat"
         ? instead(signal)
         : compile(id, source, admission, checked, signal),
-    ...turns,
+    ...options,
   })
   prepare?.(host)
   const { out, status } = await sh(host, script)
@@ -69,7 +63,9 @@ async function run(script: string, { prepare, instead, roomFrom, turns }: Given 
 }
 
 testReleased("the first pipeline needs no second instance of the shell", async () => {
-  const { host, out } = await run("echo hello | cat | cat | wc -c", { turns: ENDLESS_TURNS })
+  // On a busy computer turns end between these commands, and then the shell gets an instance of its own.
+  const options = { sliceMs: Infinity }
+  const { host, out } = await run("echo hello | cat | cat | wc -c", { options })
   expect(out).toBe("6\n")
   expect(host.counters.splits).toBe(0)
 })
