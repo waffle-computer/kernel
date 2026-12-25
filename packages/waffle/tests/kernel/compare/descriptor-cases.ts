@@ -1,7 +1,9 @@
 /** Calls that ask about descriptors and change them, and `umask`. */
 import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
-import { DupFlag, FD_PREOPEN, LockKind, P, PROC_BASE } from "../core.ts"
+import { Durable, DupFlag, FD_PREOPEN, Head, LockKind, P, PROC_BASE } from "../core.ts"
+import { forgetName } from "../world.ts"
 import {
+  allSaved,
   as,
   type Cases,
   childOf,
@@ -175,6 +177,18 @@ const ENDS: Cases = {
     isInPieces: true,
     prepare: awaited,
     call: (p) => close(p, 1),
+  },
+  // The disk Worker may take its row back then, and hears of it.
+  "close the last of a file whose name is only on the disk": {
+    isInPieces: true,
+    prepare: (p) => {
+      const { files } = p.world
+      p.call("path_create_directory", CWD, "/open/place")
+      open(p, "/open/place/file", CREATE)
+      allSaved(p)
+      if (files.w[Head.DURABLE] !== Durable.NO) forgetName(p.world, "/open/place")
+    },
+    call: (p) => close(p, 0),
   },
   "copy a file onto the end of a pipe that somebody waits for": {
     isInPieces: true,

@@ -4,7 +4,9 @@ import { newSeat, type Seat } from "../../kernel/abi/placement.ts"
 import { Guest } from "../../kernel/abi/wire.ts"
 import {
   beganIn,
+  bucketOf,
   check,
+  freeSlot,
   COMPUTED,
   DentryField as D,
   Durable,
@@ -1048,4 +1050,20 @@ export function allWritten({ words, at }: World): void {
   }
   empty(Head.DIRTY_INODES, at.inode, I.WORDS, I.DIRTY)
   empty(Head.DIRTY_DENTRIES, at.dentry, D.WORDS, D.DIRTY)
+}
+/** The only name in `directory` leaves memory, as when the disk Worker needs its place. */
+export function forgetName({ files }: Pick<World, "files">, directory: string): void {
+  const { w, at } = files
+  const parent = files.find(ROOT_INO, directory, true)
+  if (parent < 0) throw new Error(`no directory: ${parent}`)
+  const row = at.inode + parent * I.WORDS
+  const name = w[row + I.FIRST]!
+  const entry = at.dentry + name * D.WORDS
+  let before = bucketOf(at, w[entry + D.HASH]!, parent)
+  while (w[before] !== name) before = at.dentry + w[before]! * D.WORDS + D.BUCKET_NEXT
+  w[before] = w[entry + D.BUCKET_NEXT]!
+  w[at.inode + w[entry + D.CHILD]! * I.WORDS + I.NAMED]!--
+  w[row + I.FIRST] = w[row + I.LAST] = 0
+  w[row + I.ABSENT] = 1
+  freeSlot(w, at, name)
 }
