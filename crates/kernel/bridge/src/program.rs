@@ -499,15 +499,22 @@ impl Pieces {
         }
         done
     }
-    /// Whether the next so many bytes are together.
-    #[inline(always)]
-    pub fn begin_with(mut self, bytes: u32) -> bool {
-        self.next(bytes).bytes == bytes
-    }
     /// Puts the next `most` bytes onto the stage. Answers how many there were.
     #[inline(always)]
     pub fn gather(&mut self, most: u32) -> u32 {
         self.walk(most, put)
+    }
+    /// The same, and how many of them are in the first piece.
+    #[inline(always)]
+    pub fn gather_from_first(&mut self, most: u32) -> (u32, u32) {
+        let mut first = 0;
+        let staged = self.walk(most, |at, part| {
+            if at == 0 {
+                first = part.bytes;
+            }
+            put(at, part);
+        });
+        (staged, first)
     }
     /// Puts the next `most` bytes into the pages that the kernel has taken for this Worker, behind those that are there already.
     /// Answers how many there were.

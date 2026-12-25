@@ -40,10 +40,10 @@ impl Step {
     pub fn handles(self) -> bool {
         self.0 & step::HANDLES != 0
     }
-    /// Its eight bytes are in several pieces of the program.
+    /// The first piece of what it writes is as long as a number.
     #[inline(always)]
-    pub fn is_split(self) -> bool {
-        self.0 & step::SPLIT != 0
+    pub fn has_number(self) -> bool {
+        self.0 & step::SPLIT == 0
     }
     /// What it reads stays there for the next call.
     #[inline(always)]

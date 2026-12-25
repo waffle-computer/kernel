@@ -579,7 +579,7 @@ fn write_pieces(
         // Others use the stage while this one waits, so the bytes go there each time.
         let mut ahead = pieces;
         let left = total - done;
-        let staged = ahead.gather(left.min(area::STAGE_BYTES));
+        let (staged, first) = ahead.gather_from_first(left.min(area::STAGE_BYTES));
         if staged == 0 && total > 0 {
             break if done == 0 { None } else { Some(Ok(())) };
         }
@@ -588,12 +588,8 @@ fn write_pieces(
         } else {
             staged
         };
-        let split = if staged == COUNT_BYTES && !pieces.begin_with(staged) {
-            step::SPLIT
-        } else {
-            0
-        };
-        let gone = match tries.after(make(done, wanted, tries.how() | split)) {
+        let number = if first == COUNT_BYTES { 0 } else { step::SPLIT };
+        let gone = match tries.after(make(done, wanted, tries.how() | number)) {
             Tried::Done(gone) => gone,
             Tried::Again => continue,
             Tried::Failed(failure) => break Some(Err(failure)),
