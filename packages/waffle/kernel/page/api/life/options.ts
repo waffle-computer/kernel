@@ -36,7 +36,8 @@ const Storage = Object.freeze({ Saved: "opfs", Memory: "memory" } as const)
 const NAME = "waffle-workspace"
 /** File systems have names of at most 255 bytes. */
 const LONGEST_NAME = 200
-const HANDOFF_MS = 20_000
+/** So long a volume may stay open after its owner has gone. */
+export const HANDOFF_MS = 20_000
 const SHUTDOWN_MS = 10_000
 /** Browsers end a longer timer at once. */
 const LONGEST_MS = 2 ** 31 - 1
@@ -68,7 +69,7 @@ function volumeOf({ storage = Storage.Memory, name = NAME }: FileOptions): strin
   )
 }
 /** A volume is a file, whose name goes on with a dot and a random part. So `my` must not begin like the file of `my.app`. */
-function fileNameOf(name: string): string {
+export function fileNameOf(name: string): string {
   const file = encodeURIComponent(name).replaceAll(".", "%2E")
   if (file.length > 0 && file.length <= LONGEST_NAME) return file
   throw new VfsErrnoError(

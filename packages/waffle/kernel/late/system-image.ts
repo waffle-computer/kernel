@@ -9,17 +9,16 @@ import {
   Volumes,
   Device,
   MAX_PROGRAMS,
+  MAX_TERMINALS,
   NONE,
+  PTMX,
+  PTY_MAJOR,
   type Files,
 } from "../core.ts"
 import { isSameSource, sourceOf } from "./source.ts"
+import { directoryOf, OPEN_DIRS, pathsOf, type ProgramRow } from "./start-names.ts"
 import { makeVouched, Vouched } from "./vouched.ts"
 
-export interface ProgramRow {
-  readonly id: string
-  readonly path: string
-  readonly aliases: readonly string[]
-}
 export interface ImageEntry {
   readonly name: string
   /** Stands for its bytes. A file of it has only this in the store, so an update can never make it another program. */
@@ -97,11 +96,11 @@ export async function loadImage(
   const bytes = new SharedArrayBuffer(all.reduce((sum, { length }) => sum + length, 0))
   const view = new Uint8Array(bytes)
   let at = 0
-  const entries = rows.map(({ id, path, aliases }, i) => {
+  const entries = rows.map((row, i) => {
     const entry = {
-      name: id,
+      name: row.id,
       source: sources[i]!,
-      paths: [path].concat(aliases, id === "dash" ? "/bin/sh" : []),
+      paths: pathsOf(row),
       at,
       size: all[i]!.length,
     }
@@ -118,8 +117,11 @@ const DEVICES = {
   full: Device.FULL,
   random: Device.RANDOM,
   urandom: Device.URANDOM,
-  tty: Device.TTY,
 }
+/** Every program may open them, and they belong to the group of the terminals. */
+const TERMINAL_DEVICES = { ptmx: PTMX, tty: Device.TTY }
+const TTY_GROUP = 5
+const TERMINALS = "/dev/pts"
 
 /** What the names of the usual descriptors lead to. A link takes a page. */
 export const DEVICE_LINKS = {
@@ -167,13 +169,8 @@ function judge(what: string, errno: number): void {
 const orThere = (errno: number, there: number): number => (errno === there ? 0 : errno)
 
 function directories(files: Files): Step[] {
-  const system = ["/bin", "/dev", "/proc", "/usr/bin"].map((dir): Step => [
-    dir,
-    () => files.makeDirs(dir),
-  ])
-  return system.concat(
-    ["/tmp", "/home/user", "/work"].map((dir): Step => [dir, () => files.giveDir(dir)]),
-  )
+  const system = ["/dev", "/proc"].map((dir): Step => [dir, () => files.makeDirs(dir)])
+  return system.concat(OPEN_DIRS.map((dir): Step => [dir, () => files.giveDir(dir)]))
 }
 /** Volumes that no disk has, and that are made anew each time. */
 function volumes(files: Files): Step[] {
@@ -188,7 +185,9 @@ function volumes(files: Files): Step[] {
   ])
 }
 /** What is in `/dev`. */
-export function devices(files: Files): Step[] {
+export const devices = (files: Files): Step[] => usualDevices(files).concat(terminals(files))
+
+function usualDevices(files: Files): Step[] {
   const nodes = Object.entries(DEVICES).map(([name, rdev]): Step => [
     name,
     () => files.device(`/dev/${name}`, rdev),
@@ -199,6 +198,28 @@ export function devices(files: Files): Step[] {
       () => orThere(files.symlink(target, ROOT_INO, `/dev/${name}`), -Errno.EXIST),
     ]),
   )
+}
+function terminals(files: Files): Step[] {
+  const shared = Object.entries(TERMINAL_DEVICES).map(([name, rdev]): Step => {
+    const path = `/dev/${name}`
+    return [path, () => files.device(path, rdev) || files.chown(ROOT_INO, path, 0, TTY_GROUP)]
+  })
+  // The one beside the terminals is for the system alone, which has no use for it.
+  const inner = `${TERMINALS}/ptmx`
+  const closed = (): number => files.device(inner, PTMX) || files.chmod(ROOT_INO, inner, 0)
+  return shared.concat([
+    [TERMINALS, () => files.makeDirs(TERMINALS)],
+    [inner, closed],
+    [`the names in ${TERMINALS}`, () => nameTerminals(files)],
+  ])
+}
+/** Every number has a name from the start. One that no terminal has can't be opened. */
+function nameTerminals(files: Files): number {
+  for (let terminal = 0; terminal < MAX_TERMINALS; terminal++) {
+    const errno = files.device(`${TERMINALS}/${terminal}`, PTY_MAJOR + terminal)
+    if (errno < 0) return errno
+  }
+  return 0
 }
 function programs(files: Files, image: SystemImage): Step[] {
   const known = newStat()
@@ -233,4 +254,3 @@ function formerPrograms(files: Files, image: SystemImage): Step[] {
   }
   return Array.from(new Set(Array.from(paths, directoryOf)), (dir): Step => [dir, () => clear(dir)])
 }
-const directoryOf = (path: string): string => path.slice(0, path.lastIndexOf("/"))

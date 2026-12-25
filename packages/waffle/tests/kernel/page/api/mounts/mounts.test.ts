@@ -208,6 +208,8 @@ test("the system's own come back as they were", async () => {
   await mounts.mount({ at: "/dev", type: "devfs" })
   await mounts.mount({ at: "/proc", type: "procfs" })
   expect(await filesystem.stat("/dev/null")).toBeDefined()
+  expect(await filesystem.stat("/dev/ptmx")).toBeDefined()
+  expect(await filesystem.stat("/dev/pts/0")).toBeDefined()
   expect((await filesystem.stat("/dev/fd", { follow: false }))?.target).toBe("/proc/self/fd")
   expect((await filesystem.readText("/proc/uptime"))?.length).toBeGreaterThan(0)
 })
