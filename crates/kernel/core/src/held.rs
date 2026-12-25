@@ -1,15 +1,18 @@
 //! The open file of a call that needs several steps. Another thread of the process may close the descriptor between two of them,
 //! and put another file there. So the thread keeps the file for the time of the call, as `fdget` does on Linux. TypeScript has
 //! the same two words for it, and the end of a thread lets go of both.
-use crate::calls::{Caller, begin};
-use crate::ends::{can_drop, drop_file};
+use crate::calls::{AT_CWD, Caller, begin};
+use crate::ends::{can_drop, drop_use};
+use crate::locks;
+use crate::terminals;
 use abi::layout::step;
 use abi::{Answer, Refusal};
 use ground::ids::FileId;
 use ground::lock::{self, Locked};
 use ground::tables::files::Descriptor;
+use ground::tables::terminals::AtTerminal;
 
-/// Which step of a call this is, in the bits of `layout::step`.
+/// Which try or step of a call this is, in the bits of `layout::step`.
 #[derive(Clone, Copy)]
 pub struct Step(pub u32);
 impl Step {
@@ -17,9 +20,39 @@ impl Step {
     pub fn is_later(self) -> bool {
         self.0 & step::LATER != 0
     }
+    /// The call has begun already, so the file that its thread keeps is its own.
     #[inline(always)]
-    fn is_first_of_several(self) -> bool {
-        self.0 & (step::MORE | step::LATER) == step::MORE
+    pub fn goes_on(self) -> bool {
+        self.0 & (step::LATER | step::AGAIN) != 0
+    }
+    #[inline(always)]
+    pub fn has_more(self) -> bool {
+        self.0 & step::MORE != 0
+    }
+    /// The time of the call is over. When it cannot be done now, it says so and does not wait.
+    #[inline(always)]
+    pub fn is_late(self) -> bool {
+        self.0 & step::LATE != 0
+    }
+    /// It takes a signal for a handler.
+    #[inline(always)]
+    pub fn handles(self) -> bool {
+        self.0 & step::HANDLES != 0
+    }
+    /// What it reads stays there for the next call.
+    #[inline(always)]
+    pub fn is_peek(self) -> bool {
+        self.0 & step::PEEK != 0
+    }
+    /// It waits until it has everything, also when it has moved some already.
+    #[inline(always)]
+    pub fn wants_all(self) -> bool {
+        self.0 & step::ALL != 0
+    }
+    /// The caller copies a long read by itself, see `pipes::show`.
+    #[inline(always)]
+    pub fn is_in_place(self) -> bool {
+        self.0 & step::IN_PLACE != 0
     }
     /// Its bytes have to go out together.
     #[inline(always)]
@@ -28,44 +61,96 @@ impl Step {
     }
 }
 
-/// What `fd` stands for, or for a later step of a call what it stood for at the first.
+/// What `fd` stands for, or for a call that goes on what it stood for when that began. A handler that ran meanwhile has let go of
+/// the file, and then the descriptor counts again.
 ///
-/// A handler may make this call while an earlier one of the thread waits. The file of that one is still kept if the other threads
-/// have ended since its first step. The first step of several must not go on in it, so this answers `NotHere` to it, and the
-/// bridge lets go of the file. It is for every kind of file, because the later steps look at what is kept before they know the
-/// kind.
+/// A call that begins has none yet. Each lets go of its file before it comes back, also when a handler jumps out of it, and a
+/// program whose call broke down in any other way ends.
 #[inline(always)]
 pub fn opened(me: Caller, fd: i32, step: Step) -> Result<FileId, Refusal> {
-    let kept = me.thread.uses().get();
-    if step.is_first_of_several() && kept.is_some() {
-        return Err(Refusal::NotHere);
-    }
-    kept.filter(|_| step.is_later())
-        .or_else(|| me.descriptor(fd).map(Descriptor::file))
+    let kept = if step.goes_on() {
+        me.thread.uses().get()
+    } else {
+        None
+    };
+    kept.or_else(|| me.descriptor(fd).map(Descriptor::file))
         .ok_or(Refusal::NotHere)
 }
-/// The first step of several keeps the file, if there is anybody who could close it. `opened` has looked that none is kept yet.
+/// A step that may not be the last keeps the file.
 #[inline(always)]
 pub fn keep(locked: Locked, me: Caller, file: FileId, step: Step) {
-    if step.is_first_of_several() && me.has_threads() {
-        locked.set(me.thread.uses(), Some(file));
-        locked.add(file.row().refs(), 1);
+    if step.has_more() {
+        hold(locked, me, file);
+    }
+}
+/// The thread keeps the open file of its call until `let_go`, if there is anybody who could close it.
+#[inline(always)]
+pub fn hold(locked: Locked, me: Caller, file: FileId) {
+    if me.has_threads() && me.thread.uses().is(None) {
+        locked.set_hot(me.thread.uses(), Some(file));
+        locked.add_hot(file.row().refs(), 1);
     }
 }
 
-/// The call is over. `NOT_HERE` when nobody else has the file any more and its end is for TypeScript.
+/// A call with paths has found that it has to wait for the disk, and has changed nothing yet. The thread keeps the
+/// directories where its two paths start, or the one, from now until `let_go`: it finds them at `start::KEPT` and
+/// `start::KEPT_TOO` when it is made again. Meanwhile another thread may go to another directory, or put another file at a
+/// descriptor. Without other threads it keeps no more than it does already. The answer is 0 when that is nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn keep_starts(caller: u32, from: i32, to: i32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    if !me.has_threads() {
+        // The other thread may have ended since this one began to wait, and may have gone elsewhere before.
+        let has_kept = !(me.thread.uses().is(None) && me.thread.uses_too().is(None));
+        return Ok::<_, Refusal>(has_kept).into();
+    }
+    lock::with(&mut outside, me.worker, |locked| {
+        for (word, start) in [(me.thread.uses(), from), (me.thread.uses_too(), to)] {
+            // The numbers below that are no program's.
+            let file = me.directory(start).filter(|_| start >= AT_CWD);
+            if let Some(file) = file.filter(|_| word.is(None)) {
+                locked.set(word, Some(file));
+                locked.add_hot(file.row().refs(), 1);
+            }
+        }
+        Ok::<_, Refusal>(true)
+    })
+    .into()
+}
+/// An `open` has something to keep for the rest of its call. Steps look for that in the first place, so what the call has kept there
+/// until now goes to the second.
+#[inline(always)]
+pub fn make_way(locked: Locked, me: Caller) {
+    if let Some(start) = me.thread.uses().get() {
+        locked.set(me.thread.uses(), None);
+        locked.set(me.thread.uses_too(), Some(start));
+    }
+}
+
+/// The call is over, or a handler runs in the middle of it. It keeps up to two files. `NOT_HERE` when nobody else has one of them any
+/// more and its end is for TypeScript.
 #[unsafe(no_mangle)]
 pub extern "C" fn let_go(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
-    let Some(kept) = me.thread.uses().get() else {
+    let kept = [me.thread.uses(), me.thread.uses_too()];
+    let is_used = kept.iter().any(|word| !word.is(None));
+    let has_note = !me.slot.lock_wait().waiter().is(None);
+    if !is_used && !has_note && me.thread.at_terminal().is(AtTerminal::Nothing) {
         return Answer::DONE;
-    };
-    lock::with(&mut outside, me.worker, |locked| {
-        if !can_drop(locked.quiet(), Some(kept)) {
+    }
+    lock::with_hot(&mut outside, me.worker, |locked| {
+        terminals::end_call(locked, me.slot);
+        if has_note {
+            locks::stop_waiting(locked, me.slot);
+        }
+        // This stays, whoever has to do the rest.
+        locked.savepoint();
+        if !kept.iter().all(|word| can_drop(locked.quiet(), word.get())) {
             return Err(Refusal::NotHere);
         }
-        locked.set(me.thread.uses(), None);
-        drop_file(locked, kept);
+        for word in kept {
+            drop_use(locked, me.thread, word);
+        }
         Ok(())
     })
     .into()

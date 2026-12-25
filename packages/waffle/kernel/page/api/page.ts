@@ -1,6 +1,6 @@
 /** What the groups of calls share: the parts of a runtime once it has started, and what it was asked for. */
 import type { RuntimeOptions } from "../../../runtime.ts"
-import type { FileWatches, Kernel } from "../../core.ts"
+import type { FileWatches, Kernel, PageCore } from "../../core.ts"
 import type { SystemImage } from "../../late/system-image.ts"
 import type { CountedMemory } from "../counted-memory.ts"
 import type { MakeWorker } from "../first-workers.ts"
@@ -23,10 +23,22 @@ import type { Use } from "./use.ts"
 export interface Machine {
   readonly kernel: Kernel
   readonly files: PageFiles
+  /** The page's calls in Rust. Nothing in a system whose core is in TypeScript. */
+  readonly core?: PageCore | undefined
   readonly image: SystemImage
   readonly watches: () => FileWatches | undefined
-  /** Puts the contents into a file that waits for them. 0, also when it had them already, or -errno. */
-  readonly bring: (ino: number, source: Int32Array, signal: AbortSignal) => Promise<number>
+  /**
+   * Puts the contents into a file that waits for them: `bytes`, or what the page finds. 0, also when it had them already, or
+   * -errno.
+   */
+  readonly bring: (
+    ino: number,
+    source: Int32Array,
+    signal: AbortSignal,
+    given?: { readonly bytes: Uint8Array },
+  ) => Promise<number>
+  /** Compiles the program at `path` before anybody starts it. Never rejects. */
+  readonly compileAhead: (path: string) => Promise<void>
   /** Says where the files of copies are that the build has made for this program. Workers know it by the number. */
   readonly placeCopies: (program: number, addresses: readonly string[]) => void
   /** Why a program can't run here, or not with these addresses. It is here because only a page that runs programs loads the code for that. */
@@ -39,6 +51,8 @@ export interface Machine {
 }
 /** What a start is told about the life that begins with it. */
 export interface Life extends Stages {
+  /** Its disk Worker has the lock `lifeLock(name)`. No other runtime has this name. */
+  readonly name: string
   readonly plan: LifePlan
   readonly ownership: Ownership
   readonly memory: CountedMemory
@@ -65,6 +79,8 @@ export interface Started extends Machine {
   readonly notices: Notices
   /** Not before somebody watches a file: from then on, each change costs a little. */
   readonly openWatches: () => PageWatches
+  /** Settled when whoever watches files has heard of all that has happened to them before this call. */
+  readonly tellWatchers: () => Promise<void>
 }
 export interface Page {
   readonly options: RuntimeOptions

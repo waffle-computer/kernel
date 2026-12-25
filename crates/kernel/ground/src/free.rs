@@ -1,15 +1,22 @@
 //! Free rows. Nobody looks at what is in one, but for the word that says that it is free. So whoever takes one writes down only
 //! that word: an undo makes the row free again, and what was filled in doesn't matter then.
-use crate::abi::layout::{FileKind, ProcessState};
+use crate::abi::layout::{FileKind, MemoryState, ProcessState, SocketState};
 use crate::abi::stored::Stored;
 use crate::at;
-use crate::change::Change;
-use crate::ids::{EntryId, FileId, HandleId, InodeId, PipeId, Slot};
-use crate::lock::Quiet;
+use crate::ids::{
+    EntryId, EpollId, EventId, FifoId, FileId, GroupRowId, HandleId, InodeId, MemoryId, PageId,
+    PipeId, SignalFileId, Slot, SocketId, TerminalId, TimerId, WatchId,
+};
+use crate::lock::{Locked, Quiet};
+use crate::tables::events::{Epoll, Event, SignalFile, Timer};
+use crate::tables::fifos::Fifo;
 use crate::tables::files::{File, Pipe};
-use crate::tables::processes::Process;
-use crate::tables::store::{Entry, Handle, Inode, head};
-use crate::undo::{Marked, Noted};
+use crate::tables::memory_groups::{GroupRow, UsedFor};
+use crate::tables::processes::{Memory, Process};
+use crate::tables::sockets::Socket;
+use crate::tables::store::{Entry, Handle, Inode, PageRow, head};
+use crate::tables::terminals::Terminal;
+use crate::undo::{Marked, Noted, Notes};
 use crate::word::{Named, OrZero, Unnoted, Word, sealed};
 
 /// Ids that lead to a row of this type.
@@ -36,15 +43,27 @@ tables! {
     Slot: Process;
     FileId: File;
     PipeId: Pipe;
+    TerminalId: Terminal;
+    FifoId: Fifo;
+    SocketId: Socket;
+    MemoryId: Memory;
     InodeId: Inode;
     EntryId: Entry;
     HandleId: Handle;
+    EventId: Event;
+    TimerId: Timer;
+    SignalFileId: SignalFile;
+    EpollId: Epoll;
+    PageId: PageRow;
+    GroupRowId: GroupRow;
 }
 impl HasState for Slot {
-    /// A Worker that was told to stop may still write where its last process was.
+    /// A Worker that was told to stop may still write where its last process was. And somebody still has to say that the runner of
+    /// its last program is gone, which has its number here.
     #[inline(always)]
     fn is_free(self) -> bool {
-        self.row().state().is(ProcessState::Free) && self.row().held_by().is(None)
+        let row = self.row();
+        row.state().is(ProcessState::Free) && row.held_by().is(None) && row.runner().is(None)
     }
 }
 impl HasState for FileId {
@@ -53,10 +72,48 @@ impl HasState for FileId {
         self.row().kind().is(FileKind::Free)
     }
 }
-impl HasState for PipeId {
+/// Tables whose rows say with their first word whether they are used.
+macro_rules! used {
+    ($($Id:ident)+) => {$(
+        impl HasState for $Id {
+            #[inline(always)]
+            fn is_free(self) -> bool {
+                !self.row().is_used().get()
+            }
+        }
+        impl Fresh<$Id> {
+            /// Makes everything zero but what says that it is free.
+            #[inline(always)]
+            pub fn clear(self, _: Quiet) {
+                self.0.row().all_but_used().clear();
+            }
+        }
+    )+};
+}
+used! { PipeId TerminalId EventId TimerId SignalFileId EpollId }
+impl HasState for SocketId {
     #[inline(always)]
     fn is_free(self) -> bool {
-        !self.row().is_used().get()
+        self.row().state().is(SocketState::Free)
+    }
+}
+impl HasState for FifoId {
+    #[inline(always)]
+    fn is_free(self) -> bool {
+        self.row().inode().is(None)
+    }
+}
+impl HasState for MemoryId {
+    /// Nobody has made a memory with this number yet.
+    #[inline(always)]
+    fn is_free(self) -> bool {
+        self.row().state().is(MemoryState::None)
+    }
+}
+impl HasState for GroupRowId {
+    #[inline(always)]
+    fn is_free(self) -> bool {
+        self.row().used_for().is(UsedFor::NOTHING)
     }
 }
 
@@ -84,11 +141,18 @@ impl<Id: Table> Fresh<Id> {
         Unread(of(self.0.row()))
     }
 }
-impl Fresh<PipeId> {
+impl Fresh<SocketId> {
     /// Makes everything zero but what says that it is free.
     #[inline(always)]
     pub fn clear(self, _: Quiet) {
-        self.0.row().all_but_used().clear();
+        self.0.row().all_but_state().clear();
+    }
+}
+impl Fresh<MemoryId> {
+    /// Makes everything zero but what says that it is free.
+    #[inline(always)]
+    pub fn clear(self, _: Quiet) {
+        self.0.row().all_but_state().clear();
     }
 }
 impl Fresh<Slot> {
@@ -100,7 +164,27 @@ impl Fresh<Slot> {
         row.after_wake(row.fd_high().get()).clear();
     }
 }
-/// A field of a row that is free.
+impl WatchId {
+    /// The places of the watches after and before it on the list of those that have something to tell. Nobody looks at them while
+    /// it isn't on that list. Nothing when it is.
+    #[inline(always)]
+    pub fn neighbours(self, _: Quiet) -> Option<Neighbours> {
+        let row = self.row();
+        if row.is_ready().get() {
+            return None;
+        }
+        Some(Neighbours {
+            after: Unread(row.ready_after()),
+            before: Unread(row.ready_before()),
+        })
+    }
+}
+#[derive(Clone, Copy)]
+pub struct Neighbours {
+    pub after: Unread<OrZero<WatchId>>,
+    pub before: Unread<OrZero<WatchId>>,
+}
+/// A field of a row that is free, or one that nobody looks at for another reason.
 pub struct Unread<T: Stored>(&'static Word<T>);
 impl<T: Stored> Clone for Unread<T> {
     #[inline(always)]
@@ -156,6 +240,7 @@ listed! {
     InodeId: inode_free inode_high inode_count next_free;
     EntryId: entry_free entry_high dentry_count next;
     HandleId: handle_free handle_high handle_count next;
+    PageId: page_free page_high page_count next;
 }
 
 /// The first free row of such a table, and what taking it changes.
@@ -192,11 +277,17 @@ impl<Id: Listed> Free<Id> {
     }
     /// Writes down that it is free.
     #[inline(always)]
-    pub fn note(self, change: &mut Change) -> Taking {
+    pub fn note(self, notes: &mut Notes) -> Taking {
         Taking {
-            from: change.note(self.from),
+            from: notes.note(self.from),
             next: self.next,
         }
+    }
+    /// Takes it now.
+    #[inline(always)]
+    pub fn take(self, locked: Locked) -> Fresh<Id> {
+        locked.set(self.from, self.next);
+        Fresh(self.id)
     }
 }
 /// A free row that can be taken now.

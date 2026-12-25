@@ -1,11 +1,12 @@
 /** What the tests of installed programs share: a runtime with nothing in it, and packages whose loads they can count and hold. */
-import { FileType, newStat, ROOT_INO, type Files } from "../../../core.ts"
+import { FileType, newStat, ROOT_INO } from "../../../core.ts"
 import { InterruptProfile } from "../../../../../core/interrupt-profile.ts"
 import {
   type PreparedReceipt,
   WAFFLIFY_REVISION,
 } from "../../../../../core/wasi/prepared-receipt.ts"
 import type { SystemImage } from "../../../../../kernel/late/system-image.ts"
+import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { type Behaviour, makeRuntime } from "../fake-worker.ts"
@@ -34,17 +35,24 @@ export async function receiptFor(bytes: Uint8Array): Promise<PreparedReceipt> {
 
 export class World {
   readonly runtime: Runtime
-  readonly files: Files
+  readonly files: PageFiles
   readonly image: SystemImage
   readonly placed: readonly (readonly [number, readonly string[]])[]
   readonly started: readonly string[]
+  readonly compiled: readonly string[]
+  readonly sent: readonly number[]
+  readonly loseWorkspace: () => void
   constructor(later: Readonly<Record<string, Behaviour>> = {}, options: RuntimeOptions = {}) {
-    const { runtime, files, image, placed, started } = makeRuntime({}, options, undefined, later)
+    const made = makeRuntime({}, options, undefined, later)
+    const { runtime, files, image, placed, started, compiled, sent } = made
     this.runtime = runtime
     this.files = files
     this.image = image
     this.placed = placed
     this.started = started
+    this.compiled = compiled
+    this.sent = sent
+    this.loseWorkspace = made.loseWorkspace
     worlds.push(this)
   }
   exit = async (path: string, args: readonly string[] = []) =>
@@ -93,13 +101,14 @@ interface Behaving {
   readonly failures?: number
   readonly gate?: Promise<unknown>
   readonly bytes?: Uint8Array
+  readonly prepared?: PreparedReceipt
 }
 /** A package with one program, `tool`, that has two paths. */
 export class Tool {
   loads = 0
   disposals = 0
   readonly pkg: ProgramPackage
-  constructor({ failures = 0, gate, bytes = WASM }: Behaving = {}) {
+  constructor({ failures = 0, gate, bytes = WASM, prepared }: Behaving = {}) {
     const source = async (): Promise<Uint8Array> => {
       this.loads++
       if (this.loads <= failures) throw new Error("the source is not available")
@@ -107,7 +116,7 @@ export class Tool {
       return bytes
     }
     const dispose = async (): Promise<void> => void this.disposals++
-    const program = { path: "/usr/bin/tool", aliases: ["/bin/tool"], source }
+    const program = { path: "/usr/bin/tool", aliases: ["/bin/tool"], source, prepared }
     this.pkg = { name: "tool", programs: [program], dispose }
   }
 }

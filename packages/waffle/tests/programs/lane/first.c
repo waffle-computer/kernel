@@ -45,18 +45,19 @@ static int read_end(const char *path) {
 /* Enough that at least one of them comes during a wait, and not between two. */
 #define SIGNALS 10
 /* The page is asked for this name each time, and doesn't have it. */
-static void with_signals(const char *what, const char *path, int flags) {
+static void with_signals(const char *what, const char *path, int signal, int flags) {
   handled = 0;
-  handle(SIGUSR1, count, flags);
-  pid_t sender = keep_signalling(SIGUSR1);
+  handle(signal, count, flags);
+  pid_t sender = keep_signalling(signal);
   int error = ENOENT;
   while (error == ENOENT && handled < SIGNALS) error = open(path, O_RDONLY) < 0 ? errno : 0;
   quiet(sender);
   printf("%s: %s\n", what, name_of(error));
 }
 static int interrupted(const char *path) {
-  with_signals("without SA_RESTART", path, 0);
-  with_signals("with SA_RESTART", path, SA_RESTART);
+  with_signals("SIGINT without SA_RESTART", path, SIGINT, 0);
+  with_signals("SIGINT with SA_RESTART", path, SIGINT, SA_RESTART);
+  with_signals("SIGUSR1 without SA_RESTART", path, SIGUSR1, 0);
   return 0;
 }
 int main(int count, char **arguments) {

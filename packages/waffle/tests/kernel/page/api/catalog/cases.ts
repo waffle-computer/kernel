@@ -1,6 +1,7 @@
 /** Installed programs in a real browser: real Workers fetch, prepare and start them. */
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import type {
+  PackageProgram,
   ProgramInstallation,
   ProgramPackage,
 } from "../../../../../kernel/page/types/programs.ts"
@@ -8,8 +9,10 @@ import {
   type PreparedReceipt,
   WAFFLIFY_REVISION,
 } from "../../../../../core/wasi/prepared-receipt.ts"
+import type { FromWorker } from "../../../../../kernel/worker/messages.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
+import { openBeside } from "../life/in-page.ts"
 import { fails, ioError, isCutOff, isRight, startTwice } from "./first-load.ts"
 
 const TOOL_URL = "/tool.wasm"
@@ -23,8 +26,12 @@ const MANY = 12
 const LARGE_BYTES = 100 * 1024 * 1024
 const encoder = new TextEncoder()
 
+const TOOL_PATHS: Pick<PackageProgram, "path" | "aliases"> = {
+  path: "/usr/bin/tool",
+  aliases: ["/opt/tools/other"],
+}
 /** A package whose program the page loads, and how often it did. */
-function toolPackage(first = isRight) {
+function toolPackage(first = isRight, paths = TOOL_PATHS) {
   const seen = { loads: 0, releases: 0 }
   const source = async (): Promise<Uint8Array> => {
     const isFirst = seen.loads++ === 0
@@ -33,7 +40,7 @@ function toolPackage(first = isRight) {
   }
   const pkg: ProgramPackage = {
     name: "tool",
-    programs: [{ path: "/usr/bin/tool", aliases: ["/opt/tools/other"], source }],
+    programs: [{ ...paths, source }],
     dispose: async () => void seen.releases++,
   }
   return { pkg, seen }
@@ -52,6 +59,11 @@ async function largeTool(): Promise<Uint8Array> {
   )
   large.set(header, program.length)
   return large
+}
+/** Not every browser can go through a stream with `for await`. */
+async function* piecesOf(body: ReadableStream<Uint8Array>): AsyncGenerator<Uint8Array> {
+  const reader = body.getReader()
+  for (let next = await reader.read(); !next.done; next = await reader.read()) yield next.value
 }
 export const saved = (name: string): RuntimeOptions => ({ filesystem: { storage: "opfs", name } })
 /** It comes from its URL. */
@@ -86,6 +98,12 @@ export async function withOptions<T>(
 const RECEIPTS_URL = "/programs/receipts.json"
 export const digestOf = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> =>
   new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)).toHex()
+
+/** Says of bytes whether they are those of the tool. */
+async function compareTool(): Promise<(bytes: Uint8Array | undefined) => Promise<boolean>> {
+  const right = await digestOf(new Uint8Array(await (await fetch(TOOL_URL)).arrayBuffer()))
+  return async (bytes) => bytes !== undefined && (await digestOf(bytes.slice())) === right
+}
 
 interface Built {
   readonly url: URL
@@ -161,6 +179,25 @@ class Watch {
   }
 }
 
+/** What the page's Workers tell it of programs in files that they have compiled: the keys of those files, and `first` for the first one. */
+function compiledFiles() {
+  const { promise: first, resolve } = Promise.withResolvers<void>()
+  const files: string[] = []
+  const { Worker } = globalThis
+  class Heard extends Worker {
+    constructor(...given: ConstructorParameters<typeof Worker>) {
+      super(...given)
+      this.addEventListener("message", ({ data }: MessageEvent<FromWorker>) => {
+        if (!("compiledFile" in data)) return
+        files.push(data.compiledFile.key)
+        resolve()
+      })
+    }
+  }
+  globalThis.Worker = Heard
+  return { first, files, stop: () => void (globalThis.Worker = Worker) }
+}
+
 /** With the number of `ENOEXEC`. The bytes are in the file, and the Worker that should run them refuses them. */
 export const REFUSED = "start-failed 8"
 /** With the number of `EIO`. The page refuses the bytes, so no program ever sees them. */
@@ -184,6 +221,30 @@ const preparedCases: readonly PageCase[] = [
     },
   },
   {
+    name: "a registered program that is loaded ahead runs, also in several Workers at once, with a receipt or without",
+    right: [1, "/opt/early a\n", " 8 /opt/early b\n", 1, "/opt/plain a\n", " 8 /opt/plain b\n"],
+    async got(place) {
+      const { bytes, receipt } = await builtProgram("prepared")
+      const plain = new Uint8Array(await (await fetch(TOOL_URL)).arrayBuffer())
+      const loadAhead = async (path: string, given: Uint8Array, prepared?: PreparedReceipt) => {
+        const ahead = compiledFiles()
+        let loads = 0
+        const source = async (): Promise<Uint8Array> => (loads++, given)
+        try {
+          return await withOptions(place, {}, async (own) => {
+            own.runtime.registerProgram(path, { source, prepared, preload: true })
+            await ahead.first
+            return [loads, await runIn(own, path), (await own.sh(inMany(`${path} b`))).out]
+          })
+        } finally {
+          ahead.stop()
+        }
+      }
+      const vouched = await loadAhead("/opt/early", bytes, receipt)
+      return vouched.concat(await loadAhead("/opt/plain", plain))
+    },
+  },
+  {
     name: "a prepared program forks, also in several Workers at once",
     right: ["ab 3\n", " 8 ab 3\n"],
     async got(place) {
@@ -197,6 +258,31 @@ const preparedCases: readonly PageCase[] = [
     async got(place) {
       await installPrograms(place.runtime, [await prepared("counting-threads")])
       return [await runIn(place, "/usr/bin/counting-threads")]
+    },
+  },
+  {
+    name: "each of two programs that the page doesn't know is compiled once, although their threads run in several Workers",
+    right: ["4000\n", "4000\n", 2, 2],
+    async got(place) {
+      const bytes = new Uint8Array(await (await fetch("/strange-threads.wasm")).arrayBuffer())
+      const { files, stop } = compiledFiles()
+      try {
+        return await withOptions(place, {}, async (own) => {
+          const { filesystem } = own.runtime
+          const said: string[] = []
+          for (const [before, name] of ["/tmp/one", "/tmp/other"].entries()) {
+            await filesystem.writeFile(name, bytes, PROGRAM)
+            const running = own.sh(`until [ -e ${name}.go ]; do sleep 0.01; done | ${name} waits`)
+            // The other Workers have heard of it by the time that it has threads.
+            await until(() => files.length > before)
+            await filesystem.writeFile(`${name}.go`, "")
+            said.push((await running).out)
+          }
+          return [...said, files.length, new Set(files).size]
+        })
+      } finally {
+        stop()
+      }
     },
   },
   {
@@ -341,6 +427,27 @@ const loadedCases: readonly PageCase[] = [
     },
   },
   {
+    name: "a program runs that its package brings in a buffer that can grow",
+    right: "/usr/bin/tool a\n",
+    async got({ runtime }) {
+      const source = async (): Promise<Uint8Array> => {
+        const { body } = await fetch(TOOL_URL)
+        const buffer = new ArrayBuffer(0, { maxByteLength: LARGE_BYTES })
+        const bytes = new Uint8Array(buffer)
+        for await (const piece of piecesOf(body!)) {
+          const at = bytes.length
+          buffer.resize(at + piece.length)
+          bytes.set(piece, at)
+        }
+        return bytes
+      }
+      await installPrograms(runtime, [
+        { name: "tool", programs: [{ path: "/usr/bin/tool", source }] },
+      ])
+      return textOf((await runtime.run("/usr/bin/tool", ["a"])).stdout.bytes)
+    },
+  },
+  {
     name: "scripts run by a program of the system, and by one that comes later",
     right: ["dash a\n", "/usr/bin/tool /usr/bin/two b\n", "#!/usr/bin/tool\nnothing\n"],
     async got(place) {
@@ -353,6 +460,70 @@ const loadedCases: readonly PageCase[] = [
       const one = await place.sh("one a")
       const two = await place.sh("two b")
       return [one.out, two.out, await place.runtime.filesystem.readText("/usr/bin/two")]
+    },
+  },
+  {
+    name: "the page reads a program that nobody has run yet, under both of its names and as an open file",
+    right: [true, true, true, 1],
+    async got({ runtime }) {
+      const { pkg, seen } = toolPackage()
+      await runtime.programs.onDemand(pkg)
+      const { filesystem } = runtime
+      const isWhole = await compareTool()
+      const other = await isWhole(await filesystem.readFile("/opt/tools/other"))
+      const own = await isWhole(await filesystem.readFile("/usr/bin/tool"))
+      const reader = await (await filesystem.root("/opt/tools")).openRevision("other")
+      const open = new Uint8Array(Number(reader.size))
+      await reader.read(open, 0n)
+      await reader.close()
+      return [other, own, await isWhole(open), seen.loads]
+    },
+  },
+  {
+    name: "programs copy and count one that nobody has run yet, also under its second name",
+    right: [true, true, true, 1],
+    async got(place) {
+      const { pkg, seen } = toolPackage()
+      await place.runtime.programs.onDemand(pkg)
+      const { filesystem } = place.runtime
+      const isWhole = await compareTool()
+      const { out } = await place.sh(
+        "cp /opt/tools/other /work/one; wc -c </usr/bin/tool; cat /usr/bin/tool >/work/two",
+      )
+      const [one, two] = [
+        await filesystem.readFile("/work/one"),
+        await filesystem.readFile("/work/two"),
+      ]
+      return [await isWhole(one), await isWhole(two), Number(out) === one!.length, seen.loads]
+    },
+  },
+  {
+    name: "a page is closed that has not run a program: the next one reads it, or hears without its package that the bytes are missing",
+    right: [
+      [undefined, "/opt/tools/tool\n"],
+      ["CONTENT_PENDING", true],
+      [true, 1],
+    ],
+    async got(place) {
+      // Beside the system's own programs a start removes those that it doesn't know.
+      const { pkg, seen } = toolPackage(isRight, { path: "/opt/tools/tool" })
+      const options = saved("catalog-unread")
+      const isWhole = await compareTool()
+      // The end of a runtime would take the program away.
+      const other = await openBeside()
+      const begun = await other.life.begin({ ...options, programs: { onDemand: [pkg] } })
+      const found = await other.life.sh("ls /opt/tools/tool && sync")
+      other.close()
+      const without = await withOptions(place, options, async ({ runtime: { filesystem } }) => {
+        const read = filesystem.readFile("/opt/tools/tool")
+        const code = await read.then(String, (error: { readonly code?: unknown }) => error.code)
+        return [code, (await filesystem.stat("/opt/tools/tool"))?.pending]
+      })
+      const next = await withOptions(place, options, async ({ runtime }) => {
+        await runtime.programs.onDemand(pkg)
+        return [await isWhole(await runtime.filesystem.readFile("/opt/tools/tool")), seen.loads]
+      })
+      return [[begun, found], without, next]
     },
   },
   {

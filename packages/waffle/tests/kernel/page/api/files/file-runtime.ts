@@ -1,7 +1,9 @@
 /** A runtime with the directories, devices and mounts of a real one, and no Worker: nothing but its files. */
-import { addedTo } from "../../../../../kernel/core-install.ts"
-import { installImage, loadImage, SystemImage } from "../../../../../kernel/late/system-image.ts"
+import { watchesFor } from "../../../../../kernel/core-install.ts"
+import type { FileWatches } from "../../../../../kernel/core.ts"
+import { Pending } from "../../../../../kernel/late/pending.ts"
 import type { ProgramRow } from "../../../../../kernel/late/start-names.ts"
+import { installImage, loadImage, SystemImage } from "../../../../../kernel/late/system-image.ts"
 import { formatInMemory } from "../../../../../kernel/page/memory-files.ts"
 import { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import { FileInMemory } from "../../../../../store/disk/memory-file.ts"
@@ -10,17 +12,18 @@ import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import {
   DISK_OWNER,
   Files,
+  FilesInRust,
   Head,
   isDirty,
   Kernel,
   type KernelLayout,
   kernelLayout,
-  newMemory,
   PAGE_OWNER,
-  StoreErrno,
+  type PageCore,
 } from "../../../core.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
+import { memoryFor, pageCore } from "../memory.ts"
 import { startLater } from "../start-later.ts"
 
 const SIZES = { pages: 1024, processes: 32 }
@@ -51,6 +54,10 @@ export interface FileRuntime {
   readonly files: PageFiles
   /** As a program has them. */
   readonly others: Files
+  /** What the page asks for changes. */
+  readonly watches: FileWatches
+  /** Nothing when all of it is in TypeScript. */
+  readonly core: PageCore | undefined
   readonly image: SystemImage
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
@@ -63,15 +70,17 @@ async function toolImage(tool: Uint8Array<ArrayBuffer> | undefined): Promise<Sys
   const row: ProgramRow = { id: "tool", path: "/bin/tool", aliases: [] }
   return new SystemImage(await loadImage([row], () => Promise.resolve(tool)))
 }
-/** What a page without a volume has: its files may take `pages`, and a Worker, played here, keeps what has no room. */
-function keepInMemory(memory: SharedArrayBuffer, at: KernelLayout, pages: number): void {
+/** What a page without a volume has: its files may take `pages`, and a Worker, played here, keeps what has no room. Answers how to end it. */
+function keepInMemory(memory: SharedArrayBuffer, at: KernelLayout, pages: number): () => void {
   formatInMemory(memory, at, pages)
   const disk = openInMemory(memory, at, DISK_OWNER + 1, new FileInMemory(), pages)
   const kernel = new Kernel(memory, at, DISK_OWNER)
   disk.onAnswered = () => kernel.wakeDiskWaiters()
   disk.lock.onDropped = kernel.mutex.onDropped
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+  let hasEnded = false
   const turn = (): void => {
+    if (hasEnded) return
     disk.serveLoads()
     const isAsked = Atomics.load(w, Head.SYNC_WANT) !== Atomics.load(w, Head.SYNC_DONE)
     if (isAsked || w[Head.DIRTY_PAGE_COUNT]! > pages >> 2) disk.commit()
@@ -79,6 +88,16 @@ function keepInMemory(memory: SharedArrayBuffer, at: KernelLayout, pages: number
     setTimeout(turn, 1).unref()
   }
   turn()
+  return () => void (hasEnded = true)
+}
+/** Begins the disk that a test wants, and answers how to end it. */
+function startDisk(
+  { memory, at }: Pick<FileRuntime, "memory" | "at">,
+  { disk, file, pages }: Pick<Wanted, "file"> & Required<Pick<Wanted, "disk" | "pages">>,
+): () => void {
+  if (disk === Disk.NONE) return keepInMemory(memory, at, pages)
+  const near = new NearDisk(memory, at, disk === Disk.FORGETFUL, file)
+  return () => near.end()
 }
 export async function fileRuntime({
   disk = Disk.NONE,
@@ -88,32 +107,45 @@ export async function fileRuntime({
   tool,
 }: Wanted = {}): Promise<FileRuntime> {
   const at = kernelLayout({ ...SIZES, pages })
-  const memory = newMemory(at)
-  if (disk === Disk.NONE) keepInMemory(memory, at, pages)
-  else new NearDisk(memory, at, disk === Disk.FORGETFUL, file)
+  const { memory, core: modules } = memoryFor(at)
+  const endDisk = startDisk({ memory, at }, { disk, file, pages })
   const kernel = new Kernel(memory, at, PAGE_OWNER)
-  const { runtime, lastCalls, resolve } = startLater(options)
-  const files = new PageFiles(memory, at, lastCalls)
+  const { runtime, lastCalls, supplies, resolve } = startLater(options)
+  const core = pageCore(kernel, modules)
+  const files = new PageFiles(memory, at, lastCalls, core && new FilesInRust(core))
+  const watches = watchesFor(kernel, files)
   kernel.mutex.mayPark = false
   const image = await toolImage(tool)
   await installImage(files, image)
   const others = new Files(memory, at, PAGE_OWNER + 2)
   others.lock.mayPark = false
+  const pending = new Pending(kernel, files, supplies, (ino, source, bytes) =>
+    files.patient(() => files.fillContents(ino, source, bytes)),
+  )
   resolve({
     kernel,
     files,
+    core,
     image,
-    watches: () => addedTo(kernel).watches,
-    bring: () => Promise.resolve(-StoreErrno.IO),
+    watches: () => watches,
+    bring: (...file) => pending.bringContents(...file),
+    compileAhead: () => Promise.resolve(),
     placeCopies: () => {},
     packedProblem: () => undefined,
-    stop: () => (disk === Disk.NONE ? Promise.resolve(true) : saved(files)),
+    // As the disk's Worker, it goes on until everything is saved.
+    stop: async () => {
+      const isSaved = disk === Disk.NONE || (await saved(files))
+      endDisk()
+      return isSaved
+    },
   })
   return {
     runtime,
     filesystem: runtime.filesystem,
     files,
     others,
+    core,
+    watches,
     image,
     memory,
     at,

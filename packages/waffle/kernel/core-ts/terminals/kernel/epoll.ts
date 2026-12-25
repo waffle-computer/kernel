@@ -82,6 +82,7 @@ export class Epolls implements FileType {
   control(slot: number, epollFd: number, op: number, fd: number, events: number, dataLow: number, dataHigh: number): number {
     const { kernel } = this
     return kernel.update(() => {
+      kernel.beginAsking()
       const own = kernel.file(slot, epollFd)
       const file = kernel.file(slot, fd)
       if (own < 0 || file < 0) return -Errno.BADF
@@ -274,7 +275,7 @@ export class Epolls implements FileType {
       if (file < 0) return -Errno.BADF
       if (kernel.fileWord(file, F.Kind) !== (Kind.EPOLL as number)) return -Errno.INVAL
       const epoll = kernel.fileWord(file, F.Target)
-      kernel.soonest = Infinity
+      kernel.beginAsking()
       this.lookAtQuiet(epoll, slot)
       const count = this.collect(epoll, slot, most, emit)
       if (now || (count > 0 && !isLasting)) return count
@@ -310,9 +311,28 @@ export class Epolls implements FileType {
     const { words } = this.kernel
     const epoll = this.kernel.fileWord(file, F.Target)
     this.lookAtQuiet(epoll, slot)
-    for (let watch = words[rowOf(epoll) + E.FirstReady]!; watch; watch = words[watchAt(watch) + W.NextReady]!)
-      if (this.newsOf(watchAt(watch), slot) !== 0) return Ready.In
-    return 0
+    let watch = words[rowOf(epoll) + E.FirstReady]!
+    while (watch && this.newsOf(watchAt(watch), slot) === 0) watch = words[watchAt(watch) + W.NextReady]!
+    this.unreadyBefore(epoll, watch)
+    return watch ? Ready.In : 0
+  }
+  /**
+   * Takes those before `first` from the list of an epoll, or all for 0, because they have nothing to tell any more. On the list they
+   * would keep their next news from waking anybody. They go together: that notes one word for each, and there may be `MAX_WATCHES`.
+   */
+  private unreadyBefore(epoll: number, first: number): void {
+    const { kernel } = this
+    const { words } = kernel
+    const head = rowOf(epoll) + E.FirstReady
+    if (words[head] === first) return
+    for (let watch = words[head]!; watch !== first; watch = words[watchAt(watch) + W.NextReady]!) {
+      const row = watchAt(watch)
+      kernel.set(row + W.IsReady, 0)
+      // A pipe has to hear again that somebody wants room in it.
+      kernel.watch(words[row + W.File]!, wantOf(words[row + W.Events]!), nothing)
+    }
+    kernel.set(head, first)
+    kernel.set(first ? watchAt(first) + W.PreviousReady : rowOf(epoll) + E.LastReady, 0)
   }
   watch(file: number, _want: number, on: (list: number) => void): void {
     on(rowOf(this.kernel.fileWord(file, F.Target)) + E.Wait)

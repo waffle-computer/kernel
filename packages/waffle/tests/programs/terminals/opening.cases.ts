@@ -58,7 +58,6 @@ const cases: readonly Case[] = [
       "TIOCGPTPEER O_RDWR: ok, flags as asked 1, write ok",
       "status 0",
     ),
-    fails: { new: "TIOCGPTPEER opens every end to read and to write" },
   },
   {
     name: "a terminal opened to read or to write only",
@@ -68,6 +67,14 @@ const cases: readonly Case[] = [
       "O_WRONLY: read EBADF, write ok",
       "O_APPEND 1, O_NONBLOCK 1, taken away, the copy has them: 0 0",
       "lseek ESPIPE",
+      "status 0",
+    ),
+  },
+  {
+    name: "a terminal can't be opened by its name when its master has gone",
+    script: "opening gone; echo status $?",
+    out: lines(
+      "locked again: open EIO, without its master ENOENT, with nobody at all ENOENT",
       "status 0",
     ),
   },
@@ -91,7 +98,6 @@ const cases: readonly Case[] = [
       "then it is free: 1",
       "status 0",
     ),
-    fails: { new: NAMES },
   },
   {
     name: "many terminals at once",

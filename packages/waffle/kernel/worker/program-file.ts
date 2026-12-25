@@ -1,31 +1,44 @@
 /**
  * The one open file from which a program starts. Its name is followed once. Whatever is asked afterwards is asked of the
- * file that was opened, because by then the name, or a link on the way to it, may lead to another one.
+ * file that was opened, because by then the name, or a link on the way to it, may lead to another one. The same file can be
+ * compiled before anybody starts it.
  */
 import { ENOMEM, ETXTBSY } from "../abi/wire.ts"
 import {
   type Files,
+  FileType,
+  keyOf,
   newStat,
+  OpenFlag,
+  type ProgramFacts,
+  type ProgramFiles,
+  ROOT_INO,
   type Rounds,
   type StoreStat as Stat,
   type Task,
-  Time,
+  type Unfinished,
+  versionOf,
 } from "../core.ts"
 import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
-import { nsAt } from "../../store/time.ts"
-import type { Held, MemoryBudget } from "./memory-budget.ts"
+import type { KnownPrograms } from "./known-programs.ts"
+import type { Held, MemoryBudget } from "./instances/memory-budget.ts"
+import { type CompiledFile, compiledOf, type Program } from "./program.ts"
 
 /** Of a program's file at a time. Its pages have to be in memory together. */
 const READ_BYTES = 1 << 18
 /** No engine compiles a module that is longer: https://webassembly.github.io/spec/js-api/#limits */
 const MOST_BYTES = 1 << 30
 
-/**
- * Which file, and which contents of it. No two have the same, also when the contents were replaced under the same number and
- * with the same date: `cp -p` and `tar` set that, and no program can set when the contents changed.
- */
-export const keyOf = ({ volume, ino, times }: Stat): string =>
-  `${volume}:${ino}:${nsAt(times, Time.CONTENTS)}`
+/** Whether a file that begins so is a program, and no script. */
+export function isWasm(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 8 &&
+    bytes[0] === 0 &&
+    bytes[1] === 0x61 &&
+    bytes[2] === 0x73 &&
+    bytes[3] === 0x6d
+  )
+}
 
 /** The bytes of a program for whoever compiles it. Nobody else has them, and they count until they are given back. */
 export interface Lent extends Held {
@@ -33,13 +46,6 @@ export interface Lent extends Held {
 }
 
 export class ProgramFile {
-  /** Which contents it had when it was opened, or when they came. */
-  readonly key: string
-  /** Its contents are still to come. Until then the page may not know which they are, or how many bytes. */
-  readonly isPending: boolean
-  /** Where the store has it, for as long as it is open. */
-  readonly row: number
-  private readonly size: number
   private bytes = new Uint8Array(0)
   private held: Held | undefined
   /** Of a call that waits for room for them. */
@@ -47,17 +53,33 @@ export class ProgramFile {
   /** So many of them are there. */
   private at = 0
 
-  /** `stat` is what the open file was then. */
+  /** `facts` are what it was when it was opened, or when its contents came. `slot` has it open, and `by` waits for its bytes. */
   constructor(
-    private readonly files: Files,
-    readonly handle: number,
-    stat: Stat,
+    private readonly files: ProgramFiles,
+    private readonly slot: number,
+    private readonly facts: ProgramFacts,
     private readonly budget: MemoryBudget,
-  ) {
-    this.key = keyOf(stat)
-    this.isPending = stat.aux !== 0
-    this.row = stat.row
-    this.size = stat.size
+    private readonly by: Unfinished,
+  ) {}
+  /** Which contents it had then. */
+  get key(): string {
+    return this.facts.key
+  }
+  /** What tells them from others that this file has had. */
+  get version(): bigint {
+    return this.facts.version
+  }
+  /** The key of this file with the contents of another time. */
+  keyAt(version: bigint): string {
+    const { volume, ino } = this.facts
+    return keyOf({ volume, ino, version })
+  }
+  /** Its contents are still to come. Until then the page may not know which they are, or how many bytes. */
+  get isPending(): boolean {
+    return this.facts.source !== undefined
+  }
+  get handle(): number {
+    return this.facts.handle
   }
 
   /**
@@ -68,26 +90,28 @@ export class ProgramFile {
    */
   readAll(waiter: Task): Uint8Array | number {
     if (this.isPending) return -ETXTBSY
-    const bytes = this.read(this.size, waiter)
+    const bytes = this.read(this.facts.size, waiter)
     if (typeof bytes === "number") return bytes
-    const now = newStat()
-    const errno = this.files.fstat(this.handle, now)
-    if (errno < 0) return errno
-    return keyOf(now) === this.key ? bytes : -ETXTBSY
+    const now = this.now()
+    if (typeof now === "number") return now
+    return now.key === this.key ? bytes : -ETXTBSY
   }
   /** The same for the first `length` bytes, or for all when there are fewer, whatever they are by now. */
   read(length: number, waiter: Task): Uint8Array | number {
-    const { files, handle } = this
-    const end = Math.min(length, this.size)
+    const { files, slot, handle, by } = this
+    const end = Math.min(length, this.facts.size)
     const errno = this.makeRoom(waiter, end)
     if (errno !== 0) return errno
     for (let n = 1; n > 0 && this.at < end; this.at += n) {
-      files.waiter = waiter.slot
       const into = this.bytes.subarray(this.at, Math.min(end, this.at + READ_BYTES))
-      n = files.waited(files.readAt(handle, into, this.at))
+      n = files.read(slot, handle, into, this.at, by)
       if (n < 0) return n
     }
     return this.bytes.subarray(0, Math.min(end, this.at))
+  }
+  /** What it is by now. */
+  now(): ProgramFacts | number {
+    return this.files.now(this.slot, this.handle)
   }
   /** 0 when there is room for `length` bytes, `BLOCK` while `waiter` has to wait for that, or why there is none. */
   private makeRoom(waiter: Task, length: number): number {
@@ -123,7 +147,7 @@ export class ProgramFile {
   }
   close(): void {
     this.forget()
-    this.files.close(this.handle)
+    this.files.close(this.slot, this.handle)
   }
 }
 /** `undefined` when the engine has no array that is so long. */
@@ -135,3 +159,91 @@ function roomFor(length: number): Uint8Array<ArrayBuffer> | undefined {
     throw error
   }
 }
+
+// A program that nobody has started yet
+
+/** What a Worker has to compile it. */
+export interface Compiler {
+  readonly files: Files
+  readonly budget: MemoryBudget
+  readonly programs: KnownPrograms
+  /** Begins to compile it. Whoever waits for it and finds that this has failed tries again. */
+  readonly load: (program: Program, lent: Lent) => void
+}
+
+/**
+ * Compiles the program in a file, so that its first start need not wait for that. Answers nothing when there is none, or when it
+ * can't be compiled: whoever starts it tries again, and is told.
+ */
+export async function compileAhead(
+  compiler: Compiler,
+  path: string,
+): Promise<CompiledFile | undefined> {
+  const { files } = compiler
+  const handle = await files.patient(() => {
+    files.actFor(0, 0)
+    return files.open(ROOT_INO, path, OpenFlag.READ, 0)
+  })
+  if (handle < 0) return undefined
+  try {
+    return await compileOpen(compiler, handle)
+  } finally {
+    await files.patient(() => files.close(handle))
+  }
+}
+async function compileOpen(compiler: Compiler, handle: number): Promise<CompiledFile | undefined> {
+  const stat = statOf(compiler.files, handle)
+  // One of the image, or its contents are still to come.
+  if (stat.type !== FileType.FILE || stat.aux !== 0) return undefined
+  const key = keyOfStat(stat)
+  if (isNew(compiler.programs.in(key))) await load(compiler, handle, key, stat.size)
+  const program = compiler.programs.in(key)
+  await worked(program)
+  const { toRun } = program
+  if (!toRun.module) return undefined
+  // The page has already told every Worker of a program with a number, with its bytes. It drops those once all copies are there,
+  // but it would keep the ones from here.
+  return { key, compiled: { ...compiledOf(toRun), source: undefined } }
+}
+/** Begins to compile it, unless it is a script, somebody else has while it was read, or there is no memory for it. */
+async function load(compiler: Compiler, handle: number, key: string, size: number): Promise<void> {
+  const { files, budget } = compiler
+  const held = budget.holdNow(size)
+  if (!held) return
+  const bytes = await readOpen(files, handle, size).catch(() => undefined)
+  const program = compiler.programs.in(key)
+  // When somebody has written to it meanwhile, these may be parts of two programs.
+  if (isNew(program) && bytes && isWasm(bytes) && keyOfStat(statOf(files, handle)) === key)
+    return compiler.load(program, { bytes, back: held.back })
+  held.back()
+}
+/** Undefined when not all of them can be read. */
+async function readOpen(
+  files: Files,
+  handle: number,
+  size: number,
+): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  const bytes = new Uint8Array(size)
+  let at = 0
+  for (let n = 1; n > 0 && at < size; at += Math.max(0, n))
+    n = await files.patient(() => files.readAt(handle, bytes.subarray(at, at + READ_BYTES), at))
+  return at === size ? bytes : undefined
+}
+function statOf(files: Files, handle: number): Stat {
+  const stat = newStat()
+  files.fstat(handle, stat)
+  return stat
+}
+function keyOfStat(stat: Stat): string {
+  const { volume, ino } = stat
+  return keyOf({ volume, ino, version: versionOf(stat) })
+}
+/** Nobody has compiled it, or is about to. */
+const isNew = ({ work, module, failure }: Program): boolean => !work && !module && !failure
+
+/** Resolves when nothing is under way for it any more. */
+export const worked = (program: Program): Promise<void> =>
+  new Promise((resolve) => {
+    const look = (): void => void (program.work ? setTimeout(look, 1) : resolve())
+    look()
+  })

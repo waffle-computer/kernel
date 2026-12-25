@@ -1,6 +1,6 @@
 /** The page's part of the end of a system that has a process number 1, with the answers of `BootOutcome`. */
 import { BootOutcomeKind, PowerAction } from "../../core/control/boot-types.ts"
-import { endEverybody, forceStop, Over, programsLeft, type Kernel, G } from "../core.ts"
+import { Over, programsLeft, type Kernel, G } from "../core.ts"
 import { changeOrLook } from "../events/page-waits.ts"
 import { exitOf } from "./own/exits.ts"
 import { LOCK_LIMIT_MS } from "./own/lock-limit.ts"
@@ -36,7 +36,7 @@ function outcomeOf(kernel: Kernel): BootOutcome {
 }
 /** Ends a system whose process number 1 does not do it. */
 export async function stopByForce(kernel: Kernel): Promise<void> {
-  const isStopped = await kernel.whenTaken(() => (forceStop(kernel), true), LOCK_LIMIT_MS)
+  const isStopped = await kernel.whenFree(() => (kernel.forceStop(), true), LOCK_LIMIT_MS)
   if (!isStopped) throw new Error("the lock stays taken")
 }
 async function change(kernel: Kernel, seen: number): Promise<void> {
@@ -78,6 +78,6 @@ async function whenLeft(kernel: Kernel, patienceMs: number): Promise<number> {
     await change(kernel, seen)
     if (Atomics.load(words, G.OverWake) !== seen) continue
     // Nobody left for a while. Perhaps the Worker that ended everybody was ended itself before it was through.
-    await kernel.whenTaken(() => endEverybody(kernel), LOCK_LIMIT_MS)
+    await kernel.whenFree(() => kernel.endEverybody(), LOCK_LIMIT_MS)
   }
 }

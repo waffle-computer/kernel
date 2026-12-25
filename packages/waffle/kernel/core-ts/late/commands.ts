@@ -31,6 +31,14 @@ export interface Command {
   readonly path: string
   readonly args: string
 }
+/** What a process runs. */
+export interface Runs {
+  readonly path: string
+  /** With a zero after each. */
+  readonly args: Uint8Array
+  /** Where the name of the process comes from, which is the last part. It can be that of a script. */
+  readonly name: string
+}
 
 export class Commands {
   private readonly bytes: Uint8Array
@@ -58,7 +66,7 @@ export class Commands {
     })
   }
   /** `exec`: another file, and the name of what was asked for, which can be a script. */
-  runs(slot: number, path: string, args: Uint8Array, name = path): void {
+  runs(slot: number, { path, args, name }: Runs): void {
     this.change(slot, (row) => {
       const { words, bytes } = this
       const text = (row + C.Text) * 4

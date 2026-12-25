@@ -9,18 +9,20 @@
 import { ContinuationAbi } from "../../interrupt/continuation-abi.ts"
 import { extractRewindMap } from "../../interrupt/rewind-map.ts"
 import { type Admit, admitted } from "./admission/admitted.ts"
-import { MAIN } from "./first-memory.ts"
-import { memoryOutside, NONE } from "../core.ts"
+import { MAIN, type Prepared } from "./first-memory.ts"
+import { NONE } from "../core.ts"
 import {
-  isPacked,
+  memoryIn,
   OtherVersion,
   type PackedFork,
   packedIn,
   packedOf,
   versionProblem,
 } from "./packed.ts"
-import { prepare, prepareCompanion, type Prepared } from "./prepare.ts"
-import { type Compiled, type ForkParts, wantedBy } from "./program.ts"
+import { isPacked } from "./prepare/packed-end.ts"
+import { prepare, prepareCompanion } from "./prepare/prepare.ts"
+import type { Compiled, ForkParts } from "./program.ts"
+import { wantedBy } from "../abi/wanted.ts"
 
 export type Synthesize = (source: Uint8Array) => Uint8Array
 
@@ -35,8 +37,6 @@ export interface Admission {
         signal?: AbortSignal,
       ) => Promise<Prepared>)
     | undefined
-  /** Its memory is made before the instance, because a core in Wasm needs it too. */
-  readonly outside?: boolean
 }
 /** Preparing so many bytes of code takes an engine about as long as a program's turn. */
 const MOST_ADMITTED_HERE = 1 << 17
@@ -58,19 +58,13 @@ export async function compile(
   checked = false,
   signal?: AbortSignal,
 ): Promise<Compiled> {
-  const { outside } = admission
   if (id !== NONE && isPacked(source)) {
     checkVersion(source)
-    const { bytes, memory } = shaped(source, outside)
-    return { ...unpack(id, await WebAssembly.compile(bytes)), outside: memory }
+    return unpack(id, await WebAssembly.compile(source), source)
   }
   const prepared =
     id === NONE ? await letIn(source, admission, checked, signal) : prepare(source, checked)
-  const { bytes, memory } = shaped(prepared.bytes, outside)
-  return {
-    ...compiledFrom(id, await WebAssembly.compile(bytes), prepared, source),
-    outside: memory,
-  }
+  return compiledFrom(id, await WebAssembly.compile(prepared.bytes), prepared, source)
 }
 /** Throws for one that this kernel can't run. */
 function checkVersion(source: Uint8Array): void {
@@ -78,47 +72,42 @@ function checkVersion(source: Uint8Array): void {
   const problem = versionProblem(packed)
   if (problem) throw new OtherVersion(`The program ${packed.id} ${problem}`)
 }
-const shaped = (bytes: Uint8Array<ArrayBuffer>, outside = false) =>
-  outside ? memoryOutside(bytes) : { bytes, memory: undefined }
 /** The same without a turn of the event loop. */
 export function compileNow(
   id: number,
   source: Uint8Array<ArrayBuffer>,
   admit: Admit | undefined,
   checked = false,
-  outside = false,
 ): Compiled {
   if (id !== NONE && isPacked(source)) {
     checkVersion(source)
-    const { bytes, memory } = shaped(source, outside)
-    return { ...unpack(id, new WebAssembly.Module(bytes)), outside: memory }
+    return unpack(id, new WebAssembly.Module(source), source)
   }
   if (id === NONE && !admit) throw new Error("nothing here can check a program from outside")
   const prepared = id === NONE ? admitted(source, admit!, checked) : prepare(source, checked)
-  const { bytes, memory } = shaped(prepared.bytes, outside)
-  return {
-    ...compiledFrom(id, new WebAssembly.Module(bytes), prepared, source),
-    outside: memory,
-  }
+  return compiledFrom(id, new WebAssembly.Module(prepared.bytes), prepared, source)
 }
 function compiledFrom(
   id: number,
   module: WebAssembly.Module,
-  { first, again, shared, long }: Prepared,
+  { first, outside, again, shared, long, tables }: Prepared,
   source: Uint8Array<ArrayBuffer>,
 ): Compiled {
   const fork = forkPartsOf(module, source, id !== NONE)
-  return { id, module, first, again, shared, long, fork }
+  return { id, module, first, outside, again, shared, long, tables, fork }
 }
-function unpack(id: number, module: WebAssembly.Module): Compiled {
-  const { first, again, shared, long, fork } = packedOf(module)
+function unpack(id: number, module: WebAssembly.Module, source: Uint8Array): Compiled {
+  const packed = packedOf(module)
+  const { first, again, shared, long, fork } = packed
   return {
     id,
     module,
     first: { ...first, bytes: new Uint8Array(0) },
+    outside: memoryIn(source, packed),
     again,
     shared,
     long,
+    tables: 0,
     fork: fork && partsOf(fork),
   }
 }

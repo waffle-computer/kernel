@@ -809,7 +809,8 @@ terminal subsystem (`proc/tty/`):
 - `runtime_proc.tty_openpt(flags: i32, out_fd: i32) -> i32`:
   Allocates a new locked pseudoterminal master, writes its descriptor number at `out_fd` (`u32 LE`),
   and returns `0` or `-errno`. Supported `flags` bits are `1` (`O_CLOEXEC`), `2` (`O_NONBLOCK`),
-  and `4` (`O_NOCTTY`); unknown bits return `-EINVAL` (`-28`). Out-of-bounds `out_fd` returns
+  `4` (`O_NOCTTY`), and one of `8` (`O_RDONLY`) and `16` (`O_WRONLY`), without which the descriptor
+  reads and writes; other bits return `-EINVAL` (`-28`). Out-of-bounds `out_fd` returns
   `-EFAULT` (`-21`) without allocating a slot. Returns `-ENOSPC` when all PTY slots in the root's
   `TtyTable` (`64` for command scopes, `128` for bounded roots, `256` for desktop roots, up to
   `1,024`) are live.
@@ -817,8 +818,9 @@ terminal subsystem (`proc/tty/`):
   Opens the slave peer of `master_fd`, writing the new descriptor number at `out_fd` (`u32 LE`)
   and returning `0` or `-errno`. Fails with `-EIO` (`-29`) while the pair is locked (`TIOCSPTLCK`),
   `-ENOTTY` when `master_fd` is not a TTY master, `-EBADF` for a closed descriptor, or `-EINVAL`
-  for unknown `flags`. Unless `O_NOCTTY` (bit `4`) is set, a session leader without a controlling
-  terminal acquires the pair as its controlling terminal.
+  for unknown `flags`, which are those of `tty_openpt`. Unless `O_NOCTTY` (bit `4`) or `O_WRONLY`
+  is set, a session leader without a controlling terminal acquires the pair as its controlling
+  terminal. On a descriptor that can only write, `TIOCSCTTY` returns `-EPERM` to everybody but root.
 - `runtime_proc.tty_ioctl(fd: i32, request: i32, arg_ptr: i32) -> i32`:
   Executes Linux-generic terminal ioctls on a TTY master or slave descriptor:
   `TCGETS`, `TCSETS`, `TCSETSW`, `TCSETSF` (60-byte musl `struct termios`),
@@ -845,7 +847,8 @@ and publish readiness and wake notifications in the root's shared `TtyTable`.
 The pseudoterminal namespace follows a Linux distribution's devpts mount (`gid=5,mode=620`):
 
 - Opening `/dev/pts/N` checks the slave's mode first (`-EACCES`), then fails with `EIO` (29)
-  while the pair is locked, as `TIOCGPTPEER` does.
+  while the pair is locked, as `TIOCGPTPEER` does. After the master's last close the name is gone:
+  opening it fails with `ENOENT` (44), locked or not, also while a program still has the slave open.
 - `/dev/pts` lists `ptmx` and the index of every pair from allocation until its master's last
   close, locked pairs included. Entries come in name byte order (`0`, `1`, `10`, `2`, …, `ptmx`).
 - `/dev/pts/ptmx` is a clone node of `/dev/ptmx` (`5:2`) owned by root, group root, mode `0000`.
@@ -869,6 +872,11 @@ Waffle starts with `IXON` off. With it enabled, `VSTOP` (Ctrl-S) pauses output a
 after input stripping, before CR/LF mapping or signal keys. A zero setting disables that key.
 START wins if both settings use the same byte. Quoting a key with `VLNEXT` makes it data.
 
+A program can do the same with `tcflow` (`TCXONC`). Output that `TCOOFF` has stopped goes on only
+with `TCOON`: no key starts it, and neither does a change of `IXON`. In the same way `TCOON` doesn't start
+what a key has stopped. `TCIOFF` and `TCION` send the terminal's `VSTOP` or `VSTART` character to the
+other side, after a write that is still blocked.
+
 During a stop, the master can still read earlier output. A nonempty slave write blocks or returns
 `EAGAIN`, and slave poll clears `POLLOUT`. Input continues. Echo waits in the same 64 KiB ring.
 Master reads, `FIONREAD` and poll count only visible bytes. `TCOFLUSH` discards visible output
@@ -879,8 +887,8 @@ the usual hangup behavior.
 Clearing `IXON` or receiving START releases held echo before later writes. With `IXANY` set,
 ordinary unquoted input also resumes output, including an ignored CR. Signal keys are looked
 for before CR/LF mapping, as on Linux, and before the ordinary restart. A signal resumes output even
-without `IXANY`. If the signal echo cannot fit, Waffle releases the held bytes intact and
-retries the queued key when space returns. An intervening remap or input flush still applies.
+without `IXANY`. It is sent at once, also when its echo doesn't fit: without `NOFLSH` the output that
+the master has not read then makes way for the echo, and with `NOFLSH` the key is not echoed then.
 
 Waffle keeps the earliest complete echoes that fit. Once a stopped feedback operation would
 overflow the ring, Waffle omits that entire echo and further feedback until restart. Input
@@ -900,8 +908,10 @@ Job control on controlling terminals follows POSIX semantics:
   `VSUSP` byte (0x1a) echoes as `^Z`, and DEL configured as a signal byte echoes as `^?`.
   With `ECHOCTL` clear, the terminal echoes the byte itself. It adds no newline.
 - `NOFLSH` preserves unread input, the line under edit and pending echo. With `NOFLSH` clear,
-  a signal discards all three. The signal key itself still follows the echo settings. Slave
-  output and bytes already available to the master stay readable.
+  a signal discards all three. The signal key itself still follows the echo settings. Bytes already
+  available to the master, slave output among them, stay readable if the echo of the key fits behind
+  them. Otherwise the signal discards them too, and the master reads the echo next. Linux discards
+  unread slave output whether the echo fits or not.
 - While output is running, Waffle commits pending echo at the end of each input pass.
   A single write can span several such passes, and one pass can process several writes.
   Within a pass, Waffle also commits after a complete input operation brings pending echo
@@ -1083,10 +1093,11 @@ flag finds the link, unless a trailing slash follows it, and fails as it does on
 the open file. A stat without the follow flag reports the link itself, devfs's or procfs's
 (below), or `ENOENT` (44) where the filesystem has no entry at the name; a trailing slash makes it
 follow. `runtime_fs.path_access` of a descriptor name checks what a path to the descriptor's inode
-needs, as Linux's `access("/proc/self/fd/N")` does, not the descriptor's access mode. A pipe, socket
-or terminal end has no inode: it is the caller's own, mode `0600`, so only `X_OK` fails, with
-`EACCES` (2). `/dev/null` is the null device for `path_access` and `path_filestat_get` only where
-the filesystem has no entry there. With no filesystem entry at `/dev/null`, `path_filestat_get` reports what
+needs, as Linux's `access("/proc/self/fd/N")` does, not the descriptor's access mode. For a pipe, a
+socket or a terminal it asks the mode and the owner that `fd_filestat_ext` shows: a pipe has mode
+`0600` and belongs to whoever made it, so `X_OK` fails with `EACCES` (2), and a socket has `0777`.
+`/dev/null` is the null device for `path_access` and `path_filestat_get` only where the filesystem
+has no entry there. With no filesystem entry at `/dev/null`, `path_filestat_get` reports what
 `fd_filestat_get` reports for an opened `/dev/null`, with or without the follow flag: a character
 device (filetype 2) numbered 1:3 with mode `0666`, size 0 and one fixed inode on the device
 number of the runtime's own files, described with [file identity](#file-identity). When the
@@ -1153,24 +1164,11 @@ if the guest later closes or renumbers the `/` preopen.
 - A lookup that follows more than 40 links returns `ELOOP` (32); 40 is allowed.
 - `ENAMETOOLONG` (37) is for one pathname or link target of more than 4,096 bytes, or one name of
   more than 255. Links may be longer than that together, and may lead deeper than one pathname can.
-- A file that is loaded when it is first looked up (`filesystem.registerLazyPaths`) is looked up by
-  every name its pathname goes by. When `path_open` (with `O_PATH` too), `path_filestat_get`,
-  `runtime_fs.path_probe`, `runtime_fs.path_access`, `runtime_fs.path_statfs`, `exec`, `exec_access`
-  or a spawn finds a name missing, it asks the loader for these, in this order, until the lookup
-  finds something. Only then does it report the file missing or create it.
-  1. The pathname the guest passed. With `/lib -> usr/lib` and `/lib/libz.so -> libz.so.1`, say
-     that is `/lib/libz.so`.
-  2. The name the last final link gives, with links to directories left as they are written:
-     `/lib/libz.so.1`.
-  3. The place without any link: `/usr/lib/libz.so.1`.
-  4. The pathname after each link followed, in that order: the link's target in place of the link,
-     then the names that were left. Here that adds `/usr/lib/libz.so`.
-
-  The loader is asked only for names below a registered prefix, and for each once per lookup. If it
-  fails for one, the lookup ends there with that error. `ENOENT` is not a failure: the loader has
-  nothing for that name, and the next one is tried. A loaded link adds the names it leads to. `.`
-  and `..` are taken out of a name as text. A guest confined to a directory never makes the loader
-  run for a name outside it.
+- A name that is loaded when it is first looked up (`filesystem.registerLazyPaths`) is asked for where
+  the lookup has come to. Any lookup that misses a name in a lazy directory waits for the loader and
+  then looks again. Only then does it report the file missing or create it. Links have been
+  followed by then, so the loader hears of the place that they lead to, one name after another.
+  [Files awaiting content](vfs.md#files-awaiting-content) says which paths it is asked for.
 
 - `path_readlink` returns the target exactly as written.
 - Calls that do not follow the last component leave a final link alone: `path_filestat_get` and
@@ -1435,7 +1433,9 @@ child ends as a failed start with `ENOMEM`, and its `exec` does not return.
 
 A program's file may still have to be downloaded (`filesystem.registerLazyPaths`), and `exec` then waits for it.
 On Linux the file is on a disk, and only a fatal signal ends a wait for a disk. A download can take
-far longer, so the user must be able to stop it. `exec` and `exec_access` follow one rule:
+far longer, so the user must be able to stop it. The same goes for a name that a loader brings. All calls follow one
+rule while the page brings a file or a name: `exec`, `exec_access` and `spawn`, `open`, `stat`, `access`, `readlink`,
+`rename`, `unlink` and every other call that takes a path, and `ftruncate`:
 
 - A handled signal runs its handler at once, during the download.
 - The call then goes on waiting for the same download.
@@ -1445,14 +1445,20 @@ far longer, so the user must be able to stop it. `exec` and `exec_access` follow
 - A guest without `__waffle_signal_dispatch` has no handler to run. Only a pending one of these four
   signals ends its wait. It stays pending, and the call returns `-EINTR`.
 
+A call that ends so has changed nothing. For a `spawn`, no child is left, but files that its file actions have created
+or emptied by then stay so.
+
+Other waits of these calls keep their own rules. No handled signal ends a `stat`, an `open` or a `rename` that waits
+for the disk. An `open` of a FIFO that waits for the other end fails with `EINTR` after any handler without
+`SA_RESTART`, as on Linux.
+
 No other signal makes the call fail, with or without `SA_RESTART`. A shell's `SIGCHLD` handler, for
 example, usually has no `SA_RESTART`, and `job & exec grep foo` must not fail because the job ended.
-The same goes for a repeating `SIGALRM`.
+The same goes for a repeating `SIGALRM`, and for a program that opens a file while its child ends.
 
 Before a handler runs, the runtime rolls the `exec` back, so a handler may change descriptors, leave
-by `longjmp`, exit, or call `exec` itself. The `exec` then reads its request again. Each `exec` call
-holds on to its own download, so one that a handler calls never ends the download of the call it
-interrupted. If both want the same file, they wait for one download, which stops only when both have let
+by `longjmp`, exit, or call `exec` itself. Each `exec` call holds on to its own download, so one
+that a handler calls never ends the download of the call it interrupted. If both want the same file, they wait for one download, which stops only when both have let
 go. The call lets go of it when it returns, when a handler jumps out of it or exits, and when another
 program replaces the process. When signals keep coming, each one lets the `exec` run longer before its handler, up to a second, so a fast timer cannot
 keep the `exec` from going ahead. In the main thread the four signals above never wait. Another thread sees only its lowest pending
@@ -2241,6 +2247,17 @@ delivery points:
    with `thread_kill` wakes the target secondary's. The image runs eligible handlers after
    clearing its wait registration. Critical sections and the handler nesting limit still
    defer dispatch.
+
+A dispatcher must leave alone the 240 bytes below the stack pointer it finds. LLVM lets a function
+that calls nothing keep its locals there without lowering the pointer, and points 2 and 5 can lie in
+such a function. LLVM compares only the size of these locals with 128 and then moves down to their
+alignment, which takes up to 112 bytes more. So a dispatcher lowers the pointer by 240 before it
+writes to the stack, and puts it back before it returns. This also holds for an engine that brings
+its own.
+
+No dispatcher can protect `alloca` and arrays of variable length in a function that calls nothing,
+because LLVM keeps them below the pointer whatever their size. Compile such code with
+`-Xclang -disable-red-zone`. clang ignores `-mno-red-zone` for WebAssembly.
 
 A secondary of a process row takes the signals sent to it and those the process owner gives it
 ([signal mask](#signal-mask)), at points 1, 3, 4 and 5 and in `clock_nanosleep`, `epoll_pwait`
@@ -3388,9 +3405,8 @@ Callers receive a mode right through `path_open` when they request that bit and 
 directory's inheriting rights include it. `fd_fdstat_set_rights` can remove either bit.
 
 Both imports update the target inode's mode and `ctime`. Changes apply to the inode shared by
-hard links and open descriptors, including retained unlinked files. Regular files accept mode
-bits within `0777`, and directories accept bits within `01777`. Unsupported mode bits return
-`ENOTSUP`, errno 58. On a writable mount, only the inode owner or root can change its
+hard links and open descriptors, including retained unlinked files. Files and directories accept
+all mode bits within `07777`, as on Linux. On a writable mount, only the inode owner or root can change its
 mode, even when the inode denies writes. See [inode policy](permissions.md).
 
 `path_filestat_set_mode` accepts only `LOOKUPFLAGS_SYMLINK_FOLLOW` in bit 0. Setting it follows
@@ -3495,9 +3511,7 @@ or disappears during the call is either opened as an existing file or replaced b
 
 `path_mkfifo` is POSIX `mkfifo`: it creates a FIFO at a relative pathname from `dirfd`, which
 must hold `RIGHT_PATH_CREATE_FILE`, with permission bits `mode & 0777 & ~umask`. Set-user-ID,
-set-group-ID and sticky bits in the request are dropped, as for a file: the filesystem keeps
-set-group-ID and sticky bits only on directories and set-user-ID on no inode, and `chmod` refuses
-them on a FIFO with `ENOTSUP`. It reports
+set-group-ID and sticky bits in the request are dropped, and `chmod` can set them later. It reports
 errors in Linux's order: a walk error, then `EEXIST` for any existing entry (a dangling symbolic
 link included, never followed), then `ENOENT` for a trailing slash, then `EROFS` for a read-only
 mount, then `EACCES` without write and search permission on the parent. `path_open` opens a

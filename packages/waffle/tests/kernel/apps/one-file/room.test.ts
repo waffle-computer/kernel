@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test"
 import { ENOMEM } from "../../../../kernel/abi/wire.ts"
 import { compile } from "../../../../kernel/worker/compile.ts"
-import type { MemoryLimits } from "../../../../kernel/worker/memory-budget.ts"
+import type { MemoryLimits } from "../../../../kernel/worker/instances/memory-budget.ts"
 import type { HostOptions } from "../../../../kernel/worker/options.ts"
 import { SuspendHost } from "../../../../kernel/worker/suspend-host.ts"
 import { rewriteInterruptsOwned } from "../../../../interrupt/rewriter-internal.ts"
@@ -14,7 +14,7 @@ import { ending, execs, LOOKED_AT, ONE } from "./programs.ts"
 import { ApartHost, beside, boot, compileChecked, countIsRight, HANG_MS } from "./world.ts"
 
 const KIB = 1024
-const LIMITS: MemoryLimits = { pages: 1000, spare: 100, small: 256 }
+const LIMITS: MemoryLimits = { pages: 1000, spare: 100, small: 256, shared: 100 }
 /** What a program keeps of them after its end. */
 const KEPT = 250
 const ADMISSION = { admitter: async () => rewriteInterruptsOwned }

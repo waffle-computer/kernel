@@ -1,21 +1,23 @@
 //! What the part beside each program calls. Numbers become types here, and nowhere behind this: `caller` is the row of a thread,
 //! and its Worker's number above that. Each call answers as [`Answer`] says.
 use crate::files::{self, Wanted};
-use crate::path::{SLASH, Who};
+use crate::path::{SLASH, Who, charge_links};
+use crate::pipes::End;
+use crate::rights::settled;
 use crate::stat::{Head64, Question, stat};
-use abi::layout::{Errno, FileKind, MaskChange, VERSION, caller};
-use abi::{Answer, Numbered, Refusal, Reply};
+use crate::terminals;
+use abi::layout::{Errno, FileKind, Job, VERSION, area, caller, open_how};
+use abi::{Answer, ON_STAGE, Opened, REGISTERS, Refusal, Small, start};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
-use ground::ids::{Fd, InodeId, Slot, WorkerId};
-use ground::lock::{self, Outside};
+use ground::ids::{Fd, FileId, InodeId, Owner, Slot, WorkerId};
+use ground::lock::{self, Outside, Quiet};
 use ground::tables::area::{Area, LONGEST_PATH, Loaded};
-use ground::tables::files::Descriptor;
-use ground::tables::processes::{Process, Signal, SignalSet};
+use ground::tables::files::{Descriptor, File};
+use ground::tables::processes::{Process, SignalSet};
 use ground::word::{OrZero, Word};
 
-const AT_CWD: i32 = -2;
-const UNCATCHABLE: SignalSet = SignalSet::all_of(&[Signal::KILL, Signal::STOP]);
+pub use abi::start::AT_CWD;
 
 /// Of all numbers that this module shares with TypeScript. A page refuses a module that says another one than its own.
 #[unsafe(no_mangle)]
@@ -45,7 +47,8 @@ pub struct Caller {
     pub process: &'static Process,
     /// Its own row, with its signal mask. For the first thread of a process both are the same.
     pub thread: &'static Process,
-    pub worker: WorkerId,
+    /// The Worker that runs its program, or the page, which calls for processes of its own.
+    pub worker: Owner,
 }
 impl Caller {
     #[inline(always)]
@@ -56,8 +59,13 @@ impl Caller {
             slot,
             process: thread.home().get().row(),
             thread,
-            worker: worker_of(caller),
+            worker: owner_of(caller),
         }
+    }
+    /// The number that says all of this, for a function that isn't inlined.
+    #[inline(always)]
+    pub fn number(self) -> u32 {
+        self.slot.index() | self.worker.index() << caller::SLOT_BITS
     }
     #[inline(always)]
     pub fn area(self) -> &'static Area {
@@ -73,6 +81,15 @@ impl Caller {
     pub fn descriptor(self, fd: i32) -> Option<Descriptor> {
         Fd::from_program(fd).and_then(|fd| self.place(fd).get())
     }
+    /// The file at `fd`, for a call that does something with it. What `O_PATH` opened is only a name.
+    #[inline(always)]
+    pub fn file(self, fd: i32) -> Result<&'static File, Errno> {
+        let file = self.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
+        if file.flags().get().is_path_only() {
+            return Err(Errno::EBADF);
+        }
+        Ok(file)
+    }
     #[inline(always)]
     pub fn has_threads(self) -> bool {
         !self.process.threads().is(0)
@@ -82,48 +99,97 @@ impl Caller {
     pub fn is_alone(self) -> bool {
         !self.has_threads() && self.thread.home().is(self.slot)
     }
-    /// The directory where a relative path starts.
+    /// The open file at one of the numbers that say where a path starts.
     #[inline(always)]
-    fn start(self, directory: i32) -> Result<InodeId, Refusal> {
-        // Another thread may close it, so TypeScript holds it for the time of the call.
-        if directory != AT_CWD && self.has_threads() {
-            return Err(Refusal::NotHere);
-        }
-        let file = if directory == AT_CWD {
-            self.process.cwd().get()
-        } else {
-            self.descriptor(directory).map(Descriptor::file)
-        };
-        let open = file.ok_or(Errno::EBADF)?.row();
-        if !is_stored(open.kind().get()) {
-            return Err(Errno::ENOTDIR.into());
-        }
-        let handle = open.handle().get().ok_or(Refusal::NotHere)?;
-        match handle.row().inode().get() {
-            Some(inode) if !inode.is_computed() => Ok(inode),
-            // In `/proc`.
-            _ => Err(Refusal::NotHere),
+    pub fn directory(self, directory: i32) -> Option<FileId> {
+        match directory {
+            AT_CWD => self.process.cwd().get(),
+            start::KEPT => self.thread.uses().get(),
+            start::KEPT_TOO => self.thread.uses_too().get(),
+            fd => self.descriptor(fd).map(Descriptor::file),
         }
     }
 }
+/// The directory of the store that is open there.
 #[inline(always)]
-fn worker_of(caller: u32) -> WorkerId {
-    WorkerId::at(caller >> caller::SLOT_BITS)
+pub fn inode_of(file: FileId) -> Result<InodeId, Refusal> {
+    let open = file.row();
+    if !is_stored(open.kind().get()) {
+        return Err(Errno::ENOTDIR.into());
+    }
+    let handle = open.handle().get().ok_or(Refusal::NotHere)?;
+    match handle.row().inode().get() {
+        Some(inode) if !inode.is_computed() => Ok(inode),
+        // In `/proc`.
+        _ => Err(Refusal::NotHere),
+    }
 }
-/// Whether an open file of this kind has a handle of the store behind it.
 #[inline(always)]
-pub fn is_stored(kind: Option<FileKind>) -> bool {
-    match kind {
-        Some(
+fn owner_of(caller: u32) -> Owner {
+    Owner::at(caller >> caller::SLOT_BITS)
+}
+/// For what only Workers do. The page has no business there.
+#[inline(always)]
+pub fn worker_of(caller: u32) -> WorkerId {
+    owner_of(caller).as_worker()
+}
+/// What is behind an open file, and so what its end does.
+pub enum Behind {
+    /// A handle of the store.
+    Store,
+    /// One end of a pipe.
+    Pipe(End),
+    /// A name in the store, and a pipe.
+    Fifo,
+    /// A terminal, which stays when nobody has it open.
+    Terminal,
+    /// The side of a terminal for the programs that run in it, and the one that types and looks.
+    Tty,
+    Master,
+    /// An `eventfd`.
+    Event,
+    /// A `timerfd`.
+    Timer,
+    /// A `signalfd`.
+    Signals,
+    Epoll,
+    Socket,
+    /// The end of one of these is still for TypeScript. So is a word that says nothing we know.
+    Elsewhere,
+}
+impl Behind {
+    /// This names every kind there is. Whoever adds one gives it a name of its own in `Behind`, and then the compiler shows each
+    /// place that has to know what it does.
+    #[inline(always)]
+    pub fn of(kind: Option<FileKind>) -> Behind {
+        let Some(kind) = kind else {
+            return Behind::Elsewhere;
+        };
+        match kind {
             FileKind::Regular
             | FileKind::Directory
             | FileKind::Device
             | FileKind::Image
-            | FileKind::Computed,
-        ) => true,
-        Some(FileKind::Free | FileKind::PipeRead | FileKind::PipeWrite | FileKind::Terminal)
-        | None => false,
+            | FileKind::Computed => Behind::Store,
+            FileKind::PipeRead => Behind::Pipe(End::Read),
+            FileKind::PipeWrite => Behind::Pipe(End::Write),
+            FileKind::Terminal => Behind::Terminal,
+            FileKind::Tty => Behind::Tty,
+            FileKind::Master => Behind::Master,
+            FileKind::Fifo => Behind::Fifo,
+            FileKind::Event => Behind::Event,
+            FileKind::Timer => Behind::Timer,
+            FileKind::Signal => Behind::Signals,
+            FileKind::Epoll => Behind::Epoll,
+            FileKind::Socket => Behind::Socket,
+            FileKind::Free | FileKind::Inotify => Behind::Elsewhere,
+        }
     }
+}
+/// Whether an open file of this kind has a handle of the store behind it.
+#[inline(always)]
+pub fn is_stored(kind: Option<FileKind>) -> bool {
+    matches!(Behind::of(kind), Behind::Store)
 }
 
 // The stage, see `ground::tables::area`
@@ -131,53 +197,145 @@ pub fn is_stored(kind: Option<FileKind>) -> bool {
 /// 64 bytes of a program onto the stage: a piece of a path, or of what it writes.
 #[unsafe(no_mangle)]
 pub extern "C" fn put(caller: u32, offset: u32, a: v128, b: v128, c: v128, d: v128) {
-    Head64(a, b, c, d).put(worker_of(caller).area().staged(offset));
+    Head64(a, b, c, d).put(owner_of(caller).area().staged(offset));
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn put_long(caller: u32, offset: u32, value: u64) {
-    worker_of(caller).area().staged(offset).put_long(0, value);
+    owner_of(caller).area().staged(offset).put_long(0, value);
 }
 /// Where 64 bytes are that `take` in `lib.rs` loads.
 #[unsafe(no_mangle)]
 pub extern "C" fn staged(caller: u32, offset: u32) -> Loaded {
-    worker_of(caller).area().staged(offset).into()
+    owner_of(caller).area().staged(offset).into()
 }
 /// 8 bytes from the stage.
 #[unsafe(no_mangle)]
 pub extern "C" fn take_long(caller: u32, offset: u32) -> u64 {
-    worker_of(caller).area().staged(offset).long(0)
+    owner_of(caller).area().staged(offset).long(0)
 }
 
 // Paths
 
-/// What was asked about a path.
-#[inline(always)]
-fn question(
-    me: Caller,
-    directory: i32,
-    follow: bool,
+/// A path as a program gives it.
+#[derive(Clone, Copy)]
+pub struct Given {
+    /// Where it starts when it is relative: a descriptor or `AT_CWD`.
+    pub directory: i32,
+    pub follow: bool,
     bytes: u32,
     path: Head64,
-) -> Result<Question, Refusal> {
-    if bytes == 0 {
-        return Err(Errno::ENOENT.into());
+    /// It is the second text of a call. Those wait beside the stage, see `Aside`.
+    is_aside: bool,
+}
+impl Given {
+    #[inline(always)]
+    pub fn new(directory: i32, follow: bool, bytes: u32, path: Head64) -> Given {
+        Given {
+            directory,
+            follow,
+            bytes,
+            path,
+            is_aside: false,
+        }
     }
-    if bytes > LONGEST_PATH {
-        return Err(Errno::ENAMETOOLONG.into());
+    /// Puts its text beside the stage, because a walk along the first path writes on it. Answers how many bytes that are, and what
+    /// finds them there.
+    #[inline(always)]
+    pub fn put_aside(self, area: &Area) -> (u32, Given) {
+        let bytes = self.bytes & !ON_STAGE;
+        if self.bytes > REGISTERS {
+            let text = area.stage().part(area::PATH_BYTES, bytes.min(LONGEST_PATH));
+            area.aside().take(text);
+        } else {
+            self.path.put(area.aside());
+        }
+        let is_aside = true;
+        (bytes, Given { is_aside, ..self })
     }
-    let start = if u8x16_extract_lane::<0>(path.0) == SLASH {
-        InodeId::ROOT
-    } else {
-        me.start(directory)?
-    };
-    Ok(Question {
-        area: me.area(),
-        who: Who::of(me.process),
-        start,
-        bytes,
-        follow,
-        path: path.cut(bytes),
-    })
+    /// The same with the start of the path, when that is not in registers yet.
+    #[inline(always)]
+    fn loaded(self, me: Caller) -> Given {
+        if self.bytes & ON_STAGE == 0 {
+            return self;
+        }
+        let area = me.area();
+        let from = if self.is_aside {
+            area.aside()
+        } else {
+            area.staged(0)
+        };
+        Given {
+            bytes: self.bytes & !ON_STAGE,
+            path: Head64::at(from),
+            ..self
+        }
+    }
+    /// What it asks. Under the lock nobody changes the directory where it starts.
+    #[inline(always)]
+    pub fn by(self, quiet: Quiet, me: Caller) -> Result<Question, Refusal> {
+        settled(quiet, me, self.loaded(me).asked(me)?, self.is_aside)
+    }
+    /// The same without the lock. Nothing when another thread could go to another directory meanwhile, or put another file at the
+    /// descriptor: then somebody else gets the rows that lead to the old one. To read them again wouldn't show that for certain,
+    /// because the same row may be there again.
+    #[inline(always)]
+    pub fn alone(self, me: Caller) -> Option<Result<Question, Refusal>> {
+        let given = self.loaded(me);
+        if me.has_threads() && !given.is_absolute() {
+            None
+        } else {
+            Some(given.asked(me))
+        }
+    }
+    #[inline(always)]
+    fn asked(self, me: Caller) -> Result<Question, Refusal> {
+        if self.bytes == 0 {
+            return Err(Errno::ENOENT.into());
+        }
+        if self.bytes > LONGEST_PATH {
+            return Err(Errno::ENAMETOOLONG.into());
+        }
+        Ok(Question {
+            area: me.area(),
+            who: Who::of(me.process),
+            start: self.start(me)?,
+            bytes: self.bytes,
+            follow: self.follow,
+            path: self.path.cut(self.bytes),
+        })
+    }
+    #[inline(always)]
+    fn is_absolute(self) -> bool {
+        u8x16_extract_lane::<0>(self.path.0) == SLASH
+    }
+    #[inline(always)]
+    fn start(self, me: Caller) -> Result<InodeId, Refusal> {
+        if self.is_absolute() {
+            return Ok(InodeId::ROOT);
+        }
+        if me.worker == Owner::PAGE
+            && let Some(directory) = me.area().asked().at(self.is_aside as u32).from().get()
+        {
+            return if directory.is_computed() {
+                Err(Refusal::NotHere)
+            } else {
+                Ok(directory)
+            };
+        }
+        inode_of(me.directory(self.directory).ok_or(Errno::EBADF)?)
+    }
+}
+
+/// A whole call that finds files by their paths. What links on the way have said counts at its end.
+#[inline(always)]
+pub fn with_paths<T: Small>(
+    caller: u32,
+    make: impl FnOnce(&mut Outside, Caller) -> Result<T, Refusal>,
+) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let made = make(&mut outside, me);
+    charge_links(&outside, me.area());
+    made.into()
 }
 
 /// Where the fields are, or a negative answer.
@@ -192,13 +350,12 @@ pub extern "C" fn stat_into(
     c: v128,
     d: v128,
 ) -> Loaded {
-    let path = Head64(a, b, c, d);
-    question(Caller::of(caller), directory, follow != 0, bytes, path)
-        .and_then(stat)
-        .into()
+    let (me, mut outside) = begin(caller);
+    let given = Given::new(directory, follow != 0, bytes, Head64(a, b, c, d));
+    stat(&mut outside, me, given).into()
 }
 
-/// `how` has the access in its lowest two bits, then whether to follow links, then from bit 8 on the flags of the descriptor.
+/// `how` is made of the bits of `layout::open_how`.
 #[unsafe(no_mangle)]
 pub extern "C" fn open(
     caller: u32,
@@ -212,20 +369,38 @@ pub extern "C" fn open(
     c: v128,
     d: v128,
 ) -> Answer {
-    const ACCESS: i32 = 3;
-    const FOLLOW: i32 = 4;
-    const FD_FLAGS_SHIFT: i32 = 8;
     let (me, mut outside) = begin(caller);
     let wanted = Wanted {
         flags,
-        access: how & ACCESS,
-        fd_flags: how >> FD_FLAGS_SHIFT,
+        access: how & open_how::ACCESS,
+        fd_flags: how >> open_how::FD_FLAGS_SHIFT,
         mode: mode as u32,
+        is_for_call: how & open_how::FOR_CALL != 0,
     };
-    let path = Head64(a, b, c, d);
-    question(me, directory, how & FOLLOW != 0, bytes, path)
-        .and_then(|asked| files::open(&mut outside, me, asked, wanted))
-        .into()
+    let given = Given::new(
+        directory,
+        how & open_how::FOLLOW != 0,
+        bytes,
+        Head64(a, b, c, d),
+    );
+    match files::open(&mut outside, me, given, wanted) {
+        Err(Refusal::NotHere) => {
+            terminals::open_named(&mut outside, me, given, wanted).map(|fd| Opened::At(fd.index()))
+        }
+        opened => opened,
+    }
+    .into()
+}
+/// The path of a call that JavaScript makes. It has no vectors to hand over, so all of the path is on the stage.
+#[inline(always)]
+pub fn staged_path(caller: u32) -> Head64 {
+    Head64::at(owner_of(caller).area().staged(0))
+}
+/// The same for a call that JavaScript makes.
+#[unsafe(no_mangle)]
+pub extern "C" fn open_staged(caller: u32, flags: i32, how: i32, mode: i32, bytes: u32) -> Answer {
+    let Head64(a, b, c, d) = staged_path(caller);
+    open(caller, AT_CWD, flags, how, mode, bytes, a, b, c, d)
 }
 
 #[unsafe(no_mangle)]
@@ -239,65 +414,61 @@ pub extern "C" fn dup(caller: u32, fd: i32, target: i32, exact: i32, cloexec: i3
     files::dup(&mut outside, me, fd, target, exact != 0, cloexec != 0).into()
 }
 
-// The signal mask
+// Signals that a call finds at its end
 
-/// The mask as it was comes with the answer. A signal that this would uncover is not for here, because its handler has to run
-/// before the call returns.
+/// Whether the program has to do something before its call returns: run a signal handler, stop or leave. The part beside it asks
+/// that at the end of every call, so no call here has to think of it.
+///
+/// So the first look has only plain loads. With atomic ones every short call took about a tenth longer in JavaScriptCore on x86. A
+/// signal that comes in the same moment is found at the end of the next call, as if it had come a little later. A call that waits
+/// looks again itself.
 #[unsafe(no_mangle)]
-pub extern "C" fn mask(caller: u32, change: i32, bits: u32) -> Reply {
-    let change = MaskChange::from_number(change);
-    change_mask(Caller::of(caller), change, SignalSet::from_bits(bits))
-        .map(SignalSet::bits)
-        .into()
+pub extern "C" fn is_called(caller: u32) -> bool {
+    let Caller {
+        thread, process, ..
+    } = Caller::of(caller);
+    let waiting = thread.pending().get().and(process.shared().get());
+    let has_signal = !waiting.without(thread.blocked().get()).is_empty();
+    let seems_due =
+        has_signal || thread.kill().get().is_some() || process.stopped().get().is_some();
+    seems_due && is_due(thread)
 }
-/// Without a change it only tells the mask.
-#[inline(always)]
-fn change_mask(
-    me: Caller,
-    change: Option<MaskChange>,
-    signals: SignalSet,
-) -> Result<SignalSet, Refusal> {
-    let mask = me.thread.blocked();
-    let old = mask.get();
-    let next = match change {
-        Some(MaskChange::Block) => old.and(signals),
-        Some(MaskChange::Unblock) => old.without(signals),
-        Some(MaskChange::Set) => signals,
-        None => old,
-    }
-    .without(UNCATCHABLE);
-    // A signal that this thread let through before is not held back now: its handler runs first.
-    let held = old.within(next);
-    if uncovers(me, held) {
-        return Err(Refusal::NotHere);
-    }
-    if next == old {
-        return Ok(old);
-    }
-    // Only this Worker changes the mask of this thread, so it needs no lock. Whoever sends a signal has the lock from its look at
-    // the mask until it has written down what follows: in `pending` or `kill`, or in `shared` or `stopped` of the process. This
-    // stores the mask first and looks then, so one of the two sees the other. The lock comes first: who has given it back has
-    // written everything else before.
-    mask.without_lock().store(next);
-    let holds_more = !next.without(old).is_empty();
-    if holds_more && lock::is_taken() || uncovers(me, held) {
-        mask.without_lock().store(old);
-        return Err(Refusal::NotHere);
-    }
-    Ok(old)
-}
+
 /// Whether something is there that this mask does not hold back, for the thread or for its process.
 #[inline(always)]
-fn uncovers(me: Caller, mask: SignalSet) -> bool {
+pub fn uncovers(me: Caller, mask: SignalSet) -> bool {
     let waiting = me.thread.pending().load().and(me.process.shared().load());
     has_to_stop(me) || !waiting.without(mask).is_empty()
 }
-/// The same with the mask that it has: a handler comes before the call.
+/// The same for the mask that it has, looked at closely. A signal can also wait because the program is in the middle of something,
+/// or for the next program, for which all threads are leaving.
+/// It gets one row and not the whole `Caller`, which would need a stack here.
+#[inline(never)]
+fn is_due(thread: &'static Process) -> bool {
+    let process = thread.home().get().row();
+    must_stop(thread, process) || !handled_next(thread, process).is_empty()
+}
+/// The signals whose handlers are due, or will be when the process goes on after a stop.
 #[inline(always)]
-pub fn is_called(me: Caller) -> bool {
-    uncovers(me, me.thread.blocked().get())
+pub fn due(me: Caller) -> SignalSet {
+    handled_next(me.thread, me.process)
+}
+#[inline(always)]
+fn handled_next(thread: &Process, process: &Process) -> SignalSet {
+    let waiting = thread.pending().load().and(process.shared().load());
+    let caught = waiting.within(process.caught().get());
+    let takes_some = thread.critical().is(0) && process.after().is(Job::None);
+    if takes_some {
+        caught.without(thread.blocked().get())
+    } else {
+        SignalSet::NONE
+    }
 }
 #[inline(always)]
 fn has_to_stop(me: Caller) -> bool {
-    me.thread.kill().load().is_some() || me.process.stopped().load().is_some()
+    must_stop(me.thread, me.process)
+}
+#[inline(always)]
+fn must_stop(thread: &Process, process: &Process) -> bool {
+    thread.kill().load().is_some() || process.stopped().load().is_some()
 }

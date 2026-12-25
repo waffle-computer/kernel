@@ -1,5 +1,5 @@
 /** Workers that end at random moments while shells work, and then the one that has the disk. */
-import type { SlotCounts } from "../../../kernel/worker/slots.ts"
+import type { SlotCounts } from "../../../kernel/worker/instances/slots.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { type BootOptions, KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"

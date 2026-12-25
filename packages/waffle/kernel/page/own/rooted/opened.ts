@@ -7,6 +7,7 @@ import { failure, type Steps } from "../files/steps.ts"
 import { type Change, type Folder, isDirectory, type Look, UMASK } from "./folder.ts"
 import type { Entry } from "./versions.ts"
 import { End } from "./walk.ts"
+import { ownBytes } from "../../../../core/own-bytes.ts"
 
 /** So much is read or written in one go, so that others get the lock in between. */
 const STEP = 256 * 1024
@@ -85,6 +86,11 @@ export interface OpenedParts {
   readonly steps: Steps
   readonly saving: Saving
   readonly imageBytes: ImageBytes
+  /**
+   * Puts the contents of a file into the store. False when they are there or in the image. After true the file has them or awaits
+   * others, as that of a program does once it is loaded. Throws when the page can't get them.
+   */
+  readonly bringContents: (stat: StoreStat, name: string) => Promise<boolean>
 }
 /** What all duplicates share. The last one that is closed closes it. */
 export class OpenedFile {
@@ -135,6 +141,13 @@ export class OpenedFile {
       return turn
     })
   }
+  /** For one that is open to read or write. The page can't wait for contents that somebody else brings. */
+  mustHaveContents(): Promise<void> {
+    const look = (): Promise<StoreStat> => this.steps.statOpen(this.handle, this.path)
+    return this.during(async () => {
+      while (await this.parts.bringContents(await look(), this.path));
+    })
+  }
   stat(): Promise<StoreStat> {
     return this.during(() => this.steps.statOpen(this.handle, this.path))
   }
@@ -173,7 +186,7 @@ export class OpenedFile {
   /** Writes all of it, or as much as there is room for. An error means that nothing was written. */
   write(bytes: Uint8Array, offset?: bigint): Promise<number> {
     this.mustHave(OpenFlag.WRITE)
-    const own = bytes.slice()
+    const own = ownBytes(bytes)
     if (offset === undefined) return this.inTurn(() => this.writeFrom(own))
     const place = placeOf(offset)
     return this.during(() => this.writeFrom(own, place))

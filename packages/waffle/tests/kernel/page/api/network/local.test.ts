@@ -85,7 +85,7 @@ async function meet({ port }: RuntimeLocalListener, program: Program): Promise<M
   const met = Promise.withResolvers<readonly [Client, PeerCredentials]>()
   // It may be in another Worker, so its end of the channel is moved.
   const moved = structuredClone(port, { transfer: [port] })
-  const service = new Service(moved, (...given) => met.resolve(given))
+  const service = new Service(moved, (client, who) => met.resolve([client, who]))
   const stream = program.connected(PATH)
   const [client, who] = await met.promise
   return { service, stream, client, who }
@@ -130,6 +130,21 @@ test("the service knows whose program has connected", async () => {
   program.connected(PATH)
   while (seen.length < 1) await Bun.sleep(1)
   expect(seen).toEqual([{ pid: program.pid, uid: 1001, gid: 1002 }])
+})
+test("the service knows which program of a process has connected, also when another one runs already", async () => {
+  const { program, listen } = await world()
+  const seen: (number | undefined)[] = []
+  const { port } = await listen()
+  new Service(port, (_client, _who, image) => seen.push(image))
+  // The page looks only after all of this.
+  program.connected(PATH)
+  for (let count = 0; count < 2; count++) {
+    program.exec()
+    program.connected(PATH)
+  }
+  program.exec()
+  while (seen.length < 3) await Bun.sleep(1)
+  expect(seen).toEqual([undefined, 1, 2])
 })
 test("a hundred programs at once each get their own answer, and nothing of them is left", async () => {
   const { runtime, listen, program, open } = await world()
@@ -360,8 +375,8 @@ test("the end of the runtime ends every listener, also one that is on its way", 
   await Promise.all([runtime.dispose(), late.catch(() => {})])
   expect(left).toEqual([undefined, undefined, "Error: Runtime is disposed"])
   expect((await nextOf(stream)).length).toBe(0)
-  // Only the program itself.
-  expect(processes(all)).toBe(1)
+  // Only the program itself, and with the core in Rust the one of the page that asks for files.
+  expect(processes(all)).toBe(all.core ? 2 : 1)
   expect(await runtime.network().catch(String)).toBe("Error: Runtime is disposed")
 })
 test("the runtime ends also when a Worker keeps the kernel's lock for good", async () => {
@@ -377,4 +392,4 @@ test("the runtime ends also when a Worker keeps the kernel's lock for good", asy
   expect(await Promise.race([end, Bun.sleep(HANG_MS)])).toBe("ended")
   await close
   for (const asked of [receive, send]) expect(await asked).toMatchObject({ errno: ECANCELED })
-}, 30_000)
+})

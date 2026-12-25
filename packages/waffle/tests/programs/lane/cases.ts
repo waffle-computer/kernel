@@ -11,7 +11,11 @@ export const OPENED = lines(
   "the other half: exit 0",
 )
 /** What it prints about a name that the page has to be asked for. */
-export const INTERRUPTED = lines("without SA_RESTART: EINTR", "with SA_RESTART: ENOENT")
+export const INTERRUPTED = lines(
+  "SIGINT without SA_RESTART: EINTR",
+  "SIGINT with SA_RESTART: ENOENT",
+  "SIGUSR1 without SA_RESTART: ENOENT",
+)
 /** What `rings.c` prints when an alarm has ended its command. */
 export const RANG = {
   waits: lines("the other half: signal 14"),
@@ -61,6 +65,16 @@ const cases: readonly Case[] = [
     script: "alarm-computes",
     out: lines("with a handler: rang 1", "in the next program: rang 1"),
     status: 142,
+  },
+  {
+    name: "a program whose Worker has waited for it",
+    script: "sleep 1.2; begins",
+    out: lines("it has just begun"),
+  },
+  {
+    name: "a program that starts another one",
+    script: "starts echo hello",
+    out: lines("hello", "exit 0"),
   },
   {
     name: "an alarm that ends a child",

@@ -16,12 +16,14 @@ import { emptyDisk, noteDiskUse } from "./site-disk.ts"
 
 const API = join(import.meta.dir, "../page/api")
 const tool = guestOf(join(API, "catalog/tool.c"))
-/** The page brings these itself, as it would programs from somewhere else. All but the first and the last are prepared, and have a receipt. */
+const threads = guestOf(join(API, "catalog/counting-threads.c"))
+/** The page brings these itself, as it would programs from somewhere else. Those that are prepared have a receipt. */
 const BROUGHT: readonly Guest[] = [
   { ...tool, isUnprepared: true },
   { ...tool, name: "prepared" },
   guestOf(join(API, "catalog/forks.c")),
-  guestOf(join(API, "catalog/counting-threads.c")),
+  threads,
+  { ...threads, name: "strange-threads", isUnprepared: true },
   // The page gets its two files, `/parts.raw` and `/parts.side`, and joins them itself.
   {
     ...guestOf(join(API, "catalog/parts.c")),
@@ -49,6 +51,7 @@ export const OF_CASES: readonly Guest[] = [
   "network/addresses.c",
   "network/crew.c",
   "network/dials.c",
+  "network/images.c",
   "network/serves.c",
   "rooted/rival.c",
   "streams/yes.c",
@@ -56,7 +59,11 @@ export const OF_CASES: readonly Guest[] = [
 ]
   .map((file) => guestOf(join(API, file)))
   .concat(kernelGuests("names"))
-const GUESTS = BROUGHT.concat(OF_CASES)
+/** These wait for programs and files that only a page's server has. */
+const LATE = ["exec-waits.c", "open-waits.c"].map((file) =>
+  guestOf(join(import.meta.dir, "../../page/page-life", file)),
+)
+const GUESTS = BROUGHT.concat(OF_CASES, LATE)
 /** Older C programs that a product's `run` starts here. The suite `c-programs` has all of them, and starts them in its own way. */
 const WITH_RUN = [
   "libc-popen",
@@ -79,6 +86,7 @@ const PARTS = shares(3)
 /** How long each group takes in the browsers, on average. A number that is wrong only makes one part longer than the others. */
 const SECONDS: Readonly<Record<string, number>> = {
   life: 114,
+  "late programs": 40,
   "page files": 35,
   terminals: 29,
   "start and end": 29,
@@ -93,6 +101,7 @@ const SECONDS: Readonly<Record<string, number>> = {
   run: 13,
   rooted: 8,
   images: 7,
+  "late-files": 7,
   observe: 4,
 }
 /** The page's name for `PageCases`. */

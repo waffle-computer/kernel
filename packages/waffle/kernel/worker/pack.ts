@@ -10,7 +10,7 @@ import { ClosureKind, extractRewindMap } from "../../interrupt/rewind-map.ts"
 import { forkPartsOf } from "./compile.ts"
 import { COPY_NAME } from "./fork-stack.ts"
 import { FORK_SECTION, sectionOf } from "./packed.ts"
-import { inPieces, prepareCompanion } from "./prepare.ts"
+import { inPieces, prepareCompanion } from "./prepare/prepare.ts"
 import { undone, UNDO_SECTION, undoOf } from "./undo.ts"
 import { Cursor, HEADER_BYTES, joined, name as named, Section, sections, u32 } from "./wasm-code.ts"
 

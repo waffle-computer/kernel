@@ -7,6 +7,7 @@ import { Site } from "../runner/sites.ts"
 import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 import { build, call, constant, memoryAt, padded } from "../worker/module.ts"
+import { print } from "./script-cases.ts"
 
 const FOUR = { workers: 4, warm: 4 }
 const TWO_WORKERS = "two Workers"
@@ -43,8 +44,10 @@ const MORE_RESTS = 10
  * but not for two copies.
  */
 const THIRD = 1250
-/** What a large program could have alone. A shell beside it is too much. */
-const MOST = LITTLE.pages - LITTLE.spare
+/** The shared memory that programs with threads have used is never given back, and has a little less. */
+const SHARED = 64
+/** What a large program could have beside that. A shell is too much then. */
+const MOST = LITTLE.pages - LITTLE.spare - SHARED
 const KILLED = 137
 /** The most that a program of this size has, which grows by half as much again, with some small ones and what a Worker keeps. */
 const SIXTH = 600
@@ -91,6 +94,22 @@ async function restsBetween(page: KernelPage, file: string, enough: number): Pro
   )
   return Number(out)
 }
+/** `long` has 200 MiB, and only a few bytes of that are anywhere. */
+const LONG = "cp x long; dd if=/dev/null of=long bs=1M seek=200 count=0 2>/dev/null"
+/** A child asks for room again and again in the memory of its parent, who has it back soon enough to end the child. */
+async function outlasts(
+  page: KernelPage,
+  way: string,
+  script: string,
+): Promise<string | undefined> {
+  await bootLittle(page, way)
+  await page.sh(`${NEW}; ${LONG}`)
+  const { out, err, status } = await page.sh(script)
+  const wrong = await page.call<readonly string[]>("pageAudit")
+  await page.boot(WAYS[way])
+  if (out === "ended it\n" && wrong.length === 0) return undefined
+  return JSON.stringify({ out, err, status, wrong })
+}
 /** The one who asks begins where the shell does. Everybody else goes on, and a kill ends it. */
 async function insists(
   page: KernelPage,
@@ -98,10 +117,7 @@ async function insists(
   { script, says, rests }: Insisting,
 ): Promise<string | undefined> {
   await bootLittle(page, way)
-  // `long` has 200 MiB, and only a few bytes of that are anywhere.
-  await page.sh(
-    `${NEW}; cp x long; ${print(ends(MOST))} >x; dd if=/dev/null of=long bs=1M seek=200 count=0 2>/dev/null`,
-  )
+  await page.sh(`${NEW}; ${LONG}; ${print(ends(MOST))} >x`)
   const asking = page.sh(`echo $$ >pid; ${script}`)
   const rested = await restsBetween(page, "said", rests)
   const { out, err } = await page.sh("kill -9 $(cat pid); head -n 1 said")
@@ -204,8 +220,6 @@ const ends = (pages: number, data: readonly { at: number; bytes: Uint8Array }[] 
   })
 /** Too much for an instance to be kept: 100 MiB. */
 const LARGE = ends(1600)
-const print = (bytes: Uint8Array): string =>
-  `printf '${Array.from(bytes, (byte) => `\\${byte.toString(8).padStart(3, "0")}`).join("")}'`
 /** The image has no `chmod`, but a copy may run like what it was copied from. */
 const NEW = "cp /usr/bin/clear x"
 /** Makes `x`, which no program may be as large as beside a shell. */
@@ -232,6 +246,15 @@ const INSISTS: Readonly<Record<string, Insisting>> = {
     says: "/usr/bin/dash: 1: ./x: Out of memory",
     rests: MORE_RESTS,
   },
+}
+/** There is room for a parent, its child and one more of so many pages, but not for a child of the child. */
+const NAGS = 1060
+/** Four of so many have room, but `long` never does. */
+const HEIRS = 500
+const OUTLASTS: Readonly<Record<string, string>> = {
+  "keeps asking for a fork": `memory nags ${NAGS}`,
+  "keeps asking for an exec": `memory nags ${HEIRS} ./long`,
+  "has children that ask for an exec": `memory heirs ${HEIRS} ./long`,
 }
 /** 100,000 pieces of data, as many as engines allow. All are the same, so the shell can make ten times as many of them at once. */
 function pieces(): string {
@@ -264,6 +287,19 @@ async function outside(page: KernelPage): Promise<string> {
   if (held < 0) wrong.push(`programs have ${held} pages`)
   return wrong.concat(await page.call<readonly string[]>("pageAudit")).join("\n")
 }
+/**
+ * More programs that compute than one turn of their Worker has room for. The first that is through says who has come to a quarter
+ * of the way by then.
+ */
+const CROWD = [1, 2, 3, 4, 5, 6, 7, 8]
+const COUNT = `for n in ${CROWD.join(" ")}; do (
+i=0; while [ $i -lt 40000 ]; do i=$((i+1)); [ $i -ne 10000 ] || : >on$n; done
+(set -C; : >first) 2>/dev/null && echo on*) & done; wait; rm on* first`
+async function crowd(page: KernelPage): Promise<string | undefined> {
+  const { out, err } = await page.sh(COUNT)
+  const all = CROWD.map((n) => `on${n}`).join(" ")
+  return out === `${all}\n` ? undefined : `only these got on: ${JSON.stringify(out)} ${err}`
+}
 async function afterwards(page: KernelPage): Promise<string> {
   const { out } = await page.sh("clear >/dev/null; echo alive")
   const { processes } = await page.call<{ processes: number }>("counts")
@@ -291,6 +327,12 @@ async function abuse(run: TestRun): Promise<void> {
         (page) => insists(page, part, insisting),
       ]),
     ),
+    ...Object.fromEntries(
+      Object.entries(OUTLASTS).map(([what, script]) => [
+        `the parent of one that ${what} without room`,
+        (page) => outlasts(page, part, script),
+      ]),
+    ),
     "a shell beside forks whose parents find no room": (page) => follows(page, part),
     "a shell beside a loop of refused execs": (page) => repeats(page, part, ""),
     "a shell beside a loop of refused spawns": (page) => repeats(page, part, "spawn"),
@@ -299,6 +341,8 @@ async function abuse(run: TestRun): Promise<void> {
       ? {}
       : { "jobs keep their Workers after somebody was refused": (page) => spreads(page, part) }),
     "programs that no compiler made": outside,
+    // With more Workers it would also be up to the computer.
+    ...(part === "one" && { "many programs that compute": crowd }),
   }
   const tests = {
     ...(part === TWO_WORKERS

@@ -1,6 +1,6 @@
 /** The disk Worker that a page has for itself: how it starts, what it says, and how the page ends it once everything is saved. */
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
-import { fileState, isAway, isComingBack, letGo } from "../../store/disk/disk-hold.ts"
+import { fileState, isAway, isClosed, isComingBack, letGo } from "../../store/disk/disk-hold.ts"
 import { NO_ERROR } from "../../store/disk/head-values.ts"
 import { hasUnsaved, isAllKept, type StoreWords } from "../../store/disk/unsaved.ts"
 import { type OwnerLoss, OwnerLossReason } from "../../vfs/runtime-error.ts"
@@ -146,7 +146,8 @@ export class OwnDisk {
    */
   async close(store: StoreWords, limitMs: number): Promise<boolean> {
     const isKept = await this.saveLast(store, limitMs)
-    this.hasLetGo = isAway(store.w)
+    // The Worker calls its file closed as soon as it leaves the line for the volume, and may have just got the lock or get it yet.
+    this.hasLetGo = isAway(store.w) && !(await this.stuck.isHeld())
     return isKept
   }
   private async saveLast(store: StoreWords, limitMs: number): Promise<boolean> {
@@ -177,13 +178,19 @@ export class OwnDisk {
     }
   }
 }
-/** The disk Worker has done its last save, and nothing was refused or came later. */
-export const isAllSaved = (store: StoreWords): boolean => hadLastSave(store.w) && isAllKept(store)
+/**
+ * The disk Worker has done its last save, and nothing was refused or came later. Whoever has changed a volume since this page gave it
+ * away has found that save there. This page's mount is over then, and the error beside it is the kernel's own. A save that failed
+ * before that counts as unsaved.
+ */
+export function isAllSaved(store: StoreWords): boolean {
+  if (fileState(store.w) === FileState.CHANGED) return !hasUnsaved(store)
+  return hadLastSave(store.w) && isAllKept(store)
+}
 const isOpen = (w: Int32Array): boolean =>
   fileState(w) === FileState.OPEN || fileState(w) === FileState.CLOSING
 /** The disk Worker says that it closes the file only once its last save is done. */
-const hadLastSave = (w: Int32Array): boolean =>
-  fileState(w) === FileState.CLOSED || fileState(w) === FileState.CLOSING
+const hadLastSave = (w: Int32Array): boolean => isClosed(w) || fileState(w) === FileState.CLOSING
 
 async function fileChange(w: Int32Array, limitMs: number): Promise<void> {
   const waiting = waitOnPage(w, Head.FILE_STATE, fileState(w), limitMs)

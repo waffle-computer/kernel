@@ -1,7 +1,7 @@
 /** The pages that suites open, and how each is built. A run builds each one once, before its first browser starts. */
 import { cp } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
-import type { BunPlugin } from "bun"
+import { type BunPlugin, Glob } from "bun"
 import { Kernel } from "./names.ts"
 import { copyCore } from "../core/files.ts"
 import { FOLDER_FOR_PAGES } from "../core/builds.ts"
@@ -81,9 +81,10 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
   [Site.Package]: () => SHIPPED,
 }
 
+const MACHINE = join(PACKAGE, "kernel/page/own/machine.ts")
 /** A page of these sites gets this in a file of its own, as from a build that splits an app. */
 const LATER: Partial<Record<Site, string>> = {
-  [Site.Calls]: join(PACKAGE, "kernel/page/own/machine.ts"),
+  [Site.Calls]: MACHINE,
 }
 
 /** `lock.ts` then looks whether the lock is used rightly. Builds for timings leave it out, as what ships does. */
@@ -109,8 +110,11 @@ export async function buildSite(
   const define = { ...(isChecked && CHECKED), ...(getsRust && WITH_RUST) }
   const laterIn = (name: string): string | undefined =>
     name === "page.js" ? LATER[site] : undefined
+  const plugins = getsRust ? COMMON.concat(systemOfSite) : COMMON
   await Promise.all(
-    entries.map(([name, source]) => bundle(source, join(out, name), define, laterIn(name))),
+    entries.map(([name, source]) =>
+      bundle(source, join(out, name), { define, plugins, later: laterIn(name) }),
+    ),
   )
   await cp(join(PACKAGE, "interrupt/wafflify.wasm"), join(out, "wafflify.wasm"))
   if (!getsRust) return
@@ -119,8 +123,10 @@ export async function buildSite(
 }
 /** A page that knows nothing of the core in Rust would have the other one, and nobody would notice. */
 export async function mustAskForRust(out: string): Promise<void> {
-  const page = await Bun.file(join(out, "page.js")).text()
-  if (!page.includes(CORE_PLACE)) throw new Error(`${out}: this page can't have the core in Rust`)
+  // Any of them, because the page may be split.
+  for await (const file of new Glob("*.js").scan(out))
+    if ((await Bun.file(join(out, file)).text()).includes(CORE_PLACE)) return
+  throw new Error(`${out}: this page can't have the core in Rust`)
 }
 
 const receipts: BunPlugin = {
@@ -138,12 +144,27 @@ const testsInPage: BunPlugin = {
     build.onResolve({ filter: /^bun:test$/ }, () => ({ path }))
   },
 }
-/** With `later` there are more files than `to`, beside it. `later` keeps its name. */
+const COMMON: readonly BunPlugin[] = [receipts, testsInPage]
+/** A page that starts as in a product asks for no core, so the site's own is put in where it starts the system. */
+const systemOfSite: BunPlugin = {
+  name: "the core of the site",
+  setup(build) {
+    const path = join(HOSTS, "system.ts")
+    build.onResolve({ filter: /^\.\.\/system\.ts$/ }, ({ importer }) =>
+      importer === MACHINE ? { path } : undefined,
+    )
+  },
+}
+interface Bundling {
+  readonly define: Readonly<Record<string, string>>
+  readonly plugins: readonly BunPlugin[]
+  /** With it there are more files than `to`, beside that. It keeps its name. */
+  readonly later: string | undefined
+}
 async function bundle(
   source: string,
   to: string,
-  define: Readonly<Record<string, string>>,
-  later?: string,
+  { define, plugins, later }: Bundling,
 ): Promise<void> {
   const built = await Bun.build({
     entrypoints: later ? [source, later] : [source],
@@ -151,7 +172,7 @@ async function bundle(
     naming: { entry: "[name].js" },
     target: "browser",
     format: "esm",
-    plugins: [receipts, testsInPage],
+    plugins: Array.from(plugins),
     define,
   })
   if (!built.success) throw new AggregateError(built.logs, `cannot build ${source}`)

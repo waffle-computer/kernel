@@ -6,13 +6,12 @@ import { BLOCK, type ExecRequest, GONE, type SpawnRequest } from "../abi/calls.t
 import { candidates, HEAD_BYTES } from "../abi/exec-request.ts"
 import { causeOf, clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { EACCES, EAGAIN, ENOEXEC, ENOMEM, SignalMode } from "../abi/wire.ts"
+import { EAGAIN, ENOEXEC, ENOMEM } from "../abi/wire.ts"
 import { type StartedAs, unpackStart } from "./start-request.ts"
 import {
   alarmOf,
   FileType,
   newStat,
-  OpenFlag,
   ROOT_INO,
   type StoreStat as Stat,
   CombinedCalls,
@@ -21,17 +20,14 @@ import {
   type CoreModules,
   RustCore,
   type Files,
-  Condemned,
   type JobRequest,
   type Kernel,
-  MaskChange,
   exited,
   F,
   FD_PREOPEN,
   FileKind,
   Job,
   LEAVING,
-  MAX_SIGNAL,
   NONE,
   P,
   Signal,
@@ -43,22 +39,25 @@ import {
   isBeginning,
   notStarted,
   type Preparing,
+  type ProgramFacts,
+  ProgramFiles,
   Task,
   type ThreadEntry,
+  Unfinished,
 } from "../core.ts"
-import { grow, type KnownMemory, MOST_PAGES, SharedImages } from "./shared-images.ts"
+import type { KnownMemory, SharedImages } from "./shared-images.ts"
 import { compileNow } from "./compile.ts"
 import { type Callers, callersNow, copiesIn, ForkMap } from "./fork-stack.ts"
-import { forkErrno, startErrno } from "./fork-errno.ts"
+import { forkErrno } from "./fork-errno.ts"
 import { stepped } from "./stepped.ts"
 import {
   adopt,
   arenaOf,
   type Compiled,
+  type CompiledFile,
   copyMemory,
   dropLarge,
   engine,
-  fillMemory,
   forget,
   type Image,
   instantiate,
@@ -68,38 +67,41 @@ import {
   makePlace,
   PAGE,
   pagesOf,
-  Program,
+  type Program,
   restore,
   rewind,
   rootsOf,
   save,
-  type SharedMemory,
   type Snapshot,
   spareMemory,
   whole,
   wholeFrom,
 } from "./program.ts"
 import { pack, packState, unpack, unpackState } from "./hand-over.ts"
-import { keyOf, type Lent, ProgramFile } from "./program-file.ts"
+import { compileAhead, isWasm, type Lent, ProgramFile, worked } from "./program-file.ts"
+import { KnownPrograms } from "./known-programs.ts"
 import { Starting } from "./starting.ts"
-import { MemoryBudget, type Waiting } from "./memory-budget.ts"
-import { Room } from "./room.ts"
+import { Instances } from "./instances/instances.ts"
+import type { MemoryBudget, Waiting } from "./instances/memory-budget.ts"
+import { reasonOf } from "./instances/refusal.ts"
+import { Room } from "./instances/room.ts"
 import { type Copies, type Counters, type HostOptions, Spread } from "./options.ts"
 import { forkInside, OtherVersion } from "./packed.ts"
-import { Slots } from "./slots.ts"
+import type { Slots } from "./instances/slots.ts"
 import { traced } from "./traced.ts"
 import type { SystemImage } from "../late/system-image.ts"
+import { FOREIGN } from "../late/vouched.ts"
 
 const FAULT_STATUS = 1
 const CANNOT_START = 126
 /** The tables count a program's time in units of 0.01 ms. */
 const TIME_UNITS = 100
-/** Programs in files that users made, which a Worker keeps compiled. */
-const MOST_OTHERS = 32
 type JobKind = Pick<JobRequest, "kind" | "value" | "arena" | "from">
 const START: JobKind = { kind: Job.Exec, value: 0, arena: 0, from: 0 }
 
 const MANY_LOOKS = 100
+/** Other Workers start the threads of a program from outside from its file, so the process holds that open. Only a job gives it one. */
+const keepsFile = ({ id, shared }: Program): boolean => id === NONE && shared
 /** What another Worker must have to go on with a process of `program` that this one has captured. */
 export const resumeJob = ({ isWhole }: Program): Job => (isWhole ? Job.ResumeWhole : Job.Resume)
 const usualCore = (modules: CoreModules, around: Around): RustCore => new RustCore(modules, around)
@@ -129,19 +131,17 @@ export abstract class Host implements Lifecycle {
     unforeseen: 0,
   }
   readonly calls: CombinedCalls
-  readonly slots: Slots
-  readonly shared: SharedImages
+  readonly instances: Instances
   private readonly budget: MemoryBudget
   protected readonly room: Room
+  readonly slots: Slots
+  readonly shared: SharedImages
   readonly core: RustCore | undefined
   readonly meteredCalls: number
   protected readonly tasks = new Map<number, Task>()
-  /** Those of the system image and those that the page vouches for, by number. */
-  protected readonly programs = new Map<number, Program>()
-  /** Those in files that users made, by the file and its version. The newest is last. */
-  private readonly others = new Map<string, Program>()
+  readonly programs: KnownPrograms
   protected readonly spread: Spread
-  private readonly stat = newStat()
+  private readonly programFiles: ProgramFiles
   protected abstract readonly placement: Placement<Task>
   protected abstract readonly entrance: Entrance | undefined
 
@@ -152,25 +152,23 @@ export abstract class Host implements Lifecycle {
     protected readonly options: HostOptions,
   ) {
     this.meteredCalls = options.meteredCalls ?? 256
+    this.programs = new KnownPrograms(image)
     this.spread = options.spread ?? Spread.BUSY
-    this.budget = new MemoryBudget(kernel, () => this.giveUpKept(), options.memory, options.checked)
     const { core, coreOf = usualCore } = options
     this.core = core && coreOf(core, kernel)
     kernel.core = this.core
-    this.room = new Room(kernel, this.budget, {
-      make: (program, p, pages) => this.instance(program, p, pages),
-      giveBack: (image) => this.putAway(image),
-      diagnostic: options.diagnostic,
-    })
-    this.slots = new Slots(
-      options.kept,
-      options.checked ? (program) => this.untouched(program) : undefined,
-      (pages) => this.budget.count(-pages),
+    this.instances = new Instances(kernel, options, this.counters, (program, given, memory) =>
+      instantiate(
+        program,
+        makePlace(program, this.calls, this.placement, this.core, memory),
+        this.entrance,
+        given,
+      ),
     )
-    this.shared = new SharedImages(kernel, options.mostPages ?? MOST_PAGES, (known) =>
-      options.shareMemory?.(known),
-    )
-    kernel.onStarving = () => this.slots.makeRoom()
+    this.budget = this.instances.budget
+    this.slots = this.instances.slots
+    this.shared = this.instances.shared
+    this.room = new Room(kernel, this.instances, options.diagnostic)
     files.questions.tell = options.want
     engine.doing = (what) => kernel.doing(what)
     // The buffer of a host before this one, as tests have it, counts for the kernel of that one.
@@ -184,6 +182,7 @@ export abstract class Host implements Lifecycle {
       options.stepped ? stepped : undefined,
     )
     this.calls = options.trace ? traced(calls, kernel.worker, options.trace) : calls
+    this.programFiles = new ProgramFiles(this.calls)
     this.calls.proc.refresh = (slot) => {
       const p = this.tasks.get(slot)
       if (p) this.cpuTime(p, false)
@@ -206,43 +205,26 @@ export abstract class Host implements Lifecycle {
 
   /** Another Worker compiled a program. */
   learn(compiled: Compiled): void {
-    const program = this.programOf(compiled.id)
+    const program = this.programs.of(compiled.id)
     if (!program.module) {
       this.ready(program, compiled)
       this.askJobs()
     } else this.learnCopies(program, compiled)
   }
+  /** Another Worker compiled the program in a file. */
+  learnFile({ key, compiled }: CompiledFile): void {
+    const program = this.programs.in(key)
+    if (compiled.id === NONE) {
+      if (!program.module) this.ready(program, compiled)
+      return
+    }
+    this.learn(compiled)
+    program.same = this.programs.of(compiled.id)
+  }
   /** Another Worker, or the page, made a shared memory. */
   learnMemory(known: KnownMemory): void {
     this.shared.learn(known)
     this.askJobs()
-  }
-  programOf(id: number): Program {
-    let program = this.programs.get(id)
-    if (!program) this.programs.set(id, (program = new Program(this.image.nameOf(id), id)))
-    return program
-  }
-  private programIn(key: string): Program {
-    const known = this.others.get(key)
-    if (known) return this.reviewed(known).toRun
-    const program = new Program(key, NONE)
-    this.others.set(key, program)
-    const [oldest] = this.others
-    if (oldest && this.others.size > MOST_OTHERS && isSettled(oldest[1]))
-      this.others.delete(oldest[0])
-    return program
-  }
-  /** A stranger that was refused may be one of those by now that the page vouches for. A saved workspace can have a copy of a program that the page installs later. */
-  private reviewed(program: Program): Program {
-    if (program.failure && this.image.vouched.count > program.vouched) program.failure = 0
-    return program
-  }
-  /** What to compile for a file with these bytes. A copy of a program of the image is that program, which needs no check. */
-  private known(program: Program, bytes: Uint8Array): Program {
-    const index = program.id === NONE ? this.image.indexOf(bytes) : NONE
-    if (index === NONE) return program
-    program.same = this.programOf(index)
-    return program.same
   }
   private ready(program: Program, compiled: Compiled): void {
     adopt(program, compiled)
@@ -253,19 +235,14 @@ export abstract class Host implements Lifecycle {
   private wakeWaiting(program: Program): void {
     for (const slot of program.waiting.splice(0)) this.kernel.wakeProcess(slot)
   }
-  /** The program in the file that `stat` describes, when that is certain without a look into it. */
-  private knownIn(stat: Stat): Program | undefined {
-    const program = this.inImage(stat)
-    return program === NONE ? this.settled(keyOf(stat)) : this.programOf(program)
-  }
-  /** A program in a file that a user made, when it is compiled or can never be. */
-  private settled(key: string): Program | undefined {
-    const program = this.others.has(key) ? this.programIn(key) : undefined
-    return program?.module || program?.failure ? program : undefined
+  /** The program in a file, when that is certain without a look into it. */
+  private knownIn(file: ProgramFacts): Program | undefined {
+    const program = this.inImage(file)
+    return program === NONE ? this.programs.settledIn(file.key) : this.programs.of(program)
   }
   /** The program of the system image that is this file, or `NONE`. */
-  private inImage({ type, aux, source }: Stat): number {
-    return type === FileType.FILE && aux !== 0 ? this.image.find(source) : NONE
+  private inImage({ source }: ProgramFacts): number {
+    return source ? this.image.find(source) : NONE
   }
   /** A program of the system image, compiled. */
   protected async programAt(path: string): Promise<Program> {
@@ -284,12 +261,12 @@ export abstract class Host implements Lifecycle {
     if (type !== FileType.FILE) return NONE
     return aux !== 0
       ? this.image.find(source)
-      : this.image.indexOf(await this.files.get(path, size))
+      : this.image.copiedIn(await this.files.get(path, size))
   }
   /** The same by its name in the image. */
   async programFor(name: string): Promise<Program> {
     await this.preload(name)
-    return this.programOf(this.image.entries.findIndex((entry) => entry.name === name))
+    return this.programs.of(this.image.entries.findIndex((entry) => entry.name === name))
   }
   /** `p` goes on when what is under way for `program` is done. */
   protected waitFor(p: Task, program: Program): number {
@@ -325,18 +302,22 @@ export abstract class Host implements Lifecycle {
     program.work = undefined
     this.wakeWaiting(program)
   }
-  /** Compile without waiting for it. The bytes stay as they are. */
+  /** Compile without waiting for it. The bytes stay as they are. Whoever waits looks for the program again, and may find the original then. */
   protected load(program: Program, bytes: Uint8Array): void {
     // Async, so that a copy for which there is no memory fails like the rest, after whoever asks has begun to wait.
     this.loadWith(program, async (signal) => this.identify(program, bytes.slice(), signal))
   }
   /** The same for a program from a file, for which nothing is under way. */
-  private loadFile(program: Program, lent: Lent): void {
-    this.loadWith(program, (signal) =>
-      this.identify(program, lent.bytes, signal).finally(() => lent.back()),
-    )
+  private loadFile(program: Program, lent: Lent, fail?: (error: unknown) => void): void {
+    const make = (signal: AbortSignal): Promise<Made> =>
+      this.identify(program, lent.bytes, signal).finally(() => lent.back())
+    this.loadWith(program, make, fail)
   }
-  private loadWith(program: Program, make: (signal: AbortSignal) => Promise<Made>): void {
+  private loadWith(
+    program: Program,
+    make: (signal: AbortSignal) => Promise<Made>,
+    fail = (error: unknown): void => this.refuse(program, error),
+  ): void {
     void this.workOn(
       program,
       make,
@@ -344,7 +325,7 @@ export abstract class Host implements Lifecycle {
         if (is !== program) program.same = is
         if (compiled) this.compiled(is, compiled)
       },
-      (error) => this.refuse(program, error),
+      fail,
     ).then(() => this.prepareFork(program.same ?? program))
   }
   /** Finds out what a file is, and compiles it. Nobody else changes `source`, so what is compiled is what was compared. */
@@ -360,21 +341,24 @@ export abstract class Host implements Lifecycle {
     const isKept = compiled.fork !== undefined && is.id >= this.image.entries.length
     return { is, compiled: isKept ? { ...compiled, source: shared(source) } : compiled }
   }
-  /** What a file is, when the image has these bytes or the page vouches for them. */
+  /**
+   * What a file is, when it is a copy of a program of the image or the page vouches for it. Such a program needs no check, and
+   * can do all that it can under its own name.
+   */
   private async numbered(program: Program, source: Uint8Array): Promise<Program> {
     if (program.id !== NONE) return program
     const { image } = this
-    const index = image.indexOf(source)
     // Before the look, so that one that comes meanwhile counts as new.
     program.vouched = image.vouched.count
+    const index = await image.copiedIn(source)
     const number = index === NONE ? await image.vouched.numberOf(source) : index
-    return number === NONE ? program : this.programOf(number)
+    return number === NONE ? program : this.programs.of(number)
   }
   /** Not when the program is wrong but when there was no memory or no Worker for it, it may work the next time. */
   private refuse(program: Program, error: unknown): void {
     this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
     if (error instanceof OtherVersion) this.options.complain?.(error.message)
-    program.failure = startErrno(error)
+    program.failure = reasonOf(error)
   }
   /** Tells why a program cannot run. */
   private failureOf(program: Program): number {
@@ -386,19 +370,17 @@ export abstract class Host implements Lifecycle {
     if (program.module) return
     this.ready(program, compiled)
     if (program.id !== NONE) this.options.share?.(compiled)
+    // Its threads are about to start in other Workers. Without this each of those would prepare it again. It never forks, so none
+    // needs its bytes.
+    else if (program.shared)
+      this.options.shareFile?.({ key: program.name, compiled: { ...compiled, source: undefined } })
   }
   /** Compile while this Worker waits for it. */
   protected loadNow(program: Program, bytes: Uint8Array): void {
     try {
       this.compiled(
         program,
-        compileNow(
-          program.id,
-          bytes.slice(),
-          this.options.admit,
-          this.options.checked,
-          this.core !== undefined,
-        ),
+        compileNow(program.id, bytes.slice(), this.options.admit, this.options.checked),
       )
       this.prepareFork(program)
     } catch (error) {
@@ -413,37 +395,26 @@ export abstract class Host implements Lifecycle {
   /** Compile a program of the system image before anybody asks for it. */
   preload(name: string): Promise<void> {
     const id = this.image.entries.findIndex((entry) => entry.name === name)
-    const program = this.programOf(id)
+    const program = this.programs.of(id)
     if (program.module) return Promise.resolve()
     this.load(program, this.image.bytesOf(id))
-    return new Promise((resolve) => {
-      const look = (): void =>
-        void (program.module || !program.work ? resolve() : setTimeout(look, 1))
-      look()
-    })
+    return worked(program)
+  }
+  /** The other Workers hear of the program in this file, if it could be compiled. */
+  async compileAhead(path: string): Promise<void> {
+    const { files, budget, programs } = this
+    const load = (program: Program, lent: Lent): void =>
+      this.loadFile(program, lent, (error) => {
+        this.refuse(program, error)
+        // A start would end by this one, and the next time it may work. So whoever waits here finds no failure, and tries again.
+        this.failureOf(program)
+      })
+    const file = await compileAhead({ files, budget, programs, load }, path)
+    if (file) this.options.shareFile?.(file)
   }
   /** `BLOCK` while the program is compiled, for a host whose programs can suspend. */
   protected abstract await(p: Task, program: Program, bytes: () => Uint8Array): number
 
-  /** Instances that nobody runs, to compare others with. */
-  private readonly references = new Map<Program, Image>()
-  private untouched(program: Program): Image {
-    let image = this.references.get(program)
-    if (!image) this.references.set(program, (image = this.make(program)))
-    return image
-  }
-  /** An instance that no slot knows. For measurements. */
-  untracked(program: Program): Image {
-    return this.make(program)
-  }
-  private make(program: Program, memory?: WebAssembly.Memory): Image {
-    return instantiate(
-      program,
-      makePlace(program, this.calls, this.placement, this.core, memory),
-      this.entrance,
-      (image, missing) => this.budget.grow(image, missing),
-    )
-  }
   /** Bind an image to a process and make its signal handlers callable. */
   protected occupy(image: Image, p: Task): void {
     const { seat, guest, beside } = image.place
@@ -460,101 +431,32 @@ export abstract class Host implements Lifecycle {
     dispatch: () => number,
   ): () => number | Promise<number>
 
-  private made(program: Program): Image {
-    const { first } = program
-    const memory = this.slots.takeMemory(program)
-    const make = (): Image => {
-      const image = this.make(program, memory)
-      if (first.bytes.length < first.length)
-        program.first = { ...first, bytes: this.firstBytes(image) }
-      return image
-    }
-    const image = memory
-      ? this.budget.madeIn(memory, first.pages, make)
-      : this.budget.made(first.pages, make)
-    this.slots.counts.made++
-    if (memory) this.slots.begun(image)
-    return image
-  }
-  /** What every later run of the program must find. This instance has not run yet. */
-  protected firstBytes({ program: { first }, place: { guest } }: Image): Uint8Array {
-    return guest.bytes.slice(first.from, first.from + first.length)
-  }
-  /** Give up what nobody uses here. */
-  private giveUpKept(): void {
-    this.counters.starved++
-    this.slots.makeRoom()
-  }
-  /**
-   * An instance for `program` in process `p`. With `pages` it is for a saved program, which needs that much room and its
-   * copies. Throws when there is none.
-   */
-  private instance(program: Program, p: Task, pages: number): Image {
-    if (program.shared) return this.madeReady(this.sharedInstance(program, p, pages), pages)
-    return this.madeReady(this.slots.take(program) ?? this.made(program), pages)
-  }
-  private madeReady(image: Image, pages: number): Image {
-    if (pages === 0) return image
-    try {
-      this.budget.fit(image, pages)
-      makeForkable(image)
-      return image
-    } catch (error) {
-      // Kept, it would count, and be given up in each round as if that had helped.
-      image.spoiled = true
-      this.putAway(image)
-      throw error
-    }
-  }
-  /** The first instance of a process on a shared memory. With `pages` the caller puts a program into it. */
-  private sharedInstance(program: Program, p: Task, pages: number): Image {
-    const memory = this.shared.memoryFor(program, p.home)
-    const size = Math.max(pages, program.first.pages)
-    // The program may say how large its memory is at least, and the engine compares.
-    const had = Math.min(grow(memory.memory, size), size)
-    const image = this.threadImage(program, memory)
-    const before = memory.size.value
-    image.exports.__waffle_clear(0, before * PAGE)
-    // The program before may have written behind its own end. The rest of that is cleared when this one grows to there.
-    image.exports.__waffle_clear(before * PAGE, had * PAGE)
-    memory.size.value = size
-    if (pages === 0) fillMemory(image)
-    return image
-  }
-  private threadImage(program: Program, memory: SharedMemory): Image {
-    const kept = this.shared.take(program, memory.number)
-    if (kept) return kept
-    this.shared.counts.made++
-    return memory.makeOn(() =>
-      instantiate(
-        program,
-        makePlace(program, this.calls, this.placement, this.core, memory.memory),
-        this.entrance,
-        memory,
-      ),
-    )
-  }
   /** An instance for the program that `p` has become. Undefined when there is none, or not yet. */
   protected launch(p: Task): Image | undefined {
     const program = p.next!
+    if (!keepsFile(program)) this.closeFile(p.slot)
     const at: Waiting = { rounds: undefined }
     const errno = this.room.toGoOn(p, program, at)
     if (errno === BLOCK) return this.launchWithRoom(p, program, at)
-    p.next = undefined
     if (errno !== 0) return this.notLaunched(p, -errno)
-    const image = this.room.take(p, program)!
+    return this.startIn(this.room.take(p, program)!, p, program)
+  }
+  /** Starts the program that `p` has become in `image`. */
+  private startIn(image: Image, p: Task, program: Program): Image {
+    p.next = undefined
     image.start = image.main
     this.occupy(image, p)
     hasBegun(this.kernel, p.slot)
     if (program.asksInherited) p.inherited = this.openIn(p.home)
     return image
   }
-  /** Starts `p` once there is room for its program, or ends it when there will be none. */
+  /** `Room.toGoOn` has just answered `BLOCK` for `p`. Starts it once there is room for its program, or ends it when none comes. */
   protected abstract launchWithRoom(p: Task, program: Program, at: Waiting): undefined
   /** The same for a saved process of another Worker. */
   protected abstract goOnWithRoom(program: Program, saved: Snapshot, at: Waiting): undefined
   /** The program before it is gone, so only a command of the page can still say why. */
   private notLaunched(p: Task, errno: number): undefined {
+    p.next = undefined
     p.over = isBeginning(this.kernel, p.slot) ? notStarted(errno) : signaled(Signal.KILL)
     this.finish(p)
   }
@@ -568,12 +470,15 @@ export abstract class Host implements Lifecycle {
   // Threads
 
   spawnThread(p: Task, argument: number): number {
-    const { image } = p
-    // Other Workers know a program by its number.
-    if (!image || image.number === NONE || image.program.id === NONE || !this.alone(image))
-      return -EAGAIN
+    const { image, home } = p
+    if (!image || image.number === NONE || !this.alone(image)) return -EAGAIN
+    const { id, name } = image.program
+    // One without a number is only in the file that the process holds, and not even there once somebody has written to it. On Linux nobody could have.
+    const file = id === NONE ? this.fileFor(p, home) : undefined
+    if (id === NONE && file?.key !== name) return -EAGAIN
     p.threaded = true
-    const thread = this.kernel.spawnThread(p.slot, image.program.id, argument)
+    const module = id === NONE ? FOREIGN : id
+    const thread = this.kernel.spawnThread(p.slot, module, argument, file?.version)
     if (this.kernel.queued > 0) this.missed()
     return thread
   }
@@ -631,26 +536,28 @@ export abstract class Host implements Lifecycle {
   }
   private startThread(
     p: Task,
-    program: Program,
+    program: Program | undefined,
     { from, arena, value }: JobRequest,
   ): Image | undefined {
-    this.kernel.finishJob(p.slot)
     this.counters.threads++
     p.threaded = true
     p.entry = { number: arena, argument: value }
     try {
-      if (!this.calls.gone(p))
-        return this.beginThread(p, this.threadImage(program, this.shared.get(from)), p.entry)
+      if (!this.calls.gone(p)) {
+        if (!program?.module) throw new Error("its program is not there any more")
+        return this.beginThread(p, this.instances.onShared(program, this.shared.get(from)), p.entry)
+      }
       p.over = this.kernel.exitOf(p.slot)
     } catch (error) {
-      this.options.diagnostic?.(`no thread of ${program.name}: ${String(error)}\n`)
+      this.options.diagnostic?.(`no thread of process ${p.home}: ${String(error)}\n`)
       p.over = signaled(Signal.KILL)
     }
     this.finish(p)
     return undefined
   }
   private beginThread(p: Task, image: Image, { number, argument }: ThreadEntry): Image {
-    const run = image.exports.wasi_thread_start!
+    const { exports } = image
+    const run = exports.__waffle_thread ?? exports.wasi_thread_start!
     image.start = this.entrance
       ? this.entrance.thread(run, number, argument)
       : () => run(number, argument)
@@ -685,8 +592,12 @@ export abstract class Host implements Lifecycle {
   /**
    * Whatever cut a program off, such as a full stack, may have done so in the middle of a call. Then others wait for its lock,
    * and what it has noted here would count for the next call of somebody else.
+   *
+   * A Worker that was told to stop does nothing of that and nothing more, for its lock can be somebody else's already. It asks
+   * by itself, because what comes out of a program doesn't say so: a call that hears of it ends the program with a trap.
    */
   private abandonCall(): void {
+    this.kernel.heed()
     this.files.waiter = Waiter.NOBODY
     this.calls.halfOpen = 0
     this.core?.abandon()
@@ -708,12 +619,11 @@ export abstract class Host implements Lifecycle {
   /** The process is over and its instance is free. Now its parent may learn it, and start the next one. */
   protected finish(p: Task): void {
     if (p.preparing) this.giveUp(p, p.preparing)
-    this.endStart(p)
+    this.endStarts(p)
     this.room.drop(p)
     if (p.awaited) this.waitNoMore(p)
     this.tasks.delete(p.slot)
     this.kernel.setLoad(this.tasks.size)
-    if (p.taken !== 0) this.kernel.giveBack(p.slot, p.taken)
     this.kernel.end(p.slot, p.over!)
   }
   /**
@@ -729,13 +639,13 @@ export abstract class Host implements Lifecycle {
     if (p.over !== undefined && image.lenders.length > 0) this.returnMemory(image, p)
     const lender = this.nextLender(image.lenders)
     if (p.over !== undefined && p.over !== THREAD_OVER && wasSignaled(p.over)) image.spoiled = true
-    if (!lender) this.putAway(image)
+    if (!lender) this.instances.give(image)
     if (p.over !== undefined) this.finish(p)
     else if (p.moved) this.forgetTask(p)
     return { p, lender }
   }
   protected forgetTask(p: Task): void {
-    this.endStart(p)
+    this.endStarts(p)
     this.room.drop(p)
     this.tasks.delete(p.slot)
     this.kernel.setLoad(this.tasks.size)
@@ -867,7 +777,8 @@ export abstract class Host implements Lifecycle {
     if (program.companions.length > file) return
     const all = program.companions.concat(copies)
     this.canFork(program, all, hasAll ? all.length : program.fork!.files)
-    const { id, module, first, again, shared, long, fork, outside, companions, source } = program
+    const { id, module, first, again, shared, long, tables, fork, outside, companions, source } =
+      program
     if (id === NONE) return
     this.options.share?.({
       id,
@@ -876,6 +787,7 @@ export abstract class Host implements Lifecycle {
       again,
       shared,
       long,
+      tables,
       fork,
       outside,
       companions,
@@ -944,6 +856,7 @@ export abstract class Host implements Lifecycle {
     if (image.number !== NONE) this.kernel.passMemory(parent.home, slot)
     parent.image = undefined
     parent.lentIn = this.counters.turns
+    parent.waitsBelow = 0
     image.lenders.push(saved)
     this.occupy(image, child)
     rewind(image, saved.arena, child.entry, this.entrance)
@@ -973,7 +886,7 @@ export abstract class Host implements Lifecycle {
     const child = this.child(parent, slot)
     const pages = pagesOf(image)
     const { program } = image
-    const copy = this.room.take(parent, program) ?? this.copyFor(child, program, pages)
+    const copy = this.room.take(parent, program) ?? this.room.toCopy(child, program, pages)
     if (!copy) {
       child.over = signaled(Signal.KILL)
       this.kernel.forgetChild(slot)
@@ -998,7 +911,7 @@ export abstract class Host implements Lifecycle {
     const { kernel } = this
     const home = kernel.proc(slot, P.Home)
     const task = new Task(slot, kernel.proc(home, P.Pid), home, kernel.proc(slot, P.Thread))
-    task.ran = kernel.proc(slot, P.Cpu) / TIME_UNITS
+    task.ran = kernel.timeOf(slot, false) / TIME_UNITS
     task.alarm = alarmOf(kernel, slot)
     this.startClock(task)
     this.tasks.set(slot, task)
@@ -1006,17 +919,10 @@ export abstract class Host implements Lifecycle {
     this.kernel.setLoad(this.tasks.size)
     return task
   }
-  /** An instance for a child of a program that had `pages`. Undefined when there is no room for all of it. */
-  private copyFor(child: Task, program: Program, pages: number): Image | undefined {
-    return this.room.toCopy(child, program, pages) === 0
-      ? this.room.take(child, program)
-      : undefined
-  }
   /** An instance on a memory that already has what the process needs. */
   private onMemory(program: Program, memory: number): Image | undefined {
     try {
-      const image = this.threadImage(program, this.shared.get(memory))
-      return this.madeReady(image, pagesOf(image))
+      return this.instances.goingOn(program, this.shared.get(memory))
     } catch (error) {
       this.options.diagnostic?.(`no instance of ${program.name}: ${String(error)}\n`)
       return undefined
@@ -1032,7 +938,6 @@ export abstract class Host implements Lifecycle {
       try {
         return this.resume(image, lender)
       } catch (error) {
-        if (error instanceof Condemned) throw error
         this.outcome(image, error)
         clearSeat(image.place.seat)
         lender.proc.image = undefined
@@ -1040,13 +945,8 @@ export abstract class Host implements Lifecycle {
         this.finish(lender.proc)
       }
     }
-    this.putAway(image)
+    this.instances.give(image)
     return undefined
-  }
-  /** Nobody runs in it, or waits for it. */
-  private putAway(image: Image): void {
-    const kept = image.number === NONE ? this.slots : this.shared
-    kept.give(image)
   }
   /** A `vfork` parent with a copy of the memory that it shared with its child. */
   protected detached(image: Image, lender: Snapshot): Snapshot {
@@ -1073,21 +973,32 @@ export abstract class Host implements Lifecycle {
   exec(p: Task, asked: ExecRequest, names: readonly string[] = [asked.executable]): number {
     const start = this.startOf(p, asked, names)
     const result = this.found(p, start) || this.startFound(p, start, start.program!)
-    if (result !== BLOCK) this.endStart(p)
+    if (result === GONE) this.endStarts(p)
+    else if (result !== BLOCK) this.endStart(p)
     return result
   }
   /** The start that this call has begun, or a new one. A signal handler may have left the call before. */
   private startOf(p: Task, asked: ExecRequest, names: readonly string[]): Starting {
     if (p.starting?.asked === asked) return p.starting
     this.endStart(p)
-    return (p.starting = new Starting(asked, names))
+    const { slot } = this.calls.caller ?? p
+    return (p.starting = new Starting(asked, names, new Unfinished(slot)))
   }
   private endStart(p: Task): void {
     p.starting?.close()
     p.starting = undefined
   }
+  /** Also those of the calls whose handler has started another program, or has ended this one. */
+  private endStarts(p: Task): void {
+    this.endStart(p)
+    for (const start of p.startsAside.splice(0)) start?.close()
+  }
   /** 0 when it is certain which program is at the first name that can start. `BLOCK` until then, or why there is none. */
   private found(p: Task, start: Starting): number {
+    // What follows needs no directory any more, and may keep the program's file in the same place.
+    return this.calls.letGo(p, this.find(p, start))
+  }
+  private find(p: Task, start: Starting): number {
     while (!start.program) {
       const errno = start.file ? this.examine(p, start, start.file) : this.follow(p, start)
       if (errno === BLOCK) return BLOCK
@@ -1136,72 +1047,62 @@ export abstract class Host implements Lifecycle {
   }
   /** Follow the name to a file, and open that unless it is certain already what is in it. */
   private follow(p: Task, start: Starting): number {
-    const { calls, files, stat } = this
+    const { programFiles } = this
     const path = start.request.executable
-    const errno = this.lookUp(p, path)
-    if (errno < 0) return errno
-    if (!files.mayRun(stat)) return -EACCES
-    const program = this.knownIn(stat)
+    const found = programFiles.find(p, path, start.by)
+    if (typeof found === "number") return found
+    const program = this.knownIn(found)
     if (program && !this.needsFile(p, program)) return start.finds(program)
-    calls.mayWait(p)
-    // Whoever may execute it needs no right to read it.
-    const handle = files.waited(files.open(this.dirOf(p, path), path, OpenFlag.PATH, 0))
-    if (handle < 0) return handle
     // The name may lead to another file by now. From here on only the one that is open counts.
-    files.fstat(handle, stat)
-    start.opens(new ProgramFile(files, handle, stat, this.budget))
-    return files.mayRun(stat) ? 0 : -EACCES
+    const opened = programFiles.open(p, path, start.by)
+    if (typeof opened === "number") return opened
+    return start.opens(this.fileOf(p, opened, start.by))
+  }
+  private fileOf({ slot }: Task, facts: ProgramFacts, by: Unfinished): ProgramFile {
+    return new ProgramFile(this.programFiles, slot, facts, this.budget, by)
   }
   /** Find out what is in the file that is open. A script names another one, which is next. */
   private examine(p: Task, start: Starting, file: ProgramFile): number {
     if (file.isPending) return this.arrived(p, start, file)
-    const asker = this.calls.caller ?? p
-    const head = file.read(HEAD_BYTES, asker)
+    const head = file.read(HEAD_BYTES, this.calls.caller ?? p)
     if (typeof head === "number") return head
     if (!isWasm(head)) return start.interpret(head)
-    const settled = this.settled(file.key)
-    if (settled) return start.finds(settled)
-    const bytes = file.readAll(asker)
-    if (typeof bytes === "number") return bytes
-    return start.finds(this.known(this.programIn(file.key), bytes))
+    return start.finds(this.programs.in(file.key))
   }
   /** Looks at the open file again, until its contents are there or it is one of the image. */
-  private arrived(p: Task, start: Starting, { handle, row }: ProgramFile): number {
-    const { files, stat } = this
-    files.fstat(handle, stat)
-    const known = this.inImage(stat)
-    if (known !== NONE) return start.finds(this.programOf(known))
-    if (stat.aux !== 0) return this.whole(p, row)
-    start.opens(new ProgramFile(files, handle, stat, this.budget))
-    return 0
+  private arrived(p: Task, start: Starting, file: ProgramFile): number {
+    const now = file.now()
+    if (typeof now === "number") return now
+    const known = this.inImage(now)
+    if (known !== NONE) return start.finds(this.programs.of(known))
+    if (now.source) return this.whole(p, now.row)
+    return start.opens(this.fileOf(p, now, start.by))
   }
   /** Whether another Worker will read this program. It has no number by which that one could know it. */
   private needsFile(p: Task, program: Program): boolean {
     return program.id === NONE && this.startsApart(p, program)
   }
   private startsApart(p: Task, program: Program): boolean {
-    return this.kernel.hasThreads(p.slot) || this.mustLeave(p, program)
+    return this.kernel.hasThreads(p.slot) || this.mustLeave(p, program) || keepsFile(program)
   }
   private become(p: Task, { request, name }: Starting, program: Program): number {
     this.counters.execs++
+    this.files.questions.forget(p.slot)
     p.argv = request.argv
     p.environ = request.environ
     this.kernel.prepareExec(p.slot)
-    this.kernel.commands.runs(
-      p.slot,
-      this.absolute(p, request.executable),
-      request.argv.bytes,
-      name,
-    )
+    const path = this.absolute(p, request.executable)
+    this.kernel.runs(p.slot, { path, args: request.argv.bytes, name })
     p.entry = undefined
     p.threaded = false
     // Another thread may have left it the alarm since it last looked, and with one thread nobody looks again.
     p.alarm = alarmOf(this.kernel, p.slot)
     // With a shared memory for its next program it has returned the one before already.
     if (p.image && !this.room.hasShared(p)) this.returnMemory(p.image, p)
-    const mayLeave = !this.room.has(p)
-    if (mayLeave && program.module) this.room.makeWay(p, program)
-    if (!mayLeave || !this.isTaken(p, program) || !this.send(p, program)) p.next = program
+    const stays = this.room.has(p)
+    if (!stays && program.module) this.room.makeWay(p, program)
+    if (stays || program.id === NONE || !this.goesAway(p) || !this.send(p, program))
+      p.next = program
     return GONE
   }
   /**
@@ -1225,12 +1126,6 @@ export abstract class Host implements Lifecycle {
   private absolute(p: Task, path: string): string {
     return path.charCodeAt(0) === 47 ? path : `${this.calls.getcwd(p)}/${path}`
   }
-  /** The file at `path`, in `this.stat`. `BLOCK` while its name may still come. */
-  private lookUp(p: Task, path: string): number {
-    const { calls, files } = this
-    calls.mayWait(p)
-    return files.waited(files.stat(this.dirOf(p, path), path, true, this.stat))
-  }
   /** `BLOCK` while the contents of an open file are still to come. 0 when they are there. */
   private whole(p: Task, row: number): number {
     const { calls, files } = this
@@ -1244,16 +1139,18 @@ export abstract class Host implements Lifecycle {
   }
   /** Let another Worker start `program`, because this one can't, or because the other threads of `p` have to leave theirs first. */
   private startApart(p: Task, start: Starting, program: Program): number {
-    const { calls, kernel } = this
+    const { kernel } = this
     const { request, name, file } = start
     const { executable, argv, environ } = request
     // What a program in a lane has doesn't count.
     const waits = this.hasLane(program)
       ? 0
-      : this.room.toBecomeElsewhere(p, program, calls.caller ?? p, start)
+      : this.room.toBecomeElsewhere(p, program, this.calls.caller ?? p, start)
     if (waits !== 0) return waits
+    // The next program goes on with the time that this thread has run until now.
+    this.stopClock(p)
     // Whatever can fail comes before the old program is gone. Another Worker reads a program from the file that this one has open.
-    const errno = program.id === NONE ? calls.keepProgram(p.slot, file!.handle) : 0
+    const errno = program.id === NONE ? this.programFiles.keep(p.slot, file!.handle) : 0
     if (errno < 0) return errno
     // Until the process has the file and these, they belong to the thread that asks, and end with its Worker.
     const job = this.request(p, p.slot, program, START, pack(argv, environ))
@@ -1262,13 +1159,12 @@ export abstract class Host implements Lifecycle {
       return -ENOMEM
     }
     this.counters.execs++
-    const path = this.absolute(p, executable)
-    const runs = (): void => kernel.commands.runs(p.home, path, argv.bytes, name)
+    const runs = { path: this.absolute(p, executable), args: argv.bytes, name }
     if (kernel.hasThreads(p.slot)) {
-      kernel.replace(p.slot, job, this.onlyIn(program), runs)
+      kernel.replace(p.slot, job, runs, this.onlyIn(p, program))
       return GONE
     }
-    runs()
+    kernel.runs(p.slot, runs)
     kernel.prepareExec(p.slot)
     if (p.image) this.returnMemory(p.image, p)
     this.room.makeWay(p, program)
@@ -1276,12 +1172,14 @@ export abstract class Host implements Lifecycle {
     return GONE
   }
   /** The one Worker that can start `program`, or `NONE` for any that has its module. */
-  private onlyIn(program: Program): number {
-    return this.hasLane(program) ? this.kernel.bell!.worker : NONE
+  private onlyIn(p: Task, program: Program): number {
+    if (this.hasLane(program)) return this.kernel.bell!.worker
+    // It is compiled here already.
+    return keepsFile(program) && !this.mustLeave(p, program) ? this.kernel.worker : NONE
   }
   private giveAway(p: Task, program: Program, job: JobRequest): void {
     const { kernel } = this
-    const only = this.onlyIn(program)
+    const only = this.onlyIn(p, program)
     this.stopClock(p)
     this.standStill(p)
     if (only === NONE) kernel.dispatchJob(p.slot, job, true)
@@ -1303,11 +1201,6 @@ export abstract class Host implements Lifecycle {
       id !== NONE &&
       (this.options.lanes ?? []).includes(this.image.nameOf(id))
     )
-  }
-  private dirOf(p: Task, path: string): number {
-    this.calls.actFor(p.home)
-    if (path.charCodeAt(0) === 47) return ROOT_INO
-    return this.files.inoOf(this.kernel.fileWord(this.kernel.proc(p.home, P.Cwd) - 1, F.Target))
   }
   /** Whether a program that is about to start should do so in another Worker. */
   protected goesAway(p: Task): boolean {
@@ -1363,7 +1256,7 @@ export abstract class Host implements Lifecycle {
   protected sendCaptured(program: Program, snapshot: Snapshot, queue: boolean): boolean {
     const { proc: p, bytes, ranges, arena, pages } = snapshot
     // Nobody could tell it that there is no room.
-    if (!this.budget.hasRoom(pages)) return false
+    if (this.budget.refusal(pages + program.tables)) return false
     const { from, end } = ranges[0]!
     if (
       !this.handOver(
@@ -1379,24 +1272,6 @@ export abstract class Host implements Lifecycle {
     this.forgetTask(p)
     this.release(snapshot)
     return true
-  }
-  /**
-   * Let another Worker go on with the child of a program with threads, which has `memory` already. The data area is too
-   * small for all that such a program has.
-   */
-  protected sendWithMemory(program: Program, child: Task, arena: number): boolean {
-    return this.sendCaptured(
-      program,
-      {
-        proc: child,
-        bytes: new Uint8Array(0),
-        ranges: [{ from: 0, end: 0 }],
-        pages: 0,
-        arena,
-        shared: false,
-      },
-      true,
-    )
   }
   private handOver(
     p: Task,
@@ -1472,7 +1347,6 @@ export abstract class Host implements Lifecycle {
     try {
       return this.start(task, job)
     } catch (error) {
-      if (error instanceof Condemned) throw error
       return this.failed(task, error)
     }
   }
@@ -1494,10 +1368,10 @@ export abstract class Host implements Lifecycle {
       this.startCommand(task, given)
       return undefined
     }
-    const file = job.module === NONE ? this.fileFor(slot) : undefined
-    const program = file ? this.programIn(file.key) : this.programs.get(job.module)
+    if (job.kind === Job.Thread) return this.takeThread(task, job)
+    const file = job.module === NONE ? this.fileFor(task) : undefined
+    const program = file ? this.programs.in(file.key) : this.programs.get(job.module)
     if (!program) return this.cannotStart(task)
-    if (job.kind === Job.Thread) return this.startThread(task, program, job)
     const data = unpackState(kernel.data(job.block, job.bytes), task)
     if (job.kind === Job.Exec) {
       const [argv, environ] = unpack(data)
@@ -1514,15 +1388,10 @@ export abstract class Host implements Lifecycle {
     const pages = memory === NONE ? end / PAGE : kernel.memoryPages(memory)
     const ranges = [{ from: job.from, end }]
     const saved = { proc: task, bytes: data, ranges, pages, arena: job.arena, shared: false }
-    const at: Waiting = { rounds: undefined }
     task.forkResult = job.value
+    const at: Waiting = { rounds: undefined }
     const errno = memory === NONE ? this.room.toGoOn(task, program, at, pages) : 0
-    if (errno === BLOCK) {
-      const kept = { ...saved, bytes: data.slice() }
-      this.budget.count(heldBy(kept))
-      kernel.finishJob(slot)
-      return this.goOnWithRoom(program, kept, at)
-    }
+    if (errno === BLOCK) return this.keep(program, saved, at)
     const image = memory === NONE ? this.room.take(task, program) : this.onMemory(program, memory)
     // It has run before, so it did not fail to start, and an exit would be one that it never made.
     if (!image) return this.cannotStart(task, signaled(Signal.KILL))
@@ -1531,6 +1400,33 @@ export abstract class Host implements Lifecycle {
     rewind(image, job.arena, task.entry, this.entrance)
     kernel.finishJob(slot)
     return image
+  }
+  /** What came with its job stays only as long as that. */
+  private keep(program: Program, saved: Snapshot, at: Waiting): undefined {
+    const kept = { ...saved, bytes: saved.bytes.slice() }
+    this.budget.count(heldBy(kept))
+    this.kernel.finishJob(saved.proc.slot)
+    return this.goOnWithRoom(program, kept, at)
+  }
+
+  /**
+   * A program without a number is read from the file that its process holds, unless this Worker has it already. The thread runs
+   * in the memory of what the process was started from, so nothing else that is in the file by now will do.
+   */
+  private takeThread(p: Task, job: JobRequest): Image | undefined {
+    const { kernel } = this
+    kernel.finishJob(p.slot)
+    const start = (program: Program | undefined): Image | undefined => {
+      if (program?.failure) this.failureOf(program)
+      return this.startThread(p, program, job)
+    }
+    if (job.module !== FOREIGN) return start(this.programs.get(job.module))
+    const version = kernel.versionFor(p.slot)
+    const file = this.fileFor(p, p.home)
+    const known = file && this.programs.settledIn(file.keyAt(version))
+    if (known || file?.version !== version) return start(known)
+    const program = this.programs.in(file.key)
+    return this.compileFor(p, program, file, () => start(program.toRun))
   }
 
   /** Find the first program of a command, bring and compile it, and then `launchCommand`. */
@@ -1553,28 +1449,39 @@ export abstract class Host implements Lifecycle {
   protected brokenOff(error: unknown): number {
     this.abandonCall()
     this.options.diagnostic?.(`cannot begin a command: ${String(error)}\n`)
-    return -startErrno(error)
+    return -reasonOf(error)
   }
   private cannotStart(p: Task, over = exited(CANNOT_START)): undefined {
     p.over = over
     this.finish(p)
   }
 
-  /** The file that `slot` has open for its next program. */
-  private fileFor(slot: number): ProgramFile | undefined {
-    const { files, kernel, stat } = this
+  /** The file that `p` has open for its next program, or its process for the threads of the one that it runs. */
+  private fileFor(p: Task, slot = p.slot): ProgramFile | undefined {
+    const { kernel } = this
     const file = kernel.proc(slot, P.Program) - 1
     const handle = file === NONE ? 0 : kernel.fileWord(file, F.Target)
-    const isOpen = handle !== 0 && files.fstat(handle, stat) === 0
-    return isOpen ? new ProgramFile(files, handle, stat, this.budget) : undefined
+    const facts = handle === 0 ? 0 : this.programFiles.now(p.slot, handle)
+    return typeof facts === "number" ? undefined : this.fileOf(p, facts, new Unfinished(p.slot))
+  }
+  /** The program before it, or its own once that has been read. */
+  private closeFile(slot: number): void {
+    if (this.kernel.proc(slot, P.Program) !== 0) this.kernel.closeProgram(slot)
   }
   private startFile(p: Task, program: Program, file: ProgramFile): Image | undefined {
-    if (!program.module) return this.compileFor(p, program, file)
-    this.kernel.closeProgram(p.slot)
-    return this.launch(p)
+    if (program.module) return this.launch(p)
+    return this.compileFor(p, program, file, (errno) => this.startCompiled(p, program, errno))
   }
-  /** Start `p` when its program is there and compiled. Answers its instance if that is at once. */
-  protected abstract compileFor(p: Task, program: Program, file: ProgramFile): Image | undefined
+  /**
+   * `start` something in `p` when its program is there and compiled, or can't be. `errno` says why its file could not be read,
+   * or that there is no room. Answers its instance if that is at once.
+   */
+  protected abstract compileFor(
+    p: Task,
+    program: Program,
+    file: ProgramFile,
+    start: (errno: number) => Image | undefined,
+  ): Image | undefined
   /** `p` need not wait any more, or somebody has ended it. `errno` says why its file could not be read, or that there is no room. */
   protected startCompiled(p: Task, program: Program, errno: number): Image | undefined {
     const next = program.toRun
@@ -1591,8 +1498,8 @@ export abstract class Host implements Lifecycle {
   }
   /** Whether another Worker has taken `p`. While its program was compiled, others may have begun to compute here. */
   private leaves(p: Task, program: Program): boolean {
-    if (!program.module || program.id === NONE || this.room.has(p) || !this.goesAway(p))
-      return false
+    const mayLeave = program.module && program.id !== NONE && !this.room.has(p)
+    if (!mayLeave || !this.goesAway(p)) return false
     if (!this.send(p, program)) return false
     this.forgetTask(p)
     return true
@@ -1607,7 +1514,7 @@ export abstract class Host implements Lifecycle {
     if (p.preparing && p.preparing.request !== request) this.giveUp(p, p.preparing)
     const begun = p.preparing ? 0 : this.beginSpawn(p, request)
     if (begun !== 0) return begun
-    const child = this.childOf(p.preparing!)
+    const { child } = p.preparing!
     const result = this.prepare(p, p.preparing!)
     if (result === BLOCK) return BLOCK
     if (result !== GONE) {
@@ -1615,35 +1522,25 @@ export abstract class Host implements Lifecycle {
       return result
     }
     p.preparing = undefined
-    if (child.moved) this.forgetTask(child)
-    else this.started(child)
+    if (child.moved) {
+      this.forgetTask(child)
+      return child.pid
+    }
+    // It runs at once, on the stack of its parent, which computes nothing meanwhile.
+    this.stopClock(p)
+    this.started(child)
+    this.startClock(p)
     return child.pid
   }
   private beginSpawn(p: Task, request: SpawnRequest): number {
-    const { kernel, calls } = this
     // Load the program while there is no child to undo.
     const names = candidates(request)
     if (typeof names !== "number" && this.loaded(p, request, names) === BLOCK) return BLOCK
-    const slot = kernel.fork(p.slot)
+    const slot = this.calls.spawnChild(p, request)
     if (slot < 0) return slot
-    // Before anything can go wrong: whoever gives up the call has to find the child.
-    p.preparing = { request, slot, done: 0 }
-    const child = this.child(p, slot)
-    kernel.setProc(slot, P.Critical, 0)
-    for (let signal = 1; signal <= MAX_SIGNAL; signal++)
-      if (request.signalDefault & (1n << BigInt(signal - 1)))
-        calls.signal(child, signal, SignalMode.DEFAULT)
-    if (request.signalMask !== undefined)
-      calls.setSignalMask(child, MaskChange.Set, request.signalMask)
-    const errno = this.setPlace(child, request)
-    if (errno < 0) this.giveUp(p, p.preparing)
-    return errno
-  }
-  /** Gives a spawned child its session and its group, in the order of Linux's C libraries. 0, or why not. */
-  private setPlace(child: Task, { beginsSession, group }: SpawnRequest): number {
-    const session = beginsSession ? this.calls.setsid(child) : 0
-    if (session < 0) return session
-    return group === undefined ? 0 : this.calls.setpgid(child, 0, group)
+    const unfinished = new Unfinished(p.slot)
+    p.preparing = { request, child: this.child(p, slot), done: 0, unfinished }
+    return 0
   }
   /** Do what is left for the child. `GONE` when its program can start, `BLOCK` when `p` has to wait first, or why it cannot. */
   private prepare(p: Task, preparing: Preparing): number {
@@ -1656,27 +1553,23 @@ export abstract class Host implements Lifecycle {
   }
   /** 0 when all file actions of the child are done. */
   private actFor(preparing: Preparing): number {
-    const { request } = preparing
-    const child = this.childOf(preparing)
+    const { request, child, unfinished } = preparing
     while (preparing.done < request.fileActions.length) {
-      const result = this.calls.act(child, request.fileActions[preparing.done]!)
+      const result = this.calls.act(child, request.fileActions[preparing.done]!, unfinished)
       if (result < 0) return result
       preparing.done++
     }
     return 0
   }
   /** The child looks for the file itself: what was done for it can have changed where that is. */
-  private startChild(preparing: Preparing): number {
-    const { request } = preparing
+  private startChild({ request, child }: Preparing): number {
     const names = candidates(request)
-    return typeof names === "number" ? names : this.exec(this.childOf(preparing), request, names)
+    return typeof names === "number" ? names : this.exec(child, request, names)
   }
-  /** The call may have broken down before this Worker knew the child. */
-  private childOf({ slot }: Preparing): Task {
-    return this.tasks.get(slot) ?? this.adoptTask(slot)
+  leaveSpawn(p: Task): void {
+    if (p.preparing) this.giveUp(p, p.preparing)
   }
-  private giveUp(p: Task, preparing: Preparing): void {
-    const child = this.childOf(preparing)
+  private giveUp(p: Task, { child }: Preparing): void {
     p.preparing = undefined
     child.over = exited(CANNOT_START + 1)
     this.kernel.forgetChild(child.slot)
@@ -1718,16 +1611,4 @@ function shared(bytes: Uint8Array): Uint8Array {
   const all = new Uint8Array(new SharedArrayBuffer(bytes.length))
   all.set(bytes)
   return all
-}
-/** Nothing is under way for it. */
-const isSettled = ({ work }: Program): boolean => work === undefined
-
-function isWasm(bytes: Uint8Array): boolean {
-  return (
-    bytes.length >= 8 &&
-    bytes[0] === 0 &&
-    bytes[1] === 0x61 &&
-    bytes[2] === 0x73 &&
-    bytes[3] === 0x6d
-  )
 }

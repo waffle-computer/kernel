@@ -20,6 +20,10 @@ const QUEUED = `while :; do :; done & i=0; while [ $i -lt ${CHILDREN} ]; do (exi
 /** One of the children has ended with `status`, and all others as they wanted. */
 const oneEnded = (status: number): string[] =>
   [String(status)].concat(Array.from({ length: CHILDREN - 1 }, () => "3"))
+/** The child has the instance of its parent for as long as that lives. */
+const UNTIL_ALONE = "(while kill -0 $$ 2>/dev/null; do :; done)"
+/** What a shell ends with that can't fork. */
+const CANNOT_FORK = 2
 const linesOf = (out: string): string[] => out.trim().split("\n").toSorted()
 
 const { doing } = engine
@@ -82,10 +86,14 @@ testReleased("a parent for which there is never room ends after a while", async 
   const host = await bootOne()
   let copies = 0
   const { refused } = refuseCopies(() => ++copies > 1, Infinity)
-  // The child has the instance for longer than its parent waits.
-  const { status } = await sh(host, "(sleep 4; echo child); echo parent $?")
+  const { status } = await sh(host, `${UNTIL_ALONE}; echo parent $?`)
   expect(status).toBe(KILLED)
   expect(refused()).toBeGreaterThan(1)
+  // From then on whoever wants to fork is told before.
+  copies = 0
+  const next = await sh(host, `${UNTIL_ALONE}; echo parent $?`)
+  expect([next.out, next.status]).toEqual(["", CANNOT_FORK])
+  expect(next.err).toContain("Cannot fork")
   engine.doing = doing
   await goesOn(host)
 })
@@ -99,10 +107,17 @@ testReleased("a child from the queue that finds no room waits for some", async (
   })
   await goesOn(host)
 })
+class GivingUp extends SuspendHost {
+  hasGivenUp = false
+  protected override bury(...given: Parameters<SuspendHost["bury"]>): void {
+    this.hasGivenUp = true
+    super.bury(...given)
+  }
+}
 testReleased("one for which there is never room ends, and its parent hears of it", async () => {
-  const host = await bootOne({ spread: Spread.CROWDED })
+  const host = (await bootOne({ spread: Spread.CROWDED, Host: GivingUp })) as GivingUp
   // Nobody else is taken from the queue while the first one waits.
-  const { refused } = refuseCopies(() => host.counters.taken === 1, Infinity)
+  const { refused } = refuseCopies(() => host.counters.taken === 1 && !host.hasGivenUp, Infinity)
   const { out } = await sh(host, QUEUED)
   expect(linesOf(out)).toEqual(oneEnded(KILLED))
   expect(refused()).toBeGreaterThan(1)

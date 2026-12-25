@@ -17,7 +17,6 @@ import {
   kernelLayout,
   NetErrno,
   newAddress,
-  newMemory,
   newReceived,
   P,
   PAGE_OWNER,
@@ -25,6 +24,7 @@ import {
   type Sockets,
   SocketType,
 } from "../core.ts"
+import { memoryFor, pageCore } from "../page/api/memory.ts"
 
 const TXT = 16
 const OPT = 41
@@ -46,11 +46,12 @@ let one: Kernel
 let sockets: Sockets
 beforeAll(async () => {
   const layout = kernelLayout({ pages: 256 })
-  const memory = newMemory(layout)
+  const { memory, core: modules } = memoryFor(layout)
   SharedStore.format(memory, layout, false)
   one = new Kernel(memory, layout, 0)
   sockets = addedTo(one).sockets
-  outside = await Outside.start(new Kernel(memory, layout, PAGE_OWNER))
+  const page = new Kernel(memory, layout, PAGE_OWNER)
+  outside = await Outside.start(page, { core: pageCore(page, modules) })
 })
 afterAll(() => outside.stop())
 

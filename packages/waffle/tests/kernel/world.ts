@@ -6,13 +6,19 @@ import {
   beganIn,
   check,
   DentryField as D,
+  Durable,
   END,
+  FIRST_VOLUME,
   HandleField as H,
   Head,
   InodeField as I,
   type Layout,
+  leftInMemory,
+  MountField,
+  mountRow,
   PAGE_WORDS,
   PageField,
+  PageState,
   SharedStore,
   ROOT_INO,
   SOURCE_WORDS,
@@ -23,6 +29,8 @@ import {
   Device,
   Files,
   Kernel,
+  Kind,
+  Locks,
   COMMAND_BASE,
   COMMAND_WORDS,
   F,
@@ -31,19 +39,27 @@ import {
   G,
   I as Pipe,
   MAX_FILES,
+  MAX_SOCKETS,
   MAX_TERMINALS,
+  ModuleRows,
   MODULE_BASE,
   MOST_PROCS,
+  OpenFlag,
   P,
+  ProgramFiles,
   PIPE_BASE,
   PROC_BASE,
   ProcState,
+  Socket,
+  SOCKET_BASE,
+  SocketState,
   T,
   TERMINAL_BASE,
   WORD_BYTES,
   WORKER_BASE,
   STARTED_FIELDS,
   type KernelLayout,
+  type Sizes,
   kernelLayout,
   newMemory,
   Task,
@@ -52,10 +68,14 @@ import {
 } from "./core.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
 
+const { Fifo, FIFO_BASE, INOTIFY_BASE, Lock, LOCK_BASE, LOCK_WAIT_BASE, MAX_FIFOS, MAX_LOCKS } =
+  ModuleRows
 export const AT_CWD = -2
 /** The Worker whose calls are tried, and one that recovers what it leaves. */
 export const WORKER = 1
 export const OTHER = 2
+/** A Worker that the page gives up. */
+export const GONE = 3
 export interface User {
   readonly uid: number
   readonly gid: number
@@ -98,8 +118,11 @@ export interface World {
 
 /** Times are part of the tables, so the tests set the clock. */
 export const clock = { now: 1_700_000_000_000 }
-export function stopClock(): void {
+/** Answers what starts it again. A test file has to do that at its end: the next one may run in the same process. */
+export function stopClock(): () => void {
+  const { now } = Date
   Date.now = () => clock.now
+  return () => void (Date.now = now)
 }
 
 /** Memory for the tables of a system. All systems of a test begin at one moment, so that their tables can be compared. */
@@ -115,12 +138,20 @@ export interface Answering {
   five: (calls: CombinedCalls, seat: Seat<Task>, guest: Guest, step?: () => void) => FiveCalls
   /** It can be stopped at every step, and `meanwhile` runs. Not so in a module as a page gets it. */
   isStepped: boolean
+  /** It answers as Linux where the calls in TypeScript don't. */
+  isRepaired: boolean
 }
-export const answering: Answering = { tables: newMemory, five: fiveCalls, isStepped: true }
+export const answering: Answering = {
+  tables: newMemory,
+  five: fiveCalls,
+  isStepped: true,
+  isRepaired: false,
+}
 
 export const idle: Lifecycle = {
   exec: () => 0,
   spawn: () => 0,
+  leaveSpawn: () => {},
   forkReserve: () => 0,
   willFork: () => {},
   spawnThread: () => 0,
@@ -173,7 +204,7 @@ export class SteppedFiles extends Files {
   }
 }
 /** Those that make one call share this. To make a memory takes longer than the call. */
-const forOneCall = new WebAssembly.Memory({ initial: GUEST_PAGES })
+const forOneCall = newProgramMemory()
 /**
  * What a Worker has: its own objects on the shared tables, and a program that calls. `step` runs around every change, and a
  * Worker that has one makes one call.
@@ -187,7 +218,26 @@ export function newWorker(
   lifecycle: Lifecycle = idle,
   bell?: BellOf,
 ): World {
+  const own = step ? forOneCall : newProgramMemory()
+  return newWorkerWith(own, memory, at, worker, tasks, step, lifecycle, bell)
+}
+export function newProgramMemory(): WebAssembly.Memory {
+  return new WebAssembly.Memory({ initial: GUEST_PAGES })
+}
+/** A Worker whose program has the memory `own`, for a test that makes a new Worker again and again. */
+export function newWorkerWith(
+  own: WebAssembly.Memory,
+  memory: SharedArrayBuffer,
+  at: KernelLayout,
+  worker: number,
+  tasks: Task[],
+  step?: () => void,
+  lifecycle: Lifecycle = idle,
+  bell?: BellOf,
+): World {
   const kernel = new Kernel(memory, at, worker, bell)
+  // Who closes a file asks it while anybody has a lock.
+  kernel.locks = new Locks(kernel)
   const files = new SteppedFiles(memory, at, worker + 1)
   if (step) {
     files.step = step
@@ -195,7 +245,7 @@ export function newWorker(
   }
   const calls = new CombinedCalls(kernel, files, image, lifecycle, step)
   const guest = new Guest()
-  guest.bind(step ? forOneCall : new WebAssembly.Memory({ initial: GUEST_PAGES }))
+  guest.bind(own)
   const seat = newSeat(tasks[0]!)
   return {
     seat,
@@ -212,9 +262,18 @@ export function newWorker(
 }
 /** `durable`: changes are noted for a disk Worker, though there is none. */
 export function makeWorld(durable = false, pages = CACHE_PAGES, processes = FEW_PROCESSES): World {
-  const at = kernelLayout({ pages, processes })
+  const format = (memory: SharedArrayBuffer, at: KernelLayout): void =>
+    SharedStore.format(memory, at, durable)
+  return worldOn(format, { pages, processes })
+}
+/** `open` gets the tables ready for files. It may put a disk behind them. */
+export function worldOn(
+  open: (memory: SharedArrayBuffer, at: KernelLayout) => void,
+  { pages = CACHE_PAGES, processes = FEW_PROCESSES, rows }: Sizes = {},
+): World {
+  const at = kernelLayout({ pages, processes, ...(rows !== undefined && { rows }) })
   const memory = tablesFor(at)
-  SharedStore.format(memory, at, durable)
+  open(memory, at)
   const tasks: Task[] = []
   const world = newWorker(memory, at, WORKER, tasks)
   furnish(world.files)
@@ -236,6 +295,21 @@ export function newTask(calls: CombinedCalls, { uid, gid }: User): Task {
   return new Task(slot, kernel.proc(slot, P.Pid))
 }
 
+/** The call of the thread `slot` keeps the file of a program, as a start does for another Worker. Answers 0, or why it can't. */
+export function keepProgram({ calls, files }: World, slot: number): number {
+  calls.actFor(slot)
+  const opened = files.open(ROOT_INO, "/bin/tool", OpenFlag.PATH, 0)
+  const errno = new ProgramFiles(calls).keep(slot, opened)
+  files.close(opened)
+  return errno
+}
+/** The program that `slot` runs is a file, which stays open for it. */
+export function runsFile(world: World, slot: number): void {
+  if (keepProgram(world, slot) !== 0) throw new Error("no program")
+  const { kernel } = world
+  kernel.setProc(slot, P.Program, kernel.proc(slot, P.Uses))
+  kernel.setProc(slot, P.Uses, 0)
+}
 /** The mask as a program gets it: the quick way first. */
 export function maskIn(
   { five, calls, seat, kernel }: World,
@@ -348,15 +422,19 @@ export function copyInto(into: Tables, { kernel, store }: Tables): void {
   into.store.set(store)
 }
 let restored = 0
-/** Put the tables back. Version words go on, so that nobody takes what it remembers from in between for right. */
+/** More than one call can add to a version word. */
+const VERSIONS = 1 << 14
+/**
+ * Put the tables back. Version words go on, also those of rows that were free, so that nobody takes what it remembers from in
+ * between for right.
+ */
 export function restore(into: Tables, from: Tables): void {
   copyInto(into, from)
-  const { store } = from
-  restored += 2
+  restored = (restored + VERSIONS) | 0
   const { at } = into
   into.store[Head.NAMES]! += restored
   into.store[Head.MOVED]! += restored
-  for (let ino = 0; ino < store[Head.INODE_HIGH]!; ino++)
+  for (let ino = 0; ino < at.inodes; ino++)
     into.store[at.inode + ino * I.WORDS + I.SEQ]! += restored
 }
 
@@ -371,7 +449,9 @@ interface Table {
   /** Fields that mean nothing in one that is not. */
   readonly busy?: readonly number[]
   readonly isFree?: (table: Int32Array, row: number) => boolean
-  /** Fields that hold a time of day. */
+  /** Whether a field means nothing because of what else its row says. */
+  readonly isUnused?: (table: Int32Array, row: number, field: number) => boolean
+  /** Fields that hold a time of day, or a note that says nothing about the system. */
   readonly times?: readonly number[]
 }
 /** What a new file fills in. The other fields are as they have to be in a free inode already. */
@@ -396,6 +476,16 @@ const IDLE_INODE = [
   I.ABOVE,
   I.COOKIE,
 ]
+/** What a Worker fills in while it has taken a page for a long write, except on the list for the disk. */
+const IDLE_HELD = [
+  PageField.NEXT,
+  PageField.INODE,
+  PageField.INDEX,
+  PageField.PLACE,
+  PageField.USED,
+]
+const isOnlyHeld = (state: number): boolean =>
+  (state & PageState.HELD) !== 0 && (state & PageState.DIRTY) === 0
 const IDLE_NAME = Array.from({ length: D.WORDS }, (_, field) => field).filter(
   (field) => field !== D.PARENT && field !== D.NEXT,
 )
@@ -407,9 +497,116 @@ function freeNames({ at, store }: Tables): Set<number> {
   for (let d = store[Head.DENTRY_HIGH]!; d < at.dentries; d++) free.add(at.dentry + d * D.WORDS)
   return free
 }
+/** Where the pages begin that no file has. A change that was taken back may have left bytes in them, and those mean nothing. */
+export function unusedPages({ at, store }: Tables): Set<number> {
+  const wordOf = (page: number, field: PageField): number =>
+    store[at.pageTable + page * PageField.WORDS + field]!
+  const unused = new Set<number>()
+  const add = (page: number): void => void unused.add(at.page + page * PAGE_WORDS)
+  for (let page = store[Head.PAGE_FREE]!; page !== 0; page = wordOf(page, PageField.NEXT)) add(page)
+  for (let page = store[Head.PAGE_HIGH]!; page < at.pages; page++) add(page)
+  // These are still on the list for the disk.
+  for (let page = 1; page < store[Head.PAGE_HIGH]!; page++)
+    if (wordOf(page, PageField.STATE) & PageState.DROPPED) add(page)
+  return unused
+}
+/** A page says which one follows it on the list of those to take again, also when it isn't on that list any more. */
+export function clearOldLinks({ at, store }: Tables): void {
+  const linkOf = (page: number): number => at.pageTable + page * PageField.WORDS + PageField.AGAIN
+  const listed = new Set<number>()
+  for (let page = store[Head.PAGE_AGAIN]!; page !== 0; page = store[linkOf(page)]!) listed.add(page)
+  for (let page = 1; page < at.pages; page++) if (!listed.has(page)) store[linkOf(page)] = 0
+}
+/**
+ * Free rows of open files say what they were when they were in use, and only Rust takes one for a call that cuts a long file by its
+ * name. The hint says where to look for a free one, so all that counts is which one that finds.
+ */
+export function clearFreeFiles({ kernel: words }: Tables): void {
+  const isFree = (file: number): boolean =>
+    words[FILE_BASE + file * F.WORDS + F.Kind] === FileKind.Free
+  const free = upTo(MAX_FILES).filter(isFree)
+  for (const file of free)
+    for (const field of [F.Refs, F.Flags, F.Target, F.Aux, F.Mark])
+      words[FILE_BASE + file * F.WORDS + field] = 0
+  const hint = words[G.FileHint]!
+  words[G.FileHint] = free.find((file) => file >= hint) ?? free[0] ?? 0
+}
+/**
+ * Free handles say what they were when they were in use, and only TypeScript takes one for a call that works on a file by its name. When
+ * the list was empty that is the next one after all that were ever used, and it is the last of the list from then on.
+ */
+export function clearFreeHandles({ at, store }: Tables): void {
+  const rowOf = (handle: number): number => at.handle + handle * H.WORDS
+  const free: number[] = []
+  for (let handle = store[Head.HANDLE_FREE]!; handle !== 0; handle = store[rowOf(handle) + H.NEXT]!)
+    free.push(handle)
+  for (; free.length > 0 && free.at(-1) === store[Head.HANDLE_HIGH]! - 1; free.pop())
+    store[Head.HANDLE_HIGH]!--
+  for (let handle = store[Head.HANDLE_HIGH]!; handle < at.handles; handle++)
+    store.fill(0, rowOf(handle), rowOf(handle) + H.WORDS)
+  store[Head.HANDLE_FREE] = free[0] ?? 0
+  free.forEach((handle, i) => {
+    store.fill(0, rowOf(handle), rowOf(handle) + H.WORDS)
+    store[rowOf(handle) + H.NEXT] = free[i + 1] ?? 0
+  })
+  // One in use still says which came after it in the list.
+  const isFree = new Set(free)
+  for (let handle = 1; handle < store[Head.HANDLE_HIGH]!; handle++)
+    if (!isFree.has(handle)) store[rowOf(handle) + H.NEXT] = 0
+}
+/** Where an open directory was listed last is only a hint, and TypeScript stores it in no step. */
+export function clearListHints({ at, store }: Tables): void {
+  for (let handle = 1; handle < at.handles; handle++)
+    store[at.handle + handle * H.WORDS + H.DIR_AT] = 0
+}
+/**
+ * Bytes behind the end of a file mean nothing either, and whoever makes it longer clears them first. A page that a write gave back
+ * half full can have some.
+ */
+function tailsOf({ at, store }: Tables): readonly Uint8Array[] {
+  const PAGE_BYTES = PAGE_WORDS * WORD_BYTES
+  const bytes = new Uint8Array(store.buffer, store.byteOffset, store.byteLength)
+  const numbers = new Float64Array(store.buffer, store.byteOffset, store.length >> 1)
+  const tails: Uint8Array[] = []
+  for (let page = 1; page < store[Head.PAGE_HIGH]!; page++) {
+    const row = at.pageTable + page * PageField.WORDS
+    const [ino, index] = [store[row + PageField.INODE]!, store[row + PageField.INDEX]!]
+    if (ino <= 0 || index < 0) continue
+    const size = numbers[(at.inode + ino * I.WORDS + I.SIZE) / 2]!
+    const used = Math.min(Math.max(size - index * PAGE_BYTES, 0), PAGE_BYTES)
+    const start = (at.page + page * PAGE_WORDS) * WORD_BYTES
+    tails.push(bytes.subarray(start + used, start + PAGE_BYTES))
+  }
+  return tails
+}
+export function clearBehindEnds(tables: Tables): void {
+  for (const tail of tailsOf(tables)) tail.fill(0)
+}
+const CLEAR = new Uint8Array(PAGE_WORDS * WORD_BYTES)
+/** At most a page. */
+function isClear(bytes: Uint8Array): boolean {
+  if (typeof Buffer === "undefined") return bytes.every((byte) => byte === 0)
+  return Buffer.compare(bytes, CLEAR.subarray(0, bytes.length)) === 0
+}
+function withoutTails(tables: Tables): Tables {
+  if (tailsOf(tables).every(isClear)) return tables
+  const copy = copyOf(tables)
+  clearBehindEnds(copy)
+  return copy
+}
+const PAGE_FIELDS = upTo(PAGE_WORDS)
 /** Whoever gets the row of a process next writes what `/proc` tells about it anew. */
 const hasNoProcess = (table: Int32Array, row: number): boolean =>
   table[PROC_BASE + ((row - COMMAND_BASE) / COMMAND_WORDS) * P.WORDS + P.State] === ProcState.Free
+/** What is behind the name of a socket. */
+const isBehindName = (table: Int32Array, row: number, field: number): boolean =>
+  field >= Socket.Name + Math.ceil(table[row + Socket.NameLength]! / WORD_BYTES)
+/** `Own` says who made these, or whom a FIFO has met. In the row of any other file it is what the last one has left there. */
+const WITH_OWN: readonly number[] = [FileKind.PipeRead, FileKind.PipeWrite, Kind.SOCKET, Kind.FIFO]
+const isLeftByAnother = (table: Int32Array, row: number, field: number): boolean =>
+  field === F.Own && !WITH_OWN.includes(table[row + F.Kind]!)
+/** Of the head: when the lock was used and who lost it, for the message when it was misused. Only TypeScript notes that. */
+const LOCK_NOTES = [Head.WORK_AT, Head.STOP_AT, Head.LOST_BY, Head.LOST_TO, Head.LOST_AT]
 /** Of the head: how often something changed on names, and where. It only has to be even while nothing changes. */
 function isVersion(at: Layout, word: number): boolean {
   if (word === Head.NAMES || word === Head.MOVED) return true
@@ -417,17 +614,50 @@ function isVersion(at: Layout, word: number): boolean {
 }
 
 /**
- * The first word from `word` on that differs, or `end`. Nearly all of them are the same, so a long test spends its time here.
- * It takes only words, because a loop that has seen two types of arrays is several times slower.
+ * Takes what waits for the first thread alone for what waits for its process. In Rust that is told apart, as on Linux, and in
+ * TypeScript only while there is a second thread. `core/repaired.ts` has the cases for it.
  */
+export function joinWaiting({ kernel: words, at }: Tables): void {
+  for (let slot = 0; slot < at.processes; slot++) {
+    const row = PROC_BASE + slot * P.WORDS
+    if (words[row + P.Home] !== slot) continue
+    words[row + P.Shared]! |= words[row + P.Pending]!
+    words[row + P.Pending] = 0
+  }
+}
+
+/** Only a row that differs asks for some things, and most have none. */
+function once<T>(make: () => T): () => T {
+  let made: T | undefined
+  return () => (made ??= make())
+}
+/** So many words are compared in one go. */
+const STRETCH = 65536
+/** Where words differ, the next one that does is often as near as this. */
+const NEAR = 64
+/** Whether both are the same there. Without `Buffer`, as in a browser, nobody knows it yet. */
+function isSame(one: Int32Array, two: Int32Array, from: number, end: number): boolean {
+  if (typeof Buffer === "undefined") return false
+  const bytes = ({ buffer, byteOffset }: Int32Array): Buffer =>
+    Buffer.from(buffer, byteOffset + from * WORD_BYTES, (end - from) * WORD_BYTES)
+  return Buffer.compare(bytes(one), bytes(two)) === 0
+}
+/** The first word from `from` on that differs, or `end`. Nearly all of them are the same, so a long test spends its time here. */
 export function nextDifference(
   one: Int32Array,
   two: Int32Array,
-  word: number,
+  from: number,
   end: number,
 ): number {
-  while (word < end && one[word] === two[word]) word++
-  return word
+  let stop = Math.min(end, from + NEAR)
+  let word = from
+  while (word < end) {
+    while (word < stop && one[word] === two[word]) word++
+    if (word < stop) return word
+    stop = Math.min(end, word + STRETCH)
+    if (isSame(one, two, word, stop)) word = stop
+  }
+  return end
 }
 
 /**
@@ -435,15 +665,12 @@ export function nextDifference(
  * looks at may differ, because a change need not note those: fields of free rows, where to look for one, how often
  * the disk was told, and a time that was taken and not used.
  */
-export function differences(a: Tables, b: Tables, undone = false): string[] {
+export function differences(left: Tables, right: Tables, undone = false): string[] {
+  // Of the bytes behind the end of a file some may be cleared by now.
+  const [a, b] = undone ? [withoutTails(left), withoutTails(right)] : [left, right]
   const { at } = a
-  // Only a difference among the names asks for these.
-  const free = new Map<Int32Array, ReadonlySet<number>>()
-  const hasNoName = (table: Int32Array, row: number): boolean => {
-    const names = free.get(table) ?? freeNames(table === a.store ? a : b)
-    free.set(table, names)
-    return names.has(row)
-  }
+  const [freeA, freeB] = [once(() => freeNames(a)), once(() => freeNames(b))]
+  const [unusedA, unusedB] = [once(() => unusedPages(a)), once(() => unusedPages(b))]
   const tables: readonly Table[] = [
     {
       name: "globals",
@@ -470,8 +697,9 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
       from: FILE_BASE,
       rows: MAX_FILES,
       words: F.WORDS,
-      idle: [F.Refs, F.Flags, F.Target, F.Aux],
+      idle: [F.Refs, F.Flags, F.Target, F.Aux, F.Own],
       isFree: (table, row) => table[row + F.Kind] === FileKind.Free,
+      isUnused: isLeftByAnother,
     },
     {
       name: "pipe",
@@ -515,13 +743,56 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
       idle: upTo(COMMAND_WORDS),
       isFree: hasNoProcess,
     },
-    { name: "modules", of: "kernel", from: MODULE_BASE, rows: 1, words: PROC_BASE - MODULE_BASE },
+    { name: "modules", of: "kernel", from: MODULE_BASE, rows: 1, words: SOCKET_BASE - MODULE_BASE },
+    {
+      name: "socket",
+      of: "kernel",
+      from: SOCKET_BASE,
+      rows: MAX_SOCKETS,
+      words: Socket.WORDS,
+      idle: upTo(Socket.WORDS),
+      isFree: (table, row) => table[row + Socket.State] === SocketState.FREE,
+      isUnused: isBehindName,
+    },
+    {
+      name: "lock",
+      of: "kernel",
+      from: LOCK_BASE,
+      rows: MAX_LOCKS,
+      words: Lock.WORDS,
+      idle: upTo(Lock.WORDS),
+      isFree: (table, row) => table[row + Lock.Kind] === 0,
+    },
+    {
+      name: "waiting for locks",
+      of: "kernel",
+      from: LOCK_WAIT_BASE,
+      rows: 1,
+      words: FIFO_BASE - LOCK_WAIT_BASE,
+    },
+    {
+      name: "FIFO",
+      of: "kernel",
+      from: FIFO_BASE,
+      rows: MAX_FIFOS,
+      words: Fifo.WORDS,
+      idle: [Fifo.Pipe],
+      isFree: (table, row) => table[row + Fifo.Inode] === 0,
+    },
+    {
+      name: "modules behind FIFOs",
+      of: "kernel",
+      from: INOTIFY_BASE,
+      rows: 1,
+      words: PROC_BASE - INOTIFY_BASE,
+    },
     {
       name: "store head",
       of: "store",
       from: 0,
       rows: 1,
       words: at.undo,
+      times: LOCK_NOTES,
       idle: [Head.CHANGES, Head.DISK_WAKE, Head.LATEST, Head.LATEST + 1],
       isFree: () => true,
     },
@@ -542,7 +813,7 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
       rows: at.dentries,
       words: D.WORDS,
       idle: IDLE_NAME,
-      isFree: hasNoName,
+      isFree: (table, row) => (table === a.store ? freeA : freeB)().has(row),
     },
     {
       name: "handle",
@@ -560,8 +831,9 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
       from: at.pageTable,
       rows: at.pages,
       words: PageField.WORDS,
-      idle: [PageField.USED],
-      isFree: () => true,
+      idle: IDLE_HELD,
+      busy: [PageField.USED],
+      isFree: (table, row) => isOnlyHeld(table[row + PageField.STATE]!),
     },
     {
       name: "page",
@@ -569,17 +841,15 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
       from: at.page,
       rows: Math.max(a.store[Head.PAGE_HIGH]!, b.store[Head.PAGE_HIGH]!),
       words: PAGE_WORDS,
+      idle: PAGE_FIELDS,
+      isFree: (table, row) => (table === a.store ? unusedA : unusedB)().has(row),
     },
   ]
   const bad: string[] = []
-  for (const { name, of, from, rows, words, idle, busy, isFree, times } of tables) {
-    const [one, two] = [a[of], b[of]]
-    const end = from + rows * words
-    let next = from
-    while (bad.length < MOST) {
-      const word = nextDifference(one, two, next, end)
-      if (word === end) break
-      next = word + 1
+  for (const { name, of, from, rows, words, idle, busy, isFree, isUnused, times } of tables) {
+    const [one, two, end] = [a[of], b[of], from + rows * words]
+    const next = (word: number): number => nextDifference(one, two, word, end)
+    for (let word = next(from); word < end && bad.length < MOST; word = next(word + 1)) {
       if (of === "store" && isVersion(at, word) && ((one[word]! | two[word]!) & 1) === 0) continue
       const field = (word - from) % words
       const row = word - field
@@ -591,13 +861,36 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
         (isFree(one, row) ? idle : busy)?.includes(field)
       )
         continue
+      if (undone && isUnused?.(one, row, field) && isUnused(two, row, field)) continue
       bad.push(`${name} ${(row - from) / words}, word ${field}: ${one[word]} and ${two[word]}`)
     }
   }
   return bad
 }
-export function broken({ kernel, files }: World): string[] {
-  return kernel.audit().concat(auditFiles(kernel, files), check(files))
+/** What there is to look at in a world or in the host of a Worker. */
+interface Audited {
+  readonly kernel: Kernel
+  readonly files: Files
+}
+/** What else a test file wants to have looked at in every world. */
+export const audits: ((world: Audited) => readonly string[])[] = []
+/** `own` are the handles that a Worker has for itself. */
+export function broken(world: Audited, own: readonly number[] = []): string[] {
+  const { kernel, files } = world
+  const more = audits.flatMap((audit) => audit(world))
+  return kernel.audit().concat(auditFiles(kernel, files, own), check(files), more)
+}
+/**
+ * As on a page without storage: the disk Worker keeps everything itself, a few pages already, and all files together may get so
+ * many `pages` more. Without a disk Worker there is nothing to change, because nothing is counted then.
+ */
+export function keepInMemory({ files }: World, pages: number): void {
+  const KEPT = 3
+  const { w } = files
+  if (w[Head.DURABLE] === Durable.NO) return
+  w[Head.DURABLE] = Durable.WORKER
+  w[Head.DISK_BLOCKS] = w[Head.DISK_FREE]! + KEPT
+  w[mountRow(FIRST_VOLUME) + MountField.LIMIT]! += pages - leftInMemory(w)
 }
 /** As right after a commit: nothing is on the lists of what the disk lacks. Only where nothing was removed before. */
 export function allWritten({ words, at }: World): void {

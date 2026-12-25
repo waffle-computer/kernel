@@ -25,7 +25,9 @@ export interface Lanes extends Page {
   /** The process of `early`. */
   readonly pid: number
   readonly vouched: Vouched
-  /** Ends the Worker that answers. */
+  /** Rejects when the Worker that answers has given up, and says why. */
+  readonly broken: Promise<never>
+  /** Ends that Worker. */
   close(): void
 }
 
@@ -36,17 +38,20 @@ export const givesWorkers = (workers: Worker[]): Plan => ({
     const runner = new Worker(new URL("./lane-runner.ts", import.meta.url))
     workers.push(runner)
     tellClock(runner)
-    runner.onerror = () => send({ lost: number })
+    runner.onerror = () => send({ lost: number, hasLived: false })
     runner.postMessage(init, [init.port])
   },
 })
 
-/** `lanes` are those of the `programs` that run behind a lane, and `early` is one that this Worker is given before it exists. */
+/**
+ * `lanes` are those of the `programs` that run behind a lane, and `early` is one that this Worker is given before it exists. It
+ * looks for the next call `spins` times before it takes a turn.
+ */
 export async function openLanes(
   programs: Readonly<Record<string, Uint8Array>>,
   lanes: readonly string[],
   plan: Plan,
-  early?: string,
+  { early, spins }: { readonly early?: string; readonly spins?: number } = {},
 ): Promise<Lanes> {
   const rows = Object.keys(programs).map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
   const folder = await mkdtemp(`${SCRATCH}/kernel-lanes-`)
@@ -82,12 +87,13 @@ export async function openLanes(
   const pid = early === undefined ? NONE : page.start(early)
   // Worker 0 gives it away, and that rings.
   while (early !== undefined && Atomics.load(bell.words, Bell.Rings) === 0) await Bun.sleep(1)
-  worker.postMessage({ memory, at, bell, image, lanes } satisfies ToLane)
+  worker.postMessage({ memory, at, bell, image, lanes, spins } satisfies ToLane)
   await Promise.race([up.promise, broken.promise])
   return {
     ...page,
     pid,
     vouched: new SystemImage(image).vouched,
+    broken: broken.promise,
     ended: () => Promise.race([page.ended(), broken.promise]),
     close: () => worker.terminate(),
   }

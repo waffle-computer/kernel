@@ -4,15 +4,34 @@
  */
 import { Worker } from "node:worker_threads"
 import { SLOW } from "../../../kernel/abi/gate.ts"
-import { FdFlag, Open, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
-import { AREA } from "../../../kernel/core/area.ts"
-import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
 import {
-  COLD_MAP,
+  ENXIO,
+  FdFlag,
+  Open,
+  Resource,
+  WaitId,
+  WaitOption,
+  Whence,
+} from "../../../kernel/abi/wire.ts"
+import { AREA } from "../../../kernel/core/area.ts"
+import { type ChildStart, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { MASK_WORDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import {
   InodeField,
-  LoadField,
   LoadState,
+  PAGE,
+  PAGE_WORDS,
+  STEP_LOOKS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
+import {
+  Epoll,
+  EPOLL_BASE,
+  MAX_EPOLLS,
+  MAX_WATCHES,
+} from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { PTY_MAJOR } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
+import { CONSOLE } from "../../../kernel/devices/number.ts"
 import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
 import { LANES } from "../../../kernel/core.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -21,6 +40,7 @@ import {
   type AlarmSetting,
   Disposition,
   Errno,
+  Futex,
   G,
   Head,
   I as Pipe,
@@ -37,15 +57,39 @@ import {
   Signal,
   Task,
   THREAD_OVER,
+  WaitResult,
   WOULD_BLOCK,
 } from "../core.ts"
-import { answering, idle, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
+import { answering, idle, makeWorld, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
+import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
+import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
-import { type Case, childOf, type Findings, runCases, thread } from "./findings.ts"
-import { Asleep, BUFFER, type Piece, Program } from "./program.ts"
-import { joinApp } from "./programs.ts"
+import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
+import { childOf, thread } from "./relatives.ts"
+import { Asleep, BUFFER, isLeft, JUMP, type Piece, Program, threadsMemory } from "./program.ts"
+import {
+  bytesOf,
+  fill,
+  fstat,
+  identityOf,
+  joinApp,
+  list,
+  modeOf,
+  openAs,
+  pipe,
+  resize,
+  Rights,
+  save,
+  seek,
+  setLimits,
+  stat,
+  toldOf,
+  truncate,
+  write,
+} from "./programs.ts"
 import { chooseCore } from "./version.ts"
+import { Watching } from "./watching.ts"
 
 const PIPE_BYTES = 65536
 const PIPE_BUF = 4096
@@ -56,6 +100,10 @@ const PARTED = 6000
 const OWN = 0x41
 const FOREIGN = 0x53
 const GIB = 2 ** 30
+/** The largest system, where lists of who waits are longest. */
+const MOST_PROCESSES = 1024
+const CACHE_PAGES = 256
+const FIRST_COPY = 10
 /** What a program's dispatcher answers after a handler with `SA_RESTART`. */
 const RAN_AND_RESTARTS = 1 | 2
 const chosen = coreNamed(process.env.LAB_CORE)
@@ -96,6 +144,27 @@ const alarm = ({ world: { kernel } }: Hand, slot: number): AlarmSetting => {
   const now = { left: 0, every: 0 }
   readAlarm(kernel, slot, now)
   return now
+}
+/** The process has one thread that sees to its alarm and leaves, and then two others. One of them waits for a Worker again. */
+function leaveOneRunning(f: Findings, isOlderWaiting: boolean): void {
+  const h = new Hand(false)
+  const { kernel } = h.world
+  const process = childOf(h, h.task)
+  const setter = thread(h, process, true)
+  const [older, newer] = [thread(h, process, true), thread(h, process, true)]
+  const [waiting, running] = isOlderWaiting ? [older, newer] : [newer, older]
+  const job = { kind: Job.Thread, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
+  kernel.dispatchJob(waiting, job, true)
+  const keepers = (): string =>
+    [older, newer].filter((slot) => alarmOf(kernel, slot) !== Infinity).join()
+  const what = isOlderWaiting ? "the older one waits" : "the newer one waits"
+  setLater(h, setter)
+  kernel.end(process.slot, THREAD_OVER)
+  kernel.end(setter, THREAD_OVER)
+  f.equal(`${what}: who sees to it`, keepers(), String(running))
+  kernel.end(running, THREAD_OVER)
+  f.equal(`${what}: who sees to it when no other runs`, keepers(), String(waiting))
+  f.isWhole(h)
 }
 const setLater = ({ world: { kernel } }: Hand, slot: number): void =>
   setAlarm(kernel, slot, LATER, { left: 0, every: 0 })
@@ -250,7 +319,6 @@ function changeBeforeEachLock(f: Findings, bytes: number, room: number): void {
 function readWhileOneWaits(f: Findings, theirs: number, path?: string): void {
   const MUCH = 40_000
   const h = new Hand(true)
-  const { words, at } = h.world
   const [reader, child] = [new Program(h), new Program(h)]
   const numbers = (program: Program, bytes: number): Uint32Array =>
     new Uint32Array(program.view.buffer, BUFFER, bytes / Uint32Array.BYTES_PER_ELEMENT)
@@ -261,16 +329,11 @@ function readWhileOneWaits(f: Findings, theirs: number, path?: string): void {
   reader.seekTo(fd, 0)
   const from = path === undefined ? fd : h.open(path)
   child.by = childOf(h, h.task, WORKER)
-  const w = words.subarray(at.base)
-  const page = at.inode + h.look("/open/long").ino * InodeField.WORDS + InodeField.DIRECT + 2
-  const question = Head.LOADS + (FIRST_PROCESS_LOAD + h.task.slot) * LoadField.WORDS
-  const kept = w[page]!
-  w[page] = COLD_MAP
+  const file = new ColdFile(h, "/open/long", 2)
   let parks = 0
   reader.onPark = () => {
     parks++
-    w[page] = kept
-    w[question + LoadField.STATE] = LoadState.DONE
+    file.answer()
     child.list([BUFFER, theirs])
     f.equal("the read of the child", child.read(from), 0)
   }
@@ -280,8 +343,86 @@ function readWhileOneWaits(f: Findings, theirs: number, path?: string): void {
   const got = numbers(reader, reader.moved!)
   const jump = got.findIndex((value, index) => value !== got[0]! + index)
   f.equal(`where the ${reader.moved} bytes have a gap`, jump, -1)
-  // Somebody else's position is none of its business.
-  if (path !== undefined) f.equal("its count", reader.moved, MUCH)
+  f.equal("its count", reader.moved, MUCH)
+  f.isWhole(h)
+}
+
+/** Another thread gives the descriptor 0 the file behind 1 when the call has made its first step. */
+function swappedAfterOneStep(
+  f: Findings,
+  h: Hand,
+  call: () => number | undefined,
+): number | undefined {
+  const { files } = h.world
+  let locks = 0
+  const swap = (): void => {
+    files.meanwhile = ++locks < 2 ? swap : undefined
+    if (locks === 2) h.other.dup(h.task, 1, 0, true, false)
+  }
+  files.meanwhile = swap
+  const answer = call()
+  files.meanwhile = undefined
+  f.equal("the descriptor changed", locks, 2)
+  return answer
+}
+/** A new file with so many holes that one step doesn't get to its start. Its descriptor. */
+function longFile(f: Findings, h: Hand, path: string): number {
+  const fd = h.open(path, { flags: Open.CREAT, write: true })
+  for (let at = 0; at <= STEP_LOOKS + PAGE_WORDS; at += PAGE_WORDS) {
+    h.world.calls.seek(h.task, fd, at * PAGE, Whence.SET)
+    f.equal("write", fill(h, fd, 1), 0)
+  }
+  return fd
+}
+/** Cuts a file by its path. What it answers is below 0 when it could not. */
+type Cut = (h: Hand, path: string) => number
+const truncateTo =
+  (size: number): Cut =>
+  (h, path) =>
+    -truncate(h, path, size)
+const emptied: Cut = (h, path) => h.open(path, { flags: Open.TRUNC, write: true })
+
+/** Runs `act` when a call takes the lock for the time `when`. Afterwards this ends the watch and says whether it ran. */
+function atLock({ world: { files } }: Hand, when: number, act: () => void): () => boolean {
+  let locks = 0
+  const come = (): void => {
+    files.meanwhile = come
+    if (++locks === when) act()
+  }
+  files.meanwhile = come
+  return () => {
+    files.meanwhile = undefined
+    return locks >= when
+  }
+}
+/** `cut` leaves `size` bytes, and when it takes the lock for the time `when` another file gets the name. Only one is cut. */
+function renamedMeanwhile(f: Findings, when: number, size: number, cut: Cut): void {
+  const h = new Hand(false)
+  const { calls } = h.world
+  const [own, other] = ["/open/own", "/open/other"]
+  const kept = longFile(f, h, own)
+  const long = h.look(own).size
+  fill(h, h.open(other, { flags: Open.CREAT, write: true }), LONG)
+  const isRenamed = atLock(h, when, () => h.rename(other, own))
+  f.isTrue(`it works, renamed at lock ${when}`, cut(h, own) >= 0)
+  if (!isRenamed()) h.rename(other, own)
+  const sizes = `${calls.seek(h.task, kept, 0, Whence.END)} and ${h.look(own).size}`
+  const isOneCut = sizes === `${long} and ${size}` || sizes === `${size} and ${LONG}`
+  f.isTrue(`one of the two is cut, not ${sizes}`, isOneCut)
+  f.equal("a file that the thread still keeps", h.world.kernel.proc(h.task.slot, P.Uses), 0)
+  f.isWhole(h)
+}
+
+/** The same, but the file moves away and nothing takes its name. It is cut, or it is whole and the call says that it is gone. */
+function movedMeanwhile(f: Findings, when: number, size: number, cut: Cut): void {
+  const h = new Hand(false)
+  h.world.five.close(longFile(f, h, "/open/own"))
+  const long = h.look("/open/own").size
+  const isMoved = atLock(h, when, () => h.rename("/open/own", "/open/moved"))
+  const answer = cut(h, "/open/own")
+  const left = h.look(isMoved() ? "/open/moved" : "/open/own").size
+  const said = `${left} bytes and the answer ${answer}`
+  f.isTrue(`renamed at lock ${when}: ${said}`, left === (answer < 0 ? long : size))
   f.isWhole(h)
 }
 
@@ -305,6 +446,15 @@ const cases: Readonly<Record<string, Case>> = {
       h.other.kernel.mutex.mayPark = false
       f.isTrue("another Worker forks", h.other.kernel.fork(h.world.tasks[1]!.slot) >= 0)
     }
+  },
+  "the page gives everything up: every Worker is told to stop, and whoever sleeps is woken"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const { slot } = childOf(h, h.task)
+    const before = kernel.proc(slot, P.Wake)
+    kernel.dismissAll()
+    f.isTrue("a process that sleeps is woken", kernel.proc(slot, P.Wake) !== before)
+    f.isTrue("another Worker doesn't get the lock", !h.other.kernel.mutex.tryTake())
   },
   "the list of pieces changes while a write waits"(f) {
     const others: readonly Piece[] = [
@@ -495,13 +645,8 @@ const cases: Readonly<Record<string, Case>> = {
       const child = childOf(h, parent)
       thread(h, parent, true)
       kernel.dispose(parent.slot, Signal.CHLD, Disposition.Handle, false)
-      kernel.replace(parent.slot, {
-        kind: Job.Exec,
-        module: 0,
-        from: 0,
-        arena: 0,
-        value: 0,
-      } as never)
+      const job = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
+      kernel.replace(parent.slot, job, { path: "/bin/next", args: new Uint8Array(0), name: "next" })
       kernel.kill(parent.pid, signal)
       kernel.end(child.slot, 0)
       f.isWhole(h)
@@ -537,25 +682,84 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("at its end", kernel.proc(process.slot, P.FirstLeft), 0)
     f.isWhole(h)
   },
+  // Only TypeScript knows what is in `/proc`. In the tables the folder is empty.
+  "a folder has the names that are computed for it"(f) {
+    const h = new Hand(false)
+    h.addProc()
+    h.open("/proc")
+    f.equal("the list", list(h, 0), 0)
+    const names = new TextDecoder("latin1").decode(bytesOf(h))
+    for (const name of ["uptime", "self", String(h.task.pid)])
+      f.isTrue(`${name} is missing`, names.includes(name))
+    f.isWhole(h)
+  },
+  // `fstat` is in Rust, and TypeScript follows a name in `/proc`.
+  "the name of a descriptor leads to the same pipe as the descriptor"(f) {
+    const h = new Hand(false)
+    h.addProc()
+    // So that the number of the pipe is not that of either end.
+    h.open("/open/a")
+    pipe(h)
+    for (const fd of [1, 2]) {
+      f.equal(`fstat of ${fd}`, fstat(h, fd), 0)
+      const opened = identityOf(h)
+      f.equal(`stat by the name of ${fd}`, stat(h, `/proc/self/fd/${fd}`), 0)
+      f.equal(`what the name of ${fd} leads to`, identityOf(h), opened)
+    }
+    f.isWhole(h)
+  },
+  // As `terminals/terminal-calls.ts` and `devices/console.ts` answer, which this small kernel lacks.
+  "the name of a terminal tells what that says itself, and so does the name of the console"(f) {
+    const h = new Hand(false)
+    const { calls, files } = h.world
+    const [PERMISSIONS, ITS_OWN] = [0o777, 0o620] as const
+    for (const [path, number] of [
+      ["/open/terminal", PTY_MAJOR + 3],
+      ["/open/console", CONSOLE],
+    ] as const) {
+      f.equal(`make ${path}`, files.device(path, number), 0)
+      calls.deviceStats.set(number, (out) => void (out.mode = ITS_OWN))
+      f.equal(`stat of ${path}`, stat(h, path), 0)
+      f.equal("its mode", modeOf(h) & PERMISSIONS, ITS_OWN)
+      f.equal("fstat of its name", fstat(h, h.open(path, { flags: Open.PATH })), 0)
+      f.equal("the mode then", modeOf(h) & PERMISSIONS, ITS_OWN)
+    }
+    f.isWhole(h)
+  },
+  "a descriptor of a FIFO tells what its name does, and has no place and no size of its own"(f) {
+    const h = new Hand(false)
+    makeFifo(h.world)
+    pipe(h)
+    const fd = openAs(h, FIFO, Rights.BOTH)
+    f.isTrue("open", fd > 0)
+    write(h, fd, 1)
+    f.equal("stat", stat(h, FIFO), 0)
+    const named = toldOf(h)
+    f.equal("fstat", fstat(h, fd), 0)
+    f.equal("what it tells", toldOf(h), named)
+    f.equal("lseek", seek(h, fd, 0), Errno.SPIPE)
+    f.equal("fsync", save(h, fd), Errno.INVAL)
+    f.equal("ftruncate", resize(h, fd, 0), Errno.INVAL)
+    f.isWhole(h)
+  },
+  // An `epoll` is still made in TypeScript, and the limit may have been set in Rust.
+  "a limit of descriptors holds for every call that opens something"(f) {
+    const h = new Hand(false)
+    const { slot } = h.task
+    const { epolls } = eventsOf(h.world)
+    f.equal("the limit", setLimits(h, Resource.DESCRIPTORS, [2n, 4n]), 0)
+    f.equal("the first one", epolls.create(slot, false), 0)
+    f.equal("the last one", epolls.create(slot, false), 1)
+    f.equal("one too many", epolls.create(slot, false), -Errno.MFILE)
+    f.equal("a higher limit", setLimits(h, Resource.DESCRIPTORS, [3n, 4n]), 0)
+    f.equal("one more", epolls.create(slot, false), 2)
+    f.isWhole(h)
+  },
   "the thread that sees to the alarm leaves"(f) {
     for (const order of ORDERS) for (const setter of order) leaveWithAlarm(f, order, setter)
   },
   "the alarm goes to a thread that runs, and not to one that still waits for a Worker"(f) {
-    const h = new Hand(false)
-    const { kernel } = h.world
-    const process = childOf(h, h.task)
-    const { slot: first } = process
-    const [setter, running] = [thread(h, process, true), thread(h, process, true)]
-    const waiting = thread(h, process, false)
-    const keepers = (slots: readonly number[]): string =>
-      slots.filter((slot) => alarmOf(kernel, slot) !== Infinity).join()
-    setLater(h, setter)
-    kernel.end(first, THREAD_OVER)
-    kernel.end(setter, THREAD_OVER)
-    f.equal("who sees to it", keepers([running, waiting]), String(running))
-    kernel.end(running, THREAD_OVER)
-    f.equal("who sees to it when no other runs", keepers([waiting]), String(waiting))
-    f.isWhole(h)
+    for (const isOlderWaiting of [false, true]) leaveOneRunning(f, isOlderWaiting)
   },
   "a child begins without an alarm"(f) {
     const h = new Hand(false)
@@ -571,6 +775,33 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the row", next.slot, child.slot)
     f.equal("in a row that had one", alarm(h, next.slot).left, 0)
     f.isTrue("the parent has none any more", alarm(h, slot).left > 0)
+    f.isWhole(h)
+  },
+  "a spawned child that may not have its group is not there"(f) {
+    const h = new Hand(false)
+    h.open("/etc")
+    const { kernel } = h.world
+    const before = processes(h)
+    const spawn = (start: Partial<ChildStart>): number =>
+      kernel.spawnChild(h.task.slot, {
+        beginsSession: false,
+        group: 0,
+        mask: 0,
+        defaults: 0,
+        ...start,
+      })
+    const NOBODY = 30_000
+    f.equal("in a group that is not there", spawn({ group: NOBODY }), -Errno.PERM)
+    f.equal("in a group below 0", spawn({ group: -1 }), -Errno.INVAL)
+    f.equal("with a session, and in a group", spawn({ beginsSession: true }), -Errno.PERM)
+    f.equal("processes", processes(h), before)
+    f.equal(
+      "a wait for a child",
+      new Program(h).waitid(WaitId.ALL, 0, WaitOption.EXITED),
+      -Errno.CHILD,
+    )
+    f.isTrue("one that may", spawn({}) > 0)
+    f.equal("processes then", processes(h), before + 1)
     f.isWhole(h)
   },
   "fork of a thread that was told to end"(f) {
@@ -591,6 +822,27 @@ const cases: Readonly<Record<string, Case>> = {
     childOf(h, h.task)
     f.equal("a living one too", program.waitid(WaitId.ALL, 0, WaitOption.STOPPED), undefined)
     f.equal("asked for", program.waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
+    f.isWhole(h)
+  },
+  "a parent hears that a program has stopped when no thread of it runs"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const [parent, child] = [new Program(h), childOf(h, h.task)]
+    const second = thread(h, child, true)
+    const heardOf = (): number | undefined => {
+      const options = WaitOption.EXITED | WaitOption.STOPPED | WaitOption.NOHANG
+      f.equal("waitid", parent.waitid(WaitId.ALL, 0, options), 0)
+      return parent.moved
+    }
+    for (const slot of [child.slot, second]) kernel.setRunning(slot, true)
+    kernel.kill(child.pid, Signal.STOP)
+    f.equal("while two threads run", heardOf(), 0)
+    kernel.setRunning(child.slot, false)
+    kernel.stoodStill(child.slot)
+    f.equal("while one runs", heardOf(), 0)
+    kernel.end(second, THREAD_OVER)
+    f.equal("when that has ended", heardOf(), child.pid)
+    f.equal("once more", heardOf(), 0)
     f.isWhole(h)
   },
   "a thread that is missing in the list of its process ends"(f) {
@@ -622,6 +874,31 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("threads after its end", kernel.proc(child.slot, P.Threads), 0)
     f.isWhole(h)
   },
+  "the end of a child stops a program that runs"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const [above, parent] = [new Program(h), childOf(h, h.task)]
+    const child = childOf(h, parent)
+    const heardOf = (): number | undefined => {
+      const options = WaitOption.EXITED | WaitOption.STOPPED | WaitOption.NOHANG
+      f.equal("waitid", above.waitid(WaitId.ALL, 0, options), 0)
+      return above.moved
+    }
+    kernel.setpgid(h.task.slot, parent.slot, parent.pid)
+    kernel.dispose(parent.slot, Signal.CHLD, Disposition.Handle, false)
+    // It has just let in what was held back, and hasn't looked yet.
+    kernel.setProc(parent.slot, P.Blocked, -1)
+    kernel.kill(parent.pid, Signal.TSTP)
+    kernel.setProc(parent.slot, P.Blocked, 0)
+    kernel.setRunning(parent.slot, true)
+    kernel.end(child.slot, 0)
+    f.equal("what stops it", kernel.proc(parent.slot, P.Stopped), Signal.TSTP)
+    f.equal("while it runs", heardOf(), 0)
+    kernel.setRunning(parent.slot, false)
+    kernel.stoodStill(parent.slot)
+    f.equal("when it stands still", heardOf(), parent.pid)
+    f.isWhole(h)
+  },
   "a list of which the pipe has room for a part"(f) {
     const h = new Hand(false)
     const program = new Program(h)
@@ -636,6 +913,25 @@ const cases: Readonly<Record<string, Case>> = {
     program.list([BUFFER, 64], [BUFFER, 100], [BUFFER, 5000])
     f.equal("write", program.write(1), 0)
     f.equal("its count", program.moved, room)
+    f.isWhole(h)
+  },
+  // As a whole it is longer than `PIPE_BUF`, so its end may go in parts as well.
+  "the end of a long write goes into less room than it needs"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    program.pipe()
+    const reader = new Program(h)
+    reader.by = childOf(h, h.task, WORKER)
+    reader.list([BUFFER, 64])
+    const inPipe: number[] = []
+    program.onPark = () => {
+      inPipe.push(h.world.words[PIPE_BASE + Pipe.Head]! - h.world.words[PIPE_BASE + Pipe.Tail]!)
+      if (inPipe.length > 1) throw new Asleep("it waits again")
+      f.equal("read", reader.read(0), 0)
+    }
+    program.list([BUFFER, PIPE_BYTES + 300])
+    f.equal("write", program.write(1), undefined)
+    f.equal("in the pipe when it waits", inPipe.join(), [PIPE_BYTES, PIPE_BYTES].join())
     f.isWhole(h)
   },
   "a handler runs while a part of a write is out"(f) {
@@ -750,8 +1046,6 @@ const cases: Readonly<Record<string, Case>> = {
       changeBeforeEachLock(f, bytes, 3000)
   },
   "a SIGPIPE handler of a process with threads writes much to another pipe"(f) {
-    // What `siglongjmp` throws.
-    const jump = new WebAssembly.Exception(new WebAssembly.Tag({ parameters: [] }), [])
     for (const jumps of [false, true]) {
       const h = new Hand(false)
       const { files, kernel } = h.world
@@ -780,15 +1074,15 @@ const cases: Readonly<Record<string, Case>> = {
         kernel.setProc(slot, P.Pending, 0)
         kernel.setProc(slot, P.Shared, 0)
         f.equal("a file that the thread keeps in the handler", kernel.proc(slot, P.Uses), 0)
-        if (jumps) throw jump
+        if (jumps) throw JUMP
         writeMuch()
         return 1
       }
-      try {
-        writer.write(1)
-      } catch (error) {
-        f.isTrue("it jumps", error === jump)
-      }
+      f.equal(
+        "it jumps",
+        isLeft(() => writer.write(1)),
+        jumps,
+      )
       files.meanwhile = undefined
       if (jumps) writeMuch()
       f.equal("handlers that ran", handled, 1)
@@ -819,6 +1113,133 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the pipe behind 2", reader.read(2), undefined)
     f.isWhole(h)
   },
+  "another thread takes the last descriptor before an open of a FIFO gets it"(f) {
+    const h = new Hand(false)
+    const { files, kernel } = h.world
+    makeFifo(h.world)
+    const [program, other] = [new Program(h), new Program(h)]
+    const { slot } = (other.by = childOf(h, h.task, WORKER))
+    thread(h, h.task, true)
+    f.equal("a file", program.open("/open/a", Rights.READ), 0)
+    kernel.setProc(h.task.slot, P.FileLimit, 2)
+    let locks = 0
+    const take = (): void => {
+      files.meanwhile = ++locks < 2 ? take : undefined
+      if (locks === 2) f.equal("the last one", h.other.dup(h.task, 0, 1, true, false), 1)
+    }
+    let waits = 0
+    other.onPark = () => {
+      if (++waits > 1) throw new Asleep("it waits again")
+      const wakes = kernel.proc(slot, P.Wake)
+      files.meanwhile = take
+      f.equal("open", program.open(FIFO, Rights.READ), Errno.MFILE)
+      files.meanwhile = undefined
+      f.isTrue("that wakes the other end", kernel.proc(slot, P.Wake) !== wakes)
+    }
+    // There was a reader for a moment. Linux looks for a descriptor first, so there this open doesn't fail.
+    f.equal("the other end opens", other.open(FIFO, Rights.WRITE), 0)
+    f.equal("a first step, and one that has no room", locks, 2)
+    f.equal("a file that the thread still keeps", kernel.proc(h.task.slot, P.Uses), 0)
+    const written = other.open(FIFO, Rights.WRITE, FdFlag.NONBLOCK)
+    f.equal("nobody reads", written, ENXIO)
+    f.isWhole(h)
+  },
+  "another thread puts a file in the place of the one that a read of several steps is at"(f) {
+    const size = 20_000
+    const reads = [
+      (program: Program) => program.read(0),
+      (program: Program) => program.readAt(0, 0),
+    ]
+    for (const read of reads) {
+      const h = new Hand(false)
+      const program = new Program(h)
+      program.list([BUFFER, size])
+      for (const [fd, byte] of [OWN, FOREIGN].entries()) {
+        f.equal("open", h.open(`/open/${byte}`, { flags: Open.CREAT, write: true }), fd)
+        program.fill(byte, size)
+        f.equal("write", program.write(fd), 0)
+        f.equal("seek", program.seekTo(fd, 0), 0)
+      }
+      thread(h, h.task, true)
+      f.equal(
+        "read",
+        swappedAfterOneStep(f, h, () => read(program)),
+        0,
+      )
+      const came = program.bytes.subarray(BUFFER, BUFFER + program.moved!)
+      f.equal("bytes of the first file", count(came, OWN), size)
+      f.isWhole(h)
+    }
+  },
+  "another thread puts a file in the place of the one that is cut in several steps"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    for (const [fd, path] of ["/open/own", "/open/foreign"].entries()) {
+      f.equal("open", h.open(path, { flags: Open.CREAT, write: true }), fd)
+      program.list([BUFFER, 1])
+      for (let at = 0; at <= STEP_LOOKS + PAGE_WORDS; at += PAGE_WORDS) {
+        program.seekTo(fd, at * PAGE)
+        f.equal("write", program.write(fd), 0)
+      }
+    }
+    const size = h.look("/open/foreign").size
+    thread(h, h.task, true)
+    f.equal(
+      "cut",
+      swappedAfterOneStep(f, h, () => program.resize(0, 1)),
+      0,
+    )
+    f.equal("the size of the first file", h.look("/open/own").size, 1)
+    f.equal("the size of the other one", h.look("/open/foreign").size, size)
+    f.isWhole(h)
+  },
+  "another file gets the name of the one that is cut in several steps"(f) {
+    for (let when = 1; when <= 4; when++) renamedMeanwhile(f, when, 1, truncateTo(1))
+  },
+  "another file gets the name of the one that open empties in several steps"(f) {
+    for (let when = 1; when <= 4; when++) renamedMeanwhile(f, when, 0, emptied)
+  },
+  "a file that is cut in several steps gets another name"(f) {
+    for (const [cut, size] of [
+      [truncateTo(1), 1],
+      [emptied, 0],
+    ] as const)
+      for (let when = 1; when <= 4; when++) movedMeanwhile(f, when, size, cut)
+  },
+  "another thread puts a file in the place of the one that open empties in several steps"(f) {
+    const h = new Hand(false)
+    const sizeOf = (path: string): number => h.look(path).size
+    h.world.five.close(longFile(f, h, "/open/own"))
+    const foreign = longFile(f, h, "/open/foreign")
+    f.equal("dup", h.world.calls.dup(h.task, foreign, 1, false, false), 1)
+    h.world.five.close(foreign)
+    const size = sizeOf("/open/foreign")
+    thread(h, h.task, true)
+    // Linux empties a file also for somebody who only wants to read it then.
+    const open = (): number => h.open("/open/own", { flags: Open.TRUNC })
+    f.equal("the descriptor", swappedAfterOneStep(f, h, open), 0)
+    f.equal("the size of the first file", sizeOf("/open/own"), 0)
+    f.equal("the size of the other one", sizeOf("/open/foreign"), size)
+    f.isWhole(h)
+  },
+  "a file gets other contents from the page while it is cut in several steps"(f) {
+    for (const [cut, when] of [
+      [truncateTo(0), 4],
+      [emptied, 2],
+    ] as const) {
+      const h = new Hand(false)
+      const { files, five } = h.world
+      five.close(longFile(f, h, "/open/own"))
+      const source = files.at.inode + h.look("/open/own").ino * InodeField.WORDS + InodeField.AUX
+      const hasCome = atLock(h, when, () => (files.w[source] = 1))
+      f.isTrue("it works", cut(h, "/open/own") >= 0)
+      f.isTrue("the contents came in the middle", hasCome())
+      f.equal("the contents are those of the page", files.w[source], 1)
+      files.w[source] = 0
+      f.isTrue("and nothing has cut them", h.look("/open/own").size > 0)
+      f.isWhole(h)
+    }
+  },
   "stat sees what somebody else has changed in a file"(f) {
     const h = new Hand(false)
     const MODES = 0o777
@@ -828,31 +1249,130 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("once more", h.look("/open/a").mode & MODES, before ^ 0o100)
     f.isWhole(h)
   },
+  "somebody changes a file for as long as stat looks without the lock"(f) {
+    const h = new Hand(false)
+    const { files } = h.world
+    const { ino, size } = h.look("/open/a")
+    // Odd is how a change in the middle looks.
+    const sequence = files.at.inode + ino * InodeField.WORDS + InodeField.SEQ
+    const { w } = files
+    w[sequence]!++
+    let locks = 0
+    files.meanwhile = () => {
+      locks++
+      w[sequence]!++
+    }
+    f.equal("the size of the file", h.look("/open/a").size, size)
+    f.equal("times that it took the lock", locks, 1)
+    f.isWhole(h)
+  },
+  // A reader sees all of a write or nothing. With a change for each piece it would see a part.
+  "a list of pieces goes into a file as one change"(f) {
+    const h = new Hand(true)
+    const program = new Program(h)
+    const file = h.open("/open/a", { write: true })
+    const changes = h.head(Head.CHANGES)
+    program.fill(OWN, 100)
+    program.list([BUFFER, 100], [BUFFER, 0], [BUFFER, 5000])
+    f.equal("write", program.write(file), 0)
+    f.equal("its count", program.moved, 5100)
+    f.equal("changes", h.head(Head.CHANGES) - changes, 1)
+    f.equal("the size of the file", h.look("/open/a").size, 5100)
+    program.list([BUFFER, PIPE_BYTES])
+    f.equal("seek", program.seekTo(file, 0), 0)
+    f.equal("read", program.read(file), 0)
+    const came = program.bytes.subarray(BUFFER, BUFFER + 5100)
+    f.equal("the bytes of the first piece, once for each", count(came, OWN), 200)
+    f.isWhole(h)
+  },
   "a read asks the disk for a page that is not here"(f) {
     const h = new Hand(true)
-    const { words, at, files } = h.world
     const reader = new Program(h)
     const fd = h.open("/etc/passwd")
-    const { ino } = h.look("/etc/passwd")
-    const w = words.subarray(at.base)
-    const page = at.inode + ino * InodeField.WORDS + InodeField.DIRECT
-    const question = Head.LOADS + (FIRST_PROCESS_LOAD + h.task.slot) * LoadField.WORDS
-    const kept = w[page]!
-    w[page] = COLD_MAP
+    const file = new ColdFile(h, "/etc/passwd")
     let parks = 0
     reader.onPark = () => {
       parks++
-      f.equal("the question", w[question + LoadField.STATE], LoadState.ASKED)
-      f.equal("its first page", w[question + LoadField.FIRST], 0)
-      f.equal("the lock meanwhile", files.lock.holder, 0)
-      w[page] = kept
-      w[question + LoadField.STATE] = LoadState.DONE
+      f.isTrue("nobody has asked for the page", file.isAsked)
+      f.equal("the lock meanwhile", h.world.files.lock.holder, 0)
+      file.answer()
     }
     reader.list([BUFFER, PIPE_BUF])
     f.equal("read", reader.read(fd), 0)
     f.equal("its bytes", reader.moved, 100)
     f.equal("waits", parks, 1)
-    f.equal("the question afterwards", w[question + LoadField.STATE], LoadState.NONE)
+    f.equal("the question afterwards", file.state, LoadState.NONE)
+    f.isWhole(h)
+  },
+  "the disk answers before a read is on the list of those who wait"(f) {
+    for (const hasThreads of [false, true]) {
+      const h = new Hand(true)
+      const { kernel, at, tasks } = h.world
+      const fd = h.open("/etc/passwd")
+      if (hasThreads) {
+        thread(h, h.task, true)
+        h.task.threaded = true
+      }
+      const file = new ColdFile(h, "/etc/passwd")
+      let answers = 0
+      h.with(
+        newWorker(kernel.memory, at, WORKER, tasks, () => {
+          if (!file.isAsked) return
+          answers++
+          file.answer()
+        }),
+      )
+      const reader = new Program(h)
+      reader.onPark = () => {
+        const wake = h.world.kernel.proc(h.task.slot, P.Wake)
+        if (wake === h.world.kernel.parkedAt) throw new Asleep("nobody wakes it")
+      }
+      reader.list([BUFFER, PIPE_BUF])
+      f.equal("read", reader.read(fd), 0)
+      f.equal("its bytes", reader.moved, 100)
+      f.equal("answers", answers, 1)
+      f.equal("the question afterwards", file.state, LoadState.NONE)
+      f.equal("a file that is still kept", h.world.kernel.proc(h.task.slot, P.Uses), 0)
+      f.isWhole(h)
+    }
+  },
+  "another thread changes a word when a thread waits for it, but hasn't looked yet"(f) {
+    const WORD = 64
+    const h = new Hand(false)
+    const { kernel, at, tasks } = h.world
+    const { slot } = h.task
+    const memory = threadsMemory()
+    const words = new Int32Array(memory.buffer)
+    // It finds nobody to wake, or has asked before the thread counted as one who waits.
+    const change = (): void => {
+      if (kernel.proc(slot, P.Futex) === Futex.Waiting) words[WORD / 4] = 1
+    }
+    h.with(newWorker(kernel.memory, at, WORKER, tasks, change))
+    const program = new Program(h, 1, memory)
+    f.equal("the wait", program.waitAt(WORD), WaitResult.Changed)
+    f.equal("the word", words[WORD / 4], 1)
+    f.equal("threads that wait", kernel.proc(slot, P.Waiters), 0)
+    f.isWhole(h)
+  },
+  "a write wakes every epoll for everything that it watches"(f) {
+    const h = new Hand(false).with(makeWorld(false, CACHE_PAGES, MOST_PROCESSES))
+    const [program, watching] = [new Program(h), new Watching(h)]
+    const { calls, kernel, words } = h.world
+    program.pipe()
+    const copies = Array.from({ length: MAX_WATCHES / MAX_EPOLLS }, (_, i) =>
+      calls.dup(h.task, 0, FIRST_COPY + i, false, false),
+    )
+    for (let i = 0; i < MAX_EPOLLS; i++) {
+      const epoll = watching.create()
+      for (const fd of copies) watching.control(epoll, Ctl.ADD, fd, Ready.In)
+      // Threads stay on a list when something else has woken them, so in the end each of its words has somebody.
+      const list = EPOLL_BASE + i * Epoll.WORDS + Epoll.Wait
+      words.fill(1, list, list + MASK_WORDS)
+    }
+    program.fill(OWN)
+    program.list([BUFFER, 1])
+    f.equal("write", program.write(1), 0)
+    kernel.update(() => {})
     f.isWhole(h)
   },
   "a child reads on in the same open file while a long read waits for the disk"(f) {
@@ -1023,26 +1543,48 @@ const cases: Readonly<Record<string, Case>> = {
 
 /** What the TypeScript core does wrong too. It is a copy that goes when the last call is in Rust, so it stays as it is. */
 const NOT_IN_TYPESCRIPT: ReadonlySet<string> = new Set([
+  "another file gets the name of the one that open empties in several steps",
+  "a file that is cut in several steps gets another name",
   "waitid that does not ask for ended children",
   "a list of which the pipe has room for a part",
+  "the end of a long write goes into less room than it needs",
   "a handler runs while a part of a write is out",
+  "a list of pieces goes into a file as one change",
+  "a write wakes every epoll for everything that it watches",
+  "a child reads on in the same open file while a long read waits for the disk",
 ])
 /** These look between two steps of the module, which only the build for tests lets them do. */
 const NEEDS_STEPS: ReadonlySet<string> = new Set([
+  "the disk answers before a read is on the list of those who wait",
   "somebody may be sending a signal while a program blocks it",
+  "another thread changes a word when a thread waits for it, but hasn't looked yet",
   "somebody has chosen a thread for a signal, and it blocks that",
   "somebody has the lock when a long read goes on",
   "a SIGPIPE handler of a process with threads writes much to another pipe",
   "another thread changes the descriptor between two steps",
+  "another thread takes the last descriptor before an open of a FIFO gets it",
+  "another thread puts a file in the place of the one that a read of several steps is at",
+  "another thread puts a file in the place of the one that is cut in several steps",
+  "another thread puts a file in the place of the one that open empties in several steps",
+  "a file gets other contents from the page while it is cut in several steps",
+  "somebody changes a file for as long as stat looks without the lock",
 ])
 const NEEDS_RUST: ReadonlySet<string> = new Set([
+  "the disk answers before a read is on the list of those who wait",
   "somebody may be sending a signal while a program blocks it",
+  "another thread changes a word when a thread waits for it, but hasn't looked yet",
   "somebody has the lock when a long read goes on",
   "a long write that threw leaves a file, and the next one goes to another pipe",
   "a SIGPIPE handler of a process with threads writes much to another pipe",
   "somebody has the lock when a read comes",
   "a call that had to wait for the lock has its turn before that counts",
   "another thread changes the descriptor between two steps",
+  "another thread takes the last descriptor before an open of a FIFO gets it",
+  "another thread puts a file in the place of the one that a read of several steps is at",
+  "another thread puts a file in the place of the one that is cut in several steps",
+  "another thread puts a file in the place of the one that open empties in several steps",
+  "a call that threw leaves a file, and the next one cuts a long one",
+  "a file gets other contents from the page while it is cut in several steps",
 ])
 
 stopClock()

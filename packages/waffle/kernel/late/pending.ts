@@ -5,99 +5,178 @@ import {
   ROOT_INO,
   type Files,
   type Kernel,
-  P,
-  ProcState,
   type Question,
 } from "../core.ts"
+import { unlessAborted } from "./aborts.ts"
 import { hexOf } from "./source.ts"
+import { type Waiter, Waiting } from "./waiting.ts"
+import { ownBytes } from "../../core/own-bytes.ts"
 
 /** Who knows where files come from. What it throws, a program sees as `EIO`, or as the errno of a `CannotBring`. */
 export interface Supplier {
-  /** The contents that `source` stands for. Whether they are the right ones is the supplier's business. */
-  contents?(source: Int32Array, signal: AbortSignal): Promise<Uint8Array>
+  /**
+   * The contents that `source` stands for. Whether they are the right ones is the supplier's business. Nothing when it has put them
+   * into the file itself, which `handle` keeps open meanwhile.
+   */
+  contents?(
+    source: Int32Array,
+    signal: AbortSignal,
+    handle: number,
+  ): Promise<Uint8Array | undefined>
   /** Puts `path` into the file system. When it returns without that, there is no such file. */
   name?(path: string, signal: AbortSignal): Promise<void>
+  /** The page calls it now and then. */
+  look?(): void
 }
 export class CannotBring extends Error {
   constructor(readonly errno: number) {
     super(`cannot bring it: errno ${errno}`)
   }
 }
+/** Programs learn nothing from `EAGAIN`, which only says that they have to look again. */
+const errnoOf = (error: unknown): number =>
+  error instanceof CannotBring && error.errno !== Errno.AGAIN ? -error.errno : -Errno.IO
 /** Writes contents into a pending file, in some Worker. 0 or -errno. It throws when that Worker ended meanwhile. */
 export type Fill = (ino: number, source: Int32Array, bytes: Uint8Array) => Promise<number>
 
-interface Waiter {
-  readonly question: Question
-  readonly pid: number
-}
 interface Download {
   readonly key: string
+  /** The row of the file, or of the directory. */
+  readonly ino: number
   readonly stop: AbortController
+  /** Resolved when somebody else has put the contents there. */
+  readonly filled: PromiseWithResolvers<undefined>
+  /** Keeps the file, as long as its contents are on the way. */
+  handle: number
+  /** Whoever has it open without a name still waits for its contents. */
+  hadName: boolean
   waiting: Waiter[]
 }
-/** It fails when nobody wants the file any more, also when the supplier does not listen. */
-const aborted = (signal: AbortSignal): Promise<never> =>
-  new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason as Error)))
+/** Contents that the caller has already, and the download that wants them. */
+interface Given {
+  readonly bytes?: Uint8Array
+  readonly download?: Download
+}
 /** For longer than the longest pause before the page starts another Worker. */
 const FILL_TRIES = 240
 const NEXT_TRY_MS = 50
+const NO_HANDLE = 0
+
+/** They go to a Worker, and a message takes all of a buffer along, also what is around these bytes. */
+const cut = (bytes: Uint8Array): Uint8Array =>
+  bytes.byteLength === bytes.buffer.byteLength ? bytes : ownBytes(bytes)
 
 export class Pending {
   private readonly downloads = new Map<string, Download>()
   /** Downloads, and those that were stopped but still hold their file. */
   running = 0
   private isStopped = false
+  private readonly waiting: Waiting
 
   constructor(
     private readonly kernel: Kernel,
     private readonly files: Files,
     private readonly supplier: Supplier,
     private readonly fill: Fill,
-  ) {}
+  ) {
+    this.waiting = new Waiting(kernel, files.questions)
+  }
 
   /** A process waits for something. All that want the same share one download. */
   ask(question: Question): void {
     // A Worker that is being ended may still ask, but nobody waits there for the answer.
     if (this.isStopped) return
     const key = `${question.what}:${question.source ? hexOf(question.source) : question.name}`
-    const waiter = { question, pid: this.kernel.proc(question.slot, P.Pid) }
+    const waiter = this.waiting.of(question)
     const known = this.downloads.get(key)
     if (known) return void known.waiting.push(waiter)
-    const download: Download = { key, stop: new AbortController(), waiting: [waiter] }
+    const download: Download = {
+      key,
+      ino: question.ino,
+      stop: new AbortController(),
+      filled: Promise.withResolvers(),
+      handle: NO_HANDLE,
+      hadName: false,
+      waiting: [waiter],
+    }
     this.downloads.set(key, download)
     void this.run(download, question)
   }
   private async run(download: Download, question: Question): Promise<void> {
     this.running++
-    const errno = await this.bring(question, download.stop.signal).catch((error: unknown) =>
-      error instanceof CannotBring ? -error.errno : -Errno.IO,
-    )
+    const errno = await this.bring(question, download).catch(errnoOf)
     this.running--
+    this.settle(download, errno)
+  }
+  private settle(download: Download, errno: number): void {
     this.forget(download)
-    for (const waiter of download.waiting)
-      if (this.files.questions.answer(waiter.question, errno))
-        this.kernel.wakeProcess(waiter.question.slot)
+    for (const waiter of download.waiting.splice(0)) this.waiting.answer(waiter, errno)
   }
   private forget(download: Download): void {
     if (this.downloads.get(download.key) === download) this.downloads.delete(download.key)
   }
-  private async bring({ ino, what, name, source }: Question, signal: AbortSignal): Promise<number> {
-    if (source) return this.bringContents(ino, source, signal)
+  private async bring({ ino, what, name, source }: Question, download: Download): Promise<number> {
+    const { signal } = download.stop
+    if (source) return this.bringContents(ino, source, signal, { download })
     return name === undefined ? -Errno.IO : this.bringName(ino, what, name, signal)
   }
-  /** Fills one file. The page calls it too, for the first file of a program that it has just loaded. */
-  async bringContents(ino: number, source: Int32Array, signal: AbortSignal): Promise<number> {
-    const { files, supplier } = this
-    if (!supplier.contents) return -Errno.IO
+  /** Fills one file. The page calls it too, for the first file of a program that it has just loaded, or with `bytes` that it has. */
+  async bringContents(
+    ino: number,
+    source: Int32Array,
+    signal: AbortSignal,
+    { bytes, download }: Given = {},
+  ): Promise<number> {
+    const { files } = this
     const handle = await files.patient(() => files.hold(ino, source))
     // They came between the program's look and its question, or the file has another row now. It looks again.
     if (handle <= 0) return handle
+    if (download) download.handle = handle
     try {
-      const bytes = await Promise.race([supplier.contents(source, signal), aborted(signal)])
-      return await this.fillAgain(ino, source, bytes, signal)
+      if (download) download.hadName = await this.hasName(handle)
+      const found = bytes ?? (await this.wait(source, signal, handle, download))
+      if (!found) return await this.whetherFilled(handle)
+      const errno = await this.fillAgain(ino, source, cut(found), signal)
+      if (errno === 0) this.tellFilled(ino)
+      return errno
     } finally {
+      if (download) download.handle = NO_HANDLE
       await files.patient(() => files.close(handle))
     }
+  }
+  private wait(
+    source: Int32Array,
+    signal: AbortSignal,
+    handle: number,
+    download: Download | undefined,
+  ): Promise<Uint8Array | undefined> {
+    const { supplier } = this
+    signal.throwIfAborted()
+    if (!supplier.contents) throw new CannotBring(Errno.IO)
+    const contents = supplier.contents(source, signal, handle)
+    // Nobody may want the file any more, and the supplier need not listen. The signal can live as long as the page.
+    return unlessAborted(
+      download ? Promise.race([contents, download.filled.promise]) : contents,
+      signal,
+    )
+  }
+  private async hasName(handle: number): Promise<boolean> {
+    const { files } = this
+    const stat = newStat()
+    return (await files.patient(() => files.fstat(handle, stat))) === 0 && stat.nlink > 0
+  }
+  /** Whoever was to put the contents there may have done nothing. */
+  private async whetherFilled(handle: number): Promise<number> {
+    const { files } = this
+    const stat = newStat()
+    const errno = await files.patient(() => files.fstat(handle, stat))
+    if (errno < 0) return errno
+    return stat.aux === 0 ? 0 : -Errno.IO
+  }
+  /** The file has its contents, whoever else was to bring them. */
+  private tellFilled(ino: number): void {
+    for (const download of this.downloads.values())
+      if (download.ino === ino) download.filled.resolve(undefined)
   }
   /** The Worker that fills the file may end half way. The file is still pending then, so another one can begin anew. */
   private async fillAgain(
@@ -110,7 +189,7 @@ export class Pending {
       try {
         return await this.fill(ino, source, bytes)
       } catch (error) {
-        if (tries === FILL_TRIES || signal.aborted) throw error
+        if (tries === FILL_TRIES || signal.aborted || this.isStopped) throw error
         await new Promise((resolve) => setTimeout(resolve, NEXT_TRY_MS))
       }
     }
@@ -134,24 +213,34 @@ export class Pending {
     })
   }
 
-  /** Stop downloads that nobody waits for any more. The page calls it now and then. */
+  /** Stop downloads that nobody waits for any more, or whose file has changed. The page calls it now and then. */
   look(): void {
+    this.supplier.look?.()
+    this.waiting.answerAgain()
     for (const download of Array.from(this.downloads.values())) {
-      download.waiting = download.waiting.filter((waiter) => this.waits(waiter))
-      if (download.waiting.length > 0) continue
-      this.forget(download)
-      download.stop.abort()
+      download.waiting = download.waiting.filter((waiter) => this.waiting.has(waiter))
+      if (download.waiting.length === 0) this.drop(download)
+      // The end of the runtime can come in between, and ends the download too.
+      else void this.lookAtFile(download).catch(() => {})
     }
   }
-  private waits({ question, pid }: Waiter): boolean {
-    const { kernel, files } = this
-    const { slot } = question
-    const state: ProcState = kernel.proc(slot, P.State)
-    const lives =
-      (state === ProcState.Running || state === ProcState.Ready) &&
-      kernel.proc(slot, P.Pid) === pid &&
-      kernel.proc(slot, P.Kill) === 0
-    return lives && files.questions.isOpen(question)
+  /** Those who still wait look again. */
+  private drop(download: Download): void {
+    this.settle(download, 0)
+    download.stop.abort()
+  }
+  /** Somebody may have emptied the file, or taken its last name away. Another one can have that name by now. */
+  private async lookAtFile(download: Download): Promise<void> {
+    const { files } = this
+    const stat = newStat()
+    const errno = await files.patient(() =>
+      download.handle === NO_HANDLE ? -Errno.BADF : files.fstat(download.handle, stat),
+    )
+    if (errno < 0) return
+    const isEmptied = stat.aux === 0 && stat.size === 0
+    const hasLostName = download.hadName && stat.nlink === 0
+    if (isEmptied || hasLostName) return this.drop(download)
+    if (stat.aux === 0) download.filled.resolve(undefined)
   }
   stop(): void {
     this.isStopped = true
