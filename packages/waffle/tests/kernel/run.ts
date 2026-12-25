@@ -24,6 +24,7 @@ import {
   seconds,
   titleOf,
 } from "./runner/report.ts"
+import { LARGE } from "./runner/suite.ts"
 import { SUITES } from "./runner/suites.ts"
 
 const EXIT = { Right: 0, Wrong: 1, Usage: 2 } as const
@@ -60,13 +61,22 @@ class Run {
       console.log(
         `Built in ${seconds(performance.now() - started)}. ${jobs.length} parts, ${sideBySide} at a time.`,
       )
-      const work = async (queue: Iterable<Job>): Promise<void> => {
-        for (const job of queue) if (!this.stopped.signal.aborted) await this.part(job)
+      const oneByOne = async (row: Iterable<Job>): Promise<void> => {
+        for (const job of row) if (!this.stopped.signal.aborted) await this.part(job)
+      }
+      const work = async (queue: Iterable<readonly Job[]>): Promise<void> => {
+        for (const row of queue) await oneByOne(row)
       }
       const inSafari = jobs.filter(({ engine }) => engine === Engine.Safari)
-      const queue = jobs.filter(({ engine }) => engine !== Engine.Safari).values()
+      const elsewhere = jobs.filter(({ engine }) => engine !== Engine.Safari)
+      const large = elsewhere.filter(({ part }) => part === LARGE)
+      const others = elsewhere.filter(({ part }) => part !== LARGE)
+      // The large ones follow each other, so that two of them never meet.
+      const queue = [large].concat(others.map((job) => [job])).values()
       // Safari has one session at a time.
-      const working = Array.from({ length: sideBySide }, () => work(queue)).concat(work(inSafari))
+      const working = Array.from({ length: sideBySide }, () => work(queue)).concat(
+        oneByOne(inSafari),
+      )
       await Promise.all(working)
     } finally {
       clearTimeout(timer)

@@ -14,6 +14,8 @@ interface Known {
    * includes the headers for them.
    */
   readonly threads?: boolean
+  /** It fills a GiB of memory. Of such cases a run has only one at a time, in all engines together. */
+  readonly isLarge?: boolean
   /** It needs Python's modules. */
   readonly python?: boolean
   readonly env?: Readonly<Record<string, string>>

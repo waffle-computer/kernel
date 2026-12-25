@@ -56,6 +56,8 @@ export function withThreads<T extends { readonly needsThreads: boolean }>(
 export const shares = (count: number): string[] =>
   Array.from({ length: count }, (_, at) => `${at + 1}/${count}`)
 
+/** The part of a suite that has its cases which fill much memory. The runner has only one such part at a time. */
+export const LARGE = "large"
 /** So few cases are not worth more than one browser. */
 const FEW = 8
 /** Every fourth case for one of four parts, so that the slow ones are not all in the same. */

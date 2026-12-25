@@ -6,7 +6,15 @@ import { cPrograms, findCases, type FoundCase } from "../runner/areas.ts"
 import { Engine, Kernel, When } from "../runner/names.ts"
 import { machineFor } from "../runner/machines.ts"
 import { siteOf } from "../runner/sites.ts"
-import { longestFor, MINUTE_MS, shareOf, shares, type Suite, withThreads } from "../runner/suite.ts"
+import {
+  LARGE,
+  longestFor,
+  MINUTE_MS,
+  shareOf,
+  shares,
+  type Suite,
+  withThreads,
+} from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
 /** What a program left behind needs a moment to end. */
@@ -14,7 +22,7 @@ const SETTLED_MS = 5000
 const LOOK_MS = 20
 
 async function programs(run: TestRun): Promise<void> {
-  const chosen = run.choose(withThreads(run, shareOf(run, await findCases(run.plan.wanted))))
+  const chosen = run.choose(withThreads(run, partOf(run, await findCases(run.plan.wanted))))
   if (chosen.length === 0) return
   const machine = await machineFor(run)
   await machine.boot()
@@ -30,6 +38,11 @@ async function programs(run: TestRun): Promise<void> {
   await machine.dispose()
 }
 
+function partOf(run: TestRun, all: readonly FoundCase[]): FoundCase[] {
+  const isLarge = run.plan.part === LARGE
+  const some = all.filter(({ each }) => (each.isLarge ?? false) === isLarge)
+  return isLarge ? some : shareOf(run, some)
+}
 /** When the time of the case is over, nothing that it began goes on afterwards. */
 export async function check(
   machine: Machine,
@@ -105,7 +118,7 @@ const suite: Suite = {
   about: "The cases of tests/programs: scripts, C programs and terminals, with the output of Linux",
   engines: Object.values(Engine),
   kernels: Object.values(Kernel),
-  parts: shares(4),
+  parts: [LARGE].concat(shares(4)),
   limitMs: 10 * MINUTE_MS,
   when: When.Change,
   site: siteOf,
