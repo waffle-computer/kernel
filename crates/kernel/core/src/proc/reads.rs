@@ -10,6 +10,7 @@ use crate::whole_path::TextBytes;
 use abi::layout::{Errno, FileKind, ProcEntry};
 use abi::times::Moment;
 use abi::{Answer, Refusal, Reply, Stop};
+use ground::bytes::Bytes;
 use ground::host;
 use ground::ids::{BlockId, FileId, HandleId, Node, ProcId};
 use ground::lock::{self, Locked, Outside};
@@ -74,7 +75,7 @@ fn read_text(
         let count = match kept_text(file.row(), handle, from) {
             KeptText::Nothing => {
                 let TextBytes(size) = text_on_stage(locked, node, now).unpack()?;
-                first_part(locked, me, file, size, from, bytes)?
+                first_part(locked, me, file, size, from, bytes)
             }
             KeptText::Over => 0,
             KeptText::In(block) => next_part(locked, me, file, block, from, bytes),
@@ -106,31 +107,18 @@ fn kept_text(row: &File, handle: &Handle, from: u32) -> KeptText {
 }
 /// Leaves up to `bytes` of the new text there on the stage, from `from` on, and keeps it when that is not the last of it.
 #[inline(always)]
-fn first_part(
-    locked: Locked,
-    me: Caller,
-    file: FileId,
-    size: u32,
-    from: u32,
-    bytes: u32,
-) -> Result<u32, Refusal> {
+fn first_part(locked: Locked, me: Caller, file: FileId, size: u32, from: u32, bytes: u32) -> u32 {
     let from = from.min(size);
     let count = (size - from).min(bytes);
     let stage = me.area().stage();
     let kept = if from + count < size {
-        let block = new_block(locked, BlockOwner::from(file)).ok_or(Errno::ENOMEM)?;
-        block.bytes().put_word(0, size);
-        block
-            .bytes()
-            .part(LENGTH_BYTES, size)
-            .take(stage.part(0, size));
-        KeptText::In(block)
+        keep_text(locked, file, stage.part(0, size))
     } else {
         KeptText::Over
     };
     stage.take(stage.part(from, count));
     went_to(locked, file, kept, from + count);
-    Ok(count)
+    count
 }
 /// The same with the rest of one that is kept.
 #[inline(always)]
@@ -153,6 +141,17 @@ fn next_part(
     };
     went_to(locked, file, kept, from + count);
     count
+}
+/// For the next piece. Without a spare block nothing is kept, and that piece is of a new text.
+#[inline(always)]
+fn keep_text(locked: Locked, file: FileId, text: &Bytes) -> KeptText {
+    let Some(block) = new_block(locked, BlockOwner::from(file)) else {
+        return KeptText::Nothing;
+    };
+    let size = text.len();
+    block.bytes().put_word(0, size);
+    block.bytes().part(LENGTH_BYTES, size).take(text);
+    KeptText::In(block)
 }
 /// The open file has this text now, read up to `end`.
 #[inline(always)]
