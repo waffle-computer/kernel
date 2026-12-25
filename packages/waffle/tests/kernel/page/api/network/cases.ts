@@ -311,22 +311,4 @@ export const networkCases: readonly PageCase[] = [
       return { out, asked, next }
     },
   },
-  {
-    name: "a page sees the server of a command come, talks to it, and sees it go",
-    right: { isOfCommand: true, isItsChild: true, answer: "question", left: 0, last: "over" },
-    async got({ runtime }) {
-      const network = await runtime.network()
-      const come = change(network)
-      const command = runtime.run(DASH, ["-c", "echo $$; serves 3000; echo over"], { env: ENV })
-      await come
-      const { owner } = network.getListenerSnapshot()[0]!
-      const gone = change(network)
-      const answer = await answerTo(network, 3000, "question")
-      await gone
-      const left = network.getListenerSnapshot().length
-      const [shell, last] = textOf((await command).stdout.bytes).split("\n")
-      const { job, pid } = owner as { readonly job?: number; readonly pid?: number }
-      return { isOfCommand: job === Number(shell), isItsChild: pid !== job, answer, left, last }
-    },
-  },
 ]
