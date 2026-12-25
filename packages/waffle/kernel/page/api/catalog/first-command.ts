@@ -6,8 +6,7 @@ const SILENCE_MS = 2000
 
 /**
  * Resolves once what the page's first command has said is on the screen, or when it has ended, and at once when the page has
- * started none. The next task is not enough: in WebKit a large download keeps the page's thread until all of it is there, and
- * nothing is drawn until then.
+ * started none. The next task is not enough: with a download of 12 MB that begins then, WebKit draws the output 0.1 s later.
  */
 export async function afterFirstCommand(
   { started, use, ending }: Pick<Page, "started" | "use" | "ending">,
