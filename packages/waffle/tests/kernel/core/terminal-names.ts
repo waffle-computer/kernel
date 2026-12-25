@@ -37,10 +37,10 @@ const CHANGES = ["path_filestat_set_mode", "fd_filestat_set_mode"] as const
 /** A program in a session of its own, with the names that a system has in `/dev`. */
 function scene(f: Findings): readonly [h: Hand, program: Program] {
   const h = new Hand(false)
-  const { files, kernel } = h.world
+  const { files, kernel, root } = h.world
   h.addProc()
   for (const [what, make] of devices(files)) f.equal(`make ${what}`, make(), 0)
-  f.equal(`make ${CONSOLE_NAME}`, files.device(CONSOLE_NAME, CONSOLE), 0)
+  root.device(CONSOLE_NAME, CONSOLE)
   const program = new Program(h)
   program.by = childOf(h, h.task, WORKER)
   kernel.setsid(program.by.slot)

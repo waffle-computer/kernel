@@ -52,7 +52,6 @@ import {
   Access,
   Errno,
   F,
-  FileType,
   G,
   Head,
   I as Pipe,
@@ -83,7 +82,18 @@ import {
   THREAD_OVER,
 } from "../core.ts"
 import { clearTerminalModes, copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
-import { answering, AT_CWD, broken, LONG, newWorker, OTHER, stopClock, USERS, type World, worldOn } from "../world.ts"
+import {
+  answering,
+  AT_CWD,
+  broken,
+  LONG,
+  newWorker,
+  OTHER,
+  stopClock,
+  USERS,
+  type World,
+  worldOn,
+} from "../world.ts"
 import { works } from "./event-stops.ts"
 import { eventsOf } from "./eventful.ts"
 import { NearDisk } from "../late/near-disk.ts"
@@ -369,7 +379,7 @@ const openIn = (h: Hand, path: string): number => h.row(h.open(path), F.Target)
 let question: Question | undefined
 const mounted = (h: Hand): void => {
   makeSlot(h)
-  if (new Volumes(h.world.files).mount(PLACE) < 0) throw new Error("no volume")
+  h.world.root.mount(PLACE)
 }
 /** The first process wants to know this name in the root. */
 function asks({ world: { files }, task }: Hand): Question {
@@ -521,7 +531,7 @@ const stops: Readonly<Record<string, Stop>> = {
   "free what was in a volume": {
     prepare: (h) => {
       mounted(h)
-      h.world.files.makeDirs(`${PLACE}/one/two`)
+      h.world.root.mkdir(`${PLACE}/one/two`)
       new Page(h.world, slot).files.volumes.unmount(PLACE)
     },
     call: onPage((page) => page.files.volumes.sweep()),
@@ -716,16 +726,13 @@ class ColdPage {
     this.page = pageOf(world, pageProcess(world))
     const row = FIRST_PROCESS_LOAD + this.page.slot
     this.state = Head.LOADS + row * LoadField.WORDS + LoadField.STATE
-    const { files } = world
-    files.actFor(0, 0)
-    const rows = ["/", "/home", "/home/u", "/home/u/pub"].map((path) => {
-      const stat = newStat()
-      files.stat(ROOT_INO, path, true, stat)
-      return files.at.inode + stat.row * InodeField.WORDS
-    })
+    const { at, store } = world
+    const rows = ["/", "/home", "/home/u", "/home/u/pub"].map(
+      (path) => at.inode + world.rowOf(path) * InodeField.WORDS,
+    )
     this.near.forget()
     // Whatever is below the first one is gone with its names.
-    const first = rows.findIndex((row) => files.w[row + InodeField.ABSENT] !== 0)
+    const first = rows.findIndex((row) => store[row + InodeField.ABSENT] !== 0)
     this.forgotten = first < 0 ? 0 : rows.length - first
   }
   look(): number | undefined {
@@ -912,10 +919,7 @@ async function emptyWhileSomebodySwaps(
     return user
   }
   files.close(await steps.inOneHold(look, () => empty(page, files)))
-  const stat = newStat()
-  h.world.files.actFor(0, 0)
-  h.world.files.stat(ROOT_INO, OF_SYSTEM, true, stat)
-  return { bytes: stat.size, swaps }
+  return { bytes: h.world.root.look(OF_SYSTEM).size, swaps }
 }
 
 const cases: Readonly<Record<string, Case>> = {
@@ -923,8 +927,7 @@ const cases: Readonly<Record<string, Case>> = {
   ...PAGE_PIPE_CASES,
   "stat says the same as TypeScript"(f) {
     const { world } = new Hand(false)
-    world.files.actFor(0, 0)
-    world.files.node(ROOT_INO, NAMED_PIPE, FileType.FIFO, 0o644, () => 0)
+    world.root.mkfifo(NAMED_PIPE, 0o644)
     const pages = USERS.map((user) => ({ user, page: pageOf(world, pageProcess(world, user)) }))
     // Without a process of its own a call is root's.
     pages.push({ user: { uid: 0, gid: 0 }, page: pageOf(world, PAGE_ITSELF) })
@@ -1787,10 +1790,8 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "the page asks nobody for a name that it would have to bring itself"(f) {
     const h = new Hand(false)
-    const { files } = h.world
     const page = pageOf(h.world, pageProcess(h.world))
-    files.makeDirs(BROUGHT)
-    files.awaitNames(BROUGHT)
+    h.world.root.awaitNames(BROUGHT)
     const { request } = Questions.prototype
     let asked = 0
     Questions.prototype.request = function (this: Questions, ...question) {
