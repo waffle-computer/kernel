@@ -52,7 +52,7 @@ import {
   WINDOW_START,
   WORDS_PER_ARGUMENT,
 } from "./layout.ts"
-import type { RefusedStart, RunnerInit } from "./messages.ts"
+import type { RefusedStart, RunnerInit, Starting } from "./messages.ts"
 import { ALWAYS, type Shape, SHAPES } from "./shapes.ts"
 
 /** Longest sleep without a break, and the one while a program is being compiled here. */
@@ -70,14 +70,15 @@ export interface RunnerStart {
   readonly module: WebAssembly.Module
   /** The memory that it wants from outside. */
   readonly outside: Limits | undefined
-  /** Where its adapter is. */
-  readonly adapter: string
+  readonly adapter: NumberedAdapter
   readonly argv: StringBlock
   readonly environ: StringBlock
 }
 export interface LaneOptions extends HostOptions {
   /** The page is to start a Worker for a program that comes later. */
   readonly onWanted: (runner: number, init: RunnerInit) => void
+  /** The page is to give this program a port. It waits for that, but whoever ends it does not. */
+  readonly onStarting: (starting: Starting) => void
   /** This runner is used up, and its Worker may be ended at once: it never had anything of others. */
   readonly onSpent: (runner: number) => void
   readonly onRefused: (refused: RefusedStart) => void
@@ -157,8 +158,8 @@ export class LaneHost extends Host {
   private readonly unplaced: Ready[] = []
   /** So many processes wait for their programs. */
   private preparing = 0
-  /** Where they are, by number. */
-  private readonly adapters = new Map<number, string>()
+  /** By number. */
+  private readonly adapters = new Map<number, NumberedAdapter>()
   private readonly waiting = new Map<number, Waiter>()
   private turned = (): void => {}
   private readonly turns = new Turns(() => this.turned())
@@ -246,8 +247,8 @@ export class LaneHost extends Host {
   }
 
   /** The page tells of each before a file has it. The message may come after the first process that needs it. */
-  hearOf({ number, url }: NumberedAdapter): void {
-    this.adapters.set(number, url)
+  hearOf(adapter: NumberedAdapter): void {
+    this.adapters.set(adapter.number, adapter)
   }
 
   /** The page has no Worker for this one. When there is no other, whoever waits for one ends, and the next program makes the page try again. */
@@ -255,6 +256,7 @@ export class LaneHost extends Host {
     const lost = this.runners.find((runner) => runner.number === number)
     if (!lost || lost.began) return
     this.runners.splice(this.runners.indexOf(lost), 1)
+    this.own.onSpent(number)
     const hasOther = this.runners.some(({ task }) => !task)
     const others = hasOther ? [] : this.unplaced.splice(0).map(({ p }) => p)
     for (const p of (lost.task ? [lost.task] : []).concat(others)) this.failStart(p, EAGAIN)
@@ -582,14 +584,12 @@ export class LaneHost extends Host {
   private place(): boolean {
     let found = false
     for (const ready of this.unplaced.splice(0)) {
-      const { p, program, adapter } = ready
+      const { p, program } = ready
       const runner = this.runners.find(({ task }) => task === undefined)
-      const url = this.adapters.get(adapter)
+      const adapter = this.adapters.get(ready.adapter)
       if (this.calls.gone(p)) this.failStart(p, 0)
-      else if (runner && url !== undefined) {
-        runner.adapter = adapter
-        this.assign(runner, p, program, url)
-      } else {
+      else if (runner && adapter) this.assign(runner, p, program, adapter)
+      else {
         this.unplaced.push(ready)
         continue
       }
@@ -597,7 +597,7 @@ export class LaneHost extends Host {
     }
     return found
   }
-  private assign(runner: Runner, p: Task, program: Program, adapter: string): void {
+  private assign(runner: Runner, p: Task, program: Program, adapter: NumberedAdapter): void {
     const wanted = program.wanted.concat(ALWAYS)
     const { seat, guest, imports } = makePlace({ wanted }, this.calls, this.placement)
     guest.bind({ buffer: runner.lane.window } as unknown as WebAssembly.Memory)
@@ -606,6 +606,7 @@ export class LaneHost extends Host {
     p.hears = true
     seat.dispatch = () => this.dispatch(runner, p)
     runner.task = p
+    runner.adapter = adapter.number
     runner.seat = seat
     runner.served = wanted.map(({ module, name }) => {
       const shape = SHAPES.get(`${module}.${name}`)
@@ -618,6 +619,7 @@ export class LaneHost extends Host {
       )
     })
     this.attend(runner)
+    if (adapter.connects) this.askForPort(runner, p)
     const start: RunnerStart = {
       name: this.nameOf(p),
       module: program.module!,
@@ -628,6 +630,9 @@ export class LaneHost extends Host {
     }
     runner.start(start)
     this.keepSpare()
+  }
+  private askForPort({ number: runner, adapter }: Runner, p: Task): void {
+    this.own.onStarting({ runner, adapter, pid: p.pid, parentPid: this.calls.ppid(p) })
   }
   protected await(p: Task, program: Program, bytes: () => Uint8Array): number {
     this.load(program, bytes())

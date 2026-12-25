@@ -36,6 +36,7 @@ export default function scripts(guest: GuestMemory, lane: LaneCalls): Adapter {
   }
   const text = (from: number, length: number): string => decoder.decode(copyOf(from, length))
   const os = {
+    port: lane.port,
     read(path: string): string {
       const fd = c.js_open(put(encoder.encode(path)), O_RDONLY)
       if (fd < 0) throw new Error(`cannot open ${path}`)

@@ -28,6 +28,7 @@ async function start(setup: WorkerSetup, { spare, spins, adapters }: LaneSetup):
     want: (asked) => post({ asked }),
     diagnostic: (text) => console.error(text),
     onWanted: (wanted, init) => post({ wanted, init }, [init.port]),
+    onStarting: (starting) => post({ starting }),
     onSpent: (spent) => post({ spent }),
     onRefused: (refused) => post({ refused }),
   })

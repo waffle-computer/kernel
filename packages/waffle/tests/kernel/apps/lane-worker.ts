@@ -3,7 +3,7 @@ import "../../../kernel/core-install.ts"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import type { NumberedAdapter } from "../../../kernel/lane/adapters.ts"
 import { LaneHost } from "../../../kernel/lane/lane-host.ts"
-import type { FromLaneWorker, ToLaneWorker } from "../../../kernel/lane/messages.ts"
+import type { RunnerNews, ToLaneWorker } from "../../../kernel/lane/messages.ts"
 import { LANES } from "../../../kernel/core.ts"
 import { type ImageData, SystemImage } from "../../../kernel/late/system-image.ts"
 import { addFeatures } from "../../../kernel/features.ts"
@@ -24,7 +24,7 @@ export type ToLane = LaneStart | Extract<ToLaneWorker, { lost: number } | { adap
 export interface Failed {
   readonly failed: string
 }
-export type FromLane = Failed | Extract<FromLaneWorker, { wanted: number } | { refused: unknown }>
+export type FromLane = Failed | RunnerNews
 
 const post = (message: FromLane, moved: Transferable[] = []): void => postMessage(message, moved)
 const lost = Promise.withResolvers<void>()
@@ -44,7 +44,8 @@ function start({ memory, at, bell, image, adapters, isSlow = false }: LaneStart)
       },
       companion: () => Promise.reject(new Error("no program forks here")),
       onWanted: (wanted, init) => post({ wanted, init }, [init.port]),
-      onSpent: () => {},
+      onStarting: (starting) => post({ starting }),
+      onSpent: (spent) => post({ spent }),
       onRefused: (refused) => post({ refused }),
       diagnostic: (text) => console.error(text),
     },

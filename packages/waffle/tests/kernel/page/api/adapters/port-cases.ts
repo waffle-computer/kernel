@@ -1,0 +1,313 @@
+/** Ports between a page and its programs, in a real browser. The other ends are in the hands of the programs' scripts. */
+import type { ConnectedProgram } from "../../../../../kernel/lane/adapters.ts"
+import { ADAPTERS } from "../../../adapters/folder.ts"
+import { ENV, type PageCase, type Place, sleep, textOf } from "../case.ts"
+import { until, withOptions } from "../catalog/cases.ts"
+import { addScripts, bytesAt, CANNOT_START, endOf, REFUSED } from "./cases.ts"
+
+type Connect = (program: ConnectedProgram) => void
+const JS = "/usr/bin/js"
+/** Longer than a program whose Worker was ended could go on: Chromium gives a script that computes two seconds. */
+const SETTLE_MS = 300
+/** A page that waits without a turn of its event loop gives up after this. */
+const PATIENCE_MS = 20_000
+/** Long enough for a start that needs nothing from the page. */
+const BUSY_MS = 400
+/** The words of a buffer that a case shares with its programs. */
+const Word = { Go: 0, Done: 1, Answer: 2, COUNT: 4 } as const
+const sharedWords = (): Int32Array =>
+  new Int32Array(new SharedArrayBuffer(Word.COUNT * Int32Array.BYTES_PER_ELEMENT))
+/** Keeps the page from its event loop, as a long task does. */
+function block(ms: number, isOver: () => boolean = () => false): void {
+  const end = performance.now() + ms
+  while (!isOver() && performance.now() < end);
+}
+const endOfAll = (programs: readonly ConnectedProgram[]): Promise<void> =>
+  until(() => programs.every(({ ended }) => ended.aborted))
+
+/** Says what the page has said, with the first message that waits in its port. */
+const REPEATS = `return new Promise((done) => {
+  os.port.onmessage = ({ data }) => done(os.write(data + "\\n"))
+})`
+/** Counts for ever, in memory that the page has given it. */
+const COUNTS = `return new Promise(() => {
+  os.port.onmessage = ({ data: words }) => { for (;;) Atomics.add(words, 0, 1) }
+})`
+/** Asks nobody whether the page can keep up. */
+const FLOODS = "for (;;) os.port.postMessage(1)"
+/** Starts a program when the page says so, and lets it be. */
+const STARTS_LATER = `return new Promise((done) => {
+  os.port.onmessage = ({ data: words }) => {
+    Atomics.wait(words, ${Word.Go}, 0)
+    const { pid, fd } = os.start("exec js -e 0")
+    done(os.finish(pid, fd))
+  }
+})`
+/** Starts a program, ends it once the page has heard of it, and tells how it ended. */
+const KILLS = `return new Promise((done) => {
+  os.port.onmessage = ({ data: words }) => {
+    const { pid, fd } = os.start("exec js -e 0")
+    Atomics.wait(words, ${Word.Go}, 0)
+    os.kill(pid, 9)
+    words[${Word.Answer}] = os.finish(pid, fd).status
+    Atomics.store(words, ${Word.Done}, 1)
+    done()
+  }
+})`
+/** Has a child that writes to its memory, and says what is there afterwards. */
+const PARENT = `return (async () => {
+  const { pid, fd } = os.start("exec js /tmp/child.js")
+  const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true })
+  const words = new Int32Array(memory.buffer)
+  const module = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]))
+  os.port.onmessage = () => os.port.postMessage({ to: pid, message: { memory, module } })
+  await Atomics.waitAsync(words, 0, 0).value
+  os.write(words[1] + " " + os.finish(pid, fd).out)
+})()`
+const CHILD = `return new Promise((done) => {
+  os.port.postMessage({ to: 0 })
+  os.port.onmessage = ({ data: { memory, module } }) => {
+    const words = new Int32Array(memory.buffer)
+    words[1] = module instanceof WebAssembly.Module ? 42 : 1
+    Atomics.store(words, 0, 1)
+    Atomics.notify(words, 0)
+    done(os.write("from the child\\n"))
+  }
+})`
+/** Wants to be heard by everybody, as whoever has a child. */
+const STRANGER = `for (let to = 1; to < 200; to++) os.port.postMessage({ to, pid: to, parentPid: to, message: {} })`
+
+/** As the guide has it: a program and its own child can send each other whatever a port takes. */
+class Family {
+  private readonly programs = new Map<number, ConnectedProgram>()
+  /** Who sent something to whom. */
+  readonly passed: (readonly [from: number, to: number])[] = []
+  readonly connect: Connect = (program) => {
+    const { pid, parentPid, port, ended } = program
+    this.programs.set(pid, program)
+    ended.addEventListener("abort", () => this.programs.delete(pid))
+    port.onmessage = ({ data }: MessageEvent<{ to: number; message?: unknown }>) => {
+      const child = this.programs.get(data.to)
+      if (data.to === 0) return this.programs.get(parentPid)?.port.postMessage(pid)
+      if (child?.parentPid !== pid) return
+      this.passed.push([pid, data.to])
+      child.port.postMessage(data.message)
+    }
+  }
+}
+
+const startCases: readonly PageCase[] = [
+  {
+    name: "a program has its port before its first instruction, and the page knows from the kernel which one it is",
+    right: [true, true, "undefined"],
+    async got(place) {
+      const told: string[] = []
+      const programs: ConnectedProgram[] = []
+      await addScripts(place, JS, {
+        connect(program) {
+          const { pid, parentPid, port } = program
+          programs.push(program)
+          told.push(`${pid} ${parentPid}`)
+          port.postMessage(told.at(-1))
+        },
+      })
+      await addScripts(place, "/usr/bin/plain")
+      const { out } = await place.sh(
+        `js -e '${REPEATS}' > /tmp/said & echo "$! $$"; wait; cat /tmp/said`,
+      )
+      // Its parent is the page, which is none of them.
+      await place.runtime.run(JS, ["-e", REPEATS])
+      const isOfPage = programs.every(({ pid }) => pid !== programs[1]!.parentPid)
+      const plain = await place.sh("plain -e 'os.write(String(os.port))'")
+      return [out === `${told[0]}\n${told[0]}\n`, isOfPage, plain.out]
+    },
+  },
+  {
+    name: "after an `exec` the page gets another port of the same process, once the first program has ended",
+    right: ["starts", "ends", "starts", "ends", true],
+    async got(place) {
+      const order: string[] = []
+      const programs: ConnectedProgram[] = []
+      const connect: Connect = (program) => {
+        programs.push(program)
+        order.push("starts")
+        program.ended.addEventListener("abort", () => order.push("ends"))
+      }
+      const { runtime } = place
+      runtime.registerAdapter("nothing", `/${ADAPTERS}/nothing.js`, { connect })
+      const source = (): Promise<Uint8Array> => bytesAt("/programs/dash.wasm")
+      runtime.registerProgram("/usr/bin/shell", { adapter: "nothing", source })
+      const again = "echo $$; exec /usr/bin/shell -c 'echo $$'"
+      const { stdout } = await runtime.run("/usr/bin/shell", ["-c", again], { env: ENV })
+      await endOfAll(programs)
+      const said = programs.map(({ pid }) => `${pid}\n`).join("")
+      return [...order, textOf(stdout.bytes) === said]
+    },
+  },
+  {
+    name: "a `connect` that throws fails the start, and `onError` says why",
+    right: [REFUSED, `${CANNOT_START}\n`, true],
+    async got(place) {
+      const heard: string[] = []
+      const onError = (error: unknown): void => void heard.push(String(error))
+      return withOptions(place, { onError }, async (own) => {
+        await addScripts(own, JS, {
+          connect() {
+            throw new Error("not today")
+          },
+        })
+        const ends = [await endOf(own, JS), (await own.sh("js -e 0 2> /dev/null; echo $?")).out]
+        await until(() => heard.length === 2)
+        return [...ends, heard.every((text) => text.endsWith("failed: Error: not today"))]
+      })
+    },
+  },
+]
+const shareCases: readonly PageCase[] = [
+  {
+    name: "a program shares memory and a module with its child, and nobody else gets between them",
+    right: ["42 from the child\n", true],
+    async got(place) {
+      const { filesystem } = place.runtime
+      const { connect, passed } = new Family()
+      await addScripts(place, JS, { connect })
+      const files = { parent: PARENT, child: CHILD, stranger: STRANGER }
+      for (const [name, text] of Object.entries(files))
+        await filesystem.writeFile(`/tmp/${name}.js`, text)
+      const { out } = await place.sh(
+        `cd /tmp; for i in 1 2 3; do js stranger.js; done & js parent.js & echo $! > pid; wait
+        for i in 1 2 3; do js stranger.js; done`,
+      )
+      const parent = Number(await filesystem.readText("/tmp/pid"))
+      return [out, passed.length === 1 && passed[0]![0] === parent]
+    },
+  },
+  {
+    name: "a page ends a program that floods it",
+    right: [1, "signaled"],
+    async got(place) {
+      const programs: ConnectedProgram[] = []
+      const flooded = Promise.withResolvers<void>()
+      let heard = 0
+      await addScripts(place, JS, {
+        connect(program) {
+          programs.push(program)
+          const { port } = program
+          port.onmessage = () => {
+            heard++
+            port.close()
+            flooded.resolve()
+          }
+        },
+      })
+      const running = place.runtime.spawn(JS, ["-e", FLOODS])
+      await flooded.promise
+      const { exit } = await running.kill()
+      await endOfAll(programs)
+      return [heard, exit!.kind]
+    },
+  },
+]
+/** Runs a program that counts, and answers how far it comes after its end. `end` ends it. */
+async function countsOn(
+  place: Place,
+  end: (running: ReturnType<Place["runtime"]["spawn"]>) => Promise<unknown>,
+): Promise<readonly [hasCounted: boolean, more: number]> {
+  const words = sharedWords()
+  const programs: ConnectedProgram[] = []
+  await addScripts(place, JS, {
+    connect(program) {
+      programs.push(program)
+      program.port.postMessage(words)
+    },
+  })
+  const running = place.runtime.spawn(JS, ["-e", COUNTS])
+  await until(() => Atomics.load(words, 0) > 0)
+  await end(running)
+  await endOfAll(programs)
+  const last = Atomics.load(words, 0)
+  await sleep(SETTLE_MS)
+  return [last > 0, Atomics.load(words, 0) - last]
+}
+const endCases: readonly PageCase[] = [
+  {
+    name: "a program writes to no shared memory after its `ended`, although SIGKILL found it computing",
+    right: [true, 0],
+    got: (place) => countsOn(place, (running) => running.kill()),
+  },
+  {
+    name: "the same when the page disposes the runtime",
+    right: [true, 0],
+    got: (place) =>
+      countsOn(place, (running) => {
+        running.result.catch(() => {})
+        return place.runtime.dispose()
+      }),
+  },
+  {
+    name: "a program that is killed while it waits for its port is over before the page has a turn",
+    right: [true, 128 + 9, 2],
+    async got(place) {
+      const words = sharedWords()
+      const programs: ConnectedProgram[] = []
+      let isOver = false
+      await addScripts(place, JS, {
+        connect(program) {
+          programs.push(program)
+          if (programs.length === 1) return program.port.postMessage(words)
+          Atomics.store(words, Word.Go, 1)
+          Atomics.notify(words, Word.Go)
+          block(PATIENCE_MS, () => Atomics.load(words, Word.Done) === 1)
+          isOver = Atomics.load(words, Word.Done) === 1
+        },
+      })
+      await place.runtime.run(JS, ["-e", KILLS], { env: ENV })
+      await endOfAll(programs)
+      return [isOver, words[Word.Answer], programs.length]
+    },
+  },
+  {
+    name: "a page that disposes the runtime when it hears of a program ends that one too",
+    right: [1, true],
+    async got(place) {
+      const programs: ConnectedProgram[] = []
+      let disposed: Promise<void> | undefined
+      await addScripts(place, JS, {
+        connect(program) {
+          programs.push(program)
+          disposed = place.runtime.dispose()
+        },
+      })
+      await place.runtime.run(JS, ["-e", "return new Promise(() => {})"]).catch(() => {})
+      await disposed
+      await endOfAll(programs)
+      return [programs.length, true]
+    },
+  },
+  {
+    name: "a page that has disposed the runtime hears of no program that waits for its port",
+    right: 1,
+    async got(place) {
+      const words = sharedWords()
+      const programs: ConnectedProgram[] = []
+      await addScripts(place, JS, {
+        connect(program) {
+          programs.push(program)
+          program.port.postMessage(words)
+        },
+      })
+      const running = place.runtime.run(JS, ["-e", STARTS_LATER], { env: ENV })
+      await until(() => programs.length > 0)
+      // The other one starts without the page, and asks it for a port that it can't give now.
+      Atomics.store(words, Word.Go, 1)
+      Atomics.notify(words, Word.Go)
+      block(BUSY_MS)
+      const disposed = place.runtime.dispose()
+      await running.catch(() => {})
+      await disposed
+      await endOfAll(programs)
+      return programs.length
+    },
+  },
+]
+export const portCases = startCases.concat(shareCases, endCases)

@@ -44,6 +44,8 @@ export interface LaneCalls {
    * news on a descriptor that `poll_oneoff` has looked at without waiting. `Atomics.waitAsync` waits for that.
    */
   readonly news: Int32Array
+  /** To the page, when `connect` was registered with the adapter. The scripts of the program can take it, so it proves nothing. */
+  readonly port: MessagePort | undefined
   /** Free bytes of the window. */
   readonly left: number
   /** Forget what is in the window. */
@@ -103,6 +105,7 @@ export class Caller implements LaneCalls, Cut {
   private readonly results: Result[] = []
   private readonly spins: number
   isCut = false
+  port: MessagePort | undefined
   /** The program's signal dispatcher, once there is an instance. */
   dispatch: (() => number) | undefined
 

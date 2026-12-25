@@ -1,4 +1,5 @@
 /** Programs that bring JavaScript along, in a real browser: what gets their adapter, and what never does. */
+import type { AdapterOptions } from "../../../../../kernel/lane/adapters.ts"
 import { ROOT_INO } from "../../../core.ts"
 import { ADAPTERS } from "../../../adapters/folder.ts"
 import { type PageCase, type Place, sleep, textOf } from "../case.ts"
@@ -11,18 +12,18 @@ const MARK = 42
 const MARKING = `export default () => ({ imports: {}, after: async () => ${MARK} })`
 const OWN_EXIT = `export default () => ({ imports: { wasi_snapshot_preview1: { proc_exit() {} } }, after: async () => ${MARK} })`
 /** As a program that nothing can run. */
-const REFUSED = "start-failed 8"
+export const REFUSED = "start-failed 8"
 /** As one that isn't there. */
 const MISSING = "start-failed 2"
 /** What a shell answers for one that nothing can run. */
-const CANNOT_START = 126
+export const CANNOT_START = 126
 const LANE_WORKERS = ["/lane-worker.js", "/runner.js"]
 const SWAPS = 300
 const SETTLE_MS = 100
 const LOOK_MS = 5
 const moduleOf = (text: string): string =>
   URL.createObjectURL(new Blob([text], { type: "text/javascript" }))
-const bytesAt = async (url: string): Promise<Uint8Array> =>
+export const bytesAt = async (url: string): Promise<Uint8Array> =>
   new Uint8Array(await (await fetch(url)).arrayBuffer())
 
 /** Registers `tool` so that whatever starts with its adapter can be told by its status. */
@@ -32,12 +33,17 @@ function mark({ runtime }: Place, path = TOOL, url = moduleOf(MARKING)): () => v
   return runtime.registerProgram(path, { adapter, source: () => bytesAt(TOOL_URL) })
 }
 /** Registers `jsguest`, which runs scripts, as another name. */
-async function addScripts({ runtime }: Place, path: string): Promise<() => void> {
+export async function addScripts(
+  { runtime }: Place,
+  path: string,
+  options?: AdapterOptions,
+): Promise<() => void> {
   const { bytes, receipt } = await builtProgram("jsguest")
-  runtime.registerAdapter("scripts", new URL(`/${ADAPTERS}/scripts.js`, location.href))
-  return runtime.registerProgram(path, { adapter: "scripts", source: bytes, prepared: receipt })
+  const adapter = `scripts of ${path}`
+  runtime.registerAdapter(adapter, new URL(`/${ADAPTERS}/scripts.js`, location.href), options)
+  return runtime.registerProgram(path, { adapter, source: bytes, prepared: receipt })
 }
-async function endOf({ runtime }: Place, path: string): Promise<string> {
+export async function endOf({ runtime }: Place, path: string): Promise<string> {
   const { exit } = await runtime.run(path)
   return `${exit!.kind} ${exit!.code}`
 }

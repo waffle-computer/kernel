@@ -2,6 +2,7 @@
 /** A Worker for one program that runs JavaScript in its realm. It has a lane and nothing else of the kernel. */
 import { wrapped } from "../abi/gate.ts"
 import type { GuestImport } from "../abi/imports.ts"
+import { holdLock } from "../../store/disk/web-locks.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { Guest } from "../abi/wire.ts"
 import { Ask } from "../worker/first-memory.ts"
@@ -9,7 +10,7 @@ import { takePageClock } from "../worker/page-clock.ts"
 import { type Adapter, makerAt } from "./adapters.ts"
 import { Caller } from "./caller.ts"
 import type { RunnerStart } from "./lane-host.ts"
-import type { RunnerInit } from "./messages.ts"
+import type { Connection, RunnerInit, ToRunner } from "./messages.ts"
 import { report } from "./realm.ts"
 import { ALWAYS } from "./shapes.ts"
 
@@ -60,6 +61,16 @@ function takeAway(owner: object, names: readonly string[]): void {
       throw new Error(`${name} stays`)
 }
 
+/** Comes before or after the program that waits for it, and only when that has a `connect`. */
+const connection = Promise.withResolvers<Connection>()
+/** Whoever gets something shared over the port has to be known by its lock before that. */
+async function connect(caller: Caller): Promise<void> {
+  const given = await connection.promise
+  if ("failed" in given) return caller.refuse(given.failed)
+  await holdLock(navigator.locks, given.lock)
+  caller.port = given.port
+}
+
 interface Ready {
   readonly adapter: Adapter
   readonly imports: WebAssembly.Imports
@@ -70,10 +81,11 @@ interface Ready {
 async function prepare(
   caller: Caller,
   guest: Guest,
-  { module, adapter: url, argv, environ }: RunnerStart,
+  { module, adapter: { url, connects }, argv, environ }: RunnerStart,
 ): Promise<Ready | undefined> {
   try {
-    const adapter = (await makerAt(url))(guest, caller)
+    const [make] = await Promise.all([makerAt(url), connects ? connect(caller) : undefined])
+    const adapter = make(guest, caller)
     const wanted = WebAssembly.Module.imports(module) as readonly GuestImport[]
     const own = caller.imports(wanted.concat(ALWAYS), argv, environ)
     const exit = own.wasi_snapshot_preview1!.proc_exit as Ready["exit"]
@@ -138,9 +150,13 @@ function leave(end: () => never): void {
     if (error !== LEAVE) throw error
   }
 }
-onmessage = ({ data: { lane, port, spins } }: MessageEvent<RunnerInit>) => {
+function begin({ lane, port, spins }: RunnerInit): void {
   takePageClock((question) => postMessage(question))
   const guest = new Guest()
   const caller = new Caller(lane, guest, { spins })
   port.onmessage = ({ data }: MessageEvent<RunnerStart>) => void run(caller, guest, data)
+}
+onmessage = ({ data }: MessageEvent<ToRunner>) => {
+  if ("lane" in data) begin(data)
+  else connection.resolve(data)
 }

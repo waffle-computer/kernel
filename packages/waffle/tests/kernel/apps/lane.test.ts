@@ -8,7 +8,7 @@ import type { NumberedAdapter } from "../../../kernel/lane/adapters.ts"
 import { Caller } from "../../../kernel/lane/caller.ts"
 import type { RunnerStart } from "../../../kernel/lane/lane-host.ts"
 import { Bell, makeBell, REASON_BYTES } from "../../../kernel/lane/layout.ts"
-import type { RefusedStart, RunnerInit } from "../../../kernel/lane/messages.ts"
+import type { RefusedStart, RunnerInit, Starting } from "../../../kernel/lane/messages.ts"
 import { LANES } from "../../../kernel/core.ts"
 import { loadImage } from "../../../kernel/late/system-image.ts"
 import { I32 } from "../../../kernel/worker/wasm-code.ts"
@@ -26,6 +26,8 @@ import {
   OpenFlag,
   P,
   ROOT_INO,
+  Signal,
+  signaled,
   startErrnoOf,
 } from "../core.ts"
 import { SCRATCH } from "../places.ts"
@@ -65,7 +67,8 @@ afterEach(() => worker?.terminate())
 
 /** A program without an adapter, which ends with `OTHER`. */
 const PLAIN = "/usr/bin/plain"
-const ADAPTER: NumberedAdapter = { number: 1, url: "/adapter.js" }
+const ADAPTER: NumberedAdapter = { number: 1, url: "/adapter.js", connects: false }
+const CONNECTED: NumberedAdapter = { ...ADAPTER, connects: true }
 
 /** What the page does when it is asked for a Worker. */
 interface Plan {
@@ -117,10 +120,14 @@ async function open(
   const broken = Promise.withResolvers<never>()
   const up = Promise.withResolvers<void>()
   const refused: RefusedStart[] = []
+  /** Programs that wait for a port, and Workers that nobody needs any more, in their order. */
+  const seen: (Starting | number)[] = []
   lane.onerror = ({ message }) => broken.reject(new Error(message))
   lane.onmessage = ({ data }: MessageEvent<FromLane>) => {
     if ("failed" in data) return broken.reject(new Error(data.failed))
     if ("refused" in data) return void refused.push(data.refused)
+    if ("starting" in data) return void seen.push(data.starting)
+    if ("spent" in data) return void seen.push(data.spent)
     up.resolve()
     wanted(told, data.wanted, data.init)
   }
@@ -137,6 +144,7 @@ async function open(
     ...told,
     pid,
     refused,
+    seen,
     ended: () => Promise.race([page.ended(), broken.promise]),
   }
 }
@@ -176,7 +184,7 @@ test(
     host.files.symlink(LANE, ROOT_INO, "/link")
     const pid = start("/link")
     expect(await ended()).toEqual([pid, exited(SEVEN)])
-    expect(seen.map(({ name, adapter }) => [name, adapter])).toEqual([["/link", ADAPTER.url]])
+    expect(seen.map(({ name, adapter }) => [name, adapter])).toEqual([["/link", ADAPTER]])
     expect(refused).toEqual([])
   },
   HANG_MS,
@@ -231,7 +239,7 @@ test(
     const { start, ended, send, kernel } = await open({
       adapters: [],
       wanted: played((caller, { adapter }) => {
-        seen.push(adapter)
+        seen.push(adapter.url)
         caller.begins()
         caller.end(0, 0)
       }),
@@ -311,12 +319,14 @@ test.each([
 ])(
   "a command says that it could not begin when its Worker is lost and %s",
   async (_, plan) => {
-    const { start, ended, kernel } = await open(plan)
+    const { start, ended, kernel, seen } = await open(plan)
     const pid = start(LANE)
     const [who, status] = await ended()
     expect([who, startErrnoOf(status)]).toEqual([pid, Errno.AGAIN])
     expect(appCount(kernel, pid)).toBe(0)
     expect(kernel.audit()).toEqual([])
+    // It may only have had an error, and is still there.
+    expect(seen).toContain(0)
   },
   HANG_MS,
 )
@@ -329,6 +339,39 @@ test.each([
     const { start, ended, kernel } = await open(plan)
     const pid = start("/goes-on")
     expect(await ended()).toEqual([pid, exited(CANNOT_START)])
+    expect(kernel.audit()).toEqual([])
+  },
+  HANG_MS,
+)
+test(
+  "the page hears which process waits for a port, and of a program that an `exec` starts there too",
+  async () => {
+    const { start, ended, seen, kernel, self } = await open({
+      adapters: [CONNECTED],
+      wanted: played((caller) => {
+        caller.begins()
+        caller.end(0, 0)
+      }),
+    })
+    for (const [runner, path] of [LANE, "/goes-on"].entries()) {
+      const pid = start(path)
+      await ended()
+      const parentPid = kernel.proc(self, P.Pid)
+      const starting = { runner, adapter: CONNECTED.number, pid, parentPid }
+      expect(seen.splice(0)).toEqual([starting, runner])
+    }
+  },
+  HANG_MS,
+)
+test(
+  "a program that is killed while it waits for its port ends at once, and so does its Worker",
+  async () => {
+    const { start, ended, seen, kernel } = await open({ ...NEVER, adapters: [CONNECTED] })
+    const pid = start(LANE)
+    while (seen.length === 0) await Bun.sleep(1)
+    kernel.kill(pid, Signal.KILL)
+    expect(await ended()).toEqual([pid, signaled(Signal.KILL)])
+    expect(seen.slice(1)).toEqual([0])
     expect(kernel.audit()).toEqual([])
   },
   HANG_MS,

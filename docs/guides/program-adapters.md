@@ -72,6 +72,60 @@ an address can carry data away. To close that too, serve `/runner.js` with a `Co
 
 A page can't limit the JavaScript memory of a Worker. A script that fills it can end the whole tab.
 
+## Give each program a port to the page
+
+Some things can't go through files and pipes: a `SharedArrayBuffer`, a `WebAssembly.Module` or a
+`MessagePort`. A page that wants to share them with its programs, or to let a program share them with its
+child, registers the adapter with `connect`:
+
+```ts
+import type { ConnectedProgram } from "@waffle-os/runtime"
+
+const programs = new Map<number, ConnectedProgram>()
+runtime.registerAdapter("scripts", new URL("/scripts.js", location.href), {
+  connect(program) {
+    const { pid, port, ended } = program
+    programs.set(pid, program)
+    ended.addEventListener("abort", () => programs.delete(pid))
+    port.onmessage = ({ data }) => {
+      // A program can send something to its own children, and to nobody else.
+      const child = programs.get(data?.to)
+      if (child?.parentPid === pid) child.port.postMessage(data.message)
+    }
+  },
+})
+```
+
+**The port belongs to the program's scripts, whatever the adapter does with it.** They run in the same
+realm and can take it. So a page has to expect this:
+
+- **Any message can come, at any time.** Check each one. `pid` and `parentPid` come from the kernel. A
+  process ID in a message can be a lie.
+- **A program can send without end.** Nothing limits or counts what waits for the page. `port.close()`
+  drops that, and `kill()` ends the command.
+- **Memory that two programs share is outside the kernel.** No signal, limit or file permission applies
+  there. Join a program only with its own child, and never the programs of two users.
+- **A program can be killed while it writes.** The memory is then half written, and a lock in it stays
+  taken. After `ended` nothing of the program writes any more, so that is the time to repair it or to tell
+  the others.
+- **What the page sends is out of its hands.** Never send what the Worker of a program must not have: a
+  `FileSystemDirectoryHandle`, a port to a Worker of the page, or an answer to "fetch this for me".
+
+How it works:
+
+- The adapter has the other end as `lane.port`. Without `connect` that is `undefined`.
+- `connect` is called once for each program that starts with the adapter, before its first instruction.
+  When a process goes on as another program with `exec`, it is called again with the same `pid`, after the
+  `ended` of the first one.
+- `parentPid` is what `getppid()` answers when the program starts. A program that the page has started has a
+  parent too, the page's own process, for which `connect` is never called.
+- `ended` is aborted when the Worker of the program is gone: after its exit, after a signal and after
+  `runtime.dispose()`. In Chromium a script that computes can go on for two seconds after its process is
+  over, and `ended` waits for that.
+- When `connect` throws, the start fails as when the module can't be loaded.
+- A program waits for its port, so a page that is busy delays the start. A signal ends the program
+  meanwhile too. Once `runtime.dispose()` is called, `connect` is not called any more.
+
 ## Which files have the adapter
 
 The kernel looks at the file that it has opened, not at the name:

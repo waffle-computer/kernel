@@ -5,6 +5,7 @@ import type { RuntimeMedia } from "./browser/media/owner.js"
 import type { WorkerSource } from "./browser/worker/source.js"
 import type { PreparedReceipt } from "./core/wasi/prepared-receipt.js"
 import type { MemoryGroupPolicyOptions } from "./group/state.js"
+import type { AdapterOptions } from "./kernel/lane/adapters.js"
 import type { BootedSystem, BootOptions } from "./kernel/page/types/boot.js"
 import type {
   CommandResult,
@@ -84,9 +85,10 @@ export interface Runtime {
   /**
    * Names the JavaScript that programs bring along: the default export of `module` is a `MakeAdapter`, see
    * `@waffle-os/runtime/adapter`. A program gets it when `registerProgram` names it, and each process loads the module in a
-   * Worker of its own. Releasing the name removes only that. Programs that were registered with it keep it.
+   * Worker of its own. Releasing the name removes only that. Programs that were registered with it keep it. With `connect` each
+   * of them has a port to the page, see docs/guides/program-adapters.md.
    */
-  registerAdapter(name: string, module: string | URL): () => void
+  registerAdapter(name: string, module: string | URL, options?: AdapterOptions): () => void
   /** Localhost services, name lookups and the ways out, made on first use. */
   network(): Promise<RuntimeNetwork>
   /** Lazy display ownership. Does not start a GPU service. */

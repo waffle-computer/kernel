@@ -1,5 +1,6 @@
 /** Programs that bring JavaScript along: which files get their adapter, and when. A Worker would ask the table in `image`. */
 import { afterEach, expect, test } from "bun:test"
+import type { ConnectedProgram } from "../../../../../kernel/lane/adapters.ts"
 import { NO_ADAPTER } from "../../../../../kernel/late/adapted.ts"
 import { sourceOf } from "../../../../../kernel/late/source.ts"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
@@ -209,4 +210,21 @@ test("a script can't have one, and a program can't when there is no room for it"
     "script",
     "one more",
   ])
+})
+test("a page hears of its programs until it disposes the runtime", async () => {
+  const { runtime, lanes } = new World({ [TOOL]: tell })
+  const seen: number[] = []
+  const connect = ({ pid }: ConnectedProgram): void => void seen.push(pid)
+  runtime.registerAdapter("bun", URL_OF_BUN, { connect })
+  runtime.registerProgram(TOOL, { adapter: "bun", source: WASM })
+  await runtime.run(TOOL)
+  const { port1: port } = new MessageChannel()
+  const { signal: ended } = new AbortController()
+  const tellOf = (pid: number): void =>
+    lanes.adapters[0]!.connect!({ pid, parentPid: 1, port, ended })
+  tellOf(FIRST)
+  const isOver = runtime.dispose()
+  tellOf(SECOND)
+  await isOver
+  expect(seen).toEqual([FIRST])
 })

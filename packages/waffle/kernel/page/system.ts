@@ -598,7 +598,7 @@ export class System {
     return this.opening
   }
   private async startLanes(): Promise<Lanes> {
-    const { kernel, bell, options, startLimit } = this
+    const { kernel, bell, options, startLimit, locks, pageLock } = this
     const { counted, runners: spare, laneSpins: spins, onError = console.error } = options
     const { adapted } = new SystemImage(this.image)
     const { runner } = sourcesOf(options.sources)
@@ -606,7 +606,9 @@ export class System {
     try {
       const get = () => import("./lanes.ts")
       const { Lanes } = await loading((load) => load(get, import.meta.url), { startLimit })
-      this.lanes ??= new Lanes({ kernel, bell, adapted, make, counted, spare, spins, onError })
+      const { name: lockName } = pageLock
+      const made = { bell, make, counted, locks, lockName }
+      this.lanes ??= new Lanes({ ...made, kernel, adapted, spare, spins, onError })
       await this.startNeeded(LANES)
     } catch (error) {
       this.nextOpening = performance.now() + LANES_PAUSE_MS
