@@ -9,10 +9,10 @@
 #include <sys/file.h>
 
 /*
- * All races of a scene together take no longer than `ALL_MEETINGS_MS`, also when the threads never meet. The other one
- * begins within `NEXT_MS`, or gets another try.
+ * A race tries for `RACE_MS` to let both threads meet, so ten of them end in time also when they never do. After `TRY_MS` it
+ * begins anew: two threads that have come to share a core stay there. While they do meet, it goes on until `ENOUGH`.
  */
-enum { ROUNDS = 1500, CREATES = 200, ALL_MEETINGS_MS = 25000, NEXT_MS = 100 };
+enum { ROUNDS = 1500, CREATES = 200, ENOUGH = 1500, RACE_MS = 2500, TRY_MS = 50 };
 static int two[2], number;
 static atomic_int is_over, swaps, wrong;
 static int first_error;
@@ -37,30 +37,23 @@ static int meetings(void (*call)(int), int rounds) {
   }
   return met;
 }
-/*
- * The first thread calls, and the other swaps. Answers how often they met. Once they don't meet any more, they have come to
- * share a core, and this is over. `after` follows the calls of each turn.
- */
+/* The first thread calls, and the other swaps. Answers how often they met. `after` follows the calls of each turn. */
 static int meets(void (*call)(int), int rounds, void (*after)(void), long long end) {
-  int met = 0, more;
+  int met = 0;
   is_over = swaps = 0;
   ask_beside(swap_until_over, end);
-  long long begun = clock_ms() + NEXT_MS;
-  while (swaps < 2 && clock_ms() < begun) continue;
+  long long next = clock_ms() + TRY_MS;
   do {
-    more = meetings(call, rounds);
-    met += more;
+    met += meetings(call, rounds);
     after();
-  } while (more > 0 && met < MEETINGS);
+  } while (met < ENOUGH && clock_ms() < next);
   is_over = 1;
   await_done();
   return met;
 }
 /* Again and again until both met often. */
-static long long last_end;
 static void race_with(const char *name, void (*call)(int), int rounds, void (*after)(void)) {
-  long long end = clock_ms() + MEETING_MS;
-  if (end > last_end) end = last_end;
+  long long end = clock_ms() + RACE_MS;
   wrong = 0;
   int met = 0;
   do met += meets(call, rounds, after, end);
@@ -83,7 +76,23 @@ static void dups_from(int round) {
   check(fd);
   close(fd);
 }
-static void dups_to(int round) { check(dup2(number, 70)); }
+/*
+ * The C library of Wasm programs lets one thread at a time into `dup2`, because it keeps a list of folders beside the kernel.
+ * Two of them would never meet in the kernel, so this one asks it directly.
+ */
+#ifdef __wasi__
+__attribute__((import_module("runtime_proc"), import_name("fd_dup"))) int dup_in_kernel(int fd, int target, int flags);
+static int dup_onto(int fd, int target) {
+  enum { ONTO = 2 };
+  int result = dup_in_kernel(fd, target, ONTO);
+  if (result >= 0) return result;
+  errno = -result;
+  return -1;
+}
+#else
+static int dup_onto(int fd, int target) { return dup2(fd, target); }
+#endif
+static void dups_to(int round) { check(dup_onto(number, 70)); }
 static void sets_cloexec(int round) { check(fcntl(number, F_SETFD, round % 2 ? FD_CLOEXEC : 0)); }
 static void gets_cloexec(int round) { check(fcntl(number, F_GETFD)); }
 static void sets_flags(int round) { check(fcntl(number, F_SETFL, round % 2 ? O_APPEND : 0)); }
@@ -109,7 +118,6 @@ static void polls(int round) {
 }
 static void begin_swaps(void) {
   begin_helper();
-  last_end = clock_ms() + ALL_MEETINGS_MS;
   number = need(dup(two[0]), "dup");
 }
 static void begin_with_files(void) {
@@ -302,7 +310,7 @@ static int opens_beside(long long end) {
   int met = 0;
   is_over = 0;
   ask_beside(opens_there, end);
-  long long next = clock_ms() + NEXT_MS;
+  long long next = clock_ms() + TRY_MS;
   for (int turn = 0; !mistakes_here && (turn < LEAST_TURNS || (met < MEETINGS && clock_ms() < next)); turn++)
     mistakes_here = opens_many('a', &met);
   is_over = 1;
