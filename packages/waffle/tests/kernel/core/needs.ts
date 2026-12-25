@@ -305,12 +305,12 @@ class Needy extends HostCalls {
 }
 /**
  * One step of a `posix_spawn`, which the Worker takes for `child` while its parent waits where a program would sleep. The answer is
- * a descriptor or a negative errno.
+ * a descriptor or a negative errno. All steps of one start have the same `by`.
  */
 const forChild =
-  (f: Findings, child: Task, action: FileAction) =>
+  (f: Findings, child: Task, action: FileAction, by?: Unfinished) =>
   ({ task, world: { calls, kernel } }: Hand): number => {
-    const unfinished = new Unfinished(task.slot)
+    const unfinished = by ?? new Unfinished(task.slot)
     const wakes = (): number => kernel.proc(task.slot, P.Wake)
     calls.caller = task
     try {
@@ -838,6 +838,28 @@ const cases: Cases = {
     const gone = goesTo("/home/u/pub/deep/er")
     does("a directory that the disk can't bring", gone, -Errno.IO, () => cold.answer(-Errno.IO))
     does("the same once it can", gone)
+    f.isWhole(h)
+  },
+  "a start that has waited for a save goes on, also when a later save fails"(f) {
+    const cold = new Cold(f)
+    const { h, words } = cold
+    const child = childOf(h, h.task)
+    const by = new Unfinished(h.task.slot)
+    inRustAlone(h)
+    const makes: FileAction = {
+      kind: FileActionKind.OPEN,
+      fd: 5,
+      path: "/open/made",
+      oflags: LibcOpen.WRITE | (Open.CREAT << LibcOpen.OFLAGS_SHIFT),
+      mode: 0o600,
+    }
+    cold.fillUp(true)
+    cold.gives("a new file on a full disk", forChild(f, child, makes, by), 5)
+    f.isTrue("it waited for nothing", cold.parks > 0)
+    words[Head.SYNC_ERRNO] = Errno.NOSPC
+    const goes: FileAction = { kind: FileActionKind.CHDIR, path: "/open/d" }
+    cold.gives("its directory", forChild(f, child, goes, by), 0)
+    f.equal("it waited for that", cold.parks, 0)
     f.isWhole(h)
   },
 }
