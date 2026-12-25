@@ -1361,7 +1361,8 @@ jobs:
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
         # Two parts keep all four processors busy here. A third only makes each of them slower.
-        run: bun tests/kernel/run.ts change webkit,bun new --side-by-side 2 --known-seconds 5
+        # They take 20 to 27 minutes, and a slow runner needs up to 1.4 times as long.
+        run: bun tests/kernel/run.ts change webkit,bun new --side-by-side 2 --known-seconds 5 --minutes 45
       - uses: ./.github/actions/ubuntu-main-archive
         if: needs.artifacts.outputs.browser == 'true'
       # They also run on Linux, in a system of their own that an ordinary user makes. Ubuntu forbids that by default.
