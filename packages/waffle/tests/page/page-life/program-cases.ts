@@ -133,7 +133,9 @@ export const programCases: readonly PageCase[] = [
     async got(place) {
       const app = counted()
       place.runtime.registerProgram(APP, app)
-      await place.sh(`ln -s /usr/bin /tmp/linked; ln -s linked/app /tmp/name`)
+      const root = await place.runtime.filesystem.root("/tmp")
+      await root.symlink("/usr/bin", "linked")
+      await root.symlink("linked/app", "name")
       const byPage = [
         await run(place, "/bin/../usr/bin/./app", ["2"]),
         await run(place, "/tmp/linked/app", ["3"]),
