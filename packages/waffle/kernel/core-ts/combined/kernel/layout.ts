@@ -198,7 +198,10 @@ export enum P {
   NewsSignal = 55,
   /** It does not want SIGCHLD when a child stops. */
   NoChildStop = 56,
-  /** It has called `exec`, so its parent can't move it to another group any more. */
+  /**
+   * How many programs it has begun: 1 for the first one, and one more for each `exec`. A child of `fork` has 0 until it calls `exec`.
+   * Until then its parent can move it to another group. The page calls this number the generation of its image.
+   */
   Executed = 57,
   /** From this descriptor on, all are free and their words are 0, also in a row that nobody has. */
   FdHigh = 58,
