@@ -5,7 +5,7 @@ import { type PageCase, Place } from "../case.ts"
 import { sh } from "./in-page.ts"
 import { inVolume } from "./tools.ts"
 
-const NAMES = "/usr/bin/names"
+const ZONE_CALLS = "/usr/bin/zone-calls"
 const [HOSTS, LOCALTIME] = ["/etc/hosts", "/etc/localtime"] as const
 const LOOK = `head -n 1 ${HOSTS}; head -c 4 ${LOCALTIME}; echo`
 const USUAL = "127.0.0.1\tlocalhost\nTZif\n"
@@ -114,7 +114,7 @@ export const nameCases: readonly PageCase[] = [
     got: ({ runtime }) =>
       sh(
         runtime,
-        `cat /usr/share/zoneinfo/UTC /usr/share/zoneinfo/Asia/Tokyo >/dev/null; ${NAMES} watching`,
+        `cat /usr/share/zoneinfo/UTC /usr/share/zoneinfo/Asia/Tokyo >/dev/null; ${ZONE_CALLS} watching`,
       ),
   },
   {
@@ -125,7 +125,7 @@ export const nameCases: readonly PageCase[] = [
       await place.runtime.dispose()
       const { runtime } = new Place({ timezone: TIMEZONE })
       try {
-        return await sh(runtime, `${NAMES} path`)
+        return await sh(runtime, `${ZONE_CALLS} path`)
       } finally {
         await runtime.dispose()
       }
