@@ -25,7 +25,7 @@ const playIn = (subject: Subject, search: FixedSearch): Promise<RunReport> =>
 
 const code = await prepareSubject(fixedSuite)
 test.each(Object.values(FixedSearch))(
-  "%s: every power cut leaves what was saved",
+  "%s: the store keeps its promises",
   async (search) => {
     const { verdict, violation, coverage } = await playIn(code, search)
     expect(violation).toBeUndefined()
@@ -38,7 +38,10 @@ test.each(Object.values(FixedSearch))(
   HANG_MS,
 )
 
-test.each(fixedMutants.map(({ name, foundIn, caughtBy }) => [foundIn, name, caughtBy] as const))(
+const plantedIn = fixedMutants.flatMap(({ name, foundIn, alsoIn = [], caughtBy }) =>
+  [foundIn].concat(alsoIn).map((search) => [search, name, caughtBy] as const),
+)
+test.each(plantedIn)(
   "%s finds %s",
   async (search, name, caughtBy) => {
     const { violation } = await playIn(await prepareSubject(fixedSuite, name), search)
