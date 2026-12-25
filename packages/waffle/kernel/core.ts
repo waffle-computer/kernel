@@ -121,11 +121,14 @@ export {
   LoadState,
   LossState,
   MEMORY_PLACES,
+  MEMORY_SHARE,
   MountField,
+  MountState,
   NO_CUT,
   PAGE,
   PAGE_WORDS,
   ROOM_TRIES,
+  SiteState,
 } from "./core-ts/files/src/shared/layout.ts"
 export {
   LockTaken,

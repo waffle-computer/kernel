@@ -3,11 +3,12 @@
 use crate::attributes::owns;
 use crate::calls::{Caller, Given, begin, with_paths};
 use crate::create::{Maker, NewFile, put_link_text, runs_as_group};
-use crate::entries::{MAY_CHANGE, NewEntry, free_pieces, may_add, take_away};
+use crate::entries::{MAY_CHANGE, NewEntry, free_pieces, may_add, rows_of, take_away};
 use crate::files::{find, is_watched};
 use crate::inodes::{Times, dirty_inode, is_kept, lacks_room, no_room, touch_directory};
 use crate::leaf::{Last, Leaf, entry_of};
 use crate::path::{Name, Who, count_links_anew};
+use crate::shares::count_rows;
 use crate::stat::{Head64, Question};
 use crate::writes::empty;
 use abi::layout::{Errno, FileType, may, mode_bit, store};
@@ -295,7 +296,7 @@ fn add_name(outside: &mut Outside, me: Caller, given: Given, other: Aside) -> Re
         if lacks_room(volume) {
             return Err(no_room(edit, volume, 0));
         }
-        let entry = NewEntry::plan(edit, parent, name, 0)?;
+        let entry = NewEntry::plan(edit, parent, name, 0, 0)?;
         edit.open_names(Names::Come, inode, parent);
         entry.give(edit, inode);
         let times = Times::take(quiet, ms);
@@ -397,7 +398,8 @@ fn move_name(
             has_no_volume(to, old)?;
             is_empty(old)?;
         }
-        let new = NewEntry::plan(edit, to, name, 0)?;
+        let leaving = rows_of(entry) + over.map_or(0, |(there, _)| rows_of(there));
+        let new = NewEntry::plan(edit, to, name, 0, leaving)?;
 
         edit.open_names(Names::Move, from, to);
         edit.open(inode);
@@ -587,7 +589,7 @@ fn take_what_it_has(edit: Edit, inode: InodeId, ms: f64) -> bool {
             true
         }
         Some(FileType::Link) => {
-            free_pieces(edit, row.text().get());
+            free_pieces(edit, row.volume().get(), row.text().get());
             edit.set(row.text(), None);
             true
         }
@@ -595,7 +597,8 @@ fn take_what_it_has(edit: Edit, inode: InodeId, ms: f64) -> bool {
             let left = empty(edit, inode, ms);
             if kind == Some(FileType::File) && !row.aux().is(0) {
                 // Its contents were elsewhere, and this says where.
-                free_pieces(edit, EntryId::from_word(row.aux().get()));
+                let first = EntryId::from_word(row.aux().get());
+                free_pieces(edit, row.volume().get(), first);
                 edit.set(row.aux(), 0);
             }
             left == 0
@@ -609,10 +612,12 @@ fn forget(edit: Edit, inode: InodeId) {
     edit.set(row.mode(), Mode::FREE);
     edit.set(head().dying(), row.next_dying().get());
     edit.set(row.next_dying(), None);
-    if is_kept(row.volume().get()) {
+    let volume = row.volume().get();
+    if is_kept(volume) {
         // The disk Worker frees the row when it has written that the file is gone.
         return dirty_inode(edit, inode);
     }
+    count_rows::<InodeId>(edit, volume, -1);
     edit.set(row.next_free(), head().inode_free().get());
     edit.set(head().inode_free(), Some(inode));
 }

@@ -74,12 +74,12 @@ export class ColdFile {
   }
 }
 
-/** Tells everybody who has asked the disk for something that it is there. */
-export function answerAll({ world }: Hand): void {
+/** Tells everybody who has asked the disk for something that it is there, or why it isn't: a negative errno. */
+export function answerAll({ world }: Hand, errno = 0): void {
   const { w, at } = world.files
   for (let row = Head.LOADS; row < at.undo; row += LoadField.WORDS) {
     if (w[row + LoadField.STATE] !== LoadState.ASKED) continue
-    w[row + LoadField.ERRNO] = 0
+    w[row + LoadField.ERRNO] = errno
     w[row + LoadField.STATE] = LoadState.DONE
   }
   world.kernel.wakeDiskWaiters()

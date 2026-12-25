@@ -774,7 +774,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const handle = kernel.handleOf(file)
     if (handle === 0) {
       out.kind = this.placeOf(kernel.fileWord(file, F.Kind))
-      out.blocks = out.free = out.available = 0
+      out.blocks = out.free = out.available = out.files = out.freeFiles = 0
       return 0
     }
     const errno = files.fstat(handle, this.found)

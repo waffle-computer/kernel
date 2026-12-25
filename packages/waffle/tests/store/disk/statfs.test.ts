@@ -24,7 +24,14 @@ const FILE_PAGES = 64
 const HANG_MS = 10_000
 
 function roomOf(store: SharedStore): Room {
-  const room: Room = { kind: RoomKind.MEMORY, blocks: 0, free: 0, available: 0 }
+  const room: Room = {
+    kind: RoomKind.MEMORY,
+    blocks: 0,
+    free: 0,
+    available: 0,
+    files: 0,
+    freeFiles: 0,
+  }
   store.room(0, room)
   return room
 }
