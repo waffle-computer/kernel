@@ -108,13 +108,15 @@ export class FreesAfterStop extends GoesOn {
     const lives = whole.lives.with(0, [{ ...whole.lives[0]![0]!, ...frees }]).with(1, [busyHeir])
     super(runner, { ...whole, lives })
   }
-  /** The page comes as soon as the victim has given the lock back after its second change. */
+  /** The page comes as soon as the victim has given the lock back after its first change. */
   protected override pageComes(): Script {
-    this.look([])
+    // The victim waits after each change, and the page would come there. So the heir makes the time pass before its first one.
+    const heirFirst: Script = [[VICTIM, 1, HEIR]]
+    this.look(heirFirst)
     const ready = this.notes.find(
       ({ actor, kind, at }) => actor === HEIR && kind === (N.DONE as number) && at > PAGE_READY,
     )!
-    const begins: Script = [[HEIR, this.givesBack(HEIR, ready.step)!.own + 1, VICTIM]]
+    const begins = heirFirst.concat([[HEIR, this.givesBack(HEIR, ready.step)!.own + 1, VICTIM]])
     this.look(begins)
     const done = this.noted(VICTIM, N.DONE, ready.step)!
     return begins.concat([[VICTIM, this.givesBack(VICTIM, done.step)!.own + 1, PAGE]])
