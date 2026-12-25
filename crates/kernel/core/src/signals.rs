@@ -251,6 +251,10 @@ fn stop(me: Locked, home: Slot, signal: Signal) {
         }
         return;
     }
+    // As on Linux, nothing stops a program any more that a signal has told to end.
+    if !row.kill().is(None) {
+        return;
+    }
     // Nobody could continue it, so only SIGSTOP itself does it.
     if signal != Signal::STOP && is_orphaned(me.quiet(), Group::of(row), None) {
         return;

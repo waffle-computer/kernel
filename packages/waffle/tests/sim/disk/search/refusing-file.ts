@@ -46,6 +46,9 @@ export class RefusingFile implements OpenFile {
   close(): void {
     this.isLost = true
   }
+  async isSiteKept(): Promise<boolean> {
+    return true
+  }
   async isCurrent(): Promise<boolean> {
     return !this.isLost
   }

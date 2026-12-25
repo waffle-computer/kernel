@@ -5,7 +5,7 @@ import type { PageView, Sight } from "../../../../../kernel/page/api/life/parkin
 import type { StartMachine } from "../../../../../kernel/page/api/page.ts"
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
-import { SITE_SIGN } from "../../../../../store/disk/disk-watch.ts"
+import { SITE_SIGN } from "../../../../../store/disk/site-sign.ts"
 import { sleep } from "../case.ts"
 import { heldLocks, sh, volumeLock } from "./in-page.ts"
 

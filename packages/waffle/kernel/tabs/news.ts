@@ -1,9 +1,9 @@
 import type { DiskSetup } from "../page/disk-messages.ts"
+import type { VolumeRecord } from "./record.ts"
 
 /** Get in line for the volume. Its file has a random name, which no tab from before a clear knows. */
-export interface LineUp {
+export interface LineUp extends VolumeRecord {
   readonly volume: string
-  readonly file: string
   /** A random text. The disk Worker holds the Web Lock of that name as long as it lives. */
   readonly life: string
 }

@@ -26,6 +26,9 @@ export class ToldFile implements OpenFile {
   get isLost(): boolean {
     return this.file.isLost
   }
+  get looking(): Promise<void> | undefined {
+    return this.file.looking
+  }
   read(into: Uint8Array, options: { at: number }): number {
     return this.finished(() => this.readNow(into, options))
   }
@@ -58,6 +61,9 @@ export class ToldFile implements OpenFile {
   }
   close(): void {
     this.file.close()
+  }
+  isSiteKept(): Promise<boolean> {
+    return this.file.isSiteKept()
   }
   isCurrent(): Promise<boolean> {
     return this.file.isCurrent()

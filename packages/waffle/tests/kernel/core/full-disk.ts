@@ -95,6 +95,9 @@ class SlowFile extends MemoryFile implements OpenFile {
     this.take()
     return super.write(from, place)
   }
+  async isSiteKept(): Promise<boolean> {
+    return true
+  }
   async isCurrent(): Promise<boolean> {
     await Bun.sleep(Atomics.load(this.told, Told.SLOW_MS))
     return true

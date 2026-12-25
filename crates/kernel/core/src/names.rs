@@ -1,7 +1,7 @@
 //! Changes of names: `mkdir`, `mkfifo`, `symlink`, `link`, `rename`, `unlink` and `rmdir`. Each is one change under the lock, so nobody sees a
 //! file with two names during a `rename`, or with none.
 use crate::attributes::owns;
-use crate::calls::{Caller, Given, begin, with_paths};
+use crate::calls::{Caller, Given, begin, can_be_path, with_paths};
 use crate::create::{make_named, runs_as_group};
 use crate::entries::{NewEntry, free_pieces, may_add, may_change, rows_of, take_away};
 use crate::files::find_node;
@@ -240,9 +240,7 @@ fn make_node(outside: &mut Outside, me: Caller, given: Given, mode: u32) -> Resu
 #[inline(always)]
 fn make_link(outside: &mut Outside, me: Caller, given: Given, text: Aside) -> Result<(), Refusal> {
     const EVERYTHING: u32 = 0o777;
-    if text.bytes == 0 {
-        return Err(Errno::ENOENT.into());
-    }
+    can_be_path(text.bytes)?;
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
         let question = given.by(edit.quiet(), me)?;
