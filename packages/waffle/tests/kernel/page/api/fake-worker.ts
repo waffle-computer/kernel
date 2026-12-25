@@ -1,12 +1,13 @@
 /** A runtime on real tables, whose Worker is played by this thread. Its programs are functions. */
 import { unpackStart } from "../../../../kernel/worker/start-request.ts"
 import type { ExecRequest, StringBlock } from "../../../../kernel/abi/calls.ts"
-import { interpreterOf } from "../../../../kernel/abi/exec-request.ts"
+import { HEAD_BYTES, interpreterOf } from "../../../../kernel/abi/exec-request.ts"
 import { addedTo } from "../../../../kernel/core-install.ts"
 import { CannotBring, Pending } from "../../../../kernel/late/pending.ts"
 import { SystemImage } from "../../../../kernel/late/system-image.ts"
 import type { Machine } from "../../../../kernel/page/api/page.ts"
 import { PageFiles } from "../../../../kernel/page/page-files.ts"
+import { packedProblem } from "../../../../kernel/worker/packed.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import {
   Errno,
@@ -39,7 +40,6 @@ const PIPE_BYTES = 65536
 const WASM = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])
 const RUNNABLE = 0o755
 const MOST_SCRIPTS = 5
-const SCRIPT_LINE = 256
 const NEVER = new AbortController().signal
 const decoder = new TextDecoder()
 const encoder = new TextEncoder()
@@ -111,7 +111,7 @@ class FakeWorker {
   }
   private headOf(path: string): Uint8Array {
     const { files } = this
-    const head = new Uint8Array(SCRIPT_LINE)
+    const head = new Uint8Array(HEAD_BYTES)
     // Whoever may run a file need not be allowed to read it.
     files.actFor(0, 0)
     const handle = files.open(ROOT_INO, path, OpenFlag.READ | OpenFlag.QUIET, 0)
@@ -248,6 +248,8 @@ export interface Made {
   readonly worker: Kernel
   /** What the Workers would know about programs. */
   readonly image: SystemImage
+  /** Where the page says that files of copies for `fork` are, by the number of the program. */
+  readonly placed: readonly (readonly [number, readonly string[]])[]
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
   /** For a test that keeps the lock for good. A real Worker would sleep then, and this one is on the thread of the test. */
@@ -281,12 +283,15 @@ export function makeRuntime(
   )
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring
+  const placed: (readonly [number, readonly string[]])[] = []
   const machine: Machine = {
     kernel,
     files,
     image,
     watches: () => addedTo(kernel).watches,
     bring,
+    placeCopies: (...given) => void placed.push(given),
+    packedProblem,
     stop: () => {
       worker.stop()
       return Promise.resolve(true)
@@ -298,6 +303,7 @@ export function makeRuntime(
     files,
     worker: own,
     image,
+    placed,
     started: worker.started,
     stopWorker: () => worker.stop(),
   }

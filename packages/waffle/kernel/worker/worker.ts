@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 /** A Worker that runs programs. */
-import { admission } from "./admission-office.ts"
+import { admission } from "./admission/office.ts"
 import {
   auditFiles,
   type Files,
@@ -16,7 +16,7 @@ import type { HostOptions } from "./options.ts"
 import { join, Refusal, type WorkerSetup } from "./join.ts"
 import { companion } from "./companion.ts"
 import { compile } from "./compile.ts"
-import { takeForkTool } from "./fork-tool.ts"
+import { takeForkFile } from "./fork-files.ts"
 import type { Compiled } from "./program.ts"
 import { SuspendHost } from "./suspend-host.ts"
 import { SystemImage } from "../late/system-image.ts"
@@ -55,6 +55,7 @@ async function start(setup: WorkerSetup): Promise<boolean> {
       diagnostics += text
       console.error(text)
     },
+    complain: (problem) => post({ problem }),
   }
   host = new SuspendHost(kernel, files, new SystemImage(image), all)
   for (const compiled of known.concat(early.splice(0))) host.learn(compiled)
@@ -131,7 +132,7 @@ onmessage = async ({ data }: MessageEvent<ToWorker>) => {
     return
   }
   if ("id" in data) return serve(data.id, data.op, data.args)
-  if ("forkTool" in data) return takeForkTool(data)
+  if ("forkFile" in data) return takeForkFile(data)
   if ("shared" in data)
     return void (host ? host.learnMemory(data.shared) : earlyMemories.push(data.shared))
   if (host) host.learn(data.compiled)

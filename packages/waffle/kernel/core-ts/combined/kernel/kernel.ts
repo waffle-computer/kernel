@@ -644,12 +644,12 @@ export class Kernel {
     this.wakeEveryone()
   }
 
-  /** The number of a process of `worker` that was told to end and is still there, or `NONE`. Only a hint. */
+  /** The number of a process of `worker` that has to end and is still there, or `NONE`. A stopped one only ends once it goes on. Only a hint. */
   dyingIn(worker: number): number {
     const { words } = this
     for (let slot = 0, end = this.procHigh; slot < end; slot++) {
       const row = rowOf(slot)
-      if (words[row + P.State] === ProcState.Running && words[row + P.Worker] === worker && words[row + P.Kill] !== 0) return words[row + P.Pid]!
+      if (words[row + P.State] === ProcState.Running && words[row + P.Worker] === worker && this.isEnding(slot)) return words[row + P.Pid]!
     }
     return NONE
   }
@@ -2439,6 +2439,20 @@ export class Kernel {
     if (file !== NONE) this.fillFile(file, kind, object, 0, flags)
     return file
   }
+  /** For a new pipe or socket. */
+  setMaker(file: number, slot: number): void {
+    const { words } = this
+    const [row, maker] = [FILE_BASE + file * F.WORDS, rowOf(slot)]
+    words[row + F.Uid] = words[maker + P.Uid]!
+    words[row + F.Gid] = words[maker + P.Gid]!
+  }
+  /** One end of a pipe, see `newPipe`. */
+  newEnd(kind: FileKind.PipeRead | FileKind.PipeWrite, pipe: number, slot: number): number {
+    const access = kind === FileKind.PipeRead ? Access.Read : Access.Write
+    const file = this.newFile(kind, pipe, access << FILE_ACCESS, slot)
+    if (file !== NONE) this.setMaker(file, slot)
+    return file
+  }
 
   private fdLimit(slot: number): number {
     return Math.min(MAX_FDS, this.words[PROC_BASE + slot * P.WORDS + P.FileLimit]! || MAX_FDS)
@@ -2656,7 +2670,7 @@ export class Kernel {
     const pipe = this.newPipe(slot)
     if (pipe === NONE) return -Errno.NFILE
     const flags = cloexec ? FD_CLOEXEC : 0
-    const ends = [this.newFile(FileKind.PipeRead, pipe, Access.Read << FILE_ACCESS, slot), this.newFile(FileKind.PipeWrite, pipe, Access.Write << FILE_ACCESS, slot)]
+    const ends = [this.newEnd(FileKind.PipeRead, pipe, slot), this.newEnd(FileKind.PipeWrite, pipe, slot)]
     const read = ends.includes(NONE) ? -Errno.NFILE : this.bind(slot, 0, ends[0]!, flags)
     const write = read < 0 ? read : this.bind(slot, 0, ends[1]!, flags)
     if (write >= 0) return [read, write] as const

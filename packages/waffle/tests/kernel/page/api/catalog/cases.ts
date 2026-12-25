@@ -10,6 +10,7 @@ import {
 } from "../../../../../core/wasi/prepared-receipt.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
+import { fails, ioError, isCutOff, isRight, startTwice } from "./first-load.ts"
 
 const TOOL_URL = "/tool.wasm"
 const LOOK_MS = 5
@@ -23,12 +24,12 @@ const LARGE_BYTES = 100 * 1024 * 1024
 const encoder = new TextEncoder()
 
 /** A package whose program the page loads, and how often it did. */
-function toolPackage(isBroken = false) {
+function toolPackage(first = isRight) {
   const seen = { loads: 0, releases: 0 }
   const source = async (): Promise<Uint8Array> => {
-    seen.loads++
-    if (isBroken && seen.loads === 1) throw new Error("the first load fails")
-    return new Uint8Array(await (await fetch(TOOL_URL)).arrayBuffer())
+    const isFirst = seen.loads++ === 0
+    const bytes = new Uint8Array(await (await fetch(TOOL_URL)).arrayBuffer())
+    return isFirst ? first(bytes) : bytes
   }
   const pkg: ProgramPackage = {
     name: "tool",
@@ -52,7 +53,7 @@ async function largeTool(): Promise<Uint8Array> {
   large.set(header, program.length)
   return large
 }
-const saved = (name: string): RuntimeOptions => ({ filesystem: { storage: "opfs", name } })
+export const saved = (name: string): RuntimeOptions => ({ filesystem: { storage: "opfs", name } })
 /** It comes from its URL. */
 const linked = (more: object = {}): ProgramPackage => ({
   name: "linked",
@@ -66,7 +67,7 @@ async function until(isTrue: () => boolean): Promise<void> {
   while (!isTrue()) await sleep(LOOK_MS)
 }
 /** A runtime of its own beside the case's. A page can have only one at a time. */
-async function withOptions<T>(
+export async function withOptions<T>(
   place: Place,
   options: RuntimeOptions,
   work: (place: Place) => Promise<T>,
@@ -83,7 +84,7 @@ async function withOptions<T>(
 // Programs that this repository's own tool has prepared for the test
 
 const RECEIPTS_URL = "/programs/receipts.json"
-const digestOf = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> =>
+export const digestOf = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> =>
   new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)).toHex()
 
 interface Built {
@@ -160,16 +161,18 @@ class Watch {
   }
 }
 
-/** With the number of `ENOEXEC`, whether the page refuses it or the Worker that should run it. */
-const REFUSED = "start-failed 8"
+/** With the number of `ENOEXEC`. The bytes are in the file, and the Worker that should run them refuses them. */
+export const REFUSED = "start-failed 8"
+/** With the number of `EIO`. The page refuses the bytes, so no program ever sees them. */
+export const UNREAD = "start-failed 5"
 /**
  * What this program prints, or how it ended. Without a shell, because that one reads a program that is refused as a script.
  */
-async function runIn({ runtime }: Place, file: string): Promise<string> {
+export async function runIn({ runtime }: Place, file: string): Promise<string> {
   const { exit, stdout } = await runtime.run(file, ["a"])
   return exit!.code === 0 ? textOf(stdout.bytes) : `${exit!.kind} ${exit!.code}`
 }
-const PROGRAM = { mode: 0o755 }
+export const PROGRAM = { mode: 0o755 }
 
 const preparedCases: readonly PageCase[] = [
   {
@@ -216,7 +219,7 @@ const preparedCases: readonly PageCase[] = [
   },
   {
     name: "a prepared program without its receipt is refused, and a wrong receipt too",
-    right: [REFUSED, REFUSED],
+    right: [REFUSED, UNREAD],
     async got(place) {
       const { receipt: other } = await builtProgram("forks")
       const seen: string[] = []
@@ -231,7 +234,7 @@ const preparedCases: readonly PageCase[] = [
   },
   {
     name: "a receipt of another revision is refused, and the message says what to do",
-    right: [true, REFUSED],
+    right: [true, UNREAD],
     async got(place) {
       const { receipt } = await builtProgram("prepared")
       const old = { ...receipt, revision: WAFFLIFY_REVISION - 1 }
@@ -304,10 +307,21 @@ const loadedCases: readonly PageCase[] = [
     name: "a load that fails ends one start, in a shell too, and the next one works",
     right: ["failed\n/usr/bin/tool\n", 2],
     async got(place) {
-      const { pkg, seen } = toolPackage(true)
+      const { pkg, seen } = toolPackage(fails)
       await installPrograms(place.runtime, [pkg])
       const { out } = await place.sh("/usr/bin/tool 2>/dev/null || echo failed; /usr/bin/tool")
       return [out, seen.loads]
+    },
+  },
+  {
+    name: "a program that arrives cut off is no script for a shell, and the next start loads it again",
+    right: [
+      { out: "126\n/usr/bin/tool\n", err: ioError("/usr/bin/tool"), refused: ["ENOEXEC"] },
+      2,
+    ],
+    async got(place) {
+      const { pkg, seen } = toolPackage(isCutOff)
+      return [await startTwice(place, "/usr/bin/tool", pkg), seen.loads]
     },
   },
   {

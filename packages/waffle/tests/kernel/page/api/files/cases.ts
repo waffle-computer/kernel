@@ -172,17 +172,18 @@ export const filesCases: readonly PageCase[] = [
       await runtime.dispose()
       const counting = count()
       try {
-        const own = new Place(saved())
-        const { filesystem } = own.runtime
-        await filesystem.ready()
-        const before = own.counts().files
-        const running = Array.from({ length: 8 }, (_, at) =>
-          filesystem.writeFile(`/work/${at}`, new Uint8Array(700 * KIB)),
-        )
-        filesystem.sync().catch(() => {})
-        await own.runtime.dispose()
-        await Promise.all(running)
-        return { ...(await settled(counting)), files: Math.max(0, own.counts().files - before) }
+        return await inOwn(saved(), async (own) => {
+          const { filesystem } = own.runtime
+          await filesystem.ready()
+          const before = own.counts().files
+          const running = Array.from({ length: 8 }, (_, at) =>
+            filesystem.writeFile(`/work/${at}`, new Uint8Array(700 * KIB)),
+          )
+          filesystem.sync().catch(() => {})
+          await own.runtime.dispose()
+          await Promise.all(running)
+          return { ...(await settled(counting)), files: Math.max(0, own.counts().files - before) }
+        })
       } finally {
         counting.stop()
       }
