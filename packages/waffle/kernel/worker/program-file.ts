@@ -15,6 +15,7 @@ import {
 } from "../core.ts"
 import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import { nsAt } from "../../store/time.ts"
+import type { KnownPrograms } from "./known-programs.ts"
 import type { Held, MemoryBudget } from "./memory-budget.ts"
 import { type CompiledFile, compiledOf, type Program } from "./program.ts"
 
@@ -158,8 +159,7 @@ function roomFor(length: number): Uint8Array<ArrayBuffer> | undefined {
 export interface Compiler {
   readonly files: Files
   readonly budget: MemoryBudget
-  /** The program in the file with this key, also when nothing is known of it yet. */
-  readonly programIn: (key: string) => Program
+  readonly programs: KnownPrograms
   /** Begins to compile it. Whoever waits for it and finds that this has failed tries again. */
   readonly load: (program: Program, lent: Lent) => void
 }
@@ -189,8 +189,8 @@ async function compileOpen(compiler: Compiler, handle: number): Promise<Compiled
   // One of the image, or its contents are still to come.
   if (stat.type !== FileType.FILE || stat.aux !== 0) return undefined
   const key = keyOf(stat)
-  if (isNew(compiler.programIn(key))) await load(compiler, handle, key, stat.size)
-  const program = compiler.programIn(key)
+  if (isNew(compiler.programs.in(key))) await load(compiler, handle, key, stat.size)
+  const program = compiler.programs.in(key)
   await worked(program)
   const { toRun } = program
   return toRun.module ? { key, compiled: compiledOf(toRun) } : undefined
@@ -201,7 +201,7 @@ async function load(compiler: Compiler, handle: number, key: string, size: numbe
   const held = budget.hold(size)
   if (!held) return
   const bytes = await readOpen(files, handle, size).catch(() => undefined)
-  const program = compiler.programIn(key)
+  const program = compiler.programs.in(key)
   // When somebody has written to it meanwhile, these may be parts of two programs.
   if (isNew(program) && bytes && isWasm(bytes) && keyOf(statOf(files, handle)) === key)
     return compiler.load(program, { bytes, back: held.back })
