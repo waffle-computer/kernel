@@ -34,6 +34,8 @@ export class Page {
   private readonly shown: Promise<void>
   private readonly living = new Map<number, number>()
   private readonly burials: Promise<unknown>[] = []
+  /** The first error of what `run` does not wait for at that time. */
+  private readonly failure = Promise.withResolvers<never>()
   private isShut = false
 
   constructor(private readonly context: Context<TerminalPlan>) {
@@ -46,8 +48,13 @@ export class Page {
     this.notices = new Notices(kernel.words)
     this.screens = new Screens(wasm ? terminalsOfPage(kernel, terminals) : terminals, this.notices)
     this.screen = this.screens.attach(TERMINAL, this.keys, true)
-    this.shown = this.show()
+    this.shown = this.later(this.show())
     for (let number = 0; number < workersOf(context.plan); number++) this.settle(number)
+  }
+  /** Bun ends the thread when a promise fails that nobody handles, so the error of this one ends `run`. */
+  private later<T>(promise: Promise<T>): Promise<T> {
+    promise.catch(this.failure.reject)
+    return promise
   }
   private async show(): Promise<void> {
     const { screen, context } = this
@@ -59,15 +66,16 @@ export class Page {
   private settle(number: number): void {
     const actor = actorFor(number)
     this.living.set(number, actor)
-    void this.context.gone(actor).then(() => {
+    const gone = this.context.gone(actor).then(() => {
       if (this.living.delete(number))
         this.bury(number, () => this.undertaker.find({ number, gone: Promise.resolve() }))
     })
+    void this.later(gone)
   }
   private bury(number: number, begin: () => Promise<unknown>): void {
     const { note } = this.context
     note(N.ENDS, number)
-    this.burials.push(begin().then(() => note(N.BURIED, number)))
+    this.burials.push(this.later(begin().then(() => note(N.BURIED, number))))
   }
   private async end({ program, afterMs, marked }: Ended): Promise<void> {
     const { context, living, undertaker } = this
@@ -116,6 +124,9 @@ export class Page {
   }
 
   async run(): Promise<void> {
+    await Promise.race([this.untilTheEnd(), this.failure.promise])
+  }
+  private async untilTheEnd(): Promise<void> {
     const { plan, note } = this.context
     await Promise.all(
       [this.type(), this.resize(), this.shutEarly()].concat(plan.ends.map((end) => this.end(end))),

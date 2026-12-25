@@ -28,7 +28,13 @@ import {
   sizeOf,
   type TerminalPlan,
 } from "./plan.ts"
-import { SEEN_FIRST, TerminalMoment, TerminalProperty, TOLD_LATER } from "./properties.ts"
+import {
+  SEEN_FIRST,
+  SHOWN_LATE,
+  TerminalMoment,
+  TerminalProperty,
+  TOLD_LATER,
+} from "./properties.ts"
 import { FIRST_SIZE } from "./tables.ts"
 
 const { ANSWERS, ECHO, GOES_ON, INPUT, LEFT, ROW, SCREEN, SETTINGS, STOPS } = TerminalProperty
@@ -137,8 +143,10 @@ class Story {
         return b === IS_RETIRED ? this.passesOn(a - 1) : undefined
       case N.BURIED:
         return this.parts.buried(actorFor(a))
-      case N.GOT:
       case N.SHOWS:
+        if (this.ends.hasLeft) this.rules.sometimes(SHOWN_LATE)
+        return void this.got.set(actor, [])
+      case N.GOT:
         return void this.got.set(actor, [])
       case N.ASKS:
       case N.HAS:
