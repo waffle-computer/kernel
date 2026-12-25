@@ -143,7 +143,7 @@ const suite: Suite = {
   // For `FIRST` and `STRANGERS`, whose page is asked for files and vouches for programs.
   build: (folder) => buildSite(Site.Late, planned.site(folder, Site.Late), { isChecked: true }),
   guests: async () =>
-    kernelGuests(...USUAL, "jsguest", "costs", "late").concat(
+    kernelGuests(...USUAL, "jsguest", "jsnamed", "costs", "late").concat(
       kernelGuests("costs-lane").map((guest) => ({ ...guest, flags: OTHER_BYTES })),
       cPrograms(await findCases([`${AREA}/`])),
     ),

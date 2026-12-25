@@ -4,10 +4,13 @@ import { KernelPage } from "../runner/kernel-page.ts"
 import { planned } from "../runner/plan.ts"
 import { Site } from "../runner/sites.ts"
 import type { TestRun, Work } from "../runner/test-run.ts"
+import { CLOSED } from "./closed-names.ts"
 import { newNames } from "./realm-names.ts"
 
 const LIMIT_MS = 30_000
 const PROGRAM = "jsguest"
+/** The same with an import that has the names of something in the realm. */
+const NAMED = "jsnamed"
 const RUNNER = "/runner.js"
 const ADAPTER = "/scripts-adapter.js"
 /** Whatever is asked for below this path is noted. */
@@ -34,6 +37,8 @@ const PUTS = `Object.assign(globalThis, { Worker: "mine", WebSocket: "mine", pos
 Object.defineProperty(globalThis, "BroadcastChannel", { value: "mine", configurable: false })
 `
 const LISTS = `say([Worker, WebSocket, postMessage, close, fetch, BroadcastChannel, typeof navigator, typeof SharedWorker].join())`
+/** Without what every `EventTarget` has. */
+const FINDS = `say(${JSON.stringify(CLOSED)}.filter((name) => name in globalThis && !(name in EventTarget.prototype)).join())`
 /** Its own address, and those that it finds. */
 const REVOKES = `const own = URL.createObjectURL(new Blob(["export default 1"], { type: "text/javascript" })); URL.revokeObjectURL(own)
   const traces = String(new Error("here").stack).match(/blob:[^ )]*[0-9a-f]{12}/g) ?? []
@@ -78,6 +83,10 @@ export async function checkRealm(run: TestRun): Promise<void> {
         prints(page, PUTS + SAYS, [[LISTS, "mine,mine,mine,mine,mine,mine,undefined,undefined\n"]]),
     },
     {
+      name: "realm: the names of a program's imports change nothing in its realm",
+      work: () => prints(page, SAYS, [[FINDS, "\n"]], NAMED),
+    },
+    {
       name: "realm: a program revokes only its own addresses",
       work: () =>
         prints(page, SAYS, [
@@ -113,16 +122,20 @@ const boot = (page: KernelPage, adapter: string): Promise<number> =>
     workers: 1,
     warm: 1,
     runners: 1,
-    host: { lanes: [PROGRAM], adapters: { [PROGRAM]: adapter } },
+    host: { lanes: [PROGRAM, NAMED], adapters: { [PROGRAM]: adapter, [NAMED]: adapter } },
   })
 const addressOf = (page: KernelPage, text: string): Promise<string> =>
   page.tab.evaluate(
     async ([text, type]: [string, string]) => URL.createObjectURL(new Blob([text], { type })),
     [text, JAVASCRIPT],
   )
-async function runScript(page: KernelPage, script: string): Promise<{ out: string; all: string }> {
+async function runScript(
+  page: KernelPage,
+  script: string,
+  program = PROGRAM,
+): Promise<{ out: string; all: string }> {
   await page.call("put", "/work/script.js", Array.from(new TextEncoder().encode(script)))
-  const ended = await page.sh(`${PROGRAM} /work/script.js`)
+  const ended = await page.sh(`${program} /work/script.js`)
   return { out: ended.out, all: JSON.stringify(ended) }
 }
 /** Each script is a program of its own, and all of them have this adapter. */
@@ -130,10 +143,11 @@ async function prints(
   page: KernelPage,
   adapter: string,
   scripts: readonly (readonly [script: string, out: string])[],
+  program = PROGRAM,
 ): Promise<string | undefined> {
   await boot(page, await addressOf(page, adapter))
   for (const [script, wanted] of scripts) {
-    const { out, all } = await runScript(page, script)
+    const { out, all } = await runScript(page, script, program)
     if (out !== wanted) return `expected ${JSON.stringify(wanted)}, got ${all}`
   }
   return undefined
