@@ -39,6 +39,7 @@ import { type Burial, Undertaker } from "./burial.ts"
 import { ForkFiles } from "./fork-files.ts"
 import type { MakeWorker } from "./first-workers.ts"
 import { sourcesOf, type WorkerSources } from "./sources.ts"
+import { CompiledFiles } from "./compiled-files.ts"
 import type { CountedMemory } from "./counted-memory.ts"
 import {
   Busy,
@@ -64,7 +65,7 @@ import type { HostOptions } from "../worker/options.ts"
 import { tellClock } from "../worker/page-clock.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
 import { oneInEach, type ProgramRow } from "../late/start-names.ts"
-import type { Compiled } from "../worker/program.ts"
+import type { Compiled, CompiledFile } from "../worker/program.ts"
 import type { ForkFileRequest } from "../worker/fork-files.ts"
 import { reasonOf } from "../worker/script-error.ts"
 import { type ImageData, installImage, loadImage, SystemImage } from "../late/system-image.ts"
@@ -223,6 +224,7 @@ export class System {
   /** Numbers of ended Workers that cannot be used again yet. */
   private readonly burying = new Set<number>()
   private readonly compiled: Compiled[] = []
+  private readonly compiledFiles = new CompiledFiles()
   private readonly memories: KnownMemory[] = []
   /** The Web Locks of all Workers with the tables that may still be there. */
   private readonly lockNames = new Set<string>()
@@ -507,6 +509,7 @@ export class System {
       else if (isRunnerNews(data)) this.hearAboutRunner(remote, data)
       else if ("otherLocks" in data) settle(false)
       else if ("compiled" in data) this.share(data.compiled, number)
+      else if ("compiledFile" in data) this.shareFile(data.compiledFile, number)
       else if ("asked" in data) this.pending.ask(data.asked)
       else if ("shared" in data) this.shareMemory(data.shared, number)
       else if ("forkFile" in data) this.hearAboutFile(remote, data)
@@ -524,6 +527,7 @@ export class System {
       pageLock: pageLock.name,
       options: this.host,
       known: this.compiled,
+      knownFiles: this.compiledFiles.all(),
       memories: this.memories,
       bell: this.bell,
     }
@@ -602,12 +606,23 @@ export class System {
     // It comes again when it has forked, with what others need to go on with a child.
     if (at >= 0 && copiesOf(this.compiled[at]!) >= copiesOf(compiled)) return
     this.compiled.splice(at < 0 ? this.compiled.length : at, 1, compiled)
+    this.tellOthers({ compiled }, from)
+  }
+  private shareFile(compiledFile: CompiledFile, from: number): void {
+    this.compiledFiles.add(compiledFile)
+    this.tellOthers({ compiledFile }, from)
+  }
+  private tellOthers(message: ToWorker & ToLaneWorker, from: number): void {
     for (const remote of this.remotes.values()) {
       if (remote.number === from) continue
-      this.send(remote, { compiled })
+      this.send(remote, message)
       // It sleeps, and reads its messages when it is woken.
       if (remote.number === LANES) this.kernel.wakeWorker(remote.number)
     }
+  }
+  /** Compiles the program in a file for all Workers. Resolves also when that was not possible: its first start tries again. */
+  async compileAhead(path: string): Promise<void> {
+    await this.call("compileAhead", [path], undefined, this.anyNumber).catch(() => {})
   }
   /** One that is being ended may still ask for Workers, and nobody would end those. */
   private hearAboutRunner(remote: Remote, data: RunnerNews): void {

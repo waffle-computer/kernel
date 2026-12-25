@@ -1,6 +1,6 @@
 import type { FromAdmission, ToAdmission } from "../messages.ts"
 import type { Admission } from "../compile.ts"
-import type { Prepared } from "../prepare.ts"
+import type { Prepared } from "../first-memory.ts"
 import { reasonOf } from "../script-error.ts"
 
 const SCRIPT = "/admission-worker.js"

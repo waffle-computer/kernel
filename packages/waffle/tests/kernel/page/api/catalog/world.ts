@@ -38,13 +38,18 @@ export class World {
   readonly image: SystemImage
   readonly placed: readonly (readonly [number, readonly string[]])[]
   readonly started: readonly string[]
+  readonly compiled: readonly string[]
+  readonly loseWorkspace: () => void
   constructor(later: Readonly<Record<string, Behaviour>> = {}, options: RuntimeOptions = {}) {
-    const { runtime, files, image, placed, started } = makeRuntime({}, options, undefined, later)
+    const made = makeRuntime({}, options, undefined, later)
+    const { runtime, files, image, placed, started, compiled } = made
     this.runtime = runtime
     this.files = files
     this.image = image
     this.placed = placed
     this.started = started
+    this.compiled = compiled
+    this.loseWorkspace = made.loseWorkspace
     worlds.push(this)
   }
   exit = async (path: string, args: readonly string[] = []) =>
