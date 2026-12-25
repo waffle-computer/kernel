@@ -4,8 +4,8 @@
  */
 import "../../../kernel/core-install.ts"
 import { expect, test } from "bun:test"
-import { type Files, newStat, OpenFlag, ROOT_INO, StoreErrno } from "../core.ts"
-import { broken, copyOf, makeWorld, newWorker, OTHER, restore, tablesOf, WORKER } from "../world.ts"
+import { check, type Files, newStat, OpenFlag, ROOT_INO, StoreErrno } from "../core.ts"
+import { copyOf, makeWorld, newWorker, OTHER, restore, tablesOf, WORKER } from "../world.ts"
 
 const [FIRST, SECOND, MOVED, REPLACED] = ["/open/a", "/open/d/two", "/open/e/three", "/open/b"]
 const GONE = -StoreErrno.NOENT
@@ -14,7 +14,9 @@ const HOLDERS = 3
 
 class Ended extends Error {}
 /** What happens to the second name, and what the name is then. */
-const ACTS: Readonly<Record<string, readonly [act: (files: Files) => number, after: string | number]>> = {
+const ACTS: Readonly<
+  Record<string, readonly [act: (files: Files) => number, after: string | number]>
+> = {
   "is moved": [(files) => files.rename(ROOT_INO, SECOND, ROOT_INO, MOVED), MOVED],
   "takes the place of another file": [
     (files) => files.rename(ROOT_INO, SECOND, ROOT_INO, REPLACED),
@@ -71,7 +73,8 @@ for (const [what, [act, after]] of Object.entries(ACTS))
         names: handles.map(() => wanted),
       })
       expect(named(one)).toBe(FIRST)
-      expect(broken(other)).toEqual([])
+      // Of the files alone: a Worker holds these handles itself, and no process has them.
+      expect(check(other.files)).toEqual([])
       met.add(wanted)
     }
     expect(Array.from(met)).toEqual([SECOND, after])
