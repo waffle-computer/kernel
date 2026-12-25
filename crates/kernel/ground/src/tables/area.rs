@@ -1,7 +1,7 @@
 //! What one Worker has to itself in the shared memory: paths and bytes on their way in, results and bytes on their way out, and
 //! the paths it remembers. No other Worker reads or writes it, and no program can reach it. A call uses it from its start to its
 //! end and leaves nothing in it that a later one relies on, but for the paths, which say themselves how old they are.
-use crate::abi::layout::{Errno, area, kept, kernel};
+use crate::abi::layout::{ActsAs, Errno, area, kept, kernel};
 use crate::abi::stored::Stored;
 use crate::abi::times::{Milliseconds, Moment};
 use crate::abi::{Answer, Numbered, REGISTERS, Refusal};
@@ -46,6 +46,17 @@ row! {
         need_of: Own<OrZero<InodeId>> = NEED_OF;
         need_first: Own<i32> = NEED_FIRST;
         need_count: Own<u32> = NEED_COUNT;
+        /// For whom the page acts in its next call, and which file the last name of the path has to be, see `rights` in the core.
+        acts_as: Own<ActsAs> = ACTS_AS;
+        expected_volume: Own<i32> = EXPECTED_VOLUME;
+        expected_file: Own<i32> = EXPECTED_FILE;
+        /// How long it was when the page saw it, and when its bytes had changed last, or 0 when it may be another by now.
+        expected_size: Own<f64> = EXPECTED_SIZE;
+        expected_since: Own<i64> = EXPECTED_SINCE;
+        /// Whether the last `open` has made the file. The page wants to know.
+        has_made: Own<bool> = HAS_MADE;
+        /// The directory where its path begins, when that has no slash.
+        path_from: Own<OrZero<InodeId>> = PATH_FROM;
         /// How long the text on the stage is.
         text_end: Own<u32> = TEXT_END;
         /// How much text of links this Worker has read that no program has paid for yet.

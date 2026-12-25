@@ -49,6 +49,15 @@ pub struct Who {
     pub gid: Gid,
 }
 impl Who {
+    pub const ROOT: Who = Who {
+        uid: Uid::ROOT,
+        gid: Gid::ROOT,
+    };
+    /// The user of all programs that don't choose another one.
+    pub const PROGRAMS: Who = Who {
+        uid: Uid::PROGRAMS,
+        gid: Gid::PROGRAMS,
+    };
     #[inline(always)]
     pub fn of(process: &Process) -> Who {
         Who {

@@ -15,13 +15,15 @@ import { ofShared, ofWall } from "../../store/clock.ts"
 import { BLOCK } from "../abi/calls.ts"
 import { ENDLESS } from "../abi/placement.ts"
 import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
-import { Errno } from "../core-ts/combined/kernel/layout.ts"
+import { Errno, P, PAGE_OWNER, PROC_BASE } from "../core-ts/combined/kernel/layout.ts"
+import { type Stat, Time } from "../core-ts/files/src/store.ts"
 import { AREA, ROOM } from "./area.ts"
 import { type CoreModules, type Imports, offeredBy, RustCore } from "./core.ts"
-import { Answer } from "./shared-numbers.ts"
-import { roomOf } from "./tables.ts"
+import { ActsAs, Answer } from "./shared-numbers.ts"
+import { areaOf, roomOf } from "./tables.ts"
 import type { Waits } from "./waits.ts"
 
+const WORD_BYTES = 4
 /** In the place of a process: the page itself, as root. That process is made with the first call that asks for it. */
 export const PAGE_ITSELF = -1
 /** The directory for a path that starts at the root anyway. */
@@ -40,8 +42,69 @@ export interface PageCalls {
       out: number,
       outBytes: number,
     ): number
+    path_create_directory_mode(
+      directory: number,
+      path: number,
+      pathBytes: number,
+      mode: number,
+    ): number
+    path_filestat_set_mode(
+      directory: number,
+      path: number,
+      pathBytes: number,
+      flags: number,
+      mode: number,
+    ): number
+    path_open_mode(
+      directory: number,
+      follow: number,
+      path: number,
+      pathBytes: number,
+      flags: number,
+      rights: bigint,
+      inheriting: bigint,
+      fdFlags: number,
+      mode: number,
+      out: number,
+    ): number
+  }
+  readonly wasi_snapshot_preview1: {
+    fd_close(fd: number): number
+    path_unlink_file(directory: number, path: number, pathBytes: number): number
+    path_remove_directory(directory: number, path: number, pathBytes: number): number
+    path_rename(
+      from: number,
+      path: number,
+      pathBytes: number,
+      to: number,
+      otherPath: number,
+      otherBytes: number,
+    ): number
   }
 }
+/** What the page says beside a call. */
+export interface Beside {
+  /** For whom it acts at the end of the path. */
+  readonly acts: ActsAs
+  /** The file that the last name has to be. Otherwise the call answers that there is none. */
+  readonly expected?: { readonly volume: number; readonly ino: number } | undefined
+  /** Only when that file still has the contents that it had then. Otherwise the call answers `EAGAIN`. */
+  readonly unchanged?: Pick<Stat, "size" | "times"> | undefined
+  /** The row of the directory where a path without a slash begins. Somebody has it open. */
+  readonly from?: number | undefined
+}
+const AS_ITSELF: Beside = { acts: ActsAs.Itself }
+/** Where each of these is, in words from the first one. */
+const Said = {
+  ACTS_AS: 0,
+  VOLUME: (AREA.EXPECTED_VOLUME - AREA.ACTS_AS) / WORD_BYTES,
+  FILE: (AREA.EXPECTED_FILE - AREA.ACTS_AS) / WORD_BYTES,
+  FROM: (AREA.PATH_FROM - AREA.ACTS_AS) / WORD_BYTES,
+  SIZE: (AREA.EXPECTED_SIZE - AREA.ACTS_AS) / WORD_BYTES,
+  SINCE: (AREA.EXPECTED_SINCE - AREA.ACTS_AS) / WORD_BYTES,
+  HAS_MADE: (AREA.HAS_MADE - AREA.ACTS_AS) / WORD_BYTES,
+} as const
+const SAID_WORDS = Said.HAS_MADE + 1
 /** What is behind a call that is not in Rust, or not for this case. */
 const notHere = (() => Answer.NOT_HERE) as WebAssembly.ImportValue
 /** The call would have to wait. */
@@ -70,6 +133,8 @@ export class PageCore {
   /** For a call with two paths. */
   readonly otherPath: number
   readonly data: number
+  /** What the page says beside its calls, for the core. */
+  private readonly said: Int32Array
   private instance: Instance | undefined
   /** The process of `PAGE_ITSELF`. */
   private itself: number | undefined
@@ -96,6 +161,8 @@ export class PageCore {
     this.path = room + ROOM.PATH
     this.otherPath = room + ROOM.OTHER_PATH
     this.data = room + ROOM.DATA
+    const area = areaOf(modules.tables, kernel.at, PAGE_OWNER)
+    this.said = new Int32Array(area.buffer, area.byteOffset + AREA.ACTS_AS, SAID_WORDS)
   }
   private begin(): Instance {
     const { modules } = this
@@ -131,9 +198,14 @@ export class PageCore {
     if (performance.now() < this.notBefore) return undefined
     const { kernel } = this
     const slot = kernel.createHost(kernel.worker)
-    if (slot >= 0) this.itself = slot
-    else this.pause()
-    return this.itself
+    if (slot < 0) {
+      this.pause()
+      return undefined
+    }
+    // A file of the page has the mode that the page says.
+    kernel.words[PROC_BASE + slot * P.WORDS + P.Umask] = 0
+    this.itself = slot
+    return slot
   }
   private waits(core: RustCore): Waits {
     const wait = ((): never => {
@@ -168,12 +240,45 @@ export class PageCore {
    * would have to wait, and `undefined` when TypeScript has to make it. It throws `LockTaken` when somebody else has the lock. The
    * call has done nothing then. So it belongs into `Files.patient` or `SharedLock.again`.
    */
-  make(slot: number, call: (calls: PageCalls) => number): number | undefined {
+  make(
+    slot: number,
+    call: (calls: PageCalls) => number,
+    beside: Beside = AS_ITSELF,
+  ): number | undefined {
     if (this.kernel.mutex.held()) return undefined
     const instance = this.instance ?? this.start()
     if (!instance) return undefined
     const process = slot === PAGE_ITSELF ? this.ownProcess() : slot
-    return process === undefined ? undefined : this.run(instance, process, call)
+    if (process === undefined) return undefined
+    this.say(beside)
+    return this.run(instance, process, call)
+  }
+  private say({ acts, expected, unchanged, from = 0 }: Beside): void {
+    const { said, view } = this
+    said[Said.ACTS_AS] = acts
+    said[Said.VOLUME] = expected?.volume ?? 0
+    said[Said.FILE] = expected?.ino ?? 0
+    said[Said.FROM] = from
+    view.setFloat64(said.byteOffset + Said.SIZE * WORD_BYTES, unchanged?.size ?? 0, true)
+    said[Said.SINCE] = unchanged?.times[Time.CONTENTS] ?? 0
+    said[Said.SINCE + 1] = unchanged?.times[Time.CONTENTS + 1] ?? 0
+    said[Said.HAS_MADE] = 0
+  }
+  /** Whether the last call has opened a file that wasn't there before. */
+  get hasMade(): boolean {
+    return this.said[Said.HAS_MADE] !== 0
+  }
+  /** The open file of the store behind a descriptor of the process, for what TypeScript still does with it. */
+  handleOf(slot: number, fd: number): number {
+    const { kernel } = this
+    return kernel.handleOf(kernel.file(this.processOf(slot), fd))
+  }
+  /** Closes a descriptor where Rust can't, as while the page has the lock. */
+  closeInTypeScript(slot: number, fd: number): number {
+    return this.kernel.close(this.processOf(slot), fd)
+  }
+  private processOf(slot: number): number {
+    return slot === PAGE_ITSELF ? this.itself! : slot
   }
   private run(
     { core, calls, enter }: Instance,

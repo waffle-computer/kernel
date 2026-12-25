@@ -71,3 +71,24 @@ export const SpawnHow = { BEGINS_SESSION: 1, HAS_GROUP: 2, HAS_MASK: 4 } as cons
 
 /** What `take_over` answers besides a count: the Worker that is gone didn't have the lock, or somebody else has it by now. */
 export const TakenOver = { NOT_THEIRS: -(2 ** 31) } as const
+
+/**
+ * For whom the page acts at the end of a path. It is root, and a program can put a link there that leads to what belongs to the
+ * system. So it is root only where the path itself leads, see `rights.rs` of the core.
+ */
+export const ActsAs = {
+  /** Root, wherever the path leads. */
+  Itself: 0,
+  /** The programs' user. */
+  User: 1,
+  /** Root, to change what has the last name. */
+  Name: 2,
+  /** Root, to change the file that has the name. */
+  File: 3,
+  /** The same, but only for what belongs to the system. */
+  Owned: 4,
+} as const
+export type ActsAs = (typeof ActsAs)[keyof typeof ActsAs]
+
+/** What it hears when it isn't root there. Nothing has changed, and it can do the same as the programs' user. */
+export const PageErrno = { NOTCAPABLE: 76 } as const

@@ -73,8 +73,21 @@ const COPY_TO = COPIED + 4
 const NEED_OF = COPY_TO + 4
 const NEED_FIRST = NEED_OF + 4
 const NEED_COUNT = NEED_FIRST + 4
+/**
+ * What the page says beside a call, because a program can't say it: for whom it acts (`ActsAs`), which file the last name has to
+ * be, or 0, and in which row the directory is where a path without a slash begins. When that file may not have changed, its size and
+ * the time of its contents are there too, eight bytes each. Nobody looks at these in the area of a Worker.
+ */
+const ACTS_AS = NEED_COUNT + 4
+const EXPECTED_VOLUME = ACTS_AS + 4
+const EXPECTED_FILE = EXPECTED_VOLUME + 4
+const PATH_FROM = EXPECTED_FILE + 4
 /** With an answer of the same name, eight bytes each: when a call that waits looks again, and how long it may wait. */
-const LOOK_AT = Math.ceil((NEED_COUNT + 4) / 8) * 8
+const EXPECTED_SIZE = Math.ceil((PATH_FROM + 4) / 8) * 8
+const EXPECTED_SINCE = EXPECTED_SIZE + 8
+/** What the core says beside its answer: whether the last `open` of this Worker has made the file. */
+const HAS_MADE = EXPECTED_SINCE + 8
+const LOOK_AT = HAS_MADE + 8
 const LIMIT = LOOK_AT + 8
 /** The second text of a call that has two, while the first path is followed. */
 const ASIDE = Math.ceil((LIMIT + 8) / ALIGNED) * ALIGNED
@@ -107,6 +120,13 @@ export const AREA = {
   NEED_OF,
   NEED_FIRST,
   NEED_COUNT,
+  ACTS_AS,
+  EXPECTED_VOLUME,
+  EXPECTED_FILE,
+  PATH_FROM,
+  EXPECTED_SIZE,
+  EXPECTED_SINCE,
+  HAS_MADE,
   LOOK_AT,
   LIMIT,
   ASIDE,

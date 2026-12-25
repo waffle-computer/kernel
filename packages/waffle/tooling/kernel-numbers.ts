@@ -12,10 +12,12 @@
 import { RebootCommand } from "../core/control/boot-types.ts"
 import { AREA, KEPT } from "../kernel/core/area.ts"
 import {
+  ActsAs,
   Answer,
   Caller,
   Claimed,
   JobFor,
+  PageErrno,
   SpawnHow,
   Step,
   TakenOver,
@@ -137,7 +139,7 @@ const states = (name: string, all: object): Numbers => ({
  * names for one number, such as those for "not supported", the first counts.
  */
 function errnos(): Readonly<Record<string, unknown>> {
-  const parts = [kernel.Errno, StoreErrno, LockErrno, NetErrno].flatMap((part) =>
+  const parts = [kernel.Errno, StoreErrno, LockErrno, NetErrno, PageErrno].flatMap((part) =>
     Object.entries(part).filter(([, value]) => typeof value === "number"),
   )
   const named = Object.entries(wire).filter(([name]) => /^E[A-Z\d]+$/.test(name))
@@ -308,6 +310,7 @@ const core: readonly Numbers[] = [
   unsigned("claimed", Claimed),
   values("wait_how", WaitHow),
   values("taken_over", TakenOver),
+  states("ActsAs", ActsAs),
   unsigned("area", AREA),
   fields("kept", KEPT),
 ]

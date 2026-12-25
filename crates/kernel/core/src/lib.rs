@@ -41,6 +41,7 @@ mod pipes;
 mod positions;
 mod processes;
 mod reads;
+mod rights;
 mod saves;
 mod signals;
 mod spawns;

@@ -22,6 +22,7 @@ export {
   Futex,
   KEPT_BLOCKS,
   M,
+  MAX_FDS,
   MAX_FILES,
   MAX_MEMORIES,
   MAX_THREADS,

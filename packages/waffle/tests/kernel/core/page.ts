@@ -65,33 +65,10 @@ import { chooseCore } from "./version.ts"
 
 /** More calls of a program that the page can make. */
 interface Calls extends PageCalls {
-  readonly runtime_fs: PageCalls["runtime_fs"] & {
-    path_open_mode(
-      directory: number,
-      follow: number,
-      path: number,
-      pathBytes: number,
-      flags: number,
-      rights: bigint,
-      inheriting: bigint,
-      fdFlags: number,
-      mode: number,
-      out: number,
-    ): number
-  }
   readonly runtime_proc: { pipe2(out: number, flags: number): number }
-  readonly wasi_snapshot_preview1: {
+  readonly wasi_snapshot_preview1: PageCalls["wasi_snapshot_preview1"] & {
     fd_read(fd: number, pieces: number, count: number, out: number): number
     fd_write(fd: number, pieces: number, count: number, out: number): number
-    fd_close(fd: number): number
-    path_rename(
-      from: number,
-      path: number,
-      pathBytes: number,
-      to: number,
-      otherPath: number,
-      otherBytes: number,
-    ): number
   }
 }
 const [RIGHT_READ, RIGHT_WRITE] = [0x2n, 0x40n]

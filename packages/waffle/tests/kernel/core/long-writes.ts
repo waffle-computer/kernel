@@ -710,7 +710,7 @@ function loseAt(
     if (f.wrong.length > 0) return most
     const what = `${write.way}, stopped at step ${last} of ${steps}`
     f.equal(`${what}: it is lost`, run(last), -1)
-    if (judge.files.lock.holder === WORKER + 1) repair.with(judge)
+    if (judge.files.lock.holder === WORKER + 1) repair.with(judge, WORKER)
     while (judge.files.freeHeld(WORKER));
     f.equal(`${what}: pages that it still has`, heldBy(h, WORKER), 0)
     const isDone = isSame(team.contents(), done)

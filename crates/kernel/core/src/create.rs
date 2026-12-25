@@ -2,6 +2,7 @@
 use crate::entries::{NewEntry, may_add, put_pieces};
 use crate::inodes::{Times, dirty_inode, lacks_room, no_room, touch_directory};
 use crate::path::{Name, Who};
+use crate::rights::owner_of_new;
 use abi::Refusal;
 use abi::layout::{Errno, FileType, store};
 use ground::bytes::Bytes;
@@ -89,6 +90,7 @@ impl NewFile {
         } = self;
         let is_directory = maker.kind == FileType::Dir;
         let times = Times::take(edit.quiet(), maker.ms);
+        let owner = owner_of_new(edit.worker(), maker.who);
         let (row, directory) = (inode.id.row(), parent.row());
         edit.open_names(Names::Come, inode.id, parent);
 
@@ -104,8 +106,8 @@ impl NewFile {
         let new = inode.fresh();
         marked.put(mode, Mode::new(maker.kind, maker.permissions));
         marked.put(dirty, 0);
-        marked.fill(new.field(Inode::uid), maker.who.uid);
-        marked.fill(new.field(Inode::gid), maker.who.gid);
+        marked.fill(new.field(Inode::uid), owner.uid);
+        marked.fill(new.field(Inode::gid), owner.gid);
         // A directory is also named by the `.` in it.
         marked.fill(new.field(Inode::links), if is_directory { 2 } else { 1 });
         marked.fill(new.field(Inode::size), 0.0);

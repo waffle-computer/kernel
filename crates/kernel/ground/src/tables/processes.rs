@@ -214,12 +214,14 @@ impl Small for Pid {
 pub struct Uid(pub i32);
 impl Uid {
     pub const ROOT: Uid = Uid(kernel::ROOT_UID);
+    pub const PROGRAMS: Uid = Uid(kernel::USER);
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct Gid(pub i32);
 impl Gid {
     pub const ROOT: Gid = Gid(kernel::ROOT_UID);
+    pub const PROGRAMS: Gid = Gid(kernel::USER);
 }
 stored_as! {
     Pid: i32, Pid, |pid: Pid| pid.0;

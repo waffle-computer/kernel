@@ -3,6 +3,7 @@
 use crate::files::{self, Wanted};
 use crate::path::{SLASH, Who, charge_links};
 use crate::pipes::End;
+use crate::rights::settled;
 use crate::stat::{Head64, Question, stat};
 use abi::layout::{Errno, FileKind, Job, VERSION, area, caller};
 use abi::{Answer, ON_STAGE, REGISTERS, Refusal, Small, open_how};
@@ -248,8 +249,8 @@ impl Given {
     }
     /// What it asks. Under the lock nobody changes the directory where it starts.
     #[inline(always)]
-    pub fn by(self, _: Quiet, me: Caller) -> Result<Question, Refusal> {
-        self.loaded(me).asked(me)
+    pub fn by(self, quiet: Quiet, me: Caller) -> Result<Question, Refusal> {
+        settled(quiet, me, self.loaded(me).asked(me)?, self.is_aside)
     }
     /// The same without the lock. Nothing when another thread could go to another directory meanwhile, or put another file at the
     /// descriptor: then somebody else gets the rows that lead to the old one. To read them again wouldn't show that for certain,
@@ -288,6 +289,15 @@ impl Given {
     fn start(self, me: Caller) -> Result<InodeId, Refusal> {
         if self.is_absolute() {
             return Ok(InodeId::ROOT);
+        }
+        if me.worker == Owner::PAGE
+            && let Some(directory) = me.area().path_from().get()
+        {
+            return if directory.is_computed() {
+                Err(Refusal::NotHere)
+            } else {
+                Ok(directory)
+            };
         }
         inode_of(me.directory(self.directory).ok_or(Errno::EBADF)?)
     }

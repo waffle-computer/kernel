@@ -196,6 +196,7 @@ impl Opening {
                 inode
             }
             Target::New(new) => {
+                question.area.has_made().put(true);
                 // Also the bits for the user, the group and the names in a directory, as on Linux.
                 let all = store::PERMISSIONS as u32;
                 let permissions = wanted.mode & all & !me.process.umask().get();
