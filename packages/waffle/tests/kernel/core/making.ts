@@ -598,7 +598,8 @@ function brokenLink(): void {
   const { world } = new Hand(false)
   world.root.symlink("/etc", "/broken")
   // Its size is no number then.
-  world.store[world.at.inode + world.rowOf("/broken") * InodeField.WORDS + InodeField.SIZE + 1] = -1
+  const row = world.rowOf(world.root.look("/broken", false))
+  world.store[world.at.inode + row * InodeField.WORDS + InodeField.SIZE + 1] = -1
   const { answer, at } = makeAll(coreOf(world), [
     { kind: Making.DIRECTORY, path: "/none/x" },
     { kind: Making.DIRECTORY, path: "/broken/x", isNeeded: true },

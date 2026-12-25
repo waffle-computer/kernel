@@ -4,6 +4,11 @@ import { addedTo } from "../../../kernel/core-install.ts"
 import { setShared } from "../../../store/clock.ts"
 import { Access, Ctl, P, Ready, TimerClock, WOULD_BLOCK } from "../core.ts"
 import { makeWorld, newTask, USERS } from "../world.ts"
+import { Core } from "../core/builds.ts"
+import { chooseForFile } from "../scene.ts"
+
+// This tries objects and calls that only the core in TypeScript has. The file goes with that one.
+await chooseForFile(Core.TYPESCRIPT)
 
 afterEach(() => {
   mock.restore()

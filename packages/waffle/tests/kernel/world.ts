@@ -33,17 +33,18 @@ import {
   ProgramFiles,
   type KernelLayout,
   type Sizes,
+  FileSystem,
   kernelLayout,
   newMemory,
   Task,
   fiveCalls,
   type FiveCalls,
 } from "./core.ts"
-import { FileSystem } from "../../kernel/core-ts/combined/devices.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
 import { Making, type Order } from "../../kernel/core/making.ts"
 import { Callers, Root, type Seen } from "./callers.ts"
 import { makerInTypeScript, takeOverInTypeScript } from "./in-typescript.ts"
+import { Core, coreNamed } from "./core/builds.ts"
 import { WORKER } from "./workers.ts"
 
 export { AT_CWD } from "./callers.ts"
@@ -192,6 +193,10 @@ export function stopClock(): () => void {
 
 /** Memory for the tables of a system. All systems of a test begin at one moment, so that their tables can be compared. */
 export function tablesFor(at: KernelLayout): SharedArrayBuffer {
+  // In a browser the suite says which core it is.
+  const named = globalThis.process?.env.LAB_CORE
+  if (coreNamed(named) !== Core.TYPESCRIPT && !answering.isChosen)
+    throw new Error(`This would try TypeScript and not ${named}: see \`chooseForFile\` in scene.ts`)
   const memory = answering.tables(at)
   beganIn(memory)[0] = clock.now + clock.ahead
   return memory
@@ -205,6 +210,8 @@ export interface Answering {
   isStepped: boolean
   /** It answers as Linux where the calls in TypeScript don't. */
   isRepaired: boolean
+  /** Somebody has said which core this is. Otherwise it is the one in TypeScript, whatever was asked for. */
+  isChosen: boolean
   /** Makes one thing of a list, see `kernel/core/making.ts`. Answers 0 or a negative errno. */
   maker: (world: Pick<World, "kernel" | "files">) => Maker
   /** Takes the lock from a lost Worker, when it had that, and takes its half change back. */
@@ -218,6 +225,7 @@ export const answering: Answering = {
   takeOver: takeOverInTypeScript,
   isStepped: true,
   isRepaired: false,
+  isChosen: false,
 }
 
 export const idle: Lifecycle = {
@@ -382,7 +390,7 @@ export function inOneMoment({ store, at }: World): void {
 
 /** A process of its own, with `/open` as its working directory. */
 export function newTask({ kernel, by }: Pick<World, "kernel" | "by">, { uid, gid }: User): Task {
-  const slot = kernel.createHost(WORKER)
+  const slot = kernel.createHost(kernel.worker)
   if (slot < 0) throw new Error(`no process: ${slot}`)
   // It stands for a program, which gets no more than one.
   kernel.setProc(slot, P.IsPage, 0)

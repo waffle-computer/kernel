@@ -18,6 +18,7 @@ import {
   Terminals,
   exited,
 } from "../core.ts"
+import { chooseForFile, testSteps } from "../scene.ts"
 import {
   LAST,
   ORDERS,
@@ -37,6 +38,8 @@ import {
   runs,
   scene,
 } from "./exec-scene.ts"
+
+await chooseForFile()
 
 const { HUP, KILL } = Signal
 const READ_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
@@ -132,7 +135,7 @@ async function atAnyStep<T>(
   expect(step).toBeGreaterThan(5)
   return Array.from(seen)
 }
-test("a Worker is ended at any step of that", async () => {
+testSteps("a Worker is ended at any step of that", async () => {
   for (const order of LAST)
     for (const gone of order) {
       const seen = await atAnyStep(leader, endOf, order, gone, true)
@@ -180,7 +183,7 @@ for (const [name, { prepare, expected }] of Object.entries(EXECS)) {
         expect(outcome(all)).toBe(expected)
       }
   })
-  test(`a Worker is ended at any step of leaving for the next program: ${name}`, async () => {
+  testSteps(`a Worker is ended at any step of leaving for the next program: ${name}`, async () => {
     for (const order of LAST)
       for (const gone of order)
         expect(await atAnyStep(() => begun(Who.Second), outcome, order, gone)).toEqual([expected])

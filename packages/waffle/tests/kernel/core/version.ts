@@ -49,7 +49,9 @@ function asProgram(signature: string, args: readonly number[]): readonly unknown
 export const memories = new WeakMap<SharedArrayBuffer, WebAssembly.Memory>()
 /** What the calls needed, in the build for tests. */
 export const tallies: Tally[] = []
-const typescript = { ...answering }
+const unchosen = { ...answering }
+/** For the next one in this process, who has to choose again. */
+export const forgetCore = (): void => void Object.assign(answering, unchosen)
 /** How often a lost Worker had the lock, and what was undone then. They are for the reports, and no part of what a call has left. */
 export const COUNTS = [G.LocksRecovered, G.UpdatesUndone, G.WordsUndone] as const
 /** From now on this core answers. With lanes, the tables have the room for their calls too. */
@@ -59,11 +61,12 @@ export async function chooseCore(
   hasLanes = false,
 ): Promise<void> {
   const core = coreNamed(chosen)
-  if (core === Core.TYPESCRIPT) return void Object.assign(answering, typescript)
+  if (core === Core.TYPESCRIPT) return void Object.assign(answering, unchosen, { isChosen: true })
   const modules = await compileCore(buildOf(core, bytesOf))
   const isStepped = core !== Core.RUST
   answering.isStepped = isStepped
   answering.isRepaired = true
+  answering.isChosen = true
   answering.tables = (at) => {
     const tables = newTables(at, hasLanes)
     const words = tables.buffer as unknown as SharedArrayBuffer

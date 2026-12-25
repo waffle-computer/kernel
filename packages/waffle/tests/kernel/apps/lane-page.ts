@@ -83,7 +83,7 @@ export async function openLanes(
   const { memory, at } = host.kernel
   const loaded = await loadImage(rows, async (id) => programs[id]!)
   const image = { ...loaded, vouched: makeVouched() }
-  const page = pageOn(host)
+  const page = await pageOn(host)
   const pid = early === undefined ? NONE : page.start(early)
   // Worker 0 gives it away, and that rings.
   while (early !== undefined && Atomics.load(bell.words, Bell.Rings) === 0) await Bun.sleep(1)

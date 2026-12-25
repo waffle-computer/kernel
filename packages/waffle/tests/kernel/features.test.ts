@@ -5,6 +5,11 @@ import type { Feature } from "../../kernel/feature.ts"
 import { addFeatures } from "../../kernel/features.ts"
 import type { Task } from "../../kernel/core.ts"
 import { makeWorld } from "./world.ts"
+import { Core } from "./core/builds.ts"
+import { chooseForFile } from "./scene.ts"
+
+// This tries objects and calls that only the core in TypeScript has. The file goes with that one.
+await chooseForFile(Core.TYPESCRIPT)
 
 const ANSWER = 42
 /** Nothing here waits. */

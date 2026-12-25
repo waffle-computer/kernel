@@ -1,7 +1,8 @@
 /** A page beside a real Worker, in one thread: it starts commands and hears how they end. */
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
-import { Kernel, NONE, PAGE_OWNER, ROOT_INO, startFor, WaitFor } from "../core.ts"
+import { Kernel, NONE, P, PAGE_OWNER, startFor, Task, WaitFor } from "../core.ts"
+import { sceneOf } from "../scene.ts"
 
 const USER = 1000
 
@@ -15,10 +16,11 @@ export interface Page {
   ended(): Promise<readonly [pid: number, status: number]>
 }
 
-export function pageOn(host: SuspendHost): Page {
+export async function pageOn(host: SuspendHost): Promise<Page> {
   const kernel = new Kernel(host.kernel.memory, host.kernel.at, PAGE_OWNER)
   const self = kernel.createHost(PAGE_OWNER)
-  host.calls.enter(self, ROOT_INO, "/")
+  const { by } = await sceneOf(host)
+  by.chdir(new Task(self, kernel.proc(self, P.Pid)), "/")
   const status = new Int32Array(2)
   const usual = {
     env: {},

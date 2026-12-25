@@ -8,6 +8,11 @@ import { Access, EINTR, FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts
 import { makeGuestImports } from "../../../kernel/calls/imports.ts"
 import { Head, StoreErrno, type Task } from "../core.ts"
 import { AT_CWD, makeWorld, type World } from "../world.ts"
+import { Core } from "../core/builds.ts"
+import { chooseForFile } from "../scene.ts"
+
+// This tries objects and calls that only the core in TypeScript has. The file goes with that one.
+await chooseForFile(Core.TYPESCRIPT)
 
 const WASI = "wasi_snapshot_preview1"
 const WRITE = "fd_write"

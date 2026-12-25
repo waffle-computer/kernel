@@ -3,7 +3,7 @@
  * import, so they do the same whichever core answers. They answer 0 or a number that was asked for, and a negative errno.
  */
 import {
-  FdFlag,
+  type FdFlag,
   FT_DIR,
   RIGHT_READ,
   RIGHT_WRITE,
