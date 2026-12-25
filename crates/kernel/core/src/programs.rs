@@ -89,7 +89,7 @@ fn tell(area: &Area, inode: InodeId, handle: Option<HandleId>) -> &Program {
     to.is_elsewhere().put(source.is_some());
     if let Some(source) = source {
         let words = to.source();
-        words.take(source.row().name().part(0, words.len()));
+        words.take(source.piece().bytes().part(0, words.len()));
     }
     to
 }
