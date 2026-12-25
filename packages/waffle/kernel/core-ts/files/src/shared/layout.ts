@@ -26,7 +26,7 @@ export enum Head {
   DIRTY_INODES = 14, DIRTY_DENTRIES = 15, DIRTY_PAGES = 16, DIRTY_PAGE_COUNT = 17,
   /** First of the files that nothing names or holds any more. Their pages are freed in steps. */
   DYING = 18,
-  /** One when changes are tracked for the disk. */
+  /** A `Durable`. */
   DURABLE = 19,
   /** `DISK_IDLE` is a `DiskState`. `SYNC_ERRNO` is how the last commit went. Unless `FAILED` is set, it is tried again. */
   DISK_IDLE = 20, DISK_WAKE = 21, SYNC_WANT = 22, SYNC_DONE = 23, SYNC_ERRNO = 24,
@@ -93,6 +93,8 @@ export enum Head {
   TURNS = 335,
   /** In blocks of 4 KiB, as of the last commit: what the volume's file can hold, what of that is free, and what programs can fill. */
   DISK_BLOCKS = 336, DISK_FREE = 337, DISK_AVAILABLE = 338,
+  /** What the page knows of the site's data, a `SiteState`. */
+  SITE = 339,
   /**
    * Inodes, and slots of the names' table, that all volumes in memory have together. Theirs cannot leave the tables, so beside a
    * saved volume there is a limit on both, see `mostInMemory`.
@@ -176,6 +178,24 @@ export enum FileState {
   BROKEN = 4,
   /** Whatever could be saved is. The file and the lock are about to be free, in WebKit as soon as the page's own thread has time. */
   CLOSING = 5,
+}
+
+/** What becomes of changes in the first volume. */
+export enum Durable {
+  /** They are only in the shared memory, and no disk Worker looks at them. */
+  NO = 0,
+  /** The disk Worker saves them. */
+  DISK = 1,
+  /** It has them in its own memory, so that they can leave the shared one. Nothing is saved, and no sync waits. */
+  WORKER = 2,
+}
+
+/** Whether the site's data was cleared. The browser gives a sign first, and what it meant is known a moment later. */
+export enum SiteState {
+  KEPT = 0,
+  /** There was a sign. Until the page knows more, nobody may ask the browser for the site's files. */
+  UNSURE = 1,
+  CLEARED = 2,
 }
 
 export enum DiskState {

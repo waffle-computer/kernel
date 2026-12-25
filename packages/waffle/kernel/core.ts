@@ -107,9 +107,12 @@ export {
 export {
   DiskHold,
   DiskState,
+  END,
+  Durable,
   FIRST_VOLUME,
   FileState,
   Head,
+  InodeField,
   LOAD_NAMES,
   LOAD_ROOM,
   type Layout,
@@ -124,6 +127,7 @@ export {
   PAGE,
   PAGE_WORDS,
   ROOM_TRIES,
+  SiteState,
 } from "./core-ts/files/src/shared/layout.ts"
 export {
   LockTaken,
