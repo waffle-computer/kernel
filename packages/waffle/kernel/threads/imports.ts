@@ -32,6 +32,8 @@ enum Statfs {
   BLOCKS = 8,
   FREE = 16,
   AVAILABLE = 24,
+  FILES = 32,
+  FREE_FILES = 40,
   NAME_LENGTH = 56,
   FRAGMENT = 60,
   FLAGS = 64,
@@ -106,7 +108,14 @@ export function threadImports(
     )
     return 0
   }
-  const room: Room = { kind: RoomKind.MEMORY, blocks: 0, free: 0, available: 0 }
+  const room: Room = {
+    kind: RoomKind.MEMORY,
+    blocks: 0,
+    free: 0,
+    available: 0,
+    files: 0,
+    freeFiles: 0,
+  }
   function statfs(
     dir: number,
     flags: number,
@@ -138,6 +147,8 @@ export function threadImports(
     writeU64(view, out + Statfs.BLOCKS, room.blocks)
     writeU64(view, out + Statfs.FREE, room.free)
     writeU64(view, out + Statfs.AVAILABLE, room.available)
+    writeU64(view, out + Statfs.FILES, room.files)
+    writeU64(view, out + Statfs.FREE_FILES, room.freeFiles)
     view.setUint32(out + Statfs.NAME_LENGTH, 255, true)
     view.setUint32(out + Statfs.FRAGMENT, BLOCK_SIZE, true)
     view.setUint32(out + Statfs.FLAGS, STATFS_VALID, true)

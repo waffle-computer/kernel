@@ -2,7 +2,7 @@
 
 /** RR TYPE values the answers use (RFC 1035 §3.2.2, RFC 3596). */
 export const RrType = { A: 1, CNAME: 5, MX: 15, AAAA: 28 } as const
-export const Rcode = { NoError: 0, NxDomain: 3 } as const
+export const Rcode = { NoError: 0, ServFail: 2, NxDomain: 3, Refused: 5 } as const
 const CLASS_IN = 1
 const HEADER_BYTES = 12
 const FLAG_RESPONSE = 0x8000
