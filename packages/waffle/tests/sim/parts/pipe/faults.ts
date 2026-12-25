@@ -43,6 +43,28 @@ export const faults = [
     "    if (room === 0 || (length <= PIPE_BUF && room < length))\n",
     "    if (room === 0)\n",
   ),
+  // The next three are only late: somebody else comes sooner or later and calls the one that sleeps, or ends the pipe.
+  fault(
+    "reader-called-only-when-there-is-much",
+    PipeProperty.WAITS,
+    KERNEL,
+    "    this.set(row + I.Head, (head + count) | 0)\n    this.wakeWaiters(row + I.ReadWait)\n",
+    "    this.set(row + I.Head, (head + count) | 0)\n    if (held + count >= PIPE_BUF || room - count < PIPE_BUF) this.wakeWaiters(row + I.ReadWait)\n",
+  ),
+  fault(
+    "writer-called-only-when-all-is-read",
+    PipeProperty.WAITS,
+    KERNEL,
+    "    if (need !== 0 && size - held < need && size - held + count >= need) {\n",
+    "    if (need !== 0 && held === count) {\n",
+  ),
+  fault(
+    "writers-called-only-when-the-largest-fits",
+    PipeProperty.WAITS,
+    KERNEL,
+    "if (need === 0 || bytes < need)",
+    "if (need === 0 || bytes > need)",
+  ),
   fault(
     "write-says-that-all-went-in",
     ANSWERS,

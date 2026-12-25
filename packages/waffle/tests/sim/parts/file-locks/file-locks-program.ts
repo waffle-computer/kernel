@@ -32,7 +32,17 @@ import {
   usedRows,
 } from "../tables.ts"
 import { Held } from "./held.ts"
-import { type FileLocksPlan, LAST_BYTE, N, pageOf, type Request, slotOf, VICTIM } from "./plan.ts"
+import {
+  FILES,
+  type FileLocksPlan,
+  LAST_BYTE,
+  N,
+  pageOf,
+  type Request,
+  Saw,
+  slotOf,
+  VICTIM,
+} from "./plan.ts"
 import { check, type Left } from "./rules.ts"
 
 const { LOCK_BASE, LOCK_WAIT_BASE, Lock, LockWait, MAX_LOCKS } = ModuleRows
@@ -70,6 +80,11 @@ function run(context: Context<FileLocksPlan>, { kernel, files }: Tables): void {
   const { me, plan, note, pause, atRisk } = context
   const [locks, slot] = [new Locks(kernel), slotOf(me)]
   kernel.mutex.chaos = atRisk
+  for (let fd = 0; fd < FILES; fd++) {
+    const file = kernel.file(slot, fd)
+    const owner = plan.kind === LockKind.PROCESS ? kernel.proc(slot, P.Pid) : file
+    note(N.OWNS, fd, owner, files.inoOf(kernel.fileWord(file, F.Target)))
+  }
   let held = new Held(plan.kind)
   for (const [number, request] of plan.programs[me]!.entries()) {
     const file = kernel.file(slot, request.file)
@@ -107,6 +122,13 @@ function leftIn(words: Int32Array): Left {
   }
 }
 
+class RowWatch extends CallWatch {
+  stored(address: number, _old: number, now: number): void {
+    const word = address - LOCK_BASE
+    if (word >= 0 && word < MAX_LOCKS * Lock.WORDS) this.watching.note(Saw.ROW, word, now)
+  }
+}
+
 export const subject: Subject<FileLocksPlan> = {
   sizes: [TABLES_BYTES],
   setUp([memory], { programs }) {
@@ -126,11 +148,11 @@ export const subject: Subject<FileLocksPlan> = {
     if (me === pageOf(plan)) return endFirst(context)
     return run(context, tablesFor(memories[0]!, me))
   },
-  watch: (watching) => new CallWatch(watching),
+  watch: (watching) => new RowWatch(watching),
   check(rules, { plan, memories: [memory], notes }) {
     const { kernel } = tablesFor(memory!, PAGE_OWNER)
     check(rules, notes, plan, memory!, leftIn(kernel.words))
   },
   nameOf: (_memory, address) => nameOf(address),
-  noteOf: (kind) => N[kind] ?? Called[kind] ?? Seen[kind]!,
+  noteOf: (kind) => N[kind] ?? Saw[kind] ?? Called[kind] ?? Seen[kind]!,
 }
