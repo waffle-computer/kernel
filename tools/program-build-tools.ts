@@ -279,7 +279,7 @@ export const wasiSjljCompileFlags = [
  * handler could write over them. The dispatcher in libc steps over 240 bytes, but `alloca` and arrays
  * of variable length can take more. clang ignores `-mno-red-zone` for WebAssembly.
  */
-const STACK_COMPILE_FLAGS = ["-Xclang", "-disable-red-zone"] as const
+export const STACK_COMPILE_FLAGS = ["-Xclang", "-disable-red-zone"] as const
 
 /** The same for the code of Rust. Its prebuilt standard library needs at most 32 bytes there. */
 const RUST_STACK_FLAGS = ["-C", "no-redzone=yes"] as const

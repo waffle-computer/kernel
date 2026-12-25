@@ -82,8 +82,9 @@ Keep the SjLj and `-wasm-use-legacy-eh=false` options in both modes. They let
 legacy encoding. For link-time optimization add `-flto` to both commands. The
 linker needs the backend options too, including `-wasm-enable-eh` for C++ catches.
 
-Keep `-Xclang -disable-red-zone` too. Without it a small function can keep an array below
-the stack pointer, where a [signal handler](host-abi.md#host-driven-signal-dispatch-and-syscall-restart) could write over it.
+Keep `-Xclang -disable-red-zone` too. Without it a function that calls nothing keeps its locals below
+the stack pointer, where a [signal handler](host-abi.md#host-driven-signal-dispatch-and-syscall-restart)
+can write over `alloca` and arrays of variable length.
 
 For `wasm32-wasip1-threads`, add `-pthread` to both commands and replace the
 256 MiB memory option with these two linker arguments.
