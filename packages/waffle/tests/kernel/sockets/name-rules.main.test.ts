@@ -6,25 +6,12 @@ import {
   type NetOutboundTarget,
   type NetResolve,
 } from "../../../browser/net/outbound.ts"
-import { addedTo } from "../../../kernel/core-install.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 import { query, Rcode, responseWith, RrType, truncated, type Rr } from "../../dns-lab.ts"
-import {
-  type Address,
-  Domain,
-  Errno,
-  Kernel,
-  kernelLayout,
-  NetErrno,
-  newAddress,
-  newReceived,
-  P,
-  PAGE_OWNER,
-  SharedStore,
-  type Sockets,
-  SocketType,
-} from "../core.ts"
-import { memoryFor, pageCore } from "../page/api/memory.ts"
+import { inet, inet6 } from "../core/socket-steps.ts"
+import { Domain, Errno, kernelLayout, NetErrno, SocketType } from "../core.ts"
+import type { Beside } from "../page/beside.ts"
+import { Client, here, type Line, newPage } from "./clients.ts"
 
 const TXT = 16
 const OPT = 41
@@ -42,16 +29,11 @@ const LONG_LIFE = 300
 const ADDRESS = [203, 0, 113, 9]
 
 let outside: Outside
-let one: Kernel
-let sockets: Sockets
+let beside: Beside
 beforeAll(async () => {
-  const layout = kernelLayout({ pages: 256 })
-  const { memory, core: modules } = memoryFor(layout)
-  SharedStore.format(memory, layout, false)
-  one = new Kernel(memory, layout, 0)
-  sockets = addedTo(one).sockets
-  const page = new Kernel(memory, layout, PAGE_OWNER)
-  outside = await Outside.start(page, { core: pageCore(page, modules) })
+  const made = newPage(kernelLayout({ pages: 256 }))
+  beside = made.beside
+  outside = await Outside.start(made.page, { core: made.core })
 })
 afterAll(() => outside.stop())
 
@@ -75,23 +57,23 @@ function joined(first: Uint8Array, second: Uint8Array): Uint8Array<ArrayBuffer> 
 
 /** A program with one socket. */
 class Program {
-  readonly slot = one.createHost(0)
-  readonly file: number
+  private readonly client: Client
+  readonly line: Line
   /** What it was sent and has not looked at. */
   heard = new Uint8Array(0)
   constructor(gateway: number, type: SocketType, domain = Domain.INET4) {
-    one.setProc(this.slot, P.Gateway, gateway)
-    this.file = one.file(this.slot, sockets.open(this.slot, domain, type, true, true))
+    this.client = new Client(beside, gateway)
+    this.line = this.client.open(domain, type)
   }
   send(message: Uint8Array): void {
-    const to = { ...newAddress(), port: DNS_PORT }
-    expect(sockets.send(this.slot, this.file, message, to)).toBe(message.length)
+    expect(this.line.sendTo(message, here(DNS_PORT))).toBe(message.length)
   }
   /** The next datagram, or undefined when there is none yet. */
   datagram(): Uint8Array | undefined {
-    const into = new Uint8Array(70_000)
-    const count = sockets.receive(this.slot, this.file, false, into, false, newReceived())
-    return count === -Errno.AGAIN ? undefined : into.slice(0, count)
+    const heard = this.line.receiveFrom()
+    if (typeof heard !== "number") return heard.bytes
+    if (heard === -Errno.AGAIN) return undefined
+    throw new Error(`nothing comes any more: ${heard}`)
   }
   async answer(): Promise<Uint8Array> {
     let message: Uint8Array | undefined
@@ -100,24 +82,23 @@ class Program {
   }
   /** Connects to the name server. */
   call(): this {
-    expect(sockets.connect(this.slot, this.file, { ...newAddress(), port: DNS_PORT }, true)).toBe(0)
+    expect(this.line.connect(here(DNS_PORT))).toBe(0)
     return this
   }
   write(bytes: Uint8Array): number {
-    return sockets.write(this.slot, this.file, false, bytes)
+    return this.line.write(bytes)
   }
   /** Whether the other side has closed the stream. What came before is in `heard`. */
   isOver(): boolean {
-    const into = new Uint8Array(65_536)
     for (;;) {
-      const count = sockets.read(this.slot, this.file, false, into, false)
-      if (count === -Errno.AGAIN) return false
-      if (count <= 0) return true
-      this.heard = joined(this.heard, into.subarray(0, count))
+      const got = this.line.read()
+      if (got === -Errno.AGAIN) return false
+      if (typeof got === "number" || got.length === 0) return true
+      this.heard = joined(this.heard, got)
     }
   }
   end(): void {
-    one.end(this.slot, 0)
+    this.client.end()
   }
 }
 const framed = (message: Uint8Array): Uint8Array =>
@@ -173,14 +154,8 @@ async function learner(replies: Readonly<Record<string, (asked: Uint8Array) => U
     async names(host: readonly number[], domain = Domain.INET4) {
       const program = new Program(gateway, SocketType.STREAM, domain)
       const before = targets.length
-      const to: Address = {
-        ...newAddress(),
-        domain,
-        port: 80,
-        isLocal: false,
-        host: Uint8Array.from(host),
-      }
-      expect(sockets.connect(program.slot, program.file, to, true)).toBe(-NetErrno.INPROGRESS)
+      const to = domain === Domain.INET6 ? inet6(80, host) : inet(80, host)
+      expect(program.line.connect(to)).toBe(-NetErrno.INPROGRESS)
       await until(() => targets.length > before)
       program.end()
       return targets.at(-1)!.names

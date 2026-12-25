@@ -17,9 +17,18 @@ import {
   Task,
   USER,
 } from "../core.ts"
-import { newTask, newWorker, type User, type World } from "../world.ts"
+import { answering, newTask, newWorker, type User, type World } from "../world.ts"
 
 await chooseCore(process.env.LAB_CORE, coreFile)
+const chosen = { ...answering }
+/**
+ * A Worker of the page's tables, with the core that `LAB_CORE` names. An earlier test file in this process may have put another one
+ * back at its end, and what is above runs once for all of them.
+ */
+export function workerOn(...given: Parameters<typeof newWorker>): World {
+  Object.assign(answering, chosen)
+  return newWorker(...given)
+}
 
 /** The page starts its Workers from the lowest number on, and never so many in a test. */
 const WORKER = 40
@@ -206,7 +215,7 @@ export class Beside {
   }
   private get tables(): World {
     if (this.made) return this.made
-    this.made = newWorker(this.memory, this.at, WORKER, this.tasks)
+    this.made = workerOn(this.memory, this.at, WORKER, this.tasks)
     const { kernel, files } = this.made
     // All of it runs in the thread of the page, which would wait for itself.
     kernel.mutex.mayPark = files.lock.mayPark = false

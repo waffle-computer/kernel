@@ -16,6 +16,7 @@ import {
   FILE_BASE,
   FileKind,
   Flag,
+  Ioctl,
   type Kernel,
   Kind,
   LockMode,
@@ -26,7 +27,8 @@ import {
   TimerClock,
 } from "../core.ts"
 import { holderOf } from "../lock-keeper.ts"
-import { AT_CWD, newTask, newWorker, USERS, WORKER, type World } from "../world.ts"
+import { AT_CWD, newTask, USERS, WORKER, type World } from "../world.ts"
+import { workerOn } from "./beside.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 import { Command, Flock, ProgramCalls } from "./program-calls.ts"
 import { Sockets } from "./sockets.ts"
@@ -56,6 +58,8 @@ const PATH = `${FOLDER}/file`
 const MODE = 0o600
 const SIGNALS = 1n << 9n
 const LATER_S = 60n
+/** The most that a request has at its address. */
+const IOCTL_BYTES = 60
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
@@ -68,7 +72,7 @@ async function scene() {
     locks: new PlayedLocks(),
   })
   systems.push(system)
-  const worker = newWorker(system.memory, system.at, WORKER, [])
+  const worker = workerOn(system.memory, system.at, WORKER, [])
   worker.kernel.begin()
   const task = newTask(worker, USERS[0]!)
   worker.tasks.push(task)
@@ -101,7 +105,10 @@ class Program extends ProgramCalls {
 /** How a program gets each of them. Answers the descriptor. */
 const WAYS: Readonly<Record<keyof typeof Kind, (program: Program) => number>> = {
   TERMINAL(program) {
-    expect(program.call("tty_open_peer", program.openMaster(), 0)).toBe(0)
+    const master = program.openMaster()
+    // The other side opens only after `unlockpt`.
+    expect(program.call("tty_ioctl", master, Ioctl.TIOCSPTLCK, new Uint8Array(IOCTL_BYTES))).toBe(0)
+    expect(program.call("tty_open_peer", master, 0)).toBe(0)
     return program.word()
   },
   MASTER: (program) => program.openMaster(),

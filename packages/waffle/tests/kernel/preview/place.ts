@@ -4,10 +4,10 @@ import type { PageInRust } from "../../../kernel/core/page-in-rust.ts"
 import { listeningIn } from "../../../kernel/sockets/listening.ts"
 import { Outside, type Server as Listener } from "../../../kernel/sockets/outside.ts"
 import { inet } from "../core/socket-steps.ts"
-import { memoryFor, pageCore } from "../page/api/memory.ts"
-import { Beside } from "../page/beside.ts"
+import type { Beside } from "../page/beside.ts"
 import { Sockets } from "../page/sockets.ts"
-import { Domain, Errno, Kernel, kernelLayout, P, PAGE_OWNER, SharedStore } from "../core.ts"
+import { Domain, Errno, type Kernel, kernelLayout, P } from "../core.ts"
+import { newPage } from "../sockets/clients.ts"
 
 const LOOKS = 2000
 const LOOK_MS = 5
@@ -36,14 +36,8 @@ export class Place {
     readonly core: PageInRust | undefined,
   ) {}
   static async open(): Promise<Place> {
-    const { memory, core: modules } = memoryFor(at)
-    SharedStore.format(memory, at, false)
-    const page = new Kernel(memory, at, PAGE_OWNER)
-    // As `System` has it.
-    page.mutex.mayPark = false
-    const core = pageCore(page, modules)
-    const outside = await Outside.start(page, { core })
-    return new Place(page, new Beside(memory, at), outside, core)
+    const { page, beside, core } = newPage(at)
+    return new Place(page, beside, await Outside.start(page, { core }), core)
   }
   /** The tables as the programs' Worker sees them. */
   get worker(): Kernel {

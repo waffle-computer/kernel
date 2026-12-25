@@ -276,7 +276,7 @@ export class Program<In extends InWorld = World> {
     if (kind === Kind.I64) return [BigInt(given as number | bigint)]
     const hasLength = kind !== Kind.Fixed
     if (given === null) return hasLength ? [0, 0] : [0]
-    if (kind === Kind.Sized) throw new Error("no case has passed a length by its address yet")
+    if (kind === Kind.Sized) return this.sized(given)
     if (isPointer(given)) return hasLength ? [given.at, given.length!] : [given.at]
     if (kind === Kind.Input) {
       const text = typeof given === "string" ? encoder.encode(given) : given
@@ -289,6 +289,14 @@ export class Program<In extends InWorld = World> {
     const at = this.room(count * bytes)
     this.outs = this.outs.concat(at)
     return hasLength ? [at, count] : [at]
+  }
+  /** Room for so many bytes, and a word with that number. After the call it says how long the value is. */
+  private sized(room: Given): readonly number[] {
+    if (typeof room !== "number") throw new Error("the most that finds room is wanted")
+    const at = this.room(room)
+    const length = this.put(new Uint8Array(Uint32Array.of(room).buffer))
+    this.outs = this.outs.concat(at, length)
+    return [at, length]
   }
   private placeOf(module: string, name: string): Place {
     const { pid, slot, threaded } = this.task

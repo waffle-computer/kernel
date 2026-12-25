@@ -30,8 +30,8 @@ import {
   Unfinished,
 } from "../../core.ts"
 import { OwnerLossReason } from "../../../../vfs/runtime-error.ts"
-import { newWorker, type World } from "../../world.ts"
-import { askThrough, Beside, isLeaving, isWaiting, Someone } from "../beside.ts"
+import type { World } from "../../world.ts"
+import { askThrough, Beside, isLeaving, isWaiting, Someone, workerOn } from "../beside.ts"
 import { memoryFor, pageCore } from "./memory.ts"
 import { startLater } from "./start-later.ts"
 
@@ -308,7 +308,7 @@ export function makeRuntime(
   const { runtime, life, lastCalls, supplies, resolve, reject } = startLater(options)
   const core = pageCore(kernel, modules)
   const files = new PageFiles(memory, at, lastCalls, core?.files)
-  const own = newWorker(memory, at, WORKER, [])
+  const own = workerOn(memory, at, WORKER, [])
   own.make(FOLDERS.concat(Object.keys(programs).map(programAt)))
   // As in `System`: a page may not sleep.
   kernel.mutex.mayPark = false

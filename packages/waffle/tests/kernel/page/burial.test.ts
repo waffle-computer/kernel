@@ -3,7 +3,8 @@ import { expect, spyOn, test } from "bun:test"
 import { auditFiles, G, Head, P, PageField, PageState, ProcState } from "../core.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
-import { newWorker, OTHER } from "../world.ts"
+import { OTHER } from "../world.ts"
+import { workerOn } from "./beside.ts"
 import { pageStore } from "./page-store.ts"
 
 const UNFINISHED = 77
@@ -12,7 +13,7 @@ const HOUR_MS = 3_600_000
 /** A page, and a Worker that has begun. */
 function burying() {
   const { page, files } = pageStore()
-  const there = newWorker(page.memory, page.at, OTHER, []).kernel
+  const there = workerOn(page.memory, page.at, OTHER, []).kernel
   there.begin()
   return {
     page,

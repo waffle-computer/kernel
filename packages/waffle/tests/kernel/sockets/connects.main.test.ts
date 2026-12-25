@@ -6,30 +6,13 @@ import {
   type NetOutboundStream,
 } from "../../../browser/net/outbound.ts"
 import { EHOSTUNREACH, ETIMEDOUT } from "../../../core/control/errno.js"
-import { addedTo } from "../../../kernel/core-install.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
-import { memoryFor, pageCore } from "../page/api/memory.ts"
-import {
-  Access,
-  Ctl,
-  Domain,
-  Errno,
-  EpollBit,
-  F,
-  Kernel,
-  kernelLayout,
-  NetErrno,
-  newAddress,
-  P,
-  PAGE_OWNER,
-  Ready,
-  SharedStore,
-  Shut,
-  SocketType,
-} from "../core.ts"
+import { inet } from "../core/socket-steps.ts"
+import { EpollBit, Errno, kernelLayout, NetErrno, Ready } from "../core.ts"
+import { Client, newPage, READ_AND_WRITE } from "./clients.ts"
 
 const PORT = 443
-const HOST = Uint8Array.of(203, 0, 113, 20)
+const HOST = [203, 0, 113, 20] as const
 const at = kernelLayout({ pages: 64 })
 const running: Outside[] = []
 afterEach(async () => {
@@ -62,34 +45,23 @@ class Peer {
 }
 /** A program with a socket that has begun to connect. */
 async function begun() {
-  const { memory, core: modules } = memoryFor(at)
-  SharedStore.format(memory, at, false)
-  const [page, one] = [new Kernel(memory, at, PAGE_OWNER), new Kernel(memory, at, 0)]
-  const { sockets, epolls } = addedTo(one)
-  const outside = await Outside.start(page, { core: pageCore(page, modules) })
+  const { page, beside, core } = newPage(at)
+  const outside = await Outside.start(page, { core })
   running.push(outside)
   const peer = new Peer()
-  const program = one.createHost(0)
-  one.setProc(program, P.Gateway, await outside.gateway({ connect: peer.connect }))
-  const fd = sockets.open(program, Domain.INET4, SocketType.STREAM, true, true)
-  const file = one.file(program, fd)
-  const to = { ...newAddress(), port: PORT, isLocal: false, host: HOST }
-  expect(sockets.connect(program, file, to, true)).toBe(-NetErrno.INPROGRESS)
+  const program = new Client(beside, await outside.gateway({ connect: peer.connect }))
+  const line = program.open()
+  expect(line.connect(inet(PORT, HOST))).toBe(-NetErrno.INPROGRESS)
   await until(() => peer.signal !== undefined)
-  const buffer = new Uint8Array(64)
+  const all = line.watch(READ_AND_WRITE)
   return {
-    one,
     outside,
     peer,
-    program,
-    sockets,
-    file,
-    fd,
-    epolls,
-    read: () => sockets.read(program, file, false, buffer, false),
-    write: (text: string) => sockets.write(program, file, false, new TextEncoder().encode(text)),
-    text: (count: number) => new TextDecoder().decode(buffer.slice(0, count)),
-    state: () => sockets.readiness(file, Access.Read | Access.Write),
+    line,
+    read: () => line.take(),
+    write: (text: string) => line.write(new TextEncoder().encode(text)),
+    /** What `poll` says of it. */
+    state: () => all.look()[0] ?? 0,
   }
 }
 async function until(isSo: () => boolean): Promise<void> {
@@ -107,29 +79,23 @@ const CODES = [
 ] as const
 for (const [code, errno] of CODES)
   test(`a connect that fails with ${code} wakes the program, which hears why once`, async () => {
-    const { one, peer, program, sockets, file, fd, epolls, read, write, state } = await begun()
-    const epoll = epolls.create(program, true)
-    epolls.control(program, epoll, Ctl.ADD, fd, Ready.Out | EpollBit.ET, fd, 0)
+    const { peer, line, read, write, state } = await begun()
+    const room = line.watch(Ready.Out | EpollBit.ET)
     // Until then there is nothing to read, and nothing can be written.
     expect([read(), write("early"), state()]).toEqual([-Errno.AGAIN, -Errno.AGAIN, 0])
-    const events: number[] = []
-    const look = (): number =>
-      epolls.wait(program, epoll, 8, false, (_, seen) => void events.push(seen), false)
-    look()
-    expect(events).toEqual([])
+    expect(room.look()).toEqual([])
     peer.opening.reject(new NetConnectError(code, "the reason is not for the program"))
     await until(() => (state() & Ready.Err) !== 0)
-    look()
-    expect(events.length).toBe(1)
+    expect(room.look().length).toBe(1)
     expect(state()).toBe(Ready.In | Ready.Out | Ready.Err | Ready.Hup)
-    expect(sockets.takeError(one.fileWord(file, F.Target))).toBe(errno)
+    expect(line.takeError()).toBe(errno)
     expect([write("late"), read()]).toEqual([-Errno.PIPE, 0])
   })
 
 test("a program that closes its socket while it connects ends the attempt, and a late stream is let go", async () => {
-  const { one, peer, program, fd } = await begun()
+  const { peer, line } = await begun()
   expect(peer.signal?.aborted).toBe(false)
-  one.close(program, fd)
+  line.close()
   await until(() => peer.signal?.aborted === true)
   peer.opening.resolve(peer.stream)
   await until(() => peer.heard.length === 2)
@@ -137,20 +103,21 @@ test("a program that closes its socket while it connects ends the attempt, and a
 })
 
 test("bytes and ends go both ways", async () => {
-  const { peer, sockets, file, read, write, text } = await begun()
+  const { peer, line, write } = await begun()
   peer.opening.resolve(peer.stream)
   await until(() => write("question") === 8)
   await until(() => peer.heard.length === 1)
-  sockets.shutdown(file, Shut.WRITE)
+  line.finish()
   await until(() => peer.heard.length === 2)
   expect(peer.heard).toEqual(["question", "closed"])
   peer.speak?.enqueue(new TextEncoder().encode("answer"))
-  let count = -1
-  await until(() => (count = read()) >= 0)
-  expect(text(count)).toBe("answer")
+  let heard: Uint8Array | number = -Errno.AGAIN
+  const hears = (): boolean => (heard = line.read()) !== -Errno.AGAIN
+  await until(hears)
+  expect(new TextDecoder().decode(heard as Uint8Array)).toBe("answer")
   peer.speak?.close()
-  await until(() => (count = read()) >= 0)
-  expect(count).toBe(0)
+  await until(hears)
+  expect(heard).toEqual(new Uint8Array())
 })
 
 test("a page that gives up its connections breaks them for both sides", async () => {
@@ -212,14 +179,14 @@ test("a program that reads nothing holds up the other computer", async () => {
 })
 
 test("another computer that takes nothing holds up the program", async () => {
-  const { peer, sockets, program, file } = await begun()
+  const { peer, line } = await begun()
   const go = Promise.withResolvers<void>()
   let taken = 0
   const writable = new WritableStream<Uint8Array>({
     write: (bytes) => go.promise.then(() => void (taken += bytes.length)),
   })
   peer.opening.resolve({ ...peer.stream, writable })
-  const write = (): number => Math.max(0, sockets.write(program, file, false, PIECE))
+  const write = (): number => Math.max(0, line.write(PIECE))
   let first = 0
   await until(() => (first = write()) > 0)
   const sent = first + (await settled(write))

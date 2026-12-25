@@ -1,5 +1,11 @@
 /** The sockets of a program, with the calls that its libc makes. None of them waits. Each answers 0 or a number, or a negative errno. */
-import { Message, OptionLevel, SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
+import {
+  LONGEST_ADDRESS,
+  Message,
+  OptionLevel,
+  SocketOption,
+  TypeFlag,
+} from "../../../kernel/abi/socket-wire.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import {
   type Domain,
@@ -17,11 +23,19 @@ import { ProgramCalls } from "./program-calls.ts"
 const HOW = TypeFlag.NONBLOCK | TypeFlag.CLOEXEC
 const FLAGS = Message.NOSIGNAL | Message.DONTWAIT
 const YES = new Uint8Array(Int32Array.of(1).buffer)
+/** It waits for so many seconds, which is not at all. */
+const AT_ONCE = new Uint8Array(Int32Array.of(1, 0).buffer)
+const ERROR_BYTES = 4
 /** A file goes with something else. */
 const ONE_BYTE = Uint8Array.of(1)
 /** So much finds room beside the other arguments of a call. */
 const PIECE_BYTES = 16_384
 
+export interface Datagram {
+  readonly bytes: Uint8Array<ArrayBuffer>
+  /** The address of whoever has sent it. */
+  readonly from: Uint8Array
+}
 export class Sockets {
   private readonly calls: ProgramCalls
   constructor(world: World, task: Task) {
@@ -31,13 +45,22 @@ export class Sockets {
   private made(errno: number): number {
     return errno < 0 ? errno : this.calls.word()
   }
-  /** A stream. */
-  open(domain: Domain): number {
-    return this.made(this.calls.call("socket", domain, SocketType.STREAM | HOW, 0))
+  open(domain: Domain, type = SocketType.STREAM): number {
+    return this.made(this.calls.call("socket", domain, type | HOW, 0))
   }
   /** As servers do, so that they can listen where connections of an earlier one still are. */
   reuse(fd: number): number {
     return this.calls.call("setsockopt", fd, OptionLevel.SOCKET, SocketOption.REUSEADDR, YES)
+  }
+  /** Closing it throws away what is on its way, and the other end hears of a reset. */
+  resetAtEnd(fd: number): number {
+    return this.calls.call("setsockopt", fd, OptionLevel.SOCKET, SocketOption.LINGER, AT_ONCE)
+  }
+  /** Why it failed. It is told once. */
+  takeError(fd: number): number {
+    return this.made(
+      this.calls.call("getsockopt", fd, OptionLevel.SOCKET, SocketOption.ERROR, ERROR_BYTES),
+    )
   }
   bind(fd: number, address: Uint8Array): number {
     return this.calls.call("bind", fd, address)
@@ -74,6 +97,19 @@ export class Sockets {
       const count = this.calls.word()
       done += count
       if (done === bytes.length || count < piece.length) return done
+    }
+  }
+  /** One datagram. */
+  sendTo(fd: number, bytes: Uint8Array, address: Uint8Array): number {
+    return this.made(this.calls.call("sendto", fd, bytes, FLAGS, address))
+  }
+  receiveFrom(fd: number): Datagram | number {
+    const errno = this.calls.call("recvfrom", fd, PIECE_BYTES, FLAGS, LONGEST_ADDRESS)
+    if (errno < 0) return errno
+    const [address, length, count] = [1, 2, 3]
+    return {
+      bytes: this.calls.result(this.calls.word(count)),
+      from: this.calls.result(this.calls.word(length), address),
     }
   }
   /** What is there now. Nothing after the last byte. */

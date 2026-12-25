@@ -11,7 +11,7 @@ import {
 } from "../../../../kernel/page/types/programs.ts"
 import { Errno } from "../../../../vfs/errno.ts"
 import { exited, NONE } from "../../core.ts"
-import { newWorker } from "../../world.ts"
+import { workerOn } from "../beside.ts"
 import { failureOf, one, until } from "./catalog/world.ts"
 import { atOnce, begin, endPages, failOnce, NOT_LOADED, settled, source } from "./later-page.ts"
 
@@ -48,7 +48,7 @@ test("a program that ends without a word is enough too", async () => {
   await process.start({ ...plan, descriptors }, new AbortController().signal)
   await settled()
   expect(download).toHaveBeenCalledTimes(0)
-  const { kernel: worker } = newWorker(kernel.memory, kernel.at, WORKER, [])
+  const { kernel: worker } = workerOn(kernel.memory, kernel.at, WORKER, [])
   worker.begin()
   const slot = worker.nextJob()
   worker.takeJob(slot)
