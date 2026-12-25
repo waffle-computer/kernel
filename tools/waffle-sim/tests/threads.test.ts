@@ -314,7 +314,6 @@ test("a watch hears of stores that change a word, also of those that a copy make
       [Heard.CHANGED, 2, 0, 5],
       // `set`, then `fill`, and then `copyWithin`.
       [Heard.STORED, 1, 8, 6],
-      [Heard.STORED, 0, 0, 6],
       [Heard.STORED, 2, 5, 6],
       [Heard.STORED, 4, 0, 6],
     ])
