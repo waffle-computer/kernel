@@ -17,7 +17,7 @@ const told = ({ memory, numbers }: WasmContext, { at }: Kernel): Record<string, 
 })
 /**
  * In the system the core in Rust may leave any call to TypeScript, and nobody notices, because both cores keep the same rules. Here
- * each such call fails the run, so a suite that passes has looked at Rust. These may answer with that number, for these reasons:
+ * each such call fails the run, so a suite that passes has looked at Rust. These may answer so, for these reasons:
  *
  * - `take_over`: it says so that the Worker didn't have the lock, see `TakenOver`.
  * - `take_pages` and `rest`: only a file has pages and a place where the next step goes on. The part beside a program asks for both
@@ -28,11 +28,13 @@ function leave(name: string): never {
   throw new Error(`the core in Rust left ${name} to TypeScript`)
 }
 type Call = (...given: unknown[]) => unknown
+/** After these the host makes the call in TypeScript. The second one says that the page has to bring a name first. */
+const FOR_TYPESCRIPT: ReadonlySet<unknown> = new Set([Answer.NOT_HERE, Answer.FROM_PAGE])
 /** One number, two in one, or a long one, see `Answer`, `Reply` and `LongAnswer` in `crates/kernel/abi`. */
-const isLeft = (answer: unknown): boolean => {
-  if (typeof answer !== "bigint") return answer === Answer.NOT_HERE
-  return answerOf(answer) === Answer.NOT_HERE || answer === BigInt(Answer.NOT_HERE)
-}
+const isLeft = (answer: unknown): boolean =>
+  typeof answer === "bigint"
+    ? FOR_TYPESCRIPT.has(answerOf(answer)) || FOR_TYPESCRIPT.has(Number(answer))
+    : FOR_TYPESCRIPT.has(answer)
 /** What the module offers. Every way to it goes through these. */
 const watched = (offered: WebAssembly.Exports): WebAssembly.Exports =>
   Object.fromEntries(
