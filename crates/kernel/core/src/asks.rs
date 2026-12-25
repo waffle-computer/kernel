@@ -43,7 +43,7 @@ pub fn missed(area: &Area, directory: InodeId, text: &Bytes, hash: u32) -> Refus
 #[inline(always)]
 fn answer_to(row: &Ask, file: i32, hash: u32) -> Option<Errno> {
     let state = row.state().load();
-    if state >= NOTHING || state == LOOK_AGAIN || !row.what().is(file) || !row.name().is(hash) {
+    if state >= NOTHING || !row.what().is(file) || !row.name().is(hash) {
         return None;
     }
     // One that isn't known here can only be from somebody who ends the program badly.

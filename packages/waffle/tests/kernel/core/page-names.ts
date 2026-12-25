@@ -145,6 +145,17 @@ class Page {
       if (way === Way.ENDS) kernel.end(other, THREAD_OVER)
     }
   }
+  /** Another Worker has the lock until the program waits for that. Answers how often it has waited. */
+  takesLock(): () => number {
+    const { mutex } = this.own.kernel
+    let waits = 0
+    mutex.take()
+    this.h.world.kernel.awaitLock = () => {
+      waits++
+      mutex.drop()
+    }
+    return () => waits
+  }
   /** That a call keeps no directory once it is over. */
   keepsNothing(f: Findings): void {
     const { kernel } = this.h.world
@@ -407,6 +418,22 @@ const cases: Record<string, Case> = {
         if (hasTwo) page.look(`${FOLDER}/second`)
         f.wrong.push(...own.wrong.map((text) => `${what} when it ${way}: ${text}`))
       }
+  },
+  "a thread waits for the lock before it asks, because it keeps its directory"(f) {
+    const page = new Page()
+    const { program, h } = page
+    thread(h, h.task, true)
+    h.task.threaded = true
+    page.act = (question) => {
+      page.put()
+      page.answer(question)
+    }
+    const waits = page.takesLock()
+    f.equal("stat", program.stat(PATH), 0)
+    f.equal("waits for the lock", waits(), 1)
+    f.equal("waits for the page", page.waits, 1)
+    page.keepsNothing(f)
+    page.hasAsked(f, NAME)
   },
   "a call whose directory was left has it no longer after that"(f) {
     const page = new Page()

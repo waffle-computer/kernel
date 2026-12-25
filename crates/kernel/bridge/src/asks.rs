@@ -81,8 +81,13 @@ fn leave(first: i32, second: i32, goes_on: bool) {
 /// Asks the page and waits until something has woken the program. 0 to make the call again, or the errno that ends it.
 #[inline(never)]
 fn bring(first: i32, second: i32) -> i32 {
-    let Err(StopOf::NotYet(seen)) = kernel::ask(caller(), first, second).result() else {
-        return 0;
+    let seen = loop {
+        match kernel::ask(caller(), first, second).result() {
+            Err(StopOf::NotYet(seen)) => break seen,
+            // A thread keeps its directories first, which takes the lock.
+            Err(StopOf::Refused(RefusalOf::Busy)) => host::wait_for_lock(),
+            _ => return 0,
+        }
     };
     let waited = host::wait(seen, f64::INFINITY, false, Handled::GoesOn);
     waited.map_or_else(Failure::number, |()| 0)
