@@ -3,7 +3,7 @@
  * another one, so any number of them can wait here.
  */
 import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
-import { EAGAIN, ENOMEM } from "../abi/wire.ts"
+import { EAGAIN } from "../abi/wire.ts"
 import type { StartedAs } from "./start-request.ts"
 import {
   type Entrance,
@@ -28,6 +28,7 @@ import {
 import { copyGlobals, endSaving, goOnInHandler, modeOf } from "./handler-fork.ts"
 import { Host, mapOf, resumeJob } from "./host.ts"
 import { host } from "./host-calls.ts"
+import { isShort, type Waiting } from "./memory-budget.ts"
 import { type HostOptions, Spread } from "./options.ts"
 import type { ProgramFile } from "./program-file.ts"
 import { arenaOf, type Image, Mode, type Program, rewind, type Snapshot } from "./program.ts"
@@ -53,9 +54,6 @@ const tryStack = (frames: number): number => (frames === 0 ? 0 : tryStack(frames
 const COPY_TRIES = 5
 /** Its first pause between two tries. Each one after that is twice as long. */
 const COPY_RETRY_MS = 250
-/** A forked process that got no instance of its own tries it again and again, but not for ever. */
-const ROOM_RETRY_MS = 100
-const ROOM_PATIENCE_MS = 3_000
 
 export class SuspendHost extends Host {
   protected readonly placement: Placement<Task>
@@ -309,10 +307,11 @@ export class SuspendHost extends Host {
     this.counters.suspends++
     this.current = undefined
     const seen = this.kernel.parkedAt
-    const { image, yielding } = p
-    // While its child waits, the parent can go on. It needs an instance of its own for that.
+    const { image, yielding, needsRoom } = p
+    p.needsRoom = false
+    // While its child waits, the parent can go on. It needs an instance of its own for that, and must not end for want of room.
     const isFirstTurn = yielding && !this.computing.has(p) && this.mayBeThrough(p)
-    if (image && image.lenders.length > 0 && !isFirstTurn) {
+    if (image && image.lenders.length > 0 && !isFirstTurn && !needsRoom) {
       tryStack(FRAMES_AHEAD)
       this.split(image, yielding)
     }
@@ -531,6 +530,26 @@ export class SuspendHost extends Host {
     const image = this.startCompiled(p, program, result === BLOCK ? 0 : -result)
     if (image) this.enter(image)
     else this.suspended()
+  }
+  protected launchWithRoom(p: Task, program: Program): undefined {
+    this.resumed()
+    void this.startWithRoom(p, program)
+  }
+  private async startWithRoom(p: Task, program: Program): Promise<void> {
+    const result = await this.waitForRoom(p, program)
+    const image = this.startCompiled(p, program, result === BLOCK ? 0 : -result)
+    if (image) this.enter(image)
+    else this.suspended()
+  }
+  /** 0 once `p` has reserved an instance for `program`, or why there is none. `BLOCK` when somebody has ended `p` first. */
+  private async waitForRoom(p: Task, program: Program, pages?: number): Promise<number> {
+    const at: Waiting = { rounds: undefined }
+    while (!this.calls.gone(p)) {
+      const result = this.room.toGoOn(p, program, at, pages)
+      if (result !== BLOCK) return result
+      await this.pause(p)
+    }
+    return BLOCK
   }
   protected startCommand(p: Task, given: StartedAs): void {
     this.resumed()
@@ -856,36 +875,34 @@ export class SuspendHost extends Host {
       return
     queueMicrotask(() => this.moveIn(image.program, lenders.concat(lender)))
   }
-  /**
-   * The last of `lenders` that lives gets an instance, and the others wait behind it. `fork` has said already that all is
-   * well, so without room for it they wait. Only one that still gets none `until` then ends, because it may be what the
-   * others wait for that have the memory.
-   */
-  private moveIn(program: Program, lenders: Snapshot[], until?: number): void {
-    const lender = this.nextLender(lenders)
-    if (!lender) return
-    const mostTries = until === undefined ? undefined : 0
-    const home = this.second(program, lender.proc, lender.pages, mostTries)
-    if (home) return this.goHome(home, lenders, lender)
-    if (this.room.why === ENOMEM && performance.now() < (until ?? Infinity))
-      return this.waitForRoom(program, lenders.concat(lender), until)
-    lender.proc.over = signaled(Signal.KILL)
-    this.bury(lender, lenders)
-    this.moveIn(program, lenders)
+  /** The last of `lenders` that lives gets an instance, and the others wait behind it. One for which there is none ends. */
+  private moveIn(program: Program, lenders: Snapshot[]): void {
+    for (let lender = this.nextLender(lenders); lender; lender = this.nextLender(lenders)) {
+      const errno = this.room.reserve(lender.proc, program, lender.pages)
+      if (isShort(errno)) return void this.moveInWithRoom(program, lenders, lender)
+      if (errno === 0) {
+        this.resumed()
+        return this.goHome(program, lenders, lender)
+      }
+      this.bury(lender, lenders)
+    }
   }
-  private waitForRoom(
+  /** The same once there is room for `first`. */
+  private async moveInWithRoom(
     program: Program,
     lenders: Snapshot[],
-    until = performance.now() + ROOM_PATIENCE_MS,
-  ): void {
-    setTimeout(() => {
-      this.slots.makeRoom()
-      this.moveIn(program, lenders, until)
-    }, ROOM_RETRY_MS)
-  }
-  private goHome(home: Image, lenders: Snapshot[], first: Snapshot): void {
-    home.lenders = lenders
+    first: Snapshot,
+  ): Promise<void> {
     this.resumed()
+    if ((await this.waitForRoom(first.proc, program, first.pages)) === 0)
+      return this.goHome(program, lenders, first)
+    this.suspended()
+    this.bury(first, lenders)
+    this.moveIn(program, lenders)
+  }
+  private goHome(program: Program, lenders: Snapshot[], first: Snapshot): void {
+    const home = this.room.take(first.proc, program)!
+    home.lenders = lenders
     this.go(this.back(home, first))
   }
 }

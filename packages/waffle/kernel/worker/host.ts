@@ -82,7 +82,8 @@ import {
 import { pack, packState, unpack, unpackState } from "./hand-over.ts"
 import { keyOf, type Lent, ProgramFile } from "./program-file.ts"
 import { Starting } from "./starting.ts"
-import { MemoryBudget, Room } from "./memory-budget.ts"
+import { isShort, MemoryBudget } from "./memory-budget.ts"
+import { Room } from "./room.ts"
 import { type Copies, type Counters, type HostOptions, Spread } from "./options.ts"
 import { forkInside, OtherVersion } from "./packed.ts"
 import { Slots } from "./slots.ts"
@@ -152,22 +153,13 @@ export abstract class Host implements Lifecycle {
   ) {
     this.meteredCalls = options.meteredCalls ?? 256
     this.spread = options.spread ?? Spread.BUSY
-    this.budget = new MemoryBudget(
-      kernel,
-      () => this.room.makeRoom(),
-      options.memory,
-      options.checked,
-    )
+    this.budget = new MemoryBudget(kernel, () => this.giveUpKept(), options.memory, options.checked)
     const { core, coreOf = usualCore } = options
     this.core = core && coreOf(core, kernel)
     kernel.core = this.core
     this.room = new Room(kernel, this.budget, {
       make: (program, p, pages) => this.instance(program, p, pages),
       giveBack: (image) => this.putAway(image),
-      clear: () => {
-        this.counters.starved++
-        this.slots.makeRoom()
-      },
       diagnostic: options.diagnostic,
     })
     this.slots = new Slots(
@@ -474,27 +466,44 @@ export abstract class Host implements Lifecycle {
   private made(program: Program): Image {
     const { first } = program
     const memory = this.slots.takeMemory(program)
-    const make = (): Image => this.make(program, memory)
+    const make = (): Image => {
+      const image = this.make(program, memory)
+      if (first.bytes.length < first.length)
+        program.first = { ...first, bytes: this.firstBytes(image) }
+      return image
+    }
     const image = memory
       ? this.budget.madeIn(memory, first.pages, make)
       : this.budget.made(first.pages, make)
     this.slots.counts.made++
     if (memory) this.slots.begun(image)
-    // It has not run yet, so its memory is what every later run must find.
-    if (first.bytes.length < first.length)
-      program.first = {
-        ...first,
-        bytes: image.place.guest.bytes.slice(first.from, first.from + first.length),
-      }
     return image
   }
-  /** An instance for `program` in process `p` with room for `pages`. Throws when the engine has none. */
+  /** Give up what nobody uses here. */
+  private giveUpKept(): void {
+    this.counters.starved++
+    this.slots.makeRoom()
+  }
+  /**
+   * An instance for `program` in process `p`. With `pages` it is for a saved program, which needs that much room and its
+   * copies. Throws when there is none.
+   */
   private instance(program: Program, p: Task, pages: number): Image {
-    if (program.shared) return this.sharedInstance(program, p, pages)
-    const image = this.slots.take(program) ?? this.made(program)
-    if (this.budget.fit(image, pages)) return image
-    this.slots.give(image)
-    throw new RangeError("no memory left")
+    if (program.shared) return this.madeReady(this.sharedInstance(program, p, pages), pages)
+    return this.madeReady(this.slots.take(program) ?? this.made(program), pages)
+  }
+  private madeReady(image: Image, pages: number): Image {
+    if (pages === 0) return image
+    try {
+      this.budget.fit(image, pages)
+      makeForkable(image)
+      return image
+    } catch (error) {
+      // Kept, it would count, and be given up in each round as if that had helped.
+      image.spoiled = true
+      this.putAway(image)
+      throw error
+    }
   }
   /** The first instance of a process on a shared memory. With `pages` the caller puts a program into it. */
   private sharedInstance(program: Program, p: Task, pages: number): Image {
@@ -524,17 +533,22 @@ export abstract class Host implements Lifecycle {
       ),
     )
   }
+  /** An instance for the program that `p` has become. Undefined when there is none, or not yet. */
   protected launch(p: Task): Image | undefined {
     const program = p.next!
+    const errno = this.room.reserve(p, program)
+    if (isShort(errno)) return this.launchWithRoom(p, program)
     p.next = undefined
-    const image = this.room.instance(program, p)
-    if (!image) return this.notLaunched(p, this.room.why)
+    if (errno !== 0) return this.notLaunched(p, -errno)
+    const image = this.room.take(p, program)!
     image.start = image.main
     this.occupy(image, p)
     hasBegun(this.kernel, p.slot)
     if (program.asksInherited) p.inherited = this.openIn(p.home)
     return image
   }
+  /** Starts `p` once there is room for its program, or ends it when there will be none. */
+  protected abstract launchWithRoom(p: Task, program: Program): undefined
   /** The program before it is gone, so only a command of the page can still say why. */
   private notLaunched(p: Task, errno: number): undefined {
     p.over = isBeginning(this.kernel, p.slot) ? notStarted(errno) : signaled(Signal.KILL)
@@ -757,6 +771,11 @@ export abstract class Host implements Lifecycle {
   // Fork
 
   forkReserve(p: Task): number {
+    const result = this.mayFork(p)
+    if (result !== BLOCK) p.callers = undefined
+    return result
+  }
+  private mayFork(p: Task): number {
     if (this.kernel.isFull) return -EAGAIN
     const image = p.image!
     const { program } = image
@@ -764,13 +783,16 @@ export abstract class Host implements Lifecycle {
     if (!program.isWhole) p.callers ??= this.lookAtStack(image)
     const failure = this.takeForkFailure(program, p)
     const isCovered = this.coversCallers(program, p)
-    if (!isCovered && failure === 0) return this.awaitCompanion(p, program)
-    p.callers = undefined
-    if (!isCovered) return -failure
-    if (!p.borrowed && !this.room.toFork(p, image)) return -ENOMEM
+    if (!isCovered) return failure === 0 ? this.awaitCompanion(p, program) : -failure
+    const errno = this.lendsMemory(p) ? 0 : this.room.toFork(p, image)
+    if (errno !== 0) return errno
     if (this.getsCopies(image)) return 0
     this.room.drop(p)
     return -ENOMEM
+  }
+  /** Its next child borrows its memory. One of a signal handler, or beside other threads, always gets its own, see `copyApart`. */
+  private lendsMemory({ borrowed, handlers, slot }: Task): boolean {
+    return borrowed && handlers === 0 && !this.kernel.hasThreads(slot)
   }
   /** That takes about as long as a fork itself. So a program that forks often gets all copies, and nobody waits for them. */
   private lookAtStack(image: Image): { readonly functions: Callers } {
@@ -926,7 +948,8 @@ export abstract class Host implements Lifecycle {
   }
   /**
    * The same for a program whose other threads go on, and are held until this is done. The child gets a memory of its
-   * own at once, and `goOn` lets it go on there. Answers its instance, or undefined when there is no room.
+   * own at once, and `goOn` lets it go on there. Answers its instance, or undefined when there is no room. The program has
+   * waited for that before, see `mayFork`.
    */
   protected copyApart(
     image: Image,
@@ -939,7 +962,9 @@ export abstract class Host implements Lifecycle {
     if (slot < 0) return undefined
     const child = this.child(parent, slot)
     const pages = pagesOf(image)
-    const copy = this.second(image.program, child, pages)
+    // When memory is scarce, its parent has reserved one.
+    const { program } = image
+    const copy = this.room.take(parent, program) ?? this.second(program, child, pages)
     if (!copy) {
       child.over = signaled(Signal.KILL)
       this.kernel.forgetChild(slot)
@@ -972,27 +997,15 @@ export abstract class Host implements Lifecycle {
     this.kernel.setLoad(this.tasks.size)
     return task
   }
-  /** An instance for a program that forked, which had `pages`. Undefined when the engine has no room for all of it. */
-  protected second(
-    program: Program,
-    p: Task,
-    pages: number,
-    mostTries?: number,
-  ): Image | undefined {
-    const image = this.room.instance(program, p, pages, mostTries)
-    return image && this.withCopies(image)
-  }
-  private withCopies(image: Image): Image | undefined {
-    if (this.getsCopies(image)) return image
-    image.spoiled = true
-    this.putAway(image)
-    this.room.why = ENOMEM
-    return undefined
+  /** An instance for a saved program, which had `pages`. Undefined when there is no room for all of it. */
+  protected second(program: Program, p: Task, pages: number): Image | undefined {
+    return this.room.toGoOnNow(p, program, pages) === 0 ? this.room.take(p, program) : undefined
   }
   /** An instance on a memory that already has what the process needs. */
   private onMemory(program: Program, memory: number): Image | undefined {
     try {
-      return this.withCopies(this.threadImage(program, this.shared.get(memory)))
+      const image = this.threadImage(program, this.shared.get(memory))
+      return this.madeReady(image, pagesOf(image))
     } catch (error) {
       this.options.diagnostic?.(`no instance of ${program.name}: ${String(error)}\n`)
       return undefined
@@ -1079,17 +1092,12 @@ export abstract class Host implements Lifecycle {
     const next = start.program!
     if (!next.module) return -this.failureOf(next)
     if (this.startsApart(p, next)) return this.startApart(p, start, next)
-    return this.makeRoom(p, next) || this.become(p, start, next)
+    return this.makeRoom(p, start, next) || this.become(p, start, next)
   }
-  /** 0 when there is room for `program`, here or where it starts. Whoever asks for it can still hear that there is none. */
-  private makeRoom(p: Task, program: Program): number {
-    const leaves = this.isTaken(p, program) && this.fitsElsewhere(p, program)
-    return leaves ? 0 : this.room.reserve(p, program)
-  }
-  /** All Workers have one amount of memory together. Shared memories and those in lanes don't count. */
-  private fitsElsewhere(p: Task, program: Program): boolean {
-    if (program.shared || this.hasLane(program)) return true
-    return this.budget.hasRoom(program.first.pages, this.room.leavingWith(p))
+  /** 0 when there is room for `program`, here or where it starts, or `BLOCK`. Whoever asks can still hear that there is none. */
+  private makeRoom(p: Task, start: Starting, program: Program): number {
+    const leaves = this.isTaken(p, program) && this.room.fitsElsewhere(p, program)
+    return leaves ? 0 : this.room.toBecome(p, program, this.calls.caller ?? p, start)
   }
   /** Whether another Worker takes `p` to start `program` there. */
   private isTaken(p: Task, program: Program): boolean {
@@ -1110,7 +1118,7 @@ export abstract class Host implements Lifecycle {
   }
   /** `BLOCK` while `program` is read and compiled, or why it can't be read. */
   protected compileFile(p: Task, program: Program, file: ProgramFile): number {
-    const bytes = file.readAll(p.slot)
+    const bytes = file.readAll(p)
     if (typeof bytes === "number") return bytes
     this.loadFile(program, file.lend())
     return this.waitFor(p, program)
@@ -1136,13 +1144,13 @@ export abstract class Host implements Lifecycle {
   /** Find out what is in the file that is open. A script names another one, which is next. */
   private examine(p: Task, start: Starting, file: ProgramFile): number {
     if (file.isPending) return this.arrived(p, start, file)
-    const { slot } = this.calls.caller ?? p
-    const head = file.read(HEAD_BYTES, slot)
+    const asker = this.calls.caller ?? p
+    const head = file.read(HEAD_BYTES, asker)
     if (typeof head === "number") return head
     if (!isWasm(head)) return start.interpret(head)
     const settled = this.settled(file.key)
     if (settled) return start.finds(settled)
-    const bytes = file.readAll(slot)
+    const bytes = file.readAll(asker)
     if (typeof bytes === "number") return bytes
     return start.finds(this.known(this.programIn(file.key), bytes))
   }
@@ -1178,10 +1186,9 @@ export abstract class Host implements Lifecycle {
     p.threaded = false
     // Another thread may have left it the alarm since it last looked, and with one thread nobody looks again.
     p.alarm = alarmOf(this.kernel, p.slot)
-    const next = this.room.reservedBy(p)
     // With a shared memory for its next program it has returned the one before already.
-    if (p.image && (next?.number ?? NONE) === NONE) this.returnMemory(p.image, p)
-    const isTaken = !next && this.isTaken(p, program)
+    if (p.image && !this.room.hasShared(p)) this.returnMemory(p.image, p)
+    const isTaken = !this.room.has(p) && this.isTaken(p, program)
     if (isTaken) this.room.makeWay(p, program)
     if (!isTaken || !this.send(p, program)) p.next = program
     return GONE
@@ -1225,10 +1232,15 @@ export abstract class Host implements Lifecycle {
     return this.hasLane(program) || !program.module
   }
   /** Let another Worker start `program`, because this one can't, or because the other threads of `p` have to leave theirs first. */
-  private startApart(p: Task, { request, name, file }: Starting, program: Program): number {
+  private startApart(p: Task, start: Starting, program: Program): number {
     const { calls, kernel } = this
+    const { request, name, file } = start
     const { executable, argv, environ } = request
-    if (!this.room.finds(() => this.fitsElsewhere(p, program))) return -ENOMEM
+    // What a program in a lane has doesn't count.
+    const waits = this.hasLane(program)
+      ? 0
+      : this.room.toBecomeElsewhere(p, program, calls.caller ?? p, start)
+    if (waits !== 0) return waits
     // Whatever can fail comes before the old program is gone. Another Worker reads a program from the file that this one has open.
     const errno = program.id === NONE ? calls.keepProgram(p.slot, file!.handle) : 0
     if (errno < 0) return errno
@@ -1552,10 +1564,10 @@ export abstract class Host implements Lifecycle {
   }
   /** Start `p` when its program is there and compiled. Answers its instance if that is at once. */
   protected abstract compileFor(p: Task, program: Program, file: ProgramFile): Image | undefined
-  /** Its program is compiled, or could not be, or somebody has ended `p` meanwhile. `errno` says why its file could not be read. */
+  /** `p` need not wait any more, or somebody has ended it. `errno` says why its file could not be read, or that there is no room. */
   protected startCompiled(p: Task, program: Program, errno: number): Image | undefined {
     const next = program.toRun
-    const why = next.module ? 0 : errno || this.failureOf(program)
+    const why = errno || (next.module ? 0 : this.failureOf(program))
     p.next = undefined
     if (!this.calls.gone(p)) {
       if (why !== 0) return this.notLaunched(p, why)
@@ -1568,7 +1580,8 @@ export abstract class Host implements Lifecycle {
   }
   /** Whether another Worker has taken `p`. While its program was compiled, others may have begun to compute here. */
   private leaves(p: Task, program: Program): boolean {
-    if (!program.module || program.id === NONE || !this.goesAway(p)) return false
+    if (!program.module || program.id === NONE || this.room.has(p) || !this.goesAway(p))
+      return false
     if (!this.send(p, program)) return false
     this.forgetTask(p)
     return true

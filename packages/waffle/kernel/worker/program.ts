@@ -396,7 +396,7 @@ function largeRoom(length: number): Uint8Array {
   return newRoom(length)
 }
 /** The engine has no room for a copy of a program. */
-class NoRoom extends RangeError {}
+class NoCopy extends RangeError {}
 function room(length: number): Uint8Array {
   if (length > MOST_SPARE) return largeRoom(length)
   const spare = spareBytes.pop()
@@ -406,7 +406,7 @@ function newRoom(length: number): Uint8Array {
   try {
     return new Uint8Array(Math.ceil(length / PAGE) * PAGE + PAGE)
   } catch (error) {
-    throw new NoRoom("no room for a copy of a program", { cause: error })
+    throw new NoCopy("no room for a copy of a program", { cause: error })
   }
 }
 export function forget({ bytes }: Snapshot): void {
@@ -465,7 +465,7 @@ export function save(image: Image, proc: Task, stackOnly: boolean): Snapshot | u
   try {
     return direct(() => copyOut(image, proc, stackOnly && proc.entry === undefined))
   } catch (error) {
-    if (error instanceof NoRoom) return undefined
+    if (error instanceof NoCopy) return undefined
     throw error
   }
 }

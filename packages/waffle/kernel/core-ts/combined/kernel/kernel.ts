@@ -61,7 +61,6 @@ import {
   MemoryState,
   NO_BIRTH,
   NONE,
-  OWNER_WORDS,
   P,
   PIPE_BASE,
   PIPE_BUF,
@@ -259,8 +258,10 @@ export class Kernel {
   giveTerminal: ((slot: number, terminal: number) => number) | undefined
   /** Test hook, called after each noted store and at the lock's edges. */
   chaos: (() => void) | undefined
-  /** Runs before a sleep while another Worker cannot get a Wasm memory. */
+  /** Runs when another Worker has no memory for a program. */
   onStarving: (() => void) | undefined
+  /** What `G.Starving` was when this Worker last gave up its own. */
+  private helped = 0
   protected breath: ArrayBuffer | undefined
   /** Blocks a new pipe gets, a power of two. */
   readonly mutex: SharedLock
@@ -550,14 +551,14 @@ export class Kernel {
     return false
   }
 
-  /** Asks all Workers that sleep to give up dead memories, and waits a moment for them. */
-  starve(ms: number): void {
-    const { words, worker } = this
-    const at = G.Starving + (worker >>> 5)
-    Atomics.or(words, at, bitOf(worker))
+  /** Asks all other Workers to give up dead memories. This one has done so. */
+  starve(): void {
+    this.helped = (Atomics.add(this.words, G.Starving, 1) + 1) | 0
     this.wakeEveryone()
+  }
+  /** Stops this Worker for a moment. */
+  nap(ms: number): void {
     sleep(this.never, 0, 0, ms)
-    Atomics.and(words, at, ~bitOf(worker))
   }
 
   // Death of a Worker
@@ -586,8 +587,6 @@ export class Kernel {
     this.endWorkerProcesses(worker, 0)
     this.releaseRows(worker)
     this.retag(QUARANTINE_TAG + worker, 0)
-    // It may have ended while it waited for a memory.
-    Atomics.and(words, G.Starving + (worker >>> 5), ~bitOf(worker))
     this.forgetMemories(worker)
     this.set(row + W.Memories, 0)
     this.set(row + W.Load, 0)
@@ -2361,9 +2360,12 @@ export class Kernel {
     return WORKER_BASE + this.worker * W.WORDS + W.Wake
   }
 
-  /** Gives up dead memories when another Worker cannot get one. */
+  /** Gives up dead memories, once each time that another Worker could not get one. */
   helpStarving(): void {
-    for (let part = 0; part < OWNER_WORDS; part++) if (Atomics.load(this.words, G.Starving + part) !== 0) return this.onStarving?.()
+    const asked = Atomics.load(this.words, G.Starving)
+    if (asked === this.helped) return
+    this.helped = asked
+    this.onStarving?.()
   }
   /** Stops this Worker while its wake word is `seen`. It can end early, so look again. */
   sleep(seen: number, limitMs = Infinity): void {

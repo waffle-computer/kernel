@@ -2,6 +2,7 @@
 import type { ExecRequest } from "../abi/calls.ts"
 import { interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
 import { EACCES, ELOOP, ENOENT, ENOEXEC, ENOTDIR } from "../abi/wire.ts"
+import type { Rounds } from "../core.ts"
 import type { Program } from "./program.ts"
 import type { ProgramFile } from "./program-file.ts"
 
@@ -13,6 +14,8 @@ export class Starting {
   request: ExecRequest
   /** Not for a program that is known without a look into its file. */
   file: ProgramFile | undefined
+  /** While it waits for room for the program's memory. */
+  rounds: Rounds | undefined
   private found: Program | undefined
   /** Which of the names it is at. */
   private at = 0

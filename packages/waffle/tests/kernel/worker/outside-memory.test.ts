@@ -2,14 +2,15 @@
 import { expect, test } from "bun:test"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { admitted } from "../../../kernel/worker/admission/admitted.ts"
+import { ENOMEM } from "../../../kernel/abi/wire.ts"
 import type { Admission } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
-import { MemoryBudget, type MemoryLimits } from "../../../kernel/worker/memory-budget.ts"
+import { type Held, MemoryBudget, type MemoryLimits } from "../../../kernel/worker/memory-budget.ts"
 import { type Image, PAGE } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { HEADER_BYTES, I32, Kind, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
-import { Kernel, kernelLayout, newMemory, OpenFlag, ROOT_INO } from "../core.ts"
+import { Kernel, kernelLayout, newMemory, OpenFlag, ROOT_INO, Task } from "../core.ts"
 import { testReleased } from "../program-tests.ts"
 import { build, call, constant, DROP, global, memoryAt, padded, type Shape } from "./module.ts"
 
@@ -114,9 +115,10 @@ test("the checked build notices when a Worker gives back more than it had", () =
 })
 test("what is held for a file counts until it is given back once", () => {
   const { kernel, budget: counted } = budget(true)
-  const held = counted.hold(1000 * PAGE + 1)!
+  const hold = (bytes: number) => counted.hold(new Task(0, 1), { rounds: undefined }, bytes)
+  const held = hold(1000 * PAGE + 1) as Held
   expect(kernel.memoryHeld()).toBe(1000)
-  expect(counted.hold(LIMITS.pages * PAGE)).toBeUndefined()
+  expect(hold(LIMITS.pages * PAGE)).toBe(-ENOMEM)
   held.back()
   held.back()
   expect(kernel.memoryHeld()).toBe(0)

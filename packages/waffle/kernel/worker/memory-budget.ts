@@ -3,12 +3,10 @@
  * it. Each Worker counts its own in the tables, so the count is right when a Worker lives longer than its programs, and
  * also when it is ended. A dropped instance counts no more, though the browser frees its memory only when it collects.
  */
-import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
+import { BLOCK } from "../abi/calls.ts"
 import { ENOMEM } from "../abi/wire.ts"
-import { type Kernel, NONE, type Task } from "../core.ts"
-import { startErrno } from "./fork-errno.ts"
-import { dropLarge, type Image, PAGE, pagesOf, type Program, sizeOf } from "./program.ts"
-import { grow } from "./shared-images.ts"
+import type { Kernel, Rounds, Task } from "../core.ts"
+import { dropLarge, type Image, PAGE, sizeOf } from "./program.ts"
 
 /** In pages of 64 KiB. */
 export interface MemoryLimits {
@@ -21,8 +19,11 @@ export interface MemoryLimits {
 /** 8 GiB, and 256 MiB of it for programs of up to 16 MiB. */
 export const MEMORY: MemoryLimits = { pages: 1 << 17, spare: 1 << 12, small: 1 << 8 }
 
-/** How often somebody asks again for memory after everybody has made room. */
+/** How often somebody who needs memory asks all Workers to make room, and how long each time takes. */
 export const ROOM_TRIES = 8
+export const ROOM_WAIT_MS = 25
+/** The same for a process that ends without it: nobody can tell it any more that there is none. That is three seconds. */
+const LAST_TRIES = 120
 
 /** Memory that counts although no program has it. */
 export interface Held {
@@ -30,22 +31,46 @@ export interface Held {
   back(): void
 }
 
+/** Where a call that waits for room keeps what it remembers. */
+export interface Waiting {
+  rounds: Rounds | undefined
+}
+
+/** All programs together have as much as they may. An engine that has no memory left throws a `RangeError` of its own. */
+export class NoRoom extends RangeError {
+  constructor() {
+    super("the programs of this page have no memory left")
+  }
+}
+
+/**
+ * What an attempt to get memory answers when there is none now, and there may be some later: `BLOCK` when all programs
+ * together have as much as they may, and `-ENOMEM` when the engine has none left.
+ */
+export const isShort = (errno: number): boolean => errno === BLOCK || errno === -ENOMEM
+
+/** What somebody wants, and how it is told. */
+interface Wish {
+  readonly pages: number
+  /** So many may all programs have together, with these. */
+  readonly most: number
+  /** Takes it. 0, or why not. When that `isShort`, it is asked again. */
+  readonly attempt: () => number
+  readonly tries: number
+}
+
 export class MemoryBudget {
-  /**
-   * `makeRoom` gives up what this Worker and the others only keep. With `checked` it throws when a Worker has given back more
-   * than it had.
-   */
+  /** `giveUp` drops what this Worker only keeps. With `checked` it throws when a Worker has given back more than it had. */
   constructor(
     private readonly kernel: Kernel,
-    private readonly makeRoom: () => void,
+    private readonly giveUp: () => void,
     private readonly limits: MemoryLimits = MEMORY,
     private readonly checked = false,
   ) {}
 
-  /** `make` an instance that begins with `pages`. Throws a `RangeError` when there are none left, like an engine. */
+  /** `make` an instance that begins with `pages`. */
   made(pages: number, make: () => Image): Image {
-    if (!this.reserve(pages, this.mostFor(pages)))
-      throw new RangeError("the programs of this page have no memory left")
+    if (!this.reserve(pages, this.mostFor(pages))) throw new NoRoom()
     return this.counted(pages, make)
   }
   /** The same in a `memory` that another program has left. It is counted already. */
@@ -54,7 +79,7 @@ export class MemoryBudget {
     const missing = Math.max(0, pages - has)
     const isRoom = this.reserve(missing, this.mostFor(pages))
     return this.counted(isRoom ? has + missing : has, () => {
-      if (!isRoom) throw new RangeError("the programs of this page have no memory left")
+      if (!isRoom) throw new NoRoom()
       memory.grow(missing)
       return make()
     })
@@ -72,11 +97,14 @@ export class MemoryBudget {
       throw error
     }
   }
-  /** Count `bytes` that are needed before a program runs. Undefined when there is no room. */
-  hold(bytes: number): Held | undefined {
+  /** Count `bytes` that are needed before a program runs, for a call of `p`. A number when there is no room, see `room`. */
+  hold(p: Task, at: Waiting, bytes: number): Held | number {
     // What is smaller than a page doesn't count, so that a script can start when others have taken everything.
     let pages = Math.floor(bytes / PAGE)
-    if (pages > 0 && !this.reserveOrMakeRoom(pages)) return undefined
+    const most = this.mostFor(pages)
+    const attempt = (): number => (this.reserve(pages, most) ? 0 : BLOCK)
+    const errno = pages === 0 ? 0 : this.room(p, at, { pages, most, attempt, tries: ROOM_TRIES })
+    if (errno !== 0) return errno
     return {
       back: () => {
         this.count(-pages)
@@ -99,17 +127,24 @@ export class MemoryBudget {
     return this.add(image, missing + ahead) || this.add(image, missing)
   }
   /** Make it `pages` large, for a saved program that comes in. That was let in before, so it may have everything. */
-  fit(image: Image, pages: number): boolean {
+  fit(image: Image, pages: number): void {
     const missing = pages - sizeOf(image)
-    return missing <= 0 || this.add(image, missing, this.limits.pages)
+    if (missing <= 0) return
+    if (!this.reserve(missing, this.limits.pages)) throw new NoRoom()
+    try {
+      image.memory.grow(missing)
+    } catch (error) {
+      this.count(-missing)
+      throw error
+    }
   }
   /** What all programs may have together when one of them gets this large. */
   private mostFor(pages: number): number {
     const { pages: all, spare, small } = this.limits
     return pages > small ? all - spare : all
   }
-  private add(image: Image, pages: number, most = this.mostFor(sizeOf(image) + pages)): boolean {
-    if (!this.reserve(pages, most)) return false
+  private add(image: Image, pages: number): boolean {
+    if (!this.reserve(pages, this.mostFor(sizeOf(image) + pages))) return false
     try {
       image.memory.grow(pages)
       return true
@@ -123,15 +158,55 @@ export class MemoryBudget {
     const has = (): boolean => this.kernel.memoryHeld() - leaving + pages <= this.mostFor(pages)
     return has() || (dropLarge() && has())
   }
-  /** Like the start of an instance, which gets a `RangeError` and does the same. */
-  private reserveOrMakeRoom(pages: number): boolean {
-    const most = this.mostFor(pages)
-    if (pages > most) return false
-    for (let tries = 0; !this.reserve(pages, most); tries++) {
-      if (tries === ROOM_TRIES) return false
-      this.makeRoom()
+  /**
+   * 0 once `attempt` has got `pages`, for a call of `p` that can still say that there is no room. `BLOCK` while the other Workers
+   * give up what they only keep, and `-ENOMEM` as soon as that doesn't help.
+   */
+  roomFor(p: Task, at: Waiting, pages: number, attempt: () => number): number {
+    return this.room(p, at, { pages, most: this.mostFor(pages), attempt, tries: ROOM_TRIES })
+  }
+  /** The same for a process that was let in before, or whose program is gone. It would end, so it also waits for others to end. */
+  roomToGoOn(p: Task, at: Waiting, pages: number, attempt: () => number): number {
+    return this.room(p, at, { pages, most: this.limits.pages, attempt, tries: LAST_TRIES })
+  }
+  /** The same for one that can't wait here. This Worker stops until it is certain. */
+  roomNow(p: Task, pages: number, attempt: () => number): number {
+    const at: Waiting = { rounds: undefined }
+    const { pages: most } = this.limits
+    let errno = BLOCK
+    while (errno === BLOCK) {
+      errno = this.room(p, at, { pages, most, attempt, tries: ROOM_TRIES })
+      if (errno === BLOCK) this.kernel.nap(ROOM_WAIT_MS)
     }
-    return true
+    p.needsRoom = false
+    p.deadline = Infinity
+    return errno
+  }
+  /** Whoever has to wait makes the call again, until the others have nothing left to give. */
+  private room(p: Task, at: Waiting, { pages, most, attempt, tries }: Wish): number {
+    const { kernel } = this
+    const { rounds } = at
+    at.rounds = undefined
+    if (pages > most) return -ENOMEM
+    const before = attempt()
+    if (!isShort(before)) return before
+    if (rounds && performance.now() < rounds.until) return this.waitFor(p, at, rounds)
+    if (rounds && (rounds.left === 0 || kernel.memoryHeld() >= rounds.held)) return -ENOMEM
+    this.giveUp()
+    const errno = attempt()
+    if (!isShort(errno)) return errno
+    kernel.starve()
+    const left = (rounds?.left ?? tries) - 1
+    const until = performance.now() + ROOM_WAIT_MS
+    // The engine may have collected something that didn't count any more, and whoever would end waits in any case.
+    const isCounted = errno === BLOCK && tries === ROOM_TRIES
+    return this.waitFor(p, at, { held: isCounted ? kernel.memoryHeld() : Infinity, until, left })
+  }
+  private waitFor(p: Task, at: Waiting, rounds: Rounds): number {
+    at.rounds = rounds
+    p.needsRoom = true
+    p.deadline = rounds.until
+    return this.kernel.blockUntil(p.slot)
   }
   /** What this Worker only keeps for its next fork goes first. */
   private reserve(pages: number, most: number): boolean {
@@ -139,175 +214,5 @@ export class MemoryBudget {
       this.kernel.reserveMemory(pages, most) ||
       (dropLarge() && this.kernel.reserveMemory(pages, most))
     )
-  }
-}
-
-/** How long to wait for other Workers to give up memories when there is no room. */
-const WAIT_MS = 25
-/** For so long after somebody got no memory, a fork first takes what its parent may need, and nothing goes to another Worker. */
-const SCARCE_MS = 10_000
-
-/** What `Room` needs of its Worker. */
-export interface Supply {
-  /** An instance for `program` in process `p` with room for `pages`. Throws when the engine has none. */
-  readonly make: (program: Program, p: Task, pages: number) => Image
-  /** Nobody runs in it. */
-  readonly giveBack: (image: Image) => void
-  /** Gives up what this Worker only keeps for later. */
-  readonly clear: () => void
-  readonly diagnostic: ((text: string) => void) | undefined
-}
-/** What somebody wants of a new instance. */
-interface Wants {
-  /** For so many it must have room. */
-  readonly pages: number
-  readonly mostTries?: number
-  /** So many go before it is needed. When it fits only then, nobody waits for more room. */
-  readonly leaving?: number
-}
-/**
- * Finds instances, and reserves them for processes that still have another one. So a call that starts a program or forks
- * can say that there is no memory while whoever has made it is there to hear it.
- */
-export class Room {
-  /** Why the last program got no instance, as an errno. */
-  why = ENOMEM
-  private scarceUntil = 0
-  private readonly reserved = new Map<Task, Image>()
-  constructor(
-    private readonly kernel: Kernel,
-    private readonly budget: MemoryBudget,
-    private readonly supply: Supply,
-  ) {}
-
-  /** Whether a Worker of this page got no memory just now. */
-  get isScarce(): boolean {
-    return performance.now() < this.scarceUntil
-  }
-  set isScarce(is: boolean) {
-    this.scarceUntil = is ? performance.now() + SCARCE_MS : 0
-  }
-  /** The one that `p` has reserved, or another. Undefined when there is none. */
-  instance(program: Program, p: Task, pages = 0, mostTries = ROOM_TRIES): Image | undefined {
-    const image = this.reserved.get(p)
-    if (image?.program !== program || !this.budget.fit(image, pages))
-      return this.newInstance(program, p, { pages, mostTries })
-    this.reserved.delete(p)
-    return image
-  }
-  private newInstance(program: Program, p: Task, wants: Wants): Image | undefined {
-    const { pages, mostTries = ROOM_TRIES, leaving = 0 } = wants
-    program.runs++
-    for (let tries = 0; ; tries++) {
-      try {
-        return this.supply.make(program, p, pages)
-      } catch (error) {
-        if (this.fitsOnlyAfter(program, leaving)) {
-          // That run is still to come.
-          program.runs--
-          return undefined
-        }
-        if (isFailedAllocation(error) && tries < mostTries) {
-          this.makeRoom()
-          continue
-        }
-        if (mostTries > 0) this.supply.diagnostic?.(`no instance of ${program.name}: ${error}\n`)
-        this.why = startErrno(error)
-        if (this.why === ENOMEM) this.isScarce = true
-        return undefined
-      }
-    }
-  }
-  /** Whether all programs together have too much for `program` now, but not once `leaving` pages have gone. */
-  private fitsOnlyAfter({ first: { pages } }: Program, leaving: number): boolean {
-    const { budget } = this
-    return leaving > 0 && !budget.hasRoom(pages) && budget.hasRoom(pages, leaving)
-  }
-  /** What goes when `p` becomes another program, in pages. Shared memories don't count, and a borrowed one stays. */
-  leavingWith({ image }: Task): number {
-    const isItsOwn = image !== undefined && image.number === NONE && image.lenders.length === 0
-    return isItsOwn ? sizeOf(image) : 0
-  }
-  /**
-   * `p` becomes `program` in another Worker. When that fits only once the memory of `p` has gone, this Worker doesn't keep
-   * it for later: the other one would have to ask for it, and this one may be busy then.
-   */
-  makeWay(p: Task, program: Program): void {
-    if (this.fitsOnlyAfter(program, this.leavingWith(p))) p.image!.spoiled = true
-  }
-  /** Gives up what nobody uses, and waits a moment for the other Workers to do the same. */
-  makeRoom(): void {
-    this.supply.clear()
-    this.kernel.starve(WAIT_MS)
-  }
-  /** Whether it `fits`, if need be once all Workers have given up what they can. */
-  finds(fits: () => boolean): boolean {
-    for (let tries = 0; tries < ROOM_TRIES; tries++) {
-      if (fits()) return true
-      this.makeRoom()
-    }
-    return fits()
-  }
-
-  /**
-   * Reserves an instance for the next `program` of `p`. 0, or why there is none. When only one of the two fits into what all
-   * programs may have, nothing is reserved: the next one begins once `p` has given its memory back.
-   */
-  reserve(p: Task, program: Program): number {
-    this.drop(p)
-    const { image } = p
-    const hasShared = program.shared && image !== undefined && image.number !== NONE
-    if (!hasShared) return this.reserveBeside(p, program)
-    const lender = image.lenders.at(-1)
-    // It keeps its memory, which only has to be large enough.
-    if (!lender) return this.fits(image, program) ? 0 : -ENOMEM
-    // A process has only one shared memory. The one that it has borrowed goes back first.
-    const { kernel } = this
-    kernel.passMemory(p.home, lender.proc.home)
-    if (this.reserveNew(p, program, { pages: 0 })) return 0
-    kernel.releaseMemory(p.slot)
-    kernel.passMemory(lender.proc.home, p.home)
-    return -this.why
-  }
-  /**
-   * Whether the memory of `p` can be saved while its child has `image`. When memory is scarce, `p` also gets an instance to
-   * go on in. One with a shared memory can't have that before it has lent the first.
-   */
-  toFork(p: Task, image: Image): boolean {
-    const pages = pagesOf(image)
-    if (!this.budget.hasRoom(pages)) return false
-    if (!this.isScarce || image.number !== NONE || this.reserved.has(p)) return true
-    if (!this.reserveNew(p, image.program, { pages })) return false
-    if (this.budget.hasRoom(pages)) return true
-    this.drop(p)
-    return false
-  }
-  private reserveBeside(p: Task, program: Program): number {
-    const leaving = this.leavingWith(p)
-    if (this.reserveNew(p, program, { pages: 0, leaving })) return 0
-    return this.fitsOnlyAfter(program, leaving) ? 0 : -this.why
-  }
-  private reserveNew(p: Task, program: Program, wants: Wants): boolean {
-    const image = this.newInstance(program, p, wants)
-    if (image) this.reserved.set(p, image)
-    return image !== undefined
-  }
-  private fits({ memory }: Image, { first }: Program): boolean {
-    try {
-      grow(memory, first.pages)
-      return true
-    } catch {
-      return false
-    }
-  }
-  reservedBy(p: Task): Image | undefined {
-    return this.reserved.get(p)
-  }
-  /** `p` needs it no more. */
-  drop(p: Task): void {
-    const image = this.reserved.get(p)
-    if (!image) return
-    this.reserved.delete(p)
-    this.supply.giveBack(image)
   }
 }
