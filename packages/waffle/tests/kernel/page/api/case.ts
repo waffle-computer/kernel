@@ -55,6 +55,10 @@ export class Place {
   describe(): readonly string[] {
     return this.machine?.kernel.describe() ?? ["it has not started"]
   }
+  /** Whether the core in Rust answers its programs, once the runtime has started. */
+  get isInRust(): boolean {
+    return this.machine!.core !== undefined
+  }
   /** Without the page's own calls, once the runtime has started. */
   get files(): Machine["files"] {
     return this.machine!.files

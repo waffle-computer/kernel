@@ -108,12 +108,13 @@ The suites in `packages/waffle/tests/sim/lock/` have the kernel's lock:
   middle of a change, and the page undoes what they leave half done. For others only the call breaks down, as
   with a full stack, or a change of the page throws halfway. Then the lock has to be free again at once, with
   nothing changed.
-  A Worker that was told to stop may go on until it is ended. In half of the runs it asks first whether it
-  was told so, as the kernel's host does after a broken call, and then leaves everything to the page, also the
-  lock. In the others it tidies up without asking, as the kernel does when a change breaks down in what
-  follows it. It may also want to free files that nothing names any more. It must not change the tables beside
-  somebody else then. In some runs even its end is an error that its code can catch. WebKit was not seen to do
-  that, but the lock has to hold all the same.
+  A Worker that was told to stop may go on until it is ended. In half of the runs it asks whether it was told so
+  before it tidies up, as the kernel's host does after a broken call. If it was, it leaves everything to the
+  page, also the lock, and the rules notice when it still changes the tables or tidies up all the same. In the
+  other runs it tidies up without asking, as the kernel does when a change breaks down in what follows it. It
+  may also want to free files that nothing names any more. It must not change the tables beside somebody else
+  then. In some runs even its end is an error that its code can catch. WebKit was not seen to do that, but the
+  lock has to hold all the same.
 
 Neither suite checks when a call of the page gives up that has a time limit.
 

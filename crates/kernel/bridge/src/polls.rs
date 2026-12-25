@@ -9,7 +9,7 @@ use crate::{Here, host, or_negative};
 use abi::layout;
 use abi::layout::{Clock, Subscription, answer, step, wire};
 use abi::questions::{Question, Ready, Want};
-use abi::{Answer, Numbered, RefusalOf};
+use abi::{Answer, Numbered, RefusalOf, Reply, StopOf};
 
 mod kernel {
     use abi::Reply;
@@ -118,7 +118,7 @@ impl Poll {
             if let Some(since) = woken.take() {
                 tries = tries.until(self.first_due(since));
             }
-            match tries.after(kernel::poll(caller(), self.count, tries.how())) {
+            match tries.after(self.look(tries.how())) {
                 Tried::Done(0) => {}
                 Tried::Done(_) => break self.tell(0.0, f64::NEG_INFINITY),
                 Tried::Again => {
@@ -149,6 +149,22 @@ impl Poll {
         };
         self.out.put_word::<0>(told);
         Some(Ok(0))
+    }
+    /// How many files are ready. A look that is late waits for nothing.
+    ///
+    /// A program behind a lane may have an event loop. It asks without waiting, and hears of it when one of the files gets ready
+    /// after that. So there every look puts it on their lists.
+    #[inline(always)]
+    fn look(self, how: u32) -> Reply {
+        let hears = cfg!(feature = "lane") && how & step::LATE != 0;
+        if !hears {
+            return kernel::poll(caller(), self.count, how);
+        }
+        let reply = kernel::poll(caller(), self.count, how & !step::LATE);
+        match reply.result() {
+            Err(StopOf::NotYet(_) | StopOf::LookAt(_)) => Reply::with(Answer::DONE, 0),
+            _ => reply,
+        }
     }
     /// Puts all questions onto the stage. Answers how many of them are about a clock. Nothing when one is of a kind that nobody
     /// knows.

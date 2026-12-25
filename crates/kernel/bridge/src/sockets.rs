@@ -2,11 +2,13 @@
 //!
 //! A program hears that an address of its own is wrong before anything has happened. Only what `fd` is comes before that.
 use crate::program::Span;
+use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tries};
-use crate::{Here, errno_of, once_free};
-use abi::Failure;
+use crate::{Here, errno_of, once_free, replied};
+use abi::layout::kernel::NONE;
 use abi::layout::{Domain, Errno, Protocol, SocketType, socket, socket_flag, socket_wire};
+use abi::{Failure, StopOf, start};
 
 mod kernel {
     use abi::{Answer, Reply};
@@ -16,9 +18,9 @@ mod kernel {
         pub safe fn socket_type(caller: u32, fd: i32) -> Answer;
         pub safe fn socket(caller: u32, domain: i32, ways: i32) -> Answer;
         pub safe fn socket_pair(caller: u32, ways: i32) -> Answer;
-        pub safe fn bind(caller: u32, fd: i32, bytes: u32) -> Answer;
+        pub safe fn bind(caller: u32, fd: i32, bytes: u32, start: i32) -> Answer;
         pub safe fn listen(caller: u32, fd: i32, backlog: i32) -> Answer;
-        pub safe fn connect(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply;
+        pub safe fn connect(caller: u32, fd: i32, bytes: u32, how: u32, start: i32) -> Reply;
         pub safe fn accept(caller: u32, fd: i32, ways: i32, how: u32) -> Reply;
         pub safe fn name_of(caller: u32, fd: i32, of_peer: bool) -> Answer;
         pub safe fn option(caller: u32, fd: i32, level: i32, name: i32) -> Answer;
@@ -227,10 +229,10 @@ pub extern "C" fn bind(fd: i32, at: u32, bytes: u32) -> Done {
 #[inline(always)]
 fn bind_to(fd: i32, at: u32, bytes: u32) -> Here<u32> {
     turns(0);
-    once_free(|| {
+    Starts::at(start::AT_CWD).find(|start, _| {
         // Others use the stage while this one waits, so the address goes there each time.
         let staged = staged_address(at, bytes);
-        kernel::bind(caller(), fd, staged)
+        kernel::bind(caller(), fd, staged, start).result()
     })
 }
 #[unsafe(export_name = "runtime_net.getsockname")]
@@ -272,10 +274,19 @@ pub extern "C" fn connect(fd: i32, at: u32, bytes: u32) -> Done {
 #[inline(always)]
 fn connect_to(fd: i32, at: u32, bytes: u32) -> Here<u32> {
     turns(0);
-    Tries::new(Handled::Restarts).until_over(|how| {
-        // Others use the stage while this one waits, so the address goes there each time.
-        let staged = staged_address(at, bytes);
-        kernel::connect(caller(), fd, staged, how)
+    // In the second place, because the first one has the socket while this waits for the other side.
+    let mut starts = Starts::of_two(NONE, start::AT_CWD);
+    Tries::new(Handled::Restarts).until_over_on(fd, |how| {
+        let came = starts.find(|_, start| {
+            // Others use the stage while this one waits, so the address goes there each time.
+            let staged = staged_address(at, bytes);
+            let reply = kernel::connect(caller(), fd, staged, how, start);
+            match reply.result() {
+                Err(StopOf::Refused(refusal)) => Err(refusal),
+                _ => Ok(reply),
+            }
+        });
+        replied(came)
     })
 }
 #[unsafe(export_name = "runtime_net.accept4")]
