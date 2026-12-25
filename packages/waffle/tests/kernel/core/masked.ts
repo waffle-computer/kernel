@@ -181,13 +181,37 @@ function casesOf({ make, ready, late, alwaysLooks, counted }: Kind): Cases {
     "a signal that the program leaves for later, and a wait with a limit"(f) {
       const waiter = make()
       leaves(waiter)
-      const waits = onWaits(waiter.program, () => {
+      const unheard = (): void => {
         const { deadline } = waiter.h.task
         while (performance.now() < deadline) Bun.sleepSync(1)
-      })
+      }
+      const waits = onWaits(waiter.program, { unheard })
       f.equal("the wait", waiter.wait(0n, SHORT_MS), 0)
       f.equal("times that it slept", waits(), 1)
       f.equal("what it found", waiter.found(), late)
+      isRight(f, waiter)
+    },
+    "the program leaves a signal and has something to read by then, and takes the signal in its next wait"(
+      f,
+    ) {
+      const waiter = make()
+      leaves(waiter)
+      const { program } = waiter
+      const { seat } = program.place
+      const leavesIt = seat.dispatch
+      onWaits(program)
+      seat.dispatch = () => {
+        seat.dispatch = leavesIt
+        program.list([BUFFER, 1])
+        f.equal("write", program.write(1), 0)
+        return 0
+      }
+      f.equal("the wait", waiter.wait(0n, LONG_MS), 0)
+      f.equal("what it found", waiter.found(), ready)
+      f.equal("read", program.read(0), 0)
+      const handled = handles(waiter)
+      f.equal("the next wait", waiter.wait(0n, LONG_MS), -Errno.INTR)
+      f.equal("handlers that ran", handled(), 1)
       isRight(f, waiter)
     },
     // Elsewhere it would have interrupted the program before the call. The wait would hold it back as long as it lasts.

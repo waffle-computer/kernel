@@ -34,28 +34,34 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
   // call has noted. Asked first, it has to wait. Asked again, the wait is over, and the program makes its call once more. After an
   // exception between the two the next wait is over at once, and its call only looks once more.
   let isAsked = false
+  const left = { isLeft: false }
   seat.notes.push({
     // The calls of a handler use files of their own. The call that waits looks its descriptor up anew after that, as on Linux. And
     // a wait in the handler must not count as the answer to this one, or the call would sleep on what the handler has changed.
     // Nor does the program wait for a lock meanwhile, which it would seem to.
     putAside() {
       letGo()
-      const was = isAsked
-      isAsked = false
-      return () => void (isAsked = was)
+      const [was, wasLeft] = [isAsked, left.isLeft]
+      isAsked = left.isLeft = false
+      return () => {
+        isAsked = was
+        left.isLeft = wasLeft
+      }
     },
-    forget: () => void (isAsked = false),
+    forget: () => void (isAsked = left.isLeft = false),
   })
-  const ask = ((seen: number, until: number, isForChild: number): number => {
+  const ask = ((seen: number, until: number, isForChild: number, isAgain: number): number => {
     isAsked = !isAsked
     if (!isAsked) return 0
+    // An earlier call may have found what it waited for right after the program had left a signal.
+    if (!isAgain) left.isLeft = false
     calls.kernel.parkedAt = seen
     seat.proc.deadline = until
     seat.proc.forChild = isForChild !== 0
     return BLOCK
   }) as WebAssembly.ImportValue
   const wait = (restart: Restart): WebAssembly.ImportValue =>
-    placement.plain(seat, ask, "idi", { restart, interrupted })
+    placement.plain(seat, ask, "idii", { restart, interrupted, left })
   const brokenPipe = (): number => {
     const result = calls.brokenPipe(seat.proc)
     return result === GONE ? GONE : -result

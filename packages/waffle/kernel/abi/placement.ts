@@ -161,6 +161,8 @@ export interface SeldomWaits {
   readonly restart: Restart
   /** The result when it is not made again. */
   readonly interrupted: () => number
+  /** As `isLeft` of a seat, for calls that say themselves when another one begins. Nothing here sees the end of one that waited. */
+  readonly left?: { isLeft: boolean }
 }
 /** How a program waits. */
 export interface Placement<P> {
@@ -274,6 +276,10 @@ function isCut<P>(
 /** Whether a signal changes nothing for a call that waits and isn't cut: nobody takes it, and the call goes on for every one. */
 const isFutile = <P>({ dispatch }: Seat<P>, { restart }: SeldomWaits): boolean =>
   !dispatch && (restart === Restart.NOINTR || restart === Restart.DOWNLOAD)
+/** Notes whether the program has left the signals that are due, after its handlers `ran`. Then the call looks once more and waits. */
+function noteLeft<P>(calls: Calls<P>, { proc }: Seat<P>, { left }: SeldomWaits, ran: number): void {
+  if (left) left.isLeft = !(ran & RAN) && calls.deliverable(proc)
+}
 /** Of several handlers the first one decides, but any of them can end a download, and a cancel ends everything. */
 function join(first: number, flags: number): number {
   if (flags & NO_RESTART) return RAN | NO_RESTART
@@ -448,13 +454,16 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     const { proc } = seat
     if (calls.gone(proc)) throw LEAVE
     if (isCut(calls, seat, waits)) return endSeldom(seat, waits)
-    if (isFutile(seat, waits) || !calls.deliverable(proc)) {
+    if (waits.left?.isLeft || isFutile(seat, waits) || !calls.deliverable(proc)) {
       await rest(proc)
+      if (waits.left) waits.left.isLeft = false
       // As above, it looks again first.
       return BLOCK
     }
     try {
-      return repeats(waits.restart, await handlers(seat)) ? BLOCK : endSeldom(seat, waits)
+      const ran = await handlers(seat)
+      noteLeft(calls, seat, waits, ran)
+      return repeats(waits.restart, ran) ? BLOCK : endSeldom(seat, waits)
     } catch (error) {
       return endThrown(seat, error)
     }
@@ -699,12 +708,15 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     const { proc } = seat
     if (calls.gone(proc)) throw LEAVE
     if (isCut(calls, seat, waits)) return endSeldom(seat, waits)
-    if (isFutile(seat, waits) || !calls.deliverable(proc)) {
+    if (waits.left?.isLeft || isFutile(seat, waits) || !calls.deliverable(proc)) {
       sleep(proc)
+      if (waits.left) waits.left.isLeft = false
       return BLOCK
     }
     try {
-      return repeats(waits.restart, handlers(seat)) ? BLOCK : endSeldom(seat, waits)
+      const ran = handlers(seat)
+      noteLeft(calls, seat, waits, ran)
+      return repeats(waits.restart, ran) ? BLOCK : endSeldom(seat, waits)
     } catch (error) {
       return endThrown(seat, error)
     }

@@ -313,8 +313,9 @@ const MOST_LOADS: u32 = 32;
 /// Sleeps until `wakes`, or until somebody wakes the caller. The call itself is late from `until` on.
 #[inline(never)]
 fn wait(state: u32, until: f64, wakes: f64, seen: Seen, handled: Handled) -> Next {
+    let (is_for_child, is_again) = (state & state::IS_FOR_CHILD != 0, state & step::AGAIN != 0);
     let state = state | step::AGAIN | state::FILE;
-    match host::wait(seen, wakes, state & state::IS_FOR_CHILD != 0, handled) {
+    match host::wait(seen, wakes, is_for_child, is_again, handled) {
         Ok(()) => Next::new(state | late(until), AGAIN),
         Err(failure) => Next::new(state, failure.number()),
     }

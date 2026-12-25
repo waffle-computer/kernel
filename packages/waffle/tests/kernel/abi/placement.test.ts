@@ -292,6 +292,15 @@ describe.each(["placement", "parked"] as const)("a signal that nobody takes, %s"
     expect(await begins[kind](placements[kind].blocking(seat, spec))(0, 0)).toBe(5)
     expect(did.waits).toBe(1)
   })
+  test("lets a call wait that seldom does and says when another one begins, when the dispatcher leaves it", async () => {
+    const { did, seat, placements } = untaken(leaves)
+    const left = { isLeft: false }
+    const { call } = twice()
+    const seldom = placements[kind].plain(seat, call as never, "ii", { ...NEVER_ENDS, left })
+    expect(await run(seldom)(1, 2)).toBe(5)
+    expect(did.waits).toBe(1)
+    expect(left.isLeft).toBe(false)
+  })
   test("is asked for before a time limit ends the call, and is not in its way once the dispatcher leaves it", async () => {
     const { did, seat, placements } = untaken(leaves)
     // What `ppoll` and `epoll_pwait` do with a mask when the time is up.
