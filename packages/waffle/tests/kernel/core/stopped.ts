@@ -1150,6 +1150,8 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: worksWhereNamesCome,
     call: (h) => {
       h.world.files.questions.tell = () => {}
+      // Each try begins the call anew. TypeScript also remembers beside the tables what a call has kept.
+      h.task.uses.length = 0
       waits(() => stat(h, "coming"))
     },
     several: true,
