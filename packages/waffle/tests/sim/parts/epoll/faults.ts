@@ -16,6 +16,13 @@ export const faults = [
     "    words.fill(0, row + 1, row + W.WORDS)\n",
   ),
   fault(
+    "added-watch-counted-without-a-note",
+    PartProperty.TABLES,
+    EPOLL,
+    "    kernel.set(watches, words[watches]! + 1)\n",
+    "    words[watches]!++\n",
+  ),
+  fault(
     "neighbour-on-the-list-changed-without-a-note",
     PartProperty.TABLES,
     EPOLL,

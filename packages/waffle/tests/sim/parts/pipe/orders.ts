@@ -23,7 +23,7 @@ const turns = {
   plans: [plan, planFor([1])],
   first: readerOf(plan, 0),
   other: 0,
-  reaches: [PipeMoment.EMPTY],
+  reaches: [PipeMoment.EMPTY, PipeMoment.EARLY],
 } as const
 
 const [LONG, SHORT] = [0, 1] as const

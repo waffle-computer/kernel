@@ -134,18 +134,19 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   scheduler where each call has put its bytes, so they can say what every reader has to get, and whether
   somebody sleeps on although there are bytes or room for it. In `pipe/orders.ts` one goes on in the middle
   of the other one's calls: a reader and a writer, or a writer and whoever takes the pipe's block. In one
-  more list the pipe gets a block while a writer waits for room.
+  more list the pipe gets a block while a writer waits for room. In some runs all readers leave and writers
+  have to hear of that, or a process ends in the middle of a call and the page takes back what it had begun.
 - `epoll` has a program that adds, changes or drops one watch of an epoll, and ends in the middle. Its
   parent has to hear of what was watched before, or of what is watched after the change. `epoll/orders.ts`
   ends the program before each access of every change.
 - `file-locks` has programs that lock files and bytes of them, wait for each other, and end with what they
-  have. In `file-locks/orders.ts` two of them want each other's bytes, or one ends before each access of its
-  calls while another one waits.
+  have. In some runs three or four of them wait for each other in a circle, and one has to be refused. In
+  `file-locks/orders.ts` two of them want each other's bytes, or one ends before each access of its calls
+  while another one waits.
 
 Some things do not happen in these suites yet:
 
-- `pipe`: no writer is left without readers, so none is told `EPIPE`, and nobody ends in the middle of a
-  call.
+- `pipe`: at most one process ends in the middle of a call, and none both reads and writes.
 - `epoll`: no watched file is closed, replaced or read empty, nobody hears of a hangup, and all watches wait
   for bytes in a pipe.
 - `file-locks`: all programs of a run use the same kind of lock, and none closes a file before it ends.
@@ -174,10 +175,10 @@ engines and processors that move plain reads and writes, and nothing about bugs 
 The simulator rewrites a program so that `a[i]` is a step when `a` is shared memory, also in `a?.[i]`,
 `a[i] += 1` or a default. Some forms can't be rewritten, such as `a[i] ||= 1` and `const { 5: x } = a`, and
 are refused when the program is built. `fill`, `slice` and `set` copy in two steps, so others may find them
-half done. `copyWithin`, and `set` from shared memory to shared memory, first read in two steps and then
-write in two. Other functions that go through a whole array, such as `indexOf` and
-`Object.values`, are refused when they run. Other ways to reach shared memory go past the scheduler
-unnoticed. These are known, and there may be more:
+half done. Nobody ends between the two, and nobody's code is cut off there, as in a browser. `copyWithin`,
+and `set` from shared memory to shared memory, first read in two steps and then write in two. Other functions
+that go through a whole array, such as `indexOf` and `Object.values`, are refused when they run. Other ways
+to reach shared memory go past the scheduler unnoticed. These are known, and there may be more:
 
 - `a["5"]` and `const { "5": x } = a`
 - `{ ...a }` and `const { ...rest } = a`

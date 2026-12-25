@@ -23,13 +23,14 @@ const [plan, ...plans]: readonly EpollPlan[] = CHANGES.flatMap((change) =>
 )
 
 /** Here an undone change has to bring news back of which the parent has heard already. */
-const shortest = plans.find(({ how, isHeard }) => how === Ctl.MOD && isHeard)!
+const undone = plans.find(({ how, isHeard }) => how === Ctl.MOD && isHeard)!
 const reaches = [EpollMoment.UNDONE, KEPT, EpollMoment.WOKEN] as const
 
 /** The parent goes first, so it sleeps when there is no news. */
 export const epollSearches = {
+  /** The first of all plans adds a watch. */
   "every-end-of-one-epoll-change": everyEndOf(epoll, {
-    plans: [shortest],
+    plans: [undone, plan!],
     mortal: PROGRAM,
     first: PARENT,
     reaches,

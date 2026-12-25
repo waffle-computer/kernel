@@ -10,11 +10,15 @@ import { rowOf } from "../tables.ts"
 import { N, type PipePlan, processesOf, readerOf, Saw, slotOf } from "./plan.ts"
 
 export const WAITS = "pipe.waits"
+/** Somebody found nothing for it and was called before it slept, so it looked again. */
+export const EARLY = "pipe.called-before-its-sleep"
 
 export class Waits {
   private readonly asleep = new Set<number>()
   /** Whose process was called since it last looked. Its Worker is woken a few steps later. */
   private readonly called = new Set<number>()
+  /** Who has given the lock back in a call and has neither slept nor answered since, and whether it was called meanwhile. */
+  private readonly awake = new Map<number, boolean>()
   /** Who has changed the pipe and is still in that call. It calls the others before the call is over. */
   private readonly busy = new Set<number>()
   /** Who has closed the end that gives bytes. */
@@ -39,8 +43,8 @@ export class Waits {
   }
   hear({ actor, kind, a, b }: Note): void {
     if (kind === Called.CHANGED) return this.calls(a)
-    // It has looked, and hears of whatever comes after that.
-    if (kind === (Seen.LOCK as number) && b === 0) this.called.delete(actor)
+    if (kind === Seen.LOCK) this.looks(actor, b)
+    else this.awake.delete(actor)
     this.asleep.delete(actor)
     switch (kind) {
       case Called.SLEEPS:
@@ -70,9 +74,21 @@ export class Waits {
         return void this.busy.delete(actor)
     }
   }
+  private looks(actor: number, lock: number): void {
+    if (lock !== 0) {
+      if (this.awake.get(actor)) this.rules.sometimes(EARLY)
+      return void this.awake.delete(actor)
+    }
+    // It has looked, and hears of whatever comes after that.
+    this.called.delete(actor)
+    this.awake.set(actor, false)
+  }
   private calls(word: number): void {
-    for (let actor = 0; actor < processesOf(this.plan); actor++)
-      if (rowOf(slotOf(actor)) + P.Wake === word) this.called.add(actor)
+    for (let actor = 0; actor < processesOf(this.plan); actor++) {
+      if (rowOf(slotOf(actor)) + P.Wake !== word) continue
+      this.called.add(actor)
+      if (this.awake.has(actor)) this.awake.set(actor, true)
+    }
   }
   /** After each note, when `held` bytes are in the pipe. */
   look({ step }: Note, held: number): void {

@@ -9,7 +9,7 @@ import { Called } from "../calls.ts"
 import { PartRules } from "../rules.ts"
 import { joined, Queue, type Run, textOf } from "../runs.ts"
 import { N, pageOf, type PipePlan, processesOf, Saw } from "./plan.ts"
-import { Waits, WAITS } from "./waits.ts"
+import { EARLY, Waits, WAITS } from "./waits.ts"
 
 export const PipeProperty = {
   /** Every byte comes out once, in the order in which it went in. */
@@ -33,6 +33,7 @@ export const PipeMoment = {
   /** A writer slept because there was no room, and a reader because there was nothing. */
   FULL: "pipe.full",
   EMPTY: "pipe.empty",
+  EARLY,
   /** It gave its block to somebody else. */
   LENT: "pipe.gave-its-block-back",
   /** Nobody read any more what somebody wanted to write, or what was still in the pipe. */

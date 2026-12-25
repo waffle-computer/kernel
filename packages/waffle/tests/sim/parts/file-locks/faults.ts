@@ -56,6 +56,14 @@ export const faults = [
     "        this.kernel.set(waitOf(slot) + Q.Pid, owner)\n",
     "",
   ),
+  // Whoever asks last waits for one that waits for one that waits for it.
+  fault(
+    "looks-only-two-steps-far-for-a-circle",
+    ThreadProperty.PROGRESS,
+    FILE_LOCKS,
+    "    for (let steps = 0; steps < this.kernel.at.processes; steps++) {\n      if (pid === owner) return true\n",
+    "    for (let steps = 0; steps < 2; steps++) {\n      if (pid === owner) return true\n",
+  ),
   fault(
     "part-given-up-and-nobody-told",
     WAITS,

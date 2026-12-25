@@ -12,6 +12,7 @@ const KINDS = [LockKind.FLOCK, LockKind.PROCESS, LockKind.PROCESS, LockKind.FILE
 const MODES = [LockMode.READ, LockMode.WRITE, LockMode.WRITE, LockMode.NONE] as const
 const RESTS = [0, 0, 5, 40] as const
 const [FEWEST, MOST, MOST_REQUESTS] = [2, 4, 5] as const
+const CIRCLES = 0.1
 
 const list = <T>(count: number, one: () => T): T[] => Array.from({ length: count }, one)
 function requestOf(dice: Dice): Request {
@@ -23,6 +24,15 @@ function requestOf(dice: Dice): Request {
     to: dice.between(from, LAST_BYTE),
     rests: dice.pick(RESTS),
   }
+}
+/** Each program has one byte and wants the next one's, after a while in which the others get theirs. */
+function circleOf(dice: Dice): FileLocksPlan["programs"] {
+  const count = dice.between(FEWEST + 1, MOST)
+  const byteOf = (at: number, rests: number): Request => {
+    const byte = at % count
+    return { file: 0, mode: LockMode.WRITE, from: byte, to: byte, rests }
+  }
+  return Array.from({ length: count }, (_, i) => [byteOf(i, dice.pick(RESTS)), byteOf(i + 1, 0)])
 }
 function* smaller(plan: FileLocksPlan): Generator<FileLocksPlan> {
   const { programs, ends } = plan
@@ -51,14 +61,15 @@ export const fileLocks: ThreadSuite<FileLocksPlan> = {
   length: 1500,
   limit: 200_000,
   holdups: { seeds: 0, actors: 0, odds: [0], oddsAtRisk: [0], ms: [1] },
-  plan: (dice) => ({
-    isChecked: dice.chance(0.5),
-    kind: dice.pick(KINDS),
-    programs: list(dice.between(FEWEST, MOST), () =>
+  plan(dice) {
+    const [isChecked, ends] = [dice.chance(0.5), dice.chance(0.5)]
+    if (dice.chance(CIRCLES))
+      return { isChecked, ends, kind: LockKind.PROCESS, programs: circleOf(dice) }
+    const programs = list(dice.between(FEWEST, MOST), () =>
       list(dice.between(1, MOST_REQUESTS), () => requestOf(dice)),
-    ),
-    ends: dice.chance(0.5),
-  }),
+    )
+    return { isChecked, ends, kind: dice.pick(KINDS), programs }
+  },
   actorsOf,
   mortals: ({ ends }) => (ends ? [VICTIM] : []),
   smaller: (plan) => Array.from(smaller(plan)),
