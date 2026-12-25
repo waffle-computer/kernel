@@ -68,9 +68,19 @@ A `tmpfs` is only in memory, also when the root is saved. `filesystem.move()` fr
 directory fails with `EXDEV`, as between any two mounts. If a saved file has the name of one of these
 directories, the runtime starts without that mount, and `onError` hears of it.
 
-`/tmp` is an ordinary directory of the root, so it is saved with it, and a file can be renamed from there into any other
-directory of the root. A page can mount a `tmpfs` at `/tmp`. What is in it is then gone with the runtime, and the limits
-below count for it.
+`/tmp` is a directory of the root with mode `01777`, so its files can leave memory, and a file can be renamed from there into
+any other directory of the root. It is empty at each start, also when the root is saved and when another tab takes the
+workspace over. A file that also has a name elsewhere keeps that one. A page can mount a `tmpfs` at `/tmp`. Its files stay in
+memory, and the limits below count for it.
+
+The start doesn't wait until the old files are deleted. Their space becomes free little by little once the runtime has saved
+something, or when a program needs it, and the next start goes on with the rest. Until then `statfs` counts them as used. A
+runtime that only reads leaves them on the disk.
+
+A link into `/tmp` leads nowhere after the next start. If `/work`, the user's home directory or one with programs is such a
+link, the start makes an empty directory where it points. Such a start writes to the workspace, as does one that makes a mount
+point below `/tmp`, so a page that was parked with the same workspace then ends as
+[`"superseded"`](storage.md#park-a-hidden-page).
 
 With `mounts`, a runtime has exactly what the list says, and the start fails when one of them can't be mounted. The first
 entry is `/`. Its type is `"tmpfs"` with `storage: "memory"`, and `"diskfs"` with `storage: "opfs"`.

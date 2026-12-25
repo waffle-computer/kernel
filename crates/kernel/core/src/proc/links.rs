@@ -1,18 +1,19 @@
 //! What the links of `/proc` say, and the path of any file there.
-use super::names::{above, may_look, node_of, open_as};
+use super::names::{above, may_look, name_of, node_of, open_as};
 use super::{About, Subject, shapes};
 use crate::calls::{Caller, begin};
 use crate::commands::copy_path;
 use crate::path::{count_links_anew, walk_all};
-use crate::whole_path::{Called, TextBytes, say_entry, say_path as say_stored};
+use crate::whole_path::{Called, TextBytes, leads_to, say_entry, say_path as say_stored};
 use abi::layout::{Device, Errno, FileKind, FileType, ProcEntry};
 use abi::{Numbered, Refusal};
-use ground::ids::{FileId, InodeId, Node, ProcId, Slot};
+use ground::ids::{EntryId, FileId, InodeId, Node, ProcId, Slot};
 use ground::lock::{self, Ending, Quiet};
 use ground::packed::Packed;
 use ground::say;
 use ground::tables::area::Side;
 use ground::tables::processes::{Gid, Uid};
+use ground::tables::store::OpenedBy;
 use ground::text::Text;
 
 /// Why the text of a link isn't on the stage.
@@ -112,7 +113,7 @@ fn say_link(
         About::Open(fd) => {
             let file = open_as(home, fd).ok_or(Errno::ENOENT)?;
             match node_of(file) {
-                Some(node) => say_file(quiet, text, node, called),
+                Some(node) => say_file(quiet, text, node, name_of(file), called),
                 None => Ok(say_nameless(text, file)?),
             }
         }
@@ -120,11 +121,16 @@ fn say_link(
 }
 /// The path of a file, or that it has none any more.
 #[inline(always)]
-fn say_file(quiet: Quiet, text: Text, node: Node, called: Option<Called>) -> Result<(), Unsaid> {
+fn say_file(
+    quiet: Quiet,
+    text: Text,
+    node: Node,
+    opened: OpenedBy,
+    called: Option<Called>,
+) -> Result<(), Unsaid> {
     let said = match node {
         Node::Stored(file) if !file.row().mode().get().is(FileType::Dir) => {
-            let name = called.and_then(|called| called.now(quiet, file));
-            match name.ok_or(Unsaid::Unnamed(file))? {
+            match name_now(quiet, file, opened, called)? {
                 Some(entry) => say_entry(quiet, text, entry),
                 None => Err(Errno::ENOENT),
             }
@@ -136,6 +142,23 @@ fn say_file(quiet: Quiet, text: Text, node: Node, called: Option<Called>) -> Res
         said => said?,
     }
     Ok(())
+}
+/// The name by which this file was opened, or any when nobody has noted that. Nothing when it is gone.
+#[inline(always)]
+fn name_now(
+    quiet: Quiet,
+    file: InodeId,
+    opened: OpenedBy,
+    called: Option<Called>,
+) -> Result<Option<EntryId>, Unsaid> {
+    if opened.is_removed() {
+        return Ok(None);
+    }
+    if let Some(entry) = opened.name().filter(|&entry| leads_to(entry, file)) {
+        return Ok(Some(entry));
+    }
+    let any = called.and_then(|called| called.now(quiet, file));
+    any.ok_or(Unsaid::Unnamed(file))
 }
 /// The program that a process runs. Its path may have gone through links, so this follows it, and everybody may do so here.
 #[inline(always)]
@@ -158,7 +181,7 @@ fn say_exe(
     count_links_anew(area);
     let found = walk_all(quiet, area, looks, Uid::ROOT, Gid::ROOT, start, bytes, true);
     match found.unpack() {
-        Ok(node) => say_file(quiet, text, node, called),
+        Ok(goal) => say_file(quiet, text, goal.node(), goal.name, called),
         Err(Refusal::Errno(_)) => {
             text.copy(path.part(0, bytes));
             say!(text, " (deleted)");
