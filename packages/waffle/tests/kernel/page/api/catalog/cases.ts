@@ -10,6 +10,7 @@ import {
 } from "../../../../../core/wasi/prepared-receipt.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
+import { openBeside } from "../life/in-page.ts"
 import { fails, ioError, isCutOff, isRight, startTwice } from "./first-load.ts"
 
 const TOOL_URL = "/tool.wasm"
@@ -437,8 +438,9 @@ const loadedCases: readonly PageCase[] = [
     },
   },
   {
-    name: "the next page reads a program that this one has not run, and without its package it hears that the bytes are missing",
+    name: "a page is closed that has not run a program: the next one reads it, or hears without its package that the bytes are missing",
     right: [
+      [undefined, "/usr/bin/tool\n"],
       ["CONTENT_PENDING", true],
       [true, 1],
     ],
@@ -446,7 +448,11 @@ const loadedCases: readonly PageCase[] = [
       const { pkg, seen } = toolPackage()
       const options = saved("catalog-unread")
       const isWhole = await compareTool()
-      await withOptions(place, options, (own) => own.runtime.programs.onDemand(pkg))
+      // The end of a runtime would take the program away.
+      const other = await openBeside()
+      const begun = await other.life.begin({ ...options, programs: { onDemand: [pkg] } })
+      const found = await other.life.sh("ls /usr/bin/tool && sync")
+      other.close()
       const without = await withOptions(place, options, async ({ runtime: { filesystem } }) => {
         const read = filesystem.readFile("/usr/bin/tool")
         const code = await read.then(String, (error: { readonly code?: unknown }) => error.code)
@@ -456,7 +462,7 @@ const loadedCases: readonly PageCase[] = [
         await runtime.programs.onDemand(pkg)
         return [await isWhole(await runtime.filesystem.readFile("/usr/bin/tool")), seen.loads]
       })
-      return [without, next]
+      return [[begun, found], without, next]
     },
   },
   {
