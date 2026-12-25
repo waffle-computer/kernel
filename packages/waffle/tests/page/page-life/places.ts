@@ -157,7 +157,7 @@ const PLACES = [
     name: "an app below a path asks for nothing outside of it",
     work: belowPath,
     known:
-      "the list of programs, wafflify.wasm and the Worker that checks large programs always come from the site's root",
+      "the list of programs, the programs, wafflify.wasm and the Worker that checks large programs always come from the site's root",
   },
   {
     name: "a page without cross-origin isolation is told so, and stays free",
