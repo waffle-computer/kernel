@@ -115,6 +115,34 @@ function staysInRust(f: Findings, { world }: Hand): void {
     f.equal(`${name}: goes on to TypeScript`, missed, 0)
 }
 
+function showsNamesToReaders(f: Findings, h: Hand): void {
+  const PATH = "/open/closed"
+  const { ACCES, BADF, NOTDIR } = Errno
+  f.equal("mkdir", mkdir(h, PATH), 0)
+  f.equal("mkdir in it", mkdir(h, `${PATH}/secret`), 0)
+  const names = (fd: number): string => {
+    const errno = list(h, fd)
+    if (errno !== 0) return `errno ${errno}`
+    return new TextDecoder().decode(bytesOf(h)).includes("secret") ? "all names" : "some names"
+  }
+  // Who may search it can use it as a place, but is not told what is in it.
+  h.chmod(PATH, 0o711)
+  h.as(STRANGER)
+  const place = openAs(h, PATH, Rights.NONE)
+  f.isTrue(`without a right it opens: ${place}`, place >= 0)
+  f.equal("the names", names(place), `errno ${BADF}`)
+  f.equal("fstat", fstat(h, place), 0)
+  f.equal("to list it", openAs(h, PATH, Rights.LIST), -ACCES)
+  f.equal("to read it", openAs(h, PATH, Rights.READ), -ACCES)
+  h.as(ROOT).chmod(PATH, 0o755)
+  h.as(STRANGER)
+  f.equal("the names, when they may read it since", names(place), `errno ${BADF}`)
+  f.equal("the names, opened to list it", names(openAs(h, PATH, Rights.LIST)), "all names")
+  f.equal("the names, opened to read it", names(openAs(h, PATH, Rights.READ)), "all names")
+  f.equal("those of a file", names(openAs(h, "/open/a", Rights.NONE)), `errno ${NOTDIR}`)
+  f.isWhole(h)
+}
+
 const cases: Cases = {
   "an open that empties a file tells the time, also of one that was empty"(f) {
     const h = new Hand(true)
@@ -743,32 +771,12 @@ const cases: Cases = {
     f.isWhole(h)
   },
   "only who has opened a directory to read it gets its names"(f) {
+    showsNamesToReaders(f, new Hand(false))
+  },
+  "the same while the page watches files, when TypeScript opens the directory"(f) {
     const h = new Hand(false)
-    const PATH = "/open/closed"
-    const { ACCES, BADF, NOTDIR } = Errno
-    f.equal("mkdir", mkdir(h, PATH), 0)
-    f.equal("mkdir in it", mkdir(h, `${PATH}/secret`), 0)
-    const names = (fd: number): string => {
-      const errno = list(h, fd)
-      if (errno !== 0) return `errno ${errno}`
-      return new TextDecoder().decode(bytesOf(h)).includes("secret") ? "all names" : "some names"
-    }
-    // Who may search it can use it as a place, but is not told what is in it.
-    h.chmod(PATH, 0o711)
-    h.as(STRANGER)
-    const place = openAs(h, PATH, Rights.NONE)
-    f.isTrue(`without a right it opens: ${place}`, place >= 0)
-    f.equal("the names", names(place), `errno ${BADF}`)
-    f.equal("fstat", fstat(h, place), 0)
-    f.equal("to list it", openAs(h, PATH, Rights.LIST), -ACCES)
-    f.equal("to read it", openAs(h, PATH, Rights.READ), -ACCES)
-    h.as(ROOT).chmod(PATH, 0o755)
-    h.as(STRANGER)
-    f.equal("the names, when they may read it since", names(place), `errno ${BADF}`)
-    f.equal("the names, opened to list it", names(openAs(h, PATH, Rights.LIST)), "all names")
-    f.equal("the names, opened to read it", names(openAs(h, PATH, Rights.READ)), "all names")
-    f.equal("those of a file", names(openAs(h, "/open/a", Rights.NONE)), `errno ${NOTDIR}`)
-    f.isWhole(h)
+    hearOf(h, Change.READ)
+    showsNamesToReaders(f, h)
   },
   "a directory that is gone has nothing in it, not even itself"(f) {
     const h = new Hand(false)

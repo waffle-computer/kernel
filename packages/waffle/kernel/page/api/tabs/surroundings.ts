@@ -1,7 +1,7 @@
 /** What a tab needs of its page and of the browser to share a workspace. A test plays both. */
 import type { RuntimeAvailability } from "../../../../core/control/page-owner.ts"
 import { BroadcastChannelConstructor } from "../../../../proc/intrinsics/channels.ts"
-import { isVolumeTaken, whenVolumeFree } from "../../../../store/disk/disk-watch.ts"
+import { isVolumeTaken, isVolumeWith, whenVolumeFree } from "../../../../store/disk/disk-watch.ts"
 import { holdLock, type Locks, whenReleased } from "../../../../store/disk/web-locks.ts"
 import { StorageUnavailableError } from "../../../../vfs/runtime-error.ts"
 import { runtimeAvailability } from "../life/page-owner.ts"
@@ -13,6 +13,8 @@ import { channelName, type Message, REVISION, viewName } from "./messages.ts"
 export interface VolumeLock {
   /** Whether anybody has it, in this tab's eyes. After a clear of the site's data, Chromium has other locks for new pages. */
   isTaken(): Promise<boolean>
+  /** Whether the runtime with this `life` has it, in the same eyes. */
+  isWith(life: string): Promise<boolean>
   /** Resolves when nobody has it. The signal ends the wait. */
   whenFree(signal: AbortSignal): Promise<void>
 }
@@ -77,6 +79,7 @@ export function surroundingsOf(volume: string): Surroundings {
   return {
     lock: {
       isTaken: () => isVolumeTaken(volume),
+      isWith: (life) => isVolumeWith(volume, life),
       whenFree: (signal) => whenVolumeFree(volume, signal),
     },
     view: pageView(),

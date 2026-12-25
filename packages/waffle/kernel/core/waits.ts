@@ -22,6 +22,7 @@ export type Waits = Readonly<
     | "handles"
     | "broken_pipe"
     | "progress"
+    | "go_on_from"
     | "pause",
     WebAssembly.ImportValue
   >
@@ -95,6 +96,8 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
       // Last, so that an exception before it leaves no half of this.
       seat.progress = bytes
     }) as WebAssembly.ImportValue,
+    go_on_from: ((from: number, to: number) =>
+      calls.goOnFrom(seat.proc, from, to)) as WebAssembly.ImportValue,
     pause: placement.pause(seat),
   }
 }

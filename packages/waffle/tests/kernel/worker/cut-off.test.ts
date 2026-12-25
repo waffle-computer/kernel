@@ -2,7 +2,7 @@
  * A call of a program that is cut off in the middle of a change. The program ends by it, also one that catches all that can be
  * caught, and nothing of the call is left: others get the lock at once, and the next call finds nothing that this one has noted.
  */
-import { expect } from "bun:test"
+import { expect, test as anyTest } from "bun:test"
 import { DASH, ENV, run, sh, type Terminal } from "../../../kernel/worker/driver.ts"
 import { whenStepped } from "../../../kernel/worker/stepped.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
@@ -35,11 +35,13 @@ import {
 } from "./catching.ts"
 
 const core = coreNamed(process.env.LAB_CORE)
+/** Not from `testReleased`: without the released programs that is this one already, which has no `skip` of its own. */
+const { skip } = anyTest
 /** The build that a page gets has no place where it could be cut off. */
-const test = core === Core.RUST ? testReleased.skip : testReleased
-const testInRust = core === Core.CHECKED ? testReleased : testReleased.skip
+const test = core === Core.RUST ? skip : testReleased
+const testInRust = core === Core.CHECKED ? testReleased : skip
 /** For what breaks down in a function of the TypeScript core, which a program on another core doesn't come to. */
-const testInTypeScript = core === Core.TYPESCRIPT ? testReleased : testReleased.skip
+const testInTypeScript = core === Core.TYPESCRIPT ? testReleased : skip
 
 test("a program that traps with the lock has given it back before anything else happens", async () => {
   /** Who had the lock when the Worker said that a program had failed. */
