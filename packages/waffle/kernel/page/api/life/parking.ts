@@ -12,6 +12,7 @@ import {
   letGo,
   takeBack,
   tellHidden,
+  tellSeen,
 } from "../../../../store/disk/disk-hold.ts"
 import { FileState, Head } from "../../../core.ts"
 import { changeOrLook } from "../../../events/page-waits.ts"
@@ -73,6 +74,7 @@ export class Parking {
   opened(w: Int32Array): void {
     this.w = w
     tellHidden(w, this.view.isHidden())
+    if (!this.view.isHidden()) tellSeen(w)
   }
   /**
    * The runtime ends. That can take as long as the disk refuses its last save, so a page that is hidden or left meanwhile still gives the
@@ -120,7 +122,9 @@ export class Parking {
     tellOfVolume({ fate: Fate.Away })
   }
   private comeBack(): void {
-    if (!this.w || !this.isAway) return
+    if (!this.w) return
+    tellSeen(this.w)
+    if (!this.isAway) return
     this.isAway = false
     takeBack(this.w)
     void this.tellBack(this.w)

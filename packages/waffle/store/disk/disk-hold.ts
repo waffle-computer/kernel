@@ -1,5 +1,5 @@
 import { msAt } from "../time.ts"
-import { DiskHold, FileState, Head, LossState, type SiteState } from "../../kernel/core.ts"
+import { DiskHold, FileState, Head, LossState } from "../../kernel/core.ts"
 import { Flag } from "./head-values.ts"
 
 /**
@@ -27,15 +27,14 @@ function tell(w: Int32Array, hold: number): void {
   Atomics.notify(w, Head.DISK_HOLD)
   wake(w)
 }
-/** The file may have been deleted, and nothing says so. The disk Worker finds out at once. */
+/** The file may have been deleted, and nothing says so. The disk Worker finds out at once, and answers no sync before that. */
 export function doubtFile(w: Int32Array): void {
   Atomics.add(w, Head.FILE_DOUBTS, 1)
   wake(w)
 }
-/** What the page knows of the site's data. Whatever it is, the file is worth a look as soon as one is allowed. */
-export function tellSite(w: Int32Array, state: SiteState): void {
-  Atomics.store(w, Head.SITE, state)
-  doubtFile(w)
+/** Somebody looks at the page. From now on the disk Worker makes the flushes ahead that the first save needs. */
+export function tellSeen(w: Int32Array): void {
+  if (Atomics.exchange(w, Head.SEEN, Flag.UP) === Flag.DOWN) wake(w)
 }
 /** Nobody can see the page, or somebody can again. A program that runs on in a hidden one is served as before. */
 export function tellHidden(w: Int32Array, isHidden: boolean): void {
@@ -44,7 +43,6 @@ export function tellHidden(w: Int32Array, isHidden: boolean): void {
   if (Atomics.exchange(w, Head.PAGE_HIDDEN, flag) !== flag) wake(w)
 }
 export const isHidden = (w: Int32Array): boolean => Atomics.load(w, Head.PAGE_HIDDEN) !== Flag.DOWN
-export const siteState = (w: Int32Array): SiteState => Atomics.load(w, Head.SITE) as SiteState
 /** Since when changes that were saved are missing, in ms since 1970, or undefined when none are. 0 when nothing is left. See `Loss`. */
 export function lostSince(w: Int32Array): number | undefined {
   if (Atomics.load(w, Head.LOSS) === LossState.NONE) return undefined

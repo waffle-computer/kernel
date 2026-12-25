@@ -356,7 +356,7 @@ test("programs hear of all that a flush ahead has freed", () => {
     while (disk.step());
     for (let i = 0; i < 5; i++) {
       const before = Atomics.load(w, Head.DISK_FREE)
-      disk.freeSome()
+      disk.flushAhead()
       const free = Atomics.load(w, Head.DISK_FREE)
       expect(free).toBe(disk.space.unused + disk.volume.held.count)
       if (free > before) freed++

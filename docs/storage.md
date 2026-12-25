@@ -593,10 +593,12 @@ checkpoint are lost. Reload the page and create a new runtime, which formats a f
 
 A page that writes nothing reaches no checkpoint, so a runtime with a persistent root also checks its
 storage each time the window gets the focus, as it does when the user comes back from the browser's
-settings, its site information or the developer tools. It also keeps an empty IndexedDB database open,
-because browsers close its connection within milliseconds of a clear. A page without `indexedDB` has no
-such early sign. While idle, it notices the clear only with its next save or when its window is used
-again, and Firefox does not finish the clear before that.
+settings, its site information or the developer tools. The page and its disk Worker also keep a small
+IndexedDB database named `site-sign` open, because browsers close its connections within milliseconds
+of a clear. The Worker looks there once when the page has started, and at least once a second while
+something is saved, so it finds out also while the page is busy. A page without `indexedDB` has no such
+early sign. While idle, it notices the clear only with its next save or when its window is used again,
+and Firefox does not finish the clear before that.
 
 Page script cannot remove a live volume: Chromium, Firefox and WebKit refuse to remove a directory
 while a sync handle is open below it, with `NoModificationAllowedError`. Clear site data can. A
@@ -625,6 +627,18 @@ sync handle can delete files saved **after** the clear. A clear can overtake an 
 in progress. Close the site's tabs before clearing data. A page that loses its files this way can't
 close its volume either. Its `dispose()` waits for `shutdownTimeoutMs`, rejects with `OWNER_LOST`
 and lets the next page have the volume.
+
+The disk Worker therefore looks at `site-sign` before it asks for the site's folder. In two short moments
+a clear can still leave the site without any working file call, in every tab:
+
+- **Between two file calls of a page that is starting.** The next call is on its way by then, with a handle
+  from before the clear.
+- **While the Worker compares the folder because `site-sign` can't tell yet.** That is so in the first 20
+  seconds of a new site, because a clear can delete the databases before the files. It is also so while
+  the browser hasn't answered the first look at that database, which mostly takes milliseconds. A start
+  waits half a second for this answer and then goes on without it.
+
+A restart of the browser or a second clear repairs that. Chromium 161 no longer has this fault.
 
 When the initial root listing fails with `InvalidStateError`, Waffle compares root handles without
 listing again. If they match, the open reports `STORAGE_RESTART_REQUIRED`, including through the
