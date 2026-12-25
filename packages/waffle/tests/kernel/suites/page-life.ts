@@ -1,5 +1,6 @@
 /** How a page starts and ends when the server or the browser's storage fails it. Cases that a page can't play by itself. */
 import type { LifeOfPage } from "../page/api/life/in-page.ts"
+import { Errno } from "../core.ts"
 import { Engine, When } from "../runner/names.ts"
 import { CLEAR, TestPage } from "../runner/page.ts"
 import { isSilenced, silenceFirst } from "../runner/silent-worker.ts"
@@ -22,6 +23,9 @@ const SAVED = { filesystem: { storage: "opfs", name: "life" } } as const
 /** The disk gets less time at the end. */
 const IMPATIENT = { filesystem: { ...SAVED.filesystem, shutdownTimeoutMs: 2000 } }
 const RESTART = "STORAGE_RESTART_REQUIRED"
+const NOT_NOW = `start-failed ${Errno.AGAIN}`
+const NEEDS_RELOAD =
+  "Error: The site's data was cleared, so this page needs a reload before it can start anything."
 type Answer = () => Response | Promise<Response>
 interface InPage {
   readonly life: LifeOfPage
@@ -79,6 +83,8 @@ const leaveOther = (): Promise<void> => (globalThis as unknown as InPage).life.l
 const isOtherGone = (): boolean => (globalThis as unknown as InPage).life.isOtherGone()
 const clearWithLateFile = (path: string): Promise<void> =>
   (globalThis as unknown as InPage).life.clearWithLateFile(path)
+const connectAfterClear = (path: string): ReturnType<LifeOfPage["connectAfterClear"]> =>
+  (globalThis as unknown as InPage).life.connectAfterClear(path)
 const lateFileBesideOther = ([path, options]: readonly [
   string,
   Parameters<LifeOfPage["begin"]>[0],
@@ -275,6 +281,13 @@ async function lateFileOfOldPage({ run, tab }: Bench): Promise<string | undefine
     return unlike([started, ended, again], [undefined, "OWNER_LOST", undefined])
   return unlike([started, ended, again, found], [undefined, undefined, undefined, "new\n"])
 }
+/** Chromium gives the Workers of this page other Web Locks after a clear, so the page could not tell when such a program is gone. */
+async function portsAfterClear({ run, tab }: Bench): Promise<string | undefined> {
+  const { before, last, heard } = await tab.evaluate(connectAfterClear, `/${CLEAR}`)
+  const isRefused = run.plan.engine === Engine.Chromium
+  const right = ["exited 0", isRefused ? NOT_NOW : "exited 0", isRefused ? [NEEDS_RELOAD] : []]
+  return unlike([before, last, heard], right)
+}
 
 interface LifeCase {
   readonly name: string
@@ -309,6 +322,10 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     {
       name: "a page from before a clear uses its old folder beside a new one",
       work: lateFileOfOldPage,
+    },
+    {
+      name: "a program with a port to the page starts after a clear only when the page can tell its end",
+      work: portsAfterClear,
     },
   )
 

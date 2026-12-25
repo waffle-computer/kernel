@@ -1,26 +1,35 @@
 /** The page's side of the lanes: it starts and ends Workers for programs that run JavaScript in their realm. */
 import { MessageChannelConstructor } from "../../proc/intrinsics/channels.ts"
-import { type Locks, whenReleased } from "../../store/disk/web-locks.ts"
-import type { BellOf } from "../core.ts"
+import { type KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
+import type { BellOf, Kernel } from "../core.ts"
 import type { CountedMemory } from "../page/counted-memory.ts"
+import { excuse } from "../page/needs-reload.ts"
 import type { AdapterOptions } from "../page/types/programs.ts"
 import { tellClock } from "../worker/page-clock.ts"
 import { textOf } from "./adapters.ts"
 import { Bell, L } from "./layout.ts"
-import type { Connection, RunnerInit, Starting } from "./messages.ts"
+import type { Connection, RunnerInit, RunnerLives, Starting } from "./messages.ts"
+import { closePort } from "./ports.ts"
+import { type Process, Processes } from "./processes.ts"
 
 export interface RunnersOptions {
+  readonly kernel: Kernel
   readonly bell: BellOf
   /** Makes the Worker for one program. */
   readonly make: () => Worker
   readonly counted: CountedMemory | undefined
   readonly locks: Locks
-  /** No other page has a lock whose name begins with it. */
-  readonly lockName: string
+  /** The names of the programs' own locks begin with its name. Nobody else has such names. */
+  readonly pageLock: KeptLock
+  /** This page can start no Worker any more. */
+  readonly onNeedsReload: (error: unknown) => void
+  /** The whole system has ended. */
+  readonly ended: AbortSignal
 }
 /** The page has a port to its program. */
 interface Connected {
-  readonly pid: number
+  readonly process: Process
+  readonly port: MessagePort
   /** The Worker has it for as long as it lives. */
   readonly lock: string
   readonly ended: AbortController
@@ -31,19 +40,18 @@ interface Running {
   readonly words: Int32Array
   /** Its lane is not counted any more. */
   readonly uncount: (() => void) | undefined
+  /** Whoever waits for its program hears that there is no such Worker. */
+  readonly lose: (why: string) => void
   connected?: Connected
 }
 
 export class Runners {
   private readonly running = new Map<number, Running>()
-  /** By process, until what ran in it has ended. */
-  private readonly ending = new Map<number, Promise<void>>()
+  private readonly processes: Processes
   private connections = 0
-  constructor(
-    private readonly options: RunnersOptions,
-    /** The Worker that answers hears that the page has ended this one. */
-    private readonly tellKilled: (number: number) => void,
-  ) {}
+  constructor(private readonly options: RunnersOptions) {
+    this.processes = new Processes(options.kernel, options.ended)
+  }
 
   /** `onLost`: there is no such Worker, or it had an error, perhaps before it could take a program. */
   start(number: number, init: RunnerInit, onLost: (number: number) => void): void {
@@ -61,7 +69,7 @@ export class Runners {
       tellClock(worker)
       worker.onerror = (event) => lose(event.message)
       worker.postMessage(init, [init.port])
-      this.running.set(number, { worker, words: new Int32Array(control), uncount })
+      this.running.set(number, { worker, words: new Int32Array(control), uncount, lose })
     } catch (error) {
       worker?.terminate()
       uncount?.()
@@ -73,27 +81,55 @@ export class Runners {
     { runner, pid, parentPid }: Starting,
     connect: NonNullable<AdapterOptions["connect"]>,
   ): Promise<void> {
+    const { processes } = this
     const running = this.running.get(runner)
+    const process = processes.of(pid)
+    const parent = processes.of(parentPid).name
     // With `exec` a process has one program after the other, and the page never sees two at once.
-    await this.ending.get(pid)
+    await process.ending
     if (!running || this.running.get(runner) !== running) return
-    const lock = `${this.options.lockName}-program-${this.connections++}`
+    if (process.isKilled) return
+    const { pageLock } = this.options
+    const lock = `${pageLock.name}-program-${this.connections++}`
     const ended = new AbortController()
-    running.connected = { pid, lock, ended }
     // The page's end never moves: Firefox loses messages of a port that came from elsewhere.
-    const { port1, port2 } = new MessageChannelConstructor()
+    const { port1: port, port2 } = new MessageChannelConstructor()
+    running.connected = { process, port, lock, ended }
+    this.listen(runner, running)
     const kill = (): void => {
-      if (this.running.get(runner) !== running) return
-      this.end(runner)
-      this.tellKilled(runner)
+      closePort(port)
+      this.kill(process)
     }
-    let answer: Connection = { port: port2, lock }
+    let answer: Connection = { port: port2, lock, pageLock: pageLock.name }
     try {
-      connect({ pid, parentPid, port: port1, ended: ended.signal, kill })
+      const names = { pid, parentPid, process: process.name, parent }
+      connect({ ...names, port, ended: ended.signal, kill })
     } catch (error) {
       answer = { failed: textOf(error) }
     }
     running.worker.postMessage(answer, "port" in answer ? [answer.port] : [])
+  }
+  /** Before it takes its port, it says whether it has the same Web Locks as the page. Without them the page could not tell when it is gone. */
+  private listen(number: number, { worker, lose }: Running): void {
+    const { pageLock, onNeedsReload } = this.options
+    const { changes } = pageLock
+    worker.onmessage = ({ data }: MessageEvent<RunnerLives>) => {
+      // Only the first message is from the Worker. The program can send others.
+      worker.onmessage = null
+      if ("lives" in data) return
+      this.end(number)
+      lose("has other Web Locks than the page")
+      excuse(pageLock, changes).catch(onNeedsReload)
+    }
+  }
+  /** Ends the process, whatever it runs by now. Its Worker goes first, so nothing more can come from there. */
+  private kill(process: Process): void {
+    for (const [number, { connected }] of this.running) {
+      if (connected?.process !== process) continue
+      closePort(connected.port)
+      this.end(number)
+    }
+    this.processes.kill(process)
   }
   /**
    * The program of this one is gone. Its realm may be changed in any way, so nobody uses it again. Its lane stops counting now, although
@@ -109,12 +145,12 @@ export class Runners {
     if (connected) this.finish(connected)
   }
   /** Chromium lets a script that computes go on for two seconds after `terminate`. Only the lock tells when it is gone. */
-  private finish({ pid, lock, ended }: Connected): void {
-    const gone = whenReleased(this.options.locks, lock).then(() => {
-      if (this.ending.get(pid) === gone) this.ending.delete(pid)
-      ended.abort()
-    })
-    this.ending.set(pid, gone)
+  private finish({ process, lock, ended }: Connected): void {
+    process.ending = whenReleased(this.options.locks, lock).then(() => ended.abort())
+  }
+  /** Now and then, see `Processes`. */
+  look(): void {
+    this.processes.look()
   }
   /** For a report about a program that never comes back. */
   describe(): string[] {

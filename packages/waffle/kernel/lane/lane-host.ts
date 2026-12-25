@@ -270,11 +270,6 @@ export class LaneHost extends Host {
     const others = hasOther ? [] : this.unplaced.splice(0).map(({ p }) => p)
     for (const p of (lost.task ? [lost.task] : []).concat(others)) this.failStart(p, EAGAIN)
   }
-  /** Its program gets no answer any more, and nobody would hear that it is over. */
-  kill(number: number): void {
-    const task = this.runners.find((runner) => runner.number === number)?.task
-    if (task) this.kernel.kill(task.pid, Signal.KILL)
-  }
   /** `p` is over, and no code of its program has run. `errno` is for whoever asks why, unless somebody has ended it. */
   private failStart(p: Task, errno: number): void {
     if (!this.calls.gone(p)) p.over = this.notBegun(p, errno)

@@ -12,11 +12,10 @@ import type {
 } from "../lane/messages.ts"
 import { Runners, type RunnersOptions } from "../lane/runners.ts"
 import type { Adapted, AdaptedFile } from "../late/adapted.ts"
-import { type Kernel, LANES } from "../core.ts"
+import { LANES } from "../core.ts"
 import type { WorkerSetup } from "../worker/join.ts"
 
 export interface LanesOptions extends RunnersOptions {
-  readonly kernel: Kernel
   readonly adapted: Adapted
   /** How many Workers wait for a program. */
   readonly spare?: number | undefined
@@ -33,7 +32,7 @@ export class Lanes {
   private worker: Worker | undefined
 
   constructor(private readonly options: LanesOptions) {
-    this.runners = new Runners(options, (killed) => this.send({ killed }))
+    this.runners = new Runners(options)
   }
 
   /** Programs start from this file with the adapter from now on, as long as it has the contents that it has. Answers how to take that back, or nothing when there is no room. */
@@ -87,6 +86,9 @@ export class Lanes {
   }
   describe(): readonly string[] {
     return this.runners.describe()
+  }
+  look(): void {
+    this.runners.look()
   }
   stop(): void {
     this.runners.stop()

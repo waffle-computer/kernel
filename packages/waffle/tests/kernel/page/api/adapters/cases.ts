@@ -21,7 +21,7 @@ const LANE_WORKERS = ["/lane-worker.js", "/runner.js"]
 const SWAPS = 300
 const SETTLE_MS = 100
 const LOOK_MS = 5
-const moduleOf = (text: string): string =>
+export const moduleOf = (text: string): string =>
   URL.createObjectURL(new Blob([text], { type: "text/javascript" }))
 export const bytesAt = async (url: string): Promise<Uint8Array> =>
   new Uint8Array(await (await fetch(url)).arrayBuffer())

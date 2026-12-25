@@ -192,13 +192,24 @@ export interface ConnectedProgram {
   readonly pid: number
   /** As `getppid` says it. The page has a process of its own, which is the parent of what it starts. */
   readonly parentPid: number
-  /** `lane.port` of the adapter is its other end. The scripts of the program can use that too, so check whatever comes. */
+  /** The process itself, to compare with `parent` of others. It stays the same through `exec`. The number `pid` can come again for another process. */
+  readonly process: symbol
+  /** The `process` of its parent. */
+  readonly parent: symbol
+  /**
+   * `lane.port` of the adapter is its other end. The scripts of the program can use that too, so check whatever comes. `kill` and
+   * `runtime.dispose` close it. However else the program ends, what it has sent still arrives, and the page has to close it.
+   */
   readonly port: MessagePort
-  /** Aborted when nothing of the program runs any more, however it ended. So it writes to no memory that it shares from then on. */
+  /**
+   * Aborted when nothing of the program runs any more, however it ended. So it writes to no memory that it shares from then on. In WebKit
+   * it never comes for a script that computes in WebAssembly of its own, because nothing stops that.
+   */
   readonly ended: AbortSignal
   /**
-   * Ends the process as SIGKILL does, and its Worker in the same step. The `kill` of a command needs more turns of the page's event
-   * loop, which a program that sends without end may never leave it.
+   * Ends the process as SIGKILL does, also when it runs another program by now, and its Worker in the same step. The page hears nothing
+   * more from it. The `kill` of a command needs more turns of the page's event loop, which a program that sends without end may never
+   * leave it.
    */
   kill(): void
 }

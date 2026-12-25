@@ -41,7 +41,6 @@ async function start(setup: WorkerSetup, { spare, spins, adapters }: LaneSetup):
 function take(message: ToLaneWorker): void {
   if ("compiled" in message) host!.learn(message.compiled)
   if ("lost" in message) host!.lose(message.lost)
-  if ("killed" in message) host!.kill(message.killed)
   if ("adapter" in message) host!.hearOf(message.adapter)
 }
 onmessage = ({ data }: MessageEvent<ToLaneWorker>) => {

@@ -2,7 +2,7 @@
 /** A Worker for one program that runs JavaScript in its realm. It has a lane and nothing else of the kernel. */
 import { wrapped } from "../abi/gate.ts"
 import type { GuestImport } from "../abi/imports.ts"
-import { holdLock } from "../../store/disk/web-locks.ts"
+import { holdLock, isTaken } from "../../store/disk/web-locks.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { Guest } from "../abi/wire.ts"
 import { Ask } from "../worker/first-memory.ts"
@@ -11,7 +11,7 @@ import { type Adapter, makerAt, textOf } from "./adapters.ts"
 import { Caller } from "./caller.ts"
 import type { RunnerStart } from "./lane-host.ts"
 import { Handled } from "./layout.ts"
-import type { Connection, RunnerInit, ToRunner } from "./messages.ts"
+import type { Connection, RunnerInit, RunnerLives, ToRunner } from "./messages.ts"
 import { report } from "./realm.ts"
 import { ALWAYS } from "./shapes.ts"
 
@@ -64,11 +64,17 @@ function takeAway(owner: object, names: readonly string[]): void {
 
 /** Comes before or after the program that waits for it, and only when that has a `connect`. */
 const connection = Promise.withResolvers<Connection>()
-/** Whoever gets something shared over the port has to be known by its lock before that. */
+/** Whoever gets something shared over the port has to be known to the page by its lock before that. */
 async function connect(caller: Caller): Promise<void> {
   const given = await connection.promise
   if ("failed" in given) return caller.refuse(given.failed)
-  await holdLock(navigator.locks, given.lock)
+  const [seesPage] = await Promise.all([
+    isTaken(navigator.locks, given.pageLock),
+    holdLock(navigator.locks, given.lock),
+  ])
+  postMessage((seesPage ? { lives: true } : { otherLocks: true }) satisfies RunnerLives)
+  // The page ends this Worker.
+  if (!seesPage) throw LEAVE
   caller.port = given.port
 }
 

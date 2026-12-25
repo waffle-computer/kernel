@@ -1,5 +1,6 @@
 /** `runtime.registerAdapter`: names for the JavaScript that programs bring along. */
 import type { PageAdapter } from "../../../lane/adapters.ts"
+import { closePort } from "../../../lane/ports.ts"
 import type { AdapterOptions } from "../../types/programs.ts"
 import type { Page } from "../page.ts"
 
@@ -26,10 +27,15 @@ export class Adapters {
       if (this.named.get(name) === adapter) this.named.delete(name)
     }
   }
-  /** A page that disposes its runtime hears of no program that starts meanwhile. Those are being ended. */
+  /** A page that disposes its runtime hears nothing more from its programs, and of none that starts meanwhile. All are being ended. */
   private untilTheEnd(connect: Connect): Connect {
+    const { ending } = this
     return (program) => {
-      if (!this.ending.hasBegun) connect(program)
+      if (ending.hasBegun) return
+      const { port, ended } = program
+      const close = (): void => closePort(port)
+      ending.signal.addEventListener("abort", close, { once: true, signal: ended })
+      connect(program)
     }
   }
   of(name: string): PageAdapter {

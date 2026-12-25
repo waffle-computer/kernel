@@ -625,9 +625,9 @@ export class System {
     try {
       const get = () => import("./lanes.ts")
       const { Lanes } = await loading((load) => load(get, import.meta.url), { startLimit })
-      const { name: lockName } = pageLock
-      const made = { bell, make, counted, locks, lockName }
-      this.lanes ??= new Lanes({ ...made, kernel, adapted, spare, spins, onError })
+      const made = { kernel, bell, make, counted, locks, pageLock, ended: this.ended.signal }
+      const onNeedsReload = (error: unknown): void => this.tellFailure(error)
+      this.lanes ??= new Lanes({ ...made, adapted, spare, spins, onError, onNeedsReload })
       await this.startNeeded(LANES)
     } catch (error) {
       if (!this.isEnding) this.tellFailedStart(error)
@@ -659,6 +659,7 @@ export class System {
   }
   /** No program can be ended without the Worker that answers lanes. If it does not come back, its programs end with it, and a new one starts. */
   private lookAtLanes(): void {
+    this.lanes?.look()
     if (!this.remotes.get(LANES)?.works) return
     const now = performance.now()
     const pid = this.kernel.dyingIn(LANES)
@@ -673,6 +674,8 @@ export class System {
   private tellFailure(error: unknown): void {
     const { onNeedsReload, onError = console.error } = this.options
     if (!(error instanceof NeedsReload)) return onError(error)
+    // Each Worker that starts now finds that out.
+    if (this.starts.isOver) return
     this.starts.giveUp()
     this.sayRoom()
     onNeedsReload?.(error)

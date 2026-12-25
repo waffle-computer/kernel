@@ -17,10 +17,14 @@ export type Connection =
       readonly port: MessagePort
       /** To be held for as long as the program can run. */
       readonly lock: string
+      /** One that the page has. */
+      readonly pageLock: string
     }
   /** Why there is none. */
   | { readonly failed: string }
 export type ToRunner = RunnerInit | Connection
+/** The first message of a Worker that gets a port, apart from its questions about the clock: it has its lock, or other locks than the page. */
+export type RunnerLives = { readonly lives: true } | { readonly otherLocks: true }
 export interface LaneSetup {
   /** How many Workers wait for a program. */
   readonly spare: number
@@ -47,8 +51,6 @@ export type ToLaneWorker =
   | { readonly compiled: Compiled }
   | { readonly shared: unknown }
   | { readonly lost: number }
-  /** The page has ended this Worker, and its program has to follow. */
-  | { readonly killed: number }
   | { readonly adapter: NumberedAdapter }
   | ToolReply
 /** About the Workers for one program. */
