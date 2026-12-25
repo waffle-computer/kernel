@@ -1,5 +1,7 @@
 /** Real tabs of a browser that share a workspace through `joinWorkspace`: who leads, and who goes on when a tab ends. */
+import { join } from "node:path"
 import { untilObserved } from "../../../testing/page-wait.ts"
+import { guestOf } from "../runner/guests.ts"
 import { kernelGuests } from "../runner/kernel-guests.ts"
 import { Engine, When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
@@ -19,6 +21,8 @@ import { TERMINAL_CASES } from "./page-tabs-terminals.ts"
 
 const READY = "shared"
 const LIMIT_MS = MINUTE_MS
+/** The first program of a system whose console is a shell. */
+const FIRST = guestOf(join(import.meta.dir, "../page/api/boot/first.c"))
 
 const CASES: readonly TabsCase[] = [
   {
@@ -276,7 +280,7 @@ const suite: Suite = {
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Calls,
-  guests: () => kernelGuests("term", "kilo"),
+  guests: () => kernelGuests("term", "kilo").concat(FIRST),
   run: pageTabs,
 }
 export default suite

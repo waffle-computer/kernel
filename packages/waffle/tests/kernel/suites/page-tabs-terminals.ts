@@ -171,6 +171,17 @@ export const TERMINAL_CASES: readonly TabsCase[] = [
     },
   },
   {
+    name: "a shell that is left ends in both tabs, after its last words",
+    async work(bench) {
+      const [a, b] = await twoTabs(bench)
+      await enter(b, "echo goodbye; exit")
+      for (const tab of [a, b])
+        await untilObserved(async () => (await tab.call("shown")).isOver, "its end", STATE_MS)
+      const { text } = await b.call("shown")
+      return (await same(a, b)) ?? unlike(text.includes("goodbye\r\n"), true)
+    },
+  },
+  {
     name: "a tab that stands still holds nobody up, and has the end afterwards",
     needsThreads: true,
     async work(bench) {

@@ -1,12 +1,9 @@
 /** A shell of one tab that others show as well, for the suite `page-tabs`. */
 import { shareTerminal } from "../../../../../../kernel/page/api/tabs.ts"
 import type { RemoteTerminal, WorkspacePresence } from "../../../../../../kernel/page/types/tabs.ts"
-import type {
-  BootedTerminal,
-  RuntimeTerminal,
-} from "../../../../../../kernel/page/types/terminals.ts"
 import type { Runtime } from "../../../../../../runtime.ts"
-import { DASH, ENV } from "../../case.ts"
+import { FIRST } from "../../boot/tools.ts"
+import { ENV } from "../../case.ts"
 import { until } from "../../life/tools.ts"
 
 const PROMPT = "@> "
@@ -73,12 +70,6 @@ class Glass {
     }
   }
 }
-/** `boot()` gives such terminals. One that a page opens itself has no such end. */
-const asBooted = (terminal: RuntimeTerminal): BootedTerminal => ({
-  ...terminal,
-  ready: Promise.resolve({ slavePath: "", generation: 0 }),
-  closeAndDrain: async () => terminal.close(),
-})
 
 /** What the page does with terminals. It has one at a time. */
 export function terminalsIn(
@@ -93,9 +84,12 @@ export function terminalsIn(
   return {
     async openShell() {
       const runtime = await live()
-      const terminal = runtime.openTerminal({ cols: 80, rows: 24 })
-      runtime.spawn(DASH, ["-i"], { terminal, env: { ...ENV, PS1: PROMPT } })
-      const shared = shareTerminal(asBooted(terminal))
+      const { console } = await runtime.boot(FIRST, {
+        args: ["shell"],
+        env: { ...ENV, PS1: PROMPT },
+        console: { cols: 80, rows: 24 },
+      })
+      const shared = shareTerminal(console)
       // Every screen says its size when it begins. This page gets it back when another tab goes.
       shared.local.resize(80, 24)
       glass = new Glass(shared.local)
