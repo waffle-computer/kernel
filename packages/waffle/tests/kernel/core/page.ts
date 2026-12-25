@@ -250,6 +250,9 @@ class Rival {
 }
 
 const NAMED_PIPE = "/open/fifo"
+/** The page brings the names in this directory. */
+const BROUGHT = "/open/net"
+const FEW_QUESTIONS = 5
 const LONGEST = `/${"d/".repeat(2047)}`
 const TOO_LONG = `${LONGEST.slice(0, 4095)}d`
 /** What Rust leaves to TypeScript. */
@@ -1143,6 +1146,26 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the question afterwards", cold.question, LoadState.NONE)
     f.equal("a new look", cold.look(), BLOCK)
     f.equal("its question", cold.question, LoadState.ASKED)
+  },
+  "the page asks nobody for a name that it would have to bring itself"(f) {
+    const h = new Hand(false)
+    const { files } = h.world
+    const page = pageOf(h.world, pageProcess(h.world))
+    files.makeDirs(BROUGHT)
+    files.awaitNames(BROUGHT)
+    const { questions } = page.world.kernel.core as RustCore
+    const request = questions.request.bind(questions)
+    let asked = 0
+    questions.request = (...question) => {
+      if (++asked > FEW_QUESTIONS) throw new Error("the call asks without end")
+      return request(...question)
+    }
+    const name = `${BROUGHT}/new`
+    f.equal("a look", page.files.stat(name, true, newStat()), -Errno.NOENT)
+    f.isTrue("a new file", page.open(name, Open.CREAT, true) >= 0)
+    f.equal("a look at what is there", page.files.stat(name, true, newStat()), 0)
+    f.equal("questions", asked, 2)
+    f.isWhole(h)
   },
   // It goes away to wait, and makes the call from its start again. So the core counts for it.
   "the page asks for room only so often"(f) {

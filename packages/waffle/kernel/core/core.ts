@@ -93,9 +93,6 @@ export interface Around {
 /** What the module offers that takes no lock, so it always has an answer. */
 interface AtOnce {
   version(): number
-  mount(caller: number, mode: number, pages: number, bytes: number): number
-  unmount(caller: number, bytes: number): number
-  sweep(caller: number, from: number): number
   file_over(caller: number): void
 }
 
@@ -121,7 +118,7 @@ export class RustCore extends HostCalls {
     const { at, worker } = around
     this.worker = worker
     this.words = new Int32Array(modules.tables.buffer)
-    this.questions = new Questions(this.words)
+    this.questions = new Questions(this.words.subarray(at.base))
     this.offered = offeredBy(modules.bridge)
     // An earlier Worker with this number may have been ended while it wrote down a path.
     const area = areaOf(modules.tables, at, worker).fill(0)

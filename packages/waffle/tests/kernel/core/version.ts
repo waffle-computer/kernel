@@ -11,6 +11,7 @@ import {
   fiveCalls,
   type FiveCalls,
   Head,
+  PAGE_OWNER,
   SIGNATURES,
   type Task,
 } from "../core.ts"
@@ -144,7 +145,8 @@ function besideWorld(
     : new RustCore(modules, kernel)
   if (core instanceof CheckedCore) tallies.push(core.tally)
   kernel.core = core
-  core.questions = calls.files.questions
+  // The page's core keeps its own, and asks nobody.
+  if (kernel.worker !== PAGE_OWNER) core.questions = calls.files.questions
   const others = fiveCalls(calls, seat, guest)
   // As in a program, where the quick way comes first and the other one is behind the same gate.
   const slow: Record<Name, unknown> = { ...others, mask: others.quickMask }
