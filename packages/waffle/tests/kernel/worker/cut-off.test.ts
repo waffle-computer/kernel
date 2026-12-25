@@ -354,7 +354,9 @@ test("whoever has the row of such a child next does not end with it", async () =
 test("a child that another Worker has already goes on there without its parent", async () => {
   const host = await bootReleased({ spread: Spread.BUSY })
   const { kernel, image } = host
-  await put(host, STARTS)
+  await host.files.put(PROGRAM, catching(STARTS, false), 0o755)
+  // Another Worker takes only a program that it has, and those are the image's.
+  expect(host.files.symlink(DASH, ROOT_INO, QUIET)).toBe(0)
   const other = new Kernel(kernel.memory, kernel.at, kernel.worker + 1)
   other.begin()
   const dash = image.entries.findIndex(({ name }) => name === "dash")
