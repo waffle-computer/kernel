@@ -845,7 +845,8 @@ and publish readiness and wake notifications in the root's shared `TtyTable`.
 The pseudoterminal namespace follows a Linux distribution's devpts mount (`gid=5,mode=620`):
 
 - Opening `/dev/pts/N` checks the slave's mode first (`-EACCES`), then fails with `EIO` (29)
-  while the pair is locked, as `TIOCGPTPEER` does.
+  while the pair is locked, as `TIOCGPTPEER` does. After the master's last close the name is gone:
+  opening it fails with `ENOENT` (44), locked or not, also while a program still has the slave open.
 - `/dev/pts` lists `ptmx` and the index of every pair from allocation until its master's last
   close, locked pairs included. Entries come in name byte order (`0`, `1`, `10`, `2`, …, `ptmx`).
 - `/dev/pts/ptmx` is a clone node of `/dev/ptmx` (`5:2`) owned by root, group root, mode `0000`.
@@ -2227,6 +2228,17 @@ delivery points:
    with `thread_kill` wakes the target secondary's. The image runs eligible handlers after
    clearing its wait registration. Critical sections and the handler nesting limit still
    defer dispatch.
+
+A dispatcher must leave alone the 240 bytes below the stack pointer it finds. LLVM lets a function
+that calls nothing keep its locals there without lowering the pointer, and points 2 and 5 can lie in
+such a function. LLVM compares only the size of these locals with 128 and then moves down to their
+alignment, which takes up to 112 bytes more. So a dispatcher lowers the pointer by 240 before it
+writes to the stack, and puts it back before it returns. This also holds for an engine that brings
+its own.
+
+No dispatcher can protect `alloca` and arrays of variable length in a function that calls nothing,
+because LLVM keeps them below the pointer whatever their size. Compile such code with
+`-Xclang -disable-red-zone`. clang ignores `-mno-red-zone` for WebAssembly.
 
 A secondary of a process row takes the signals sent to it and those the process owner gives it
 ([signal mask](#signal-mask)), at points 1, 3, 4 and 5 and in `clock_nanosleep`, `epoll_pwait`
