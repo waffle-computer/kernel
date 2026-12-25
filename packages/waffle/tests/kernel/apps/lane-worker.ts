@@ -20,7 +20,9 @@ export interface LaneStart {
   /** Programs are compiled only once the page has lost a Worker. */
   readonly isSlow?: boolean | undefined
 }
-export type ToLane = LaneStart | Extract<ToLaneWorker, { lost: number } | { adapter: unknown }>
+export type ToLane =
+  | LaneStart
+  | Extract<ToLaneWorker, { lost: number } | { killed: number } | { adapter: unknown }>
 export interface Failed {
   readonly failed: string
 }
@@ -56,6 +58,7 @@ function start({ memory, at, bell, image, adapters, isSlow = false }: LaneStart)
 }
 onmessage = ({ data }: MessageEvent<ToLane>) => {
   if ("adapter" in data) return host!.hearOf(data.adapter)
+  if ("killed" in data) return host!.kill(data.killed)
   if (!("lost" in data)) return start(data)
   host!.lose(data.lost)
   lost.resolve()

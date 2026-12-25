@@ -22,6 +22,11 @@ export interface ConnectedProgram {
   readonly port: MessagePort
   /** Aborted when nothing of the program runs any more, however it ended. So it writes to no memory that it shares from then on. */
   readonly ended: AbortSignal
+  /**
+   * Ends the process as SIGKILL does, and its Worker in the same step. The `kill` of a command needs more turns of the page's event
+   * loop, which a program that sends without end may never leave it.
+   */
+  kill(): void
 }
 export interface AdapterOptions {
   /**

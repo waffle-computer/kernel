@@ -221,7 +221,7 @@ test("a page hears of its programs until it disposes the runtime", async () => {
   const { port1: port } = new MessageChannel()
   const { signal: ended } = new AbortController()
   const tellOf = (pid: number): void =>
-    lanes.adapters[0]!.connect!({ pid, parentPid: 1, port, ended })
+    lanes.adapters[0]!.connect!({ pid, parentPid: 1, port, ended, kill() {} })
   tellOf(FIRST)
   const isOver = runtime.dispose()
   tellOf(SECOND)

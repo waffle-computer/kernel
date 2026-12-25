@@ -37,7 +37,11 @@ export class Runners {
   /** By process, until what ran in it has ended. */
   private readonly ending = new Map<number, Promise<void>>()
   private connections = 0
-  constructor(private readonly options: RunnersOptions) {}
+  constructor(
+    private readonly options: RunnersOptions,
+    /** The Worker that answers hears that the page has ended this one. */
+    private readonly tellKilled: (number: number) => void,
+  ) {}
 
   /** `onLost`: there is no such Worker, or it had an error, perhaps before it could take a program. */
   start(number: number, init: RunnerInit, onLost: (number: number) => void): void {
@@ -76,9 +80,14 @@ export class Runners {
     running.connected = { pid, lock, ended }
     // The page's end never moves: Firefox loses messages of a port that came from elsewhere.
     const { port1, port2 } = new MessageChannel()
+    const kill = (): void => {
+      if (this.running.get(runner) !== running) return
+      this.end(runner)
+      this.tellKilled(runner)
+    }
     let answer: Connection = { port: port2, lock }
     try {
-      connect({ pid, parentPid, port: port1, ended: ended.signal })
+      connect({ pid, parentPid, port: port1, ended: ended.signal, kill })
     } catch (error) {
       answer = { failed: String(error) }
     }

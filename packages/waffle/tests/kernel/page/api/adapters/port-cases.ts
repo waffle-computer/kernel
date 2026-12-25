@@ -184,27 +184,44 @@ const shareCases: readonly PageCase[] = [
   },
   {
     name: "a page ends a program that floods it",
-    right: [1, "signaled"],
+    right: [1, "137\\n"],
     async got(place) {
       const programs: ConnectedProgram[] = []
-      const flooded = Promise.withResolvers<void>()
       let heard = 0
       await addScripts(place, JS, {
         connect(program) {
           programs.push(program)
-          const { port } = program
+          const { port, kill } = program
           port.onmessage = () => {
             heard++
+            // Firefox delivers some more to whoever listens to a closed port.
+            port.onmessage = null
             port.close()
-            flooded.resolve()
+            kill()
           }
         },
       })
-      const running = place.runtime.spawn(JS, ["-e", FLOODS])
-      await flooded.promise
-      const { exit } = await running.kill()
+      // The command itself goes on.
+      const { out } = await place.sh(`js -e '${FLOODS}'; echo $?`)
       await endOfAll(programs)
-      return [heard, exit!.kind]
+      return [heard, out]
+    },
+  },
+  {
+    name: "a page ends one program in the middle of a call, and the shell that started it goes on",
+    right: "137\\n",
+    async got(place) {
+      const programs: ConnectedProgram[] = []
+      await addScripts(place, JS, {
+        connect(program) {
+          programs.push(program)
+          program.port.onmessage = () => program.kill()
+        },
+      })
+      const waits = 'os.port.postMessage(0); os.run("exec sleep 1000")'
+      const { out } = await place.sh(`js -e '${waits}'; echo $?`)
+      await endOfAll(programs)
+      return out
     },
   },
 ]

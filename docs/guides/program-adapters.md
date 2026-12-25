@@ -101,8 +101,9 @@ realm and can take it. So a page has to expect this:
 
 - **Any message can come, at any time.** Check each one. `pid` and `parentPid` come from the kernel. A
   process ID in a message can be a lie.
-- **A program can send without end.** Nothing limits or counts what waits for the page. `port.close()`
-  drops that, and `kill()` ends the command.
+- **A program can send without end.** Nothing limits or counts what waits for the page, and in Safari a
+  flood can end the tab. Count what comes, and when it is too much, call `program.kill()`. It ends the
+  program in the same step. The `kill()` of a command waits behind all that the program has sent.
 - **Memory that two programs share is outside the kernel.** No signal, limit or file permission applies
   there. Join a program only with its own child, and never the programs of two users.
 - **A program can be killed while it writes.** The memory is then half written, and a lock in it stays
@@ -122,6 +123,7 @@ How it works:
 - `ended` is aborted when the Worker of the program is gone: after its exit, after a signal and after
   `runtime.dispose()`. In Chromium a script that computes can go on for two seconds after its process is
   over, and `ended` waits for that.
+- `kill()` ends the process as `SIGKILL` does. Its parent and its children go on.
 - When `connect` throws, the start fails as when the module can't be loaded.
 - A program waits for its port, so a page that is busy delays the start. A signal ends the program
   meanwhile too. Once `runtime.dispose()` is called, `connect` is not called any more.

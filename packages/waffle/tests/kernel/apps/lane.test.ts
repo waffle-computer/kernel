@@ -392,6 +392,30 @@ test(
   },
   HANG_MS,
 )
+test.each([
+  ["waits for its port", NEVER],
+  ["computes", { wanted: played((caller) => caller.begins()) }],
+] satisfies [string, Plan][])(
+  "a program that %s ends when the page has ended its Worker",
+  async (_, plan) => {
+    const { start, ended, send, newsUntil, kernel } = await open({
+      ...plan,
+      adapters: [CONNECTED],
+    })
+    const pid = start(LANE)
+    const slot = slotOf(kernel, pid)
+    while (kernel.proc(slot, P.Worker) !== LANES || kernel.proc(slot, P.Program) !== 0)
+      await Bun.sleep(1)
+    await Bun.sleep(SETTLE_MS)
+    send({ killed: 0 })
+    expect(await ended()).toEqual([pid, signaled(Signal.KILL)])
+    expect(await newsUntil(0)).toEqual([expect.objectContaining({ pid }), 0])
+    expect(kernel.audit()).toEqual([])
+    // There is none with this number any more.
+    send({ killed: 0 })
+  },
+  HANG_MS,
+)
 test(
   "a program that this Worker was given before it was there is found without another wake",
   async () => {

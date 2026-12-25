@@ -222,6 +222,29 @@ test("`ended` waits until the Worker is really gone, which can be long after it 
   await die()
   expect(programs[0]!.ended.aborted).toBe(true)
 })
+test("a page ends a program in one step, with its Worker first", async () => {
+  const { programs, locks, begin, spend } = await connecting()
+  const worker = await begin(0)
+  const { die } = await takePort(locks, worker)
+  const { heard } = lastOf(LANE_WORKER)
+  heard.length = 0
+  const [{ kill, ended }] = programs as [ConnectedProgram]
+  kill()
+  expect([worker.isEnded, heard]).toEqual([true, [{ killed: 0 }]])
+  kill()
+  await spend(0)
+  expect(heard.length).toBe(1)
+  expect(ended.aborted).toBe(false)
+  await die()
+  expect(ended.aborted).toBe(true)
+})
+test("a page can end a program before that has its port", async () => {
+  const { programs, begin } = await connecting(({ kill }) => kill())
+  const worker = await begin(0)
+  expect(worker.isEnded).toBe(true)
+  await settle()
+  expect(programs[0]!.ended.aborted).toBe(true)
+})
 test("the next program of a process is connected only when the one before it is gone", async () => {
   const order: string[] = []
   const { programs, locks, begin, spend } = await connecting(({ pid, ended }) => {

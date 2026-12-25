@@ -33,7 +33,7 @@ export class Lanes {
   private worker: Worker | undefined
 
   constructor(private readonly options: LanesOptions) {
-    this.runners = new Runners(options)
+    this.runners = new Runners(options, (killed) => this.send({ killed }))
   }
 
   /** There may be programs that can't go on without the Worker that answers. */

@@ -47,6 +47,8 @@ export type ToLaneWorker =
   | { readonly compiled: Compiled }
   | { readonly shared: unknown }
   | { readonly lost: number }
+  /** The page has ended this Worker, and its program has to follow. */
+  | { readonly killed: number }
   | { readonly adapter: NumberedAdapter }
   | ToolReply
 /** About the Workers for one program. */
