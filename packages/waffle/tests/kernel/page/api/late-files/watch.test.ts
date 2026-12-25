@@ -4,7 +4,8 @@ import type {
   FilesystemWatchHandle,
   FilesystemWatchOptions,
 } from "../../../../../kernel/page/types/files.ts"
-import { Kernel, nextTurn, ROOT_INO, USER } from "../../../core.ts"
+import { nextTurn, ROOT_INO, USER } from "../../../core.ts"
+import { LockKeeper } from "../../../lock-keeper.ts"
 import { WatchesInRust } from "../../../../../kernel/core/watches-in-rust.ts"
 import { newWorker } from "../../../world.ts"
 import { Disk, type FileRuntime } from "../files/file-runtime.ts"
@@ -167,13 +168,13 @@ test("a sync waits for the lock, so that it leaves nothing unheard", async () =>
   await filesystem.mkdirp("/work")
   const heard = await listen(filesystem, "/work")
   await filesystem.writeFile("/work/file", "text")
-  const { mutex } = new Kernel(memory, at, PROGRAM_OWNER)
-  mutex.take()
+  const lock = new LockKeeper({ memory, at }, PROGRAM_OWNER)
+  lock.take()
   let isOver = false
   const syncing = filesystem.sync().then(() => (isOver = true))
   for (let turn = 0; turn < TURNS; turn++) await nextTurn()
   expect([isOver, heard.names()]).toEqual([false, []])
-  mutex.drop()
+  lock.drop()
   await syncing
   expect(heard.names()).toContain("rename file")
 })

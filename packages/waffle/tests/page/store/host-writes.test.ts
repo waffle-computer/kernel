@@ -3,7 +3,6 @@ import { afterEach, expect, test } from "bun:test"
 import type { Runtime } from "../../../runtime.ts"
 import {
   Files,
-  Kernel,
   type KernelLayout,
   newStat,
   OpenFlag,
@@ -12,6 +11,7 @@ import {
   FileType,
   USER,
 } from "../../kernel/core.ts"
+import { LockKeeper } from "../../kernel/lock-keeper.ts"
 import { makeRuntime } from "../../kernel/page/api/fake-worker.ts"
 import { Errno } from "../../../vfs/errno.ts"
 
@@ -39,7 +39,7 @@ async function scene(): Promise<Scene> {
   open.push(runtime)
   await runtime.filesystem.ready()
   const { memory, at } = await place.promise
-  const { mutex } = new Kernel(memory, at, RIVAL)
+  const lock = new LockKeeper({ memory, at }, RIVAL)
   const rival = new Files(memory, at, RIVAL + 1)
   // `/tmp` is for everybody, but nobody follows the link of another user in it.
   rival.giveDir("/tmp")
@@ -48,7 +48,7 @@ async function scene(): Promise<Scene> {
     runtime,
     rival,
     async during(change, write) {
-      while (!mutex.tryTake()) await Bun.sleep(0)
+      while (!lock.tryTake()) await Bun.sleep(0)
       let isOver = false
       const writing = write().then(
         (value) => ({ value }),
@@ -56,7 +56,7 @@ async function scene(): Promise<Scene> {
       )
       void writing.then(() => (isOver = true))
       await Bun.sleep(SOME_MS)
-      mutex.drop()
+      lock.drop()
       // It has to have found the lock taken, or this shows nothing.
       expect(isOver).toBe(false)
       change()

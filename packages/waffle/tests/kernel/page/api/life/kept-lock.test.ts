@@ -1,7 +1,8 @@
 /** A Worker stands still while it has the kernel's lock, and the runtime ends. */
 import { expect, test } from "bun:test"
 import { runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
-import { type Files, G, Head, Kernel, LOCK_WAITERS } from "../../../core.ts"
+import { type Files, G } from "../../../core.ts"
+import { LockKeeper } from "../../../lock-keeper.ts"
 import { ProgramLoadKind } from "../../../../../proc/types.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { Errno, isVfsErrnoError } from "../../../../../vfs/errno.ts"
@@ -12,7 +13,6 @@ const HOLDER = 7
 const PROGRAM = "/bin/sleep"
 /** Longer than the longest pause between two tries. */
 const LAST_TRY_MS = 100
-const LOOK_MS = 200
 const TOO_LONG_MS = 5000
 const NO_STREAMS = { stdin: "closed", stdout: "closed", stderr: "closed" } as const
 const KEPT = "somebody keeps the lock"
@@ -21,24 +21,20 @@ const ENDED = "Error: Runtime was disposed while running a command"
 /** The lock of a runtime, which somebody can keep for good. */
 class KeptLock {
   constructor(
-    private readonly holder: Kernel,
-    private readonly words: Int32Array,
+    private readonly holder: LockKeeper,
     private readonly stopWorker: () => void,
   ) {}
   keep(): void {
     this.stopWorker()
-    this.holder.mutex.take()
+    this.holder.take()
   }
   /** Tries to be the one who has it between two steps of a start. */
   async keepOnce(isTime: () => boolean): Promise<void> {
     while (!isTime()) await new Promise<void>((resolve) => void setImmediate(resolve))
     this.keep()
   }
-  /** Whoever asks for it leaves a mark in its word. */
-  async isAskedFor(): Promise<boolean> {
-    Atomics.and(this.words, Head.LOCK, ~LOCK_WAITERS)
-    await Bun.sleep(LOOK_MS)
-    return (Atomics.load(this.words, Head.LOCK) & LOCK_WAITERS) !== 0
+  isAskedFor(): Promise<boolean> {
+    return this.holder.isAskedFor()
   }
 }
 /** `atOnce` keeps it before the page has made its first call. */
@@ -48,8 +44,7 @@ async function startWithLock(options: RuntimeOptions, atOnce = false) {
   // One that is there before the lock is kept has something to do.
   let stopWorker = (): void => {}
   const made = makeRuntime(programs, options, async (memory, at) => {
-    const words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-    const lock = new KeptLock(new Kernel(memory, at, HOLDER), words, () => stopWorker())
+    const lock = new KeptLock(new LockKeeper({ memory, at }, HOLDER), () => stopWorker())
     if (atOnce) lock.keep()
     resolve(lock)
   })

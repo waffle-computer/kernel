@@ -14,6 +14,7 @@ import {
   ROOT_INO,
   WOULD_BLOCK,
 } from "../../../core.ts"
+import { LockKeeper } from "../../../lock-keeper.ts"
 import { errnoOf, type FileRuntime } from "../files/file-runtime.ts"
 import { abortable, endAll, processes, start, write } from "./product.ts"
 
@@ -203,7 +204,7 @@ test("whatever the page does with its locks waits until the tables are free", as
   const [file, twin] = (await files(all, 2)) as [OpenFile, OpenFile]
   const program = new Program(all, "/data")
   await file.lock(bytes("exclusive", 0n, 4n))
-  const { mutex } = new Kernel(all.memory, all.at, PAGE_OWNER + 4)
+  const lock = new LockKeeper(all, PAGE_OWNER + 4)
   const steps: [() => Promise<unknown>, Range | undefined][] = [
     [() => file.lock(bytes("exclusive", 0n, 8n)), [0, 7]],
     [() => twin.close(), undefined],
@@ -211,10 +212,10 @@ test("whatever the page does with its locks waits until the tables are free", as
     [() => file.close(), undefined],
   ]
   for (const [step, range] of steps) {
-    mutex.take()
+    lock.take()
     const done = step()
     expect(await waits(done)).toBe(true)
-    mutex.drop()
+    lock.drop()
     await done
     expect(program.hinders(LockKind.PROCESS)).toEqual(range)
   }

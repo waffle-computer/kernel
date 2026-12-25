@@ -5,6 +5,7 @@ import { NeedsReload } from "../../../kernel/page/needs-reload.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
 import { HOME, Kernel, LANES, newStat, P, ProcState, ROOT_INO } from "../core.ts"
+import { holderOf } from "../lock-keeper.ts"
 import { PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 
 const SECOND = 1
@@ -87,7 +88,7 @@ test("a Worker that ends with the kernel's lock in its hand gives it back, and i
   const slot = inside.createHost(SECOND)
   inside.lock()
   workers[SECOND]!.vanish()
-  await until(() => !system.remotes.has(SECOND) && system.kernel.mutex.holder === 0)
+  await until(() => !system.remotes.has(SECOND) && holderOf(system) === 0)
   expect(system.kernel.proc(slot, P.State)).not.toBe(ProcState.Running)
   expect(await system.audit()).toEqual([])
   expect(failures).toEqual([lost(SECOND)])

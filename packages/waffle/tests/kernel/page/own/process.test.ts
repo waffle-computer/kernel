@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { StartPlan } from "../../../../kernel/page/own/process.ts"
 import { PipesInRust } from "../../../../kernel/core/pipes-in-rust.ts"
 import { Errno, G, Kernel, NONE, P, PIPE_BUF, PROC_BASE } from "../../core.ts"
+import { LockKeeper } from "../../lock-keeper.ts"
 import { openPage, type OwnPage } from "../api/streams/page-process.ts"
 
 const OTHER = 7
@@ -25,9 +26,11 @@ const goesOn = (): void => {}
 
 let page: OwnPage
 let other: Kernel
+let lock: LockKeeper
 beforeEach(async () => {
   page = await openPage()
   other = new Kernel(page.kernel.memory, page.kernel.at, OTHER)
+  lock = new LockKeeper(page.kernel, OTHER)
 })
 afterEach(() => page.stop())
 
@@ -35,12 +38,12 @@ afterEach(() => page.stop())
 class Rival {
   private hasLock = false
   take(): void {
-    this.hasLock ||= other.mutex.tryTake()
+    this.hasLock ||= lock.tryTake()
   }
   /** Whether there was something to give back. */
   giveBack(): boolean {
     const { hasLock } = this
-    if (hasLock) other.mutex.drop()
+    if (hasLock) lock.drop()
     this.hasLock = false
     return hasLock
   }
@@ -233,5 +236,5 @@ test("the page gives everything up: every Worker is told to stop, and whoever sl
   const before = kernel.words[wakeAt]
   kernel.dismissAll()
   expect(kernel.words[wakeAt]).not.toBe(before)
-  expect(other.mutex.tryTake()).toBe(false)
+  expect(lock.tryTake()).toBe(false)
 })

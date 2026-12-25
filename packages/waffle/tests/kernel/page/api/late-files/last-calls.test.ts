@@ -1,6 +1,7 @@
 /** A runtime ends also when somebody keeps the kernel's lock for good while files are on their way. */
 import { expect, test } from "bun:test"
-import { Kernel, PAGE_OWNER } from "../../../core.ts"
+import { PAGE_OWNER } from "../../../core.ts"
+import { LockKeeper } from "../../../lock-keeper.ts"
 import { errnoOf, fileRuntime } from "../files/file-runtime.ts"
 import { bytesOf } from "../rooted/product.ts"
 import { optionsFor, stageOf } from "./reader.ts"
@@ -20,7 +21,7 @@ test("a runtime ends although fills, leases and lazy names wait for the lock", a
   const stage = await stageOf(root, TEXT)
   const lease = await filesystem.directoryHandle("/tmp")
   const errors: unknown[] = []
-  new Kernel(memory, at, PAGE_OWNER + 3).mutex.take()
+  new LockKeeper({ memory, at }, PAGE_OWNER + 3).take()
 
   const calls = [
     root.fillPending(file, stage, { durability: "visible" }),

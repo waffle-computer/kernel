@@ -16,9 +16,11 @@ import {
   isDirty,
   type KernelLayout,
   loseDisk,
+  PAGE_OWNER,
   ROOT_INO,
   Volumes,
 } from "../../../core.ts"
+import { LockKeeper } from "../../../lock-keeper.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
 import { machineOf } from "../life/machine.ts"
 import { type Rivalry, Turn } from "../lock-rival.ts"
@@ -365,17 +367,17 @@ test("no file stays open when others take the lock between any two steps", async
 }, 60_000)
 test("a start leaves no directory open when others take the lock while it lists one", async () => {
   const tool = encoder.encode("a program")
-  const { runtime, filesystem, files, others, image, open } = await fileRuntime({ tool })
+  const { runtime, filesystem, files, image, open } = await fileRuntime({ tool })
   await filesystem.ready()
   const before = open()
-  others.lock.mayPark = true
+  const others = new LockKeeper(files, PAGE_OWNER + 3)
   const readdir = files.readdir.bind(files)
   let taken = 0
   files.readdir = (...args) => {
     files.readdir = readdir
-    others.lock.take()
+    others.take()
     taken++
-    setTimeout(() => others.lock.drop())
+    setTimeout(() => others.drop())
     return readdir(...args)
   }
   await installImage(files, image)

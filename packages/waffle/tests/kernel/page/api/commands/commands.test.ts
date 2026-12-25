@@ -3,6 +3,7 @@ import { afterEach, expect, spyOn, test } from "bun:test"
 import type { SpawnCommandOptions } from "../../../../../kernel/page/types/commands.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import { Kernel, PAGE_OWNER } from "../../../core.ts"
+import { LockKeeper } from "../../../lock-keeper.ts"
 import { type Behaviour, type Made, makeRuntime } from "../fake-worker.ts"
 
 const encoder = new TextEncoder()
@@ -105,9 +106,9 @@ test("a signal for a command that never began, or is over, changes nothing", asy
   await expect(over.signal(65)).rejects.toThrow("invalid signal 65")
 })
 test("signals keep their order, though the lock is taken at the first and free at the second", async () => {
-  let other!: Kernel
+  let other!: LockKeeper
   const all = makeRuntime(programs, {}, (memory, at) => {
-    other = new Kernel(memory, at, HOLDER)
+    other = new LockKeeper({ memory, at }, HOLDER)
     return Promise.resolve()
   })
   made.push(all)
@@ -118,10 +119,10 @@ test("signals keep their order, though the lock is taken at the first and free a
     arrived.push(signal)
     return 0
   })
-  expect(other.mutex.tryTake()).toBe(true)
+  expect(other.tryTake()).toBe(true)
   const stop = command.signal(STOP)
   for (let turn = 0; turn < 10; turn++) await Promise.resolve()
-  other.commit()
+  other.drop()
   await Promise.all([stop, command.signal(CONTINUE)])
   spy.mockRestore()
   expect(arrived).toEqual([STOP, CONTINUE])

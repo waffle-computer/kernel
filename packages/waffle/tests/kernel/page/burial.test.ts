@@ -13,6 +13,7 @@ import {
   ProcState,
 } from "../core.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
+import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { makeWorld, newWorker, OTHER } from "../world.ts"
 
 const UNFINISHED = 77
@@ -40,29 +41,28 @@ test("a Worker ends by itself in the middle of a change, just before the page wa
   })
   expect({ held, undone }).toEqual({ held: true, undone: 1 })
   expect(page.words[G.Blocks]).toBe(before)
-  expect(page.mutex.holder).toBe(0)
+  expect(holderOf(page)).toBe(0)
   expect(page.proc(slot, P.State)).not.toBe(ProcState.Running)
   expect(page.audit().concat(auditFiles(page, files))).toEqual([])
 })
 
 test("a burial ends when the system is given up while another Worker keeps the lock", async () => {
-  const { kernel, at, tasks } = makeWorld()
-  const memory = kernel.words.buffer as SharedArrayBuffer
-  const holder = newWorker(memory, at, OTHER + 1, tasks).kernel
-  holder.begin()
+  const { kernel, at } = makeWorld()
+  const { memory } = kernel
+  const holder = new LockKeeper(kernel, OTHER + 1)
   const page = new Kernel(memory, at, PAGE_OWNER)
   page.mutex.mayPark = false
   const files = new Files(memory, at, PAGE_OWNER + 1)
   const undertaker = new Undertaker(page, files)
   // Once the tables are whole again, and before the pages of the lost Worker are free.
   const orphansOf = spyOn(files, "orphansOf").mockImplementation(() => {
-    expect(holder.mutex.tryTake()).toBe(true)
+    expect(holder.tryTake()).toBe(true)
     setTimeout(() => (undertaker.isOver = true), 5)
     return []
   })
   await undertaker.find({ number: OTHER, gone: Promise.resolve() })
   expect(orphansOf).toHaveBeenCalledTimes(1)
-  expect(page.mutex.holder).toBe(OTHER + 2)
+  expect(holderOf(page)).toBe(OTHER + 2)
 })
 
 test("pages that a lost Worker has taken for a long write are free again", async () => {

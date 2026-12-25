@@ -3,7 +3,8 @@ import { expect, test } from "bun:test"
 import type { OpenFile, RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { BLOCK } from "../../../../../kernel/abi/calls.ts"
-import { Kernel, PAGE_OWNER } from "../../../core.ts"
+import { PAGE_OWNER } from "../../../core.ts"
+import { LockKeeper } from "../../../lock-keeper.ts"
 import { Disk, errnoOf, fileRuntime, type FileRuntime } from "../files/file-runtime.ts"
 import { abortable, bytesOf, durable, write } from "./product.ts"
 
@@ -35,7 +36,7 @@ const openAll = (root: RootedFilesystem, count: number): Promise<OpenFile[]> =>
  * the tests is in this thread and sleeps until it has the same lock, so nothing here would ever go on.
  */
 function keepLock({ memory, at }: FileRuntime): void {
-  new Kernel(memory, at, PAGE_OWNER + 3).mutex.take()
+  new LockKeeper({ memory, at }, PAGE_OWNER + 3).take()
 }
 /** What the calls end with when the runtime ends while they wait. */
 async function atEnd({ runtime }: FileRuntime, calls: readonly Promise<unknown>[]) {

@@ -29,6 +29,7 @@ import {
 import { addedTo } from "../../../kernel/core-install.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
+import { holderOf } from "../lock-keeper.ts"
 import { newTask, newWorker, USERS, WORKER, type World } from "../world.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 
@@ -122,7 +123,7 @@ const WAYS: Readonly<Record<keyof typeof Kind, (worker: World, slot: number) => 
 
 /** Everything is as if the program had never been. */
 function expectClean({ kernel, files }: System): void {
-  expect(kernel.mutex.holder).toBe(0)
+  expect(holderOf(kernel)).toBe(0)
   const isOpen = (file: number): boolean =>
     kernel.words[FILE_BASE + file * F.WORDS + F.Kind] !== FileKind.Free
   expect(Array.from({ length: MAX_FILES }, (_, file) => file).filter(isOpen)).toEqual([])
@@ -162,7 +163,7 @@ test("a program that watches a folder hears of a file that the page writes there
   const { kernel } = worker
   const file = kernel.file(slot, watch(worker, slot, FOLDER))
   system.files.putNow(PATH, encoder.encode("text"), MODE)
-  expect(system.kernel.mutex.holder).toBe(0)
+  expect(holderOf(system.kernel)).toBe(0)
   const heard = new Uint8Array(1000)
   const count = addedTo(kernel).watches!.read(slot, file, true, heard)
   expect(count).not.toBe(WOULD_BLOCK)

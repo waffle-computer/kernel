@@ -19,7 +19,8 @@ import {
   type PeerCredentials,
   type RuntimeLocalListener,
 } from "../../../../../kernel/page/types/network.ts"
-import { Kernel, newStat, PAGE_OWNER, ROOT_INO } from "../../../core.ts"
+import { newStat, PAGE_OWNER, ROOT_INO } from "../../../core.ts"
+import { LockKeeper } from "../../../lock-keeper.ts"
 import { fileRuntime, type FileRuntime } from "../files/file-runtime.ts"
 import { bytesOf, endAll, processes, start, textOf } from "../rooted/product.ts"
 import { Program, type Stream } from "./program.ts"
@@ -385,7 +386,7 @@ test("the runtime ends also when a Worker keeps the kernel's lock for good", asy
   const { runtime, listener, client, memory, at } = await pair(await worldOn(all))
   const receive = client.receive()
   expect(await isWaiting(receive)).toBe(true)
-  new Kernel(memory, at, PAGE_OWNER + 3).mutex.take()
+  new LockKeeper({ memory, at }, PAGE_OWNER + 3).take()
   const [send, close] = [client.send(bytesOf("x")), listener.close().catch(() => {})]
   // That programs could not be ended because of the lock is what this says then, and right.
   const end = runtime.dispose().catch(() => "ended")
