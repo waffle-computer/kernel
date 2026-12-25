@@ -41,6 +41,7 @@ async function systemWith(kernel: Kernel, files: Files, own = mountedDisk()): Pr
     pending: { stop: () => {} },
     ended: new AbortController(),
     keeperEnd: new AbortController(),
+    watchEnd: new AbortController(),
     pageLock: { release: () => {} },
   }) as unknown as System
 }
