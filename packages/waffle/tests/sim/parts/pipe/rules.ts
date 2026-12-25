@@ -8,7 +8,7 @@ import { Called } from "../calls.ts"
 import { PartRules } from "../rules.ts"
 import { joined, Queue, type Run, textOf } from "../runs.ts"
 import { Beginnings } from "./beginnings.ts"
-import { N, pageOf, type PipePlan, processesOf, Saw, undertakerOf } from "./plan.ts"
+import { N, ONE_STEP, pageOf, type PipePlan, processesOf, Saw, undertakerOf } from "./plan.ts"
 import { EARLY, Waits, WAITS } from "./waits.ts"
 
 export const PipeProperty = {
@@ -44,6 +44,8 @@ export const PipeMoment = {
 } as const
 /** The pipe got a block while a writer slept for room. Only a list of orders has to come to it. */
 export const GROWN = "pipe.grown-while-one-waits"
+/** While the page copied a long piece in place, somebody else has read from there. Only the core in Rust and a list come to it. */
+export const OVERTAKEN = "pipe.read-while-the-page-copies"
 
 export interface Left {
   readonly pipes: number
@@ -196,8 +198,15 @@ class Story {
   private takes(note: Note): void {
     const { actor, a, b } = note
     if (this.waits.isWriter(actor)) return this.beginnings.begin(note, this.stream.held)
+    if (this.isOvertaken(note)) this.rules.sometimes(OVERTAKEN)
     this.due.set(actor, (this.due.get(actor) ?? []).concat(this.stream.take(b - a)))
     this.move(actor, b - a)
+  }
+  /** It wanted more than one step brings and more is there, so it has copied that already, and in vain. */
+  private isOvertaken({ actor, a, b }: Note): boolean {
+    const { plan, stream } = this
+    if (!plan.pageReads || actor !== pageOf(plan) || b - a !== ONE_STEP) return false
+    return Math.min(plan.reads.at(-1)!, stream.held) > ONE_STEP
   }
   private answers({ actor, a, step }: Note, isAnswer: boolean): void {
     const moved = this.moved.get(actor) ?? 0

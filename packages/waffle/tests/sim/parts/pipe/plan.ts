@@ -20,6 +20,8 @@ export interface PipePlan extends Checked {
   /** The last reader is the page, which may not sleep. With the core in Rust it copies long pieces by itself, without the lock. */
   readonly pageReads?: boolean | undefined
 }
+/** The core in Rust moves so much with one step. */
+export const ONE_STEP = 8192
 /** Writers come first, then readers, then the one that borrows. */
 export const readerOf = ({ writes }: PipePlan, reader: number): number => writes.length + reader
 export const borrowerOf = (plan: PipePlan): number => readerOf(plan, plan.reads.length)

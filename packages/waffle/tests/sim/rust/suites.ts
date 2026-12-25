@@ -10,7 +10,7 @@ import { epoll } from "../parts/epoll/suite.ts"
 import { fileLockSearchesOf } from "../parts/file-locks/orders.ts"
 import { fileLocks } from "../parts/file-locks/suite.ts"
 import { BEGAN_ANEW } from "../parts/pipe/beginnings.ts"
-import { beginningsOf, pipeSearchesOf } from "../parts/pipe/orders.ts"
+import { pipeSearchesOf, pipeSearchesOfRust } from "../parts/pipe/orders.ts"
 import { pipe } from "../parts/pipe/suite.ts"
 import { kernelInRust } from "./build.ts"
 import { RUST_CHANGES, RustFaults } from "./planted.ts"
@@ -57,7 +57,7 @@ export const lockSearchesInRust = named({
 })
 export const partSearchesInRust = named({
   ...pipeSearchesOf(pipeInRust),
-  ...beginningsOf(pipeInRust),
+  ...pipeSearchesOfRust(pipeInRust),
   ...epollSearchesOf(epollInRust),
   ...fileLockSearchesOf(fileLocksInRust),
 })
