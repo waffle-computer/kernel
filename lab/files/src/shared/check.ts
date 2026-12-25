@@ -1,7 +1,7 @@
 import { FileType, ROOT_INO } from "../../../../packages/waffle/kernel/core-ts/files/src/store.ts"
 import { DentryField as D, DentryFlag, DIRECT_PAGES, END, fileAt, FIRST_VOLUME, isStaying, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, MountField, MountState, NAME_LENGTH, OVERFLOW_WORDS, OverflowField, PAGE, PAGE_WORDS, PageField as P, PageState } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
 import type { SharedDisk } from "./disk.ts"
-import { mountRow, volumeIn, volumesOf } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/mounts.ts"
+import { hasOwnRoom, mountRow, volumeIn, volumesOf } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/mounts.ts"
 import { slotOf } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/page-cache.ts"
 import type { SharedStore } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/shared-store.ts"
 import { ROOT_BLOCKS, SEGMENT_BLOCKS } from "./space.ts"
@@ -195,7 +195,9 @@ function inspect(store: SharedStore): string[] {
   if (w[Head.MEMORY_INODES] !== inodes) say(`${w[Head.MEMORY_INODES]} inodes of files in memory counted, there are ${inodes}`)
   if (w[Head.MEMORY_SLOTS] !== slotsUsed) say(`${w[Head.MEMORY_SLOTS]} slots of files in memory counted, there are ${slotsUsed}`)
   if (w[mountRow(FIRST_VOLUME) + MountField.MAPS] !== maps) say(`${w[mountRow(FIRST_VOLUME) + MountField.MAPS]} maps of files in memory counted, there are ${maps}`)
-  used.set(FIRST_VOLUME, volumesOf(w).reduce((sum, volume) => sum + (used.get(volume) ?? 0), 0))
+  // The first row counts the pages of all others, except of those that have their own room.
+  const common = volumesOf(w).filter((volume) => !hasOwnRoom(w, volume))
+  used.set(FIRST_VOLUME, common.reduce((sum, volume) => sum + (used.get(volume) ?? 0), 0))
   for (const volume of volumesOf(w).concat(FIRST_VOLUME)) {
     const counted = w[mountRow(volume) + MountField.PAGES]!
     if (counted !== (used.get(volume) ?? 0)) say(`volume ${volume} counts ${counted} pages, has ${used.get(volume) ?? 0}`)
