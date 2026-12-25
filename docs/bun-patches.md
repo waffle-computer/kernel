@@ -72,7 +72,7 @@ The Waffle runtime uses the MIT licence. Each program package lists the licences
 | `tools/ci-release-download.ts`, `tools/ci-bootstrap-tools.ts`, CI download actions                                                                                                                                                                                                                                 | Adapted code          | bun-wasm at `1bf9291451587b9b36786513dba817e855d470cb` and `b753bcd1fa4aff3089c304286c248a3da8a6e1e6`. Node-compatible API downloads and tool bootstrap, adapted to Waffle paths, inventory-based saves and Cargo input keys. See [CI release downloads](#ci-release-downloads).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `tools/ci-release-cache.ts`, Wasmtime action, CI coverage tests                                                                                                                                                                                                                                                    | Original adapter      | Waffle-owned complete-asset inventory, pinned Wasmtime setup, and CI download guards. No external implementation copied. See [CI release downloads](#ci-release-downloads).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `.internal/wit-surface/microsoft-browser-init.patch`                                                                                                                                                                                                                                                               | Adaptation            | Microsoft vscode-wasm `wasm-component-model/src/browser/ril.ts` at `7585d3902cad4948f2f8852006d3714b2a9afb1f`, MIT. Defer the connection imports until their factories are called so the browser entry can initialize. See [WIT surface experiment](#wit-surface-experiment).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `browser/net/lookup/inet-text.ts`, the answer reader in `browser/net/dns-message.ts`                                                                                                                                                                                                                               | Adaptation            | Ports of musl 1.2.6 `src/network/inet_ntop.c` and `dns_parse.c`, as vendored by wasi-libc at `1b72a152edb329d7b8400d03d5db85ede3dd13ac` (MIT), rewritten in TypeScript. See [DNS answers](#dns-answers).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `kernel/page/own/network/name-lookup.ts`, `browser/net/lookup/address-order.ts`, `browser/net/lookup/inet-text.ts`, `browser/net/lookup/dns-send.ts`, `nameQuery` and `parsedAnswers` in `browser/net/dns-message.ts`                                                                                              | Adaptation            | Ports of musl 1.2.6 `src/network/lookup_name.c` (`__lookup_name`, `name_from_hosts`, `name_from_dns`, `dns_parse_callback` and the destination sort), `res_msend.c` (the retry loop of `__res_msend_rc`), `lookup_ipliteral.c`, `dns_parse.c`, `res_mkquery.c`, `inet_aton.c`, `inet_pton.c` and `inet_ntop.c`, as vendored by wasi-libc at `1b72a152edb329d7b8400d03d5db85ede3dd13ac` (MIT) with the `waffle-computer/wasi-libc` `waffle-v0.4.5` change to `lookup_ipliteral.c`, rewritten in TypeScript. See [Runtime name lookup](#runtime-name-lookup).                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `packages/waffle/tests/pthread-conformance/vendor/open-posix/`                                                                                                                                                                                                                                                     | Adaptation            | Open POSIX Test Suite programs for `pthread_kill`, `pthread_cancel` and their state calls, and for named semaphores, from `waffle-computer/wasi-libc` `test/open-posix-test-suite` at revision `7275bde73b137c1f1b52ad843dd88b528e2b5f2a`, under GPL-2.0, with its `COPYING`. Test inputs only; never in the published package. See [Open POSIX tests](#open-posix-tests).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 ## Private epoll declarations
@@ -149,13 +149,54 @@ The repository was extracted with its rewritten commit history, including predec
 
 The site has no bitmap images or video: the page at `/` draws inline SVG with CSS. Links point to Waffle's GitHub repository and documentation, the Bash Web repository and the `https://bun.waffleos.dev/` Bun sandbox. The program packages listed on the page link to their directories under `packages/`.
 
-## DNS answers
+## Runtime name lookup
 
-`browser/net/dns-message.ts` reads the addresses and names of a DNS answer as musl 1.2.6's
-`src/network/dns_parse.c` does, including its name skip and its use of TYPE's low byte.
-`browser/net/lookup/inet-text.ts` prints an address as `src/network/inet_ntop.c` does. The pinned
-wasi-libc builds both C files (upstream `1b72a152edb329d7b8400d03d5db85ede3dd13ac`). No source is
-copied.
+`kernel/page/own/network/name-lookup.ts` gives `RuntimeNetwork.lookup` the result a guest's `getaddrinfo`
+gets: the same addresses, scope IDs, order and error for the same name, flags, egress record and
+`/etc/hosts` bytes. It ports musl 1.2.6 as the pinned wasi-libc builds it
+(upstream `1b72a152edb329d7b8400d03d5db85ede3dd13ac`, fork tag `waffle-v0.4.34`):
+
+- `src/network/lookup_name.c`: the backend order (literal, `/etc/hosts`, DNS); `name_from_hosts`
+  with its `fgets` into a 512-byte line, the `#` cut, the `strstr` match that needs whitespace on
+  both sides of the name (lines 64-69) and the 48-address cap; `name_from_dns` with A asked before
+  AAAA, its RCODE checks, the replies read last first and `dns_parse_callback`'s cap and length
+  checks; `AI_V4MAPPED`/`AI_ALL`; and the destination sort (`defpolicy`, `scopeof`, `prefixmatch`,
+  the `DAS_*` key). `browser/net/lookup/address-order.ts` holds the sort.
+- `src/network/lookup_ipliteral.c` with the fork's change: a scope must be decimal digits up to
+  `UINT_MAX`, since WASI has no interface names.
+- `src/network/res_msend.c`, lines 179-271: `browser/net/lookup/dns-send.ts` sends the queries and retries
+  them as `__res_msend_rc` does with `timeout:5` and `attempts:2`, its defaults. Every query
+  goes out at the start and again after `retry_interval` (2.5 s) while it has no accepted reply. A
+  `SERVFAIL` reply is sent again at once while the round's `servfail_retry` budget (twice the
+  number of queries, reset each round) lasts, and is dropped after that. A reply with any RCODE
+  but NOERROR or NXDOMAIN is dropped. The deadline is `t0 + timeout` from the start, by the
+  monotonic clock, and is checked before every send and on every reply, so a page that resumes
+  after a stall sends no overdue retry and takes no late reply; a query still without a reply then
+  is `EAI_AGAIN`.
+- `src/network/dns_parse.c`: `parsedAnswers` in `browser/net/dns-message.ts`, including its name
+  skip and its use of TYPE's low byte.
+- `src/network/res_mkquery.c`: `nameQuery` in `browser/net/dns-message.ts`, for standard queries of
+  the class Internet. Three things differ. The AD flag stays off, because nothing here reads that
+  flag of a reply. The ID is 0 until `kernel/sockets/questions.ts` puts one in as it sends the query.
+  And the caller has already cut the dot at the end and refused the empty name, for which musl's
+  function writes a query.
+- `src/network/inet_aton.c`, `inet_pton.c` and `inet_ntop.c`: `browser/net/lookup/inet-text.ts`, with
+  `strtoul` saturating at wasm32's `ULONG_MAX`.
+
+No source is copied. Local changes and reasons:
+
+- A query goes straight to the page's `resolve` (`kernel/sockets/questions.ts`, which the kernel's
+  name server uses too), not over a UDP socket. The caller gets the whole answer, as a guest's TCP
+  retry gets it, so `__res_msend_rc`'s TCP path has no counterpart, and the port parses the first
+  4800 bytes as musl does.
+- The returned promise belongs to one settle gate (`browser/net/lookup/lookup-gate.ts`): aborting the
+  caller's signal, or the start of runtime disposal, rejects it at once with the abort reason or
+  the disposal error and cancels the retry timers and exchanges underneath, whose later results are
+  ignored. A guest has no counterpart.
+- The sort works out what a new UDP socket's `connect` and `getsockname` would give
+  (`kernel/page/own/network/name-service.ts`) instead of opening one.
+- `/etc/resolv.conf` is not read. Changing it changes what guests do, but not runtime lookups.
+- An `/etc/hosts` over 1 MiB fails the lookup with `EAI_SYSTEM`; musl scans any size.
 
 ## Memory group sources
 
