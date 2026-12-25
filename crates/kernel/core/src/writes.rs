@@ -119,7 +119,13 @@ pub extern "C" fn write_nothing(
     how: u32,
 ) -> Reply {
     let (me, mut outside) = begin(caller);
-    ask_to_write(&mut outside, me, fd, Spot(place), is_list, Step(how)).into()
+    let (step, spot) = (Step(how), Spot(place));
+    let is_terminal = opened(me, fd, step).is_ok_and(|file| file.row().kind().is(FileKind::Tty));
+    if is_terminal && spot.is_position() && !is_list {
+        // It may have no other side any more, or this program may not print now.
+        return terminals::write(caller, fd, 0, step);
+    }
+    ask_to_write(&mut outside, me, fd, spot, is_list, step).into()
 }
 #[inline(always)]
 fn ask_to_write(
@@ -158,7 +164,6 @@ fn ask_to_write(
         | Behind::Epoll
         | Behind::Watching
         | Behind::Process => Err(Errno::EINVAL.into()),
-        // Who may print is a question for TypeScript here.
         Behind::Tty | Behind::Terminal | Behind::Elsewhere => Err(Refusal::NotHere.into()),
     }
 }

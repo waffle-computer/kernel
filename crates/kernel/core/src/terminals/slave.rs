@@ -254,6 +254,9 @@ pub fn write(locked: Locked, me: Caller, file: FileId, bytes: u32) -> Result<u32
     if has(row.settings().local().get(), local_flag::TOSTOP) {
         in_foreground(locked, me, file, Signal::TTOU, WhenDeaf::GoesOn)?;
     }
+    if bytes == 0 {
+        return Ok(0);
+    }
     let is_mine = row.writer().is(Some(me.slot));
     if !is_free(row.writer(), me) {
         let seen = wait_if_it_may(locked, me, file, row.room_wait())?;

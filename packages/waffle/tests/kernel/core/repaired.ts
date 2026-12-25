@@ -158,6 +158,7 @@ const waitsFor = (h: Hand, { slot }: Task): number => {
 const FROM_BACKGROUND = {
   read: [Rare.TTIN, (program: Program, fd: number) => program.readText(fd)],
   write: [Signal.TTOU, (program: Program, fd: number) => program.writeText(fd, "x")],
+  "write nothing": [Signal.TTOU, (program: Program, fd: number) => program.writeText(fd, "")],
   change: [
     Signal.TTOU,
     (program: Program, fd: number) => program.ioctl(fd, Ioctl.TCSETS, toStop()),

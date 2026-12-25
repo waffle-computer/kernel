@@ -8,7 +8,7 @@ import { MOST_PIECES } from "../../../kernel/abi/guest.ts"
 import { Sub } from "../../../kernel/abi/poll-wire.ts"
 import { ENOSYS, ENOTSUP, Open, RIGHT_WRITE, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { Device } from "../../../kernel/core-ts/combined/devices.ts"
-import { Ioctl } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Errno, F, StoreErrno } from "../core.ts"
 import { AT_CWD, stopClock } from "../world.ts"
@@ -22,6 +22,7 @@ import { ANSWERS, BUFFER, FS, OUT, PATH, PROC, QUESTIONS, SECOND_PATH, WASI } fr
 import { putText } from "./put-text.ts"
 import { secondThread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
+import "./with-terminals.ts"
 
 const chosen = coreNamed(process.env.LAB_CORE)
 /** No program here has that much memory. */
@@ -34,7 +35,7 @@ const PIPE_BYTES = 65536
 /** How long the record of `path_filestat_ext` is. */
 const FILE_FACTS = 96
 const LONGEST_PATH = 4095
-const { BADF, FAULT, INVAL, NOENT, NOSPC, SPIPE } = Errno
+const { BADF, FAULT, INVAL, IO, NOENT, NOSPC, SPIPE } = Errno
 const { NAMETOOLONG } = StoreErrno
 /** As in `prlimit` for the caller itself, and `RLIMIT_NOFILE`. */
 const [OWN, OPEN_FILES] = [0, 7] as const
@@ -362,6 +363,29 @@ function readsAndWrites(f: Findings): void {
   f.equal("calls in TypeScript", missed(tally) - before, 0)
   f.isWhole(h)
 }
+/** A terminal that is open for one of the two alone, and a write of no bytes, which asks whether anybody is there. */
+function terminals(f: Findings): void {
+  const h = eventful()
+  const caller = new Caller(h)
+  const [, written] = caller.terminal(PtyFlag.NOCTTY | PtyFlag.WRONLY)
+  const [other, read] = caller.terminal(PtyFlag.NOCTTY | PtyFlag.RDONLY)
+  caller.list([BUFFER, 4])
+  f.equal("read what is open for writing", caller.read(written), BADF)
+  f.equal("write what is open for reading", caller.write(read), BADF)
+  caller.list([BUFFER, 0])
+  f.equal("write nothing", caller.write(written), 0)
+  f.equal("write nothing to what is open for reading", caller.write(read), BADF)
+  f.equal("write nothing at a place", caller.writeAt(written, 0), SPIPE)
+  const [master, both] = caller.terminal(PtyFlag.NOCTTY)
+  f.equal("write nothing to both", caller.write(both), 0)
+  f.equal("close the other side", caller.close(master), 0)
+  f.equal("write nothing to nobody", caller.write(both), IO)
+  caller.list([BUFFER, 0], [BUFFER, 0])
+  f.equal("a list of nothing", caller.write(both), 0)
+  f.equal("the other side is still there", caller.close(other), 0)
+  isInRust(f, h, "fd_read", "fd_write", "fd_pwrite")
+  f.isWhole(h)
+}
 /** The rest of the calls that look for an open file first. */
 const atNothing = (): readonly Wrong[] => [
   {
@@ -445,6 +469,7 @@ const cases: Cases = {
   "wrong calls for files": (f) => tryAll(f, inFiles),
   "wrong calls for processes": (f) => tryAll(f, inProcesses),
   "reads and writes of what isn't open for that": readsAndWrites,
+  "terminals that aren't open for that, and a write of nothing to one": terminals,
   "calls for a descriptor that nobody has open": movesAtNothing,
   "questions of a poll that nobody knows": unknownQuestions,
   "a list with a wrong piece in the middle": wrongPiece,
