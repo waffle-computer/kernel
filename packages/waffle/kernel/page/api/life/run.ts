@@ -177,7 +177,7 @@ function apiOf(
     },
     onDispose: (hook) => ending.onDispose(hook),
     dispose: () => {
-      parking?.end()
+      parking?.end(life.ownership.isLost)
       return ending.end({ kill, save: async () => save(await all(), life.plan.volume), leave })
     },
   }

@@ -198,7 +198,9 @@ the handles a moment later, so the next owner's opens and removals wait for them
 budget. Closing the handles one by one would cost Firefox a storage round trip for each.
 
 `dispose()` rejects when it could not save the workspace, and the message names it. To learn of a
-failure sooner, call `sync()` on a root or file, or `filesystem.sync()`.
+failure sooner, call `sync()` on a root or file, or `filesystem.sync()`. Once the
+workspace is lost, `dispose()` resolves, although changes that weren't saved are gone: the loss has
+told the page of that.
 
 ### Start another runtime on the same page
 
@@ -374,6 +376,7 @@ an `OwnerLoss` with one of these reasons:
 | `"fault"`        | The kernel Worker failed, a storage I/O Worker failed after startup, or a volume could not let go of its storage cleanly. |
 
 Programs go on. They can read what is still in memory, and whatever needs the storage fails with `EIO`.
+Name lookups with `runtime.network()` go on too.
 
 Storage lost while the runtime is still starting is reported the same way: `ownershipLost` is `true`
 and `onOwnershipLost` has run with `"storage-lost"` before `ready()` rejects with the same error. A

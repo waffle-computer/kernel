@@ -18,11 +18,11 @@ export class FilesState {
     const { lost } = life.ownership
     this.observer = options.filesystem?.onStateChange
     void life.lockWaiting.then(() => this.change({ status: SharedFilesystemStatus.Waiting }))
+    // From the beginning: a start can lose its volume too, and then these files are never ready.
+    lost.addEventListener("abort", () => this.fail(lost.reason), { once: true })
     started.then(
       (all) => {
-        this.begin(all)
-        if (lost.aborted) this.fail(lost.reason)
-        else lost.addEventListener("abort", () => this.fail(lost.reason), { once: true })
+        if (!lost.aborted) this.begin(all)
       },
       (reason: unknown) => this.fail(reason),
     )

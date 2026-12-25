@@ -75,13 +75,21 @@ export class Contents {
    * directory is `EISDIR`. What is no file for data is empty.
    */
   read(path: string, most = Infinity): Promise<Uint8Array<ArrayBuffer> | Elsewhere | undefined> {
-    return this.whole(async () => {
-      const name = toStore(path)
-      const open = (): number => this.files.open(ROOT_INO, name, OpenFlag.READ, 0)
-      const handle = await orMissing(this.steps.asOwner(name, open))
-      if (handle === undefined) return undefined
-      return this.steps.using(handle, name, () => this.readOpen(handle, name, most))
-    })
+    return this.whole(() => this.readNamed(path, most))
+  }
+  /** The same, but a lost volume doesn't matter, as for a program: what is in memory can still be read. */
+  readAnyway(path: string, most: number): Promise<Uint8Array<ArrayBuffer> | Elsewhere | undefined> {
+    return this.steps.run(() => this.inTurn(() => this.readNamed(path, most)))
+  }
+  private async readNamed(
+    path: string,
+    most: number,
+  ): Promise<Uint8Array<ArrayBuffer> | Elsewhere | undefined> {
+    const name = toStore(path)
+    const open = (): number => this.files.open(ROOT_INO, name, OpenFlag.READ, 0)
+    const handle = await orMissing(this.steps.asOwner(name, open))
+    if (handle === undefined) return undefined
+    return this.steps.using(handle, name, () => this.readOpen(handle, name, most))
   }
   private async readOpen(
     handle: number,
@@ -363,12 +371,13 @@ export class Contents {
     }
     if (!there || !this.saving.keeps(there.volume)) throw failure(StoreErrno.NOTSUP, name)
   }
-  /** Calls with whole contents come one after another, so none sees or mixes with a part of what another one writes. */
   private whole<T>(work: () => Promise<T>): Promise<T> {
-    return this.steps.admit(() => {
-      const turn = this.lastWhole.then(work)
-      this.lastWhole = turn.catch(() => {})
-      return turn
-    })
+    return this.steps.admit(() => this.inTurn(work))
+  }
+  /** Calls with whole contents come one after another, so none sees or mixes with a part of what another one writes. */
+  private inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const turn = this.lastWhole.then(work)
+    this.lastWhole = turn.catch(() => {})
+    return turn
   }
 }

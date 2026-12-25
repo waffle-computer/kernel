@@ -81,17 +81,24 @@ export class Steps {
     this.rights = new Rights(files)
   }
 
-  /** A call of the page, which the end of the runtime waits for. It fails when the volume is lost, and says so. */
-  async admit<T>(call: () => Promise<T>): Promise<T> {
+  /** A file call of the page. When the volume is lost by its end, that is its answer, whatever it has found or done. */
+  admit<T>(call: () => Promise<T>): Promise<T> {
+    return this.run(async () => {
+      mustHaveVolume(this.files)
+      try {
+        return await call()
+      } finally {
+        mustHaveVolume(this.files)
+      }
+    })
+  }
+  /** What the end of the runtime waits for. */
+  async run<T>(call: () => Promise<T>): Promise<T> {
     if (this.isOver) throw canceled()
-    mustHaveVolume(this.files)
     const work = call()
     this.running.add(work)
     try {
       return await work
-    } catch (error) {
-      mustHaveVolume(this.files)
-      throw error
     } finally {
       this.running.delete(work)
     }

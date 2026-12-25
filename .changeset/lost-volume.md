@@ -2,7 +2,9 @@
 "@waffle-os/runtime": patch
 ---
 
-On the new kernel, a page can see that it has lost its workspace. `filesystem.state.status` becomes `"failed"`, and every pending or later file call rejects with `OWNER_LOST`. Before, the status stayed `"ready"`, reads went on from memory, and writes failed with `EIO`.
+On the new kernel, a page can see that it has lost its workspace. `filesystem.state.status` becomes `"failed"`, and every pending or later file call rejects with `OWNER_LOST`. Before, the status stayed `"ready"`, reads went on from memory, and writes failed with `EIO`. When a start loses its workspace, the status goes from `"opening"` to `"failed"` and is never `"ready"`.
+
+A tab of `joinWorkspace()` whose app ends its runtime because of such a loss joins the tab that has the workspace now, or asks for a reload when the site's data was cleared. Before, it left for good without a reason when the app did that in `onOwnershipLost`.
 
 `ready()` rejects with a `VfsErrnoError` `EIO` when the disk Worker ends by itself during the start. That error had no code.
 
