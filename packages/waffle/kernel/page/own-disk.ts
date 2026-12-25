@@ -1,8 +1,9 @@
 /** The disk Worker that a page has for itself: how it starts, what it says, and how the page ends it once everything is saved. */
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 import { fileState, isAway, isComingBack, letGo } from "../../store/disk/disk-hold.ts"
+import { hasUnsaved, isAllKept, type StoreWords } from "../../store/disk/unsaved.ts"
 import { type OwnerLoss, OwnerLossReason } from "../../vfs/runtime-error.ts"
-import { FileState, Head, isSaved } from "../core.ts"
+import { FileState, Head } from "../core.ts"
 import { waitOnPage } from "../events/page-waits.ts"
 import { errorOf, SavesLost } from "./disk-errors.ts"
 import { reasonOf } from "../worker/script-error.ts"
@@ -134,23 +135,24 @@ export class OwnDisk {
   /**
    * Has it save everything and close the file. Waits as long as the device takes something, and then for `limitMs`. Answers
    * whether all is saved: a file that takes long only to close has its last save behind it. A page that has given its file to
-   * others doesn't take it back for that: what its programs wrote since is lost as in a crash, and what the disk refused before
-   * is not saved.
+   * others doesn't take it back for that: what its programs wrote since is lost as in a crash, and like what the disk refused
+   * before, it is not saved.
    */
-  async close(w: Int32Array, limitMs: number): Promise<boolean> {
-    const isKept = await this.saveLast(w, limitMs)
-    this.hasLetGo = isAway(w)
+  async close(store: StoreWords, limitMs: number): Promise<boolean> {
+    const isKept = await this.saveLast(store, limitMs)
+    this.hasLetGo = isAway(store.w)
     return isKept
   }
-  private async saveLast(w: Int32Array, limitMs: number): Promise<boolean> {
+  private async saveLast(store: StoreWords, limitMs: number): Promise<boolean> {
+    const { w } = store
     const wasClosed = hadLastSave(w)
-    // The file closes also when the disk has refused its last save.
+    // The file closes also when the disk has refused its last save. A volume that doesn't come back puts an error of its own there.
     const wasSaved = Atomics.load(w, Head.SYNC_ERRNO) === NO_ERROR
     await this.whileIn(w, isComingBack, limitMs)
-    if (wasClosed && !isOpen(w)) return wasSaved
+    if (wasClosed && !isOpen(w)) return wasSaved && !hasUnsaved(store)
     letGo(w)
     await this.whileIn(w, isOpen, limitMs)
-    const isSavedNow = isAllSaved(w)
+    const isSavedNow = isAllSaved(store)
     if (this.trouble || fileState(w) !== FileState.CLOSING) return isSavedNow
     // A file that never finishes closing may be gone, with all that was saved.
     return isSavedNow && (await answerOr(this.stuck.isThere(), false))
@@ -169,7 +171,7 @@ export class OwnDisk {
   }
 }
 /** The disk Worker has done its last save, and nothing was refused or came later. */
-export const isAllSaved = (w: Int32Array): boolean => hadLastSave(w) && isSaved(w)
+export const isAllSaved = (store: StoreWords): boolean => hadLastSave(store.w) && isAllKept(store)
 const isOpen = (w: Int32Array): boolean =>
   fileState(w) === FileState.OPEN || fileState(w) === FileState.CLOSING
 /** The disk Worker says that it closes the file only once its last save is done. */
