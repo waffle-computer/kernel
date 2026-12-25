@@ -10,6 +10,7 @@ import {
   CALL_CASES,
   HARM_CASES,
   LANE_CASES,
+  RINGER,
 } from "../../../../../lab/threads/lane/cases.ts"
 import type { ScriptCase } from "../../programs/case.ts"
 import { programsOf } from "../hosts/machine.ts"
@@ -123,7 +124,8 @@ const suite: Suite = {
     if (part === STRANGERS) return startStrangers(run)
     const { lanes, groups, needNewLibrary = {} } = PARTS[part] ?? (await programsPart())
     if (part === FIRST) return openFirst(run, lanes, programsOf(AREA), await lateCases())
-    if (part === ENDS) return endWorkers(run, lanes, programsOf(AREA), groups[AREA]!)
+    if (part === ENDS)
+      return endWorkers(run, lanes, programsOf(AREA), { scripts: groups[AREA]!, ringer: RINGER })
     const chosen = withNewLibrary(run, groups, needNewLibrary)
     await runInPage(run, named(part, chosen), async () => {
       const page = await KernelPage.open(run)
