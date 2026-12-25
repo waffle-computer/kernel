@@ -1,4 +1,4 @@
-import { answerOf } from "../../store/database.ts"
+import { answerOf, finished, readKey } from "../../store/database.ts"
 
 /**
  * Which file is the volume. The record is in IndexedDB, which a clear of the site's data empties together with the files,
@@ -10,12 +10,6 @@ export interface VolumeRecord {
 }
 const DATABASE = "volumes"
 const STORE = "volumes"
-
-const finished = (transaction: IDBTransaction): Promise<void> =>
-  new Promise((resolve, reject) => {
-    transaction.oncomplete = () => resolve()
-    transaction.onabort = () => reject(transaction.error)
-  })
 
 /** What a tab and its disk Worker need of the records. */
 export type RecordBook = Pick<Records, "find" | "findOrMake" | "forget" | "close">
@@ -34,8 +28,7 @@ export class Records {
 
   /** Fails, and does not throw, when the browser has ended the connection. */
   async find(volume: string): Promise<VolumeRecord | undefined> {
-    const known: unknown = await answerOf(this.db.transaction(STORE).objectStore(STORE).get(volume))
-    return known as VolumeRecord | undefined
+    return (await readKey(this.db, STORE, volume)) as VolumeRecord | undefined
   }
   /** The volume's record. If two tabs make it at once, both get the same one. */
   async findOrMake(volume: string): Promise<VolumeRecord> {

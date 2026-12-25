@@ -16,7 +16,11 @@ const says = async (sign: SiteSign): Promise<boolean[]> => [
 test("while nothing happens, all looks go through one connection, also for a visitor who was never here", async () => {
   const databases = new PlayedDatabases()
   const sign = await found(databases)
-  for (let i = 0; i < 3; i++) expect(await says(sign)).toEqual([true, true])
+  for (let i = 0; i < 3; i++) {
+    expect(await says(sign)).toEqual([true, true])
+    // The disk Worker may sleep from here on, and could end none.
+    expect(databases.unfinished).toBe(0)
+  }
   expect([databases.opens, databases.connected]).toEqual([1, 1])
 })
 

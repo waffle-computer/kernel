@@ -4,3 +4,20 @@ export const answerOf = <T>(request: IDBRequest<T>): Promise<T> =>
     request.onsuccess = () => resolve(request.result)
     request.onerror = () => reject(request.error)
   })
+/** Settled once the browser is done with it. */
+export const finished = (transaction: IDBTransaction): Promise<void> =>
+  new Promise((resolve, reject) => {
+    transaction.oncomplete = () => resolve()
+    transaction.onabort = () => reject(transaction.error)
+  })
+/**
+ * What is under this key, or nothing. The transaction is over by then, because a Worker may go to sleep right after this, and one that
+ * it still had open would keep everybody else from writing there until it wakes up.
+ */
+export async function readKey(database: IDBDatabase, store: string, key: string): Promise<unknown> {
+  const transaction = database.transaction(store)
+  const reading = transaction.objectStore(store).get(key)
+  transaction.commit()
+  await finished(transaction)
+  return reading.result
+}

@@ -5,6 +5,8 @@ export class PlayedDatabases {
   /** So many requests fail. */
   failures = 0
   opens = 0
+  /** So many transactions are not over. Nobody else can write as long as there is one. */
+  unfinished = 0
   /** Requests wait for this. */
   ready: Promise<void> = Promise.resolve()
   private readonly connections = new Set<{ onclose: () => void }>()
@@ -27,37 +29,65 @@ export class PlayedDatabases {
     this.text = undefined
     this.ends()
   }
+  /** Settled when `work` was done, unless the request fails. */
+  private async answer<T>(work: () => T): Promise<T> {
+    await this.ready
+    if (this.failures-- > 0) throw new DOMException("not now", "UnknownError")
+    return work()
+  }
   private request<T>(work: () => T): IDBRequest<T> {
     const request = {
       result: undefined as T,
-      error: new DOMException("not now", "UnknownError"),
+      error: undefined as unknown,
       onsuccess: () => {},
       onerror: () => {},
       onupgradeneeded: () => {},
     }
-    void this.ready.then(() => {
-      if (this.failures-- > 0) return request.onerror()
-      request.result = work()
+    const succeed = (result: T): void => {
+      request.result = result
       if (this.text === undefined) request.onupgradeneeded()
       request.onsuccess()
-    })
+    }
+    const fail = (error: unknown): void => {
+      request.error = error
+      request.onerror()
+    }
+    void this.answer(work).then(succeed, fail)
     return request as unknown as IDBRequest<T>
   }
   private connect(): IDBDatabase {
-    const store = {
-      put: (text: unknown) => void (this.text = text),
-      get: () => this.request(() => this.text),
-    }
     const connection = {
       onclose: () => {},
       close: () => void this.connections.delete(connection),
-      createObjectStore: () => store,
+      createObjectStore: () => ({ put: (text: unknown) => void (this.text = text) }),
       transaction: () => {
-        if (this.connections.has(connection)) return { objectStore: () => store }
+        if (this.connections.has(connection)) return this.transaction()
         throw new DOMException("the connection has ended", "InvalidStateError")
       },
     }
     this.connections.add(connection)
     return connection as unknown as IDBDatabase
+  }
+  /** For one request. As in a browser it isn't over yet when that is answered. */
+  private transaction(): IDBTransaction {
+    const reading = this.request(() => this.text)
+    const transaction = {
+      error: null as unknown,
+      oncomplete: () => {},
+      onabort: () => {},
+      objectStore: () => ({ get: () => reading }),
+      commit: () => {},
+    }
+    this.unfinished++
+    const end = (tell: () => void): void => {
+      this.unfinished--
+      tell()
+    }
+    reading.onsuccess = () => void setTimeout(end, 0, () => transaction.oncomplete())
+    reading.onerror = () => {
+      transaction.error = reading.error
+      end(() => transaction.onabort())
+    }
+    return transaction as unknown as IDBTransaction
   }
 }

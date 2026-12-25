@@ -7,7 +7,7 @@
  * before is closed only then, some versions of Chromium (159 is one) refuse the site's files to all pages until the browser is
  * started again. The Worker looks itself, because its page can be busy.
  */
-import { answerOf } from "../database.ts"
+import { answerOf, readKey } from "../database.ts"
 import { patiently } from "../patience.ts"
 
 /** A clear can end the look at a start, and then the next one works at once. A page whose databases always fail starts this much later. */
@@ -38,8 +38,7 @@ const bookIn =
   async () => {
     const database = await openSign(databases)
     return {
-      read: async () =>
-        answerOf(database.transaction(SITE_SIGN).objectStore(SITE_SIGN).get(SITE_SIGN)),
+      read: () => readKey(database, SITE_SIGN, SITE_SIGN),
       close: () => database.close(),
     }
   }
