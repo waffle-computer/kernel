@@ -3,6 +3,7 @@
  * step and somebody else goes on, the same with the page itself going on, and calls that would have to wait. In a process of its
  * own: `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/page.ts [CASE...]`.
  */
+import { still } from "./still-clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
@@ -592,6 +593,10 @@ const cases: Readonly<Record<string, Case>> = {
       (name) => `${h.task.pid}/${name}`,
     )
     const ofMachine = ["cpuinfo", "loadavg", "meminfo", "stat", "uptime", "sys/kernel/pid_max"]
+    // Both read at the same moment.
+    const { now } = still
+    const moment = now()
+    still.now = () => moment
     for (const name of ofMachine.concat(own)) {
       const text = page.files.textOf(openIn(h, `/proc/${name}`))
       const fd = page.open(`/proc/${name}`)
@@ -600,6 +605,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.isTrue(`${name} is empty`, bytes > 0 || name.endsWith("cmdline"))
       f.equal("the end", page.close(fd), 0)
     }
+    still.now = now
     f.isWhole(h)
   },
   "a file about a process that is gone says so to the page, and any other one is for TypeScript"(
