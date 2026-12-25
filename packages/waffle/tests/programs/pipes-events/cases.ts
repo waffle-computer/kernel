@@ -769,7 +769,7 @@ const cases: readonly Case[] = sent.concat([
     name: "the name of an epoll in /proc",
     script: "event-files its-name",
     out: lines("anon_inode:[eventpoll]"),
-    fails: { new: "in /proc an epoll has the name of a pipe" },
+    fails: { typescript: "in /proc an epoll has the name of a pipe" },
   },
   {
     name: "what can't be written is neither read nor told",

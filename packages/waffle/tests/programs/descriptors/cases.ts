@@ -449,7 +449,9 @@ const cases: readonly Case[] = first.concat(
         "signalfd: anon_inode:[signalfd]",
         "epoll: anon_inode:[eventpoll]",
       ),
-      fails: { new: "they all say `pipe:[N]`, and the ends of a pipe have different inodes" },
+      fails: {
+        typescript: "they all say `pipe:[N]`, and the ends of a pipe have different inodes",
+      },
     },
     {
       name: "the link of a file has the name that the file has now",
