@@ -4,8 +4,8 @@ use crate::files::{self, Wanted};
 use crate::path::{SLASH, Who, charge_links};
 use crate::pipes::End;
 use crate::stat::{Head64, Question, stat};
-use abi::layout::{Errno, FileKind, Job, VERSION, area, caller};
-use abi::{Answer, ON_STAGE, REGISTERS, Refusal, Small, open_how};
+use abi::layout::{Errno, FileKind, Job, VERSION, area, caller, open_how};
+use abi::{Answer, ON_STAGE, REGISTERS, Refusal, Small};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
 use ground::ids::{Fd, FileId, Node, Owner, Slot, WorkerId};
@@ -128,6 +128,8 @@ pub enum Behind {
     Store,
     /// One end of a pipe.
     Pipe(End),
+    /// A name in the store, and a pipe.
+    Fifo,
     /// A terminal, which stays when nobody has it open.
     Terminal,
     /// The end of one of these is still for TypeScript. So is a word that says nothing we know.
@@ -150,6 +152,7 @@ impl Behind {
             FileKind::PipeRead => Behind::Pipe(End::Read),
             FileKind::PipeWrite => Behind::Pipe(End::Write),
             FileKind::Terminal => Behind::Terminal,
+            FileKind::Fifo => Behind::Fifo,
             FileKind::Free
             | FileKind::Tty
             | FileKind::Master
@@ -158,7 +161,6 @@ impl Behind {
             | FileKind::Timer
             | FileKind::Signal
             | FileKind::Epoll
-            | FileKind::Fifo
             | FileKind::Inotify => Behind::Elsewhere,
         }
     }
@@ -266,12 +268,7 @@ impl Given {
     }
     #[inline(always)]
     fn asked(self, me: Caller) -> Result<Question, Refusal> {
-        if self.bytes == 0 {
-            return Err(Errno::ENOENT.into());
-        }
-        if self.bytes > LONGEST_PATH {
-            return Err(Errno::ENAMETOOLONG.into());
-        }
+        can_be_path(self.bytes)?;
         Ok(Question {
             area: me.area(),
             who: Who::of(me.process),
@@ -295,6 +292,15 @@ impl Given {
     }
 }
 
+/// No path is empty, and none is too long.
+#[inline(always)]
+pub fn can_be_path(bytes: u32) -> Result<(), Errno> {
+    match bytes {
+        0 => Err(Errno::ENOENT),
+        1..=LONGEST_PATH => Ok(()),
+        _ => Err(Errno::ENAMETOOLONG),
+    }
+}
 /// A whole call that finds files by their paths. What links on the way have said counts at its end.
 #[inline(always)]
 pub fn with_paths<T: Small>(
@@ -324,7 +330,7 @@ pub extern "C" fn stat_into(
     stat(&mut outside, me, given).into()
 }
 
-/// `how` is as [`open_how`] says.
+/// `how` is made of the bits of `layout::open_how`.
 #[unsafe(no_mangle)]
 pub extern "C" fn open(
     caller: u32,
@@ -345,6 +351,7 @@ pub extern "C" fn open(
         fd_flags: how >> open_how::FD_FLAGS_SHIFT,
         mode: mode as u32,
         is_for_call: how & open_how::FOR_CALL != 0,
+        is_whole: how & open_how::WHOLE != 0,
     };
     let given = Given::new(
         directory,
@@ -353,6 +360,12 @@ pub extern "C" fn open(
         Head64(a, b, c, d),
     );
     files::open(&mut outside, me, given, wanted).into()
+}
+/// The same for a call that JavaScript makes. It has no vectors to hand over, so all of the path is on the stage.
+#[unsafe(no_mangle)]
+pub extern "C" fn open_staged(caller: u32, flags: i32, how: i32, mode: i32, bytes: u32) -> Answer {
+    let Head64(a, b, c, d) = Head64::at(owner_of(caller).area().staged(0));
+    open(caller, AT_CWD, flags, how, mode, bytes, a, b, c, d)
 }
 
 #[unsafe(no_mangle)]

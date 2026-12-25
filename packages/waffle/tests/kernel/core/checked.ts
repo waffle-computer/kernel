@@ -77,6 +77,9 @@ export const CALLS = [
   "chdir",
   "fchdir",
   "getcwd",
+  "fd_flock",
+  "fd_lock",
+  "path_mkfifo",
 ] as const
 export interface Counted {
   /** Answered without JavaScript. */

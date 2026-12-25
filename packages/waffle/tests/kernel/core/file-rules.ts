@@ -27,6 +27,7 @@ import {
   link,
   list,
   mkdir,
+  mkfifo,
   modeOf,
   moved,
   pipe,
@@ -188,6 +189,8 @@ const cases: Cases = {
       ["link of a file to such a name", link(h, "/open/a", "/open/c/"), NOENT],
       ["link of what a link leads to", link(h, "/open/way/", "/open/c"), PERM],
       ["mkdir where a file is", mkdir(h, "/open/a/"), EXIST],
+      ["mkfifo", mkfifo(h, "/open/c/"), NOENT],
+      ["mkfifo where a file is", mkfifo(h, "/open/a/"), EXIST],
     ] as const)
       f.equal(what, got, want)
     const changes = differences(tables, tablesOf(h.world), true)

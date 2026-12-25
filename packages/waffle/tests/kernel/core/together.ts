@@ -17,6 +17,7 @@ import {
   WaitOption,
 } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { FD_FILE } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
@@ -65,6 +66,7 @@ import {
   newTask,
   newProgramMemory,
   newWorkerWith,
+  nextDifference,
   type Tables,
   tablesFor,
   tablesOf,
@@ -72,6 +74,7 @@ import {
   USERS,
   type World,
 } from "../world.ts"
+import { auditAdded, dropOldNotes, makeFifo } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
 import { Dice } from "./dice.ts"
 import { epollsOf } from "./watching.ts"
@@ -83,6 +86,8 @@ export const PAGE = 65536
 /** More than a pipe holds. */
 export const GUEST_PAGES = 4
 export const [IOVS, OUT, TIME, PATH, BUFFER] = [0, 256, 384, 512, 4096] as const
+/** Where an `open` of a FIFO tells the descriptor. TypeScript does so before the other end is there, so nobody compares it. */
+export const OPENED = 448
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
 const FS = "runtime_fs"
@@ -115,6 +120,7 @@ const IMPORTS = {
   seek: [WASI, "fd_seek", "iIii"],
   sleep: [PROC, "clock_nanosleep", "iiii"],
   mkdir: [FS, "path_create_directory_mode", "iiii"],
+  mkfifo: [FS, "path_mkfifo", "iiii"],
   rmdir: [WASI, "path_remove_directory", "iii"],
   unlink: [WASI, "path_unlink_file", "iii"],
   symlink: [WASI, "path_symlink", "iiiii"],
@@ -132,14 +138,17 @@ const IMPORTS = {
   truncate: [FS, "path_truncate", "iiiI"],
   pread: [WASI, "fd_pread", "iiiIi"],
   pwrite: [WASI, "fd_pwrite", "iiiIi"],
+  flock: [FS, "fd_flock", "ii"],
+  lock: [FS, "fd_lock", "iiiiIIi"],
 } as const
 /** With this import a program can have threads, and its calls hold the files that they use. Those of every second seed have it. */
 const THREADS = { module: "wasi", name: "thread-spawn" }
-type Name = keyof typeof IMPORTS
+export type Name = keyof typeof IMPORTS
 const NAMES = Object.keys(IMPORTS) as Name[]
 /** After these the TypeScript core comes back at once. In Rust no call does so while something waits for the program: a handler, a stop or its end. */
 const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>([
   "close",
+  "flags",
   "open",
   "pipe",
   "dup",
@@ -151,6 +160,11 @@ const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>([
   "setsid",
   "thread",
 ])
+/**
+ * These wake others and then wait, in one change. A thread that a signal took out of an earlier wait is still on that list, so it
+ * can wake itself. Its new wait is over at once then, and it looks once more.
+ */
+const WAKE_THEMSELVES: ReadonlySet<Name> = new Set<Name>(["flock", "open"])
 const COMPARE_EVERY = 16
 const MOST_KINDS = 40
 /** So many turns of the job queue are more than any call here needs to get on. */
@@ -199,6 +213,20 @@ interface Runner {
   readonly handled: number[]
 }
 
+/** What is told of a call in which a program has left, because it had to stop. */
+const LEFT = "left"
+/**
+ * While the `open` of a FIFO waits, its descriptor is there in TypeScript already. In Rust, as on Linux, only the call has the open
+ * file until then. This makes `words` say so too, for a program without threads.
+ */
+function takeHalfOpen(words: Int32Array, { task, place, busy, doing, said }: Runner): void {
+  const fd = place.seat.progress - 1
+  if (!(busy || said === LEFT) || doing !== "open" || fd < 0) return
+  const row = PROC_BASE + task.slot * P.WORDS
+  words[row + P.Uses] = words[row + P.Fds + fd]! & FD_FILE
+  words[row + P.Fds + fd] = 0
+}
+
 /** One system. */
 export class Side {
   readonly workers: readonly World[]
@@ -220,6 +248,7 @@ export class Side {
     this.workers = WORKERS.map((worker) => this.addWorker(memory, at, worker))
     const [first] = this.workers as [World, World]
     furnish(first.files)
+    makeFifo(first)
     if (habits.volume)
       new Volumes(first.files, first.kernel.core as RustCore | undefined).mount(
         habits.volume.at,
@@ -317,9 +346,11 @@ export class Side {
     return runner
   }
   private sleep({ kernel }: World, { slot }: Task): Promise<void> {
-    if (kernel.proc(slot, P.Wake) !== kernel.parkedAt)
-      this.wrong.push(`${slot} waits for a word that has moved`)
+    const hasMoved = kernel.proc(slot, P.Wake) !== kernel.parkedAt
     this.woken.delete(slot)
+    const { doing } = this.runners.get(slot)!
+    if (hasMoved && doing && WAKE_THEMSELVES.has(doing)) this.woken.add(slot)
+    else if (hasMoved) this.wrong.push(`${slot} waits for a word that has moved`)
     this.standStill(slot)
     return new Promise((resolve) => void this.waiting.set(slot, resolve))
   }
@@ -363,7 +394,7 @@ export class Side {
     whole.then(
       (result) => over(String(result)),
       (error) => {
-        over(error === LEAVE ? "left" : (error as Error).name)
+        over(error === LEAVE ? LEFT : (error as Error).name)
         runner.hasFailed = error !== LEAVE && slot !== 0
       },
     )
@@ -415,11 +446,14 @@ export class Side {
     return false
   }
   end(slot: number, status: number): void {
+    const runner = this.runners.get(slot)!
     const {
       worker: { kernel },
       place,
       busy,
-    } = this.runners.get(slot)!
+    } = runner
+    // The first file that closes is also the last one that somebody gets again.
+    takeHalfOpen(this.tables.kernel, runner)
     this.runners.delete(slot)
     this.woken.delete(slot)
     kernel.end(slot, status)
@@ -547,6 +581,9 @@ export class Side {
       if (words[row + P.Futex] !== Futex.Waiting) words[row + P.FutexAt] = 0
     }
     for (const worker of WORKERS) words[WORKER_BASE + worker * W.WORDS + W.Wake] = 0
+    for (const runner of this.runners.values()) takeHalfOpen(words, runner)
+    // It also drops the note of an open file that waits for a process, whose number is below 0. TypeScript has no such notes.
+    dropOldNotes(words, PROCESSES)
     // The time of day.
     words.fill(0, QUEUE_BASE, QUEUE_BASE + PROCESSES)
     for (const word of [G.OverWake, G.Demand]) words[word] = 0
@@ -574,7 +611,7 @@ export interface Step {
   readonly run: Act
 }
 /** A step that a kernel makes for the process, and not its program. */
-type Through = (text: string, act: (world: World, task: Task) => Answer) => Step
+export type Through = (text: string, act: (world: World, task: Task) => Answer) => Step
 /** No process ever has this number. */
 const NOBODY = 31_999
 /** SIGTSTP. */
@@ -643,6 +680,8 @@ export interface Habits {
   readonly watches: boolean
   /** What changes is noted for a disk Worker, though there is none. */
   readonly isDurable: boolean
+  /** Open files wait for bytes and processes don't. When both do, Rust finds circles that TypeScript doesn't. */
+  readonly filesWait?: boolean
   /** Another volume, and how many pages it may have. */
   readonly volume?: { readonly at: string; readonly pages?: number }
 }
@@ -652,8 +691,10 @@ export type Choose = (dice: Dice, side: Side, slot: number, index: number) => St
 export interface Subject {
   readonly habitsOf: (seed: number) => Habits
   readonly choose: Choose
+  /** Some calls change a row in TypeScript before they fail, and leave words in it that nobody looks at. */
+  readonly failsLate?: boolean
 }
-const habitsOf = (seed: number): Habits => ({
+export const habitsOf = (seed: number): Habits => ({
   hasThreads: seed % 2 === 1,
   hasHandlers: seed % 4 < 2,
   watches: seed % 3 === 0,
@@ -843,7 +884,7 @@ function futexStep(dice: Dice, slot: number, call: Call): Step {
   return { text: `wakeAt(${address}, ${count})`, run: (at) => at.wakeAt(slot, address, count) }
 }
 /** `slot` calls. */
-function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
+export function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
   const runner = side.runners.get(slot)!
   const { task } = runner
   const others = Array.from(side.runners.values()).filter(
@@ -1012,17 +1053,20 @@ const stopAt = (slot: number): Step => ({
 })
 
 function isSame(one: Place, two: Place): boolean {
-  const [a, b] = [one, two].map(({ memory }) => new BigInt64Array(memory!.buffer)) as [
-    BigInt64Array,
-    BigInt64Array,
+  const [a, b] = [one, two].map(({ memory }) => new Int32Array(memory!.buffer)) as [
+    Int32Array,
+    Int32Array,
   ]
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
-  return true
+  const opened = OPENED / Int32Array.BYTES_PER_ELEMENT
+  const first = nextDifference(a, b, 0, a.length)
+  const next = first === opened ? nextDifference(a, b, opened + 1, a.length) : first
+  return next === a.length
 }
 function compareSteps(
   sides: readonly [Side, Side],
   before: readonly (readonly number[])[],
   tables: boolean,
+  failsLate: boolean,
 ): string[] {
   const [one, two] = sides
   const wrong = sides.flatMap(({ name, wrong }) => wrong.map((text) => `${name}: ${text}`))
@@ -1049,10 +1093,10 @@ function compareSteps(
   }
   if (!tables) return wrong
   return wrong.concat(
-    differences(one.comparable(), two.comparable()),
+    differences(one.comparable(), two.comparable(), failsLate),
     sides.flatMap(({ name, workers: [first] }) =>
       broken(first!)
-        .concat(epollsOf(first!.kernel).audit())
+        .concat(epollsOf(first!.kernel).audit(), auditAdded(first!.kernel))
         .map((text) => `${name}: ${text}`),
     ),
   )
@@ -1065,7 +1109,7 @@ interface Result {
   readonly inRust: string
 }
 async function run(
-  { habitsOf, choose: stepOf }: Subject,
+  { habitsOf, choose: stepOf, failsLate = false }: Subject,
   seed: number,
   steps: number,
   every: number,
@@ -1132,7 +1176,8 @@ async function run(
       if (answers[0] !== answers[1]) return result(i, ["the results differ"])
     }
     for (const side of sides) await side.goOn()
-    const wrong = compareSteps(sides, before, i >= from && (i % every === 0 || i === steps - 1))
+    const tables = i >= from && (i % every === 0 || i === steps - 1)
+    const wrong = compareSteps(sides, before, tables, failsLate)
     if (wrong.length > 0)
       return result(
         i,

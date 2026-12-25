@@ -6,18 +6,19 @@ use crate::names::unwatched;
 use crate::path::Who;
 use crate::pipes::held;
 use crate::proc;
-use crate::stat::{Head64, read_row};
+use crate::stat::{Head64, is_terminal, read_row};
 use abi::layout::{Errno, FileType, file_system, may, set_time, store, terminal_device};
 use abi::{Answer, Refusal};
 use core::arch::wasm32::v128;
 use ground::edit::{Edit, Names, edit};
 use ground::host;
-use ground::ids::{InodeId, Node};
+use ground::ids::{HandleId, InodeId, Node};
 use ground::lock::{self, Outside, Quiet};
 use ground::tables::area::{Found, Loaded};
 use ground::tables::files::File;
 use ground::tables::processes::{Gid, Uid};
 use ground::tables::store::Inode;
+use ground::word::{OrZero, Word};
 
 /// As `stat_into`, for an open file.
 #[unsafe(no_mangle)]
@@ -44,8 +45,11 @@ fn tell(quiet: Option<Quiet>, me: Caller, fd: i32) -> Result<Option<&'static Fou
     let row = file.row();
     let out = me.area().out();
     match Behind::of(row.kind().get()) {
-        Behind::Store => match (node_behind(row)?, quiet) {
+        Behind::Store => match (node_on(row.handle())?, quiet) {
             (Node::Stored(inode), _) => {
+                if is_terminal(inode.row()) {
+                    return Err(Refusal::NotHere);
+                }
                 let before = inode.row().seq().load();
                 if !read_row(me.area(), out, inode, before) {
                     return Ok(None);
@@ -56,6 +60,14 @@ fn tell(quiet: Option<Quiet>, me: Caller, fd: i32) -> Result<Option<&'static Fou
             }
             (Node::Computed(_), None) => return Ok(None),
         },
+        Behind::Fifo => {
+            let Node::Stored(inode) = node_on(row.name())? else {
+                return Err(Refusal::NotHere);
+            };
+            if !read_row(me.area(), out, inode, inode.row().seq().load()) {
+                return Ok(None);
+            }
+        }
         Behind::Pipe(_) => {
             let pipe = row.pipe().get();
             let bytes = held(pipe.row());
@@ -93,7 +105,11 @@ fn tell_nameless(out: &Found, index: u32, system: i32, kind: FileType) {
 /// What a file is open on.
 #[inline(always)]
 pub fn node_behind(file: &File) -> Result<Node, Refusal> {
-    let handle = file.handle().get().ok_or(Refusal::NotHere)?.row();
+    node_on(file.handle())
+}
+#[inline(always)]
+fn node_on(handle: &Word<OrZero<HandleId>>) -> Result<Node, Refusal> {
+    let handle = handle.get().ok_or(Refusal::NotHere)?.row();
     handle.node().get().ok_or(Refusal::NotHere)
 }
 /// The inode, for whoever changes more than its bytes. Of `/proc` nobody can.
@@ -143,7 +159,7 @@ pub extern "C" fn chmod_open(caller: u32, fd: i32, mode: u32) -> Answer {
         let file = me.file(fd)?;
         match Behind::of(file.kind().get()) {
             Behind::Store => {}
-            Behind::Pipe(_) | Behind::Terminal => return Err(Errno::ESPIPE.into()),
+            Behind::Pipe(_) | Behind::Fifo | Behind::Terminal => return Err(Errno::ESPIPE.into()),
             Behind::Elsewhere => return Err(Refusal::NotHere),
         }
         set_mode(
@@ -243,7 +259,7 @@ pub extern "C" fn set_times(
         let file = me.file(fd)?;
         match Behind::of(file.kind().get()) {
             Behind::Store => {}
-            Behind::Pipe(_) | Behind::Terminal => return Err(Errno::EBADF.into()),
+            Behind::Pipe(_) | Behind::Fifo | Behind::Terminal => return Err(Errno::EBADF.into()),
             Behind::Elsewhere => return Err(Refusal::NotHere),
         }
         give_times(

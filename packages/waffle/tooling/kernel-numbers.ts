@@ -16,6 +16,8 @@ import {
   Caller,
   Claimed,
   JobFor,
+  OpenHow,
+  PipeEnds,
   SpawnHow,
   Step,
   TakenOver,
@@ -78,7 +80,7 @@ import { Cc, Ioctl, TermiosWord } from "../kernel/core-ts/terminals/kernel/termi
 import { Master, PTY_MAJOR, Y as TerminalMore } from "../kernel/core-ts/terminals/kernel/tty.ts"
 import { InotifyState } from "../kernel/core-ts/terminals/kernel/watches.ts"
 import * as wire from "../kernel/abi/wire.ts"
-import { LANES } from "../kernel/lane/runners.ts"
+import { CONSOLE } from "../kernel/devices/number.ts"
 
 /** The type that the constants have in Rust. */
 export enum RustType {
@@ -203,7 +205,7 @@ const processes: readonly Numbers[] = [
   values("ready", Ready),
   values("signal", kernel.Signal),
   values("kept_rows", kernel.Kept),
-  values("kernel", { ...constantsOf(kernel), EVERYBODY, INIT_PID, LANES, MODULE_TAG }),
+  values("kernel", { ...constantsOf(kernel), EVERYBODY, INIT_PID, MODULE_TAG }),
 ]
 const files: readonly Numbers[] = [
   fields("head", store.Head),
@@ -276,7 +278,7 @@ const features: readonly Numbers[] = [
   values("feature", constantsOf(rows)),
   values("region", constantsOf(regions)),
   states("Device", Device),
-  values("terminal_device", { PTY_MAJOR }),
+  values("terminal_device", { PTY_MAJOR, CONSOLE }),
   values("file_system", FileSystem),
 ]
 /** What programs say, and what they are told. */
@@ -312,9 +314,11 @@ const core: readonly Numbers[] = [
   values("answer", Answer),
   unsigned("caller", Caller),
   unsigned("step", Step),
+  values("open_how", OpenHow),
   unsigned("spawn_how", SpawnHow),
   values("job_for", JobFor),
   unsigned("claimed", Claimed),
+  unsigned("pipe_ends", PipeEnds),
   values("wait_how", WaitHow),
   values("taken_over", TakenOver),
   unsigned("area", AREA),

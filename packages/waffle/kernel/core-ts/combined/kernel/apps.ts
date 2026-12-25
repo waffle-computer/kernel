@@ -40,8 +40,65 @@ function rowFor(kernel: Kernel, slot: number): number {
  * status, see `startErrnoOf`.
  */
 export function startFor(kernel: Kernel, page: number, request: Uint8Array): number {
-  return startInRust(kernel, page, request) ?? kernel.update(() => start(kernel, page, request))
+  return new Starting(kernel, page, request).begin()
 }
+/**
+ * A program that `startFor` starts. In Rust all that it finds goes into blocks of the page's process first, and to the program from
+ * there. In between somebody else can have the lock, and the page may not wait for that. `begin` throws then, and goes on from
+ * there when it is called again. Whoever doesn't do that calls `giveUp`.
+ */
+export class Starting {
+  private block = NONE
+  constructor(
+    private readonly kernel: Kernel,
+    private readonly page: number,
+    private readonly request: Uint8Array,
+    /** Only for process number 1 of a system: how TypeScript starts that. */
+    private readonly startFirst?: typeof startLocked,
+  ) {}
+
+  begin(): number {
+    const { kernel, page, request, startFirst = startLocked } = this
+    return this.beginInRust() ?? kernel.update(() => startFirst(kernel, page, request))
+  }
+  private beginInRust(): number | undefined {
+    const { kernel, page, request, bytes } = this
+    if (!kernel.core || bytes <= 0) return undefined
+    const [uid, gid, terminal, ...descriptors] = new Int32Array(request.slice(0, START_BYTES).buffer) as unknown as StartWords
+    // The terminals are here still.
+    if (terminal !== NONE) return undefined
+    if (!this.reserve()) return bytes > kernel.at.blocks * BLOCK_BYTES ? -Errno.NOMEM : -Errno.AGAIN
+    const pid = kernel.core?.startFor(page, this.block, bytes, { uid, gid, terminal, descriptors, isFirst: this.startFirst !== undefined })
+    if (pid === undefined || pid < 0) {
+      this.giveUp()
+      return pid
+    }
+    this.block = NONE
+    if (kernel.proc(kernel.find(pid), P.State) === ProcState.Ready) kernel.demandWorker()
+    return pid
+  }
+  private reserve(): boolean {
+    const { kernel, page, request, bytes } = this
+    if (this.block !== NONE) return true
+    this.block = kernel.reserve(page, bytes)
+    if (this.block === NONE) return false
+    kernel.data(this.block, bytes).set(request.subarray(START_BYTES))
+    return true
+  }
+  private get bytes(): number {
+    return this.request.length - START_BYTES
+  }
+  /** Whether it has blocks that it needs only to begin. */
+  get isHalfDone(): boolean {
+    return this.block !== NONE
+  }
+  giveUp(): void {
+    if (this.block === NONE) return
+    this.kernel.releaseBlocks(this.block, this.bytes)
+    this.block = NONE
+  }
+}
+type StartWords = readonly [uid: number, gid: number, terminal: number, input: number, output: number, errors: number]
 /** Sends a signal to all processes of an app, or none to see whether there are any. */
 export function endApp(kernel: Kernel, app: number, signal: number): number {
   return kernel.core?.endApp(app, signal) ?? kernel.update(() => signalApp(kernel, app, signal))
@@ -54,24 +111,8 @@ export function appCount(kernel: Kernel, app: number): number {
   })
 }
 
-/** The request is in blocks of the page's process first, and from there they go to the program. */
-function startInRust(kernel: Kernel, page: number, request: Uint8Array): number | undefined {
-  const { core } = kernel
-  if (!core || request.length <= START_BYTES) return undefined
-  const head = new Int32Array(request.slice(0, START_BYTES).buffer)
-  const [uid, gid, terminal, input, output, errors] = head as unknown as [number, number, number, number, number, number]
-  // The terminals are here still.
-  if (terminal !== NONE) return undefined
-  const bytes = request.length - START_BYTES
-  const block = core.reserve(page, bytes)
-  if (block === NONE) return bytes > kernel.at.blocks * BLOCK_BYTES ? -Errno.NOMEM : -Errno.AGAIN
-  kernel.data(block, bytes).set(request.subarray(START_BYTES))
-  const pid = core.startFor(page, block, bytes, { uid, gid, terminal, descriptors: [input, output, errors] })
-  if (pid === undefined || pid < 0) core.releaseBlocks(block, bytes)
-  else if (kernel.proc(kernel.find(pid), P.State) === ProcState.Ready) kernel.demandWorker()
-  return pid
-}
-function start(kernel: Kernel, page: number, request: Uint8Array): number {
+/** The same as part of a change of the tables. What it has changed before it refuses, that change has to take back. */
+export function startLocked(kernel: Kernel, page: number, request: Uint8Array): number {
   if (request.length <= START_BYTES) return -Errno.INVAL
   const head = new Int32Array(request.slice(0, START_BYTES).buffer)
   const given = head.subarray(Start.Descriptors)

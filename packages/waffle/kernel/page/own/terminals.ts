@@ -3,6 +3,7 @@ import {
   Access,
   FD_CLOEXEC,
   FILE_ACCESS,
+  G,
   type Kernel,
   Lflag,
   Master,
@@ -15,9 +16,11 @@ import {
   USER,
 } from "../../core.ts"
 import { addedTo } from "../../core-install.ts"
+import { CONSOLE_TERMINAL } from "../../devices/number.ts"
 import { type Screen, Screens } from "../../terminals/screen.ts"
 import type { Input } from "../../terminals/typed.ts"
 import { KernelError } from "./kernel-error.ts"
+import { LOCK_LIMIT_MS } from "./lock-limit.ts"
 import type { Notices } from "./notices.ts"
 
 export interface Size {
@@ -29,12 +32,13 @@ export interface Owner {
   readonly kernel: Kernel
   readonly slot: number
   readonly notices: Notices
-  /** Makes one change of the kernel's tables as soon as the lock is free. */
-  readonly change: <R>(work: UnderLock<R>) => Promise<R>
+  /** Makes one change of the kernel's tables as soon as the lock is free. Throws when it isn't after `limitMs`. */
+  readonly change: <R>(work: UnderLock<R>, limitMs?: number) => Promise<R>
 }
 /** A terminal that no person sees has the usual size. */
 const UNSEEN: Size = { rows: 24, cols: 80 }
 const READ_AND_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
+const PIECE_BYTES = 32_768
 /** Nobody types. The kernel itself tells programs that their input is over. */
 const NO_KEYS: Input = { isEmpty: true, pour: () => false }
 
@@ -48,8 +52,17 @@ export class PageTerminals {
   }
   /** One for a person, who types `input`. */
   async open({ rows, cols }: Size, input: Input): Promise<Screen> {
-    const terminal = await this.make(() => this.terminals.create(Master.PAGE, rows, cols, USER))
+    const terminal = await this.make(() => this.create(rows, cols))
     return this.screens.attach(terminal, input)
+  }
+  /** In a booted system, the number of the console stays free after that was closed, or `/dev/console` would lead here. */
+  private create(rows: number, cols: number): number {
+    const { terminals } = this
+    const made = terminals.create(Master.PAGE, rows, cols, USER)
+    if (made !== CONSOLE_TERMINAL || this.owner.kernel.words[G.First] === 0) return made
+    const next = terminals.create(Master.PAGE, rows, cols, USER)
+    terminals.hangUp(made)
+    return next
   }
   /**
    * One that shows a program's output just as it was written, until the last program has closed it. Its input is over from
@@ -81,6 +94,30 @@ export class PageTerminals {
       mustGoOn()
       return this.terminals.open(slot, terminal, READ_AND_WRITE, FD_CLOEXEC, false)
     })
+  }
+  /**
+   * Takes all that programs have printed, and hangs up in the same step, so nothing can come after it. Whoever waits for output
+   * gets none any more. The end of a system waits for this, so it throws when somebody keeps the lock.
+   */
+  async drain(screen: Screen): Promise<readonly Uint8Array<ArrayBuffer>[]> {
+    const { terminals, screens } = this
+    const pieces = await this.owner.change(() => {
+      if (!screen.leave()) return []
+      const pieces = this.rest(screen.terminal)
+      terminals.hangUp(screen.terminal)
+      return pieces
+    }, LOCK_LIMIT_MS)
+    // Without any screen the page needs no news of them.
+    screens.look()
+    return pieces
+  }
+  private rest(terminal: number): Uint8Array<ArrayBuffer>[] {
+    const line = this.terminals.line(terminal)
+    const piece = new Uint8Array(PIECE_BYTES)
+    const pieces: Uint8Array<ArrayBuffer>[] = []
+    for (let count = line.takeOutput(piece); count > 0; count = line.takeOutput(piece))
+      pieces.push(piece.slice(0, count))
+    return pieces
   }
   private async make(work: () => number): Promise<number> {
     const made = await this.owner.change(work)

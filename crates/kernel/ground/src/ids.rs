@@ -88,6 +88,10 @@ rows_of! {
     TimerId below feature::MAX_TIMERS;
     /// A part of the tree of names that is mounted. The first one is what a disk can save.
     VolumeId below store::MAX_VOLUMES;
+    /// A FIFO that somebody has open.
+    FifoId below feature::MAX_FIFOS;
+    /// A lock on a file.
+    LockId below feature::MAX_LOCKS;
 }
 impl WorkerId {
     /// The Worker for programs without the tables. No other one has this number.

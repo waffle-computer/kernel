@@ -1,11 +1,11 @@
 /** What the files of `/proc` say, byte by byte as Linux's `fs/proc` prints them. Main has the same formats in `vfs/procfs-files.ts`. */
+import { KERNEL_RELEASE } from "../abi/wire.ts"
 import { parentPid } from "../combined/kernel/first.ts"
 import { ChildNews, LAST_PID, MAX_WORKERS, P, T } from "../combined/kernel/layout.ts"
 import { type Entry as Entries, Entry, type Proc } from "./proc.ts"
 import { processors } from "./processors.ts"
 
 const WASM_PAGE = 65536
-const RELEASE = "6.18.0-waffle"
 const NO_TERMINAL = -1
 const TERMINAL_DEVICE = 0x8800
 const SIGCHLD = 17
@@ -122,7 +122,7 @@ export function text(proc: Proc, entry: Entries, row: number): string {
     case Entry.UPTIME:
       return `${secondsOf(ticks(proc.upMs))} ${secondsOf(idleOf(proc))}\n`
     case Entry.OSRELEASE:
-      return `${RELEASE}\n`
+      return `${KERNEL_RELEASE}\n`
     case Entry.PID_MAX:
       return `${LAST_PID + 1}\n`
     default:

@@ -7,16 +7,8 @@
  */
 import { readZoneEntryTzif } from "../../../core/tz/loader.ts"
 import { isZoneDirectory, lookupZoneEntry, type ZoneEntry } from "../../../core/tz/lookup.ts"
-import {
-  FileType,
-  newStat,
-  OpenFlag,
-  ROOT_INO,
-  type StoreStat as Stat,
-  StoreErrno as Errno,
-  Time,
-  Volumes,
-} from "../../core.ts"
+import { FileType, OpenFlag, ROOT_INO, type StoreStat as Stat, Time, Volumes } from "../../core.ts"
+import type { PageFiles } from "../page-files.ts"
 import type { AsRoot } from "./as-root.ts"
 import type { Supplies } from "./supplies.ts"
 
@@ -34,7 +26,7 @@ const isOurs = ({ type, times }: Stat): boolean =>
   type === FileType.LINK && times[Time.MODIFIED] === 0 && times[Time.MODIFIED + 1] === 0
 
 export class Zones {
-  private root!: AsRoot
+  private root!: AsRoot<PageFiles>
   /** The contents that `supplies` knows. Some zones have the same. */
   private readonly given = new Set<number>()
 
@@ -46,7 +38,7 @@ export class Zones {
   ) {}
 
   /** Before the first program. */
-  async open(root: AsRoot): Promise<void> {
+  async open(root: AsRoot<PageFiles>): Promise<void> {
     this.root = root
     const { files } = root
     await root.act(ZONES, () => files.makeDirs(ZONES))
@@ -75,7 +67,7 @@ export class Zones {
     const { root } = this
     const { files } = root
     const target = `${ZONES}/${this.zone}`
-    const old = await this.statOf(LOCALTIME)
+    const old = await root.statOf(LOCALTIME)
     if (old && (!isOurs(old) || (await this.targetOf(LOCALTIME)) === target)) return
     if (old) await root.act(LOCALTIME, () => files.unlink(ROOT_INO, LOCALTIME))
     else await root.act(FOLDER, () => files.makeDirs(FOLDER))
@@ -84,18 +76,6 @@ export class Zones {
     await root.using(LOCALTIME, open, (handle) =>
       root.act(LOCALTIME, () => files.utimes(handle, OURS, OURS)),
     )
-  }
-  private async statOf(path: string): Promise<Stat | undefined> {
-    const { root } = this
-    const { files } = root
-    const stat = newStat()
-    let isThere = true
-    await root.act(path, () => {
-      const errno = files.stat(ROOT_INO, path, false, stat)
-      isThere = errno !== -Errno.NOENT
-      return isThere ? errno : 0
-    })
-    return isThere ? stat : undefined
   }
   private async targetOf(path: string): Promise<string> {
     const { root } = this

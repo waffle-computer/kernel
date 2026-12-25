@@ -32,7 +32,7 @@ import {
   USER,
   WOULD_BLOCK,
 } from "../../core.ts"
-import { memoryFor, pageCoreOf } from "./memory.ts"
+import { memoryFor, pageCore } from "./memory.ts"
 import { startLater } from "./start-later.ts"
 
 const WORKER = 1
@@ -252,6 +252,8 @@ export interface Made {
   readonly image: SystemImage
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
+  /** For a test that keeps the lock for good. A real Worker would sleep then, and this one is on the thread of the test. */
+  stopWorker(): void
 }
 /** `beside` is there before the page makes its first call. The page itself installs the programs in `later`. */
 export function makeRuntime(
@@ -261,13 +263,13 @@ export function makeRuntime(
   later: Readonly<Record<string, Behaviour>> = {},
 ): Made {
   const at = kernelLayout(SIZES)
-  const { memory, core } = memoryFor(at)
+  const { memory, core: modules } = memoryFor(at)
   SharedStore.format(memory, at, false)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, lastCalls, supplies, resolve, reject } = startLater(options)
-  const inRust = pageCoreOf(kernel, core)
-  const files = new PageFiles(memory, at, lastCalls, inRust && new FilesInRust(inRust))
-  for (const path of ["/bin", "/etc", "/tmp"]) files.makeDirs(path)
+  const core = pageCore(kernel, modules)
+  const files = new PageFiles(memory, at, lastCalls, core && new FilesInRust(core))
+  for (const path of ["/bin", "/dev", "/etc", "/tmp"]) files.makeDirs(path)
   for (const path of Object.keys(programs)) files.putNow(path, WASM, RUNNABLE)
   // As in `System`: a page may not sleep.
   kernel.mutex.mayPark = false
@@ -282,13 +284,14 @@ export function makeRuntime(
     files,
     supplies,
     (ino, source, bytes) => files.patient(() => files.fillContents(ino, source, bytes)),
-    inRust && new QuestionsInRust(inRust),
+    core && new QuestionsInRust(core),
   )
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring
   const machine: Machine = {
     kernel,
     files,
+    core,
     image,
     watches: () => addedTo(kernel).watches,
     bring,
@@ -298,5 +301,12 @@ export function makeRuntime(
     },
   }
   Promise.resolve(beside?.(memory, at)).then(() => resolve(machine), reject)
-  return { runtime, files, worker: own, image, started: worker.started }
+  return {
+    runtime,
+    files,
+    worker: own,
+    image,
+    started: worker.started,
+    stopWorker: () => worker.stop(),
+  }
 }

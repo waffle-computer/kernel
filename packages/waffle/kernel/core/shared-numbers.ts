@@ -48,6 +48,17 @@ export const Step = {
   HANDLES: 32,
 } as const
 
+/** How `open` takes a path. The lowest bits are those of its access, and from `FD_FLAGS_SHIFT` on are the flags of the descriptor. */
+export const OpenHow = {
+  ACCESS: 3,
+  FOLLOW: 4,
+  /** `finish_open` never comes, so nothing changes when it would have to. */
+  WHOLE: 8,
+  /** The thread keeps the file for the time of a call, and the program gets no descriptor. */
+  FOR_CALL: 16,
+  FD_FLAGS_SHIFT: 8,
+} as const
+
 /** To whom a job goes, when it is not a certain Worker, which has its number there. */
 export const JobFor = {
   /** Whoever can take it first. */
@@ -58,6 +69,9 @@ export const JobFor = {
 
 /** What `claim_signal` answers: the number that the tables have for the signal, and whether another thread of the process sent it. */
 export const Claimed = { SIGNAL: 63, FROM_THREAD: 64 } as const
+
+/** The descriptors of a new pipe in one word: the one to read from, and above it the one to write to. */
+export const PipeEnds = { READS: 0xffff, WRITES_SHIFT: 16 } as const
 
 /** How `wait` looks for a child. From `EVENTS_SHIFT` on are the bits of `WaitEvent` that it is about. */
 export const WaitHow = {

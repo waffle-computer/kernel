@@ -39,6 +39,7 @@ import { Turns } from "../worker/turns.ts"
 import {
   Bell,
   Flag,
+  Handled,
   L,
   type LaneBuffers,
   makeLane,
@@ -70,8 +71,6 @@ export interface RunnerStart {
   readonly environ: StringBlock
 }
 export interface LaneOptions extends HostOptions {
-  /** For programs with JavaScript of their own: a module with a `MakeAdapter` as its default export, by the program's name. */
-  readonly adapters?: Readonly<Record<string, string>>
   /** The page is to start a Worker for a program that comes later. */
   readonly onWanted: (runner: number, init: RunnerInit) => void
   /** This runner is used up, and its Worker may be ended at once: it never had anything of others. */
@@ -118,6 +117,10 @@ class Runner {
   /** Its message is on the way, for which this Worker has to take turns of its event loop. */
   get isStarting(): boolean {
     return this.task !== undefined && !this.began
+  }
+  /** When the program that computes has to hear its alarm. During a call `until` of its task says that. */
+  get alarm(): number {
+    return this.busy || !this.task ? Infinity : this.task.alarm
   }
   start(start: RunnerStart): void {
     this.port.postMessage(start)
@@ -275,7 +278,9 @@ export class LaneHost extends Host {
       found = this.look() || found
     }
     const now = performance.now()
-    for (const { p } of Array.from(this.waiting.values())) if (p.deadline <= now) this.woken(p.slot)
+    for (const { p } of Array.from(this.waiting.values())) if (p.until <= now) this.woken(p.slot)
+    // One that computes makes no call in which it would hear its alarm.
+    for (const runner of this.runners) if (runner.alarm <= now) this.attend(runner)
     // The calls whose waits are over go on in microtasks.
     while (this.runners.some(({ moving }) => moving)) {
       found = true
@@ -307,8 +312,8 @@ export class LaneHost extends Host {
       this.isLoading || this.runners.some(({ isStarting }) => isStarting)
         ? LOADING_NAP_MS
         : Infinity
-    for (const { p } of this.waiting.values())
-      limit = Math.min(limit, p.deadline - performance.now())
+    for (const { p } of this.waiting.values()) limit = Math.min(limit, p.until - performance.now())
+    for (const { alarm } of this.runners) limit = Math.min(limit, alarm - performance.now())
     kernel.helpStarving()
     const before = kernel.doing(Doing.Sleep)
     Atomics.store(bell, Bell.Asleep, Flag.Up)
@@ -539,7 +544,11 @@ export class LaneHost extends Host {
     seat.proc = p
     p.isWatched = guest.isShared
     p.hears = true
-    seat.dispatch = () => this.dispatch(runner, p)
+    seat.dispatch = async () => {
+      const flags = await this.dispatch(runner, p)
+      if (flags === (Handled.NOBODY as number)) seat.dispatch = undefined
+      return flags
+    }
     runner.task = p
     runner.seat = seat
     runner.served = wanted.map(({ module, name }) => {

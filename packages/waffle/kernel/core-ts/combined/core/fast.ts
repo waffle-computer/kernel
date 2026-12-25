@@ -18,12 +18,11 @@ import { SLOW } from "../../abi/gate.ts"
 import { Access, accessOf, EFAULT, EINVAL, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_UNKNOWN, Open } from "../../abi/wire.ts"
 import { COMPUTED, DentryField as D, HandleField as H, Head, InodeField as I, LOCK_WAITERS, LONGEST_PATH, ON_DISK, OverflowField as O, PERMISSIONS } from "../../files/src/shared/layout.ts"
 import { NAMELESS, TEXT_LIMIT, UNKNOWN, Who } from "../../files/src/shared/lookup.ts"
-import { MORE } from "../../files/src/shared/shared-store.ts"
 import { Change, OF_OPEN_FILES } from "../../files/src/shared/witness.ts"
 import { FileType, OpenFlag, ROOT_INO } from "../../files/src/store.ts"
 import { OPEN_FILE } from "../../late/open-file.ts"
 import { type Kernel, MaskChange } from "../kernel/kernel.ts"
-import { Errno, F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, G, isStored, Kept, MAX_FDS, MAX_FILES, NONE, P, PROC_BASE, Signal } from "../kernel/layout.ts"
+import { descriptorsIn, Errno, F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, G, isStored, Kept, MAX_FDS, MAX_FILES, NONE, P, PROC_BASE, Signal } from "../kernel/layout.ts"
 import { Device, FileSystem } from "../devices.ts"
 import type { Files } from "../files.ts"
 import { DupFlag, FOLLOW, MASK_BYTES, NO_DISPATCH, STAT_BYTES, StatHas } from "./five.ts"
@@ -207,7 +206,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     return 0
   }
   /**
-   * The new descriptor, -errno, or a number below all errnos when something has to come first or it was only one step.
+   * The new descriptor, -errno, or a number below all errnos when something has to come first.
    * `base` was asked for `dir`. The row, the handle and the descriptor come to be in one change, together with a new file.
    */
   function openPath(home: number, view: DataView, limit: number, dir: number, at: number, length: number, follow: number, oflags: number, access: number, fdflags: number, mode: number, fdBits: number): number {
@@ -238,8 +237,8 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
       if (errno !== 0) return files.abort(errno)
     } else {
       ino = files.opened(view, limit, dir, at, length, flags, mode & ~w[row + P.Umask]!)
-      if (ino === MORE) return files.pauseStep()
       if (ino < 0) return refused(home, files.abort(ino), access, fdBits)
+      if (files.isHalfEmptied) return openLong(home, view, limit, dir, at, length, ino, flags, fileFlags, fdBits)
       if (ino >= COMPUTED) return openComputed(home, fd, file, ino, flags, fileFlags, fdBits)
       isNew = files.created
     }
@@ -279,6 +278,27 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     if (noted === 0 && !files.hears(OF_OPEN_FILES)) end()
     else files.end()
     return fd
+  }
+  /**
+   * A long file, which is emptied in several steps. Inside the change of the first one. A handle keeps the file meanwhile, and the
+   * descriptor is for that one, whatever its name means by then. The tables can have become full in between.
+   */
+  function openLong(home: number, view: DataView, limit: number, dir: number, at: number, length: number, ino: number, flags: number, fileFlags: number, fdBits: number): number {
+    const kept = files.keep(ino)
+    if (kept === 0) return files.abort(-Errno.NFILE)
+    files.emptyRest(ino)
+    const row = PROCS + home * P.WORDS
+    const fd = freeFd(row)
+    const file = freeFile(row)
+    const handle = fd < 0 || file < 0 ? 0 : files.newHandle(ino, flags, file + 1)
+    if (handle !== 0) {
+      kernel.openAs(home, fd, file, FileKind.Regular, handle, 0, fileFlags, fdBits)
+      files.tellOpened(handle, false, view, limit, dir, at, length)
+    }
+    files.release(kept)
+    files.end()
+    if (fd < 0) return -Errno.MFILE
+    return handle === 0 ? -Errno.NFILE : fd
   }
   /** Why a path leads to no file, unless it leads to an open one that has no name in the store. */
   function refused(home: number, result: number, access: number, fdBits: number): number {
@@ -344,7 +364,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     w[G.FileHint] = (file + 1) % MAX_FILES
   }
   function freeFd(row: number): number {
-    const limit = Math.min(MAX_FDS, w[row + P.FileLimit]! || MAX_FDS)
+    const limit = descriptorsIn(w[row + P.FileLimit]!)
     for (let fd = 0; fd < limit; fd++) if (w[row + P.Fds + fd] === 0) return fd
     return -1
   }
@@ -368,7 +388,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     const row = PROCS + home * P.WORDS
     const fds = row + P.Fds
     const file = fd >= 0 && fd < MAX_FDS ? w[fds + fd]! & FD_FILE : 0
-    const limit = Math.min(MAX_FDS, w[row + P.FileLimit]! || MAX_FDS)
+    const limit = descriptorsIn(w[row + P.FileLimit]!)
     if (file === 0 || target < 0 || target >= limit) return dupThere(home, fd, target, flags)
     const exact = (flags & DupFlag.EXACT) !== 0
     let to = target

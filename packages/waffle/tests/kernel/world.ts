@@ -34,6 +34,7 @@ import {
   I as Pipe,
   MAX_FILES,
   MAX_TERMINALS,
+  ModuleRows,
   MODULE_BASE,
   MOST_PROCS,
   OpenFlag,
@@ -56,6 +57,8 @@ import {
 } from "./core.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
 
+const { Fifo, FIFO_BASE, INOTIFY_BASE, Lock, LOCK_BASE, LOCK_WAIT_BASE, MAX_FIFOS, MAX_LOCKS } =
+  ModuleRows
 export const AT_CWD = -2
 /** The Worker whose calls are tried, and one that recovers what it leaves. */
 export const WORKER = 1
@@ -98,6 +101,8 @@ export interface World {
   readonly files: SteppedFiles
   readonly tasks: Task[]
   readonly five: FiveCalls
+  /** It makes one call and ends. */
+  readonly isForOneCall: boolean
 }
 
 /** Times are part of the tables, so the tests set the clock. The one that nobody can set is `ahead` of it when a system begins. */
@@ -183,9 +188,12 @@ export class SteppedFiles extends Files {
     this.step()
   }
 }
-/** Those that run `step` make one call and end, so they share this. To make a memory takes longer than the call. */
+/** Those that make one call share this. To make a memory takes longer than the call. */
 const forOneCall = newProgramMemory()
-/** What a Worker has: its own objects on the shared tables, and a program that calls. `step` runs around every change. */
+/**
+ * What a Worker has: its own objects on the shared tables, and a program that calls. `step` runs around every change, and a
+ * Worker that has one makes one call.
+ */
 export function newWorker(
   memory: SharedArrayBuffer,
   at: KernelLayout,
@@ -234,6 +242,7 @@ export function newWorkerWith(
     files,
     tasks,
     five: answering.five(calls, seat, guest, step),
+    isForOneCall: step !== undefined,
   }
 }
 /** `durable`: changes are noted for a disk Worker, though there is none. */
@@ -385,6 +394,11 @@ export function tablesOf({ words, at }: World): Tables {
 export function copyOf({ at, kernel, store }: Tables): Tables {
   return { at, kernel: kernel.slice(), store: store.slice() }
 }
+/** Puts every word of `from` there. Whoever copies at each step keeps one copy, because to make one takes longer than to fill it. */
+export function copyInto(into: Tables, { kernel, store }: Tables): void {
+  into.kernel.set(kernel)
+  into.store.set(store)
+}
 let restored = 0
 /** More than one call can add to a version word. */
 const VERSIONS = 1 << 14
@@ -392,9 +406,8 @@ const VERSIONS = 1 << 14
  * Put the tables back. Version words go on, also those of rows that were free, so that nobody takes what it remembers from in
  * between for right.
  */
-export function restore(into: Tables, { kernel, store }: Tables): void {
-  into.kernel.set(kernel)
-  into.store.set(store)
+export function restore(into: Tables, from: Tables): void {
+  copyInto(into, from)
   restored = (restored + VERSIONS) | 0
   const { at } = into
   into.store[Head.NAMES]! += restored
@@ -588,8 +601,13 @@ function isSame(one: Int32Array, two: Int32Array, from: number, end: number): bo
     Buffer.from(buffer, byteOffset + from * WORD_BYTES, (end - from) * WORD_BYTES)
   return Buffer.compare(bytes(one), bytes(two)) === 0
 }
-/** The first word from `from` on that differs, or `end`. */
-function nextDifference(one: Int32Array, two: Int32Array, from: number, end: number): number {
+/** The first word from `from` on that differs, or `end`. Nearly all of them are the same, so a long test spends its time here. */
+export function nextDifference(
+  one: Int32Array,
+  two: Int32Array,
+  from: number,
+  end: number,
+): number {
   let word = from
   while (word < end && one[word] === two[word]) {
     const stop = Math.min(end, word + STRETCH)
@@ -635,7 +653,7 @@ export function differences(left: Tables, right: Tables, undone = false): string
       from: FILE_BASE,
       rows: MAX_FILES,
       words: F.WORDS,
-      idle: [F.Refs, F.Flags, F.Target, F.Aux],
+      idle: [F.Refs, F.Flags, F.Target, F.Aux, F.Own],
       isFree: (table, row) => table[row + F.Kind] === FileKind.Free,
     },
     {
@@ -680,7 +698,39 @@ export function differences(left: Tables, right: Tables, undone = false): string
       idle: upTo(COMMAND_WORDS),
       isFree: hasNoProcess,
     },
-    { name: "modules", of: "kernel", from: MODULE_BASE, rows: 1, words: PROC_BASE - MODULE_BASE },
+    { name: "modules", of: "kernel", from: MODULE_BASE, rows: 1, words: LOCK_BASE - MODULE_BASE },
+    {
+      name: "lock",
+      of: "kernel",
+      from: LOCK_BASE,
+      rows: MAX_LOCKS,
+      words: Lock.WORDS,
+      idle: upTo(Lock.WORDS),
+      isFree: (table, row) => table[row + Lock.Kind] === 0,
+    },
+    {
+      name: "waiting for locks",
+      of: "kernel",
+      from: LOCK_WAIT_BASE,
+      rows: 1,
+      words: FIFO_BASE - LOCK_WAIT_BASE,
+    },
+    {
+      name: "FIFO",
+      of: "kernel",
+      from: FIFO_BASE,
+      rows: MAX_FIFOS,
+      words: Fifo.WORDS,
+      idle: [Fifo.Pipe],
+      isFree: (table, row) => table[row + Fifo.Inode] === 0,
+    },
+    {
+      name: "modules behind FIFOs",
+      of: "kernel",
+      from: INOTIFY_BASE,
+      rows: 1,
+      words: PROC_BASE - INOTIFY_BASE,
+    },
     {
       name: "store head",
       of: "store",

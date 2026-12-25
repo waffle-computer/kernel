@@ -355,12 +355,17 @@ fn stat_by_name(
         Led::Nowhere(errno) => Told::Missed(errno.into()),
     }
 }
-/// A terminal has times of its own and more, and TypeScript knows them.
+/// The name of a terminal, or the console, which is one of them. Those have a mode, an owner and more of their own, and TypeScript
+/// knows them.
 #[inline(always)]
-fn is_terminal(row: &Inode) -> bool {
+pub fn is_terminal(row: &Inode) -> bool {
     const NUMBER_BITS: i32 = 8;
-    row.mode().get().is(FileType::Char)
-        && row.aux().get() >> NUMBER_BITS == terminal_device::PTY_MAJOR >> NUMBER_BITS
+    if !row.mode().get().is(FileType::Char) {
+        return false;
+    }
+    let number = row.aux().get();
+    number >> NUMBER_BITS == terminal_device::PTY_MAJOR >> NUMBER_BITS
+        || number == terminal_device::CONSOLE
 }
 /// The number of the file system and the mode: the volume, the type and the permissions, from the top.
 #[inline(always)]

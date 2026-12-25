@@ -52,19 +52,25 @@ static int spawns(const char *program, const char *once, const char *input) {
   return 0;
 }
 static volatile sig_atomic_t rang;
+static int heard[2];
 static void ring(int signal) {
   (void)signal;
   rang++;
+  if (write(heard[1], "", 1) != 1) _exit(1);
 }
-// Somebody sends a signal that is handled, while `open` waits for `path`.
-static int rings(const char *path, int ms, int flags) {
-  struct sigaction action = {.sa_handler = ring, .sa_flags = flags};
+// Somebody sends a signal that is handled, while `open` waits for `path`. The page answers for the name `begun` once it has been
+// asked for `path`. With `now`, `open` has to go on after the handler, and `path` comes when somebody looks for that name.
+static int rings(const char *path, const char *begun, const char *now) {
+  struct sigaction action = {.sa_handler = ring, .sa_flags = now ? SA_RESTART : 0};
   sigaction(SIGUSR1, &action, 0);
+  if (pipe(heard)) return result(1);
   pid_t parent = getpid();
   pid_t child = fork();
   if (!child) {
-    nap(ms);
+    char byte;
+    access(begun, F_OK);
     kill(parent, SIGUSR1);
+    if (now && read(heard[0], &byte, 1) == 1) access(now, F_OK);
     _exit(0);
   }
   int fd = open(path, O_RDONLY);
@@ -211,7 +217,7 @@ static int one(int argc, char **argv) {
   if (!strcmp(what, "access")) return result(access(a, R_OK));
   if (!strcmp(what, "path")) return result((open)(a, O_PATH) < 0);
   if (!strcmp(what, "spawn")) return spawns(a, b, argv[3]);
-  if (!strcmp(what, "ring")) return rings(a, atoi(b), argc > 3 ? SA_RESTART : 0);
+  if (!strcmp(what, "ring")) return rings(a, b, argc > 3 ? argv[3] : 0);
   if (!strcmp(what, "names")) return names(a);
   if (!strcmp(what, "same")) return same(a, b);
   if (!strcmp(what, "where")) return where(a);

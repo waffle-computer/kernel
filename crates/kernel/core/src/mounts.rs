@@ -1,6 +1,6 @@
 //! Volumes: a part of the tree of names that is not on the disk. A mounted one is found through the name of the directory that it
 //! hides, so a walk never asks whether something is mounted.
-use crate::calls::{Caller, begin};
+use crate::calls::{Caller, begin, can_be_path};
 use crate::create::{Maker, NewInode};
 use crate::entries::take_away;
 use crate::files::find_node;
@@ -32,14 +32,14 @@ impl Small for Number {
 #[unsafe(no_mangle)]
 pub extern "C" fn mount(caller: u32, mode: u32, pages: u32, bytes: u32) -> Answer {
     let (me, mut outside) = begin(caller);
-    mount_on(&mut outside, me, asked(me, bytes), mode, pages).into()
+    mount_on(&mut outside, me, bytes, mode, pages).into()
 }
 /// Takes a volume away. Its files go with [`sweep`].
 #[unsafe(no_mangle)]
 pub extern "C" fn unmount(caller: u32, bytes: u32) -> Answer {
     let (me, mut outside) = begin(caller);
-    let question = asked(me, bytes);
     edit(&mut outside, me.worker, |edit| {
+        let question = asked(me, bytes)?;
         let root = directory_at(edit.quiet(), question)?;
         let volume = mounted_at(root).ok_or(Errno::EINVAL)?;
         if is_busy(edit.quiet(), volume) {
@@ -56,12 +56,13 @@ pub extern "C" fn unmount(caller: u32, bytes: u32) -> Answer {
 }
 /// The path on the stage. Only the page mounts, and it may go everywhere.
 #[inline(always)]
-fn asked(me: Caller, bytes: u32) -> Question {
+fn asked(me: Caller, bytes: u32) -> Result<Question, Errno> {
+    can_be_path(bytes)?;
     let who = Who {
         uid: Uid::ROOT,
         gid: Gid::ROOT,
     };
-    Question {
+    Ok(Question {
         area: me.area(),
         who,
         thread: me.thread,
@@ -69,21 +70,21 @@ fn asked(me: Caller, bytes: u32) -> Question {
         bytes,
         follow: true,
         path: Head64::at(me.area().staged(0)).cut(bytes),
-    }
+    })
 }
 
 #[inline(always)]
 fn mount_on(
     outside: &mut Outside,
     me: Caller,
-    question: Question,
+    bytes: u32,
     mode: u32,
     pages: u32,
 ) -> Result<Number, Refusal> {
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
         let quiet = edit.quiet();
-        let covered = directory_at(quiet, question)?;
+        let covered = directory_at(quiet, asked(me, bytes)?)?;
         // On top of another one, or of everything, nobody needs one.
         if covered == InodeId::ROOT || mounted_at(covered).is_some() {
             return Err(Errno::EBUSY.into());

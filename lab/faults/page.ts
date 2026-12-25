@@ -3,7 +3,6 @@ import { current, ops } from "../combined/page.ts"
 import type { Result } from "../combined/driver.ts"
 import { GUEST_NAMES } from "../combined/guest-names.ts"
 import "../terminals/page.ts"
-import { addDevices } from "../terminals/devices.ts"
 import { type Case, chosen, Helper, LATER, type LatePlace, type Page, PROGRAM_MODE, type Verdict } from "./cases.ts"
 import { Later } from "./later.ts"
 import { outsider } from "./outsider.ts"
@@ -34,11 +33,13 @@ const Watched = globalThis.Worker
 async function plain(): Promise<Uint8Array> {
   return new Uint8Array(await (await fetch("/plain.wasm")).arrayBuffer())
 }
+async function inAllWorkers(op: string, ...args: readonly unknown[]): Promise<void> {
+  await Promise.all(Array.from(current().remotes.keys(), (number) => current().call(op, args, undefined, number)))
+}
 const later = new Later((path, bytes) => current().call("put", [path, bytes]))
 const page: Page & LatePlace = {
   async start({ workers, volume, lanes } = {}) {
     await ops.boot!({ guests: GUEST_NAMES.concat("faults"), workers, volume, host: { lanes }, supplier: later } as never)
-    addDevices(current().files)
     await current().call("giveDir", [LATER])
     await current().call("awaitNames", [LATER])
   },
@@ -46,7 +47,7 @@ const page: Page & LatePlace = {
   bring: async (path, about) => current().call("put", [path, outsider(await plain(), about), about?.mode ?? PROGRAM_MODE]),
   write: (path, script) => current().call("put", [path, new TextEncoder().encode(script), PROGRAM_MODE]),
   async silence(helper) {
-    if (helper === Helper.ForkModule) return void (await Promise.all(Array.from(current().remotes.keys(), (number) => current().call("cutOff", [], undefined, number))))
+    if (helper === Helper.ForkModule) return inAllWorkers("cutOff")
     const word = muzzles.get(WORKER_OF[helper])!
     Atomics.store(word, Word.SILENT, 1)
     // What it has begun it still finishes.
@@ -59,6 +60,7 @@ const page: Page & LatePlace = {
       }
     } as never
   },
+  refuseCopies: (but) => inAllWorkers("refuseCopies", but),
   refuseWorkersInside: (isRefused) => current().call("refuseWorkers", [isRefused]),
   keepWorkers() {
     kept = []

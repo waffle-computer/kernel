@@ -7,6 +7,7 @@
 pub mod fdstat;
 #[allow(dead_code)]
 pub mod layout;
+pub mod locks;
 pub mod stored;
 pub mod times;
 use layout::{Errno, answer, open};
@@ -224,6 +225,9 @@ impl<T: Small> From<Result<T, Refusal>> for Answer {
         result.map_or_else(Answer::from, |value| Answer(value.small() as i32))
     }
 }
+/// `mknod` finds this in the mode when it is to make a FIFO and not a directory. No permission has this bit.
+pub const MAKE_FIFO: u32 = 1 << 16;
+
 /// As an [`Answer`], for a result that doesn't fit into one: a place in a file, or two numbers. It is below 2⁶³.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
@@ -367,40 +371,47 @@ pub const TO_SAVE: u32 = 1 << 31;
 
 /// What the kernel's `open` has made.
 #[derive(Clone, Copy)]
-pub struct Opened {
-    /// The new descriptor. With [`open_how::FOR_CALL`] there is none, and this is 0.
+pub enum Opened {
+    At(NewFd),
+    /// A FIFO, which the thread keeps. There is no descriptor before `finish_open` has made it, and it closes with `exec` or not.
+    Half {
+        closes_with_exec: bool,
+    },
+}
+#[derive(Clone, Copy)]
+pub struct NewFd {
+    /// The new descriptor. With `open_how::FOR_CALL` there is none, and this is 0.
     pub fd: u32,
     /// `O_TRUNC` has taken only a part of a long file away. The kernel's `truncate` goes on with it.
     pub is_too_long: bool,
 }
 impl Opened {
+    /// This one for a FIFO, and one more when the descriptor is to close with `exec`. No descriptor is as large.
+    const HALF: u32 = 1 << 16;
     const TOO_LONG: u32 = 1 << 30;
     #[inline(always)]
     pub fn from_small(small: u32) -> Opened {
-        Opened {
-            fd: small & !Opened::TOO_LONG,
-            is_too_long: small & Opened::TOO_LONG != 0,
+        const { assert!(Opened::HALF >= layout::kernel::MAX_FDS as u32) };
+        let is_too_long = small & Opened::TOO_LONG != 0;
+        if small >= Opened::HALF && !is_too_long {
+            return Opened::Half {
+                closes_with_exec: small != Opened::HALF,
+            };
         }
+        let fd = small & !Opened::TOO_LONG;
+        Opened::At(NewFd { fd, is_too_long })
     }
 }
 impl Small for Opened {
     #[inline(always)]
     fn small(self) -> u32 {
-        let too_long = if self.is_too_long {
-            Opened::TOO_LONG
-        } else {
-            0
-        };
-        self.fd | too_long
+        match self {
+            Opened::At(NewFd { fd, is_too_long }) => {
+                fd | if is_too_long { Opened::TOO_LONG } else { 0 }
+            }
+            Opened::Half { closes_with_exec } => Opened::HALF + closes_with_exec as u32,
+        }
     }
-}
-/// How the kernel's `open` is asked, in one number: the access, these bits, and the flags of the descriptor above them.
-pub mod open_how {
-    pub const ACCESS: i32 = 3;
-    pub const FOLLOW: i32 = 1 << 2;
-    /// The thread keeps the file for the time of a call, and the program gets no descriptor.
-    pub const FOR_CALL: i32 = 1 << 3;
-    pub const FD_FLAGS_SHIFT: i32 = 8;
 }
 
 /// Bytes cross between two modules in registers, so many at a time.

@@ -29,7 +29,7 @@ import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
 import { asText } from "./proc-scene.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
-import { chdir, fchdir, fstat, identityOf, mkdir, unlink } from "./programs.ts"
+import { chdir, fchdir, fstat, identityOf, mkdir, Rights, unlink } from "./programs.ts"
 import { childOf, thread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
@@ -276,7 +276,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(`${name} when that process is gone`, program.stat(name), Errno.SRCH)
     f.equal("the directory itself", chdir(h, "."), Errno.SRCH)
     f.equal("the same where it is open", fchdir(h, kept!), Errno.SRCH)
-    f.equal("make a name there", program.open("none", Open.CREAT), Errno.SRCH)
+    f.equal("make a name there", program.open("none", Rights.READ, 0, Open.CREAT), Errno.SRCH)
     f.equal("its path", chdir(h, other!), Errno.NOENT)
     f.equal("that of its threads", fchdir(h, tasks!), Errno.SRCH)
     f.equal("that of its open files", fchdir(h, fds!), 0)
@@ -292,11 +292,11 @@ const cases: Readonly<Record<string, Case>> = {
     // Each `/proc/self/root` has two links, and the end has one.
     const name = (links: number): string =>
       `${"/proc/self/root".repeat((links - 1) / 2)}/proc/self/comm`
-    f.equal("open or make", program.open(name(39), Open.CREAT), 0)
+    f.equal("open or make", program.open(name(39), Rights.READ, 0, Open.CREAT), 0)
     f.equal("close", program.close(program.moved ?? -1), 0)
     f.equal("unlink", unlink(h, name(39)), Errno.PERM)
     f.equal("mkdir", mkdir(h, name(39)), Errno.EXIST)
-    f.equal("open with too many", program.open(name(41), Open.CREAT), Errno.LOOP)
+    f.equal("open with too many", program.open(name(41), Rights.READ, 0, Open.CREAT), Errno.LOOP)
     f.equal("unlink with too many", unlink(h, name(41)), Errno.LOOP)
     f.isWhole(h)
   },
@@ -373,11 +373,19 @@ const cases: Readonly<Record<string, Case>> = {
     const look = new Look(f)
     const { program } = look
     for (const path of ["/proc/self", "/proc/self/cwd", "/dev/stdin"]) {
-      f.equal(`${path} as a directory`, program.open(path, Open.DIRECTORY, 0), Errno.NOTDIR)
-      f.equal(`${path} to read it`, program.open(path, 0, 0), Errno.LOOP)
+      f.equal(
+        `${path} as a directory`,
+        program.open(path, Rights.READ, 0, Open.DIRECTORY, 0),
+        Errno.NOTDIR,
+      )
+      f.equal(`${path} to read it`, program.open(path, Rights.READ, 0, 0, 0), Errno.LOOP)
       const both = Open.PATH | Open.DIRECTORY
-      f.equal(`the name ${path} as a directory`, program.open(path, both, 0), Errno.NOTDIR)
-      f.equal(`the name ${path}`, program.open(path, Open.PATH, 0), 0)
+      f.equal(
+        `the name ${path} as a directory`,
+        program.open(path, Rights.READ, 0, both, 0),
+        Errno.NOTDIR,
+      )
+      f.equal(`the name ${path}`, program.open(path, Rights.READ, 0, Open.PATH, 0), 0)
       f.equal(`close ${path}`, program.close(program.moved!), 0)
     }
     f.isWhole(look.h)

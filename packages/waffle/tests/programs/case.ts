@@ -6,8 +6,7 @@ interface Known {
   readonly name: string
   /**
    * Why one of the kernels fails it, or why it can't run on Linux. The case still runs there, and the run fails once it
-   * passes, so that the note goes. `typescript` is for the new kernel as long as its calls run in TypeScript: a fault that is
-   * repaired in Rust alone.
+   * passes, so that the note goes. `typescript` is for the new kernel with that core, when the one in Rust does it.
    */
   readonly fails?: {
     readonly today?: string

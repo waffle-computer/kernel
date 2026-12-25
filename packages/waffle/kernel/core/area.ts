@@ -62,11 +62,13 @@ const TAKEN = AT_END + 4
 const TAKEN_SINCE = TAKEN + 4
 /** How many bytes behind its first step a long read has taken, which begin at `POSITION`. */
 const REST = TAKEN_SINCE + 4
+/** The process that was woken first when this Worker last woke several at once. */
+const FIRST_WOKEN = REST + 4
 /**
  * For the pages that this Worker has taken for a long write: where the bytes of the program begin in the first one, how many
  * JavaScript has copied, and the page where it goes on. Only the kernel writes the first word, and nobody but JavaScript counts.
  */
-const HELD_FROM = REST + 4
+const HELD_FROM = FIRST_WOKEN + 4
 const COPIED = HELD_FROM + 4
 const COPY_TO = COPIED + 4
 /** What the disk has to bring before a call can be made: a row, a first page and how many, as in a row of `LOADS`. */
@@ -106,6 +108,7 @@ export const AREA = {
   TAKEN,
   TAKEN_SINCE,
   REST,
+  FIRST_WOKEN,
   HELD_FROM,
   COPIED,
   COPY_TO,

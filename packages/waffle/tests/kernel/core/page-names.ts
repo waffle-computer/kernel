@@ -14,6 +14,7 @@ import { newWorker, OTHER, stopClock, type World } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
 import { Asleep, Program, SECOND_PATH } from "./program.ts"
+import { Rights } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 
 const FOLDER = "/open/net"
@@ -172,7 +173,7 @@ const cases: Record<string, Case> = {
     const page = new Page()
     const { program } = page
     page.act = (question) => void page.answer(question, NOENT)
-    f.equal("open", program.open(PATH, Open.CREAT), 0)
+    f.equal("open", program.open(PATH, Rights.READ, 0, Open.CREAT), 0)
     f.equal("open of what is there", program.open(PATH), 0)
     f.equal("mkdir", program.mkdir(`${FOLDER}/directory`), 0)
     page.hasAsked(f, NAME, "directory")

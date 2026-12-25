@@ -4,7 +4,8 @@ use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tries};
 use crate::{Here, once_free, or_negative, registers};
 use abi::layout::{
-    ChildCode, Errno, WaitFor, WaitId, child_status, signal, wait_event, wait_how, wait_option,
+    ChildCode, Errno, WaitFor, WaitId, child_status, pipe_ends, signal, wait_event, wait_how,
+    wait_option,
 };
 
 mod kernel {
@@ -45,8 +46,8 @@ fn make_pipe(out: u32, flags: i32) -> Here<u32> {
     let out = Span::of(out, BYTES)?;
     let made = once_free(|| kernel::pipe(caller(), flags))?;
     Some(made.map(|ends| {
-        out.put_word::<0>(ends & 0xffff);
-        out.put_word::<4>(ends >> 16);
+        out.put_word::<0>(ends & pipe_ends::READS);
+        out.put_word::<4>(ends >> pipe_ends::WRITES_SHIFT);
         0
     }))
 }

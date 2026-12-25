@@ -2,8 +2,7 @@
 import { pageKey } from "../isolation/page-key.ts"
 import { whenOver } from "../../packages/waffle/kernel/page/over.ts"
 import { System, type SystemOptions } from "../../packages/waffle/kernel/page/system.ts"
-import { LANES } from "../../packages/waffle/kernel/lane/runners.ts"
-import { P } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import { LANES, P } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import type { SlotCounts } from "../../packages/waffle/kernel/worker/slots.ts"
 import { GUEST_NAMES } from "../../packages/waffle/tests/kernel/guest-names.ts"
 import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
@@ -78,6 +77,10 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async pageAudit() {
     return system!.audit()
   },
+  /** How many pages of 64 KiB count for the programs of all Workers together. */
+  async memoryHeld() {
+    return system!.kernel.memoryHeld()
+  },
   async storm(plan: StormPlan) {
     return storm(system!, plan)
   },
@@ -99,7 +102,8 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   /** Settled when a system with a process number 1 is over. */
   async over() {
-    return whenOver(system!.kernel)
+    // The page that asks never stops its system in another way.
+    return whenOver(system!.kernel, { signal: new AbortController().signal })
   },
   /** End the disk Worker in the middle of whatever it does. */
   async killDisk() {

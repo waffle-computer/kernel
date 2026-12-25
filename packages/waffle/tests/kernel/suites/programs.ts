@@ -1,5 +1,5 @@
 /** Runs the cases of `tests/programs` on Linux or on one of the kernels. */
-import { type Case, DASH, type ScriptCase, type TerminalCase } from "../../programs/case.ts"
+import { DASH, type ScriptCase, type TerminalCase } from "../../programs/case.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { ENV, type Machine, programsOf, type Ran } from "../hosts/machine.ts"
 import { cPrograms, findCases, type FoundCase } from "../runner/areas.ts"
@@ -20,8 +20,8 @@ async function programs(run: TestRun): Promise<void> {
   await machine.boot()
   if (chosen.some(({ each }) => each.python)) await machine.addPython()
   for (const found of chosen) {
-    const { name, each } = found
-    const known = noteOf(run, each)
+    const { name } = found
+    const known = knownOf(run, found)
     await run.test(name, () => check(machine, found, longestFor(known)), { known })
   }
   const wrong = await machine.audit()
@@ -30,13 +30,14 @@ async function programs(run: TestRun): Promise<void> {
   await machine.dispose()
 }
 
-/** Why the kernel of this run is known to fail a case. */
-function noteOf({ plan: { engine, kernel } }: TestRun, { fails }: Case): string | undefined {
-  if (engine === Engine.Linux) return fails?.linux
-  const isInRust = engine !== Engine.Bun && coreNamed(process.env.LAB_CORE) !== Core.TYPESCRIPT
-  if (kernel === Kernel.Today || isInRust) return fails?.[kernel]
-  return fails?.typescript ?? fails?.new
+/** Why this case fails here, when that is known. */
+function knownOf({ plan }: TestRun, { each: { fails } }: FoundCase): string | undefined {
+  if (plan.engine === Engine.Linux) return fails?.linux
+  const isInTypeScript = coreNamed(process.env.LAB_CORE) === Core.TYPESCRIPT
+  const isOnlyThere = plan.kernel === Kernel.New && isInTypeScript
+  return fails?.[plan.kernel] ?? (isOnlyThere ? fails?.typescript : undefined)
 }
+
 async function check(
   machine: Machine,
   { area, shell, each }: FoundCase,

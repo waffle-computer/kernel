@@ -39,13 +39,15 @@ interface Download {
 /** It fails when nobody wants the file any more, also when the supplier does not listen. */
 const aborted = (signal: AbortSignal): Promise<never> =>
   new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason as Error)))
-const FILL_TRIES = 20
+/** For longer than the longest pause before the page starts another Worker. */
+const FILL_TRIES = 240
 const NEXT_TRY_MS = 50
 
 export class Pending {
   private readonly downloads = new Map<string, Download>()
   /** Downloads, and those that were stopped but still hold their file. */
   running = 0
+  private isStopped = false
 
   constructor(
     private readonly kernel: Kernel,
@@ -58,6 +60,8 @@ export class Pending {
 
   /** A process waits for something. All that want the same share one download. */
   ask(question: Question): void {
+    // A Worker that is being ended may still ask, but nobody waits there for the answer.
+    if (this.isStopped) return
     const key = `${question.what}:${question.source ? hexOf(question.source) : question.name}`
     const waiter = { question, pid: this.kernel.proc(question.slot, P.Pid) }
     const known = this.downloads.get(key)
@@ -95,18 +99,23 @@ export class Pending {
     if (handle <= 0) return handle
     try {
       const bytes = await Promise.race([supplier.contents(source, signal), aborted(signal)])
-      return await this.fillAgain(ino, source, bytes)
+      return await this.fillAgain(ino, source, bytes, signal)
     } finally {
       await files.patient(() => files.close(handle))
     }
   }
   /** The Worker that fills the file may end half way. The file is still pending then, so another one can begin anew. */
-  private async fillAgain(ino: number, source: Int32Array, bytes: Uint8Array): Promise<number> {
+  private async fillAgain(
+    ino: number,
+    source: Int32Array,
+    bytes: Uint8Array,
+    signal: AbortSignal,
+  ): Promise<number> {
     for (let tries = 1; ; tries++) {
       try {
         return await this.fill(ino, source, bytes)
       } catch (error) {
-        if (tries === FILL_TRIES) throw error
+        if (tries === FILL_TRIES || signal.aborted) throw error
         await new Promise((resolve) => setTimeout(resolve, NEXT_TRY_MS))
       }
     }
@@ -152,6 +161,7 @@ export class Pending {
     return lives && files.questions.isOpen(question)
   }
   stop(): void {
+    this.isStopped = true
     for (const { stop } of this.downloads.values()) stop.abort()
     this.downloads.clear()
   }

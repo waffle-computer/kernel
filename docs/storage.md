@@ -139,18 +139,27 @@ const fresh = createRuntime({ filesystem: { storage: "opfs", name: "project" } }
 ```
 
 `eraseCorrupt` takes the workspace lock without waiting and fails `EBUSY` while any owner holds it.
-Holding the lock, it opens the volume the way a boot does and deletes
-the volume's OPFS directory only if that open fails `CORRUPT_DISK`. That verdict comes only
-from what the volume holds: a superblock, record or page that fails its checks, an extent file
-that is missing or too short for a committed block, or extent files with no `meta`. A failed read
-keeps its own error, so a file still held by a closing page (`STORAGE_HANDOFF_TIMEOUT`), an I/O
-failure (`EIO`) or denied storage (`STORAGE_UNAVAILABLE`) propagates and nothing is deleted. A
-newer build's volume fails `UNSUPPORTED_FORMAT` and is never deleted. A volume that opens fails
-`EINVAL`; like any boot, the open first finishes the volume's crash recovery. A catalog id fails
-`EINVAL`: catalog workspaces are removed with `remove`, which never deletes a corrupt volume. A
-name with no volume resolves without doing anything. Before each attempt to delete, it checks the
-OPFS root: if the root has changed, the call fails with `OWNER_LOST`, and the page needs a reload.
-`createWorkspacesApi` without OPFS fails `ENOTSUP`.
+Holding the lock, it opens the volume the way a start does, without writing to it, and deletes the
+volume's file only if that open fails `CORRUPT_DISK`:
+
+| What it finds                                                     | What it does                                |
+| ----------------------------------------------------------------- | ------------------------------------------- |
+| Damage in the volume's records, or in names that a start needs    | Deletes the volume                          |
+| A volume that opens                                               | Fails `EINVAL`                              |
+| A volume of a newer build, or a file that is no volume            | Fails `UNSUPPORTED_FORMAT`                  |
+| A read that fails, even when the volume is damaged too            | Fails `EIO`                                 |
+| A file that a closing page still holds after 20 seconds           | Fails `STORAGE_HANDOFF_TIMEOUT`             |
+| Storage that the browser denies                                   | Fails `STORAGE_UNAVAILABLE`                 |
+| Another OPFS root than before it took the lock                    | Fails `OWNER_LOST`, and needs a page reload |
+| No volume of that name                                            | Resolves                                    |
+
+Only the first row deletes anything. A start needs the home folder, `/tmp`, `/work` and the folders
+that your programs go into. Damage elsewhere, such as in `/etc` or in one file's contents, doesn't stop a
+start and isn't a reason to erase. To know your programs, the call loads the same list of them as a
+start, and rejects when it can't. A page without Workers, Web Locks or OPFS gets `ENOTSUP`.
+
+The call starts a disk Worker for as long as it takes. If your app passes `workers.disk` to
+`createRuntime()`, pass the same here: `workspaces.eraseCorrupt(name, { workers })`.
 
 ## Dispose a runtime
 
@@ -392,19 +401,18 @@ what it created before it rejects. Every page passes the same workspace name to 
 
 `presence.state.role` is one of:
 
-| `role`       | Meaning                                                                                                                                                                    |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `"joining"`  | Asking whether another page leads. Ends at once if no page holds the workspace, after 1 second on its first start here, else within 250 ms. `wait: "old-page"`: see below. |
-| `"starting"` | Nobody leads and the page is visible, so its runtime is starting. `wait: "suspended-leader"` after 5 seconds on storage another page holds in silence.                     |
-| `"follower"` | Another page leads (`leaderId`). `wait: "leader"` while that runtime starts, `wait: "other-version"` when it runs another version of Waffle.                               |
-| `"leader"`   | This page's runtime holds the workspace. `presence.lease.signal` aborts when it parks, loses its storage or leaves. `lease.serve` serves followers' views.                 |
-| `"parked"`   | This page leads, but its runtime parked its storage while the page is hidden.                                                                                              |
-| `"ended"`    | `leave()` ran, a start failed, the runtime hit a `fault` or lost its storage, or the app disposed it. `state.error` holds a failure.                                       |
+| `role`       | Meaning                                                                                                                                                    |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"joining"`  | Asking whether another page leads. Ends at once if no page holds the workspace, else within 250 ms.                                                        |
+| `"starting"` | Nobody leads and the page is visible, so its runtime is starting. `wait: "suspended-leader"` after 5 seconds on storage another page holds in silence.     |
+| `"follower"` | Another page leads (`leaderId`). `wait: "leader"` while that runtime starts, `wait: "other-version"` when it runs another version of Waffle.               |
+| `"leader"`   | This page's runtime holds the workspace. `presence.lease.signal` aborts when it parks, loses its storage or leaves. `lease.serve` serves followers' views. |
+| `"parked"`   | This page leads, but its runtime parked its storage while the page is hidden.                                                                              |
+| `"ended"`    | `leave()` ran, a start failed, the runtime hit a `fault` or lost its storage, or the app disposed it. `state.error` holds a failure.                       |
 
 While `role` is `"starting"`, `wait: "retirement"` means this page is waiting for a previous
-runtime to release it. Presence calls `start` only once the page is free. If cleanup leaves
-the page unavailable, presence ends with the error. Hiding the page, following another leader
-or leaving cancels the wait.
+runtime to release it. Presence calls `start` only once the page is free. Hiding the page, following
+another leader or leaving cancels the wait.
 
 A hidden page never starts a runtime; it waits until shown. When the leader page closes or crashes,
 the first visible follower starts its own runtime, which boots from what is stored. The leader's
@@ -412,30 +420,17 @@ running processes are gone. A leader that parks lets a visible follower take ove
 and if nobody did, it resumes in place when shown. A leader whose runtime is `superseded` disposes
 that runtime and joins again, following whoever replaced it.
 
-When the site's data is cleared while pages are open, presence ends with an `OWNER_LOST` error that
-asks for a reload on every page that finds its storage gone or knows that it was open before the
-clear. That includes a page whose runtime was still waiting for the storage, if the clear also gave
-the site a new OPFS root, as in Chromium and, if the site had files, in WebKit. In Chromium it
-includes one that was just opening the storage too. The
-same holds for a runtime without presence: a disk it mounts after such a clear fails with
-`OWNER_LOST`. Calling `joinWorkspace` again in such a page ends the same way. Show a reload button
-when `presence.state.error` has that code. An old page that never ran the workspace may not know. It
-can start on the new storage, or its start fails with that error. A page opened after the clear starts
-once the old pages have let go. In rare cases it asks for a reload it does not need, when an old page
-was busy during the clear. In Chromium, a page opened
-after the clear waits in `"joining"` with `wait: "old-page"` while a page from before it still holds
-the workspace's files, since the browser deletes every file written since the clear when that page
-closes them. Ask the user to close the site's other tabs. The new page starts on empty storage once
-the old page has been silent for 5 seconds.
+When the site's data is cleared while pages are open, the page that leads loses its storage. Its
+presence ends with an `OWNER_LOST` error that asks for a reload. Show a reload button when
+`presence.state.error` has that code. The pages that followed join again. One of them starts on the
+new, empty storage, or its start ends with the same error, because Chromium keeps pages from before a
+clear away from the new storage. A page opened after the clear starts at once.
 
-The first start of a workspace in a browser, or after a clear, listens for 1 second first. Presence
-remembers in `localStorage`, under `waffle-presence-led:<workspace>`, that a page led the workspace,
-and clearing the site's data removes that too. That second is enough to hear an old page whose scripts
-run in tasks shorter than half a second. An old page that is frozen, or busier than that, is not
-heard: the new page leads, and the browser deletes its files when the old page closes or comes back.
-The new page then reports `"storage-lost"`, at its next save at the latest. The same happens when the
-old page leads another workspace, since only pages of one workspace hear each other: after a clear,
-close or reload every old tab of the site.
+A leader closes its files as soon as it notices the clear. A page that is frozen, or whose main thread
+is busy, can't do that. Before version 161, Chromium deletes what a new page has saved when an old
+page closes its files later. The new page then reports `"storage-lost"`, at its next save at the
+latest. The same happens when the old page has files of its own in OPFS. So close or reload every old
+tab of the site after a clear.
 
 A page that a desktop browser froze, or that WebKit suspended, keeps the workspace lock its Worker
 holds without answering anyone. A page that starts meanwhile reports `wait: "suspended-leader"`
@@ -443,8 +438,8 @@ and keeps waiting. If the frozen page comes back, it announces itself and the wa
 it. If it closes, the waiting page leads.
 
 A start that fails ends presence with its error, even if the page was hidden for a while during it.
-Only a start that a parking page gives up because it hid joins again, and starts once shown. If
-the browser keeps refusing the leader's lock, presence ends with an `EIO` error.
+Only a start that a parking page gives up because it hid joins again, and starts once shown.
+Calling `joinWorkspace` in a browser without Web Locks throws a `StorageUnavailableError`.
 
 `await presence.leave()` disposes this page's runtime, if it started one, waits for any start still
 under way, and then lets a follower take over.

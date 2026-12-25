@@ -7,6 +7,7 @@
 #![no_std]
 #![feature(asm_experimental_arch)]
 
+mod alarms;
 mod apps;
 mod asks;
 mod attributes;
@@ -18,6 +19,7 @@ mod descriptors;
 mod ends;
 mod entries;
 mod exec;
+mod fifos;
 mod files;
 mod first;
 mod folder;
@@ -32,6 +34,7 @@ mod leaf;
 mod limits;
 mod listing;
 mod loads;
+mod locks;
 mod long_writes;
 mod masks;
 mod memories;

@@ -18,6 +18,11 @@ import {
   STEP_LOOKS,
   type Task,
   Volumes,
+  F,
+  type LockKind,
+  LockMode,
+  Locks,
+  NO_END,
 } from "../core.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { AT_CWD } from "../world.ts"
@@ -144,4 +149,12 @@ export function freezePages({ world: { files } }: Program): void {
   w[Head.DIRTY_PAGES] = END
   w[Head.DIRTY_PAGE_COUNT] = 0
   w[Head.PAGE_AGAIN] = 0
+}
+/** Locks all of an open file, for the process or for whoever has that file. */
+export function lockAll(p: Program, slot: number, fd: number, kind: LockKind): void {
+  const { files, kernel } = p.world
+  const file = kernel.file(slot, fd)
+  const inode = files.inoOf(kernel.fileWord(file, F.Target))
+  const all = { kind, inode, mode: LockMode.WRITE, start: 0, end: NO_END }
+  if (new Locks(kernel).change(slot, file, all, false) !== 0) throw new Error("no lock")
 }

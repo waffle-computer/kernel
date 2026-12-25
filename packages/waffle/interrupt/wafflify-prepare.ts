@@ -20,6 +20,7 @@ import {
   driverOutput,
   mib,
   runDriver,
+  wafflifyCompanionPages,
   WafflifyMemoryError,
   type Driver,
   type WafflifyPage,
@@ -27,6 +28,7 @@ import {
 
 interface PrepareDriver extends Driver {
   process(supervised: boolean): number
+  synthesize_part(programBytes: number, others: boolean): number
 }
 
 interface WafflifyResult {
@@ -39,7 +41,7 @@ export interface WafflifyRun extends WafflifyResult {
   readonly memoryBytes: number
 }
 
-const PREPARE_FUNCTIONS = DRIVER_FUNCTIONS.concat("process")
+const PREPARE_FUNCTIONS = DRIVER_FUNCTIONS.concat("process", "synthesize_part")
 const PREAMBLE_BYTES = 8
 const LIMITS_HAS_MAXIMUM = 1
 const encoder = new TextEncoder()
@@ -157,6 +159,30 @@ export async function loadWafflify(url = new URL("./wafflify-prepare.wasm", impo
     profile: InterruptRewriteProfile,
     maximumPages: WasmPages = wafflifyPages(source),
   ) => processModule(file, source, profile, maximumPages)
+}
+
+const ORDINAL_BYTES = 4
+/** For the program build, which writes the modules that forked processes go on in. It names functions
+ * by their place in `RewindMap.closures`, and gets the copies of these or, with `others`, of all others. */
+export async function loadWafflifyCopies(
+  url = new URL("./wafflify-prepare.wasm", import.meta.url),
+) {
+  const file = await compileDriver(url)
+  return (program: Uint8Array, functions: readonly number[], others: boolean) => {
+    const input = new Uint8Array(program.length + functions.length * ORDINAL_BYTES)
+    input.set(program)
+    const list = new DataView(input.buffer, program.length)
+    functions.forEach((ordinal, at) => list.setUint32(at * ORDINAL_BYTES, ordinal, true))
+    const { driver, buffer, success } = runDriver<PrepareDriver>(
+      file,
+      PREPARE_FUNCTIONS,
+      input,
+      wafflifyCompanionPages(input),
+      (d) => d.synthesize_part(program.length, others),
+    )
+    if (!success) throw new WebAssembly.CompileError(driverMessage(driver, buffer))
+    return driverOutput(driver, buffer)
+  }
 }
 
 /** One compilation per cache. A transient load failure leaves the next request free to retry. */
