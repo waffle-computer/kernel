@@ -24,6 +24,8 @@ import {
   Whence,
 } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
+import { FILE_ACCESS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import { DentryField as D } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { AREA, ROOM } from "../../../kernel/core/area.ts"
@@ -42,8 +44,9 @@ import type { Args } from "../../../kernel/lane/room.ts"
 import { Kind, SHAPES, type Shape } from "../../../kernel/lane/shapes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
-  Change,
   Errno,
+  F,
+  FILE_BASE,
   Head,
   I as Pipe,
   InodeField,
@@ -59,15 +62,7 @@ import { AT_CWD, OTHER, WORKER } from "../world.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
 import { buildOf, Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import {
-  answerAll,
-  type Case,
-  type Cases,
-  ColdFile,
-  type Findings,
-  hearOf,
-  runCases,
-} from "./findings.ts"
+import { answerAll, type Case, type Cases, ColdFile, type Findings, runCases } from "./findings.ts"
 import { Program } from "./program.ts"
 import { makeFarApart, moved, socketPair } from "./programs.ts"
 import { childOf, secondThread } from "./relatives.ts"
@@ -109,6 +104,8 @@ const PIPE_BYTES = 65536
 const SCREEN_BYTES = 32_768
 /** What one step of a read brings. */
 const STEP = AREA.STAGE_BYTES
+/** The flag of an open file whose holders may read it. */
+const READS = 1 << FILE_ACCESS
 const PAGE = 4096
 const WASM_PAGE = 65536
 const [LONG, SAVED] = ["/open/long", "/open/saved"]
@@ -431,6 +428,21 @@ function forgetNames(h: Hand, path: string): () => void {
   }
   tell(1)
   return () => tell(0)
+}
+/** Whoever has this file open can't read it any more. For TypeScript, which would refuse that. Answers what gives it back. */
+function takeRight({ task, world: { kernel, words } }: Hand, fd: number): () => void {
+  const flags = FILE_BASE + kernel.file(task.home, fd) * F.WORDS + F.Flags
+  words[flags]! ^= READS
+  return () => void (words[flags]! ^= READS)
+}
+/** This name leads to no file, as in tables that are wrong. TypeScript says what it finds. Answers what puts the file back. */
+function takeFile(h: Hand, path: string): () => void {
+  const { w, at } = h.world.files
+  const { ino } = h.look(path)
+  let child = at.dentry + D.CHILD
+  while (w[child] !== ino) child += D.WORDS
+  w[child] = 0
+  return () => void (w[child] = ino)
 }
 /** Each step of this call finds that somebody else has the lock, and is made again when that is over. */
 function busyAt(lanes: Lanes, call: string): void {
@@ -1006,7 +1018,7 @@ const cases: Cases = {
     const file = new ColdFile(lanes.h, LONG, 3)
     const reading = first.read(fd, all.length, BUFFER * 2)
     await lanes.settle()
-    hearOf(lanes.h, Change.READ)
+    const giveBack = takeRight(lanes.h, fd)
     file.answer()
     f.equal("read", await lanes.through(reading), 0)
     f.equal("its count", first.out, STEP)
@@ -1015,6 +1027,7 @@ const cases: Cases = {
     f.equal("calls in TypeScript so far", lanes.missed.join(), "")
     f.equal("the next read", await lanes.through(first.read(fd, 10)), ENOSYS)
     f.equal("and that one is in TypeScript", lanes.missed.join(), `${WASI}.fd_read`)
+    giveBack()
     f.isWhole(lanes.h)
   },
   // Another thread goes to another directory meanwhile. When TypeScript goes on with the call, it has to begin there too.
@@ -1033,10 +1046,11 @@ const cases: Cases = {
       f.isTrue(`${what}: it waits for the names`, typeof making !== "number")
       await lanes.settle()
       f.equal(`${what}: chdir of the other thread`, world.calls.chdir(other, "/"), 0)
-      if (goesOn) hearOf(h, Change.CREATED)
+      const putBack = goesOn ? takeFile(h, "/open/cold") : undefined
       isThere()
       answerAll(h)
       f.equal(`${what}: what it answers`, await lanes.through(making), goesOn ? ENOSYS : 0)
+      putBack?.()
       f.equal(`${what}: calls there`, lanes.missed.join(), goesOn ? MAKE_DIRECTORY : "")
       if (goesOn) f.equal("where TypeScript begins", world.calls.cwd(task), ino)
       world.calls.letGo(task, 0)

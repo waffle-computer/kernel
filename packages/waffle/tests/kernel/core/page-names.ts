@@ -3,6 +3,7 @@
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/page-names.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { SignalInfo } from "../../../kernel/abi/calls.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
@@ -221,16 +222,16 @@ class Page {
     signal: number = USR1,
     flags = RAN,
   ): void {
-    const { kernel } = this.h.world
-    const { slot, pid } = this.h.task
-    kernel.dispose(slot, signal, Disposition.Handle, false)
+    const { kernel, calls } = this.own
+    const { task } = this.h
+    kernel.dispose(task.slot, signal, Disposition.Handle, false)
     this.program.place.seat.dispatch = () => {
-      if (kernel.claimSignal(slot) !== signal) return 0
+      if (calls.claim(task, new SignalInfo()) !== signal) return 0
       handler()
       return flags
     }
     this.act = (question) => {
-      if (this.waits === 1) return void kernel.kill(pid, signal)
+      if (this.waits === 1) return void kernel.kill(task.pid, signal)
       act(question)
     }
   }
