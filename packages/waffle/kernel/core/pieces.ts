@@ -21,17 +21,3 @@ export function inPieces(
   }
   return done
 }
-/** `pieces` have so many bytes in all. */
-export function joined(
-  pieces: readonly Uint8Array<ArrayBuffer>[],
-  bytes: number,
-): Uint8Array<ArrayBuffer> {
-  if (pieces.length === 1) return pieces[0]!
-  const all = new Uint8Array(bytes)
-  let at = 0
-  for (const piece of pieces) {
-    all.set(piece, at)
-    at += piece.length
-  }
-  return all
-}

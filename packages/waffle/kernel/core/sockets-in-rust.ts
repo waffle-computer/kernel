@@ -21,7 +21,7 @@ import {
 } from "../core-ts/terminals/kernel/sockets.ts"
 import type { SocketLook } from "./host-calls.ts"
 import type { PageCalls, PageCore } from "./page.ts"
-import { inPieces, joined } from "./pieces.ts"
+import { inPieces } from "./pieces.ts"
 
 /** Behind the count that a call answers, in bytes: the flags of a datagram, how long its address is, and that address. */
 const FLAGS = 4
@@ -107,16 +107,14 @@ export class SocketsInRust {
 
   // Bytes
 
-  /** What has come, at most so many bytes. Or 0 after the last ones. */
-  read(fd: number, most: number): Uint8Array<ArrayBuffer> | number | undefined {
+  /** Fills `into` with what has come, and answers how many bytes that were. Or 0 after the last ones. */
+  read(fd: number, into: Uint8Array): number | undefined {
     const { bytes, data } = this.core
-    const pieces: Uint8Array<ArrayBuffer>[] = []
-    const count = this.move(fd, most, (_, asked) => {
+    return this.move(fd, into.length, (at, asked) => {
       const count = this.ask((net, answer) => net.recv(fd, data, asked, Message.DONTWAIT, answer))
-      if (count !== undefined && count > 0) pieces.push(bytes.slice(data, data + count))
+      if (count !== undefined && count > 0) into.set(bytes.subarray(data, data + count), at)
       return count
     })
-    return count !== undefined && count > 0 ? joined(pieces, count) : count
   }
   /** How many of these bytes found room. */
   write(fd: number, from: Uint8Array): number | undefined {

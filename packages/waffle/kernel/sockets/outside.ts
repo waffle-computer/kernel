@@ -406,13 +406,16 @@ export class Outside {
   read(connection: Connection, most: number): Promise<Uint8Array<ArrayBuffer> | number> {
     const { sockets, slot } = this
     const into = this.buffer.subarray(0, most)
+    // In the same step, because the next read of any connection uses the same buffer.
+    const came = (count: number): Uint8Array<ArrayBuffer> | number =>
+      count > 0 ? into.slice(0, count) : count
     return this.on<Uint8Array<ArrayBuffer> | number>(
       connection,
-      (rust) => rust.read(connection.fd, most),
-      (file) => {
-        const count = sockets.read(slot, file, false, into, false)
-        return count > 0 ? into.slice(0, count) : count
+      (rust) => {
+        const count = rust.read(connection.fd, into)
+        return count === undefined ? undefined : came(count)
       },
+      (file) => came(sockets.read(slot, file, false, into, false)),
     )
   }
   /** Until some of it has found room. */

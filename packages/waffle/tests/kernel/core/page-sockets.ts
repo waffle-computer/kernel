@@ -90,6 +90,12 @@ class Meeting {
     if (typeof facts === "number") throw new Error(`a look: ${facts}`)
     return facts
   }
+  /** What the page reads, or what it hears in place of bytes. */
+  reads(fd: number, most: number): Uint8Array | number | undefined {
+    const into = new Uint8Array(most)
+    const count = this.page.read(fd, into)
+    return count !== undefined && count > 0 ? into.subarray(0, count) : count
+  }
   received(fd: number, most: number): Arrived {
     const came = here(this.page.receive(fd, most))
     if (typeof came === "number") throw new Error(`a datagram: ${came}`)
@@ -138,13 +144,13 @@ export const PAGE_SOCKET_CASES: Cases = {
       f.equal(`a write of ${size}`, page.write(mine, bytes), size)
       f.isTrue(`${size} bytes of the page`, isSame(meeting.takes(theirs, size), bytes))
       meeting.sends(theirs, bytes)
-      f.isTrue(`${size} bytes of the program`, isSame(page.read(mine, TOO_MUCH), bytes))
+      f.isTrue(`${size} bytes of the program`, isSame(meeting.reads(mine, TOO_MUCH), bytes))
     }
-    f.equal("a read of nothing", page.read(mine, 1), -Errno.AGAIN)
+    f.equal("a read of nothing", meeting.reads(mine, 1), -Errno.AGAIN)
     f.equal("the page's shutdown", page.shutdown(mine, Shut.WRITE), 0)
     f.equal("the program's end", meeting.takes(theirs, 1).length, 0)
     meeting.closes(theirs)
-    f.equal("the page's end", page.read(mine, 1), 0)
+    f.equal("the page's end", meeting.reads(mine, 1), 0)
     f.isWhole(h)
   },
   "a write of the page says how much found room, waits, and is woken"(f) {
@@ -167,11 +173,11 @@ export const PAGE_SOCKET_CASES: Cases = {
   },
   "the page hears of a reset once, also when a part came before it"(f) {
     const meeting = new Meeting(f)
-    const { h, page } = meeting
+    const { h } = meeting
     const { mine, theirs } = meeting.connected()
     meeting.sends(theirs, pattern(BYTES_AT_ONCE))
     meeting.resets(theirs)
-    const said = [0, 0, 0].map(() => page.read(mine, TOO_MUCH))
+    const said = [0, 0, 0].map(() => meeting.reads(mine, TOO_MUCH))
     f.isTrue("the part before it", isSame(said[0], pattern(BYTES_AT_ONCE)))
     f.equal("the reset", said[1], -NetErrno.CONNRESET)
     f.equal("the end", said[2], 0)
@@ -183,11 +189,11 @@ export const PAGE_SOCKET_CASES: Cases = {
     const { mine, theirs } = meeting.connected()
     meeting.sends(theirs, pattern(BYTES_AT_ONCE))
     meeting.resets(theirs)
-    f.isTrue("the part before it", isSame(page.read(mine, TOO_MUCH), pattern(BYTES_AT_ONCE)))
+    f.isTrue("the part before it", isSame(meeting.reads(mine, TOO_MUCH), pattern(BYTES_AT_ONCE)))
     page.forget(mine)
     h.world.kernel.close(slot, mine)
     f.equal("the next socket", meeting.open(STREAM, false), mine)
-    f.equal("its read", page.read(mine, 1), -NetErrno.NOTCONN)
+    f.equal("its read", meeting.reads(mine, 1), -NetErrno.NOTCONN)
     f.isWhole(h)
   },
   "a program hears that the page has reset the connection"(f) {
@@ -376,7 +382,7 @@ export const PAGE_SOCKET_STOPS: Readonly<Record<string, SocketStop>> = {
       connected(page, h)
       net(h, "send", 1, BUFFER, 100, 0, RESULT)
     },
-    call: (page) => page.read(0, 100),
+    call: (page) => page.read(0, new Uint8Array(100)),
   },
   "receive a datagram": {
     prepare(page, h) {
