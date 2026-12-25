@@ -251,7 +251,7 @@ For a file in a saved volume, `statfs`, `fstatfs`, `statvfs` and `fstatvfs` coun
   own records and for pages that are changed in memory. Writes fail with `ENOSPC` when it is used up.
 
 For files [without storage](#without-storage), the same calls say `TMPFS_MAGIC`. `f_blocks` is then the
-limit of 512 MiB, and `f_bfree` and `f_bavail` are what is left of it.
+limit, 512 MiB or what `filesystemBudget.tmpfsBytes` says, and `f_bfree` and `f_bavail` are what is left of it.
 
 The browser's answer is an estimate, and other storage of the site counts too. So a write or a sync can
 fail with `ENOSPC` before `f_bavail` is 0, and the counts are smaller after that.
@@ -313,7 +313,8 @@ With `storage: "memory"`, all files of a runtime are in the page's memory and en
   no more memory to give, a call that only replaces bytes fails too.
 - **Memory** is taken as files grow, in parts of 1 MiB, and given back when they go. A page with few
   small files keeps them in the shared memory that it has anyway. For more, it starts the disk
-  Worker from `/disk-worker.js`, so the app has to serve that file. The Worker opens no storage.
+  Worker from `/disk-worker.js`, so the app has to serve that file. The Worker opens no storage. In
+  Node and Bun it is one more thread, and the file is the package's own.
 - **If the Worker can't start,** for example because its script doesn't load, nothing is lost. Files
   then have only the room of the shared memory, 16 MiB, and calls that need more fail with `ENOSPC`.
   The runtime's `onError` hears why. As long as files need the Worker, the page tries again after a

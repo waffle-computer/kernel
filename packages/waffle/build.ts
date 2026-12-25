@@ -28,6 +28,7 @@ const CLOSURE_ENTRIES = [
   join("kernel", "node", "entry.ts"),
   join("kernel", "worker", "worker.ts"),
   join("kernel", "worker", "admission-worker.ts"),
+  join("kernel", "page", "disk-worker.ts"),
   // The program tools load it by path.
   join("kernel", "worker", "pack.ts"),
 ] as const
