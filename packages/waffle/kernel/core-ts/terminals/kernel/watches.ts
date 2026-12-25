@@ -276,7 +276,8 @@ export class FileWatches implements FileType, Witness {
     const { kernel } = this
     for (let watch = kernel.words[row + V.Watches]!; watch !== 0; watch = kernel.words[row + V.Watches]!) {
       const next = kernel.words[this.watchAt(watch) + W.Next]!
-      this.unlist(watch)
+      // Rust takes them all from their files first, and its Worker can be lost before it has freed their rows.
+      if (kernel.words[this.watchAt(watch) + W.Inode] !== 0) this.unlist(watch)
       kernel.set(row + V.Watches, next)
       this.freeRow(watch)
       kernel.savepoint()
