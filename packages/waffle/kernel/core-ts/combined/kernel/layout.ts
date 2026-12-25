@@ -269,7 +269,7 @@ export enum P {
   LongTimes = 85,
   /** For a thread that is about to start: which contents of the file `Program` its process runs, as their `Time.CONTENTS`, in two words. */
   Version = 86,
-  /** For a process: how often it was stopped. Only the core in Rust counts that, see `sleep` in `abi/placement.ts`. */
+  /** For a process: how often it was stopped. Both cores count that, but only calls of the core in Rust look at it, see `CombinedCalls.stops`. */
   Stops = 89,
   /**
    * Behind the others, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the
