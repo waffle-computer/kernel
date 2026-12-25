@@ -5,6 +5,7 @@ import type { Page } from "../page.ts"
 import type { Adapters } from "./adapters.ts"
 import { afterFirstCommand } from "./first-command.ts"
 import type { Installer } from "./installer.ts"
+import { ownBytes } from "../../../../core/own-bytes.ts"
 
 /** The file is there as soon as a command looks for it, and gets its contents when it is first run. Its release takes the file away again. */
 export const registering =
@@ -13,7 +14,7 @@ export const registering =
     const { adapter, script, source, prepared, preload, onLoad } = definition
     if (script || !source) throw new NotBuiltYet("registerProgram with a script")
     // The page may change its own bytes later.
-    const own = typeof source === "function" ? source : source.slice()
+    const own = typeof source === "function" ? source : ownBytes(source)
     const program: PackageProgram = {
       path,
       source: async (signal) => (typeof own === "function" ? own(signal) : own),

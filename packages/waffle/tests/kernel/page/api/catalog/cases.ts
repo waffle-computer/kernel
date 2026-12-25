@@ -53,6 +53,11 @@ async function largeTool(): Promise<Uint8Array> {
   large.set(header, program.length)
   return large
 }
+/** Not every browser can go through a stream with `for await`. */
+async function* piecesOf(body: ReadableStream<Uint8Array>): AsyncGenerator<Uint8Array> {
+  const reader = body.getReader()
+  for (let next = await reader.read(); !next.done; next = await reader.read()) yield next.value
+}
 export const saved = (name: string): RuntimeOptions => ({ filesystem: { storage: "opfs", name } })
 /** It comes from its URL. */
 const linked = (more: object = {}): ProgramPackage => ({
@@ -381,6 +386,27 @@ const loadedCases: readonly PageCase[] = [
       const first = await place.runtime.run("/usr/bin/page")
       const second = await place.runtime.run("/usr/bin/page")
       return [first.exit?.kind, second.exit?.kind, loads]
+    },
+  },
+  {
+    name: "a program runs that its package brings in a buffer that can grow",
+    right: "/usr/bin/tool a\n",
+    async got({ runtime }) {
+      const source = async (): Promise<Uint8Array> => {
+        const { body } = await fetch(TOOL_URL)
+        const buffer = new ArrayBuffer(0, { maxByteLength: LARGE_BYTES })
+        const bytes = new Uint8Array(buffer)
+        for await (const piece of piecesOf(body!)) {
+          const at = bytes.length
+          buffer.resize(at + piece.length)
+          bytes.set(piece, at)
+        }
+        return bytes
+      }
+      await installPrograms(runtime, [
+        { name: "tool", programs: [{ path: "/usr/bin/tool", source }] },
+      ])
+      return textOf((await runtime.run("/usr/bin/tool", ["a"])).stdout.bytes)
     },
   },
   {
