@@ -142,6 +142,21 @@ testReleased(
   60_000,
 )
 
+testReleased("a shell forks when what its Worker only keeps is in the way", async () => {
+  const memory = { pages: 1 << 17, spare: 0, small: 0 }
+  const host = await bootReleased({ memory, diagnostic: () => {} })
+  const { kernel, counters } = host
+  // Whoever has run twice keeps its memory.
+  await sh(host, "for each in cat head tail sort wc; do $each /dev/null; $each /dev/null; done")
+  // The shell needs room for itself once more. That is there only without what the others have left.
+  memory.pages = kernel.memoryHeld() + 32
+  expect(counters.starved).toBe(0)
+  const { out, err } = await sh(host, "seq 3; seq 4 | tail -n 1")
+  expect([out, err]).toEqual(["1\n2\n3\n4\n", ""])
+  expect(counters.starved).toBeGreaterThan(0)
+  isRight(host)
+})
+
 testReleased(
   "a program that takes all it gets leaves enough for a shell, and gives it back when it is killed",
   async () => {

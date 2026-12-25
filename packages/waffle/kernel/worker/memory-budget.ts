@@ -72,7 +72,7 @@ export class MemoryBudget {
   hold(bytes: number): Held | undefined {
     // What is smaller than a page doesn't count, so that a script can start when others have taken everything.
     let pages = Math.floor(bytes / PAGE)
-    if (pages > 0 && !this.reserveOrMakeRoom(pages)) return undefined
+    if (pages > 0 && !this.orMakeRoom(pages, (most) => this.reserve(pages, most))) return undefined
     return {
       back: () => {
         this.count(-pages)
@@ -114,16 +114,18 @@ export class MemoryBudget {
       return false
     }
   }
-  /** Whether a program of this size can be saved when it forks. */
+  /** Whether a program of this size can be saved when it forks, if need be after everybody has made room. */
   hasRoom(pages: number): boolean {
-    const has = (): boolean => this.kernel.memoryHeld() + pages <= this.mostFor(pages)
-    return has() || (dropLarge() && has())
+    return this.orMakeRoom(pages, (most) => {
+      const has = (): boolean => this.kernel.memoryHeld() + pages <= most
+      return has() || (dropLarge() && has())
+    })
   }
-  /** Like the start of an instance, which gets a `RangeError` and does the same. */
-  private reserveOrMakeRoom(pages: number): boolean {
+  /** `isRoom` hears how much all may have. The start of an instance gets a `RangeError` and does the same. */
+  private orMakeRoom(pages: number, isRoom: (most: number) => boolean): boolean {
     const most = this.mostFor(pages)
     if (pages > most) return false
-    for (let tries = 0; !this.reserve(pages, most); tries++) {
+    for (let tries = 0; !isRoom(most); tries++) {
       if (tries === ROOM_TRIES) return false
       this.makeRoom()
     }
