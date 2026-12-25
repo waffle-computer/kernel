@@ -12,7 +12,6 @@ import {
   HandleField,
   Head,
   InodeField,
-  Job,
   LineWord,
   MAX_TERMINALS,
   LoadField,
@@ -52,6 +51,7 @@ import {
   type World,
 } from "../world.ts"
 import type { Case } from "./case.ts"
+import { dropNotedEnds } from "../how-it-ends.ts"
 import { Program } from "./program.ts"
 
 export interface Version {
@@ -86,11 +86,10 @@ export function comparable(live: Tables, into?: Tables): Tables {
   for (let slot = 0; slot < at.processes; slot++) {
     const row = PROC_BASE + slot * P.WORDS
     for (const word of OF_A_THREAD) words[row + word] = 0
-    // Of a process with one thread only Rust writes down how it ends before it begins to end it, for whoever buries its Worker.
-    if (words[row + P.Threads] === 0 && words[row + P.After] === Job.None) words[row + P.Exit] = 0
     if (words[row + P.Futex] !== Futex.Waiting)
       words[row + P.FutexAt] = words[row + P.FutexTurn] = 0
   }
+  dropNotedEnds(words, at.processes)
   for (let worker = 0; worker < MAX_WORKERS; worker++) {
     const row = WORKER_BASE + worker * W.WORDS
     words[row + W.Wake] = 0
