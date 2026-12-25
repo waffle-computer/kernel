@@ -88,7 +88,7 @@ pub fn open_named(
     let how = How {
         flags,
         closes_with_exec,
-        takes: takes && !matches!(name, TerminalName::Own),
+        takes,
     };
     Packed::new(open_as(locked, Caller::of(caller), name, how))
 }
