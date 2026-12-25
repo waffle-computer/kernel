@@ -2,6 +2,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { type Files, FileSystem, newStat, ROOT_INO, Volumes } from "../../../core.ts"
+import { onceAfter, onceBefore } from "./around.ts"
 import { Disk, errnoOf, fileRuntime, type FileRuntime, type Wanted } from "./file-runtime.ts"
 
 let made: FileRuntime | undefined
@@ -53,23 +54,13 @@ test("a lookup tells what a directory has, as a lookup of each does", async () =
   const devices = await filesystem.lookup("/dev")
   expect(devices?.kind === "dir" && devices.children.get("null")).toMatchObject({ kind: "file" })
 })
-/** Does something once, right after the page has read the names of a directory. */
-function afterListing(files: Files, work: () => void): void {
-  const readdir = files.readdir.bind(files)
-  files.readdir = (...args) => {
-    const errno = readdir(...args)
-    files.readdir = readdir
-    work()
-    return errno
-  }
-}
 test("a lookup is of one directory, whatever happens to its names meanwhile", async () => {
   const { filesystem, files, others } = await start()
   await filesystem.writeFile("/work/dir/gone", "x")
   await filesystem.writeFile("/work/dir/kept", "x")
   await filesystem.writeFile("/work/dir/replaced", "x")
   others.actFor(0, 0)
-  afterListing(files, () => {
+  onceAfter(files, "readdir", () => {
     expect(others.unlink(ROOT_INO, "/work/dir/gone")).toBe(0)
     expect(others.unlink(ROOT_INO, "/work/dir/replaced")).toBe(0)
     others.putNow("/work/dir/replaced", new Uint8Array(1))
@@ -86,13 +77,10 @@ test("a directory that becomes a link between two steps is looked up as that lin
   const { filesystem, files, others } = await start()
   await filesystem.mkdirp("/work/dir")
   others.actFor(0, 0)
-  const open = files.open.bind(files)
-  files.open = (...args) => {
-    files.open = open
+  onceBefore(files, "open", () => {
     expect(others.rmdir(ROOT_INO, "/work/dir")).toBe(0)
     expect(others.symlink("/work", ROOT_INO, "/work/dir")).toBe(0)
-    return open(...args)
-  }
+  })
   expect(await filesystem.lookup("/work/dir")).toMatchObject({ kind: "symlink", target: "/work" })
 })
 test("long directories and long paths", async () => {
