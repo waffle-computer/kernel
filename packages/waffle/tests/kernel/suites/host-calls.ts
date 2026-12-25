@@ -15,7 +15,7 @@ import { PACKAGE } from "../runner/places.ts"
 import { programFile } from "../runner/programs.ts"
 import { MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
-import { checkOutput, olderPrograms } from "./page-calls.ts"
+import { checkOutput, OF_CASES, olderPrograms } from "./page-calls.ts"
 
 const Host = { Bun: "bun", Node: "node" } as const
 type Host = (typeof Host)[keyof typeof Host]
@@ -40,18 +40,11 @@ const ONLY_IN_PAGE: readonly string[] = [
   "rooted: nothing is left after the end, although everything was open",
   "observe: the system counts, a program with threads adds its memory once, and nothing is left",
   "observe: a page with a limit hears what still fits",
+  "mounts: what is saved comes back, and files in memory do not",
+  "mounts: a service listens again in /run after its page was closed without an end",
+  "mounts: all files in memory share the budget, and it is as much as was said",
+  "mounts: a program can fill /run or a mounted /tmp with files, and the saved ones keep their room",
   "terminals: nothing is left of any terminal after dispose()",
-]
-/** What the groups' cases run beside the system's programs. */
-const OWN = [
-  "../../../fixtures/pid1-boot-guest.c",
-  "boot/first.c",
-  "commands/tree.c",
-  "life/ticking-threads.c",
-  "network/dials.c",
-  "rooted/rival.c",
-  "streams/yes.c",
-  "terminals/glass.c",
 ]
 /** The cases bring these themselves. */
 const APART = ["plain", "forker"]
@@ -106,8 +99,6 @@ const shipped: BunPlugin = {
   },
 }
 async function build(folder: string): Promise<void> {
-  // What Node gets may be from another commit.
-  await Bun.$`bun prepare.ts`.cwd(PACKAGE).quiet()
   const built = await Bun.build({
     entrypoints: Object.values(Script).map(sourceOf),
     target: "node",
@@ -250,13 +241,14 @@ const suite: Suite = {
   engines: [Engine.Bun],
   kernels: ONLY_NEW,
   parts: Object.values(Host),
+  usesPackage: true,
   limitMs: 10 * MINUTE_MS,
   when: When.Change,
   guests: async () =>
     guestsApart(...APART).concat(
       kernelGuests("clock"),
       ENDLESS,
-      OWN.map((file) => guestOf(join(API, file))),
+      OF_CASES,
       (await olderPrograms()).map(({ guest }) => guest),
     ),
   build,
