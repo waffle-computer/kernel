@@ -2,10 +2,12 @@
 import { pageSharedMemoryLedger } from "../../../../../memory/reservations.ts"
 import { defaultSharedMemoryPlatform } from "../../../../../memory/platform.ts"
 import type { PageView, Sight } from "../../../../../kernel/page/api/life/parking.ts"
+import type { StartMachine } from "../../../../../kernel/page/api/page.ts"
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
+import { SITE_SIGN } from "../../../../../store/disk/disk-watch.ts"
 import { sleep } from "../case.ts"
-import { heldLocks, sh } from "./in-page.ts"
+import { heldLocks, sh, volumeLock } from "./in-page.ts"
 
 const LOOK_MS = 10
 export const SETTLE_MS = 10_000
@@ -15,7 +17,6 @@ const TIMER_MS = 50
 export const MARK = "please go wrong here"
 export const TICKS = "/tmp/ticks"
 export const encoder = new TextEncoder()
-export const volumeLock = (volume: string): string => `volume:${volume}`
 
 /** Counts the page's timers that are still to come. */
 export class Timers {
@@ -59,7 +60,7 @@ export const reserved = (): number =>
 /** No connection is left when somebody can delete it at once. */
 export const isDatabaseFree = (): Promise<boolean> =>
   new Promise((resolve) => {
-    const deleting = indexedDB.deleteDatabase("volume-sign")
+    const deleting = indexedDB.deleteDatabase(SITE_SIGN)
     deleting.onsuccess = () => resolve(true)
     deleting.onblocked = deleting.onerror = () => resolve(false)
   })
@@ -72,14 +73,15 @@ export async function until(
     if (await isTrue()) return true
   return false
 }
+type Left = Record<string, unknown>
 /** What `work` leaves behind in the page. Nothing is right. */
-export async function leftBy(work: () => Promise<unknown>): Promise<Record<string, unknown>> {
+async function leftInPage(work: () => Promise<unknown>): Promise<Left> {
   // The runtime before this one may still have Workers that end.
   await until(() => reserved() === 0)
   const timers = new Timers()
   try {
     await work()
-    const left: Record<string, unknown> = {}
+    const left: Left = {}
     if (timers.pending.length > 0) await timers.turn(TIMER_MS)
     if (timers.pending.length > 0) left.timers = timers.pending
     if (runtimeAvailability().state !== "free") left.page = runtimeAvailability().state
@@ -93,13 +95,17 @@ export async function leftBy(work: () => Promise<unknown>): Promise<Record<strin
 }
 
 export type Created = Parameters<typeof createRuntime>
+/** How cases start a runtime and see what is left of it. `../node/host.ts` has its own ways, without a page. */
+export const here: { start?: StartMachine; leftBy: typeof leftInPage } = { leftBy: leftInPage }
+export const leftBy = (work: () => Promise<unknown>): Promise<Left> => here.leftBy(work)
 /** A page has one runtime at a time, so the one that every case gets has to go first. */
 export async function withRuntime<T>(
   options: RuntimeOptions,
   work: (runtime: Runtime) => Promise<T>,
-  ...more: Created extends [unknown?, ...infer Rest] ? Rest : never
+  start: Created[1] = here.start,
+  view?: Created[2],
 ): Promise<T> {
-  const runtime = createRuntime(options, ...more)
+  const runtime = createRuntime(options, start, view)
   try {
     return await work(runtime)
   } finally {
@@ -110,17 +116,8 @@ export const inVolume = (name: string, more: RuntimeOptions = {}): RuntimeOption
   ...more,
   filesystem: { storage: "opfs", name, ...more.filesystem },
 })
-/** Somebody else has the volume until the answer is called. */
-export async function ownVolume(name: string): Promise<() => void> {
-  const taken = Promise.withResolvers<() => void>()
-  void navigator.locks.request(
-    volumeLock(name),
-    () => new Promise<void>((resolve) => taken.resolve(resolve)),
-  )
-  return taken.promise
-}
-/** The real disk Worker, with something changed before it opens a file. */
-function changedDisk(change: string): Worker {
+/** The real disk Worker, with something changed before it opens a file. It belongs to the page whose `Made` this is. */
+function changedDisk(change: string, Made = Worker): Worker {
   const script = `
     import ${JSON.stringify(new URL("/disk-worker.js", location.href).href)}
     const { prototype } = FileSystemSyncAccessHandle
@@ -128,16 +125,19 @@ function changedDisk(change: string): Worker {
     const isMarked = (from) => new TextDecoder().decode(from.slice()).includes(${JSON.stringify(MARK)})
     ${change}`
   const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
-  return new Worker(url, { type: "module" })
+  return new Made(url, { type: "module" })
 }
 /** Never comes back from writing the marked text. */
-export const hangingDisk = (): Worker =>
-  changedDisk(`
+export const hangingDisk = (Made = Worker): Worker =>
+  changedDisk(
+    `
     prototype.write = function (from, options) {
       if (!isMarked(from)) return write.call(this, from, options)
       new BroadcastChannel(${JSON.stringify(MARK)}).postMessage("hangs")
       for (;;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)
-    }`)
+    }`,
+    Made,
+  )
 /** Settled as soon as the next one hangs. */
 export function whenDiskHangs(): Promise<void> {
   const channel = new BroadcastChannel(MARK)

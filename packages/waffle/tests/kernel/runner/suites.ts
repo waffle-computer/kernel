@@ -7,17 +7,24 @@ import contract from "../suites/contract.ts"
 import coreScripts from "../suites/core-scripts.ts"
 import costs from "../suites/costs.ts"
 import crash from "../suites/crash.ts"
+import cutOff from "../suites/cut-off.ts"
 import faults from "../suites/faults.ts"
+import foreign from "../suites/foreign.ts"
+import foreignLong from "../suites/foreign-long.ts"
+import foreignSizes from "../suites/foreign-sizes.ts"
 import forkTool from "../suites/fork-tool.ts"
 import forks from "../suites/forks.ts"
+import hostCalls from "../suites/host-calls.ts"
 import hostile from "../suites/hostile.ts"
 import kills from "../suites/kills.ts"
 import lanes from "../suites/lanes.ts"
 import late from "../suites/late.ts"
+import memoryFiles from "../suites/memory-files.ts"
 import noMemory from "../../page/processes/no-memory.ts"
 import pageCalls from "../suites/page-calls.ts"
 import pageLife from "../suites/page-life.ts"
 import packaged from "../suites/package.ts"
+import pagePlaces from "../../page/page-life/places.ts"
 import pageStore from "../../page/store/suite.ts"
 import pageTabs from "../suites/page-tabs.ts"
 import preview from "../suites/preview.ts"
@@ -36,12 +43,14 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   package: packaged,
   programs,
   "c-programs": cPrograms,
+  "cut-off": cutOff,
   "no-memory": noMemory,
   scripts,
   terminals,
   threads,
   lanes,
   late,
+  "memory-files": memoryFiles,
   tabs,
   takeover,
   kills,
@@ -50,6 +59,9 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   abuse,
   hostile,
   faults,
+  foreign,
+  "foreign-long": foreignLong,
+  "foreign-sizes": foreignSizes,
   forks,
   "fork-tool": forkTool,
   clocks,
@@ -58,8 +70,10 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   sleepers,
   compare,
   "page-calls": pageCalls,
+  "host-calls": hostCalls,
   costs,
   "page-life": pageLife,
+  "page-places": pagePlaces,
   "page-tabs": pageTabs,
   preview,
   speed,

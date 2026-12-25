@@ -1,9 +1,9 @@
 /// <reference lib="webworker" />
 /** The Worker that answers all lanes. */
-import { admission } from "../worker/admission-office.ts"
+import { admission } from "../worker/admission/office.ts"
 import { companion } from "../worker/companion.ts"
 import { compile } from "../worker/compile.ts"
-import { takeForkTool } from "../worker/fork-tool.ts"
+import { takeForkFile } from "../worker/fork-files.ts"
 import { join, Refusal, type WorkerSetup } from "../worker/join.ts"
 import { SystemImage } from "../late/system-image.ts"
 import { LaneHost } from "./lane-host.ts"
@@ -27,6 +27,7 @@ async function start(setup: WorkerSetup, { spare, spins, adapters }: LaneSetup):
     share: (compiled) => post({ compiled }),
     want: (asked) => post({ asked }),
     diagnostic: (text) => console.error(text),
+    complain: (problem) => post({ problem }),
     onWanted: (wanted, init) => post({ wanted, init }, [init.port]),
     onStarting: (starting) => post({ starting }),
     onSpent: (spent) => post({ spent }),
@@ -34,18 +35,20 @@ async function start(setup: WorkerSetup, { spare, spins, adapters }: LaneSetup):
   })
   for (const compiled of setup.known) host.learn(compiled)
   for (const adapter of adapters) host.hearOf(adapter)
+  for (const file of setup.knownFiles) host.learnFile(file)
   for (const message of early.splice(0)) take(message)
   post({ ready: true })
   await host.open()
 }
 function take(message: ToLaneWorker): void {
   if ("compiled" in message) host!.learn(message.compiled)
-  if ("lost" in message) host!.lose(message.lost)
+  if ("compiledFile" in message) host!.learnFile(message.compiledFile)
+  if ("lost" in message) host!.lose(message)
   if ("adapter" in message) host!.hearOf(message.adapter)
 }
 onmessage = ({ data }: MessageEvent<ToLaneWorker>) => {
   if ("setup" in data) return void start(data.setup, data.lanes)
-  if ("forkTool" in data) return takeForkTool(data)
+  if ("forkFile" in data) return takeForkFile(data)
   if (host) take(data)
   else early.push(data)
 }

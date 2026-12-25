@@ -1,6 +1,6 @@
 import type { GuestImport } from "../abi/imports.ts"
 import { type Entrance, newSeat, type Placement, type Seat } from "../abi/placement.ts"
-import { forTable, wrapped } from "../abi/gate.ts"
+import { wrapped } from "../abi/gate.ts"
 import { Guest, type SharedSize } from "../abi/wire.ts"
 import { ContinuationAbi } from "../../interrupt/continuation-abi.ts"
 import {
@@ -36,6 +36,8 @@ export interface Exports {
   readonly __waffle_size_calls?: WebAssembly.Table
   readonly _start: () => void
   readonly wasi_thread_start?: (number: number, argument: number) => void
+  /** Instead of `wasi_thread_start`, when a program from outside has a start function. */
+  readonly __waffle_thread?: (number: number, argument: number) => void
   /** Instead of `_start`, when the program has a start function. */
   readonly __waffle_main?: () => void
   readonly __waffle_signal_dispatch?: () => number
@@ -99,6 +101,8 @@ export class Program {
   shared = false
   /** Whether it has instructions that can take long, and so the table for `Place.pause`. A program could have an export of that name itself. */
   long = false
+  /** What its tables take in each instance, in pages. 0 for a program of ours. */
+  tables = 0
   /** Why it cannot run, as an errno, or 0. `ENOEXEC` is for good, and after any other one the next `exec` tries again. */
   failure = 0
   /** How many programs the page vouched for when this Worker last looked whether this is one of them. */
@@ -149,6 +153,10 @@ export interface Snapshot {
   readonly shared: boolean
 }
 
+/** Calls `make`, which makes an instance on a memory, in the way that this memory needs. */
+export type MakeOn = <T>(make: () => T) => T
+const atOnce: MakeOn = (make) => make()
+
 /** The size of a run, in pages. */
 export interface RunSize {
   value: number
@@ -159,6 +167,8 @@ export interface SharedMemory {
   readonly memory: WebAssembly.Memory
   readonly size: RunSize
   readonly sizeAt: SharedSize
+  /** Every instance on it is made in here, see `settled.ts`. */
+  readonly makeOn: MakeOn
   /** As `memory.grow`. `clear` gets the addresses of what somebody had before. */
   grow(pages: number, clear: Exports["__waffle_clear"]): number
 }
@@ -172,6 +182,8 @@ export interface Image {
   readonly size: RunSize
   /** The number of its shared memory, or `NONE`. */
   readonly number: number
+  /** For another instance on its memory. */
+  readonly makeOn: MakeOn
   /** Runs it. The answer is a promise unless it runs on the Worker's own stack. `main` runs `_start`. */
   start: () => unknown
   readonly main: () => unknown
@@ -191,11 +203,14 @@ export const engine: { doing: (what: Doing) => Doing } = { doing: () => Doing.Ot
 /** A compiled program as one Worker sends it to the others. */
 export interface Compiled {
   readonly id: number
+  /** The name of a program without a number: which file it is in, and which contents of it. */
+  readonly key?: string
   readonly module: WebAssembly.Module
   readonly first: FirstMemory
   readonly again: boolean
   readonly shared: boolean
   readonly long: boolean
+  readonly tables: number
   readonly fork: ForkParts | undefined
   readonly outside?: Limits | undefined
   /** Only once a process of it has forked, and it may come again with more. */
@@ -203,12 +218,17 @@ export interface Compiled {
   /** See `Program`. The Workers share these. */
   readonly source?: Uint8Array
 }
+/** Which file has a compiled program. Its key also says which contents, so nobody has to read them to know. */
+export interface CompiledFile {
+  readonly key: string
+  readonly compiled: Compiled
+}
 export const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
   WebAssembly.Module.imports(module).map(({ module: space, name }) => ({ module: space, name }))
 
 export function adopt(
   program: Program,
-  { module, first, again, shared, long, fork, outside, source }: Compiled,
+  { module, first, again, shared, long, tables, fork, outside, source }: Compiled,
 ): void {
   program.wanted = wantedBy(module)
   program.asksInherited = program.wanted.some(({ name }) => name === "inherited_fd")
@@ -216,10 +236,17 @@ export function adopt(
   program.again = again
   program.shared = shared
   program.long = long
+  program.tables = tables
   program.fork = fork
   program.outside = outside
   program.source = source
   program.module = module
+}
+
+/** What `adopt` took, for another Worker. */
+export function compiledOf(program: Program): Compiled {
+  const { id, first, again, shared, long, tables, fork, outside, source } = program
+  return { id, module: program.module!, first, again, shared, long, tables, fork, outside, source }
 }
 
 /** The memories of programs. A test may give them one that changes while a call reads it. */
@@ -240,7 +267,8 @@ export function makePlace(
   const imports = makeGuestImports(program.wanted, seat, guest, calls, placement)
   const memory = given ?? (program.outside && new WebAssembly.Memory(program.outside))
   const beside =
-    memory && core?.beside(memory, imports, placement.budget, waitsOf(seat, calls, placement))
+    memory &&
+    core?.beside(memory, imports, placement.budget, waitsOf(seat, calls, placement), seat.broken)
   return { seat, guest, wake, imports, pause: () => placement.pause(seat), memory, beside }
 }
 
@@ -265,7 +293,7 @@ export function instantiate(
   const exports = instance.exports as unknown as Exports
   const memory = shared?.memory ?? exports.memory
   place.guest.bind(memory, shared?.sizeAt)
-  if (shared) connect(exports, place, shared)
+  if (shared) connect(program, exports, place, shared)
   if (program.fork)
     program.stackTop ||= exports.__wafflify_get_i32!(program.fork.stackPointer) >>> 0
   const entry = exports.__waffle_main ?? exports._start
@@ -277,6 +305,7 @@ export function instantiate(
     memory,
     size: shared?.size ?? exports.__waffle_pages!,
     number: shared?.number ?? NONE,
+    makeOn: shared?.makeOn ?? atOnce,
     start: main,
     main,
     lenders: [],
@@ -288,15 +317,31 @@ export function instantiate(
   if (program.long) exports.__waffle_ask!.set(Ask.PAUSE, place.pause())
   exports.__waffle_ask!.set(
     Ask.GROW,
-    wrapped("i", ((missing: number) => Number(given(image, missing))) as WebAssembly.ImportValue),
+    wrapped(
+      "i",
+      ((missing: number) => Number(given(image, missing))) as WebAssembly.ImportValue,
+      place.seat.broken,
+    ),
   )
   return image
 }
 /** Gives a program with a shared memory the functions that it calls through its table. */
-function connect(exports: Exports, place: Place, { size, grow }: SharedMemory): void {
+function connect(
+  { long }: Program,
+  exports: Exports,
+  place: Place,
+  { size, grow }: SharedMemory,
+): void {
   const calls = exports.__waffle_size_calls!
+  const { broken } = place.seat
   const more = (pages: number): number => grow(pages, exports.__waffle_clear)
-  forTable(() => size.value, more, place.wake).forEach((call, at) => void calls.set(at, call))
+  calls.set(
+    SizeCall.SIZE,
+    wrapped("", () => size.value, broken),
+  )
+  calls.set(SizeCall.GROW, wrapped("i", more as WebAssembly.ImportValue, broken))
+  calls.set(SizeCall.WAKE, wrapped("iii", place.wake as WebAssembly.ImportValue, broken))
+  if (long) calls.set(SizeCall.PAUSE, place.pause())
 }
 /** Fill the memory of a program that has a shared one, as the engine would when it makes an instance. */
 export const fillMemory = ({ exports }: Image): void => direct(() => exports.__waffle_start?.())
@@ -315,11 +360,14 @@ function addCopies(image: Image, companion: WebAssembly.Module): void {
   for (const name in main)
     if (name.startsWith(COMPANION.reserved_export_prefix)) own[name] = main[name]!
   engine.doing(Doing.NewCompanion)
-  const copies = new WebAssembly.Instance(companion, {
-    env: { memory: image.memory },
-    runtime_proc: image.place.imports.runtime_proc!,
-    [COMPANION.main_module]: own,
-  }).exports
+  const { exports: copies } = image.makeOn(
+    () =>
+      new WebAssembly.Instance(companion, {
+        env: { memory: image.memory },
+        runtime_proc: image.place.imports.runtime_proc!,
+        [COMPANION.main_module]: own,
+      }),
+  )
   engine.doing(Doing.Other)
   const calls = copies[SIZE_CALLS] as WebAssembly.Table
   calls.set(SizeCall.SIZE, image.exports.__waffle_size)
@@ -334,6 +382,8 @@ function addCopies(image: Image, companion: WebAssembly.Module): void {
 
 /** The size of its memory, in pages. */
 export const sizeOf = ({ place }: Image): number => place.guest.bytes.length / PAGE
+/** What counts for an instance with a memory of its own, in pages. */
+export const weightOf = (image: Image): number => sizeOf(image) + image.program.tables
 /** The numbers of the program's functions that the kernel calls when a process or a thread starts or goes on. */
 export const rootsOf = ({ exports }: Image): number[] =>
   [exports._start, exports.wasi_thread_start, exports.__wafflify_rewind_thread].flatMap((root) =>

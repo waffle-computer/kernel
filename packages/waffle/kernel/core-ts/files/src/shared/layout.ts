@@ -26,12 +26,15 @@ export enum Head {
   DIRTY_INODES = 14, DIRTY_DENTRIES = 15, DIRTY_PAGES = 16, DIRTY_PAGE_COUNT = 17,
   /** First of the files that nothing names or holds any more. Their pages are freed in steps. */
   DYING = 18,
-  /** One when changes are tracked for the disk. */
+  /** A `Durable`. */
   DURABLE = 19,
-  /** `DISK_IDLE` is a `DiskState`. `SYNC_ERRNO` is how the last commit went. Unless `FAILED` is set, it is tried again. */
+  /**
+   * `DISK_IDLE` is a `DiskState`. `SYNC_ERRNO` is how the last commit went that a sync waited for, or 0 after any that went well.
+   * Unless `FAILED` is set, it is tried again.
+   */
   DISK_IDLE = 20, DISK_WAKE = 21, SYNC_WANT = 22, SYNC_DONE = 23, SYNC_ERRNO = 24,
   RECOVERIES = 27,
-  /** 1 from the first change that is written until the flush after it has returned. */
+  /** 1 from the first change that is written until the flush after it has returned. It stays when the disk refused something. */
   COMMITTING = 28, COMMITS = 29,
   /** Finished changes that the disk has to hear of, so that the disk Worker can tell when programs have gone quiet. */
   CHANGES = 30,
@@ -93,6 +96,13 @@ export enum Head {
   TURNS = 335,
   /** In blocks of 4 KiB, as of the last commit: what the volume's file can hold, what of that is free, and what programs can fill. */
   DISK_BLOCKS = 336, DISK_FREE = 337, DISK_AVAILABLE = 338,
+  /** What the page knows of the site's data, a `SiteState`. */
+  SITE = 339,
+  /**
+   * Inodes, and slots of the names' table, that all volumes in memory have together. Theirs cannot leave the tables, so beside a
+   * saved volume there is a limit on both, see `mostInMemory`.
+   */
+  MEMORY_INODES = 341, MEMORY_SLOTS = 342,
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
   MOUNTS = 352,
   /** Last, because `Sizes.loads` says how many there are: one request for pages or names that are only on disk for each who can wait for them. */
@@ -103,7 +113,10 @@ export enum LoadField { STATE = 0, INODE = 1, FIRST = 2, COUNT = 3, ERRNO = 4, W
 export enum LoadState { NONE = 0, ASKED = 1, DONE = 2 }
 /** The rest of a row of `LOADS`: what a process wants from the page, a file's contents or a name. */
 export enum AskField {
-  /** The number of the question while there is no answer. Then 0, or the errno below 0 until the process has seen it. */
+  /**
+   * The number of the question while there is no answer. Then the errno below 0, until the process has seen it, or
+   * `-EAGAIN` when it has to look again. 0 when it wants nothing.
+   */
   STATE = 5,
   /** The number of the file whose contents are missing, or of the directory in which the name is. */
   WHAT = 6,
@@ -112,7 +125,10 @@ export enum AskField {
 }
 
 export const MAX_VOLUMES = 16
-/** The part of all pages that volumes in memory may have together, beside what the disk Worker keeps for them. Nothing else can make room for theirs. */
+/**
+ * The part of all pages that volumes in memory may have together, beside what the disk Worker keeps for them, and beside a saved
+ * volume also of all inodes and names. Nothing else can make room for theirs.
+ */
 export const MEMORY_SHARE = 0.5
 /** So many pages the disk Worker usually keeps for them: 512 MB, as today. */
 export const MEMORY_PLACES = 131_072
@@ -168,6 +184,24 @@ export enum FileState {
   BROKEN = 4,
   /** Whatever could be saved is. The file and the lock are about to be free, in WebKit as soon as the page's own thread has time. */
   CLOSING = 5,
+}
+
+/** What becomes of changes in the first volume. */
+export enum Durable {
+  /** They are only in the shared memory, and no disk Worker looks at them. */
+  NO = 0,
+  /** The disk Worker saves them. */
+  DISK = 1,
+  /** It has them in its own memory, so that they can leave the shared one. Nothing is saved, and no sync waits. */
+  WORKER = 2,
+}
+
+/** Whether the site's data was cleared. The browser gives a sign first, and what it meant is known a moment later. */
+export enum SiteState {
+  KEPT = 0,
+  /** There was a sign. Until the page knows more, nobody may ask the browser for the site's files. */
+  UNSURE = 1,
+  CLEARED = 2,
 }
 
 export enum DiskState {

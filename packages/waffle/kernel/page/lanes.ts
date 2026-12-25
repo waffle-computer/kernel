@@ -10,10 +10,10 @@ import type {
   Starting,
   ToLaneWorker,
 } from "../lane/messages.ts"
-import { Runners, type RunnersOptions } from "../lane/runners.ts"
 import type { Adapted, AdaptedFile } from "../late/adapted.ts"
 import { LANES } from "../core.ts"
 import type { WorkerSetup } from "../worker/join.ts"
+import { Runners, type RunnersOptions } from "./runners.ts"
 
 export interface LanesOptions extends RunnersOptions {
   readonly adapted: Adapted
@@ -62,9 +62,9 @@ export class Lanes {
     else this.tellRefused(data.refused)
   }
   private start(from: Worker, { wanted, init }: { wanted: number; init: RunnerInit }): void {
-    // The browser gives no Worker for a program.
+    // There is no Worker for a program, or none any more.
     this.runners.start(wanted, init, (lost) => {
-      if (from === this.worker) this.send({ lost })
+      if (from === this.worker) this.send(lost)
     })
   }
   private connect(starting: Starting): void {

@@ -1,9 +1,9 @@
 /** What the page tells a Worker about running programs, and what the Worker counts while it does. */
 import type { Around, CoreModules, Question, RustCore } from "../core.ts"
 import type { KnownMemory } from "./shared-images.ts"
-import type { Admit } from "./admission.ts"
+import type { Admit } from "./admission/admitted.ts"
 import type { MemoryLimits } from "./memory-budget.ts"
-import type { Compiled } from "./program.ts"
+import type { Compiled, CompiledFile } from "./program.ts"
 import type { SlotLimits } from "./slots.ts"
 
 /** When a program goes to another Worker instead of the one its parent is in. */
@@ -16,6 +16,19 @@ export enum Spread {
   BUSY = "busy",
   /** And for every stage of a pipeline. */
   STAGES = "stages",
+}
+/** A program that forks, as whoever gets its copies has to know it. */
+export interface Forking {
+  /** Its number, see `CopiesFile`. */
+  readonly id: number
+  readonly module: WebAssembly.Module
+  /** A copy of its file, which only the way without the build's files needs. */
+  readonly bytes: () => Uint8Array<ArrayBuffer>
+}
+export interface Copies {
+  readonly module: WebAssembly.Module
+  /** It has all copies, though the build has made more than one file. */
+  readonly hasAll: boolean
 }
 export interface HostOptions {
   /** The calls that programs make most in Rust. Without it they are in TypeScript. */
@@ -43,10 +56,14 @@ export interface HostOptions {
   readonly want?: (question: Question) => void
   readonly trace?: (line: string) => void
   readonly diagnostic?: (text: string) => void
+  /** Tell the page's owner of something that only they can put right. */
+  readonly complain?: (problem: string) => void
   /** Print every call that comes over a lane. */
   readonly traceLanes?: boolean
   /** Tell the other Workers about a program that this one compiled. */
   readonly share?: (compiled: Compiled) => void
+  /** The same for a file that was compiled before anybody started it. */
+  readonly shareFile?: (file: CompiledFile) => void
   /** Tell them about a shared memory that this one made, and how many pages such a memory may have. */
   readonly shareMemory?: (known: KnownMemory) => void
   readonly mostPages?: number
@@ -65,12 +82,7 @@ export interface HostOptions {
   /** Makes programs from files ready in a Worker that cannot wait for it. */
   readonly admit?: Admit
   /** Get the module that its forked processes go on in. Asked for when it first forks, and again for the second `file`. */
-  readonly companion: (
-    source: Uint8Array<ArrayBuffer>,
-    module: WebAssembly.Module,
-    file: number,
-    signal: AbortSignal,
-  ) => Promise<WebAssembly.Module>
+  readonly companion: (program: Forking, file: number, signal: AbortSignal) => Promise<Copies>
   /** False: don't look at the stack before a fork, so that a missing copy is found after it. For tests. */
   readonly foresees?: boolean
 }

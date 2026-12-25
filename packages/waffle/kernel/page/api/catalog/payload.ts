@@ -4,11 +4,10 @@
  */
 import { ProgramConflictError, type ProgramLoadState } from "../../types/programs.ts"
 import { ProgramLoadKind } from "../../../../proc/types.ts"
-import { Errno, NONE, SOURCE_WORDS, type StoreStat } from "../../../core.ts"
+import { NONE, SOURCE_WORDS, type StoreStat } from "../../../core.ts"
 import type { PageAdapter } from "../../../lane/adapters.ts"
 import { CannotBring } from "../../../late/pending.ts"
 import { isSameSource, sourceOf } from "../../../late/source.ts"
-import type { SystemImage } from "../../../late/system-image.ts"
 import { unlessAborted } from "../../own/aborts.ts"
 import { tell } from "../../own/callbacks.ts"
 import { KernelError } from "../../own/kernel-error.ts"
@@ -17,8 +16,12 @@ import type { Supplies } from "../../own/supplies.ts"
 import type { Machine } from "../page.ts"
 import { check, isScript, type Load, NotRunnable } from "./loads.ts"
 import type { Contents, Places } from "./places.ts"
+import { vouchFor } from "./vouching.ts"
 
-export interface PayloadParts extends Pick<Machine, "image" | "bring" | "openLanes"> {
+export interface PayloadParts extends Pick<
+  Machine,
+  "image" | "bring" | "placeCopies" | "packedProblem" | "openLanes"
+> {
   readonly places: Places
   readonly store: PageStore
 }
@@ -126,18 +129,22 @@ export class Payload {
     const is = { source: await sourceOf(bytes), size: bytes.length }
     const { receipt, paths } = this.plan
     const [path] = paths
-    check(path, bytes, is, receipt)
+    const prepared = check(path, bytes, is, receipt)
     if (lanes && isScript(bytes))
       throw new NotRunnable(path, "is a script, and only a WebAssembly program can have an adapter")
-    const { image, bring } = await this.parts
-    // Every Worker has the system's own programs already, and vouches for them.
-    const isOfSystem = image.find(is.source) !== NONE
+    const parts = await this.parts
+    const { image, bring, packedProblem } = parts
+    // What the build has written into a program counts only when its receipt has shown whose bytes these are.
+    const problem = prepared && packedProblem(bytes, prepared.copies)
+    if (problem) throw new NotRunnable(path, problem)
     // Before a file has the bytes, or a Worker could take them for those of a stranger.
-    if (receipt !== undefined && !isOfSystem) vouchFor(image, path, is)
+    if (prepared && !vouchFor(parts, is, prepared))
+      throw new NotRunnable(path, "is one more than the kernel can know")
     const contents = { source: this.standIn(is.source), size: is.size }
     const { row } = await this.give(contents, lanes)
     this.bytes = bytes
-    if (isOfSystem && !lanes) return
+    // Every Worker has the system's own programs already.
+    if (!lanes && image.find(is.source) !== NONE) return
     const errno = await bring(row, contents.source, this.closing.signal)
     if (errno < 0) throw new KernelError(-errno, path)
   }
@@ -184,13 +191,16 @@ export class Payload {
     if (this.forget.has(contents)) return
     this.forget.set(contents, this.supplies.add(contents.source, this.bring))
   }
+  /**
+   * To a program, bytes that the page refuses are a file that can't be read. After `ENOEXEC` a shell would read the file as
+   * a script, and that could be the next load, with other bytes. Only `onLoad` hears why.
+   */
   private readonly bring = async (source: Int32Array): Promise<Uint8Array> => {
     try {
       return isSameSource(source, this.unknown.source)
         ? await this.first()
         : await this.again(source)
     } catch (error) {
-      if (error instanceof NotRunnable) throw new CannotBring(Errno.NOEXEC)
       throw error instanceof KernelError ? new CannotBring(error.errno) : error
     }
   }
@@ -223,11 +233,6 @@ export class Payload {
     if (this.closing.signal.aborted || !this.plan.onLoad) return
     tell(this.plan.onLoad, Object.freeze(state))
   }
-}
-/** Then every Worker runs it as it is, also if it forks or has threads. */
-function vouchFor({ vouched }: SystemImage, path: string, { source, size }: Contents): void {
-  if (!vouched.add(source, size))
-    throw new NotRunnable(path, "is one more than the kernel can know")
 }
 const uninstalled = (): Error => new Error("Program is being uninstalled")
 const replaced = (path: string): ProgramConflictError =>

@@ -32,7 +32,12 @@ export interface Machine {
   /** Empties `/work` and `/tmp`, and puts these files there. */
   begin(files: TextFiles): Promise<void>
   run(run: Run): Promise<Ran>
-  open(argv: readonly string[], env?: Readonly<Record<string, string>>): Promise<Terminal>
+  /** Whoever waits on this terminal waits until `limitMs` from now at most. */
+  open(
+    argv: readonly string[],
+    env?: Readonly<Record<string, string>>,
+    limitMs?: number,
+  ): Promise<Terminal>
   /** What a case has left behind: processes that go on. */
   left(): Promise<readonly string[]>
   /** What is wrong with the kernel's tables and files. */

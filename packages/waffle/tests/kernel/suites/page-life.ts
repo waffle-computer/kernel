@@ -74,6 +74,9 @@ const end = (): Promise<string | undefined> => (globalThis as unknown as InPage)
 const locks = (): Promise<string[]> => (globalThis as unknown as InPage).life.heldLocks()
 const type = (text: string): void => void ((globalThis as unknown as InPage).kept = text)
 const typed = (): string | undefined => (globalThis as unknown as InPage).kept
+const takeVolume = (name: string): Promise<void> =>
+  (globalThis as unknown as InPage).life.takeVolume(name)
+const giveVolume = (): void => (globalThis as unknown as InPage).life.giveVolume()
 const loop = (): void => (globalThis as unknown as InPage).life.loop()
 const killed = (script: string): Promise<unknown> =>
   (globalThis as unknown as InPage).life.killed(script)
@@ -137,11 +140,14 @@ async function held(
     over.resolve()
   }
 }
+/** As the browser says. A Worker that nobody has told anything holds no lock. */
+const noWorkerIsLeft = ({ page }: TestPage): Promise<void> =>
+  untilObserved(() => Promise.resolve(page.workers().length === 0), "a browser without Workers")
 const startIsHeld =
   (path: string) =>
-  (bench: Bench): Promise<string | undefined> =>
-    held(bench, path, 1, async () => {
-      const { tab, server } = bench
+  async (bench: Bench): Promise<string | undefined> => {
+    const { tab, server } = bench
+    const wrong = await held(bench, path, 1, async () => {
       const starting = tab.evaluate(begin, SAVED)
       await server.whenAsked(path, 1)
       const ended = await tab.evaluate(end, undefined)
@@ -152,6 +158,23 @@ const startIsHeld =
       )
       return unlike([await starting, ended], ["Runtime is disposed", undefined])
     })
+    // Only now, because Firefox has a Worker that was ended on its list until the script comes.
+    await noWorkerIsLeft(tab)
+    return wrong
+  }
+/** The start says so at once, and keeps nothing for it. */
+async function volumeIsTaken({ tab }: Bench): Promise<string | undefined> {
+  await tab.evaluate(takeVolume, SAVED.filesystem.name)
+  const why = await tab.evaluate(begin, SAVED)
+  await noWorkerIsLeft(tab)
+  const ended = await tab.evaluate(end, undefined)
+  await tab.evaluate(giveVolume, undefined)
+  const again = await tab.evaluate(begin, SAVED)
+  return unlike(
+    [why, ended, again, await tab.evaluate(end, undefined)],
+    ["WORKSPACE_BUSY", undefined, undefined, undefined],
+  )
+}
 const secondIsHeld = (bench: Bench): Promise<string | undefined> =>
   held(bench, PROGRAMS, 2, async () => {
     const { tab, server } = bench
@@ -246,29 +269,28 @@ async function otherGoes({ run, tab }: Bench): Promise<void> {
 /** The browser may take seconds to say that a site's storage is broken. The start itself must not wait for anybody then. */
 const AFTER_CLEAR = { ...SAVED, workspaceOwnership: { handoffTimeoutMs: 10 * MINUTE_MS } }
 const clear = (path: string): Promise<void> => fetch(path).then(() => {})
-/** Chromium before 161 can lose the storage of a site when somebody still uses it during a clear. */
-const storageMayBreak =
-  (clearIt: (tab: TestPage) => Promise<unknown>) =>
-  async ({ run, tab }: Bench): Promise<string | undefined> => {
-    await clearIt(tab)
-    await tab.reload()
-    const first = await tab.evaluate(begin, AFTER_CLEAR)
-    await tab.evaluate(end, undefined)
-    const isBroken = first !== undefined && (await tab.evaluate(trouble, undefined)) !== undefined
-    if (!isBroken) return unlike(first, undefined)
-    run.note(`${run.version} lost the site's storage in a clear`)
-    await tab.evaluate(clear, `/${CLEAR}`)
-    await tab.reload()
-    const second = await tab.evaluate(begin, AFTER_CLEAR)
-    await tab.evaluate(end, undefined)
-    return unlike([first, second], [RESTART, undefined])
-  }
-const clearWithOldFolder = (tab: TestPage): Promise<unknown> =>
-  tab.evaluate(clearWithLateFile, `/${CLEAR}`)
-async function clearWhileOpen(tab: TestPage): Promise<void> {
+async function startAgain(tab: TestPage): Promise<string | undefined> {
+  await tab.reload()
+  const failure = await tab.evaluate(begin, AFTER_CLEAR)
+  await tab.evaluate(end, undefined)
+  return failure
+}
+/** Chromium before 161 can lose the storage of a site when somebody uses an old folder after a clear. */
+async function clearWithOldFolder({ run, tab }: Bench): Promise<string | undefined> {
+  await tab.evaluate(clearWithLateFile, `/${CLEAR}`)
+  const first = await startAgain(tab)
+  const isBroken = first !== undefined && (await tab.evaluate(trouble, undefined)) !== undefined
+  if (!isBroken) return unlike(first, undefined)
+  run.note(`${run.version} lost the site's storage in a clear`)
+  await tab.evaluate(clear, `/${CLEAR}`)
+  return unlike([first, await startAgain(tab)], [RESTART, undefined])
+}
+/** The page itself must not be the reason for that. */
+async function clearWhileOpen({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(begin, SAVED)
   await tab.evaluate(say, "echo old >/work/file; sync")
   await tab.evaluate(clear, `/${CLEAR}`)
+  return unlike(await startAgain(tab), undefined)
 }
 /** Chromium before 161 deletes what the other page has saved, and that one hears of it. Nobody has to wait for its volume then. */
 async function lateFileOfOldPage({ run, tab }: Bench): Promise<string | undefined> {
@@ -303,6 +325,11 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       }),
   )
   .concat(
+    {
+      name: "a runtime ends while its page still loads what starts the Workers",
+      work: startIsHeld(MACHINE),
+    },
+    { name: "a start that is refused because another page has the volume", work: volumeIsTaken },
     { name: "a program is killed while the second Worker doesn't come", work: secondIsHeld },
     { name: "a second Worker that fails once is asked for again", work: secondFailsOnce },
     { name: "a first Worker for programs that stays silent", work: firstIsSilent(PROGRAMS) },
@@ -313,11 +340,11 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     { name: "a closed page goes from memory, with a program that slept", work: otherGoes },
     {
       name: "a start after a clear in which somebody used an old folder",
-      work: storageMayBreak(clearWithOldFolder),
+      work: clearWithOldFolder,
     },
     {
       name: "a start after a clear while the volume was open",
-      work: storageMayBreak(clearWhileOpen),
+      work: clearWhileOpen,
     },
     {
       name: "a page from before a clear uses its old folder beside a new one",

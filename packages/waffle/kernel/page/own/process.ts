@@ -14,7 +14,6 @@ import {
   F,
   FD_CLOEXEC,
   FD_PREOPEN,
-  FILE_ACCESS,
   FileKind,
   type Kernel,
   type Lifecycle,
@@ -41,7 +40,10 @@ const EMPTY = new Uint8Array(0)
 
 /** Two descriptors of the page: the one to read from, and the one to write to. */
 export type PipePair = readonly [read: number, write: number]
-export type StartPlan = Omit<StartRequest, "uid" | "gid">
+export interface StartPlan extends Omit<StartRequest, "uid" | "gid"> {
+  /** Where its connections to other computers leave, see `Outside.gateway`. Without a number there are none. */
+  readonly gateway?: number
+}
 /** A process for a program, and all that it starts in turn. When the runtime ends first, its promises reject. */
 export interface Program {
   readonly pid: number
@@ -95,6 +97,8 @@ export class PageProcess {
   private readonly wakeAt: number
   private readonly leave: () => void
   private waiting: (() => void)[] = []
+  /** How often `goOn` was called. */
+  private wakes = 0
   /** By their numbers. The first process of each has not ended. */
   private readonly programs = new Map<number, Child>()
   /** Their first process has ended, and others of the tree have not. */
@@ -105,6 +109,9 @@ export class PageProcess {
   private mustCollect = false
   private isStopped = false
   private loading: Promise<PageTerminals> | undefined
+  private readonly speaking = Promise.withResolvers<void>()
+  /** Settled when a program has first said something or has ended. All that it needed until then is there. */
+  readonly spoken = this.speaking.promise
 
   private constructor(
     private readonly kernel: Kernel,
@@ -208,6 +215,10 @@ export class PageProcess {
     const pid = await this.change(() => {
       if (signal.aborted || ending.aborted) return 0
       mustGoOn()
+      // A program gets the gateway of the process that starts it. The page makes no connections itself.
+      kernel.set(rowOf(slot) + P.Gateway, plan.gateway ?? 0)
+      // The start is an update of its own, which would begin by undoing this.
+      kernel.savepoint()
       const pid = enter(kernel, slot, request)
       if (pid > 0) programs.set(pid, child)
       return pid
@@ -259,27 +270,41 @@ export class PageProcess {
   private newPair(): PipePair | number {
     const pipe = this.kernel.newPipe(this.slot)
     if (pipe === NONE) return -Errno.NFILE
-    const read = this.openEnd(pipe, FileKind.PipeRead, Access.Read)
+    const read = this.openEnd(pipe, FileKind.PipeRead)
     if (read < 0) return read
-    const write = this.openEnd(pipe, FileKind.PipeWrite, Access.Write)
+    const write = this.openEnd(pipe, FileKind.PipeWrite)
     return write < 0 ? write : [read, write]
   }
-  private openEnd(pipe: number, kind: FileKind, access: Access): number {
+  private openEnd(pipe: number, kind: FileKind.PipeRead | FileKind.PipeWrite): number {
     const { kernel, slot } = this
-    const file = kernel.newFile(kind, pipe, access << FILE_ACCESS, slot)
+    const file = kernel.newEnd(kind, pipe, slot)
     return file === NONE ? -Errno.NFILE : kernel.bind(slot, 0, file, FD_CLOEXEC)
   }
-  /** The next bytes of a pipe, at most `most`. Nothing when nobody can write to it any more. */
-  async take(fd: number, most: number): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  /**
+   * The next bytes of a pipe, at most `most`. Nothing when nobody can write to it any more, or when it is empty and that is
+   * enough. Whoever changes its mind about that calls `goOn`.
+   */
+  async take(
+    fd: number,
+    most: number,
+    isEnough = (): boolean => false,
+  ): Promise<Uint8Array<ArrayBuffer> | undefined> {
     const { kernel, slot } = this
     let bytes: Uint8Array<ArrayBuffer> = EMPTY
     const count = await this.until(() => {
       const pipe = this.pipeOf(fd)
       if (pipe === NONE) return -Errno.BADF
       bytes = new Uint8Array(Math.min(most, kernel.held(pipe)))
-      return kernel.readPipe(slot, pipe, false, bytes)
+      const isLast = isEnough()
+      const count = kernel.readPipe(slot, pipe, isLast, bytes)
+      return isLast && count === -Errno.AGAIN ? 0 : count
     })
+    this.hasSpoken()
     return must(count, "read") > 0 ? bytes : undefined
+  }
+  /** What programs print on a terminal comes another way. */
+  hasSpoken(): void {
+    this.speaking.resolve()
   }
   /** How many of these bytes found room. A negative errno when nobody reads any more. */
   give(fd: number, bytes: Uint8Array): Promise<number> {
@@ -371,14 +396,17 @@ export class PageProcess {
   private async until(work: () => number): Promise<number> {
     for (;;) {
       const seen = Atomics.load(this.words, this.wakeAt)
+      const { wakes } = this
       const result = await this.change(work)
       if (result !== WOULD_BLOCK) return result
-      // The end wakes those who wait already, and may have come since the look.
-      if (!this.isStopped && Atomics.load(this.words, this.wakeAt) === seen)
+      // `goOn` wakes those who wait already, and may have been called since the look.
+      if (this.wakes === wakes && Atomics.load(this.words, this.wakeAt) === seen)
         await new Promise<void>((resolve) => this.waiting.push(resolve))
     }
   }
-  private goOn(): void {
+  /** All calls that wait look again. */
+  goOn(): void {
+    this.wakes++
     for (const go of this.waiting.splice(0)) go()
   }
   private look(): void {
@@ -414,6 +442,7 @@ export class PageProcess {
     programs.delete(pid)
     this.notices.sooner()
     if (!child) return true
+    this.hasSpoken()
     remaining.set(pid, child)
     child.over.resolve(status)
     return true

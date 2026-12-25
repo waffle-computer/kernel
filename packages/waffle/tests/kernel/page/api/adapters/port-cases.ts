@@ -99,8 +99,12 @@ const CHILD = `return new Promise((done) => {
     done(os.write("from the child\\n"))
   }
 })`
-/** So many programs start while the page is without its lock. */
+/** So many programs start, and each Worker looks for the page's lock while the page is without it. */
 const THEFTS = 4
+/** Stops a Worker before its first step, until the page has seen it. */
+const STOPS = `const stops = new Int32Array(new SharedArrayBuffer(4))
+postMessage({ stops })
+Atomics.wait(stops, 0, 0)`
 /** Wants to be heard by everybody, as whoever has a child. */
 const STRANGER = `for (let to = 1; to < 200; to++) os.port.postMessage({ to, pid: to, parentPid: to, message: {} })`
 
@@ -182,18 +186,31 @@ const startCases: readonly PageCase[] = [
       const heard: string[] = []
       const tell = (error: unknown): void => void heard.push(String(error))
       const thief = new Worker(moduleOf(THIEF))
-      return withOptions(place, { onError: tell, onNeedsReload: tell }, async (own) => {
+      let name = ""
+      const steal = (event: MessageEvent<{ readonly stops?: Int32Array } | undefined>): void => {
+        const stops = event.data?.stops
+        if (!stops) return
+        event.stopImmediatePropagation()
+        const words = sharedWords()
+        thief.postMessage({ name, words })
+        // In WebKit a Worker gets a lock only when the page has a turn, so there the thief comes a little later.
+        block(BUSY_MS, () => Atomics.load(words, Word.Done) === 1)
+        Atomics.store(stops, 0, 1)
+        Atomics.notify(stops, 0)
+        // Elsewhere the program's Worker looks for the lock before the page can take it again.
+        block(SETTLE_MS)
+      }
+      const script = moduleOf(`import "${moduleOf(STOPS)}"\nimport "${location.origin}/runner.js"`)
+      const runner = (): Worker => {
+        const worker = new Worker(script, { type: "module" })
+        worker.addEventListener("message", steal)
+        return worker
+      }
+      const options = { onError: tell, onNeedsReload: tell, workers: { runner } }
+      return withOptions(place, options, async (own) => {
         await own.sh("true")
-        const name = await lockOfPage()
-        const connect = (): void => {
-          const words = sharedWords()
-          thief.postMessage({ name, words })
-          // In WebKit a Worker gets a lock only when the page has a turn, so there the thief comes a little later.
-          block(BUSY_MS, () => Atomics.load(words, Word.Done) === 1)
-          // Elsewhere the program's Worker looks for the lock before the page can take it again.
-          queueMicrotask(() => block(SETTLE_MS))
-        }
-        await addScripts(own, JS, { connect })
+        name = await lockOfPage()
+        await addScripts(own, JS)
         const each = Array.from({ length: THEFTS }, () => "js -e 0; echo $?;")
         const { out } = await own.sh(each.join(" "))
         thief.terminate()

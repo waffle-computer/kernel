@@ -93,6 +93,14 @@ test("a list of pieces is copied before anybody uses it, from any address", () =
   expect(guest.pieces(0, 1024)).toBeDefined()
   expect(guest.pieces(SIZE - 8, 1024)).toBeUndefined()
 })
+test("a list of no pieces and an empty piece may be anywhere", () => {
+  const { guest, own } = memory()
+  new DataView(own.buffer).setUint32(0, 0xfffffff0, true)
+  expect(guest.pieces(0xfffffff0, 0)).toBeDefined()
+  const [at, length] = guest.pieces(0, 1)!
+  expect([at, length]).toEqual([0, 0])
+  expect(guest.holds(at!, length!)).toBe(true)
+})
 test("a list of pointers ends with a null pointer, or it is refused", () => {
   const { guest, own } = memory()
   const words = new Uint32Array(own.buffer)
@@ -127,4 +135,29 @@ test("a word that changes can be compared, and nothing else", () => {
   new Int32Array(own.buffer)[2] = -5
   expect([guest.isStill32(8, -5), guest.isStill32(8, 5)]).toEqual([true, false])
   expect([guest.isStill64(8, 0xfffffffbn), guest.isStill64(8, -5n)]).toEqual([true, false])
+})
+/** Another thread makes the memory one page larger right before the look at its end that `left` counts down to. */
+class GrowingGuest extends Guest {
+  private left: number
+  private readonly pages = new Int32Array(new SharedArrayBuffer(4))
+  constructor(left: number) {
+    super()
+    this.left = left
+    this.pages[0] = 1
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true })
+    this.bind(memory, { words: this.pages, at: 0 })
+  }
+  override holds(ptr: number, length: number): boolean {
+    if (this.left-- === 0) this.pages[0] = this.memory.grow(1) + 1
+    return super.holds(ptr, length)
+  }
+}
+test("a list may go on behind the end that the memory had when the look at it began", () => {
+  for (let left = 0; left < 4; left++) {
+    const guest = new GrowingGuest(left)
+    guest.view.setUint32(SIZE - 8, 1, true)
+    guest.view.setUint32(SIZE - 4, 2, true)
+    // The new page begins with a null pointer. The third look is the first that needs it.
+    expect([left, guest.pointers(SIZE - 8, 10)]).toEqual([left, left < 3 ? [1, 2] : -EFAULT])
+  }
 })

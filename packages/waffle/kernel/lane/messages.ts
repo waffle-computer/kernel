@@ -1,8 +1,8 @@
 /** What the page, the Worker that answers all lanes and the Workers for one program send each other. */
-import type { ToolReply } from "../worker/fork-tool.ts"
+import type { ForkFileReply } from "../worker/fork-files.ts"
 import type { WorkerSetup } from "../worker/join.ts"
 import type { FromWorker } from "../worker/messages.ts"
-import type { Compiled } from "../worker/program.ts"
+import type { Compiled, CompiledFile } from "../worker/program.ts"
 import type { NumberedAdapter } from "./adapters.ts"
 import type { CallerOptions } from "./caller.ts"
 import type { LaneBuffers } from "./layout.ts"
@@ -11,29 +11,37 @@ export interface RunnerInit extends CallerOptions {
   readonly lane: LaneBuffers
   readonly port: MessagePort
 }
-/** What a program with a `connect` waits for. */
-export type Connection =
-  | {
-      readonly port: MessagePort
-      /** To be held for as long as the program can run. */
-      readonly lock: string
-      /** One that the page has. */
-      readonly pageLock: string
-    }
-  /** Why there is none. */
-  | { readonly failed: string }
+/** To the Worker for one program. */
+export interface RunnerSetup extends RunnerInit {
+  /** Its Web Lock, by which the page sees that it lives. */
+  readonly lockName: string
+  /** One that the page has. */
+  readonly pageLock: string
+}
+/** What a program with a `connect` waits for, or why there is none. */
+export type Connection = { readonly port: MessagePort } | { readonly failed: string }
 /** The page had lost its lock for a moment, and has it again. */
 export interface LookAgain {
   readonly again: true
 }
-export type ToRunner = RunnerInit | Connection | LookAgain
+export type ToRunner = RunnerSetup | Connection | LookAgain
 /**
- * What a Worker that gets a port says before its program begins, apart from its questions about the clock. It has its lock and sees the
- * page's, or it doesn't see that one, and waits for the page's word.
+ * What that Worker says before its program begins, apart from its questions about the clock: it has its lock and sees the page's, or it
+ * doesn't see that one, and waits for `LookAgain`.
  */
-export type RunnerLives =
-  | { readonly lives: true; readonly otherLocks?: never }
-  | { readonly otherLocks: true; readonly lives?: never }
+export type RunnerLives = { readonly lives: true } | { readonly otherLocks: true }
+/** About the Workers for one program: the page is to make or to end one, to give its program a port, or to tell why it can't run that. */
+export type RunnerNews =
+  | { readonly wanted: number; readonly init: RunnerInit }
+  | { readonly starting: Starting }
+  | { readonly spent: number }
+  | { readonly refused: RefusedStart }
+/** The page has no Worker for the runner `lost`, or has none any more. */
+export interface RunnerLost {
+  readonly lost: number
+  /** It could take a program, and perhaps has. */
+  readonly hasLived: boolean
+}
 export interface LaneSetup {
   /** How many Workers wait for a program. */
   readonly spare: number
@@ -58,16 +66,11 @@ export interface RefusedStart {
 export type ToLaneWorker =
   | { readonly setup: WorkerSetup; readonly lanes: LaneSetup }
   | { readonly compiled: Compiled }
+  | { readonly compiledFile: CompiledFile }
   | { readonly shared: unknown }
-  | { readonly lost: number }
   | { readonly adapter: NumberedAdapter }
-  | ToolReply
-/** About the Workers for one program. */
-export type RunnerNews =
-  | { readonly wanted: number; readonly init: RunnerInit }
-  | { readonly starting: Starting }
-  | { readonly spent: number }
-  | { readonly refused: RefusedStart }
+  | RunnerLost
+  | ForkFileReply
 export type FromLaneWorker = FromWorker | RunnerNews
 export const isRunnerNews = (message: FromLaneWorker): message is RunnerNews =>
   "wanted" in message || "starting" in message || "spent" in message || "refused" in message

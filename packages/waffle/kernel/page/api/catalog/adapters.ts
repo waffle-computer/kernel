@@ -8,7 +8,10 @@ type Connect = NonNullable<AdapterOptions["connect"]>
 
 export class Adapters {
   private readonly named = new Map<string, PageAdapter>()
-  constructor(private readonly ending: Page["ending"]) {}
+  constructor(
+    private readonly ending: Page["ending"],
+    private readonly isInPage: boolean,
+  ) {}
 
   /** Loads nothing. Its release only frees the name: a program that was registered with the adapter keeps it. */
   readonly register = (
@@ -16,6 +19,10 @@ export class Adapters {
     module: string | URL,
     { connect }: AdapterOptions = {},
   ): (() => void) => {
+    if (!this.isInPage)
+      throw new Error(
+        "Programs with JavaScript of their own need a page. Node and Bun can't run them",
+      )
     this.ending.mustGoOn()
     if (typeof name !== "string" || name === "") throw new TypeError("An adapter needs a name")
     if (this.named.has(name)) throw new Error(`Adapter already registered: ${name}`)
