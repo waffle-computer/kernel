@@ -23,6 +23,7 @@ const GUESTS = BROUGHT.concat(
     "boot/first.c",
     "commands/tree.c",
     "life/names.c",
+    "life/ticking-threads.c",
     "network/dials.c",
     "rooted/rival.c",
     "streams/yes.c",

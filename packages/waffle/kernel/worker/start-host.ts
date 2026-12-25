@@ -1,5 +1,12 @@
 /** Programs that were prepared ahead of time: fetched and compiled when somebody wants them, and never read by our code. */
-import { type Admission, compile, fetchCopies, forkFile, forkInside, packedOf } from "./compile.ts"
+import {
+  type Admission,
+  compile,
+  fetchCopies,
+  forkInside,
+  packedOf,
+  type UrlOf,
+} from "./compile.ts"
 import { type Files, type Kernel, NONE, type Task } from "../core.ts"
 import type { HostOptions } from "./options.ts"
 import type { Compiled, Program } from "./program.ts"
@@ -10,8 +17,6 @@ import { imageOf, type PackedProgram } from "./programs.ts"
 /** What `exec` looks at to see that a file is a program. */
 const HEADER = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])
 const HTTP_OK = 200
-/** Where a file of a program is served. */
-export type UrlOf = (file: string) => string
 
 /** One that this Worker waits for. */
 export type WaitingRequest = Pick<
@@ -87,8 +92,7 @@ export class StartHost extends SuspendHost {
   }
 
   /** They come over the network, so never while this Worker waits, however few bytes stand for them here. */
-  protected override await(p: Task, program: Program, bytes: () => Uint8Array): number {
-    if (program.id === NONE) return super.await(p, program, bytes)
+  protected override await(p: Task, program: Program): number {
     this.load(program, HEADER)
     return this.waitFor(p, program)
   }
@@ -98,16 +102,14 @@ export class StartHost extends SuspendHost {
   }
 }
 /** What a forked process of a program goes on in: a part of its file, or a file of its own. */
-async function copiesFor(
+function copiesFor(
   module: WebAssembly.Module,
   file: number,
   urlOf: UrlOf,
   signal: AbortSignal,
 ): Promise<WebAssembly.Module> {
   const inside = forkInside(module)
-  return inside
-    ? WebAssembly.compile(inside)
-    : fetchCopies(urlOf(forkFile(packedOf(module).id, file)), signal)
+  return inside ? WebAssembly.compile(inside) : fetchCopies(module, file, urlOf, signal)
 }
 /** A program that a user made or brought along. What it needs comes with the first of them. */
 async function compileOther(
