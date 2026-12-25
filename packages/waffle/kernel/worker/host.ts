@@ -71,7 +71,7 @@ import {
   makePlace,
   PAGE,
   pagesOf,
-  type Program,
+  Program,
   restore,
   rewind,
   rootsOf,

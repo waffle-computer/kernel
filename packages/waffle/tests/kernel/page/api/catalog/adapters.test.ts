@@ -16,7 +16,7 @@ type WithBytes = Exclude<ProgramDefinition, { script: object }>
 const [URL_OF_BUN, URL_OF_BASH] = ["https://site.example/bun.js", "https://site.example/bash.js"]
 const TOOL = "/bin/tool"
 const [FIRST, SECOND] = [1, 2]
-const REFUSED = { kind: "start-failed", error: "ENOEXEC" }
+const REFUSED = { kind: "start-failed", error: "EIO" }
 
 /** A page with two adapters. */
 function open(...paths: string[]): World {
