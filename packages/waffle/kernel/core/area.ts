@@ -33,6 +33,7 @@ export const KEPT = {
   SEQ: 7,
   PATH: 8,
   FOUND: 24,
+  NAME: 38,
   WORDS: 40,
 } as const
 const KEPT_BYTES = KEPT.WORDS * 4

@@ -5,7 +5,7 @@
 //! thread gets it with [`keep_program`] only when another Worker shall read it.
 use crate::calls::{AT_CWD, Caller, Given, begin, staged_path};
 use crate::ends::release_handle;
-use crate::files::{fill_handle, find_node, is_leaving};
+use crate::files::{fill_handle, find_goal, is_leaving};
 use crate::folder::open_again;
 use crate::path::{Who, charge_links};
 use crate::reads::read_behind;
@@ -17,7 +17,7 @@ use ground::ids::{EntryId, HandleId, InodeId, Node};
 use ground::lock::{self, Quiet};
 use ground::tables::area::{Area, Loaded, Program};
 use ground::tables::files::FileFlags;
-use ground::tables::store::HandleOwner;
+use ground::tables::store::{HandleOwner, OpenedBy};
 use ground::word::Named;
 
 /// What is at the path on the stage. Nothing is opened, because most programs are known by what this tells.
@@ -26,7 +26,7 @@ pub extern "C" fn find_program(caller: u32, bytes: u32) -> Loaded {
     let (me, mut outside) = begin(caller);
     let given = Given::new(AT_CWD, true, bytes, staged_path(caller));
     let found = lock::with(&mut outside, me.worker, |locked| {
-        let inode = runnable(locked.quiet(), me, given)?;
+        let (inode, _) = runnable(locked.quiet(), me, given)?;
         Ok(tell(me.area(), inode, None))
     });
     charge_links(&outside, me.area());
@@ -38,31 +38,37 @@ pub extern "C" fn open_program(caller: u32, bytes: u32) -> Loaded {
     let (me, mut outside) = begin(caller);
     let given = Given::new(AT_CWD, true, bytes, staged_path(caller));
     let opened = edit(&mut outside, me.worker, |edit| {
-        let inode = runnable(edit.quiet(), me, given)?;
-        let handle = open_for(edit, inode, HandleOwner::Worker(me.worker))?;
+        let (inode, name) = runnable(edit.quiet(), me, given)?;
+        let handle = open_for(edit, inode, name, HandleOwner::Worker(me.worker))?;
         Ok(tell(me.area(), inode, Some(handle)))
     });
     charge_links(&outside, me.area());
     opened.into()
 }
-/// Whoever may execute a file needs no right to read it.
+/// The program at a path, and by which name it is found. Whoever may execute a file needs no right to read it.
 #[inline(always)]
-fn runnable(quiet: Quiet, me: Caller, given: Given) -> Result<InodeId, Refusal> {
+fn runnable(quiet: Quiet, me: Caller, given: Given) -> Result<(InodeId, OpenedBy), Refusal> {
     const ANYBODY: u32 = 0o111;
-    let Node::Stored(inode) = find_node(quiet, given.by(quiet, me)?)? else {
+    let goal = find_goal(quiet, given.by(quiet, me)?)?;
+    let Node::Stored(inode) = goal.node() else {
         // Nothing in `/proc` is a program, and neither is what has no name.
         return Err(Errno::EACCES.into());
     };
     let (row, mode) = (inode.row(), inode.row().mode().get());
     let is_program = mode.is(FileType::File) && mode.bits() & ANYBODY != 0;
     if is_program && Who::of(me.process).may(row, mode, may::SEARCH) {
-        Ok(inode)
+        Ok((inode, goal.name))
     } else {
         Err(Errno::EACCES.into())
     }
 }
 #[inline(always)]
-fn open_for(edit: Edit, inode: InodeId, owner: HandleOwner) -> Result<HandleId, Errno> {
+fn open_for(
+    edit: Edit,
+    inode: InodeId,
+    name: OpenedBy,
+    owner: HandleOwner,
+) -> Result<HandleId, Errno> {
     let handle: Free<HandleId> = Free::find(edit.quiet()).ok_or(Errno::ENFILE)?;
     let (row, behind) = (inode.row(), handle.id.row());
     let mut notes = edit.notes();
@@ -71,7 +77,7 @@ fn open_for(edit: Edit, inode: InodeId, owner: HandleOwner) -> Result<HandleId, 
     let opens = notes.note(row.opens());
     let marked = notes.mark();
     taking.take(marked);
-    fill_handle(marked, handle.fresh(), open_flag::PATH, owner);
+    fill_handle(marked, handle.fresh(), name, open_flag::PATH, owner);
     marked.put(opened, Some(Node::Stored(inode)));
     marked.put(opens, opens.get() + 1);
     Ok(handle.id)
@@ -140,11 +146,12 @@ fn read(me: Caller, handle: i32, position: f64, bytes: u32) -> Result<Brought, R
 pub extern "C" fn keep_program(caller: u32, handle: i32) -> Answer {
     let (me, mut outside) = begin(caller);
     edit(&mut outside, me.worker, |edit| {
-        let (_, inode) = opened(handle)?;
+        let (opened, inode) = opened(handle)?;
         let file = open_again(
             edit,
             me,
             Node::Stored(inode),
+            opened.row().opened_by().get(),
             open_flag::PATH,
             FileKind::Regular,
             FileFlags::TO_RUN,

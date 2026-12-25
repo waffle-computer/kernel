@@ -32,6 +32,8 @@ const GO = "/tmp/go"
 /** Longer than any disk needs for a few pages. A page that waits so long was never told that they are saved. */
 const SAVED_MS = 20_000
 const WAITS = { workspaceOwnership: { onBusy: "wait" } } as const
+/** A disk Worker that nobody asks for anything has long begun with what it does between commits. */
+const IDLE_MS = 1000
 /** Shorter than a program waits for a Worker of its own. */
 const MORE_MS = 50
 
@@ -467,4 +469,36 @@ export const lifeCases: readonly PageCase[] = [
       return [losses.join(" "), ...said, left]
     },
   },
+  ...[true, false].map((hasFile): PageCase => ({
+    name: `a parked page goes on after another tab only opened its volume, with a file in /tmp: ${hasFile}`,
+    right: [true, [], false, hasFile ? "mine\nfile\n" : "mine\n"],
+    async got(place) {
+      await place.runtime.dispose()
+      const eyes = new Eyes()
+      const volume = `life-looked-${hasFile}`
+      const work = async (runtime: Runtime): Promise<unknown> => {
+        const { filesystem } = runtime
+        const losses: string[] = []
+        filesystem.onOwnershipLost = ({ reason }) => void losses.push(reason)
+        const make = hasFile ? "echo mine >/tmp/file" : ":"
+        await sh(runtime, `echo mine >/work/file; ${make}; sync`)
+        eyes.see(Sight.Hidden)
+        const wasFree = await until(() => isVolumeFree(volume))
+        const other = await openBeside()
+        const theirs = other.life.createRuntime(inVolume(volume))
+        await theirs.filesystem.ready()
+        await sleep(IDLE_MS)
+        await theirs.dispose()
+        other.close()
+        eyes.see(Sight.Visible)
+        // A page that has lost its volume answers nothing.
+        const said = await Promise.race([
+          sh(runtime, "cat /work/file; ls /tmp").catch(String),
+          sleep(SETTLE_MS).then(() => "nothing"),
+        ])
+        return [wasFree, losses, filesystem.ownershipLost, said]
+      }
+      return withRuntime(inVolume(volume), work, undefined, eyes)
+    },
+  })),
 ]

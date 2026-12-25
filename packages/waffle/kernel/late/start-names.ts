@@ -9,6 +9,8 @@ export interface ProgramRow {
 }
 /** Every program may write there. */
 export const OPEN_DIRS = ["/tmp", "/home/user", "/work"] as const
+/** Begins empty with every start, also in a saved volume. Only the owner of a file there can take its name away, as on Linux. */
+export const TEMPORARY = { path: "/tmp", mode: 0o1777 } as const
 
 /** All names of a program. The shell also has the one that others ask for. */
 export const pathsOf = ({ id, path, aliases }: ProgramRow): string[] =>

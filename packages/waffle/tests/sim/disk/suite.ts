@@ -20,7 +20,7 @@ const FIRST_FIT: Mutant = {
   replace: "    this.hand = ROOT_BLOCKS\n",
 }
 
-/** Let every directory and every node of the tree leave memory after a commit if it can. Only time may depend on what is there. */
+/** Let every directory and every node of the tree leave memory after a commit if it can, and commit often. Only time may depend on what is there. */
 const FORGETFUL: readonly Mutant[] = [
   {
     name: "forgets-names",
@@ -33,6 +33,13 @@ const FORGETFUL: readonly Mutant[] = [
     file: diskFile("disk.ts"),
     find: "const NODES_KEPT = 1024\n",
     replace: "const NODES_KEPT = 0\n",
+  },
+  {
+    // An old folder then goes in several commits.
+    name: "commits-few-records",
+    file: diskFile("disk.ts"),
+    find: "const GATHERED_WORDS = SEGMENT / 8\n",
+    replace: "const GATHERED_WORDS = 1024\n",
   },
 ]
 

@@ -1,37 +1,62 @@
 /** An application's page that starts runtimes on a disk where something may be wrong. A case calls it through `storePage`. */
 import { images } from "../../../kernel/page/api/images.ts"
+import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import type { StartMachine } from "../../../kernel/page/api/page.ts"
 import { createRuntime } from "../../../kernel/page/api/start.ts"
 import { startMachine } from "../../../kernel/page/own/machine.ts"
 import type { Runtime } from "../../../runtime.ts"
 import { Errno } from "../../../vfs/errno.ts"
-import { type Files, ROOT_INO } from "../../kernel/core.ts"
+import { type Files, FIRST_VOLUME, ROOT_INO, type Room, RoomKind } from "../../kernel/core.ts"
 import { type Deed, type Gate, type Order, PLACES, type Told, type Trouble } from "./trouble.ts"
 
 const DISK_WORKER = "/disk-worker.js"
 const PAUSES = new Set<Trouble>(PLACES)
 let trouble: Trouble | undefined
+/** The names go into the tree on the disk soon after every commit, so that the next start has to read them there. */
+let areTreesWritten = false
 /** To the disk Worker that was started last, see `Gate`. */
 let gate: Gate | undefined
 let atGate = Promise.withResolvers<void>()
+const newCounter = (): Int32Array =>
+  new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
 /** The runtime names its disk Worker by its address. Here it gets one of this test, because the page has another beside it. */
 class TestWorker extends Worker {
+  /** Goes with what the runtime tells the disk Worker first. */
+  private setup: Partial<DiskSetup> = {}
   constructor(address: string | URL, options?: WorkerOptions) {
     const isDisk = String(address) === DISK_WORKER
     const own = trouble ? "/store-denied-worker.js" : "/store-disk-worker.js"
     super(isDisk ? own : address, { ...options, name: isDisk ? trouble : undefined })
+    if (isDisk && areTreesWritten) this.setup = { checkpointAt: 1 }
     if (!isDisk || !trouble) return
     const { port1, port2 } = new MessageChannel()
-    const room = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
-    this.postMessage({ gate: port2, room } satisfies Gate, [port2])
-    gate = { gate: port1, room }
+    const [room, reads] = [newCounter(), newCounter()]
+    this.postMessage({ gate: port2, room, reads } satisfies Gate, [port2])
+    gate = { gate: port1, room, reads }
     port1.onmessage = () => atGate.resolve()
     // A start that hears of the clear tries again with another Worker, which stops nowhere.
     if (PAUSES.has(trouble)) trouble = undefined
   }
+  override postMessage(message: unknown, options?: Transferable[] | StructuredSerializeOptions) {
+    const { setup } = this
+    const isPlain = setup.checkpointAt === undefined
+    super.postMessage(
+      isPlain ? message : Object.assign({}, message, setup),
+      options as Transferable[],
+    )
+  }
 }
 globalThis.Worker = TestWorker
 
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+/** Far longer than a read, or a flush before it, takes on a slow disk of a busy machine. */
+const READS_MOST_MS = 20_000
+const LOOK_EVERY_MS = 50
+/** Together they take less than a case may. */
+const COMMITS_MOST = 300
+const COMMIT_EVERY_MS = 100
+/** After so many, the tree on the disk has everything from before them. */
+const COMMITS_FOR_TREE = 12
 const files = new Worker("/store-file-worker.js", { type: "module" })
 interface Answer {
   readonly value?: unknown
@@ -61,6 +86,23 @@ async function told(work: () => Promise<unknown>): Promise<Told | null> {
 let runtime: Runtime | undefined
 /** The runtime's own store. The page's calls cannot set the mode of a file yet. */
 let store: Files | undefined
+function usedBlocks(): number {
+  const room: Room = {
+    kind: RoomKind.DISK,
+    blocks: 0,
+    free: 0,
+    available: 0,
+    files: 0,
+    freeFiles: 0,
+  }
+  store!.room(FIRST_VOLUME, room)
+  return room.blocks - room.free
+}
+/** Some change, and time for what the disk Worker does when nobody waits. */
+async function commit(i: number): Promise<void> {
+  await runtime!.filesystem.writeFileDurable("/work/commit", String(i))
+  await sleep(COMMIT_EVERY_MS)
+}
 const start: StartMachine = async (...given) => {
   const machine = await startMachine(...given)
   store = machine.files
@@ -68,8 +110,9 @@ const start: StartMachine = async (...given) => {
 }
 const ops = {
   /** Without a volume, its files are in memory. */
-  start(volume?: string, wrong?: Trouble): Promise<Told | null> {
+  start(volume?: string, wrong?: Trouble, hasTrees = false): Promise<Told | null> {
     trouble = wrong
+    areTreesWritten = hasTrees
     atGate = Promise.withResolvers()
     // Tabs share these volumes, and each waits until the one before it has ended.
     const saved = { storage: "opfs", onBusy: "wait" } as const
@@ -102,6 +145,32 @@ const ops = {
   async run(path: string, ...args: string[]): Promise<string> {
     const { exit, stdout } = await runtime!.run(path, args)
     return `${new TextDecoder().decode(stdout.bytes)}${exit?.code === 0 ? "" : JSON.stringify(exit)}`
+  },
+  async names(path: string): Promise<string[]> {
+    const found = await runtime!.filesystem.lookup(path)
+    return found?.kind === "dir" ? Array.from(found.children.keys()) : []
+  },
+  /** Old files: `count` in each of so many folders of `path`, all of them saved. */
+  async fill(path: string, folders: number, count: number): Promise<void> {
+    const { filesystem } = runtime!
+    for (let i = 0; i < folders; i++) {
+      await filesystem.mkdirp(`${path}/d${i}`)
+      for (let j = 0; j < count; j++) await filesystem.writeFile(`${path}/d${i}/f${j}`, "old")
+    }
+    for (let i = 0; i < COMMITS_FOR_TREE; i++) await commit(i)
+  },
+  /** How often a slow disk was read until now, and after the next read. The same number twice when no other one comes. */
+  async readsLater(): Promise<number[]> {
+    const { reads } = gate!
+    const before = Atomics.load(reads, 0)
+    const end = performance.now() + READS_MOST_MS
+    while (Atomics.load(reads, 0) === before && performance.now() < end) await sleep(LOOK_EVERY_MS)
+    return [before, Atomics.load(reads, 0)]
+  },
+  /** Blocks of the disk that are in use once there are fewer than `most`. What was deleted is free after some more commits. */
+  async usedBelow(most: number): Promise<number> {
+    for (let i = 0; i < COMMITS_MOST && usedBlocks() >= most; i++) await commit(i)
+    return usedBlocks()
   },
   async remove(path: string): Promise<void> {
     await runtime!.filesystem.remove(path)

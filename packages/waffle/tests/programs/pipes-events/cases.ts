@@ -1072,6 +1072,17 @@ const cases: readonly Case[] = sent.concat([
     ),
   },
   {
+    name: "a file with two names that was open before the watch began",
+    script: "watches opened-before",
+    out: lines(
+      "by the first name, its directory: 1 modify a;",
+      "  the other one: nothing",
+      "by the second name, the first directory: nothing",
+      "  the other one: 1 modify b;",
+    ),
+    fails: { typescript: "only the core in Rust notes by which name it opens a file" },
+  },
+  {
     name: "a change has the name that the file had then",
     script: "watches name-at-the-time",
     out: lines(

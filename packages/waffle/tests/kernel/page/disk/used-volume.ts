@@ -3,7 +3,7 @@ import { expect } from "bun:test"
 import { installNow, SystemImage } from "../../../../kernel/late/system-image.ts"
 import { oneInEach } from "../../../../kernel/late/start-names.ts"
 import { eraseVolume } from "../../../../kernel/page/disk-erase.ts"
-import { mountVolume } from "../../../../kernel/page/disk-mount.ts"
+import { EMPTIED, mountVolume } from "../../../../kernel/page/disk-mount.ts"
 import { openThere } from "../../../../kernel/page/disk-open.ts"
 import { ToldFile } from "../../../../kernel/page/disk-progress.ts"
 import { STORE_OWNER } from "../../../../kernel/page/disk-sleep.ts"
@@ -116,7 +116,15 @@ export async function start(file: MemoryFile, image: SystemImage): Promise<Files
 /** The same without a look at the names before. */
 export async function startUnchecked(file: MemoryFile, image: SystemImage): Promise<Files> {
   const memory = newMemory(AT)
-  return installed(memory, openVolume(memory, AT, STORE_OWNER, file), image)
+  return installed(memory, openVolume(memory, AT, STORE_OWNER, file, 0, EMPTIED), image)
+}
+/** The volume as it is, with what a start gives away. */
+export function filesIn(file: MemoryFile): Files {
+  const memory = newMemory(AT)
+  const disk = openVolume(memory, AT, STORE_OWNER, file)
+  const files = new Files(memory, AT, PAGE_CALLS)
+  files.loader = disk.loader
+  return files
 }
 function installed(memory: SharedArrayBuffer, disk: SharedDisk, image: SystemImage): Files {
   const files = new Files(memory, AT, PAGE_CALLS)
