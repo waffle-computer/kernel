@@ -506,14 +506,16 @@ jobs:
               - "packages/waffle/package.json"
               # What the tests' runner and the tools for its programs are made of.
               - "packages/waffle/browser/net/**"
-              - "packages/waffle/preview/preview-protocol.ts"
+              - "packages/waffle/preview/**"
               - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command}.ts"
               - "packages/waffle/testing/**"
               - "packages/waffle/tests/{helpers,page,programs,store}/**/*.ts"
-              - "packages/waffle/tests/{collect-garbage,precise-retainers}.ts"
+              - "packages/waffle/tests/{collect-garbage,precise-retainers,preview-host-reference}.ts"
               # And what those of the page's API import besides.
               - "packages/waffle/support.ts"
               - "packages/waffle/browser/worker/source.ts"
+              # The name server that those of the page's sockets ask.
+              - "packages/waffle-relay/conformance/lab/dns.ts"
               - "tools/waffle-sim/**"
               - "tools/{program-*,tar-gz,wasi-libc-install,wasm-function-imports}.ts"
       - name: Select CI checks and shared artifacts
