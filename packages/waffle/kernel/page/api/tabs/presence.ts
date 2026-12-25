@@ -60,6 +60,10 @@ export class Presence implements WorkspacePresence {
   private starts: Promise<void> = Promise.resolve()
   private readonly ends = new Set<Promise<void>>()
   private ending: Promise<void> | undefined
+  /** The app waits for the end, and hears from it what went wrong. */
+  private isAwaited = false
+  /** What the end of a runtime has said since this tab began to leave: not all files are saved. */
+  private failure: { readonly error: unknown } | undefined
 
   constructor(
     private readonly options: JoinWorkspaceOptions,
@@ -84,8 +88,10 @@ export class Presence implements WorkspacePresence {
   get view(): RuntimeView | undefined {
     return this.leader
   }
-  leave(): Promise<void> {
-    return this.end()
+  async leave(): Promise<void> {
+    this.isAwaited = true
+    await this.end()
+    if (this.failure) throw this.failure.error
   }
 
   // Who leads
@@ -294,7 +300,7 @@ export class Presence implements WorkspacePresence {
     this.update({ role: Role.Leader, leaderId: this.around.id })
   }
   private async started(turn: Turn, runtime: LeaderRuntime): Promise<void> {
-    if (this.turn !== turn) return dispose(runtime)
+    if (this.turn !== turn) return this.dispose(runtime)
     turn.answered(runtime)
     if (turn.hasEnded) return void this.end()
     if (this.current.role !== Role.Starting) return this.sayHere()
@@ -348,8 +354,17 @@ export class Presence implements WorkspacePresence {
     const { turn } = this
     if (!turn) return
     this.turn = undefined
-    if (turn.runtime) this.keepUntil(dispose(turn.runtime))
+    if (turn.runtime) this.keepUntil(this.dispose(turn.runtime))
     turn.end(reason)
+  }
+  /** Somebody always hears that something was not saved: whoever calls `leave()`, or else the page's error handler. */
+  private async dispose(runtime: LeaderRuntime): Promise<void> {
+    try {
+      await runtime.dispose()
+    } catch (error) {
+      if (this.ending) this.failure ??= { error }
+      if (!this.isAwaited || this.failure?.error !== error) reportLater(error)
+    }
   }
   private keepUntil(end: Promise<void>): void {
     this.ends.add(end)
@@ -400,12 +415,3 @@ const errorOf = ({ reason, message }: OwnerLoss): Error =>
     : new Error(message)
 const asError = (error: unknown): Error =>
   error instanceof Error ? error : new Error(String(error))
-
-/** Nobody else may hear that something was not saved. */
-async function dispose(runtime: LeaderRuntime): Promise<void> {
-  try {
-    await runtime.dispose()
-  } catch (error) {
-    reportLater(error)
-  }
-}

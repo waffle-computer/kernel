@@ -489,7 +489,8 @@ Only a start that the page gives up because it hid or was left joins again, and 
 Calling `joinWorkspace` in a browser without Web Locks throws a `StorageUnavailableError`.
 
 `await presence.leave()` disposes this page's runtime, if it started one, waits for any start still
-under way, and then lets a follower take over.
+under way, and then lets a follower take over. If that runtime could not save every file, `leave()` rejects
+with `OWNER_LOST`, as `runtime.dispose()` does. The page has left the workspace even then.
 
 ### Mirror the leader's terminals
 
