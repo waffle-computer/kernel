@@ -1,5 +1,5 @@
 /** The kernel's tables in a Wasm memory, for a core that is a Wasm module. The page and the disk Worker see the same bytes. */
-import { MOST_PROCS, P, PROC_BASE } from "../core-ts/combined/kernel/layout.ts"
+import { G, MOST_PROCS, P, PROC_BASE } from "../core-ts/combined/kernel/layout.ts"
 import { begin, type KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import {
   DentryField,
@@ -10,6 +10,7 @@ import {
 } from "../core-ts/files/src/shared/layout.ts"
 import { WINDOW_BYTES } from "../lane/layout.ts"
 import { AREA, ROOM } from "./area.ts"
+import { formatGroups, GroupsHead, type GroupTable, groupTableBytes } from "./memory-groups.ts"
 
 const WORD_BYTES = 4
 const PAGE = 65536
@@ -17,12 +18,18 @@ const ALIGNED = 64
 const upTo = (value: number, unit: number): number => Math.ceil(value / unit) * unit
 /** Behind the tables, the areas of the modules and the page's room. */
 const areasOf = (at: KernelLayout): number => upTo(at.base * WORD_BYTES + at.bytes, ALIGNED)
-/** With lanes, their room comes last. */
-export const newTables = (at: KernelLayout, hasLanes = false): WebAssembly.Memory => {
-  const end = hasLanes ? laneRoomOf(at) + WINDOW_BYTES : roomOf(at) + ROOM.BYTES
-  const pages = Math.ceil(end / PAGE)
+/** With lanes, their room is behind the page's. With `groups`, programs can share a memory, and their table is last. */
+export const newTables = (
+  at: KernelLayout,
+  hasLanes = false,
+  groups?: GroupTable,
+): WebAssembly.Memory => {
+  const rooms = hasLanes ? laneRoomOf(at) + WINDOW_BYTES : roomOf(at) + ROOM.BYTES
+  const end = upTo(rooms, ALIGNED)
+  const pages = Math.ceil((end + (groups ? groupTableBytes(groups) : 0)) / PAGE)
   const tables = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
   begin(tables.buffer as unknown as SharedArrayBuffer)
+  if (groups) formatGroups(new Int32Array(tables.buffer), end, groups)
   return tables
 }
 /** The bytes that belong to the module of one Worker or of the page. */
@@ -96,6 +103,7 @@ export function addressesOf(tables: WebAssembly.Memory, at: KernelLayout): Recor
   const processes = (PROC_BASE + MOST_PROCS * P.WORDS) * WORD_BYTES
   if (Math.max(processes, ...ends) > tables.buffer.byteLength)
     throw new RangeError("a torn number of a row could lead out of the tables")
+  const head = new Int32Array(tables.buffer, 0, G.WORDS)
   return {
     head: bytes(0),
     undo: bytes(at.undo),
@@ -120,5 +128,8 @@ export function addressesOf(tables: WebAssembly.Memory, at: KernelLayout): Recor
     block_bytes: at.blockBytes,
     page_table: bytes(at.pageTable),
     page_area: bytes(at.page),
+    // Without that table it is somewhere in the memory, for a number that nobody should have asked for.
+    group_rows: head[GroupsHead.GroupRows]! || areasOf(at),
+    group_row_count: head[GroupsHead.GroupRowCount]!,
   }
 }

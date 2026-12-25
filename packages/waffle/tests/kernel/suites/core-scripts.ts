@@ -19,6 +19,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["waiting", Core.CHECKED],
   ["waiting", Core.RUST],
   ["waiting", Core.TYPESCRIPT],
+  ["memory-groups", Core.CHECKED],
+  ["memory-groups", Core.RUST],
   ["page", Core.CHECKED],
   ["page", Core.RUST],
   // Random programs beside a Worker that saves what they change.
