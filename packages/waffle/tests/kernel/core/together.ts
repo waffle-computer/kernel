@@ -653,6 +653,11 @@ export type Choose = (dice: Dice, side: Side, slot: number, index: number) => St
 export interface Subject {
   readonly habitsOf: (seed: number) => Habits
   readonly choose: Choose
+  /**
+   * Asked before each step, of the side in TypeScript. The answer says after the step whether it has come to a place where the two
+   * differ on purpose. They have nothing in common then, and the seed is over.
+   */
+  readonly watch?: (side: Side) => () => boolean
 }
 const habitsOf = (seed: number): Habits => ({
   hasThreads: seed % 2 === 1,
@@ -1092,7 +1097,7 @@ interface Result {
   readonly inRust: string
 }
 async function run(
-  { habitsOf, choose: stepOf }: Subject,
+  { habitsOf, choose: stepOf, watch }: Subject,
   seed: number,
   steps: number,
   every: number,
@@ -1140,6 +1145,7 @@ async function run(
       return result(i, [`free are ${free.join()} and ${freeToo.join()}`])
     const before = sides.map((side) => side.wakeWords())
     const stopping = typescript.stopping()
+    const isApart = watch?.(typescript)
     if (free.length === 0 && stopping.length === 0) {
       // Everybody waits or is stopped. Something from outside happens.
       for (const side of sides) side.killSome(i % 2)
@@ -1159,6 +1165,10 @@ async function run(
       if (answers[0] !== answers[1]) return result(i, ["the results differ"])
     }
     for (const side of sides) await side.goOn()
+    if (isApart?.()) {
+      kinds["seeds that ended early"] = 1
+      break
+    }
     const wrong = compareSteps(sides, before, i >= from && (i % every === 0 || i === steps - 1))
     if (wrong.length > 0)
       return result(

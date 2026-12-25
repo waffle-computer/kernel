@@ -635,6 +635,29 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the terminals that are left at last", terminalsOf(kernel).isOpen(FIRST), false)
     f.isWhole(h)
   },
+  "the leader of a session ends, and the job that is stopped in the foreground hears of it once it goes on"(
+    f,
+  ) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const leader = childOf(h, h.task, WORKER)
+    const shell = new Program(h)
+    shell.by = leader
+    kernel.setsid(leader.slot)
+    const [, slave] = shell.terminal()
+    // The parent of the job stays in the session, so nothing else lets the job go on.
+    const parent = childOf(h, leader, WORKER)
+    const job = childOf(h, parent, WORKER)
+    for (const { slot, pid } of [parent, job]) kernel.setpgid(slot, slot, pid)
+    f.equal("tcsetpgrp", shell.ioctl(slave, Ioctl.TIOCSPGRP, word(job.pid)), 0)
+    kernel.kill(job.pid, Signal.STOP)
+    kernel.end(leader.slot, 0)
+    f.isTrue("the job goes on", kernel.isStopped(job.slot))
+    f.equal("what ends it while it is stopped", kernel.proc(job.slot, P.Kill), 0)
+    kernel.kill(job.pid, Signal.CONT)
+    f.equal("what ends it then", kernel.proc(job.slot, P.Kill), Signal.HUP)
+    f.isWhole(h)
+  },
   "a hang-up ends a leader whose file is for TypeScript"(f) {
     const h = new Hand(false)
     const { kernel, seat } = h.world
