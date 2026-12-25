@@ -18,12 +18,6 @@ import {
 import { FileType, ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import {
-  LockKind,
-  LockMode,
-  Locks,
-  NO_END,
-} from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { Network, NETWORK_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
@@ -73,6 +67,7 @@ import {
   killGroup,
   leaves,
   link,
+  locksAll,
   mkdir,
   pipe,
   poll,
@@ -144,17 +139,6 @@ function thread(h: Hand, runs: boolean): number {
   if (at === NONE) throw new Error("nobody took the thread")
   kernel.finishJob(at)
   return at
-}
-/** With a lock of the process, and with one of the file. */
-function locksAll(h: Hand, fd: number): void {
-  const { files, kernel, seat } = h.world
-  const { slot } = seat.proc
-  const file = kernel.file(slot, fd)
-  const inode = files.inoOf(kernel.handleOf(file))
-  for (const kind of [LockKind.FLOCK, LockKind.PROCESS]) {
-    const all = { kind, inode, mode: LockMode.WRITE, start: 0, end: NO_END }
-    if (new Locks(kernel).change(slot, file, all, false) !== 0) throw new Error("no lock")
-  }
 }
 function as(h: Hand, task: Task): Hand {
   h.world.seat.proc = task

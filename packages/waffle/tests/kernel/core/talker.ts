@@ -124,7 +124,10 @@ export function secondThread(h: Hand): Task {
   return new Task(slot, h.task.pid, h.task.slot, kernel.proc(slot, P.Thread))
 }
 /** The waits run `acts` one after the other, and the program is not there to wait for more. */
-export function onWaits({ program }: Talker, ...acts: readonly (() => void)[]): () => number {
+export function onWaits(
+  { program }: Pick<Talker, "program">,
+  ...acts: readonly (() => void)[]
+): () => number {
   let waits = 0
   program.onPark = () => {
     const act = acts[waits++]
@@ -134,7 +137,10 @@ export function onWaits({ program }: Talker, ...acts: readonly (() => void)[]): 
   return () => waits
 }
 /** The same, and each of `acts` has to wake the program. */
-export function onWakes(talker: Talker, ...acts: readonly (() => void)[]): () => number {
+export function onWakes(
+  talker: Pick<Talker, "f" | "h" | "program">,
+  ...acts: readonly (() => void)[]
+): () => number {
   const { f, h, program } = talker
   const { kernel } = h.world
   const waking = acts.map((act, index) => () => {

@@ -39,6 +39,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "close one of two descriptors of a process",
     "close a file that is watched",
     "close a file that is watched, and be lost",
+    "close a socket that is watched, while somebody has a lock on a file",
   ],
   socket: ["make a socket", "make a socket for datagrams"],
   socket_pair: ["make a pair of sockets"],

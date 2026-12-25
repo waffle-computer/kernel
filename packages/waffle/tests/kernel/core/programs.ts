@@ -4,6 +4,12 @@ import { parkPlacement, type Placement } from "../../../kernel/abi/placement.ts"
 import { TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { type SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import {
+  LockKind,
+  LockMode,
+  Locks,
+  NO_END,
+} from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
@@ -193,6 +199,17 @@ export function netWith(
 ): number {
   const there = putAddress(placeOf(h.world).memory!, address)
   return net(h, name, fd, ...before, ...there, ...(before.length > 0 ? [OUT] : []))
+}
+/** The caller locks all of a file, with a lock of its process and with one of the open file. */
+export function locksAll(h: Hand, fd: number): void {
+  const { files, kernel, seat } = h.world
+  const { slot } = seat.proc
+  const file = kernel.file(slot, fd)
+  const inode = files.inoOf(kernel.handleOf(file))
+  for (const kind of [LockKind.FLOCK, LockKind.PROCESS]) {
+    const all = { kind, inode, mode: LockMode.WRITE, start: 0, end: NO_END }
+    if (new Locks(kernel).change(slot, file, all, false) !== 0) throw new Error("no lock")
+  }
 }
 export const kill = (h: Hand, pid: number, signal: number): number =>
   made(h, PROC, "kill", pid, signal)

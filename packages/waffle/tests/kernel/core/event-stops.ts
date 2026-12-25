@@ -13,6 +13,7 @@ import { eventsOf } from "./eventful.ts"
 import { EDGE, EventProgram, inMs, ONCE, setOf } from "./eventful-program.ts"
 import { toRead } from "./polling.ts"
 import { BUFFER } from "./program.ts"
+import { locksAll, socketPair } from "./programs.ts"
 import { childOf, thread } from "./relatives.ts"
 
 /** Long over on the clock of the timers, and so far away that no test gets there. */
@@ -291,6 +292,20 @@ export const eventStops: Readonly<Record<string, Stop>> = {
     },
     call: (h) => works(programOf(h).waitid(WaitId.ALL, 0, WaitOption.EXITED)),
     wakes: true,
+  },
+
+  // The watches of a socket
+
+  "close a socket that is watched, while somebody has a lock on a file": {
+    prepare: (h) => {
+      const program = programOf(h)
+      socketPair(h)
+      works(program.epoll(), program.watch(THIRD, FIRST), program.watch(THIRD, SECOND, Ready.Out))
+      locksAll(h, h.open("/open/a", { write: true }))
+    },
+    call: (h) => works(programOf(h).close(FIRST)),
+    wakes: true,
+    several: true,
   },
 
   // The end of a file

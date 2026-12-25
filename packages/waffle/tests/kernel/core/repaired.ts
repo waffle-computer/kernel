@@ -511,7 +511,11 @@ function turned(all: Cases): Cases {
       name,
       async (f: Findings) => {
         const own = new Findings()
-        await run(own)
+        try {
+          await run(own)
+        } catch (error) {
+          own.isTrue(String(error), false)
+        }
         f.isTrue("it is right in TypeScript too, so it shows no fault", own.wrong.length > 0)
       },
     ]),

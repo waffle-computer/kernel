@@ -109,10 +109,6 @@ pub fn can_drop(_: Quiet, file: Option<FileId>) -> bool {
         return true;
     };
     let row = file.row();
-    // Whoever lets go of a file may give up locks on it, and that is not for here.
-    if global::locks().get() {
-        return false;
-    }
     match Behind::of(row.kind().get()) {
         Behind::Pipe(_)
         | Behind::Terminal
@@ -123,6 +119,8 @@ pub fn can_drop(_: Quiet, file: Option<FileId>) -> bool {
         | Behind::Watching
         | Behind::Process
         | Behind::Epoll => return true,
+        // Whoever lets go of a file of the store may give up locks on it, and that is not for here.
+        Behind::Store if global::locks().get() => return false,
         Behind::Store => {}
         Behind::Elsewhere => return false,
     }

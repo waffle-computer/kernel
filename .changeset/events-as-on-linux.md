@@ -11,3 +11,4 @@ Repairs in how programs wait for events, found while these calls are written onc
 - `epoll_pwait` with a timeout of 0 doesn't deliver a signal that only its mask lets in, as on Linux.
 - `timerfd_gettime` never tells more time than is left, also when other threads keep the kernel busy.
 - When `dup2` replaces a descriptor and its Worker is lost in the middle, no file stays open for ever.
+- An `epoll` that watches a socket for errors hears of a reset by the other side, also when that side is watched too.
