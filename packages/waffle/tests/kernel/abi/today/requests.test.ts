@@ -87,6 +87,13 @@ test("no other types", () => {
     expect(spawn(text.padEnd(40))).toBe(-EINVAL)
 })
 
+test("only a child that gets all descriptors can do without a directory", () => {
+  const withoutPlace = { cwd: undefined }
+  expect(withPart({ ...withoutPlace, exactDescriptors: false })).toBe(-EINVAL)
+  expect(withPart({ ...withoutPlace, exactDescriptors: undefined })).toBe(-EINVAL)
+  expect(withPart(withoutPlace)).toMatchObject({ executable: "/bin/x", fileActions: [] })
+})
+
 test("no request longer than the limit for arguments", () => {
   const guest = new Guest()
   guest.bind(new WebAssembly.Memory({ initial: 1000 }))
