@@ -1,5 +1,5 @@
 import { msAt } from "../time.ts"
-import { DiskHold, FileState, Head, LossState, type SiteState } from "../../kernel/core.ts"
+import { DiskHold, FileState, Head, LossState } from "../../kernel/core.ts"
 
 /**
  * A tab that is hidden has to let go of the volume's file, so that another one can have it. Its programs live on. For
@@ -26,17 +26,11 @@ function tell(w: Int32Array, hold: number): void {
   Atomics.notify(w, Head.DISK_HOLD)
   wake(w)
 }
-/** The file may have been deleted, and nothing says so. The disk Worker finds out at once. */
+/** The file may have been deleted, and nothing says so. The disk Worker finds out at once, and answers no sync before that. */
 export function doubtFile(w: Int32Array): void {
   Atomics.add(w, Head.FILE_DOUBTS, 1)
   wake(w)
 }
-/** What the page knows of the site's data. Whatever it is, the file is worth a look as soon as one is allowed. */
-export function tellSite(w: Int32Array, state: SiteState): void {
-  Atomics.store(w, Head.SITE, state)
-  doubtFile(w)
-}
-export const siteState = (w: Int32Array): SiteState => Atomics.load(w, Head.SITE) as SiteState
 /** Since when changes that were saved are missing, in ms since 1970, or undefined when none are. 0 when nothing is left. See `Loss`. */
 export function lostSince(w: Int32Array): number | undefined {
   if (Atomics.load(w, Head.LOSS) === LossState.NONE) return undefined

@@ -98,8 +98,8 @@ export enum Head {
   TURNS = 335,
   /** In blocks of 4 KiB, as of the last commit: what the volume's file can hold, what of that is free, and what programs can fill. */
   DISK_BLOCKS = 336, DISK_FREE = 337, DISK_AVAILABLE = 338,
-  /** What the page knows of the site's data, a `SiteState`. */
-  SITE = 339,
+  /** So many of `FILE_DOUBTS` the disk Worker has looked into. */
+  DOUBTS_SETTLED = 339,
   /**
    * Inodes, and slots of the names' table, that all volumes in memory have together. Theirs cannot leave the tables, so beside a
    * saved volume there is a limit on both, see `mostInMemory`.
@@ -215,14 +215,6 @@ export enum Durable {
   DISK = 1,
   /** It has them in its own memory, so that they can leave the shared one. Nothing is saved, and no sync waits. */
   WORKER = 2,
-}
-
-/** Whether the site's data was cleared. The browser gives a sign first, and what it meant is known a moment later. */
-export enum SiteState {
-  KEPT = 0,
-  /** There was a sign. Until the page knows more, nobody may ask the browser for the site's files. */
-  UNSURE = 1,
-  CLEARED = 2,
 }
 
 export enum DiskState {
