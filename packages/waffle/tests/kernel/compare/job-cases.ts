@@ -348,6 +348,13 @@ const EXEC: Cases = {
     },
     call: (p) => p.kernel.prepareExec(p.task.slot),
   },
+  // The row counts them, and tells the page which one has made a connection.
+  "begin a third program": {
+    prepare: (p) => {
+      for (let i = 0; i < 2; i++) p.kernel.prepareExec(p.task.slot)
+    },
+    call: (p) => p.kernel.prepareExec(p.task.slot),
+  },
   "begin a program with a signal that waited for a handler": {
     prepare: (p) => {
       isOwn(p, Signal.INT, SignalMode.HANDLE)

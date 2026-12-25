@@ -149,7 +149,7 @@ fn may_move(child: &Process, parent: Slot, session: Pid) -> Result<(), Errno> {
     if !child.session().is(session) {
         return Err(Errno::EPERM);
     }
-    if child.executed().get() {
+    if !child.executed().is(0) {
         return Err(Errno::EACCES);
     }
     Ok(())

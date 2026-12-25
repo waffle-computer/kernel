@@ -17,13 +17,13 @@ afterEach(() => lanes?.close())
 /** The program is there, and is given to Worker 0. Then another spare one is wanted, and 0 turns out to be lost. */
 const LOST_WITH_PROGRAM: Plan = {
   compiled: ({ send }, compiled) => send({ compiled }),
-  wanted: ({ send }, number) => number === 1 && send({ lost: 0 }),
+  wanted: ({ send }, number) => number === 1 && send({ lost: 0, hasLived: false }),
 }
 /** Nobody has compiled the program yet, and each Worker is lost at once. */
-const LOST_BEFORE_PROGRAM: Plan = { wanted: ({ send }, lost) => send({ lost }) }
+const LOST_BEFORE_PROGRAM: Plan = { wanted: ({ send }, lost) => send({ lost, hasLived: false }) }
 
 async function open(plan: Plan, early?: string): Promise<Lanes> {
-  lanes = await openLanes({ lane: NOTHING }, ["lane"], plan, early)
+  lanes = await openLanes({ lane: NOTHING }, ["lane"], plan, { early })
   lanes.host.files.putNow("/goes-on", execs(LANE), 0o755)
   return lanes
 }

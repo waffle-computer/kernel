@@ -52,7 +52,7 @@ fn begin_program(me: Locked, process: &Process) {
     me.set(process.suspended(), false);
     me.set(process.taken(), None);
     me.set(process.last_thread(), 0);
-    me.set(process.executed(), true);
+    me.add(process.executed(), 1);
 }
 
 /// The program that the process begins has been read, so its file closes.

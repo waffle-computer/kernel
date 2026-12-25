@@ -1415,7 +1415,7 @@ export class Kernel {
     this.set(row + P.Suspended, 0)
     this.set(row + P.Taken, 0)
     this.set(row + P.LastThread, 0)
-    this.set(row + P.Executed, 1)
+    this.set(row + P.Executed, this.words[row + P.Executed]! + 1)
   }
 
   /**

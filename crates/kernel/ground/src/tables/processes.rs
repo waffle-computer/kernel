@@ -92,8 +92,8 @@ row! {
         /// How the process ends once all threads have left.
         exit: Word<OneMore<Status>> = EXIT;
         first_left: Word<bool> = FIRST_LEFT;
-        /// It runs a program of its own since it began as a copy of its parent.
-        executed: Word<bool> = EXECUTED;
+        /// How many programs it has begun. A copy of its parent has 0 until it begins one.
+        executed: Word<u32> = EXECUTED;
         active: Word<bool> = ACTIVE;
         /// The thread that waits until no other one runs.
         still: Word<OrZero<Slot>> = STILL;
