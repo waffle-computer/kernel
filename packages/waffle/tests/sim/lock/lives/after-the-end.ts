@@ -1,6 +1,6 @@
 /** What a Worker still does after the page has told it to stop or the browser has ended it, while the page and another Worker want the lock. */
 import type { Access, Case, ThreadRunner, ThreadSuite } from "../../engine.ts"
-import { Happened } from "../../threads.ts"
+import { Happened, type Note } from "../../threads.ts"
 import { isAtLock, type Script } from "../lock-orders.ts"
 import { AT_WORK } from "../watch.ts"
 import {
@@ -57,6 +57,27 @@ abstract class GoesOn extends LastWins {
     const last = this.givesBack(other, has)?.step ?? Infinity
     const steps = this.accessesOf(other, before).filter(isAtWork)
     for (const { own, step } of steps) if (step <= last) yield script.concat([[other, own, VICTIM]])
+  }
+  /** The heir's first change that is done when the page could come. */
+  protected heirWhenReady(): Note {
+    return this.notes.find(
+      ({ actor, kind, at }) => actor === HEIR && kind === (N.DONE as number) && at > PAGE_READY,
+    )!
+  }
+  /** What it does once it knows that it has to stop. */
+  private afterStop(script: Script): readonly Access[] {
+    this.look(script)
+    return this.accessesOf(VICTIM, this.noted(VICTIM, N.STOPPED)!.step).filter(isAtWork)
+  }
+  /** The victim hears in this order that it has to stop, and somebody else comes at each step after that. */
+  protected *stopped(script: Script): Generator<Case<LivesPlan>> {
+    this.chooseSeed(script, N.LOADED)
+    const steps = this.afterStop(script)
+    yield this.caseWith(script)
+    for (const beside of this.before(script, steps)) {
+      yield this.caseWith(beside)
+      for (const between of this.between(beside)) yield this.caseWith(between)
+    }
   }
 }
 /**
@@ -133,28 +154,35 @@ export class FreesAfterStop extends GoesOn {
     // The victim waits after each change, and the page would come there. So the heir makes the time pass before its first one.
     const heirFirst: Script = [[VICTIM, 1, HEIR]]
     this.look(heirFirst)
-    const ready = this.notes.find(
-      ({ actor, kind, at }) => actor === HEIR && kind === (N.DONE as number) && at > PAGE_READY,
-    )!
+    const ready = this.heirWhenReady()
     const begins = heirFirst.concat([[HEIR, this.givesBack(HEIR, ready.step)!.own + 1, VICTIM]])
     this.look(begins)
     const done = this.noted(VICTIM, N.DONE, ready.step)!
     return begins.concat([[VICTIM, this.givesBack(VICTIM, done.step)!.own + 1, PAGE]])
   }
-  /** What it does once it knows that it has to stop. */
-  private afterStop(script: Script): readonly Access[] {
-    this.look(script)
-    return this.accessesOf(VICTIM, this.noted(VICTIM, N.STOPPED)!.step).filter(isAtWork)
+  override *all(): Generator<Case<LivesPlan>> {
+    for (const script of this.victimGoesOn(this.pageComes())) yield* this.stopped(script)
+  }
+}
+
+/** It only brings programs. So it waits for the lock in its event loop, and not in a change. */
+const loads: Partial<Life> = { times: 0, loads: 20 }
+/** The heir has the lock when the victim opens its program. When the lock is free again, the page is first, and tells the victim to stop. */
+export class LoadsAfterStop extends GoesOn {
+  constructor(runner: ThreadRunner<LivesPlan>, suite: ThreadSuite<LivesPlan>, whole: LivesPlan) {
+    const lives = whole.lives.with(0, [{ ...whole.lives[0]![0]!, ...loads }]).with(1, [busyHeir])
+    super(runner, suite, { ...whole, lives })
+  }
+  protected override pageComes(): Script {
+    const heirFirst: Script = [[VICTIM, 1, HEIR]]
+    this.look(heirFirst)
+    const ready = this.heirWhenReady()
+    const has = this.takes(HEIR, ready.step)!
+    const waits = heirFirst.concat([[HEIR, has.own + 1, VICTIM]])
+    this.look(waits)
+    return waits.concat([[HEIR, this.givesBack(HEIR, has.step)!.own + 1, PAGE]])
   }
   override *all(): Generator<Case<LivesPlan>> {
-    for (const script of this.victimGoesOn(this.pageComes())) {
-      this.chooseSeed(script, N.LOADED)
-      const steps = this.afterStop(script)
-      yield this.caseWith(script)
-      for (const beside of this.before(script, steps)) {
-        yield this.caseWith(beside)
-        for (const between of this.between(beside)) yield this.caseWith(between)
-      }
-    }
+    for (const script of this.victimGoesOn(this.pageComes())) yield* this.stopped(script)
   }
 }
