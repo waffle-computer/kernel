@@ -85,6 +85,8 @@ export interface OpenedParts {
   readonly steps: Steps
   readonly saving: Saving
   readonly imageBytes: ImageBytes
+  /** Puts the contents of a file into the store, unless they are there or in the image. Throws when the page can't get them. */
+  readonly bringLate: (stat: StoreStat) => Promise<void>
 }
 /** What all duplicates share. The last one that is closed closes it. */
 export class OpenedFile {
@@ -134,6 +136,12 @@ export class OpenedFile {
       this.lastTurn = turn.catch(() => {})
       return turn
     })
+  }
+  /** For one that is open to read or write. The page can't wait for contents that somebody else brings. */
+  mustHaveContents(): Promise<void> {
+    return this.during(async () =>
+      this.parts.bringLate(await this.steps.statOpen(this.handle, this.path)),
+    )
   }
   stat(): Promise<StoreStat> {
     return this.during(() => this.steps.statOpen(this.handle, this.path))

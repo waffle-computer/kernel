@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/timerfd.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -60,6 +61,11 @@ OFFER(js_now) double js_now(void) {
   struct timespec now;
   clock_gettime(CLOCK_MONOTONIC, &now);
   return now.tv_sec * 1e3 + now.tv_nsec / 1e6;
+}
+OFFER(js_timer) int js_timer(int ms) {
+  struct itimerspec due = {.it_value = {ms / 1000, ms % 1000 * 1000000}};
+  int fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC);
+  return timerfd_settime(fd, 0, &due, NULL) ? -1 : fd;
 }
 OFFER(js_kill) int js_kill(int pid, int signal) { return kill(pid, signal); }
 OFFER(js_wait) int js_wait(int pid) {
