@@ -353,8 +353,7 @@ fn a_fork_module_is_transformed_then_instrumented() {
     assert!(fork.branch_hints > 0);
     assert_eq!(processed.interrupt.branch_hints, fork.branch_hints);
     // The program's functions, their rewind copies and the transform's runtime all go through the
-    // pass, which adds its helpers. Only the two that a companion takes a copy of have a check at
-    // their entry: nothing goes in a circle.
+    // pass, which adds its helpers. No calls go in a circle, so none has a check at its entry.
     let defined = Parser::new(0)
         .parse_all(&processed.bytes)
         .filter(|payload| matches!(payload, Ok(Payload::CodeSectionEntry(_))))
@@ -363,7 +362,7 @@ fn a_fork_module_is_transformed_then_instrumented() {
         processed.interrupt.functions + processed.interrupt.helpers,
         defined
     );
-    assert_eq!(processed.interrupt.entries, 2);
+    assert_eq!(processed.interrupt.entries, 0);
     assert_eq!(
         function_imports(&processed.bytes),
         [format!(
@@ -512,13 +511,14 @@ fn process_moves_normal_hints_past_checkpoints_and_omits_rewind_hints() {
     let moved = processed_hints(&processed.bytes);
     assert_eq!(moved.len(), fork.branch_hints as usize);
     // Each normal body moves past the fatal import and the helpers, and every moved hint lands on
-    // the shifted `if` past the entry (and loop) checkpoints.
+    // its `if`. In `$work` that is behind the check of the loop, and `_start` has none.
+    let work = transformed.hints[0].function;
     let mut index = 0;
     for entry in &transformed.hints {
         for original in &entry.hints {
             let (function, offset, taken, opcode) = moved[index];
             assert_eq!(function, entry.function + added(&processed));
-            assert!(offset > original.branch_func_offset);
+            assert_eq!(offset > original.branch_func_offset, entry.function == work);
             assert!(!taken);
             assert_eq!(opcode, "if");
             index += 1;

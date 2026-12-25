@@ -1,42 +1,77 @@
 /** What a page has of its browser, for a system that runs without one. */
 import { spyOn } from "bun:test"
+import type { WorkerSetup } from "../../../kernel/worker/join.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
+import { FakeLocks } from "../../../../../tools/waffle-sim/origin/locks.ts"
 
-/** Whoever asks waits for all who have asked before. */
+/** The model of a browser's locks that all tests share, and what a test sees of them. */
 export class PlayedLocks implements Locks {
-  private readonly last = new Map<string, Promise<unknown>>()
+  /** Those of the page that is played now. Its Workers have the same ones. */
+  static ofPage: Locks | undefined
+  private readonly all = new FakeLocks()
   /** The names of those that somebody has now. */
   readonly held = new Set<string>()
   /** A browser may need a moment before it gives a lock. */
-  constructor(private readonly slowMs = 0) {}
-  async request<T>(
+  constructor(private readonly slowMs = 0) {
+    PlayedLocks.ofPage = this
+  }
+  request<T>(
     name: string,
-    _: LockOptions,
+    options: LockOptions,
     use: (lock: Lock | null) => T,
   ): Promise<Awaited<T>> {
-    const before = this.last.get(name)
-    const mine = Promise.withResolvers<void>()
-    this.last.set(name, mine.promise)
-    await before
-    if (this.slowMs > 0) await Bun.sleep(this.slowMs)
-    this.held.add(name)
-    try {
-      return await use({ name, mode: "exclusive" })
-    } finally {
-      this.held.delete(name)
-      mine.resolve()
+    const given = async (lock: Lock | null): Promise<Awaited<T>> => {
+      if (this.slowMs > 0) await Bun.sleep(this.slowMs)
+      if (!lock) return await use(lock)
+      this.held.add(name)
+      try {
+        return await use(lock)
+      } finally {
+        this.held.delete(name)
+      }
     }
+    return this.all.request(name, options, given) as Promise<Awaited<T>>
   }
 }
 
-/** Says nothing, unless a test speaks for it. */
+/** What `performance.now` says. It stands still until a test puts it forward, so that no test depends on how fast it runs. */
+export class PlayedClock {
+  now = 0
+  /** How often somebody has looked at it. */
+  looks = 0
+  private readonly spy = spyOn(performance, "now").mockImplementation(() => {
+    this.looks++
+    return this.now
+  })
+  end(): void {
+    this.spy.mockRestore()
+  }
+}
+
+/** Says nothing, unless a test speaks for it. It has its Web Lock from when it hears its name until it ends. */
 export class PlayedWorker extends EventTarget {
   isEnded = false
+  /** What the page has asked it. */
+  readonly asked: { readonly id: number; readonly op: string }[] = []
+  private readonly life = Promise.withResolvers<void>()
   onmessage: ((event: Pick<MessageEvent, "data">) => void) | null = null
   onerror: ((event: Pick<ErrorEvent, "message">) => void) | null = null
-  postMessage(): void {}
+  postMessage(message?: unknown): void {
+    const { setup, id, op } = (message ?? {}) as {
+      setup?: Pick<WorkerSetup, "lockName">
+      id?: number
+      op?: string
+    }
+    if (setup) void PlayedLocks.ofPage?.request(setup.lockName, {}, () => this.life.promise)
+    if (id !== undefined && op !== undefined) this.asked.push({ id, op })
+  }
   terminate(): void {
     this.isEnded = true
+    this.vanish()
+  }
+  /** The browser ends it, and tells nobody. */
+  vanish(): void {
+    this.life.resolve()
   }
 }
 
