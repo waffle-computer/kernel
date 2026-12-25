@@ -5,7 +5,7 @@ import { Gap, type LeftOutInput } from "./left-out-input.ts"
 import { fixedMutants, leftOutMutants } from "./mutants.ts"
 import { searchSuite } from "./suite.ts"
 
-/** Short histories that were found once, with every power cut that matters in them. */
+/** Short histories that were found once, most of them with every power cut that matters. */
 export const fixedSuite = searchSuite<FixedInput>({
   name: "disk-fixed",
   program: "fixed-program.ts",
