@@ -147,6 +147,7 @@ import {
 import { dropNotedEnds, withOwnEnd } from "../how-it-ends.ts"
 import { eventStops, followed, watchAll } from "./event-stops.ts"
 import { TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
+import { hasDeleted, hasLongDeleted, LAST_CLOSES } from "./last-close.ts"
 import { HOST_STOPS, setAlarmOf } from "./stopped-hosts.ts"
 import { eventsOf } from "./eventful.ts"
 import {
@@ -345,6 +346,7 @@ function aChild(h: Hand): void {
 const single: Readonly<Record<string, Stop>> = {
   ...SOCKET_STOPS,
   ...GATEWAY_STOPS,
+  ...LAST_CLOSES,
   fork: { call: (h) => h.world.kernel.fork(h.task.slot) },
   "fork with open files": {
     prepare: (h) => {
@@ -1573,7 +1575,7 @@ function goesOn(h: Hand, task: Task): void {
   kernel.replace(left, START, NEXT)
   kernel.end(left, 0)
 }
-/** It has a program with two threads and a memory, for whose bytes the caller waits. */
+/** It has a program with two threads, a memory and the last use of a deleted file. The caller waits for its bytes. */
 function hasAnother(h: Hand): void {
   const { kernel } = h.world
   pipe(h)
@@ -1586,6 +1588,7 @@ function hasAnother(h: Hand): void {
       h.open("/open/b")
       locksAll(h, 0)
       h.world.five.dup(2, 9, 0)
+      hasDeleted(h, "/home/u/file")
       thread(h, true)
       kernel.addMemory(lost.slot, 100)
       child(h)
@@ -1679,6 +1682,7 @@ const ends: Readonly<Record<string, End>> = {
       h.world.five.dup(2, 9, 0)
     },
   },
+  "exit with the last use of a deleted file that takes several steps": { prepare: hasLongDeleted },
   "exit with pipes": {
     prepare: (h) => {
       pipe(h)

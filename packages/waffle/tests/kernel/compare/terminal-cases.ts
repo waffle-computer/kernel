@@ -1500,8 +1500,8 @@ const PAGE: Cases = {
   },
 }
 
-/** The caller leads a session with a terminal, and only TypeScript can end it: it has a file open that has no name any more. */
-function endsInTypeScript(p: Program, leader: Child): void {
+/** The caller leads a session with a terminal, a signal ends it at once, and it has a file open that has no name any more. */
+function endsWithDeleted(p: Program, leader: Child): void {
   as(p, leader, () => {
     open(p, "/open/a")
     unlink(p, "/open/a")
@@ -1608,17 +1608,16 @@ const ENDS: Cases = {
     prepare: (p) => ledByChild(p, leavesOne),
     call: (p) => type(p, "a\x03b"),
   },
-  "type what ends somebody whose file is for TypeScript": {
-    prepare: (p) => ledByChild(p, endsInTypeScript),
+  "type what ends somebody with the last use of a deleted file": {
+    prepare: (p) => ledByChild(p, endsWithDeleted),
     call: (p) => type(p, "a\x03b"),
-    notInRust: true,
   },
-  "keys of the page that end somebody whose file is for TypeScript": {
+  "keys of the page that end somebody with the last use of a deleted file": {
     isInPieces: true,
     prepare: (p) => {
       const leader = child(p)
       as(p, leader, () => ofPage(p))
-      endsInTypeScript(p, leader)
+      endsWithDeleted(p, leader)
       pipe(p)
       pageTypes(p, "a\x03b")
     },
