@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = -2114141472;
+pub const VERSION: i32 = 1475149234;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -520,6 +520,7 @@ pub mod mount {
     pub const PAGES: u32 = 16;
     pub const LIMIT: u32 = 20;
     pub const MAPS: u32 = 24;
+    pub const OWN_ROOM: u32 = 28;
     pub const WORDS: u32 = 32;
 }
 crate::numbered! { LoadState
@@ -637,6 +638,7 @@ pub mod store {
     pub const ROOM_TRIES: i32 = 64;
     pub const STEP_LOOKS: i32 = 16384;
     pub const STEP_PAGES: i32 = 256;
+    pub const SYSTEM_PAGES: i32 = 640;
     pub const UNDO_PAIRS: i32 = 8192;
     pub const WRITE_PAGES: i32 = 64;
     pub const PAGE_BYTES: i32 = 4096;

@@ -128,6 +128,7 @@ export {
   PAGE_WORDS,
   ROOM_TRIES,
   SiteState,
+  SYSTEM_PAGES,
 } from "./core-ts/files/src/shared/layout.ts"
 export {
   LockTaken,

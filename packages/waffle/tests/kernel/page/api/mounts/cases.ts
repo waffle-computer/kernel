@@ -8,6 +8,9 @@ import { until, withRuntime } from "../life/tools.ts"
 
 const MIB = 1024 * 1024
 const decoder = new TextDecoder()
+const ZONES = ["Asia/Tokyo", "America/New_York", "Europe/Paris", "UTC"]
+/** What each of these has. */
+const ZONE_BYTES = "213\n1744\n1105\n111\n"
 /** What `fills-mount` says, and then what a saved file has. */
 const FULL = [
   "2048 files at the most: No space left on device\nas many as were free, then 0\n",
@@ -178,6 +181,22 @@ export const mountCases: readonly PageCase[] = [
       })
       // Not even enough for what the system itself writes. It starts all the same.
       return small.concat(large, await inBudget(1, (own) => sh(own, "echo works")))
+    },
+  },
+  {
+    name: "programs read time zones whatever the budget is, also when another one has filled it",
+    right: [ZONE_BYTES, ZONE_BYTES, ZONE_BYTES, ZONE_BYTES],
+    async got({ runtime }) {
+      await runtime.dispose()
+      const sizes = `for zone in ${ZONES.join(" ")}; do cat /usr/share/zoneinfo/$zone | wc -c; done`
+      const budgets = [0, 1, 4096, MIB]
+      const all: string[] = []
+      for (const tmpfsBytes of budgets)
+        await inOwn({ ...saved(), filesystemBudget: { tmpfsBytes } }, async ({ runtime: own }) => {
+          await sh(own, "cat /dev/zero > /dev/shm/all 2> /dev/null; true")
+          all.push(await sh(own, sizes))
+        })
+      return all
     },
   },
   {

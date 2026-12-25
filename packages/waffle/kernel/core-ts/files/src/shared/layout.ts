@@ -132,6 +132,11 @@ export const MAX_VOLUMES = 16
 export const MEMORY_SHARE = 0.5
 /** So many pages all files in memory may have together when nobody says how many: 512 MiB. */
 export const MEMORY_PAGES = 131_072
+/**
+ * So many pages the system's own files may have beside those. These are the time zones, which take one each: 598 when a program
+ * reads them all. Only one that somebody has read takes its page.
+ */
+export const SYSTEM_PAGES = 640
 /** The volume that a disk can save. Every inode is in it that says nothing else. */
 export const FIRST_VOLUME = 0
 export enum MountField {
@@ -144,7 +149,9 @@ export enum MountField {
   /** Pages in use, and how many there may be. */
   PAGES = 4, LIMIT = 5,
   /** Only in the first row: how many of the pages are maps. They cannot leave the cache. */
-  MAPS = 6, WORDS = 8,
+  MAPS = 6,
+  /** 1 when its pages count only here: it has the system's own files, see `SYSTEM_PAGES`. */
+  OWN_ROOM = 7, WORDS = 8,
 }
 export enum MountState {
   FREE = 0,
