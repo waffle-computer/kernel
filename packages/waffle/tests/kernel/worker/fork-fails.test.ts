@@ -90,7 +90,6 @@ testReleased("a parent for which there is never room ends after a while", async 
   expect(status).toBe(KILLED)
   expect(refused()).toBeGreaterThan(1)
   // From then on whoever wants to fork is told before.
-  copies = 0
   const next = await sh(host, `${UNTIL_ALONE}; echo parent $?`)
   expect([next.out, next.status]).toEqual(["", CANNOT_FORK])
   expect(next.err).toContain("Cannot fork")
