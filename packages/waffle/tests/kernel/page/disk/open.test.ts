@@ -103,6 +103,26 @@ test.each([
   over.abort("given up")
   expect(await taking).toBe("given up")
 })
+test("that is so also when it waits once more, because the volume was free as its time ran out", async () => {
+  const over = new AbortController()
+  const [first, second] = [lockThatIsTaken(), lockThatIsTaken()]
+  const again = Promise.withResolvers<void>()
+  let asked = 0
+  const lock: VolumeLock = {
+    take: (signal) => {
+      if (asked++ === 0) return first.take(signal)
+      again.resolve()
+      return second.take(signal)
+    },
+    isTaken: () => Promise.resolve(false),
+    answered: first.answered,
+  }
+  const patience = { onBusy: "error", reloadGraceMs: SOON } as const
+  const taking = codeOf(takeVolume(lock, patience, () => {}, over.signal))
+  await again.promise
+  over.abort("given up")
+  expect(await taking).toBe("given up")
+})
 test("whoever wants a volume back does not get it from another owner, unless that one goes at once", async () => {
   const { signal } = new AbortController()
   const lock = lockThatIsTaken()

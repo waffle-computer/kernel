@@ -199,11 +199,12 @@ test("a tab that is hidden once more before it has its volume back leaves the li
       const giveBack = tab.takenByAnother()
       void tab.locks.whenQueued(LOCK).then(() => {
         seen.push([tab.state, tab.locks.queued(LOCK)])
+        whenSaying(FileState.CLOSED, "before", () => seen.push(tab.locks.queued(LOCK)))
         tab.eyes.see(Sight.Hidden)
       })
       tab.eyes.see(Sight.Visible)
       yield
-      seen.push([tab.state, tab.holder, tab.locks.queued(LOCK)])
+      seen.push([tab.state, tab.holder])
       giveBack()
       void tab.locks.whenFree(LOCK).then(() => seen.push("free"))
       tab.eyes.see(Sight.Visible)
@@ -211,7 +212,7 @@ test("a tab that is hidden once more before it has its volume back leaves the li
       seen.push([tab.state, tab.holder])
     })(),
   )
-  expect(seen).toEqual([["RETURNING", [MINE]], ["CLOSED", OTHER, []], "free", ["OPEN", MINE]])
+  expect(seen).toEqual([["RETURNING", [MINE]], [], ["CLOSED", OTHER], "free", ["OPEN", MINE]])
 })
 test("a lock that comes just as the tab is hidden once more goes back, and nobody opens the file for that", async () => {
   const tab = new Tab()
