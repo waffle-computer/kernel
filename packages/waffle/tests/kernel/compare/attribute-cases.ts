@@ -138,6 +138,10 @@ export const ATTRIBUTE_CASES: Cases = {
     prepare: (p) => open(p, "/home/u/file"),
     call: (p) => p.call("fd_filestat_get", 0),
   },
+  "look at an open file of one byte and one page": {
+    prepare: (p) => file(p, 4097),
+    call: (p) => fstat(p, 0),
+  },
   "look at an open file in a thread": {
     prepare: (p) => {
       open(p, "/home/u/file")

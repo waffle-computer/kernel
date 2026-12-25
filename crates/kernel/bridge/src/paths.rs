@@ -4,7 +4,7 @@ use crate::program::{Path, Span};
 use crate::registers::{self, Found};
 use crate::turns::{Call, Done, elsewhere, finish, turns};
 use crate::{Here, errno_of, once_free};
-use abi::layout::{Errno, FileType, access, open, open_how, stat_has, wire};
+use abi::layout::{Errno, FileType, access, open, open_how, stat_has, store, wire};
 use abi::makes_directory;
 
 /// The imports as they were. Each has the name of the export that stands in for it.
@@ -91,6 +91,7 @@ pub fn tell<const BYTES: u32>(out: Span, found: &Found) {
     /// Those that are valid for every file.
     const HAS: i32 = stat_has::MODE | stat_has::OWNER | stat_has::BLOCKS;
     const BLOCK_BYTES: u64 = 512;
+    const PAGE: u64 = store::PAGE_BYTES as u64;
     const LOW: u64 = u32::MAX as u64;
     // The file system, the type and the permissions, from the top.
     let mode = (found.ids >> u32::BITS) as u32;
@@ -116,11 +117,11 @@ pub fn tell<const BYTES: u32>(out: Span, found: &Found) {
     if BYTES < STAT_BYTES {
         return;
     }
-    // Neither a FIFO nor a pipe has any.
+    // A file takes whole pages. Neither a FIFO nor a pipe takes any.
     let blocks = if is_fifo {
         0
     } else {
-        found.size.div_ceil(BLOCK_BYTES)
+        found.size.div_ceil(PAGE) * (PAGE / BLOCK_BYTES)
     };
     out.put_word::<64>((HAS | of_fifo | of_device) as u32);
     out.put_word::<68>(mode & 0xffff);

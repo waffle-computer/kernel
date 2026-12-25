@@ -6,6 +6,8 @@
  * Enums, because Bun puts their numbers into the code. The fields of an object would be loads at run time.
  */
 export const PAGE = 4096
+/** What `stat` says that a file of so many bytes takes, in units of 512 bytes. It takes whole pages. */
+export const blocksOf = (size: number): number => Math.ceil(size / PAGE) * (PAGE / 512)
 export const PAGE_WORDS = PAGE / 4
 
 export enum Head {

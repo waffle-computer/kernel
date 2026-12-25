@@ -28,6 +28,7 @@ import { BUFFER, Program } from "./program.ts"
 import {
   access,
   atTheEnd,
+  blocksOf,
   bytesOf,
   chdir,
   chmod,
@@ -543,6 +544,32 @@ const cases: Cases = {
     f.equal("the same for a second name", link(h, `${thirty}/new`, `${thirty}/end0`), 0)
     f.equal("41 to the second", rename(h, "/open/new", `${tooMany}/other`), LOOP)
     f.equal("41 to the first", rename(h, `${tooMany}/new`, "/open/other"), LOOP)
+    f.isWhole(h)
+  },
+  // Tools add up what files take. It was counted in pieces of 512 bytes.
+  "a file takes whole pages, whether its path or its descriptor is asked"(f) {
+    const h = new Hand(false)
+    const PATH = "/open/measured"
+    const fd = open(h, PATH, Open.CREAT)
+    const sizes = [
+      [0, 0],
+      [1, 8],
+      [4096, 8],
+      [4097, 16],
+      [5000, 16],
+      [100_000, 200],
+    ] as const
+    for (const [size, want] of sizes) {
+      f.equal(`resize to ${size}`, resize(h, fd, size), 0)
+      f.equal(`fstat of ${size}`, fstat(h, fd), 0)
+      f.equal(`its descriptor, ${size} bytes`, blocksOf(h), want)
+      f.equal(`stat of ${size}`, stat(h, PATH), 0)
+      f.equal(`its path, ${size} bytes`, blocksOf(h), want)
+    }
+    for (const path of ["/open", "/dev/null"]) {
+      f.equal(`stat of ${path}`, stat(h, path), 0)
+      f.equal(path, blocksOf(h), 0)
+    }
     f.isWhole(h)
   },
   // It changed the file that the link leads to.

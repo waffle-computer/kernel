@@ -12,7 +12,7 @@ import {
   Access, CHANGEABLE_FLAGS, EACCES, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EISDIR, ENFILE, ENOENT, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, EPERM, EPIPE, ESPIPE, ESRCH, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, SAVING_FLAGS, Signal, SignalMode, WaitId, WaitOption, Whence,
 } from "../abi/wire.ts"
 import { type DirSink, Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
-import { COMPUTED, LONGEST_PATH } from "../files/src/shared/layout.ts"
+import { blocksOf, COMPUTED, LONGEST_PATH } from "../files/src/shared/layout.ts"
 import { type Room, RoomKind } from "../files/src/shared/disk-state.ts"
 import { TEXT_LIMIT, Who } from "../files/src/shared/lookup.ts"
 import { OPEN_FILE, Proc } from "../late/proc.ts"
@@ -550,7 +550,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     out.uid = found.uid
     out.gid = found.gid
     out.size = found.size
-    out.blocks = Math.ceil(found.size / 512)
+    out.blocks = blocksOf(found.size)
     out.rdev = device ? found.aux : 0
     for (let i = 0; i < out.times.length; i++) out.times[i] = found.times[i]!
     if (device) this.deviceStats.get(found.aux)?.(out)

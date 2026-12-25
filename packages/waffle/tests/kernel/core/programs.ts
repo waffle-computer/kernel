@@ -252,6 +252,9 @@ export function identityOf(h: Hand): string {
 }
 /** The mode of a file, as `stat` or `fstat` has told it. */
 export const modeOf = (h: Hand): number => placeOf(h.world).guest.view.getUint32(OUT + 68, true)
+/** How much room it takes, in units of 512 bytes. */
+export const blocksOf = (h: Hand): number =>
+  Number(placeOf(h.world).guest.view.getBigUint64(OUT + 80, true))
 /** Everything that they have told. */
 export const toldOf = (h: Hand): string =>
   placeOf(h.world)
