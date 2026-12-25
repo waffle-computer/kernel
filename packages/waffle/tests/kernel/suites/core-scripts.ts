@@ -84,6 +84,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["thrown", Core.RUST],
   ["proc-linux", Core.CHECKED],
   ["proc-linux", Core.RUST],
+  ["proc-later", Core.CHECKED],
+  ["proc-later", Core.RUST],
   ["page-names", Core.CHECKED],
   ["page-names", Core.RUST],
 ]
