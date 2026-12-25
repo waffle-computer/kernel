@@ -12,7 +12,7 @@ const SETTLE_MS = 300
 /** A page that waits without a turn of its event loop gives up after this. */
 const PATIENCE_MS = 20_000
 /** Long enough for a start that needs nothing from the page. */
-const BUSY_MS = 400
+const BUSY_MS = 800
 /** The words of a buffer that a case shares with its programs. */
 const Word = { Go: 0, Done: 1, Answer: 2, COUNT: 4 } as const
 const sharedWords = (): Int32Array =>
@@ -321,7 +321,9 @@ const endCases: readonly PageCase[] = [
       })
       const running = place.runtime.run(JS, ["-e", STARTS_LATER], { env: ENV })
       await until(() => programs.length > 0)
-      // The other one starts without the page, and asks it for a port that it can't give now.
+      // The other one's Worker is loading, and needs the page for that.
+      await sleep(BUSY_MS)
+      // Then it starts without the page, and asks it for a port that it can't give now.
       Atomics.store(words, Word.Go, 1)
       Atomics.notify(words, Word.Go)
       block(BUSY_MS)
