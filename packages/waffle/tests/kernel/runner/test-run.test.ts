@@ -56,6 +56,33 @@ test("a case that hangs shows what is known of it, and one who gives no answer i
   expect(await answerOf(Promise.reject(new Error("gone")))).toBe("Error: gone")
 })
 
+const never = (): Promise<string> => new Promise(() => {})
+test("a case that hangs shows where the browser's threads are, also when its page answers", async () => {
+  const { run, read } = newRun()
+  run.browsers.push(async () => "one waits")
+  run.browsers.push(() => Promise.reject(new Error("no such process")))
+  await run.test("answers", never, { limitMs: 1, describe: async () => "all is well" })
+  await run.test("isn't asked", never, { limitMs: 1 })
+  const threads = "one waits\nError: no such process"
+  expect(read().results.map(({ problem }) => problem)).toEqual([
+    `it did not end in 1 ms. all is well\n${threads}`,
+    `it did not end in 1 ms. ${threads}`,
+  ])
+})
+
+test("nobody looks for the threads of a case that is known to fail, nor of very many", async () => {
+  const { run, read } = newRun()
+  let looks = 0
+  run.browsers.push(async () => `look ${++looks}`)
+  await run.test("known", never, { limitMs: 1, known: "nobody knows" })
+  expect(looks).toBe(0)
+  for (let hang = 0; hang < 10; hang++) await run.test(`hang ${hang}`, never, { limitMs: 1 })
+  const { results } = read()
+  expect(looks).toBeGreaterThan(1)
+  expect(looks).toBeLessThan(results.length - 1)
+  expect(results.at(-1)!.problem).toBe("it did not end in 1 ms. ")
+})
+
 test("a case that is known to fail doesn't hide a misuse", async () => {
   const { run, read } = newRun()
   const work = async (): Promise<string> => {

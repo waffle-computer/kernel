@@ -137,7 +137,7 @@ export const pipeFaults = [
     "count == STAGE_BYTES",
   ),
   fault("begins-anew-with-one-end", ORDER, PIPES, "    me.set(row.head(), start);\n", ""),
-  // The core in TypeScript would do the same, so only the look at each answer finds these.
+  // The core in TypeScript would do the same, so only the look at each answer finds these three.
   fault(
     "end-left-to-typescript",
     ThreadProperty.NO_ERROR,
@@ -151,6 +151,14 @@ export const pipeFaults = [
     CALLS,
     "files::close(&mut outside, me, fd)",
     "Err::<(), _>(Refusal::NotHere)",
+  ),
+  // With the other answer after which the host makes a call in TypeScript.
+  fault(
+    "close-waits-for-a-name-of-the-page",
+    ThreadProperty.NO_ERROR,
+    CALLS,
+    "files::close(&mut outside, me, fd)",
+    "Err::<(), _>(Refusal::FromPage)",
   ),
   // The part beside a program would go on as if the pipe had places.
   fault(
