@@ -288,10 +288,13 @@ const startCases: readonly PageCase[] = [
     },
   },
 ]
-/** The one that a page has for as long as its runtime lives. */
+/** The one that a page has for as long as its runtime lives. The names of its Workers' locks are longer and begin with it. */
 async function lockOfPage(): Promise<string> {
   const { held = [] } = await navigator.locks.query()
-  return held.map(({ name }) => String(name)).find((name) => /^page-0\.\d+$/.test(name))!
+  const names = held.map(({ name }) => String(name)).filter((name) => name.startsWith("page-"))
+  const [shortest] = names.toSorted((one, other) => one.length - other.length)
+  if (!shortest) throw new Error("the page has no lock")
+  return shortest
 }
 const shareCases: readonly PageCase[] = [
   {
