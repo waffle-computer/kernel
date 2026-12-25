@@ -18,8 +18,10 @@ const CALLS = {
 } as const
 const BATCHES = 5
 /** A multiple of the number of ways, so that each is equally often the first. */
-const ROUNDS = 6
+const ROUNDS = 8
 const BEFORE = /^before=(.+)$/
+/** Such as `only=stat,pipe`. */
+const ONLY = /^only=(.+)$/
 const MICROSECONDS = 1000
 const FILE = "/work/large"
 const LANES = ["costs-lane"]
@@ -45,7 +47,9 @@ export async function measureCosts(run: TestRun): Promise<void> {
     .map(({ name }, at): Way => ({ title: name.slice(0, 8), page: pages[at]!, program: LANES[0]! }))
     .concat({ title: "no lane", page: pages.at(-1)!, program: "costs" })
   const rows: string[] = []
-  for (const [call, count] of Object.entries(CALLS)) rows.push(await row(ways, call, count))
+  const only = run.plan.wanted.flatMap((word) => ONLY.exec(word)?.[1]?.split(",") ?? [])
+  for (const [call, count] of Object.entries(CALLS))
+    if (only.length === 0 || only.includes(call)) rows.push(await row(ways, call, count))
   const head = ways.map(({ title }) => title.padStart(12)).join("")
   run.note(
     [`microseconds of one call in ${run.plan.engine}`, `          ${head}`].concat(rows).join("\n"),

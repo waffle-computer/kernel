@@ -82,18 +82,12 @@ export interface LaneBuffers {
   /** `Bell.WORDS` words. */
   readonly bell: SharedArrayBuffer
 }
-export function makeLane(bell: SharedArrayBuffer, window?: SharedArrayBuffer): LaneBuffers {
+export function makeLane(bell: SharedArrayBuffer): LaneBuffers {
   return {
     control: new SharedArrayBuffer(L.WORDS * Int32Array.BYTES_PER_ELEMENT),
-    window: window ?? new SharedArrayBuffer(WINDOW_BYTES),
+    window: new SharedArrayBuffer(WINDOW_BYTES),
     bell,
   }
-}
-const PAGE_BYTES = 64 * 1024
-/** A window that the core in Rust can work on. Only its buffer goes to the program's Worker. */
-export function makeWindow(): WebAssembly.Memory {
-  const pages = WINDOW_BYTES / PAGE_BYTES
-  return new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
 }
 export const makeBell = (): SharedArrayBuffer =>
   new SharedArrayBuffer(Bell.WORDS * Int32Array.BYTES_PER_ELEMENT)

@@ -43,7 +43,6 @@ import {
   L,
   type LaneBuffers,
   makeLane,
-  makeWindow,
   Reply,
   Special,
   Turn,
@@ -114,8 +113,6 @@ class Runner {
     readonly number: number,
     readonly lane: LaneBuffers,
     private readonly port: MessagePort,
-    /** With the core in Rust: the memory that the window is the buffer of. */
-    readonly memory: WebAssembly.Memory | undefined,
   ) {
     this.words = new Int32Array(lane.control)
     this.wide = new BigInt64Array(lane.control)
@@ -230,11 +227,9 @@ export class LaneHost extends Host {
       missing--
     ) {
       const { port1, port2 } = new MessageChannelConstructor()
-      const memory = this.core && makeWindow()
-      const window = memory?.buffer as SharedArrayBuffer | undefined
-      const lane = makeLane(this.bell.buffer as SharedArrayBuffer, window)
+      const lane = makeLane(this.bell.buffer as SharedArrayBuffer)
       const number = this.nextRunner++
-      this.runners.push(new Runner(number, lane, port1, memory))
+      this.runners.push(new Runner(number, lane, port1))
       onWanted(number, { lane, port: port2, spins })
     }
   }
@@ -564,7 +559,7 @@ export class LaneHost extends Host {
     p.next = undefined
     guest.bind({ buffer: runner.lane.window } as unknown as WebAssembly.Memory)
     seat.proc = p
-    if (core && runner.memory) besideLane(core, runner.memory, imports, seat, this.calls)(p.slot)
+    if (core) besideLane(core, runner.lane.window, imports, seat, this.calls)(p.slot)
     p.isWatched = guest.isShared
     p.hears = true
     seat.dispatch = async () => {

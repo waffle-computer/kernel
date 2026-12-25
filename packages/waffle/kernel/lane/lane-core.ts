@@ -5,10 +5,13 @@ import { ENDLESS, Restart, type Seat, type SeldomWaits } from "../abi/placement.
 import { EINTR } from "../abi/wire.ts"
 import type { CombinedCalls, RustCore, Task } from "../core.ts"
 import type { Imports } from "../core/core.ts"
+import { Answer } from "../core/shared-numbers.ts"
+import { laneRoomOf } from "../core/tables.ts"
 import type { Waits } from "../core/waits.ts"
+import { WINDOW_BYTES } from "./layout.ts"
 
 const TRIED: Readonly<Record<string, readonly string[]>> = {
-  wasi_snapshot_preview1: ["fd_read", "fd_write", "fd_pread"],
+  wasi_snapshot_preview1: ["fd_read", "fd_write"],
   runtime_fs: ["path_filestat_ext"],
 }
 /** The call has to wait, and is made again as a whole after that. This Worker answers all lanes, so it may not sleep in one. */
@@ -53,22 +56,86 @@ function waitsOfLane(seat: Seat<Task>, calls: CombinedCalls, core: RustCore): Wa
     }),
   }
 }
-/** Puts the tried calls into `imports`. */
+type Call = (...args: number[]) => number
+const PIECE_BYTES = 8
+const notHere = as(() => Answer.NOT_HERE)
+
+/** Puts the tried calls into `imports`. They work on a copy of what the call has in the window, in some room behind the tables. */
 export function besideLane(
   core: RustCore,
-  memory: WebAssembly.Memory,
+  buffer: SharedArrayBuffer,
   imports: WebAssembly.Imports,
   seat: Seat<Task>,
   calls: CombinedCalls,
 ): (slot: number) => void {
+  const { tables } = core.modules
+  const base = laneRoomOf(core.around.at)
+  const window = new Uint8Array(buffer)
+  const view = new DataView(buffer)
+  const room = new Uint8Array(tables.buffer, base, WINDOW_BYTES)
+  const roomView = new DataView(tables.buffer, base, WINDOW_BYTES)
   const own = imports as Imports
   const tried: Imports = {}
   for (const [module, names] of Object.entries(TRIED))
     tried[module] = Object.fromEntries(
-      names.flatMap((name) => (own[module]?.[name] ? [[name, own[module][name]]] : [])),
+      names.flatMap((name) => (own[module]?.[name] ? [[name, notHere]] : [])),
     )
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)
-  const beside = core.beside(memory, tried, budget, waitsOfLane(seat, calls, core))
-  for (const [module, calls] of Object.entries(tried)) Object.assign(own[module] ?? {}, calls)
+  const beside = core.beside(tables, tried, budget, waitsOfLane(seat, calls, core))
+  const holds = (at: number, bytes: number): boolean =>
+    at >= 0 && bytes >= 0 && at + bytes <= WINDOW_BYTES
+  const copyIn = (at: number, bytes: number): void => room.set(window.subarray(at, at + bytes), at)
+  const copyOut = (at: number, bytes: number): void => window.set(room.subarray(at, at + bytes), at)
+
+  const files = tried.runtime_fs!
+  const wasi = tried.wasi_snapshot_preview1!
+  const wrap = (
+    module: string,
+    name: string,
+    from: Imports[string],
+    make: (fast: Call, slow: Call) => Call,
+  ): void => {
+    const slow = own[module]?.[name] as Call | undefined
+    if (slow) own[module]![name] = as(make(from[name] as unknown as Call, slow))
+  }
+  wrap("runtime_fs", "path_filestat_ext", files, (fast, slow) => (...args) => {
+    const [directory, flags, path, pathBytes, out, outBytes] = args as [
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+    ]
+    if (!holds(path, pathBytes) || !holds(out, outBytes)) return slow(...args)
+    copyIn(path, pathBytes)
+    copyIn(out, outBytes)
+    const result = fast(directory, flags, base + path, pathBytes, base + out, outBytes)
+    if (result === Answer.NOT_HERE) return slow(...args)
+    copyOut(out, outBytes)
+    return result
+  })
+  const moving =
+    (reads: boolean) =>
+    (fast: Call, slow: Call): Call =>
+    (...args) => {
+      const [fd, list, count, out] = args as [number, number, number, number]
+      if (count !== 1 || !holds(list, PIECE_BYTES) || !holds(out, 4)) return slow(...args)
+      const at = view.getUint32(list, true)
+      const bytes = view.getUint32(list + 4, true)
+      if (!holds(at, bytes)) return slow(...args)
+      if (!reads) copyIn(at, bytes)
+      roomView.setUint32(list, base + at, true)
+      roomView.setUint32(list + 4, bytes, true)
+      const result = fast(fd, base + list, count, base + out)
+      if (result === Answer.NOT_HERE) return slow(...args)
+      if (result !== 0) return result
+      const moved = roomView.getUint32(out, true)
+      if (reads) copyOut(at, Math.min(moved, bytes))
+      view.setUint32(out, moved, true)
+      return result
+    }
+  wrap("wasi_snapshot_preview1", "fd_read", wasi, moving(true))
+  wrap("wasi_snapshot_preview1", "fd_write", wasi, moving(false))
   return (slot) => beside.enter(slot)
 }
