@@ -7,7 +7,7 @@ import { Whence } from "../abi/wire.ts"
 import { Errno, FileType, newStat, OpenFlag, ROOT_INO, SOURCE_WORDS, type Stat } from "../files/src/store.ts"
 import { Change } from "../files/src/shared/witness.ts"
 import {
-  COMPUTED, DentryField as D, DentryFlag, fileAt, FIRST_VOLUME, HandleField as H, Head, InodeField as I, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState, ModeFlag, MountField, PAGE, ROOM_TRIES,
+  COMPUTED, DentryField as D, DentryFlag, Durable, fileAt, FIRST_VOLUME, HandleField as H, Head, InodeField as I, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState, ModeFlag, MountField, PAGE, ROOM_TRIES,
 } from "../files/src/shared/layout.ts"
 import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
 import { LockTaken } from "../files/src/shared/lock.ts"
@@ -152,7 +152,7 @@ export class Files extends SharedStore implements Handles {
   }
   /** Changes that wait for the disk hold all pages. After a commit there is room again, or a reason why not. */
   private askRoom(): number {
-    if (!this.isDurable) return -Errno.NOSPC
+    if (this.w[Head.DURABLE] === Durable.NO) return -Errno.NOSPC
     this.mustWait()
     const { asking, who } = this
     const before = asking.ticket[who]!
@@ -285,7 +285,7 @@ export class Files extends SharedStore implements Handles {
     return Atomics.load(this.w, Head.DISK_GONE) !== 0
   }
   get isDurable(): boolean {
-    return this.w[Head.DURABLE] === 1
+    return this.w[Head.DURABLE] === Durable.DISK
   }
   /** `BLOCK` until the disk has everything that `ticket` stands for. */
   synced(ticket: number, slot: number): number {
