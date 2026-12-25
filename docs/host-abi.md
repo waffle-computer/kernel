@@ -2240,6 +2240,11 @@ delivery points:
    clearing its wait registration. Critical sections and the handler nesting limit still
    defer dispatch.
 
+A dispatcher must leave alone the 128 bytes below the stack pointer it finds. LLVM lets a function
+that calls nothing keep its locals there without lowering the pointer, and points 2 and 5 can lie in
+such a function. So a dispatcher lowers the pointer by 128 before it writes to the stack, and puts it
+back before it returns. This also holds for an engine that brings its own.
+
 A secondary of a process row takes the signals sent to it and those the process owner gives it
 ([signal mask](#signal-mask)), at points 1, 3, 4 and 5 and in `clock_nanosleep`, `epoll_pwait`
 and `ppoll`.
