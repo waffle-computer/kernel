@@ -139,9 +139,9 @@ const noWorkerIsLeft = ({ page }: TestPage): Promise<void> =>
   untilObserved(() => Promise.resolve(page.workers().length === 0), "a browser without Workers")
 const startIsHeld =
   (path: string) =>
-  (bench: Bench): Promise<string | undefined> =>
-    held(bench, path, 1, async () => {
-      const { tab, server } = bench
+  async (bench: Bench): Promise<string | undefined> => {
+    const { tab, server } = bench
+    const wrong = await held(bench, path, 1, async () => {
       const starting = tab.evaluate(begin, SAVED)
       await server.whenAsked(path, 1)
       const ended = await tab.evaluate(end, undefined)
@@ -150,9 +150,12 @@ const startIsHeld =
         async () => (await tab.evaluate(locks, undefined)).length === 0,
         "the end of all Workers",
       )
-      await noWorkerIsLeft(tab)
       return unlike([await starting, ended], ["Runtime is disposed", undefined])
     })
+    // Only now, because Firefox has a Worker that was ended on its list until the script comes.
+    await noWorkerIsLeft(tab)
+    return wrong
+  }
 /** The start says so at once, and keeps nothing for it. */
 async function volumeIsTaken({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(takeVolume, SAVED.filesystem.name)
