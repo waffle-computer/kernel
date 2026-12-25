@@ -41,7 +41,7 @@ const cases: readonly Case[] = [
       "open ENOENT",
       "status 0",
     ),
-    fails: { new: NAMES },
+    fails: { typescript: NAMES },
   },
   {
     name: "isatty after a hang-up",

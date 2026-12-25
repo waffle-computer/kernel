@@ -90,7 +90,7 @@ const cases: readonly Case[] = [
       "then it is free: 1",
       "status 0",
     ),
-    fails: { new: NAMES },
+    fails: { typescript: NAMES },
   },
   {
     name: "many terminals at once",
