@@ -24,7 +24,8 @@ export const RUST_CHANGES: readonly Mutant[] = [
 /**
  * `find` is a `let`, or other whole statements, or an expression that can stand in parentheses, and `replace` is what stands
  * there instead. One module has all of them, and is told with its start which one counts. The same fault in the TypeScript core
- * has the same name.
+ * has the same name. `others-who-sleep-forgotten` is not among them, because it does no harm here: once the page has buried a
+ * Worker, it wakes everybody who sleeps for the lock.
  */
 const lives = [
   fault(
@@ -89,13 +90,6 @@ const lives = [
     LOCK,
     "    if lock.swap(0) & store::LOCK_WAITERS != 0 {\n        lock.notify(1);\n    }\n",
     "    lock.store(0);\n",
-  ),
-  fault(
-    "others-who-sleep-forgotten",
-    WOKEN,
-    LOCK,
-    "owner_word(worker, life(worker)) | store::LOCK_WAITERS",
-    "owner_word(worker, life(worker))",
   ),
   fault(
     "freed-for-a-stopped-one-and-nobody-told",
