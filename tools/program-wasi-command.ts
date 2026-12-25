@@ -475,6 +475,8 @@ export function commandProcessImports(
     probe_process: noSystem,
     sigqueue: noSystem,
     waitid: noSystem,
+    // The library takes the error for no time, and the command has no children.
+    children_cpu_time: noSystem,
     job_of: noSystem,
     spawn: noSystem,
     exec: noSystem,
