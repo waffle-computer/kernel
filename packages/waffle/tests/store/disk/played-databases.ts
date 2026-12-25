@@ -1,4 +1,4 @@
-import type { Sign } from "../../../store/disk/site-sign.ts"
+import { type Sign, SITE_SIGN } from "../../../store/disk/site-sign.ts"
 
 /** Made so long ago that no clear from then can still be under way. */
 export const oldSign = (text: string): Sign => ({ text, madeAt: 0 })
@@ -14,6 +14,10 @@ export class PlayedDatabases {
   /** So many requests fail. */
   failures = 0
   opens = 0
+  /** So many questions for the names get no answer at all, as in Chromium while it ends the connections. */
+  lost = 0
+  /** So many of them got one. */
+  answered = 0
   /** So many transactions are not over. Nobody else can write as long as there is one. */
   unfinished = 0
   /** Requests wait for this. */
@@ -26,6 +30,15 @@ export class PlayedDatabases {
     return () => {
       this.opens++
       return this.request(() => this.connect()) as IDBOpenDBRequest
+    }
+  }
+  get databases(): IDBFactory["databases"] {
+    return () => {
+      if (this.lost-- > 0) return new Promise(() => {})
+      return this.answer(() => {
+        this.answered++
+        return this.sign ? [{ name: SITE_SIGN, version: 1 }] : []
+      })
     }
   }
   /** Ends all connections, as the browser does when its storage starts again, and in a clear. */

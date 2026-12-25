@@ -342,6 +342,18 @@ export const TAB_CASES: Readonly<Record<string, (t: Tabs, volume: string) => Pro
     await fresh.page.close()
     await page.close()
   },
+  /** Chromium 159 opened the workspace's records for nobody after that, if the disk Worker had just opened them once more. */
+  async "loaded again right after a clear"(t, volume) {
+    const tab = await t.open(volume)
+    await t.sh(tab, "echo old >old; sync")
+    await tab.page.evaluate((path) => fetch(path).then(() => {}), `/${CLEAR}`)
+    await tab.page.reload()
+    await t.ready(tab.page)
+    await t.inTime("open again", tab.call("open", volume))
+    const { out } = await t.sh(tab, "echo new >new; sync; ls")
+    t.check("the tab starts anew", out === "new\n", { out })
+    await tab.page.close()
+  },
   /** Its disk Worker sleeps without a file then. Firefox doesn't finish the clear before that one has answered it. */
   async "cleared while a tab is hidden that had the files"(t, volume) {
     const [first, second] = [await t.open(volume), await t.open(volume)]

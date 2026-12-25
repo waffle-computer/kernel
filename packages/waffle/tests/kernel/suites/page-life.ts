@@ -90,6 +90,7 @@ const beginBeside = (options: Parameters<LifeOfPage["begin"]>[0]): Promise<strin
 const isLost = (): boolean => (globalThis as unknown as InPage).life.isLost()
 const say = (script: string): Promise<string> => (globalThis as unknown as InPage).life.sh(script)
 const end = (): Promise<string | undefined> => (globalThis as unknown as InPage).life.end()
+const signOpens = (): Promise<boolean> => (globalThis as unknown as InPage).life.signOpens()
 const locks = (): Promise<string[]> => (globalThis as unknown as InPage).life.heldLocks()
 const type = (text: string): void => void ((globalThis as unknown as InPage).kept = text)
 const typed = (): string | undefined => (globalThis as unknown as InPage).kept
@@ -389,6 +390,15 @@ async function clearWhileOpen({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(clear, `/${CLEAR}`)
   return unlike(await startAgain(tab), undefined)
 }
+/** A database that a disk Worker opened once more just then, Chromium 159 opened for nobody after that. */
+async function leaveInClear({ tab }: Bench): Promise<string | undefined> {
+  await tab.evaluate(begin, SAVED)
+  await tab.evaluate(say, "echo old >/work/file; sync")
+  await tab.evaluate(clear, `/${CLEAR}`)
+  await tab.reload()
+  const opens = await tab.evaluate(signOpens, undefined)
+  return unlike([opens, await startAgain(tab)], [true, undefined])
+}
 /** Nobody tells a page of what came before its first look at the site's data. */
 async function clearBeforeLook({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(begin, SAVED)
@@ -501,6 +511,10 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     {
       name: "a start after a clear while the volume was open",
       work: clearWhileOpen,
+    },
+    {
+      name: "the site's databases after a page that was left right after a clear",
+      work: leaveInClear,
     },
     {
       name: "a clear before the page has looked for the first time",

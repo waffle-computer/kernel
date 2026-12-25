@@ -11,11 +11,14 @@ import { type RecordBook, Records } from "./record.ts"
 /** What it needs of the browser. A test plays it. */
 export interface LineBrowser<F> {
   openRecords(): Promise<RecordBook>
+  /** Whether there are still any. Asking makes none. */
+  hasRecords(): Promise<boolean>
   holdVolume(volume: string, signal?: AbortSignal): Promise<GiveBack>
   openFile(name: string, sign: SiteSign): Promise<F>
 }
 const BROWSER: LineBrowser<VolumeFile> = {
   openRecords: () => Records.open(() => undefined),
+  hasRecords: Records.areThere,
   holdVolume,
   openFile: async (name, sign) => VolumeFile.open(name, await VolumeFile.root(), undefined, sign),
 }
@@ -71,7 +74,8 @@ export class Line<F = VolumeFile> {
       },
       close: () => records.close(),
     })
-    const open = async (): Promise<SignBook> => bookOf(await this.browser.openRecords())
+    const open = async (): Promise<SignBook | undefined> =>
+      (await this.browser.hasRecords()) ? bookOf(await this.browser.openRecords()) : undefined
     return new SiteSign(open, { book: bookOf(known), sign: { text: file, madeAt } })
   }
   /**
@@ -91,6 +95,7 @@ export class Line<F = VolumeFile> {
     const found = await known?.find(volume).catch(() => undefined)
     if (found) return found.file === file
     const look = async (): Promise<boolean> => {
+      if (!(await this.browser.hasRecords())) return false
       const records = await this.browser.openRecords()
       try {
         return (await records.find(volume))?.file === file

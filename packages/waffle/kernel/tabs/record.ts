@@ -1,4 +1,4 @@
-import { answerOf, finished, readKey } from "../../store/database.ts"
+import { answerOf, finished, isThere, readKey } from "../../store/database.ts"
 
 /**
  * Which file is the volume. The record is in IndexedDB, which a clear of the site's data empties together with the files,
@@ -27,6 +27,9 @@ export class Records {
     db.onclose = onLost
     return new Records(db)
   }
+
+  /** Whoever has lost its records asks this before opening them again, and doesn't make new ones in a clear. */
+  static areThere = (): Promise<boolean> => isThere(DATABASE)
 
   /** Fails, and does not throw, when the browser has ended the connection. */
   async find(volume: string): Promise<VolumeRecord | undefined> {

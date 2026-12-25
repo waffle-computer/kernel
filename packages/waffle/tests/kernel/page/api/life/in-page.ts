@@ -2,6 +2,7 @@
 import { type PageView, pageView, Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
+import { openSign } from "../../../../../store/disk/site-sign.ts"
 import { Errno, type ErrnoCode, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import { DASH, ENV, sleep, textOf } from "../case.ts"
 import { holdSign } from "./held-sign.ts"
@@ -37,6 +38,9 @@ export async function heldLocks(): Promise<string[]> {
 const LOOK_MS = 10
 /** All browsers but Firefox have cleared a site by then. */
 const CLEAR_MS = 1000
+
+/** A browser that hasn't opened a database by then never does. */
+const NEVER_OPENS_MS = 10_000
 
 /** A disk Worker gives databases up that have said nothing for 20 s. */
 const NOT_EXPECTED_MS = 21_000
@@ -210,6 +214,15 @@ const inPage = {
       .catch(() => {})
   },
   end: (): Promise<string | undefined> => codeOf(live().dispose()),
+  /** Whether this page can have the site's sign. */
+  signOpens: (): Promise<boolean> =>
+    Promise.race([
+      openSign(indexedDB).then((database) => {
+        database.close()
+        return true
+      }),
+      sleep(NEVER_OPENS_MS).then(() => false),
+    ]),
   heldLocks,
   /** As if another page had it. */
   async takeVolume(name: string): Promise<void> {
