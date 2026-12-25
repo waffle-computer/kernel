@@ -1,0 +1,80 @@
+/** Two actors at one pipe: each goes on in the middle of the other one's calls, or one stands still there. */
+import { KEPT_BLOCKS } from "../../../kernel/core.ts"
+import type { Case, Pause } from "../../engine.ts"
+import { LockOrders } from "../../lock/lock-orders.ts"
+import { searchOf } from "../../lock/scripted.ts"
+import { AT } from "../../lock/tables.ts"
+import { everyTurnOf, everyTwoTurnsOf } from "../every-turn.ts"
+import { borrowerOf, N, type PipePlan, readerOf } from "./plan.ts"
+import { GROWN, PipeMoment } from "./rules.ts"
+import { pipe } from "./suite.ts"
+
+const planFor = (writes: readonly number[]): PipePlan => ({
+  isChecked: false,
+  writes: [writes],
+  reads: [1000],
+  free: AT.blocks,
+  borrows: 0,
+})
+const plan = planFor([])
+/** The reader goes first, so it finds nothing and is about to sleep when the byte comes, or the end. */
+const turns = {
+  plans: [plan, planFor([1])],
+  first: readerOf(plan, 0),
+  other: 0,
+  reaches: [PipeMoment.EMPTY],
+} as const
+
+const [LONG, SHORT] = [0, 1] as const
+/** Three times as much as the small ring holds. Somebody else writes as much as one read takes, and then a byte. */
+const lending: PipePlan = {
+  isChecked: false,
+  writes: [[12_000], [1000, 1]],
+  reads: [1000],
+  // The only block that a pipe may have.
+  free: KEPT_BLOCKS + 1,
+  borrows: 1,
+}
+const [READER, BORROWER] = [readerOf(lending, 0), borrowerOf(lending)] as const
+/** How long they stand still: the short writer before each of its writes, whoever has the block, and the reader. */
+const [FIRST_MS, SECOND_MS, BLOCK_MS, READER_MS] = [1, 3, 2, 6] as const
+/**
+ * Somebody has the block, so the long write fills the small ring and waits. The reader stands still before one access after the
+ * other. When it has taken something by then, the next write goes over the end of the ring. Then the block is free again, and one
+ * more byte moves all of that to it, while the long write still waits.
+ */
+class Growing extends LockOrders<PipePlan> {
+  *all(): Generator<Case<PipePlan>> {
+    this.look([])
+    const asks = this.noted(BORROWER, N.ASKS)!
+    const pauses: readonly Pause[] = [
+      [BORROWER, this.givesBack(BORROWER, asks.step)!.own + 1, BLOCK_MS],
+      [SHORT, this.accessesOf(SHORT)[0]!.own, FIRST_MS],
+    ]
+    this.look([], { pauses })
+    const second = this.notes.filter((note) => note.actor === READER && note.kind === N.GOT)[1]!
+    for (const { own, step } of this.accessesOf(READER))
+      if (step <= second.step) yield this.standing(pauses.concat([[READER, own, READER_MS]]))
+  }
+  /** The short writer also waits between its writes. */
+  private standing(pauses: readonly Pause[]): Case<PipePlan> {
+    this.look([], { pauses })
+    const wrote = this.noted(SHORT, N.WROTE)!
+    const next = this.accessesOf(SHORT, wrote.step)[0]!
+    return this.caseWith([], { pauses: pauses.concat([[SHORT, next.own, SECOND_MS]]) })
+  }
+}
+
+export const pipeSearches = {
+  "every-turn-of-a-pipe": everyTurnOf(pipe, turns),
+  "every-two-turns-of-a-pipe": everyTwoTurnsOf(pipe, turns),
+  "every-turn-of-a-loan": everyTurnOf(pipe, {
+    plans: [lending, { ...lending, borrows: 2 }],
+    first: BORROWER,
+    other: LONG,
+    reaches: [PipeMoment.LENT],
+  }),
+  "a-pipe-that-grows": searchOf(pipe, [GROWN], (runner) =>
+    new Growing(runner, pipe, lending, BORROWER).all(),
+  ),
+}

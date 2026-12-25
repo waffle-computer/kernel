@@ -1,7 +1,9 @@
 /**
- * Typed arrays and `Atomics` as code under test finds them. Every access to shared memory asks the scheduler first. The
- * rewritten code calls `$get`, `$set`, `$maybe`, `$default`, `$change` and `$step` for every `a[i]`.
+ * Typed arrays and `Atomics` as code under test finds them. They ask the scheduler before they touch shared memory. For `a[i]` the
+ * rewritten code calls `$get`, `$set`, `$maybe`, `$default`, `$change` and `$step`. `docs/development.md` lists ways to reach that
+ * memory which go past all this.
  */
+import { copyMany, type Part } from "./bulk.ts"
 import { C, WaiterState } from "./control.ts"
 import { Op, OWN_MEMORY, realm, Wake } from "./realm.ts"
 
@@ -50,7 +52,9 @@ function set(target: Elements, index: number, value: number): number {
   const address = addressOf(target, index)
   if (realm.isQuiet(id, address)) return (target[index] = value)
   realm.baton.step(C.PLAIN_ODDS)
+  const old = target[index]!
   target[index] = value
+  if (target.$scale === 1) realm.stored(id, address, old, target[index]!)
   realm.saw(Op.WRITE, id, address, wordOf(value))
   return value
 }
@@ -59,7 +63,7 @@ export const accesses = {
   $set: set,
   /** `a?.[i]`. */
   $maybe: (target: Elements | null | undefined, index: () => number) =>
-    target ? get(target, index()) : undefined,
+    target === null || target === undefined ? undefined : get(target, index()),
   /** `a[i] ??= b`. */
   $default: (target: Elements, index: number, make: () => number) =>
     get(target, index) ?? set(target, index, make()),
@@ -94,10 +98,8 @@ export const plainAccesses: Readonly<Record<string, unknown>> = {
 /** They would read or write the memory without the scheduler knowing. */
 const REFUSED = [
   "at",
-  "copyWithin",
   "entries",
   "every",
-  "fill",
   "filter",
   "find",
   "findIndex",
@@ -113,8 +115,6 @@ const REFUSED = [
   "reduce",
   "reduceRight",
   "reverse",
-  "set",
-  "slice",
   "some",
   "sort",
   // Of the whole array, also when it is somewhere inside what `JSON.stringify` gets.
@@ -125,11 +125,56 @@ const REFUSED = [
   "with",
   Symbol.iterator,
 ] as const
-export const refuse = (name: string): never => {
-  throw new Error(`The simulator has no ${name} for shared memory`)
+/** The run fails also when the code under test catches this. */
+export function refuse(name: string): never {
+  const error = new Error(`The simulator has no ${name} for shared memory`)
+  realm.fail(error)
+  throw error
 }
 export const isShared = (value: unknown): boolean =>
   typeof value === "object" && value !== null && (value as Partial<Mark>).$id !== undefined
+
+const typedArray = Object.getPrototypeOf(Int32Array.prototype) as Int32Array
+const { set: setMany, subarray, fill, copyWithin } = typedArray
+/** Places below zero count from the end, and none lies past it. */
+const placeOf = (place: number, length: number): number =>
+  place < 0 ? Math.max(place + length, 0) : Math.min(place, length)
+const spanOf = (from: number, to: number, length: number): readonly [from: number, to: number] => {
+  const first = placeOf(from, length)
+  return [first, Math.max(placeOf(to, length), first)]
+}
+/** The same copy, but the watch hears of each word that it changes, as it does after `a[i] = b`. */
+function told(target: Whole, at: number, part: Part): Part {
+  const [id, address] = [target.$id!, addressOf(target, at)]
+  if (target.$scale !== 1 || !realm.watch?.stored || realm.isQuiet(id, address)) return part
+  return (from, to) => {
+    const old = Array.from({ length: to - from }, (_, i) => target[at + from + i]!)
+    part(from, to)
+    for (const [i, word] of old.entries())
+      realm.stored(id, address + from + i, word, target[at + from + i]!)
+  }
+}
+/** What `target.set(source, offset)` does when one of them or both are shared. */
+function copyInto(target: Whole, source: ArrayLike<number>, offset: number): void {
+  const from = source as Partial<Mark>
+  const isView = ArrayBuffer.isView(source)
+  // It reads everything before it writes, as the browser does, because the two may overlap.
+  if (from.$id !== undefined && target.$id !== undefined)
+    return copyInto(target, (source as Whole).slice(), offset)
+  const values = isView ? (source as Int32Array) : Int32Array.from(source)
+  const part: Part = (a, b) => setMany.call(target, subarray.call(values, a, b), offset + a)
+  if (target.$id !== undefined)
+    return copyMany(
+      Op.WRITE_MANY,
+      target.$id,
+      addressOf(target, offset),
+      source.length,
+      told(target, offset, part),
+    )
+  if (from.$id !== undefined)
+    return copyMany(Op.READ_MANY, from.$id, from.$first!, source.length, part)
+  setMany.call(target, source, offset)
+}
 
 function marked(Base: Constructor): Constructor {
   const Marked = class extends (Base as unknown as Int32ArrayConstructor) {
@@ -141,6 +186,30 @@ function marked(Base: Constructor): Constructor {
       this.$id = realm.idOf(this.buffer)
       this.$first = this.byteOffset / WORD
       this.$scale = this.BYTES_PER_ELEMENT / WORD
+    }
+    override set(source: ArrayLike<number>, offset = 0): void {
+      copyInto(this, source, offset)
+    }
+    override fill(value: number, from = 0, to = this.length): this {
+      if (this.$id === undefined) return fill.call(this, value, from, to) as this
+      const [first, last] = spanOf(from, to, this.length)
+      const part: Part = (a, b) => void fill.call(this, value, first + a, first + b)
+      const all = told(this, first, part)
+      copyMany(Op.WRITE_MANY, this.$id, addressOf(this, first), last - first, all)
+      return this
+    }
+    override slice(from = 0, to = this.length): Int32Array<ArrayBuffer> {
+      const [first, last] = spanOf(from, to, this.length)
+      const copy = new Base(...([last - first] as never[])) as Int32Array<ArrayBuffer>
+      copyInto(copy as Whole, subarray.call(this, first, last), 0)
+      return copy
+    }
+    override copyWithin(at: number, from: number, to = this.length): this {
+      if (this.$id === undefined) return copyWithin.call(this, at, from, to) as this
+      const [first, last] = spanOf(from, to, this.length)
+      const target = placeOf(at, this.length)
+      copyInto(this, this.slice(first, Math.min(last, first + this.length - target)), target)
+      return this
     }
   }
   for (const name of REFUSED)
@@ -159,13 +228,10 @@ function watched(Base: Constructor): Constructor {
     },
   })
 }
-/** An array of an actor's own could still be filled from shared memory. */
-export function refuseCopies(): void {
-  const typedArray = Object.getPrototypeOf(Int32Array.prototype) as Int32Array
-  const { set } = typedArray
-  typedArray.set = function (this: Int32Array, source: ArrayLike<number>, offset?: number): void {
-    if (isShared(source)) refuse("copy")
-    set.call(this, source, offset)
+/** An array of an actor's own may also be filled from shared memory. */
+export function watchCopies(): void {
+  typedArray.set = function (this: Int32Array, source: ArrayLike<number>, offset = 0): void {
+    copyInto(this as Whole, source, offset)
   }
 }
 export const views: Readonly<Record<string, unknown>> = Object.assign(
@@ -211,8 +277,11 @@ const simple =
     atomic(Op.CHANGE, view, index, () => Atomics[name](view, index, value))
 
 export const atomics = {
-  load: (view: Whole, index: number) =>
-    atomic(Op.LOAD, view, index, () => Atomics.load(view, index)),
+  load: (view: Whole, index: number) => {
+    const value = atomic(Op.LOAD, view, index, () => Atomics.load(view, index))
+    if (view.$id !== undefined) realm.loaded(view.$id, addressOf(view, index), wordOf(value))
+    return value
+  },
   store: (view: Whole, index: number, value: number) =>
     atomic(Op.STORE, view, index, () => Atomics.store(view, index, value)),
   add: simple("add"),
@@ -233,9 +302,12 @@ export const atomics = {
     const { baton, promised } = realm
     const same = atomic(Op.WAIT_ASYNC, view, index, () => Number(view[index] === expected))
     if (same === 0) return { async: false, value: Wake.NOT_EQUAL }
-    const waiter = baton.enqueue(WaiterState.ASYNC, view.$id, addressOf(view, index))
+    if (ms <= 0) return { async: false, value: Wake.TIMED_OUT }
+    const address = addressOf(view, index)
+    const waiter = baton.enqueue(WaiterState.ASYNC, view.$id, address)
     const value = new Promise<Wake>((settle) => {
-      promised.add({ waiter, at: baton.clock + ms, settle })
+      const word = `${view.$id}:${address}`
+      promised.add({ waiter, word, at: baton.clock + ms, settle })
     })
     return { async: true, value }
   },
