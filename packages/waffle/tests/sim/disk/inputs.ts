@@ -282,12 +282,11 @@ const withOld = (input: DiskInput): DiskInput => ({
   isForgetful: true,
   turns: input.turns.map((each) => ({ ...each, stop: each.stop && atOwnCommit(each.stop) })),
 })
-const atOwnCommit = ({ call, nth, mounting }: IoPoint): IoPoint => ({
-  call,
-  nth,
-  mounting,
-  inCommits: true,
-})
+function atOwnCommit(point: IoPoint): IoPoint {
+  if (!("call" in point)) return point
+  const { call, nth, mounting } = point
+  return { call, nth, mounting, inCommits: true }
+}
 export const diskInput: fc.Arbitrary<DiskInput> = fc
   .record({ ...fields, old: fc.constantFrom(0, 0, 0, OLD_FILES) })
   .map((input) => (input.old > 0 ? withOld(input) : input))
