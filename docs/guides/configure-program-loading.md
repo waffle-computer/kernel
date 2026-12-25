@@ -23,16 +23,17 @@ await runtime.programs.preload("rg");
 `onDemand` writes markers and registers executable metadata. Lookup, including aliases and missing names, does not fetch or compile programs. The first execution prepares and compiles its program. Both paths check a prepared receipt when supplied. Unprepared bytes go through the interrupt rewriter. Preloading does not launch a process or instantiate a guest.
 
 A program registered with `registerProgram` is loaded when somebody first runs it. Set `preload: true`
-to load and compile it as soon as the system has started:
+to load and compile it before that:
 
 ```ts
 runtime.registerProgram("/usr/bin/tool", { source: () => fetchTool(), prepared: receipt, preload: true });
 ```
 
-`registerProgram` doesn't wait for that, and neither does any command. While the page's first command has
-printed nothing, only the download goes on, for up to two seconds, because storing and compiling a large
-program would slow that command down. Whoever runs the program meanwhile gets it at once. `onLoad` hears how
-it goes. If it fails, the first run loads the program again.
+`registerProgram` doesn't wait for that, and neither does any command. The download begins when the system
+has started. If the page has started a command by then, it begins once the first output of that command is on
+the screen, or after two seconds without one. A large download would hold that output back: WebKit does
+nothing else on the page's thread while the data arrives. Whoever runs the program earlier doesn't wait for
+this. `onLoad` hears how it goes. If it fails, the first run loads the program again.
 
 To schedule work during idle time, call `preload` from your own idle callback and handle its promise. Waffle adds no implicit idle scheduler.
 

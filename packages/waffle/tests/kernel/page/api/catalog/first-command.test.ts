@@ -6,6 +6,7 @@ type Given = Parameters<typeof afterFirstCommand>[0]
 /** What a page is for this: its first command runs, and hasn't said anything. */
 function pageWith(hasBegun = true) {
   const speaking = Promise.withResolvers<void>()
+  const drawing = Promise.withResolvers<void>()
   const end = new AbortController()
   const page = {
     started: Promise.resolve({ process: { spoken: speaking.promise } }),
@@ -13,21 +14,23 @@ function pageWith(hasBegun = true) {
     ending: { hasBegun: false, signal: end.signal },
   } as unknown as Given
   let isOver = false
-  const over = afterFirstCommand(page).then(() => void (isOver = true))
-  return { speak: speaking.resolve, end, over, isOver: () => isOver }
+  const over = afterFirstCommand(page, () => drawing.promise).then(() => void (isOver = true))
+  return { speak: speaking.resolve, draw: drawing.resolve, end, over, isOver: () => isOver }
 }
 /** All that is ready now has run then. A timer for later can't come before it. */
 const nextTask = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 
-test("the work doesn't begin in the moment in which the command says something, because the screen comes first", async () => {
-  const { speak, over, isOver } = pageWith()
+test("the work begins neither when the command says something nor before that is on the screen", async () => {
+  const { speak, draw, over, isOver } = pageWith()
   await nextTask()
+  expect(isOver()).toBe(false)
   speak()
   await nextTask()
   expect(isOver()).toBe(false)
+  draw()
   await over
 })
-test("the end of the runtime waits for neither the command nor the moment after it", async () => {
+test("the end of the runtime waits for neither the command nor the screen", async () => {
   const [silent, spoken] = [pageWith(), pageWith()]
   await nextTask()
   spoken.speak()

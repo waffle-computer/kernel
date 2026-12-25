@@ -21,9 +21,13 @@ export const registering =
     }
     const hear =
       onLoad && ((_: PackageProgram, state: Parameters<typeof onLoad>[0]) => onLoad(state))
-    const { placed, release } = installer.register(program, hear)
+    const { placed, preload: load, release } = installer.register(program, hear)
     page.installed = Promise.all([page.installed, placed])
     // `onLoad` hears of a failure, and the first start tries again.
-    if (preload) placed.then(() => installer.preload(path, afterFirstCommand(page))).catch(() => {})
+    if (preload)
+      placed
+        .then(() => afterFirstCommand(page))
+        .then(load)
+        .catch(() => {})
     return release
   }
