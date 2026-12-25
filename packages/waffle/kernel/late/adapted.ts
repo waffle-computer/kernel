@@ -5,7 +5,8 @@
  *
  * All Workers map this one table, for the same reason as `Vouched`: a message could still be on its way to a Worker that computes.
  */
-import { type StoreStat as Stat, Time } from "../core.ts"
+import { type ProgramFacts, type StoreStat as Stat, Time } from "../core.ts"
+import { nsAt } from "../../store/time.ts"
 
 /** No adapter has this number. */
 export const NO_ADAPTER = 0
@@ -24,6 +25,8 @@ enum Row {
   WORDS = 5,
 }
 export type AdaptedFile = Pick<Stat, "volume" | "ino" | "times">
+/** As a Worker finds one that is to start. */
+type StartedFile = Pick<ProgramFacts, "volume" | "ino" | "version">
 
 export const makeAdapted = (): SharedArrayBuffer =>
   new SharedArrayBuffer((ROWS + MOST_FILES * Row.WORDS) * Int32Array.BYTES_PER_ELEMENT)
@@ -62,7 +65,7 @@ export class Adapted {
     return count
   }
   /** The number of the adapter that this file has, or `NO_ADAPTER`. */
-  of(file: AdaptedFile): number {
+  of(file: StartedFile): number {
     const { words } = this
     const count = Atomics.load(words, COUNT)
     for (let index = 0; index < count; index++) {
@@ -76,8 +79,7 @@ export class Adapted {
   }
 }
 const rowAt = (index: number): number => ROWS + index * Row.WORDS
-const isSame = (words: Int32Array, at: number, { volume, ino, times }: AdaptedFile): boolean =>
+const isSame = (words: Int32Array, at: number, { volume, ino, version }: StartedFile): boolean =>
   words[at + Row.File] === ino &&
   words[at + Row.Volume] === volume &&
-  words[at + Row.Contents] === times[Time.CONTENTS] &&
-  words[at + Row.Contents + 1] === times[Time.CONTENTS + 1]
+  nsAt(words, at + Row.Contents) === version

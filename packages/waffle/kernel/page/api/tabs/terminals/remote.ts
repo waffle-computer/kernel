@@ -1,4 +1,5 @@
 /** A terminal of the leader, as another tab has it. It has the same shape as a terminal of its own. */
+import { outletOf, type Outlet } from "../../../../../core/control/outlet.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
 import type { Size } from "../../../own/terminals.ts"
 import type { RemoteTerminal } from "../../../types/tabs.ts"
@@ -13,12 +14,15 @@ const RESET = Uint8Array.of(0x1b, 0x63)
 const MOST_KEYS = 16 * 1024
 const CLOSED = "The view of this terminal is closed"
 const NO_KEYS = "This view may not type into the terminal"
+/** Nothing comes from the leader before somebody wants it. */
+const AHEAD = 0
 
 export class Remote implements RemoteTerminal {
   readonly id: string
   readonly title: string
   readonly readOnly: boolean
   readonly output: ReadableStream<Uint8Array>
+  private readonly outlet: Outlet
   /** Its number in the messages. None without a channel to the leader. */
   copy: number | undefined
   /** Nobody looks at the tab. */
@@ -46,7 +50,7 @@ export class Remote implements RemoteTerminal {
     this.id = id
     this.title = title
     this.readOnly = !isWritable
-    this.output = new ReadableStream<Uint8Array>(
+    this.outlet = outletOf(
       {
         start: (controller) => void (this.controller = controller),
         pull: () => {
@@ -58,8 +62,9 @@ export class Remote implements RemoteTerminal {
           this.close()
         },
       },
-      { highWaterMark: 0 },
+      AHEAD,
     )
+    this.output = this.outlet.output
   }
 
   // Output
@@ -89,6 +94,7 @@ export class Remote implements RemoteTerminal {
     if (this.isOver) return
     this.isOver = true
     this.copy = undefined
+    this.outlet.letGo()
     this.controller?.close()
     this.controller = undefined
     this.room?.reject(closed())

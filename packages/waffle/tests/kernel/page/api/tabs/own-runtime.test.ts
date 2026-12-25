@@ -1,9 +1,9 @@
 /** What a tab does with its own runtime: when it starts, parks, comes back, loses its volume, fails and ends. */
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, type Mock, spyOn, test } from "bun:test"
 import { Fate, type VolumeNews } from "../../../../../kernel/page/api/life/volume-news.ts"
 import type { PresenceState } from "../../../../../kernel/page/types/tabs.ts"
 import { OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
-import { LOCK, PlayedSite, quiet, until } from "./played-site.ts"
+import { LOCK, type PlayedRuntime, PlayedSite, quiet, until } from "./played-site.ts"
 
 const sites: PlayedSite[] = []
 function site(): PlayedSite {
@@ -372,22 +372,60 @@ test("leaving ends the runtime, and then the volume is free and nothing is left"
   await a.presence.leave()
   expect(a.story.at(-1)).toBe("ended")
 })
-test("a runtime that could not save at its end is reported to the page, and the tab has left all the same", async () => {
-  const report = spyOn(globalThis, "reportError").mockImplementation(() => {})
-  // Another file of the same process may have counted there before.
-  report.mockClear()
-  const a = site().open("a")
-  await a.leads()
+describe("a runtime that could not save at its end", () => {
   const lost = new Error("not saved")
-  const { promise, reject } = Promise.withResolvers<void>()
-  a.runtimes[0]!.slowEnd = promise
-  const leaving = a.presence.leave()
-  reject(lost)
-  await leaving
-  await until(() => report.mock.calls.length > 0, "the report")
-  expect([report.mock.calls, a.presence.state]).toEqual([[[lost]], { role: "ended" }])
-  report.mockRestore()
-  a.close()
+  /** What the page's error handler hears. */
+  let report: Mock<typeof reportError>
+  beforeEach(() => {
+    report = spyOn(globalThis, "reportError").mockImplementation(() => {})
+    // Another file of the same process may have counted there before.
+    report.mockClear()
+  })
+  afterEach(() => report.mockRestore())
+  const reports = (): unknown[] => report.mock.calls.flat()
+  function failsAtItsEnd(runtime: PlayedRuntime): void {
+    runtime.slowEnd = Promise.reject(lost)
+    // It counts once it is waited for.
+    runtime.slowEnd.catch(() => {})
+  }
+
+  test("is told to whoever leaves, each time, and the tab has left all the same", async () => {
+    const all = site()
+    const a = all.open("a")
+    await a.leads()
+    const { promise, reject } = Promise.withResolvers<void>()
+    a.runtimes[0]!.slowEnd = promise
+    const leaving = Promise.allSettled([a.presence.leave(), a.presence.leave()])
+    reject(lost)
+    const refused = { status: "rejected", reason: lost } as const
+    expect(await leaving).toEqual([refused, refused])
+    await expect(a.presence.leave()).rejects.toBe(lost)
+    await quiet()
+    expect([reports(), a.presence.state]).toEqual([[], { role: "ended" }])
+    expect(all.channels.openChannels(a)).toBe(0)
+    a.close()
+  })
+  test("is told so also when the app's start had not answered yet", async () => {
+    const a = site().open("a")
+    const { promise, resolve } = Promise.withResolvers<void>()
+    a.after = () => promise
+    await a.leads()
+    failsAtItsEnd(a.runtimes[0]!)
+    const leaving = a.presence.leave()
+    resolve()
+    await expect(leaving).rejects.toBe(lost)
+    a.close()
+  })
+  test("is reported to the page when the tab ends by itself, and told again to whoever leaves then", async () => {
+    const a = site().open("a")
+    await a.leads()
+    failsAtItsEnd(a.runtimes[0]!)
+    a.runtimes[0]!.lose(OwnerLossReason.StorageLost)
+    await until(() => reports().length > 0, "the report")
+    expect([reports(), a.role]).toEqual([[lost], "ended"])
+    await expect(a.presence.leave()).rejects.toBe(lost)
+    a.close()
+  })
 })
 test("leaving waits for a start that goes on, and tells it that nobody waits for it", async () => {
   const a = site().open("a")

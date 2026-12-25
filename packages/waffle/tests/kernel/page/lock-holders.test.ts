@@ -4,12 +4,14 @@
  */
 import { expect, test } from "bun:test"
 import {
+  Condemned,
   DISK_OWNER,
   Files,
   G,
   Head,
   Kernel,
   LOCK_WAITERS,
+  LockMisused,
   PAGE_OWNER,
   SharedStore,
   kernelLayout,
@@ -22,6 +24,8 @@ const [OTHER, GONE] = [2, 3] as const
 /** In the lock, as the two before are not. */
 const DISK = DISK_OWNER + 1
 const HALF_MADE = 77
+/** No test here takes so long. */
+const HANG_MS = 60_000
 
 class Ended extends Error {}
 
@@ -39,6 +43,14 @@ function scene() {
     return worker
   }
   return { page, files, start, other: start(OTHER), gone: start(GONE) }
+}
+function thrownBy(work: () => void): unknown {
+  try {
+    work()
+  } catch (error) {
+    return error
+  }
+  return undefined
 }
 /** What happens the next time that somebody has looked at `kernel`'s lock and has not yet acted on it. */
 function meanwhile({ mutex }: Kernel | { mutex: Files["lock"] }, happens: () => void): void {
@@ -113,6 +125,37 @@ test("a Worker waits for the lock of one that is gone, and the number belongs to
   expect(page.audit()).toEqual([])
 })
 
+// It may win the lock once more, and be cut off before it looks whether it may keep it.
+test.each([
+  ["what a host does after a throw", (worker: Kernel): void => worker.abandon()],
+  ["its next change", (worker: Kernel): void => worker.lock()],
+] as const)(
+  "a Worker that was told to stop is cut off with the lock, and goes on with %s: it changes nothing",
+  (_, goOn) => {
+    const { page, other, gone } = scene()
+    endWithTheLock(page, gone)
+    let before = 0
+    meanwhile(gone, () => (before = beginChange(other)))
+    expect(() => goOn(gone)).toThrow(Condemned)
+    endChange(other, before)
+    expect(page.mutex.holder).toBe(0)
+    expect(page.audit()).toEqual([])
+  },
+)
+
+test("a Worker that was told to stop has waited for the lock without sleeping: it changes nothing", async () => {
+  const { page, other, gone } = scene()
+  endWithTheLock(page, gone)
+  let before = 0
+  meanwhile(gone, () => (before = beginChange(other)))
+  let isChanged = false
+  const waited = gone.mutex.whenTaken(() => void (isChanged = true))
+  endChange(other, before)
+  await expect(waited).rejects.toThrow(Condemned)
+  expect(isChanged).toBe(false)
+  expect(page.mutex.holder).toBe(0)
+})
+
 test("a number can be used again and again, and each Worker that has it is told apart", async () => {
   const { page, start, gone } = scene()
   let before: Kernel = gone
@@ -155,7 +198,7 @@ test("nobody is told to stop in the middle of a change when the page gives every
   const { page, files, other } = scene()
   const before = beginChange(other)
   const mark = Head.RETIRED + OTHER + 1
-  const stopped = page.whenTaken(() => page.dismissAll())
+  const stopped = page.whenFree(() => page.dismissAll())
   expect(files.w[mark]).toBe(other.mutex.alive)
   endChange(other, before)
   await stopped
@@ -175,6 +218,35 @@ test("two at work: the second one is found as soon as it begins", () => {
   pretend(all, 0)
   expect(() => gone.lock()).toThrow("4 has the lock, and 3 is at work under it")
   expect(files.w[Head.UNDO]).toBe(1)
+})
+
+test("two at work: the message says what became of the first one, and who took the lock from it", () => {
+  const { page, start, other } = scene()
+  const early = start(GONE + 1)
+  page.condemn(GONE + 1)
+  void page.recover(GONE + 1)
+  void page.revive(GONE + 1)
+  const late = start(GONE + 1)
+  beginChange(late)
+  // As if the first one, which was thought to be gone, gave back what it took for its own.
+  early.mutex.releaseFor(early.mutex.owner)
+  const error = thrownBy(() => other.lock())
+  expect(error).toBeInstanceOf(LockMisused)
+  const [what, numbers = "", ...stacks] = String(error).split("\n")
+  expect(what).toBe("Error: lock misused: 3 has the lock, and 5 is at work under it")
+  const [word, mark, entries, now, began, told, lostBy, lostTo, lostAt] = numbers
+    .split(/[ ,]/)
+    .map(Number)
+  expect({ word, mark, entries }).toEqual({
+    word: late.mutex.mine,
+    mark: late.mutex.alive,
+    entries: 1,
+  })
+  expect({ lostBy, lostTo }).toEqual({ lostBy: late.mutex.mine, lostTo: early.mutex.mine })
+  for (const time of [began, told, lostAt]) expect((now! - time!) | 0).toBeWithin(0, HANG_MS)
+  const found = stacks.findIndex((line) => line.startsWith("now: "))
+  expect(stacks.slice(0, found).join("\n")).toContain("releaseFor")
+  expect(stacks.slice(found).join("\n")).toContain("thrownBy")
 })
 
 test("a lock that was taken from somebody at work is found when that one gives it back, also when it has it again by then", () => {
@@ -201,7 +273,7 @@ test("a full stack cuts a call short when it has the lock and hasn't noted its w
 test("whoever tells a Worker to stop must have the lock", () => {
   const { page, other } = scene()
   beginChange(other)
-  expect(() => page.dismissAll()).toThrow("tells 1 to stop, and 3 has the lock")
+  expect(() => page.mutex.retire(1)).toThrow("tells 1 to stop, and 3 has the lock")
 })
 
 test("whoever gives a Worker's number free must have the lock", () => {

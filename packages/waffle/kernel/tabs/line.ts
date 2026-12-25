@@ -10,7 +10,7 @@ import { type RecordBook, Records } from "./record.ts"
 /** What it needs of the browser. A test plays it. */
 export interface LineBrowser<F> {
   openRecords(): Promise<RecordBook>
-  holdVolume(volume: string, signal: AbortSignal): Promise<GiveBack>
+  holdVolume(volume: string, signal?: AbortSignal): Promise<GiveBack>
   openFile(name: string): Promise<F>
 }
 const BROWSER: LineBrowser<VolumeFile> = {
@@ -28,10 +28,6 @@ export interface Opened<F> {
 export class Line<F = VolumeFile> {
   /** Resolves when the lock is free for others. */
   giveBack: GiveBack = async () => {}
-  /** Whether this tab is in line, and what a tab that left it waits for. */
-  private isWanted = true
-  private wanted = Promise.withResolvers<void>()
-  private waiting = new AbortController()
 
   private constructor(
     private readonly at: LineUp,
@@ -67,25 +63,14 @@ export class Line<F = VolumeFile> {
   }
   /**
    * Wait behind the leading tab. The record comes before the file: after a clear, a look for the old file would make some
-   * versions of Chromium delete a new tab's files.
+   * versions of Chromium delete a new tab's files. The browser takes the lock back however this Worker ends, and `signal` ends
+   * the wait for it.
    */
-  async takeTurn(known?: RecordBook): Promise<void> {
-    this.giveBack = await this.holdLock()
+  async takeTurn(known?: RecordBook, signal?: AbortSignal): Promise<void> {
+    this.giveBack = await this.browser.holdVolume(this.at.volume, signal)
     if (await this.isOurs(known)) return
     await this.giveBack()
     throw new SiteCleared()
-  }
-  /** The browser takes the lock back however this Worker ends. */
-  private async holdLock(): Promise<GiveBack> {
-    for (;;) {
-      while (!this.isWanted) await this.wanted.promise
-      this.waiting = new AbortController()
-      try {
-        return await this.browser.holdVolume(this.at.volume, this.waiting.signal)
-      } catch (error) {
-        if ((error as Error).name !== "AbortError") throw error
-      }
-    }
   }
   /** Whether the volume still has this file. A connection from before a clear or a restart has ended. A new one tells how things are now. */
   private async isOurs(known: RecordBook | undefined): Promise<boolean> {
@@ -111,15 +96,5 @@ export class Line<F = VolumeFile> {
       limitMs: this.limitMs,
       isAnswer: (error) => error instanceof SiteCleared,
     })
-  }
-
-  withdraw(): void {
-    this.isWanted = false
-    this.wanted = Promise.withResolvers()
-    this.waiting.abort()
-  }
-  back(): void {
-    this.isWanted = true
-    this.wanted.resolve()
   }
 }

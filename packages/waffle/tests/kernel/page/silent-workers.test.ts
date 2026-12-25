@@ -4,13 +4,14 @@ import { CORE_FILE } from "../../../kernel/core/core.ts"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
 import { Saving } from "../../../kernel/page/own/files/saving.ts"
+import { STORE_OWNER } from "../../../kernel/page/disk-sleep.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import type { WorkerSetup } from "../../../kernel/worker/join.ts"
 import { defaultSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { Errno, type VfsErrnoError } from "../../../vfs/errno.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
-import { Head, HOME, Kernel, PAGE, SharedStore } from "../core.ts"
+import { Head, HOME, Kernel, LOCK_OWNER, PAGE, SharedStore } from "../core.ts"
 import { PlayedLocks, PlayedWorker } from "./played.ts"
 
 /** The first Worker has so long, and the one after it twice. */
@@ -265,6 +266,84 @@ test("a silent Worker for files in memory is replaced too, and never hears that 
   await system.diskLost
   expect(endedOf(disks)).toEqual([true, true])
 })
+test.each([
+  ["still starts", undefined],
+  ["is ready in the same moment", { ready: 0, lostSince: undefined }],
+])(
+  "a Worker for files in memory that %s keeps running at the end until it has given the lock back",
+  async (_, answer) => {
+    const system = await needingDisk()
+    const disk = await started(disks, 1)
+    const { end } = lives(disk)
+    while (disk.told.length < 2) await Bun.sleep(1)
+    const { w } = system.files
+    Atomics.store(w, Head.LOCK, STORE_OWNER)
+    if (answer) disk.says(answer)
+    const stopping = system.stop()
+    await Bun.sleep(QUIET_MS)
+    expect(disk.isEnded).toBe(false)
+    Atomics.store(w, Head.LOCK, 0)
+    expect(await stopping).toBe(true)
+    expect([system.isCutShort, disk.isEnded, disks.length]).toEqual([false, true, 1])
+    end()
+    await system.diskLost
+  },
+)
+test.each([
+  ["still starts", undefined],
+  ["keeps the files", { ready: 0, lostSince: undefined }],
+])(
+  "the browser ends a Worker for files in memory that %s and has the lock, while the system ends: the page takes the lock back",
+  async (_, answer) => {
+    const told: unknown[] = []
+    const system = await needingDisk({ onError: (error) => told.push(error) })
+    const disk = await started(disks, 1)
+    const { end } = lives(disk)
+    while (disk.told.length < 2) await Bun.sleep(1)
+    if (answer) disk.says(answer)
+    await Bun.sleep(1)
+    const { w } = system.files
+    Atomics.store(w, Head.LOCK, STORE_OWNER)
+    const stopping = system.stop()
+    end()
+    expect(await stopping).toBe(true)
+    await system.diskLost
+    expect([system.isCutShort, Atomics.load(w, Head.LOCK), told]).toEqual([false, 0, []])
+  },
+)
+test("nobody hears of a Worker for files in memory that can't start once the system ends", async () => {
+  const told: unknown[] = []
+  const system = await needingDisk({ onError: (error) => told.push(error) })
+  const disk = await started(disks, 1)
+  const { w } = system.files
+  Atomics.store(w, Head.LOCK, STUCK)
+  const stopping = system.stop()
+  disk.onerror!({ message: "its script did not load" })
+  // The end still waits for the lock.
+  await Bun.sleep(QUIET_MS)
+  Atomics.store(w, Head.LOCK, 0)
+  await stopping
+  await system.diskLost
+  expect([told, disks.length]).toEqual([[], 1])
+})
+test("a Worker that is being ended has the lock when its system ends: the page gets it once that Worker is gone", async () => {
+  const booting = boot()
+  const worker = await started(workers, 1)
+  const { setup } = worker.told[0] as { setup: WorkerSetup }
+  const gone = Promise.withResolvers<void>()
+  void locks.request(setup.lockName, {}, () => gone.promise)
+  worker.says(READY)
+  const system = await booting
+  const { w } = system.files
+  Atomics.store(w, Head.LOCK, HOME + 1)
+  const ending = system.kill(HOME)
+  const stopping = system.stop()
+  while (!worker.isEnded) await Bun.sleep(1)
+  expect(Atomics.load(w, Head.LOCK) & LOCK_OWNER).toBe(HOME + 1)
+  gone.resolve()
+  await Promise.all([ending, stopping])
+  expect(system.isCutShort).toBe(false)
+})
 const SAID = "it could not go on"
 test.each([
   ["has ended", { ready: 0, lostSince: undefined }, "The files in memory are lost"],
@@ -362,3 +441,13 @@ test(
   },
   PATIENT_MS,
 )
+test("a system with a volume that ends while somebody keeps the lock says that not everything is saved", async () => {
+  const { startDisk, stick, end } = mounted()
+  const booting = boot({ volume: "one", startDisk })
+  ;(await started(workers, 1)).says(READY)
+  const system = await booting
+  stick()
+  expect(await system.stop()).toBe(false)
+  expect(system.isCutShort).toBe(true)
+  end()
+})

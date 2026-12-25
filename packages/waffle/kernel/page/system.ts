@@ -5,12 +5,14 @@ import {
   type BellOf,
   Kernel,
   DISK_OWNER,
+  FilesInRust,
   G,
   HOME,
   LANES,
   NO_BIRTH,
   NONE,
   PAGE_OWNER,
+  PageCore,
   type KernelLayout,
   kernelLayout,
   type BytesOf,
@@ -51,7 +53,7 @@ import {
 import { errorOf } from "./disk-errors.ts"
 import { formatInMemory, memoryLimit, startWhenNeeded } from "./memory-files.ts"
 import { DISK_ENDED, isAllSaved, lossOf, type OwnDisk } from "./own-disk.ts"
-import { unlessAborted } from "./own/aborts.ts"
+import { unlessAborted } from "../late/aborts.ts"
 import { LastCalls } from "./own/last-calls.ts"
 import { PageFiles } from "./page-files.ts"
 import { programRows } from "./program-rows.ts"
@@ -82,6 +84,8 @@ const PATIENT: Patience = { onBusy: Busy.Wait, reloadGraceMs: 0, handoffTimeoutM
 export interface SystemOptions extends Sizes {
   /** Gets the modules of the core in Rust, which then answers the calls that programs make most. Without it TypeScript does. */
   readonly core?: BytesOf
+  /** Names the Web Locks that say whether its page and its Workers live. No other system may have it. */
+  readonly name?: string
   /** The name of an OPFS volume. Without one, files are only in memory. */
   readonly volume?: string
   readonly checkpointAt?: number
@@ -200,6 +204,8 @@ const copiesOf = ({ companions = [], fork }: Compiled): number =>
 
 export class System {
   readonly kernel: Kernel
+  /** The page's calls in Rust, for all its parts. Nothing in a system whose core is in TypeScript. */
+  readonly core: PageCore | undefined
   readonly files: PageFiles
   readonly remotes = new Map<number, Remote>()
   /** Settled when the disk Worker is gone, however it ended. */
@@ -241,6 +247,11 @@ export class System {
   /** A program behind a lane that was killed, how often the page has seen it since, and when last. */
   private dying = { pid: NONE, looks: 0, at: 0 }
   private readonly ended = new AbortController()
+  /**
+   * Ends a Worker for files in memory that is still starting. Later than `ended`: it may have the kernel's lock, and the end of this
+   * system waits for that.
+   */
+  private readonly keeperEnd = new AbortController()
 
   private constructor(
     readonly memory: SharedArrayBuffer,
@@ -255,15 +266,18 @@ export class System {
     readonly bell: BellOf,
   ) {
     addFeatures()
+    const { host: { core } = {}, onError = console.error } = options
     this.kernel = new Kernel(memory, at, PAGE_OWNER, bell)
     this.forkFiles = new ForkFiles({
       tool: () => options.forkTool ?? new URL("/wafflify.wasm", location.href),
-      onError: options.onError ?? console.error,
+      onError,
       limitMs: options.forkFileMs,
     })
     const { saveLimitMs = SAVE_LIMIT_MS } = options
     const { lastCalls = new LastCalls(saveLimitMs, this.ended.signal) } = options
-    this.files = new PageFiles(memory, at, lastCalls)
+    this.core = core && new PageCore(this.kernel, core, onError)
+    this.kernel.pageCore = this.core
+    this.files = new PageFiles(memory, at, lastCalls, this.core && new FilesInRust(this.core))
     // The page changes files that programs watch, and closes what an ended Worker had open.
     watchesFor(this.kernel, this.files)
     this.kernel.mutex.mayPark = false
@@ -306,7 +320,8 @@ export class System {
       options,
     )
     const memory = core ? wordsOf(core) : (counted?.makeTables(at) ?? newMemory(at))
-    const pageLock = new KeptLock(options.locks ?? navigator.locks, `page-${Math.random()}`)
+    const { name = `page-${Math.random()}` } = options
+    const pageLock = new KeptLock(options.locks ?? navigator.locks, name)
     let system: System | undefined
     try {
       const { bytes, vouched, adapted } = image
@@ -401,25 +416,26 @@ export class System {
   /** Starts the disk Worker of a page without a volume, once one is needed. Settled when that one has ended. */
   private async keepInMemory(): Promise<void> {
     const { undertaker, keeperStarts } = this
-    const { signal } = this.ended
+    const { signal } = this.keeperEnd
     let failure: unknown
     try {
-      const own = await startWhenNeeded(this.files.w, this.at, signal, {
+      const own = await startWhenNeeded(this.files.w, this.at, this.ended.signal, {
         start: () => this.startKeeper(signal),
         isPossible: () => keeperStarts.isPossible,
         wake: () => undertaker.wakeDiskWaiters(),
       })
       this.own = own
-      // The end came in the same moment, and found none to end.
+      // The end is over, and found none to end.
       if (signal.aborted) return await own.end()
       await this.whenGone(own)
       failure = errorOf(own.trouble ?? FILES_LOST)
     } catch (error) {
       failure = error
     }
-    if (this.stopped) return
+    // It may have gone with the lock, and the end of this system waits for that.
+    if (signal.aborted || (this.stopped && !undertaker.hasLock(DISK_OWNER))) return
     await undertaker.loseDisk(DISK_OWNER)
-    this.tellFailure(failure)
+    if (!this.stopped) this.tellFailure(failure)
   }
   /** `undefined` when it could not even begin. */
   private async startKeeper(signal: AbortSignal): Promise<OwnDisk | undefined> {
@@ -433,7 +449,7 @@ export class System {
       const quiet = { ...options, tellStage: undefined, signal, onGoAhead }
       return await startOwnDisk(setup, pageLock, quiet)
     } catch (error) {
-      if (hasBegun || signal.aborted) throw error
+      if (hasBegun || this.stopped) throw error
       const news = this.keeperStarts.failed(error)
       if (news !== undefined) this.tellFailure(news)
       return undefined
@@ -740,7 +756,7 @@ export class System {
   private async startLanes(): Promise<Lanes> {
     if (this.starts.isOver) throw new NeedsReload()
     const { kernel, bell, options, startLimit, locks, pageLock } = this
-    const { counted, runners: spare, laneSpins: spins, onError = console.error } = options
+    const { core, counted, runners: spare, laneSpins: spins, onError = console.error } = options
     const { adapted } = new SystemImage(this.image)
     const { runner } = sourcesOf(options.sources)
     const own = {
@@ -754,8 +770,15 @@ export class System {
     }
     try {
       const get = () => import("./lanes.ts")
-      const { Lanes } = await loading((load) => load(get, import.meta.url), { startLimit })
-      this.lanes ??= new Lanes({ ...own, kernel, bell, adapted, spare, spins, onError })
+      const [{ Lanes }, module] = await loading(
+        (load) =>
+          Promise.all([
+            load(get, import.meta.url),
+            core && compileForLanes((file) => load(core, file)),
+          ]),
+        { startLimit },
+      )
+      this.lanes ??= new Lanes({ ...own, kernel, bell, adapted, module, spare, spins, onError })
       await this.startNeeded(LANES)
     } catch (error) {
       if (!this.isEnding) this.tellFailedStart(error)
@@ -838,7 +861,7 @@ export class System {
     const { number, rest } = remote
     remote.rest = NEVER_RESTED
     const isThere = (): boolean => this.remotes.get(number) === remote
-    const isRetired = await this.kernel.whenTaken(
+    const isRetired = await this.kernel.whenFree(
       () => isThere() && this.kernel.retire(number, rest.stamp),
       LOOK_MS,
     )
@@ -945,12 +968,15 @@ export class System {
     // Whoever has the lock finishes its change first. If it never does, what is in memory is not fit to be saved.
     let isWhole = false
     try {
-      isWhole = (await kernel.whenTaken(() => (kernel.dismissAll(), true), LAST_LOCK_MS)) ?? false
+      isWhole = (await kernel.whenFree(() => (kernel.dismissAll(), true), LAST_LOCK_MS)) ?? false
     } finally {
       // Without the lock nobody is marked. Whoever waits for it would take it from a marked Worker in the middle of its change.
       this.isCutShort = !isWhole
+      this.keeperEnd.abort()
       this.endWorkers()
     }
+    // Files that are only in memory end here, so there was nothing to save.
+    if (!this.options.volume) return true
     return isWhole && (await this.closeVolume())
   }
   private endWorkers(): void {
@@ -965,8 +991,7 @@ export class System {
   /** The disk Worker saves, closes the file and gives its lock back, or whoever owns it had it do so before. */
   private async closeVolume(): Promise<boolean> {
     const { files, own } = this
-    const { volume, saveLimitMs = SAVE_LIMIT_MS } = this.options
-    if (!volume) return true
+    const { saveLimitMs = SAVE_LIMIT_MS } = this.options
     if (!own) return isAllSaved(files)
     await this.finishReaping()
     return own.close(files, saveLimitMs)

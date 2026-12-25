@@ -1,4 +1,4 @@
-/** The scripts of `../core/`, side by side, each in a process of its own and with one build of the Rust core. */
+/** The scripts of `../core/`, side by side, each in a process of its own and with one build of the core. */
 import { join } from "node:path"
 import { Core } from "../core/builds.ts"
 import { Engine, When } from "../runner/names.ts"
@@ -6,24 +6,64 @@ import { MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
 /** Those that take longest come first, so that none of them is left at the end. */
-const SCRIPTS: readonly (readonly [script: string, core: Core])[] = [
+const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[]])[] = [
   ["second-module", Core.CHECKED],
   // It builds the core with faults in it, and asks for none of the builds.
   ["refused", Core.CHECKED],
+  // It builds the part for lanes, with and without its limit.
+  ["lane-room", Core.RUST],
+  ["lane-calls", Core.RUST],
   ["borders", Core.CHECKED],
   ["borders", Core.RUST],
+  ["meeting", Core.CHECKED],
+  ["waiting", Core.CHECKED],
+  ["waiting", Core.RUST],
+  ["waiting", Core.TYPESCRIPT],
+  ["memory-groups", Core.CHECKED],
+  ["memory-groups", Core.RUST],
+  ["page", Core.CHECKED],
+  ["page", Core.RUST],
+  // Random programs beside a Worker that saves what they change.
+  ["hard-tests", Core.CHECKED, "disk"],
+  ["needs", Core.CHECKED],
+  ["needs", Core.RUST],
+  ["long-writes", Core.CHECKED],
+  ["long-writes", Core.RUST],
+  ["rooted", Core.CHECKED],
+  ["rooted", Core.RUST],
+  ["page-contents", Core.CHECKED],
+  ["page-contents", Core.RUST],
+  ["rights", Core.CHECKED],
+  ["rights", Core.RUST],
+  ["file-rules", Core.CHECKED],
+  ["file-rules", Core.RUST],
+  ["shares", Core.CHECKED],
+  ["shares", Core.RUST],
+  ["shares", Core.TYPESCRIPT],
+  ["repaired", Core.CHECKED],
+  ["repaired", Core.RUST],
+  // Here each case has to fail, which shows that it sees its fault.
+  ["repaired", Core.TYPESCRIPT],
+  ["times", Core.RUST],
   ["readers", Core.CHECKED],
+  ["mid-look", Core.LOADS],
   ["thrown", Core.CHECKED],
   ["thrown", Core.RUST],
 ]
-const PARTS = new Map(SCRIPTS.map((row) => [`${row[0]} with ${row[1]}`, row]))
+const PARTS = new Map(
+  SCRIPTS.map((row) => {
+    const [script, core, ...given] = row
+    return [`${[script].concat(given).join(" ")} with ${core}`, row]
+  }),
+)
 
 async function runScript(run: TestRun): Promise<void> {
   const name = run.plan.part
   if (run.choose([{ name }]).length === 0) return
-  const [script, core] = PARTS.get(name)!
+  const [script, core, ...given] = PARTS.get(name)!
   await run.test(name, async () => {
-    const child = Bun.spawn([process.execPath, join(import.meta.dir, "../core", `${script}.ts`)], {
+    const path = join(import.meta.dir, "../core", `${script}.ts`)
+    const child = Bun.spawn([process.execPath, path].concat(given), {
       env: { ...process.env, LAB_CORE: core },
       stdout: "pipe",
       stderr: "pipe",
@@ -39,7 +79,7 @@ async function runScript(run: TestRun): Promise<void> {
 }
 const suite: Suite = {
   about:
-    "Borders of the Rust core, calls that are cut off, a second module, and what its build refuses",
+    "Borders of the Rust core, calls that wait or are cut off, those of the page, rules and long writes of files, a second module, and what its build refuses",
   engines: [Engine.Bun],
   kernels: ONLY_NEW,
   parts: Array.from(PARTS.keys()),

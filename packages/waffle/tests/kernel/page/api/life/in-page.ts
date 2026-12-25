@@ -5,6 +5,7 @@ import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { Errno, type ErrnoCode, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import { ADAPTERS } from "../../../adapters/folder.ts"
 import { DASH, ENV, sleep, textOf } from "../case.ts"
+import { OVER, type Over } from "./over.ts"
 
 /** By then a program has its process, also when no Worker has room for it. */
 export const STARTED_MS = 300
@@ -66,7 +67,7 @@ const CLEARED_MS = 1000
 const STARTS = 3
 
 /** Doesn't keep it. */
-let left: WeakRef<LifeOfPage> | undefined
+let left: WeakRef<object> | undefined
 
 let runtime: Runtime | undefined
 let giveBack = (): void => {}
@@ -119,7 +120,11 @@ const inPage = {
     left = new WeakRef(life)
     close()
   },
-  isOtherGone: (): boolean => left !== undefined && left.deref() === undefined,
+  /** It ends, and the page goes on. */
+  async leave(what: Over): Promise<void> {
+    left = new WeakRef(await OVER[what]())
+  },
+  isGone: (): boolean => left !== undefined && left.deref() === undefined,
   /**
    * Everything that the site has is deleted, and another page saves something after that. Then this one makes a file in a
    * folder from before. Tells how that page started and ended, how the next one did, and what that one finds.

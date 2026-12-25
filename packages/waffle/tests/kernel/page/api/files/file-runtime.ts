@@ -12,16 +12,18 @@ import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import {
   DISK_OWNER,
   Files,
+  FilesInRust,
   Head,
   isDirty,
   Kernel,
   type KernelLayout,
   kernelLayout,
-  newMemory,
   PAGE_OWNER,
+  type PageCore,
 } from "../../../core.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
+import { memoryFor, pageCore } from "../memory.ts"
 import { startLater } from "../start-later.ts"
 
 const SIZES = { pages: 1024, processes: 32 }
@@ -54,6 +56,8 @@ export interface FileRuntime {
   readonly others: Files
   /** What the page asks for changes. */
   readonly watches: FileWatches
+  /** Nothing when all of it is in TypeScript. */
+  readonly core: PageCore | undefined
   readonly image: SystemImage
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
@@ -103,11 +107,12 @@ export async function fileRuntime({
   tool,
 }: Wanted = {}): Promise<FileRuntime> {
   const at = kernelLayout({ ...SIZES, pages })
-  const memory = newMemory(at)
+  const { memory, core: modules } = memoryFor(at)
   const endDisk = startDisk({ memory, at }, { disk, file, pages })
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, lastCalls, supplies, resolve } = startLater(options)
-  const files = new PageFiles(memory, at, lastCalls)
+  const core = pageCore(kernel, modules)
+  const files = new PageFiles(memory, at, lastCalls, core && new FilesInRust(core))
   const watches = watchesFor(kernel, files)
   kernel.mutex.mayPark = false
   const image = await toolImage(tool)
@@ -120,6 +125,7 @@ export async function fileRuntime({
   resolve({
     kernel,
     files,
+    core,
     image,
     watches: () => watches,
     bring: (...file) => pending.bringContents(...file),
@@ -139,6 +145,7 @@ export async function fileRuntime({
     filesystem: runtime.filesystem,
     files,
     others,
+    core,
     watches,
     image,
     memory,

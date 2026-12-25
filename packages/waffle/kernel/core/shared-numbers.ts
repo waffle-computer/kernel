@@ -13,8 +13,16 @@ export const Answer = {
   NOT_YET: -0x1_0000,
   /** The same, and the disk Worker is what it waits for. */
   FROM_DISK: -0x1_0001,
+  /** The same as `NOT_YET`, but nobody wakes the caller when the moment comes that `LOOK_AT` of its Worker's area has. It looks again then. */
+  LOOK_AT: -0x1_0002,
+  /** The same as `NOT_YET`, for a call that gives up after so long as `LIMIT` of the area says. */
+  LIMITED: -0x1_0003,
+  /** And this one ends with `EINTR` after every signal handler. */
+  LIMITED_ONCE: -0x1_0004,
   /** This Worker could not get the lock at once, or something of an earlier call has to be repaired first. */
   BUSY: -(2 ** 31) + 1,
+  /** The disk Worker has to bring something first. `ask_disk` says for what to wait then. */
+  NEEDS: -(2 ** 31) + 2,
   /** This call is not made in Rust, or not for this case. It goes when the last call is. */
   NOT_HERE: -(2 ** 31),
 } as const
@@ -22,7 +30,7 @@ export const Answer = {
 /** Who calls: the row of a thread, and above that the number of its Worker. */
 export const Caller = { SLOT_BITS: 16, SLOT: 0xffff } as const
 
-/** What a step of a `read` or a `write` says about itself. */
+/** What a try or a step of a call says about itself. */
 export const Step = {
   /** All bytes go in together, or none. */
   WHOLE: 1,
@@ -30,4 +38,105 @@ export const Step = {
   LATER: 2,
   /** More steps may follow, so the open file has to stay the same. */
   MORE: 4,
+  /** The call has waited and is made again. It goes on in the open file that it kept. */
+  AGAIN: 8,
+  /** Its time is over, so it does not wait any more. */
+  LATE: 16,
+  /** It takes a signal whose handler begins next, and then it never waits. */
+  HANDLES: 32,
 } as const
+
+/** How `open` takes a path. The lowest bits are those of its access, and from `FD_FLAGS_SHIFT` on are the flags of the descriptor. */
+export const OpenHow = {
+  ACCESS: 3,
+  FOLLOW: 4,
+  /** The thread keeps the file for the time of a call, and the program gets no descriptor. */
+  FOR_CALL: 8,
+  FD_FLAGS_SHIFT: 8,
+} as const
+
+/** What `open` answers beside a descriptor. */
+export const OpenHas = {
+  /** Instead of one: it is on a FIFO, and `finish_open` makes it. One more when that is to close with `exec`. */
+  HALF: 1 << 29,
+  /** `O_TRUNC` has taken only a part of a long file away, and `truncate` goes on with it. */
+  TOO_LONG: 1 << 30,
+} as const
+
+/** To whom a job goes, when it is not a certain Worker, which has its number there. */
+export const JobFor = {
+  /** Whoever can take it first. */
+  ANYBODY: -1,
+  /** Somebody who has nothing to do. Without one it is not given away. */
+  IDLE: -2,
+} as const
+
+/** What `claim_signal` answers: the number that the tables have for the signal, and whether another thread of the process sent it. */
+export const Claimed = { SIGNAL: 63, FROM_THREAD: 64 } as const
+
+/** The descriptors of a new pipe in one word: the one to read from, and above it the one to write to. */
+export const PipeEnds = { READS: 0xffff, WRITES_SHIFT: 16 } as const
+
+/** How `wait` looks for a child. From `EVENTS_SHIFT` on are the bits of `WaitEvent` that it is about. */
+export const WaitHow = {
+  /** It does not wait when there is nothing to tell. */
+  RETURNS: 1,
+  /** The child stays as it is, to be told of again. */
+  KEEPS: 2,
+  EVENTS_SHIFT: 8,
+} as const
+
+/** How the child of a `posix_spawn` begins. Without a bit it is there as after `fork`. */
+export const SpawnHow = { BEGINS_SESSION: 1, HAS_GROUP: 2, HAS_MASK: 4, SHARES_MEMORY: 8 } as const
+
+/** What `take_over` answers besides a count: the Worker that is gone didn't have the lock, or somebody else has it by now. */
+export const TakenOver = { NOT_THEIRS: -(2 ** 31) } as const
+
+/**
+ * For whom the page acts at the end of a path. It is root, and a program can put a link there that leads to what belongs to the
+ * system. So it is root only where the path itself leads, see `rights.rs` of the core.
+ */
+export const ActsAs = {
+  /** Root, wherever the path leads. */
+  Itself: 0,
+  /** The programs' user. */
+  User: 1,
+  /** Root, to change what has the last name. */
+  Name: 2,
+  /** Root, to change the file that has the name. */
+  File: 3,
+  /** The same, but only for what belongs to the system. */
+  Owned: 4,
+  /** Root, but only where the programs' user could change the names too. */
+  ForUser: 5,
+} as const
+export type ActsAs = (typeof ActsAs)[keyof typeof ActsAs]
+
+/**
+ * How the page wants one path of a call to be followed. Without a bit it goes from the root, as the paths of programs do, and the
+ * page is only root where that leads word for word.
+ */
+export const PathHow = {
+  /**
+   * The path does not leave the directory where it begins, which is the root of the path and of every link in it. The page is still
+   * root behind a link that nobody but root can have put there.
+   */
+  IS_ROOTED: 1,
+  /** It does not leave the volume of that directory either. */
+  ONE_VOLUME: 2,
+  /** Links that begin with a slash are refused. */
+  LINKS_RELATIVE: 4,
+  /** All links are. */
+  LINKS_NONE: 8,
+  /** A link that has the last name leads on. */
+  FOLLOWED: 16,
+  /** The page was the programs' user before the path began. */
+  AS_USER: 32,
+  /** The directory still has to be where the page has seen it. */
+  KEEPS_NAME: 64,
+  /** Nothing may have the last name. */
+  IS_NEW: 128,
+} as const
+
+/** What it hears when it isn't root there. Nothing has changed, and it can do the same as the programs' user. */
+export const PageErrno = { NOTCAPABLE: 76 } as const

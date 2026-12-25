@@ -70,6 +70,11 @@ programs with a memory of their own, one for those that share it between threads
 page compiles the modules once and sends them to its Workers. Nothing in the package loads them yet: a caller gives
 `SystemOptions.core` a function that gets the bytes of the file.
 
+Programs in a Worker of their own need a second file, `kernel-lanes.wasm`. A page loads it with the first such program. It is a
+third build of `bridge`. One Worker answers the calls of all these programs, and it can't use their shared buffers as a
+WebAssembly memory. So this build works in 128 KiB behind the tables, where JavaScript copies what a call names. Every page
+with the Rust core has these 128 KiB from its start, because its Workers already have the memory when such a program comes.
+
 ### What a consumer's install never has
 
 - An install runs no Cargo and needs no Rust toolchain.

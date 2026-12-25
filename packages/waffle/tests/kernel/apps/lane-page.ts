@@ -31,7 +31,9 @@ export interface Lanes extends Page, Told {
   readonly refused: readonly RefusedStart[]
   /** Programs that wait for a port, and Workers that nobody needs any more, in their order until this Worker is not needed. */
   newsUntil(runner: number): Promise<readonly (Starting | number)[]>
-  /** Ends the Worker that answers. */
+  /** Rejects when the Worker that answers has given up, and says why. */
+  readonly broken: Promise<never>
+  /** Ends that Worker. */
   close(): void
 }
 /** The one that `bootImage` gives to a program behind a lane. */
@@ -122,6 +124,7 @@ export async function openLanes(
     pid,
     vouched: host.image.vouched,
     refused,
+    broken: broken.promise,
     async newsUntil(runner) {
       while (!news.includes(runner)) await Promise.race([Bun.sleep(1), broken.promise])
       return news.splice(0)

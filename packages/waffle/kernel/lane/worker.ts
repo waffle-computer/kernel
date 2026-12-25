@@ -3,6 +3,7 @@
 import { admission } from "../worker/admission/office.ts"
 import { companion } from "../worker/companion.ts"
 import { compile } from "../worker/compile.ts"
+import { tellFailures } from "../worker/failures.ts"
 import { takeForkFile } from "../worker/fork-files.ts"
 import { join, Refusal, type WorkerSetup } from "../worker/join.ts"
 import { SystemImage } from "../late/system-image.ts"
@@ -14,7 +15,10 @@ const post = (message: FromLaneWorker, moved: Transferable[] = []): void =>
 let host: LaneHost | undefined
 const early: ToLaneWorker[] = []
 
-async function start(setup: WorkerSetup, { spare, spins, adapters }: LaneSetup): Promise<void> {
+async function start(
+  setup: WorkerSetup,
+  { spare, spins, adapters, module }: LaneSetup,
+): Promise<void> {
   const joined = await join(setup)
   if (joined === Refusal.OtherLocks) return post({ otherLocks: true })
   if (joined === Refusal.Ended) return
@@ -22,9 +26,11 @@ async function start(setup: WorkerSetup, { spare, spins, adapters }: LaneSetup):
     ...setup.options,
     spare,
     spins,
+    module,
     compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
     companion,
     share: (compiled) => post({ compiled }),
+    shareFile: (compiledFile) => post({ compiledFile }),
     want: (asked) => post({ asked }),
     diagnostic: (text) => console.error(text),
     complain: (problem) => post({ problem }),
@@ -52,8 +58,4 @@ onmessage = ({ data }: MessageEvent<ToLaneWorker>) => {
   if (host) take(data)
   else early.push(data)
 }
-// The page hears of errors but not of these, and would wait for ever if this Worker failed while it started.
-addEventListener("unhandledrejection", (event) => {
-  event.preventDefault()
-  reportError((event as PromiseRejectionEvent).reason)
-})
+tellFailures()
