@@ -7,7 +7,8 @@ import { FakeLocks } from "../../../../../../../tools/waffle-sim/origin/locks.ts
 import { type PageView, Parking, Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import { Fate, hearOfVolume } from "../../../../../kernel/page/api/life/volume-news.ts"
 import { takeAgain, type VolumeLock } from "../../../../../kernel/page/disk-open.ts"
-import { fileState } from "../../../../../store/disk/disk-hold.ts"
+import { fileState, letGo } from "../../../../../store/disk/disk-hold.ts"
+import { isAllSaved } from "../../../../../kernel/page/own-disk.ts"
 import { type OpenFile, runDisk } from "../../../../../store/disk/disk-loop.ts"
 import { openVolume } from "../../../../../store/disk/volume.ts"
 import { type GiveBack, holdLock, isTaken } from "../../../../../store/disk/web-locks.ts"
@@ -53,7 +54,7 @@ class Tab {
   onLock = (): void => {}
   /** WebKit tells a Worker that its wait is over only when the page has time. */
   pageHasTime: Promise<void> = Promise.resolve()
-  private readonly at = layoutOf(SIZES)
+  readonly at = layoutOf(SIZES)
   private readonly memory = new SharedArrayBuffer(this.at.bytes)
   private readonly file = this.openFile()
   private readonly disk = openVolume(this.memory, this.at, DISK, this.file)
@@ -285,4 +286,53 @@ test("a tab that is hidden once more while its file opens closes it again", asyn
   )
   expect(opening).toEqual(["RETURNING"])
   expect(tab.story).toEqual([Fate.Away, "file closed", Fate.Away, "file open", "file closed"])
+})
+
+/** Calls `then` once, in the middle of the next save. */
+function inNextSave(tab: Tab, then: () => void): void {
+  tab.onFlush = () => {
+    tab.onFlush = () => {}
+    then()
+  }
+}
+test.each<{ way: string; isSeen: boolean; leaves: (tab: Tab) => void }>([
+  { way: "is seen again and ends its runtime", isSeen: true, leaves: (tab) => letGo(tab.w) },
+  { way: "is seen again and is left", isSeen: true, leaves: (tab) => tab.eyes.see(Sight.Left) },
+  { way: "ends its runtime while it is hidden", isSeen: false, leaves: (tab) => letGo(tab.w) },
+])(
+  "what a tab changes during its last save is saved too when it $way",
+  async ({ isSeen, leaves }) => {
+    const tab = new Tab()
+    await tab.live(
+      (function* () {
+        tab.write()
+        inNextSave(tab, () => {
+          if (isSeen) tab.eyes.see(Sight.Visible)
+          tab.write()
+          leaves(tab)
+        })
+        tab.eyes.see(Sight.Hidden)
+        yield
+        expect([tab.state, tab.holder]).toEqual(["CLOSED", undefined])
+        expect(isAllSaved(tab)).toBe(true)
+      })(),
+    )
+    expect(tab.story.at(-1)).toBe("file closed")
+  },
+)
+test("a tab that lets go once more and has changed nothing writes nothing for that", async () => {
+  const tab = new Tab()
+  let flushes = 0
+  await tab.live(
+    (function* () {
+      tab.write()
+      inNextSave(tab, () => {
+        tab.onFlush = () => void flushes++
+        tab.eyes.see(Sight.Left)
+      })
+      tab.eyes.see(Sight.Hidden)
+      yield
+      expect([tab.state, isAllSaved(tab), flushes]).toEqual(["CLOSED", true, 0])
+    })(),
+  )
 })

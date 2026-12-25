@@ -17,7 +17,7 @@ import {
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
-import { isClosed, isLetGo, setFileState, siteState } from "./disk-hold.ts"
+import { hearLetGo, isClosed, isHeard, isLetGo, setFileState, siteState } from "./disk-hold.ts"
 import { Flag } from "./head-values.ts"
 
 /** Commit once programs have been quiet this long, as today. */
@@ -370,13 +370,16 @@ class DiskLoop {
    */
   private async letGo(): Promise<void> {
     const { w, disk, file, giveLockBack } = this.job
+    hearLetGo(w)
     await this.commit(true)
     if (file.isLost) return
+    // A page that ends or is left lets go once more. What it has changed during this save goes into another one, with the next turn.
+    if (!isHeard(w)) return
     // WebKit closes it only when the page has time, and a page that is left has none before it knows this.
     setFileState(w, FileState.CLOSING)
     // Said first, looked second. A page that wants the file back asks for it first and looks second. So either it sees that it has
     // to wait, or this Worker sees that the file has to stay.
-    if (!this.isGivenUp) return setFileState(w, FileState.OPEN)
+    if (!isHeard(w)) return setFileState(w, FileState.OPEN)
     file.close()
     await giveLockBack()
     setFileState(w, FileState.CLOSED)

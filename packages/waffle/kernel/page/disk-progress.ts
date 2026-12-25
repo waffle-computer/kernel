@@ -1,7 +1,7 @@
 /** Tells the page that the disk takes the last save, piece by piece, so that it waits for a slow disk and not for one that hangs. */
 import { HandleLost } from "../../store/disk/disk-file.ts"
 import type { OpenFile } from "../../store/disk/disk-loop.ts"
-import { DiskHold, Head } from "../core.ts"
+import { isLetGo } from "../../store/disk/disk-hold.ts"
 
 /** So often is enough: the page waits for seconds. */
 const TELL_EVERY_MS = 100
@@ -10,7 +10,7 @@ const TELL_EVERY_MS = 100
 export function progressTeller(w: Int32Array, tell: () => void): () => void {
   let last = -Infinity
   return () => {
-    if (Atomics.load(w, Head.DISK_HOLD) !== DiskHold.LET_GO) return
+    if (!isLetGo(w)) return
     const now = performance.now()
     if (now - last < TELL_EVERY_MS) return
     last = now
