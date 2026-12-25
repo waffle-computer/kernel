@@ -28,6 +28,7 @@ export class Revision {
     const { handle, ...entry } = await openIn(folder, path, TO_READ)
     const file = new OpenedFile(parts, handle, path, OpenFlag.READ, false)
     try {
+      await file.mustHaveContents()
       const seen = await file.stat()
       if (seen.type !== FileType.FILE) throw failure(StoreErrno.ISDIR, path)
       return new Revision(file, seen, entryVersion(seen, entry))
