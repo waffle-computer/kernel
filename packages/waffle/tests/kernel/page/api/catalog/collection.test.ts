@@ -364,7 +364,7 @@ test("a registered program is loaded and compiled before anybody starts it, if t
   expect(await world.print("/bin/early")).toBe("/bin/early")
   expect(loads).toBe(1)
 })
-test("a program that is loaded ahead only gets its bytes before the first command has said something", async () => {
+test("a program that is loaded ahead is not even asked for before the first command has said something", async () => {
   const mayTalk = Promise.withResolvers<void>()
   const first: Behaviour = async ({ write }) => {
     await mayTalk.promise
@@ -388,15 +388,46 @@ test("a program that is loaded ahead only gets its bytes before the first comman
   const command = world.print("/bin/first")
   early("early")
   early("runs")
-  await until(() => loaded.length === 2)
+  await world.runtime.programs.ready
   await settle()
-  expect(kinds).toEqual(["early preparing", "runs preparing"])
+  expect([loaded, kinds]).toEqual([[], []])
   // Whoever starts one of them doesn't wait for the first command.
   expect(await world.print("/bin/runs")).toBe("/bin/runs")
-  expect(before).toEqual(["early preparing", "runs preparing", "runs loaded"])
+  expect(before).toEqual(["runs preparing", "runs loaded"])
   await until(() => world.compiled.includes("/bin/early"))
   mayTalk.resolve()
   expect(await command).toBe("$ ")
+})
+test("a program that is released before its turn is not loaded, nor is the next one at its path", async () => {
+  const mayTalk = Promise.withResolvers<void>()
+  const first: Behaviour = async ({ write }) => {
+    await mayTalk.promise
+    await write(1, "$ ")
+    return 0
+  }
+  const world = new World({ "/bin/first": first })
+  const loaded: string[] = []
+  const from = (name: string) => async (): Promise<Uint8Array> => (loaded.push(name), WASM)
+  register(world, "/bin/first", { source: WASM })
+  const command = world.print("/bin/first")
+  const release = register(world, "/bin/tool", { source: from("before"), preload: true })
+  await world.runtime.programs.ready
+  release()
+  // Its path is taken until everything about it is gone.
+  const isFree = (): boolean => {
+    try {
+      register(world, "/bin/tool", { source: from("after") })
+      return true
+    } catch {
+      return false
+    }
+  }
+  await until(isFree)
+  register(world, "/bin/last", { source: from("last"), preload: true })
+  mayTalk.resolve()
+  expect(await command).toBe("$ ")
+  await until(() => world.compiled.length > 0)
+  expect([loaded, world.compiled]).toEqual([["last"], ["/bin/last"]])
 })
 test("nor does it wait for good for a first command that says nothing", async () => {
   const world = new World({ "/bin/silent": ({ sleep }) => sleep(), "/bin/early": tell })
