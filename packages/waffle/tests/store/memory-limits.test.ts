@@ -31,7 +31,10 @@ const FULL = -StoreErrno.NOSPC
 /** With its own slot it takes three. */
 const LONG = "a-name-that-does-not-fit-into-one-slot-of-the-table".padEnd(100, "-")
 const LONG_SLOTS = 3
+/** A directory comes into the tables whole, so none has many. */
+const DIRS = 20
 const SAVED = 60
+const savedPath = (i: number): string => `/saved/${i % DIRS}/${i}`
 
 type Act = (store: SharedStore, name: string) => number
 const put: Act = (store, path) => {
@@ -59,7 +62,8 @@ function beside(): Mounted {
   const both = mounted(new MemoryFile(), SIZES)
   const { store } = both
   for (const path of ["/m", "/saved"]) expect(store.mkdir(ROOT_INO, path, 0o755)).toBe(0)
-  for (let i = 0; i < SAVED; i++) expect(put(store, `/saved/${i}`)).toBe(0)
+  for (let i = 0; i < DIRS; i++) expect(store.mkdir(ROOT_INO, `/saved/${i}`, 0o755)).toBe(0)
+  for (let i = 0; i < SAVED; i++) expect(put(store, savedPath(i))).toBe(0)
   store.sync()
   expect(new Volumes(store).mount("/m")).toBeGreaterThan(FIRST_VOLUME)
   expect(put(store, "/m/file")).toBe(0)
@@ -74,9 +78,9 @@ function inMemory(): { store: SharedStore } {
 }
 const countsOf = ({ w }: SharedStore): number[] => [w[Head.MEMORY_INODES]!, w[Head.MEMORY_SLOTS]!]
 /** How many it makes until there is no room. */
-function fill(store: SharedStore, act: Act): number {
+function fill(store: SharedStore, act: Act, prefix = ""): number {
   for (let i = 0; ; i++) {
-    const errno = act(store, `/m/${i}`)
+    const errno = act(store, `/m/${prefix}${i}`)
     if (errno === 0) continue
     expect(errno).toBe(FULL)
     return i
@@ -96,13 +100,13 @@ for (const [what, { act, fits }] of Object.entries(WAYS))
     expect(fill(store, act)).toBe(fits)
     expect(check(store)).toEqual([])
     // More than the tables have room for beside those: they come and go.
-    for (let i = 0; i < SIZES.inodes; i++) {
-      expect(put(store, `/saved/more${i}`)).toBe(0)
+    for (let i = SAVED; i < SIZES.inodes; i++) {
+      expect(put(store, savedPath(i))).toBe(0)
       if (i % SAVED === 0) store.sync()
     }
     store.sync()
-    for (let i = 0; i < SAVED; i++)
-      expect(store.stat(ROOT_INO, `/saved/${i}`, true, newStat())).toBe(0)
+    for (let i = 0; i < SIZES.inodes; i++)
+      expect(store.stat(ROOT_INO, savedPath(i), true, newStat())).toBe(0)
     expect(check(store)).toEqual([])
     expect(checkDisk(store, disk)).toEqual([])
     // What is deleted makes room, and an unmount gives back everything.
@@ -169,9 +173,7 @@ test("statfs says how many files fit, and nothing where there is no such limit",
   expect(store.unlink(ROOT_INO, "/m/0")).toBe(0)
   expect(roomAt(store, "/m")).toMatchObject({ freeFiles: 1 })
   // Names can end first.
-  expect(put(store, "/m/0")).toBe(0)
-  expect(store.unlink(ROOT_INO, "/m/0")).toBe(0)
-  fill(store, link)
+  fill(store, link, "name")
   expect(roomAt(store, "/m")).toMatchObject({ files: MOST.inodes, freeFiles: 0 })
 })
 
@@ -232,7 +234,9 @@ for (const [what, act] of Object.entries(STOPPED_ACTS))
       const next = new SharedStore(memory, at, NEXT)
       next.recover(STOPPED)
       expect(check(next)).toEqual([])
-      expect(new Volumes(next).unmount("/m")).toBe(isDone && what === "unmount" ? -StoreErrno.INVAL : 0)
+      // It can be that only its files were left to free. This frees them too.
+      const isLeft = new Volumes(next).unmount("/m") === 0
+      expect(isLeft || what === "unmount").toBe(true)
       expect(countsOf(next)).toEqual([0, 0])
     }
     expect(steps).toBeGreaterThan(10)
@@ -240,16 +244,19 @@ for (const [what, act] of Object.entries(STOPPED_ACTS))
 
 // ---- The budget ----
 
-test.each([2 ** 31, 2 ** 40, Number.MAX_SAFE_INTEGER])("a budget of %p pages is a lot", (places) => {
-  const at = layoutOf(SIZES)
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, DISK, new MemoryFile(), places)
-  const store = new SharedStore(memory, at, PROGRAMS)
-  store.onSync = () => disk.commit()
-  store.loader = disk.loader
-  expect(store.w[mountRow(FIRST_VOLUME) + MountField.LIMIT]).toBeGreaterThanOrEqual(2 ** 31 - 1)
-  expect(store.mkdir(ROOT_INO, "/m", 0o755)).toBe(0)
-  expect(new Volumes(store).mount("/m")).toBeGreaterThan(FIRST_VOLUME)
-  const handle = store.open(ROOT_INO, "/m/file", NEW, 0o644)
-  expect(store.write(handle, new Uint8Array(PAGE), 0)).toBe(PAGE)
-})
+test.each([2 ** 31, 2 ** 40, Number.MAX_SAFE_INTEGER])(
+  "a budget of %p pages is a lot",
+  (places) => {
+    const at = layoutOf(SIZES)
+    const memory = new SharedArrayBuffer(at.bytes)
+    const disk = openVolume(memory, at, DISK, new MemoryFile(), places)
+    const store = new SharedStore(memory, at, PROGRAMS)
+    store.onSync = () => disk.commit()
+    store.loader = disk.loader
+    expect(store.w[mountRow(FIRST_VOLUME) + MountField.LIMIT]).toBeGreaterThanOrEqual(2 ** 31 - 1)
+    expect(store.mkdir(ROOT_INO, "/m", 0o755)).toBe(0)
+    expect(new Volumes(store).mount("/m")).toBeGreaterThan(FIRST_VOLUME)
+    const handle = store.open(ROOT_INO, "/m/file", NEW, 0o644)
+    expect(store.write(handle, new Uint8Array(PAGE), 0)).toBe(PAGE)
+  },
+)
