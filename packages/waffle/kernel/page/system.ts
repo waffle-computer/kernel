@@ -32,6 +32,7 @@ import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.t
 import { type Burial, Undertaker } from "./burial.ts"
 import { ForkTool } from "./fork-tool.ts"
 import { sourcesOf, type WorkerSources } from "./sources.ts"
+import { CompiledFiles } from "./compiled-files.ts"
 import type { CountedMemory } from "./counted-memory.ts"
 import {
   Busy,
@@ -166,8 +167,6 @@ const REST_MS = 10_000
 const MOST_WORKERS = 8
 export const mostWorkers = (): number => Math.min(MOST_WORKERS, navigator.hardwareConcurrency || 1)
 const GIVEN_UP = "this system was given up"
-/** Compiled ahead, that Workers which start later hear of. No Worker keeps more of them. */
-const MOST_FILES = 32
 /** For a page without storage, whose files were with the Worker. */
 const FILES_LOST: DiskTrouble = {
   errno: Errno.EIO,
@@ -208,7 +207,7 @@ export class System {
   /** Numbers of ended Workers that cannot be used again yet. */
   private readonly burying = new Set<number>()
   private readonly compiled: Compiled[] = []
-  private readonly compiledFiles: CompiledFile[] = []
+  private readonly compiledFiles = new CompiledFiles()
   private readonly memories: KnownMemory[] = []
   /** The Web Locks of all Workers that may still be there. */
   private readonly lockNames = new Set<string>()
@@ -498,7 +497,7 @@ export class System {
       pageLock: pageLock.name,
       options: this.host,
       known: this.compiled,
-      knownFiles: this.compiledFiles,
+      knownFiles: this.compiledFiles.all(),
       memories: this.memories,
       bell: this.bell,
     }
@@ -575,8 +574,7 @@ export class System {
     this.tellOthers({ compiled }, from)
   }
   private shareFile(compiledFile: CompiledFile, from: number): void {
-    this.compiledFiles.push(compiledFile)
-    if (this.compiledFiles.length > MOST_FILES) this.compiledFiles.shift()
+    this.compiledFiles.add(compiledFile)
     this.tellOthers({ compiledFile }, from)
   }
   private tellOthers(message: ToWorker & ToLaneWorker, from: number): void {
