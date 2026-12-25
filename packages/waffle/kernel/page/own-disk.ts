@@ -181,8 +181,15 @@ export class OwnDisk {
     }
   }
 }
-/** The disk Worker has done its last save, and nothing was refused or came later. */
-export const isAllSaved = (store: StoreWords): boolean => hadLastSave(store.w) && isAllKept(store)
+/**
+ * The disk Worker has done its last save, and nothing was refused or came later. Whoever has changed a volume since this page gave it
+ * away has found that save there. This page's mount is over then, and the error beside it is the kernel's own. A save that failed
+ * before that counts as unsaved.
+ */
+export function isAllSaved(store: StoreWords): boolean {
+  if (fileState(store.w) === FileState.CHANGED) return !hasUnsaved(store)
+  return hadLastSave(store.w) && isAllKept(store)
+}
 const isOpen = (w: Int32Array): boolean =>
   fileState(w) === FileState.OPEN || fileState(w) === FileState.CLOSING
 /** The disk Worker says that it closes the file only once its last save is done. */

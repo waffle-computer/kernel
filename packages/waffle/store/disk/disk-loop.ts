@@ -19,6 +19,7 @@ import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import { hearLetGo, isClosed, isHeard, isLetGo, setFileState, siteState } from "./disk-hold.ts"
 import { Flag } from "./head-values.ts"
+import { isAllKept } from "./unsaved.ts"
 
 /** Commit once programs have been quiet this long, as today. */
 const QUIET_MS = 40
@@ -92,6 +93,8 @@ export async function runDisk(job: DiskJob): Promise<never> {
     loop.askRoom()
     for (;;) await loop.turn()
   } catch (error) {
+    // `loseDisk` puts an error of the kernel's own over that of the last save. So the mark for a save that goes on stays up instead.
+    if (!isAllKept(job)) Atomics.store(w, Head.COMMITTING, Flag.UP)
     if (error instanceof MountOver) setFileState(w, error.state)
     loseDisk(w, at, owner)
     throw error
