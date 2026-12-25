@@ -141,7 +141,8 @@ export class Side {
     for (const handle of files.orphansOf(WORKER)) files.close(handle)
   }
   broken(): readonly string[] {
-    return broken(this.judge)
+    // A start has the file of its program open for its Worker.
+    return broken(this.judge, this.judge.files.orphansOf(WORKER))
   }
   private wakeWords(): readonly number[] {
     const { kernel, at } = this.program.world

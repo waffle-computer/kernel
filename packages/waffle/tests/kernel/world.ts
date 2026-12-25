@@ -811,8 +811,9 @@ export function differences(left: Tables, right: Tables, undone = false): string
   }
   return bad
 }
-export function broken({ kernel, files }: World): string[] {
-  return kernel.audit().concat(auditFiles(kernel, files), check(files))
+/** `own` are the handles that a Worker has for itself. */
+export function broken({ kernel, files }: World, own: readonly number[] = []): string[] {
+  return kernel.audit().concat(auditFiles(kernel, files, own), check(files))
 }
 /** As right after a commit: nothing is on the lists of what the disk lacks. Only where nothing was removed before. */
 export function allWritten({ words, at }: World): void {

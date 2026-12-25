@@ -238,7 +238,7 @@ export abstract class HostCalls {
     }
   }
   /** Makes a call again until it has got the lock. */
-  private locked<Name extends keyof KernelExports>(
+  protected locked<Name extends keyof KernelExports>(
     name: Name,
     ...given: Parameters<KernelExports[Name]>
   ): number {

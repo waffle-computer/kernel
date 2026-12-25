@@ -1,6 +1,7 @@
 /** The Rust module for tests: it can be made to stop at any step, and it counts. A page needs nothing of this. */
 import { type Around, type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
 import type { KernelExports, WithoutLock } from "../../../kernel/core/host-calls.ts"
+import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { stepped } from "../../../kernel/worker/stepped.ts"
 import { ownWork } from "../../../../../lab/combined/core/mishap.ts"
 import { type Sim, transparent } from "./sim.ts"
@@ -174,15 +175,15 @@ export class CheckedCore extends RustCore {
     this.mustBeFree("notes")
     super.notes()
   }
-  protected override call<Name extends keyof KernelExports>(
+  protected override locked<Name extends keyof KernelExports>(
     name: Name,
     ...given: Parameters<KernelExports[Name]>
-  ): number | undefined {
+  ): number {
     ownWork.depth++
     try {
-      const answer = super.call(name, ...given)
+      const answer = super.locked(name, ...given)
       this.mustBeFree(name)
-      this.tally.count(name, answer !== undefined)
+      this.tally.count(name, answer !== Answer.NOT_HERE)
       return answer
     } finally {
       ownWork.depth--
