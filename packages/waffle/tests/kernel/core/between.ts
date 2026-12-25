@@ -6,6 +6,7 @@
  */
 import { Open, Whence } from "../../../kernel/abi/wire.ts"
 import { HandleField, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
@@ -20,8 +21,20 @@ import {
   tablesOf,
   WORKER,
 } from "../world.ts"
+import { hasDeleted } from "./last-close.ts"
 import { BUFFER, Program } from "./program.ts"
-import { bytesOf, fstat, read, seek, setTimes, toldOf, truncate, write } from "./programs.ts"
+import {
+  bytesOf,
+  close,
+  dupTo,
+  fstat,
+  read,
+  seek,
+  setTimes,
+  toldOf,
+  truncate,
+  write,
+} from "./programs.ts"
 import { RESULT } from "./socket-steps.ts"
 import { secondThread } from "./talker.ts"
 
@@ -221,6 +234,38 @@ function sendWhileReplaced(bad: string[]): string {
   })
 }
 
+/**
+ * Two threads close the last use of a deleted file, or one closes it while the other puts another file there. Each number is closed
+ * once, and nothing of the file stays.
+ */
+function closeTogether(bad: string[]): string[] {
+  const NEXT = 1
+  const ways: Readonly<Record<string, (h: Hand) => number>> = {
+    close: (h) => close(h, OWN),
+    dup2: (h) => dupTo(h, NEXT, OWN, DupFlag.EXACT),
+  }
+  return Object.entries(ways).map(([name, call]) => {
+    const h = new Hand(false)
+    hasDeleted(h)
+    h.open("/etc")
+    const helper = secondThread(h)
+    let theirs: number | undefined
+    const act = ({ world: { kernel } }: Hand): void =>
+      void (theirs = kernel.close(helper.slot, OWN))
+    const what = `${name} while another thread closes the file`
+    return atEachStep(what, h, OWN, act, (step) => {
+      const errno = call(h)
+      const both = `${errno} and ${theirs}`
+      const closed = [errno, theirs].filter((answer) => answer === 0).length
+      const isRight = name === "close" ? closed === 1 : errno === 0
+      // At the last step the other one didn't come.
+      if (!isRight && theirs !== undefined) bad.push(`${what}, at step ${step}: ${both}`)
+      if (h.world.files.w[Head.DYING] !== 0) bad.push(`${what}, at step ${step}: the file stays`)
+      theirs = undefined
+    })
+  })
+}
+
 /** All that is told of a file was true at one moment. */
 function lookWhileChanged(bad: string[]): string {
   const h = new Hand(false)
@@ -273,6 +318,6 @@ export function between(): PartResult {
   const bad: string[] = []
   const said = Object.entries(acts).map(([name, act]) => tryAct(name, act, bad))
   said.push(readWhileWritten(bad), sendWhileReplaced(bad))
-  said.push(lookWhileChanged(bad), seekTogether(bad))
+  said.push(lookWhileChanged(bad), seekTogether(bad), ...closeTogether(bad))
   return { text: said.join("\n"), bad }
 }

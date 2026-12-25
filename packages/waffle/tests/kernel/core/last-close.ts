@@ -2,15 +2,30 @@
  * What `stopped.ts` tries with the last use of a file that goes with it: nothing names it any more, or its names have left memory. The
  * call that closes it only puts it on a list, and what the file has is freed after that, in steps.
  */
-import type { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { freeSlot } from "../../../kernel/core-ts/files/src/shared/changes.ts"
 import { DentryField, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { bucketOf } from "../../../kernel/core-ts/files/src/shared/name-hash.ts"
-import { Signal, THREAD_OVER } from "../core.ts"
-import { OTHER } from "../world.ts"
-import { chdir, kill, link, makeFarApart, mkdir, rmdir } from "./programs.ts"
+import type { HostCalls } from "../../../kernel/core/host-calls.ts"
+import { Head, P, Signal, THREAD_OVER } from "../core.ts"
+import { GONE, OTHER } from "../world.ts"
+import { Flock } from "./added.ts"
+import type { Case } from "./findings.ts"
+import {
+  chdir,
+  close,
+  flock,
+  kill,
+  link,
+  makeFarApart,
+  mkdir,
+  openAs,
+  Rights,
+  rmdir,
+  waits,
+} from "./programs.ts"
 import { childOf, thread } from "./relatives.ts"
 import { as } from "./stopped-sockets.ts"
 
@@ -88,5 +103,78 @@ export const LAST_CLOSES: Readonly<Record<string, Stop>> = {
     call: (h) => kill(h, doomed.pid, Signal.INT),
     wakes: true,
     several: true,
+  },
+}
+
+/** A child in that Worker has the last use of a deleted file. */
+function hasLost(h: Hand): void {
+  as(h, childOf(h, h.task, GONE), () => hasDeleted(h))
+}
+/** What closes the last use of a deleted file. Each prepares that, and says what the module has answered. */
+const CLOSES: Readonly<Record<string, (h: Hand, core: HostCalls) => unknown>> = {
+  close(h, core) {
+    hasDeleted(h)
+    return core.close(h.task.slot, 0)
+  },
+  dup2(h, core) {
+    hasDeleted(h)
+    h.open("/etc")
+    return core.dup(h.task.slot, 1, 0, true, false)
+  },
+  exec(h, core) {
+    hasDeleted(h, FILE, Open.CLOEXEC)
+    return core.prepareExec(h.task.slot)
+  },
+  exit(h, core) {
+    const child = childOf(h, h.task, OTHER)
+    as(h, child, () => hasDeleted(h))
+    return core.end(child.slot, 0)
+  },
+  "the end of everybody"(h, core) {
+    hasDoomed(h)
+    return core.endEverybody()
+  },
+  "a Worker that is told to stop"(h, core) {
+    hasLost(h)
+    return core.condemn(GONE)
+  },
+  "the burial of a Worker"(h, core) {
+    hasLost(h)
+    return core.bury(GONE)
+  },
+}
+/** For `borders.ts`. */
+export const LAST_CLOSE_CASES: Readonly<Record<string, Case>> = {
+  "whatever closes the last use of a deleted file, Rust does it and frees the file"(f) {
+    for (const [name, close] of Object.entries(CLOSES)) {
+      const h = new Hand(false)
+      const { core } = h.world.kernel
+      if (!core) throw new Error("this needs the core in Rust")
+      f.isTrue(`${name} is in Rust`, close(h, core) !== undefined)
+      f.equal(`files that wait to be freed after ${name}`, h.world.files.w[Head.DYING]!, 0)
+      f.isWhole(h)
+    }
+  },
+  "the last close of a deleted file with a flock wakes whoever waits for it once"(f) {
+    const h = new Hand(false)
+    const { kernel, files } = h.world
+    const waiter = childOf(h, h.task, OTHER)
+    const lock = (): number => flock(h, 0, Flock.EXCLUSIVE)
+    f.equal("open", openAs(h, FILE, Rights.BOTH), 0)
+    f.equal("lock", lock(), 0)
+    as(h, waiter, () => {
+      openAs(h, FILE, Rights.BOTH)
+      waits(lock)
+    })
+    h.unlink(FILE)
+    const before = kernel.proc(waiter.slot, P.Wake)
+    f.equal("close", close(h, 0), 0)
+    f.equal("times that the other one is woken", kernel.proc(waiter.slot, P.Wake) - before, 1)
+    as(h, waiter, () => {
+      f.equal("the other one gets the lock", lock(), 0)
+      f.equal("and is the last to close it", close(h, 0), 0)
+    })
+    f.equal("files that wait to be freed", files.w[Head.DYING]!, 0)
+    f.isWhole(h)
   },
 }
