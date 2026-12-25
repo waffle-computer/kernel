@@ -1,20 +1,15 @@
-/** Reads what the merge has to know about a module that `checkLinkPlan` has let through. */
+/** Reads what the merge has to know about a module that `checkLinkPlan` and the engine have accepted. */
 import type { CheckedMember } from "../../link/check.ts"
-import {
-  type Cursor,
-  fail,
-  type Kind,
-  Op,
-  type Part,
-  Section,
-  sections,
-} from "../worker/wasm-code.ts"
-import { CarefulCursor } from "./careful-cursor.ts"
+import { invalid } from "../../link/metadata.ts"
+import { Cursor, type Kind, Op, type Part, Section, sections } from "../worker/wasm-code.ts"
 
 const NOTHING = new Uint8Array([0])
 const HAS_MAXIMUM = 1
-const HAS_FIRST_VALUES = 0x40
 const TYPE_BYTES = 1
+/** Says that a table has functions, where no other kind is possible. */
+const KIND_BYTES = 1
+/** Why a core is refused. A linker writes one number there. */
+export const COMPUTED = "it fills its table from a place that has to be computed"
 
 export interface Export {
   readonly name: string
@@ -71,12 +66,6 @@ export class ModuleParts {
         .filter(({ id }) => id !== Section.CUSTOM)
         .map((part) => [part.id, part]),
     )
-    // The new module counts its data itself, and would hide that some is missing.
-    if (
-      this.part(Section.DATA_COUNT) &&
-      this.count(Section.DATA_COUNT) !== this.count(Section.DATA)
-    )
-      fail("a data section that isn't whole")
   }
   part(id: Section): Part | undefined {
     return this.parts.get(id)
@@ -84,7 +73,7 @@ export class ModuleParts {
   /** At the number of entries. A section that is absent has none. */
   cursor(id: Section): Cursor {
     const part = this.parts.get(id)
-    return part ? new CarefulCursor(this.bytes, part.from) : new CarefulCursor(NOTHING)
+    return part ? new Cursor(this.bytes, part.from) : new Cursor(NOTHING)
   }
   count(id: Section): number {
     return this.cursor(id).u32()
@@ -116,7 +105,7 @@ export class ModuleParts {
     return this.each(Section.GLOBAL, (cursor) => {
       cursor.pass(TYPE_BYTES)
       const mutable = cursor.byte()
-      const { base, offset } = place(cursor)
+      const { base, offset } = this.place(cursor)
       return { mutable, base, value: offset }
     })
   }
@@ -124,7 +113,7 @@ export class ModuleParts {
   table(): { readonly initial: number; readonly maximum: number | undefined } {
     const cursor = this.cursor(Section.TABLE)
     cursor.skip()
-    if (cursor.byte() === HAS_FIRST_VALUES) fail("a table with a first value")
+    cursor.pass(TYPE_BYTES)
     const flags = cursor.u32()
     const initial = cursor.u32()
     return { initial, maximum: flags & HAS_MAXIMUM ? cursor.u32() : undefined }
@@ -139,10 +128,10 @@ export class ModuleParts {
   elements(): Elements[] {
     return this.each(Section.ELEMENT, (cursor) => {
       const kind: ElementKind = cursor.u32()
-      if (kind > ElementKind.DECLARED) fail("a table that is filled by expressions")
-      if (kind === ElementKind.ACTIVE_IN && cursor.u32() !== 0) fail("a second table")
-      const { base, offset } = isActive(kind) ? place(cursor) : NOWHERE
-      if (kind !== ElementKind.ACTIVE && cursor.byte() !== 0) fail("a table of another kind")
+      if (kind > ElementKind.DECLARED) invalid(this.id, "it fills its table with expressions")
+      if (kind === ElementKind.ACTIVE_IN) cursor.skip()
+      const { base, offset } = isActive(kind) ? this.place(cursor) : NOWHERE
+      if (kind !== ElementKind.ACTIVE) cursor.pass(KIND_BYTES)
       return {
         kind,
         base,
@@ -154,23 +143,23 @@ export class ModuleParts {
   data(): DataSegment[] {
     return this.each(Section.DATA, (cursor) => {
       const kind: DataKind = cursor.u32()
-      if (kind === DataKind.ACTIVE_IN && cursor.u32() !== 0) fail("a second memory")
-      const { offset } = kind === DataKind.PASSIVE ? NOWHERE : place(cursor)
+      if (kind === DataKind.ACTIVE_IN) cursor.skip()
+      const { offset } = kind === DataKind.PASSIVE ? NOWHERE : this.place(cursor)
       const length = cursor.u32()
       cursor.pass(length)
       return { kind, offset, bytes: this.bytes.subarray(cursor.at - length, cursor.at) }
     })
   }
+  /** A constant, a global, or the sum of one of each. Only a core's elements can have something else here. */
+  private place(cursor: Cursor): Place {
+    let base: number | undefined
+    let offset: number | undefined
+    for (let op = cursor.byte(); op !== Op.END; op = cursor.byte()) {
+      if (op === Op.GLOBAL_GET && base === undefined) base = cursor.u32()
+      else if (op === Op.I32_CONST && offset === undefined) offset = cursor.i32()
+      else if (op !== Op.I32_ADD) invalid(this.id, COMPUTED)
+    }
+    return { base, offset: offset ?? 0 }
+  }
 }
 const NOWHERE: Place = { base: undefined, offset: 0 }
-/** A constant, a global, or a global and a constant. `checkLinkPlan` has refused everything else. */
-function place(cursor: Cursor): Place {
-  let base: number | undefined
-  let offset = 0
-  for (let op = cursor.byte(); op !== Op.END; op = cursor.byte()) {
-    if (op === Op.GLOBAL_GET) base = cursor.u32()
-    else if (op === Op.I32_CONST) offset = cursor.i32()
-    else if (op !== Op.I32_ADD) fail("a first value that has to be computed")
-  }
-  return { base, offset }
-}

@@ -1,8 +1,8 @@
 /** Where the parts of a core and its libraries go in the module that is made of them. */
 import type { CheckedMember, CheckedPlan } from "../../link/check.ts"
-import { type FunctionSignature, invalid, sameSignature } from "../../link/metadata.ts"
+import { type FunctionSignature, invalid } from "../../link/metadata.ts"
 import { I32, i32, Kind, Op, Section } from "../worker/wasm-code.ts"
-import { isActive, ModuleParts } from "./module-parts.ts"
+import { COMPUTED, type DefinedGlobal, isActive, ModuleParts } from "./module-parts.ts"
 import type { Numbers } from "./renumber.ts"
 
 export interface HostFunction extends FunctionSignature {
@@ -68,27 +68,22 @@ interface Numbered {
 export function layOut({ core: checked, libraries }: CheckedPlan): Layout {
   const core = new ModuleParts(checked)
   const host = hostFunctions(checked, libraries)
-  const coreFunctions = coreNumbers(checked, core, host.length)
+  const coreFunctions = coreNumbers(checked, core, host.all.length)
   const numbered = numberAll(checked, core, coreFunctions, host, libraries)
   const last = numbered.at(-1)
   const end = last ? last.table + entriesOf(last.checked) : core.table().initial
-  const pointers = new Pointers(end)
-  for (const { kind, offset, functions } of core.elements())
-    if (isActive(kind)) pointers.enter(offset, functions, coreFunctions)
-  for (const { parts, functions, table } of numbered)
-    for (const each of parts.elements())
-      pointers.enter(table + each.offset, each.functions, functions)
+  const pointers = new Pointers(end, filledTable(core, coreFunctions, numbered))
   const globals = new Globals(checked, core)
   const placed = numbered.map((library) =>
     placeGlobals(library, globals, pointers, (name) => coreFunction(checked, coreFunctions, name)),
   )
   const functions = numbered.reduce(
     (sum, { parts }) => sum + parts.count(Section.FUNCTION),
-    host.length + core.count(Section.FUNCTION),
+    host.all.length + core.count(Section.FUNCTION),
   )
   return {
     core,
-    added: host.slice(checked.profile.functionImports.length),
+    added: host.all.slice(checked.profile.functionImports.length),
     coreNumbers: {
       functions: coreFunctions,
       globals: Array.from({ length: core.count(Section.GLOBAL) }, (_, same) => same),
@@ -104,18 +99,26 @@ export function layOut({ core: checked, libraries }: CheckedPlan): Layout {
   }
 }
 
-/** What the core imports, and after that what only its libraries do. */
-function hostFunctions(core: CheckedMember, libraries: readonly CheckedMember[]): HostFunction[] {
-  const all: HostFunction[] = core.profile.functionImports.slice()
-  for (const { profile } of libraries)
-    for (const wanted of profile.functionImports)
-      if (wanted.module !== ENV && !all.some(isSame(wanted))) all.push(wanted)
-  return all
+interface HostFunctions {
+  /** What the core imports, and after that what only its libraries do. */
+  readonly all: readonly HostFunction[]
+  /** Where each of them is in `all`, by `keyOf`. */
+  readonly numbers: ReadonlyMap<string, number>
 }
-const isSame =
-  (one: HostFunction) =>
-  (other: HostFunction): boolean =>
-    one.module === other.module && one.name === other.name && sameSignature(one, other)
+/** Two functions have the same key when they are the same import. */
+const keyOf = ({ module, name, params, results }: HostFunction): string =>
+  JSON.stringify([module, name, params, results])
+function hostFunctions(core: CheckedMember, libraries: readonly CheckedMember[]): HostFunctions {
+  const all: HostFunction[] = core.profile.functionImports.slice()
+  const numbers = new Map(all.map((own, number) => [keyOf(own), number]))
+  for (const wanted of libraries.flatMap(({ profile }) => profile.functionImports)) {
+    const key = keyOf(wanted)
+    if (wanted.module === ENV || numbers.has(key)) continue
+    numbers.set(key, all.length)
+    all.push(wanted)
+  }
+  return { all, numbers }
+}
 
 function coreNumbers({ profile }: CheckedMember, core: ModuleParts, imported: number): Uint32Array {
   const before = profile.functionImports.length
@@ -136,11 +139,11 @@ function numberAll(
   checked: CheckedMember,
   core: ModuleParts,
   coreFunctions: ArrayLike<number>,
-  host: readonly HostFunction[],
+  host: HostFunctions,
   libraries: readonly CheckedMember[],
 ): Numbered[] {
   let table = core.table().initial
-  let first = host.length + core.count(Section.FUNCTION)
+  let first = host.all.length + core.count(Section.FUNCTION)
   let types = core.count(Section.TYPE)
   let elements = core.count(Section.ELEMENT)
   let data = core.count(Section.DATA)
@@ -157,7 +160,7 @@ function numberAll(
         entry.module === ENV
           ? (coreFunction(checked, coreFunctions, entry.name) ??
             functions[exported.get(entry.name)!.index]!)
-          : host.findIndex(isSame(entry))
+          : host.numbers.get(keyOf(entry))!
     table = aligned(table, library)
     const numbered = { checked: library, parts, functions, table, types, elements, data }
     table += entriesOf(library)
@@ -175,16 +178,40 @@ function aligned(entry: number, { profile }: CheckedMember): number {
 }
 const entriesOf = ({ profile }: CheckedMember): number => profile.memory!.tableSize
 
+/** Which function each entry has when the program begins. A later segment replaces what an earlier one has put there. */
+function filledTable(
+  core: ModuleParts,
+  coreFunctions: ArrayLike<number>,
+  libraries: readonly Numbered[],
+): ReadonlyMap<number, number> {
+  const filled = new Map<number, number>()
+  const fill = (from: number, functions: readonly number[], numbers: ArrayLike<number>): void => {
+    for (const [index, old] of functions.entries()) filled.set(from + index, numbers[old]!)
+  }
+  const { initial } = core.table()
+  for (const { kind, base, offset, functions } of core.elements()) {
+    if (!isActive(kind)) continue
+    if (base !== undefined) invalid(core.id, COMPUTED)
+    // Alone it would end here. Joined, these entries are a library's.
+    if (offset < 0 || offset + functions.length > initial)
+      invalid(core.id, "it fills more entries than its table has")
+    fill(offset, functions, coreFunctions)
+  }
+  for (const { parts, functions, table } of libraries)
+    for (const each of parts.elements()) fill(table + each.offset, each.functions, functions)
+  return filled
+}
+
 /** Where each function is in the table. All who take its address get the same one, because C compares them. */
 class Pointers {
   readonly added: number[] = []
   private readonly entries = new Map<number, number>()
-  constructor(private readonly end: number) {}
-  enter(from: number, functions: readonly number[], numbers: ArrayLike<number>): void {
-    functions.forEach((old, index) => {
-      const number = numbers[old]!
-      if (!this.entries.has(number)) this.entries.set(number, from + index)
-    })
+  constructor(
+    private readonly end: number,
+    filled: ReadonlyMap<number, number>,
+  ) {
+    for (const [entry, number] of filled)
+      if (!this.entries.has(number)) this.entries.set(number, entry)
   }
   to(number: number): number {
     const known = this.entries.get(number)
@@ -202,11 +229,13 @@ class Globals {
   private readonly first: number
   private readonly memoryBytes: number
   private readonly named: ReadonlyMap<string, number>
+  private readonly own: readonly DefinedGlobal[]
   constructor(
     private readonly checked: CheckedMember,
-    private readonly core: ModuleParts,
+    core: ModuleParts,
   ) {
-    this.first = core.count(Section.GLOBAL)
+    this.own = core.globals()
+    this.first = this.own.length
     this.memoryBytes = core.memoryPages() * PAGE
     this.named = new Map(
       core
@@ -223,7 +252,7 @@ class Globals {
     return this.named.get(name)!
   }
   addressOf(name: string, library: string): number {
-    const address = this.core.globals()[this.ofCore(name)]!.value >>> 0
+    const address = this.own[this.ofCore(name)]!.value >>> 0
     const isInside = BOUNDS.has(name)
       ? address <= this.memoryBytes
       : address !== 0 && address < this.memoryBytes

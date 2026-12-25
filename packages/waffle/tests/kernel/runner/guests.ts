@@ -107,7 +107,7 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
     const raw = join(out, `${guest.name}.raw`)
     const command = [join(sdk, "bin/clang"), `--target=${target}`, `--sysroot=${sysroot}`]
     const libraries = await Promise.all(
-      (guest.libraries ?? []).map((library) => buildLibrary(library, command, out, ran)),
+      (guest.libraries ?? []).map((library) => buildLibrary(library, command, out)),
     )
     await ran(
       command.concat(
@@ -124,7 +124,7 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
       ),
     )
     const core = await Bun.file(raw).bytes()
-    const made = libraries.length > 0 ? linked(core, libraries) : core
+    const made = libraries.length > 0 ? await linked(core, libraries) : core
     const profile = target === THREADS ? InterruptProfile.Supervised : InterruptProfile.Ordinary
     const { bytes, receipt } = guest.isUnprepared
       ? { bytes: made, receipt: undefined }

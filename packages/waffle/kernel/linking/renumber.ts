@@ -1,7 +1,6 @@
 /** Moves functions into another module, where everything that they name has another number. */
-import { type Cursor, fail, i32, Misc, Op, type Part, skipType, walk } from "../worker/wasm-code.ts"
+import { Cursor, fail, i32, Misc, Op, type Part, skipType, walk } from "../worker/wasm-code.ts"
 import { Bytes } from "./bytes.ts"
-import { CarefulCursor } from "./careful-cursor.ts"
 
 /** What a member's own numbers are in the merged module. */
 export interface Numbers {
@@ -22,21 +21,20 @@ const TYPED_REFS: ReadonlySet<number> = new Set([0x63, 0x64])
 const ONE_BYTE_TYPE = 0x40
 const MORE = 0x80
 
-/** The functions of one code section, one after the other and without their number. */
+/** The functions of one code section, one after the other and without their number. The engine has accepted their module. */
 export function renumbered(
   source: Uint8Array,
   part: Part | undefined,
   numbers: Numbers,
 ): Uint8Array {
   if (!part) return new Uint8Array(0)
-  const cursor = new CarefulCursor(source, part.from)
+  const cursor = new Cursor(source, part.from)
   const all = new Bytes()
   const mover = new Mover(source, numbers)
   for (let left = cursor.u32(); left > 0; left--) {
-    const length = cursor.u32()
-    const end = cursor.at + length
+    // The length, which may change.
+    cursor.skip()
     const body = mover.move(cursor)
-    if (cursor.at !== end) fail("a function whose end is elsewhere")
     all.u32(body.length)
     all.add(body)
   }
@@ -53,7 +51,7 @@ class Mover {
     private readonly source: Uint8Array,
     private readonly numbers: Numbers,
   ) {
-    this.ahead = new CarefulCursor(source)
+    this.ahead = new Cursor(source)
   }
   move(cursor: Cursor): Uint8Array {
     this.copied = cursor.at
@@ -73,10 +71,10 @@ class Mover {
       case Op.CALL:
       case Op.RETURN_CALL:
       case REF_FUNC:
-        return this.replace((old) => numbers.functions[old])
+        return this.replace((old) => numbers.functions[old]!)
       case Op.GLOBAL_GET:
       case Op.GLOBAL_SET:
-        return this.replace((old) => numbers.globals[old])
+        return this.replace((old) => numbers.globals[old]!)
       case Op.CALL_INDIRECT:
       case Op.RETURN_CALL_INDIRECT:
       case CALL_REF:
@@ -101,10 +99,9 @@ class Mover {
       return this.replace((old) => old + elements)
   }
   /** Puts another number in the place of the one that comes next. */
-  private replace(numberOf: (old: number) => number | undefined): void {
+  private replace(numberOf: (old: number) => number): void {
     const from = this.ahead.at
     const now = numberOf(this.ahead.u32())
-    if (now === undefined) fail("an instruction that names something that isn't there")
     this.body.copy(this.source, this.copied, from)
     this.body.u32(now)
     this.copied = this.ahead.at

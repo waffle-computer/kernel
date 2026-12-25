@@ -6,7 +6,7 @@ import { core, coreMember, library, member } from "./members.ts"
 
 const RESERVE = "reserve"
 const never = new AbortController().signal
-const whole = (): Uint8Array<ArrayBuffer> =>
+const whole = (): Promise<Uint8Array<ArrayBuffer>> =>
   mergeLinked({
     core: coreMember(core()),
     libraries: [member("library", library())],
@@ -30,7 +30,7 @@ test("nothing is loaded before the first run, and then all parts at the same tim
   const loading = load(never)
   expect(asked).toEqual(["core", "library"])
   gate.resolve()
-  expect(await loading).toEqual(whole())
+  expect(await loading).toEqual(await whole())
 })
 test("bytes that the app changes after it has registered the program make no difference", async () => {
   const mine = library()
@@ -40,7 +40,7 @@ test("bytes that the app changes after it has registered the program make no dif
     reserve: RESERVE,
   })
   mine.fill(0)
-  expect(await load(never)).toEqual(whole())
+  expect(await load(never)).toEqual(await whole())
 })
 test("when one part cannot be had, the others are told to stop, and the next run tries again", async () => {
   const stopped: unknown[] = []
@@ -72,7 +72,7 @@ test("when one part cannot be had, the others are told to stop, and the next run
   await expect(load(never)).rejects.toThrow("offline")
   expect(stopped.map(String)).toEqual(["TypeError: offline"])
   isBroken = false
-  expect(await load(never)).toEqual(whole())
+  expect(await load(never)).toEqual(await whole())
 })
 test("a load that nobody wants any more gives no program", async () => {
   const load = linkedSource({

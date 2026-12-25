@@ -5,10 +5,17 @@
  * What the libraries have comes after what the core has. Where a library lies in the table is known here. Where it lies in
  * memory only the core can say, once it runs. So the data of a library has no address, and `start-function.ts` puts it there.
  */
-import { checkLinkPlan, formatError, type LinkPlanSource } from "../../link/check.ts"
+import {
+  checkLinkPlan,
+  type CheckedMember,
+  type CheckedPlan,
+  formatError,
+  type LinkPlanSource,
+} from "../../link/check.ts"
 import { type FunctionSignature, invalid } from "../../link/metadata.ts"
 import {
   body,
+  Cursor,
   FUNCREF,
   HEADER_BYTES,
   i32,
@@ -19,7 +26,6 @@ import {
   sections,
   u32,
 } from "../worker/wasm-code.ts"
-import { CarefulCursor } from "./careful-cursor.ts"
 import { type Layout, layOut, type PlacedLibrary } from "./layout.ts"
 import { DataKind, ElementKind, type Elements, isActive, type ModuleParts } from "./module-parts.ts"
 import { type Numbers, renumbered } from "./renumber.ts"
@@ -37,7 +43,7 @@ const MOST_ENTRIES = 2 ** 32 - 1
 /** Some bytes of the new file. */
 type Piece = ArrayLike<number>
 
-export function mergeLinked(source: LinkPlanSource): Uint8Array<ArrayBuffer> {
+export async function mergeLinked(source: LinkPlanSource): Promise<Uint8Array<ArrayBuffer>> {
   const plan = checkLinkPlan(source)
   const { core } = plan
   if (core.profile.pie) invalid(core.id, "this core runs only in a memory group")
@@ -45,9 +51,23 @@ export function mergeLinked(source: LinkPlanSource): Uint8Array<ArrayBuffer> {
   for (const { id, profile } of [core].concat(plan.libraries))
     if (profile.functionImports.some((entry) => entry.name === FORK))
       invalid(id, "a program with libraries cannot fork")
+  await Promise.all([core].concat(plan.libraries).map(accept))
+  return join(plan)
+}
+/** A number that is too large for its own module names something of the next one in the new module, and no engine sees that. */
+async function accept({ id, source }: CheckedMember): Promise<void> {
+  try {
+    await WebAssembly.compile(source)
+  } catch (error) {
+    formatError(id, error)
+  }
+}
+function join(plan: CheckedPlan): Uint8Array<ArrayBuffer> {
   const layout = layOut(plan)
-  const pieces: Piece[] = [core.source.subarray(0, HEADER_BYTES)]
-  pieces.push(...engineSections(layout, startFunction(plan, layout)), ...customSections(layout))
+  const pieces = [plan.core.source.subarray(0, HEADER_BYTES) as Piece].concat(
+    engineSections(layout, startFunction(plan, layout)),
+    customSections(layout),
+  )
   const merged = new Uint8Array(lengthOf(pieces))
   let at = 0
   for (const piece of pieces) {
@@ -63,11 +83,12 @@ const lengthOf = (pieces: readonly Piece[]): number =>
 function engineSections(layout: Layout, start: readonly number[]): Piece[] {
   const { core, added, libraries, globals } = layout
   const members = [core].concat(libraries.map(({ parts }) => parts))
-  const pieces: Piece[] = []
-  const section = (id: Section, count: number, ...entries: readonly Piece[]): void => {
+  let pieces: Piece[] = []
+  const section = (id: Section, count: number, entries: readonly Piece[]): void => {
     if (count === 0) return
     const number = u32(count)
-    pieces.push([id].concat(u32(number.length + lengthOf(entries)), number), ...entries)
+    const head: Piece = [id].concat(u32(number.length + lengthOf(entries)), number)
+    pieces = pieces.concat([head], entries)
   }
   const countOf = (id: Section): number =>
     members.reduce((sum, member) => sum + member.count(id), 0)
@@ -75,45 +96,46 @@ function engineSections(layout: Layout, start: readonly number[]): Piece[] {
 
   const types = countOf(Section.TYPE)
   const newTypes = [START_TYPE].concat(added).map(typeOf)
-  section(Section.TYPE, types + newTypes.length, ...entriesOf(Section.TYPE), ...newTypes)
+  section(Section.TYPE, types + newTypes.length, entriesOf(Section.TYPE).concat(newTypes))
   const imports = added.map((entry, index) =>
     name(entry.module).concat(name(entry.name), Kind.FUNCTION, u32(types + 1 + index)),
   )
   section(
     Section.IMPORT,
     core.count(Section.IMPORT) + imports.length,
-    core.entries(Section.IMPORT),
-    ...imports,
+    [core.entries(Section.IMPORT) as Piece].concat(imports),
   )
   section(
     Section.FUNCTION,
     countOf(Section.FUNCTION) + 1,
-    core.entries(Section.FUNCTION),
-    ...libraries.map(typesOfFunctions),
-    u32(types),
+    [core.entries(Section.FUNCTION) as Piece].concat(libraries.map(typesOfFunctions), [u32(types)]),
   )
-  section(Section.TABLE, 1, tableOf(layout))
-  section(Section.MEMORY, 1, core.entries(Section.MEMORY))
+  section(Section.TABLE, 1, [tableOf(layout)])
+  section(Section.MEMORY, 1, [core.entries(Section.MEMORY)])
   section(
     Section.GLOBAL,
     core.count(Section.GLOBAL) + globals.length,
-    core.entries(Section.GLOBAL),
-    ...globals,
+    [core.entries(Section.GLOBAL) as Piece].concat(globals),
   )
-  section(Section.EXPORT, core.count(Section.EXPORT), ...exportsOf(layout))
+  section(Section.EXPORT, core.count(Section.EXPORT), exportsOf(layout))
   const elements = elementsOf(layout)
-  section(Section.ELEMENT, elements.length, ...elements)
+  section(Section.ELEMENT, elements.length, elements)
   const data = countOf(Section.DATA)
   if (data > 0) pieces.push([Section.DATA_COUNT].concat(u32(u32(data).length), u32(data)))
   section(
     Section.CODE,
     countOf(Section.CODE) + 1,
     // Its functions stay as they are unless their numbers change.
-    added.length === 0 ? core.entries(Section.CODE) : codeOf(core, layout.coreNumbers),
-    ...libraries.map(({ parts, numbers }) => codeOf(parts, numbers)),
-    body(start),
+    [added.length === 0 ? core.entries(Section.CODE) : codeOf(core, layout.coreNumbers)].concat(
+      libraries.map(({ parts, numbers }) => codeOf(parts, numbers)),
+      [body(start)],
+    ),
   )
-  section(Section.DATA, data, core.entries(Section.DATA), ...libraries.flatMap(dataOf))
+  section(
+    Section.DATA,
+    data,
+    [core.entries(Section.DATA) as Piece].concat(libraries.flatMap(dataOf)),
+  )
   return pieces
 }
 const START_TYPE: FunctionSignature = { params: [], results: [] }
@@ -132,7 +154,7 @@ function codeOf(parts: ModuleParts, numbers: Numbers): Uint8Array {
 /** What only tools read. The names go when the core's functions have got other numbers. */
 function customSections({ core, added }: Layout): Piece[] {
   const isKept = (from: number): boolean =>
-    added.length === 0 || new CarefulCursor(core.bytes, from).name() !== NAMES
+    added.length === 0 || new Cursor(core.bytes, from).name() !== NAMES
   return sections(core.bytes)
     .filter(({ id, from }) => id === Section.CUSTOM && isKept(from))
     .flatMap(({ from, end }): Piece[] => [
@@ -156,9 +178,13 @@ const exportsOf = ({ core, coreNumbers, start }: Layout): number[][] =>
   })
 
 function elementsOf({ core, coreNumbers, libraries, pointed }: Layout): number[][] {
-  const all = core.elements().map((each) => elementOf(each, 0, coreNumbers))
-  for (const { parts, numbers, table } of libraries)
-    all.push(...parts.elements().map((each) => elementOf(each, table, numbers)))
+  const ofLibraries = libraries.flatMap(({ parts, numbers, table }) =>
+    parts.elements().map((each) => elementOf(each, table, numbers)),
+  )
+  const all = core
+    .elements()
+    .map((each) => elementOf(each, 0, coreNumbers))
+    .concat(ofLibraries)
   if (pointed.functions.length > 0)
     all.push(entriesAt(pointed.from).concat(listOf(pointed.functions)))
   return all

@@ -2,12 +2,12 @@
 import { basename, join } from "node:path"
 import { mergeLinked } from "../../../kernel/linking/merge.ts"
 import { CONSTRUCTORS, describeProgram, RESERVE } from "./linked-members.ts"
+import { ran } from "./ran.ts"
 
 export interface Library {
   readonly id: string
   readonly bytes: Uint8Array<ArrayBuffer>
 }
-export type Run = (command: readonly string[]) => Promise<void>
 
 /** The linker gives every library these itself. */
 const OF_LINKER = new Set(["memory", "__indirect_function_table", "__memory_base", "__table_base"])
@@ -19,13 +19,12 @@ export async function buildLibrary(
   source: string,
   clang: readonly string[],
   out: string,
-  run: Run,
 ): Promise<Library> {
   const id = libraryName(source)
   const [object, file] = [join(out, `${id}.o`), join(out, `${id}.side`)]
-  await run(clang.concat("-O2", "-fPIC", "-c", source, "-o", object))
+  await ran(clang.concat("-O2", "-fPIC", "-c", source, "-o", object))
   const linker = join(clang[0]!, "../wasm-ld")
-  await run(
+  await ran(
     [linker, "--shared", "--experimental-pic", "--no-entry", "--allow-undefined"].concat(
       ["--import-memory=env,memory", "--import-table", `--export=${CONSTRUCTORS}`],
       [object, "-o", file],
@@ -47,7 +46,10 @@ export function wantedBy(libraries: readonly Library[]): string[] {
   return Array.from(wanted, (name) => `-Wl,--export=${name}`).concat("-Wl,--export-table")
 }
 /** One program of a core and its libraries. It is prepared like any other afterwards, so the libraries' loops are checked too. */
-export const linked = (core: Uint8Array, libraries: readonly Library[]): Uint8Array<ArrayBuffer> =>
+export const linked = (
+  core: Uint8Array,
+  libraries: readonly Library[],
+): Promise<Uint8Array<ArrayBuffer>> =>
   mergeLinked(
     describeProgram(
       core,

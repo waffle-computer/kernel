@@ -35,7 +35,7 @@ export function linkedSource(
         ...libraries.map(bring),
       ])
       signal.throwIfAborted()
-      return mergeLinked({ core: main, libraries: others, reserve })
+      return await mergeLinked({ core: main, libraries: others, reserve })
     } catch (error) {
       failing.abort(error)
       throw error
