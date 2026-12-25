@@ -40,7 +40,11 @@ export async function prepare(
     ),
   ])
 }
-async function guestsOf(jobs: readonly Job[], wanted: readonly string[]): Promise<GuestsOfSuites> {
+/** The C programs of all suites in a run. */
+export async function guestsOf(
+  jobs: readonly Job[],
+  wanted: readonly string[],
+): Promise<GuestsOfSuites> {
   const guests = new Map<string, readonly Guest[]>()
   for (const suite of new Set(jobs.map((job) => job.suite)))
     guests.set(suite, (await SUITES[suite]!.guests?.(wanted)) ?? [])
