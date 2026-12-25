@@ -3,7 +3,8 @@ import type { MemoryDeclaration } from "../../../memory/declarations.ts"
 import { pages } from "../../../memory/platform.ts"
 import type { ProcessPlan } from "../../../memory/reservations.ts"
 import type { Runtime, RuntimeOptions } from "../../../runtime.ts"
-import { MOST_PAGES, reservedFor } from "../../worker/shared-images.ts"
+import { reservedFor } from "../../worker/settled.ts"
+import { MOST_PAGES } from "../../worker/shared-images.ts"
 import type { Page } from "./page.ts"
 
 /** It needs nothing of the kernel. */

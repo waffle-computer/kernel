@@ -20,7 +20,7 @@ import { startLater } from "../start-later.ts"
 
 const MIB = 2 ** 20
 const PAGE_BYTES = 65536
-/** What the kernel makes for every program with threads: what the program may use, and a page for each Worker. */
+/** What the kernel makes for every program with threads: what the program may use, and in WebKit, whose engine Bun has, a page for each Worker. */
 const THREADS_MEMORY = 256 * MIB + MAX_WORKERS * PAGE_BYTES
 const ALL_KINDS: CountedKinds = { fixedBuffer: true, sharedMemory: true, privateMemory: true }
 

@@ -5,9 +5,9 @@
  * The kernel's table says which process has which memory. An instance is bound to one memory, and is kept for the next
  * time that the same program, or another thread of it, runs there.
  */
-import { type Kernel, MAX_WORKERS, NONE } from "../core.ts"
+import { type Kernel, NONE } from "../core.ts"
 import { type Image, PAGE, type Program, type SharedMemory } from "./program.ts"
-import { onSharedMemory } from "./settled.ts"
+import { onSharedMemory, reservedFor } from "./settled.ts"
 
 /** A shared memory as one Worker sends it to the others. */
 export interface KnownMemory {
@@ -18,8 +18,7 @@ export interface KnownMemory {
 export const MOST_PAGES = 4096
 const KEPT_IMAGES = 12
 
-/** The maximum of a shared memory in which a program may have `most` pages. `settled.ts` says what the others are for. */
-export const reservedFor = (most: number): number => most + MAX_WORKERS
+/** A shared memory in which a program may have `most` pages. */
 export function makeMemory(initial: number, most: number): WebAssembly.Memory {
   return new WebAssembly.Memory({ initial, maximum: reservedFor(most), shared: true })
 }
