@@ -150,7 +150,8 @@ const CASES: readonly TabsCase[] = [
       const standing = a.call("hideAndStandStill", bench.volume, limitMs)
       // It leads only once the other one is hidden, and that one stands still from then on.
       await b.until("leader")
-      await b.sh("echo b >>/work/file")
+      // A page that is closed waits at most 250 ms for its last save. This case is about the hidden tab and not about that limit.
+      await b.sh("echo b >>/work/file; sync")
       await b.call("wake", bench.volume)
       await b.close()
       const wasWoken = await standing

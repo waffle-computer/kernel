@@ -1,6 +1,7 @@
 /** How a page starts and ends when the server or the browser's storage fails it. Cases that a page can't play by itself. */
 import type { LifeOfPage } from "../page/api/life/in-page.ts"
 import type { LosingPage, Times, Told } from "../page/api/life/losing.ts"
+import type { Over } from "../page/api/life/over.ts"
 import { Engine, When } from "../runner/names.ts"
 import { CLEAR, TestPage } from "../runner/page.ts"
 import { isSilenced, silenceFirst } from "../runner/silent-worker.ts"
@@ -81,7 +82,8 @@ const killed = (script: string): Promise<unknown> =>
 const trouble = (): Promise<string | undefined> =>
   (globalThis as unknown as InPage).life.storageTrouble()
 const leaveOther = (): Promise<void> => (globalThis as unknown as InPage).life.leaveOther()
-const isOtherGone = (): boolean => (globalThis as unknown as InPage).life.isOtherGone()
+const leave = (what: Over): Promise<void> => (globalThis as unknown as InPage).life.leave(what)
+const isGone = (): boolean => (globalThis as unknown as InPage).life.isGone()
 const clearWithLateFile = (path: string): Promise<void> =>
   (globalThis as unknown as InPage).life.clearWithLateFile(path)
 const lateFileBesideOther = ([path, options]: readonly [
@@ -263,11 +265,28 @@ async function otherGoes({ run, tab }: Bench): Promise<void> {
   if (run.plan.engine === Engine.WebKit)
     return run.note("a closed page's memory isn't looked at: WebKit keeps even an empty frame")
   await tab.evaluate(leaveOther, undefined)
-  await untilObserved(async () => {
-    await tab.page.requestGC()
-    return tab.evaluate(isOtherGone, undefined)
-  }, "a closed page that the browser has forgotten")
+  await untilForgotten(tab, "a closed page")
 }
+const untilForgotten = (tab: TestPage, what: string): Promise<void> =>
+  untilObserved(async () => {
+    await tab.page.requestGC()
+    return tab.evaluate(isGone, undefined)
+  }, `${what} that the browser has forgotten`)
+/** WebKit frees no stream whose source leads back to it, see `core/control/outlet.ts`. */
+const WHAT_ENDS: readonly Over[] = [
+  "a runtime without a terminal",
+  "a runtime with a terminal",
+  "a runtime whose terminal was closed before",
+  "a terminal of another tab",
+  "a terminal that other tabs may show",
+  "a response of a preview",
+]
+const goesAtEnd =
+  (what: Over) =>
+  async ({ tab }: Bench): Promise<void> => {
+    await tab.evaluate(leave, what)
+    await untilForgotten(tab, what)
+  }
 /** The browser may take seconds to say that a site's storage is broken. The start itself must not wait for anybody then. */
 const AFTER_CLEAR = { ...SAVED, workspaceOwnership: { handoffTimeoutMs: 10 * MINUTE_MS } }
 const clear = (path: string): Promise<void> => fetch(path).then(() => {})
@@ -353,6 +372,10 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     { name: "a server that never sends what starts the Workers", work: neverComes(MACHINE, PAGE) },
     { name: "a server that needs longer than it may be silent", work: serverIsSlow },
     { name: "a closed page goes from memory, with a program that slept", work: otherGoes },
+    ...WHAT_ENDS.map((what) => ({
+      name: `${what} goes from memory at its end`,
+      work: goesAtEnd(what),
+    })),
     {
       name: "a start after a clear in which somebody used an old folder",
       work: clearWithOldFolder,
