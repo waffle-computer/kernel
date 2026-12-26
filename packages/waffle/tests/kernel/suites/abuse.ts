@@ -135,7 +135,10 @@ async function insists(
   if (isRight && wrong.length === 0) return undefined
   return JSON.stringify({ out, err, status, neighbour, wrong })
 }
-/** Asks again and again for a program that is larger than any may be. Small commands of others go on beside it, and a kill ends it. */
+/**
+ * Asks again and again for a program that is larger than any may be. Small commands of others go on beside it, and a kill ends it.
+ * It asks without a rest, so the page may not hear of each refusal.
+ */
 async function repeats(page: KernelPage, way: string, how: string): Promise<string | undefined> {
   await bootLittle(page, way)
   await page.sh(TOO_LARGE)
@@ -144,10 +147,11 @@ async function repeats(page: KernelPage, way: string, how: string): Promise<stri
   for (let run = 0; run < RUNS; run++) await page.sh("clear >/dev/null")
   await page.sh("kill -9 $(cat pid)")
   const { status } = await asking
+  const told = (await page.call<string>("diagnostics")).match(/no instance of/g)?.length
   const wrong = await page.call<readonly string[]>("pageAudit")
   await page.boot(WAYS[way])
-  if (out === "Out of memory\n" && status === KILLED && wrong.length === 0) return undefined
-  return JSON.stringify({ out, status, wrong })
+  const isRight = out === "Out of memory\n" && status === KILLED && told === 1
+  return isRight && wrong.length === 0 ? undefined : JSON.stringify({ out, status, told, wrong })
 }
 /** Jobs in the background begin in Workers of their own, also right after somebody was refused. */
 async function spreads(page: KernelPage, way: string): Promise<string | undefined> {
