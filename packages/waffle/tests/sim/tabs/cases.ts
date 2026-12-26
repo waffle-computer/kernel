@@ -1,6 +1,7 @@
 /** Short histories of what was wrong once, and of what a person would try first. */
 import { Act, type Step, type TabsInput } from "./acts.ts"
 import { Engine } from "./browser/browser.ts"
+import { TabsExcuse as Excuse } from "./names.ts"
 
 const PHONE = { parks: true, isNewer: false, startsHidden: false } as const
 const DESKTOP = { ...PHONE, parks: false } as const
@@ -216,21 +217,31 @@ export const repairedCases: Readonly<Record<string, TabsInput>> = {
   },
 }
 
-/** No fault, but some draw of each was one in the eyes of a rule before it had its exception. */
-export const excusedCases: Readonly<Record<string, TabsInput>> = {
+interface ExcusedCase {
+  readonly input: TabsInput
+  readonly excuse: Excuse
+}
+/** No fault, but some draw of each comes to an exception. Without that one it would be a fault in the eyes of a rule. */
+export const excusedCases = {
   // The disk takes longer for one save than the page may stand still, and the clear gives its Worker something to ask after that.
   "a tab that is stopped when its disk Worker is just done with a save": {
-    engine: Engine.Chromium,
-    tabs: [DESKTOP],
-    steps: [step(Act.PUBLISH, 0, 190), step(Act.KEEP, 0, 150), step(Act.CLEAR, 0, REST_MS)],
+    excuse: Excuse.JUST_SAVED,
+    input: {
+      engine: Engine.Chromium,
+      tabs: [DESKTOP],
+      steps: [step(Act.PUBLISH, 0, 190), step(Act.KEEP, 0, 150), step(Act.CLEAR, 0, REST_MS)],
+    },
   },
   // The page of the second tab is gone, but not yet its disk Worker. That one breaks Chromium's files for the site.
   "a clear while the disk Worker of a crashed page opens the volume": {
-    engine: Engine.Chromium,
-    tabs: [DESKTOP, DESKTOP],
-    steps: [step(Act.PUBLISH, 1, 50), step(Act.CRASH, 1, 3), step(Act.CLEAR, 0, REST_MS, 2)],
+    excuse: Excuse.BROKEN_FILES,
+    input: {
+      engine: Engine.Chromium,
+      tabs: [DESKTOP, DESKTOP],
+      steps: [step(Act.PUBLISH, 1, 50), step(Act.CRASH, 1, 3), step(Act.CLEAR, 0, REST_MS, 2)],
+    },
   },
-}
+} as const satisfies Readonly<Record<string, ExcusedCase>>
 
 /** Planted faults right beside an exception, or that take a rare history, each with a history that has to find it. */
 export const faultCases: Readonly<Record<string, TabsInput>> = {
@@ -316,8 +327,12 @@ export const faultCases: Readonly<Record<string, TabsInput>> = {
     tabs: [DESKTOP],
     steps: [step(Act.PUBLISH, 0, 60), step(Act.CLEAR, 0, REST_MS), step(Act.OPEN, 0, REST_MS, 1)],
   },
-  "keeps-the-volume-after-its-last-save":
-    excusedCases["a tab that is stopped when its disk Worker is just done with a save"]!,
+  // As in the history of the exception, but the page is kept a moment later. Then the browser stops it some time after the save.
+  "keeps-the-volume-after-its-last-save": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP],
+    steps: [step(Act.PUBLISH, 0, 230), step(Act.KEEP, 0, 150), step(Act.CLEAR, 0, REST_MS)],
+  },
   "leaves-the-volume-with-a-stopped-page":
     repairedCases["a page that is stopped as it takes the lock from its dead disk Worker"]!,
   "sleeps-on-a-lock-that-came-too-late":

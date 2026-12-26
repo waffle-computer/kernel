@@ -20,7 +20,10 @@ const RETURN_MS = 1000
 const SILENCE_MS = 5000
 /** A page waits a second for the browser to end its disk Worker, before it asks who has the lock. Times in ms are not quite exact. */
 const WORKER_ENDS_MS = 999
-/** Then it asks for a lock and hears two answers. It can stand still meanwhile, so that has to fit into this much of its own time. */
+/**
+ * Then it asks for a lock and hears two answers. It can stand still meanwhile, so that has to fit into so many looks at which it runs,
+ * and never into less than this.
+ */
 const ASKS_MS = 100
 /** A disk Worker waits for half a second before it takes the volume from a stopped page, and asks the browser a few times. */
 const TAKEN_BACK_MS = 1000
@@ -35,8 +38,7 @@ const SETTLE_MS = 8000
 /** Of the site, as far as the rules need it. */
 export interface Tabs {
   readonly tabs: readonly Tab[]
-  /** `wasClearedOpening`: a disk Worker had just asked for the volume's file when the site's data went. */
-  readonly browser: { readonly isBroken: boolean; readonly wasClearedOpening: boolean }
+  readonly browser: { readonly isBrokenByChance: boolean }
   /** What the browser gives now to one that asks for the first time. */
   readonly locks: FakeLocks
   /** In ms. */
@@ -50,7 +52,7 @@ const RESTART = /Restart the browser/
 /** `hasRival`: another tab has the volume, or had it just now. */
 interface Facts {
   readonly hasRival: boolean
-  /** A start that was under way when the site's data went has broken Chromium's files for every tab. */
+  /** Chromium's files are broken for every tab, and no page can help it. */
   readonly isBroken: boolean
 }
 type IsTrue = (tab: Tab, facts: Facts) => boolean
@@ -109,7 +111,7 @@ export class Rules {
   }
   over(tab: Tab, what: Over, reason: unknown): void {
     const { message = "" } = (reason ?? {}) as Partial<Error>
-    const facts = { hasRival: this.hasRival(tab), isBroken: this.isBroken }
+    const facts = { hasRival: this.hasRival(tab), isBroken: this.site.browser.isBrokenByChance }
     const isToldBy = (known: Facts): boolean =>
       REASONS[what].some(([says, isTrue]) => says.test(message) && isTrue(tab, known))
     const isTold = isToldBy({ ...facts, isBroken: false })
@@ -119,7 +121,8 @@ export class Rules {
   ended(tab: Tab): void {
     const { error } = tab.state
     if (!error) return this.check(Rule.TELLS_WHY, tab.hasLeft, "a presence ends by itself", tab)
-    if (this.isBroken && RESTART.test(error.message)) return this.reach(Excuse.BROKEN_FILES)
+    if (this.site.browser.isBrokenByChance && RESTART.test(error.message))
+      return this.reach(Excuse.BROKEN_FILES)
     const isTold =
       (tab.hasClearBegun && CLEARED.test(error.message)) ||
       (tab.hasCrashed && CRASHED.test(error.message))
@@ -178,10 +181,6 @@ export class Rules {
     const isTold = isExcused || tab.hasReported || tab.savedChanges >= tab.changes
     this.check(Rule.SAVES_ALL, isTold, "a tab has lost changes and does not say so", tab)
   }
-  private get isBroken(): boolean {
-    const { isBroken, wasClearedOpening } = this.site.browser
-    return isBroken && wasClearedOpening
-  }
   private check(rule: Rule, holds: boolean, cause: string, tab?: Tab): void {
     this.world.always(rule, holds, cause, holds ? "" : this.describe(tab))
   }
@@ -216,11 +215,12 @@ export class Rules {
   }
   private lookAtStopped(tab: Tab): void {
     const givesUp = tab.kind.parks || tab.isKept
-    const isWrong = givesUp && tab.hasVolume && !tab.stoppedSaving
+    const isWrong = givesUp && tab.hasVolume && !tab.stoppedSaving && !tab.stoppedAfterSave
     const hasTaken = isWrong && tab.hasJustTaken
     const isMissed = hasTaken && this.isWaitedFor(tab)
     const kept = "a stopped page keeps the volume that it took from its own disk Worker"
     this.within(Rule.STOPS_WITHOUT, tab, isMissed, TAKEN_BACK_MS, kept)
+    if (givesUp && tab.hasVolume && tab.stoppedAfterSave) return this.reach(Excuse.JUST_SAVED)
     if (hasTaken) return this.reach(Excuse.STOPPED_TAKING)
     this.check(Rule.STOPS_WITHOUT, !isWrong, "a tab is stopped with the volume", tab)
   }

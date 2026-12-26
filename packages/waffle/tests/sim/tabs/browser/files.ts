@@ -7,9 +7,11 @@ export interface Reach {
   readonly client: OpfsClient
   /** Resolves in a later turn of the client. */
   answer(): Promise<void>
-  /** The client asks for the site's own file, to make it or to open it, and has its answer. */
-  asks(): void
-  answered(): void
+  /**
+   * A question of this client, to make the site's own file or to open it, has broken all of the site's files. `isInTime`: when it was
+   * asked, its folder was still the site's. A clear came before the answer, and nobody can take a question back.
+   */
+  breaks(isInTime: boolean): void
   /** The client has the site's own file open now. */
   opened(): void
   closed(): void
@@ -26,10 +28,13 @@ export const storageOf = (reach: Reach): object => ({
 })
 
 class SiteDirectory implements Directory {
+  private readonly version: number
   constructor(
     private readonly reach: Reach,
     private readonly inside: FakeOpfsDirectory,
-  ) {}
+  ) {
+    this.version = reach.origin.filesVersion
+  }
   async isSameEntry(other: Directory): Promise<boolean> {
     await this.reach.answer()
     return this.inside.isSameEntry((other as SiteDirectory).inside)
@@ -49,13 +54,14 @@ class SiteDirectory implements Directory {
     }
   }
   private async ask<T>(work: () => Promise<T>): Promise<T> {
-    this.reach.asks()
-    try {
-      await this.reach.answer()
-      return await work()
-    } finally {
-      this.reach.answered()
-    }
+    const { origin } = this.reach
+    const isInTime = this.version === origin.filesVersion
+    await this.reach.answer()
+    const wasBroken = origin.opfs.originBroken
+    // It breaks the files at once, if it does.
+    const answer = work()
+    if (!wasBroken && origin.opfs.originBroken) this.reach.breaks(isInTime)
+    return answer
   }
   async removeEntry(name: string): Promise<void> {
     await this.reach.answer()

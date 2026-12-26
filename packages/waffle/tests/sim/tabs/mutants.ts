@@ -164,7 +164,7 @@ export const mutants: readonly SuiteMutant[] = [
     name: "keeps-the-volume-after-its-last-save",
     file: DISK_LOOP,
     find: "    file.close()\n    await giveLockBack()\n",
-    replace: "    await after(150)\n    file.close()\n    await giveLockBack()\n",
+    replace: "    await after(80)\n    file.close()\n    await giveLockBack()\n",
     caughtBy: Rule.STOPS_WITHOUT,
   },
   {

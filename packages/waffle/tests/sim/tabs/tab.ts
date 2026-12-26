@@ -97,8 +97,10 @@ export class Tab {
   private readonly ranAt: number[]
   /** When its disk Worker was last done with a save, in ms. */
   savedAt = -Infinity
-  /** When the browser stopped it, its disk Worker was at work on a save, or was just done with one. */
+  /** When the browser stopped it, its disk Worker was at work on a save. */
   stoppedSaving = false
+  /** Or it was just done with one. */
+  stoppedAfterSave = false
 
   constructor(
     readonly page: Page<PageProgram>,
@@ -170,7 +172,8 @@ export class Tab {
   }
   /** The browser stops its page and its Workers. */
   isStoppedAt(now: number): void {
-    this.stoppedSaving = this.isSaving || now - this.savedAt <= GIVES_UP_MS
+    this.stoppedSaving = this.isSaving
+    this.stoppedAfterSave = !this.isSaving && now - this.savedAt <= GIVES_UP_MS
   }
   /** Its page takes this lock away from whoever has it. */
   takes(lock: string): void {
