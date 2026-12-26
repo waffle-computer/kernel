@@ -54,6 +54,11 @@ export class FakeLocks {
   readonly abandoned: string[] = []
   private readonly freeWatchers = new Map<string, (() => void)[]>()
   private readonly queueWatchers = new Map<string, (() => void)[]>()
+  /**
+   * Whether those behind a request that is taken back, or whose client ends, are looked at then. Chromium looks at them only
+   * when somebody lets go of the lock.
+   */
+  looksAfterWithdrawal = true
   /** Requests the manager rejects, as a browser may refuse one. */
   refuse: (name: string) => boolean = () => false
   /** Runs once, at the next `query()`, before its snapshot is taken. */
@@ -206,6 +211,14 @@ export class FakeLocks {
     return all.filter((entry) => entry.client === client).length
   }
 
+  /** The names `client` waits for now. */
+  waitsFor(client: string): string[] {
+    return Array.from(this.queues.values())
+      .flat()
+      .filter((entry) => entry.client === client)
+      .map((entry) => entry.name)
+  }
+
   /** The clients queued on `name` now, in order. */
   queued(name: string): string[] {
     return this.queue(name).map((entry) => entry.client)
@@ -250,7 +263,8 @@ export class FakeLocks {
   private steal(entry: Entry): void {
     const holders = this.holders(entry.name)
     this.granted.delete(entry.name)
-    for (const holder of holders) holder.reject(abortError("lock stolen"))
+    // Its client hears of that in a turn of its own.
+    for (const holder of holders) this.post(holder, () => holder.reject(abortError("lock stolen")))
     this.grant(entry)
   }
 
@@ -267,7 +281,7 @@ export class FakeLocks {
     if (index < 0) return
     queue.splice(index, 1)
     this.abandoned.push(entry.name)
-    this.next(entry.name)
+    if (this.looksAfterWithdrawal) this.next(entry.name)
   }
 
   private grant(entry: Entry): void {
@@ -318,6 +332,7 @@ export class FakeLocks {
 
   /** A dropped request may have been all that kept those behind it waiting. */
   private advance(): void {
+    if (!this.looksAfterWithdrawal) return
     for (const name of this.queues.keys()) this.next(name)
   }
 
