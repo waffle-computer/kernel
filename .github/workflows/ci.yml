@@ -181,9 +181,8 @@ jobs:
           filters: |
             simulator:
               - "tools/waffle-sim/**"
-              - "packages/waffle/browser/net/{net-constants,own-address}.ts"
-              - "packages/waffle/{core,interrupt,kernel,memory,proc,store}/**"
-              - "packages/waffle/vfs/errno.ts"
+              - "packages/waffle/{core,interrupt,kernel,memory,proc,store,vfs}/**"
+              - "packages/waffle/browser/{net,worker}/**"
               - "lab/files/src/shared/**"
               - "lab/{abi,combined/core,isolation}/**"
               - "packages/waffle/tests/{kernel,sim,store}/**"
@@ -1782,23 +1781,15 @@ jobs:
         uses: ./.github/actions/playwright-browsers
         with:
           browsers: chromium
-      # The jobs of the browsers run the same cases with the core in TypeScript. In Bun programs have no threads, so a third of
-      # `programs` runs only in a page. The scratch stays in /tmp: a browser's folders get too long a path below the runner's temp.
+      # Build the shared guests and both sites once. Only Chromium runs the cases that need threads.
+      # Keep scratch in /tmp so the browser's paths fit.
       - name: Run the cases of programs with the core in Rust
         if: matrix.half == 'programs'
         working-directory: packages/waffle
         env:
           LAB_CORE: rust
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
-        run: bun tests/kernel/run.ts programs,threads,terminals,late chromium,bun new --side-by-side 3 --known-seconds 5
-      # Some of the notes about what fails are of one core alone. Without this run nobody would see that one of them is too old.
-      - name: Run the older C programs with the core in Rust
-        if: matrix.half == 'programs'
-        working-directory: packages/waffle
-        env:
-          LAB_CORE: rust
-          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
-        run: bun tests/kernel/run.ts c-programs chromium new --side-by-side 3 --known-seconds 5
+        run: bun tests/kernel/run.ts programs,c-programs,scripts,threads,terminals,lanes,late chromium,bun new --side-by-side 3 --known-seconds 5
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 
