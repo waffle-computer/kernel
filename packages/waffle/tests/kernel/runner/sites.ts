@@ -121,7 +121,7 @@ export async function buildSite(
 ): Promise<void> {
   if (site === Site.Today) return buildTodaySite(out)
   const entries = Object.entries(ENTRIES[site]())
-  // This one tries both cores, and its suites bring the modules.
+  // The core page chooses between builds itself, without a system.
   const getsRust = modules !== undefined && site !== Site.Core
   const define = { ...(isChecked && CHECKED), ...(getsRust && WITH_RUST) }
   const laterIn = (name: string): readonly string[] | undefined =>
@@ -133,6 +133,7 @@ export async function buildSite(
     ),
   )
   await cp(join(PACKAGE, "interrupt/wafflify.wasm"), join(out, "wafflify.wasm"))
+  if (site === Site.Core) return copyCore(join(out, MODULES), modules)
   if (!getsRust) return
   await copyCore(join(out, MODULES), modules)
   await mustAskForRust(out)

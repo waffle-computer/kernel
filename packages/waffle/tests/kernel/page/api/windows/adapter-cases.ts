@@ -1,5 +1,7 @@
 /** Windows and the graphics card in a page that also has programs with JavaScript of their own. */
-import { addScripts } from "../adapters/cases.ts"
+import type { GraphicsSession } from "../../../../../browser/display/owner.ts"
+import { addScripts, moduleOf } from "../adapters/cases.ts"
+import { builtProgram } from "../catalog/cases.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { settled } from "../files/cases.ts"
 import {
@@ -36,6 +38,15 @@ function heard(): {
   return { said, stdout: { onChunk } }
 }
 
+const OWN_CARD = "/usr/bin/own-card"
+/** Registers `card` as another name, with an adapter that does nothing. */
+async function addOwnCard({ runtime }: Place): Promise<void> {
+  const { bytes, receipt } = await builtProgram("card")
+  runtime.registerAdapter("nothing", moduleOf("export default () => ({ imports: {} })"))
+  runtime.registerProgram(OWN_CARD, { adapter: "nothing", source: bytes, prepared: receipt })
+}
+const NO_CARD = "open -43\nid 0\nask -8\nwait -8\nclose -8\n"
+
 type Begin = (own: Place, canvas: HTMLCanvasElement) => Promise<unknown>
 const showsPicture: Begin = async ({ runtime }, canvas) => showRed(await runtime.display(), canvas)
 const runsScript: Begin = async (own) => {
@@ -70,6 +81,23 @@ async function leftBy({ begin, workers }: (typeof ENDS)[number]): Promise<unknow
 }
 
 export const besideAdapters: readonly PageCase[] = [
+  {
+    name: "a program with JavaScript of its own finds no graphics card, and the next one after exec has it",
+    right: [NO_CARD, NO_CARD, 0, "open 0\nask 0\n"],
+    got: (place) =>
+      withCard(place, async ({ place: own, session, clients }) => {
+        await addOwnCard(own)
+        const outOf = async (steps: readonly string[], graphics?: GraphicsSession) => {
+          const { stdout } = await own.runtime.run(OWN_CARD, steps, { env: ENV, graphics })
+          return textOf(stdout.bytes)
+        }
+        const steps = ["open", "id", "ask", "wait", "close"]
+        const answers = [await outOf(steps, session), await outOf(steps)]
+        const known = clients.length
+        const next = await outOf(["to", CARD, "open", "ask"], session)
+        return [answers[0], answers[1], known, next]
+      }),
+  },
   {
     name: "a program with JavaScript of its own starts others that use the card, beside a picture and a connection",
     right: [true, "open 0\nask 0\n0", true, false],

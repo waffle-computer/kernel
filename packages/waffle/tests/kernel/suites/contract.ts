@@ -2,7 +2,7 @@
 import { coreFile } from "../core/files.ts"
 import { withStoresChecked } from "../core/store-check.ts"
 import { ALL_PARTS, type Part, seesAllStores, tryPart } from "../hosts/contract.ts"
-import { buildCorePage, openCorePage } from "../runner/core-page.ts"
+import { openCorePage } from "../runner/core-page.ts"
 import { Engine, When } from "../runner/names.ts"
 import { Site } from "../runner/sites.ts"
 import { MINUTE_MS, ONLY_NEW, PAGES, shareOf, shares, type Suite } from "../runner/suite.ts"
@@ -33,7 +33,6 @@ const suite: Suite = {
   makesManyMemories: true,
   when: When.Night,
   site: () => Site.Core,
-  build: buildCorePage,
   run: contract,
 }
 export default suite
