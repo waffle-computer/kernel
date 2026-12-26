@@ -54,6 +54,7 @@ const runtime = createRuntime({ files: "./runtime/" });
 | `admission-worker.js` | `kernel/worker/admission/worker.ts` | For the first large program that no build has prepared |
 | `lane-worker.js` | `kernel/lane/worker.ts` | For the first program that runs JavaScript in its Worker |
 | `runner.js` | `kernel/lane/runner.ts` | For each such program. Your server has to send [a header](program-adapters.md#send-this-header-with-the-runner) with it. |
+| `display-worker.js` | `browser/display/worker-entry.ts` | For the first picture on a canvas, or the first program that uses the graphics card |
 | `wafflify.wasm` | `interrupt/wafflify.wasm`, unchanged | For the first `fork` of a program without its [copies for `fork`](../contributor/program-builds.md#make-the-copies-for-fork-in-the-build) |
 | `programs/manifest.json` | Yours | At every start. It lists the programs that the system begins with. |
 
@@ -68,6 +69,7 @@ bun build $from/kernel/page/disk-worker.ts --outfile $to/disk-worker.js --target
 bun build $from/kernel/worker/admission/worker.ts --outfile $to/admission-worker.js --target browser --minify
 bun build $from/kernel/lane/worker.ts --outfile $to/lane-worker.js --target browser --minify
 bun build $from/kernel/lane/runner.ts --outfile $to/runner.js --target browser --minify
+bun build $from/browser/display/worker-entry.ts --outfile $to/display-worker.js --target browser --minify
 cp $from/interrupt/wafflify.wasm $to/
 mkdir -p $to/programs
 echo '{ "programs": [] }' > $to/programs/manifest.json
@@ -79,7 +81,7 @@ echo '{ "programs": [] }' > $to/programs/manifest.json
 - **The folder has to be on the page's own origin.** A browser starts no Workers from another one, so `createRuntime()` throws a `TypeError` for a folder on a CDN.
 - **The names stay the same in every version.** If browsers may keep the files for long, give each version a folder of its own.
 - **Build the folder again with every update** of `@waffle-os/runtime`. The page and its Workers have to be from the same version.
-- **Single Workers** can come from elsewhere, or from a function that makes one: the option `workers` takes `program`, `disk`, `lanes` and `runner`.
+- **Single Workers** can come from elsewhere, or from a function that makes one: the option `workers` takes `program`, `disk`, `lanes`, `runner` and `display`.
 
 On [Node and Bun](node-host.md), leave out `files` and `workers`.
 

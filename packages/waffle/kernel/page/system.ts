@@ -34,6 +34,8 @@ import { reservedFor } from "../worker/settled.ts"
 import { type KnownMemory, MOST_PAGES } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
+import { EBADF, ENODEV } from "../abi/wire.ts"
+import { Ask, type Desk, type Gone, type GraphicsRequest } from "../graphics/messages.ts"
 import { ForkFiles } from "./fork-files.ts"
 import type { MakeWorker } from "./first-workers.ts"
 import { type Sources, sourcesOf } from "./sources.ts"
@@ -208,6 +210,12 @@ async function loadPrograms(
 const copiesOf = ({ companions = [], fork }: Compiled): number =>
   companions.length === fork?.files ? Infinity : companions.length
 
+/** For a page that has opened no display, so that no program can have a graphics card. */
+const NO_DESK: Desk = {
+  answer: ({ kind }) => (kind === Ask.Open ? -ENODEV : -EBADF),
+  hear() {},
+}
+
 export class System {
   readonly kernel: Kernel
   /** The page's calls in Rust, for all its parts. Nothing in a system whose core is in TypeScript. */
@@ -239,6 +247,8 @@ export class System {
   private readonly memories: KnownMemory[] = []
   /** The Web Locks of all Workers with the tables that may still be there. */
   private readonly lockNames = new Set<string>()
+  /** Who answers for the graphics card, once the page has a display. */
+  desk: Desk = NO_DESK
   /** Only once a program with an adapter was loaded. */
   lanes: Lanes | undefined
   private opening: Promise<Lanes> | undefined
@@ -544,6 +554,7 @@ export class System {
       else if ("compiledFile" in data) this.shareFile(data.compiledFile, number)
       else if ("asked" in data) this.pending.ask(data.asked)
       else if ("shared" in data) this.shareMemory(data.shared, number)
+      else if ("graphics" in data) this.hearAboutGraphics(remote, data)
       else if ("forkFile" in data) this.hearAboutFile(remote, data)
       else if ("problem" in data) this.hearOfProblem(data.problem)
       else this.receive(data)
@@ -620,6 +631,16 @@ export class System {
     if (this.problems.has(problem)) return
     this.problems.add(problem)
     this.tellFailure(new Error(problem))
+  }
+  private hearAboutGraphics(remote: Remote, request: GraphicsRequest): void {
+    if (this.stopped || this.remotes.get(remote.number) !== remote) return
+    if (!("number" in request)) return this.desk.hear(request.graphics)
+    this.send(remote, { graphics: this.desk.answer(request.graphics), number: request.number })
+  }
+  /** The Worker may have ended meanwhile, and its memory with it. */
+  dropGraphics(worker: number, graphics: Gone): void {
+    const remote = this.remotes.get(worker)
+    if (remote && !this.stopped) this.send(remote, { graphics })
   }
   /** It runs nothing and never will. */
   private drop(remote: Remote): void {

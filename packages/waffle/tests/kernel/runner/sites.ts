@@ -85,6 +85,9 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
     ...SHIPPED,
     ...ADAPTER_FILES,
     "page.js": join(HOSTS, "../page/api/browser.ts"),
+    "display-worker.js": join(PACKAGE, "browser/display/worker-entry.ts"),
+    // One that has a graphics card in every browser.
+    "card-worker.js": join(HOSTS, "../page/api/windows/display-worker.ts"),
   }),
   [Site.Preview]: () => ({ ...SHIPPED, "page.js": join(HOSTS, "../preview/page.ts") }),
   [Site.Package]: () => SHIPPED,

@@ -43,6 +43,7 @@ import {
   type ThreadEntry,
   Unfinished,
 } from "../core.ts"
+import { page } from "../graphics/questions.ts"
 import type { KnownMemory, SharedImages } from "./shared-images.ts"
 import { compileNow } from "./compile.ts"
 import { type Callers, callersNow, copiesIn, ForkMap } from "./fork-stack.ts"
@@ -627,6 +628,7 @@ export abstract class Host implements Lifecycle {
     this.tasks.delete(p.slot)
     this.kernel.setLoad(this.tasks.size)
     this.kernel.end(p.slot, p.over!)
+    page.programEnded(p)
   }
   /**
    * The process left its instance. Tell the tables, and say which process gets the instance back.

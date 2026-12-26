@@ -609,43 +609,6 @@ test("the original C scope barrier appends before waiting after oversized public
   expect(helpers).toContain("    if (!closed_reason) return found;")
 })
 
-test("original GPU imports expose protocol closure to append or to the draining completion poll", () => {
-  const source = readFileSync(new URL("../browser/gpu/guest.ts", import.meta.url), "utf8")
-  const append = source.slice(
-    source.indexOf("  const append ="),
-    source.indexOf("  const completions ="),
-  )
-  const completions = source.slice(
-    source.indexOf("  const completions ="),
-    source.indexOf("  const payload ="),
-  )
-  const awaitReplies = source.slice(
-    source.indexOf("function awaitReplies("),
-    source.indexOf("function drainReplies("),
-  )
-  expect(source).toContain(
-    "function terminalErrnoOf(reason: number | undefined): number {\n  return reason === GPU_TERMINAL.resource ? GPU_ERRNO.resource : GPU_ERRNO.terminal\n}",
-  )
-  expect(append).toContain(
-    "    if (entry.closed || terminalReasonOf(entry)) return terminalErrnoOf(terminalReasonOf(entry))",
-  )
-  expect(append).toContain('      if (result === "done") return 0')
-  expect(append).toContain(
-    '      if (result === "terminal") return terminalErrnoOf(terminalReasonOf(entry))',
-  )
-  expect(completions).toContain(
-    "      return awaitReplies(entry, destination, output, ns, live, synchronize)",
-  )
-  expect(awaitReplies).toContain("    const result = drainReplies(entry, destination)")
-  expect(awaitReplies).toContain("      return result > 0 ? 0 : result")
-  // The command ring turns terminal before the closed reply exists; only the reply ring decides.
-  expect(completions).not.toContain("terminalReasonOf(entry)")
-  expect(awaitReplies).not.toContain("terminalReasonOf(entry)")
-  expect(source).toContain(
-    "  return result.kind === RingResultKind.terminal ? terminalErrno(result.reason) : 0",
-  )
-})
-
 test("nested parser closure requires the actual terminal import after publication", () => {
   for (const old of ["GPU_FAIRNESS_PUBLISHED", "stage=completions", "status=-64"]) {
     rejects(

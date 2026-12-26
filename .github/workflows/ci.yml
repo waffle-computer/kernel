@@ -539,7 +539,7 @@ jobs:
               - "packages/waffle/tests/{collect-garbage,dns-lab,precise-retainers,preview-host-reference,subprocess-caps}.ts"
               # And what those of the page's API import besides.
               - "packages/waffle/{index,support}.ts"
-              - "packages/waffle/browser/display/protocol.ts"
+              - "packages/waffle/browser/display/**"
               - "packages/waffle/browser/worker/source.ts"
               # The name server that those of the page's sockets ask.
               - "packages/waffle-relay/conformance/lab/dns.ts"
