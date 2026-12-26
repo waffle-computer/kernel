@@ -1,4 +1,6 @@
 /** Runs one part of a suite, with one browser or none. `run.ts` starts it, and nobody else has to. */
+// The store keeps the first clock it sees. The comparison sets it in hosts/compare.ts.
+import "../core/still-clock.ts"
 import { appendFileSync } from "node:fs"
 import { BrowserRunnerLifecycle } from "../../../testing/browser-runner-lifecycle.ts"
 import { sharedMemoryNote } from "./folder.ts"
