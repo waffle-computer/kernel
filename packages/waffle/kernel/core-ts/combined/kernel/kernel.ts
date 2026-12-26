@@ -205,8 +205,11 @@ export interface Handles {
   reap(): void
   /** The same for a page, which may not sleep. */
   reapLater(): Promise<void>
-  /** Frees what a lost Worker has left of files that nobody names or has open any more. */
-  reapLeft(): Promise<void>
+  /** Files that this Worker had open for itself, as for a script that it was about to start. */
+  orphansOf(worker: number): readonly number[]
+  close(handle: number): number
+  /** Frees some of the pages that a lost Worker had taken for a long write. True while there are more. */
+  freeHeld(worker: number): boolean
   /** Undo or finish what the holder of the lock left half done, in any table. Returns how many words, or minus those of a finished change. */
   mend(): number
   /** The core in Rust undoes or finishes such a change of this Worker next. What is noted here about it goes. */
@@ -644,6 +647,9 @@ export class Kernel {
   /** Asks all other Workers to give up what they only keep. This one has done so. */
   starve(isExhausted: boolean): void {
     const count = this.core?.starve(isExhausted) ?? this.starveHere(isExhausted)
+    const seen = isExhausted ? this.exhausted : this.starved
+    // Another Worker has asked too since the last look, which is still to be heard.
+    if (count !== ((seen + 1) | 0)) return
     if (isExhausted) this.exhausted = count
     else this.starved = count
   }
@@ -668,19 +674,22 @@ export class Kernel {
     if (heldLock) this.whole(() => this.clearAfter(worker, undone))
     else await this.whenTaken(() => this.clearAfter(worker, undone), Infinity, isPointless)
     this.wakeEveryone()
-    if (this.handles?.mayReap) await this.handles.reapLater()
+    if (this.handles) await this.freeOwn(this.handles, worker, isPointless)
     return { heldLock, undone }
+  }
+  /** What the Worker had for itself, and no process. */
+  private async freeOwn(handles: Handles, worker: number, isPointless?: () => boolean): Promise<void> {
+    for (const handle of handles.orphansOf(worker)) await this.whenTaken(() => handles.close(handle), Infinity, isPointless)
+    while (await this.whenTaken(() => handles.freeHeld(worker), Infinity, isPointless)) {}
+    if (handles.mayReap) await handles.reapLater()
   }
   /** It has counted what it put back. */
   private async recoverWith(core: HostCalls, worker: number, isPointless?: () => boolean): Promise<{ heldLock: boolean; undone: number }> {
     const undone = core.takeOver(worker)
     // Only the page can find the lock taken here. Then it may give up before the Worker is buried.
-    const isLeft = await this.whenFree(() => !core.bury(worker), Infinity, isPointless)
-    if (isLeft) {
-      await this.whenTaken(() => this.clearAfter(worker, 0), Infinity, isPointless)
-      this.wakeEveryone()
-    }
-    await this.handles?.reapLeft()
+    await this.whenFree(() => core.bury(worker), Infinity, isPointless)
+    // Also what the Worker has left of a file that it was freeing.
+    while (await this.whenFree(() => core.reapStep(), Infinity, isPointless)) {}
     return { heldLock: undone !== undefined, undone: undone ?? 0 }
   }
   private clearAfter(worker: number, undone: number): void {

@@ -153,6 +153,5 @@ export const SEARCH_CASES: Cases = {
       unlink(p, PATH)
     },
     call: (p) => filesOf(p).close(p.task.slot, handle),
-    notInRust: true,
   },
 }

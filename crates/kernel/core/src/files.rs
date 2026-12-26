@@ -2,10 +2,11 @@
 //! changed: files whose bytes are elsewhere.
 use crate::calls::{Caller, Given, is_stored};
 use crate::create::{Maker, NewFile};
-use crate::ends::{can_close, put_descriptor};
+use crate::ends::put_descriptor;
 use crate::fifos;
 use crate::held::{hold, make_way};
 use crate::leaf::{Last, Leaf, entry_of};
+use crate::names::is_any_dying;
 use crate::notices::{is_told_of_end, tell_opened};
 use crate::path::*;
 use crate::proc;
@@ -31,7 +32,6 @@ use ground::tables::global;
 use ground::tables::processes::Process;
 use ground::tables::store::{Handle, HandleOwner, Inode, OpenedBy, head};
 use ground::undo::{Marked, Notes};
-use ground::word::Named;
 
 /// What a program asks for.
 #[derive(Clone, Copy)]
@@ -406,9 +406,7 @@ fn open_computed(
 /// What every handle leads to, also those of the page and of the Workers.
 #[inline(always)]
 pub fn open_nodes(_: Quiet) -> impl Iterator<Item = Node> {
-    (1..head().handle_high().get() as i32)
-        .filter_map(HandleId::from_word)
-        .filter_map(|handle| handle.row().node().get())
+    HandleId::open().filter_map(|handle| handle.row().node().get())
 }
 /// What a new handle says, but for its file.
 #[inline(always)]
@@ -720,8 +718,7 @@ fn place_for_copy(
     }
     Ok(place)
 }
-/// Onto a descriptor whose file takes more to close than `Dropped`. `dup` has looked at the numbers, but another thread may have
-/// closed the file since then.
+/// Onto a descriptor whose file takes more to close than `Dropped`. `dup` has looked at the numbers.
 #[inline(always)]
 fn dup_over(
     outside: &mut Outside,
@@ -730,13 +727,14 @@ fn dup_over(
     target: i32,
     closes_with_exec: bool,
 ) -> Result<Fd, Refusal> {
-    let to = Fd::from_program(target).ok_or(Refusal::NotHere)?;
+    let to = Fd::from_program(target).ok_or(Errno::EBADF)?;
     replace(outside, me.worker, me.process, to, fd, closes_with_exec)?;
     Ok(to)
 }
 
+/// Answers whether something is left to be freed, which [`crate::names::reap`] does.
 #[inline(always)]
-pub fn close(outside: &mut Outside, me: Caller, fd: i32) -> Result<(), Refusal> {
+pub fn close(outside: &mut Outside, me: Caller, fd: i32) -> Result<bool, Refusal> {
     /// No descriptor has this number, so nothing comes to the place.
     const NOTHING: i32 = -1;
     let fd = Fd::from_program(fd).ok_or(Errno::EBADF)?;
@@ -751,11 +749,15 @@ pub fn close(outside: &mut Outside, me: Caller, fd: i32) -> Result<(), Refusal> 
         },
     );
     match closed {
-        Err(Refusal::NotHere) => replace(outside, me.worker, me.process, fd, NOTHING, false),
-        _ => closed,
+        Err(Refusal::NotHere) => {
+            replace(outside, me.worker, me.process, fd, NOTHING, false)?;
+            Ok(is_any_dying())
+        }
+        _ => closed.map(|()| false),
     }
 }
-/// The same two calls for a file whose end takes more, see `ends::put_descriptor`. What `from` stands for comes to `place`.
+/// The same two calls for a file whose end takes more, see `ends::put_descriptor`. What `from` stands for comes to `place`. Another
+/// thread may have closed either of them since the first look.
 #[inline(never)]
 fn replace(
     outside: &mut Outside,
@@ -767,17 +769,16 @@ fn replace(
 ) -> Result<(), Refusal> {
     let descriptor = |fd: Fd| process.fds().at(fd.index());
     lock::with(outside, worker, |locked| {
-        let old = descriptor(place).get().ok_or(Refusal::NotHere)?.file();
-        if !can_close(locked.quiet(), process, Some(old)) {
-            return Err(Refusal::NotHere);
-        }
         let next = match Fd::from_program(from) {
             None => None,
             Some(from) => {
-                let file = descriptor(from).get().ok_or(Refusal::NotHere)?.file();
+                let file = descriptor(from).get().ok_or(Errno::EBADF)?.file();
                 Some(Descriptor::new(file, closes_with_exec))
             }
         };
+        if next.is_none() && descriptor(place).is(None) {
+            return Err(Errno::EBADF.into());
+        }
         put_descriptor(locked, process, descriptor(place), next);
         Ok(())
     })
@@ -803,8 +804,8 @@ impl Dropped {
             _ => Ok(dropped),
         }
     }
-    /// `NotHere` for what takes more: the last one of a pipe or a terminal may have to wake others, a lock on the file may let
-    /// others in, an unlinked file has pages to free, and one without a name in memory goes back to the disk Worker.
+    /// `NotHere` for what takes more: the last one of a pipe or a terminal may have to wake others, an unlinked file has pages to
+    /// free, and one without a name in memory goes back to the disk Worker. Whoever calls this has seen to the locks of the file.
     #[inline(always)]
     pub fn of(_: Quiet, file: FileId) -> Result<Dropped, Refusal> {
         let row = file.row();
@@ -815,11 +816,11 @@ impl Dropped {
             return Err(Refusal::NotHere);
         }
         let handle = row.handle().get().ok_or(Refusal::NotHere)?;
-        // One of `/proc` has no inode to count in, see `ends::drop_computed`.
+        // One of `/proc` has no inode to count in, see `ends::drop_last`.
         let Some(Node::Stored(inode)) = handle.row().node().get() else {
             return Err(Refusal::NotHere);
         };
-        if !handle.row().flock().is(0) || inode.row().opens().is(1) && is_leaving(inode.row()) {
+        if inode.row().opens().is(1) && is_leaving(inode.row()) {
             return Err(Refusal::NotHere);
         }
         Ok(Dropped {

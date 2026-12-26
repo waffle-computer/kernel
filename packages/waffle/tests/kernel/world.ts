@@ -4,9 +4,12 @@ import { newSeat, type Seat } from "../../kernel/abi/placement.ts"
 import { Guest } from "../../kernel/abi/wire.ts"
 import {
   beganIn,
+  bucketOf,
   check,
+  freeSlot,
   COMPUTED,
   DentryField as D,
+  DentryFlag,
   Durable,
   END,
   FileType,
@@ -222,6 +225,34 @@ export function newWorker(
 ): World {
   const own = step ? forOneCall : newProgramMemory()
   return newWorkerWith(own, memory, at, worker, tasks, step, lifecycle, bell)
+}
+/** The Worker is about to start the program at `path`, so it has that file open itself. */
+export function opensProgram({ files }: Pick<World, "files">, path: string): void {
+  files.actFor(0, 0)
+  const handle = files.open(ROOT_INO, path, OpenFlag.PATH, 0)
+  if (handle < 0) throw new Error(`no program: ${handle}`)
+}
+/**
+ * The Worker is in the middle of a long write, for which it has taken so many pages. Those come first that the disk still waits for,
+ * although no file has them any more.
+ */
+export function takesPages(
+  { files, at }: Pick<World, "files" | "at">,
+  worker: number,
+  count: number,
+): void {
+  const { w } = files
+  for (let taken = 0; taken < count; taken++) {
+    const again = w[Head.PAGE_AGAIN]!
+    const page = again || w[Head.PAGE_HIGH]!++
+    const row = at.pageTable + page * PageField.WORDS
+    if (again === 0) w[Head.PAGES_LEFT]!--
+    else w[Head.PAGE_AGAIN] = w[row + PageField.AGAIN]!
+    w[row + PageField.STATE] = PageState.HELD | (again === 0 ? 0 : PageState.DIRTY)
+    w[row + PageField.INODE] = 0
+    w[row + PageField.AGAIN] = w[Head.HELD + worker]!
+    w[Head.HELD + worker] = page
+  }
 }
 export function newProgramMemory(): WebAssembly.Memory {
   return new WebAssembly.Memory({ initial: GUEST_PAGES })
@@ -1055,17 +1086,47 @@ export function keepInMemory({ files }: World, pages: number): void {
   w[Head.DISK_BLOCKS] = w[Head.DISK_FREE]! + KEPT
   w[mountRow(FIRST_VOLUME) + MountField.LIMIT]! += pages - leftInMemory(w)
 }
-/** As right after a commit: nothing is on the lists of what the disk lacks. Only where nothing was removed before. */
+/**
+ * As right after a commit: nothing is on the lists of what the disk lacks, and the slot of a name that was removed is free. Only
+ * where no file was freed before, and no name was removed that needs more than its own slot.
+ */
 export function allWritten({ words, at }: World): void {
   const w = words.subarray(at.base)
-  const empty = (head: number, table: number, size: number, next: number): void => {
+  const empty = (
+    head: number,
+    table: number,
+    size: number,
+    next: number,
+    written?: (row: number) => void,
+  ): void => {
     for (let row = w[head]!; row !== END;) {
       const word = table + row * size + next
-      row = w[word]!
+      const following = w[word]!
       w[word] = 0
+      written?.(row)
+      row = following
     }
     w[head] = END
   }
   empty(Head.DIRTY_INODES, at.inode, I.WORDS, I.DIRTY)
-  empty(Head.DIRTY_DENTRIES, at.dentry, D.WORDS, D.DIRTY)
+  empty(Head.DIRTY_DENTRIES, at.dentry, D.WORDS, D.DIRTY, (name) => {
+    const isGone = (w[at.dentry + name * D.WORDS + D.LENGTH]! & DentryFlag.GONE) !== 0
+    if (isGone) freeSlot(w, at, name)
+  })
+}
+/** The only name in `directory` leaves memory, as when the disk Worker needs its place. */
+export function forgetName({ files }: Pick<World, "files">, directory: string): void {
+  const { w, at } = files
+  const parent = files.find(ROOT_INO, directory, true)
+  if (parent < 0) throw new Error(`no directory: ${parent}`)
+  const row = at.inode + parent * I.WORDS
+  const name = w[row + I.FIRST]!
+  const entry = at.dentry + name * D.WORDS
+  let before = bucketOf(at, w[entry + D.HASH]!, parent)
+  while (w[before] !== name) before = at.dentry + w[before]! * D.WORDS + D.BUCKET_NEXT
+  w[before] = w[entry + D.BUCKET_NEXT]!
+  w[at.inode + w[entry + D.CHILD]! * I.WORDS + I.NAMED]!--
+  w[row + I.FIRST] = w[row + I.LAST] = 0
+  w[row + I.ABSENT] = 1
+  freeSlot(w, at, name)
 }

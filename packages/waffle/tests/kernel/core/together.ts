@@ -356,6 +356,20 @@ function dropNeedless(words: Int32Array, { task, needless }: Runner): void {
   words[row + P.UsesToo] = kept[1] ?? 0
 }
 
+/**
+ * When a process ends that has the last use of several deleted files, TypeScript frees each while it still has the lock, and Rust
+ * all of them after that, the last one first. Which numbers the next files get follows from the order. So here TypeScript waits
+ * until then too.
+ */
+function freesAfterwards({ files }: World): void {
+  const settle = files.settle.bind(files)
+  files.settle = () => {
+    const { mayReap } = files
+    files.mayReap = false
+    settle()
+    files.mayReap ||= mayReap
+  }
+}
 /** Something beside the programs of a system that works on the same tables, such as a disk. */
 export interface Neighbour {
   /** Does what programs wait for. */
@@ -411,6 +425,7 @@ export class Side {
     const lifecycle: Lifecycle = { ...idle, tick: (p) => this.tick(world, p) }
     const world = newWorkerWith(unused, memory, at, worker, [], undefined, lifecycle)
     eventsOf(world)
+    freesAfterwards(world)
     world.kernel.onWake = (slot) => void this.woken.add(slot)
     // Threads and forks that this Worker may take.
     for (const kind of [Job.Thread, Job.Resume]) world.kernel.addModule(0, kind)
