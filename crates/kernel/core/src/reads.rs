@@ -194,7 +194,8 @@ fn read_at_place(
         } else {
             lock::with_hot(outside, me.worker, |locked| {
                 let file = opened(me, fd, step)?;
-                if !file.row().kind().is(FileKind::Regular) {
+                let row = file.row();
+                if !row.kind().is(FileKind::Regular) || !row.flags().get().may_read() {
                     return Err(Halt::Refused(ANOTHER_BY_NOW));
                 }
                 keep(locked, me, file, step);

@@ -45,8 +45,10 @@ import {
   dupTo,
   fillAt,
   fstat,
+  openAs,
   read,
   readAt,
+  Rights,
   seek,
   setTimes,
   symlink,
@@ -504,6 +506,29 @@ function readWhileReplaced(
   })
 }
 
+/** A replacement can still be a regular file without giving the reader access to its bytes. */
+function preadWhileRestricted(pathOnly: boolean, wanted: number, bad: string[]): string {
+  const kind = pathOnly ? "a name" : "a write-only file"
+  const name = `pread of ${wanted} bytes while another thread puts ${kind} there`
+  const h = new Hand(false)
+  const original = text(Kind.Old, wanted)
+  fill(h, PATH, original)
+  fill(h, THIRD, text(Kind.Foreign, wanted))
+  const own = h.open(PATH)
+  const theirs = pathOnly ? h.open(THIRD, { flags: Open.PATH }) : openAs(h, THIRD, Rights.WRITE)
+  if (own < 0 || theirs < 0) throw new Error(`${name}: open failed`)
+  const helper = secondThread(h)
+  const replace = (other: Hand): void => {
+    if (other.world.calls.dup(helper, theirs, own, true, false) !== own) throw new Error("it stays")
+  }
+  return atEachStep(name, h, OWN, replace, (step) => {
+    const errno = readAt(h, own, 0, wanted)
+    if (errno === Errno.BADF) return
+    if (errno !== 0 || !has(bytesOf(h), original))
+      bad.push(`${name}, at step ${step}: expected the original bytes or EBADF, got errno ${errno}`)
+  })
+}
+
 /** From some step on the number of an `eventfd` stands for a file. Both numbers of a write go to the same one of the two. */
 function addWhileReplaced(bad: string[]): string {
   const name = "write two numbers while another thread puts a file there"
@@ -637,6 +662,8 @@ export function between(): PartResult {
   said.push(talkWhileReplaced("send", bad), talkWhileReplaced("recv", bad))
   for (const swap of swaps)
     said.push(readWhileReplaced("read", swap, bad), readWhileReplaced("pread", swap, bad))
+  for (const wanted of [SHORT, LONG])
+    said.push(preadWhileRestricted(false, wanted, bad), preadWhileRestricted(true, wanted, bad))
   said.push(addWhileReplaced(bad), lookWhileChanged(bad), lookWhileClosed(bad))
   said.push(seekTogether(bad), ...closeTogether(bad))
   for (const first of Object.keys(firsts))
