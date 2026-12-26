@@ -48,6 +48,7 @@ async function scene(next: Uint8Array, isApart = false): Promise<Scene> {
   const elsewhere = programsOf(tree)
   const options = { memory: LIMITS, compile: compileChecked, checked: true, elsewhere }
   const host = await boot({ Host, ...options })
+  await host.files.patient(() => host.files.makeDirs(FOLDER))
   mountOutside(host.files)
   const { memory, at } = host.kernel
   return {
@@ -105,7 +106,7 @@ describe.each([
   )
   test.each(WAITS)(
     "one that is ended while it waits for its %s leaves nothing open",
-    async (_what, bytes) => {
+    async (what, bytes) => {
       const all = await scene(bytes, isApart)
       const { page, hosts, others } = all
       const [before, seen] = [openIn(tree), [] as (readonly string[])[]]
@@ -117,7 +118,9 @@ describe.each([
       takeRest(all, isApart)
       pid = page.start(PROGRAM)
       expect((await page.ended())[1] & SIGNAL_BITS).toBe(Signal.KILL)
-      expect(seen).toEqual([before.concat(tree.at("next"))])
+      // Another Worker has read the file and closed it before it asks for the memory.
+      const isRead = isApart && what === "memory"
+      expect(seen).toEqual([isRead ? before : before.concat(tree.at("next"))])
       await until(() => openIn(tree).length === before.length)
       expect(openIn(tree)).toEqual(before)
       others.countMemory(-others.memoryHeld())

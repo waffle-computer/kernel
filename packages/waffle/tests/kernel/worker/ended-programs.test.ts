@@ -8,7 +8,7 @@ import { sh } from "../../../kernel/worker/driver.ts"
 import { guests } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { I32, Op } from "../../../kernel/worker/wasm-code.ts"
-import { collectGarbage } from "../../collect-garbage.ts"
+import { collectGarbage, collectInImmediate } from "../../collect-garbage.ts"
 import { RetentionProbe } from "../../precise-retainers.ts"
 import { bootReleased } from "../check.ts"
 import { testReleased } from "../program-tests.ts"
@@ -99,8 +99,12 @@ for (const [which, { script, out = "", isBroken = false }] of Object.entries(CAS
       expect(seen.length).toBeGreaterThan(0)
       if (await collectGarbage(() => seen.every((probe) => probe.collected()))) return
       const kept = seen.filter((probe) => !probe.collected())
-      const [first] = kept
-      throw new Error(`${kept.length} are still there: ${await first?.preciseRetainerPath()}`)
+      const path = await kept[0]?.preciseRetainerPath()
+      await collectInImmediate()
+      const freed = kept.filter((probe) => probe.collected()).length
+      throw new Error(
+        `${kept.length} of ${seen.length} are still there: ${path}. Another collection from setImmediate freed ${freed}`,
+      )
     },
     HANG_MS,
   )

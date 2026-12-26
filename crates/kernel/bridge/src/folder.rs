@@ -1,4 +1,5 @@
 //! `chdir` and `fchdir`.
+use crate::names::reap;
 use crate::registers;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::{errno_of, once_free, with_path};
@@ -30,7 +31,10 @@ pub extern "C" fn chdir(path: u32, bytes: u32) -> Done {
     match with_path(AT_CWD, path, bytes, |from, path| {
         registers::chdir(from, 0, path)
     }) {
-        Some(gone) => finish(CALL, bytes, errno_of(gone)),
+        Some(gone) => {
+            reap();
+            finish(CALL, bytes, errno_of(gone))
+        }
         None => elsewhere(CALL, path, bytes, || slow::chdir(path, bytes)),
     }
 }
@@ -39,7 +43,10 @@ pub extern "C" fn fchdir(fd: i32) -> Done {
     const CALL: Call = Call::GoToOpen;
     turns(0);
     match once_free(|| kernel::fchdir(caller(), fd)) {
-        Some(gone) => finish(CALL, 0, errno_of(gone)),
+        Some(gone) => {
+            reap();
+            finish(CALL, 0, errno_of(gone))
+        }
         None => elsewhere(CALL, 0, 0, || slow::fchdir(fd)),
     }
 }

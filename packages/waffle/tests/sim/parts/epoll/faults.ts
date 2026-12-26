@@ -5,15 +5,37 @@ import { PartProperty } from "../rules.ts"
 import { EpollProperty } from "./rules.ts"
 
 const { EPOLL } = Source
-const { TELLS } = EpollProperty
+const { ANSWERS, TELLS } = EpollProperty
 
 export const faults = [
+  fault("told-of-more-than-it-asked-for", TELLS, EPOLL, "watch && count < most;", "watch;"),
+  fault(
+    "one-shot-used-up-without-a-note",
+    TELLS,
+    EPOLL,
+    "kernel.set(at + W.Events, events & SETTINGS)",
+    "words[at + W.Events] = events & SETTINGS",
+  ),
+  fault(
+    "upper-half-of-a-number-lost",
+    ANSWERS,
+    EPOLL,
+    "    words[row + W.DataHigh] = dataHigh\n",
+    "",
+  ),
   fault(
     "row-of-a-watch-emptied-without-a-note",
-    TELLS,
+    PartProperty.TABLES,
     EPOLL,
     "    kernel.clear(row + 1, row + W.WORDS)\n",
     "    words.fill(0, row + 1, row + W.WORDS)\n",
+  ),
+  fault(
+    "added-watch-counted-without-a-note",
+    PartProperty.TABLES,
+    EPOLL,
+    "    kernel.set(watches, words[watches]! + 1)\n",
+    "    words[watches]!++\n",
   ),
   fault(
     "neighbour-on-the-list-changed-without-a-note",
@@ -28,6 +50,13 @@ export const faults = [
     EPOLL,
     "      else if (news !== 0 && !(events & EpollBit.ET)) this.ready(watch)\n",
     "      else if (news !== 0) this.ready(watch)\n",
+  ),
+  fault(
+    "told-of-bytes-that-somebody-has-read",
+    TELLS,
+    EPOLL,
+    "      if (news !== 0) emit(count++, news, ",
+    "      emit(count++, Ready.In, ",
   ),
   fault(
     "one-shot-that-is-told-again",

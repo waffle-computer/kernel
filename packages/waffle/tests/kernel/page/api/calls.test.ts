@@ -11,7 +11,6 @@ afterAll(() => runtime.dispose())
 
 const later: Record<string, () => unknown> = {
   audio: () => runtime.audio(),
-  display: () => runtime.display(),
   media: () => runtime.media(),
   "mounts.bind": async () => mounts.bind(await filesystem.root("/"), "/x", { readOnly: true }),
 }

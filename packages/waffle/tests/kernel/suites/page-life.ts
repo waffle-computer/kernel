@@ -1,9 +1,12 @@
 /** How a page starts and ends when the server or the browser's storage fails it. Cases that a page can't play by itself. */
+import { join } from "node:path"
+import { TABLES_VERSION } from "../../../kernel/tables-version.ts"
 import type { LifeOfPage, Step } from "../page/api/life/in-page.ts"
 import type { Over } from "../page/api/life/over.ts"
 import type { ClearedEnd } from "../../page/page-life/cleared-end.ts"
 import { Engine, When } from "../runner/names.ts"
 import { CLEAR, TestPage } from "../runner/page.ts"
+import { planned } from "../runner/plan.ts"
 import { isSilenced, silenceFirst } from "../runner/silent-worker.ts"
 import { Site } from "../runner/sites.ts"
 import { navigateTestPage } from "../../../testing/browser-navigation.ts"
@@ -32,6 +35,7 @@ const SAVED = { filesystem: { storage: "opfs", name: "life" } } as const
 /** The disk gets less time at the end. */
 const IMPATIENT = { filesystem: { ...SAVED.filesystem, shutdownTimeoutMs: 2000 } }
 const RESTART = "STORAGE_RESTART_REQUIRED"
+const JAVASCRIPT = "text/javascript"
 /** EAGAIN, as Linux counts. */
 const NOT_NOW = "start-failed 11"
 const NEEDS_RELOAD =
@@ -89,6 +93,10 @@ const beginAcrossClear = ([options, path]: readonly [
 const beginIntoClear = (
   given: Readonly<Parameters<LifeOfPage["beginIntoClear"]>>,
 ): Promise<string | undefined> => (globalThis as unknown as InPage).life.beginIntoClear(...given)
+const beginAsCleared = (
+  given: Readonly<Parameters<LifeOfPage["beginAsCleared"]>>,
+): ReturnType<LifeOfPage["beginAsCleared"]> =>
+  (globalThis as unknown as InPage).life.beginAsCleared(...given)
 const beginBeforeSign = (
   given: Readonly<Parameters<LifeOfPage["beginBeforeSign"]>>,
 ): Promise<string | undefined> => (globalThis as unknown as InPage).life.beginBeforeSign(...given)
@@ -178,6 +186,25 @@ const scriptIsMissing =
     return unlike(
       [ended, again, said, await tab.evaluate(typed, undefined)],
       [undefined, undefined, "hi\n", "a text that nobody has saved"],
+    )
+  }
+/** The start says so before that Worker has touched anything, and the next one is right once all files are of one build again. */
+const scriptIsOld =
+  (path: string) =>
+  async ({ run, tab, server }: Bench): Promise<string | undefined> => {
+    const script = await Bun.file(join(planned.site(run.plan.folder, Site.Calls), path)).text()
+    const old = script.replaceAll(String(TABLES_VERSION), String(TABLES_VERSION + 1))
+    if (old === script) return `${path} doesn't say which tables it has`
+    server.answer(path, () => new Response(old, { headers: { "content-type": JAVASCRIPT } }))
+    const why = await tab.evaluate(begin, SAVED)
+    if (!why?.includes("from another build")) return `the start says ${why}`
+    const ended = await tab.evaluate(end, undefined)
+    server.behave()
+    const again = await tab.evaluate(begin, SAVED)
+    const said = await tab.evaluate(say, "echo hi")
+    return unlike(
+      [ended, again, said, await tab.evaluate(end, undefined)],
+      [undefined, undefined, "hi\n", undefined],
     )
   }
 /** Until the case is over, the page waits for the script. */
@@ -414,6 +441,19 @@ async function clearWhileOpen({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(clear, `/${CLEAR}`)
   return unlike(await startAgain(tab), undefined)
 }
+/** By then the page has only had the browser note the site. It asks for its first lock after the clear, as its Workers do. */
+const clearWhileLoading =
+  (options: typeof SAVED | object, isOld: boolean) =>
+  async ({ tab }: Bench): Promise<string | undefined> => {
+    if (isOld) {
+      await tab.evaluate(begin, SAVED)
+      await tab.evaluate(say, "echo old >/work/file; sync")
+      await tab.evaluate(end, undefined)
+      await tab.reload()
+    }
+    const seen = await tab.evaluate(beginAsCleared, [options, `/${CLEAR}`] as const)
+    return unlike([seen, await tab.evaluate(end, undefined)], [[undefined, "hi\n"], undefined])
+  }
 /** A database that a disk Worker opened once more just then, Chromium 159 opened for nobody after that. */
 async function leaveInClear({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(begin, SAVED)
@@ -605,6 +645,8 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       }),
   )
   .concat(
+    { name: `${PROGRAMS} is from another build`, work: scriptIsOld(PROGRAMS) },
+    { name: `${DISK} is from another build`, work: scriptIsOld(DISK) },
     {
       name: "a runtime ends while its page still loads what starts the Workers",
       work: startIsHeld(MACHINE),
@@ -653,6 +695,18 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     {
       name: "a start after a clear while the volume was open",
       work: clearWhileOpen,
+    },
+    {
+      name: "a clear while a page still loads",
+      work: clearWhileLoading({}, false),
+    },
+    {
+      name: "a clear while a page still loads that is about to open a volume",
+      work: clearWhileLoading(SAVED, false),
+    },
+    {
+      name: "a clear while a page still loads, on a site that had files",
+      work: clearWhileLoading(SAVED, true),
     },
     {
       name: "the site's databases after a page that was left right after a clear",
@@ -722,7 +776,8 @@ const suite: Suite = {
   engines: BROWSERS,
   kernels: ONLY_NEW,
   parts: ["all"],
-  limitMs: 5 * MINUTE_MS,
+  // For what hangs. On a busy machine it takes more than five.
+  limitMs: 15 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Calls,
   run: pageLife,

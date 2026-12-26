@@ -3,7 +3,9 @@ import { type PageView, pageView, Sight } from "../../../../../kernel/page/api/l
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
+import { lifeLock } from "../../../../../store/disk/disk-watch.ts"
 import { openSign } from "../../../../../store/disk/site-sign.ts"
+import { holdLock } from "../../../../../store/disk/web-locks.ts"
 import { Errno, type ErrnoCode, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import { ADAPTERS } from "../../../adapters/folder.ts"
 import { DASH, ENV, sleep, textOf } from "../case.ts"
@@ -64,14 +66,14 @@ export interface Step {
 }
 
 export const volumeLock = (volume: string): string => `volume:${volume}`
-/** Somebody else has the volume until the answer is called. */
+/**
+ * Somebody else has the volume until the answer is called. Like every owner it has the lock of a living disk Worker too. Who has none is
+ * a page that the browser has stopped, and loses the volume to whoever waits for it.
+ */
 export async function ownVolume(name: string): Promise<() => void> {
-  const taken = Promise.withResolvers<() => void>()
-  void navigator.locks.request(
-    volumeLock(name),
-    () => new Promise<void>((resolve) => taken.resolve(resolve)),
-  )
-  return taken.promise
+  const endLife = await holdLock(navigator.locks, lifeLock(crypto.randomUUID()))
+  const endVolume = await holdLock(navigator.locks, volumeLock(name))
+  return () => void endVolume().then(endLife)
 }
 
 /** As on a phone, where a page that nobody looks at gives its volume away. */
@@ -144,6 +146,19 @@ let left: WeakRef<object> | undefined
 
 let runtime: Runtime | undefined
 let giveBack = (): void => {}
+let goOn = (): void => {}
+/** From now on this page gets no file, until `goOn`. */
+function holdLoading(): void {
+  const { fetch } = globalThis
+  const going = Promise.withResolvers<void>()
+  const late = (...given: Parameters<typeof fetch>): Promise<Response> =>
+    going.promise.then(() => fetch(...given))
+  globalThis.fetch = late as typeof fetch
+  goOn = () => {
+    globalThis.fetch = fetch
+    going.resolve()
+  }
+}
 const live = (): Runtime => {
   if (!runtime) throw new Error("nothing was begun")
   return runtime
@@ -183,6 +198,27 @@ const inPage = {
       return worker
     }
     return inPage.begin({ ...options, workers: { disk } })
+  },
+  /**
+   * The same, and the site is cleared while the page still loads what its start needs. Tells what the page then says, too. Nothing here
+   * may ask about locks before the clear: in Chromium, the page would keep those of the old site.
+   */
+  async beginAsCleared(options: RuntimeOptions, path: string): Promise<readonly unknown[]> {
+    const { has } = CacheStorage.prototype
+    const entry = Promise.withResolvers<void>()
+    CacheStorage.prototype.has = function (this: CacheStorage, name) {
+      return has.call(this, name).finally(entry.resolve)
+    }
+    const { fetch } = globalThis
+    holdLoading()
+    const failure = inPage.begin(options)
+    // The browser has the site on its list by then.
+    await entry.promise
+    CacheStorage.prototype.has = has
+    await fetch(path)
+    goOn()
+    const why = await failure
+    return [why, why === undefined && (await sh(live(), "echo hi"))]
   },
   /** The same, and the site is cleared just before the disk Worker takes this step. */
   beginIntoClear(

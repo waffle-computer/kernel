@@ -1,8 +1,11 @@
-/** Calls that lead into a directory whose files are not in the tables. Rust leaves each of them to whoever knows those files. */
+/**
+ * Calls that lead into a directory whose files are not in the tables. Rust leaves each of them to whoever knows those files, but for
+ * the end of an open file.
+ */
 import { SetTime, Whence } from "../../../kernel/abi/wire.ts"
 import { Ctl, STAT_BYTES, Volumes } from "../core.ts"
 import { FOLDER, mountOutside, openInFolder, withKind } from "../core/outside.ts"
-import { type Cases, CREATE, CWD, open, stat } from "./case.ts"
+import { type Cases, close, CREATE, CWD, open, stat } from "./case.ts"
 import type { Answer, Program } from "./program.ts"
 
 const ROOM = 100
@@ -113,6 +116,23 @@ const CALLS: Cases = {
     call: (p) => p.call("epoll_ctl", EPOLL, Ctl.DEL, 0, EVENT),
   },
 }
-export const ELSEWHERE_CASES: Cases = Object.fromEntries(
-  Object.entries(CALLS).map(([name, each]) => [name, { ...each, notInRust: true }]),
-)
+/** What stands for them in the tables goes without anybody who knows the files. */
+const ENDS: Cases = {
+  // Rust empties the descriptor first, and the row of the process says that the rest is still to be done.
+  "close a file that is elsewhere": {
+    isInPieces: true,
+    prepare: amongThem,
+    call: (p) => close(p, 0),
+  },
+  "end in a directory that is elsewhere, with a file open there": {
+    isLost: true,
+    prepare: amongThem,
+    call: (p) => p.kernel.end(p.task.slot, 0),
+  },
+}
+export const ELSEWHERE_CASES: Cases = {
+  ...Object.fromEntries(
+    Object.entries(CALLS).map(([name, each]) => [name, { ...each, notInRust: true }]),
+  ),
+  ...ENDS,
+}

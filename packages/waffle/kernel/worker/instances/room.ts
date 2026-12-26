@@ -13,9 +13,15 @@ import type { Attempt, MemoryBudget, Waiting } from "./memory-budget.ts"
 /** What a new instance of `program` counts with a memory of its own, in pages. */
 const newOf = ({ first, tables }: Program): number => first.pages + tables
 
+/** Of so many programs that got no instance a Worker tells the page. Somebody can make new ones without end. */
+const MOST_TOLD = 32
+
 export class Room {
   /** Why the last attempt has failed. */
   private failure: unknown
+  /** Programs of which the page knows already that there was no instance once. */
+  private readonly known = new WeakSet<Program>()
+  private told = 0
   private readonly reserved = new Map<Task, Image>()
   private readonly budget: MemoryBudget
 
@@ -29,7 +35,7 @@ export class Room {
 
   /** Whether there is room for a program of which nobody knows yet how large it is. Hardly any begins with more. */
   get isAmple(): boolean {
-    return this.instances.refused === Infinity && !this.budget.refusal(MOST_PAGES)
+    return !this.instances.mayRefuse(MOST_PAGES) && !this.budget.refusal(MOST_PAGES)
   }
 
   // Instances
@@ -79,18 +85,24 @@ export class Room {
       return error
     }
   }
-  /** `attempt`, and `told` can say why it has failed. */
+  /** `attempt`, and `answered` can say why it has failed. */
   private noted(attempt: Attempt): Attempt {
     return () => {
       this.failure = attempt()
       return this.failure
     }
   }
-  private told({ name }: Program, errno: number): number {
-    if (errno !== 0 && errno !== BLOCK)
-      this.diagnostic?.(`no instance of ${name}: ${String(this.failure)}\n`)
+  private answered(program: Program, errno: number): number {
+    if (errno !== 0 && errno !== BLOCK) this.tellPage(program)
     this.failure = undefined
     return errno
+  }
+  /** Only once for each program: one that asks again without a rest would write faster than the page can read. */
+  private tellPage(program: Program): void {
+    if (this.told === MOST_TOLD || this.known.has(program)) return
+    this.told++
+    this.known.add(program)
+    this.diagnostic?.(`no instance of ${program.name}: ${String(this.failure)}\n`)
   }
 
   // Exec
@@ -104,7 +116,7 @@ export class Room {
     const attempt = this.noted(() => this.reserveNext(p, program))
     const errno = this.budget.room(caller, at, attempt)
     if (errno === -ENOMEM && this.fitsOnlyAfter(p, program)) return 0
-    return this.told(program, errno)
+    return this.answered(program, errno)
   }
   private reserveNext(p: Task, program: Program): unknown {
     const { image } = p
@@ -130,10 +142,12 @@ export class Room {
   /** The same when another Worker starts it, which gets the instance there. */
   toBecomeElsewhere(p: Task, program: Program, caller: Task, at: Waiting): number {
     const attempt = this.noted(() => this.refusalElsewhere(p, program))
-    return this.told(program, this.budget.room(caller, at, attempt))
+    return this.answered(program, this.budget.room(caller, at, attempt))
   }
+  /** The same without waiting. Nobody could tell `p` there that the engine has none, so where that may be, the answer is no. */
   fitsElsewhere(p: Task, program: Program): boolean {
-    return this.refusalElsewhere(p, program) === undefined
+    const mayFail = this.instances.mayRefuse(program.first.pages)
+    return !mayFail && this.refusalElsewhere(p, program) === undefined
   }
   /** All Workers have one amount of memory together. So many pages are `leaving` it when `p` becomes `program`. */
   private refusalElsewhere(p: Task, program: Program, leaving = this.leavingWith(p)): unknown {
@@ -153,7 +167,7 @@ export class Room {
    */
   private fitsOnlyAfter(p: Task, program: Program): boolean {
     const isInTheWay = this.leavingWith(p) > 0 && this.refusalElsewhere(p, program, 0) !== undefined
-    return isInTheWay && this.fitsElsewhere(p, program)
+    return isInTheWay && this.refusalElsewhere(p, program) === undefined
   }
   /** What goes when `p` becomes another program, in pages. A shared memory stays for others, and a borrowed one for its parent. */
   private leavingWith({ image }: Task): number {
@@ -177,15 +191,15 @@ export class Room {
   toFork(p: Task, image: Image, isApart: boolean): number {
     const { program, number } = image
     const pages = pagesOf(image)
-    // A process has one shared memory, so the child has to be there before it can get its own. When the engine has refused as much
-    // before, only an instance that is there tells whether the parent can go on.
-    const reserves = number === NONE && (isApart || pages >= this.instances.refused)
+    // A process has one shared memory, so the child has to be there before it can get its own. When the engine may have none,
+    // only an instance that is there tells whether the parent can go on.
+    const reserves = number === NONE && (isApart || this.instances.mayRefuse(pages))
     const attempt = this.noted(() =>
       reserves
         ? this.reserveForFork(p, image, isApart)
         : this.budget.refusal(pages + program.tables),
     )
-    return this.told(program, this.budget.room(p, p, attempt))
+    return this.answered(program, this.budget.room(p, p, attempt))
   }
   /**
    * The parent gets the one in which it goes on when its child stays, while it can still be told that there is none. It is saved
@@ -205,12 +219,12 @@ export class Room {
    */
   toGoOn(p: Task, program: Program, at: Waiting, pages?: number): number {
     const attempt = this.noted(() => this.reserve(p, program, pages))
-    return this.told(program, this.budget.room(p, at, attempt, true))
+    return this.answered(program, this.budget.room(p, at, attempt, true))
   }
   /** One for a child whose parent can still hear that there is none, after it has waited for room. */
   toCopy(child: Task, program: Program, pages: number): Image | undefined {
     const attempt = this.noted(() => this.reserve(child, program, pages))
-    this.told(program, attempt() === undefined ? 0 : -ENOMEM)
+    this.answered(program, attempt() === undefined ? 0 : -ENOMEM)
     return this.take(child, program)
   }
 }

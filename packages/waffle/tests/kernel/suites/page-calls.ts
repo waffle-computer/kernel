@@ -57,6 +57,9 @@ export const OF_CASES: readonly Guest[] = [
   "rooted/rival.c",
   "streams/yes.c",
   "terminals/glass.c",
+  "windows/card.c",
+  "windows/card-signals.c",
+  "windows/card-threads.c",
 ]
   .map((file) => guestOf(join(API, file)))
   .concat(kernelGuests("names"))
@@ -87,6 +90,7 @@ const PARTS = shares(3)
 /** How long each group takes in the browsers, on average. A number that is wrong only makes one part longer than the others. */
 const SECONDS: Readonly<Record<string, number>> = {
   life: 114,
+  windows: 42,
   "late programs": 40,
   "page files": 35,
   terminals: 29,
@@ -184,7 +188,8 @@ const suite: Suite = {
   engines: PAGES,
   kernels: ONLY_NEW,
   parts: [LARGE].concat(PARTS),
-  limitMs: 5 * MINUTE_MS,
+  // For what hangs. On a busy machine it takes more than five.
+  limitMs: 15 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Calls,
   guests: async () => GUESTS.concat((await olderPrograms()).map(({ guest }) => guest)),

@@ -108,7 +108,7 @@ export class Checkpoint {
       this.mapBlocks.push(block)
       this.map.add(block)
     }
-    this.mapPlace = writeMap(this.space.file, this.map.bits, this.mapBlocks)
+    this.mapPlace = writeMap(this.space, this.map.bits, this.mapBlocks)
     this.space.endTree()
   }
 }

@@ -287,6 +287,7 @@ export function makePlace(
     memory &&
     core?.beside(
       memory,
+      () => guest.pages(),
       imports,
       placement.budget,
       core.waitsOf(seat, calls, placement),
@@ -315,7 +316,8 @@ export function instantiate(
   engine.doing(Doing.Other)
   const exports = instance.exports as unknown as Exports
   const memory = shared?.memory ?? exports.memory
-  place.guest.bind(memory, shared?.sizeAt)
+  const own = shared ? undefined : exports.__waffle_pages!
+  place.guest.bind(memory, shared?.sizeAt, own)
   if (shared) connect(program, exports, place, shared)
   if (program.fork)
     program.stackTop ||= exports.__wafflify_get_i32!(program.fork.stackPointer) >>> 0
@@ -326,7 +328,7 @@ export function instantiate(
     place,
     exports,
     memory,
-    size: shared?.size ?? exports.__waffle_pages!,
+    size: shared?.size ?? own!,
     number: shared?.number ?? NONE,
     makeOn: shared?.makeOn ?? atOnce,
     start: main,
@@ -409,7 +411,7 @@ function addCopies(image: Image, companion: WebAssembly.Module): void {
 }
 
 /** The size of its memory, in pages. */
-export const sizeOf = ({ place }: Image): number => place.guest.bytes.length / PAGE
+export const sizeOf = ({ place }: Image): number => place.guest.all.length / PAGE
 /** What counts for an instance with a memory of its own, in pages. */
 export const weightOf = (image: Image): number => sizeOf(image) + image.program.tables
 /** The numbers of the program's functions that the kernel calls when a process or a thread starts or goes on. */
@@ -508,7 +510,7 @@ export function rewind(
 export const copyMemory = (from: Image, image: Image, pages: number): void =>
   direct(() => {
     resize(image, pages)
-    image.place.guest.bytes.set(from.place.guest.bytes.subarray(0, pages * PAGE))
+    image.place.guest.bytes.set(from.place.guest.all.subarray(0, pages * PAGE))
   })
 
 /**
@@ -526,6 +528,7 @@ export function save(image: Image, proc: Task, stackOnly: boolean): Snapshot | u
 }
 function copyOut(image: Image, proc: Task, stackOnly: boolean): Snapshot {
   const { exports, place, program } = image
+  place.guest.follow()
   const memory = place.guest.bytes
   const pages = pagesOf(image)
   const arena = exports.__wafflify_arena!() >>> 0
@@ -559,7 +562,7 @@ function putBack(memory: Uint8Array, { bytes, ranges }: Snapshot, start = 0): vo
 }
 /** What a `vfork` parent is once its child has left `image`: the memory they shared, with the parent's stack put back. */
 export function whole(image: Image, snapshot: Snapshot): Snapshot {
-  const memory = image.place.guest.bytes
+  const memory = image.place.guest.all
   putBack(memory, snapshot)
   forget(snapshot)
   const { from } = snapshot.ranges[0]!
@@ -591,9 +594,11 @@ export function wholeFrom(child: Snapshot, parent: Snapshot): Snapshot {
  */
 function resize({ size, place: { guest }, number, exports }: Image, pages: number): void {
   const old = size.value
-  if (old > pages) guest.bytes.fill(0, pages * PAGE, old * PAGE)
-  if (number === NONE) exports.__waffle_clear(Math.max(old, pages) * PAGE, guest.bytes.length)
+  const { all } = guest
+  if (old > pages) all.fill(0, pages * PAGE, old * PAGE)
+  if (number === NONE) exports.__waffle_clear(Math.max(old, pages) * PAGE, all.length)
   size.value = pages
+  guest.follow()
 }
 /** Put a saved program into `image`. */
 export const restore = (image: Image, snapshot: Snapshot): void =>

@@ -22,6 +22,8 @@ const LIMITS: MemoryLimits = { pages: 6144, spare: 2048, small: 256, shared: 102
 const STEP = 256
 const REST_MS = 300
 const FULL = 33
+/** So often a loop asks for what it never gets. */
+const REFUSALS = 100
 
 const EXIT = { module: "wasi_snapshot_preview1", name: "proc_exit", params: [I32], results: [] }
 
@@ -79,8 +81,9 @@ const growOnce = (pages: number): Shape => ({
 async function withPrograms(
   shapes: Readonly<Record<string, Shape>>,
   memory = LIMITS,
+  diagnostic: (text: string) => void = () => {},
 ): Promise<SuspendHost> {
-  const host = await bootReleased({ memory, diagnostic: () => {} })
+  const host = await bootReleased({ memory, diagnostic })
   host.files.makeDirs("/work")
   for (const [name, shape] of Object.entries(shapes))
     await host.files.put(`/work/${name}`, build(shape), 0o755)
@@ -332,6 +335,26 @@ testReleased(
   },
 )
 
+testReleased(
+  "the page hears once of each program without room, and not of all of them",
+  async () => {
+    const said: string[] = []
+    const large: Shape = { ...growOnce(1), pages: LIMITS.pages + 1 }
+    const host = await withPrograms({ large }, LIMITS, (text) => void said.push(text))
+    const loop = (step: string): string =>
+      `i=0; while [ $i -lt ${REFUSALS} ]; do i=$((i+1)); ${step}; done 2>/dev/null; echo $?`
+    expect((await sh(host, loop("/work/large"))).out).toBe("126\n")
+    expect(said).toHaveLength(1)
+    expect(said[0]).toMatch(/^no instance of .*: RangeError/)
+    // Each of these is another program.
+    const others = loop("cp /work/large /work/l$i; /work/l$i")
+    expect((await sh(host, others)).out).toBe("126\n")
+    expect(said.length).toBeGreaterThan(1)
+    expect(said.length).toBeLessThan(REFUSALS / 2)
+    isRight(host)
+  },
+)
+
 testReleased("a program that has grown gets no instance from before that", async () => {
   const host = await withPrograms({})
   await sh(host, "(:); :")
@@ -575,3 +598,36 @@ testReleased.each([new RangeError("could not allocate memory"), "out of memory"]
     take.mockRestore()
   },
 )
+testReleased(
+  "the others hear of a browser without memory also when what one Worker keeps was enough",
+  async () => {
+    const host = await withPrograms({ grow: growOnce(1) })
+    const { kernel, slots } = host
+    const heard: boolean[] = []
+    const other = new Kernel(kernel.memory, kernel.at, 1)
+    other.onStarving = (isExhausted) => heard.push(isExhausted)
+    const take = spyOn(slots, "take").mockImplementationOnce(() => {
+      throw new RangeError("could not allocate memory")
+    })
+    expect((await sh(host, "/work/grow; echo $?")).out).toBe("0\n")
+    take.mockRestore()
+    other.helpStarving()
+    expect(heard).toEqual([true])
+  },
+)
+testReleased("a Worker without memory still hears that another one had none either", async () => {
+  const { kernel } = await bootReleased()
+  const heard: boolean[] = []
+  kernel.onStarving = (isExhausted) => heard.push(isExhausted)
+  const other = new Kernel(kernel.memory, kernel.at, 1)
+  for (const isExhausted of [true, false]) {
+    // Of its own it hears nothing.
+    kernel.starve(isExhausted)
+    kernel.helpStarving()
+    expect(heard).toEqual([])
+    other.starve(isExhausted)
+    kernel.starve(isExhausted)
+    kernel.helpStarving()
+    expect(heard.splice(0)).toEqual([isExhausted])
+  }
+})

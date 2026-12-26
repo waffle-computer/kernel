@@ -315,6 +315,7 @@ fn handle_of(file: FileId) -> Option<HandleId> {
         | Behind::Socket
         | Behind::Watching
         | Behind::Process
+        | Behind::Folder
         | Behind::Elsewhere => return None,
     };
     handle.get()

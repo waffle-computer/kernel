@@ -45,6 +45,7 @@ import {
   I as Pipe,
   IS_RETIRED,
   Job,
+  LEAVING,
   LibcOpen,
   MaskChange,
   NONE,
@@ -56,6 +57,7 @@ import {
   readAlarm,
   setAlarm,
   Signal,
+  signaled,
   Task,
   THREAD_OVER,
   Unfinished,
@@ -65,6 +67,7 @@ import {
 import {
   answering,
   copyInto,
+  GONE,
   copyOf,
   idle,
   makeWorld,
@@ -80,6 +83,7 @@ import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { eventsOf } from "./eventful.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
+import { LAST_CLOSE_CASES } from "./last-close.ts"
 import { childOf, NEXT, START, thread } from "./relatives.ts"
 import { Asleep, BUFFER, isLeft, JUMP, type Piece, Program, threadsMemory } from "./program.ts"
 import {
@@ -478,6 +482,7 @@ function movedMeanwhile(f: Findings, when: number, size: number, cut: Cut): void
 }
 
 const cases: Readonly<Record<string, Case>> = {
+  ...LAST_CLOSE_CASES,
   "a length of 2 GiB and more"(f) {
     const lengths = [2 * GIB, 2 * GIB + 1, 4 * GIB - Errno.PIPE, 4 * GIB + WOULD_BLOCK]
     for (const bytes of lengths) {
@@ -909,6 +914,29 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("when that has ended", heardOf(), child.pid)
     f.equal("once more", heardOf(), 0)
     f.isWhole(h)
+  },
+  "a Worker is lost after its thread stood still, and before it says so"(f) {
+    for (const what of ["the program was told to stop", "another thread holds the others"]) {
+      const h = new Hand(false)
+      const { kernel } = h.world
+      const [parent, child] = [new Program(h), childOf(h, h.task)]
+      const second = thread(h, child, true)
+      kernel.setProc(second, P.Worker, GONE)
+      kernel.setRunning(second, true)
+      const isHolding = what !== "the program was told to stop"
+      if (isHolding) f.isTrue(`${what}: it is the only one`, kernel.holdThreads(child.slot))
+      else kernel.kill(child.pid, Signal.STOP)
+      kernel.setRunning(second, false)
+      const before = kernel.proc(child.slot, P.Wake)
+      kernel.condemn(GONE)
+      f.isTrue(`${what}: the first thread wakes`, kernel.proc(child.slot, P.Wake) !== before)
+      f.equal(`${what}: and has to leave`, kernel.proc(child.slot, P.Kill), LEAVING)
+      f.equal(`${what}: how all end`, kernel.exitOf(child.slot), signaled(Signal.KILL))
+      kernel.end(child.slot, kernel.exitOf(child.slot))
+      f.equal(`${what}: waitid`, parent.waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
+      f.equal(`${what}: who has ended`, parent.moved, child.pid)
+      f.isWhole(h)
+    }
   },
   "a thread that is missing in the list of its process ends"(f) {
     const h = new Hand(false)
@@ -1668,6 +1696,7 @@ const NEEDS_RUST: ReadonlySet<string> = new Set([
   "a file gets other contents from the page while it is cut in several steps",
   LOST_AT_END,
   "a signal has told a program to end, and then nothing stops it",
+  ...Object.keys(LAST_CLOSE_CASES),
 ])
 
 stopClock()

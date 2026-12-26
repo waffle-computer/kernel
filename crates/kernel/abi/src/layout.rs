@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
-/// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 2012953597;
+/// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
+pub const VERSION: i32 = 1683571244;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -31,6 +31,7 @@ pub mod global {
     pub const MARKS: u32 = 268;
     pub const STARVING: u32 = 272;
     pub const EXHAUSTED: u32 = 276;
+    pub const SIGNAL_FILE_HIGH: u32 = 280;
     pub const IDLE: u32 = 284;
     pub const DISK_WAIT: u32 = 288;
     pub const LOAD_AT: u32 = 420;
@@ -574,6 +575,7 @@ pub mod head {
     pub const LOST_BY: u32 = 1380;
     pub const LOST_TO: u32 = 1384;
     pub const LOST_AT: u32 = 1388;
+    pub const PAGE_HIDDEN: u32 = 1392;
     pub const SEEN: u32 = 1396;
     pub const MOUNTS: u32 = 1408;
     pub const HELD: u32 = 1920;
@@ -814,26 +816,26 @@ pub mod terminal {
     pub const TERMIOS: u32 = 32;
     pub const RULES: u32 = 128;
     pub const WORDS: u32 = 720;
-    pub const BLOCK: u32 = 204;
-    pub const SESSION: u32 = 208;
-    pub const MASTER: u32 = 212;
-    pub const SLAVES: u32 = 216;
-    pub const HAD_SLAVE: u32 = 220;
-    pub const WIDTH_PIXELS: u32 = 224;
-    pub const HEIGHT_PIXELS: u32 = 228;
-    pub const LOCKED: u32 = 232;
-    pub const WANTED: u32 = 236;
-    pub const ASKED_SIZE: u32 = 240;
-    pub const ASKED_END: u32 = 244;
-    pub const READ_WAIT: u32 = 248;
-    pub const ROOM_WAIT: u32 = 380;
-    pub const MASTER_WAIT: u32 = 512;
-    pub const OWNER: u32 = 644;
-    pub const WRITER: u32 = 648;
-    pub const INPUT_OVER: u32 = 652;
-    pub const READER: u32 = 656;
-    pub const MODE: u32 = 660;
-    pub const END: u32 = 664;
+    pub const BLOCK: u32 = 208;
+    pub const SESSION: u32 = 212;
+    pub const MASTER: u32 = 216;
+    pub const SLAVES: u32 = 220;
+    pub const HAD_SLAVE: u32 = 224;
+    pub const WIDTH_PIXELS: u32 = 228;
+    pub const HEIGHT_PIXELS: u32 = 232;
+    pub const LOCKED: u32 = 236;
+    pub const WANTED: u32 = 240;
+    pub const ASKED_SIZE: u32 = 244;
+    pub const ASKED_END: u32 = 248;
+    pub const READ_WAIT: u32 = 252;
+    pub const ROOM_WAIT: u32 = 384;
+    pub const MASTER_WAIT: u32 = 516;
+    pub const OWNER: u32 = 648;
+    pub const WRITER: u32 = 652;
+    pub const INPUT_OVER: u32 = 656;
+    pub const READER: u32 = 660;
+    pub const MODE: u32 = 664;
+    pub const END: u32 = 668;
 }
 pub mod terminal_line {
     pub const RAW_TAIL: u32 = 0;
@@ -856,7 +858,8 @@ pub mod terminal_line {
     pub const RAW_HEAD: u32 = 64;
     pub const OUT_TAIL: u32 = 68;
     pub const SHOWN: u32 = 72;
-    pub const WORDS: u32 = 76;
+    pub const TAKEN: u32 = 76;
+    pub const WORDS: u32 = 80;
 }
 pub mod termios {
     pub const IFLAG: u32 = 0;
@@ -1294,6 +1297,7 @@ pub mod feature {
     pub const MAX_TIMERS: i32 = 64;
     pub const MAX_WATCHES: i32 = 2048;
     pub const MAX_WATCH_BLOCKS: i32 = 8;
+    pub const MOST_TICKS: i32 = 1073741823;
     pub const NETWORK_BASE: i32 = 343364;
     pub const PROCESS_FILES_OPEN: i32 = 349712;
     pub const PROCESS_FILE_BASE: i32 = 347472;
@@ -1722,6 +1726,39 @@ pub mod path_how {
     pub const AS_USER: u32 = 32;
     pub const KEEPS_NAME: u32 = 64;
     pub const IS_NEW: u32 = 128;
+    pub const TAKES_NAME: u32 = 256;
+}
+crate::numbered! { Making
+    Directory = 1,
+    Attributes = 2,
+    Device = 3,
+    Link = 4,
+    Later = 5,
+    Text = 6,
+    Mount = 7,
+}
+pub mod making_how {
+    pub const GIVES_OWNER: u32 = 1;
+    pub const GIVES_MODE: u32 = 2;
+    pub const IS_NEEDED: u32 = 4;
+    pub const NAMES_COME: u32 = 8;
+    pub const NAMES_COMPUTED: u32 = 16;
+    pub const IF_EMPTY: u32 = 32;
+    pub const IS_OURS: u32 = 64;
+    pub const OF_IMAGE: u32 = 128;
+    pub const REPLACES: u32 = 256;
+}
+pub mod order {
+    pub const KIND: u32 = 0;
+    pub const HOW: u32 = 4;
+    pub const MODE: u32 = 8;
+    pub const PATH_LENGTH: u32 = 12;
+    pub const TEXT_LENGTH: u32 = 16;
+    pub const VALUE: u32 = 20;
+    pub const FILE_SIZE: u32 = 24;
+    pub const UID: u32 = 24;
+    pub const GID: u32 = 28;
+    pub const WORDS: u32 = 32;
 }
 pub mod area {
     pub const STAGE: u32 = 64;
@@ -1768,7 +1805,6 @@ pub mod area {
     pub const ASIDE: u32 = 91328;
     pub const NAMED: u32 = 95488;
     pub const NAMES_KEPT: u32 = 256;
-    pub const COUNT: u32 = 65;
     pub const PATH_BYTES: u32 = 4096;
     pub const LONGEST_PATH: u32 = 4095;
     pub const PATH_ROOM: u32 = 4160;
@@ -1829,4 +1865,35 @@ pub mod program {
     pub const IS_ELSEWHERE: u32 = 32;
     pub const SOURCE: u32 = 40;
     pub const WORDS: u32 = 72;
+}
+pub mod facts {
+    pub const FOUND: u32 = 0;
+    pub const CONTENTS: u32 = 56;
+    pub const VOLUME: u32 = 64;
+    pub const ROW: u32 = 68;
+    pub const HAVE: u32 = 72;
+    pub const DIRECTORY: u32 = 76;
+    pub const PARENT: u32 = 80;
+    pub const USER: u32 = 84;
+    pub const OWNER: u32 = 88;
+    pub const KEPT_BY: u32 = 92;
+    pub const MOVED: u32 = 96;
+    pub const NAME_BYTES: u32 = 100;
+    pub const NAME_AT: u32 = 104;
+    pub const TEXT_BYTES: u32 = 108;
+    pub const SOURCE: u32 = 112;
+    pub const NAME: u32 = 144;
+    pub const WORDS: u32 = 400;
+}
+pub mod facts_have {
+    pub const OF_IMAGE: u32 = 1;
+    pub const SOURCE: u32 = 2;
+    pub const SLASH: u32 = 4;
+    pub const OWN_NAME: u32 = 8;
+    pub const SHORT: u32 = 16;
+    pub const NAMES_COME: u32 = 32;
+}
+crate::numbered! { FactsText
+    Link = 0,
+    Path = 1,
 }

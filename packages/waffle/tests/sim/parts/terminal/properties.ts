@@ -1,0 +1,66 @@
+export const TerminalProperty = {
+  /** The page gets everything that was printed or shown, once and in the order in which it went in. */
+  SCREEN: "terminal.screen",
+  /** The terminal shows every key that it looks at, or nothing when the settings say so. */
+  ECHO: "terminal.echo",
+  /** What one call of `write` prints stays together, whoever else writes or asks for settings that wait for the output. */
+  TURNS: "terminal.turns",
+  /** After the key that stops the output nothing is printed or shown until another key starts it again. */
+  STOPS: "terminal.stops",
+  /** Every typed key comes to the reader, once and in order, unless somebody throws it away. */
+  INPUT: "terminal.input",
+  /** `read` gives a whole line, or all that is there when the settings say so, and not before there is as much as they ask for. */
+  LINES: "terminal.lines",
+  /** `read` and `write` answer how many bytes they have moved. */
+  ANSWERS: "terminal.answers",
+  /**
+   * A signal, an errno and a stop have a cause. The key that interrupts ends every program in front, and so does the end of the shell.
+   * The shell ends when the page shuts the terminal.
+   */
+  ENDS: "terminal.ends",
+  /** Who isn't in front can't begin to read, and can't print when the settings say so. */
+  FRONT: "terminal.front",
+  /** Nobody waits for something that is there. */
+  GOES_ON: "terminal.goes-on",
+  /** The terminal's row changes only with the lock. */
+  ROW: "terminal.row",
+  /** In the end the size and the settings are those that were asked for last, and nobody is in front. */
+  SETTINGS: "terminal.settings",
+  /** In the end nothing is left of the terminal and its programs. */
+  LEFT: "terminal.left",
+} as const
+
+export const TerminalMoment = {
+  /** A writer slept because there was no room, or because another one had its turn. */
+  FULL: "terminal.full",
+  WAITED: "terminal.waited-for-its-turn",
+  /** A writer lost its turn in the middle of a call, because it was stopped or ended. */
+  BROKEN: "terminal.turn-lost",
+  /** The key that interrupts took back what earlier keys had shown. */
+  TAKEN_BACK: "terminal.echo-taken-back",
+  /** Input was thrown away: by that key, and because the shell asked for it. */
+  INTERRUPTED: "terminal.input-interrupted",
+  DROPPED: "terminal.input-dropped",
+  /** Output was thrown away. */
+  FLUSHED: "terminal.output-dropped",
+  /** A program was stopped because it was not in front. */
+  HELD_BACK: "terminal.held-back",
+  /** The page undid a change of the row that a Worker had left half done. */
+  UNDONE: "terminal.undone",
+} as const
+
+// Only lists of orders have to come to these.
+/** The shell was gone, and a group with a stopped program was ended because nobody could let it go on. */
+export const HUNG_UP = "terminal.hung-up"
+/** The output was stopped, and keys that came then could not be shown for want of room. */
+export const MUTED = "terminal.muted"
+/** The shell throws the input away, and the terminal first looks at a key that interrupts and that nobody had looked at yet. */
+export const SEEN_FIRST = "terminal.interrupted-before-input-is-dropped"
+/** The shell has thrown the input away while a `read` that had seen some keys waited for more. */
+export const DROPPED_IN_READ = "terminal.input-dropped-during-a-read"
+/** Somebody has asked for whole lines since a `read` began that asks for several keys, and it takes a line. */
+export const LINE_IN_READ = "terminal.line-during-a-read"
+/** A Worker had ended between a change that prints and the word that tells the page, and somebody else told it. */
+export const TOLD_LATER = "terminal.output-told-by-another-one"
+/** The page took output when the shell had already seen its last program end. */
+export const SHOWN_LATE = "terminal.shown-after-the-last-one-has-left"

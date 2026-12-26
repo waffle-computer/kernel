@@ -9,6 +9,7 @@ import { dirname, join, relative, sep } from "node:path"
 import { newTables } from "../../../kernel/core/tables.ts"
 import { buildPauses, compile, KERNEL } from "../../../scripts/build-kernel.ts"
 import { finishModule } from "../../../scripts/kernel-module.ts"
+import { AREAS } from "../../kernel/core/builds.ts"
 import type { Mutant } from "../engine.ts"
 import { AT } from "../lock/tables.ts"
 import { CRATES } from "./crates.ts"
@@ -66,6 +67,9 @@ function choice({ name, file, find, replace }: Mutant, number: number): string {
   return `(if ${isWrong} { ${replace} } else { ${find} })`
 }
 function plantAll(all: Sources): void {
+  // The name says which one counts.
+  const names = new Set(RUST_FAULTS.map(({ name }) => name))
+  if (names.size < RUST_FAULTS.length) throw new Error("two planted faults have the same name")
   replaceIn(
     all,
     "planted",
@@ -143,7 +147,7 @@ export async function kernelInRust(changes: readonly Mutant[]): Promise<WasmPart
   const folder = builtFrom(all)
   const [core, checks] = await Promise.all(NAMES.map((name) => codeIn(folder, name)))
   return {
-    bytes: newTables(AT).buffer.byteLength,
+    bytes: newTables(AT, AREAS).tables.buffer.byteLength,
     codes: { core: core!, checks: checks! },
     numbers: { planted },
     fingerprint: `${hashOf(all)} ${planted}`,

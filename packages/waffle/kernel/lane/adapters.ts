@@ -17,7 +17,7 @@ export type MakeAdapter = (guest: GuestMemory, lane: LaneCalls) => Adapter
 /** What a page has registered under a name. */
 export interface PageAdapter extends AdapterOptions {
   readonly name: string
-  /** Of a module whose default export is a `MakeAdapter`. Only the Workers of programs that have the adapter load it. */
+  /** Of a module whose default export is a `MakeAdapter`. Only the Workers that run or await programs with the adapter load it. */
   readonly url: string
 }
 /** As the Workers know it. The page gives no number twice. */

@@ -95,8 +95,14 @@ export default makeAdapter
   the number that it answers as status.
 - `dispatch()` runs the program's handlers for one signal, instead of the dispatcher in its module.
 
-Each process has a Worker of its own, which loads the module when the process starts. When it can't be
-loaded, or has no such export, the start fails as for a file that isn't a program (`ENOEXEC`, and 126 in a
+Each process has a Worker of its own. Once a program with the adapter has been loaded, one Worker always
+waits for the next process, and it loads the module meanwhile. With `preload: true` that includes the first
+process. That Worker ends when the last program with the adapter is taken back. So the top level of the
+module runs before there is a program, and also in a Worker that may never get one. What belongs to one
+program goes into the exported function.
+
+When the module can't be loaded then, the start of the process tries again. When that fails too, or the
+module has no such export, the start fails as for a file that isn't a program (`ENOEXEC`, and 126 in a
 shell), and the option `onError` of `createRuntime()` hears why. It also hears when the file of that Worker is
 missing. The start then fails with `EAGAIN`.
 

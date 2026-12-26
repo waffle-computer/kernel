@@ -23,18 +23,32 @@ export const textOf = (runs: readonly Run[]): string =>
   runs.map(({ writer, first, length }) => `${length} of ${writer} from ${first}`).join(", ")
 
 /** What was put in and has not come out yet, the oldest first. */
-export class Queue {
-  private readonly runs: Run[] = []
+export class Queue<Piece extends Run> {
+  private readonly runs: Piece[] = []
   held = 0
-  put(runs: readonly Run[]): void {
+  put(runs: readonly Piece[]): void {
     for (const run of runs) {
       this.runs.push(run)
       this.held += run.length
     }
   }
+  some(isMeant: (run: Piece) => boolean): boolean {
+    return this.runs.some(isMeant)
+  }
+  /** Of what somebody took, so many bytes at its end were not taken after all, or none of it was. */
+  takeBack(runs: readonly Piece[], length = Infinity): void {
+    let left = length
+    for (const run of runs.toReversed()) {
+      if (left === 0) return
+      const count = Math.min(left, run.length)
+      this.runs.unshift({ ...run, first: run.first + run.length - count, length: count })
+      this.held += count
+      left -= count
+    }
+  }
   /** Takes the oldest bytes, or as many as there are. */
-  take(length: number): readonly Run[] {
-    const taken: Run[] = []
+  take(length: number): readonly Piece[] {
+    const taken: Piece[] = []
     for (let left = length; left > 0 && this.runs.length > 0;) {
       const run = this.runs.shift()!
       const count = Math.min(left, run.length)
@@ -44,6 +58,13 @@ export class Queue {
       if (count < run.length)
         this.runs.unshift({ ...run, first: run.first + count, length: run.length - count })
     }
+    return taken
+  }
+  /** Takes the newest bytes back out, or as many as there are. */
+  takeLast(length: number): readonly Piece[] {
+    const kept = this.take(Math.max(0, this.held - length))
+    const taken = this.take(this.held)
+    this.put(kept)
     return taken
   }
 }

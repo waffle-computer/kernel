@@ -2,7 +2,8 @@
 import { FILE_ACCESS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
 import { PageCore } from "../../../kernel/core/page.ts"
-import { type PageSide, TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
+import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
+import type { Tables } from "../../../kernel/terminals/screen.ts"
 import type { Kernel } from "../core.ts"
 import { terminalsOf } from "./with-terminals.ts"
 
@@ -11,7 +12,7 @@ const READ_WRITE = 3 << FILE_ACCESS
 /** What the page has in Rust, in a kernel that has its core in Rust. */
 interface InRust {
   readonly core: RustCore
-  readonly terminals: PageSide
+  readonly terminals: Tables
 }
 const known = new WeakMap<Kernel, InRust>()
 function inRust(kernel: Kernel): InRust | undefined {
@@ -28,8 +29,7 @@ function inRust(kernel: Kernel): InRust | undefined {
   return made
 }
 /** What the page does with its terminals at any time, in the core that this kernel has. */
-export const pageSide = (kernel: Kernel): PageSide =>
-  inRust(kernel)?.terminals ?? terminalsOf(kernel)
+export const pageSide = (kernel: Kernel): Tables => inRust(kernel)?.terminals ?? terminalsOf(kernel)
 /** Two changes, as the page makes them: a terminal, and then a descriptor for the side that programs have. */
 export function makeForPage(kernel: Kernel, slot: number): number {
   const rust = inRust(kernel)?.core

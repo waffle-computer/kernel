@@ -8,23 +8,23 @@ import { Questions } from "../core-ts/late/questions.ts"
 import { ring } from "../lane/layout.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { AREA } from "./area.ts"
-import { HostCalls } from "./host-calls.ts"
+import { HostCalls, isOutOfStack } from "./host-calls.ts"
 import { THROWN } from "../abi/module-shape.ts"
 import { Answer } from "./shared-numbers.ts"
-import { addressesOf, areaOf, HeldPages } from "./tables.ts"
+import { addressesOf, areaOf, HeldPages, type Tables } from "./tables.ts"
 import { type Waits, waitsOf } from "./waits.ts"
 
 /** Compiled once by the page and sent to every Worker, with the memory that has the tables. */
-export interface CoreModules {
+export interface CoreModules extends Tables {
   readonly kernel: WebAssembly.Module
   readonly bridge: WebAssembly.Module
   /** The same code for a program whose threads share its memory: a module has to say which kind it wants. */
   readonly sharedBridge: WebAssembly.Module
-  readonly tables: WebAssembly.Memory
 }
 type Wake = (address: number, count: number, offset: number) => number
 interface BridgeExports {
   readonly current: WebAssembly.Global<"i32">
+  readonly known: WebAssembly.Global<"i64">
   readonly wake: Wake
 }
 export type Imports = Record<string, Record<string, WebAssembly.ImportValue>>
@@ -33,17 +33,19 @@ export type Imports = Record<string, Record<string, WebAssembly.ImportValue>>
 export class Beside {
   /** Wakes threads of the program that wait for a word of its memory. A Wasm function, for the program's own table. */
   readonly wake: Wake
-  private readonly current: WebAssembly.Global<"i32">
   constructor(
-    exports: BridgeExports,
+    private readonly globals: BridgeExports,
     private readonly core: RustCore,
   ) {
-    this.current = exports.current
-    this.wake = exports.wake
+    this.wake = globals.wake
   }
-  /** From now on this process calls. Nothing that a program can reach sets it. */
+  /**
+   * From now on this process calls. Nothing that a program can reach sets it. Its program may be smaller than the one before it in
+   * this memory, so the module has to ask again how large it is.
+   */
   enter(slot: number): void {
-    this.current.value = this.core.caller(slot)
+    this.globals.current.value = this.core.caller(slot)
+    this.globals.known.value = 0n
   }
 }
 /** A call that the part beside programs offers. It exports it as `MODULE.NAME`, by the names of the import that it stands in for. */
@@ -76,7 +78,12 @@ export interface Around {
   /** What the Worker for programs without the tables sleeps on, in a system that has one. */
   readonly bell?: { readonly words: Int32Array } | undefined
   /** The page has left something for whoever has the lock next. */
-  readonly mutex: { readonly onDropped?: (() => void) | undefined; readonly holder?: number }
+  readonly mutex: {
+    readonly onDropped?: (() => void) | undefined
+    readonly holder?: number
+    /** The page may not wait for the lock. */
+    readonly mayPark: boolean
+  }
   /** The wake word of a thread that has to wait, as it was before anybody could wake it. */
   parkedAt: number
   /**
@@ -92,9 +99,6 @@ interface AtOnce {
   version(): number
   file_over(caller: number): void
 }
-/** V8 and JavaScriptCore throw a `RangeError`, and Firefox an error of its own. */
-const isOutOfStack = (error: unknown): boolean =>
-  /call stack|too much recursion/.test(String(error))
 /** Nobody has asked the lock's next holder for anything. */
 const NO_NOTES = 0
 const ALL_TERMINALS = -1
@@ -127,7 +131,7 @@ export class RustCore extends HostCalls {
     this.questions = new Questions(this.words.subarray(at.base))
     this.offered = offeredBy(modules.bridge)
     // An earlier Worker with this number may have been ended while it wrote down a path.
-    const area = areaOf(modules.tables, at, worker).fill(0)
+    const area = areaOf(modules, at, worker).fill(0)
     this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
     this.held = new HeldPages(area, at)
     const host = {
@@ -142,10 +146,11 @@ export class RustCore extends HostCalls {
         this.request(slot, ino, what, hash, this.textAt(text, length)),
       asked_over: (slot: number) => this.questions.withdraw(slot),
       spend: (calls: number) => this.spend(calls),
+      random: (bytes: number) => this.random(bytes),
     }
     this.kernel = new WebAssembly.Instance(modules.kernel, {
       kernel: { memory: modules.tables },
-      at: addressesOf(modules.tables, at),
+      at: addressesOf(modules, at, worker),
       host,
       ...sim,
     }).exports
@@ -183,8 +188,6 @@ export class RustCore extends HostCalls {
       while (this.isNoted) {
         this.isNoted = false
         const answer = this.lookAfterTerminals()
-        // As after a change in TypeScript. That doesn't wait for the lock either, because the call before this one is over.
-        if (answer === Answer.NOT_HERE) return this.around.mutex.onDropped?.()
         if (answer !== Answer.DONE) return
       }
     } catch (error) {
@@ -218,6 +221,10 @@ export class RustCore extends HostCalls {
   /** A call has done the work of so many more. */
   private spend(calls: number): void {
     if (this.budget) this.budget.value -= calls
+  }
+  /** For the devices of random bytes. The browser fills no shared memory. */
+  private random(bytes: number): void {
+    this.stage.set(crypto.getRandomValues(new Uint8Array(bytes)))
   }
   private get atOnce(): AtOnce {
     return this.kernel as unknown as AtOnce
@@ -258,12 +265,13 @@ export class RustCore extends HostCalls {
     return {}
   }
   /**
-   * Put the fast calls into the imports of a program with this memory. The ones that were there take over when a call cannot be
-   * fast, and when `budget` says that it is time to look at the clock. `waits` is how the program waits, and `broken` gets what
-   * went wrong in a call.
+   * Put the fast calls into the imports of a program with this memory, of which it counts so many `pages` as its own. The imports
+   * that were there take over when a call cannot be fast, and when `budget` says that it is time to look at the clock. `waits` is
+   * how the program waits, and `broken` gets what went wrong in a call.
    */
   beside(
     memory: WebAssembly.Memory,
+    pages: () => number,
     imports: WebAssembly.Imports,
     budget: WebAssembly.Global,
     waits: Waits,
@@ -283,7 +291,7 @@ export class RustCore extends HostCalls {
     const { exports } = new WebAssembly.Instance(
       isShared ? this.modules.sharedBridge : this.modules.bridge,
       {
-        program: { memory },
+        program: { memory, pages },
         kernel: this.kernel,
         stage: this.copies(memory),
         host: waits,

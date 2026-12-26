@@ -1,6 +1,6 @@
 //! What a program asks about its descriptors, and what `fcntl` changes. Also `umask`, which only new files ask for.
 use crate::calls::{AT_CWD, Behind, Caller, begin};
-use crate::ends::{can_close, put_descriptor};
+use crate::ends::put_descriptor;
 use crate::proc;
 use abi::fdstat::FdStat;
 use abi::layout::{Errno, FileKind, FileType, access, fd_flag, open_flag, wire};
@@ -19,6 +19,32 @@ pub extern "C" fn closes_with_exec(caller: u32, fd: i32) -> Answer {
         .map(Descriptor::closes_with_exec)
         .ok_or(Refusal::Errno(Errno::EBADF))
         .into()
+}
+/// Whether the host has opened it. `EBADF` for anything else, as Preview 1 has it.
+#[unsafe(no_mangle)]
+pub extern "C" fn is_of_host(caller: u32, fd: i32) -> Answer {
+    // As for the one above.
+    match Caller::of(caller).descriptor(fd) {
+        Some(descriptor) if descriptor.is_of_host() => Ok(()),
+        _ => Err(Refusal::Errno(Errno::EBADF)),
+    }
+    .into()
+}
+/// `posix_fadvise`, which only looks at what it is told. As on Linux a pipe has no places, and `O_PATH` opens nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn advise(caller: u32, fd: i32, length: i64, advice: u32) -> Answer {
+    /// `POSIX_FADV_NOREUSE`.
+    const LAST: u32 = 5;
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |_| {
+        let file = me.file(fd)?;
+        match Behind::of(file.kind().get()) {
+            Behind::Pipe(_) | Behind::Fifo => Err(Errno::ESPIPE.into()),
+            _ if length < 0 || advice > LAST => Err(Errno::EINVAL.into()),
+            _ => Ok::<_, Refusal>(()),
+        }
+    })
+    .into()
 }
 /// `fcntl(F_SETFD)`
 #[unsafe(no_mangle)]
@@ -151,12 +177,11 @@ fn move_to(outside: &mut Outside, me: Caller, from: i32, to: i32) -> Result<(), 
     let to = place(to).ok_or(Errno::EBADF)?;
     lock::with(outside, me.worker, |locked| {
         let moved = from.get().ok_or(Errno::EBADF)?;
-        let old = to.get().ok_or(Errno::EBADF)?;
+        if to.is(None) {
+            return Err(Errno::EBADF.into());
+        }
         if core::ptr::eq(from, to) {
             return Ok(());
-        }
-        if !can_close(locked.quiet(), me.process, Some(old.file())) {
-            return Err(Refusal::NotHere);
         }
         let moved = Descriptor::new(moved.file(), moved.closes_with_exec());
         put_descriptor(locked, me.process, to, Some(moved));

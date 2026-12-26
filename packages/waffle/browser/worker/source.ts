@@ -15,9 +15,8 @@ export function createModuleWorker(source: WorkerSource): Worker {
   return new Worker(source, { type: "module" })
 }
 
-/** The runtime's service Workers, by their `workers` option key. */
+/** The service Workers that have a default here, by their `workers` option key. */
 export const RuntimeService = Object.freeze({
-  Display: "display",
   Media: "media",
 } as const)
 export type RuntimeService = (typeof RuntimeService)[keyof typeof RuntimeService]
@@ -27,11 +26,6 @@ export type RuntimeService = (typeof RuntimeService)[keyof typeof RuntimeService
  * bundler emits it as JavaScript. One function per service, so every default use shares it.
  */
 const browserDefaults: Readonly<Record<RuntimeService, () => Worker>> = {
-  display: () =>
-    new Worker(new URL("../display/service-worker.ts", import.meta.url), {
-      type: "module",
-      name: "waffle-display",
-    }),
   media: () =>
     new Worker(new URL("../media/service-worker.ts", import.meta.url), {
       type: "module",

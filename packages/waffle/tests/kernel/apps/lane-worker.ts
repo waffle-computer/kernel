@@ -1,6 +1,5 @@
 /** The Worker that answers all lanes, without the browser's locks. The test plays the page. */
 import "../../../kernel/core-install.ts"
-import { BLOCK } from "../../../kernel/abi/calls.ts"
 import type { NumberedAdapter } from "../../../kernel/lane/adapters.ts"
 import { LaneHost } from "../../../kernel/lane/lane-host.ts"
 import type {
@@ -28,7 +27,7 @@ export interface LaneStart {
 }
 export type ToLane =
   | LaneStart
-  | Extract<ToLaneWorker, { compiled: unknown } | { adapter: unknown }>
+  | Extract<ToLaneWorker, { compiled: unknown } | { adapter: unknown } | { unused: unknown }>
   | RunnerLost
 export interface Failed {
   readonly failed: string
@@ -39,20 +38,28 @@ export type FromLane = Failed | RunnerNews | Extract<FromLaneWorker, { compiled:
 const COMPILE_MS = 50
 const post = (message: FromLane, moved: Transferable[] = []): void => postMessage(message, moved)
 class StuckFiles extends Files {
+  constructor(
+    private readonly kernel: Kernel,
+    at: KernelLayout,
+  ) {
+    super(kernel.memory, at, LANES + 1)
+  }
+  /** It waits as for a real disk. With `BLOCK` alone it would ask again at once and for ever, and no message would get a turn. */
   override waited(): number {
-    return BLOCK
+    return this.kernel.blockUntil(this.waiter)
   }
 }
 let host: LaneHost | undefined
 function start({ memory, at, bell, image, adapters, spins, isStuck }: LaneStart): void {
   addFeatures()
-  const OwnFiles = isStuck ? StuckFiles : Files
+  const kernel = new Kernel(memory, at, LANES, bell)
   host = new LaneHost(
-    new Kernel(memory, at, LANES, bell),
-    new OwnFiles(memory, at, LANES + 1),
+    kernel,
+    isStuck ? new StuckFiles(kernel, at) : new Files(memory, at, LANES + 1),
     new SystemImage(image),
     {
       spare: 1,
+      awaitsFirst: adapters.length === 0,
       spins,
       askTurn: (turn) => void setImmediate(turn),
       compile: async (id, source, checked, signal) => {
@@ -66,6 +73,7 @@ function start({ memory, at, bell, image, adapters, spins, isStuck }: LaneStart)
       onStarting: (starting) => post({ starting }),
       onSpent: (spent) => post({ spent }),
       onRefused: (refused) => post({ refused }),
+      onUnneeded: (unneeded) => post({ unneeded }),
       diagnostic: (text) => console.error(text),
     },
   )
@@ -79,5 +87,6 @@ onmessage = ({ data }: MessageEvent<ToLane>) => {
   if ("lost" in data) host!.lose(data)
   else if ("compiled" in data) host!.learn(data.compiled)
   else if ("adapter" in data) host!.hearOf(data.adapter)
+  else if ("unused" in data) host!.forget(data.unused)
   else start(data)
 }

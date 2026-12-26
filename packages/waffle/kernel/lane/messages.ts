@@ -13,6 +13,8 @@ export interface RunnerInit extends CallerOptions {
 }
 /** To the Worker for one program. */
 export interface RunnerSetup extends RunnerInit {
+  /** The page's `TABLES_VERSION`. */
+  readonly version: number
   /** Its Web Lock, by which the page sees that it lives. */
   readonly lockName: string
   /** One that the page has. */
@@ -27,15 +29,22 @@ export interface LookAgain {
 export type ToRunner = RunnerSetup | Connection | LookAgain
 /**
  * What that Worker says before its program begins, apart from its questions about the clock: it has its lock and sees the page's, or it
- * doesn't see that one, and waits for `LookAgain`.
+ * doesn't see that one, and waits for `LookAgain`, or its script is from another build than the page.
  */
-export type RunnerLives = { readonly lives: true } | { readonly otherLocks: true }
-/** About the Workers for one program: the page is to make or to end one, to give its program a port, or to tell why it can't run that. */
+export type RunnerLives =
+  | { readonly lives: true }
+  | { readonly otherLocks: true }
+  | { readonly otherBuild: true }
+/**
+ * About the Workers for one program: the page is to make or to end one, to give its program a port, or to tell why it can't run that.
+ * The last answers `unused`: nothing more comes about this adapter.
+ */
 export type RunnerNews =
   | { readonly wanted: number; readonly init: RunnerInit }
   | { readonly starting: Starting }
   | { readonly spent: number }
   | { readonly refused: RefusedStart }
+  | { readonly unneeded: number }
 /** The page has no Worker for the runner `lost`, or has none any more. */
 export interface RunnerLost {
   readonly lost: number
@@ -43,10 +52,12 @@ export interface RunnerLost {
   readonly hasLived: boolean
 }
 export interface LaneSetup {
-  /** How many Workers wait for a program. */
+  /** How many Workers wait for the next program with each adapter. */
   readonly spare: number
+  /** The page has had none yet, and opens the lanes for one. */
+  readonly awaitsFirst: boolean
   readonly spins?: number
-  /** Those that the page has told of so far. */
+  /** Those that files have. */
   readonly adapters: readonly NumberedAdapter[]
   /** What makes their calls in Rust, in a page that has its core in Rust. */
   readonly module?: WebAssembly.Module | undefined
@@ -71,8 +82,14 @@ export type ToLaneWorker =
   | { readonly compiledFile: CompiledFile }
   | { readonly shared: unknown }
   | { readonly adapter: NumberedAdapter }
+  /** The number of one that no file has any more. */
+  | { readonly unused: number }
   | RunnerLost
   | ForkFileReply
 export type FromLaneWorker = FromWorker | RunnerNews
 export const isRunnerNews = (message: FromLaneWorker): message is RunnerNews =>
-  "wanted" in message || "starting" in message || "spent" in message || "refused" in message
+  "wanted" in message ||
+  "starting" in message ||
+  "spent" in message ||
+  "refused" in message ||
+  "unneeded" in message

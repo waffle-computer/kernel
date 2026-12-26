@@ -122,9 +122,8 @@ export const PAGE_PIPE_CASES: Cases = {
     kernel.close(meeting.slot, from)
     f.equal("a write for nobody", page.write(to, pattern(LONG)), -Errno.PIPE)
     f.equal("signals", kernel.waitingSignals(meeting.slot), 0)
-    // TypeScript says why.
-    f.equal("a write into no pipe", page.write(50, pattern(1)), undefined)
-    f.equal("a read of no pipe", page.read(50, 1), undefined)
+    f.equal("a write into no pipe", page.write(50, pattern(1)), -Errno.BADF)
+    f.equal("a read of no pipe", page.read(50, 1), -Errno.BADF)
     ends.isWhole()
   },
   "bytes that somebody else reads in the middle of a long read are not the page's"(f) {

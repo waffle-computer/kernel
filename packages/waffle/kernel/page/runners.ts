@@ -4,7 +4,8 @@ import { MessageChannelConstructor } from "../../proc/intrinsics/channels.ts"
 import { type KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import type { BellOf, Kernel } from "../core.ts"
 import type { CountedMemory } from "./counted-memory.ts"
-import { excuse, NeedsReload } from "./needs-reload.ts"
+import { excuse, NeedsReload, OtherBuild } from "./needs-reload.ts"
+import { TABLES_VERSION } from "../tables-version.ts"
 import { type StartLimit, within } from "./start-limit.ts"
 import type { AdapterOptions } from "./types/programs.ts"
 import { tellClock } from "../worker/page-clock.ts"
@@ -115,7 +116,12 @@ export class Runners {
         if (begun.hasLived) console.error(`runner ${number}: ${event.message}`)
         else fail(reasonOf(source, event))
       }
-      const setup: RunnerSetup = { ...init, lockName, pageLock: pageLock.name }
+      const setup: RunnerSetup = {
+        ...init,
+        version: TABLES_VERSION,
+        lockName,
+        pageLock: pageLock.name,
+      }
       worker.postMessage(setup, [init.port])
       void this.watch(begun, changes, lose)
     } catch (error) {
@@ -162,12 +168,13 @@ export class Runners {
         running.hasLived = true
         return settle()
       }
+      if ("otherBuild" in said) throw new OtherBuild("the Worker for one program")
       await excuse(pageLock, changes)
       changes = pageLock.changes
       worker.postMessage({ again: true } satisfies LookAgain)
     }
   }
-  /** Its Workers have other Web Locks, so the page could not tell whether they live. */
+  /** Its Workers have other Web Locks, so the page could not tell whether they live, or other tables. */
   private needReload(error: NeedsReload): void {
     if (!this.needsReload) this.options.onNeedsReload(error)
     this.needsReload = true

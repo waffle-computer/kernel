@@ -20,6 +20,7 @@ import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
 import { nsAt } from "../../../store/time.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { rescueVolume } from "../../../store/disk/rescue.ts"
+import { badAt } from "../bad-file.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { isLog, Recorder } from "../recorder.ts"
 
@@ -609,21 +610,28 @@ test("whoever writes while the room of the old files is on its way waits for it,
 
 // ---- Damage ----
 
-test("damage anywhere in the old folder stops neither the start nor a commit", () => {
-  const whole = many()
-  const outcomes = { closed: 0, right: 0, readOnly: 0 }
-  for (let at = 0; at < whole.getSize(); at += PAGE) {
-    if (whole.bytesAt(at, PAGE).every((byte) => byte === 0)) continue
-    const file = new MemoryFile(whole)
-    file.write(
-      whole.bytesAt(at, PAGE).map((byte) => byte ^ 0x55),
-      { at },
-    )
-    outcomes[outcomeOf(file)]++
-  }
-  expect(outcomes.right).toBeGreaterThan(outcomes.closed)
-  expect(outcomes.readOnly).toBe(0)
-})
+function damagedAt(from: MemoryFile, block: number): MemoryFile {
+  const file = new MemoryFile(from)
+  const wrong = from.bytesAt(block * PAGE, PAGE).map((byte) => byte ^ 0x55)
+  file.write(wrong, { at: block * PAGE })
+  return file
+}
+test.each([
+  ["damaged", damagedAt],
+  ["one that the device cannot read", badAt],
+] as const)(
+  "whichever block is %s, the old folder stops neither the start nor a commit",
+  (_, hurt) => {
+    const whole = many()
+    const outcomes = { closed: 0, right: 0, readOnly: 0 }
+    for (let block = 0; block * PAGE < whole.getSize(); block++) {
+      if (whole.bytesAt(block * PAGE, PAGE).every((byte) => byte === 0)) continue
+      outcomes[outcomeOf(hurt(whole, block))]++
+    }
+    expect(outcomes.right).toBeGreaterThan(outcomes.closed)
+    expect(outcomes.readOnly).toBe(0)
+  },
+)
 function outcomeOf(file: MemoryFile): "closed" | "right" | "readOnly" {
   let system: System
   try {

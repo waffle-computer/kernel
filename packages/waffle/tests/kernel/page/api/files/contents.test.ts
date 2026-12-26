@@ -127,6 +127,9 @@ test("modes count for the page as for a program, but what the system has is the 
   expect(await errnoOf(filesystem.writeFile("/work/secret", "y"))).toBe(Errno.EACCES)
   await filesystem.chmod("/work/secret", 0o200)
   await filesystem.writeFile("/work/secret", "y")
+  // To compare it, the page has to read it.
+  const ifContent = bytesOf("y")
+  expect(await errnoOf(filesystem.writeFile("/work/secret", "z", { ifContent }))).toBe(Errno.EACCES)
   await filesystem.chmod("/work/secret", 0o400)
   expect(await filesystem.readText("/work/secret")).toBe("y")
   // A file can be written in a directory that takes no new ones.

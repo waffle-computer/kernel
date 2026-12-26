@@ -1,7 +1,7 @@
 /** Programs that fault, overflow, grow and never stop, and what others notice of it. */
 import { HEADER_BYTES, I32, Section, sections, u32 } from "../../../kernel/worker/wasm-code.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
-import { type BootOptions, KernelPage } from "../runner/kernel-page.ts"
+import { type BootOptions, type Ended, KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
 import { Site } from "../runner/sites.ts"
 import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
@@ -30,6 +30,8 @@ const INTERRUPTED = 130
 /** What runs beside a shell that starts one short command after the other. */
 const NEIGHBOURS = ["none", "spin", "calls", "stats", "reads"]
 const RUNS = 30
+/** Whoever has grown by so many pages keeps no instance for the next one, so each needs new memory. */
+const NEVER_KEPT = 40
 /** Room for one program of so many pages, but not for two, and some for small ones. */
 const LITTLE = { pages: 4096, spare: 512, small: 256 }
 const HALF = 2000
@@ -135,19 +137,29 @@ async function insists(
   if (isRight && wrong.length === 0) return undefined
   return JSON.stringify({ out, err, status, neighbour, wrong })
 }
-/** Asks again and again for a program that is larger than any may be. Small commands of others go on beside it, and a kill ends it. */
+/**
+ * Asks again and again for a program that is larger than any may be. Small commands of others go on beside it, and a kill ends it.
+ * It asks without a rest, so the page may not hear of each refusal.
+ */
 async function repeats(page: KernelPage, way: string, how: string): Promise<string | undefined> {
   await bootLittle(page, way)
   await page.sh(TOO_LARGE)
   const asking = page.sh(`echo $$ >pid; exec memory repeat 1 ./x ${how} >said`)
-  const { out } = await page.sh("until [ -s said ]; do clear; done >/dev/null; cat said")
-  for (let run = 0; run < RUNS; run++) await page.sh("clear >/dev/null")
-  await page.sh("kill -9 $(cat pid)")
+  const { out, err } = await page.sh("until [ -s said ]; do clear; done >/dev/null; cat said")
+  const failed: Ended[] = []
+  for (let run = 0; run < RUNS; run++) {
+    const ended = await page.sh(`echo $(memory grow ${NEVER_KEPT})`)
+    if (ended.out !== "zeros\n") failed.push(ended)
+  }
+  // Without a program that has to begin, so that the loop ends also when others get no memory.
+  await page.sh("read pid <pid; kill -9 $pid")
   const { status } = await asking
+  const told = (await page.call<string>("diagnostics")).match(/no instance of/g)?.length
   const wrong = await page.call<readonly string[]>("pageAudit")
   await page.boot(WAYS[way])
-  if (out === "Out of memory\n" && status === KILLED && wrong.length === 0) return undefined
-  return JSON.stringify({ out, status, wrong })
+  const isRight = out === "Out of memory\n" && status === KILLED && told === 1
+  if (isRight && failed.length === 0 && wrong.length === 0) return undefined
+  return JSON.stringify({ out, err, status, told, failed, wrong })
 }
 /** Jobs in the background begin in Workers of their own, also right after somebody was refused. */
 async function spreads(page: KernelPage, way: string): Promise<string | undefined> {

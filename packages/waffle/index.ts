@@ -166,14 +166,20 @@ export type {
 } from "./kernel/page/types/tabs.js"
 
 export { DisplayShmError, DisplayShmErrorCode } from "./browser/display/protocol.js"
+export type { DisplayPackedRect, DisplayRect } from "./browser/display/protocol.js"
+export type { DisplayGpuBinding } from "./browser/display/gpu-bindings.js"
 export type {
-  DisplayGpuBinding,
+  ShmBatch,
+  ShmChange,
+  ShmImage,
+  ShmOutput,
+  ShmPlacement,
+  ShmTarget,
+} from "./browser/display/shm-output.js"
+export type {
   DisplayGpuClient,
-  DisplayGraphicsGrant,
   DisplayGroupSurfaceUpdate,
-  DisplayPackedRect,
   DisplayPixelFormat,
-  DisplayRect,
   DisplayRevisionCommit,
   DisplayShmFrame,
   DisplaySinkRebindResult,
@@ -181,12 +187,6 @@ export type {
   DisplaySurfaceOptions,
   GraphicsSession,
   RuntimeDisplay,
-  ShmBatch,
-  ShmChange,
-  ShmImage,
-  ShmOutput,
-  ShmPlacement,
-  ShmTarget,
 } from "./browser/display/owner.js"
 export type {
   AudioContextStateName,

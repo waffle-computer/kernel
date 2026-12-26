@@ -107,7 +107,7 @@ test("a start that cannot read says so and changes nothing, and the next one has
   expect(store.sync()).toBe(0)
   const start = file.crashed(() => true)
   const before = Bun.hash(start.data)
-  let failed = 0
+  const failed: string[] = []
   /** Each read of a start in turn. */
   for (let bad = 0; ; bad++) {
     const one = new MemoryFile(start)
@@ -126,14 +126,15 @@ test("a start that cannot read says so and changes nothing, and the next one has
     one.read = MemoryFile.prototype.read
     // It is not called damaged, or a page would offer to erase it.
     if (error !== undefined) {
-      failed++
+      failed.push((error as Error).message)
       expect(error).not.toBeInstanceOf(VolumeError)
       expect(Bun.hash(one.data)).toBe(before)
     }
     const next = mounted(new MemoryFile(one), SIZES).store
     expect([valueOf(next, "/a"), valueOf(next, "/b")]).toEqual([1, 2])
   }
-  expect(failed).toBeGreaterThan(1)
+  // What is read a second time, or stands twice in the file, is no reason to fail.
+  expect(failed).toEqual([])
 })
 
 test("one damaged byte of a root record is never taken for a later version of the store", () => {

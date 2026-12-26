@@ -67,6 +67,7 @@ const emptyPresentation: DisplayPresentationTarget = Object.freeze({
     bitmap.close()
     throw new Error("Display presentation target unavailable")
   },
+  wipe() {},
   registerFrameListener() {
     throw new Error("Display presentation target unavailable")
   },

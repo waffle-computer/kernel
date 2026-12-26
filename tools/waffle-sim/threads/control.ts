@@ -68,6 +68,8 @@ export enum A {
   DYING = 7,
   /** So many accesses its code may make once it was cut off by its end. With 0 it is gone at once. */
   GOES_ON = 8,
+  /** Set in the middle of a call of the browser itself, where it does not end. */
+  INSIDE = 9,
   WORDS = 16,
 }
 /** What stands in `A.TURN`. */
