@@ -1,8 +1,9 @@
 /** Programs with an adapter that a page loads before anybody runs them. */
+import type { AdapterOptions } from "../../../../../kernel/page/types/programs.ts"
 import { type PageCase, Place, sleep, textOf } from "../case.ts"
 import { builtProgram, until, Watch, withOptions } from "../catalog/cases.ts"
-import { LATE_ADAPTER, SCRIPTS } from "./asked.ts"
-import { bytesAt, endOf, LANE_WORKERS, lanesIn, moduleOf } from "./cases.ts"
+import { HELD_ADAPTER, LATE_ADAPTER, SCRIPTS } from "./asked.ts"
+import { bytesAt, endOf, LANE_WORKERS, lanesIn, moduleOf, REFUSED } from "./cases.ts"
 
 const JS = "/usr/bin/js"
 const SAYS = ["-e", "os.write('here\\n')"]
@@ -13,6 +14,7 @@ const NOTHING = "export default () => ({ imports: {} })"
 const LOOK_MS = 5
 /** `tool` under another name. */
 const OWN = "/usr/bin/own"
+const OTHER = "/usr/bin/other"
 /** How it ends when its adapter adds nothing. */
 const STARTED = "exited 0"
 /** The end comes at these times after such a program was registered: before anything is there, while it loads, and once it has. */
@@ -37,11 +39,13 @@ async function loadAhead(
   { runtime }: Place,
   path: string,
   adapter: string,
+  options?: AdapterOptions,
 ): Promise<() => Promise<void>> {
   const loaded = Promise.withResolvers<void>()
-  const freeName = runtime.registerAdapter("own", adapter)
+  const name = `adapter of ${path}`
+  const freeName = runtime.registerAdapter(name, adapter, options)
   const takeBack = runtime.registerProgram(path, {
-    adapter: "own",
+    adapter: name,
     preload: true,
     source: () => bytesAt("/tool.wasm"),
     onLoad: ({ kind }) => kind === "loaded" && loaded.resolve(),
@@ -56,6 +60,12 @@ async function loadAhead(
 const runnersIn = ({ workers }: Watch): number => {
   const { href } = new URL("/runner.js", location.href)
   return Array.from(workers.values()).filter((url) => url === href).length
+}
+/** How often the server was asked for one of the late adapters. */
+const asksFor = async (adapter: string): Promise<string> => (await fetch(`${adapter}.txt`)).text()
+/** Settled when a Worker has begun to load it. */
+async function untilAsked(adapter: string): Promise<void> {
+  while ((await asksFor(adapter)) === "0") await sleep(LOOK_MS)
 }
 const say = async ({ runtime }: Place): Promise<string> =>
   textOf((await runtime.run(JS, SAYS)).stdout.bytes)
@@ -111,13 +121,48 @@ export const aheadCases: readonly PageCase[] = [
       const heard: string[] = []
       const onError = (error: unknown): void => void heard.push(String(error))
       const adapter = `${LATE_ADAPTER}${crypto.randomUUID()}`
-      const asked = async (): Promise<string> => (await fetch(`${adapter}.txt`)).text()
       return withOptions(place, { onError }, async (own) => {
         await loadAhead(own, OWN, `${adapter}.js`)
-        while ((await asked()) === "0") await sleep(LOOK_MS)
+        await untilAsked(adapter)
         // The Worker hears of it a little later than the server.
         await sleep(LAST_LOOK_MS)
-        return [await asked(), await endOf(own, OWN), heard]
+        return [await asksFor(adapter), await endOf(own, OWN), heard]
+      })
+    },
+  },
+  {
+    name: "a program that starts while its adapter is loaded ahead asks for it again only once that has failed, and runs",
+    right: ["1", STARTED, []],
+    async got(place) {
+      const heard: string[] = []
+      const onError = (error: unknown): void => void heard.push(String(error))
+      const adapter = `${HELD_ADAPTER}${crypto.randomUUID()}`
+      return withOptions(place, { onError }, async (own) => {
+        await loadAhead(own, OWN, `${adapter}.js`)
+        await untilAsked(adapter)
+        const end = endOf(own, OWN)
+        // Its Worker has the program by then, and waits for the first answer.
+        await sleep(LAST_LOOK_MS)
+        const asked = await asksFor(adapter)
+        await fetch(`${adapter}.go`)
+        return [asked, await end, heard]
+      })
+    },
+  },
+  {
+    name: "a program whose adapter never comes ends at its own limit, or when its `connect` fails, and the next one starts",
+    right: ["deadline", STARTED, REFUSED],
+    async got(place) {
+      const [slow, refusing] = [1, 2].map(() => `${HELD_ADAPTER}${crypto.randomUUID()}`)
+      const connect = (): never => {
+        throw new Error("not today")
+      }
+      return withOptions(place, { onError() {} }, async (own) => {
+        await loadAhead(own, OWN, `${slow}.js`)
+        await loadAhead(own, OTHER, `${refusing}.js`, { connect })
+        await Promise.all([untilAsked(slow!), untilAsked(refusing!)])
+        const { stopRequested } = await own.runtime.run(OWN, [], { deadlineMs: LAST_LOOK_MS })
+        return [stopRequested, await endOf(own, OWN), await endOf(own, OTHER)]
       })
     },
   },
