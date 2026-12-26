@@ -3,7 +3,7 @@ import { fault } from "../../lock/changes.ts"
 import { Source } from "../changes.ts"
 import { MaskProperty } from "./rules.ts"
 
-const { FAST, KERNEL } = Source
+const { FAST, KERNEL, TABLES } = Source
 const { ARRIVES, HELD } = MaskProperty
 
 export const faults = [
@@ -65,8 +65,8 @@ export const faults = [
   fault(
     "slept-without-a-second-look",
     ThreadProperty.PROGRESS,
-    KERNEL,
-    "    sleep(this.words, this.workerWakeAt, seen, limitMs)\n",
-    "    sleep(this.words, this.workerWakeAt, this.workerWake, limitMs)\n",
+    TABLES,
+    "    sleep(kernel.words, kernel.workerWakeAt, wake)\n",
+    "    sleep(kernel.words, kernel.workerWakeAt, kernel.workerWake)\n",
   ),
 ]
