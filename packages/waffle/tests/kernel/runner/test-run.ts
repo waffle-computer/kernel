@@ -119,7 +119,7 @@ export class TestRun {
       this.pageCrashed()
       end("the page's process crashed and writes its dump")
     }
-    const looks = crashes ? undefined : setInterval(lookForCrash, this.crashLookMs)
+    const looks = crashes ? undefined : setInterval(() => void lookForCrash(), this.crashLookMs)
     const ended = await Promise.race([working, over]).finally(() => {
       clearTimeout(timer)
       clearInterval(looks)
