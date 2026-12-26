@@ -22,6 +22,7 @@ const ONLY_IN_ORDERS = {
   "block-taken-without-a-note": "every-end-of-a-write-in-rust",
   "more-room-without-a-note": "every-end-of-a-write-in-rust",
   "begins-anew-without-a-note": "every-end-of-a-new-beginning-in-rust",
+  "last-piece-of-a-long-write-goes-in-as-a-whole": "every-turn-of-a-write-that-tries-in-rust",
   "long-read-that-does-not-look-again": "every-stop-of-a-read-in-place-in-rust",
   "given-up-and-counted-in-two-changes": "every-end-of-a-lock-change-in-rust",
 } as const
@@ -34,7 +35,9 @@ const SHORT_LISTS = [
   "every-turn-of-a-pipe-in-rust",
   "a-pipe-that-grows-in-rust",
   "every-turn-of-two-file-locks-in-rust",
+  "every-turn-of-a-kept-file-in-rust",
   "every-turn-of-the-last-reader-in-rust",
+  "every-turn-of-a-write-that-tries-in-rust",
   "every-end-of-a-write-in-rust",
   "every-end-of-a-new-beginning-in-rust",
   "every-stop-of-a-read-in-place-in-rust",

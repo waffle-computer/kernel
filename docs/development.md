@@ -147,13 +147,14 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
 - `pipe` has writers, readers, and a process that takes the blocks of empty pipes. Its checks know from the
   scheduler where each call has put its bytes, so they can say what every reader has to get, and whether
   somebody sleeps on although there are bytes or room for it. Whenever somebody gives the lock back, the pipe
-  has to have as much room as it says. In `pipe/orders.ts` one goes on in the middle of the other one's calls:
-  a reader and a writer, or a writer and whoever takes the pipe's block. In one more list the pipe gets a
-  block while a writer waits for room. In some runs all readers leave and writers have to hear of that, or a
-  process ends in the middle of a call and the page takes back what it had begun. In others the page is one of
-  the readers. With the core in Rust it copies long pieces from the ring by itself, without the lock, and then
-  asks whether they were still there. An end of the pipe can also be open with `O_NONBLOCK` from the start.
-  Then a call there may not sleep, and may only be turned away when nothing goes.
+  has to have as much room as it says. In `pipe/orders.ts` one goes on in the middle of the other one's
+  calls: a reader and a writer, also one that never waits, or a writer and whoever takes the pipe's block. In
+  one more list the pipe gets a block while a writer waits for room. In some runs all readers leave and
+  writers have to hear of that, or a process ends in the middle of a call and the page takes back what it had
+  begun. In others the page is one of the readers. With the core in Rust it copies long pieces from the ring
+  by itself, without the lock, and then asks whether they were still there. An end of the pipe can also be
+  open with `O_NONBLOCK` from the start. Then a call there may not sleep, and may only be turned away when
+  nothing goes.
 - `epoll` has a program that adds, changes or drops one watch of an epoll, or reads the bytes that all
   watches wait for. Its parent has to hear of what there was before, or of what there is after that. One of
   the two may end in the middle. `epoll/orders.ts` ends the program before each access of every change, and
