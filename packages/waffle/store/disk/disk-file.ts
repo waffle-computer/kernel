@@ -278,14 +278,6 @@ export class VolumeFile implements DiskFile {
   close(): void {
     this.handle.close()
   }
-  /**
-   * For whoever is about to close the file. When the site was cleared while it was open, Chromium (159 and 161 at least) can stay inside
-   * that call for good, and only the end of the Worker frees the file then. A page can end its Worker once this one says why it has
-   * stopped. Takes a moment, and up to half a second when a clear is likely.
-   */
-  async isSiteCleared(): Promise<boolean> {
-    return this.sign?.isCleared() ?? false
-  }
 
   /** See `OpenFile.looking`. */
   get looking(): Promise<void> | undefined {

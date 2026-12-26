@@ -650,12 +650,11 @@ folder, before its first lock. With the workspace's lock it compares that folder
 at `site-sign` again, lists the folder, and looks once more before it asks for the volume's file. A start
 that has waited for the workspace, with `onBusy: "wait"` or a reload grace, also looks before it compares
 the folder. When another tab still has the file open, a start and `eraseCorrupt` look right before each
-new try. Later checks look there before they compare the folder again. A Worker that gives its file up,
-because its page is hidden, left or ends, looks once more before it closes the file. `eraseCorrupt` does so
-before it closes the damaged file and again before it removes it. If `site-sign` shows a clear, they ask for
-nothing more and fail with `OWNER_LOST`. Without IndexedDB, or while that database gives no answer, they go
-on as if nothing was cleared. In two short moments a clear can still delete what a new tab has saved, or
-leave the site without any working file call, in every tab:
+new try. `eraseCorrupt` also looks before it closes the damaged file, and again before it removes it. Later
+checks look there before they compare the folder again. If `site-sign` shows a clear, they ask for nothing
+more and fail with `OWNER_LOST`. Without IndexedDB, or while that database gives no answer, they go on as if
+nothing was cleared. In two short moments a clear can still delete what a new tab has saved, or leave the
+site without any working file call, in every tab:
 
 - **Between two file calls of a page that is starting or runs `eraseCorrupt`.** The next call is on its way
   by then, with a handle from before the clear. If that call is the one with which `eraseCorrupt` removes the
@@ -671,12 +670,13 @@ A restart of the browser or a second clear brings the file calls back, but no de
 no longer has this fault.
 
 Chromium has another fault that 161 still shows. When the site is cleared while a sync handle is open, the
-call that closes that handle may never return, and its Worker hears nothing any more. The look before the
-close avoids that, except when the clear comes between the two. A hidden page that is shown again then gets
-no answer to any call that needs the disk and no `onOwnershipLost`, its `dispose()` takes about 20 seconds,
-and `eraseCorrupt` never settles. Reload such a page. The look itself holds up nobody: it takes 5 milliseconds
-at most as long as the connection to `site-sign` is open, because WebKit doesn't answer a page that is being
-left, and at most half a second once the browser has ended that connection.
+call that closes that handle may never return, and its Worker hears nothing any more. A hidden page that is
+shown again then gets no answer to any call that needs the disk and no `onOwnershipLost`, and its `dispose()`
+takes about 20 seconds. Reload such a page. `eraseCorrupt` looks at `site-sign` before it closes the file, so
+it never settles only when the clear comes between the two. A Worker that gives its file up, because its page
+is hidden or left, closes it right after the last save and doesn't look. WebKit stops the Workers of a page
+that is left within milliseconds and can keep that page for half an hour. If the file is still open by then,
+no other page can open the workspace for that long.
 
 When the initial root listing fails with `InvalidStateError`, Waffle compares root handles without
 listing again. If they match, the open reports `STORAGE_RESTART_REQUIRED`, including through the

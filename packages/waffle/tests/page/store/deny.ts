@@ -94,19 +94,6 @@ function pauseInRead(): void {
     return read.call(this, into, options)
   }
 }
-function pauseInSave(): void {
-  const { write, flush } = FileSystemSyncAccessHandle.prototype
-  const words = new TextEncoder().encode(LAST_WORDS)
-  let areWritten = false
-  FileSystemSyncAccessHandle.prototype.write = function (from, options) {
-    areWritten ||= hasPage(from as Uint8Array, words)
-    return write.call(this, from, options)
-  }
-  FileSystemSyncAccessHandle.prototype.flush = function () {
-    flush.call(this)
-    if (areWritten) standStill()
-  }
-}
 const full = (): Error => new DOMException("the test's disk is full", "QuotaExceededError")
 /** From the last words on nothing is written, until there is room. */
 function fillDisk(): void {
@@ -203,7 +190,6 @@ const troubles: Readonly<Record<Trouble, () => void>> = {
   [Trouble.PAUSE_OPEN]: () => pauseAt(FileSystemFileHandle.prototype, "createSyncAccessHandle"),
   [Trouble.PAUSE_HELD]: pauseAtRefusal,
   [Trouble.PAUSE_READ]: pauseInRead,
-  [Trouble.PAUSE_SAVE]: pauseInSave,
 }
 // Before the Worker's own listener, which takes every message for its setup.
 addEventListener("message", (event: MessageEvent<Partial<Gate>>) => {
