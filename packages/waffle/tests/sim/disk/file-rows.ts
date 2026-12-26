@@ -37,13 +37,6 @@ export class FileRows {
     const size = this.wordOf(this.openedBy(handle), InodeField.SIZE)
     return this.view.getFloat64(size * WORD_BYTES, true)
   }
-  /** Whether an open file goes with the last one who has it: it has no name any more, or none in memory. */
-  isLeaving(handle: number): boolean {
-    const row = this.openedBy(handle)
-    if (this.get(row, InodeField.NLINK) === 0) return true
-    const isDirectory = this.get(row, InodeField.MODE) >>> TYPE_SHIFT === FileType.DIR
-    return !isDirectory && this.get(row, InodeField.NAMED) === 0
-  }
   /** A bit when the file is one of the system image, else 0. */
   imageBitOf(row: number): number {
     return this.get(row, InodeField.MODE) & ModeFlag.OF_IMAGE

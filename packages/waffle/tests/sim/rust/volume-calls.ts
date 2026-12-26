@@ -12,7 +12,6 @@ import { ActsAs, Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { addressesOf, newTables, type Tables as CoreMemory } from "../../../kernel/core/tables.ts"
 import {
   DISK_OWNER,
-  Files,
   FIRST_PROCESS_LOAD,
   Head,
   Kernel,
@@ -78,26 +77,10 @@ class SteppedCore extends RustCore {
     this.kernel = { ...this.kernel, truncate }
   }
 }
-/** Rust leaves one call to TypeScript: the last `close` of a file that goes then, because it has no name, or none in memory. */
+/** `FilesInRust` makes a `close` that Rust leaves in TypeScript by itself, so its answer would not show that. */
 class PageAlone extends PageCore {
-  private readonly rows: FileRows
-  constructor(
-    private readonly tables: Tables,
-    private readonly beside: Kernel,
-    modules: CoreModules,
-    makeCore: () => RustCore,
-  ) {
-    const fail = (error: unknown): never => {
-      throw error
-    }
-    super(beside, modules, fail, makeCore)
-    this.rows = new FileRows(tables)
-  }
-  override closeInTypeScript(slot: number, fd: number): number {
-    if (!this.rows.isLeaving(this.handleOf(slot, fd))) return leave("close")
-    const { memory, at } = this.tables
-    this.beside.handles ??= new Files(memory, at, PAGE_OWNER + 1)
-    return super.closeInTypeScript(slot, fd)
+  override closeInTypeScript(): never {
+    return leave("close")
   }
 }
 
@@ -135,7 +118,10 @@ class CallsInRust implements Calls {
     this.core = new SteppedCore(modules, kernel, planted)
     this.slot = kernel.createHost(PAGE_OWNER)
     kernel.words[PROC_BASE + this.slot * P.WORDS + P.Umask] = 0
-    this.page = new PageAlone(tables, kernel, modules, () => this.core)
+    const fail = (error: unknown): never => {
+      throw error
+    }
+    this.page = new PageAlone(kernel, modules, fail, () => this.core)
     this.files = new FilesInRust(this.page, this.slot)
     this.rows = new FileRows(tables)
     this.words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
@@ -237,11 +223,8 @@ class CallsInRust implements Calls {
     const { kernel, page, slot, opened } = this
     for (let fd = 0; fd <= HANDLES; fd++) {
       if (kernel.file(slot, fd) < 0 || opened.has(page.handleOf(slot, fd))) continue
-      this.made(
-        "close",
-        () =>
-          page.make(slot, ({ wasi_snapshot_preview1: wasi }) => wasi.fd_close(fd)) ??
-          page.closeInTypeScript(slot, fd),
+      this.made("close", () =>
+        page.make(slot, ({ wasi_snapshot_preview1: wasi }) => wasi.fd_close(fd)),
       )
     }
   }

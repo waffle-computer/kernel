@@ -1,4 +1,5 @@
 import { DiskCheck } from "../disk/checks.ts"
+import { WorldProperty } from "../engine.ts"
 import { fault } from "../lock/changes.ts"
 import { Crate } from "./crates.ts"
 
@@ -21,5 +22,13 @@ export const diskFaults = [
     Crate.SAVES,
     "head.is_committing().is(false)",
     "true",
+  ),
+  // Of a file that goes then, because it has no name any more or none in memory. TypeScript could make that call.
+  fault(
+    "last-close-left-to-typescript",
+    WorldProperty.NO_UNHANDLED_ERROR,
+    Crate.FILES,
+    "            replace(outside, me.worker, me.process, fd, NOTHING, false)?;\n",
+    "            return Err(Refusal::NotHere);\n",
   ),
 ]

@@ -307,8 +307,8 @@ What these suites do not see:
 - A program can be ended between two steps only as it empties or cuts a long file.
 - Files whose contents are not in the volume yet are left out, with all cases that have some, until the core in
   Rust makes such files.
-- The core in Rust leaves the last `close` of a file to TypeScript when the file goes then, because it has no
-  name any more or none in memory. Any other call that it leaves fails the run.
+
+A call that the core in Rust leaves to TypeScript fails the run.
 
 ### Run the simulator for hours
 
