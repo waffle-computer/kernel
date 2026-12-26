@@ -5,7 +5,7 @@ import { type PageView, Sight } from "../../../../../kernel/page/api/life/parkin
 import { Fate, hearOfVolume } from "../../../../../kernel/page/api/life/volume-news.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
-import { fileState, setFileState } from "../../../../../store/disk/disk-hold.ts"
+import { fileState, isHidden, setFileState } from "../../../../../store/disk/disk-hold.ts"
 import { OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
 import { DiskHold, FileState, Head } from "../../../core.ts"
 import { quiet, until } from "../tabs/played-site.ts"
@@ -74,6 +74,21 @@ test.each([
   eyes.see(Sight.Visible)
   expect(isAway()).toBe(false)
 })
+test("the disk Worker hears whether anybody can see the page, also when that keeps its volume", async () => {
+  const eyes = new Eyes()
+  const { w } = await running(eyes, saved("never"))
+  expect(isHidden(w)).toBe(false)
+  eyes.see(Sight.Hidden)
+  expect(isHidden(w)).toBe(true)
+  const wake = Atomics.load(w, Head.DISK_WAKE)
+  eyes.see(Sight.Visible)
+  expect(isHidden(w)).toBe(false)
+  expect(Atomics.load(w, Head.DISK_WAKE)).not.toBe(wake)
+})
+test("the disk Worker of a page that is hidden from its start hears that too", async () => {
+  const { w } = await running(new Eyes(false), saved("never"))
+  expect(isHidden(w)).toBe(true)
+})
 test("a page that is left hurries its disk Worker, whatever it was told, and has its files again when somebody goes back", async () => {
   const eyes = new Eyes()
   const { w, isAway } = await running(eyes, saved("never"))
@@ -127,16 +142,21 @@ test("the disk Worker hears that somebody looks at the page", async () => {
   const { w } = await running(new Eyes(), saved("never"))
   expect(Atomics.load(w, Head.SEEN)).toBe(1)
 })
-test("the disk Worker of a page that opened hidden hears it once, when somebody first looks", async () => {
+test("the disk Worker of a page that opened hidden hears when somebody first looks, and then each change once", async () => {
   const eyes = new Eyes(false)
   const { w } = await running(eyes, saved("never"))
-  expect(Atomics.load(w, Head.SEEN)).toBe(0)
+  const heard = (): number[] => [Head.SEEN, Head.PAGE_HIDDEN].map((word) => Atomics.load(w, word))
+  expect(heard()).toEqual([0, 1])
   const before = Atomics.load(w, Head.DISK_WAKE)
   eyes.see(Sight.Visible)
+  const first = Atomics.load(w, Head.DISK_WAKE)
+  expect(first).toBeGreaterThan(before)
+  expect(heard()).toEqual([1, 0])
   eyes.see(Sight.Hidden)
+  expect(heard()).toEqual([1, 1])
   eyes.see(Sight.Visible)
-  expect(Atomics.load(w, Head.SEEN)).toBe(1)
-  expect(Atomics.load(w, Head.DISK_WAKE)).toBe(before + 1)
+  expect(heard()).toEqual([1, 0])
+  expect(Atomics.load(w, Head.DISK_WAKE)).toBe(first + 2)
 })
 test("files in memory are nothing to give away, so nobody listens", async () => {
   const eyes = new Eyes()
