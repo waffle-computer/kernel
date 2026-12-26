@@ -143,7 +143,8 @@ browser refuses one. These rules replace those below about the liveness lock, th
   still has no workspace half a second later, it asks `query()` who has. A holder without a disk Worker's own
   lock is such a page, and the workspace is taken away from it. If that page's disk Worker never ends either,
   the others wait until somebody looks at the page or closes it. Chromium before version 161 can do that after a
-  clear.
+  clear. A start that waits for less than that half second, as with the default `onBusy: "error"`, doesn't look,
+  and still fails with `WORKSPACE_BUSY`.
 - A page no longer listens for 1 second before the first start, nor waits for a page from before a
   clear. Each volume made after a clear has a new file name, which an old page doesn't know, and a
   leader ends its disk Worker as soon as it notices the clear. The leader and that Worker keep a small

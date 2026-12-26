@@ -13,13 +13,15 @@ import {
   type ProgramFacts,
   type ProgramFiles,
   ROOT_INO,
+  type Rounds,
   type StoreStat as Stat,
+  type Task,
   type Unfinished,
   versionOf,
 } from "../core.ts"
 import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import type { KnownPrograms } from "./known-programs.ts"
-import type { Held, MemoryBudget } from "./memory-budget.ts"
+import type { Held, MemoryBudget } from "./instances/memory-budget.ts"
 import { type CompiledFile, compiledOf, type Program } from "./program.ts"
 
 /** Of a program's file at a time. Its pages have to be in memory together. */
@@ -46,6 +48,8 @@ export interface Lent extends Held {
 export class ProgramFile {
   private bytes = new Uint8Array(0)
   private held: Held | undefined
+  /** Of a call that waits for room for them. */
+  rounds: Rounds | undefined
   /** So many of them are there. */
   private at = 0
 
@@ -53,7 +57,9 @@ export class ProgramFile {
   constructor(
     private readonly files: ProgramFiles,
     private readonly slot: number,
-    private readonly facts: ProgramFacts,
+    readonly facts: ProgramFacts,
+    /** The number of the adapter that the page gave it with these contents, or `NO_ADAPTER`. */
+    readonly adapter: number,
     private readonly budget: MemoryBudget,
     private readonly by: Unfinished,
   ) {}
@@ -79,23 +85,25 @@ export class ProgramFile {
   }
 
   /**
-   * All of its bytes. `BLOCK` while the disk brings them, and what is there already is kept. When somebody has written to the
-   * file since it was opened they may be parts of two programs, and so nobody gets them. Nor when they are still to come:
-   * whoever found the program has waited for that, so this is another one by now.
+   * All of its bytes, for a call of `waiter`. `BLOCK` while the disk brings them or others make room for them, and what is
+   * there already is kept. When somebody has written to the file since it was opened they may be parts of two programs, and
+   * so nobody gets them. Nor when they are still to come: whoever found the program has waited for that, so this is another
+   * one by now.
    */
-  readAll(): Uint8Array | number {
+  readAll(waiter: Task): Uint8Array | number {
     if (this.isPending) return -ETXTBSY
-    const bytes = this.read(this.facts.size)
+    const bytes = this.read(this.facts.size, waiter)
     if (typeof bytes === "number") return bytes
     const now = this.now()
     if (typeof now === "number") return now
     return now.key === this.key ? bytes : -ETXTBSY
   }
   /** The same for the first `length` bytes, or for all when there are fewer, whatever they are by now. */
-  read(length: number): Uint8Array | number {
+  read(length: number, waiter: Task): Uint8Array | number {
     const { files, slot, handle, by } = this
     const end = Math.min(length, this.facts.size)
-    if (!this.hasRoom(end)) return -ENOMEM
+    const errno = this.makeRoom(waiter, end)
+    if (errno !== 0) return errno
     for (let n = 1; n > 0 && this.at < end; this.at += n) {
       const into = this.bytes.subarray(this.at, Math.min(end, this.at + READ_BYTES))
       n = files.read(slot, handle, into, this.at, by)
@@ -107,20 +115,23 @@ export class ProgramFile {
   now(): ProgramFacts | number {
     return this.files.now(this.slot, this.handle)
   }
-  private hasRoom(length: number): boolean {
-    if (this.bytes.length >= length) return true
+  /** 0 when there is room for `length` bytes, `BLOCK` while `waiter` has to wait for that, or why there is none. */
+  private makeRoom(waiter: Task, length: number): number {
+    if (this.bytes.length >= length) return 0
     // A file can be as long as this and take no room anywhere, because nobody has written into it.
-    const held = length > MOST_BYTES ? undefined : this.budget.hold(length)
-    const bytes = held && roomFor(length)
+    if (length > MOST_BYTES) return -ENOMEM
+    const held = this.budget.hold(waiter, this, length)
+    if (typeof held === "number") return held
+    const bytes = roomFor(length)
     if (!bytes) {
-      held?.back()
-      return false
+      held.back()
+      return -ENOMEM
     }
     bytes.set(this.bytes.subarray(0, this.at))
     this.held?.back()
     this.bytes = bytes
     this.held = held
-    return true
+    return 0
   }
   /** All that `readAll` has read, without a copy. If somebody needs the bytes again, they are read again. */
   lend(): Lent {
@@ -199,7 +210,7 @@ async function compileOpen(compiler: Compiler, handle: number): Promise<Compiled
 /** Begins to compile it, unless it is a script, somebody else has while it was read, or there is no memory for it. */
 async function load(compiler: Compiler, handle: number, key: string, size: number): Promise<void> {
   const { files, budget } = compiler
-  const held = budget.hold(size)
+  const held = budget.holdNow(size)
   if (!held) return
   const bytes = await readOpen(files, handle, size).catch(() => undefined)
   const program = compiler.programs.in(key)

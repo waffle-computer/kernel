@@ -18,6 +18,15 @@ use ground::word::{OrZero, Word};
 pub extern "C" fn count_memory(caller: u32, pages: i32) -> i32 {
     worker_of(caller).row().pages().without_lock().count(pages)
 }
+/// The same for how many memories those pages are in.
+#[unsafe(no_mangle)]
+pub extern "C" fn count_memories(caller: u32, change: i32) -> i32 {
+    worker_of(caller)
+        .row()
+        .memories()
+        .without_lock()
+        .count(change)
+}
 /// Counts so many pages more, unless all Workers together would then have more than `most`. Two that ask at once may both hear no.
 #[unsafe(no_mangle)]
 pub extern "C" fn reserve_memory(caller: u32, pages: i32, most: u32) -> bool {
@@ -47,16 +56,19 @@ pub extern "C" fn grow_memory(memory: u32, from: u32, to: u32) -> bool {
         .without_lock()
         .replace(from, to)
 }
-/// All Workers that sleep look whether they can give up memories, and go on doing so until `end_starving`.
+/// Asks all other Workers to give up what they only keep, once for each time that somebody asks. `is_exhausted` when the engine had
+/// no memory. Answers how often that has been asked.
 #[unsafe(no_mangle)]
-pub extern "C" fn begin_starving(caller: u32) {
+pub extern "C" fn starve(caller: u32, is_exhausted: bool) -> i32 {
     let (me, mut outside) = begin(caller);
-    global::starves(me.worker.as_worker(), true);
+    let asked = if is_exhausted {
+        global::exhausted()
+    } else {
+        global::starving()
+    };
+    let count = asked.without_lock().add_one();
     lock::wake_everybody(&mut outside, me.worker);
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn end_starving(caller: u32) {
-    global::starves(worker_of(caller), false);
+    count
 }
 
 /// Whether the bit with this number is set.

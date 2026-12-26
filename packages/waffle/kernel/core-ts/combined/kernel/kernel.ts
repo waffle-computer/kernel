@@ -66,7 +66,6 @@ import {
   MemoryState,
   NO_BIRTH,
   NONE,
-  OWNER_WORDS,
   P,
   PIPE_BASE,
   PIPE_BUF,
@@ -310,8 +309,11 @@ export class Kernel {
   giveTerminal: ((slot: number, terminal: number) => void) | undefined
   /** Test hook, called after each noted store and at the lock's edges. */
   chaos: (() => void) | undefined
-  /** Runs before a sleep while another Worker cannot get a Wasm memory. */
-  onStarving: (() => void) | undefined
+  /** Runs when another Worker has no memory for a program. `isExhausted` when it was the engine that had none. */
+  onStarving: ((isExhausted: boolean) => void) | undefined
+  /** What `G.Starving` and `G.Exhausted` were when this Worker last gave up its own. */
+  private starved = 0
+  private exhausted = 0
   protected breath: ArrayBuffer | undefined
   /** Blocks a new pipe gets, a power of two. */
   readonly mutex: SharedLock
@@ -321,7 +323,6 @@ export class Kernel {
   private readonly count: number
   /** Milliseconds for which programs have run in this Worker, or `NONE` before the first. */
   private ran = NONE
-  private readonly never = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
   /** Words that change by one after the unlock, and wake who sleeps on them. */
   readonly wakes: number[] = []
   /** When the system began, as `sharedNow` counts. */
@@ -613,11 +614,23 @@ export class Kernel {
     const at = WORKER_BASE + this.worker * W.WORDS + W.Pages
     return this.core?.countMemory(pages) ?? Atomics.add(this.words, at, pages) + pages
   }
+  /** The same for how many memories those pages are in. */
+  countMemories(change: number): number {
+    const at = WORKER_BASE + this.worker * W.WORDS + W.Memories
+    return this.core?.countMemories(change) ?? Atomics.add(this.words, at, change) + change
+  }
   /** What the programs of all Workers have together, in pages. An ended Worker's count until `recover`. */
   memoryHeld(): number {
-    let pages = 0
-    for (let worker = 0; worker < MAX_WORKERS; worker++) pages += Atomics.load(this.words, WORKER_BASE + worker * W.WORDS + W.Pages)
-    return pages
+    return this.heldIn(W.Pages)
+  }
+  /** How many memories the programs of all Workers have. Those that threads share are not among them. */
+  memoriesHeld(): number {
+    return this.heldIn(W.Memories)
+  }
+  private heldIn(word: W.Pages | W.Memories): number {
+    let all = 0
+    for (let worker = 0; worker < MAX_WORKERS; worker++) all += Atomics.load(this.words, WORKER_BASE + worker * W.WORDS + word)
+    return all
   }
   /** Count `pages` more, unless all Workers together would then have more than `most`. Two that ask at once may both hear no. */
   reserveMemory(pages: number, most: number): boolean {
@@ -628,15 +641,16 @@ export class Kernel {
     return false
   }
 
-  /** Asks all Workers that sleep to give up dead memories, and waits a moment for them. */
-  starve(ms: number): void {
-    if (!this.core?.beginStarving()) this.beginStarving()
-    sleep(this.never, 0, 0, ms)
-    if (!this.core?.endStarving()) Atomics.and(this.words, G.Starving + (this.worker >>> 5), ~bitOf(this.worker))
+  /** Asks all other Workers to give up what they only keep. This one has done so. */
+  starve(isExhausted: boolean): void {
+    const count = this.core?.starve(isExhausted) ?? this.starveHere(isExhausted)
+    if (isExhausted) this.exhausted = count
+    else this.starved = count
   }
-  private beginStarving(): void {
-    Atomics.or(this.words, G.Starving + (this.worker >>> 5), bitOf(this.worker))
+  private starveHere(isExhausted: boolean): number {
+    const before = Atomics.add(this.words, isExhausted ? G.Exhausted : G.Starving, 1)
     this.wakeEveryone()
+    return (before + 1) | 0
   }
 
   // Death of a Worker
@@ -678,8 +692,6 @@ export class Kernel {
     this.endWorkerProcesses(worker, 0)
     this.releaseRows(worker)
     this.retag(QUARANTINE_TAG + worker, 0)
-    // It may have ended while it waited for a memory.
-    Atomics.and(words, G.Starving + (worker >>> 5), ~bitOf(worker))
     this.forgetMemories(worker)
     this.set(row + W.Memories, 0)
     this.set(row + W.Load, 0)
@@ -2529,6 +2541,10 @@ export class Kernel {
   memoryOf(slot: number): number {
     return this.proc(this.proc(slot, P.Home), P.Memory) - 1
   }
+  /** Whether no process has that memory. */
+  isFreeMemory(memory: number): boolean {
+    return this.words[MEMORY_BASE + memory * M.WORDS + M.State] === MemoryState.Free
+  }
   /** Where the size of the program in a memory is written. */
   memorySizeAt(memory: number): { readonly words: Int32Array; readonly at: number } {
     return { words: this.words, at: MEMORY_BASE + memory * M.WORDS + M.Pages }
@@ -2586,9 +2602,13 @@ export class Kernel {
     return WORKER_BASE + this.worker * W.WORDS + W.Wake
   }
 
-  /** Gives up dead memories when another Worker cannot get one. */
+  /** Gives up what this Worker only keeps, once each time that another one had no memory. */
   helpStarving(): void {
-    for (let part = 0; part < OWNER_WORDS; part++) if (Atomics.load(this.words, G.Starving + part) !== 0) return this.onStarving?.()
+    const { words, starved, exhausted } = this
+    this.starved = Atomics.load(words, G.Starving)
+    this.exhausted = Atomics.load(words, G.Exhausted)
+    const isExhausted = this.exhausted !== exhausted
+    if (isExhausted || this.starved !== starved) this.onStarving?.(isExhausted)
   }
   /** Stops this Worker while its wake word is `seen`. It can end early, so look again. */
   sleep(seen: number, limitMs = Infinity): void {

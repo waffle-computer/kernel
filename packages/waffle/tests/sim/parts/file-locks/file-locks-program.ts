@@ -4,6 +4,7 @@ import {
   Access,
   FILE_ACCESS,
   FileKind,
+  type Kernel,
   KernelRows,
   LockKind,
   Locks,
@@ -60,22 +61,30 @@ function makeFiles({ files }: Tables): readonly number[] {
   return [inodes[FIRST]!, inodes.at(-1)!]
 }
 
+/** Answers 0, or minus an error number. */
+function closeCopy(kernel: Kernel, slot: number, fd: number): number {
+  const copy = kernel.dup(slot, fd, 0, false, false)
+  return copy < 0 ? copy : kernel.close(slot, copy)
+}
 function run(context: Context<FileLocksPlan>, tables: Tables): void {
   const { me, plan, note, pause, atRisk, wasm } = context
   const [{ kernel }, slot] = [tables, slotOf(me)]
+  const { kind, requests } = plan.programs[me]!
   kernel.mutex.chaos = atRisk
   if (wasm) useRust(kernel, wasm)
-  const calls = lockCallsFor(tables, slot, plan.kind, wasm !== undefined)
+  const calls = lockCallsFor(tables, slot, kind, wasm !== undefined)
   for (let fd = 0; fd < FILES; fd++) {
     const file = kernel.file(slot, fd)
-    const owner = plan.kind === LockKind.PROCESS ? kernel.proc(slot, P.Pid) : file
+    const owner = kind === LockKind.PROCESS ? kernel.proc(slot, P.Pid) : file
     note(N.OWNS, fd, owner, inodeBehind(tables, file))
   }
-  let held = new Held(plan.kind)
-  for (const [number, request] of plan.programs[me]!.entries()) {
+  let held = new Held(kind)
+  for (const [number, request] of requests.entries()) {
     const mayWait = held.mayWait(request)
     note(N.ASKS, number)
-    const answer = calls.change(request, mayWait)
+    const answer = request.closes
+      ? closeCopy(kernel, slot, request.file)
+      : calls.change(request, mayWait)
     held = answer === 0 ? held.after(request) : held.afterRefusal(request)
     if (answer === 0) note(N.GOT, number)
     else note(N.REFUSED, number, -answer)

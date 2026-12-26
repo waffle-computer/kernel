@@ -1,9 +1,10 @@
 /**
- * A program changes one of the files that an epoll watches, and may end in the middle of that. Its parent, which has the same
- * epoll, waits for news all the while. All watches are of one end of a pipe, so they are neighbours on its list.
+ * A program changes one of the files that an epoll watches, or reads from it, and may end in the middle of that. Its parent, which
+ * has the same epoll, waits for news all the while. All watches are of one end of a pipe, so they are neighbours on its list.
  */
 import type { Checked } from "../../lock/changes.ts"
 import type { Ctl } from "../../../kernel/core.ts"
+import { FIRST_OF_PART } from "../calls.ts"
 
 /** When a watch tells that there are bytes. */
 export enum Trigger {
@@ -15,6 +16,8 @@ export enum Trigger {
   ONESHOT = 2,
 }
 export interface EpollPlan extends Checked {
+  /** The program changes no watch, but reads all bytes, so what the watches had to tell is over. */
+  readonly reads?: boolean
   readonly how: Ctl
   /** Which of the watches it changes or drops, or the number of the new one. */
   readonly which: number
@@ -31,15 +34,17 @@ export const WATCHES = 3
 /** Whoever hears of a watch learns this number from it. One that was set anew has another one than before. */
 export const oldNumber = (which: number): number => which
 export const newNumber = (which: number): number => 10 + which
+/** A program gives 64 bits. These are the upper half, which never is 0, and never the same as the lower one. */
+export const upperHalfOf = (number: number): number => 100 + number
 
 /** Who takes part. */
 export const [PROGRAM, PARENT, PAGE] = [0, 1, 2] as const
 export const ACTORS = 3
 
 export enum N {
-  /** The change has answered `a`. */
+  /** The change has answered `a`, or 0 when it was to read and got what there was. */
   CHANGED = 1,
-  /** The parent hears from the watch with the number `a` that the events `b` are there. */
+  /** The parent hears from the watch with the number `a` that the events `b` are there. The upper half of its number is `d`. */
   TOLD = 2,
   /** `epoll_wait` has answered `a`. */
   HEARD = 3,
@@ -47,4 +52,9 @@ export enum N {
   BURIED = 4,
   /** Long after everybody else has come to rest, the page is about to write one more byte. */
   WRITES = 5,
+}
+/** What the simulator saw. */
+export enum Saw {
+  /** Somebody has changed the word `a` of the epoll or its watches, or how far the pipe is read. */
+  WORD = FIRST_OF_PART,
 }

@@ -10,7 +10,7 @@ const NOTHING: Modes = Array.from({ length: FILES }, () =>
 
 export class Held {
   constructor(
-    private readonly kind: LockKind,
+    readonly kind: LockKind,
     private readonly modes: Modes = NOTHING,
   ) {}
   private get isFlock(): boolean {
@@ -20,10 +20,14 @@ export class Held {
     return this.isFlock || (byte >= from && byte <= to)
   }
   private with(request: Request, next: (mode: LockMode) => LockMode): Held {
+    if (request.closes && this.kind !== LockKind.PROCESS) return this
     const bytes = this.modes[request.file]!.map((mode, byte) =>
       this.isMeant(request, byte) ? next(mode) : mode,
     )
     return new Held(this.kind, this.modes.with(request.file, bytes))
+  }
+  hasOn(file: number): boolean {
+    return this.modes[file]!.some((mode) => mode !== LockMode.NONE)
   }
   /** Its lock on this byte of a file, if it has one. */
   modesOf(file: number, byte: number): readonly LockMode[] {
@@ -52,9 +56,9 @@ export class Held {
       mode === LockMode.WRITE || request.mode === LockMode.NONE ? mode : request.mode,
     )
   }
-  /** Whether somebody else can't have what this request asks for at the same time. */
-  excludes(request: Request): boolean {
-    if (request.mode === LockMode.NONE) return false
+  /** Whether this one can't have what it asks for at the same time. `flock` and locks on bytes know nothing of each other. */
+  excludes(one: Held, request: Request): boolean {
+    if (request.mode === LockMode.NONE || one.isFlock !== this.isFlock) return false
     return this.modes[request.file]!.some(
       (mode, byte) =>
         this.isMeant(request, byte) &&

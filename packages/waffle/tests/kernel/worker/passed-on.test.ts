@@ -1,12 +1,16 @@
 /**
- * Once a Worker has seven memories, that of a program that has run only once goes to the next new program. Only with the core
- * in Rust.
+ * A Worker with nothing to do makes empty memories for the next new programs. Once the programs of a page have seven, that of
+ * one that has run only once goes to the next new one. Only with the core in Rust.
  */
-import { expect } from "bun:test"
+import { expect, test } from "bun:test"
 import { sh } from "../../../kernel/worker/driver.ts"
-import { MEMORY } from "../../../kernel/worker/memory-budget.ts"
+import { MEMORY } from "../../../kernel/worker/instances/memory-budget.ts"
+import { NoRoom } from "../../../kernel/worker/instances/refusal.ts"
+import { Slots } from "../../../kernel/worker/instances/slots.ts"
+import { type Image, type Program, sizeOf } from "../../../kernel/worker/program.ts"
 import { I32, Misc, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased, bootWith, releasedPrograms } from "../check.ts"
+import { Kernel, Task } from "../core.ts"
 import { RELEASE } from "../places.ts"
 import { testInRust, testInTypeScript, testReleased } from "../program-tests.ts"
 import { build, call, constant, DROP } from "./module.ts"
@@ -42,7 +46,7 @@ testInRust("the eighth program begins in the memory of the first that has ended"
   expect(host.slots.counts.dropped).toBe(0)
   expect(host.slots.counts.checked).toBeGreaterThan(0)
   host.slots.makeRoom()
-  expect(host.kernel.memoryHeld()).toBe(0)
+  expect([host.kernel.memoryHeld(), host.kernel.memoriesHeld()]).toEqual([0, 0])
   expect(host.kernel.audit()).toEqual([])
   // The Worker has none now, so the next ones make theirs.
   expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
@@ -164,4 +168,154 @@ testReleased("they go before the file of a program is too large to read", async 
   await host.files.put("/tmp/program", program, 0o755)
   expect(await sh(host, "exec /tmp/program")).toMatchObject({ status: 7, err: "" })
   isRight(host)
+})
+
+/** Long enough for a Worker that has nothing to do. */
+const IDLE_MS = 50
+async function afterwards({ slots, kernel }: Host): Promise<{ ahead: number; held: number }> {
+  await Bun.sleep(IDLE_MS)
+  return { ahead: slots.counts.ahead, held: kernel.memoriesHeld() }
+}
+/** As if programs of another Worker had so many memories. */
+const elsewhere = ({ kernel: { memory, at } }: Host, memories: number): void =>
+  void new Kernel(memory, at, 1).countMemories(memories)
+
+testInRust("two empty memories wait for the next new programs", async () => {
+  const host = await boot()
+  expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
+  expect(await afterwards(host)).toEqual({ ahead: 2, held: 4 })
+  // `cat` and `wc` take them, and two others are made afterwards.
+  expect(await memories(host, "echo a | cat | wc -c")).toEqual({ made: 2, passedOn: 0 })
+  expect(await afterwards(host)).toEqual({ ahead: 4, held: 6 })
+  // `seq` takes one, and with another one the page would have eight.
+  expect(await memories(host, "seq 1")).toEqual({ made: 1, passedOn: 0 })
+  expect(await afterwards(host)).toEqual({ ahead: 5, held: 7 })
+  expect(host.kernel.memoryHeld()).toBe(host.slots.held)
+  host.slots.rest()
+  expect(await afterwards(host)).toMatchObject({ ahead: 5 })
+  host.slots.makeRoom()
+  expect([host.kernel.memoryHeld(), host.kernel.memoriesHeld()]).toEqual([0, 0])
+})
+testInRust("the memories of all Workers count", async () => {
+  const host = await boot()
+  elsewhere(host, 4)
+  expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
+  expect(await afterwards(host)).toEqual({ ahead: 1, held: 7 })
+  // The first one takes the empty memory, and the second one that of `clear`.
+  expect(await memories(host, "seq 1; wc /dev/null")).toEqual({ made: 1, passedOn: 1 })
+  expect(await afterwards(host)).toEqual({ ahead: 1, held: 7 })
+})
+testInRust("none are made while a program waits for room, or after it has found none", async () => {
+  const memory = { ...MEMORY, pages: 1000, spare: 0 }
+  const host = await boot({ memory })
+  expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
+  expect(await afterwards(host)).toEqual({ ahead: 2, held: 4 })
+  host.slots.makeRoom()
+  // Others have left enough for empty ones, but not for `bash`.
+  const others = memory.pages - 4
+  host.kernel.countMemory(others)
+  expect((await sh(host, "", { argv: ["/usr/bin/bash", "-c", ":"] })).status).not.toBe(0)
+  expect(host.counters.starved).toBeGreaterThan(0)
+  expect(await afterwards(host)).toEqual({ ahead: 2, held: 0 })
+  host.kernel.countMemory(-others)
+  expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
+  expect(await afterwards(host)).toEqual({ ahead: 4, held: 4 })
+})
+testInRust("a saved program without room begins in no empty memory", async () => {
+  const host = await boot({ memory: { ...MEMORY, pages: 1000, spare: 0 } })
+  const { instances, kernel, slots } = host
+  await sh(host, "(:); :")
+  slots.makeRoom()
+  expect((await sh(host, "", { argv: ["/usr/bin/clear"] })).status).toBe(0)
+  expect(await afterwards(host)).toMatchObject({ held: 3 })
+  const program = await host.programFor("dash")
+  const p = new Task(0, 1)
+  /** All that is left, with the page that such a memory has. */
+  const most = (): number => 1000 - kernel.memoryHeld() + 1 - program.tables
+  const pages = most()
+  const image = instances.get(program, p, pages)
+  expect(sizeOf(image)).toBe(pages)
+  instances.give(image)
+  expect(kernel.memoriesHeld()).toBe(2)
+  const { made } = slots.counts
+  expect(() => instances.get(program, p, most() + 1)).toThrow(NoRoom)
+  expect(slots.counts.made).toBe(made)
+  // Only `clear` still has one.
+  expect(kernel.memoriesHeld()).toBe(1)
+  expect(kernel.memoryHeld()).toBe(slots.held)
+  expect(kernel.audit()).toEqual([])
+})
+for (const over of [0, 1])
+  testInRust(
+    `a saved program that needs ${over} pages too many, and another one's memory`,
+    async () => {
+      const memory = { ...MEMORY, pages: 1000, spare: 0 }
+      const host = await boot({ memory, ...keeping(0) })
+      const { instances, kernel, slots } = host
+      expect((await sh(host, "", { argv: ["/usr/bin/clear"] })).status).toBe(0)
+      expect(kernel.memoriesHeld()).toBe(1)
+      const program = await host.programFor("bash")
+      // The memory of `clear` counts already, and its table goes.
+      const pages = memory.pages - program.tables
+      const get = () => instances.get(program, new Task(0, 1), pages + over)
+      if (over > 0) expect(get).toThrow(NoRoom)
+      else {
+        const image = get()
+        expect([kernel.memoriesHeld(), kernel.memoryHeld()]).toEqual([1, memory.pages])
+        // Nobody keeps one that large.
+        instances.give(image)
+      }
+      expect(slots.counts).toMatchObject({ made: 2 - over, passedOn: 1 })
+      expect([kernel.memoriesHeld(), kernel.memoryHeld(), slots.held]).toEqual([0, 0, 0])
+      expect(kernel.audit()).toEqual([])
+    },
+  )
+test("a memory in which no program has begun is collected when somebody needs the room", () => {
+  let attempts = 0
+  const empty = () => new WebAssembly.Memory({ initial: 1, maximum: 64 })
+  const budget = { empty, count: () => {}, gone: () => {}, memories: 0 }
+  const limits = { slots: 1, pages: 1, grown: 0, ahead: 1 }
+  const slots = new Slots(budget, limits, undefined, undefined, () => {
+    attempts++
+    return true
+  })
+  const program = { runs: 1, first: { pages: 2 }, outside: { initial: 2, maximum: 64 } } as Program
+  const take = (): void => {
+    expect(slots.takeMemory(program)).toBeUndefined()
+    slots.tidy()
+    expect(slots.takeMemory(program)).toBeInstanceOf(WebAssembly.Memory)
+  }
+  take()
+  slots.makeRoom()
+  expect(attempts).toBe(1)
+  take()
+  slots.begun({ program } as Image)
+  slots.makeRoom()
+  expect(attempts).toBe(1)
+})
+test("they are made once a program has asked for one, and not again when somebody needs the room", () => {
+  const asked: number[] = []
+  const empty = (maximum: number) => {
+    asked.push(maximum)
+    return new WebAssembly.Memory({ initial: 1, maximum })
+  }
+  const slots = new Slots({ empty, count: () => {}, gone: () => {}, memories: 0 })
+  const program = { runs: 1, first: { pages: 2 } }
+  const takeFor = (outside: Program["outside"]) =>
+    slots.takeMemory({ ...program, outside } as Program)
+  expect(takeFor(undefined)).toBeUndefined()
+  slots.tidy()
+  expect(asked).toEqual([])
+  expect(takeFor({ initial: 2, maximum: 64 })).toBeUndefined()
+  slots.tidy()
+  expect(asked).toEqual([64, 64])
+  expect(takeFor(undefined)).toBeUndefined()
+  expect(takeFor({ initial: 2, maximum: 64 })).toBeInstanceOf(WebAssembly.Memory)
+  // Somebody has no room.
+  slots.makeRoom()
+  slots.tidy()
+  expect(asked).toEqual([64, 64])
+  expect(takeFor({ initial: 2, maximum: 64 })).toBeUndefined()
+  slots.tidy()
+  expect(asked).toEqual([64, 64, 64, 64])
 })
