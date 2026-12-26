@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import {
   check,
   checkDisk,
@@ -17,7 +17,7 @@ import { MemoryFile } from "../memory-file.ts"
 import { inMemory, type Mounted, mounted, type Sizes } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 
-await chooseForFile()
+await chooseForFile(afterAll)
 
 const SIZES: Sizes = { inodes: 512, pages: 256 }
 const OLD = OpenFlag.WRITE | OpenFlag.READ

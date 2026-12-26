@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import {
   check,
   checkDisk,
@@ -17,7 +17,7 @@ import { MemoryFile } from "../memory-file.ts"
 import { mounted, type Sizes } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 
-await chooseForFile()
+await chooseForFile(afterAll)
 
 /** A volume with more names than the tables in memory have room for. */
 

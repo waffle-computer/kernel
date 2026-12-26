@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { checksum, PAGE, OpenFlag } from "../../kernel/core.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { Damaged } from "../../../store/disk/damage.ts"
@@ -8,7 +8,7 @@ import { nodeReader } from "../../../store/disk/node-reader.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"
 
-await chooseForFile()
+await chooseForFile(afterAll)
 
 const WINDOW = 16
 

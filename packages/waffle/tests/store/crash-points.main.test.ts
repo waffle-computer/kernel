@@ -2,7 +2,7 @@
  * What a new page finds after a crash at any step of a save, or on a file with one damaged byte. A crash here loses, keeps
  * or mixes what was written since the last flush.
  */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { newStat, OpenFlag, PAGE, StoreErrno as Errno } from "../kernel/core.ts"
 import { chooseForFile } from "../kernel/scene.ts"
 import { Trouble, VolumeError } from "../../store/disk/damage.ts"
@@ -11,7 +11,7 @@ import { type Mounted, mounted, type Sizes } from "./mounted.ts"
 import { put, valueOf } from "./one-value.ts"
 import type { Programs } from "./programs.ts"
 
-await chooseForFile()
+await chooseForFile(afterAll)
 
 const SIZES: Sizes = { inodes: 256, pages: 256 }
 const PAGES = 3

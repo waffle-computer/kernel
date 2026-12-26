@@ -1,11 +1,11 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { check, checkDisk, Head, PAGE, StoreErrno as Errno, OpenFlag } from "../../kernel/core.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { beside, type Mounted, mounted, type Sizes } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 
-await chooseForFile()
+await chooseForFile(afterAll)
 
 /** Room in memory comes from writing, without a flush. Such a flush would stop everybody who needs the disk, and nobody has asked to be safe. */
 const SMALL: Sizes = { inodes: 48, pages: 64 }
