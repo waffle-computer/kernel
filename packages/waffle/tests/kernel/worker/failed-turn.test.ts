@@ -105,13 +105,22 @@ function failLooks({ kernel }: SuspendHost, fault: () => Error): void {
     throw fault()
   }
 }
-/** It has nothing to do, on a clock that stands still. */
-async function idleHost(fault: () => Error): Promise<SuspendHost> {
+/** Makes the page. The Worker is told to stop when the answer is called. */
+async function pageOf(host: SuspendHost): Promise<() => void> {
+  const { kernel } = await besideHost(host, PAGE_OWNER)
+  return () => kernel.condemn(host.kernel.worker)
+}
+/**
+ * It has nothing to do, on a clock that stands still. That is the clock of all hosts in this file, so a test that waited for anything
+ * from here on could find a look of another one among its own.
+ */
+async function idleHost(fault: () => Error) {
   const host = await emptyHost(SuspendHost)
+  const tellToStop = await pageOf(host)
   spied = spies.map((spy) => spy())
   host.open()
   failLooks(host, fault)
-  return host
+  return { host, tellToStop }
 }
 /** Somebody wakes the Worker. */
 const call = ({ kernel }: SuspendHost): unknown => Atomics.add(kernel.words, kernel.workerWakeAt, 1)
@@ -123,28 +132,24 @@ function wake(host: SuspendHost, fault: string): void {
   }
 }
 test("a look that fails is followed by the next one", async () => {
-  const host = await idleHost(() => new Error(FAULT))
+  const { host } = await idleHost(() => new Error(FAULT))
   for (let round = 0; round < 3; round++) {
     expect(looks.length).toBe(2)
     wake(host, FAULT)
   }
   host.stop()
 })
-/** As the page does it. */
-async function tellToStop(host: SuspendHost): Promise<void> {
-  const page = await besideHost(host, PAGE_OWNER)
-  page.kernel.condemn(host.kernel.worker)
-}
 test("a Worker that was told to stop looks no more", async () => {
-  const host = await idleHost(() => new Error(FAULT))
-  await tellToStop(host)
+  const { host, tellToStop } = await idleHost(() => new Error(FAULT))
+  tellToStop()
   wake(host, FAULT)
   expect(looks.length).toBe(0)
 })
 test("a call that wants the lock after its Worker was told to stop changes nothing, and gives the lock back", async () => {
   const host = await emptyHost(SuspendHost)
   const { kernel } = host
-  await tellToStop(host)
+  const tellToStop = await pageOf(host)
+  tellToStop()
   const before = kernel.procHigh
   expect(kernel.mutex.holder).toBe(0)
   expect(() => kernel.createHost(kernel.worker)).toThrow(Condemned)
@@ -169,11 +174,12 @@ test.each([
     const said: string[] = []
     const host = await emptyHost(Told, { diagnostic: (text) => void said.push(text) })
     const { kernel, files } = host
+    const tellToStop = await pageOf(host)
     const seat = newSeat(new Task(0, 1))
     // The function around the call ends the program with a trap, and the host gets only that.
     seat.broken.value = cause
     const image = { place: { seat } } as unknown as Image
-    await tellToStop(host)
+    tellToStop()
     // It may have been cut off after it had won the lock once more. The page frees that.
     const other = new Kernel(kernel.memory, kernel.at, kernel.worker + 1)
     const words = { [ITSELF]: kernel.mutex.mine, [NOBODY]: 0, [OTHER]: other.mutex.mine }
