@@ -114,6 +114,8 @@ export interface FileCalls {
   readAt?(p: Task, file: number, into: Uint8Array, position: number): number
   /** `goesOn` when the program's call has more to write than `from`. */
   write(p: Task, file: number, from: Uint8Array, nonblocking: boolean, goesOn: boolean): number
+  /** Writes at a place, as `readAt` reads. Without it `pwrite` answers `ESPIPE`. */
+  writeAt?(p: Task, file: number, from: Uint8Array, position: number): number
   ioctl?(p: Task, file: number, request: number, arg: number, view: DataView): number
   /** How many bytes wait to be read, for a kind that does not answer `ioctl` itself. */
   unread?(file: number): number

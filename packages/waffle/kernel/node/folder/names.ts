@@ -6,6 +6,10 @@ import type { OpenFiles } from "./open-files.ts"
 import type { Found, Paths } from "./paths.ts"
 import { May } from "./rights.ts"
 import { describe, type Place } from "./stat.ts"
+import type { MountedAs } from "./table.ts"
+
+/** `ST_RDONLY` and `ST_NOEXEC`. */
+const Forbids = { WRITING: 1, STARTING: 8 } as const
 
 export function addNames(calls: CombinedCalls, paths: Paths, { computer }: OpenFiles): void {
   /** The kernel's `access` asks `stat`, and then has to hear that a path leads here. */
@@ -45,7 +49,7 @@ export function addNames(calls: CombinedCalls, paths: Paths, { computer }: OpenF
   calls.room = (p, dirfd, path, follow, out) =>
     paths.through(p.home, path, (next) => room(p, dirfd, next, follow, out), {
       follow,
-      found: ({ end }) => roomIn(computer.spaceOf(end.file), out),
+      found: ({ end, mounted }) => roomIn(computer.spaceOf(end.file), mounted.as, out),
     })
 }
 /** Which numbers a file of the folder has for programs. `directory` is what stands for the folder in the kernel. */
@@ -71,9 +75,10 @@ export function mayUse(
 function refusedByMount({ end, mounted }: Found, wanted: number): number {
   const isFile = typeOf(end.seen) === Type.FILE
   if (isFile && mounted.as.noexec && (wanted & May.RUN) !== 0) return -EACCES
-  return mounted.as.readOnly && (wanted & May.WRITE) !== 0 ? -EROFS : 0
+  const isReadOnly = mounted.as.readOnly || end.isShut === true
+  return isReadOnly && (wanted & May.WRITE) !== 0 ? -EROFS : 0
 }
-export function roomIn(space: Space | number, out: Room): number {
+export function roomIn(space: Space | number, { readOnly, noexec }: MountedAs, out: Room): number {
   if (typeof space === "number") return space
   const pagesOf = (blocks: bigint): number => Number((blocks * space.bsize) / BigInt(PAGE))
   out.kind = RoomKind.DISK
@@ -82,5 +87,6 @@ export function roomIn(space: Space | number, out: Room): number {
   out.available = pagesOf(space.bavail)
   out.files = Number(space.files)
   out.freeFiles = Number(space.ffree)
+  out.flags = (readOnly ? Forbids.WRITING : 0) | (noexec ? Forbids.STARTING : 0)
   return 0
 }
