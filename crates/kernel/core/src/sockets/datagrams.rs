@@ -241,14 +241,24 @@ fn put_down(me: Locked, target: SocketId, sender: Sender, from: Source, length: 
 
 // Receiving
 
+/// A word from the head of the first datagram that waits, or 0 when there is none.
+#[inline(always)]
+fn word_of_first(row: &Socket, place: u32) -> u32 {
+    match row.incoming().get() {
+        Some(pipe) if held(pipe.row()) > 0 => {
+            word_at(pipe, pipe.row().tail().get().wrapping_add(place))
+        }
+        _ => 0,
+    }
+}
 /// The process that has sent the first datagram that waits, or none.
 pub fn sender_of_first(row: &Socket) -> Pid {
-    let waits = |pipe: &PipeId| held(pipe.row()) > 0;
-    row.incoming().get().filter(waits).map_or(Pid(0), |pipe| {
-        let tail = pipe.row().tail().get();
-        let told = word_at(pipe, tail.wrapping_add(datagram::DOMAIN));
-        Pid((told >> PID) as i32)
-    })
+    Pid((word_of_first(row, datagram::DOMAIN) >> PID) as i32)
+}
+/// How long it is, or 0 when none waits.
+#[inline(always)]
+pub fn length_of_first(row: &Socket) -> u32 {
+    word_of_first(row, datagram::LENGTH) & ((1 << PORT) - 1)
 }
 
 /// A part of the first datagram onto the stage, from `from` on. `bytes` is all that the call still wants. The last step takes the

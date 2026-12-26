@@ -416,7 +416,6 @@ pub extern "C" fn open(
         access: how & open_how::ACCESS,
         fd_flags: how >> open_how::FD_FLAGS_SHIFT,
         mode: mode as u32,
-        is_for_call: how & open_how::FOR_CALL != 0,
     };
     let given = Given::new(
         directory,

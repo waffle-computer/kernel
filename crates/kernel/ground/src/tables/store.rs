@@ -336,6 +336,8 @@ row! {
         limit: Word<i32> = LIMIT;
         /// How many of them say where others are. Only in the first row.
         maps: Word<i32> = MAPS;
+        /// Not 0 when its pages count only here: it has the system's own files.
+        own_room: Word<i32> = OWN_ROOM;
     }
 }
 #[inline(always)]
@@ -467,6 +469,16 @@ impl Slot {
         }
     }
 }
+
+impl Owner {
+    /// For what it wants from the disk itself, and no process of it.
+    #[inline(always)]
+    pub fn load(self) -> &'static Load {
+        // SAFETY: the head has one for each number that the lock can have, in front of those of the processes. None is above `MOST`.
+        unsafe { row_at(at::head() + head::LOADS, self.word() as u32) }
+    }
+}
+const _: () = assert!(Owner::MOST < store::FIRST_PROCESS_LOAD as u32);
 
 /// The permissions of a file, with its type above them.
 #[derive(Clone, Copy, PartialEq, Eq)]

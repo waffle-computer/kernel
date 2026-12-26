@@ -2,7 +2,8 @@
  * Does what an order of `kernel/core/making.ts` says with calls in TypeScript, one after another, so that a test can compare what
  * the core makes of it.
  */
-import { InodeField as I } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { InodeField as I, MountField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { mountRow } from "../../../kernel/core-ts/files/src/shared/mounts.ts"
 import { SIZE_MOST } from "../../../kernel/core-ts/files/src/shared/shared-store.ts"
 import type { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Making, type Order, type Owner } from "../../../kernel/core/making.ts"
@@ -21,6 +22,15 @@ type Of<Kind extends Order["kind"]> = Extract<Order, { kind: Kind }>
 type Directory = Of<typeof Making.DIRECTORY>
 /** What the page has made itself has no time. */
 const OURS = 0n
+const FILES: ReadonlySet<Order["kind"]> = new Set([
+  Making.DEVICE,
+  Making.LINK,
+  Making.LATER,
+  Making.TEXT,
+])
+const isFile = ({ kind }: Order): boolean => FILES.has(kind)
+const TIME_WORDS = 2
+const directoryOf = (path: string): string => path.slice(0, path.lastIndexOf("/")) || "/"
 const orThere = (result: number, there: number): number => (result === -there ? 0 : result)
 
 export class InTypeScript {
@@ -38,6 +48,10 @@ export class InTypeScript {
     return Math.min(0, made)
   }
   private made(order: Order): number {
+    // TypeScript makes such a file, and then nobody can read it.
+    if (order.kind === Making.LATER && order.size > SIZE_MOST) return -Errno.FBIG
+    // A slash at the end asks for a directory, as on Linux. Some of these calls would make a file.
+    if (isFile(order) && order.path.endsWith("/")) return this.look(order.path, false)
     switch (order.kind) {
       case Making.DIRECTORY:
         return this.files.makeDirs(order.path, order.isNeeded) || this.settle(order)
@@ -110,7 +124,7 @@ export class InTypeScript {
   }
   /** Whoever has the directory has what is new in it. */
   private ownerAbove(path: string): Owner {
-    this.look(path.slice(0, path.lastIndexOf("/")) || "/", true)
+    this.look(directoryOf(path), true)
     const { uid, gid } = this.found
     return { uid, gid }
   }
@@ -127,10 +141,18 @@ export class InTypeScript {
     const { type, times } = this.found
     return type === FileType.LINK && times[2] === 0 && times[3] === 0
   }
+  /** The link that was found. Rust changes it in its place: it stays whose it is, and its directory has no other time. */
   private leadElsewhere(path: string, target: string): number {
+    const { uid, gid } = this.found
     if (this.root.readlink(ROOT_INO, path) === target) return 0
+    const { w, at } = this.files
+    this.look(directoryOf(path), true)
+    const times = at.inode + this.found.row * I.WORDS + I.ATIME
+    const before = w.slice(times, times + I.CTIME + TIME_WORDS - I.ATIME)
     this.root.unlink(ROOT_INO, path)
     this.root.symlink(target, ROOT_INO, path)
+    w.set(before, times)
+    this.giveNew(path, { uid, gid })
     return this.takeTime(path)
   }
   private takeTime(path: string): number {
@@ -140,8 +162,6 @@ export class InTypeScript {
   }
 
   private later({ path, mode, size, source, isOfImage }: Of<typeof Making.LATER>): number {
-    // TypeScript makes such a file, and then nobody can read it.
-    if (size > SIZE_MOST) return -Errno.FBIG
     if (!isOfImage) return orThere(this.files.pend(path, source, size, mode), Errno.EXIST)
     const { found } = this
     const errno = this.look(path, false)
@@ -179,10 +199,19 @@ export class InTypeScript {
   }
 
   private mount(order: Of<typeof Making.MOUNT>): number {
-    const { path, mode, pages, isComputed: computed = false, namesCome, ifEmpty } = order
+    const { path, mode, pages, hasOwnRoom = false, namesCome, ifEmpty } = order
+    const { isComputed: computed = false } = order
     if (ifEmpty && !this.isEmpty(path)) return Math.min(0, this.look(path, true))
-    const volume = this.volumes.mount(path, { mode, pages, computed })
-    return volume < 0 || !namesCome ? orThere(volume, Errno.BUSY) : this.files.awaitNames(path)
+    const volume = this.volumes.mount(path, { mode, pages, hasOwnRoom, computed })
+    if (volume < 0) return orThere(volume, Errno.BUSY)
+    if (namesCome) this.awaitNamesIn(volume)
+    return 0
+  }
+  /** `awaitNames` would follow the path again, and one with `..` may lead through the directory that is hidden now. */
+  private awaitNamesIn(volume: number): void {
+    const { w, at } = this.files
+    const root = w[mountRow(volume) + MountField.ROOT]!
+    w[at.inode + root * I.WORDS + I.MODE]! |= ModeFlag.NAMES_COME
   }
   private isEmpty(path: string): boolean {
     const handle = this.root.open(ROOT_INO, path, OpenFlag.DIRECTORY, 0)

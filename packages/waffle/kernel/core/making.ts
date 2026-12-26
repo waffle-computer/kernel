@@ -8,7 +8,7 @@ import { AREA } from "./area.ts"
 
 /** What an order makes. */
 export const Making = {
-  /** A directory, and all above it that is missing. They belong to whoever has the one above. */
+  /** A directory, and all above it that is missing. They belong to whoever has the one above, and right below `/` to root. */
   DIRECTORY: 1,
   /** Nothing. It only changes what is there. */
   ATTRIBUTES: 2,
@@ -42,6 +42,8 @@ export const MakingHow = {
   OF_IMAGE: 128,
   /** A file that is there gets these bytes when it has others. */
   REPLACES: 256,
+  /** The pages of this volume don't count for what all of them may have. */
+  OWN_ROOM: 512,
 } as const
 
 /** The words of an order. Its path comes behind them, and then its text. The next order begins at a multiple of eight bytes. */
@@ -115,6 +117,8 @@ export interface MountOrder {
   readonly path: string
   readonly mode: number
   readonly pages: number
+  /** For the system's own files, see `SYSTEM_PAGES`. */
+  readonly hasOwnRoom?: boolean
   readonly isComputed?: boolean
   readonly namesCome?: boolean
   readonly ifEmpty?: boolean
@@ -199,6 +203,7 @@ function written(order: Order): Written {
           [MakingHow.NAMES_COMPUTED, order.isComputed],
           [MakingHow.NAMES_COME, order.namesCome],
           [MakingHow.IF_EMPTY, order.ifEmpty],
+          [MakingHow.OWN_ROOM, order.hasOwnRoom],
         ),
         mode: order.mode,
         value: order.pages,

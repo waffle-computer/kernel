@@ -12,7 +12,7 @@ use crate::entries::{free_pieces, pieces, put_pieces};
 use crate::inodes::{Times, dirty_inode, no_room, touch_file};
 use crate::leaf::{Last, child_by, last_name, searched, without_slashes};
 use crate::missed::{Missed, missing_here};
-use crate::mounts::{as_directory, hide};
+use crate::mounts::{Room, as_directory, hide};
 use crate::needs::Need;
 use crate::notices::tell_found;
 use crate::pages::{Extent, Halt, LARGEST, Spared, free_page, page_to_write, place_of};
@@ -20,9 +20,10 @@ use crate::path::{
     Everywhere, Goal, Miss, Name, Rule, Who, charge_links, count_links_anew, is_in_pieces, same,
     size_of_link, walk_by,
 };
+use crate::proc;
 use crate::shares::{count_rows, may_have};
 use crate::stat::{Head64, Question};
-use crate::writes::empty;
+use crate::writes::{clear_pages, empty};
 use abi::layout::{
     Errno, FileType, Making, dentry, making_how, mode_flag, order, overflow, store, told,
 };
@@ -32,7 +33,7 @@ use ground::bytes::Bytes;
 use ground::edit::{Edit, Names, edit};
 use ground::free::has_free;
 use ground::host;
-use ground::ids::{EntryId, InodeId, Node, Slot};
+use ground::ids::{EntryId, InodeId, Node, ProcId, Slot};
 use ground::lock::Quiet;
 use ground::packed::Packed;
 use ground::tables::area::{Area, Side};
@@ -221,21 +222,31 @@ impl Rule for Finding {
     fn behind(self, who: Who, from: InodeId, link: InodeId) -> Result<Who, Errno> {
         Everywhere.behind(who, from, link)
     }
+    /// The page is no process, so `/proc/self` leads nowhere for it, as on Linux for a process that this `/proc` doesn't know.
+    #[inline(always)]
+    fn through(self, link: ProcId) -> Result<(), Errno> {
+        if proc::is_own(link) {
+            Err(Errno::ENOENT)
+        } else {
+            Ok(())
+        }
+    }
     #[inline(always)]
     fn missing(self, area: &Area, directory: InodeId, name: Name) -> Refusal {
         missing_here(area, directory, name)
     }
 }
-/// Where a path from the root leads that is laid out.
+/// Where a path from the root leads that is laid out. A link as its last name is followed only with `follow`.
 #[inline(never)]
 fn find(
     quiet: Quiet,
     area: &'static Area,
     looks: Slot,
     bytes: u32,
+    follow: bool,
 ) -> Packed<Result<Node, Refusal>> {
     let start = Node::ROOT;
-    let goal = walk_by(Finding, quiet, area, looks, Who::ROOT, start, bytes, true);
+    let goal = walk_by(Finding, quiet, area, looks, Who::ROOT, start, bytes, follow);
     Packed::new(goal.map(Goal::node))
 }
 /// The list is being made.
@@ -268,11 +279,15 @@ impl Work<'_> {
     /// Where the first `bytes` of that path lead, through all links.
     #[inline(always)]
     fn walk(self, bytes: u32) -> Result<Node, Refusal> {
+        self.walk_to(bytes, true)
+    }
+    #[inline(always)]
+    fn walk_to(self, bytes: u32, follow: bool) -> Result<Node, Refusal> {
         let area = self.me.area();
         Missed::forget(area);
         count_links_anew(area);
         let looks = self.me.thread.home().get();
-        find(self.edit.quiet(), area, looks, bytes).unpack()
+        find(self.edit.quiet(), area, looks, bytes, follow).unpack()
     }
     /// The file with this name in a directory, if there is one.
     #[inline(always)]
@@ -297,7 +312,8 @@ impl Work<'_> {
         }
         Ok(false)
     }
-    /// Makes the directory whose name the last walk has missed.
+    /// Makes the directory whose name the last walk has missed. Right below `/` it is root's, also when somebody else has `/`: else
+    /// they would get the directories of the system too.
     #[inline(always)]
     fn make_missed(self, order: Order) -> Result<(), Refusal> {
         const USUAL: u32 = 0o755;
@@ -311,7 +327,11 @@ impl Work<'_> {
         let new = NewFile::plan_without_room(self.edit, Who::ROOT, directory, name, 0)?;
         let maker = Maker {
             kind: FileType::Dir,
-            who: owner_of(directory),
+            who: if directory == InodeId::ROOT {
+                Who::ROOT
+            } else {
+                owner_of(directory)
+            },
             permissions: USUAL,
             aux: 0,
             ms: self.ms,
@@ -406,7 +426,11 @@ impl Work<'_> {
         if order.has(making_how::NAMES_COMPUTED) {
             mode |= mode_flag::NAMES_COMPUTED as u32;
         }
-        match hide(self.edit, directory, mode, order.value(), self.ms) {
+        let room = Room {
+            pages: order.value(),
+            own_room: order.has(making_how::OWN_ROOM).into(),
+        };
+        match hide(self.edit, directory, mode, room, self.ms) {
             // What is mounted there stays.
             Ok(_) | Err(Refusal::Errno(Errno::EBUSY)) => Ok(()),
             Err(refusal) => Err(refusal),
@@ -419,6 +443,10 @@ impl Work<'_> {
     fn make_file(self, order: Order) -> Result<bool, Refusal> {
         let path = self.lay_out(order.path);
         let end = without_slashes(path, order.path.len());
+        // A slash at the end asks for a directory, and this makes none. One that is there stays.
+        if end < order.path.len() {
+            return self.walk(order.path.len()).map(|_| true);
+        }
         let from = last_name(path, end);
         let above = if from > 1 {
             self.walk(from - 1)?
@@ -431,7 +459,7 @@ impl Work<'_> {
         };
         // In `/proc` nobody can make anything. What is there stays as everywhere.
         let Node::Stored(directory) = above else {
-            return self.walk(end).map(|_| true);
+            return self.walk_to(end, false).map(|_| true);
         };
         // `/`, `.` and `..` are there.
         let Last::Name(name) = Last::of(path.part(from, end - from)) else {
@@ -439,7 +467,6 @@ impl Work<'_> {
         };
         match self.child(directory, name)? {
             Some(there) => self.keep(there, order),
-            None if end < order.path.len() => Err(Errno::ENOENT.into()),
             None => self.make_new(directory, name, order).map(|()| true),
         }
     }
@@ -530,7 +557,7 @@ impl Work<'_> {
         let edit = self.edit;
         edit.open(file);
         self.put_text(file, row.source(), order.text)?;
-        let left = empty(edit, file, self.ms, None);
+        let left = clear_pages(edit, file, self.ms, None);
         // That takes it for a change by somebody else.
         let bits = row.mode().get().bits() | mode_flag::OF_IMAGE as u32;
         edit.set(row.mode(), Mode::new(FileType::File, bits));
@@ -586,10 +613,6 @@ impl Work<'_> {
             let times = Times::take(edit.quiet(), self.ms);
             touch_file(edit, file, order.text.len() as f64, times, None);
             return Ok(true);
-        }
-        if source.is_some() {
-            free_pieces(edit, row.volume().get(), source);
-            edit.set(row.source(), None);
         }
         let left = empty(edit, file, self.ms, None);
         // The bytes come with the next step.

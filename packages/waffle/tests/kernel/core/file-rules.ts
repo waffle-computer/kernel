@@ -26,6 +26,7 @@ import {
   chmod,
   fchmod,
   fill,
+  fillAt,
   fstat,
   identityOf,
   link,
@@ -565,10 +566,10 @@ const cases: Cases = {
       [4096, 8],
       [4097, 16],
       [5000, 16],
-      [100_000, 200],
+      [60_000, 120],
     ] as const
     for (const [size, want] of sizes) {
-      f.equal(`resize to ${size}`, resize(h, fd, size), 0)
+      f.equal(`write ${size}`, fillAt(h, fd, 0, size), 0)
       f.equal(`fstat of ${size}`, fstat(h, fd), 0)
       f.equal(`its descriptor, ${size} bytes`, blocksOf(h), want)
       f.equal(`stat of ${size}`, stat(h, PATH), 0)

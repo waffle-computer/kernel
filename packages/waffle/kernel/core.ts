@@ -113,7 +113,7 @@ export {
   ProgramFiles,
   versionOf,
 } from "./core-ts/combined/program-files.ts"
-export { Unfinished } from "./core-ts/combined/unfinished.ts"
+export { NO_PROGRAM, NO_THREAD, Unfinished } from "./core-ts/combined/unfinished.ts"
 export { Changes, type Copy } from "./core-ts/files/src/shared/changes.ts"
 export { checksum } from "./core-ts/files/src/shared/checksum.ts"
 export {
@@ -141,7 +141,7 @@ export {
   LoadField,
   LoadState,
   LossState,
-  MEMORY_PLACES,
+  MEMORY_PAGES,
   MEMORY_SHARE,
   MountField,
   MountState,
@@ -149,6 +149,7 @@ export {
   PAGE,
   PAGE_WORDS,
   ROOM_TRIES,
+  SYSTEM_PAGES,
   fileAt,
 } from "./core-ts/files/src/shared/layout.ts"
 export {

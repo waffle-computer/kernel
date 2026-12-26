@@ -60,7 +60,7 @@ export const maskFaults = [
     mask.without_lock().store(next);
     if is_sent || uncovers(me, held) {
         mask.without_lock().store(old);
-        return Err(Refusal::NotHere);
+        return Err(Refusal::Busy);
     }
     return Ok(old);
 `,

@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = 1683571244;
+pub const VERSION: i32 = 1288413517;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -671,6 +671,7 @@ pub mod mount {
     pub const PAGES: u32 = 16;
     pub const LIMIT: u32 = 20;
     pub const MAPS: u32 = 24;
+    pub const OWN_ROOM: u32 = 28;
     pub const WORDS: u32 = 32;
 }
 crate::numbered! { LoadState
@@ -782,7 +783,7 @@ pub mod store {
     pub const LONG_WRITE_PAGES: i32 = 1024;
     pub const MAX_VOLUMES: i32 = 16;
     pub const MAX_WORKERS: i32 = 256;
-    pub const MEMORY_PLACES: i32 = 131072;
+    pub const MEMORY_PAGES: i32 = 131072;
     pub const MOST_LINK_TEXT: i32 = 16384;
     pub const NAME_LENGTH: i32 = 65535;
     pub const NAME_REMOVED: i32 = 1073741824;
@@ -798,6 +799,7 @@ pub mod store {
     pub const ROOM_TRIES: i32 = 64;
     pub const STEP_LOOKS: i32 = 16384;
     pub const STEP_PAGES: i32 = 256;
+    pub const SYSTEM_PAGES: i32 = 640;
     pub const TURN_SHIFT: i32 = 8;
     pub const UNDO_PAIRS: i32 = 16384;
     pub const WRITE_PAGES: i32 = 64;
@@ -1657,7 +1659,6 @@ pub mod moved {
 pub mod open_how {
     pub const ACCESS: i32 = 3;
     pub const FOLLOW: i32 = 4;
-    pub const FOR_CALL: i32 = 8;
     pub const FD_FLAGS_SHIFT: i32 = 8;
 }
 pub mod open_has {
@@ -1747,6 +1748,7 @@ pub mod making_how {
     pub const IS_OURS: u32 = 64;
     pub const OF_IMAGE: u32 = 128;
     pub const REPLACES: u32 = 256;
+    pub const OWN_ROOM: u32 = 512;
 }
 pub mod order {
     pub const KIND: u32 = 0;
@@ -1834,13 +1836,21 @@ pub mod kept {
     pub const NAME: u32 = 152;
     pub const WORDS: u32 = 160;
 }
+crate::numbered! { Wants
+    Name = 0,
+    ToRead = 1,
+    ToChange = 2,
+}
 pub mod wanted {
     pub const DIRECTORY: u32 = 0;
     pub const FILE: u32 = 4;
     pub const HASH: u32 = 8;
     pub const TEXT: u32 = 12;
     pub const LENGTH: u32 = 16;
-    pub const WORDS: u32 = 20;
+    pub const WHAT: u32 = 20;
+    pub const PROGRAM: u32 = 24;
+    pub const SOURCE: u32 = 28;
+    pub const WORDS: u32 = 60;
 }
 pub mod asked {
     pub const FROM: u32 = 0;

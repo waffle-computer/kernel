@@ -112,7 +112,7 @@ async function startMachine(
     name: plan.volume!,
     life,
     pageLock: life,
-    places: 0,
+    memoryPages: 0,
   }
   const watchEnd = new AbortController()
   let isLost = false

@@ -51,6 +51,7 @@ const ONLY_IN_PAGE: readonly string[] = [
   "mounts: a tab that takes a volume over finds an empty /tmp",
   "mounts: a service listens again in /run after its page was closed without an end",
   "mounts: all files in memory share the budget, and it is as much as was said",
+  "mounts: programs read time zones whatever the budget is, also when another one has filled it",
   "mounts: a program can fill /run or a mounted /tmp with files, and the saved ones keep their room",
   "terminals: nothing is left of any terminal after dispose()",
 ]

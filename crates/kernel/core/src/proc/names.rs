@@ -250,6 +250,11 @@ fn find_lead(
     };
     Ok(Lead::To(node.ok_or(Errno::ENOENT)?))
 }
+/// Whether this is `/proc/self`, the only link that says something else to everybody.
+#[inline(always)]
+pub fn is_own(link: ProcId) -> bool {
+    Subject::of(link).is_some_and(|subject| subject.about == About::Entry(ProcEntry::Own))
+}
 /// The directory of the process that asks.
 #[inline(always)]
 fn own(looks: Slot) -> Result<ProcId, Errno> {

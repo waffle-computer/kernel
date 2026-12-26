@@ -18,7 +18,6 @@ import {
   newMemory,
   wordsOf,
   type Sizes,
-  MEMORY_PLACES,
 } from "../core.ts"
 import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import { watchesFor } from "../core-install.ts"
@@ -126,10 +125,10 @@ export interface SystemOptions extends Sizes {
   readonly warm?: number
   readonly restMs?: number
   /**
-   * Pages of files in memory, as in `/run`, that the disk Worker keeps when the cache has no room for them. Without a volume
-   * all files are in memory, and may have so many pages altogether. Then there is no such Worker before one is needed.
+   * So many pages all files in memory may have together, as those in `/run`. Without a volume that is all files there are, and no
+   * disk Worker before one is needed.
    */
-  readonly memoryPlaces?: number
+  readonly memoryPages?: number
   readonly host?: SentOptions
   /** Workers for programs with an adapter that are started before one is wanted. */
   readonly runners?: number
@@ -408,7 +407,7 @@ export class System {
       this.diskGone = this.whenGone(this.own)
       this.diskLost = this.diskGone.then(() => this.tellDiskLost())
       if (!this.options.startDisk)
-        void watchSite(this.files.w, this.watchEnd.signal).catch((error: unknown) =>
+        void this.watchSite().catch((error: unknown) =>
           console.error("no sign when the site is cleared:", error),
         )
       tellStage?.(Stage.StorageReady)
@@ -448,6 +447,10 @@ export class System {
   private get count(): number {
     return this.remotes.size + this.burying.size - (this.remotes.has(LANES) ? 1 : 0)
   }
+  private watchSite(): Promise<void> {
+    const { w } = this.files
+    return watchSite(w, this.watchEnd.signal, undefined, () => this.own?.endCleared(w))
+  }
   /** Resolves when the disk Worker has ended, or has said that it does nothing any more. */
   private whenGone(own: OwnDisk | undefined): Promise<void> {
     const isReleased = whenReleased(this.locks, lifeLock(this.pageLock.name))
@@ -481,14 +484,14 @@ export class System {
   private async startKeeper(signal: AbortSignal): Promise<OwnDisk | undefined> {
     const { memory, at, options, pageLock, bell } = this
     const { name: life } = pageLock
-    const places = memoryLimit(options)
+    const memoryPages = memoryLimit(options)
     const setup: MemorySetup = {
       version: TABLES_VERSION,
       memory,
       at,
       life,
       pageLock: life,
-      places,
+      memoryPages,
       bell,
     }
     let hasBegun = false
@@ -1122,9 +1125,10 @@ async function openFiles(
   pageLock: KeptLock,
   bell: BellOf,
 ): Promise<OpenFiles> {
-  const { volume, checkpointAt, memoryPlaces: places = MEMORY_PLACES } = options
+  const { volume, checkpointAt } = options
+  const memoryPages = memoryLimit(options)
   if (!volume) {
-    formatInMemory(memory, at, memoryLimit(options))
+    formatInMemory(memory, at, memoryPages)
     return {}
   }
   const setup: DiskSetup = {
@@ -1135,7 +1139,7 @@ async function openFiles(
     life: pageLock.name,
     pageLock: pageLock.name,
     checkpointAt,
-    places,
+    memoryPages,
     bell,
   }
   if (options.startDisk) return { brought: await options.startDisk(setup) }

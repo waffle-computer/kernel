@@ -2,6 +2,7 @@
  * What a system begins with: the core makes a list of files, and TypeScript does the same with one call after another, each on the
  * same tables. What is there before is random, and so are the lists. Then the same list again changes nothing, and one that is
  * stopped before any store is made again to its end. `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/making.ts [SEEDS]`.
+ * A second number says with which seed it begins.
  */
 import { dirname } from "node:path"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -35,6 +36,7 @@ import {
 } from "../core.ts"
 import { copyOf, differences, restore, type Tables, tablesOf } from "../compared-tables.ts"
 import { AT_CWD, broken, clock, LONG, makeWorld, stopClock, type World, worldOn } from "../world.ts"
+import { areAtOdds } from "./at-odds.ts"
 import { Dice } from "./dice.ts"
 import { coreFile } from "./files.ts"
 import { whenFull } from "./full-tables.ts"
@@ -44,6 +46,7 @@ import { chooseCore } from "./version.ts"
 import { timesIn, treeOf, unlike } from "./whole-tree.ts"
 
 const SEEDS = Number(process.argv[2] ?? 40)
+const FIRST = Number(process.argv[3] ?? 1)
 const STEPS = 60
 const LATER = 1000
 /** So often a list with a mount is made again until it changes nothing. */
@@ -87,8 +90,9 @@ function isOneChange(order: Order): boolean {
       return !order.isOurs
     case Making.LATER:
       return !order.isOfImage
+    // TypeScript opens the directory to see whether it is empty, which leaves its mark on the open files.
     case Making.MOUNT:
-      return !order.namesCome
+      return !order.namesCome && !order.ifEmpty
     case Making.ATTRIBUTES:
     case Making.TEXT:
       return false
@@ -193,10 +197,24 @@ class Orders {
         const isComputed = path === "/proc"
         const [namesCome, ifEmpty] = [!isComputed && dice.rarely(2), dice.rarely(2)]
         const pages = isComputed ? 0 : 20
-        return { kind, path, mode: 0o755, pages, isComputed, namesCome, ifEmpty }
+        const hasOwnRoom = namesCome !== ifEmpty
+        return { kind, path, mode: 0o755, pages, hasOwnRoom, isComputed, namesCome, ifEmpty }
       }
     }
   }
+}
+
+/**
+ * How the two differ after a list. Rust gives a file a new page for its new bytes, and the old one is not free before the disk Worker
+ * has seen that. So the free pages don't count when some were replaced.
+ */
+function unlikeAfter(
+  orders: readonly Order[],
+  want: readonly string[],
+  got: readonly string[],
+): readonly string[] {
+  const replaces = orders.some((order) => order.kind === Making.TEXT && order.replaces)
+  return unlike(want, got).filter((line) => !(replaces && /: pages left/.test(line)))
 }
 
 /** One system in which lists are made, while programs use it. */
@@ -234,11 +252,9 @@ class Scene {
     count(orders, got)
     if (got.answer !== want.answer || got.at !== want.at)
       say(`${got.answer} at ${got.at} instead of ${want.answer} at ${want.at}`)
-    // Rust gives a file a new page for its new bytes. The old one is not free before the disk Worker has seen that.
-    const replaces = orders.some((order) => order.kind === Making.TEXT && order.replaces)
-    const isPages = (line: string): boolean => /: pages left/.test(line)
-    const other = unlike(wanted, treeOf(world, old)).filter((line) => !(replaces && isPages(line)))
-    for (const text of other.slice(0, 6)) say(text)
+    const parting = orders[Math.min(got.at, want.at)]
+    if (parting && orders.length > 1 && got.at !== want.at) say(`they part at ${told(parting)}`)
+    for (const text of unlikeAfter(orders, wanted, treeOf(world, old)).slice(0, 6)) say(text)
     if (orders.every(isOneChange))
       for (const text of differences(after, made, true).slice(0, 5)) say(text)
     for (const text of broken(world)) say(text)
@@ -246,7 +262,7 @@ class Scene {
   }
   /**
    * Everything is there now. So nothing changes, not even a time. A mount may hide what the orders before it have made. Then that
-   * is made once more in there.
+   * is made once more in there. And a list that contradicts itself goes on changing files, but they always end the same.
    */
   private again(say: (text: string) => void, orders: readonly Order[], first: Made): void {
     const most = orders.some(({ kind }) => kind === Making.MOUNT) ? MOST_AGAIN : 1
@@ -263,7 +279,17 @@ class Scene {
       if (changed.length === 0) return
       last = made
     }
+    if (areAtOdds(this.h.world.files, orders.slice(0, last.at + 1))) changed = this.onceMore(orders)
     for (const text of changed.slice(0, 5)) say(text)
+  }
+  /** How the files differ when the list is made once more, whatever times they have. */
+  private onceMore(orders: readonly Order[]): readonly string[] {
+    const { world } = this.h
+    const now = (): readonly string[] => treeOf(world, timesIn(world))
+    const before = now()
+    clock.now += LATER
+    makeAll(coreOf(world), orders)
+    return unlikeAfter(orders, before, now()).map((text) => `once more, ${text}`)
   }
   /** What programs do meanwhile. */
   private use(): void {
@@ -304,6 +330,48 @@ function count(orders: readonly Order[], { answer }: Made): void {
 }
 const told = (order: Order): string =>
   JSON.stringify({ ...order, kind: nameOf(order), bytes: undefined }).slice(0, 200)
+
+/** What random lists seldom come to, one after the other in the same system. */
+function seldom(): void {
+  const scene = new Scene(new Dice(1), false)
+  const make = (order: Order): void => scene.both(told(order), [order])
+  // The page is no process.
+  const own = "/proc/self"
+  make({ kind: Making.DIRECTORY, path: "/proc" })
+  make({ kind: Making.MOUNT, path: "/proc", mode: 0o755, pages: 0, isComputed: true })
+  make({ kind: Making.DIRECTORY, path: own })
+  make({ kind: Making.ATTRIBUTES, path: `${own}/fd`, mode: 0o755 })
+  make({ kind: Making.MOUNT, path: `${own}/cwd`, mode: 0o755, pages: 20 })
+  make({ kind: Making.TEXT, path: `${own}/new`, mode: 0o644, bytes: TEXTS[1]! })
+  make({ kind: Making.LINK, path: own, target: "elsewhere" })
+  // A slash at the end asks for a directory.
+  const [source, bytes] = [sourceOf(1), TEXTS[1]!]
+  make({ kind: Making.DIRECTORY, path: "/srv" })
+  make({ kind: Making.DEVICE, path: "/srv/a/", device: 9, mode: 0o666 })
+  make({ kind: Making.LINK, path: "/srv/a/", target: "b" })
+  make({ kind: Making.LATER, path: "/srv/a/", mode: 0o755, size: 1, source, isOfImage: true })
+  make({ kind: Making.TEXT, path: "/srv/a/", mode: 0o644, bytes })
+  make({ kind: Making.DIRECTORY, path: "/srv/a/" })
+  make({ kind: Making.DEVICE, path: "/srv/a/", device: 9, mode: 0o666 })
+  make({ kind: Making.DEVICE, path: "/srv/b", device: 9, mode: 0o666 })
+  make({ kind: Making.TEXT, path: "/srv/b/", mode: 0o644, bytes, replaces: true })
+  // The path leads through the directory that is hidden then.
+  make({ kind: Making.MOUNT, path: "/srv/a/..", mode: 0o755, pages: 20, namesCome: true })
+  make({ kind: Making.MOUNT, path: "/open/d", mode: 0o755, pages: 20, ifEmpty: true })
+  // The page's own link leads elsewhere, and then two orders don't agree about it.
+  const toZone = (zone: string): Order => ({
+    kind: Making.LINK,
+    path: "/etc/localtime",
+    target: `/usr/share/zoneinfo/${zone}`,
+    isOurs: true,
+  })
+  make(toZone("UTC"))
+  make(toZone("Asia/Jerusalem"))
+  scene.both("two texts for a link", [toZone("UTC"), toZone("Asia/Tokyo")])
+  // What is new right below `/` is root's all the same.
+  make({ kind: Making.ATTRIBUTES, path: "/", owner: { uid: USER, gid: USER } })
+  make({ kind: Making.DIRECTORY, path: "/run/inner" })
+}
 
 const PROGRAMS = ["sh", "cat", "ls", "node", LONG]
 const image = (first: number, size: number): SystemImage =>
@@ -695,8 +763,9 @@ wrong.push(...whenFull())
 fullTables()
 brokenLists()
 brokenLink()
+seldom()
 for (const size of [9, (LARGE_PAGES - STEP_PAGES) * PAGE]) largeProgram(size)
-for (let seed = 1; seed <= SEEDS && wrong.length < MOST_WRONG; seed++) {
+for (let seed = FIRST; seed < FIRST + SEEDS && wrong.length < MOST_WRONG; seed++) {
   clock.now += seed
   const before = wrong.length
   new Scene(new Dice(seed), seed % 2 === 0).play()
