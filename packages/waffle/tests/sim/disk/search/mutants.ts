@@ -93,8 +93,8 @@ export const turnMutants: readonly SuiteMutant[] = [
     // The tab that wrote the last commit thinks that this has failed, and writes over it after coming back.
     name: "sync-without-a-mark",
     file: DISK,
-    find: "    if (this.w[Head.MARKED] === 0 && !(this.claim() && this.flush())) return false\n",
-    replace: "",
+    find: "    if (this.w[Head.MARKED] !== 0 && root.isConfirmed) return true\n",
+    replace: "    if (this.w[Head.MARKED] !== undefined && root.isConfirmed) return true\n",
     caughtBy: TurnCheck.SAVED,
   },
   {

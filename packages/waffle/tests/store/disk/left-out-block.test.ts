@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { newStat, OpenFlag, PAGE, StoreErrno as Errno } from "../../kernel/core.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
-import { Unreadable } from "../../../store/disk/disk-file.ts"
+import { HandleLost, Unreadable } from "../../../store/disk/disk-file.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { lostSince } from "../../../store/disk/disk-hold.ts"
 import { R, readRoots } from "../../../store/disk/root.ts"
@@ -23,6 +23,8 @@ await chooseForFile(afterAll)
 const SIZES: Sizes = { inodes: 256, pages: 256 }
 const [OLD, NEW, NEWEST, NEXT] = [1, 2, 3, 4]
 const HANG_MS = 120_000
+/** More than any case here needs. */
+const MOST_FLUSHES = 300
 
 /** How many bytes there are of each write of the flush in which the power goes. */
 const ARRIVALS: Record<string, (write: Write) => number> = {
@@ -38,8 +40,9 @@ const ARRIVALS: Record<string, (write: Write) => number> = {
 class LeavesOut extends Recorder {
   /** Each until all of it is written anew. */
   readonly bad = new Set<number>()
-  /** The flush after so many others fails. */
+  /** The flush after so many others fails, in this way. */
   failsIn = Infinity
+  failure: () => Error = () => new DOMException("the device fails", "UnknownError")
   private readonly failed = new Set<number>()
   /** Gets every disk that a power cut during a flush can leave, and which steps are missing there although their flushes had returned. */
   whenCut: ((cut: string, left: MemoryFile, missing: readonly number[]) => void) | undefined
@@ -64,12 +67,13 @@ class LeavesOut extends Recorder {
     throw new DOMException("the device fails", "UnknownError")
   }
   override flush(): void {
+    if (this.steps.length > MOST_FLUSHES) throw new Error("these flushes have no end")
     this.cut()
     if (this.failsIn-- > 0) return super.flush()
     this.failsIn = Infinity
     this.failed.add(this.steps.length - 1)
     this.steps.push([])
-    throw new DOMException("the device fails", "UnknownError")
+    throw this.failure()
   }
 
   /**
@@ -258,6 +262,29 @@ test("a record that is written only in part does not go over the one that says t
   for (const block of file.bad) left.write(new Uint8Array(PAGE), { at: block * PAGE })
   expect(valueOf(mounted(left, SIZES).store, "/a")).toBe(NEW)
 })
+
+/** Flushes of a sync that has nothing to save: what `prove` writes, a record, as many as can be missing, and the other record. */
+const OF_SYNC = 1 + 1 + APART + 1
+test.each(Array.from({ length: OF_SYNC }, (_, i) => i))(
+  "a sync is answered, and nothing is lost, when the browser has ended the file in flush %i of the sync before",
+  (failsIn) => {
+    const next = afterFailedFlush()
+    const { file, disk, lost } = next
+    const { whenCut } = file
+    file.whenCut = undefined
+    file.failure = () => new HandleLost("ended")
+    file.failsIn = failsIn
+    // As when a program asks. It gets its answer once the file is back.
+    disk.save(true)
+    expect(file.failsIn).toBe(Infinity)
+    expect(disk.isStillMine()).toBe(true)
+    syncNothing(next)
+    file.whenCut = whenCut
+    save(next, "/c", NEXT)
+    expect(lost).toEqual([])
+  },
+  HANG_MS,
+)
 
 /** A volume that says at each start that changes are missing, because no page has seen that yet. */
 function withKnownLoss(): MemoryFile {

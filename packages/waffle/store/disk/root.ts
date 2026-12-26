@@ -282,10 +282,6 @@ export class Root {
     if (this.isWritten || this.attempt) return false
     return PLACES.every((_, place) => this.confirms(place))
   }
-  /** Only the newest record says it. An earlier mount had to leave out a part too, or this one, before the file was opened again. */
-  get isOnlyOneToConfirm(): boolean {
-    return this.confirms(this.place) && !this.confirms(otherThan(this.place))
-  }
 
   /** Written, and no flush has returned since. */
   get isOnItsWay(): boolean {
@@ -361,9 +357,8 @@ export class Root {
   write(savedGroup: number): void {
     if (this.left === 0 || this.isWritten) return
     const isOther = this.isOtherNext()
-    // The place that leads to what was there before has to stay for some more commits. And the only one that confirms the
-    // last commit stays until it is safe: a write over it can stop in the middle.
-    if (!isOther && (this.left === 1 || (this.isNewestInUse && this.isOnlyOneToConfirm))) return
+    // The place that leads to what was there before has to stay for some more commits.
+    if (this.left === 1 && !isOther) return
     const next = this.words.slice()
     next[R.GENERATION] = (this.record?.[R.GENERATION] ?? 0) + (isOther ? 1 : 2)
     next[R.LOG_SAVED] = savedGroup
