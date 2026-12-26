@@ -229,6 +229,8 @@ export class Root {
   private flushes = 0
   /** From how many flushes on each place can be left as the only one. */
   private readonly safeFrom = [NEVER, NEVER]
+  /** The commit of `mustConfirm`, or 0. */
+  private unproven = 0
   /**
    * `words` is what the next record will say, and belongs to this from now on. `newest` is the newest one in the file, and
    * `older` the other one, if that leads to the same state.
@@ -258,6 +260,25 @@ export class Root {
       this.safeFrom[placeOf(older[R.GENERATION]!)] = older[R.GENERATION] === 1 ? isThereFrom(0) : 0
   }
 
+  /**
+   * Nobody can prove that the disk has ever had all of this commit, the last one that the mount has found. A later mount that finds
+   * a part of it wrong goes back to the commit before, however many flushes have returned, unless a record says that this one is
+   * saved. So from now on a record that does not say it is not good enough to be left as the only one.
+   */
+  mustConfirm(group: number): void {
+    this.unproven = group
+  }
+  get isConfirming(): boolean {
+    return this.unproven > 0
+  }
+  private confirms(place: number): boolean {
+    return (this.there[place]?.[R.LOG_SAVED] ?? 0) >= this.unproven
+  }
+  /** Only the newest record says it. An earlier mount had to leave out a part too, or this one, before the file was opened again. */
+  get isOnlyOneToConfirm(): boolean {
+    return this.confirms(this.place) && !this.confirms(otherThan(this.place))
+  }
+
   /** Written, and no flush has returned since. */
   get isOnItsWay(): boolean {
     return this.isWritten
@@ -271,10 +292,11 @@ export class Root {
   }
   /**
    * Both records lead to what this goes by, or there has only ever been one. So whatever a power cut takes back, a mount finds the
-   * same, and flushes with the records as they are bring them to the disk for good.
+   * same, and flushes with the records as they are bring them to the disk for good. The newest confirms the last commit, if that is needed.
    */
   get isAgreed(): boolean {
-    if (this.left > 0 || this.attempt || !this.isNewestInUse) return false
+    if (this.left > 0 || this.attempt || !this.isNewestInUse || !this.confirms(this.place))
+      return false
     return this.isOtherBlank || this.safeFrom[otherThan(this.place)] !== NEVER
   }
   /** That is done, so the next record can go to either place. */
@@ -325,8 +347,9 @@ export class Root {
   write(savedGroup: number): void {
     if (this.left === 0 || this.isWritten) return
     const isOther = this.isOtherNext()
-    // The place that leads to what was there before has to stay for some more commits.
-    if (this.left === 1 && !isOther) return
+    // The place that leads to what was there before has to stay for some more commits. And the only one that confirms the
+    // last commit stays until it is safe: a write over it can stop in the middle.
+    if (!isOther && (this.left === 1 || (this.isNewestInUse && this.isOnlyOneToConfirm))) return
     const next = this.words.slice()
     next[R.GENERATION] = (this.record?.[R.GENERATION] ?? 0) + (isOther ? 1 : 2)
     next[R.LOG_SAVED] = savedGroup
@@ -334,7 +357,7 @@ export class Root {
     this.attempt = next
     // A write that throws may have torn what was in its place. The next one goes there again, never over the other one.
     const place = placeOf(next[R.GENERATION]!)
-    const safeFrom = this.safeFrom[place]!
+    const safeFrom = this.confirms(place) ? this.safeFrom[place]! : NEVER
     this.safeFrom[place] = NEVER
     this.put(next)
     this.safeFrom[place] = safeFrom
