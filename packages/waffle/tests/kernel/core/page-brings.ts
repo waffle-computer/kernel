@@ -4,6 +4,8 @@
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/page-brings.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { BLOCK } from "../../../kernel/abi/calls.ts"
+import { Waiter } from "../../../kernel/core-ts/late/askings.ts"
 import { fillWaiting } from "../../../kernel/late/filled.ts"
 import {
   Errno,
@@ -13,9 +15,11 @@ import {
   LoadState,
   newStat,
   NO_PROGRAM,
+  NO_THREAD,
   OpenFlag,
   ROOT_INO,
   SharedStore,
+  Unfinished,
 } from "../core.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { newWorker, OTHER, stopClock, type World, worldOn } from "../world.ts"
@@ -42,6 +46,10 @@ enum Kept {
   IN_MEMORY,
   ON_DISK,
 }
+/** Makes the file at `PATH` wait for these contents. A promised one waits for the page, and a program is one of the system. */
+type Make = (files: World["files"], source: Int32Array, size: number) => number
+const promised: Make = (files, source, size) => files.pend(PATH, source, size, 0o666)
+const program: Make = (files, source, size) => files.imageFile(PATH, source, size)
 /** A file that waits, the page, and a Worker. */
 class Waiting {
   readonly h: Hand
@@ -52,7 +60,7 @@ class Waiting {
   readonly near: NearDisk | undefined
   /** Another Worker's look at the files, in TypeScript. */
   readonly other: World["files"]
-  constructor(size = LONG, kept = Kept.IN_MEMORY) {
+  constructor(size = LONG, kept = Kept.IN_MEMORY, make = promised) {
     let near: NearDisk | undefined
     const world = worldOn(
       (memory, at) => {
@@ -68,7 +76,7 @@ class Waiting {
     this.other = newWorker(world.kernel.memory, world.at, OTHER, world.tasks).files
     this.other.actFor(0, 0)
     this.bytes = programOf(size, 3)
-    const errno = this.other.pend(PATH, standsFor(FIRST), size, 0o666)
+    const errno = make(this.other, standsFor(FIRST), size)
     if (errno !== 0) throw new Error(`it can't be promised: ${errno}`)
     const stat = newStat()
     this.other.stat(ROOT_INO, PATH, true, stat)
@@ -84,6 +92,20 @@ class Waiting {
   filled(bytes = this.bytes, number = FIRST): Promise<number> {
     const { kernel, files } = this.world
     return fillWaiting(kernel, files, this.row, standsFor(number), bytes)
+  }
+  /** The same, but `act` comes in between as soon as the Worker waits for the disk. */
+  async filledAround(f: Findings, act: () => Promise<void>): Promise<number> {
+    const { kernel, files } = this.world
+    const { row, bytes } = this
+    const by = new Unfinished(NO_THREAD)
+    by.filling = { row, file: this.other.identityOf(row), program: NO_PROGRAM, first: 0 }
+    const attempt = (): number => kernel.core!.bring(by, { bytes, source: standsFor(FIRST) })
+    files.waiter = Waiter.OWN
+    f.equal("it waits for the disk", attempt(), BLOCK)
+    f.isTrue("nothing is copied before that", by.filling!.first > 0)
+    await act()
+    files.waiter = Waiter.NOBODY
+    return files.patient(attempt)
   }
   /** One step of the page. */
   step(first: number, bytes = this.bytes, file = this.other.identityOf(this.row)): number {
@@ -203,6 +225,21 @@ const cases: Record<string, Case> = {
     const it = new Waiting(LONGER_THAN_MEMORY, Kept.ON_DISK)
     f.equal("the fill", await it.filled(), 0)
     await it.isRight(f)
+  },
+  // TypeScript goes on where it was, and the start of the file is zeros then.
+  async "a Worker begins again when the program is replaced while it waits for the disk"(f) {
+    for (const replaced of [[FIRST], [OTHERS, FIRST]]) {
+      const it = new Waiting(LONGER_THAN_MEMORY, Kept.ON_DISK, program)
+      const { other } = it
+      const fill = it.filledAround(f, async () => {
+        for (const number of replaced) {
+          const put = (): number => program(other, standsFor(number), LONGER_THAN_MEMORY)
+          f.equal(`program ${number}`, await other.patient(put), 0)
+        }
+      })
+      f.equal("the fill", await fill, 0)
+      await it.isRight(f)
+    }
   },
   async "the page waits until the disk has made room"(f) {
     const it = new Waiting(LONGER_THAN_MEMORY, Kept.ON_DISK)
