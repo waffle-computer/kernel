@@ -1608,7 +1608,7 @@ function hasAnother(h: Hand): void {
     h,
     () => {
       kernel.close(lost.slot, 0)
-      h.open("/open/b")
+      h.open("/open/b", { write: true })
       locksAll(h, 0)
       h.world.five.dup(2, 9, 0)
       hasDeleted(h, "/home/u/file")
