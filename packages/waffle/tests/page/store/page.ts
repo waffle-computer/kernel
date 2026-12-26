@@ -5,15 +5,20 @@ import type { StartMachine } from "../../../kernel/page/api/page.ts"
 import { createRuntime } from "../../../kernel/page/api/start.ts"
 import { startMachine } from "../../../kernel/page/own/machine.ts"
 import type { Runtime } from "../../../runtime.ts"
+import { fileState, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
 import { openSign } from "../../../store/disk/site-sign.ts"
 import { Errno } from "../../../vfs/errno.ts"
-import { type Files, Head } from "../../kernel/core.ts"
+import { type Files, FileState, Head } from "../../kernel/core.ts"
 import { type Deed, type Gate, type Order, PLACES, type Told, Trouble } from "./trouble.ts"
 
 /** The runtime's files are at the root of this site. */
 const FILES = "/"
 const DISK_WORKER = new URL("/disk-worker.js", location.href).href
-const PAUSES = new Set<Trouble>(PLACES).add(Trouble.PAUSE_HELD).add(Trouble.PAUSE_READ)
+const PAUSES = new Set<Trouble>(PLACES)
+  .add(Trouble.PAUSE_HELD)
+  .add(Trouble.PAUSE_READ)
+  .add(Trouble.PAUSE_SAVE)
+  .add(Trouble.PAUSE_CLOSE)
 let trouble: Trouble | undefined
 /** The names go into the tree on the disk soon after every commit, so that the next start has to read them there. */
 let areTreesWritten = false
@@ -58,6 +63,10 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 /** Far longer than a read, or a flush before it, takes on a slow disk of a busy machine. */
 const READS_MOST_MS = 20_000
 const LOOK_EVERY_MS = 50
+/** Far longer than a page needs to hear of a clear. */
+const LOSS_MOST_MS = 15_000
+/** Longer than a case may take. */
+const NEVER_MS = 600_000
 /** Together they take less than a case may. */
 const COMMITS_MOST = 300
 const COMMIT_EVERY_MS = 100
@@ -118,7 +127,9 @@ const ops = {
     atGate = Promise.withResolvers()
     // Tabs share these volumes, and each waits until the one before it has ended.
     const saved = { storage: "opfs", onBusy: "wait" } as const
-    const filesystem = volume === undefined ? {} : { ...saved, name: volume }
+    // A runtime gives up a disk that doesn't answer once this is over, and says the same then as after a clear.
+    const patience = wrong === Trouble.PAUSE_CLOSE ? { shutdownTimeoutMs: NEVER_MS } : {}
+    const filesystem = volume === undefined ? {} : { ...saved, ...patience, name: volume }
     const started = createRuntime({ files: FILES, filesystem }, start)
     runtime = started
     return told(() => started.filesystem.ready())
@@ -142,6 +153,27 @@ const ops = {
   async write(path: string, text: string): Promise<void> {
     await runtime!.filesystem.writeFile(path, text)
   },
+  /** The last thing that is written before the page is hidden, and gives its volume to others. */
+  async writeAndHide(path: string, text: string): Promise<void> {
+    await runtime!.filesystem.writeFile(path, text)
+    letGo(words!)
+  },
+  /** Until its disk Worker is about to close the file, which Chromium may never finish after a clear. */
+  async givesFileUp(): Promise<void> {
+    while (fileState(words!) === FileState.OPEN) await sleep(LOOK_EVERY_MS)
+  },
+  /** The page is shown again, and its programs want the disk. */
+  async show(): Promise<void> {
+    takeBack(words!)
+  },
+  /** Whether the page hears that its volume is gone. */
+  async hearsOfLoss(): Promise<boolean> {
+    const { filesystem } = runtime!
+    const end = performance.now() + LOSS_MOST_MS
+    while (!filesystem.ownershipLost && performance.now() < end) await sleep(LOOK_EVERY_MS)
+    return filesystem.ownershipLost
+  },
+  isLost: async (): Promise<boolean> => runtime!.filesystem.ownershipLost,
   async install(name: string, path: string): Promise<void> {
     const bytes = await (await fetch(`/${name}.wasm`)).bytes()
     await runtime!.filesystem.writeFile(path, bytes)
