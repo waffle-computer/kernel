@@ -147,8 +147,9 @@ function stoppable(all: CoreModules, calls: CombinedCalls, step: () => void): Si
     const half = length >>> 1
     const first = (): void => move(bytes, to, from, half)
     const second = (): void => move(bytes, to + half, from + half, length - half)
-    // Where the two places overlap, the other order would move bytes of the later half before their time.
-    const [one, other] = to > from ? [second, first] : [first, second]
+    // Where it goes up and overlaps, the first half would overwrite what the second one still has to move.
+    const isUpwards = to > from && to < from + length
+    const [one, other] = isUpwards ? [second, first] : [first, second]
     one()
     step()
     other()

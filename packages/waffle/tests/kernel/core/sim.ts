@@ -24,9 +24,11 @@ export interface Site {
 
 /** What `memory.copy` does. It isn't `set`, because a test replaces that to count the copies that JavaScript makes for a call. */
 export function move(bytes: Uint8Array, to: number, from: number, length: number): void {
-  if (Math.min(to, from) < 0 || Math.max(to, from) + length > bytes.length)
+  // The instruction takes them without a sign, and an import gets them with one.
+  const [target, source, count] = [to >>> 0, from >>> 0, length >>> 0]
+  if (Math.max(target, source) + count > bytes.length)
     throw new RangeError("a copy goes past the end of the memory")
-  bytes.copyWithin(to, from, from + length)
+  bytes.copyWithin(target, source, source + count)
 }
 /** The module as it is, with `before` at every pause. */
 export function transparent(memory: WebAssembly.Memory, before: () => void): Sim {
@@ -44,7 +46,7 @@ export function transparent(memory: WebAssembly.Memory, before: () => void): Sim
     },
     fill(_site, to, value, bytes) {
       before()
-      new Uint8Array(buffer, to, bytes).fill(value)
+      new Uint8Array(buffer, to >>> 0, bytes >>> 0).fill(value)
     },
     notify(_site, address, count) {
       before()

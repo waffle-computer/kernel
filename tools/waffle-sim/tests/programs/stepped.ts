@@ -12,6 +12,8 @@ export const Scene = {
   TERMINATE: "terminate",
   HALVES: "halves",
   OVERLAP: "overlap",
+  LATE: "late",
+  ODD: "odd",
   OUTSIDE: "outside",
   CUT_OFF: "cut off",
   SET_UP: "set up",
@@ -36,6 +38,8 @@ const [WATCHED, END_OF_WATCHED] = [8, 16] as const
 const [LONG, LONG_WORDS] = [16, 32] as const
 /** A shorter fill has these words, and a copy of them comes behind it. */
 const [FILLED, COPIED, SHORT_WORDS] = [LONG, LONG + 8, 8] as const
+/** A copy whose bytes begin and end in the middle of a word, from the first place to the second one. */
+const [ODD_FROM, ODD_TO, ODD_BYTES] = [LONG * WORD + 1, (LONG + 8) * WORD + 2, 13] as const
 const PAGE_BYTES = 65_536
 /** What whoever looks on finds half done. */
 export const [HALF_A_FILL, HALF_A_COPY] = [1, 2] as const
@@ -116,6 +120,21 @@ const first: Readonly<Record<Scene, Play>> = {
     code.copy(LONG * WORD, (LONG + 1) * WORD, last * WORD)
     note(wrong((i) => Math.min(i, last - 1)))
   },
+  /** Notes the word that the other one may have stored right before the copy. */
+  [Scene.LATE]({ note }, code, words) {
+    code.add_at_once(0)
+    code.copy((LONG + 1) * WORD, LONG * WORD, SHORT_WORDS * WORD)
+    note(words[LONG + 1]!)
+  },
+  /** Notes how many bytes are wrong, also beside the copy. */
+  [Scene.ODD]({ note }, code, words) {
+    const bytes = new Uint8Array(words.buffer)
+    for (let i = 0; i < ODD_BYTES; i++) bytes[ODD_FROM + i] = i + 1
+    code.copy(ODD_TO, ODD_FROM, ODD_BYTES)
+    const right = (i: number): number => (i < 0 || i >= ODD_BYTES ? 0 : i + 1)
+    const places = Array.from({ length: ODD_BYTES + 2 * WORD }, (_, i) => i - WORD)
+    note(places.filter((i) => bytes[ODD_TO + i] !== right(i)).length)
+  },
   [Scene.OUTSIDE](_context, code) {
     code.copy(0, WORD, PAGE_BYTES)
   },
@@ -147,6 +166,9 @@ const second: Readonly<Partial<Record<Scene, Play>>> = {
       if (words[FILLED]! !== 0 && words[FILLED + SHORT_WORDS - 1]! === 0) note(HALF_A_FILL)
       if (words[COPIED]! !== 0 && words[COPIED + SHORT_WORDS - 1]! === 0) note(HALF_A_COPY)
     }
+  },
+  [Scene.LATE](_context, _code, words) {
+    for (let i = 0; i < TIMES; i++) if (Atomics.load(words, 0) === 1) words[LONG] = 1
   },
   [Scene.TERMINATE](_context, code) {
     for (let value = 1; ; value++) {

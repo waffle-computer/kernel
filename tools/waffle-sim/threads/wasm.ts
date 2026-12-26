@@ -149,8 +149,12 @@ class Steps {
     const [at, start] = [target.byteOffset, all.byteOffset]
     // The second half would find bytes there that have moved already.
     const isOverlap = Math.abs(at - start) < target.length
-    const source = isOverlap ? all.slice() : all
-    const part: Part = (a, b) => target.set(source.subarray(a, b), a)
+    let source = all
+    const part: Part = (a, b) => {
+      // Only after the first step, so that it has what others have stored until then.
+      if (isOverlap && a === 0) source = all.slice()
+      target.set(source.subarray(a, b), a)
+    }
     const isRead = realm.isQuiet(id, wordAt(at))
     if (isRead) return this.move(Op.READ_MANY, start, target.length, part)
     this.move(Op.WRITE_MANY, at, target.length, this.told(target, part))
