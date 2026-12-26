@@ -273,7 +273,7 @@ const sources = {
   },
 } as const satisfies Readonly<Record<string, Source>>
 type SourceName = keyof typeof sources
-enum Then {
+enum After {
   /** The other thread ends right after that. */
   Ends = "and ends",
   /** The place of the first one in the tables goes to a device that somebody else opens. */
@@ -283,7 +283,7 @@ enum Then {
 interface Swap {
   readonly first: SourceName
   readonly second: SourceName
-  readonly then?: Then
+  readonly after?: After
   readonly wanted?: number
 }
 const swaps: readonly Swap[] = [
@@ -292,10 +292,10 @@ const swaps: readonly Swap[] = [
   { first: "zeros", second: "nothing" },
   { first: "zeros", second: "random bytes" },
   { first: "random bytes", second: "zeros" },
-  { first: "zeros", second: "a file", then: Then.Ends },
-  { first: "random bytes", second: "nothing", then: Then.Ends },
-  { first: "zeros", second: "a file", then: Then.Reused },
-  { first: "zeros", second: "a file", then: Then.Reused, wanted: SHORT },
+  { first: "zeros", second: "a file", after: After.Ends },
+  { first: "random bytes", second: "nothing", after: After.Ends },
+  { first: "zeros", second: "a file", after: After.Reused },
+  { first: "zeros", second: "a file", after: After.Reused, wanted: SHORT },
 ]
 const reads = {
   read: (program: Program, fd: number) => program.read(fd),
@@ -304,11 +304,11 @@ const reads = {
 /** From some step on the number of a device stands for something else. The read is all of one of the two. */
 function readWhileReplaced(
   how: keyof typeof reads,
-  { first, second, then, wanted = LONG }: Swap,
+  { first, second, after, wanted = LONG }: Swap,
   bad: string[],
 ): string {
   const what = `${how} ${wanted} bytes of ${first} while another thread puts ${second} there`
-  const name = then ? `${what} ${then}` : what
+  const name = after ? `${what} ${after}` : what
   const h = new Hand(false)
   fill(h, PATH, LONG_TEXT)
   h.chmod(PATH, 0o666)
@@ -323,8 +323,8 @@ function readWhileReplaced(
   const helper = secondThread(h)
   const act = (other: Hand): void => {
     if (other.world.calls.dup(helper, theirs, own, true, false) !== own) throw new Error("it stays")
-    if (then === Then.Ends) other.world.kernel.end(helper.slot, THREAD_OVER)
-    if (then === Then.Reused && other.open(THIRD) < 0) throw new Error("nobody opens it")
+    if (after === After.Ends) other.world.kernel.end(helper.slot, THREAD_OVER)
+    if (after === After.Reused && other.open(THIRD) < 0) throw new Error("nobody opens it")
   }
   return atEachStep(name, h, OWN, act, (step) => {
     const wrong = (what: string): void => void bad.push(`${name}, at step ${step}: ${what}`)
@@ -337,7 +337,7 @@ function readWhileReplaced(
       wrong(`errno ${errno}, ${got.length} bytes that are not all of one`)
     // TypeScript makes the call when the first one is closed before Rust has seen what it is, and then it reads the second one.
     const isInRust = tallies.at(-1)?.calls[`fd_${how}`]?.missed === 0
-    if (!isInRust && (then === Then.Reused || !isOfSecond)) wrong("it goes on to TypeScript")
+    if (!isInRust && (after === After.Reused || !isOfSecond)) wrong("it goes on to TypeScript")
     if (second !== "a file") return
     const at = h.world.calls.seek(h.task, theirs, 0, Whence.CUR)
     if (at !== (isOfSecond && how === "read" ? wanted : 0)) wrong(`the file is at ${at}`)
