@@ -7,7 +7,6 @@ import { CannotBring, Pending } from "../../../../kernel/late/pending.ts"
 import { SystemImage } from "../../../../kernel/late/system-image.ts"
 import type { Machine } from "../../../../kernel/page/api/page.ts"
 import { Making, type Order } from "../../../../kernel/core/making.ts"
-import { FT_DIR } from "../../../../kernel/abi/wire.ts"
 import { PageFiles } from "../../../../kernel/page/page-files.ts"
 import { packedProblem } from "../../../../kernel/worker/packed.ts"
 import { isWasm } from "../../../../kernel/worker/program-file.ts"
@@ -140,10 +139,10 @@ class FakeWorker {
     cwd: string,
     { executable, argv }: ExecRequest,
   ): Promise<readonly string[] | number> {
-    const caller = new Someone(this.world, this.taskOf(slot))
-    const folder = await this.again(() => caller.stat(cwd))
-    if (typeof folder === "number") return folder
-    if (folder.type !== FT_DIR) return -Errno.NOTDIR
+    const { calls } = this.world
+    const by = new Unfinished(slot)
+    const errno = await this.again(() => calls.workIn(this.taskOf(slot), cwd, by))
+    if (errno < 0) return errno
     let found = linesOf(argv)
     for (let path = executable, scripts = 0; scripts < MOST_SCRIPTS; scripts++) {
       const head = await this.headOf(slot, path)

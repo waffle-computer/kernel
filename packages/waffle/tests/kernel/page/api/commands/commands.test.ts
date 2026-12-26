@@ -1,19 +1,17 @@
 /** How a command begins and ends, on real tables and with a Worker that this thread plays. */
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import type { SpawnCommandOptions } from "../../../../../kernel/page/types/commands.ts"
+import { PageProcess, type Program } from "../../../../../kernel/page/own/process.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
-import { Domain, Errno, Kernel, PAGE_OWNER } from "../../../core.ts"
-import { unix } from "../../../core/socket-steps.ts"
+import { Kernel, PAGE_OWNER } from "../../../core.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
-import type { Beside } from "../../beside.ts"
-import { Sockets } from "../../sockets.ts"
 import { type Behaviour, type Made, makeRuntime } from "../fake-worker.ts"
 import { chooseForFile } from "../../../scene.ts"
 
 await chooseForFile(afterAll)
 
 const encoder = new TextEncoder()
-const TERM = 15
+const [KILL, TERM] = [9, 15]
 const [STOP, CONTINUE] = [19, 18]
 /** Nobody else here has this number. */
 const HOLDER = 7
@@ -22,10 +20,6 @@ const KILLED = { kind: "signaled", code: 9, status: 137 }
 /** A start takes fewer turns of the page than this. */
 const TURNS = 60
 const LONG_ARGUMENT = 64 * 1024 * 1024
-/** Descriptors that every program has. */
-const STANDARD = 3
-/** Where two programs meet. No file has this name. */
-const MEETING = unix("\0meeting")
 
 const programs: Record<string, Behaviour> = {
   "/bin/true": () => Promise.resolve(0),
@@ -48,15 +42,25 @@ function make(more: Record<string, Behaviour> = {}): Counted {
 afterEach(async () => {
   for (const { runtime } of made.splice(0)) await runtime.dispose().catch(() => {})
 })
-const socketsOf = (beside: Beside, { slot }: { readonly slot: number }): Sockets =>
-  new Sockets(beside.world, beside.programIn(slot).task)
-/** Asks until something else comes than `EAGAIN`. */
-async function untilReady(ask: () => number): Promise<number> {
-  for (;;) {
-    const answer = ask()
-    if (answer !== -Errno.AGAIN) return answer
-    await Bun.sleep(1)
-  }
+/**
+ * With the next program at `path` the page starts `other`, which gets the same ends of its pipes. No program can give them away: that
+ * takes a message with descriptors, which the kernel refuses.
+ */
+function startBeside(path: string, other: string): Promise<Program> {
+  const { start } = PageProcess.prototype
+  const started = Promise.withResolvers<Program>()
+  const spy = spyOn(PageProcess.prototype, "start").mockImplementation(async function (
+    this: PageProcess,
+    plan,
+    ...given
+  ) {
+    if (plan.path !== path) return start.call(this, plan, ...given)
+    spy.mockRestore()
+    const same = { ...plan, path: other, argv: [other] }
+    started.resolve((await start.call(this, same, new AbortController().signal))!)
+    return start.call(this, plan, ...given)
+  })
+  return started.promise
 }
 /** The page gives some things back a few turns after a result. */
 async function untilSame(counts: Counted["counts"], before: unknown): Promise<void> {
@@ -229,40 +233,28 @@ test.each<[what: string, options: SpawnCommandOptions]>([
   "a command has its result after %s, though a program outside it keeps its output open",
   async (_, options) => {
     const taken = Promise.withResolvers<void>()
-    const listens = Promise.withResolvers<void>()
-    const { runtime, beside, counts } = make({
+    const { runtime, counts } = make({
       "/bin/says": async (program) => {
         await program.write(1, "said")
-        await listens.promise
-        const sockets = socketsOf(beside, program)
-        const fd = sockets.open(Domain.UNIX)
-        expect(sockets.connect(fd, MEETING)).toBe(0)
-        expect(sockets.give(fd, 1)).toBe(0)
         await taken.promise
         return options.onLeaderExit ? 0 : program.sleep()
       },
-      // It has the same open file.
-      "/bin/holds": async (program) => {
-        const sockets = socketsOf(beside, program)
-        const fd = sockets.open(Domain.UNIX)
-        expect(sockets.bind(fd, MEETING)).toBe(0)
-        expect(sockets.listen(fd, 1)).toBe(0)
-        listens.resolve()
-        const other = await untilReady(() => sockets.accept(fd))
-        expect(await untilReady(() => sockets.take(other))).toBeGreaterThanOrEqual(STANDARD)
+      // It has the same open files.
+      "/bin/holds": (program) => {
         taken.resolve()
         return program.sleep()
       },
     })
     await runtime.run("/bin/true")
     const before = counts()
+    const other = startBeside("/bin/says", "/bin/holds")
     const command = runtime.spawn("/bin/says", [], options)
-    const holder = runtime.spawn("/bin/holds")
+    const holder = await other
     await taken.promise
     if (!options.deadlineMs && !options.onLeaderExit) void command.kill()
     const { stdout } = await command.result
     expect(new TextDecoder().decode(stdout.bytes)).toBe("said")
-    await holder.kill()
+    await holder.endTree(KILL)
     await untilSame(counts, before)
   },
 )

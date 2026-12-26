@@ -26,8 +26,6 @@ const YES = new Uint8Array(Int32Array.of(1).buffer)
 /** It waits for so many seconds, which is not at all. */
 const AT_ONCE = new Uint8Array(Int32Array.of(1, 0).buffer)
 const ERROR_BYTES = 4
-/** A file goes with something else. */
-const ONE_BYTE = Uint8Array.of(1)
 /** So much finds room beside the other arguments of a call. */
 const PIECE_BYTES = 16_384
 
@@ -73,16 +71,6 @@ export class Sockets {
   }
   accept(fd: number): number {
     return this.made(this.calls.call("accept4", fd, null, HOW))
-  }
-  /** Lets whoever is at the other end have an open file too. */
-  give(fd: number, file: number): number {
-    const files = new Uint8Array(Int32Array.of(file).buffer)
-    return this.calls.call("sendmsg", fd, ONE_BYTE, FLAGS, null, files)
-  }
-  /** The descriptor of a file that somebody gives, once it is there. */
-  take(fd: number): number {
-    const errno = this.calls.call("recvmsg", fd, ONE_BYTE.length, FLAGS, null, 1)
-    return errno < 0 ? errno : this.calls.word(1)
   }
   /** Says that no more bytes come. */
   finish(fd: number): number {
