@@ -607,21 +607,27 @@ test("whoever writes while the room of the old files is on its way waits for it,
 
 // ---- Damage ----
 
-test("damage anywhere in the old folder stops neither the start nor a commit", () => {
-  const whole = many()
-  const outcomes = { closed: 0, right: 0, readOnly: 0 }
-  for (let at = 0; at < whole.getSize(); at += PAGE) {
-    if (whole.bytesAt(at, PAGE).every((byte) => byte === 0)) continue
-    const file = new MemoryFile(whole)
-    file.write(
-      whole.bytesAt(at, PAGE).map((byte) => byte ^ 0x55),
-      { at },
-    )
-    outcomes[outcomeOf(file)]++
-  }
-  expect(outcomes.right).toBeGreaterThan(outcomes.closed)
-  expect(outcomes.readOnly).toBe(0)
-})
+/** Each damaged block needs fresh tables, a Worker and a program to open the volume. */
+const DAMAGE_HANG_MS = 120_000
+test(
+  "damage anywhere in the old folder stops neither the start nor a commit",
+  () => {
+    const whole = many()
+    const outcomes = { closed: 0, right: 0, readOnly: 0 }
+    for (let at = 0; at < whole.getSize(); at += PAGE) {
+      if (whole.bytesAt(at, PAGE).every((byte) => byte === 0)) continue
+      const file = new MemoryFile(whole)
+      file.write(
+        whole.bytesAt(at, PAGE).map((byte) => byte ^ 0x55),
+        { at },
+      )
+      outcomes[outcomeOf(file)]++
+    }
+    expect(outcomes.right).toBeGreaterThan(outcomes.closed)
+    expect(outcomes.readOnly).toBe(0)
+  },
+  DAMAGE_HANG_MS,
+)
 function outcomeOf(file: MemoryFile): "closed" | "right" | "readOnly" {
   let system: System
   try {
