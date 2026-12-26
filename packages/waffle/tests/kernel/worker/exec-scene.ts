@@ -175,14 +175,19 @@ export function changeMask(
   { slot, kernel: { worker } }: Thread,
   how: MaskChange,
   signals: number,
-  { step, happens, withLock = false }: Interruption,
+  { step, happens, withLock = false, waits }: Interruption,
 ): Changed {
   let left = step
   const interrupt = (): void => {
     if (mutex.holder === 0 && --left === 0) happens()
   }
   const caller = new Task(slot, pid, home)
-  const { five, guest } = newWorker(memory, at, worker, [caller], interrupt)
+  const { five, guest, kernel } = newWorker(memory, at, worker, [caller], interrupt)
+  const awaitLock = kernel.awaitLock.bind(kernel)
+  kernel.awaitLock = () => {
+    waits?.()
+    awaitLock()
+  }
   // A program's masks begin with signal 1.
   guest.view.setBigUint64(SET_AT, BigInt(signals >>> 1), true)
   const result = five.quickMask(how, SET_AT, 0)
@@ -193,6 +198,8 @@ interface Interruption {
   readonly step: number
   readonly happens: () => void
   readonly withLock?: boolean
+  /** Comes before the change waits for somebody who has the lock. Only Rust does that in the quick way. */
+  readonly waits?: () => void
 }
 
 const signalsIn = (mask: number): string =>
