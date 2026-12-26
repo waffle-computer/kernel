@@ -1,9 +1,10 @@
 /** Somebody at the terminal ends before each of its accesses or stands still with the lock, while others print or the page types. */
 import { Flush, RINGS, Signal } from "../../../kernel/core.ts"
-import type { Case, Pause, ThreadSuite } from "../../engine.ts"
+import type { Access, Case, Pause, ThreadSuite } from "../../engine.ts"
 import { LockOrders } from "../../lock/lock-orders.ts"
 import { type Search, searchOf } from "../../lock/scripted.ts"
 import { MICROSECONDS } from "../../lock/watch.ts"
+import type { Note } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { everyEndOf } from "../every-end.ts"
 import {
@@ -18,9 +19,20 @@ import {
   senderOf,
   shellOf,
   type TerminalPlan,
+  type Typed,
   type Writer,
 } from "./plan.ts"
-import { HUNG_UP, MUTED, SEEN_FIRST, SHOWN_LATE, TerminalMoment, TOLD_LATER } from "./properties.ts"
+import { TerminalKnown } from "./known.ts"
+import {
+  DROPPED_IN_READ,
+  HUNG_UP,
+  MUTED,
+  SEEN_FIRST,
+  SHOWN_LATE,
+  TerminalMoment,
+  TOLD_LATER,
+  TOLD_OF_ROOM,
+} from "./properties.ts"
 
 const WRITER = FIRST_PROGRAM
 const writer = (letters: number): Writer => ({ calls: [letters], piece: 1 << 20, polls: false })
@@ -40,6 +52,7 @@ const ONE: TerminalPlan = {
   mortals: [],
   sizes: [],
 }
+/** The writer finds no room once more after the page has taken all of the first part. */
 const FULL: TerminalPlan = { ...ONE, writers: [writer(2 * LONG)] }
 const TWO: TerminalPlan = { ...ONE, writers: [writer(LONG), writer(1)], groups: [0, 0] }
 
@@ -130,17 +143,52 @@ const dropsWith = (what: Asks, value: number): TerminalPlan => ({
 })
 const FRESH = dropsWith(Asks.FRESH, Mode.SILENT)
 const DROPS = dropsWith(Asks.DROP, Flush.INPUT)
-/** The shell stands still each time it has just got the lock. The page types the key that interrupts meanwhile. */
+/**
+ * The shell stands still each time it has just got the lock. The page types the key that interrupts meanwhile, and so many letters
+ * behind it.
+ */
 class HeldUp extends LockOrders<TerminalPlan> {
-  *all(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
+  *all(plan: TerminalPlan, letters = 0): Generator<Case<TerminalPlan>> {
     const shell = actorFor(shellOf(plan))
     this.look([], { plan })
     const { notes } = this
+    // The page counts from when it has typed what comes before.
+    const typedAt = this.noted(PAGE, Saw.TYPED)?.at ?? 0
     for (const { own, step } of this.allTakes(shell)) {
       const { at } = notes.find((note) => note.step === step)!
-      const types = [{ afterMs: at / MICROSECONDS + 1, letters: 0, key: Key.INTERRUPT }]
+      const afterMs = Math.max(0, at - typedAt) / MICROSECONDS + 1
+      const key: Typed = { afterMs, letters, key: Key.INTERRUPT }
+      const types = plan.types.concat(key)
       yield this.caseWith([], { plan: { ...plan, types }, pauses: [[shell, own + 1, BOTH_MS]] })
     }
+  }
+}
+/** There is also older input. The key throws that away, and then the shell what came behind the key. */
+const typedBefore = (plan: TerminalPlan): TerminalPlan => ({
+  ...plan,
+  types: [{ afterMs: 0, letters: 1 }],
+  asks: plan.asks.map((asked) => ({ ...asked, afterMs: BOTH_MS })),
+})
+const LETTERS_BEHIND = 3
+/** A reader has seen fewer keys than it asks for, and waits for more for a tenth of a second. Then the shell throws the input away. */
+const ROBBED: TerminalPlan = { ...ONE, reads: true, groups: [0, 0], mode: Mode.TIMED }
+const ROBBED_MS = [1, 50, 95] as const
+const FEW: Typed = { afterMs: 0, letters: 3, isOpen: true }
+/** No other key comes until that time is over, or one does. */
+const LATER: readonly (readonly Typed[])[] = [
+  [{ afterMs: 200, letters: 5, isOpen: true }],
+  [
+    { afterMs: 97, letters: 1, isOpen: true },
+    { afterMs: 200, letters: 5, isOpen: true },
+  ],
+]
+class Robbed extends LockOrders<TerminalPlan> {
+  *all(): Generator<Case<TerminalPlan>> {
+    for (const afterMs of ROBBED_MS)
+      for (const later of LATER) {
+        const asks = [{ afterMs, what: Asks.DROP, value: Flush.INPUT }]
+        yield this.caseWith([], { plan: { ...ROBBED, asks, types: [FEW].concat(later) } })
+      }
   }
 }
 /** A writer finds no room. In that try it stands still before each of its accesses, until the page has taken all that was printed. */
@@ -166,6 +214,66 @@ class LateLook extends LockOrders<TerminalPlan> {
     }
   }
 }
+/** More than the ring for typed keys holds, and a program that reads all of it. The page types the rest as soon as it hears of room. */
+const PASTE: TerminalPlan = {
+  ...ONE,
+  reads: true,
+  groups: [0, 0],
+  mode: Mode.KEYS,
+  types: [{ afterMs: 0, letters: 9000, isOpen: true }],
+}
+/** When somebody types on, and when the page ends a Worker. */
+const [TYPES_ON_MS, ENDS_MS] = [50, 55] as const
+/** The one that ends stands still from before the first of them. A browser may take two seconds to end a Worker, and by then it is gone. */
+const UNTIL_ENDED_MS = 2100
+/** Somebody types on. So the page looks for room while nobody has told it of any. After that it ends the writer. */
+const LONGER: TerminalPlan = {
+  ...PASTE,
+  types: PASTE.types.concat({ afterMs: TYPES_ON_MS, letters: 3, isOpen: true }),
+  ends: [{ program: 0, afterMs: ENDS_MS, marked: false }],
+}
+/** Only the reader is there. The page would also type on because of output. */
+const QUIET: TerminalPlan = { ...PASTE, writers: [], groups: [0] }
+/**
+ * The page has looked by itself for the fourth time by then, and does so again only after a second. In Rust it takes a quarter of a
+ * second here to look at all of the keys.
+ */
+const FULL_FOR_MS = 400
+/**
+ * The first program stands still with the lock until the page has filled the ring for typed keys. So this program takes the first of
+ * them when it has given the lock back. From the last of these on it ends before each of its accesses, or stands still there until it
+ * is ended. In one order it lives on.
+ */
+class TypedOver extends LockOrders<TerminalPlan> {
+  *all(): Generator<Case<TerminalPlan>> {
+    const typedOver = this.holds(PASTE, FIRST_MS)
+    for (const { own } of this.lastOfFirstKeys())
+      yield this.caseWith([], { plan: LONGER, pauses: [typedOver, [WRITER, own, UNTIL_ENDED_MS]] })
+    const held = this.holds(QUIET, FULL_FOR_MS)
+    const told = this.lastOfFirstKeys()
+    yield this.caseWith([], { plan: QUIET, pauses: [held] })
+    for (const { own } of told)
+      yield this.caseWith([], { plan: QUIET, pauses: [held], deaths: [[WRITER, own]] })
+  }
+  /** Afterwards `notes` are those of a run in which the program stands still for so long. */
+  private holds(plan: TerminalPlan, ms: number): Pause {
+    this.look([], { plan })
+    const held: Pause = [WRITER, this.takes(WRITER)!.own + 1, ms]
+    this.look([], { plan, pauses: [held] })
+    return held
+  }
+  /** From when it has taken the last key of its first change until it has given the lock back, and told whom it had to. */
+  private lastOfFirstKeys(): readonly Access[] {
+    const first = this.noted(WRITER, Saw.RAW)!
+    const counts = this.noted(WRITER, Saw.WHOLE, first.step)!
+    const isLastKey = ({ actor, kind, step }: Note): boolean =>
+      actor === WRITER && kind === (Saw.RAW as number) && step <= counts.step
+    const { step: from } = this.notes.findLast(isLastKey)!
+    const gives = this.givesBack(WRITER, counts.step)!
+    const { step: to } = this.takes(WRITER, gives.step) ?? gives
+    return this.accessesOf(WRITER, from - 1).filter(({ step }) => step <= to)
+  }
+}
 /** A program is stopped, and one in another group has not begun when the shell ends. */
 const STOPPED: TerminalPlan = {
   ...ONE,
@@ -179,7 +287,12 @@ const NOT_BEGUN: Pause = [WRITER + 1, 1, 5]
 /** `suite` has one of the two cores. */
 export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
   const dropSearch = (plan: TerminalPlan): Search =>
-    searchOf(suite, [SEEN_FIRST], (runner) => new HeldUp(runner, suite, plan, PAGE).all(plan))
+    searchOf(
+      suite,
+      [SEEN_FIRST],
+      (runner) => new HeldUp(runner, suite, plan, PAGE).all(plan),
+      (runner) => new HeldUp(runner, suite, plan, PAGE).all(typedBefore(plan), LETTERS_BEHIND),
+    )
   return {
     "every-end-of-a-writer": everyEndOf(suite, {
       plans: [ONE],
@@ -208,11 +321,22 @@ export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
     "every-stop-of-the-page-in-its-first-look": searchOf(suite, [SHOWN_LATE], (runner) =>
       new LateLook(runner, suite, ONE, PAGE).all(ONE),
     ),
+    "a-paste-longer-than-its-ring": searchOf(
+      suite,
+      [TerminalMoment.UNDONE, TOLD_OF_ROOM],
+      (runner) => new TypedOver(runner, suite, PASTE, PAGE).all(),
+    ),
     "keys-after-the-output-is-stopped": searchOf(suite, [MUTED], (runner) =>
       new Muted(runner, suite, MUTES, PAGE).all(MUTES),
     ),
     "keys-while-the-settings-change": dropSearch(FRESH),
     "keys-while-the-input-is-thrown-away": dropSearch(DROPS),
+    "input-thrown-away-during-a-read": searchOf(
+      suite,
+      // Only the core in TypeScript does this wrong.
+      suite.wasm ? [DROPPED_IN_READ] : [DROPPED_IN_READ, TerminalKnown.END_OF_DROPPED_INPUT],
+      (runner) => new Robbed(runner, suite, ROBBED, PAGE).all(),
+    ),
     "every-end-of-a-shell": everyEndOf(suite, {
       plans: [STOPPED],
       mortal: actorFor(shellOf(STOPPED)),

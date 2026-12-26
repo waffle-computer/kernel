@@ -42,7 +42,9 @@ import {
   Task,
   type ThreadEntry,
   Unfinished,
+  TIME_UNITS,
 } from "../core.ts"
+import { page } from "../graphics/questions.ts"
 import type { KnownMemory, SharedImages } from "./shared-images.ts"
 import { compileNow } from "./compile.ts"
 import { type Callers, callersNow, copiesIn, ForkMap } from "./fork-stack.ts"
@@ -93,8 +95,6 @@ import { FOREIGN } from "../late/vouched.ts"
 
 const FAULT_STATUS = 1
 const CANNOT_START = 126
-/** The tables count a program's time in units of 0.01 ms. */
-const TIME_UNITS = 100
 type JobKind = Pick<JobRequest, "kind" | "value" | "arena" | "from">
 const START: JobKind = { kind: Job.Exec, value: 0, arena: 0, from: 0 }
 
@@ -182,7 +182,7 @@ export abstract class Host implements Lifecycle {
     this.programFiles = new ProgramFiles(this.calls)
     const measure = (slot: number): void => {
       const p = this.tasks.get(slot)
-      if (p) this.cpuTime(p, false)
+      if (p) this.stopClock(p)
     }
     this.calls.proc.refresh = measure
     if (this.core) this.core.onMeasure = measure
@@ -419,6 +419,7 @@ export abstract class Host implements Lifecycle {
   protected occupy(image: Image, p: Task): void {
     const { seat, guest, beside } = image.place
     seat.proc = p
+    guest.follow()
     beside?.enter(p.slot)
     p.isWatched = guest.isShared
     p.image = image
@@ -520,7 +521,7 @@ export abstract class Host implements Lifecycle {
   }
   cpuTime(p: Task, all: boolean): number {
     this.stopClock(p)
-    return this.kernel.timeOf(p.slot, all) / TIME_UNITS
+    return this.kernel.runTime(p.slot, all)
   }
   protected startClock(p: Task): void {
     this.kernel.wakesUp(p.slot)
@@ -626,6 +627,7 @@ export abstract class Host implements Lifecycle {
     this.tasks.delete(p.slot)
     this.kernel.setLoad(this.tasks.size)
     this.kernel.end(p.slot, p.over!)
+    page.programEnded(p)
   }
   /**
    * The process left its instance. Tell the tables, and say which process gets the instance back.
@@ -730,7 +732,7 @@ export abstract class Host implements Lifecycle {
     if (!this.getsCopies(image)) return true
     return (
       !program.isWhole &&
-      !mapOf(program).coversSaved(place.guest.bytes, arenaOf(image), program.copies)
+      !mapOf(program).coversSaved(place.guest.all, arenaOf(image), program.copies)
     )
   }
   /** Gives `image` the copies that are here. False when the engine has no room for them. */

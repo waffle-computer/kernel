@@ -7,7 +7,7 @@
 //! One that another process has too moves under the lock, together with the copy.
 //!
 //! For a page that is only on disk a read waits.
-use crate::calls::{Behind, Caller, begin};
+use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, begin};
 use crate::held::{Step, keep, opened};
 use crate::inodes::has_disk_worker;
 use crate::loads::ask_for;
@@ -18,8 +18,10 @@ use crate::{events, notices, pipes, proc, signal_files, sockets, terminals, time
 use abi::layout::{Device, Errno, FileKind, FileType, told};
 use abi::{Answer, LongAnswer, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
+use ground::host;
 use ground::ids::{FileId, HandleId, InodeId, Node, PageId};
 use ground::lock::{self, Locked, Outside};
+use ground::packed::Packed;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::store::{Inode, PAGE_BYTES, Place};
 use ground::word::Word;
@@ -52,6 +54,9 @@ pub extern "C" fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     if kind == Some(FileKind::Tty) || kind == Some(FileKind::Master) {
         return terminals::read(caller, fd, bytes, step);
     }
+    if kind == Some(FileKind::Directory) {
+        return read_at_no_place(&mut outside, me, file, fd, bytes, step).into();
+    }
     read_elsewhere(&mut outside, me, kind, fd, bytes, step).into()
 }
 /// What is no file with a name, but for a FIFO.
@@ -74,14 +79,32 @@ fn read_elsewhere(
         _ => pipes::read(outside, me, fd, bytes, step),
     }
 }
-/// A read for no bytes at all. A descriptor of `inotify` refuses that when it has something to tell, and waits as long as it has
-/// nothing. All others are for TypeScript.
+/// A read for no bytes at all. When that is a list without bytes, as `readv` may have it, it only asks whether the file may be read.
+/// `read` hears of a directory too. A descriptor of `inotify` refuses it when it has something to tell, and waits as long as it has
+/// nothing.
 #[unsafe(no_mangle)]
-pub extern "C" fn read_nothing(caller: u32, fd: i32, how: u32) -> Reply {
-    let (_, mut outside) = begin(caller);
-    notices::read(&mut outside, caller, fd, 0, Step(how))
-        .unpack()
-        .into()
+pub extern "C" fn read_nothing(caller: u32, fd: i32, is_list: bool, how: u32) -> Reply {
+    let (me, mut outside) = begin(caller);
+    ask_to_read(&mut outside, me, fd, is_list, Step(how)).into()
+}
+#[inline(always)]
+fn ask_to_read(
+    outside: &mut Outside,
+    me: Caller,
+    fd: i32,
+    is_list: bool,
+    step: Step,
+) -> Result<u32, Stop> {
+    let row = opened(me, fd, step)?.row();
+    if !row.flags().get().may_read() {
+        return Err(Errno::EBADF.into());
+    }
+    match row.kind().get() {
+        _ if is_list => Ok(0),
+        Some(FileKind::Inotify) => notices::read(outside, me.number(), fd, 0, step).unpack(),
+        Some(FileKind::Directory) => Err(Errno::EISDIR.into()),
+        _ => Ok(0),
+    }
 }
 #[inline(always)]
 fn read_stored(
@@ -94,10 +117,10 @@ fn read_stored(
 ) -> Result<u32, Stop> {
     let row = file.row();
     if !row.flags().get().may_read() {
-        return Err(Refusal::NotHere.into());
+        return Err(Errno::EBADF.into());
     }
     if row.kind().is(FileKind::Device) {
-        return Ok(read_device(me, row.aux().get(), bytes)?);
+        return step_of_device(outside, me, file, fd, bytes, step);
     }
     read_file(outside, me, fd, bytes, step)
 }
@@ -118,21 +141,28 @@ pub extern "C" fn read_at(caller: u32, fd: i32, position: f64, bytes: u32, how: 
     if kind == Some(FileKind::Computed) {
         return proc::read(caller, fd, position, bytes, step);
     }
-    read_at_no_place(me, file, bytes).into()
+    read_at_no_place(&mut outside, me, file, fd, bytes, step).into()
 }
-/// What has no places in it.
+/// What has no places in it, and a directory.
 #[inline(always)]
-fn read_at_no_place(me: Caller, file: FileId, bytes: u32) -> Result<u32, Refusal> {
+fn read_at_no_place(
+    outside: &mut Outside,
+    me: Caller,
+    file: FileId,
+    fd: i32,
+    bytes: u32,
+    step: Step,
+) -> Result<u32, Stop> {
     let row = file.row();
     if !row.flags().get().may_read() {
-        return Err(Refusal::NotHere);
+        return Err(Errno::EBADF.into());
     }
     match row.kind().get() {
-        Some(FileKind::Device) => read_device(me, row.aux().get(), bytes),
+        Some(FileKind::Device) => step_of_device(outside, me, file, fd, bytes, step),
         Some(FileKind::Directory) => Err(Errno::EISDIR.into()),
         kind => {
             Behind::of(kind).stored_or(Errno::ESPIPE)?;
-            Err(Refusal::NotHere)
+            Err(Refusal::NotHere.into())
         }
     }
 }
@@ -147,7 +177,7 @@ fn read_at_place(
     step: Step,
 ) -> Result<u32, Stop> {
     if !file.row().flags().get().may_read() {
-        return Err(Refusal::NotHere.into());
+        return Err(Errno::EBADF.into());
     }
     for _ in 0..TRIES {
         let copied = if me.is_alone() && !is_heard(told::READ) {
@@ -156,7 +186,7 @@ fn read_at_place(
             lock::with_hot(outside, me.worker, |locked| {
                 let file = opened(me, fd, step)?;
                 if !file.row().kind().is(FileKind::Regular) {
-                    return Err(Halt::Refused(Refusal::NotHere));
+                    return Err(Halt::Refused(ANOTHER_BY_NOW));
                 }
                 keep(locked, me, file, step);
                 let reader = Reader::of(file)?;
@@ -200,18 +230,65 @@ pub fn read_behind(
     }
     Err(Refusal::NotHere)
 }
+/// A device doesn't change, so nobody needs the lock to read it. But another thread may put something else at the descriptor
+/// meanwhile, and then the read begins anew. The first of several steps keeps the device for the others.
+#[inline(always)]
+fn step_of_device(
+    outside: &mut Outside,
+    me: Caller,
+    file: FileId,
+    fd: i32,
+    bytes: u32,
+    step: Step,
+) -> Result<u32, Stop> {
+    let number = file.row().aux().get();
+    let count = read_device(outside, me, number, bytes)?;
+    // Without other threads too: the one that has put something else there may have ended since.
+    if count > 0 && step.has_more() && me.thread.uses().is(None) {
+        return keep_device(outside, me.number(), fd, step, number, count).unpack();
+    }
+    if !is_device(opened(me, fd, step)?, number) {
+        return Err(ANOTHER_BY_NOW.into());
+    }
+    Ok(count)
+}
+/// A function of its own: inside of `read` it would need a stack in memory. Answers `count`, what the step has brought.
+#[inline(never)]
+fn keep_device(
+    outside: &mut Outside,
+    caller: u32,
+    fd: i32,
+    step: Step,
+    number: i32,
+    count: u32,
+) -> Packed<Result<u32, Stop>> {
+    let me = Caller::of(caller);
+    Packed::new(lock::with(outside, me.worker, |locked| {
+        let file = opened(me, fd, step)?;
+        if !is_device(file, number) {
+            return Err(ANOTHER_BY_NOW.into());
+        }
+        keep(locked, me, file, step);
+        Ok(count)
+    }))
+}
+/// Whether this is the device with this number, open for reading.
+#[inline(always)]
+fn is_device(file: FileId, number: i32) -> bool {
+    let row = file.row();
+    row.kind().is(FileKind::Device) && row.aux().is(number) && row.flags().get().may_read()
+}
 /// One that has nothing, or only zeros. JavaScript has the random ones.
 #[inline(always)]
-fn read_device(me: Caller, number: i32, bytes: u32) -> Result<u32, Refusal> {
+fn read_device(outside: &Outside, me: Caller, number: i32, bytes: u32) -> Result<u32, Refusal> {
+    let count = bytes.min(STAGE_BYTES);
     match abi::Numbered::from_number(number) {
-        Some(Device::Null) => Ok(0),
-        Some(Device::Zero | Device::Full) => {
-            let count = bytes.min(STAGE_BYTES);
-            me.area().stage().part(0, count).clear();
-            Ok(count)
-        }
-        Some(Device::Random | Device::Urandom | Device::Tty) | None => Err(Refusal::NotHere),
+        Some(Device::Null) => return Ok(0),
+        Some(Device::Zero | Device::Full) => me.area().stage().part(0, count).clear(),
+        Some(Device::Random | Device::Urandom) => host::random(outside, count),
+        Some(Device::Tty) | None => return Err(Refusal::NotHere),
     }
+    Ok(count)
 }
 
 #[inline(always)]
@@ -387,7 +464,7 @@ fn step_shared(
         let file = opened(me, fd, step)?;
         let row = file.row();
         if !row.kind().is(FileKind::Regular) || !row.flags().get().may_read() {
-            return Err(Halt::Refused(Refusal::NotHere));
+            return Err(Halt::Refused(ANOTHER_BY_NOW));
         }
         let reader = Reader::of(file)?;
         if !reader.is_file() {

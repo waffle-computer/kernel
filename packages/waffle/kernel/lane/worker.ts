@@ -18,9 +18,10 @@ const early: ToLaneWorker[] = []
 
 async function start(
   setup: WorkerSetup,
-  { spare, spins, adapters, module }: LaneSetup,
+  { spare, awaitsFirst, spins, adapters, module }: LaneSetup,
 ): Promise<void> {
   const joined = await join(setup)
+  if (joined === Refusal.OtherBuild) return post({ otherBuild: true })
   if (joined === Refusal.OtherLocks) return post({ otherLocks: true })
   if (joined === Refusal.Ended) return
   const admission = admissionBy(setup.admission)
@@ -29,6 +30,7 @@ async function start(
     core: coreFrom(setup.options.core),
     LaneCore,
     spare,
+    awaitsFirst,
     spins,
     module,
     compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
@@ -39,8 +41,10 @@ async function start(
     diagnostic: (text) => console.error(text),
     complain: (problem) => post({ problem }),
     onWanted: (wanted, init) => post({ wanted, init }, [init.port]),
+    onStarting: (starting) => post({ starting }),
     onSpent: (spent) => post({ spent }),
     onRefused: (refused) => post({ refused }),
+    onUnneeded: (unneeded) => post({ unneeded }),
   })
   for (const compiled of setup.known) host.learn(compiled)
   for (const adapter of adapters) host.hearOf(adapter)
@@ -54,6 +58,7 @@ function take(message: ToLaneWorker): void {
   if ("compiledFile" in message) host!.learnFile(message.compiledFile)
   if ("lost" in message) host!.lose(message)
   if ("adapter" in message) host!.hearOf(message.adapter)
+  if ("unused" in message) host!.forget(message.unused)
 }
 onmessage = ({ data }: MessageEvent<ToLaneWorker>) => {
   if ("setup" in data) return void start(data.setup, data.lanes)

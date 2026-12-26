@@ -192,3 +192,38 @@ export type InstallPrograms = (
 export type DefineProgramPackage = <Package extends ProgramPackage>(
   definition: Package,
 ) => Package & ProgramCatalog<Package["programs"]>
+
+/** A program that starts with an adapter, as its page sees it. */
+export interface ConnectedProgram {
+  readonly pid: number
+  /** As `getppid` says it. The page has a process of its own, which is the parent of what it starts. */
+  readonly parentPid: number
+  /** The process itself, to compare with `parent` of others. It stays the same through `exec`. The number `pid` can come again for another process. */
+  readonly process: symbol
+  /** The `process` of its parent. */
+  readonly parent: symbol
+  /**
+   * `lane.port` of the adapter is its other end. The scripts of the program can use that too, so check whatever comes. `kill` closes it,
+   * and so does `runtime.dispose` before `ended`. However else the program ends, what it has sent still arrives, and the page has to
+   * close it.
+   */
+  readonly port: MessagePort
+  /**
+   * Aborted when nothing of the program runs any more, however it ended. So it writes to no memory that it shares from then on. In WebKit
+   * it never comes for a script that computes in WebAssembly of its own, because nothing stops that.
+   */
+  readonly ended: AbortSignal
+  /**
+   * Ends the process as SIGKILL does, also when it runs another program by now, and its Worker in the same step. After that
+   * `port.onmessage` hears nothing more. With process number 1 the whole system ends, as with `BootedSystem.forceStop`. The `kill` of a
+   * command needs more turns of the page's event loop, which a program that sends without end may never leave it.
+   */
+  kill(): void
+}
+export interface AdapterOptions {
+  /**
+   * Gives each program that starts with the adapter a port to the page. It is called before the first instruction of the program,
+   * and again when an `exec` starts another one in the same process, whose `pid` stays. When it throws, the program doesn't start.
+   */
+  readonly connect?: ((program: ConnectedProgram) => void) | undefined
+}

@@ -13,6 +13,8 @@ const { ANSWERS, ECHO, SCREEN, STOPS, TURNS } = TerminalProperty
 interface Piece extends Run {
   /** It shows a typed key. */
   readonly isEcho: boolean
+  /** When it was put there. */
+  readonly step: number
 }
 interface Flow {
   /** A key has stopped the output, and it ends at this position until another key starts it again. */
@@ -72,6 +74,8 @@ export class Output {
   private readonly held = new Queue<Piece>()
   private end = 0
   private flow = RUNNING
+  /** At this step a key has started the output again. */
+  private startedAt = 0
   /** The writer that has printed a part of its call. */
   private turn = NOBODY
   /** How many bytes the call of each writer has moved since its last answer. */
@@ -89,9 +93,15 @@ export class Output {
   get isStopped(): boolean {
     return this.flow.stopsAt !== undefined
   }
-  /** Whether something is printed that the page has not got, and nothing keeps it. */
-  get isLeft(): boolean {
-    return !this.isStopped && this.held.some(({ isEcho }) => !isEcho)
+  /** The page has not got everything, and nothing keeps it from that. */
+  get isWaiting(): boolean {
+    return !this.isStopped && this.held.held > 0
+  }
+  /** The same, but a key may show or not that was typed after this step, or while the output was stopped until after it. */
+  isLeftSince(step: number): boolean {
+    const mustShow = ({ isEcho, step: at }: Piece): boolean =>
+      !isEcho || Math.max(at, this.startedAt) < step
+    return !this.isStopped && this.held.some(mustShow)
   }
   private get tail(): number {
     return this.end - this.held.held
@@ -134,7 +144,7 @@ export class Output {
       change.where,
     )
     const runs = text.take(length)
-    this.put(runs, false)
+    this.put(runs, false, change.step)
     this.moved.set(writer, (this.moved.get(writer) ?? 0) + bytesIn(runs))
     this.turn = text.isInCall ? writer : NOBODY
   }
@@ -155,8 +165,8 @@ export class Output {
   get writes(): number {
     return this.turn
   }
-  private put(runs: readonly Run[], isEcho: boolean): void {
-    this.held.put(runs.map((run) => ({ ...run, isEcho })))
+  private put(runs: readonly Run[], isEcho: boolean, step: number): void {
+    this.held.put(runs.map((run) => ({ ...run, isEcho, step })))
     this.end += lengthOf(runs)
   }
 
@@ -183,7 +193,8 @@ export class Output {
     const flow = goesOn ? RUNNING : echo.flow
     if (!this.isIn(change, flow))
       return { property: STOPS, cause: "another key than planned stops the output or starts it" }
-    this.put(echo.runs, true)
+    this.put(echo.runs, true, change.step)
+    if (this.isStopped && flow.stopsAt === undefined) this.startedAt = change.step
     this.flow = flow
     this.takeBack(echo.length - length, change)
     if (this.flow.isMuted) this.rules.sometimes(MUTED)

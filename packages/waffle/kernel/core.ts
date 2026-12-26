@@ -20,6 +20,7 @@ export {
   Start,
   Starting,
   appCount,
+  appOf,
   endApp,
   hasBegun,
   isBeginning,
@@ -193,6 +194,7 @@ export type { QuestionsInRust } from "./core/questions-in-rust.ts"
 export { ActsAs, PathHow } from "./core/shared-numbers.ts"
 export type { AskedPath, Beside as SaidBeside } from "./core/page.ts"
 export { LONGEST_PATH } from "./core/area.ts"
+export { TIME_UNITS } from "./core/long-times.ts"
 export type { PipesInRust } from "./core/pipes-in-rust.ts"
 export type { PipePair } from "./core/host-calls.ts"
 export type { LocksInRust, RangeRequest } from "./core/locks-in-rust.ts"

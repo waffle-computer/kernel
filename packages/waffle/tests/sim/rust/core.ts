@@ -5,22 +5,28 @@ import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import type { Waited } from "../../../kernel/core/host-calls.ts"
 import type { PageCore } from "../../../kernel/core/page.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
-import { addressesOf } from "../../../kernel/core/tables.ts"
+import { addressesOf, type Tables } from "../../../kernel/core/tables.ts"
 import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
 import { Errno, type Kernel, type Terminals } from "../../kernel/core.ts"
+import { AREAS } from "../../kernel/core/builds.ts"
 import type { WasmAlone, WasmContext } from "../threads.ts"
 
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
 /** The part beside programs. Nobody has a program here, so it is a module without anything in it. */
 const nothing = (): WebAssembly.Module =>
   new WebAssembly.Module(Uint8Array.of(0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00))
+/** Every Worker that makes calls has a number below that of `AREAS`. The page and `PAGES_WORKER` have areas beside these. */
+const tablesIn = ({ memory }: Pick<WasmContext, "memory">): Tables => ({
+  tables: memory,
+  workers: AREAS.workers,
+})
 /** The module is also told which of its planted faults counts. */
 const told = (
-  { memory, numbers }: Pick<WasmContext, "memory" | "numbers">,
-  { at }: Pick<Around, "at">,
+  wasm: Pick<WasmContext, "memory" | "numbers">,
+  { at, worker }: Pick<Around, "at" | "worker">,
 ): Record<string, number> => ({
-  ...addressesOf(memory, at),
-  ...numbers,
+  ...addressesOf(tablesIn(wasm), at, worker),
+  ...wasm.numbers,
 })
 /** None of them, for what is made before a run and asked after it. */
 const NO_FAULT = { planted: 0 } as const
@@ -41,13 +47,16 @@ type Call = (...given: unknown[]) => unknown
 /** After these the host makes the call in TypeScript. The second one says that the page has to bring a name first. */
 const FOR_TYPESCRIPT: ReadonlySet<unknown> = new Set([Answer.NOT_HERE, Answer.FROM_PAGE])
 /** One number, two in one, or a long one, see `Answer`, `Reply` and `LongAnswer` in `crates/kernel/abi`. */
-const isLeft = (answer: unknown): boolean =>
+const isOneOf = (answers: ReadonlySet<unknown>, answer: unknown): boolean =>
   typeof answer === "bigint"
-    ? FOR_TYPESCRIPT.has(answerOf(answer)) || FOR_TYPESCRIPT.has(Number(answer))
-    : FOR_TYPESCRIPT.has(answer)
+    ? answers.has(answerOf(answer)) || answers.has(Number(answer))
+    : answers.has(answer)
+/** Nothing is open under that number. */
+const NOTHING_OPEN: ReadonlySet<unknown> = new Set([-Errno.BADF])
 /**
  * What the module offers. Every way to it goes through these. When the page ends a program, its Worker may still run for a while, and
- * has no open files any more. In the system the call in TypeScript then says that it has to stop, and here `heed` does.
+ * has no open files any more. In the system that program hears so, and its next change says that it has to stop. Here `heed` does at
+ * once, or the rules would take it for a call that fails.
  */
 const watched = (offered: WebAssembly.Exports, heed: () => void): WebAssembly.Exports =>
   Object.fromEntries(
@@ -56,9 +65,9 @@ const watched = (offered: WebAssembly.Exports, heed: () => void): WebAssembly.Ex
       const call: Call = value as Call
       const watchedCall: Call = (...given) => {
         const answer = call(...given)
-        if (!isLeft(answer)) return answer
-        heed()
-        return leave(name)
+        const isLeft = isOneOf(FOR_TYPESCRIPT, answer)
+        if (isLeft || isOneOf(NOTHING_OPEN, answer)) heed()
+        return isLeft ? leave(name) : answer
       }
       return [name, watchedCall]
     }),
@@ -74,19 +83,19 @@ class OnlyRust extends RustCore {
     return super.wait(...given) ?? leave("wait_into")
   }
 }
-function modulesWith(kernel: WebAssembly.Module, tables: WebAssembly.Memory): CoreModules {
+function modulesWith(kernel: WebAssembly.Module, wasm: Pick<WasmContext, "memory">): CoreModules {
   const bridge = nothing()
-  return { kernel, bridge, sharedBridge: bridge, tables }
+  return { kernel, bridge, sharedBridge: bridge, ...tablesIn(wasm) }
 }
 function newCore(kernel: Kernel, wasm: WasmContext): RustCore {
   const { module, sim } = wasm.codes.core!
   const imports = { sim, at: told(wasm, kernel) }
-  return new OnlyRust(modulesWith(module, wasm.memory), kernel, imports, () => kernel.heed())
+  return new OnlyRust(modulesWith(module, wasm), kernel, imports, () => kernel.heed())
 }
 /** For whoever has the tables alone. Nobody is told to stop then. */
 export function coreAlone(around: Around, { memory, modules }: WasmAlone): RustCore {
   const at = told({ memory, numbers: NO_FAULT }, around)
-  return new OnlyRust(modulesWith(modules.core!, memory), around, { at }, () => {})
+  return new OnlyRust(modulesWith(modules.core!, { memory }), around, { at }, () => {})
 }
 /** As a Worker for programs has it. */
 export function useRust(kernel: Kernel, wasm: WasmContext): void {

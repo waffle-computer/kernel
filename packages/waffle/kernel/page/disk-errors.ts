@@ -17,14 +17,21 @@ export function errorOf(trouble: DiskTrouble): Error {
   if (code === Code.StorageUnavailable) return new StorageUnavailableError(message, { detail })
   return new VfsError(code, OPFS_VFS, message, { detail })
 }
-/** Changes that had been saved are not there any more. The volume goes on without them. */
+/** Changes that had been saved are not there any more, or that is in doubt. The volume goes on without them. */
 export class SavesLost extends Error {
   /** `since`: in ms since 1970, or 0 when nothing at all is left. */
-  constructor(readonly since: number) {
-    super(
+  constructor(
+    readonly since: number,
+    readonly isInDoubt = false,
+  ) {
+    const what =
       since === 0
-        ? "the disk has lost everything that was saved"
-        : `the disk has lost changes that were saved after ${new Date(since).toISOString()}`,
+        ? "everything that was saved"
+        : `changes that were saved after ${new Date(since).toISOString()}`
+    super(
+      isInDoubt
+        ? `the disk may have lost ${what}: it cannot read the place that would tell`
+        : `the disk has lost ${what}`,
     )
   }
 }

@@ -1,5 +1,5 @@
 //! `clock_nanosleep`.
-use crate::program::Span;
+use crate::program::{Span, bad_address};
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tries};
 use crate::{Here, host, or_negative};
@@ -47,18 +47,24 @@ pub extern "C" fn clock_nanosleep(clock: i32, flags: i32, time: u32, left: u32) 
 #[inline(always)]
 fn sleep(clock: i32, flags: i32, time: u32, left: u32) -> Here<u32> {
     turns(0);
-    let clock = Clock::from_number(clock)?;
-    if !matches!(clock, Clock::Realtime | Clock::Monotonic) {
-        return None;
-    }
+    let clock = match Clock::from_number(clock) {
+        Some(clock @ (Clock::Realtime | Clock::Monotonic)) => clock,
+        Some(_) => return Some(Err(Errno::ENOTSUP.into())),
+        None => return Some(Err(Errno::EINVAL.into())),
+    };
     if flags & !wire::TIMER_ABSTIME != 0 {
         return Some(Err(Errno::EINVAL.into()));
     }
     let is_absolute = flags != 0;
-    let Some(time) = milliseconds(Span::of(time, TIMESPEC_BYTES)?) else {
+    let (Some(time), Some(left)) = (
+        Span::of(time, TIMESPEC_BYTES),
+        Span::of(left, TIMESPEC_BYTES),
+    ) else {
+        return bad_address();
+    };
+    let Some(time) = milliseconds(time) else {
         return Some(Err(Errno::EINVAL.into()));
     };
-    let left = Span::of(left, TIMESPEC_BYTES)?.unless_at_zero();
     let until = if is_absolute {
         moment_of(clock, time)
     } else {
@@ -67,7 +73,7 @@ fn sleep(clock: i32, flags: i32, time: u32, left: u32) -> Here<u32> {
     let tries = Tries::new(Handled::Ends).until(until);
     let slept = tries.until_over(|how| kernel::pause(caller(), how))?;
     let is_cut = slept.is_err_and(|failure| failure.is(Errno::EINTR));
-    if let Some(left) = left.filter(|_| is_cut && !is_absolute) {
+    if let Some(left) = left.unless_at_zero().filter(|_| is_cut && !is_absolute) {
         tell(left, (until - host::now()).min(LONGEST_REST_MS));
     }
     Some(slept)

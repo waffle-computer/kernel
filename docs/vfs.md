@@ -198,8 +198,8 @@ when the owner of a `posix` range waits for one of the page's.
   `EISDIR`. Earlier versions answered `undefined` there too.
 - `writeFile` makes the directories on the way. `remove` takes a directory away with everything in it.
 - With `ifContent`, `writeFile` and `remove` act only on a file that has exactly these bytes. Otherwise `writeFile` fails
-  with `EAGAIN`, and `remove` answers `false`. A file that the page may not write is `EACCES`, and a path below a file is
-  `ENOTDIR`.
+  with `EAGAIN`, and `remove` answers `false`. A file that the page may not read, or not write, is `EACCES`, and a path below
+  a file is `ENOTDIR`.
 - `writeFileDurable` is done when the disk has the file. In memory, where nothing lasts, it fails before anything changes.
 - Every name has one spelling. A path with another one, such as an escape for a letter that UTF-8 can say, is `EINVAL`,
   and nothing is made.

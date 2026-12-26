@@ -7,11 +7,12 @@ import { Guest } from "../abi/wire.ts"
 import { Ask } from "../worker/first-memory.ts"
 import { takePageClock } from "../worker/page-clock.ts"
 import { wantedBy } from "../abi/wanted.ts"
+import { TABLES_VERSION } from "../tables-version.ts"
 import { type Adapter, makerAt, textOf } from "./adapters.ts"
 import { Caller } from "./caller.ts"
-import type { RunnerStart } from "./lane-host.ts"
+import type { RunnerStart, ToWaiting } from "./lane-host.ts"
 import { FAULT, Handled } from "./layout.ts"
-import type { RunnerLives, RunnerSetup } from "./messages.ts"
+import type { Connection, RunnerLives, RunnerSetup, ToRunner } from "./messages.ts"
 import { closeRealm, report } from "./realm.ts"
 import { ALWAYS } from "./shapes.ts"
 
@@ -24,6 +25,14 @@ interface Exports {
   readonly __waffle_ask: WebAssembly.Table
 }
 
+/** Comes before or after the program that waits for it, and only when that has a `connect`. */
+const connection = Promise.withResolvers<Connection>()
+async function connect(caller: Caller): Promise<void> {
+  const given = await connection.promise
+  if ("failed" in given) return caller.refuse(given.failed)
+  caller.port = given.port
+}
+
 interface Ready {
   readonly adapter: Adapter
   readonly imports: WebAssembly.Imports
@@ -34,10 +43,11 @@ interface Ready {
 async function prepare(
   caller: Caller,
   guest: Guest,
-  { module, adapter: url, argv, environ }: RunnerStart,
+  { module, adapter: { url, connects }, argv, environ }: RunnerStart,
 ): Promise<Ready | undefined> {
   try {
-    const adapter = (await makerAt(url))(guest, caller)
+    const [make] = await Promise.all([makerAt(url), connects ? connect(caller) : undefined])
+    const adapter = make(guest, caller)
     const own = caller.imports(wantedBy(module).concat(ALWAYS), argv, environ)
     const exit = own.wasi_snapshot_preview1!.proc_exit as Ready["exit"]
     const imports = joined(own, adapter.imports)
@@ -114,22 +124,39 @@ function leave(end: () => never): void {
     if (error !== LEAVE) throw error
   }
 }
-/** No program begins before the page can see that this Worker lives, for the program could end it. */
-async function begin({ lockName, pageLock }: RunnerSetup): Promise<boolean> {
-  const [seesPage] = await Promise.all([
-    isTaken(navigator.locks, pageLock),
-    holdLock(navigator.locks, lockName),
-  ])
-  postMessage((seesPage ? { lives: true } : { otherLocks: true }) satisfies RunnerLives)
-  return seesPage
+let lookAgain = (): void => {}
+/** Settled when the page has its lock again. When it never lost it, it ends this Worker. */
+function askPage(): Promise<void> {
+  postMessage({ otherLocks: true } satisfies RunnerLives)
+  return new Promise((resolve) => (lookAgain = resolve))
 }
-onmessage = ({ data: setup }: MessageEvent<RunnerSetup>) => {
-  const { lane, port, spins } = setup
-  const lives = begin(setup)
+/** No program begins before the page can see that this Worker lives, for the program could end it. */
+async function live({ lockName, pageLock }: RunnerSetup): Promise<void> {
+  const { locks } = navigator
+  let [seesPage] = await Promise.all([isTaken(locks, pageLock), holdLock(locks, lockName)])
+  while (!seesPage) {
+    await askPage()
+    seesPage = await isTaken(locks, pageLock)
+  }
+  postMessage({ lives: true } satisfies RunnerLives)
+}
+function begin(setup: RunnerSetup): void {
+  const { version, lane, port, spins } = setup
+  // It would take the words of its lane for others.
+  if (version !== TABLES_VERSION) return postMessage({ otherBuild: true } satisfies RunnerLives)
+  const lives = live(setup)
   takePageClock((question) => postMessage(question))
   const guest = new Guest()
   const caller = new Caller(lane, guest, { spins })
-  port.onmessage = async ({ data }: MessageEvent<RunnerStart>) => {
-    if (await lives) await run(caller, guest, data)
+  port.onmessage = async ({ data }: MessageEvent<ToWaiting>) => {
+    await lives
+    if (!("ahead" in data)) return run(caller, guest, data)
+    // The start asks for it again, and tells when that fails too.
+    await makerAt(data.ahead).catch(() => {})
   }
+}
+onmessage = ({ data }: MessageEvent<ToRunner>) => {
+  if ("lane" in data) begin(data)
+  else if ("again" in data) lookAgain()
+  else connection.resolve(data)
 }

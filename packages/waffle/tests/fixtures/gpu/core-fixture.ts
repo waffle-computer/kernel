@@ -12,7 +12,6 @@ import type { ReplayTarget } from "../../../browser/gpu/replay.ts"
 
 export function graphicsOpen(id = 1): GraphicsOpen {
   return {
-    type: "open",
     id,
     control: new SharedArrayBuffer(64),
     commands: new SharedArrayBuffer(4160),

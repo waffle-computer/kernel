@@ -745,8 +745,8 @@ export class SuspendHost extends Host {
     p.argv = argv
     p.environ = environ
     p.next = program
-    this.kernel.prepareExec(slot)
     this.kernel.runs(slot, { path, args: argv.bytes, name: path })
+    this.kernel.prepareExec(slot)
     this.beginTime()
     this.started(p)
   }

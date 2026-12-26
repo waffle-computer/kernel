@@ -9,7 +9,7 @@ const MOST_PAUSE_MS = 10_000
  */
 export class WorkerStarts {
   /** No Worker can be started any more. */
-  isOver = false
+  private isOver = false
   /** Starts that have failed since the last one that didn't. */
   failures = 0
   /** Workers that were lost or could not be started, without one in between that has lived for long. */

@@ -238,7 +238,7 @@ test("a volume with very many names keeps room for its next tree when its file g
   expect(disk.volume.index.tree.nodes).toBeGreaterThan(6 * SEGMENT_BLOCKS)
   const h = store.open(ROOT_INO, "/large", create, 0o644)
   const piece = new Uint8Array(100 * PAGE).fill(1)
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 200; i++) {
     expect(store.write(h, piece, i * piece.length)).toBe(piece.length)
     save()
   }

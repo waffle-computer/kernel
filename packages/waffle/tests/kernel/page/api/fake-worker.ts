@@ -342,6 +342,8 @@ export function makeRuntime(
     image,
     watches: () => addedTo(kernel).watches,
     bring,
+    serveGraphics: () => {},
+    dropGraphics: () => {},
     openLanes: lanes.open,
     async compileAhead(path) {
       compiled.push(path)

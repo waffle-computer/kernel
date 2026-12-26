@@ -38,9 +38,11 @@ export const SHORT_LISTS: readonly Name[] = [
   "a-writer-that-sees-to-the-page",
   "every-stop-of-a-writer-without-room",
   "every-stop-of-the-page-in-its-first-look",
+  "a-paste-longer-than-its-ring",
   "keys-after-the-output-is-stopped",
   "keys-while-the-settings-change",
   "keys-while-the-input-is-thrown-away",
+  "input-thrown-away-during-a-read",
   "every-end-of-a-shell",
 ]
 export const ONLY_IN_ORDERS = {
@@ -66,4 +68,8 @@ export const ONLY_IN_ORDERS = {
   "no-second-look-at-the-room": "every-stop-of-a-writer-without-room",
   "page-asks-who-is-left-after-its-last-look": "every-stop-of-the-page-in-its-first-look",
   "output-of-an-ended-writer-never-told": "every-end-of-a-writer",
+  "keys-dropped-that-nobody-has-looked-at": "keys-while-the-input-is-thrown-away",
+  "typed-over-keys-that-may-come-back": "a-paste-longer-than-its-ring",
+  "keys-said-to-be-taken-before-it-counts": "a-paste-longer-than-its-ring",
+  "page-not-told-of-room-for-the-rest-of-a-paste": "a-paste-longer-than-its-ring",
 } satisfies Readonly<Record<string, Name>>

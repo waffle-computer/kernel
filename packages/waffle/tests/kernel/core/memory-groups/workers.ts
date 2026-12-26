@@ -1,7 +1,7 @@
 /** Two Workers and the page with the module on one set of small tables. Each can be stopped before any of its stores. */
 import type { KernelExports } from "../../../../kernel/core/host-calls.ts"
 import { Answer, Caller } from "../../../../kernel/core/shared-numbers.ts"
-import { addressesOf, newTables } from "../../../../kernel/core/tables.ts"
+import { addressesOf, newTables, type Tables } from "../../../../kernel/core/tables.ts"
 import {
   GroupRow,
   GroupsHead,
@@ -25,6 +25,7 @@ import {
   WorkerState,
 } from "../../core.ts"
 import { transparent } from "../sim.ts"
+import { AREAS } from "../builds.ts"
 import { watch } from "../version.ts"
 import {
   HOST,
@@ -102,8 +103,8 @@ export class Workers {
   left = Infinity
   private readonly parts: readonly Int32Array[]
   constructor(module: WebAssembly.Module, groups: GroupTable = { rows: ROWS, members: MEMBERS }) {
-    const tables = newTables(this.at, groups.rows > 0 ? groups : undefined)
-    this.words = new Int32Array(tables.buffer)
+    const tables = newTables(this.at, AREAS, groups.rows > 0 ? groups : undefined)
+    this.words = new Int32Array(tables.tables.buffer)
     this.calls = new Map(
       BOTH.concat(PAGE_OWNER).map((worker) => [worker, this.start(module, tables, worker)]),
     )
@@ -123,11 +124,7 @@ export class Workers {
       part(rowWord(this.words, 0, 0), groups.rows * GroupRow.WORDS),
     ]
   }
-  private start(
-    module: WebAssembly.Module,
-    tables: WebAssembly.Memory,
-    worker: number,
-  ): GroupCalls {
+  private start(module: WebAssembly.Module, tables: Tables, worker: number): GroupCalls {
     const { at } = this
     const look = watch.stores?.(tables, { kernel: { at, worker } })
     const step = (): void => {
@@ -139,8 +136,8 @@ export class Workers {
     }
     const nothing = (): void => {}
     const { exports } = new WebAssembly.Instance(module, {
-      kernel: { memory: tables },
-      at: addressesOf(tables, at),
+      kernel: { memory: tables.tables },
+      at: addressesOf(tables, at, worker),
       host: {
         now: () => 0,
         moment: () => 0,
@@ -151,9 +148,10 @@ export class Workers {
         measure: nothing,
         ask: nothing,
         asked_over: nothing,
+        random: nothing,
         of_wall: () => 0,
       },
-      sim: { ...transparent(tables, step), pause },
+      sim: { ...transparent(tables.tables, step), pause },
     })
     return exports as unknown as GroupCalls
   }

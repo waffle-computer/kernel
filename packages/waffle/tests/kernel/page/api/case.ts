@@ -33,9 +33,9 @@ export class Place {
   static start: StartMachine = startWith(async () => ({ startMachine }))
   private machine: Machine | undefined
   readonly runtime: Runtime
-  constructor(options: RuntimeOptions = {}) {
+  constructor(options: RuntimeOptions = {}, start = Place.start) {
     this.runtime = createRuntime(options, async (...given) => {
-      this.machine = await Place.start(...given)
+      this.machine = await start(...given)
       return this.machine
     })
   }

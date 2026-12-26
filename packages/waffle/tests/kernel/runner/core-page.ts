@@ -1,9 +1,6 @@
 /** The page in which the suites `contract` and `compare` try the kernel's core. */
-import { join } from "node:path"
-import { copyCore } from "../core/files.ts"
 import type { CoreAnswer, CoreRequest } from "../hosts/core-worker.ts"
 import { TestPage } from "./page.ts"
-import { planned } from "./plan.ts"
 import { Site } from "./sites.ts"
 import type { TestRun } from "./test-run.ts"
 
@@ -21,6 +18,3 @@ export async function openCorePage(
   return (request) =>
     page.evaluate(work as (argument: never) => Promise<CoreAnswer>, [GLOBAL, request])
 }
-/** Puts the modules beside the page. */
-export const buildCorePage = (folder: string): Promise<void> =>
-  copyCore(join(planned.site(folder, Site.Core), "core"))

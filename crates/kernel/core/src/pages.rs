@@ -360,7 +360,7 @@ fn left_of(volume: i32) -> i32 {
 /// How many pages all files in memory may still get together. Where nothing is saved, those of the first volume are among them:
 /// what the disk Worker had after the last time, and what has changed since.
 #[inline(always)]
-fn left_in_memory() -> i32 {
+pub fn left_in_memory() -> i32 {
     let left = left_of(store::FIRST_VOLUME);
     let head = head();
     if !head.durable().is(Durable::Worker) {

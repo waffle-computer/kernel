@@ -7,7 +7,7 @@ use crate::calls::{Caller, begin};
 use crate::fifos;
 use crate::files::{bind, new_file, note_maker};
 use crate::held::{Step, keep, opened};
-use crate::waits::{MOST_BESIDE_WAKES, wait_if_it_may, wake_waiters};
+use crate::waits::{MOST_BESIDE_WAKES, tell_watchers, wait_if_it_may, wake_waiters};
 use abi::layout::{Errno, FileKind, access, kept_rows, kernel, pipe_ends, shown};
 use abi::{Answer, Refusal, Small, Stop};
 use ground::Cut;
@@ -78,7 +78,7 @@ pub fn wait_for_room(me: Locked, pipe: PipeId) -> &'static WaitList {
 #[inline(always)]
 fn end_of(row: &File, end: FileKind, is_open: bool) -> Result<PipeId, Refusal> {
     if !is_open {
-        return Err(Refusal::NotHere);
+        return Err(Errno::EBADF.into());
     }
     if row.kind().is(end) {
         return Ok(row.pipe().get());
@@ -415,8 +415,14 @@ impl Small for Ends {
 fn make(me: Locked, caller: Caller, closes_with_exec: bool) -> Result<Ends, Refusal> {
     let kept = kept_from(caller.process);
     let pipe = new_pipe(me, kept, 1).ok_or(Errno::ENFILE)?;
-    let reads = new_end(me, caller, FileKind::PipeRead, pipe, access::READ)?;
-    let writes = new_end(me, caller, FileKind::PipeWrite, pipe, access::WRITE)?;
+    let new = |end, access| {
+        let flags = FileFlags::new(0, access, false);
+        new_end(me, caller, end, pipe, flags, |new| {
+            note_maker(me, caller, new)
+        })
+    };
+    let reads = new(FileKind::PipeRead, access::READ)?;
+    let writes = new(FileKind::PipeWrite, access::WRITE)?;
     Ok(Ends {
         reads: bind(me, caller, reads, closes_with_exec)?,
         writes: bind(me, caller, writes, closes_with_exec)?,
@@ -483,19 +489,47 @@ fn free_pipe(quiet: Quiet, kept: u32) -> Option<Fresh<PipeId>> {
         .map(PipeId::at)
         .find_map(|pipe| Fresh::of(quiet, pipe).filter(|_| is_unwatched(pipe)))
 }
+/// `note_owner` puts in whose the pipe is.
 #[inline(always)]
 fn new_end(
     me: Locked,
     caller: Caller,
     end: FileKind,
     pipe: PipeId,
-    access: i32,
+    flags: FileFlags,
+    note_owner: impl FnOnce(Fresh<FileId>),
 ) -> Result<FileId, Errno> {
-    let flags = FileFlags::new(0, access, false);
     new_file(me, caller, end, flags, |new| {
         me.fill(new.field(File::pipe), pipe);
-        note_maker(me, caller, new);
+        note_owner(new);
     })
+}
+/// One more open file for the pipe that `open` is an end of. It is still the pipe of whoever has made it.
+#[inline(always)]
+pub fn open_end(
+    me: Locked,
+    caller: Caller,
+    open: &File,
+    flags: FileFlags,
+    closes_with_exec: bool,
+) -> Result<Fd, Errno> {
+    let pipe = open.pipe().get();
+    let (kind, end) = match (flags.may_read(), flags.may_write()) {
+        (true, false) => (FileKind::PipeRead, End::Read),
+        (false, true) => (FileKind::PipeWrite, End::Write),
+        // Linux has open files that are both ends. Here only those of a FIFO are.
+        (true, true) => return Err(Errno::EACCES),
+        (false, false) => return Err(Errno::EINVAL),
+    };
+    let new = new_end(me, caller, kind, pipe, flags, |new| {
+        me.fill(new.field(File::uid), open.uid().get());
+        me.fill(new.field(File::gid), open.gid().get());
+    })?;
+    match end {
+        End::Read => me.add(pipe.row().readers(), 1),
+        End::Write => add_writer(me, pipe),
+    }
+    bind(me, caller, new, closes_with_exec)
 }
 
 /// Which end of a pipe.
@@ -503,6 +537,16 @@ fn new_end(
 pub enum End {
     Read,
     Write,
+}
+/// One more has it open for writing. As on Linux, an edge watch of the other end hears once more of what is still in there when there
+/// was no writer any more.
+#[inline(always)]
+pub fn add_writer(me: Locked, pipe: PipeId) {
+    let row = pipe.row();
+    if row.writers().is(0) {
+        tell_watchers(me, row.read_wait());
+    }
+    me.add(row.writers(), 1);
 }
 pub fn close_end(me: Locked, pipe: PipeId, end: End) {
     let row = pipe.row();

@@ -24,8 +24,21 @@ const {
   TERMINAL_PAGE,
   TERMINALS,
 } = Crate
-const { ANSWERS, ECHO, ENDS, GOES_ON, INPUT, LEFT, LINES, ROW, SCREEN, SETTINGS, STOPS, TURNS } =
-  TerminalProperty
+const {
+  ANSWERS,
+  ECHO,
+  ENDS,
+  FRONT,
+  GOES_ON,
+  INPUT,
+  LEFT,
+  LINES,
+  ROW,
+  SCREEN,
+  SETTINGS,
+  STOPS,
+  TURNS,
+} = TerminalProperty
 
 const ofOutput = [
   fault(
@@ -41,6 +54,13 @@ const ofOutput = [
     SLAVE,
     "    if count == bytes {\n        pass_on(locked, row);\n        forget(locked, me.thread);\n    } else if !is_mine && (count > 0 || waits) {\n        let_nobody_print(locked, me, row);\n    }\n",
     "    if count > 0 {\n        pass_on(locked, row);\n        forget(locked, me.thread);\n    } else if !is_mine && waits {\n        let_nobody_print(locked, me, row);\n    }\n",
+  ),
+  fault(
+    "new-settings-that-do-not-wait-for-a-writer",
+    TURNS,
+    SETTINGS_CALLS,
+    "                if self.asked != request::TCSETS {\n                    self.after_writer()?;\n                }\n",
+    "",
   ),
   fault(
     "turn-kept-by-a-writer-that-is-gone",
@@ -67,8 +87,8 @@ const ofOutput = [
     "output-shown-before-it-counts",
     SCREEN,
     TERMINALS,
-    "        locked.savepoint();\n        let word = self.ends().shown();\n        if !word.is(shown) {\n            word.store(shown);\n        }\n",
-    "        let word = self.ends().shown();\n        if !word.is(shown) {\n            word.store(shown);\n        }\n        locked.savepoint();\n",
+    "        locked.savepoint();\n",
+    "        self.ends().shown().store(shown);\n        locked.savepoint();\n",
   ),
   fault(
     "page-told-of-output-only-when-it-has-all-before",
@@ -114,6 +134,14 @@ const ofInput = [
     "    if !is_stopped(terminal) {\n        mark(editing.line());\n    }\n",
     "",
   ),
+  // Of what programs print it still hears.
+  fault(
+    "page-not-told-of-an-echo",
+    SCREEN,
+    NOTES,
+    "    let arrived = row.line().arrived().get();\n    if !is_through(locked, terminal) {\n        terminal.note(locked);\n    }\n    if !row.line().arrived().is(arrived) || has_input(row) {\n        wake_waiters(locked, row.read_wait());\n    }\n    if row.master().is(Master::Program) {\n        wake_waiters(locked, row.master_wait());\n    }\n    show(locked, terminal);\n",
+    "    let arrived = row.line().arrived().get();\n    let is_echo = visible(row) == 0 && !is_stopped(row);\n    if !is_through(locked, terminal) {\n        terminal.note(locked);\n    }\n    if !row.line().arrived().is(arrived) || has_input(row) {\n        wake_waiters(locked, row.read_wait());\n    }\n    if row.master().is(Master::Program) {\n        wake_waiters(locked, row.master_wait());\n    }\n    if !is_echo {\n        show(locked, terminal);\n    }\n",
+  ),
   fault(
     "nothing-shown-while-the-output-is-stopped",
     ECHO,
@@ -156,6 +184,36 @@ const ofInput = [
     "    if what != Flush::Output {\n        is_through(locked, id);\n    }\n",
     "    if what != Flush::Output {\n        let end = id.row().ends().raw_head().load();\n        locked.set(id.row().line().raw_tail(), end);\n    }\n",
   ),
+  fault(
+    "typed-over-keys-that-may-come-back",
+    INPUT,
+    TERMINAL_PAGE,
+    "    let taken = row.ends().taken().load();\n",
+    "    let taken = row.line().raw_tail().load();\n",
+  ),
+  fault(
+    "keys-said-to-be-taken-before-it-counts",
+    INPUT,
+    LINE,
+    "        editing.line().put(Line::raw_tail, raw_tail.wrapping_add(1));\n",
+    "        editing.line().put(Line::raw_tail, raw_tail.wrapping_add(1));\n        terminal.ends().taken().without_lock().put(raw_tail.wrapping_add(1));\n",
+  ),
+  fault(
+    "page-not-told-of-room-for-the-rest-of-a-paste",
+    GOES_ON,
+    LINE,
+    "    if typed >= ring::RAW && !line.raw_tail().is(first) {\n        // The page may have more than there was room for, and goes on now.\n        show_page(locked, id);\n    }\n",
+    "",
+  ),
+  // Whoever took the keys has ended before the page was told. The next one may also have to say up to where they are taken, and tells
+  // the page then. Without that nothing goes wrong here: that one is buried too, and its burial always tells the page.
+  fault(
+    "page-not-told-again-when-a-worker-ends",
+    GOES_ON,
+    NOTES,
+    "            show_page_again(locked, terminal);\n",
+    "",
+  ),
   // Beside what the key that interrupts may throw away for want of room.
   fault(
     "keys-before-an-interrupt-always-left-out",
@@ -170,6 +228,21 @@ const ofInput = [
     SLAVE,
     "end.wrapping_sub(line.read_tail().get()) + 1",
     "readable(line) + 1",
+  ),
+  fault("read-ignores-the-least-count", LINES, SLAVE, "count >= needs.least as u32", "true"),
+  fault(
+    "read-without-its-time-limit",
+    GOES_ON,
+    SLAVE,
+    "        remember(locked, me, row, left, until);\n        hold(locked, me, file);\n",
+    "        remember(locked, me, row, left, None);\n        let _ = until;\n        hold(locked, me, file);\n",
+  ),
+  fault(
+    "read-gives-up-before-the-first-key",
+    ENDS,
+    SLAVE,
+    "    let runs_from_start = !is_line_mode(settings) && settings.key(key::MIN) == 0;\n",
+    "    let runs_from_start = !is_line_mode(settings);\n",
   ),
   fault(
     "reader-not-told-of-new-settings",
@@ -203,6 +276,34 @@ const ofPrograms = [
     "true",
   ),
   fault(
+    "reader-behind-reads",
+    FRONT,
+    SLAVE,
+    "in_foreground(locked, me, file, Signal::TTIN, WhenDeaf::Fails)",
+    "Ok(())",
+  ),
+  fault(
+    "writer-behind-prints",
+    FRONT,
+    SLAVE,
+    "        in_foreground(locked, me, file, Signal::TTOU, WhenDeaf::GoesOn)?;\n",
+    "",
+  ),
+  fault(
+    "end-of-the-shell-tells-nobody",
+    ENDS,
+    SESSIONS,
+    "    let group = row.foreground().get();\n    release(locked, terminal);\n    if group != NOBODY {\n        signal_group(locked, group, Signal::HUP, None);\n    }\n",
+    "    release(locked, terminal);\n",
+  ),
+  fault(
+    "hang-up-tells-nobody",
+    ENDS,
+    SESSIONS,
+    "    send(locked, leader, Signal::HUP);\n    send(locked, leader, Signal::CONT);\n",
+    "",
+  ),
+  fault(
     "reader-behind-gets-an-error",
     ENDS,
     SESSIONS,
@@ -215,7 +316,7 @@ const ofTheRow = [
     "notes-of-the-page-forgotten-when-a-worker-ends",
     SETTINGS,
     NOTES,
-    "    for terminal in TerminalId::first(TerminalId::MOST) {\n        if terminal.row().is_used().get() {\n            terminal.note(locked);\n        }\n    }\n",
+    "            terminal.note(locked);\n",
     "",
   ),
   // Also when nothing in it is for TypeScript.

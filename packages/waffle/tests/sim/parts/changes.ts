@@ -14,4 +14,5 @@ export const Source = {
   TTY: kernel("tty.ts"),
   /** The page's side of the terminal. */
   PAGE_SCREEN: kernelFile("terminals", "screen.ts"),
+  PAGE_LOOKS: kernelFile("page", "own", "notices.ts"),
 } as const

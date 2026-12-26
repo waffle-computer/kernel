@@ -4,6 +4,7 @@ import { BLOCK, GONE } from "../abi/calls.ts"
 import { type Placement, Restart, type Seat } from "../abi/placement.ts"
 import { EINTR } from "../abi/wire.ts"
 import type { CombinedCalls } from "../core-ts/combined/calls.ts"
+import { alarmOf } from "../core-ts/combined/kernel/alarms.ts"
 import type { Task } from "../core-ts/combined/task.ts"
 
 /** Imports of the module beside a program, see `host` in `crates/kernel/bridge/src/host.rs`. */
@@ -19,6 +20,7 @@ export type Waits = Readonly<
     | "may_sleep"
     | "wait_for_lock"
     | "let_go"
+    | "alarm_is_set"
     | "handles"
     | "broken_pipe"
     | "progress"
@@ -28,6 +30,10 @@ export type Waits = Readonly<
   >
 >
 
+/** The thread has set or stopped the alarm of its process, so its Worker has to know when it rings. */
+export function seeToAlarm({ kernel }: CombinedCalls, p: Task): void {
+  p.alarm = alarmOf(kernel, p.slot)
+}
 const interrupted = (): number => EINTR
 export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Placement<Task>): Waits {
   const letGo = (): void => calls.kernel.releaseFiles(seat.proc.slot)
@@ -84,6 +90,7 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
     may_sleep: (() => 1) as WebAssembly.ImportValue,
     wait_for_lock: (() => calls.kernel.awaitLock()) as WebAssembly.ImportValue,
     let_go: letGo as WebAssembly.ImportValue,
+    alarm_is_set: (() => seeToAlarm(calls, seat.proc)) as WebAssembly.ImportValue,
     handles: ((signal: number) => calls.handles(seat.proc, signal)) as WebAssembly.ImportValue,
     broken_pipe: placement.blocking(seat, {
       arity: 0,

@@ -1,7 +1,7 @@
 /** A page with the Worker that answers all lanes. The page and the Worker for all other programs are in one thread. */
 import type { NumberedAdapter } from "../../../kernel/lane/adapters.ts"
 import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
-import type { RefusedStart, RunnerInit } from "../../../kernel/lane/messages.ts"
+import type { RefusedStart, RunnerInit, Starting } from "../../../kernel/lane/messages.ts"
 import { LANES } from "../../../kernel/core.ts"
 import { loadImage, SystemImage } from "../../../kernel/late/system-image.ts"
 import type { Vouched } from "../../../kernel/late/vouched.ts"
@@ -18,6 +18,10 @@ import { type Page, pageOn } from "./page.ts"
 export interface Plan {
   readonly compiled?: (page: Told, compiled: Compiled) => void
   readonly wanted: (page: Told, number: number, init: RunnerInit) => void
+  /** A program waits for a port. */
+  readonly starting?: () => void
+  /** No start needs this adapter any more, which had no file any more. */
+  readonly unneeded?: (adapter: number) => void
 }
 export interface Told {
   send(message: ToLane): void
@@ -28,13 +32,19 @@ export interface Lanes extends Page, Told {
   readonly vouched: Vouched
   /** What the page heard of programs whose adapters failed. */
   readonly refused: readonly RefusedStart[]
+  /** Programs that wait for a port, and Workers that nobody needs any more, in their order until this Worker is not needed. */
+  newsUntil(runner: number): Promise<readonly (Starting | number)[]>
   /** Rejects when the Worker that answers has given up, and says why. */
   readonly broken: Promise<never>
   /** Ends that Worker. */
   close(): void
 }
 /** The one that `bootImage` gives to a program behind a lane. */
-export const ADAPTER: NumberedAdapter = { number: 1, url: "/adapter.js" }
+export const ADAPTER: NumberedAdapter = {
+  number: 1,
+  url: "/adapter.js",
+  connects: false,
+}
 export interface LanesOptions extends OwnCore {
   /** A program that this Worker is given before it exists. */
   readonly early?: string
@@ -87,6 +97,7 @@ export async function openLanes(
     ...own,
   })
   const refused: RefusedStart[] = []
+  const news: (Starting | number)[] = []
   const broken = Promise.withResolvers<never>()
   const up = Promise.withResolvers<void>()
   worker.onerror = ({ message }) => broken.reject(new Error(message))
@@ -94,7 +105,12 @@ export async function openLanes(
     if ("failed" in data) return broken.reject(new Error(data.failed))
     if ("compiled" in data) return host.learn(data.compiled)
     if ("refused" in data) return void refused.push(data.refused)
-    if ("spent" in data) return
+    if ("spent" in data) return void news.push(data.spent)
+    if ("unneeded" in data) return plan.unneeded?.(data.unneeded)
+    if ("starting" in data) {
+      news.push(data.starting)
+      return plan.starting?.()
+    }
     up.resolve()
     plan.wanted(told, data.wanted, data.init)
   }
@@ -113,6 +129,10 @@ export async function openLanes(
     vouched: host.image.vouched,
     refused,
     broken: broken.promise,
+    async newsUntil(runner) {
+      while (!news.includes(runner)) await Promise.race([Bun.sleep(1), broken.promise])
+      return news.splice(0)
+    },
     ended: () => Promise.race([page.ended(), broken.promise]),
     close: () => worker.terminate(),
   }

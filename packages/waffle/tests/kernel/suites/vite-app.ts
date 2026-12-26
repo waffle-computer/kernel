@@ -30,6 +30,8 @@ const PROGRAM_WORKER = "worker.js"
 /** The admission Worker is called like the one for programs. Only what Vite puts behind the name tells them apart. */
 const ADMISSION_WORKER = "worker.js"
 const DISK_WORKER = "disk-worker.js"
+/** The display's. */
+const SERVICE_WORKER = "service-worker.js"
 /** The one that answers programs with JavaScript of their own is called like the one for programs too. */
 const LANE_WORKERS = ["runner.js", "worker.js"]
 const FORK_TOOL = "wafflify.wasm"
@@ -161,6 +163,15 @@ const CASES: readonly Case[] = [
     },
   },
   {
+    name: "a canvas shows a picture",
+    loads: [SERVICE_WORKER, PROGRAM_WORKER],
+    says: "255,0,0,255",
+    async work(ask) {
+      await ask("start")
+      return ask("show")
+    },
+  },
+  {
     name: "a program with JavaScript of its own",
     loads: LANE_WORKERS.concat(PROGRAM_WORKER),
     says: "adapter: here\nended with 0\nplain too\nended with 0",
@@ -259,6 +270,7 @@ const suite: Suite = {
   when: When.Change,
   // Each browser needs the app built once more, which takes longer than the cases.
   onChange: { [Engine.Chromium]: [Served.Dev, Served.Linked], [Engine.WebKit]: [Served.Preview] },
+  usesPackage: true,
   site: () => Site.Package,
   guests: () => guestsApart(PLAIN, FORKER, LANE_GUEST),
   build: buildViteApp,

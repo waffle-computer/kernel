@@ -143,6 +143,40 @@ test("where a failed flush leaves its writes waiting, a later one saves them", (
   expect(byteAt(medium, 0)).toBe(2)
 })
 
+test("zeros where nothing ever was make the file longer, and others take away what was there", () => {
+  const medium = savedMedium(1)
+  const zeros = new Uint8Array(BLOCK)
+  medium.resize(3 * BLOCK)
+  medium.write(zeros, BLOCK)
+  const longer = medium.copy()
+  longer.cutPower(survive(Survival.ALL, 0, 1), plain)
+  expect(longer.size).toBe(2 * BLOCK)
+
+  medium.write(filled(2), 2 * BLOCK)
+  medium.write(zeros, 2 * BLOCK)
+  medium.write(zeros, 0)
+  const older = medium.copy()
+  older.cutPower(survive(Survival.FIRST, 2), plain)
+  expect([byteAt(older, 0), byteAt(older, 2 * BLOCK)]).toEqual([1, 2])
+  medium.cutPower(survive(Survival.ALL), plain)
+  expect([byteAt(medium, 0), byteAt(medium, 2 * BLOCK)]).toEqual([0, 0])
+})
+
+test("only new zeros leave nothing for a power cut to try", () => {
+  const medium = savedMedium(1)
+  const zeros = new Uint8Array(BLOCK)
+  medium.resize(3 * BLOCK)
+  medium.write(zeros, BLOCK)
+  // The file could lose its new length.
+  expect(medium.isIdle).toBe(false)
+  medium.flush()
+  expect(medium.isIdle).toBe(false)
+  medium.write(zeros, 2 * BLOCK)
+  expect(medium.isIdle).toBe(true)
+  medium.write(zeros, 0)
+  expect(medium.isIdle).toBe(false)
+})
+
 test("a copy goes its own way", () => {
   const medium = savedMedium(1)
   medium.write(filled(2), 0)

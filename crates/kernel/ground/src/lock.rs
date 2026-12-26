@@ -322,6 +322,11 @@ impl<'held> Locked<'held> {
     pub fn notes(self) -> Notes<'held> {
         Notes::so_far(self.quiet)
     }
+    /// How many words this change has written down so far. For one that could be told to very many.
+    #[inline(always)]
+    pub fn written(self) -> u32 {
+        head().undo().get() as u32
+    }
     /// What a word said before this change began, or since the last `savepoint`. For what happens seldom.
     #[inline(always)]
     pub fn before(self, word: &Word<i32>) -> i32 {

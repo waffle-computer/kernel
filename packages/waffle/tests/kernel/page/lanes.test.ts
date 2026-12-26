@@ -1,8 +1,15 @@
 /** The Workers for programs that bring JavaScript along: when a page has them, and what it tells them. All of its Workers are played. */
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { PageAdapter } from "../../../kernel/lane/adapters.ts"
+import type { ConnectedProgram } from "../../../kernel/page/types/programs.ts"
 import { makeBell, makeLane } from "../../../kernel/lane/layout.ts"
-import type { FromLaneWorker, ToLaneWorker } from "../../../kernel/lane/messages.ts"
+import type {
+  Connection,
+  FromLaneWorker,
+  RunnerLives,
+  RunnerSetup,
+  ToLaneWorker,
+} from "../../../kernel/lane/messages.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { LANES } from "../../../kernel/core.ts"
 import { packStart } from "../../../kernel/worker/start-request.ts"
@@ -11,7 +18,21 @@ import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import { declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
-import { HOME, Kernel, newStat, NONE, PAGE_OWNER, Signal, startFor, versionOf } from "../core.ts"
+import { holdLock, isTaken, type Locks } from "../../../store/disk/web-locks.ts"
+import {
+  G,
+  HOME,
+  Kernel,
+  newStat,
+  NONE,
+  Over,
+  P,
+  PAGE_OWNER,
+  ProcState,
+  Signal,
+  startFor,
+  versionOf,
+} from "../core.ts"
 import { buildOf, Core } from "../core/builds.ts"
 import { coreFile, isInRust } from "../core/files.ts"
 import { sourceOf } from "../core/source.ts"
@@ -36,8 +57,12 @@ let failure: string | undefined
 let isCleared = false
 /** From now on Workers for lanes don't say that they are ready. */
 let isSlow = false
+/** From now on no Worker says anything by itself. */
+let isMute = false
 class SiteWorker extends PlayedWorker {
   readonly heard: unknown[] = []
+  /** Ends one for a program. A script that computes can go on until then, although the page has ended it. */
+  die = async (): Promise<void> => {}
   constructor(readonly url: string) {
     super()
     workers.push(this)
@@ -48,15 +73,25 @@ class SiteWorker extends PlayedWorker {
     if (message && "setup" in message) queueMicrotask(() => this.answer())
   }
   private answer(): void {
+    if (isMute) return
     if (this.url !== LANE_WORKER) return this.say({ ready: true })
     if (isSlow) return
     if (failure !== undefined) return this.onerror!({ message: failure })
     this.say(isCleared ? { otherLocks: true } : { ready: true })
   }
-  say(data: FromLaneWorker): void {
+  say(data: FromLaneWorker | RunnerLives): void {
     this.onmessage!({ data })
   }
+  /** What one for a program does first. */
+  async live(locks: Locks): Promise<void> {
+    const { lockName, pageLock } = this.heard[0] as RunnerSetup
+    const giveBack = await holdLock(locks, lockName)
+    this.die = () => giveBack().then(settle)
+    this.say((await isTaken(locks, pageLock)) ? { lives: true } : { otherLocks: true })
+  }
 }
+/** Microtasks and played locks. */
+const settle = (): Promise<void> => Bun.sleep(5)
 const those = (url: string): SiteWorker[] => workers.filter((worker) => worker.url === url)
 const lastOf = (url: string): SiteWorker => those(url).at(-1)!
 
@@ -66,7 +101,7 @@ let system: System | undefined
 beforeEach(() => {
   workers.length = 0
   failure = undefined
-  isCleared = isSlow = false
+  isCleared = isSlow = isMute = false
   restore = playNoPrograms()
   swapGlobalWorker(SiteWorker)
 })
@@ -78,15 +113,24 @@ async function boot(options: Pick<SystemOptions, "core"> = {}) {
   const platform = declareSharedMemoryPlatform({ kind: "unbounded" })
   const ledger = new SharedMemoryLedger(platform)
   const errors: string[] = []
+  const locks = new PlayedLocks()
   const reloads: string[] = []
   system = await System.boot({
-    locks: new PlayedLocks(),
+    locks,
     counted: new CountedMemory(ledger.openRuntime(platform)),
     onError: (error) => void errors.push(String(error)),
     onNeedsReload: (error) => void reloads.push(String(error)),
     ...options,
   })
-  return { system, errors, reloads, reserved: (): number => ledger.snapshot().reservedBytes }
+  return { system, locks, errors, reloads, reserved: (): number => ledger.snapshot().reservedBytes }
+}
+/** The Worker that answers wants one for a program, and has its end of the lane. */
+function want(number: number) {
+  const lane = makeLane(makeBell())
+  const { port1, port2 } = new MessageChannel()
+  lastOf(LANE_WORKER).say({ wanted: number, init: { lane, port: port2 } })
+  port1.close()
+  return { lane }
 }
 /** A file, as `adapt` wants to know it. */
 function file(ino: number) {
@@ -110,7 +154,7 @@ test("that Worker hears of each adapter once, and another one in its place of al
   const first = lastOf(LANE_WORKER)
   first.heard.length = 0
   for (const [ino, adapter] of [BUN, BUN, BASH].entries()) lanes.adapt(file(ino + 1), adapter)
-  const told = [BUN, BASH].map(({ url }, i) => ({ number: i + 1, url }))
+  const told = [BUN, BASH].map(({ url }, i) => ({ number: i + 1, url, connects: false }))
   expect(first.heard).toEqual(told.map((adapter) => ({ adapter })))
   const { adapted } = new SystemImage(system.image)
   expect(
@@ -120,6 +164,56 @@ test("that Worker hears of each adapter once, and another one in its place of al
   await system.start(LANES)
   const { lanes: setup } = lastOf(LANE_WORKER).heard[0] as Extract<ToLaneWorker, { setup: object }>
   expect(setup.adapters).toEqual(told)
+})
+test("an adapter that no file has any more is taken back, and has another number with the next file", async () => {
+  const { system } = await boot()
+  const lanes = await system.openLanes()
+  const first = lastOf(LANE_WORKER)
+  const { lanes: before } = first.heard[0] as Extract<ToLaneWorker, { setup: object }>
+  first.heard.length = 0
+  const numbered = (number: number) => ({ number, url: BUN.url, connects: false })
+  const [one, other] = [1, 2].map((ino) => lanes.adapt(file(ino), BUN)!) as [() => void, () => void]
+  one()
+  one()
+  await settle()
+  expect(first.heard).toEqual([{ adapter: numbered(1) }])
+  other()
+  await settle()
+  first.say({ unneeded: 1 })
+  const again = lanes.adapt(file(3), BUN)!
+  expect(first.heard.slice(1)).toEqual([{ unused: 1 }, { adapter: numbered(2) }])
+  /** What a Worker in the place of that one is told. */
+  const nextSetup = async () => {
+    await system.kill(LANES)
+    await system.start(LANES)
+    const { lanes: setup } = lastOf(LANE_WORKER).heard[0] as Extract<
+      ToLaneWorker,
+      { setup: object }
+    >
+    return [setup.awaitsFirst, setup.adapters]
+  }
+  expect([before.awaitsFirst, before.adapters]).toEqual([true, []])
+  expect(await nextSetup()).toEqual([false, [numbered(2)]])
+  again()
+  await settle()
+  expect(lastOf(LANE_WORKER).heard.at(-1)).toEqual({ unused: 2 })
+  expect(await nextSetup()).toEqual([false, []])
+})
+test("a file that gets other contents keeps its adapter, and one for which there is no room leaves none", async () => {
+  const { system } = await boot()
+  const lanes = await system.openLanes()
+  const { heard } = lastOf(LANE_WORKER)
+  const undo = lanes.adapt(file(1), BUN)!
+  heard.length = 0
+  undo()
+  lanes.adapt(file(1), BUN)
+  await settle()
+  expect(heard).toEqual([])
+  let ino = 2
+  while (lanes.adapt(file(ino), BUN)) ino++
+  expect(lanes.adapt(file(ino), BASH)).toBeUndefined()
+  await settle()
+  expect(heard).toEqual([{ adapter: { number: 2, url: BASH.url, connects: false } }, { unused: 2 }])
 })
 test("when it can't start, whoever needs it and `onError` hear why, and the next one tries again", async () => {
   const { system, errors } = await boot()
@@ -251,8 +345,13 @@ test("a page that needs a reload starts no Worker for lanes, whoever asks for on
 test("a program whose adapter fails is told to `onError`, with the names of both", async () => {
   const { system, errors } = await boot()
   const lanes = await system.openLanes()
-  for (const adapter of [BUN, BASH]) lanes.adapt(file(1), adapter)
+  lanes.adapt(file(1), BUN)
+  const undo = lanes.adapt(file(2), BASH)!
+  // The program was started before.
+  undo()
+  await settle()
   lastOf(LANE_WORKER).say({ refused: { program: "/usr/bin/bash", adapter: 2, why: "Error: no" } })
+  lastOf(LANE_WORKER).say({ unneeded: 2 })
   expect(errors).toEqual([
     `Error: /usr/bin/bash can't run, because its adapter bash (${BASH.url}) failed: Error: no`,
   ])
@@ -277,12 +376,409 @@ test("the memory of a program's lane counts until its Worker is ended", async ()
   const { system, reserved } = await boot()
   await system.openLanes()
   const before = reserved()
-  const lane = makeLane(makeBell())
-  const { port1, port2 } = new MessageChannel()
-  lastOf(LANE_WORKER).say({ wanted: 0, init: { lane, port: port2 } })
-  port1.close()
+  const { lane } = want(0)
   expect(reserved() - before).toBe(lane.control.byteLength + lane.window.byteLength)
   lastOf(LANE_WORKER).say({ spent: 0 })
   expect(reserved()).toBe(before)
   expect(lastOf(RUNNER).isEnded).toBe(true)
+})
+
+// Ports between the page and its programs
+
+/** A page whose programs have a port. `connect` is told of each, and may do more. */
+async function connecting(more: (program: ConnectedProgram) => void = () => {}) {
+  const booted = await boot()
+  const programs: ConnectedProgram[] = []
+  const lanes = await booted.system.openLanes()
+  const connect = (program: ConnectedProgram): void => {
+    programs.push(program)
+    more(program)
+  }
+  lanes.adapt(file(1), BASH)
+  lanes.adapt(file(2), { ...BUN, connect })
+
+  const { kernel } = booted.system
+  const host = kernel.createHost(PAGE_OWNER)
+  // Its children leave no zombies.
+  kernel.setProc(host, P.NoChildWait, 1)
+  /** A process goes on until somebody ends it. Which Worker has its program is all the same here. */
+  const spawn = (parent = host): number => kernel.proc(kernel.fork(parent), P.Pid)
+  const pid = spawn()
+  const slot = kernel.find(pid)
+
+  /** The Worker with this number gets a program. */
+  const give = async (runner: number, of = pid): Promise<void> => {
+    const parentPid = kernel.proc(kernel.proc(kernel.find(of), P.Parent), P.Pid)
+    lastOf(LANE_WORKER).say({ starting: { runner, adapter: 2, pid: of, parentPid } })
+    await settle()
+  }
+  /** There is one, which lives, and gets it. */
+  const begin = async (runner: number, of = pid): Promise<SiteWorker> => {
+    want(runner)
+    const worker = lastOf(RUNNER)
+    await worker.live(booted.locks)
+    await give(runner, of)
+    return worker
+  }
+  /** Its lane is let go. */
+  const spend = async (runner: number): Promise<void> => {
+    lastOf(LANE_WORKER).say({ spent: runner })
+    await settle()
+  }
+  return { ...booted, lanes, programs, kernel, host, pid, slot, spawn, give, begin, spend }
+}
+/** What the Worker heard after its lane. */
+const answerTo = (worker: SiteWorker): Connection | undefined =>
+  worker.heard[1] as Connection | undefined
+/** The program's end. */
+function portOf(worker: SiteWorker): MessagePort {
+  const answer = answerTo(worker)
+  if (!answer || "failed" in answer) throw new Error("there is no port")
+  return answer.port
+}
+/** Whether the page still hears what comes through the port of a program. */
+async function hears({ port }: ConnectedProgram, from: MessagePort): Promise<boolean> {
+  const heard: unknown[] = []
+  port.addEventListener("message", ({ data }) => heard.push(data))
+  port.start()
+  from.postMessage("hello")
+  await settle()
+  return heard.length > 0
+}
+
+test("a program whose adapter has a `connect` gets a port, and the page the other end of it", async () => {
+  const { programs, kernel, host, pid, begin } = await connecting()
+  const port = portOf(await begin(0))
+  const [{ port: ours, ended, ...names }] = programs as [ConnectedProgram]
+  expect([programs.length, ended.aborted]).toEqual([1, false])
+  expect(names).toMatchObject({ pid, parentPid: kernel.proc(host, P.Pid) })
+  const heard = Promise.withResolvers<unknown>()
+  port.onmessage = ({ data }) => port.postMessage([data, "and back"])
+  ours.onmessage = ({ data }) => heard.resolve(data)
+  ours.postMessage("there")
+  expect(await heard.promise).toEqual(["there", "and back"])
+  ours.close()
+})
+test("each adapter has a `connect` of its own", async () => {
+  const { lanes, locks, programs, pid, spawn, begin } = await connecting()
+  const others: number[] = []
+  lanes.adapt(file(3), { ...BASH, connect: ({ pid }) => void others.push(pid) })
+  await begin(0)
+  want(1)
+  await lastOf(RUNNER).live(locks)
+  const other = spawn()
+  lastOf(LANE_WORKER).say({ starting: { runner: 1, adapter: 3, pid: other, parentPid: pid } })
+  await settle()
+  expect([programs.map(({ pid }) => pid), others]).toEqual([[pid], [other]])
+})
+test("the Worker that answers hears which adapters have one", async () => {
+  await connecting()
+  const told = lastOf(LANE_WORKER).heard.slice(-2) as { adapter: object }[]
+  expect(told.map(({ adapter }) => adapter)).toEqual([
+    { number: 1, url: BASH.url, connects: false },
+    { number: 2, url: BUN.url, connects: true },
+  ])
+})
+test("`ended` waits until the Worker is really gone, which can be long after it was ended", async () => {
+  const { programs, begin, spend } = await connecting()
+  const worker = await begin(0)
+  await spend(0)
+  expect([worker.isEnded, programs[0]!.ended.aborted]).toEqual([true, false])
+  await worker.die()
+  expect(programs[0]!.ended.aborted).toBe(true)
+})
+test("a page ends a program in one step, and hears nothing more from it", async () => {
+  const { programs, kernel, slot, begin } = await connecting()
+  const worker = await begin(0)
+  const port = portOf(worker)
+  const [program] = programs as [ConnectedProgram]
+  program.port.onmessage = () => expect.unreachable()
+  port.postMessage("too late")
+  program.kill()
+  expect([worker.isEnded, kernel.proc(slot, P.Kill)]).toEqual([true, Signal.KILL])
+  program.kill()
+  expect(await hears(program, port)).toBe(false)
+  expect(program.ended.aborted).toBe(false)
+  await worker.die()
+  expect(program.ended.aborted).toBe(true)
+})
+test("the port of a program that has ended by itself stays open until the page closes it or ends the process", async () => {
+  const { programs, begin, spend } = await connecting()
+  const worker = await begin(0)
+  await spend(0)
+  await worker.die()
+  expect(await hears(programs[0]!, portOf(worker))).toBe(true)
+  programs[0]!.kill()
+  expect(await hears(programs[0]!, portOf(worker))).toBe(false)
+})
+test("a page that ends process number 1, which no signal ends, ends the system with it", async () => {
+  const { programs, kernel, host, slot, spawn, begin } = await connecting()
+  const first = kernel.fork(host)
+  kernel.beFirst(first)
+  const pid = kernel.proc(first, P.Pid)
+  const { die } = await begin(0, pid)
+  await begin(1, spawn(first))
+  const killed = (): number[] => [first, slot].map((slot) => kernel.proc(slot, P.Kill))
+  kernel.kill(pid, Signal.KILL)
+  expect([killed(), kernel.words[G.Over]]).toEqual([[0, 0], Over.NO])
+  programs[1]!.kill()
+  await settle()
+  expect([killed(), kernel.words[G.Over]]).toEqual([[0, 0], Over.NO])
+  programs[0]!.kill()
+  await settle()
+  expect([killed(), kernel.words[G.Over]]).toEqual([[Signal.KILL, Signal.KILL], Over.STOPPED])
+  await die()
+  expect(programs[0]!.ended.aborted).toBe(true)
+})
+test("a page can end a program before that has its port", async () => {
+  const { programs, kernel, slot, begin } = await connecting(({ kill }) => kill())
+  const worker = await begin(0)
+  expect([worker.isEnded, kernel.proc(slot, P.Kill)]).toEqual([true, Signal.KILL])
+  await worker.die()
+  expect(programs[0]!.ended.aborted).toBe(true)
+})
+test("the next program of a process is connected only when the one before it is gone", async () => {
+  const order: string[] = []
+  const { programs, pid, spawn, begin, spend } = await connecting(({ pid, ended }) => {
+    order.push(`starts ${pid}`)
+    ended.addEventListener("abort", () => order.push(`ends ${pid}`))
+  })
+  const { die } = await begin(0)
+  await spend(0)
+  const next = await begin(1)
+  // Nobody else waits for that.
+  const other = spawn()
+  await begin(2, other)
+  expect([programs.length, answerTo(next)]).toEqual([2, undefined])
+  await die()
+  expect(order).toEqual([`starts ${pid}`, `starts ${other}`, `ends ${pid}`, `starts ${pid}`])
+  expect(answerTo(next)).toHaveProperty("port")
+})
+
+// What a page holds on to is the process
+
+test("whoever has the first program of a process ends the process with it, also when it runs the next one", async () => {
+  const { programs, kernel, slot, begin, spend } = await connecting()
+  const first = await begin(0)
+  await spend(0)
+  await first.die()
+  const worker = await begin(1)
+  programs[0]!.kill()
+  expect([worker.isEnded, kernel.proc(slot, P.Kill)]).toEqual([true, Signal.KILL])
+  expect(await hears(programs[1]!, portOf(worker))).toBe(false)
+})
+test("the next program of a process that the page has ended is never connected", async () => {
+  const { programs, begin, spend } = await connecting()
+  const { die } = await begin(0)
+  await spend(0)
+  const next = await begin(1)
+  programs[0]!.kill()
+  await die()
+  expect([programs.length, answerTo(next)]).toEqual([1, undefined])
+})
+test("a process that goes on with a program without an adapter can still be ended", async () => {
+  const { programs, kernel, slot, begin, spend } = await connecting()
+  const { die } = await begin(0)
+  await spend(0)
+  await die()
+  expect(kernel.proc(slot, P.Kill)).toBe(0)
+  programs[0]!.kill()
+  expect(kernel.proc(slot, P.Kill)).toBe(Signal.KILL)
+})
+test("a page ends a process as soon as it has the kernel's lock, which another Worker can have now", async () => {
+  const { system, programs, kernel, slot, begin } = await connecting()
+  await begin(0)
+  const other = new Kernel(system.memory, system.at, HOME)
+  other.lock()
+  programs[0]!.kill()
+  await settle()
+  expect(kernel.proc(slot, P.Kill)).toBe(0)
+  other.commit()
+  while (kernel.proc(slot, P.Kill) === 0) await Bun.sleep(1)
+  expect(kernel.proc(slot, P.Kill)).toBe(Signal.KILL)
+})
+test("a later process with the same number is another one, for `kill` and for whoever compares", async () => {
+  const { system, programs, kernel, pid, slot, spawn, begin, spend } = await connecting()
+  const clock = new PlayedClock()
+  try {
+    const child = spawn(slot)
+    const { die } = await begin(0)
+    await begin(1, child)
+    await spend(0)
+    await die()
+    kernel.end(slot, 0)
+    expect(kernel.proc(slot, P.State)).toBe(ProcState.Free)
+    await pass(system, clock, LOOK_MS)
+    kernel.words[G.NextPid] = pid
+    expect([spawn(), kernel.find(pid)]).toEqual([pid, slot])
+    await begin(2)
+    const [first, its, later] = programs as [ConnectedProgram, ConnectedProgram, ConnectedProgram]
+    expect(later.pid).toBe(first.pid)
+    expect([its.parent === first.process, its.parent === later.process]).toEqual([true, false])
+    first.kill()
+    await settle()
+    expect([kernel.proc(slot, P.Kill), lastOf(RUNNER).isEnded]).toEqual([0, false])
+  } finally {
+    clock.end()
+  }
+})
+test("a process is the same one through `exec`, and so is the parent of its children", async () => {
+  const { programs, host, slot, spawn, begin, spend } = await connecting()
+  const { die } = await begin(0)
+  await begin(1, spawn(slot))
+  await spend(0)
+  await die()
+  await begin(2)
+  await begin(3, spawn(slot))
+  await begin(4, spawn(host))
+  const [first, child, next, second, other] = programs.map(({ process, parent }) => ({
+    process,
+    parent,
+  }))
+  expect(next).toEqual(first!)
+  expect([child!.parent, second!.parent]).toEqual([first!.process, first!.process])
+  // The page's own process starts both of these.
+  expect(other!.parent).toBe(first!.parent)
+  expect(new Set([first, child, second, other].map((program) => program!.process)).size).toBe(4)
+})
+
+// Pages, Workers and systems that go away
+
+test("a Worker with other Web Locks than the page gets no program, and the page hears that it needs a reload", async () => {
+  const { programs, give, errors, reloads } = await connecting()
+  const { heard } = lastOf(LANE_WORKER)
+  heard.length = 0
+  for (const runner of [0, 1]) {
+    want(runner)
+    await give(runner)
+  }
+  const others = new PlayedLocks()
+  for (const worker of those(RUNNER)) await worker.live(others)
+  await settle()
+  expect(those(RUNNER).map(({ isEnded }) => isEnded)).toEqual([true, true])
+  expect(heard).toEqual([0, 1].map((lost) => ({ lost, hasLived: false })))
+  expect(programs).toEqual([])
+  expect(reloads).toEqual([expect.stringContaining("needs a reload")])
+  expect(errors).toEqual([])
+})
+test("a page hears once that it needs a reload, although a Worker of the system finds it out as well", async () => {
+  const { system, reloads } = await connecting()
+  want(0)
+  const ofProgram = lastOf(RUNNER)
+  isMute = true
+  const asking = new Kernel(system.memory, system.at, HOME)
+  asking.needsSpare = true
+  asking.demandWorker()
+  while (workers.at(-1) === ofProgram) await Bun.sleep(1)
+  for (const worker of [ofProgram, workers.at(-1)!]) worker.say({ otherLocks: true })
+  await settle()
+  expect(workers.slice(-2).map(({ isEnded }) => isEnded)).toEqual([true, true])
+  expect(reloads.length).toBe(1)
+})
+test("a Worker that is ended before it says anything leaves no clock behind", async () => {
+  await connecting()
+  const [clocks, stops] = [spyOn(globalThis, "setInterval"), spyOn(globalThis, "clearInterval")]
+  want(0)
+  lastOf(LANE_WORKER).say({ spent: 0 })
+  await settle()
+  const made = clocks.mock.results.map(({ value }) => value as unknown)
+  const stopped = new Set(stops.mock.calls.map(([clock]) => clock as unknown))
+  clocks.mockRestore()
+  stops.mockRestore()
+  expect(made.length).toBeGreaterThan(0)
+  // `toEqual` takes any two clocks for the same.
+  expect(made.filter((clock) => !stopped.has(clock)).length).toBe(0)
+})
+test("a program starts although the page had lost its lock for a moment", async () => {
+  const { programs, locks, give, reloads } = await connecting()
+  want(0)
+  const worker = lastOf(RUNNER)
+  await give(0)
+  const { pageLock } = worker.heard[0] as RunnerSetup
+  for (let time = 0; time < 2; time++) {
+    await locks.request(pageLock, { steal: true }, () => {})
+    worker.say({ otherLocks: true })
+    await settle()
+  }
+  expect(worker.heard.slice(1)).toEqual([{ again: true }, { again: true }])
+  expect([worker.isEnded, programs.length, reloads]).toEqual([false, 0, []])
+  await worker.live(locks)
+  await settle()
+  expect([worker.isEnded, programs.length, worker.heard.length]).toEqual([false, 1, 4])
+})
+test("a Worker that looks again and still doesn't see the page's lock is refused, when the page has had it since", async () => {
+  const { locks, reloads } = await connecting()
+  want(0)
+  const worker = lastOf(RUNNER)
+  await locks.request((worker.heard[0] as RunnerSetup).pageLock, { steal: true }, () => {})
+  for (const isEnded of [false, true]) {
+    worker.say({ otherLocks: true })
+    await settle()
+    expect([worker.isEnded, worker.heard.length]).toEqual([isEnded, 2])
+  }
+  expect(reloads.length).toBe(1)
+})
+test("a Worker that has ended before the page knows whether to refuse it is not mixed up with the next one of its number", async () => {
+  const { reloads } = await connecting()
+  want(0)
+  lastOf(RUNNER).say({ otherLocks: true })
+  lastOf(LANE_WORKER).say({ spent: 0 })
+  const { heard } = lastOf(LANE_WORKER)
+  heard.length = 0
+  want(0)
+  await settle()
+  expect(reloads.length).toBe(1)
+  expect([lastOf(RUNNER).isEnded, heard]).toEqual([false, []])
+})
+test("a program that ends its own Worker is over, and `ended` says so", async () => {
+  const { programs, begin } = await connecting()
+  const { heard } = lastOf(LANE_WORKER)
+  heard.length = 0
+  const { die } = await begin(0)
+  await die()
+  expect(heard).toEqual([{ lost: 0, hasLived: true }])
+  expect(programs[0]!.ended.aborted).toBe(true)
+})
+test("a program that is over before its turn is never connected, and neither is one in its place", async () => {
+  const { system, locks, programs, begin, spend } = await connecting()
+  const { die } = await begin(0)
+  await spend(0)
+  const waits = await begin(1)
+  await system.kill(LANES)
+  await system.start(LANES)
+  want(1)
+  // It could take a program at once, but this one isn't for it.
+  await lastOf(RUNNER).live(locks)
+  await die()
+  expect([programs.length, answerTo(waits), answerTo(lastOf(RUNNER))]).toEqual([
+    1,
+    undefined,
+    undefined,
+  ])
+})
+test("a `connect` that throws leaves the program without a port, and with the reason", async () => {
+  const closed: number[] = []
+  const { programs, pid, begin, spend } = await connecting(({ pid, port }) => {
+    spyOn(port, "close").mockImplementation(() => void closed.push(pid))
+    throw new TypeError("not this one")
+  })
+  const worker = await begin(0)
+  expect(answerTo(worker)).toEqual({ failed: "TypeError: not this one" })
+  // Nobody else has it, and Firefox would keep it.
+  expect(closed).toEqual([pid])
+  await spend(0)
+  await worker.die()
+  expect(programs[0]!.ended.aborted).toBe(true)
+})
+test("the end of the system is the end of its programs, also of one that still waits for its port", async () => {
+  const { system, programs, spawn, begin } = await connecting()
+  const first = await begin(0)
+  lastOf(LANE_WORKER).say({ spent: 0 })
+  const waits = await begin(1)
+  const other = await begin(2, spawn())
+  await system.stop()
+  for (const { die } of [first, other]) await die()
+  expect([first, waits, other].map(({ isEnded }) => isEnded)).toEqual([true, true, true])
+  expect(answerTo(waits)).toBeUndefined()
+  expect(programs.map(({ ended }) => ended.aborted)).toEqual([true, true])
 })

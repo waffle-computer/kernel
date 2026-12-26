@@ -6,7 +6,7 @@ use crate::ends::{can_drop, drop_use};
 use crate::locks;
 use crate::terminals;
 use abi::layout::kernel::NONE;
-use abi::layout::step;
+use abi::layout::{Errno, step};
 use abi::{Answer, Refusal};
 use ground::ids::FileId;
 use ground::lock::{self, Locked};
@@ -40,10 +40,10 @@ impl Step {
     pub fn handles(self) -> bool {
         self.0 & step::HANDLES != 0
     }
-    /// Its eight bytes are in several pieces of the program.
+    /// The first piece of what it writes is as long as a number.
     #[inline(always)]
-    pub fn is_split(self) -> bool {
-        self.0 & step::SPLIT != 0
+    pub fn has_number(self) -> bool {
+        self.0 & step::SPLIT == 0
     }
     /// What it reads stays there for the next call.
     #[inline(always)]
@@ -68,7 +68,7 @@ impl Step {
 }
 
 /// What `fd` stands for, or for a call that goes on what it stood for when that began. A handler that ran meanwhile has let go of
-/// the file, and then the descriptor counts again.
+/// the file, and then the descriptor counts again. `EBADF` when nothing is open there.
 ///
 /// A call that begins has none yet. Each lets go of its file before it comes back, also when a handler jumps out of it, and a
 /// program whose call broke down in any other way ends.
@@ -80,7 +80,7 @@ pub fn opened(me: Caller, fd: i32, step: Step) -> Result<FileId, Refusal> {
         None
     };
     kept.or_else(|| me.descriptor(fd).map(Descriptor::file))
-        .ok_or(Refusal::NotHere)
+        .ok_or(Errno::EBADF.into())
 }
 /// A step that may not be the last keeps the file.
 #[inline(always)]

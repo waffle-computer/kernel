@@ -1,9 +1,12 @@
 /** How a page starts and ends when the server or the browser's storage fails it. Cases that a page can't play by itself. */
+import { join } from "node:path"
+import { TABLES_VERSION } from "../../../kernel/tables-version.ts"
 import type { LifeOfPage, Step } from "../page/api/life/in-page.ts"
 import type { Over } from "../page/api/life/over.ts"
 import type { ClearedEnd } from "../../page/page-life/cleared-end.ts"
 import { Engine, When } from "../runner/names.ts"
 import { CLEAR, TestPage } from "../runner/page.ts"
+import { planned } from "../runner/plan.ts"
 import { isSilenced, silenceFirst } from "../runner/silent-worker.ts"
 import { Site } from "../runner/sites.ts"
 import { navigateTestPage } from "../../../testing/browser-navigation.ts"
@@ -32,6 +35,11 @@ const SAVED = { filesystem: { storage: "opfs", name: "life" } } as const
 /** The disk gets less time at the end. */
 const IMPATIENT = { filesystem: { ...SAVED.filesystem, shutdownTimeoutMs: 2000 } }
 const RESTART = "STORAGE_RESTART_REQUIRED"
+const JAVASCRIPT = "text/javascript"
+/** EAGAIN, as Linux counts. */
+const NOT_NOW = "start-failed 11"
+const NEEDS_RELOAD =
+  "Error: The site's data was cleared, so this page needs a reload before it can start anything."
 /** With nothing, the page gets the file. */
 type Answer = () => Response | Promise<Response | undefined>
 interface InPage {
@@ -124,6 +132,8 @@ const leave = (what: Over): Promise<void> => (globalThis as unknown as InPage).l
 const isGone = (): boolean => (globalThis as unknown as InPage).life.isGone()
 const clearWithLateFile = (path: string): Promise<void> =>
   (globalThis as unknown as InPage).life.clearWithLateFile(path)
+const connectAfterClear = (path: string): ReturnType<LifeOfPage["connectAfterClear"]> =>
+  (globalThis as unknown as InPage).life.connectAfterClear(path)
 const lateFileBesideOther = ([path, options]: readonly [
   string,
   Parameters<LifeOfPage["begin"]>[0],
@@ -172,6 +182,25 @@ const scriptIsMissing =
     return unlike(
       [ended, again, said, await tab.evaluate(typed, undefined)],
       [undefined, undefined, "hi\n", "a text that nobody has saved"],
+    )
+  }
+/** The start says so before that Worker has touched anything, and the next one is right once all files are of one build again. */
+const scriptIsOld =
+  (path: string) =>
+  async ({ run, tab, server }: Bench): Promise<string | undefined> => {
+    const script = await Bun.file(join(planned.site(run.plan.folder, Site.Calls), path)).text()
+    const old = script.replaceAll(String(TABLES_VERSION), String(TABLES_VERSION + 1))
+    if (old === script) return `${path} doesn't say which tables it has`
+    server.answer(path, () => new Response(old, { headers: { "content-type": JAVASCRIPT } }))
+    const why = await tab.evaluate(begin, SAVED)
+    if (!why?.includes("from another build")) return `the start says ${why}`
+    const ended = await tab.evaluate(end, undefined)
+    server.behave()
+    const again = await tab.evaluate(begin, SAVED)
+    const said = await tab.evaluate(say, "echo hi")
+    return unlike(
+      [ended, again, said, await tab.evaluate(end, undefined)],
+      [undefined, undefined, "hi\n", undefined],
     )
   }
 /** Until the case is over, the page waits for the script. */
@@ -484,6 +513,13 @@ async function lateFileOfOldPage({ run, tab }: Bench): Promise<string | undefine
     return unlike([started, ended, again], [undefined, "OWNER_LOST", undefined])
   return unlike([started, ended, again, found], [undefined, undefined, undefined, "new\n"])
 }
+/** Chromium gives the Workers of this page other Web Locks after a clear, so the page could not tell when such a program is gone. */
+async function portsAfterClear({ run, tab }: Bench): Promise<string | undefined> {
+  const { before, last, heard } = await tab.evaluate(connectAfterClear, `/${CLEAR}`)
+  const isRefused = run.plan.engine === Engine.Chromium
+  const right = ["exited 0", isRefused ? NOT_NOW : "exited 0", isRefused ? [NEEDS_RELOAD] : []]
+  return unlike([before, last, heard], right)
+}
 /** The page that ends has to give its file back at once. Else Chromium before 161 deletes what others have saved since the clear. */
 async function clearWhileEnding({ tab }: Bench): Promise<string | undefined> {
   const seen = await tab.evaluate(clearedEnd, `/${CLEAR}`)
@@ -592,6 +628,8 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       }),
   )
   .concat(
+    { name: `${PROGRAMS} is from another build`, work: scriptIsOld(PROGRAMS) },
+    { name: `${DISK} is from another build`, work: scriptIsOld(DISK) },
     {
       name: "a runtime ends while its page still loads what starts the Workers",
       work: startIsHeld(MACHINE),
@@ -676,6 +714,10 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       name: "a page from before a clear uses its old folder beside a new one",
       work: lateFileOfOldPage,
     },
+    {
+      name: "a program with a port to the page starts after a clear only when the page can tell its end",
+      work: portsAfterClear,
+    },
     ...stepCases,
     ...KINDS.map((kind) => ({
       name: `what the page has just written is found by its next call, over a slow line: ${kind}`,
@@ -705,7 +747,8 @@ const suite: Suite = {
   engines: BROWSERS,
   kernels: ONLY_NEW,
   parts: ["all"],
-  limitMs: 5 * MINUTE_MS,
+  // For what hangs. On a busy machine it takes more than five.
+  limitMs: 15 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Calls,
   run: pageLife,

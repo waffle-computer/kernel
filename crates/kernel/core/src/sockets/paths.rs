@@ -1,16 +1,17 @@
 //! Local sockets whose name is a file. The address on the stage has the path behind its first byte: any bytes, up to a zero.
 use super::names::{NAME, set_name, staged};
 use super::{AT_ONCE, socket_of};
+use crate::attributes::may_use;
 use crate::calls::{Caller, Given};
 use crate::create::make_named;
-use crate::files::find_stored;
+use crate::files::find_node;
 use crate::stat::Head64;
 use abi::Refusal;
 use abi::layout::{Domain, Errno, FileType, may, store};
 use ground::bytes::Bytes;
 use ground::edit::edit;
 use ground::host;
-use ground::ids::SocketId;
+use ground::ids::{Node, SocketId};
 use ground::lock::{Outside, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::Side;
@@ -59,10 +60,21 @@ pub fn at_path(
 #[inline(always)]
 fn find_file(quiet: Quiet, me: Caller, start: i32, bytes: u32) -> Result<SocketId, Refusal> {
     let question = path_of(me, start, put_aside(me, bytes)).by(quiet, me)?;
-    let file = find_stored(quiet, question)?.row();
-    if !question.who.may(file, file.mode().get(), may::WRITE) {
-        return Err(Errno::EACCES.into());
-    }
+    let node = find_node(quiet, question)?;
+    may_use(
+        quiet,
+        me.number(),
+        question.who,
+        node,
+        question.follow,
+        may::WRITE,
+    )
+    .unpack()?;
+    // Nobody listens at a file of `/proc`, and not at a socket that is open there either.
+    let Node::Stored(file) = node else {
+        return Err(Errno::ECONNREFUSED.into());
+    };
+    let file = file.row();
     // Whatever else has a word here is refused too, because no other file ever gets this number. But a listener of the internet
     // counts in that word of its row, and may have come to the same one.
     SocketId::from_word(file.aux().get())

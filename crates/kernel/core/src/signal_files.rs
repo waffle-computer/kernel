@@ -1,10 +1,10 @@
 //! `signalfd`: signals that a program reads. They wait where they wait for a handler, so whoever takes one takes it from there, and
 //! no handler hears of it.
-use crate::calls::{Caller, begin};
+use crate::calls::{ANOTHER_BY_NOW, Caller, begin};
 use crate::held::{Step, opened};
 use crate::masks::{Claimed, take_next};
 use crate::signals::UNCATCHABLE;
-use crate::waits::{wait_if_it_may, wake_waiters};
+use crate::waits::{tell_watchers, wait_if_it_may, wake_waiters};
 use abi::child::became;
 use abi::layout::{Errno, FileKind, object_flag, signal_record, wire};
 use abi::{Answer, Refusal, Stop};
@@ -29,6 +29,18 @@ pub fn has_any(file: SignalFileId, thread: Slot) -> bool {
     let shared = row.home().get().row().shared().get();
     let waiting = row.pending().get().and(shared);
     !waiting.within(file.row().mask().get()).is_empty()
+}
+
+/// This signal waits from now on, and an `epoll` that watches a file for it may have to tell that. Whoever reads the file is woken with
+/// the process.
+#[inline(never)]
+pub fn tell_sent(me: Locked, signal: Signal) {
+    for file in SignalFileId::first(SignalFileId::MOST) {
+        let row = file.row();
+        if row.is_used().get() && row.mask().get().has(signal) {
+            tell_watchers(me, row.wait());
+        }
+    }
 }
 
 /// A new file for these signals.
@@ -79,7 +91,7 @@ pub fn read(
         let file = opened(me, fd, step)?;
         let row = file.row();
         if !row.kind().is(FileKind::Signal) {
-            return Err(Refusal::NotHere.into());
+            return Err(ANOTHER_BY_NOW.into());
         }
         if bytes < BYTES {
             return Err(Errno::EINVAL.into());

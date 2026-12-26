@@ -31,19 +31,14 @@ import {
   holdUntil,
   type Surroundings,
   type ViewLinks,
+  volumeLockOf,
 } from "../../../../../kernel/page/api/tabs/surroundings.ts"
 import type {
   LeaderRuntime,
   PresenceStartup,
   PresenceState,
 } from "../../../../../kernel/page/types/tabs.ts"
-import {
-  hasVolumeOwner,
-  holdVolume,
-  isVolumeWith,
-  lifeLock,
-  VolumeLine,
-} from "../../../../../store/disk/disk-watch.ts"
+import { holdVolume, lifeLock } from "../../../../../store/disk/disk-watch.ts"
 import { type GiveBack, type Locks, whenReleased } from "../../../../../store/disk/web-locks.ts"
 import { type OwnerLoss, OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
 import { RuntimeStartupStage as Stage } from "../../../../../vfs/shared/startup-stage.ts"
@@ -182,21 +177,20 @@ export class PlayedTab implements ChannelPeer {
   }
   private around(): Surroundings {
     const { name, site, locks, view, options } = this
-    const mine = locks.manager(name)
-    const line = new VolumeLine(VOLUME, mine)
+    const lock = volumeLockOf(VOLUME, locks.manager(name))
     return {
       lock: {
         isTaken: async () => {
-          const isTaken = await hasVolumeOwner(VOLUME, mine)
+          const isTaken = await lock.isTaken()
           await this.slowLocks
           return isTaken
         },
         isWith: async (life) => {
-          const isWith = await isVolumeWith(VOLUME, life, mine)
+          const isWith = await lock.isWith(life)
           await this.slowLocks
           return isWith
         },
-        whenLeft: (life, signal) => line.whenLeft(life, signal),
+        whenLeft: (life, signal) => lock.whenLeft(life, signal),
       },
       links: this.links(),
       view,

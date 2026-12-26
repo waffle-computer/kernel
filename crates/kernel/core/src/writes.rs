@@ -88,11 +88,11 @@ fn write_elsewhere(
 ) -> Result<u32, Stop> {
     let row = file.row();
     let kind = row.kind().get();
-    if kind == Some(FileKind::Regular) || kind == Some(FileKind::Device) {
-        let is_whole = !step.is_later() && bytes <= STAGE_BYTES;
-        if kind == Some(FileKind::Device) && is_whole {
-            return Ok(write_device(row, bytes)?);
-        }
+    // All that the call has left goes at once. After a step of its own, the rest could go to what another thread puts here.
+    if kind == Some(FileKind::Device) {
+        return Ok(write_device(row, bytes)?);
+    }
+    if kind == Some(FileKind::Regular) {
         return Err(Refusal::NotHere.into());
     }
     if !spot.is_position() {
@@ -109,11 +109,64 @@ fn write_elsewhere(
         _ => pipes::write(outside, me, fd, staged, step),
     }
 }
+/// A write of no bytes at all, which moves nothing. When that is a list without bytes, as `writev` may have it, it only asks whether
+/// the file may be written.
+#[unsafe(no_mangle)]
+pub extern "C" fn write_nothing(
+    caller: u32,
+    fd: i32,
+    place: f64,
+    is_list: bool,
+    how: u32,
+) -> Reply {
+    let (me, mut outside) = begin(caller);
+    let step = Step(how);
+    let row = match open_to_write(me, fd, Spot(place), step) {
+        Ok(row) => row,
+        Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
+    };
+    if is_list {
+        return Ok::<u32, Refusal>(0).into();
+    }
+    let kind = row.kind().get();
+    match Behind::of(kind) {
+        // The name of a process is empty then.
+        Behind::Store if kind == Some(FileKind::Computed) => proc::write(caller, fd, 0, step),
+        Behind::Store if kind == Some(FileKind::Device) => write_device(row, 0).into(),
+        // It may have no other side any more, or this program may not print now.
+        Behind::Tty => terminals::write(caller, fd, 0, step),
+        Behind::Socket => sockets::write(&mut outside, caller, fd, 0, step)
+            .unpack()
+            .into(),
+        Behind::Store | Behind::Pipe(_) | Behind::Fifo | Behind::Master => {
+            Ok::<u32, Refusal>(0).into()
+        }
+        Behind::Event
+        | Behind::Timer
+        | Behind::Signals
+        | Behind::Epoll
+        | Behind::Watching
+        | Behind::Process => Err::<u32, Refusal>(Errno::EINVAL.into()).into(),
+        Behind::Terminal | Behind::Elsewhere => Err::<u32, Refusal>(Refusal::NotHere).into(),
+    }
+}
+/// The open file, if a program may write there.
+#[inline(always)]
+fn open_to_write(me: Caller, fd: i32, spot: Spot, step: Step) -> Result<&'static File, Refusal> {
+    let row = opened(me, fd, step)?.row();
+    if !row.flags().get().may_write() {
+        return Err(Errno::EBADF.into());
+    }
+    if !spot.is_position() {
+        Behind::of(row.kind().get()).stored_or(Errno::ESPIPE)?;
+    }
+    Ok(row)
+}
 /// What `pwrite` hears of something that has no positions.
 #[inline(always)]
 fn without_places(row: &File) -> Refusal {
     if !row.flags().get().may_write() {
-        return Refusal::NotHere;
+        return Errno::EBADF.into();
     }
     let is_stored = Behind::of(row.kind().get()).stored_or(Errno::ESPIPE);
     is_stored.err().unwrap_or(Refusal::NotHere)
@@ -122,7 +175,7 @@ fn without_places(row: &File) -> Refusal {
 #[inline(always)]
 fn write_device(row: &File, bytes: u32) -> Result<u32, Refusal> {
     if !row.flags().get().may_write() {
-        return Err(Refusal::NotHere);
+        return Err(Errno::EBADF.into());
     }
     if row.aux().is(Device::Full.number()) {
         return Err(Errno::ENOSPC.into());
@@ -165,9 +218,11 @@ impl Target {
 #[inline(always)]
 pub fn target_of(me: Caller, fd: i32, step: Step) -> Result<Target, Refusal> {
     let row = opened(me, fd, step)?.row();
-    let is_usual = row.kind().is(FileKind::Regular) && row.flags().get().may_write();
-    if !is_usual {
+    if !row.kind().is(FileKind::Regular) {
         return Err(Refusal::NotHere);
+    }
+    if !row.flags().get().may_write() {
+        return Err(Errno::EBADF.into());
     }
     let handle = row.handle().get().ok_or(Refusal::NotHere)?;
     let Some(Node::Stored(inode)) = handle.row().node().get() else {

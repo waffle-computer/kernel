@@ -23,8 +23,9 @@ pub extern "C" fn type_keys(caller: u32, terminal: u32, bytes: u32) -> u32 {
     let row = terminal.row();
     let raw_head = row.ends().raw_head();
     let head = raw_head.load();
-    // A Worker that ends while it takes keys can leave more than there is room for.
-    let room = ring::RAW.saturating_sub(head.wrapping_sub(row.line().raw_tail().load()));
+    // Whoever takes keys right now may end, and then they are back.
+    let taken = row.ends().taken().load();
+    let room = ring::RAW.saturating_sub(head.wrapping_sub(taken));
     let count = bytes.min(STAGE_BYTES).min(room);
     if count == 0 {
         return 0;

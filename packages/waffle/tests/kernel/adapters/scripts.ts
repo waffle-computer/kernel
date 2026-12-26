@@ -39,6 +39,7 @@ export default function scripts(guest: GuestMemory, lane: LaneCalls): Adapter {
   }
   const text = (from: number, length: number): string => decoder.decode(copyOf(from, length))
   const os = {
+    port: lane.port,
     /** As the browser can do it for want of memory. */
     closeWorker,
     read(path: string): string {

@@ -6,9 +6,10 @@ use crate::polls;
 use crate::ready::{Halt, Now, Unsaid, asking, lists_of, readiness, wait_for_any};
 use crate::waits::{MOST_BESIDE_WAKES, make_ready, wait_in};
 use crate::watches::{
-    Asked, add, change, drop_all_in, drop_watch, find, tell_last, tell_no_more, tell_no_more_before,
+    Asked, add, change, drop_all_in, drop_watch, find, tell_again, tell_no_more,
+    tell_no_more_before,
 };
-use abi::layout::{EpollControl, Errno, FileKind, feature, record, store};
+use abi::layout::{EpollControl, Errno, FileKind, feature, kernel, record, store};
 use abi::questions::{Ready, Want};
 use abi::{Answer, Numbered, Reply, Stop};
 use ground::free::Fresh;
@@ -135,15 +136,11 @@ fn look_at_quiet(locked: Locked, thread: Slot, now: Now, epoll: EpollId) -> Resu
         let row = watch.row();
         let ready = readiness(locked, thread, now, row.file().get(), Want::READ).unpack()?;
         let news = row.events().get().of(ready);
-        if news.is_any() && !row.is_ready().get() {
-            // Whoever wants to hear only of changes has heard of it: looking at a timer that is due tells its list. Only signals
-            // tell nobody.
-            let kind = row.file().get().row().kind().get();
-            let is_known =
-                row.events().get().is_edge() && !matches!(Behind::of(kind), Behind::Signals);
-            if !is_known {
-                make_ready(locked, watch);
-            }
+        // Looking at a timer that is due tells its list, and so does whoever sends a signal. Only TypeScript sends some and tells
+        // nobody. Whoever wants to hear only of changes doesn't hear of those.
+        let is_known = row.is_ready().get() || row.events().get().is_edge();
+        if news.is_any() && !is_known {
+            make_ready(locked, watch);
         }
         next = watch.link_on(looked).after.get();
     }
@@ -186,19 +183,21 @@ fn first_with_news(
     }
     Ok(next)
 }
-// What a `poll` writes down beside the wakes: two words for each watch and each `epoll` in `tell_no_more_before`, and three for each
-// file that it waits for.
-const _: () = assert!(
-    MOST_BESIDE_WAKES >= 2 * (feature::MAX_WATCHES + feature::MAX_EPOLLS) + 3 * polls::MOST as i32
-);
+/// What looking at all files writes down beside the wakes. A timer that comes due has one word, and may have somebody in every word
+/// of its list. In `tell_no_more_before` each watch has one, and each `epoll` two. A watch that asks for room in a pipe once more
+/// has another one, but no timer has woken that, so it takes it from its wake.
+const MOST_OF_LOOKS: i32 =
+    feature::MAX_TIMERS * (1 + kernel::MASK_WORDS) + feature::MAX_WATCHES + 2 * feature::MAX_EPOLLS;
+// A `poll` also has three for each file that it waits for.
+const _: () = assert!(MOST_BESIDE_WAKES >= MOST_OF_LOOKS + 3 * polls::MOST as i32);
 
 // Waiting for it
 
 const EVENT_BYTES: u32 = record::EVENT_BYTES;
 /// Of so many events the answers have room on the stage. A program that wants more finds the others with its next call.
 const MOST: u32 = STAGE_BYTES / EVENT_BYTES;
-// Telling one writes down seven words at most, or eight with a request for room in a pipe. For one that has nothing to tell any more
-// these are four.
+// Telling one writes down eight words at most: three take it from the list, and five put it there again. One that has nothing to tell
+// any more only leaves, and may ask for room in a pipe. All that has no place beside `MOST_OF_LOOKS`, so `wait` begins anew before it.
 const _: () = assert!(store::UNDO_PAIRS as u32 >= 8 * MOST + 4 * (WatchId::MOST - MOST));
 
 /// Puts up to `most` events on the stage, as the program gets them, and answers how many. It waits for the first one, and is 0
@@ -217,6 +216,7 @@ fn wait(outside: &mut Outside, me: Caller, fd: i32, most: u32, step: Step) -> Re
         }
         let epoll = file.row().epoll().get();
         look_at_quiet(locked, me.slot, now, epoll)?;
+        // What the timers have told stays, whatever becomes of the call, see `MOST`.
         locked.savepoint();
         let told = tell_all(locked, me, now, epoll, most)?;
         if told > 0 || step.is_late() {
@@ -267,7 +267,7 @@ fn tell(locked: Locked, me: Caller, now: Now, watch: WatchId, index: u32) -> Res
         locked.set(row.events(), events.after_shot());
     } else if news.is_any() && !events.is_edge() {
         // It is told again as long as it is so.
-        tell_last(locked, watch);
+        tell_again(locked, watch);
     } else {
         // It waits for the next change. A pipe has to hear that somebody wants room in it.
         lists_of(locked, row.file().get(), events.want(), news)?;

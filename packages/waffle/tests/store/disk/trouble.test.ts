@@ -18,6 +18,7 @@ import { APART } from "../../../store/disk/flushes.ts"
 import { R, readRoots } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
+import { badAt } from "../bad-file.ts"
 import { setSource } from "../elsewhere.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { isContents, isRoot, Recorder } from "../recorder.ts"
@@ -259,27 +260,36 @@ test("a rescue leaves out the commit that a mount has left out, and says that co
   expect(missing.isLogCut).toBe(true)
 })
 
-test("a damaged node of the tree that a mount did not need hurts only what needs it, until a commit does", () => {
-  const { file, nodes } = withTree(200)
-  const stat = newStat()
-  expect(volume(file).store.stat(ROOT_INO, "/large", true, stat)).toBe(0)
-  // One that has only places of the large file, the last ones.
-  const leaf = nodes
-    .filter((node) => node.level === 0)
-    .findLast((node) => node.fileAt(0) === stat.ino)!
-  file.data[leaf.block * PAGE + 2000]! ^= 1
-  const { store } = volume(file)
-  expect(look(store, "/large", DIRECT_PAGES)).toBe(0)
-  expect(look(store, "/large", DIRECT_PAGES + 199 * PAGE_WORDS)).toBe(-Errno.IO)
-  expect(look(store, "/file-3")).toBe(3)
-  // This does not need it, so it is still saved.
-  put(store, "/file-3", 77)
-  expect(store.sync()).toBe(0)
-  // And this does. From now on names and what is in memory can be read, and nothing is saved.
-  expect(store.unlink(ROOT_INO, "/large")).toBe(0)
-  expect(store.sync()).toBe(-Errno.IO)
-  expect(store.sync()).toBe(-Errno.IO)
-  expect(put(store, "/more", 1)).toBe(-Errno.IO)
-  expect(look(store, "/file-3")).toBe(77)
-  expect(store.stat(ROOT_INO, "/file-4", true, stat)).toBe(0)
-})
+function damagedAt(file: MemoryFile, block: number): MemoryFile {
+  file.data[block * PAGE + 2000]! ^= 1
+  return file
+}
+test.each([
+  ["damaged", damagedAt],
+  ["one that the device cannot read", badAt],
+] as const)(
+  "a node of the tree that is %s hurts only what needs it, until a commit does",
+  (_, hurt) => {
+    const { file, nodes } = withTree(200)
+    const stat = newStat()
+    expect(volume(file).store.stat(ROOT_INO, "/large", true, stat)).toBe(0)
+    // One that has only places of the large file, the last ones.
+    const leaf = nodes
+      .filter((node) => node.level === 0)
+      .findLast((node) => node.fileAt(0) === stat.ino)!
+    const { store } = volume(hurt(file, leaf.block))
+    expect(look(store, "/large", DIRECT_PAGES)).toBe(0)
+    expect(look(store, "/large", DIRECT_PAGES + 199 * PAGE_WORDS)).toBe(-Errno.IO)
+    expect(look(store, "/file-3")).toBe(3)
+    // This does not need it, so it is still saved.
+    put(store, "/file-3", 77)
+    expect(store.sync()).toBe(0)
+    // And this does. From now on names and what is in memory can be read, and nothing is saved.
+    expect(store.unlink(ROOT_INO, "/large")).toBe(0)
+    expect(store.sync()).toBe(-Errno.IO)
+    expect(store.sync()).toBe(-Errno.IO)
+    expect(put(store, "/more", 1)).toBe(-Errno.IO)
+    expect(look(store, "/file-3")).toBe(77)
+    expect(store.stat(ROOT_INO, "/file-4", true, stat)).toBe(0)
+  },
+)

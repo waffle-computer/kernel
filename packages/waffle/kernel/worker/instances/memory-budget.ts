@@ -65,7 +65,7 @@ export class MemoryBudget {
 
   /** `make` an instance with a memory of its own. */
   made({ first: { pages }, tables }: Program, make: () => Image): Image {
-    return this.counted(pages + tables, () => {
+    const made = this.counted(pages + tables, () => {
       const image = make()
       const has = sizeOf(image)
       // What it has is given back when it goes. If that were more than was counted, the others could have too much.
@@ -73,6 +73,25 @@ export class MemoryBudget {
         throw new WebAssembly.CompileError(`a memory of ${has} pages that says it has ${pages}`)
       return image
     })
+    this.countMemories(1)
+    return made
+  }
+  /**
+   * An empty memory of one page for some later program, which gets it with `madeIn`. Undefined when all programs of the page
+   * have `most` memories or more, or no room.
+   */
+  empty(maximum: number | undefined, most: number): WebAssembly.Memory | undefined {
+    const own = this.mostFor(1) - this.shared()
+    if (this.memories >= most || !this.reserveIn(own, 1)) return undefined
+    try {
+      const limits = maximum === undefined ? { initial: 1 } : { initial: 1, maximum }
+      const memory = new WebAssembly.Memory(limits)
+      this.countMemories(1)
+      return memory
+    } catch {
+      this.count(-1)
+      return undefined
+    }
   }
   /** The same in a `memory` that another program has left. That counts already, and goes when nothing comes of it. */
   madeIn(memory: WebAssembly.Memory, program: Program, make: () => Image): Image {
@@ -86,7 +105,7 @@ export class MemoryBudget {
     try {
       return this.counted(missing + tables, making, first.pages + tables)
     } catch (error) {
-      this.count(-has)
+      this.gone(has)
       throw error
     }
   }
@@ -103,6 +122,11 @@ export class MemoryBudget {
       this.count(-pages)
       throw error
     }
+  }
+  /** A memory is gone, and with it `pages`. */
+  gone(pages: number): void {
+    this.count(-pages)
+    this.countMemories(-1)
   }
   /** Count `bytes` that are needed before a program runs, for a call of `p`. A number when there is no room, see `room`. */
   hold(p: Task, at: Waiting, bytes: number): Held | number {
@@ -130,6 +154,14 @@ export class MemoryBudget {
   count(pages: number): void {
     const has = this.kernel.countMemory(pages)
     if (this.checked && has < 0) throw new Error(`the programs of a Worker have ${has} pages`)
+  }
+  /** How many memories all programs of the page have. */
+  get memories(): number {
+    return this.kernel.memoriesHeld()
+  }
+  private countMemories(change: number): void {
+    const has = this.kernel.countMemories(change)
+    if (this.checked && has < 0) throw new Error(`the programs of a Worker have ${has} memories`)
   }
   /**
    * Make a memory at least `missing` pages larger, for its program. It gets half as much again as it has grown since it
@@ -191,9 +223,9 @@ export class MemoryBudget {
   refusal(pages: number, leaving = 0, all = pages): NoRoom | undefined {
     return this.refusalWithin(this.mostFor(all), pages, leaving)
   }
-  /** The same for the `pages` of a new instance that a saved program goes on in, see `fit`. */
-  refusalToFit(pages: number): NoRoom | undefined {
-    return this.refusalWithin(this.limits.pages, pages)
+  /** The same for the `pages` of a new instance that a saved program goes on in, see `fit`. So many of them count `already`. */
+  refusalToFit(pages: number, already: number): NoRoom | undefined {
+    return this.refusalWithin(this.limits.pages, pages, already)
   }
   private refusalWithin(most: number, pages: number, leaving = 0): NoRoom | undefined {
     const fits = (): boolean => this.kernel.memoryHeld() + this.shared() + pages - leaving <= most
