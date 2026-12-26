@@ -1203,7 +1203,7 @@ jobs:
           path: ${{ runner.temp }}/waffle-browser-parallel-protocol.log
           retention-days: 7
       - name: Show where browsers crashed
-        if: failure() && steps.dumps.outcome == 'success'
+        if: always() && steps.dumps.outcome == 'success'
         run: bun packages/waffle/tests/kernel/crashes.ts "$RUNNER_TEMP/dumps"
       # The kernel records memory faults, traps such as a browser's failed check, and its own OOM kills. An abort leaves nothing here.
       - name: Show kernel crash and out-of-memory records
@@ -1464,7 +1464,7 @@ jobs:
           path: ${{ runner.temp }}/waffle-browser-webkit-protocol.log
           retention-days: 7
       - name: Show where browsers crashed
-        if: failure() && steps.dumps.outcome == 'success'
+        if: always() && steps.dumps.outcome == 'success'
         run: bun packages/waffle/tests/kernel/crashes.ts "$RUNNER_TEMP/dumps"
       # The kernel records memory faults, traps such as a browser's failed check, and its own OOM kills. An abort leaves nothing here.
       - name: Show kernel crash and out-of-memory records
