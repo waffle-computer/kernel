@@ -8,7 +8,7 @@
 //! Only the page's own area says for whom it acts. No program can write there, and nobody looks at it when a Worker calls.
 use crate::calls::Caller;
 use crate::leaf::{Last, Leaf, child_with, last_name, without_slashes};
-use crate::path::{Dots, Name, SLASH, Who, above};
+use crate::path::{Dots, Miss, Name, SLASH, Who, above};
 use crate::rooted::rooted;
 use crate::stat::Question;
 use abi::Refusal;
@@ -114,7 +114,7 @@ fn found_at(area: &Area, parent: InodeId, last: Last) -> Result<Option<InodeId>,
         Last::Here => Ok(Some(parent)),
         Last::Above => above(parent, parent.row())
             .map(Some)
-            .map_err(|_| Refusal::NotHere),
+            .map_err(Miss::when_quiet),
         Last::Name(name) => child_with(area, parent, name),
     }
 }
@@ -246,7 +246,7 @@ fn parent_with(
     let Some(parent) = at.row().parent().get() else {
         return Ok(None);
     };
-    let entry = Name::new(name).find(parent).map_err(|_| Refusal::NotHere)?;
+    let entry = Name::new(name).find(parent).map_err(Miss::when_quiet)?;
     let has_it = entry.is_some_and(|entry| entry.row().child().is(Some(at)));
     Ok(has_it.then_some(parent))
 }

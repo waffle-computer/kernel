@@ -124,6 +124,7 @@ pub extern "C" fn path_filestat_get(
 pub extern "C" fn fd_filestat_get(fd: i32, out: u32) -> Done {
     const CALL: Call = Call::StatOpenShort;
     turns(0);
+    // It has no path and so never waits for names. After a wait `fd` would be where a path began, which isn't a descriptor here.
     let answer = told::<SHORT_STAT_BYTES>(fd, out, registers::fstat);
     match answer {
         Some(answer) => finish(CALL, 0, errno_of(answer)),
@@ -230,7 +231,12 @@ pub extern "C" fn path_access(
 ) -> Done {
     const CALL: Call = Call::Access;
     const ANY: i32 = may::READ | may::WRITE | may::SEARCH;
-    let asked = wanted & ANY | follow_bit(flags, follow::WITH_RIGHTS);
+    // As on Linux, before the path is looked at.
+    if (wanted & !ANY) | (flags & !wire::FOLLOW) != 0 {
+        turns(bytes);
+        return finish(CALL, bytes, Errno::EINVAL as i32);
+    }
+    let asked = wanted | follow_bit(flags, follow::WITH_RIGHTS);
     match with_path(directory, path, bytes, |directory, path| {
         registers::access(directory, asked, path)
     }) {

@@ -54,7 +54,7 @@ export interface ProgramExports {
   epoll_wait(caller: number, epoll: number, most: number, how: number): bigint
   dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
   close(caller: number, fd: number): number
-  /** Without the lock. It says `NOT_HERE` when that is not enough, and then `set_mask` does it. */
+  /** Without the lock. It says `BUSY` when that is not enough, and then `set_mask` does it. */
   mask(caller: number, how: MaskChange, signals: number): bigint
   /** Answers 0 or 1. */
   is_called(caller: number): number
@@ -261,7 +261,7 @@ export class ProgramInRust {
     const { core, calls, caller, slot } = this
     const answer = answerOf(calls.mask(caller, how, signals))
     if (answer === Answer.DONE) return false
-    if (answer !== Answer.NOT_HERE) throw new Error(`the core in Rust answers ${answer} to a mask`)
+    if (answer !== Answer.BUSY) throw new Error(`the core in Rust answers ${answer} to a mask`)
     if (isDone()) return true
     core.changeMask(slot, how, signals)
     return false

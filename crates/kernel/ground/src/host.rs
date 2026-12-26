@@ -1,6 +1,8 @@
 //! The few things that only JavaScript can do. None of them is called while this Worker has the lock.
+use crate::abi::layout::Wants;
 use crate::abi::times::Moment;
-use crate::ids::{InodeId, Slot};
+use crate::bytes::Bytes;
+use crate::ids::{InodeId, ProgramId, Slot};
 use crate::lock::Outside;
 use crate::tables::area::Wanted;
 use crate::word::Named;
@@ -25,6 +27,14 @@ unsafe extern "C" {
     safe fn host_measure(slot: u32);
     #[link_name = "ask"]
     safe fn host_ask(slot: u32, row: i32, file: i32, hash: u32, text: u32, length: u32) -> bool;
+    #[link_name = "ask_contents"]
+    safe fn host_ask_contents(slot: u32, row: i32, file: i32, hash: u32, source: u32) -> bool;
+    #[link_name = "program_of"]
+    safe fn host_program_of(source: u32) -> i32;
+    #[link_name = "show"]
+    safe fn host_show(program: i32, from: f64, bytes: u32) -> f64;
+    #[link_name = "pour"]
+    safe fn host_pour(program: i32, from: f64, bytes: u32, source: u32) -> f64;
     #[link_name = "asked_over"]
     safe fn host_asked_over(slot: u32);
     #[link_name = "spend"]
@@ -53,13 +63,40 @@ pub fn of_wall(_: &Outside, ms: f64) -> Moment {
 pub fn measure(_: &Outside, slot: Slot) {
     host_measure(slot.index());
 }
-/// Asks the page for the name that `wanted` says, unless it has been asked already. Whether the thread has to wait for the answer.
+/// Asks the page for the name or the contents that `wanted` says, unless it has been asked already. Whether the thread has to wait
+/// for the answer.
 #[inline(always)]
 pub fn ask(_: &Outside, slot: Slot, wanted: &Wanted) -> bool {
-    let row = wanted.directory().get().map_or(0, InodeId::word);
-    let (file, hash) = (wanted.file().get(), wanted.hash().get());
-    let (text, length) = (wanted.text().get(), wanted.length().get());
-    host_ask(slot.index(), row, file, hash, text, length)
+    let row = wanted.of().get().map_or(0, InodeId::word);
+    let (slot, file, hash) = (slot.index(), wanted.file().get(), wanted.hash().get());
+    if wanted.what().get() == Some(Wants::Name) {
+        let (text, length) = (wanted.text().get(), wanted.length().get());
+        host_ask(slot, row, file, hash, text, length)
+    } else {
+        host_ask_contents(slot, row, file, hash, wanted.source().place())
+    }
+}
+/// The program of the system image that has the contents for which these bytes stand.
+#[inline(always)]
+pub fn program_of(_: &Outside, source: &Bytes) -> Option<ProgramId> {
+    ProgramId::from_word(host_program_of(source.place()))
+}
+/// Copies up to so many bytes of a program of the system image onto the stage of this Worker, from `from` on. Answers how many the whole
+/// program has.
+#[inline(always)]
+pub fn show(_: &Outside, program: ProgramId, from: f64, bytes: u32) -> f64 {
+    host_show(program.word(), from, bytes)
+}
+/// Copies so many bytes from `from` on into the pages that this Worker has taken, and what stands for the whole contents to `source`.
+/// Without a program they are those that JavaScript has for the file. Answers how many the whole has.
+#[inline(always)]
+pub fn pour(_: &Outside, program: Option<ProgramId>, from: f64, bytes: u32, source: &Bytes) -> f64 {
+    host_pour(
+        program.map_or(0, ProgramId::word),
+        from,
+        bytes,
+        source.place(),
+    )
 }
 /// The thread has its answer, or no longer wants one.
 #[inline(always)]

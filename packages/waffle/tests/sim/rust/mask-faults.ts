@@ -61,7 +61,7 @@ export const maskFaults = [
     mask.without_lock().store(next);
     if is_sent || uncovers(me, held) {
         mask.without_lock().store(old);
-        return Err(Refusal::NotHere);
+        return Err(Refusal::Busy);
     }
     return Ok(old);
 `,
@@ -71,8 +71,8 @@ export const maskFaults = [
     "holds-back-what-nobody-can",
     PartProperty.TABLES,
     MASKS,
-    "change.map_or(old, |change| mask_after(change, old, signals))",
-    "change.map_or(old, |change| mask_after(change, old, signals).and(UNCATCHABLE))",
+    "    let next = mask_after(change, old, signals);\n",
+    "    let next = mask_after(change, old, signals).and(UNCATCHABLE);\n",
   ),
   // Then it goes on for ever if it computes and makes no call that waits.
   fault(

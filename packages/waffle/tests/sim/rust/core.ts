@@ -37,12 +37,10 @@ const NO_FAULT = { planted: 0 } as const
  * - `take_over`: it says so that the Worker didn't have the lock, see `TakenOver`.
  * - `take_pages` and `rest`: only a file has pages and a place where the next step goes on. The part beside a program asks for both
  *   at a pipe too, and hears that it is none. `program.ts` looks at what they answer.
- * - `mask`: it changes the mask without the lock, and leaves to `set_mask` what needs it. The suite of the mask has to come to both.
  */
-const MAY_ANSWER_SO: ReadonlySet<string> = new Set(["take_over", "take_pages", "rest", "mask"])
-export class LeftToTypeScript extends Error {}
+const MAY_ANSWER_SO: ReadonlySet<string> = new Set(["take_over", "take_pages", "rest"])
 function leave(name: string): never {
-  throw new LeftToTypeScript(`the core in Rust left ${name} to TypeScript`)
+  throw new Error(`the core in Rust left ${name} to TypeScript`)
 }
 type Call = (...given: unknown[]) => unknown
 /** After these the host makes the call in TypeScript. The second one says that the page has to bring a name first. */

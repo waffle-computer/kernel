@@ -1,9 +1,7 @@
 /** The calls of a thread at a descriptor that another thread may change, whichever core the kernel has. */
 import { Errno, F, type Kernel, NONE, WOULD_BLOCK } from "../../../kernel/core.ts"
-import { LeftToTypeScript } from "../../rust/core.ts"
 import { ProgramInRust } from "../../rust/program.ts"
 import { untilWoken } from "../tables.ts"
-import { MOST_MOVES } from "./plan.ts"
 
 /** The whole process ends, so this thread leaves in the middle of its call. */
 export class ToldToLeave extends Error {}
@@ -70,29 +68,11 @@ export function keptCallsFor(kernel: Kernel, slot: number, isInRust: boolean): K
   if (!isInRust) return new InTypeScript(kernel, slot, woken)
   const program = new ProgramInRust(kernel, slot, woken)
   return {
-    read: (fd, into) => unlessClosed(kernel, slot, fd, () => program.read(fd, into)),
+    read: (fd, into) => program.read(fd, into),
     write(fd, bytes) {
-      const write = (sent: number): number =>
-        unlessClosed(kernel, slot, fd, () => program.write(fd, bytes, sent))
-      const answer = writeAll(bytes, (_left, sent) => write(sent))
+      const answer = writeAll(bytes, (_left, sent) => program.write(fd, bytes, sent))
       program.endWrite()
       return answer
     },
-  }
-}
-/**
- * The core in Rust leaves a call to TypeScript when the descriptor stands for nothing, and that one looks again. The other thread may
- * have put a file there meanwhile. TypeScript would then make the whole call, and here Rust gets it once more.
- */
-function unlessClosed(kernel: Kernel, slot: number, fd: number, call: () => number): number {
-  for (let left = MOST_MOVES; ; left--) {
-    try {
-      return call()
-    } catch (error) {
-      if (!(error instanceof LeftToTypeScript)) throw error
-      if (kernel.useFile(slot, fd) === NONE) return -Errno.BADF
-      kernel.releaseFiles(slot)
-      if (left === 0) throw error
-    }
   }
 }

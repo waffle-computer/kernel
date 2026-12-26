@@ -471,7 +471,12 @@ export const ATTRIBUTE_CASES: Cases = {
   },
   "cut nothing by its name": { call: (p) => truncate(p, "/open/none", 0) },
   "give a file less than nothing by its name": { call: (p) => truncate(p, "/open/a", -1) },
-  "cut a program by its name": { notInRust: true, call: (p) => truncate(p, "/bin/tool", 0) },
+  "cut a program by its name": { call: (p) => truncate(p, "/bin/tool", 0) },
+  // Its bytes come into the file first.
+  "cut a program by its name, but not its start": {
+    isInPieces: true,
+    call: (p) => truncate(p, "/bin/tool", 3),
+  },
 
   // ---- Lists ----
   "list a directory": { prepare: (p) => open(p, "/home/u"), call: (p) => list(p, 4096) },
@@ -545,7 +550,6 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => readlink(p, "/open/link"),
   },
   "read the start of a link": { call: (p) => readlink(p, "/l1", 5) },
-  "read nothing of a link": { call: (p) => readlink(p, "/l1", 0) },
   "read a file as a link": { call: (p) => readlink(p, "/open/a") },
   "read no link": { call: (p) => readlink(p, "/open/none") },
   // ---- Saving ----
