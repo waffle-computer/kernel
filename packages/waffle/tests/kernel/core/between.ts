@@ -1,8 +1,8 @@
 /**
  * Somebody else changes a file, or reads on in it, at every step of a read, and reads it at every step of a write. The bytes must
  * come from one state of the file, and of two processes with one position no two may get the same bytes. The number of a socket
- * that another thread gives to a second one always stands for a socket. It takes the build that pauses before loads too. The
- * TypeScript has no such pauses.
+ * that another thread gives to a second one always stands for a socket, and a long read of a device that becomes a file is of one of
+ * the two. It takes the build that pauses before loads too. The TypeScript has no such pauses.
  */
 import { Open, Whence } from "../../../kernel/abi/wire.ts"
 import { Device } from "../../../kernel/core-ts/combined/devices.ts"
@@ -44,6 +44,7 @@ import {
 } from "./programs.ts"
 import { RESULT } from "./socket-steps.ts"
 import { secondThread } from "./talker.ts"
+import { tallies } from "./version.ts"
 
 const PATH = "/open/read"
 const [OWN, SPARE] = [0, 1] as const
@@ -53,6 +54,8 @@ const WANTED = 5000
 const LONG = 20_000
 const STEP = 8192
 const SHORT = 100
+/** So many values a byte can have. Of `LONG` random ones, each comes. */
+const BYTES = 256
 const THEIRS = 3000
 const MOST_STEPS = 100_000
 /** The memory of a program that has a place for each answer about a socket. */
@@ -241,6 +244,49 @@ function sendWhileReplaced(bad: string[]): string {
   })
 }
 
+/** The devices that a long read takes in several steps, and whether it brought nothing else. */
+const devices = {
+  zeros: [Device.ZERO, (got: Uint8Array) => got.every((byte) => byte === 0)],
+  "random bytes": [Device.URANDOM, (got: Uint8Array) => new Set(got).size === BYTES],
+} as const
+const deviceReads = {
+  read: (program: Program, fd: number) => program.read(fd),
+  pread: (program: Program, fd: number) => program.readAt(fd, 0),
+} as const
+/** From some step on the number of a device stands for a file. The read is of what was there or of the file, and never of both. */
+function readWhileReplaced(
+  device: keyof typeof devices,
+  how: keyof typeof deviceReads,
+  bad: string[],
+): string {
+  const [number, isOfDevice] = devices[device]
+  const name = `${how} of ${device} while another thread puts a file there`
+  const whole = text(Kind.New, LONG)
+  const h = new Hand(false)
+  fill(h, PATH, whole)
+  h.chmod(PATH, 0o666)
+  if (h.world.files.device("/open/device", number) !== 0) bad.push(`${name}: there is no device`)
+  const [own, theirs] = [h.open("/open/device"), h.open(PATH)]
+  const helper = secondThread(h)
+  const act = (other: Hand): void => {
+    if (other.world.calls.dup(helper, theirs, own, true, false) !== own) throw new Error("it stays")
+  }
+  return atEachStep(name, h, OWN, act, (step) => {
+    const program = new Program(h, SOCKET_PAGES)
+    program.list([BUFFER, LONG])
+    const errno = deviceReads[how](program, own)
+    const got = program.bytes.slice(BUFFER, BUFFER + (program.moved ?? 0))
+    const isOfFile = has(got, whole)
+    const isRight = got.length === LONG && (isOfFile || isOfDevice(got))
+    if (errno !== 0 || !isRight) bad.push(`${name}, at step ${step}: ${errno}, ${got.length} bytes`)
+    const at = h.world.calls.seek(h.task, theirs, 0, Whence.CUR)
+    const want = isOfFile && how === "read" ? LONG : 0
+    if (at !== want) bad.push(`${name}, at step ${step}: the file is at ${at}`)
+    if (tallies.at(-1)?.calls[`fd_${how}`]?.missed !== 0)
+      bad.push(`${name}, at step ${step}: it goes on to TypeScript`)
+  })
+}
+
 /** All that is told of a file was true at one moment. */
 function lookWhileChanged(bad: string[]): string {
   const h = new Hand(false)
@@ -315,6 +361,9 @@ export function between(): PartResult {
   const bad: string[] = []
   const said = Object.entries(acts).map(([name, act]) => tryAct(name, act, bad))
   said.push(readWhileWritten(bad), sendWhileReplaced(bad))
+  said.push(readWhileReplaced("zeros", "read", bad), readWhileReplaced("zeros", "pread", bad))
+  said.push(readWhileReplaced("random bytes", "read", bad))
+  said.push(readWhileReplaced("random bytes", "pread", bad))
   said.push(lookWhileChanged(bad), seekTogether(bad))
   for (const [name, put] of Object.entries(inItsPlace)) said.push(cutWhileReplaced(name, put, bad))
   return { text: said.join("\n"), bad }
