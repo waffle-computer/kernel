@@ -24,17 +24,17 @@ const IN_EACH = 100
 const PROGRAMS = Array.from({ length: 120 }, (_, i) => `/usr/bin/program${i}`)
 const SHELL = "/bin/sh"
 
+const sourceNumber = (i: number): Int32Array => new Int32Array(SOURCE_WORDS).fill(i + 1)
+
 /** The volume as a new page has it, with its programs. */
 function opened(file: MemoryFile): Mounted {
   const tab = mounted(file, SIZES)
   const folders = ["/bin", "/usr/bin"].map((path) => ({ kind: Making.DIRECTORY, path }) as const)
   expect(tab.store.make(...folders)).toBe(0)
-  for (const [i, path] of PROGRAMS.entries()) {
-    const source = new Int32Array(SOURCE_WORDS).fill(i + 1)
-    expect(imageFile(tab.store, path, source, 1)).toBe(0)
-  }
-  const shell = { kind: Making.LINK, path: SHELL, target: PROGRAMS[0]!, isOurs: true } as const
-  expect(tab.store.make(shell)).toBe(0)
+  for (const [i, path] of PROGRAMS.entries())
+    expect(imageFile(tab.store, path, sourceNumber(i), 1)).toBe(0)
+  // Another name of the first one is a file of its own.
+  expect(imageFile(tab.store, SHELL, sourceNumber(0), 1)).toBe(0)
   return tab
 }
 function put(store: Programs, path: string): void {
