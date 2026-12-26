@@ -445,8 +445,7 @@ const cases: Cases = {
     f.equal("nobody watches a itself", program.forget(there, 2), 0)
     program.news(there)
     f.equal("close", program.close(a), 0)
-    // On Linux `all` hears "1:8 a". Here TypeScript closes a file that has no name, and it knows no last names.
-    told("closed", nothing, nothing)
+    told("closed", "1:8 a", nothing)
     f.equal("the tree", program.observe(all, "/", ALL_CHANGES | Bit.RECURSIVE), 2)
     f.equal("only the tree", program.forget(all, 1), 0)
     program.news(all)

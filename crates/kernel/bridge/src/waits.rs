@@ -6,6 +6,7 @@
 //! let tries = Tries::new(Handled::Restarts);
 //! let heard = tries.until_over(|how| kernel::listen(caller(), fd, how))?;
 //! ```
+use crate::names::reap;
 use crate::turns::{self, caller};
 use crate::{Here, again, disk, host, once_free};
 use abi::layout::{Errno, answer, step};
@@ -376,10 +377,11 @@ fn clear_up(what: u32) {
         let_go_of_files();
     }
 }
-/// The thread keeps no open file for its call any more.
+/// The thread keeps no open file for its call any more. Another thread may have closed it meanwhile, and then this was its last use.
 #[inline(never)]
 pub fn let_go_of_files() {
     if once_free(|| kernel::let_go(caller())).is_none() {
         host::let_go();
     }
+    reap();
 }

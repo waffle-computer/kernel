@@ -175,8 +175,9 @@ export const FILE_CASES: Cases = {
     },
     call: (p) => dup2(p, 0, 1),
   },
+  // Here and below: the descriptor is empty first, and the row of the process says what is still to be done.
   "dup onto the last of an unlinked file": {
-    notInRust: true,
+    isInPieces: true,
     prepare: (p) => {
       open(p, "/etc")
       open(p, "/open/a")
@@ -193,7 +194,7 @@ export const FILE_CASES: Cases = {
   },
   "close the last": { prepare: (p) => open(p, "/open/a"), call: (p) => close(p, 0) },
   "close the last of an unlinked file": {
-    notInRust: true,
+    isInPieces: true,
     prepare: (p) => {
       open(p, "/home/u/file")
       unlink(p, "/home/u/file")

@@ -261,6 +261,13 @@ impl Stored for HandleOwner {
     }
 }
 impl HandleId {
+    /// Those of all open files.
+    #[inline(always)]
+    pub fn open() -> impl Iterator<Item = HandleId> {
+        (1..head().handle_high().get() as i32)
+            .filter_map(HandleId::from_word)
+            .filter(|handle| !handle.row().node().is(None))
+    }
     #[inline(always)]
     pub fn row(self) -> &'static Handle {
         // SAFETY: the page has looked that a number which is cut with this mask leads to a place in the memory.

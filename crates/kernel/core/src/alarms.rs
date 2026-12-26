@@ -3,7 +3,6 @@
 //! One thread sees to it: the one that has set it, and when that one leaves, another. It wakes when the alarm is due and rings it,
 //! so no Worker needs a timer that outlives its program.
 use crate::calls::{Caller, begin};
-use crate::ends::can_signal;
 use crate::signals::{send, threads_of};
 use abi::layout::ProcessState;
 use abi::times::{Milliseconds, Moment};
@@ -73,9 +72,6 @@ pub extern "C" fn ring_alarm(caller: u32) -> Answer {
             return Ok(());
         }
         let home = me.thread.home().get();
-        if !can_signal(locked.quiet(), core::iter::once(home)) {
-            return Err(Refusal::NotHere);
-        }
         let every = me.process.alarm_every().get();
         if every == NONE {
             locked.set(me.process.alarm_by(), None);

@@ -4,7 +4,6 @@
 //!
 //! As with `cgroup.kill` of Linux, a signal finds all of them under one lock, and one that is being killed has no more children.
 use crate::calls::{Caller, begin};
-use crate::ends::can_signal;
 use crate::groups::processes;
 use crate::jobs::{Request, place, set_job};
 use crate::kill::Sent;
@@ -158,9 +157,6 @@ pub extern "C" fn end_app(caller: u32, app: i32, signal: i32) -> Answer {
             return Ok(());
         };
         let members = || processes(locked.quiet()).filter(|slot| slot.row().app().is(Some(app)));
-        if !can_signal(locked.quiet(), members()) {
-            return Err(Refusal::NotHere);
-        }
         for slot in members() {
             send(locked, slot, signal);
             locked.savepoint();

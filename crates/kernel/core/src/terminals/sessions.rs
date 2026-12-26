@@ -1,6 +1,7 @@
 //! Whose terminal it is. A session has one or none, and one group of the session is in its foreground: only that may read, and
 //! hears of the keys that send signals.
 use super::line;
+use super::notes::noting_ends;
 use super::open::free_if_unused;
 use crate::calls::Caller;
 use crate::groups::{Group, is_orphaned, signal_group};
@@ -275,8 +276,9 @@ pub fn take(
     control(locked, process, terminal);
     Ok(())
 }
-/// `TIOCNOTTY`. When the leader gives its terminal away, the whole session loses it.
-#[inline(always)]
+/// `TIOCNOTTY`. When the leader gives its terminal away, the whole session loses it. Inside `set_terminal` the compiler would need
+/// a stack in memory for this, and the module has none.
+#[inline(never)]
 pub fn give_up(locked: Locked, process: &Process, terminal: TerminalId) {
     if !leads(process) {
         return locked.set(process.terminal(), Controls::Nothing);
@@ -284,7 +286,9 @@ pub fn give_up(locked: Locked, process: &Process, terminal: TerminalId) {
     let group = terminal.row().foreground().get();
     release(locked, terminal);
     if group != NOBODY {
-        signal_group(locked, group, Signal::HUP, None);
-        signal_group(locked, group, Signal::CONT, None);
+        noting_ends(locked, terminal, || {
+            signal_group(locked, group, Signal::HUP, None);
+            signal_group(locked, group, Signal::CONT, None);
+        });
     }
 }

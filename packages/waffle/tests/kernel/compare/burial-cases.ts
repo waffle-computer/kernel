@@ -5,9 +5,11 @@
  */
 import {
   BLOCK_BYTES,
+  Durable,
   F,
   FILE_BASE,
   G,
+  Head,
   Job,
   LockKind,
   NONE,
@@ -15,8 +17,8 @@ import {
   PROC_BASE,
   type Task,
 } from "../core.ts"
-import { GONE, newWorker, WORKER, type World } from "../world.ts"
-import { type Cases, childOf, lockAll, open, pipe, thread } from "./case.ts"
+import { GONE, newWorker, opensProgram, takesPages, WORKER, type World } from "../world.ts"
+import { type Cases, childOf, close, CREATE, lockAll, open, pipe, thread, unlink } from "./case.ts"
 import type { Program } from "./program.ts"
 
 const [SOME_PAGES, SOME_PROCESSES] = [100, 3] as const
@@ -93,6 +95,26 @@ function letsGo(p: Program, fd: number): void {
   words[PROC_BASE + p.task.slot * P.WORDS + P.Fds + fd] = 0
   words[FILE_BASE + file * F.WORDS + F.Refs] = 0
 }
+/** It was about to start a program, whose file has no name any more, and it was in the middle of a long write. */
+function hasForItself(p: Program): void {
+  const theirs = workerOf(p, GONE)
+  // Free pages stand in another order when TypeScript puts more than one back, or a deleted file and then the pages that it held. So
+  // this file is empty, and there is one free page.
+  open(p, "/open/empty", CREATE)
+  close(p, 0)
+  opensProgram(theirs, "/open/empty")
+  unlink(p, "/open/empty")
+  opensProgram(theirs, "/open/b")
+  // One who lives has a file for itself too, and keeps it.
+  opensProgram(p.world, "/open/a")
+  // A disk still waits for the page of this one, so it is the first that the write takes.
+  open(p, "/open/mine", CREATE)
+  p.write(0, 1)
+  unlink(p, "/open/mine")
+  close(p, 0)
+  const hasDisk = p.world.files.w[Head.DURABLE] !== Durable.NO
+  takesPages(theirs, GONE, hasDisk ? 2 : 1)
+}
 const bury = async (p: Program): Promise<string> => JSON.stringify(await p.kernel.recover(GONE))
 
 export const BURIAL_CASES: Cases = {
@@ -152,6 +174,12 @@ export const BURIAL_CASES: Cases = {
       for (const fd of [WRITES, FILE]) letsGo(p, fd)
       return bury(p)
     },
+  },
+  "bury a Worker that had files and pages for itself": {
+    isInPieces: true,
+    buries: GONE,
+    prepare: hasForItself,
+    call: async (p) => [await bury(p), p.world.files.orphansOf(GONE).length].join(),
   },
   "give the number of a Worker to a new one": {
     isInPieces: true,

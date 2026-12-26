@@ -80,7 +80,6 @@ import {
   T,
   Task,
   TERMINAL_BASE,
-  THREAD_OVER,
 } from "../core.ts"
 import {
   answering,
@@ -109,7 +108,7 @@ import { PAGE_SOCKET_CASES, PAGE_SOCKET_STOPS } from "./page-sockets.ts"
 import { coreOf, fail, pageBeside, pageProcess } from "./page-world.ts"
 import { asText } from "./proc-scene.ts"
 import { mkdir, rename as renames, unlink, wait, write as writes } from "./programs.ts"
-import { childOf, thread } from "./relatives.ts"
+import { childOf } from "./relatives.ts"
 import { chooseCore, memories } from "./version.ts"
 import { terminalsOf } from "./with-terminals.ts"
 
@@ -422,18 +421,6 @@ const ofSockets = Object.entries(PAGE_SOCKET_STOPS).map(
     return [name, stop] as const
   },
 )
-/** A process with a file that only TypeScript can close, and it ends where somebody sends it a signal: its first thread has left. */
-function leavesFirst(h: Hand): void {
-  const { kernel, seat } = h.world
-  const child = childOf(h, h.task)
-  const { proc } = seat
-  seat.proc = child
-  h.open("/open/a")
-  seat.proc = proc
-  h.unlink("/open/a")
-  thread(h, child, false)
-  kernel.end(child.slot, THREAD_OVER)
-}
 /** The page has one, and a descriptor for the side of programs. */
 function withTerminal(page: Page): void {
   page.makeTerminal()
@@ -1624,35 +1611,6 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the echo afterwards", page.look(), "x\r\n")
     f.equal("the line", page.read(0), 2)
     f.equal("the next one", page.read(0), BLOCK)
-    f.isWhole(h)
-  },
-  "keys that TypeScript has to look after are not typed twice either"(f) {
-    const h = new Hand(false)
-    const page = pageOf(h.world, pageProcess(h.world))
-    withTerminal(page)
-    leavesFirst(h)
-    const { mutex } = h.other.kernel
-    const core = page.core.ready!
-    const { around } = core
-    // Somebody takes the lock right after Rust has said that this is for TypeScript.
-    const taking =
-      (act: () => void): (() => void) =>
-      () => {
-        mutex.take()
-        act()
-      }
-    core.around = {
-      at: around.at,
-      worker: around.worker,
-      mutex: { onDropped: taking(() => around.mutex.onDropped?.()) },
-      parkedAt: around.parkedAt,
-      awaitLock: taking(() => around.awaitLock()),
-    }
-    f.equal("typed", page.type("x\r"), 2)
-    f.equal("who has the lock", mutex.holder, OTHER + 1)
-    core.around = around
-    mutex.drop()
-    f.equal("the echo", page.look(), "x\r\n")
     f.isWhole(h)
   },
   "what is typed and printed goes on at the beginning of its ring"(f) {

@@ -1,7 +1,9 @@
 /** Calls that ask about descriptors and change them, and `umask`. */
 import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
-import { DupFlag, FD_PREOPEN, LockKind, P, PROC_BASE } from "../core.ts"
+import { Durable, DupFlag, FD_PREOPEN, Head, LockKind, P, PROC_BASE } from "../core.ts"
+import { forgetName } from "../world.ts"
 import {
+  allSaved,
   as,
   type Cases,
   childOf,
@@ -19,6 +21,8 @@ import {
 import type { Answer, Program } from "./program.ts"
 
 const NOBODY_HAS = 9
+/** Nothing has this name before. `/open/new` is a link. */
+const MINE = "/open/mine"
 const FAR = 0xffff_fff8
 /** What `fd_cloexec` does. */
 const [STAYS, CLOSES, ASK] = [0, 1, 2] as const
@@ -125,8 +129,8 @@ const RENUMBER: Cases = {
     isInPieces: true,
     prepare: (p) => {
       open(p, "/etc")
-      open(p, "/open/new", CREATE)
-      unlink(p, "/open/new")
+      open(p, MINE, CREATE)
+      unlink(p, MINE)
     },
     call: (p) => p.call("fd_renumber", 0, 1),
   },
@@ -175,6 +179,24 @@ const ENDS: Cases = {
     isInPieces: true,
     prepare: awaited,
     call: (p) => close(p, 1),
+  },
+  // The disk Worker may take its row back then, and hears of it. A name leaves memory only while nobody has the file open, so it was
+  // opened by another one, which is gone since.
+  "close the last of a file whose name is only on the disk": {
+    isInPieces: true,
+    prepare: (p) => {
+      const { files } = p.world
+      p.call("path_create_directory", CWD, "/open/place")
+      open(p, MINE, CREATE)
+      close(p, 0)
+      p.call("path_link", CWD, 0, MINE, CWD, "/open/place/other")
+      allSaved(p)
+      if (files.w[Head.DURABLE] !== Durable.NO) forgetName(p.world, "/open/place")
+      open(p, MINE)
+      unlink(p, MINE)
+      allSaved(p)
+    },
+    call: (p) => close(p, 0),
   },
   "copy a file onto the end of a pipe that somebody waits for": {
     isInPieces: true,
