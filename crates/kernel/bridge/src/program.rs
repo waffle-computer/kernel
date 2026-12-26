@@ -7,20 +7,28 @@ use abi::{ON_STAGE, REGISTERS};
 use core::arch::asm;
 use memory::{holds, start};
 
-/// All of the memory that this module sees is the program's.
+/// All of the memory that this module sees is the program's, as far as the program counts it.
 #[cfg(not(feature = "lane"))]
 mod memory {
-    use core::arch::{asm, global_asm, wasm32::memory_size};
+    use core::arch::{asm, global_asm};
 
-    // How large the memory was when that last mattered. It only ever grows.
-    global_asm!(".globaltype known, i64", "known:");
+    // How large the program was when that last mattered, in bytes. It only ever grows, until the host lets another process or
+    // program into the memory and makes this 0.
+    global_asm!(".globaltype known, i64", ".globl known", "known:");
+    // SAFETY: JavaScript offers this function with this type.
+    #[link(wasm_import_module = "program")]
+    unsafe extern "C" {
+        /// How many pages the program counts as its memory, which has at least as many. It can have more, because it was made
+        /// larger ahead or was that of a larger program before. An address there is as wrong as one outside.
+        safe fn pages() -> u32;
+    }
 
     /// Where the program's address 0 is.
     #[inline(always)]
     pub fn start() -> u32 {
         0
     }
-    /// Whether so many bytes from `at` on are in the memory. It never says yes for bytes that go around its end.
+    /// Whether so many bytes from `at` on are in the memory of the program. It never says yes for bytes that go around its end.
     #[inline(always)]
     pub fn holds(at: u32, bytes: u32) -> bool {
         let end = at as u64 + bytes as u64;
@@ -31,11 +39,11 @@ mod memory {
         };
         end <= known || has_grown(end)
     }
-    /// Asking for the size leaves Wasm in Firefox, so it is not done for every call.
+    /// Asking for the size leaves Wasm, so it is not done for every call.
     #[inline(never)]
     fn has_grown(end: u64) -> bool {
         const PAGE_BITS: u32 = 16;
-        let size = (memory_size(0) as u64) << PAGE_BITS;
+        let size = (pages() as u64) << PAGE_BITS;
         // SAFETY: as in `holds`, and it can be changed.
         unsafe { asm!("local.get {}", "global.set known", in(local) size, options(nostack)) };
         end <= size

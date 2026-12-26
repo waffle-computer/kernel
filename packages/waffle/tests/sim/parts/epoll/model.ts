@@ -21,7 +21,8 @@ class Model {
   }
   private hasBytes: boolean
   change(): void {
-    const { how, which, now } = this.plan
+    const { reads, how, which, now } = this.plan
+    if (reads) return void (this.hasBytes = false)
     this.watches[which] =
       how === Ctl.DEL ? undefined : { number: newNumber(which), trigger: now, isDue: true }
   }

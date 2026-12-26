@@ -420,6 +420,7 @@ export abstract class Host implements Lifecycle {
   protected occupy(image: Image, p: Task): void {
     const { seat, guest, beside } = image.place
     seat.proc = p
+    guest.follow()
     beside?.enter(p.slot)
     p.isWatched = guest.isShared
     p.image = image
@@ -732,7 +733,7 @@ export abstract class Host implements Lifecycle {
     if (!this.getsCopies(image)) return true
     return (
       !program.isWhole &&
-      !mapOf(program).coversSaved(place.guest.bytes, arenaOf(image), program.copies)
+      !mapOf(program).coversSaved(place.guest.all, arenaOf(image), program.copies)
     )
   }
   /** Gives `image` the copies that are here. False when the engine has no room for them. */

@@ -614,11 +614,23 @@ export class Kernel {
     const at = WORKER_BASE + this.worker * W.WORDS + W.Pages
     return this.core?.countMemory(pages) ?? Atomics.add(this.words, at, pages) + pages
   }
+  /** The same for how many memories those pages are in. */
+  countMemories(change: number): number {
+    const at = WORKER_BASE + this.worker * W.WORDS + W.Memories
+    return this.core?.countMemories(change) ?? Atomics.add(this.words, at, change) + change
+  }
   /** What the programs of all Workers have together, in pages. An ended Worker's count until `recover`. */
   memoryHeld(): number {
-    let pages = 0
-    for (let worker = 0; worker < MAX_WORKERS; worker++) pages += Atomics.load(this.words, WORKER_BASE + worker * W.WORDS + W.Pages)
-    return pages
+    return this.heldIn(W.Pages)
+  }
+  /** How many memories the programs of all Workers have. Those that threads share are not among them. */
+  memoriesHeld(): number {
+    return this.heldIn(W.Memories)
+  }
+  private heldIn(word: W.Pages | W.Memories): number {
+    let all = 0
+    for (let worker = 0; worker < MAX_WORKERS; worker++) all += Atomics.load(this.words, WORKER_BASE + worker * W.WORDS + word)
+    return all
   }
   /** Count `pages` more, unless all Workers together would then have more than `most`. Two that ask at once may both hear no. */
   reserveMemory(pages: number, most: number): boolean {

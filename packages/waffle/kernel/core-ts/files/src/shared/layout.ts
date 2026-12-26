@@ -207,6 +207,8 @@ export enum FileState {
   CLOSING = 5,
   /** Somebody wants the file back. The disk Worker is in line for the lock, or has it and opens the file. */
   RETURNING = 6,
+  /** Closed too, and nobody wants the file back. The disk Worker is leaving the line for the lock, and may still get it. */
+  LEAVING = 7,
 }
 
 /** What becomes of changes in the first volume. */
