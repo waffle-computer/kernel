@@ -256,9 +256,9 @@ pub struct Ticks(i32);
 crate::abi::stored_as! { Ticks: i32, Ticks, |ticks: Ticks| ticks.0; }
 impl Ticks {
     /// This is more than 0, so TypeScript, which makes the `poll` behind a lane, takes such a timer for a due one.
-    const TOLD: i32 = 1 << 30;
+    const TOLD: i32 = Ticks::MOST + 1;
     /// There is room for so many.
-    const MOST: i32 = Ticks::TOLD - 1;
+    const MOST: i32 = feature::MOST_TICKS;
     pub const NONE: Ticks = Ticks(0);
     /// None when there is no room for so many.
     #[inline(always)]
