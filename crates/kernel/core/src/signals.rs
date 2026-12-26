@@ -2,6 +2,7 @@
 //! to stopped groups that nobody looks after any more. Everything here runs with the lock held.
 use crate::ends::{dismiss, finish_when_left};
 use crate::groups::{Group, is_orphaned};
+use crate::signal_files;
 use crate::terminals::end_call;
 use abi::layout::{ChildNews, Job, Over, ProcessState};
 use ground::ids::Slot;
@@ -78,9 +79,8 @@ pub fn send(me: Locked, home: Slot, signal: Signal) {
 /// program holds back waits for it, and all else does what it does without a handler.
 fn send_to_next(me: Locked, home: Slot, signal: Signal) {
     let row = home.row();
-    let sent = SignalSet::of(signal);
     if row.after_mask().get().without(UNCATCHABLE).has(signal) {
-        return me.set(row.shared(), row.shared().get().and(sent));
+        return keep(me, row.shared(), signal);
     }
     if !row.ignored().get().and(DISCARDED).has(signal) {
         act(me, home, signal);
@@ -140,7 +140,7 @@ fn send_to(me: Locked, slot: Slot, signal: Signal, keeps: &Word<SignalSet>) {
     if signal == Signal::KILL || acts {
         return act(me, home, signal);
     }
-    me.set(keeps, keeps.get().and(SignalSet::of(signal)));
+    keep(me, keeps, signal);
     // A process changes its own mask without the lock, and then looks at what waits. One of us sees the other.
     me.confirm(keeps);
     if !core::ptr::eq(keeps, process.shared()) {
@@ -150,6 +150,14 @@ fn send_to(me: Locked, slot: Slot, signal: Signal, keeps: &Word<SignalSet>) {
     settle_all(me, home);
     if row.blocked().load().has(signal) {
         wake_threads(me, home);
+    }
+}
+/// The signal waits from now on. As on Linux, one that waits already is nothing new.
+fn keep(me: Locked, waiting: &Word<SignalSet>, signal: Signal) {
+    let before = waiting.get();
+    me.set(waiting, before.and(SignalSet::of(signal)));
+    if !before.has(signal) {
+        signal_files::tell_sent(me, signal);
     }
 }
 /// A thread takes these signals no more. As on Linux: what waits for the process is then for another thread, which may sleep.

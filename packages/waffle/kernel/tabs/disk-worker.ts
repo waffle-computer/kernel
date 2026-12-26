@@ -7,6 +7,8 @@ import "../core-install.ts"
 import { diskSleep, STORE_OWNER } from "../page/disk-sleep.ts"
 import type { DiskSetup } from "../page/disk-messages.ts"
 import { Kernel, DISK_OWNER } from "../core.ts"
+import { OtherBuild } from "../page/needs-reload.ts"
+import { TABLES_VERSION } from "../tables-version.ts"
 import { SiteCleared, type VolumeFile } from "../../store/disk/disk-file.ts"
 import { MountOver, runDisk } from "../../store/disk/disk-loop.ts"
 import { holdLife } from "../../store/disk/disk-watch.ts"
@@ -42,6 +44,7 @@ async function lineUp(at: LineUp): Promise<void> {
 
 /** One system's whole life. How it stands with the file is in `Head.FILE_STATE`, also when the mount is over. */
 async function mount(setup: DiskSetup): Promise<void> {
+  if (setup.version !== TABLES_VERSION) throw new OtherBuild("the disk Worker")
   if (!(await isTaken(navigator.locks, setup.pageLock)))
     throw new Error("this Worker and its page do not have the same locks")
   await holdLife(setup.life)

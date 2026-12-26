@@ -116,6 +116,18 @@ export function onWaits(
   return () => waits
 }
 
+/** Time stands still here but for what `act` adds to it, so it doesn't matter how busy the computer is. */
+export function holdsTime(act: (time: { at: number }) => void): void {
+  const now = performance.now.bind(performance)
+  const time = { at: now() }
+  performance.now = () => time.at
+  try {
+    act(time)
+  } finally {
+    performance.now = now
+  }
+}
+
 /** Tells everybody who has asked the disk for something that it is there, or why it isn't: a negative errno. */
 export function answerAll({ world }: Hand, errno = 0): void {
   const { w, at } = world.files

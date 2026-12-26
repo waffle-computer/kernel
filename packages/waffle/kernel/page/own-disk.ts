@@ -26,6 +26,7 @@ import {
   TELL_EVERY_MS,
   type TellStage,
 } from "./disk-messages.ts"
+import { OtherBuild } from "./needs-reload.ts"
 import { type StartLimit, within } from "./start-limit.ts"
 import { answerOr, NEVER_STUCK, type StuckVolume, stuckVolume } from "./stuck-volume.ts"
 
@@ -121,13 +122,14 @@ export class OwnDisk {
     if ("here" in data) this.here.resolve()
     else if ("stage" in data) this.hooks.tellStage(data.stage, data.detail)
     else if ("moved" in data) this.movedAt = performance.now()
+    else if ("otherBuild" in data) this.opened.reject(new OtherBuild("the disk Worker"))
     else if ("otherLocks" in data) this.opened.reject(OTHER_LOCKS)
     else if ("trouble" in data) this.fail(data.trouble)
     else if ("erased" in data) this.opened.resolve()
-    else this.open(data.lostSince)
+    else this.open(data.lostSince, data.isInDoubt)
   }
-  private open(lostSince: number | undefined): void {
-    if (lostSince !== undefined) this.hooks.onError(new SavesLost(lostSince))
+  private open(lostSince: number | undefined, isInDoubt?: boolean): void {
+    if (lostSince !== undefined) this.hooks.onError(new SavesLost(lostSince, isInDoubt))
     this.opened.resolve()
   }
   /**

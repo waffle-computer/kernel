@@ -120,6 +120,17 @@ file:
 | No record, and only the first four saves of a volume   | Begins anew, and tells the page that all that was saved is gone |
 | No record, and any save after the first four           | Fails with `CORRUPT_DISK`, and changes nothing                  |
 | A damaged record, and no whole one                     | Fails with `CORRUPT_DISK`, and changes nothing                  |
+| A record that the device can't read, and no whole one  | Fails with `EIO`, and changes nothing                           |
+
+When one record is whole, the start goes on with it. Whatever the device can't read, a record or anything
+else, may be there the next time, so it never counts as damage. The start goes on without it when the rest
+leads to a whole volume, and otherwise fails with `EIO`.
+
+After a power cut, only a later save or the newer record can tell that a save is missing. When the device
+can't read a place where that could be, the start looks a few more times. Then it goes on, and tells the
+page that changes may be missing. Later starts say nothing once that place is written over: a place in the
+log as soon as the disk has nothing else to do, a record with the next save. So a page that only reads can
+hear of a record at each start.
 
 So a power cut never leaves a new site that can't start, and a volume that was saved more often than that
 is never begun anew. When only its records are gone, the contents of its files are still in there, but a

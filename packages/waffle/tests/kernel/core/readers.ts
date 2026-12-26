@@ -33,7 +33,7 @@ import {
   WORKER,
   type World,
 } from "../world.ts"
-import { Core, coreNamed } from "./builds.ts"
+import { AREAS, Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import {
   chmod,
@@ -88,9 +88,10 @@ if (chosen === Core.CHECKED) await chooseCore(Core.RUST, coreFile)
 else {
   // The module for the repair needs a memory of Wasm.
   answering.tables = (at) => {
-    const tables = newTables(at)
-    memories.set(tables.buffer as never, tables)
-    return tables.buffer as never
+    const tables = newTables(at, AREAS)
+    const words = tables.tables.buffer as never
+    memories.set(words, tables)
+    return words
   }
 }
 const plain = { ...answering }

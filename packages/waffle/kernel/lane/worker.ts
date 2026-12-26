@@ -21,6 +21,7 @@ async function start(
   { spare, awaitsFirst, spins, adapters, module }: LaneSetup,
 ): Promise<void> {
   const joined = await join(setup)
+  if (joined === Refusal.OtherBuild) return post({ otherBuild: true })
   if (joined === Refusal.OtherLocks) return post({ otherLocks: true })
   if (joined === Refusal.Ended) return
   const admission = admissionBy(setup.admission)

@@ -42,6 +42,7 @@ import {
   Task,
   type ThreadEntry,
   Unfinished,
+  TIME_UNITS,
 } from "../core.ts"
 import { page } from "../graphics/questions.ts"
 import type { KnownMemory, SharedImages } from "./shared-images.ts"
@@ -94,8 +95,6 @@ import { FOREIGN } from "../late/vouched.ts"
 
 const FAULT_STATUS = 1
 const CANNOT_START = 126
-/** The tables count a program's time in units of 0.01 ms. */
-const TIME_UNITS = 100
 type JobKind = Pick<JobRequest, "kind" | "value" | "arena" | "from">
 const START: JobKind = { kind: Job.Exec, value: 0, arena: 0, from: 0 }
 
@@ -183,7 +182,7 @@ export abstract class Host implements Lifecycle {
     this.programFiles = new ProgramFiles(this.calls)
     const measure = (slot: number): void => {
       const p = this.tasks.get(slot)
-      if (p) this.cpuTime(p, false)
+      if (p) this.stopClock(p)
     }
     this.calls.proc.refresh = measure
     if (this.core) this.core.onMeasure = measure
@@ -522,7 +521,7 @@ export abstract class Host implements Lifecycle {
   }
   cpuTime(p: Task, all: boolean): number {
     this.stopClock(p)
-    return this.kernel.timeOf(p.slot, all) / TIME_UNITS
+    return this.kernel.runTime(p.slot, all)
   }
   protected startClock(p: Task): void {
     this.kernel.wakesUp(p.slot)
