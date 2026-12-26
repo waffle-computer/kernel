@@ -485,7 +485,7 @@ fn write_nothing(tries: &mut Tries, fd: i32, place: f64, count: u32) -> Moved {
 const AT_POSITION: f64 = -1.0;
 /// Writes them there.
 #[inline(always)]
-pub fn write_at_position(tries: &mut Tries, fd: i32, pieces: Pieces, total: u32) -> Moved {
+fn write_at_position(tries: &mut Tries, fd: i32, pieces: Pieces, total: u32) -> Moved {
     write_pieces(tries, pieces, total, |_, wanted, how| {
         kernel::write(caller(), fd, AT_POSITION, wanted, how)
     })
@@ -572,7 +572,7 @@ fn put_into_file(tries: &mut Tries, fd: i32, at: f64, wanted: u32) -> Tried {
 }
 /// A write goes on until everything is out. Up to `PIPE_BUF` bytes go out together, however many pieces they are in.
 #[inline(always)]
-fn write_pieces(
+pub fn write_pieces(
     tries: &mut Tries,
     mut pieces: Pieces,
     total: u32,

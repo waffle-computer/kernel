@@ -25,8 +25,18 @@ import {
 } from "../world.ts"
 import { CheckedCore } from "./checked.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
-import { bytesOf, fstat, read, seek, setTimes, toldOf, truncate, write } from "./programs.ts"
-import { RESULT } from "./socket-steps.ts"
+import {
+  bytesOf,
+  fstat,
+  read,
+  readAt,
+  seek,
+  setTimes,
+  toldOf,
+  truncate,
+  write,
+} from "./programs.ts"
+import { RESULT, SOCKET_IMPORTS } from "./socket-steps.ts"
 import { secondThread } from "./talker.ts"
 import "./with-terminals.ts"
 
@@ -208,23 +218,30 @@ function readWhileWritten(bad: string[]): string {
 }
 
 /** From some step on the number of a socket stands for another one. Each is a socket, so nobody may hear that there is none. */
-function sendWhileReplaced(bad: string[]): string {
+function talkWhileReplaced(use: "send" | "recv", bad: string[]): string {
   const h = new Hand(false)
   const program = new Program(h, SOCKET_PAGES)
-  const pair = (): number => {
-    const errno = program.net("socketpair", Domain.UNIX, SocketType.STREAM, 0, RESULT)
-    if (errno !== 0) bad.push(`socketpair: errno ${errno}`)
-    return program.view.getUint32(RESULT, true)
-  }
-  const [own, next] = [pair(), pair()]
+  program.list([BUFFER, SHORT])
+  const [own, next] = [pairWithBytes(program), pairWithBytes(program)]
   const helper = secondThread(h)
   const act = (other: Hand): void => {
     if (other.world.calls.dup(helper, next, own, true, false) !== own) throw new Error("it stays")
   }
-  return atEachStep("send while another thread puts a socket there", h, OWN, act, (step) => {
-    const errno = new Program(h, SOCKET_PAGES).net("send", own, BUFFER, SHORT, 0, RESULT)
-    if (errno !== 0) bad.push(`send, at step ${step}: errno ${errno}`)
+  const flags = use === "recv" ? Message.PEEK : 0
+  return atEachStep(`${use} while another thread puts a socket there`, h, OWN, act, (step) => {
+    const caller = new Program(h, SOCKET_PAGES)
+    const errno = caller.net(use, own, BUFFER, SHORT, flags, RESULT)
+    if (errno !== 0) bad.push(`${use}, at step ${step}: errno ${errno}`)
   })
+}
+/** One end of a new connection, whose other end has written the list of the program. */
+function pairWithBytes(program: Program): number {
+  const errno = program.net("socketpair", Domain.UNIX, SocketType.STREAM, 0, RESULT)
+  if (errno !== 0) throw new Error(`socketpair: errno ${errno}`)
+  const { view } = program
+  const [own, peer] = [view.getUint32(RESULT, true), view.getUint32(RESULT + WORD, true)]
+  program.write(peer)
+  return own
 }
 
 /** What a descriptor stands for first. Each makes it, with `SHORT` bytes to read, and answers its number. */
@@ -236,13 +253,7 @@ const firsts: Readonly<Record<string, (program: Program, isRead: boolean) => num
     program.write(to)
     return isRead ? from : to
   },
-  "a connection": (program) => {
-    program.net("socketpair", Domain.UNIX, SocketType.STREAM, 0, RESULT)
-    const { view } = program
-    const [own, peer] = [view.getUint32(RESULT, true), view.getUint32(RESULT + WORD, true)]
-    program.write(peer)
-    return own
-  },
+  "a connection": pairWithBytes,
   "a terminal": (program, isRead) => {
     const [master, slave] = program.terminal(PtyFlag.NOCTTY)
     program.write(slave)
@@ -254,7 +265,8 @@ const firsts: Readonly<Record<string, (program: Program, isRead: boolean) => num
   },
 }
 /** What the program does with the number, and what of it is wrong. */
-const uses: Readonly<Record<string, (program: Program, fd: number) => string | undefined>> = {
+type Use = (program: Program, fd: number, theirs: number) => string | undefined
+const uses: Readonly<Record<string, Use>> = {
   read: (program, fd) => {
     const errno = program.read(fd)
     if (errno !== 0) return `errno ${errno}`
@@ -269,6 +281,13 @@ const uses: Readonly<Record<string, (program: Program, fd: number) => string | u
   recv: (program, fd) => {
     const errno = program.net("recv", fd, BUFFER, SHORT, Message.PEEK, RESULT)
     return errno === 0 || errno === ENOTSOCK ? undefined : `errno ${errno}`
+  },
+  send: (program, fd, theirs) => {
+    const errno = program.net("send", fd, BUFFER, SHORT, 0, RESULT)
+    if (errno !== 0 && errno !== ENOTSOCK) return `errno ${errno}`
+    readAt(program.h, theirs, 0, SHORT)
+    const isTheirs = bytesOf(program.h).every((byte) => byte === Kind.New)
+    return isTheirs ? undefined : "the file has what was sent"
   },
 }
 /** From some step on the number stands for a file. The call is for what was there or for the file, and Rust answers both. */
@@ -292,10 +311,10 @@ function useWhileReplaced(use: string, first: string, bad: string[]): string {
   const isMissed = (): boolean => {
     const { core } = h.world.kernel
     if (!(core instanceof CheckedCore)) throw new Error("this needs the build with pauses")
-    return core.tally.calls[use === "recv" ? use : `fd_${use}`]!.missed !== 0
+    return core.tally.calls[use in SOCKET_IMPORTS ? use : `fd_${use}`]!.missed !== 0
   }
   return atEachStep(name, h, OWN, act, (step) => {
-    const wrong = uses[use]!(newProgram(), own)
+    const wrong = uses[use]!(newProgram(), own, theirs)
     if (wrong !== undefined) bad.push(`${name}, at step ${step}: ${wrong}`)
     if (isMissed()) bad.push(`${name}, at step ${step}: it goes on to TypeScript`)
   })
@@ -352,10 +371,11 @@ function seekTogether(bad: string[]): string {
 export function between(): PartResult {
   const bad: string[] = []
   const said = Object.entries(acts).map(([name, act]) => tryAct(name, act, bad))
-  said.push(readWhileWritten(bad), sendWhileReplaced(bad))
+  said.push(readWhileWritten(bad))
+  said.push(talkWhileReplaced("send", bad), talkWhileReplaced("recv", bad))
   said.push(lookWhileChanged(bad), seekTogether(bad))
   for (const first of Object.keys(firsts))
     said.push(useWhileReplaced("read", first, bad), useWhileReplaced("write", first, bad))
-  said.push(useWhileReplaced("recv", "a connection", bad))
+  for (const use of ["recv", "send"]) said.push(useWhileReplaced(use, "a connection", bad))
   return { text: said.join("\n"), bad }
 }
