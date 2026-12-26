@@ -65,6 +65,8 @@ export enum Saw {
   TAIL = FIRST_OF_PART + 1,
   BLOCK = FIRST_OF_PART + 2,
   STATE = FIRST_OF_PART + 3,
+  /** How many bytes it says that it has room for. */
+  BYTES = FIRST_OF_PART + 4,
 }
 
 export const letterOf = (writer: number, count: number): number =>

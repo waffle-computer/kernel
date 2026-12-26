@@ -55,8 +55,9 @@ export interface ProgramExports {
   pause(caller: number, how: number): bigint
   kill(caller: number, pid: number, signal: number): number
 }
-/** Behind the events, which take two words. */
+/** Behind the events, which take two words. It takes two as well, the lower half first. */
 const NUMBER = 2
+const UPPER_HALF = 32n
 /** Where in a file the bytes go. A pipe has no such places. */
 export const AT_POSITION = -1
 /** `LockAsk` in `crates/kernel/abi`. */
@@ -168,18 +169,30 @@ export class ProgramInRust {
     )
     return this.over(answer)
   }
-  /** Begins, changes or ends a watch of `fd`, which tells the program this number. */
-  control(epoll: number, how: Ctl, fd: number, events: number, number: number): number {
+  /** Begins, changes or ends a watch of `fd`, which tells the program this number of 64 bits. */
+  control(
+    epoll: number,
+    how: Ctl,
+    fd: number,
+    events: number,
+    number: number,
+    upper: number,
+  ): number {
     const { calls, caller } = this
-    return this.onceFree(() => calls.epoll_control(caller, epoll, how, fd, events, BigInt(number)))
+    const data = (BigInt(upper) << UPPER_HALF) | BigInt(number)
+    return this.onceFree(() => calls.epoll_control(caller, epoll, how, fd, events, data))
   }
   /** Sleeps until a watch has news. `tell` hears of at most so many. */
-  wait(epoll: number, most: number, tell: (number: number, events: number) => void): number {
+  wait(
+    epoll: number,
+    most: number,
+    tell: (number: number, upper: number, events: number) => void,
+  ): number {
     const { core, calls, caller } = this
     const told = this.step(0, (now) => calls.epoll_wait(caller, epoll, most, now))
     const words = new Uint32Array(core.stage.slice(0, Math.max(0, told) * EPOLL_EVENT_BYTES).buffer)
     for (let at = 0; at < words.length; at += EPOLL_EVENT_BYTES / words.BYTES_PER_ELEMENT)
-      tell(words[at + NUMBER]!, words[at]!)
+      tell(words[at + NUMBER]!, words[at + NUMBER + 1]!, words[at]!)
     return this.over(told)
   }
 
