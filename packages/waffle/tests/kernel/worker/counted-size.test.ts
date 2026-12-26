@@ -8,6 +8,7 @@ import { sh } from "../../../kernel/worker/driver.ts"
 import { I32, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
 import { testInRust, testReleased } from "../program-tests.ts"
+import { sceneOf } from "../scene.ts"
 import { build, call, constant, DROP, global, type Shape } from "./module.ts"
 
 const PREVIEW_1 = "wasi_snapshot_preview1"
@@ -119,9 +120,9 @@ async function boot(shapes: Readonly<Record<string, Shape>>, own = SEVEN) {
     checked: true,
     kept: { slots: 12, pages: 480, grown: 32, own },
   })
-  host.files.makeDirs("/work")
-  for (const [name, shape] of Object.entries(shapes))
-    await host.files.put(`/work/${name}`, build(shape), 0o755)
+  const { root } = await sceneOf(host)
+  root.mkdir("/work")
+  for (const [name, shape] of Object.entries(shapes)) root.put(`/work/${name}`, build(shape), 0o755)
   return host
 }
 

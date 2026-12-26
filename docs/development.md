@@ -128,13 +128,14 @@ The suites in `packages/waffle/tests/sim/lock/` have the kernel's lock:
 
 Neither suite checks when a call of the page gives up that has a time limit.
 
-Some mistakes need several threads at one certain step each, and hardly any seed brings that about. For
-those, `orders.ts` beside each suite writes the orders down. In `lock/turns/` somebody ends or stands still in
-the middle of a long write, at one step after the other. In `lock/lives/` a Worker wins the lock once more
-after it was told to stop, while another one waits. That list is short, and `test:sim` goes through it to the
-end. In two more lists that Worker still tidies up or frees files, and the page or another Worker goes on in
-the middle of that. All lists but the short one take minutes. `test:sim` uses three of them to find planted
-faults, and `sim:long` goes through all of them to the end.
+Some mistakes need several threads at one certain step each, and hardly any seed brings that about. For those,
+`orders.ts` beside each suite writes the orders down. In `lock/turns/` somebody ends or stands still in the
+middle of a long write, at one step after the other. In `lock/lives/` a Worker wins the lock once more after it
+was told to stop, while another one waits. Or it is the only one, and leaves the lock taken for good in a
+system that the page has given up. That list is short, and `test:sim` goes through it to the end. In three more
+lists such a Worker still tidies up or frees files, and the page or another Worker goes on in the middle of
+that. All lists but the short one take minutes. `test:sim` uses three of them to find planted faults, and
+`sim:long` goes through all of them to the end.
 
 The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel each, on its real tables:
 
@@ -256,14 +257,14 @@ to reach shared memory go past the scheduler unnoticed. These are known, and the
 
 ### Simulate threads with the core in Rust
 
-Each of these suites is there once more, with the same plans and the same rules: `lock-lives-in-rust`,
-`lock-turns-in-rust`, `mask-in-rust`, `fast-calls-in-rust`, `pipe-in-rust`, `epoll-in-rust`,
-`file-locks-in-rust`, `kept-files-in-rust` and `terminal-in-rust`. There the Workers make their changes with
-the [core in Rust](adr/014-rust-for-the-kernel-core.md), and so does the page as long as it does not have the
-lock itself. In `lock-turns-in-rust` only those Workers do that wait for the lock. The ones that take it again
-and again step aside after each change, and that is TypeScript, as is all that the page does there. The lists
-of orders are there too, with `-in-rust` behind their names. All of them need the compiler from
-`rust-toolchain.toml`, so they run by name only:
+Each of these suites is there once more, with the same rules: `lock-lives-in-rust`, `lock-turns-in-rust`,
+`mask-in-rust`, `fast-calls-in-rust`, `pipe-in-rust`, `epoll-in-rust`, `file-locks-in-rust`,
+`kept-files-in-rust` and `terminal-in-rust`. All but the first have the same plans too. There the Workers make
+their changes with the [core in Rust](adr/014-rust-for-the-kernel-core.md), and so does the page as long as it
+does not have the lock itself. In `lock-turns-in-rust` only those Workers do that wait for the lock. The ones
+that take it again and again step aside after each change, and that is TypeScript, as is all that the page
+does there. The lists of orders are there too, with `-in-rust` behind their names. All of them need the
+compiler from `rust-toolchain.toml`, so they run by name only:
 
 ```sh
 bun run sim --suite lock-lives-in-rust --seed 0x40
@@ -271,6 +272,21 @@ bun packages/waffle/tests/sim/try-orders.ts last-win-in-rust
 bun run test:sim:rust                       # what the CI job of the core runs
 bun run sim:long --only in-rust --jobs 4    # many more seeds, and all lists
 ```
+
+In `lock-lives-in-rust` Workers use files in another way. They open and free them with the calls of a process,
+which take more accesses, so its plans cut such a call off later. A call that breaks down after its change
+doesn't say there which handle it has opened. That one may stay open until its Worker ends. Once the Worker has
+tidied up, the rules allow that for no other handle. Two planted faults of `lock-lives` have no counterpart,
+`kept-handle-stays-open` and `kept-handle-closed-without-the-lock`, because no call in Rust makes a handle that
+only it knows of. What a call keeps meanwhile is a file, and `kept-file-stays-open` is the fault for that. Most
+of the others that are missing change code in TypeScript that runs with both cores, such as waiting for the
+lock and asking whether to stop. `rust/planted.ts` names each of them with its reason.
+
+One more list is only there, `ends-after-stop-in-rust`. A call of a Worker hears that it has to stop and gives
+the lock back, another one wins it again, and the browser ends the Worker at that point. A Worker that asks
+first leaves that lock to the page. So the rules look whether the lock is free when a call hears that it has to
+stop. When the Worker says so later, it may only have a lock with which one of its calls was cut off. In the
+same orders they have to find a Worker that keeps the lock, and one that takes it once more.
 
 `crates/kernel/pauses` puts a call before each access in the finished module, and `threads/wasm.ts` in the
 simulator makes a step of it. The planted faults are in `tests/sim/rust/`, in `planted.ts` and the files that
@@ -286,10 +302,11 @@ A run that finds nothing says less there than the words "the core passes" would:
 
 - Nobody comes in between in the middle of `memory.copy` or `memory.fill`, and whoever ends there has done
   all of it or nothing.
-- In the suites of the lock the only change of a Worker is one of two words, and in `lock-lives-in-rust` the
-  same change before it, which is refused. Functions that are there for tests make them. Besides that the page
-  tells Workers to stop, clears away what they leave, and gives up the system. How the undo log keeps readers
-  of files out isn't tested.
+- In the suites of the lock a Worker changes two words. In `lock-lives-in-rust` some of these changes also
+  close files. Most of the others come right after the same change was refused once. Functions that are there
+  for tests make them. Besides that Workers open, write, empty and free files, and the page tells Workers to
+  stop, clears away what they leave, and gives up the system. How the undo log keeps readers of files out isn't
+  tested.
 - A call that breaks down may leave a turn that is still to be counted. Nothing checks what becomes of it.
 - Of all that programs can ask for, the other suites have only `read` and `write` at a pipe, `epoll_ctl` and
   `epoll_pwait` for one end of a pipe, file locks, `dup`, `close`, the end of a thread or of its process, and
@@ -312,8 +329,9 @@ A run that finds nothing says less there than the words "the core passes" would:
   looks before each try whether a signal has stopped or ended it. The only time limit is that of a `read` at a
   terminal, no handler cuts another call short, all bytes come from one place, and the range of a lock counts
   from the start of the file. A fault in the real part would not show.
-- Some of it is still TypeScript: the change that frees files, those of the disk Worker, those that the page
-  makes with the lock in hand, waiting for the lock, and writers that step aside.
+- Some of it is still TypeScript: the changes of the disk Worker, and what the page repairs when that one is
+  lost, waiting for the lock, and writers that step aside. The page also takes the lock from a Worker that it
+  has told to stop, and once it gives up the system it may still make a Worker's number free.
 
 ### Simulate a volume with the core in Rust
 

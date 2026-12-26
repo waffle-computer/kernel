@@ -31,9 +31,9 @@ const BUSY_MS = 4000
 const TASK_MS = 300
 const NEW = "from after the clear"
 /** What a page says of a volume that it doesn't have any more. */
-const LOST = "OWNER_LOST"
+export const LOST = "OWNER_LOST"
 
-async function clear(t: Tabs): Promise<void> {
+export async function clear(t: Tabs): Promise<void> {
   const page = await t.visit(CLEAR)
   await page.close()
 }
@@ -52,7 +52,7 @@ async function overOrWaiting<T>(
 }
 
 /** A tab that has the volume. An older Chromium may need a second clear, see `Deed.BREAK`. */
-async function startedOrCleared(
+export async function startedOrCleared(
   t: Tabs,
   page: StorePage,
   volume: string,
@@ -72,7 +72,7 @@ async function startedOrCleared(
 const namesOf = async ({ call }: StorePage, volume: string): Promise<readonly string[]> =>
   (await call("order", Deed.NAMES, volume)) as readonly string[]
 /** The volume is empty, and what is written now is there the next time. */
-async function expectUsable(t: Tabs, page: StorePage, volume: string): Promise<void> {
+export async function expectUsable(t: Tabs, page: StorePage, volume: string): Promise<void> {
   const { call } = page
   const old = await call("read", FILE)
   t.check("the old files are gone", old === null, old)
@@ -275,7 +275,7 @@ const inLine: PageCase = {
  * The disk Worker of `old` stands in a call for its file, and goes on only after the clear. Firefox doesn't finish that before the Worker
  * hears of it. There the Worker goes on once the clear has reached the page.
  */
-async function clearWhileStill(t: Tabs, old: StorePage): Promise<void> {
+export async function clearWhileStill(t: Tabs, old: StorePage): Promise<void> {
   await old.call("reached")
   await old.call("listen")
   const clearing = clear(t)

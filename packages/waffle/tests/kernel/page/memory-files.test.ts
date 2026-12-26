@@ -411,7 +411,7 @@ test("a file at the limit can still be changed and made shorter", () => {
   expect(store.write(handle, new Uint8Array(PAGE), 2 * PAGE)).toBe(PAGE)
 })
 test("a limit that no word of the tables can hold is none", () => {
-  const limit = memoryLimit({ memoryPlaces: 2 ** 41 })
+  const limit = memoryLimit({ memoryPages: 2 ** 41 })
   const { fill, keeper, room, mount } = world(new FileInMemory(), limit)
   mount("/run", limit)
   const look = (): void => {

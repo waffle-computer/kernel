@@ -7,6 +7,7 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { repair } from "../../../../../lab/combined/core/stops.ts"
 import { Open, Whence } from "../../../kernel/abi/wire.ts"
+import { Making } from "../../../kernel/core/making.ts"
 import { HeldPages } from "../../../kernel/core/tables.ts"
 import { Changes, type Copy } from "../../../kernel/core-ts/files/src/shared/changes.ts"
 import {
@@ -14,10 +15,11 @@ import {
   fileAt,
   InodeField,
   LONG_WRITE_PAGES,
+  MountField,
   PAGE,
   PageField,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Change, DIRECT_PAGES as DIRECT, Errno, Head } from "../core.ts"
+import { Change, DIRECT_PAGES as DIRECT, Errno, FIRST_VOLUME, Head, mountRow } from "../core.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
 import { AT_CWD, keepInMemory, makeWorld, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -335,8 +337,8 @@ function mix(f: Findings, home: Home, seed: number): number {
   disk?.check(PATH)
   return came / STEPS
 }
-function mountHere(h: Hand, pages?: number): void {
-  h.world.root.mount("/open", pages)
+function mountHere(h: Hand, pages = h.world.at.pages / 4, hasOwnRoom = false): void {
+  h.world.root.make({ kind: Making.MOUNT, path: "/open", mode: 0o755, pages, hasOwnRoom })
 }
 class Lost extends Error {}
 /** A Worker that ends before one of its stores leaves everything as it is. */
@@ -416,6 +418,8 @@ const cases: Cases = {
       readonly fits: number
       /** The file is in a volume that is only in memory, and may have so many pages itself. */
       readonly own?: number
+      /** They count only there, whatever all others have. */
+      readonly isAlone?: boolean
     }
     const tries: Readonly<Record<string, Try>> = {
       "everything is saved": { room: 3, waits: [3], fits: 3 },
@@ -425,13 +429,24 @@ const cases: Cases = {
       "in a volume in memory": { room: 3, own: 9, waits: [], fits: 3 },
       "beside something that isn't saved": { room: 3, own: 9, leaves: 2, waits: [0], fits: 5 },
       "in a volume that is full itself": { room: 3, own: 3, leaves: 2, waits: [], fits: 3 },
+      "in a volume with its own room": { room: 0, own: 9, isAlone: true, waits: [], fits: 5 },
+      "in one that is full": { room: 9, own: 3, isAlone: true, leaves: 2, waits: [], fits: 3 },
+      "in one that is full beside others": {
+        room: 3,
+        own: 3,
+        isAlone: true,
+        leaves: 2,
+        waits: [],
+        fits: 3,
+      },
     }
-    for (const [what, { room, before = 0, leaves, waits, fits, own }] of Object.entries(tries)) {
+    for (const [what, wanted] of Object.entries(tries)) {
+      const { room, before = 0, leaves, waits, fits, own, isAlone } = wanted
       const h = new Hand(true)
       const disk = new Disk(f, h)
       const elsewhere = h.open("/tmp-file", { flags: Open.CREAT, write: true })
       f.isTrue(`${what}: another file: ${elsewhere}`, elsewhere >= 0)
-      if (own !== undefined) mountHere(h, own)
+      if (own !== undefined) mountHere(h, own, isAlone)
       const team = new Team(f, h)
       const { one, position, model } = team
       if (before > 0) team.byOne(long(Way.POSITION, before * PAGE, 0, OLD))
@@ -441,6 +456,8 @@ const cases: Cases = {
       if (leaves !== undefined) f.equal("a change elsewhere", one.resize(elsewhere, 1), 0)
       const { store: w } = h.world
       keepInMemory(h.world, room)
+      const inMemory = mountRow(FIRST_VOLUME) + MountField.PAGES
+      const counted = w[inMemory]!
       const sizes: number[] = []
       one.onPark = () => {
         // By somebody who doesn't wait.
@@ -456,6 +473,7 @@ const cases: Cases = {
       f.equal(`${what}: the answer`, one.write(position), 0)
       f.equal(`${what}: pages that were written`, (one.moved ?? 0) / PAGE, fits)
       f.equal(`${what}: how long the file was at each wait`, String(sizes), String(waits))
+      if (isAlone) f.equal(`${what}: pages that count for all`, w[inMemory], counted)
       model.put(0, bytesOf(NEW, fits * PAGE))
       model.position = fits * PAGE
       team.compare(what)

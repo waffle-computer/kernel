@@ -27,12 +27,20 @@ impl Small for Number {
         self.0
     }
 }
+/// What the files of a volume may fill, see [`mount`].
+#[derive(Clone, Copy)]
+pub struct Room {
+    pub pages: u32,
+    pub own_room: u32,
+}
 /// Mounts a new, empty volume on a directory. The answer is its number. `mode` can have `NAMES_COMPUTED`, for `/proc`, and `pages` is
-/// how many its files may fill. The path is on the stage, and begins at the root.
+/// how many its files may fill. When `own_room` is 1, these don't count for what all files in memory may have together. The path is
+/// on the stage, and begins at the root.
 #[unsafe(no_mangle)]
-pub extern "C" fn mount(caller: u32, mode: u32, pages: u32, bytes: u32) -> Answer {
+pub extern "C" fn mount(caller: u32, mode: u32, pages: u32, own_room: u32, bytes: u32) -> Answer {
     let (me, mut outside) = begin(caller);
-    mount_on(&mut outside, me, bytes, mode, pages).into()
+    let room = Room { pages, own_room };
+    mount_on(&mut outside, me, bytes, mode, room).into()
 }
 /// Takes a volume away. Its files go with [`sweep`].
 #[unsafe(no_mangle)]
@@ -79,12 +87,12 @@ fn mount_on(
     me: Caller,
     bytes: u32,
     mode: u32,
-    pages: u32,
+    room: Room,
 ) -> Result<Number, Refusal> {
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
         let covered = directory_at(edit.quiet(), asked(me, bytes)?)?;
-        let volume = hide(edit, covered, mode, pages, ms)?;
+        let volume = hide(edit, covered, mode, room, ms)?;
         Ok(Number(volume.index()))
     })
 }
@@ -94,7 +102,7 @@ pub fn hide(
     edit: Edit,
     covered: InodeId,
     mode: u32,
-    pages: u32,
+    room: Room,
     ms: f64,
 ) -> Result<VolumeId, Refusal> {
     let quiet = edit.quiet();
@@ -134,7 +142,8 @@ pub fn hide(
     edit.set(row.covered(), Some(covered));
     edit.set(row.name(), Some(name));
     edit.set(row.pages(), 0);
-    edit.set(row.limit(), pages);
+    edit.set(row.limit(), room.pages);
+    edit.set(row.own_room(), room.own_room);
     edit.set(row.state(), MountState::Mounted);
     Ok(volume)
 }

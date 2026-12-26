@@ -1,5 +1,6 @@
 /** What somebody else does to the files of a start, and how the start may end then. */
 import { ETXTBSY, Open } from "../../../../kernel/abi/wire.ts"
+import { type Order, Making } from "../../../../kernel/core/making.ts"
 import { Errno } from "../../core.ts"
 import { type Done, type OtherProcess, patient, whole } from "./other-process.ts"
 import { bytesOf, LOOKED_AT, ONE, OTHER, SYSTEM, TWO } from "./programs.ts"
@@ -29,6 +30,15 @@ export async function put(other: OtherProcess, dir: string): Promise<void> {
     await whole(() => other.write(`${dir}/${name}`, Open.CREAT | Open.TRUNC, bytes, mode))
   for (const [name, target] of links) await whole(() => other.symlink(target, `${dir}/${name}`))
 }
+/** A program that the page has and whose bytes it brings when somebody wants them. `source` stands for them. */
+export const later = (path: string, source: Int32Array, size: number): Order => ({
+  kind: Making.LATER,
+  path,
+  mode: RUNNABLE,
+  size,
+  source,
+  isOfImage: true,
+})
 /** Whatever is left of them. */
 export async function clear(other: OtherProcess, dir: string): Promise<void> {
   for (const name of FILES.concat(LINKS)) await patient(() => other.unlink(`${dir}/${name}`))
