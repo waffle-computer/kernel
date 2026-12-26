@@ -88,7 +88,7 @@ async function start(setup: PageSetup, startup: PresenceStartup): Promise<Leader
   return api
 }
 
-/** All that a runtime has beside its files, see `UNFURNISHED` in `suite.ts`. */
+/** All that a runtime has beside its files, see `LEFT_OUT` in `suite.ts`. */
 const NO_PROGRAMS = {
   process: { stop: async () => {}, endPrograms: async () => {} },
   notices: { stop: () => {} },

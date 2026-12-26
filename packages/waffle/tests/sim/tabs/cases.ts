@@ -229,6 +229,9 @@ export const besideKnown: Readonly<Record<string, TabsInput>> = {
     repairedCases["a hidden tab that is stopped while it looks whether the volume is free"]!,
   "waits-for-a-page-that-looks":
     repairedCases["a page that is stopped while it looks keeps nobody out"]!,
+  "keeps-the-lock-that-it-took": knownCases[Known.STOPPED_TAKING],
+  "takes-the-lock-from-anybody":
+    repairedCases["a start that is given up just as its disk Worker ends"]!,
   "looks-at-all-locks-when-it-joins":
     repairedCases["a new tab beside a page that the browser keeps"]!,
   "sleeps-on-a-lock-that-came-too-late":

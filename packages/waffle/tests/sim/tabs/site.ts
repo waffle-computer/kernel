@@ -45,7 +45,7 @@ export class Site {
   private isCalm = false
   /** A tab was opening the volume when the site's data went. */
   wasClearedOpening = false
-  /** A page has taken the volume's lock away from another tab. */
+  /** A page has taken the volume's lock away from another tab, and meant its own disk Worker. */
   hasRobbed = false
 
   constructor(
@@ -60,11 +60,14 @@ export class Site {
       writes: (client, bytes, before) => this.wrote(client, bytes, before),
       asksForAll: (client) => {
         const asker = this.pageNamed(client)
+        asker?.looksAtLocks()
         if (asker && engine === Engine.Chromium) this.rules.asksForAll(asker)
       },
       steals: (client, lock) => {
-        this.pageNamed(client)?.takes(lock)
-        for (const tab of this.open) if (tab.isRobbedBy(client, lock)) this.hasRobbed = true
+        const thief = this.pageNamed(client)
+        if (!thief) return
+        thief.takes(lock)
+        for (const tab of this.open) if (tab.isRobbedBy(thief, lock)) this.hasRobbed = true
       },
     })
     this.look()

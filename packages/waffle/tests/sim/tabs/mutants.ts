@@ -218,6 +218,24 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.SETTLES,
   },
   {
+    // Beside a page that is stopped just as it takes the lock from its own disk Worker: this one has the time to give it back.
+    name: "keeps-the-lock-that-it-took",
+    file: DISK_WATCH,
+    find: "  await Promise.all(taking.map((name) => locks.request(name, { steal: true }, () => undefined)))\n",
+    replace: `  const keep = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 600))
+  await Promise.all(taking.map((name) => locks.request(name, { steal: true }, keep)))
+`,
+    caughtBy: Rule.STOPS_WITHOUT,
+  },
+  {
+    // Beside a page whose own disk Worker had the lock when it looked: this one takes it from whoever has it.
+    name: "takes-the-lock-from-anybody",
+    file: DISK_WATCH,
+    find: "  if (!names.includes(lifeLock(life))) return\n  // That",
+    replace: "  // That",
+    caughtBy: Rule.LEADS_WITH_VOLUME,
+  },
+  {
     name: "believes-an-old-word-of-its-leader",
     file: PRESENCE,
     find: "|| (await this.asked(around.lock.isWith(life)))\n",
