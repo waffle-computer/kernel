@@ -234,6 +234,7 @@ export class Tab<S extends TabSystem = System> {
     else if (news.news === DiskNews.FAILED) this.lostDisk(news.error)
     else if (news.news === DiskNews.UNSAVED) this.hearUnsaved(news.refusal)
     else if (news.news === DiskNews.SAVES) this.hearUnsaved(undefined)
+    else if (news.news === DiskNews.IN_DOUBT) this.view.hasFound(news.lost)
   }
   /** What becomes of the file while a system runs, the disk Worker says through one word of the store. */
   private async watchFile(system: S): Promise<void> {

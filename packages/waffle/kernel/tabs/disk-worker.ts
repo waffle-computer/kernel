@@ -13,10 +13,11 @@ import { SiteCleared, type VolumeFile } from "../../store/disk/disk-file.ts"
 import { lostSince } from "../../store/disk/disk-hold.ts"
 import { MountOver, runDisk } from "../../store/disk/disk-loop.ts"
 import { holdLife } from "../../store/disk/disk-watch.ts"
+import type { SharedDisk } from "../../store/disk/disk.ts"
 import { openVolume } from "../../store/disk/volume.ts"
 import { isTaken } from "../../store/disk/web-locks.ts"
 import { Line } from "./line.ts"
-import { DiskNews, type FromDisk, type LineUp, type ToDisk } from "./news.ts"
+import { DiskNews, type FromDisk, type LineUp, type Lost, type ToDisk } from "./news.ts"
 
 /** After this long the page is told what it waits for. */
 const SAY_SO_MS = 1000
@@ -43,6 +44,11 @@ async function lineUp(at: LineUp): Promise<void> {
   }
 }
 
+function lostIn(w: Int32Array, { loss }: SharedDisk): Lost | undefined {
+  const since = lostSince(w)
+  return since === undefined ? undefined : { since, isInDoubt: loss === undefined }
+}
+
 /** One system's whole life. How it stands with the file is in `Head.FILE_STATE`, also when the mount is over. */
 async function mount(setup: DiskSetup): Promise<void> {
   if (setup.version !== TABLES_VERSION) throw new OtherBuild("the disk Worker")
@@ -56,10 +62,9 @@ async function mount(setup: DiskSetup): Promise<void> {
   if (setup.checkpointAt) disk.checkpointAt = setup.checkpointAt
   disk.onAnswered = () => kernel.wakeDiskWaiters()
   disk.lock.onDropped = kernel.mutex.onDropped
+  disk.onDoubt = () => tell(DiskNews.IN_DOUBT, { lost: lostIn(w, disk) })
   const mountMs = performance.now() - started
-  const since = lostSince(w)
-  const lost = since === undefined ? undefined : { since, isInDoubt: disk.loss === undefined }
-  tell(DiskNews.MOUNTED, { mountMs, lost })
+  tell(DiskNews.MOUNTED, { mountMs, lost: lostIn(w, disk) })
   try {
     await runDisk({
       w,

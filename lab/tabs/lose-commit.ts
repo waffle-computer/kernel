@@ -1,4 +1,4 @@
-/** For a tab that finds less in its volume than was saved. */
+/** For a tab that finds less in its volume than was saved, or that can't read all of it. */
 import { PAGE } from "../../packages/waffle/kernel/core.ts"
 import { Records } from "../../packages/waffle/kernel/tabs/record.ts"
 import { FileInMemory } from "../../packages/waffle/store/disk/memory-file.ts"
@@ -10,6 +10,14 @@ export function firstCommit(volume: Uint8Array): number {
   const file = new FileInMemory()
   file.write(volume, { at: 0 })
   return readRoots(file)[0]![R.LOG_BLOCK]! * PAGE
+}
+/** Where the first page is that has this byte everywhere. */
+export async function filledPage(volume: string, value: number): Promise<number> {
+  const file = await fileOf(volume)
+  const bytes = new Uint8Array(await (await file.getFile()).arrayBuffer())
+  for (let at = 0; at < bytes.length; at += PAGE)
+    if (bytes.subarray(at, at + PAGE).every((byte) => byte === value)) return at
+  throw new Error(`${volume} has no page full of ${value}`)
 }
 async function fileOf(volume: string): Promise<FileSystemFileHandle> {
   const records = await Records.open(() => {})

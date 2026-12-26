@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { FileState } from "../../../kernel/core.ts"
 import { SavesLost } from "../../../kernel/page/disk-errors.ts"
-import type { Lost } from "../../../kernel/tabs/news.ts"
+import { DiskNews, type Lost } from "../../../kernel/tabs/news.ts"
 import { type Tab, TabState } from "../../../kernel/tabs/tab.ts"
 import { PlayedBrowser, type PlayedSystem, settle } from "./played-browser.ts"
 
@@ -33,6 +33,11 @@ class OneTab {
   isLeading = (): Promise<void> => this.until((tab) => tab.state === TabState.LEADING)
   follows = (other: OneTab): Promise<void> =>
     this.until(({ view }) => view.leader === other.tab!.id)
+  hasMounted = (): Promise<void> => this.until(() => this.browser.disk.count("mount") > 0)
+  hears = (count: number): Promise<void> => this.until(() => this.errors.length >= count)
+  get leader(): string | undefined {
+    return this.tab!.view.leader
+  }
   private async until(isSo: (tab: Tab<PlayedSystem>) => boolean): Promise<void> {
     const end = performance.now() + HANG_MS
     while (!isSo(this.tab!)) {
@@ -101,6 +106,34 @@ test("a tab that mounts the volume once more passes on what it finds then", asyn
   const b = await open()
   await b.follows(a)
   expect([a.errors, b.errors]).toEqual([[new SavesLost(LOST.since)], []])
+})
+test("when the first save shows that something may be missing, all tabs hear it once, also those that knew who leads and one that comes later", async () => {
+  const doubt = { since: LOST.since, isInDoubt: true }
+  const [a, b] = [await open(), await open()]
+  await a.leads()
+  await b.follows(a)
+  a.browser.disk.says(DiskNews.IN_DOUBT, { lost: doubt })
+  const told = [new SavesLost(doubt.since, true)]
+  await b.hears(told.length)
+  const c = await open()
+  await c.follows(a)
+  expect([a.errors, b.errors, c.errors]).toEqual([told, told, told])
+})
+test("a doubt that shows before the start is over is told when that tab leads", async () => {
+  const doubt = { since: 0, isInDoubt: true }
+  const [a, b] = [await open(), await open()]
+  const start = Promise.withResolvers<void>()
+  a.browser.afterMount = start.promise
+  a.browser.disk.isFirst()
+  await a.hasMounted()
+  a.browser.disk.says(DiskNews.IN_DOUBT, { lost: doubt })
+  const told = [new SavesLost(0, true)]
+  await a.hears(told.length)
+  expect([b.errors, b.leader]).toEqual([[], undefined])
+  start.resolve()
+  await a.isLeading()
+  await b.follows(a)
+  expect([a.errors, b.errors]).toEqual([told, told])
 })
 test("tabs of a volume that lacks nothing hear nothing", async () => {
   const [a, b] = [await open(), await open()]

@@ -9,7 +9,7 @@ import {
   isSaved,
 } from "../../packages/waffle/kernel/core-ts/files/src/shared/disk-state.ts"
 import { watchDevice } from "./device.ts"
-import { loseCommit } from "./lose-commit.ts"
+import { filledPage, loseCommit } from "./lose-commit.ts"
 import { Tab, type TabOptions, TabState } from "./tab.ts"
 
 /** The number in the lock of a Worker that no tab ever starts, so nobody takes it for its own. */
@@ -20,8 +20,10 @@ const noAnswer = (): Promise<string> =>
   new Promise((resolve) => void setTimeout(resolve, ANSWER_MS, "no answer"))
 let tab: Tab | undefined
 const errors: string[] = []
+const hasError = Promise.withResolvers<void>()
 function onError(error: unknown): void {
   errors.push(String(error))
+  hasError.resolve()
   console.error(error)
 }
 const began: Promise<string>[] = []
@@ -65,7 +67,16 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async errors() {
     return errors
   },
+  /** The same, once there is something. */
+  async firstErrors() {
+    await hasError.promise
+    return errors
+  },
   loseCommit,
+  /** Before this tab opens: its disk doesn't give the first page of the volume that has this byte everywhere. */
+  async spoilPage(volume: string, value: number) {
+    playDisk({ badByte: await filledPage(volume, value) })
+  },
   async until(...states: TabState[]) {
     return tab!.until(...states)
   },

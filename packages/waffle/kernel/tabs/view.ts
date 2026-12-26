@@ -29,7 +29,7 @@ export class View {
   /** The tab that last said it leads. */
   leader: string | undefined
   private readonly tellLeader = new Set<() => void>()
-  /** What the volume had lost when this tab mounted it. */
+  /** What is missing in the volume that this tab has mounted. */
   private lost: Lost | undefined
   /** What `onLost` was called with last. Whoever leads next finds the same. */
   private told: Lost | undefined
@@ -98,10 +98,15 @@ export class View {
     this.giveUpWaiting()
     this.sayLeading()
   }
-  /** This tab has mounted the volume. The others hear of it when it leads, and those that come later when they ask. */
+  /**
+   * What is missing in the volume that this tab has mounted. The others hear of it when this tab leads, and those that come later when
+   * they ask.
+   */
   hasFound(lost: Lost | undefined): void {
     this.lost = lost
     this.tellLost(lost)
+    // It may show only after they were told who leads.
+    if (this.runs) this.sayLeading()
   }
   private sayLeading(): void {
     this.post({ kind: Kind.LEADING, tab: this.tab, lost: this.lost })
