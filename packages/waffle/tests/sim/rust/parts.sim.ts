@@ -1,6 +1,6 @@
 import { faultsForSeeds, testFaultsInOrders, testOrders } from "../lock/order-tests.ts"
 import { testFaults, testSeeds } from "../seed-tests.ts"
-import { partSearchesInRust, partSuitesInRust } from "./suites.ts"
+import { partSearchesInRust, partSuitesInRust, terminalInRust } from "./suites.ts"
 
 /** As for the core in TypeScript. */
 const SEEDS = 500
@@ -27,12 +27,6 @@ const ONLY_IN_ORDERS = {
   "begins-anew-without-a-note": "every-end-of-a-new-beginning-in-rust",
   "long-read-that-does-not-look-again": "every-stop-of-a-read-in-place-in-rust",
   "given-up-and-counted-in-two-changes": "every-end-of-a-lock-change-in-rust",
-  "every-group-without-a-shell-is-hung-up": "every-end-of-a-shell-in-rust",
-  "notes-of-the-page-forgotten-when-a-worker-ends": "a-writer-that-sees-to-the-page-in-rust",
-  "newer-size-forgotten": "a-writer-that-sees-to-the-page-in-rust",
-  "no-second-look-at-the-room": "every-stop-of-a-writer-without-room-in-rust",
-  "output-of-an-ended-writer-never-told": "every-end-of-a-writer-in-rust",
-  "keys-dropped-that-nobody-has-looked-at": "keys-while-the-input-is-thrown-away-in-rust",
 } as const
 /** Those that take a few seconds. */
 const SHORT_LISTS = [
@@ -50,18 +44,13 @@ const SHORT_LISTS = [
   "every-end-of-one-epoll-change-in-rust",
   "every-end-of-a-dropped-watch-in-rust",
   "every-end-of-a-wait-for-news-in-rust",
-  "a-writer-that-sees-to-the-page-in-rust",
-  "every-stop-of-a-writer-without-room-in-rust",
-  "every-stop-of-the-page-in-its-first-look-in-rust",
-  "keys-after-the-output-is-stopped-in-rust",
-  "keys-while-the-settings-change-in-rust",
-  "keys-while-the-input-is-thrown-away-in-rust",
-  "every-end-of-a-shell-in-rust",
 ] as const
 
-for (const suite of partSuitesInRust) {
+/** The terminal has a file of its own. */
+const suites = partSuitesInRust.filter((suite) => suite !== terminalInRust)
+for (const suite of suites) {
   testSeeds(suite, SEEDS)
   testFaults(suite, faultsForSeeds(suite, ONLY_IN_ORDERS))
 }
-testFaultsInOrders(ONLY_IN_ORDERS, partSearchesInRust, partSuitesInRust)
+testFaultsInOrders(ONLY_IN_ORDERS, partSearchesInRust, suites)
 for (const name of SHORT_LISTS) testOrders(name, partSearchesInRust[name])

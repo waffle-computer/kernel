@@ -40,7 +40,7 @@ const ONE: TerminalPlan = {
   mortals: [],
   sizes: [],
 }
-const FULL: TerminalPlan = { ...ONE, writers: [writer(2 * LONG)] }
+const FULL: TerminalPlan = { ...ONE, writers: [writer(LONG)] }
 const TWO: TerminalPlan = { ...ONE, writers: [writer(LONG), writer(1)], groups: [0, 0] }
 
 /** The page types when the writer has long ended. */
