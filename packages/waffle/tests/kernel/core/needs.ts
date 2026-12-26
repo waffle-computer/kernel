@@ -1087,6 +1087,40 @@ const cases: Cases = {
           f.isWhole(cold.h)
         }
   },
+  "a write to pages that are only on the disk is one change when there is room"(f) {
+    const PAGES = 18
+    const writes = {
+      "a few bytes on two pages": [PAGE_BYTES - FEW_BYTES, 2 * FEW_BYTES],
+      "8 KiB from the middle of a page": [FEW_BYTES, 2 * PAGE_BYTES],
+      "a long one from the middle of a page": [FEW_BYTES, 16 * PAGE_BYTES],
+    } as const
+    for (const [what, [from, bytes]] of Object.entries(writes)) {
+      const cold = new Cold(f, { pages: 4096 })
+      const { h, words } = cold
+      const fd = cold.try(() => make(h, "/open/pieces"))
+      const program = new Program(h, Math.ceil((BUFFER + bytes) / WASM_PAGE))
+      let waits = 0
+      program.onPark = () => {
+        waits++
+        cold.serve()
+      }
+      // From the end to the start, so that no page lies behind the one before it.
+      for (let page = PAGES - 1; page >= 0; page--) {
+        program.list([BUFFER, PAGE_BYTES])
+        f.equal("write", program.writeAt(fd, page * PAGE_BYTES), 0)
+        cold.near.disk.commit()
+      }
+      cold.near.forget()
+      waits = 0
+      const before = words[Head.CHANGES]!
+      program.list([BUFFER, bytes])
+      f.equal(what, program.writeAt(fd, from), 0)
+      f.equal(`${what}: its count`, program.moved, bytes)
+      f.equal(`${what}: changes`, words[Head.CHANGES]! - before, 1)
+      f.isTrue(`${what}: it waited ${waits} times`, waits > 1)
+      f.isWhole(h)
+    }
+  },
   // As on Linux: a program hears of a part only when the disk is full or can't be read.
   "one write and one read of more than memory holds go on until all is done"(f) {
     for (const { pages, words, waits } of [

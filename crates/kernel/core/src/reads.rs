@@ -6,12 +6,12 @@
 //! of it, and the later steps are reads at a place. When they bring less, because somebody has cut the file, the position goes back.
 //! One that another process has too moves under the lock, together with the copy.
 //!
-//! For a page that is only on disk a read waits. After that its steps end before the next such page, see
-//! [`takes_what_is_there`].
+//! For a page that is only on disk a read waits. When its pages push each other out of memory, a step ends before the next such page,
+//! see [`ends_before`].
 use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, begin};
 use crate::held::{Step, keep, opened};
 use crate::inodes::has_disk_worker;
-use crate::loads::{ask_for, takes_what_is_there};
+use crate::loads::{ask_for, ends_before};
 use crate::needs::Need;
 use crate::notices::{is_heard, tell_open};
 use crate::pages::{Halt, page_index, page_offset, place_of};
@@ -302,7 +302,7 @@ impl Wanted {
     ) -> Result<u32, Stop> {
         let from = self.spot.start(reader.handle.row());
         let mut missing = page;
-        if page_index(from) < page && takes_what_is_there(me, step, reader.inode) {
+        if ends_before(me, step, reader.inode, page_index(from), page) {
             match self.before(outside, me.number(), fd, step, page).unpack() {
                 Ok(count) => return Ok(count),
                 Err(Halt::Refused(refusal)) => return Err(refusal.into()),

@@ -1,11 +1,12 @@
 //! `write`, and the writing of files. The bytes are on the Worker's stage, and go into the file as one change. So who reads
-//! meanwhile sees all of them or none, and somebody who is cut short leaves the file as it was. Only one that has waited for the disk
-//! may take several changes, see [`takes_what_is_there`]. A longer write is in `long_writes`, unless there are too few pages for it.
+//! meanwhile sees all of them or none, and somebody who is cut short leaves the file as it was. Only when its pages push each other
+//! out of memory there are several changes, see [`ends_before`]. A longer write is in `long_writes`, unless there are too few pages
+//! for it.
 use crate::calls::{Behind, Caller, Given, begin, with_paths};
 use crate::files::find_node;
 use crate::held::{Step, keep, opened};
 use crate::inodes::{Times, is_kept, lacks_room, no_room, touch_file};
-use crate::loads::{refused, stop_of, takes_what_is_there};
+use crate::loads::{ends_before, stop_of};
 use crate::needs::Need;
 use crate::notices::{tell_found, tell_open};
 use crate::pages::{
@@ -219,15 +220,12 @@ fn up_to(page: u32, start: f64) -> u32 {
     (page as f64 * PAGE_BYTES as f64 - start) as u32
 }
 /// This page of a write is only on disk. Where the write begins, if the pages in front of it are to be written alone, as for reads: see
-/// [`takes_what_is_there`]. The others come with the next step.
+/// [`ends_before`]. The others come with the next step.
 #[inline(always)]
 pub fn begins_before(me: Caller, fd: i32, spot: Spot, step: Step, page: u32) -> Option<f64> {
     let Target { handle, inode, .. } = target_of(me, fd, step).ok()?;
-    // One that the disk can't bring ends the write before it has changed anything.
-    refused(me.slot.load(), Some(inode), page).ok()?;
     let start = start_of(handle.row(), inode, spot);
-    let is_behind = page_index(start) < page;
-    (is_behind && takes_what_is_there(me, step, inode)).then_some(start)
+    ends_before(me, step, inode, page_index(start), page).then_some(start)
 }
 /// With `O_APPEND` it is the end of the file.
 #[inline(always)]

@@ -137,7 +137,7 @@ const [LONG, SAVED] = ["/open/long", "/open/saved"]
 /** A write of so many takes two steps. */
 const LONG_PAGES = 20
 /** What a question asks for of them each time that the page it is about has left again. */
-const FEWER_PAGES = [LONG_PAGES, 5, 1, 1]
+const FEWER_PAGES = [LONG_PAGES, 5, 1, 0]
 /** More often than any call offers a signal to its program before it sleeps. */
 const MOST_OFFERS = 100
 /** No signal that asks the program to end. */
@@ -911,6 +911,7 @@ const cases: Cases = {
       const reading = first.read(fd, 200, BUFFER * 2)
       await lanes.settle()
       f.isTrue("it asks", page.isAsked)
+      f.equal("for so many pages", page.count, 1)
       page.answer()
       f.equal("read", await lanes.through(reading), 0)
       f.equal("its count", first.out, 200)

@@ -8,6 +8,7 @@ use crate::reads::Reader;
 use crate::waits::wait_on;
 use abi::layout::{Errno, FileKind, LoadState};
 use abi::{Refusal, Seen, Stop};
+use core::cmp::Ordering;
 use ground::ids::{InodeId, Owner};
 use ground::lock::{self, Locked, Outside};
 use ground::packed::Packed;
@@ -96,8 +97,8 @@ fn ask(
         return Err(Errno::EIO.into());
     }
     if state != Some(LoadState::Asked) {
-        let asked = worth_asking(row, reader.inode, first, count);
-        put_question(row, Some(reader.inode), first, asked);
+        let count = worth_asking(answered_for(me, step, reader.inode), first, count);
+        put_question(row, Some(reader.inode), first, count);
         // Either whoever loses the disk sees the question, or this sees that nobody will answer it.
         if is_disk_gone() {
             return Err(Errno::EIO.into());
@@ -106,30 +107,38 @@ fn ask(
     hold(locked, me, file);
     Ok(wait_on(locked, me.slot, global::disk_wait()))
 }
-/// How many pages to ask for from `first` on, of the `count` that the call wants. When this page has come for the call already, and had
-/// to leave before the call saw it, those that came with it may have pushed it out. Then there are fewer each time, and one in the end.
+/// The count for a page that has left again before the call saw all of its pages. The disk Worker brings one page for it.
+const ALONE: u32 = 0;
+/// How many pages to ask for from `first` on, of the `count` that the call wants. When this page has come for the call already, those
+/// that came with it may have pushed it out, so there are fewer each time. One in front of the last question was there by then.
 #[inline(always)]
-fn worth_asking(row: &Load, inode: InodeId, first: u32, count: u32) -> u32 {
+fn worth_asking(answered: Option<&Load>, first: u32, count: u32) -> u32 {
     const FEWER: u32 = 4;
-    if is_answered_for(row, inode) && row.first().is(first) {
-        (row.count().get() / FEWER).min(count).max(1)
-    } else {
-        count
+    let Some(row) = answered else {
+        return count;
+    };
+    match first.cmp(&row.first().get()) {
+        Ordering::Greater => count,
+        Ordering::Equal => (row.count().get() / FEWER).min(count),
+        Ordering::Less => ALONE,
     }
 }
-/// The last thing that the disk has brought for this thread was of this file.
+/// What the disk has brought last for this call, when that was of this file.
 #[inline(always)]
-fn is_answered_for(row: &Load, inode: InodeId) -> bool {
-    row.state().load() == Some(LoadState::Done) && row.inode().is(Some(inode))
-}
-/// Whether a step ends before a page that is only on disk, instead of waiting for it: the call has waited for this file before, so the
-/// pages in front may have come for it, and may have to leave when the next one comes. With hardly any room for pages they would push
-/// each other out for ever. Like this, each wait brings the call at least one page further.
-#[inline(always)]
-pub fn takes_what_is_there(me: Caller, step: Step, inode: InodeId) -> bool {
+fn answered_for(me: Caller, step: Step, inode: InodeId) -> Option<&'static Load> {
     // The page makes its call from the start again, and doesn't say so.
     let has_waited = step.is_again() || me.worker == Owner::PAGE;
-    has_waited && is_answered_for(me.slot.load(), inode)
+    let row = me.slot.load();
+    let is_done = row.state().load() == Some(LoadState::Done) && row.inode().is(Some(inode));
+    (has_waited && is_done).then_some(row)
+}
+/// Whether a step that begins at the page `begin` ends before `page`, which is only on disk, instead of waiting for it. Only when one of
+/// its pages has left while the call waited for another. With hardly any room they would push each other out for ever. That one has
+/// come again [`ALONE`], and like this the call gets on by it.
+#[inline(always)]
+pub fn ends_before(me: Caller, step: Step, inode: InodeId, begin: u32, page: u32) -> bool {
+    answered_for(me, step, inode)
+        .is_some_and(|row| row.count().is(ALONE) && (begin..page).contains(&row.first().get()))
 }
 /// Whether an earlier try of this call has asked the same, and the disk could not bring it.
 #[inline(always)]

@@ -304,7 +304,7 @@ const cases: Cases = {
     f.isWhole(h)
   },
   // Two pages that push each other out of memory. The page makes its call from the start again each time.
-  "a read that has waited takes what is there before the next page is brought"(f) {
+  "a read takes the page that has left before it waits for the next one again"(f) {
     const h = worldWith()
     const file = new OpenFile(f, h.world)
     const bytes = new Uint8Array(2 * PAGE).map((_, at) => at % 251)
@@ -315,7 +315,15 @@ const cases: Cases = {
     f.equal("the first read", rust.read(file.handle, into, 0), BLOCK)
     answerAll(h)
     first.comeBack()
-    f.equal("once that is there", rust.read(file.handle, into, 0), PAGE)
+    f.equal("the second one is only on disk", rust.read(file.handle, into, 0), BLOCK)
+    answerAll(h)
+    first.leave()
+    second.comeBack()
+    f.equal("the first one has left", rust.read(file.handle, into, 0), BLOCK)
+    answerAll(h)
+    second.leave()
+    first.comeBack()
+    f.equal("once that is there again", rust.read(file.handle, into, 0), PAGE)
     f.equal("the next one", rust.read(file.handle, into.subarray(PAGE), PAGE), BLOCK)
     answerAll(h)
     first.leave()
