@@ -37,7 +37,7 @@ export async function buildViteApp(folder: string): Promise<void> {
   const app = appIn(folder)
   const packed = join(folder, "packed")
   await Promise.all([cp(SOURCE, app, { recursive: true }), mkdir(packed)])
-  const archive = await runtimeArchive(packed)
+  const archive = await runtimeArchive(packed, { isPrepared: true })
   const manifest = {
     name: "app",
     private: true,

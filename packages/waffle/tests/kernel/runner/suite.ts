@@ -20,7 +20,7 @@ export interface Suite {
   readonly isHidden?: boolean
   /** It is about the new kernel, and uses the programs of the new C library when somebody has them. */
   readonly usesNewLibrary?: boolean
-  /** It runs the files that the package gives to Node. They are made anew before anything else is built. */
+  /** It runs the files that the package gives to Node, or packs them. They are made anew before anything else is built. */
   readonly usesPackage?: boolean
   /**
    * It makes thousands of small Wasm memories, one after the other. From the fifth on Bun collects all garbage before it makes one,
