@@ -104,9 +104,12 @@ const chosen = (name: string): number | undefined =>
 async function openInMemory(memory: SharedArrayBuffer, at: KernelLayout): Promise<void> {
   SharedStore.format(memory, at, false)
 }
-function adapt(files: Files, { adapted }: SystemImage, path: string): void {
+/** From now on the program at `path` has the adapter with this number. */
+export function adapt(files: Files, { adapted }: SystemImage, path: string, adapter = 1): void {
   const stat = newStat()
-  if (files.stat(ROOT_INO, path, true, stat) < 0 || !adapted.add(stat, 1)) throw new Error(path)
+  files.actFor(0, 0)
+  if (files.stat(ROOT_INO, path, true, stat) < 0 || !adapted.add(stat, adapter))
+    throw new Error(path)
 }
 /** The same with these programs only. `fileOf` names the file of each, or is what would be in it. Its copies for `fork` are beside the file. With `LAB_DISK` there is a disk, which forgets as much as it can all the time. */
 export async function bootWith(
@@ -127,7 +130,8 @@ export async function bootWith(
   }
   return bootImage(new SystemImage(await loadImage(rows, load)), trace, { copiesOf, ...more })
 }
-const usualCore = (modules: CoreModules, around: Around): RustCore => {
+/** A core of the build that `LAB_CORE` names. */
+export const usualCore = (modules: CoreModules, around: Around): RustCore => {
   const isChecked = coreNamed(process.env.LAB_CORE) === Core.CHECKED
   return new (isChecked ? CheckedCore : RustCore)(modules, around)
 }

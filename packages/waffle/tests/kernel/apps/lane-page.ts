@@ -3,6 +3,7 @@ import type { NumberedAdapter } from "../../../kernel/lane/adapters.ts"
 import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
 import type { RefusedStart, RunnerInit, Starting } from "../../../kernel/lane/messages.ts"
 import { LANES } from "../../../kernel/core.ts"
+import { compileForLanes } from "../../../kernel/core/load.ts"
 import { loadImage, SystemImage } from "../../../kernel/late/system-image.ts"
 import type { Vouched } from "../../../kernel/late/vouched.ts"
 import { tellClock } from "../../../kernel/worker/page-clock.ts"
@@ -10,6 +11,8 @@ import type { Compiled } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootImage } from "../check.ts"
 import { type Files, NONE } from "../core.ts"
+import { buildOf, Core, coreNamed } from "../core/builds.ts"
+import { coreFile } from "../core/files.ts"
 import type { FromLane, ToLane } from "./lane-worker.ts"
 import type { OwnCore } from "./own-core.ts"
 import { type Page, pageOn } from "./page.ts"
@@ -49,7 +52,7 @@ export interface LanesOptions extends OwnCore {
   /** A program that this Worker is given before it exists. */
   readonly early?: string
   /** What is done meanwhile. */
-  readonly between?: (host: SuspendHost) => void
+  readonly between?: (host: SuspendHost) => void | Promise<void>
   /** Those that the page has told of by then. */
   readonly adapters?: readonly NumberedAdapter[]
   /** So often this Worker looks for the next call before it takes a turn. */
@@ -72,6 +75,11 @@ export const givesWorkers = (workers: Worker[]): Plan => ({
   },
 })
 
+/** Undefined for TypeScript, which needs nothing. */
+async function moduleForLanes(): Promise<WebAssembly.Module | undefined> {
+  const core = coreNamed(process.env.LAB_CORE)
+  return core === Core.TYPESCRIPT ? undefined : compileForLanes(buildOf(core, coreFile))
+}
 /** `lanes` are those of the `programs` that run behind a lane. */
 export async function openLanes(
   programs: Readonly<Record<string, Uint8Array>>,
@@ -119,8 +127,18 @@ export async function openLanes(
   const pid = early === undefined ? NONE : page.start(early)
   // Worker 0 gives it away, and that rings.
   while (early !== undefined && Atomics.load(bell.words, Bell.Rings) === 0) await Bun.sleep(1)
-  between?.(host)
-  worker.postMessage({ memory, at, bell, image, adapters, spins, isStuck } satisfies ToLane)
+  await between?.(host)
+  const inRust = { core: host.core?.modules, module: await moduleForLanes() }
+  worker.postMessage({
+    ...inRust,
+    memory,
+    at,
+    bell,
+    image,
+    adapters,
+    spins,
+    isStuck,
+  } satisfies ToLane)
   await Promise.race([up.promise, broken.promise])
   return {
     ...page,
