@@ -1,5 +1,5 @@
 /** Connections to other computers, from a program's `connect` to their end: as the program and as the page see them. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import {
   NetConnectError,
   type NetConnect,
@@ -10,6 +10,9 @@ import { Outside } from "../../../kernel/sockets/outside.ts"
 import { inet } from "../core/socket-steps.ts"
 import { EpollBit, Errno, kernelLayout, NetErrno, Ready } from "../core.ts"
 import { Client, newPage, READ_AND_WRITE } from "./clients.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const PORT = 443
 const HOST = [203, 0, 113, 20] as const

@@ -1,9 +1,12 @@
 /** The end of a runtime ends all that the streams of a command still wait for. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { openStreams } from "../../../../../kernel/page/api/streams.ts"
 import type { PageProcess } from "../../../../../kernel/page/own/process.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
 import { openPage } from "./page-process.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const PIPE_BYTES = 65_536
 const HOLDER = 7

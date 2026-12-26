@@ -2,13 +2,16 @@
  * The page is gone at any moment. The next one finds the old file or the new one, never a part, and learns which of its
  * requests got through. The disk saves here before every step of the page, so there is a crash after every single change.
  */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { type Files, Head } from "../../../core.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
 import { Disk, errnoOf, type FileRuntime } from "../files/file-runtime.ts"
 import { bytesOf, durable, endAll, read, stageOf, start, visible, waiting } from "./product.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 

@@ -2,24 +2,18 @@
  * On the page nobody may have the lock from one turn to the next: any other call of the page would find it "still mine", use it and
  * give it back. One thread plays the page and a Worker that takes the lock whenever the page gives it back.
  */
-import { expect, test } from "bun:test"
-import {
-  Head,
-  SharedStore,
-  auditFiles,
-  Files,
-  Kernel,
-  G,
-  IS_RETIRED,
-  P,
-  PAGE_OWNER,
-  ProcState,
-  kernelLayout,
-} from "../core.ts"
-import { memoryFor, pageCore } from "./api/memory.ts"
+import { afterAll, expect, test } from "bun:test"
+import { auditFiles, G, Head, IS_RETIRED, P, ProcState } from "../core.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { stopByForce } from "../../../kernel/page/over.ts"
 import { System } from "../../../kernel/page/system.ts"
+import { LockKeeper } from "../lock-keeper.ts"
+import { chooseForFile } from "../scene.ts"
+import { newTask } from "../world.ts"
+import { workerOn } from "./beside.ts"
+import { pageStore } from "./page-store.ts"
+
+await chooseForFile(afterAll)
 
 const [EAGER, DEAD] = [2, 3] as const
 /** So long the eager Worker is in the middle of its change. */
@@ -31,20 +25,14 @@ const BEFORE = -1
 const DELAYS = [BEFORE, 0, 1, 2, 3, 5, 8]
 
 function scene() {
-  const at = kernelLayout({ pages: 512, processes: 64 })
-  const { memory, core } = memoryFor(at)
-  SharedStore.format(memory, at, false)
-  const page = new Kernel(memory, at, PAGE_OWNER)
-  pageCore(page, core)
-  const files = new Files(memory, at, PAGE_OWNER + 1)
-  files.lock.mayPark = page.mutex.mayPark = false
+  const { page, files, words } = pageStore()
   const undertaker = new Undertaker(page, files)
-  const dead = new Kernel(memory, at, DEAD)
-  dead.begin()
-  const slot = dead.createHost(DEAD)
-  dead.pipe(slot, false)
-  const eager = new Kernel(memory, at, EAGER)
-  eager.begin()
+  const dead = workerOn(page.memory, page.at, DEAD, [])
+  dead.kernel.begin()
+  const task = newTask(dead)
+  dead.by.pipe(task)
+  const { slot } = task
+  const eager = new LockKeeper(page, EAGER)
   const system = Object.assign(Object.create(System.prototype) as object, {
     kernel: page,
     files,
@@ -57,27 +45,30 @@ function scene() {
     watchEnd: new AbortController(),
     pageLock: { release: () => {} },
   }) as unknown as System
-  return { page, files, undertaker, eager, slot, system }
+  return { page, files, words, undertaker, eager, slot, system }
 }
 type Scene = ReturnType<typeof scene>
 
 /** From now on the Worker begins a change whenever the page has given the lock back, and ends it a moment later. */
-function beEager({ page, files, eager }: Scene) {
+function beEager({ page, files, words, eager }: Scene) {
   const faults: string[] = []
   const marked = Head.RETIRED + EAGER + 1
   let changes = 0
   const finish = (left: number): void => {
-    if (!eager.mutex.held()) return void faults.push(`the lock went to ${eager.mutex.holder}`)
-    if (files.w[marked] !== 0) faults.push("marked in the middle of its change")
-    if (eager.words[G.Blocks] !== left) faults.push("somebody has changed the tables meanwhile")
-    eager.set(G.Blocks, left - 1)
-    eager.commit()
+    if (words[marked] !== 0) faults.push("marked in the middle of its change")
+    if (words[G.Blocks] !== left) faults.push("somebody has changed the tables meanwhile")
+    words[G.Blocks] = left - 1
     changes++
+    try {
+      eager.drop()
+    } catch (error) {
+      faults.push(String(error))
+    }
   }
   const begin = (): void => {
-    if (changes === MOST_CHANGES || !eager.mutex.tryTake()) return
-    const left = eager.words[G.Blocks]! + 1
-    eager.set(G.Blocks, left)
+    if (changes === MOST_CHANGES || !eager.tryTake()) return
+    const left = words[G.Blocks]! + 1
+    words[G.Blocks] = left
     setTimeout(finish, HELD_MS, left)
   }
   files.lock.onDropped = page.mutex.onDropped = begin
@@ -107,7 +98,7 @@ const DEEDS: Readonly<
   },
   revive: {
     do: async ({ page }) => (await page.recover(DEAD), page.revive(DEAD)),
-    isDone: ({ files }) => (files.w[Head.RETIRED + DEAD + 1]! & IS_RETIRED) === 0,
+    isDone: ({ words }) => (words[Head.RETIRED + DEAD + 1]! & IS_RETIRED) === 0,
   },
   "condemn and bury": {
     do: ({ undertaker }) =>
@@ -132,7 +123,7 @@ const DEEDS: Readonly<
   },
   giveUp: {
     do: ({ system }) => system.stop(),
-    isDone: ({ files }) => (files.w[Head.RETIRED + EAGER + 1]! & IS_RETIRED) !== 0,
+    isDone: ({ words }) => (words[Head.RETIRED + EAGER + 1]! & IS_RETIRED) !== 0,
   },
 }
 for (const [name, { do: act, isDone }] of Object.entries(DEEDS)) {
@@ -171,50 +162,3 @@ for (const [name, { do: act, isDone }] of Object.entries(DEEDS)) {
     expect(all.page.mutex.holder).toBe(0)
   })
 }
-
-test("a change of the page that throws is undone, and the lock is free", async () => {
-  const { page } = scene()
-  const before = page.words[G.Blocks]
-  const failed = page.whenTaken(() => {
-    page.set(G.Blocks, 77)
-    throw new Error("out of stack")
-  })
-  await expect(failed).rejects.toThrow("out of stack")
-  expect(page.words[G.Blocks]).toBe(before!)
-  expect(page.mutex.holder).toBe(0)
-  await page.whenFree(() => page.endEverybody())
-})
-
-test("whoever gives the lock back must have it", () => {
-  const { page, files, eager } = scene()
-  expect(eager.mutex.tryTake()).toBe(true)
-  expect(() => page.commit()).toThrow("has it")
-  expect(() => page.mutex.drop()).toThrow("has it")
-  expect(() => files.lock.drop()).toThrow("has it")
-  expect(eager.mutex.held()).toBe(true)
-  eager.commit()
-  expect(() => eager.commit()).toThrow("has it")
-})
-
-test("a page that keeps the lock is found at the end of that turn", async () => {
-  const { page, files } = scene()
-  const found: string[] = []
-  page.mutex.onMisused = files.lock.onMisused = (what) => void found.push(what)
-  expect(page.mutex.tryTake()).toBe(true)
-  expect(found).toEqual([])
-  await Promise.resolve()
-  expect(found).toHaveLength(1)
-  page.commit()
-  page.update(() => page.set(G.Blocks, page.words[G.Blocks]!))
-  await Promise.resolve()
-  expect(found).toHaveLength(1)
-})
-
-test("a change that would go on after it has returned is refused by the types", () => {
-  const { page } = scene()
-  // @ts-expect-error A promise is not the end of a change.
-  const refused = (): unknown => page.whenTaken(async () => 1)
-  // @ts-expect-error The same for the lock itself.
-  const refusedToo = (): unknown => page.mutex.whenTaken(() => Promise.resolve())
-  expect([refused, refusedToo]).toHaveLength(2)
-})

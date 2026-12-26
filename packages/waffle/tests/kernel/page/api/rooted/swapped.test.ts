@@ -2,7 +2,7 @@
  * A program swaps a directory for a link into the system, at every single gap between two steps of the page. Whatever the
  * page was asked for, the system stays as it is, and nothing of it that is secret comes out.
  */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { EntryVersion, RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import { FileType, StoreErrno } from "../../../core.ts"
@@ -18,6 +18,9 @@ import {
   waiting,
 } from "./product.ts"
 import { betweenHolds, plansFor, Swapped } from "./rival.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 

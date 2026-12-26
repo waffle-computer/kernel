@@ -1,5 +1,5 @@
 /** What the page is told of connections that it holds. */
-import { expect, spyOn, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import { NetConnectError } from "../../../browser/net/outbound.ts"
 import { inet, inet6 } from "../core/socket-steps.ts"
 import {
@@ -25,6 +25,9 @@ import { listeningIn } from "../../../kernel/sockets/listening.ts"
 import { Outside, type Server } from "../../../kernel/sockets/outside.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { Client, everywhere, here, type Line, newPage } from "./clients.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const at = kernelLayout({ pages: 64 })
 const PORT = 80

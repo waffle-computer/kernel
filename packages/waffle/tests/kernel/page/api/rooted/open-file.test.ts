@@ -1,11 +1,14 @@
 /** Open files of a folder: positions, duplicates, and what others do to the file meanwhile. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { OpenFile } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { isDirty } from "../../../core.ts"
 import { APPENDING } from "../../beside.ts"
 import { Disk, errnoOf } from "../files/file-runtime.ts"
 import { bytesOf, endAll, read, start, textOf, visible, write } from "./product.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 

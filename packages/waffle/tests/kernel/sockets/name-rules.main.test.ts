@@ -12,6 +12,9 @@ import { inet, inet6 } from "../core/socket-steps.ts"
 import { Domain, Errno, kernelLayout, NetErrno, SocketType } from "../core.ts"
 import type { Beside } from "../page/beside.ts"
 import { Client, here, type Line, newPage } from "./clients.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const TXT = 16
 const OPT = 41

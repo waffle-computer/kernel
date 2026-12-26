@@ -1,5 +1,5 @@
 /** `networkEgress`: a command reaches other computers in the way it was given, and no other command does. */
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { DNS_PORT } from "../../../../../browser/net/net-constants.ts"
 import {
   NetConnectError,
@@ -15,6 +15,9 @@ import { inet } from "../../../core/socket-steps.ts"
 import type { Beside } from "../../beside.ts"
 import { Sockets } from "../../sockets.ts"
 import { type Behaviour, type FakeProgram, type Made, makeRuntime } from "../fake-worker.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const REACH = "/bin/reach"
 const SLEEP = "/bin/sleep"

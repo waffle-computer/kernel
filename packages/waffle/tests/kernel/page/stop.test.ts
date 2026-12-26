@@ -1,5 +1,5 @@
 /** Giving a system up, step by step, with its disk Worker's part done here. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { fileState, letGo, setFileState } from "../../../store/disk/disk-hold.ts"
 import {
   isDirty,
@@ -25,6 +25,9 @@ import { NO_END } from "./api/start-later.ts"
 import { Beside } from "./beside.ts"
 import { mountedDisk, startMounted } from "./disk/quiet-worker.ts"
 import type { StuckDisk } from "./stuck-disk.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 /** Too large to be freed in one step. */
 const LARGE = 8 * 2 ** 20

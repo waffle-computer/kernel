@@ -1,9 +1,12 @@
 /** `runtime.filesystem.watch`: what the page hears of changes, by itself and by programs. The tables are real ones. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { WatchBatch } from "../../../kernel/page/watch-batch.ts"
 import { type Made, makeRuntime } from "../../kernel/page/api/fake-worker.ts"
 import type { Someone } from "../../kernel/page/beside.ts"
 import { ProgramCalls } from "../../kernel/page/program-calls.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 /** One change more than a queue of the kernel holds, which is as many as Linux has. */
 const TOO_MANY = 16_385

@@ -1,5 +1,5 @@
 /** What is left of folders and open files when they are closed, moved, or when the runtime ends. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { Open } from "../../../../../kernel/abi/wire.ts"
 import { StoreErrno } from "../../../core.ts"
@@ -16,6 +16,9 @@ import {
   waiting,
   write,
 } from "./product.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 

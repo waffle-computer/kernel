@@ -1,5 +1,5 @@
 /** A Worker stands still while it has the kernel's lock, and the runtime ends. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import { type Files, G } from "../../../core.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
@@ -7,6 +7,9 @@ import { ProgramLoadKind } from "../../../../../proc/types.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { Errno, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import { makeRuntime } from "../fake-worker.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 /** Nobody else in these tests has this number. */
 const HOLDER = 7

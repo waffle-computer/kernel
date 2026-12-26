@@ -1,5 +1,5 @@
 /** How a command begins and ends, on real tables and with a Worker that this thread plays. */
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import type { SpawnCommandOptions } from "../../../../../kernel/page/types/commands.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import { Domain, Errno, Kernel, PAGE_OWNER } from "../../../core.ts"
@@ -8,6 +8,9 @@ import { LockKeeper } from "../../../lock-keeper.ts"
 import type { Beside } from "../../beside.ts"
 import { Sockets } from "../../sockets.ts"
 import { type Behaviour, type Made, makeRuntime } from "../fake-worker.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const encoder = new TextEncoder()
 const TERM = 15

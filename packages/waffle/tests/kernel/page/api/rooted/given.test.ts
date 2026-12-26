@@ -1,5 +1,5 @@
 /** What a caller gives to a call is what it was at that moment, and is refused when it makes no sense. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type {
   EntryVersion,
   FileStage,
@@ -8,6 +8,9 @@ import type {
 import { Errno } from "../../../../../vfs/errno.ts"
 import { errnoOf } from "../files/file-runtime.ts"
 import { bytesOf, endAll, names, read, stageOf, start, textOf, visible } from "./product.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 

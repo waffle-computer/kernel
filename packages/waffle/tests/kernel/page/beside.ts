@@ -3,8 +3,6 @@ import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
 import type { Order } from "../../../kernel/core/making.ts"
 import { AT_CWD, Callers, type Root, type Seen } from "../callers.ts"
 import { Ended } from "../compare/program.ts"
-import { chooseCore } from "../core/version.ts"
-import { coreFile } from "../core/files.ts"
 import {
   Access,
   F,
@@ -19,14 +17,9 @@ import {
 } from "../core.ts"
 import { answering, newTask, newWorker, type User, type World } from "../world.ts"
 
-await chooseCore(process.env.LAB_CORE, coreFile)
-const chosen = { ...answering }
-/**
- * A Worker of the page's tables, with the core that `LAB_CORE` names. An earlier test file in this process may have put another one
- * back at its end, and what is above runs once for all of them.
- */
+/** A Worker of the page's tables, with the core that the test file has chosen. */
 export function workerOn(...given: Parameters<typeof newWorker>): World {
-  Object.assign(answering, chosen)
+  if (!answering.isChosen) throw new Error("no core: call `chooseForFile` of scene.ts first")
   return newWorker(...given)
 }
 

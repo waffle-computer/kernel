@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import type { Placement } from "../../kernel/abi/placement.ts"
 import { makeGuestImports } from "../../kernel/calls/imports.ts"
 import type { Feature } from "../../kernel/feature.ts"
@@ -9,7 +9,7 @@ import { Core } from "./core/builds.ts"
 import { chooseForFile } from "./scene.ts"
 
 // This tries objects and calls that only the core in TypeScript has. The file goes with that one.
-await chooseForFile(Core.TYPESCRIPT)
+await chooseForFile(afterAll, Core.TYPESCRIPT)
 
 const ANSWER = 42
 /** Nothing here waits. */

@@ -1,5 +1,5 @@
 /** The time zones and the files in `/etc` on a volume whose folders are not as usual. A start takes nothing away from it. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { AsRoot } from "../../../../../kernel/page/own/as-root.ts"
 import { furnish } from "../../../../../kernel/page/own/furnish.ts"
 import { MACHINE_ID } from "../../../../../kernel/page/own/machine-id.ts"
@@ -8,6 +8,9 @@ import { LOCALTIME, ZONES, Zones } from "../../../../../kernel/page/own/zones.ts
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { Root } from "../../../callers.ts"
 import { machineOf } from "./machine.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const TOKYO = "Asia/Tokyo"
 const LINK = `${ZONES}/${TOKYO}`

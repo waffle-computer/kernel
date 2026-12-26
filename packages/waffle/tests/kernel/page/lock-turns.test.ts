@@ -1,5 +1,5 @@
 /** A long write takes the lock again and again. Whoever waits for the lock has it in between, however long they take to come. */
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import {
   type Files,
   Head,
@@ -14,6 +14,9 @@ import { Outside } from "../../../kernel/sockets/outside.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
 import { type Played, Side, STEPS } from "./lock-worker.ts"
 import { type PageStore, pageStore } from "./page-store.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const HANG_MS = 20_000
 const [PAGE, WRITER, SLEEPER] = [1, 2, 3] as const

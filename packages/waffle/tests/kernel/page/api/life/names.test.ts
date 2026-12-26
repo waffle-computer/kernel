@@ -1,5 +1,5 @@
 /** `/etc/machine-id` and the time zones, as programs find them. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { readZoneTzif } from "../../../../../core/tz/loader.ts"
 import type { ZoneEntry } from "../../../../../core/tz/lookup.ts"
 import { BLOCK } from "../../../../../kernel/abi/calls.ts"
@@ -13,6 +13,9 @@ import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import { StoreErrno as Errno, Volumes } from "../../../core.ts"
 import type { Beside } from "../../beside.ts"
 import { machineOf } from "./machine.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const ID = "0123456789abcdef0123456789abcdef"
 const OTHER_ID = "fedcba9876543210fedcba9876543210"

@@ -1,11 +1,14 @@
 /** What becomes of a connection to another computer when that computer takes nothing, and the program may have ended. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { NetConnect, NetOutboundStream } from "../../../browser/net/outbound.ts"
 import { STEP } from "../../../kernel/sockets/far-side.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 import { inet } from "../core/socket-steps.ts"
 import { kernelLayout, NetErrno, Task } from "../core.ts"
 import { Client, newPage } from "./clients.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const PORT = 443
 const HOST = [203, 0, 113, 20] as const

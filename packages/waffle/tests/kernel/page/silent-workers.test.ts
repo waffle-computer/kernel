@@ -1,5 +1,5 @@
 /** A start whose server or Workers stay silent. The tables are real, and all Workers, locks and answers of the server are played. */
-import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
 import { CORE_FILE } from "../../../kernel/core/source.ts"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
@@ -25,6 +25,9 @@ import {
 import { sourceOf } from "../core/source.ts"
 import { PlayedLocks, PlayedWorker } from "./played.ts"
 import { besideOf, chosenCore, workerOf } from "./systems.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 /** The first Worker has so long, and the one after it twice. */
 const LIMIT_MS = 40

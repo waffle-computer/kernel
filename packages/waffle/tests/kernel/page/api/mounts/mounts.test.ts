@@ -1,5 +1,5 @@
 /** `runtime.mounts` and the file systems that a runtime starts with. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { NotBuiltYet } from "../../../../../kernel/page/api/not-built.ts"
 import type { MountInfo, MountSpec } from "../../../../../kernel/page/types/mounts.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
@@ -19,6 +19,9 @@ import { Disk, errnoOf } from "../files/file-runtime.ts"
 import { machineOf } from "../life/machine.ts"
 import { endAll, read, start, write } from "../rooted/product.ts"
 import { startLater } from "../start-later.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 

@@ -1,5 +1,5 @@
 /** Files of a page without a volume, with the Worker that keeps them played in the same thread. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { askLoad, runDisk } from "../../../store/disk/disk-loop.ts"
 import { FileInMemory } from "../../../store/disk/memory-file.ts"
 import { openInMemory } from "../../../store/disk/volume.ts"
@@ -34,6 +34,9 @@ import { memoryFor, pageCore } from "./api/memory.ts"
 import { NO_END } from "./api/start-later.ts"
 import { Beside, workerOn } from "./beside.ts"
 import { ProgramCalls } from "./program-calls.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 /** A Worker that asks without a program. */
 const ASKER = 1

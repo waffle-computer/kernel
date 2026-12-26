@@ -2,7 +2,7 @@
  * A tab that is hidden, seen and hidden again faster than its disk Worker can follow. The page, the Worker's loop and its way to
  * the volume's lock are the real ones, in one thread. The browser's locks, the file and the person are played.
  */
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { FakeLocks } from "../../../../../../../tools/waffle-sim/origin/locks.ts"
 import { type PageView, Parking, Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import { Fate, hearOfVolume } from "../../../../../kernel/page/api/life/volume-news.ts"
@@ -16,6 +16,9 @@ import { MemoryFile } from "../../../../store/memory-file.ts"
 import { DISK_OWNER, FileState, Head, kernelLayout, PAGE, ROOT_INO } from "../../../core.ts"
 import { Beside } from "../../beside.ts"
 import { memoryFor } from "../memory.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const SIZES = { rows: 256, pages: 1024, processes: 32, pipes: 16, blocks: 32 }
 const DISK = DISK_OWNER + 1

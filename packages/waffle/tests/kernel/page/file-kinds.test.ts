@@ -1,5 +1,5 @@
 /** The page has every kind of open file that a Worker can have: it closes them for one that ends, and tells programs of changes. */
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import { PageStore } from "../../../kernel/page/own/store.ts"
@@ -33,6 +33,9 @@ import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 import { Command, Flock, ProgramCalls } from "./program-calls.ts"
 import { Sockets } from "./sockets.ts"
 import { chosenCore } from "./systems.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 /** Ready as soon as it is told its number. */
 class ReadyWorker extends PlayedWorker {

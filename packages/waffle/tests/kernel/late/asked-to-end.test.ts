@@ -1,10 +1,10 @@
 /** Whether the handlers of a call were for a signal that asks the program to end, when several come. Then a download ends. */
-import { describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
 import { Disposition, Signal } from "../core.ts"
 import { makeWorld, type World } from "../world.ts"
 import { chooseForFile } from "../scene.ts"
 
-await chooseForFile()
+await chooseForFile(afterAll)
 
 const { INT, ALRM } = Signal
 /** A place in the program's memory for what it learns of a signal. */

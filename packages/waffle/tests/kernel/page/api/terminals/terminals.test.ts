@@ -1,5 +1,5 @@
 /** Terminals of the page on real tables, with programs that are functions here. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { EBUSY } from "../../../../../core/control/errno.ts"
 import { addedTo } from "../../../../../kernel/core-install.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
@@ -26,6 +26,9 @@ import {
 import { type Behaviour, type FakeProgram, type Made, makeRuntime } from "../fake-worker.ts"
 import { type Rivalry, Turn } from "../lock-rival.ts"
 import { ENDS_OF_A_START, endOf, lettersOf, Looking, messageOf, type, typeAll } from "./looking.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const LINES = 50
 /** Long enough for two programs to start. */

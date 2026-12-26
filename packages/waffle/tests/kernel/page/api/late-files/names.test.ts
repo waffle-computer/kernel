@@ -1,10 +1,13 @@
 /** `registerLazyPaths`: files that a loader puts there when a program first looks for them. */
-import { afterEach, expect, mock, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test"
 import { Making, type Order } from "../../../../../kernel/core/making.ts"
 import type { LazyPathMaterializer } from "../../../../../kernel/page/types/files.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
 import { StoreErrno } from "../../../core.ts"
 import { endAll, forever, looked, type Reader, soon, start } from "./reader.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 /** A program that makes it would ask for it first. */
 const OWN: readonly Order[] = [{ kind: Making.DIRECTORY, path: "/lib/own" }]

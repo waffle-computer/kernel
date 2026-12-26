@@ -1,5 +1,5 @@
 /** `runtime.programs`, the option of the same name, and single programs. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { defineProgramPackage, installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import {
   ProgramConflictError,
@@ -30,6 +30,9 @@ import { WAFFLIFY_REVISION } from "../../../../../core/wasi/prepared-receipt.ts"
 import { isSameSource, sourceOf } from "../../../../../kernel/late/source.ts"
 import { withSection } from "../../../../../kernel/worker/pack.ts"
 import { PACK_VERSION, sectionOf } from "../../../../../kernel/worker/packed.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endWorlds)
 

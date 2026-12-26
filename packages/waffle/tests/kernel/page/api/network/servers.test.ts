@@ -1,5 +1,5 @@
 /** The servers of programs, as `network()` shows them: a list that says whose they are, news of it, and a way to each. */
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import type {
   RuntimeNetwork,
   RuntimeNetworkListener,
@@ -21,6 +21,9 @@ import { bytesOf, Process, textOf, until } from "../../../preview/place.ts"
 import { inet, inet6, unix } from "../../../core/socket-steps.ts"
 import type { FileRuntime } from "../files/file-runtime.ts"
 import { endAll, start } from "../rooted/product.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 

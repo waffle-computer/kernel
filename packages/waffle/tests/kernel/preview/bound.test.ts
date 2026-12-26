@@ -1,6 +1,6 @@
 /** How much of what a server has not read stays in the page, over the whole way from the host's messages to the socket. */
 import { heapStats } from "bun:jsc"
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { RuntimeNetworkListenerRoute } from "../../../kernel/page/types/network.ts"
 import { routeTo } from "../../../kernel/preview/route.ts"
 import { PreviewRouter } from "../../../preview/preview.ts"
@@ -15,6 +15,9 @@ import { endAll, start } from "../page/api/rooted/product.ts"
 import { socketsInUse } from "../page/sockets.ts"
 import { type Peer, Place, Process, until } from "./place.ts"
 import { serverOf } from "./product.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const PORT = 3000
 const ORIGIN = "https://preview.example.test"

@@ -1,5 +1,5 @@
 /** Writes of the page that have to wait, and what the tree looks like when they get their turn. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { Runtime } from "../../../runtime.ts"
 import { FT_SYMLINK } from "../../../kernel/abi/wire.ts"
 import { USER } from "../../kernel/core.ts"
@@ -7,6 +7,9 @@ import { LockKeeper } from "../../kernel/lock-keeper.ts"
 import { makeRuntime } from "../../kernel/page/api/fake-worker.ts"
 import type { Beside, Someone } from "../../kernel/page/beside.ts"
 import { Errno } from "../../../vfs/errno.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 /** No Worker of the test has this number. */
 const RIVAL = 7

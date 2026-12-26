@@ -1,5 +1,5 @@
 /** Locks of the page: among its own open files, and between them and those of programs. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { Whence } from "../../../../../kernel/abi/wire.ts"
 import type { LockRequest, OpenFile } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
@@ -9,6 +9,9 @@ import { isWaiting, Someone } from "../../beside.ts"
 import { Command, Flock, ProgramCalls } from "../../program-calls.ts"
 import { errnoOf, type FileRuntime } from "../files/file-runtime.ts"
 import { abortable, endAll, processes, start, write } from "./product.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 

@@ -1,10 +1,13 @@
 /** The files of programs, when somebody else changes the same ones between two steps of the page. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import { type PlaceFiles, Places } from "../../../../../kernel/page/api/catalog/places.ts"
 import { ProgramConflictError } from "../../../../../kernel/page/types/programs.ts"
 import type { Beside } from "../../beside.ts"
 import { endWorlds, failureOf, World } from "./world.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endWorlds)
 

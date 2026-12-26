@@ -1,5 +1,5 @@
 /** The end of a page whose disk refuses the last save. The disk Worker's loop is the real one. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { Park } from "../../../../kernel/page/api/life/options.ts"
 import { type PageView, Parking, Sight } from "../../../../kernel/page/api/life/parking.ts"
 import { doubtFile } from "../../../../store/disk/disk-hold.ts"
@@ -17,6 +17,9 @@ import {
   type RefusingDisk,
   Told,
 } from "./refusing-disk.ts"
+import { chooseForFile } from "../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const SIZES = { rows: 64, pages: 64, processes: 32, pipes: 16, blocks: 32 }
 /** What the page has written before it ends. */

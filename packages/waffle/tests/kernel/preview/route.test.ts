@@ -1,6 +1,6 @@
 /** What the page and a server hear of each other, over the way that `routeTo` gives. */
 import { heapStats } from "bun:jsc"
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import type { PreviewRequest, ResponseHead } from "../../../browser/net/http1.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
@@ -11,6 +11,9 @@ import type { PreviewServer } from "../../../preview/preview.ts"
 import { Domain, Errno, NetErrno, P } from "../core.ts"
 import { inet6 } from "../core/socket-steps.ts"
 import { bytesOf, Place, type Server, textOf, until } from "./place.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const PORT = 3000
 /** More than a connection holds. */

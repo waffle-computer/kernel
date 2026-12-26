@@ -1,5 +1,5 @@
 /** A start asks a volume only for the names that it can't do without, and an erase asks for the same ones. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { Making } from "../../../../kernel/core/making.ts"
 import type { Programs } from "../../../store/programs.ts"
 import { newStat, StoreErrno, USER } from "../../core.ts"
@@ -21,6 +21,9 @@ import {
   startUnchecked,
   usedVolume,
 } from "./used-volume.ts"
+import { chooseForFile } from "../../scene.ts"
+
+await chooseForFile(afterAll)
 
 /** Their names take several blocks, which have nothing else in them. */
 const NAMES = 300

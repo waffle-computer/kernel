@@ -1,5 +1,5 @@
 /** A start that is given up in the middle, with real tables. The disk Worker, the program Workers and the browser's locks are played. */
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { Head, HOME, kernelLayout, PAGE, ROOT_INO, SharedStore } from "../core.ts"
 import { makeVouched } from "../../../kernel/late/vouched.ts"
 import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
@@ -12,6 +12,9 @@ import type { Locks } from "../../../store/disk/web-locks.ts"
 import { memoryFor as memoryOf } from "./api/memory.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 import { besideOf, chosenCore, workerOf } from "./systems.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 /** Those that the page has started for programs. */
 const workers: PlayedWorker[] = []

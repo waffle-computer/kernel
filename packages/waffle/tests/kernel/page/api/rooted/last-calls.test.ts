@@ -1,5 +1,5 @@
 /** A runtime ends also when what the call of a folder waits for never comes. The call is told so. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import type { OpenFile, RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { BLOCK } from "../../../../../kernel/abi/calls.ts"
@@ -7,6 +7,9 @@ import { PAGE_OWNER } from "../../../core.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
 import { Disk, errnoOf, fileRuntime, type FileRuntime } from "../files/file-runtime.ts"
 import { abortable, bytesOf, durable, write } from "./product.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 /** How long the calls of a folder may still wait once the end has begun. */
 const LIMIT_MS = 50

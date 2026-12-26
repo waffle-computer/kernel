@@ -1,7 +1,10 @@
 /** The calls of the page that work already, on real tables and with a Worker that this thread plays. */
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import type { RuntimeOptions } from "../../../../runtime.ts"
 import { type Behaviour, type Made, makeRuntime } from "./fake-worker.ts"
+import { chooseForFile } from "../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()

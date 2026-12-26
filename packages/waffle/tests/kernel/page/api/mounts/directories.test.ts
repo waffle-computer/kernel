@@ -1,5 +1,5 @@
 /** `filesystem.directoryHandle`: a number for a directory that stays the same one, whatever its name becomes. */
-import { afterEach, expect, mock, test } from "bun:test"
+import { afterAll, afterEach, expect, mock, test } from "bun:test"
 import { sharedDirectories } from "../../../../../kernel/page/api/mounts/directories.ts"
 import { Directories } from "../../../../../kernel/page/own/directories.ts"
 import { Ending } from "../../../../../kernel/page/own/ending.ts"
@@ -8,6 +8,9 @@ import { newStat, StoreErrno } from "../../../core.ts"
 import { Disk, errnoOf } from "../files/file-runtime.ts"
 import { failOnce, offline } from "../later-page.ts"
 import { endAll, start } from "../rooted/product.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 

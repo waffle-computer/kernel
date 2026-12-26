@@ -1,5 +1,5 @@
 /** What the page starts or opens finds what the page's own file calls did before, also when nobody has waited for those. */
-import { afterEach, expect, mock, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test"
 import { bootOf } from "../../../../kernel/page/api/boot.ts"
 import { installPrograms } from "../../../../kernel/page/api/catalog.ts"
 import type { LaterCode } from "../../../../kernel/page/api/later.ts"
@@ -15,6 +15,9 @@ import type { CommandOptions } from "../../../../kernel/page/types/commands.ts"
 import { ProgramConflictError } from "../../../../kernel/page/types/programs.ts"
 import { endWorlds, failureOf, one, WASM, World } from "./catalog/world.ts"
 import { atOnce, begin, endPages, failOnce, offline, settled } from "./later-page.ts"
+import { chooseForFile } from "../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(async () => {
   await endPages()

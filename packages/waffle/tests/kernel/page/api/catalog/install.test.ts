@@ -1,6 +1,6 @@
 /** Packages that a page installs, on real tables and with a Worker that this thread plays. */
 import { Making } from "../../../../../kernel/core/making.ts"
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { linkedSource } from "../../../../../kernel/linking/linked-source.ts"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import {
@@ -27,6 +27,9 @@ import {
   WASM,
   World,
 } from "./world.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endWorlds)
 

@@ -1,5 +1,5 @@
 /** A Worker that the browser has ended without a word. The tables are real, and the Workers and the browser's locks are played. */
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { Making } from "../../../kernel/core/making.ts"
 import { makeLane } from "../../../kernel/lane/layout.ts"
 import { NeedsReload } from "../../../kernel/page/needs-reload.ts"
@@ -9,6 +9,9 @@ import { HOME, LANES, P, ProcState } from "../core.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 import { besideOf, chosenCore, workerOf } from "./systems.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const SECOND = 1
 /** So long nothing happens by itself. */

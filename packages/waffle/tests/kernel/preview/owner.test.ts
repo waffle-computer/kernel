@@ -1,9 +1,12 @@
 /** Which program has a port. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { ownersOf } from "../../../kernel/preview/owner.ts"
 import { APP_BASE, App, Domain, F, P, Socket, SOCKET_BASE, WaitFor } from "../core.ts"
 import { unix } from "../core/socket-steps.ts"
 import { Place, type Process } from "./place.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const PORT = 3000
 const JOB = 77

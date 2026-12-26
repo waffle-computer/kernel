@@ -1,5 +1,5 @@
 /** The code of the page's calls about files and programs comes later than what a first prompt needs. */
-import { afterEach, expect, mock, test } from "bun:test"
+import { afterAll, afterEach, expect, mock, test } from "bun:test"
 import { installPrograms } from "../../../../kernel/page/api/catalog.ts"
 import type { Download, LaterCode } from "../../../../kernel/page/api/later.ts"
 import * as code from "../../../../kernel/page/api/later/code.ts"
@@ -14,6 +14,9 @@ import { exited, NONE } from "../../core.ts"
 import { workerOn } from "../beside.ts"
 import { failureOf, one, until } from "./catalog/world.ts"
 import { atOnce, begin, endPages, failOnce, NOT_LOADED, settled, source } from "./later-page.ts"
+import { chooseForFile } from "../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const encoder = new TextEncoder()
 const WORKER = 0

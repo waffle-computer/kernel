@@ -23,6 +23,9 @@ import { MemoryFile } from "../../../../store/memory-file.ts"
 import { machineOf } from "../life/machine.ts"
 import { type Rivalry, Turn } from "../lock-rival.ts"
 import { Disk, errnoOf, fileRuntime } from "./file-runtime.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const encoder = new TextEncoder()
 /** The disk never gets this far. */

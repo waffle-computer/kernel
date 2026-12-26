@@ -1,9 +1,12 @@
 /** Trees that a folder takes away, where the path to something in them is longer than any path can be. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { RootedFilesystem } from "../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../vfs/errno.ts"
 import { errnoOf } from "../../kernel/page/api/files/file-runtime.ts"
 import { endAll, names, start } from "../../kernel/page/api/rooted/product.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 

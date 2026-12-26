@@ -1,5 +1,5 @@
 /** `network().listenLocal`: a service of the page answers programs on a Unix socket, with bytes. */
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import {
   EACCES,
   EADDRINUSE,
@@ -27,6 +27,9 @@ import { fileRuntime, type FileRuntime } from "../files/file-runtime.ts"
 import { bytesOf, endAll, processes, start, textOf } from "../rooted/product.ts"
 import { Program, type Stream } from "./program.ts"
 import { type Client, Service, type Wish } from "./service.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 

@@ -1,11 +1,14 @@
 /** How the page ends a Worker. One thread plays all Workers. */
-import { expect, spyOn, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import { auditFiles, G, Head, P, PageField, PageState, ProcState } from "../core.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { OTHER } from "../world.ts"
 import { workerOn } from "./beside.ts"
 import { pageStore } from "./page-store.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const UNFINISHED = 77
 const HOUR_MS = 3_600_000

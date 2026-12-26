@@ -1,10 +1,14 @@
 /** The page's own process: its programs and pipes, also when somebody else has the lock between two steps of a call. */
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { StartPlan } from "../../../../kernel/page/own/process.ts"
 import { PipesInRust } from "../../../../kernel/core/pipes-in-rust.ts"
-import { Errno, G, Kernel, NONE, P, PIPE_BUF, PROC_BASE } from "../../core.ts"
+import { Errno, G, type Kernel, NONE, P, PIPE_BUF, PROC_BASE } from "../../core.ts"
 import { LockKeeper } from "../../lock-keeper.ts"
+import { workerOn } from "../beside.ts"
 import { openPage, type OwnPage } from "../api/streams/page-process.ts"
+import { chooseForFile } from "../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const OTHER = 7
 /** What a pipe holds. */
@@ -29,7 +33,7 @@ let other: Kernel
 let lock: LockKeeper
 beforeEach(async () => {
   page = await openPage()
-  other = new Kernel(page.kernel.memory, page.kernel.at, OTHER)
+  other = workerOn(page.kernel.memory, page.kernel.at, OTHER, []).kernel
   lock = new LockKeeper(page.kernel, OTHER)
 })
 afterEach(() => page.stop())

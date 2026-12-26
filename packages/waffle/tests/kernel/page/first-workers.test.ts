@@ -1,5 +1,5 @@
 /** The Workers that begin before the page can speak to them. The tables are real, and all Workers, locks and answers of the server are played. */
-import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
 import { addedTo } from "../../../kernel/core-install.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { type PageView, Sight } from "../../../kernel/page/api/life/parking.ts"
@@ -17,6 +17,9 @@ import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-wor
 import { SharedStore } from "../core.ts"
 import { PlayedLocks, PlayedWorker } from "./played.ts"
 import { chosenCore } from "./systems.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const FILES = "/"
 const { program, disk: diskSource } = sourcesOf(FILES)

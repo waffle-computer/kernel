@@ -1,7 +1,10 @@
 /** The page's descriptors: none is closed twice, because another command may have its number by then, and none is lost. */
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { Kernel, PAGE_OWNER } from "../../../core.ts"
 import { type Behaviour, type Made, makeRuntime } from "../fake-worker.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const HANG_MS = 90_000
 /** A command that lost its input would wait for it until then. */

@@ -1,9 +1,12 @@
 /** Folders of the filesystem for unit tests of products. They are the same ones as in a page. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { createTestFilesystem } from "../../../../../testing/filesystem.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { errnoOf } from "../files/file-runtime.ts"
 import { bytesOf, durable, names, read, stageOf, visible, write } from "./product.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const STORAGES = ["memory", "disk"] as const
 

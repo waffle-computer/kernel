@@ -1,11 +1,14 @@
 /** Files whose contents come when a program opens them, as a product brings them. */
-import { afterEach, expect, mock, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test"
 import { Pending } from "../../../../../kernel/late/pending.ts"
 import { serve } from "../../../../../kernel/page/own/late/serving.ts"
 import type { PendingFile } from "../../../../../kernel/page/types/pending.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
 import { OpenFlag, ROOT_INO, StoreErrno } from "../../../core.ts"
 import { endAll, fill, forever, optionsFor, type Reader, soon, start } from "./reader.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(async () => {
   await endAll()

@@ -1,5 +1,5 @@
 /** A lookup that waits for a name goes on in the directory where it began, although another thread leaves that one meanwhile. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { BLOCK, Stat } from "../../../kernel/abi/calls.ts"
 import {
   type CombinedCalls,
@@ -17,7 +17,7 @@ import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
 
 // This tries objects and calls that only the core in TypeScript has. The file goes with that one.
-await chooseForFile(Core.TYPESCRIPT)
+await chooseForFile(afterAll, Core.TYPESCRIPT)
 
 const BEFORE = "/open"
 const AFTER = "/list"

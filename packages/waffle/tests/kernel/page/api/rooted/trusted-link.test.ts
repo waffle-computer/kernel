@@ -1,11 +1,14 @@
 /** Behind a link that only root can have made, the page stays root. A program's link gives it no more than the program has. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { StoreErrno, USER } from "../../../core.ts"
 import type { Beside } from "../../beside.ts"
 import { errnoOf } from "../files/file-runtime.ts"
 import { bytesOf, endAll, names, read, start, visible, write } from "./product.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 

@@ -1,5 +1,5 @@
 /** `runtime.filesystem.watch` as main has it: numbered events, everything below, and all of it heard before `sync` is over. */
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import type {
   FilesystemWatchHandle,
   FilesystemWatchOptions,
@@ -10,6 +10,9 @@ import { WatchesInRust } from "../../../../../kernel/core/watches-in-rust.ts"
 import { Disk, type FileRuntime } from "../files/file-runtime.ts"
 import { bytesOf, endAll, start } from "../rooted/product.ts"
 import { fill, optionsFor } from "./reader.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 

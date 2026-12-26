@@ -1,10 +1,13 @@
 /** What the file system does with the name of a socket that a service of the page listens on. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { EADDRINUSE, ECONNREFUSED, ENOENT } from "../../../core/control/errno.ts"
 import type { RuntimeLocalListener } from "../../../kernel/page/types/network.ts"
 import type { FileRuntime } from "../../kernel/page/api/files/file-runtime.ts"
 import { Program } from "../../kernel/page/api/network/program.ts"
 import { endAll, start } from "../../kernel/page/api/rooted/product.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 

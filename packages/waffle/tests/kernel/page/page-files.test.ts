@@ -1,9 +1,14 @@
 /** What was deleted is freed after the call, a step at a time, and that too ends with the runtime. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { Head, kernelLayout, newMemory, PAGE_OWNER, ROOT_INO, SharedStore } from "../core.ts"
 import { LockKeeper } from "../lock-keeper.ts"
+import { Core } from "../core/builds.ts"
+import { chooseForFile } from "../scene.ts"
+
+// This tries objects that only the core in TypeScript has. The file goes with that one.
+await chooseForFile(afterAll, Core.TYPESCRIPT)
 
 /** Too large to be freed in one step. */
 const LARGE = 8 * 2 ** 20

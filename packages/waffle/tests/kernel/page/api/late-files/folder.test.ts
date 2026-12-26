@@ -1,5 +1,5 @@
 /** `createPending` and `fillPending` of a folder, with files in memory, on a disk, and on one that forgets what it can. */
-import { afterEach, describe, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test"
 import type { PathStat, RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { USER } from "../../../core.ts"
@@ -7,6 +7,9 @@ import { MemoryFile } from "../../../../store/memory-file.ts"
 import { Disk, errnoOf, type FileRuntime } from "../files/file-runtime.ts"
 import { afterCrash, bytesOf, endAll, read, start, waiting } from "../rooted/product.ts"
 import { fill, optionsFor, stageOf } from "./reader.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 

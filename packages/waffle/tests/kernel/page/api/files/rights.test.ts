@@ -1,10 +1,13 @@
 /** A program plants links where the page works, or changes the way while the page is at it. What belongs to the system stays as it is. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { ActsAs, LockTaken, OpenFlag, ROOT_INO, StoreErrno } from "../../../core.ts"
 import type { Someone } from "../../beside.ts"
 import { around, onceAfter } from "./around.ts"
 import { errnoOf, fileRuntime, type FileRuntime } from "./file-runtime.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 type Filesystem = FileRuntime["filesystem"]
 const bytesOf = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text)

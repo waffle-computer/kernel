@@ -1,9 +1,12 @@
 /** A file of the system can have a second name in a program's directory. That gives the program no power over the file. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { errnoOf } from "../files/file-runtime.ts"
 import { bytesOf, endAll, read, start, visible } from "./product.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 

@@ -1,5 +1,5 @@
 /** Installing packages, all or nothing, and what goes on around their loads and their removal. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { defineProgramPackage, installPrograms } from "../../../kernel/page/api/catalog.ts"
 import { Places } from "../../../kernel/page/api/catalog/places.ts"
 import { ProgramConflictError, type ProgramPackage } from "../../../kernel/page/types/programs.ts"
@@ -18,6 +18,9 @@ import {
   WASM,
   World,
 } from "../../kernel/page/api/catalog/world.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endWorlds)
 

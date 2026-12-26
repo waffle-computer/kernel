@@ -1,9 +1,12 @@
 /** No path, link or mount leads out of a folder. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { errnoOf, type FileRuntime } from "../files/file-runtime.ts"
 import { bytesOf, endAll, names, read, start, textOf, visible, write } from "./product.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 

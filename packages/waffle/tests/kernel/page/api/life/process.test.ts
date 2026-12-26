@@ -1,9 +1,12 @@
 /** The page's own process is over in the middle of its start, while somebody else keeps the lock. */
-import { expect, spyOn, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import { Notices } from "../../../../../kernel/page/own/notices.ts"
 import { PageProcess } from "../../../../../kernel/page/own/process.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
 import { machineOf } from "./machine.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const HOLDER = 7
 const OVER = "the page's process is over"

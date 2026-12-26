@@ -1,7 +1,10 @@
 /** What a page hears of its files when two calls want the same name, and of names that are no file. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../vfs/errno.ts"
 import { errnoOf, fileRuntime, type FileRuntime } from "../../kernel/page/api/files/file-runtime.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 const LOCK = "/work/lock"
 let made: FileRuntime | undefined

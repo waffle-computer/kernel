@@ -1,8 +1,11 @@
 /** Whoever watches files hears of every change, whatever happens beside that, until it leaves. */
-import { expect, spyOn, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import { PageWatches } from "../../../kernel/page/page-watch.ts"
 import { type WatchBatch, WatchBatchKind } from "../../../kernel/page/watch-batch.ts"
 import { pageStore } from "./page-store.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const SOME_LOOKS_MS = 30
 const NOTHING = new Uint8Array()

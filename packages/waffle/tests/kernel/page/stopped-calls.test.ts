@@ -1,10 +1,13 @@
 /** What a system without a volume does when it is stopped while somebody has the lock. Nobody has told this one of an end that begins before. */
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { System } from "../../../kernel/page/system.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
 import { Head, ROOT_INO } from "../core.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 import { chosenCore } from "./systems.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 let restore = (): void => {}
 beforeEach(() => {

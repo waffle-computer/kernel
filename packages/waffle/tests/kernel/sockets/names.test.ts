@@ -1,5 +1,5 @@
 /** The name server on port 53, asked as programs ask it, with other computers that a test plays. */
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import {
   DnsRcode,
   DnsType,
@@ -20,6 +20,9 @@ import { Outside } from "../../../kernel/sockets/outside.ts"
 import type { Beside } from "../page/beside.ts"
 import { Names } from "../page/api/network/names.ts"
 import { Client, everywhere, here, type Line, newPage } from "./clients.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const TABLE: Table = {
   "one.test": { A: ["11.250.1.20"] },

@@ -1,5 +1,5 @@
 /** Programs from a URL whose server or network fails, as `docs/guides/configure-program-loading.md` says it ends. */
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { installPrograms } from "../../../kernel/page/api/catalog.ts"
 import type { ProgramPackage } from "../../../kernel/page/types/programs.ts"
 import {
@@ -12,6 +12,9 @@ import {
   WASM,
   World,
 } from "../../kernel/page/api/catalog/world.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 const URL_OF_TOOL = new URL("http://programs.test/tool.wasm")
 const HTML = new TextEncoder().encode("<!doctype html>")
