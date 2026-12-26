@@ -18,7 +18,7 @@ import { chooseForFile, besideHost, sceneOf } from "../scene.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import { I32, Op } from "../../../kernel/worker/wasm-code.ts"
-import { SECOND, scene, type Thread } from "./exec-scene.ts"
+import { SECOND, scene, send, type Thread } from "./exec-scene.ts"
 import { build, call, constant, DROP } from "./module.ts"
 
 await chooseForFile(afterAll)
@@ -32,14 +32,15 @@ const STOPPED = stoppedBy(Signal.STOP)
 
 /** One thread plays all Workers, so everything has one order. No thread runs yet. */
 function stopScene() {
-  const { page, starter, parent, slot, pid, first, second, third } = scene()
+  const all = scene()
+  const { page, starter, parent, slot, first, second, third } = all
   const out = new Int32Array(2)
   const news = (): number => {
     starter.wait(parent, WaitFor.Any, 0, false, out, false, ANY_NEWS)
     return out[1]!
   }
   const signal = (number: number): void => {
-    expect(starter.kill(pid, number)).toBe(0)
+    expect(send(all, number)).toBe(0)
   }
   const runs = (thread: Thread): void => thread.kernel.setRunning(thread.slot, true)
   const pauses = (thread: Thread): void => {
@@ -111,25 +112,28 @@ async function bareHost() {
   }
   const inside = host as unknown as Inside
   inside.resumed()
-  return { host, kernel, p, news, inside }
+  const signal = (number: number): void => {
+    expect(kernel.kill(p.pid, number, parent)).toBe(0)
+  }
+  return { host, kernel, p, news, signal, inside }
 }
 test("a program that is stopped before it begins, or gets its turn back, doesn't run", async () => {
-  const { kernel, p, news, inside } = await bareHost()
+  const { kernel, p, news, signal, inside } = await bareHost()
   // Its Worker has just taken it up.
   kernel.setRunning(p.slot, true)
-  kernel.kill(p.pid, Signal.STOP)
+  signal(Signal.STOP)
   expect(news()).toBe(0)
   expect(inside.mayRun(p)).toBe(false)
   expect([news(), news()]).toEqual([STOPPED, 0])
-  kernel.kill(p.pid, Signal.CONT)
+  signal(Signal.CONT)
   expect(inside.mayRun(p)).toBe(true)
 })
 test("a program that waits only for its turn has not stopped yet", async () => {
-  const { kernel, p, news, inside } = await bareHost()
+  const { p, news, signal, inside } = await bareHost()
   expect(inside.mayRun(p)).toBe(true)
   p.yielding = true
   const turn = inside.pause(p)
-  kernel.kill(p.pid, Signal.STOP)
+  signal(Signal.STOP)
   expect(news()).toBe(0)
   await turn
   expect(news()).toBe(0)

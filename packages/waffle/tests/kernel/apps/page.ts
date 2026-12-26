@@ -1,8 +1,8 @@
 /** A page beside a real Worker, in one thread: it starts commands and hears how they end. */
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
-import { Kernel, NONE, P, PAGE_OWNER, startFor, Task, WaitFor } from "../core.ts"
-import { sceneOf } from "../scene.ts"
+import { type Kernel, NONE, P, PAGE_OWNER, Signal, startFor, Task, WaitFor } from "../core.ts"
+import { besideHost, sceneOf } from "../scene.ts"
 
 const USER = 1000
 
@@ -12,12 +12,14 @@ export interface Page {
   /** The row of the page among the processes. */
   readonly self: number
   start(path: string, more?: Partial<StartRequest>): number
+  /** The page sends a program a signal. */
+  kill(pid: number, signal?: Signal): void
   /** The status of the next program that is over. */
   ended(): Promise<readonly [pid: number, status: number]>
 }
 
 export async function pageOn(host: SuspendHost): Promise<Page> {
-  const kernel = new Kernel(host.kernel.memory, host.kernel.at, PAGE_OWNER)
+  const { kernel } = await besideHost(host, PAGE_OWNER)
   const self = kernel.createHost(PAGE_OWNER)
   const { by } = await sceneOf(host)
   by.chdir(new Task(self, kernel.proc(self, P.Pid)), "/")
@@ -35,6 +37,7 @@ export async function pageOn(host: SuspendHost): Promise<Page> {
     self,
     start: (path, more = {}) =>
       startFor(kernel, self, packStart({ path, argv: [path], ...usual, ...more })),
+    kill: (pid, signal = Signal.KILL) => void kernel.kill(pid, signal, self),
     ended: async () => {
       while (kernel.wait(self, WaitFor.Any, 0, true, status) !== 0 || status[0] === 0)
         await Bun.sleep(1)

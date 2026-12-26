@@ -16,7 +16,8 @@ import {
 } from "../../../../apps/one-file/world.ts"
 import { type Page, pageOn } from "../../../../apps/page.ts"
 import type { Root } from "../../../../callers.ts"
-import { FOLDER, mountOutside } from "../../../../core/outside.ts"
+import { coreNamed } from "../../../../core/builds.ts"
+import { FOLDER, mountOutside, saysWhenClosed } from "../../../../core/outside.ts"
 import { endApp, Kernel, Signal, startErrnoOf } from "../../../../core.ts"
 import { sceneOf } from "../../../../scene.ts"
 import { until } from "../../life/tools.ts"
@@ -115,6 +116,9 @@ describe.each([
       const all = await scene(bytes, isApart)
       const { page, hosts, others } = all
       const [before, seen] = [openIn(tree), [] as (readonly string[])[]]
+      const during = before.concat(tree.at("next"))
+      // The Worker that finds the file closes it itself. The other one has it from the kernel, whose core has to say that it is closed.
+      const after = isApart && !saysWhenClosed(coreNamed(process.env.LAB_CORE)) ? during : before
       let pid = 0
       whenWaiting(all, () => {
         seen.push(openIn(tree))
@@ -125,9 +129,9 @@ describe.each([
       expect((await page.ended())[1] & SIGNAL_BITS).toBe(Signal.KILL)
       // Another Worker has read the file and closed it before it asks for the memory.
       const isRead = isApart && what === "memory"
-      expect(seen).toEqual([isRead ? before : before.concat(tree.at("next"))])
-      await until(() => openIn(tree).length === before.length)
-      expect(openIn(tree)).toEqual(before)
+      expect(seen).toEqual([isRead ? after : during])
+      await until(() => openIn(tree).length === after.length)
+      expect(openIn(tree)).toEqual(after)
       others.countMemory(-others.memoryHeld())
       await countIsRight(hosts)
     },
