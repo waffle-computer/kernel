@@ -151,7 +151,7 @@ test("a volume that somebody has is busy, and is not opened", async () => {
   }
   const site = new Site(damagedAt(USED, VITAL[0]!))
   const erasing = eraseVolume("one", programsOf(IMAGE), HANDOFF_MS, (name, patience, tellStage) =>
-    openThere(name, patience, tellStage, lock, site),
+    openThere()(name, patience, tellStage, lock, site),
   )
   const error = await erasing.catch((reason: unknown) => reason)
   expect(error).toBeInstanceOf(DiskRefusal)

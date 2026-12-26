@@ -11,7 +11,7 @@ import {
 import { Browser, Engine, type Worker } from "./browser/browser.ts"
 import type * as diskProgram from "./disk-program.ts"
 import { TabsRule as Rule, TabsWitness as Witness } from "./names.ts"
-import { type DiskSetup, Over, type PageSetup } from "./protocol.ts"
+import type { DiskSetup, PageSetup } from "./protocol.ts"
 import { LOOK_MS, Rules } from "./rules.ts"
 import { type PageProgram, Tab, type TabKind } from "./tab.ts"
 
@@ -43,8 +43,6 @@ export class Site {
   private pauses = 0
   private isLooking = true
   private isCalm = false
-  /** A tab was opening the volume when the site's data went. */
-  wasClearedOpening = false
 
   constructor(
     private readonly world: World,
@@ -55,6 +53,7 @@ export class Site {
     this.browser = new Browser(world, engine, {
       opened: (client) => this.ownerOf(client).hearsOfFile(client, true),
       closed: (client) => this.ownerOf(client).hearsOfFile(client, false),
+      refused: (client, isByChance) => this.ownerOf(client).isRefused(client, isByChance),
       writes: (client, bytes, before) => this.wrote(client, bytes, before),
       asksForAll: (client) => {
         const asker = this.pageNamed(client)
@@ -157,19 +156,15 @@ export class Site {
           tab.runtimeClears = 0
           tab.hasFile = tab.isFileOpen = false
           tab.hasRuntimeClearBegun = this.browser.isClearing
-          tab.clearedOpening = false
-          tab.isStarting = true
           tab.words = undefined
         },
         ready: () => {
           tab.isReady = true
-          tab.isStarting = false
         },
         opens: (words) => void (tab.words = words),
         over: (what, reason) => {
           this.rules.over(tab, what, reason)
           tab.published = undefined
-          if (what === Over.Start) tab.isStarting = false
           if (/hid before/.test(String(reason))) this.world.sometimes(Witness.PUT_OFF)
         },
       },
@@ -182,12 +177,13 @@ export class Site {
     const [near, far] = world.channels.connect(tab.page.actor, worker.actor)
     const device: DiskSetup = {
       workMs: () => this.one("work", WORK_MS),
-      saving: (isSaving) => void (tab.isSaving = isSaving),
+      saving: (isSaving) => tab.saves(isSaving, this.now),
       spoken: () => void (tab.hasDiskSpoken = true),
       sleeps: (isAsleep) => browser.sleeps(worker, isAsleep),
     }
     tab.hasDiskSpoken = tab.isSaving = tab.hasFile = tab.isFileOpen = false
     tab.savedChanges = 0
+    tab.isRefusedByChance = undefined
     void this.run(worker.actor, "serve", (program) =>
       program.serve(far as unknown as MessagePort, device),
     )
@@ -278,7 +274,7 @@ export class Site {
   }
   private stop(tab: Tab): void {
     if (this.isCalm || !tab.isOpen || tab.page.isStopped || tab.isLeaving) return
-    tab.stoppedSaving = tab.isSaving
+    tab.isStoppedAt(this.now)
     if (tab.stoppedSaving) this.world.sometimes(Witness.LEFT_TOO_SOON)
     this.browser.stop(tab.page)
   }
@@ -332,7 +328,6 @@ export class Site {
     this.browser.clear(() => {
       this.world.note("the files are gone")
       for (const tab of this.open) tab.isCleared()
-      this.wasClearedOpening ||= this.open.some(({ clearedOpening }) => clearedOpening)
     })
   }
   publish(tab: Tab): void {

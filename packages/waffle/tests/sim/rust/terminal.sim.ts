@@ -17,6 +17,9 @@ const ONLY_IN_ORDERS = {
   "typed-over-keys-that-may-come-back": "a-paste-longer-than-its-ring-in-rust",
   "keys-said-to-be-taken-before-it-counts": "a-paste-longer-than-its-ring-in-rust",
   "page-not-told-of-room-for-the-rest-of-a-paste": "a-paste-longer-than-its-ring-in-rust",
+  "more-shown-than-typed-once-the-terminal-is-shut": "a-terminal-shut-while-it-is-emptied-in-rust",
+  "all-output-dropped-when-a-stopped-terminal-is-shut":
+    "a-terminal-shut-while-it-is-emptied-in-rust",
   "page-not-told-again-when-a-worker-ends": "a-paste-longer-than-its-ring-in-rust",
   "line-ends-a-read-that-asks-for-more": "a-line-during-a-read-in-rust",
 } as const
@@ -28,8 +31,10 @@ const SHORT_LISTS = [
   "keys-after-the-output-is-stopped-in-rust",
   "keys-while-the-settings-change-in-rust",
   "keys-while-the-input-is-thrown-away-in-rust",
+  "a-terminal-shut-while-it-is-emptied-in-rust",
   "input-thrown-away-during-a-read-in-rust",
   "a-line-during-a-read-in-rust",
+  "a-read-out-of-time-in-rust",
   "every-end-of-a-shell-in-rust",
 ] as const
 const LONG_LIST = "every-stop-of-a-writer-without-room-in-rust"

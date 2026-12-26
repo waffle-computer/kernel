@@ -7,6 +7,13 @@ export interface Reach {
   readonly client: OpfsClient
   /** Resolves in a later turn of the client. */
   answer(): Promise<void>
+  /**
+   * A question of this client, to make the site's own file or to open it, has broken all of the site's files. `isInTime`: when it was
+   * asked, its folder was still the site's. A clear came before the answer, and nobody can take a question back.
+   */
+  breaks(isInTime: boolean): void
+  /** The client has asked in vain, and the site's files are broken. */
+  refused(): void
   /** The client has the site's own file open now. */
   opened(): void
   closed(): void
@@ -23,33 +30,52 @@ export const storageOf = (reach: Reach): object => ({
 })
 
 class SiteDirectory implements Directory {
+  private readonly version: number
   constructor(
     private readonly reach: Reach,
     private readonly inside: FakeOpfsDirectory,
-  ) {}
+  ) {
+    this.version = reach.origin.filesVersion
+  }
   async isSameEntry(other: Directory): Promise<boolean> {
     await this.reach.answer()
     return this.inside.isSameEntry((other as SiteDirectory).inside)
   }
   async *keys(): AsyncIterable<string> {
     await this.reach.answer()
-    for await (const { name } of this.inside.values()) yield name
+    for (const { name } of await this.heard(Array.fromAsync(this.inside.values()))) yield name
   }
   async getFileHandle(name: string, options?: { create?: boolean }): Promise<object> {
-    await this.reach.answer()
-    const entry = await this.inside.getFileHandle(name, options)
+    const entry = await this.ask(() => this.inside.getFileHandle(name, options))
     return {
       createSyncAccessHandle: async () => {
-        await this.reach.answer()
-        const handle = (await entry.createSyncAccessHandle()) as unknown as DiskFile
+        const handle = await this.ask(() => entry.createSyncAccessHandle())
         this.reach.opened()
-        return this.watched(handle, name)
+        return this.watched(handle as unknown as DiskFile, name)
       },
+    }
+  }
+  private async ask<T>(work: () => Promise<T>): Promise<T> {
+    const { origin } = this.reach
+    const isInTime = this.version === origin.filesVersion
+    await this.reach.answer()
+    const wasBroken = origin.opfs.originBroken
+    // It breaks the files at once, if it does.
+    const answer = work()
+    if (!wasBroken && origin.opfs.originBroken) this.reach.breaks(isInTime)
+    return this.heard(answer)
+  }
+  private async heard<T>(answer: Promise<T>): Promise<T> {
+    try {
+      return await answer
+    } catch (error) {
+      if (this.reach.origin.opfs.originBroken) this.reach.refused()
+      throw error
     }
   }
   async removeEntry(name: string): Promise<void> {
     await this.reach.answer()
-    await this.inside.removeEntry(name)
+    await this.heard(this.inside.removeEntry(name))
   }
   /** A file that a clear has taken from the site can still be written, and nobody will ever read it. */
   private watched(handle: DiskFile, name: string): DiskFile {

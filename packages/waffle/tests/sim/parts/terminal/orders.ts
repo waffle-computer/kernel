@@ -25,9 +25,12 @@ import {
 import { TerminalKnown } from "./known.ts"
 import {
   DROPPED_IN_READ,
+  DROPPED_WHEN_SHUT,
+  HIDDEN_WHEN_SHUT,
   HUNG_UP,
   LINE_IN_READ,
   MUTED,
+  OUT_OF_TIME,
   SEEN_FIRST,
   SHOWN_LATE,
   TerminalMoment,
@@ -164,6 +167,39 @@ class HeldUp extends LockOrders<TerminalPlan> {
     }
   }
 }
+/**
+ * The shell throws everything away, and stands still each time it has just got the lock. Meanwhile the page types and shuts the terminal.
+ * So the shell still looks at those keys, and shows them, or as many as the page may see when one of them stops the output.
+ */
+const DROPS_ALL: TerminalPlan = {
+  ...ONE,
+  asks: [{ afterMs: 0, what: Asks.DROP, value: Flush.BOTH }],
+}
+/** By then all of it is typed, and the shell still stands still. */
+const TYPED_MS = 3
+const TYPED_LAST: readonly (readonly Typed[])[] = [
+  [{ afterMs: 0, letters: 3 }],
+  [
+    { afterMs: 0, letters: 300 },
+    { afterMs: 0, letters: 0, key: Key.STOP },
+  ],
+]
+class ShutMeanwhile extends LockOrders<TerminalPlan> {
+  *all(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
+    const shell = actorFor(shellOf(plan))
+    this.look([], { plan })
+    const { notes } = this
+    for (const { own, step } of this.allTakes(shell)) {
+      const { at } = notes.find((note) => note.step === step)!
+      const afterMs = at / MICROSECONDS + 1
+      for (const [first, ...rest] of TYPED_LAST) {
+        const types = [{ ...first!, afterMs }].concat(rest)
+        const shut = { ...plan, types, shutsAfterMs: afterMs + TYPED_MS }
+        yield this.caseWith([], { plan: shut, pauses: [[shell, own + 1, BOTH_MS]] })
+      }
+    }
+  }
+}
 /** There is also older input. The key throws that away, and then the shell what came behind the key. */
 const typedBefore = (plan: TerminalPlan): TerminalPlan => ({
   ...plan,
@@ -221,6 +257,43 @@ class Robbed extends LockOrders<TerminalPlan> {
       yield this.caseWith([], { plan: { ...ROBBED, asks: fresh, types: [FEW].concat(NO_LINE) } })
     }
     for (const plan of [STOPPED_READER, WOKEN]) yield this.caseWith([], { plan })
+  }
+}
+/** The reader has got too few keys, or has seen them, when the time that it waits for more is over. */
+const SLOW: TerminalPlan = { ...ROBBED, types: [FEW, { afterMs: 200, letters: 5, isOpen: true }] }
+/** The shell asks for whole lines. The keys that come then have no line yet, so they are no reason to wait longer. */
+const NOT_FOR_IT: TerminalPlan = {
+  ...ROBBED,
+  asks: [{ afterMs: 3, what: Asks.MODE, value: Mode.LINES }],
+  types: [
+    FEW,
+    { afterMs: 20, letters: 1, isOpen: true },
+    { afterMs: 20, letters: 1, isOpen: true },
+    { afterMs: 20, letters: 1, isOpen: true },
+    { afterMs: 200, letters: 1 },
+  ],
+}
+/** The last key comes just before the reader goes on. */
+const [HELD_MS, JUST_BEFORE_MS] = [60, 55] as const
+const HELD_BACK: TerminalPlan = {
+  ...ROBBED,
+  types: [
+    FEW,
+    { afterMs: JUST_BEFORE_MS, letters: 1, isOpen: true },
+    { afterMs: 200, letters: 5, isOpen: true },
+  ],
+}
+const READER = WRITER + 1
+class OutOfTime extends LockOrders<TerminalPlan> {
+  *all(): Generator<Case<TerminalPlan>> {
+    for (const plan of [SLOW, NOT_FOR_IT]) yield this.caseWith([], { plan })
+    // The core looks at the clock, and then the reader stands still before it has the lock, or anywhere else until it gives that back.
+    const plan = HELD_BACK
+    this.look([], { plan })
+    const { step: from } = this.noted(PAGE, Saw.TYPED)!
+    const { step: to } = this.givesBack(READER, from)!
+    for (const { own, step } of this.accessesOf(READER, from))
+      if (step <= to) yield this.caseWith([], { plan, pauses: [[READER, own, HELD_MS]] })
   }
 }
 /** While the reader waits for more keys than there are, or for the first one, the shell asks for whole lines. Then a short one comes. */
@@ -376,6 +449,11 @@ export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
     ),
     "keys-while-the-settings-change": dropSearch(FRESH),
     "keys-while-the-input-is-thrown-away": dropSearch(DROPS),
+    "a-terminal-shut-while-it-is-emptied": searchOf(
+      suite,
+      [DROPPED_WHEN_SHUT, HIDDEN_WHEN_SHUT],
+      (runner) => new ShutMeanwhile(runner, suite, DROPS_ALL, PAGE).all(DROPS_ALL),
+    ),
     "input-thrown-away-during-a-read": searchOf(
       suite,
       // Only the core in TypeScript does this wrong.
@@ -386,6 +464,9 @@ export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
       suite,
       suite.wasm ? [LINE_IN_READ] : [LINE_IN_READ, TerminalKnown.LINE_ENDS_A_READ],
       (runner) => new Lined(runner, suite, LINED, PAGE).all(),
+    ),
+    "a-read-out-of-time": searchOf(suite, [OUT_OF_TIME], (runner) =>
+      new OutOfTime(runner, suite, SLOW, PAGE).all(),
     ),
     "every-end-of-a-shell": everyEndOf(suite, {
       plans: [STOPPED],

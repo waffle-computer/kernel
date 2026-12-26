@@ -6,7 +6,7 @@ import { Queue, type Run } from "../runs.ts"
 import type { Changed } from "./changed.ts"
 import { bytesIn, callsOf, NEW_LINE, NOBODYS, runsIn, shownAs } from "./letters.ts"
 import { Key, Saw, type TerminalPlan } from "./plan.ts"
-import { MUTED, TerminalMoment, TerminalProperty } from "./properties.ts"
+import { HIDDEN_WHEN_SHUT, MUTED, TerminalMoment, TerminalProperty } from "./properties.ts"
 
 const { ANSWERS, ECHO, SCREEN, STOPS, TURNS } = TerminalProperty
 
@@ -19,10 +19,17 @@ interface Piece extends Run {
 interface Flow {
   /** A key has stopped the output, and it ends at this position until another key starts it again. */
   readonly stopsAt: number | undefined
+  /** It may also end here already, see `MOST_HIDDEN`. */
+  readonly stopsFrom: number
   /** There was no room for what a key shows while it was stopped. After that keys show nothing until it goes on. */
   readonly isMuted: boolean
 }
-const RUNNING: Flow = { stopsAt: undefined, isMuted: false }
+const RUNNING: Flow = { stopsAt: undefined, stopsFrom: Infinity, isMuted: false }
+/**
+ * While the terminal looks at keys, the page gets what they show 256 bytes at a time, as on Linux. So the key that stops the output also
+ * keeps the page from seeing what the last keys before it have shown.
+ */
+const MOST_HIDDEN = 255
 export interface View {
   /** The settings say that keys are shown. */
   readonly isShown: boolean
@@ -80,7 +87,6 @@ export class Output {
   private turn = NOBODY
   /** How many bytes the call of each writer has moved since its last answer. */
   private readonly moved = new Map<number, number>()
-  isAbandoned = false
   /** From where on output was there when the one who has the lock took it. */
   private tailBefore = 0
 
@@ -210,7 +216,12 @@ export class Output {
     let { flow, end } = this
     const bytes: number[] = []
     for (const key of keys) {
-      if (key === (Key.STOP as number) && flow === RUNNING) flow = { stopsAt: end, isMuted: false }
+      if (key === (Key.STOP as number) && flow === RUNNING)
+        flow = {
+          stopsAt: end,
+          stopsFrom: Math.max(this.end, end - MOST_HIDDEN),
+          isMuted: false,
+        }
       if (key === (Key.START as number) || key === (Key.INTERRUPT as number)) flow = RUNNING
       if (key === (Key.STOP as number) || key === (Key.START as number)) continue
       const shown = shownAs(key)
@@ -235,9 +246,19 @@ export class Output {
     )
     this.rules.sometimes(TerminalMoment.TAKEN_BACK)
   }
-  /** The page looks at nothing any more. */
-  abandon(): void {
-    this.isAbandoned = true
+  /** The page looks at nothing any more. What a key had stopped may go, and nothing more is shown. */
+  hangsUp(change: Changed): void {
+    const { end, tail, flow } = this
+    const now = end + change.by(Saw.OUT)
+    this.rules.always(
+      SCREEN,
+      now <= end && now >= Math.max(tail, Math.min(end, flow.stopsFrom)),
+      "the end of the terminal has thrown away output that the page could have seen, or it shows more",
+      change.where,
+    )
+    if (flow.stopsAt !== undefined && now < flow.stopsAt) this.rules.sometimes(HIDDEN_WHEN_SHUT)
+    this.held.takeLast(end - now)
+    this.end = now
     this.flow = RUNNING
   }
 

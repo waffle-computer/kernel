@@ -23,6 +23,8 @@ const TURN = "turn:"
  * meanwhile, and time is counted in looks of 20 ms, so one look before that can count and one after it.
  */
 const GIVES_BACK_MS = 40
+/** After a save a disk Worker looks for more to do, and hears an answer or two before it gives a volume up that nobody needs. */
+const GIVES_UP_MS = 40
 export const holderIn = (locks: FakeLocks): string | undefined => locks.holder(LOCK)
 
 const isQueued = ({ actor, locks }: Pick<Worker, "actor" | "locks">): boolean =>
@@ -49,8 +51,6 @@ export class Tab {
   isClosed = false
   /** The browser keeps its page for the way back. */
   isKept = false
-  /** The app's start was called and has not settled. */
-  isStarting = false
   /** It has said that something was not saved. */
   hasReported = false
   /** It left the workspace with a runtime, and without the volume. Then it has to say what it could not save. */
@@ -84,6 +84,11 @@ export class Tab {
   /** Its disk Worker has opened the workspace's file, now or before. */
   hasFile = false
   isFileOpen = false
+  /**
+   * Its disk Worker was refused the site's files, because they were broken, and each time no page could help that. The page hears of it
+   * later, and by then another clear can have mended them.
+   */
+  isRefusedByChance: boolean | undefined
   /** So many of its changes are in the workspace's file. */
   savedChanges = 0
   /** When it last had the volume, in ms, and which of the browser's locks that was. */
@@ -93,12 +98,14 @@ export class Tab {
   lineMs = 0
   lineAt = -Infinity
   private wasInLine = false
-  /** The last looks at which its page could do something, in ms. */
+  /** The looks at which its page could do something, in ms. */
   private readonly ranAt: number[]
+  /** When its disk Worker was last done with a save, in ms. */
+  savedAt = -Infinity
   /** When the browser stopped it, its disk Worker was at work on a save. */
   stoppedSaving = false
-  /** The site's data went while it was opening the volume's file, for the first time or once more. */
-  clearedOpening = false
+  /** Or it was just done with one. */
+  stoppedAfterSave = false
 
   constructor(
     readonly page: Page<PageProgram>,
@@ -117,13 +124,13 @@ export class Tab {
     this.isFileOpen = isOpen
     this.hasFile ||= isOpen
   }
+  isRefused(client: string, isByChance: boolean): void {
+    if (this.page.workers.at(-1)?.actor.name !== client) return
+    this.isRefusedByChance = isByChance && this.isRefusedByChance !== false
+  }
   /** The site's data is gone, and with it the files that its runtime has open. */
   isCleared(): void {
     this.clears++
-    const opensAgain = this.holder !== undefined && !this.isFileOpen
-    const isOpening = opensAgain || (this.isStarting && !this.words)
-    // One that waits for the lock has the folder from before, and can tell once it has the lock.
-    this.clearedOpening ||= isOpening && !this.isDiskInLine
     if (this.hasFile) this.runtimeClears++
   }
   get name(): string {
@@ -161,12 +168,21 @@ export class Tab {
   /** What the page knows can be from then, if it hears of everything within `lagMs` of its own time. */
   knowsSince(now: number, lagMs: number, everyMs: number): number {
     const looks = Math.ceil(lagMs / everyMs)
-    if (this.ranAt.length > looks) this.ranAt.splice(0, this.ranAt.length - looks)
-    return Math.min(now - lagMs, this.ranAt[0]!)
+    return Math.min(now - lagMs, this.ranAt.at(-looks) ?? this.ranAt[0]!)
   }
   /** It has given its volume up. How long it once waited for it says nothing about the way back. */
   hasParked(): void {
     this.lineMs = 0
+  }
+  /** Its disk Worker begins with a save, or is done with it. */
+  saves(isSaving: boolean, now: number): void {
+    this.isSaving = isSaving
+    if (!isSaving) this.savedAt = now
+  }
+  /** The browser stops its page and its Workers. */
+  isStoppedAt(now: number): void {
+    this.stoppedSaving = this.isSaving
+    this.stoppedAfterSave = !this.isSaving && now - this.savedAt <= GIVES_UP_MS
   }
   /** Its page takes this lock away from whoever has it. */
   takes(lock: string): void {

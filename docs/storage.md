@@ -645,8 +645,13 @@ in progress. Close the site's tabs before clearing data. A page that loses its f
 close its volume either. Its `dispose()` waits for `shutdownTimeoutMs`, rejects with `OWNER_LOST`
 and lets the next page have the volume.
 
-The disk Worker therefore looks at `site-sign` before it asks for the site's folder. In two short moments
-a clear can still leave the site without any working file call, in every tab:
+The disk Worker therefore looks at `site-sign`. At its start it does so while it asks for the site's
+folder, before its first lock, and later before it compares that folder. A start that has waited for
+the workspace, with `onBusy: "wait"` or a reload grace, looks once more before it asks for any file.
+When another tab still has the file open, a start and `eraseCorrupt` look right before each new try. If
+`site-sign` shows a clear, they ask for nothing more and fail with `OWNER_LOST`. Without IndexedDB, or
+while that database gives no answer, they try again as if nothing was cleared. In two short moments a
+clear can still leave the site without any working file call, in every tab:
 
 - **Between two file calls of a page that is starting.** The next call is on its way by then, with a handle
   from before the clear.

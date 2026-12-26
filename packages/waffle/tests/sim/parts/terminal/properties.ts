@@ -58,8 +58,14 @@ export const MUTED = "terminal.muted"
 export const SEEN_FIRST = "terminal.interrupted-before-input-is-dropped"
 /** The shell has thrown the input away while a `read` that had seen some keys waited for more. */
 export const DROPPED_IN_READ = "terminal.input-dropped-during-a-read"
+/** Somebody had the lock when the page shut the terminal, and has thrown output away after that. */
+export const DROPPED_WHEN_SHUT = "terminal.output-dropped-when-shut"
+/** The page has shut the terminal when a key had stopped the output, and what earlier keys had shown was not to be seen yet. */
+export const HIDDEN_WHEN_SHUT = "terminal.echo-dropped-when-shut"
 /** Somebody has asked for whole lines since a `read` began that asks for several keys, and it takes a line. */
 export const LINE_IN_READ = "terminal.line-during-a-read"
+/** The time of a `read` was over, and it had got fewer keys than it had asked for. */
+export const OUT_OF_TIME = "terminal.read-out-of-time"
 /** A Worker had ended between a change that prints and the word that tells the page, and somebody else told it. */
 export const TOLD_LATER = "terminal.output-told-by-another-one"
 /** The page typed the rest of a long paste because somebody had told it of room. */

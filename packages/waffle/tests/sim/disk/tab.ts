@@ -1,3 +1,4 @@
+import type { Aims, Target } from "./aims.ts"
 import { audit } from "./audit.ts"
 import { DiskCheck, DiskWitness, OrderCheck, TornWitness } from "./checks.ts"
 import {
@@ -59,6 +60,8 @@ export interface Turn {
   readonly end: End
   readonly survivors: Survivors
   readonly faults: readonly Fault[]
+  /** What else has to come in this turn, or the case has missed what it is about. */
+  readonly hits?: readonly Target[]
   /** How many power cuts to try at each flush. */
   readonly probes: number
 }
@@ -81,6 +84,8 @@ export interface Session {
   roots: number
   /** Files that were in the folder that each mount empties. */
   readonly old: number
+  /** Only for an input that says what it wants to hit. */
+  readonly aims?: Aims
 }
 
 /** Sleeps with nothing to do before a turn counts as over. Retries of a full disk need some. */
@@ -147,8 +152,17 @@ export class Tab {
         restless: () => {
           world.always(DiskCheck.ANSWERS, false, "the disk Worker opens its file without end")
         },
+        unknown: (what) => {
+          world.always(
+            DiskCheck.NAMED,
+            false,
+            "a write of a kind that the simulator doesn't know",
+            what,
+          )
+        },
       },
       this.pick,
+      session.aims,
     )
     this.reach = new Reach(this.device, medium)
   }
@@ -229,6 +243,7 @@ export class Tab {
       DiskCheck.ANSWERS,
       DiskCheck.GOES_ON,
       DiskCheck.HARM,
+      DiskCheck.NAMED,
     ]) {
       world.always(check, true, "")
     }

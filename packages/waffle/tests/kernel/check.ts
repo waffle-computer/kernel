@@ -57,6 +57,8 @@ type Options = Partial<
       readonly lanes: readonly string[]
       /** With the disk of `LAB_DISK`, whatever that says. */
       readonly disk: boolean
+      /** Its number. The first Worker has 0. */
+      readonly worker: number
       /** A Worker that differs from the real one, or its files. */
       readonly Host: typeof SuspendHost
       readonly Files: typeof Files
@@ -140,6 +142,7 @@ export async function bootImage(
     fileRows,
     lanes = [],
     disk = Boolean(process.env.LAB_DISK),
+    worker = 0,
     Host = SuspendHost,
     Files: OwnFiles = Files,
     copiesOf = noCopies,
@@ -157,14 +160,14 @@ export async function bootImage(
   const core = await modulesFor(version, coreFile, at)
   const memory = core ? wordsOf(core) : newMemory(at)
   await openStore(memory, at)
-  const files = new OwnFiles(memory, at, 1)
+  const files = new OwnFiles(memory, at, worker + 1)
   await installImage(files, image)
   for (const { name, paths } of image.entries)
     if (lanes.includes(name)) for (const path of paths) adapt(files, image, path)
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
   const admitter = async (): Promise<Admit> => admit
   addFeatures()
-  const host = new Host(new Kernel(memory, at, 0, bell), files, image, {
+  const host = new Host(new Kernel(memory, at, worker, bell), files, image, {
     spread: Spread.NONE,
     trace,
     askTurn: (turn) => void setImmediate(turn),

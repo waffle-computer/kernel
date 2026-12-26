@@ -59,7 +59,9 @@ The suites in `packages/waffle/tests/sim/disk/` have the file store's volume, wh
 (`packages/waffle/store/disk/`):
 
 - `disk` runs programs in one or more tabs while the disk loses, tears and refuses writes. It compares
-  every mount with a model. `cases.ts` has the histories that somebody wrote down.
+  every mount with a model. `cases.ts` has the histories that somebody wrote down. Most of them name what a
+  fault or the end of a tab is to hit, such as the flush of a new tree's root record. `aims.ts` tells that
+  from the bytes, so a new kind of block has to be added there.
 - `disk-order` has a disk that says a flush is done and still loses it. `disk-torn` and
   `disk-torn-order` tear root records.
 - `disk-late` and its variants have one volume on such a disk, with a second power cut, an ended Worker
@@ -163,12 +165,15 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
 - `terminal` has programs that print and one that reads, a shell that changes the settings, somebody who
   types, and signals. Its checks work out from the terminal's row what the page has to show and what the
   reader has to get. `terminal/orders.ts` ends a writer before each access of its calls, also while it does
-  the page's work, or ends the shell. In other lists somebody stands still with the lock while the page
-  types, so that a key stops the output while it has no room, or comes just before the shell throws the
-  input away. In one list the shell does that while a program waits for the rest of its keys, and in another
-  it asks for whole lines then, and a short line comes. In one more the page types more than the terminal has
-  room for, and the reader ends while it makes room for the rest. The page looks by itself only every two
-  seconds here, so the rules notice when nobody tells it of the room.
+  the page's work, or ends the shell. In other lists somebody stands still with the lock while the page types,
+  so that a key stops the output while it has no room, or comes just before the shell throws the input away.
+  In one list the shell does that while a program waits for the rest of its keys, and in another it asks for
+  whole lines then, and a short line comes. In one more the page types more than the terminal has room for,
+  and the reader ends while it makes room for the rest. The page looks by itself only every two seconds here,
+  so the rules notice when nobody tells it of the room. Another list lets the time of a `read` run out, also
+  while keys come that are not for it yet, or that it finds only when it goes on. In the last one the page
+  shuts the terminal while the shell has the lock and is about to throw everything away, also when the last key
+  stops the output.
 
 Some things do not happen in these suites yet:
 
@@ -183,8 +188,8 @@ Some things do not happen in these suites yet:
   more than the terminal has room for, and no random plan does. No program has a handler for the signal of a
   new size, so nobody checks that it comes. Nobody checks either whether the group in front is told when the
   shell ends after the page has shut the terminal. Of the time limit of a `read` the checks see that the call
-  does not come back before half of it is over, and that it does come back, but not how late. When a Worker
-  hears that it has to stop, nothing tidies up after the call that was cut short.
+  does not come back too early, and that it does come back, but not how late. When a Worker hears that it has
+  to stop, nothing tidies up after the call that was cut short.
 
 Two faults are known here, and only the core in TypeScript has them. Both are about a `read` with a least
 count and a time limit, and `parts/terminal/known.ts` names them:
@@ -195,7 +200,8 @@ count and a time limit, and `parts/terminal/known.ts` names them:
   that it could take.
 - The shell asks for whole lines while the call waits. Then one line ends the call, although it is shorter
   than the least count. The checks let a line do that on this core only. Any other short answer needs a reason
-  on both cores: no key came for half of the time limit, the program was stopped, or the terminal is shut.
+  on both cores: the time limit is over since the program last got keys or saw new ones, the program was
+  stopped, or the terminal is shut.
 
 They all use the kernel's lock too, and its checks hold there as well. In the end the rules in
 `lab/isolation/rules.ts` look at all tables. `test:sim` goes through the short lists, and

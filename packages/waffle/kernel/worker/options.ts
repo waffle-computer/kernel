@@ -49,6 +49,8 @@ export interface HostOptions {
   /** Which instances of ended programs a Worker keeps. */
   readonly kept?: SlotLimits
   readonly memory?: MemoryLimits
+  /** After so long without a refusal, an engine that gives a memory has some again. */
+  readonly calmMs?: number
   /** Compare every kept instance with one that never ran. For tests. */
   readonly checked?: boolean
   /** Let a test stop this Worker at any store of the calls in `core/`. */

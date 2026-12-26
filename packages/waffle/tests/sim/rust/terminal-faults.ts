@@ -214,6 +214,22 @@ const ofInput = [
     "            show_page_again(locked, terminal);\n",
     "",
   ),
+  // The keys that nobody has looked at go with the terminal. Here the others show too much.
+  fault(
+    "more-shown-than-typed-once-the-terminal-is-shut",
+    ECHO,
+    LINE,
+    "    if !is_stopped(terminal) {\n        mark(editing.line());\n    }\n",
+    "    if !is_stopped(terminal) {\n        mark(editing.line());\n    }\n    if terminal.asked_end().load() {\n        has_echoed(editing.line(), b'a', false, 0);\n    }\n",
+  ),
+  // Beside what the last keys before the one that stops the output have shown. This is also what the page may see.
+  fault(
+    "all-output-dropped-when-a-stopped-terminal-is-shut",
+    SCREEN,
+    LINE,
+    "        edit.put(Line::out_head, terminal.line().stop_at().get());\n",
+    "        edit.put(Line::out_head, terminal.ends().out_tail().load());\n",
+  ),
   // Beside what the key that interrupts may throw away for want of room.
   fault(
     "keys-before-an-interrupt-always-left-out",
@@ -230,6 +246,7 @@ const ofInput = [
     "readable(line) + 1",
   ),
   fault("read-ignores-the-least-count", LINES, SLAVE, "count >= needs.least as u32", "true"),
+  fault("read-gives-up-too-early", LINES, SLAVE, "tenths as f64 * TENTH", "tenths as f64 * 60.0"),
   // As in TypeScript, where it is a known fault.
   fault(
     "line-ends-a-read-that-asks-for-more",

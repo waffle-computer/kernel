@@ -3,6 +3,7 @@ import type { Runtime, RuntimeOptions } from "../../../runtime.ts"
 import type { RuntimeFilesystem } from "../types/files.ts"
 import { FirstWorkers } from "../first-workers.ts"
 import { loadScript } from "../runtime-files.ts"
+import { makeSiteEntry } from "../site-entry.ts"
 import type { StartLimit } from "../start-limit.ts"
 import { bootOf } from "./boot.ts"
 import { CATALOG_OPTIONS, catalogOf } from "./catalog.ts"
@@ -60,8 +61,11 @@ export const startWith =
     }
   }
 const startInPage = startWith(() => import("../own/machine.ts"))
-const startLater: StartMachine = (...given) =>
-  "document" in globalThis ? startInPage(...given) : startOnHost(...given)
+const startLater: StartMachine = (...given) => {
+  if (!("document" in globalThis)) return startOnHost(...given)
+  void makeSiteEntry()
+  return startInPage(...given)
+}
 
 /**
  * The runtime can be used at once. Its calls wait for the start, and reject when that fails. A page has one at a time. A wrong

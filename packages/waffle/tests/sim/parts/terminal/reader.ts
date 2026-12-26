@@ -6,14 +6,14 @@ import { MICROSECONDS } from "../../lock/watch.ts"
 import type { Note, Rules } from "../../threads.ts"
 import { TerminalKnown } from "./known.ts"
 import { Mode } from "./plan.ts"
-import { LINE_IN_READ, TerminalProperty } from "./properties.ts"
+import { LINE_IN_READ, OUT_OF_TIME, TerminalProperty } from "./properties.ts"
 import { LEAST_KEYS, TENTHS } from "./tables.ts"
 
 const TENTH_MS = 100
 /** After so long without a key the call is over. */
 const PATIENCE = TENTHS * TENTH_MS * MICROSECONDS
-/** The core in Rust asks for the time before it has the lock, and a key may come in between. */
-const NEARLY = PATIENCE / 2
+/** The core and the notes round their times differently. */
+const NEARLY = PATIENCE - MICROSECONDS
 
 interface Call {
   /** When it was first tried. */
@@ -23,10 +23,14 @@ interface Call {
   modes: readonly number[]
   /** It has waited, so it has begun. One that was stopped begins anew. */
   hasWaited: boolean
-  /** When the last key came, or when the call was first tried. */
-  keyAt: number
-  /** Its time may have been over once. */
-  isOver: boolean
+  /** When its latest try began. The core looks at the clock after that. */
+  triedAt: number
+  /** Its time runs from that try, which has got some keys or seen new ones. */
+  runsFrom: number
+  /** Keys have come, and it has not found any that it could take since. They may have been waiting for the end of their line. */
+  hasNew: boolean
+  /** It ends with what it has got, however little that is. */
+  mayEnd: boolean
   /** So many bytes it has got already. */
   kept: number
   /** There were keys for it when it began, or some have come since. */
@@ -46,13 +50,16 @@ export class Reader {
   /** Each try says so. `isReady` when keys have come before. */
   tries({ step, at }: Note, modes: readonly number[], isReady: boolean): void {
     this.settings(modes)
+    if (this.call) this.call.triedAt = at
     this.call ??= {
       step,
       at,
       modes,
       hasWaited: false,
-      keyAt: at,
-      isOver: false,
+      triedAt: at,
+      runsFrom: Infinity,
+      hasNew: true,
+      mayEnd: false,
       kept: 0,
       hasSeen: isReady,
       hasLost: false,
@@ -60,13 +67,20 @@ export class Reader {
       hasLine: false,
     }
   }
-  /** It gives the lock back. */
+  /** It gives the lock back, and `isReady` says whether it leaves something that it could have. The core in Rust takes all at once. */
   looked(isReady: boolean): void {
-    if (this.call) this.call.couldTake = isReady
+    const { call } = this
+    if (call === undefined) return
+    call.couldTake = isReady
+    if (!isReady || !call.hasNew) return
+    call.runsFrom = call.triedAt
+    call.hasNew = false
   }
-  /** `endsIt` when the call is over then, whatever it has asked for. */
-  takesLine(endsIt: boolean): void {
+  /** What it leaves is for later. With a line the call is over if `endsIt`, whatever it has asked for. */
+  takes(isLine: boolean, endsIt: boolean): void {
     const call = this.call!
+    call.hasNew = false
+    if (!isLine) return
     if (isTimed(call)) this.rules.sometimes(LINE_IN_READ)
     call.hasLine = endsIt
   }
@@ -78,11 +92,10 @@ export class Reader {
     const { call } = this
     if (call?.hasWaited === false) call.modes = call.modes.concat(modes)
   }
-  comes(at: number): void {
+  comes(): void {
     const { call } = this
     if (call === undefined) return
-    call.isOver ||= at - call.keyAt >= NEARLY
-    call.keyAt = at
+    call.hasNew = true
     call.hasSeen = true
   }
   /** The input was thrown away. */
@@ -93,7 +106,7 @@ export class Reader {
   stops(): void {
     const { call } = this
     if (call === undefined) return
-    call.isOver = true
+    call.mayEnd = true
     call.hasWaited = false
   }
   get since(): number {
@@ -119,15 +132,19 @@ export class Reader {
   gets({ a: count, b: goesOn, step, at }: Note, isShut: boolean): void {
     const call = this.call!
     call.kept += count
-    if (goesOn !== 0) return
+    if (goesOn !== 0) {
+      call.runsFrom = call.triedAt
+      return
+    }
     this.call = undefined
-    const { isOver, keyAt, kept, hasLine } = call
-    const mayBeShort = isOver || isShut || at - keyAt >= NEARLY
-    const isShort = isTimed(call) && kept < LEAST_KEYS && !mayBeShort
-    if (isShort && hasLine) this.rules.sometimes(TerminalKnown.LINE_ENDS_A_READ)
+    const { mayEnd, runsFrom, kept, hasLine } = call
+    const isShort = isTimed(call) && kept < LEAST_KEYS && !mayEnd && !isShut
+    const isOver = at - runsFrom >= NEARLY
+    if (isShort && isOver) this.rules.sometimes(OUT_OF_TIME)
+    if (isShort && !isOver && hasLine) this.rules.sometimes(TerminalKnown.LINE_ENDS_A_READ)
     this.rules.always(
       TerminalProperty.LINES,
-      !isShort || hasLine,
+      !isShort || isOver || hasLine,
       "a reader got fewer keys than it had asked for, and its time was not over",
       `${kept} instead of ${LEAST_KEYS} at step ${step}`,
     )
