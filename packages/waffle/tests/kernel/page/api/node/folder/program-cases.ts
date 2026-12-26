@@ -125,7 +125,7 @@ const CASES: readonly FolderCase[] = [
       "same: same, same disk",
       "same: another, same disk",
       "same: another, another disk",
-      "room: 1",
+      "room: right, forbids 1",
       "readlink: file",
       "readlink: Invalid argument",
     ],

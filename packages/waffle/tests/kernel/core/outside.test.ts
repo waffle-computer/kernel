@@ -1,15 +1,17 @@
 /** A directory whose files are not in the tables: what the walk says of it, and what all calls do that nobody has told of it. */
+import "../../../kernel/core-install.ts"
 import { afterAll, beforeEach, expect, test } from "bun:test"
-import { EBADF, EINVAL, ESPIPE } from "../../../core/control/errno.ts"
-import { Open } from "../../../kernel/abi/wire.ts"
+import { EAGAIN, EBADF, EINVAL, ESPIPE } from "../../../core/control/errno.ts"
+import { Open, Whence } from "../../../kernel/abi/wire.ts"
 import { copyOf, differences, tablesOf } from "../compared-tables.ts"
 import { pipe } from "../compare/case.ts"
-import { Program } from "../compare/program.ts"
+import { Ended, Program } from "../compare/program.ts"
 import {
   Access,
   FOLLOW,
   FROM_ELSEWHERE,
   Kind,
+  LockMode,
   OUTSIDE,
   P,
   ROOT_INO,
@@ -29,11 +31,16 @@ import {
   PARENTS,
   type PathCase,
   PATHS,
+  saysWhenClosed,
   Start,
 } from "./outside.ts"
 
-await chooseForFile(afterAll)
+const testClosing = saysWhenClosed(await chooseForFile(afterAll)) ? test : test.failing
 const FD = 3
+/** The operations of `flock`. */
+const Flock = { EXCLUSIVE: 2, NONBLOCK: 4, UNLOCK: 8 } as const
+/** What `fd_lock` can do: take a lock for the process, or for the open file. */
+const SetLock = { OF_PROCESS: 1, OF_FILE: 4 } as const
 let world: World
 let folder: number
 let places: Readonly<Record<NonNullable<PathCase["from"]>, number>>
@@ -161,6 +168,90 @@ test("a read at a place asks the kind of the file, once nothing else is wrong", 
   expect(program.readAt(FD, 9, 2)).toBe(0)
   expect(Array.from(program.moved())).toEqual([9, 9])
 })
+test("so does a write at a place", () => {
+  const { calls } = world
+  const program = new Program(world, false)
+  const [reads, writes, own, nobodyHas] = [0, 1, 4, 40]
+  expect(pipe(program)).toBe(0)
+  openInFolder(world, folder, own, Access.Read | Access.Write)
+  const answers = (position: number): unknown =>
+    [reads, writes, FD, own, nobodyHas].map((fd) => program.writeAt(fd, position, 4))
+  expect(answers(0)).toEqual([EBADF, ESPIPE, EBADF, ESPIPE, EBADF])
+  const asked: [bytes: number[], position: number][] = []
+  let room = 7
+  calls.added[Kind.FOLDER] = {
+    type: 0,
+    read: () => -ESPIPE,
+    write: () => -ESPIPE,
+    writeAt(_, __, from, position) {
+      asked.push([Array.from(from), position])
+      const taken = Math.min(from.length, room)
+      room -= taken
+      return taken
+    },
+  }
+  expect(answers(-1)).toEqual([EINVAL, EINVAL, EINVAL, EINVAL, EINVAL])
+  expect(asked).toEqual([])
+  expect(answers(5)).toEqual([EBADF, ESPIPE, EBADF, 0, EBADF])
+  expect(program.writeAt(own, 9, 4)).toBe(0)
+  // The second one gets no more in than there is room, and asks once more for the rest.
+  const [bytes] = asked[0]!
+  expect(asked).toEqual([
+    [bytes, 5],
+    [bytes, 9],
+    [bytes.slice(3), 12],
+  ])
+  expect(Array.from(program.moved())).toEqual(bytes.slice(0, 3))
+})
+test("locks know a file that is not in the store by the number that its kind tells", () => {
+  const { kernel } = world
+  const program = new Program(world, false)
+  const [one, same, other, none] = [FD, 4, 5, 6]
+  const numbers = new Map([[places.fd, 9]])
+  for (const [fd, number] of [
+    [same, 9],
+    [other, 8],
+    [none, 0],
+  ] as const)
+    numbers.set(openInFolder(world, folder, fd), number)
+  const flock = (fd: number, operation: number): unknown =>
+    program.call("fd_flock", fd, operation | Flock.NONBLOCK)
+  // Nobody has said how such files are told apart.
+  expect(flock(one, Flock.EXCLUSIVE)).toBe(EINVAL)
+  kernel.types[Kind.FOLDER] = {
+    ...kernel.types[Kind.FOLDER]!,
+    inodeOf: (file) => numbers.get(file)!,
+  }
+  const answers = [one, same, other, none].map((fd) => flock(fd, Flock.EXCLUSIVE))
+  expect(answers).toEqual([0, EAGAIN, 0, EINVAL])
+  expect(flock(one, Flock.UNLOCK)).toBe(0)
+  expect(flock(same, Flock.EXCLUSIVE)).toBe(0)
+})
+testClosing(
+  "whoever closes a file that is not in the store loses its locks there, and wakes who waits for one",
+  () => {
+    const { by, kernel, seat } = world
+    const { slot } = seat.proc
+    const program = new Program(world, false)
+    const [one, same, third] = [4, 5, 6]
+    for (const fd of [one, same, third]) openInFolder(world, folder, fd, Access.Read | Access.Write)
+    kernel.types[Kind.FOLDER] = { ...kernel.types[Kind.FOLDER]!, inodeOf: () => 9 }
+    const lock = (fd: number, command: number): unknown =>
+      program.call("fd_lock", fd, command, LockMode.WRITE, Whence.SET, 0, 0)
+    expect(lock(one, SetLock.OF_PROCESS)).toBe(0)
+    expect(lock(same, SetLock.OF_FILE)).toBe(EAGAIN)
+    // A process loses its ranges with the first descriptor of the file that it closes, whichever that is.
+    expect(by.close(seat.proc, third)).toBe(0)
+    expect(lock(same, SetLock.OF_FILE)).toBe(0)
+
+    expect(program.call("fd_flock", one, Flock.EXCLUSIVE)).toBe(0)
+    expect(program.call("fd_flock", same, Flock.EXCLUSIVE)).toBe(Ended.WAITS)
+    const before = kernel.proc(slot, P.Wake)
+    expect(by.close(seat.proc, one)).toBe(0)
+    expect(kernel.proc(slot, P.Wake)).not.toBe(before)
+    expect(program.call("fd_flock", same, Flock.EXCLUSIVE)).toBe(0)
+  },
+)
 test("what is open in the folder keeps it, and without that it goes", () => {
   const { files, kernel, seat, by } = world
   const volumes = new Volumes(files)
