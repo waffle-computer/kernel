@@ -55,8 +55,10 @@ function processRules(kernel: Kernel, say: Say): void {
     if (state(slot) === ProcState.Zombie) zombieRules(words, slot, say)
     if (at(P.Job) !== Job.None) jobRules(kernel, slot, say)
     for (let fd = 0; fd < MAX_FDS; fd++) if ((at(P.Fds + fd) & ~FD_BITS) !== 0) say("P8", `${who} descriptor ${fd} is ${at(P.Fds + fd)}`)
-    // A thread that is over holds off everything. The row of the first one stays, and nobody sends it a signal any more.
-    const blocked = at(P.Thread) === 0 ? 0 : at(P.Blocked)
+    // A thread that is over holds off everything, so that no signal is left with it. The row of the first one stays.
+    const isOver = at(P.Thread) === 0
+    if (isOver && at(P.Blocked) !== -1) say("P9", `${who} is over and still takes signals`)
+    const blocked = isOver ? 0 : at(P.Blocked)
     if (((blocked | at(P.Ignored) | at(P.Caught)) & UNCATCHABLE) !== 0) say("P9", `${who} holds off a signal that nobody can`)
     if ((at(P.Caught) & at(P.Ignored)) !== 0) say("P9", `${who} catches and ignores the same signal`)
     if ((at(P.Kill) !== LEAVING && !within(at(P.Kill), MAX_SIGNAL + 1)) || at(P.Critical) < 0) say("P9", `${who} is to end by ${at(P.Kill)}, depth ${at(P.Critical)}`)

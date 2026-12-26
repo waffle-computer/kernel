@@ -6,7 +6,7 @@ import { BLOCK_BYTES, NONE, PIPE_BUF, SMALL_PIPE_BYTES } from "../../../kernel/c
 import { Seen } from "../../lock/watch.ts"
 import type { Note, Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
-import { isTrying, N, type PipePlan, processesOf, Saw } from "./plan.ts"
+import { isTrying, N, type PipePlan, Saw } from "./plan.ts"
 import type { Waits } from "./waits.ts"
 
 export const TRIES = "pipe.tries"
@@ -17,6 +17,8 @@ export const TriesMoment = {
   /** Something of a long write had gone in by then. */
   PART: "pipe.only-a-part-for-a-try",
 } as const
+/** There was room for some of the last piece of a long write, and none of it went in. Seeds hardly ever come to that. */
+export const LAST_PIECE = "pipe.no-room-for-the-last-piece"
 
 /** The pipe as it was when an actor last gave the lock back in its call. */
 interface Found {
@@ -27,15 +29,13 @@ interface Found {
 
 export class Tries {
   private readonly found = new Map<number, Found>()
-  private writers: number
+  private writers = 1
   private isInRust = false
   constructor(
     private readonly rules: Rules,
     private readonly plan: PipePlan,
     private readonly waits: Waits,
-  ) {
-    this.writers = processesOf(plan)
-  }
+  ) {}
   /** After each note, when `held` bytes are in the pipe. */
   look({ actor, kind, b, step }: Note, held: number): void {
     if (kind === Saw.WRITERS) this.writers = b
@@ -72,6 +72,7 @@ export class Tries {
     )
     rules.sometimes(TriesMoment.NO_ROOM)
     if (left < whole) rules.sometimes(TriesMoment.PART)
+    if (isAllOrNone && whole > PIPE_BUF && room) rules.sometimes(LAST_PIECE)
   }
   /** `isOver` when everybody has said that it closes the end that takes bytes. The pipe has to count none of them any more either. */
   hasNothing({ actor, step }: Note, isOver: boolean): void {

@@ -78,7 +78,7 @@ export enum Saw {
   STATE = FIRST_OF_PART + 3,
   /** How many bytes it says that it has room for. */
   BYTES = FIRST_OF_PART + 4,
-  /** How many descriptors for writing there are, as the pipe counts them. */
+  /** How many open files for writing there are. All processes here share one. */
   WRITERS = FIRST_OF_PART + 5,
 }
 

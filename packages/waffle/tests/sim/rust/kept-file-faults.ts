@@ -2,10 +2,11 @@
 import { ThreadProperty } from "../engine.ts"
 import { fault } from "../lock/changes.ts"
 import { KeptProperty } from "../parts/kept-files/rules.ts"
+import { PartProperty } from "../parts/rules.ts"
 import { Crate } from "./crates.ts"
 
-const { ENDS, HELD } = Crate
-const { LEFT, ONE_FILE, TOLD } = KeptProperty
+const { ENDS, HELD, PIPES } = Crate
+const { ANSWERS, LEFT, ONE_FILE, TOLD } = KeptProperty
 
 export const keptFileFaults = [
   // In TypeScript the other process hears of an end too early. Here whoever lets go of the file next finds it free already, and
@@ -32,6 +33,27 @@ export const keptFileFaults = [
     "",
   ),
   fault("told-to-leave-and-not-called", TOLD, ENDS, "        me.wake(slot);\n", ""),
+  fault(
+    "called-and-not-told-to-leave",
+    TOLD,
+    ENDS,
+    "            me.set(thread.kill(), Some(why));\n",
+    "            if slot != home {\n                me.set(thread.kill(), Some(why));\n            }\n",
+  ),
+  fault(
+    "first-thread-is-over-and-takes-signals",
+    PartProperty.TABLES,
+    ENDS,
+    "        me.set(row.blocked(), SignalSet::ALL);\n",
+    "",
+  ),
+  fault(
+    "reader-told-of-the-end-too-early",
+    ANSWERS,
+    PIPES,
+    "take_out(locked, pipe, there, bytes, step)",
+    "if row.writers().is(0) { 0 } else { take_out(locked, pipe, there, bytes, step) }",
+  ),
   // Only this core looks a descriptor up again when it makes a step again.
   fault("file-not-kept", ONE_FILE, HELD, "me.has_threads() && me.thread.uses().is(None)", "false"),
   fault("looked-up-again-after-a-wait", ONE_FILE, HELD, "step.goes_on()", "step.is_later()"),

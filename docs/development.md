@@ -167,8 +167,8 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
 - `kept-files` has a process with two threads. One reads from a descriptor or writes to it, and the other one
   closes that descriptor meanwhile or puts another pipe there. A call has to stay with the pipe that it began
   with, and that pipe has to stay open for as long as the call needs it, and no longer. In some runs one thread
-  ends the process while the other one is in a call. `kept-files/orders.ts` changes the descriptor at each
-  access of a call.
+  ends the process while the other one sleeps in a call, and that one has to leave then. `kept-files/orders.ts`
+  changes the descriptor at each access of a call.
 - `terminal` has programs that print and one that reads, a shell that changes the settings, somebody who
   types, and signals. Its checks work out from the terminal's row what the page has to show and what the
   reader has to get. `terminal/orders.ts` ends a writer before each access of its calls, also while it does

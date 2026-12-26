@@ -1,6 +1,7 @@
 /** The descriptor changes at each access of a call, and the call goes on at each access of that change. */
-import type { ThreadSuite } from "../../engine.ts"
-import { everyTurnOf } from "../every-turn.ts"
+import type { ThreadRunner, ThreadSuite } from "../../engine.ts"
+import { searchOf } from "../../lock/scripted.ts"
+import { EveryTurn } from "../every-turn.ts"
 import { CALLER, HELPER, type KeptPlan, Place } from "./plan.ts"
 import { KeptMoment } from "./rules.ts"
 
@@ -23,10 +24,13 @@ const writing: KeptPlan = {
 
 /** Whichever core the suite has. */
 export const keptFileSearchesOf = (suite: ThreadSuite<KeptPlan>) => ({
-  "every-turn-of-a-kept-file": everyTurnOf(suite, {
-    plans: [reading, writing],
-    first: CALLER,
-    other: HELPER,
-    reaches: [KeptMoment.WENT_ON],
-  }),
+  // Two parts, because each of the plans has to come to that.
+  "every-turn-of-a-kept-file": searchOf(
+    suite,
+    [KeptMoment.WENT_ON],
+    ...[reading, writing].map(
+      (plan) => (runner: ThreadRunner<KeptPlan>) =>
+        new EveryTurn(runner, suite, plan, CALLER).turnsOf(plan, CALLER, HELPER),
+    ),
+  ),
 })

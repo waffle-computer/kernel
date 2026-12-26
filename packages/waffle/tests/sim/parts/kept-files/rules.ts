@@ -10,7 +10,7 @@ import type { Note, Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { PartRules } from "../rules.ts"
 import { joined, Queue, type Run, textOf } from "../runs.ts"
-import { CALLER, type KeptPlan, N, PARTNER, PIPES, Place, Saw } from "./plan.ts"
+import { CALLER, HELPER, type KeptPlan, N, PARTNER, PIPES, Place, Saw } from "./plan.ts"
 
 export const KeptProperty = {
   /** All bytes of a call go through the pipe that the descriptor stood for when it began. */
@@ -19,7 +19,7 @@ export const KeptProperty = {
   ANSWERS: "kept-files.answers",
   /** The other process hears that nobody has the far end any more, and only when a descriptor or a call no longer has it. */
   END: "kept-files.end",
-  /** A thread that sleeps in its call is called when the other one ends the process. */
+  /** A thread that sleeps in its call is called when the other one ends the process, and leaves then. */
   TOLD: "kept-files.told",
   /** In the end nothing is taken by a pipe that nobody has. */
   LEFT: "kept-files.left",
@@ -62,6 +62,8 @@ class Story {
   private call: Call | undefined
   /** The word at which the first thread sleeps in its call. */
   private asleep: { readonly address: number; isBeforeTheEnd: boolean } | undefined
+  /** The other thread has ended the process and called the first one out of its sleep. It has to leave now. */
+  private isToLeave = false
   private readonly left = new Set<number>()
   /** Pipes that the other process has let go of, or is about to. */
   private readonly closed = new Set<number>()
@@ -77,7 +79,7 @@ class Story {
   add(note: Note): void {
     this.parts.add(note)
     const { actor, kind, a, b, d } = note
-    if (actor === CALLER) this.asleep = undefined
+    if (actor === CALLER) this.goesOn(note)
     if (kind === N.RUN) return void this.got.get(actor)?.push({ writer: a, first: b, length: d })
     this.compare(actor)
     switch (kind) {
@@ -88,7 +90,7 @@ class Story {
       case Called.SLEEPS:
         return this.sleeps(note)
       case Called.CHANGED:
-        return this.calls(a)
+        return this.calls(note)
       case Saw.KEEPS:
         return this.decide()
       case Seen.LOCK:
@@ -131,8 +133,24 @@ class Story {
     this.decide()
     this.asleep = { address, isBeforeTheEnd: false }
   }
-  private calls(address: number): void {
-    if (this.asleep?.address === address) this.asleep = undefined
+  private calls({ actor, a: address }: Note): void {
+    if (this.asleep?.address !== address) return
+    // The rest of a wake can also reach one that fell asleep only after the end had begun. That one may go on for a moment.
+    if (actor === HELPER && this.plan.exits[HELPER]) this.isToLeave = this.asleep.isBeforeTheEnd
+    this.asleep = undefined
+  }
+  /** The first thread does something. */
+  private goesOn({ kind, a, step }: Note): void {
+    this.asleep = undefined
+    if (!this.isToLeave) return
+    if (kind !== Called.SLEEPS && kind !== N.ANSWERED && kind !== N.LEAVES) return
+    this.isToLeave = false
+    this.rules.always(
+      KeptProperty.TOLD,
+      kind === N.LEAVES && a === 1,
+      "a thread was called because its process ends, and it went on with its call",
+      `at step ${step}`,
+    )
   }
   /** When it fell asleep only after the other one began to leave, it may still find out by itself. */
   private hasLeft({ actor, step }: Note): void {
@@ -201,12 +219,14 @@ class Story {
       )
     }
     const isShort = plan.reads ? a === 0 : a < wanted
-    const isOver = Array.from(places).some((pipe) => this.closed.has(pipe))
+    const isOver = Array.from(places).some(
+      (pipe) => this.closed.has(pipe) && (!plan.reads || this.streams[pipe]!.held === 0),
+    )
     rules.always(
       KeptProperty.ANSWERS,
       a === moved && (!isShort || isOver),
       a === moved
-        ? "a call heard that the other side is gone, and it was not"
+        ? "a call heard of an end that had not come yet"
         : "a call did not say how many bytes it has moved",
       `it was told ${a} of ${wanted} at step ${step}, and it was ${moved}`,
     )

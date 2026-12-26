@@ -10,7 +10,7 @@ import { BEGAN_ANEW, TAKEN_BACK } from "./beginnings.ts"
 import { borrowerOf, N, ONE_STEP, type PipePlan, readerOf } from "./plan.ts"
 import { GROWN, OVERTAKEN, PipeMoment } from "./rules.ts"
 import { pipe } from "./suite.ts"
-import { TriesMoment } from "./tries.ts"
+import { LAST_PIECE, TriesMoment } from "./tries.ts"
 
 const planFor = (writes: readonly number[]): PipePlan => ({
   isChecked: false,
@@ -42,6 +42,7 @@ const trying: PipePlan = {
   leavesAfter: 1,
   writersTry: true,
 }
+const turnedAway = [TriesMoment.NO_ROOM, TriesMoment.PART] as const
 /** Three times as much as the small ring holds. Somebody else writes as much as one read takes, and then a byte. */
 const lending: PipePlan = {
   isChecked: false,
@@ -133,7 +134,8 @@ export const pipeSearchesOf = (suite: ThreadSuite<PipePlan>) => ({
     plans: [trying],
     first: LONG,
     other: readerOf(trying, 0),
-    reaches: [TriesMoment.NO_ROOM, TriesMoment.PART],
+    // The core in Rust takes what fits of the last piece.
+    reaches: suite.wasm ? turnedAway : [...turnedAway, LAST_PIECE],
   }),
   "every-end-of-a-write": everyEndOf(suite, {
     plans: [dying],
