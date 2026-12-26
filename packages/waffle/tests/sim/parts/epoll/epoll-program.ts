@@ -1,15 +1,12 @@
 /** The program that changes an epoll, its parent that waits for news, and the page that ends one of them and writes. */
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import {
-  Ctl,
   EpollBit,
   Epolls,
   Errno,
   type Kernel,
   KernelRows,
   ModuleRows,
-  P,
-  PAGE_OWNER,
   Ready,
 } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
@@ -18,18 +15,19 @@ import type { Context, Rules, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
 import { PartProperty } from "../rules.ts"
+import { setWorkerOf } from "../scene.ts"
 import {
   formatTables,
   TABLES_BYTES,
   type Tables,
   tablesFor,
   tablesForPage,
+  targetOf,
   usedRows,
 } from "../tables.ts"
-import { type EpollCalls, epollCallsFor, pipeBehind } from "./calls.ts"
+import { type EpollCalls, epollCallsFor } from "./calls.ts"
 import {
   type EpollPlan,
-  halfOf,
   MOST,
   N,
   newNumber,
@@ -42,6 +40,7 @@ import {
   WATCHES,
 } from "./plan.ts"
 import { check } from "./rules.ts"
+import { epollSceneOf } from "./scene.ts"
 import { brokenEpolls } from "./watches.ts"
 
 /** The first process is the parent, and has started the other one. Both have the same descriptors. */
@@ -57,26 +56,11 @@ const EVENTS: Readonly<Record<Trigger, number>> = {
 /** Longer than anybody is put aside. By then everybody has done what they can. */
 const LONG_MS = 1000
 
-const NONBLOCK = 4
-/** As `fcntl` does it. The core in Rust asks the open file whether a read may wait. */
-function neverWaitFor(kernel: Kernel, fd: number): void {
-  const { FILE_BASE, F } = KernelRows
-  const word = FILE_BASE + kernel.file(PARENT_SLOT, fd) * F.WORDS + F.Flags
-  kernel.update(() => kernel.set(word, kernel.words[word]! | NONBLOCK))
-}
 const byte = new Uint8Array(1)
 /** A process that is there until the end. */
 const survivorOf = ({ ends }: EpollPlan): number => (ends === PARENT ? PROGRAM_SLOT : PARENT_SLOT)
 const write = (kernel: Kernel, slot: number): number =>
-  kernel.writePipe(slot, pipeBehind(kernel, slot, TO), false, byte)
-function heardNow(epolls: Epolls, slot: number): readonly number[] {
-  const heard: number[] = []
-  epolls.wait(slot, EPOLL, MOST, true, (_index, _events, number) => {
-    heard.push(halfOf(number))
-  })
-  return heard
-}
-
+  kernel.writePipe(slot, targetOf(kernel, slot, TO), false, byte)
 /** Answers 0 when it got what was there. */
 function read(calls: EpollCalls, hasBytes: boolean): number {
   const count = calls.read(FROM, new Uint8Array(MOST))
@@ -126,7 +110,7 @@ async function endAndWrite(context: Context<EpollPlan>): Promise<void> {
 }
 
 /** Nobody may ask the kernel anything then. It would go round for ever on a list that leads in a circle. */
-function isBroken(rules: Rules, { words }: Kernel): boolean {
+function isBroken(rules: Rules, words: Int32Array): boolean {
   const [wrong] = brokenEpolls(words)
   rules.always(
     PartProperty.TABLES,
@@ -165,24 +149,24 @@ class EpollWatch extends CallWatch {
 
 export const subject: Subject<EpollPlan> = {
   sizes: [TABLES_BYTES],
-  setUp([memory], { old, hasBytes, isHeard }) {
+  setUp([memory], { old, hasBytes, isHeard }, alone) {
     formatTables(memory!)
-    const { kernel } = tablesFor(memory!, PAGE_OWNER)
-    const epolls = new Epolls(kernel)
-    const parent = kernel.createHost(PARENT)
-    kernel.pipe(parent, false)
-    neverWaitFor(kernel, FROM)
-    epolls.create(parent, false)
+    const scene = epollSceneOf(memory!, PARENT, alone)
+    const parent = scene.host()
+    scene.pipe(parent)
+    // The core in Rust asks the open file whether a read may wait.
+    scene.neverWaits(parent, FROM)
+    scene.epoll(parent)
     for (let which = 0; which <= WATCHES; which++) {
-      if (which > 0) kernel.dup(parent, FROM, 0, false, false)
+      if (which > 0) scene.copy(parent, FROM)
       if (which === WATCHES) continue
       const number = oldNumber(which)
       const upper = upperHalfOf(number)
-      epolls.control(parent, EPOLL, Ctl.ADD, fdOf(which), EVENTS[old], number, upper)
+      scene.watch(parent, EPOLL, fdOf(which), EVENTS[old], number, upper)
     }
-    if (hasBytes) write(kernel, parent)
-    if (isHeard) heardNow(epolls, parent)
-    kernel.setProc(kernel.fork(parent), P.Worker, PROGRAM)
+    if (hasBytes) scene.write(parent, TO)
+    if (isHeard) scene.heard(parent, EPOLL, MOST)
+    setWorkerOf(memory!, scene.fork(parent), PROGRAM)
   },
   act(context) {
     const { me, memories } = context
@@ -191,21 +175,23 @@ export const subject: Subject<EpollPlan> = {
     return endAndWrite(context)
   },
   watch: (watching) => new EpollWatch(watching),
-  check(rules, { plan, memories: [memory], notes }) {
-    const { kernel } = tablesFor(memory!, PAGE_OWNER)
-    const epolls = new Epolls(kernel)
-    if (isBroken(rules, kernel)) return
+  check(rules, { plan, memories: [memory], notes }, alone) {
+    const words = new Int32Array(memory!)
+    if (isBroken(rules, words)) return
+    const { ends } = plan
+    const scene = epollSceneOf(memory!, ends === PARENT ? PROGRAM : PARENT, alone)
     const slot = survivorOf(plan)
-    const later = [heardNow(epolls, slot), heardNow(epolls, slot)]
-    write(kernel, slot)
-    later.push(heardNow(epolls, slot))
-    if (isBroken(rules, kernel)) return
+    const heard = (): readonly number[] => scene.heard(slot, EPOLL, MOST)
+    const later = [heard(), heard()]
+    scene.write(slot, TO)
+    later.push(heard())
+    if (isBroken(rules, words)) return
     // Both have the epoll, unless one has ended already.
-    if (plan.ends !== PROGRAM) kernel.end(PROGRAM_SLOT, 0)
-    if (plan.ends !== PARENT) kernel.end(PARENT_SLOT, 0)
+    if (ends !== PROGRAM) scene.end(PROGRAM_SLOT)
+    if (ends !== PARENT) scene.end(PARENT_SLOT)
     const left = {
-      epolls: usedRows(kernel.words, EPOLL_BASE, MAX_EPOLLS, Epoll.WORDS, Epoll.State),
-      watches: usedRows(kernel.words, WATCH_BASE, MAX_WATCHES, Watch.WORDS, Watch.Epoll),
+      epolls: usedRows(words, EPOLL_BASE, MAX_EPOLLS, Epoll.WORDS, Epoll.State),
+      watches: usedRows(words, WATCH_BASE, MAX_WATCHES, Watch.WORDS, Watch.Epoll),
     }
     check(rules, notes, plan, memory!, { later, left })
   },

@@ -38,7 +38,9 @@ export class Scripted<Plan> {
   }
   /** Afterwards `accesses` has what it did. */
   protected run(one: Case<Plan>): Outcome<Plan> {
-    return this.runner.lab.run(one, true)
+    const outcome = this.runner.lab.run(one, true)
+    if (outcome.steps === 0) throw new Error(`no run to make orders from: ${outcome.message}`)
+    return outcome
   }
   protected accesses(): Iterable<Access> {
     const { lab } = this.runner
