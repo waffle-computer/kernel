@@ -79,6 +79,10 @@ export class Line {
   bind(address: Uint8Array): number {
     return this.sockets.bind(this.fd, address)
   }
+  /** Shares its address with others that do so too, as servers do. */
+  reuse(): number {
+    return this.sockets.reuse(this.fd)
+  }
   listen(backlog: number): number {
     return this.sockets.listen(this.fd, backlog)
   }

@@ -136,6 +136,8 @@ test.each(FAMILIES)(
     const gateway = await outside.gateway(way)
     const bound = (domain: Domain) => {
       const line = new Client(beside, gateway).open(domain)
+      // Without it Rust gives a second one no address that somebody has, as Linux does.
+      expect(line.reuse()).toBe(0)
       expect(line.bind(addressIn(domain, PORT))).toBe(0)
       return { line, hasSomebody: (): boolean => line.accept() !== undefined }
     }
