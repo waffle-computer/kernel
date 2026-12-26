@@ -113,9 +113,10 @@ class Tab {
     return resolve
   }
   private readonly lock: VolumeLock = {
-    take: async (signal) => {
+    take: async (late, unwanted = late) => {
+      const over = AbortSignal.any([late, unwanted])
       try {
-        const giveBack = await holdLock(this.locks.manager(MINE), LOCK, signal)
+        const giveBack = await holdLock(this.locks.manager(MINE), LOCK, over)
         this.onLock()
         return giveBack
       } catch (error) {
@@ -254,14 +255,15 @@ test("a page that is left hears at once that its disk Worker has left the line, 
     hasAnswered = true
     page.resolve()
   }
+  const leaveTheLine = (): void => {
+    tab.eyes.see(Sight.Hidden)
+    whenSaying(FileState.LEAVING, "after", () => void goOn())
+  }
   const course = (function* () {
     tab.eyes.see(Sight.Hidden)
     yield
     tab.takenByAnother()
-    void tab.locks.whenQueued(LOCK).then(() => {
-      tab.eyes.see(Sight.Hidden)
-      whenSaying(FileState.LEAVING, "after", () => void goOn())
-    })
+    void tab.locks.whenQueued(LOCK).then(leaveTheLine)
     tab.eyes.see(Sight.Visible)
     yield
     // Others can have the volume only when the browser has answered. For programs and the app that is no difference.
@@ -276,16 +278,17 @@ test("a page that is left hears at once that its disk Worker has left the line, 
 test("a disk Worker whose file opens just as it leaves the line calls it closed only when others can have the volume", async () => {
   const tab = new Tab()
   const holders: (string | undefined)[] = []
+  const left = Promise.withResolvers<void>()
+  const openTheFile = (): void => {
+    whenSaying(FileState.CLOSED, "before", () => holders.push(tab.holder))
+    left.resolve()
+  }
   await tab.live(
     (function* () {
       tab.eyes.see(Sight.Hidden)
       yield
-      const left = Promise.withResolvers<void>()
       tab.onReopen = () => {
-        whenSaying(FileState.LEAVING, "after", () => {
-          whenSaying(FileState.CLOSED, "before", () => holders.push(tab.holder))
-          left.resolve()
-        })
+        whenSaying(FileState.LEAVING, "after", openTheFile)
         tab.eyes.see(Sight.Hidden)
         return left.promise
       }

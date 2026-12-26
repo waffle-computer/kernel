@@ -27,6 +27,8 @@ import { FileState } from "../../core.ts"
 
 const NEVER = 60_000
 const SOON = 5
+const VOLUME = "one"
+const LOCK = `volume:${VOLUME}`
 const [QUOTA, USED] = [1000, 300]
 const giveBack = (): Promise<void> => Promise.resolve()
 const reasonOf = (work: Promise<unknown>): Promise<unknown> =>
@@ -46,8 +48,9 @@ function lockThatIsTaken(isTaken = true): VolumeLock & { release(): void } {
   const free = Promise.withResolvers<() => Promise<void>>()
   if (!isTaken) free.resolve(giveBack)
   return {
-    take(signal) {
-      signal.addEventListener("abort", () => free.reject(signal.reason))
+    take(late, unwanted) {
+      const over = unwanted ? AbortSignal.any([late, unwanted]) : late
+      over.addEventListener("abort", () => free.reject(over.reason))
       return free.promise
     },
     isTaken: () => Promise.resolve(isTaken),
@@ -65,7 +68,7 @@ test("the browser's locks say at once that a volume is free, or that somebody ha
   const locks = new FakeLocks({ post: (_client, answer) => void setTimeout(answer) })
   const { told, tell } = toldStages()
   const taking = (page: string, onBusy: Busy) =>
-    takeVolume(lockOf("one", locks.manager(page)), { onBusy, reloadGraceMs: 0 }, tell)
+    takeVolume(lockOf(VOLUME, locks.manager(page)), { onBusy, reloadGraceMs: 0 }, tell)
   const first = await taking("first", Busy.Wait)
   expect(told).toEqual([])
   expect(await codeOf(taking("second", Busy.Error))).toBe("WORKSPACE_BUSY")
@@ -110,7 +113,7 @@ test("a volume that became free while the page stood still is not refused", asyn
   const free = lockThatIsTaken(false)
   let asked = 0
   const lock: VolumeLock = {
-    take: (signal) => (asked++ === 0 ? taken : free).take(signal),
+    take: (...ends) => (asked++ === 0 ? taken : free).take(...ends),
     isTaken: () => Promise.resolve(false),
     answered: taken.answered,
   }
@@ -135,10 +138,10 @@ test("that is so also when it waits once more, because the volume was free as it
   const again = Promise.withResolvers<void>()
   let asked = 0
   const lock: VolumeLock = {
-    take: (signal) => {
-      if (asked++ === 0) return first.take(signal)
+    take: (...ends) => {
+      if (asked++ === 0) return first.take(...ends)
       again.resolve()
-      return second.take(signal)
+      return second.take(...ends)
     },
     isTaken: () => Promise.resolve(false),
     answered: first.answered,
@@ -148,6 +151,42 @@ test("that is so also when it waits once more, because the volume was free as it
   await again.promise
   over.abort("given up")
   expect(await taking).toBe("given up")
+})
+/** A page looks who has the volume, to take it from its own disk Worker. It has no time until `goOn`. */
+async function siteWithLookingPage() {
+  const locks = new FakeLocks()
+  const page = locks.manager("page")
+  const looks = Promise.withResolvers<void>()
+  const time = Promise.withResolvers<() => unknown>()
+  void page.request(`taking:${VOLUME}`, async () => {
+    looks.resolve()
+    return (await time.promise)()
+  })
+  await looks.promise
+  return { locks, page, goOn: time.resolve }
+}
+const HURRIED = [
+  { onBusy: "error", reloadGraceMs: 0 },
+  { onBusy: "error", reloadGraceMs: SOON },
+] as const
+test.each(HURRIED)(
+  "%p gets a volume that nobody has, although a page that may take it away stands still",
+  async (patience) => {
+    const { locks } = await siteWithLookingPage()
+    await takeVolume(lockOf(VOLUME, locks.manager("disk")), patience, () => {})
+    expect(locks.holder(LOCK)).toBe("disk")
+  },
+)
+test.each(HURRIED)("%p gets a volume that such a page has just taken from it", async (patience) => {
+  const { locks, page, goOn } = await siteWithLookingPage()
+  const taking = takeVolume(lockOf(VOLUME, locks.manager("disk")), patience, () => {})
+  // Long after its time is over.
+  await Bun.sleep(10 * SOON)
+  goOn(() => page.request(LOCK, { steal: true }, () => undefined))
+  const giveVolumeBack = await taking
+  expect(locks.holder(LOCK)).toBe("disk")
+  await giveVolumeBack()
+  expect(locks.heldNames()).toEqual([])
 })
 test("whoever wants a volume back does not get it from another owner, unless that one goes at once", async () => {
   const { signal } = new AbortController()
