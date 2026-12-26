@@ -6,7 +6,7 @@ import {
   type NetOutboundTarget,
   type NetResolve,
 } from "../../../browser/net/outbound.ts"
-import { Outside } from "../../../kernel/sockets/outside.ts"
+import { type Connection, Outside } from "../../../kernel/sockets/outside.ts"
 import { query, Rcode, responseWith, RrType, truncated, type Rr } from "../../dns-lab.ts"
 import { inet, inet6 } from "../core/socket-steps.ts"
 import { Domain, Errno, kernelLayout, NetErrno, nextTurn, SocketType } from "../core.ts"
@@ -315,6 +315,31 @@ test(
   SLOW_MS,
 )
 
+/** After a short write, Connection.write sends the rest of that same answer. Nobody reads to make room. */
+async function waitForBlockedWrites(
+  programs: readonly Program[],
+  question: Uint8Array,
+): Promise<void> {
+  const short = new Set<Connection>()
+  const rest = new Map<Connection, Promise<number>>()
+  const write = outside.write.bind(outside)
+  const writes = spyOn(outside, "write").mockImplementation(async (stream, bytes) => {
+    const sent = write(stream, bytes)
+    if (short.has(stream)) rest.set(stream, sent)
+    const count = await sent
+    if (count < bytes.length) short.add(stream)
+    return count
+  })
+  try {
+    for (const program of programs) for (let i = 0; i < 40; i++) program.write(question)
+    await until(() => rest.size === programs.length)
+    // All writes that could finish in this thread have had a turn to do so.
+    for (const sent of rest.values()) expect(Bun.peek.status(sent)).toBe("pending")
+  } finally {
+    writes.mockRestore()
+  }
+}
+
 test(
   "streams whose programs leave while the server writes to them make room at once",
   async () => {
@@ -324,22 +349,19 @@ test(
     const stalled = Array.from({ length: MOST_STREAMS }, () =>
       new Program(gateway, SocketType.STREAM).call(),
     )
-    const writes = spyOn(outside, "write")
-    // Forty answers are more than a stream holds, and nobody reads them.
-    for (const program of stalled) for (let i = 0; i < 40; i++) program.write(question)
-    await until(() => new Set(writes.mock.calls.map(([stream]) => stream)).size === MOST_STREAMS)
-    writes.mockRestore()
-    for (const program of stalled) program.end()
-    let fresh = new Program(gateway, SocketType.STREAM).call()
+    await waitForBlockedWrites(stalled, question)
+    const closes = spyOn(outside, "close")
+    try {
+      for (const program of stalled) program.end()
+      await until(() => new Set(closes.mock.calls.map(([stream]) => stream)).size === MOST_STREAMS)
+    } finally {
+      closes.mockRestore()
+    }
+    // The server has closed all sixteen streams. No idle timer has run.
+    const fresh = new Program(gateway, SocketType.STREAM).call()
     fresh.write(question)
-    await until(() => {
-      if (fresh.isOver() && fresh.heard.length === 0) {
-        fresh = new Program(gateway, SocketType.STREAM).call()
-        fresh.write(question)
-      }
-      return fresh.heard.length > 60_000
-    })
-    // No idle timer has run. The ended streams themselves made room.
+    await until(() => fresh.isOver() || fresh.heard.length > 60_000)
+    expect(fresh.heard.length).toBeGreaterThan(60_000)
     fresh.end()
   },
   SLOW_MS,

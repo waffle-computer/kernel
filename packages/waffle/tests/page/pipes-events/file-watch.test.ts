@@ -47,6 +47,8 @@ class Heard {
     const heard = new Heard(page, path, recursive)
     while (heard.batches.length === 0) {
       expect(page.program.write(probe, encoder.encode("x"))).toBe(1)
+      // FileCalls.sync awaits PageWatches.flush, which delivers every queued batch before
+      // it returns. A write before registration has no event. None can arrive after forget().
       await page.runtime.filesystem.sync()
     }
     expect(heard.all()).toContain("change probe")
