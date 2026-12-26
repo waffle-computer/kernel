@@ -140,6 +140,8 @@ class Runner {
   /** The calls that wait for the program's signal handlers, the innermost last. */
   readonly handling: Handling[] = []
   task: Task | undefined
+  /** The path that its program was started by, for reports. */
+  path = ""
   /** The number of the one that its program has or will have. Its Worker loads no other, because each can change the realm. */
   adapter = NO_ADAPTER
   seat: Seat<Task> | undefined
@@ -192,6 +194,7 @@ interface Waiter {
 interface Ready {
   readonly p: Task
   readonly program: Program
+  readonly path: string
   readonly adapter: number
 }
 
@@ -537,17 +540,14 @@ export class LaneHost extends Host {
     return true
   }
   private refused(runner: Runner, p: Task): void {
-    const { words, lane, adapter } = runner
+    const { words, lane, path, adapter } = runner
     const length = Math.min(words[L.Args]!, REASON_BYTES)
     const text = new Uint8Array(lane.window).slice(WINDOW_START, WINDOW_START + length)
     const why = new TextDecoder().decode(text)
-    this.own.onRefused({ program: this.nameOf(p), adapter, why })
+    this.own.onRefused({ program: path, adapter, why })
     // Whoever has killed it meanwhile hears that.
     if (!this.calls.gone(p)) p.over = this.notBegun(p, ENOEXEC)
     this.leave(runner, LEAVE)
-  }
-  private nameOf({ slot }: Task): string {
-    return this.kernel.commands.of(slot).path
   }
   /**
    * A stop holds a program here at its next call, for others see nothing of it but its calls. To say for each call that it runs,
@@ -742,17 +742,17 @@ export class LaneHost extends Host {
     for (let slot = kernel.nextJob(false); slot !== NONE; slot = kernel.nextJob(false)) {
       const job = kernel.takeJob(slot)
       const p = this.adoptTask(slot)
-      const [argv, environ] = unpack(unpackState(kernel.data(job.block, job.bytes), p))
+      const [argv, environ, path] = unpack(unpackState(kernel.data(job.block, job.bytes), p))
       kernel.finishJob(slot)
       p.argv = argv
       p.environ = environ
-      void this.makeReady(p)
+      void this.makeReady(p, new TextDecoder().decode(path))
       found = true
     }
     return found
   }
   /** Compiles the program of `p`. Which adapter that has is asked of the open file again: somebody may have written to it since. */
-  private async makeReady(p: Task): Promise<void> {
+  private async makeReady(p: Task, path: string): Promise<void> {
     const file = this.fileFor(p)
     if (!file || file.adapter === NO_ADAPTER) return this.failStart(p, ENOEXEC)
     const program = this.knownIn(file.facts) ?? this.programs.in(file.key)
@@ -762,7 +762,7 @@ export class LaneHost extends Host {
     file.forget()
     this.kernel.closeProgram(p.slot)
     if (errno !== 0) return this.failStart(p, errno)
-    this.unplaced.push({ p, program: program.toRun, adapter: file.adapter })
+    this.unplaced.push({ p, program: program.toRun, path, adapter: file.adapter })
     this.keepSpare()
   }
   /** 0 when `program` is compiled or `p` was ended meanwhile, or why it can't be. */
@@ -779,11 +779,11 @@ export class LaneHost extends Host {
   private place(): boolean {
     let found = false
     for (const ready of this.unplaced.splice(0)) {
-      const { p, program } = ready
+      const { p } = ready
       const runner = this.waitingFor(ready.adapter)
       const adapter = this.adapters.get(ready.adapter)
       if (this.calls.gone(p)) this.failStart(p, 0)
-      else if (runner && adapter) this.assign(runner, p, program, adapter)
+      else if (runner && adapter) this.assign(runner, ready, adapter)
       else {
         this.unplaced.push(ready)
         continue
@@ -792,7 +792,7 @@ export class LaneHost extends Host {
     }
     return found
   }
-  private assign(runner: Runner, p: Task, program: Program, adapter: NumberedAdapter): void {
+  private assign(runner: Runner, { p, program, path }: Ready, adapter: NumberedAdapter): void {
     const wanted = program.wanted.concat(ALWAYS)
     const { seat, guest, imports } = makePlace({ wanted }, this.calls, this.placement)
     guest.bind({ buffer: runner.lane.window } as unknown as WebAssembly.Memory)
@@ -806,6 +806,7 @@ export class LaneHost extends Host {
       return flags
     }
     runner.task = p
+    runner.path = path
     runner.seat = seat
     runner.served = wanted.map(({ module, name }) => {
       const shape = SHAPES.get(`${module}.${name}`)
@@ -820,7 +821,7 @@ export class LaneHost extends Host {
     this.attend(runner)
     if (adapter.connects) this.askForPort(runner, p)
     const start: RunnerStart = {
-      name: this.nameOf(p),
+      name: path,
       module: program.module!,
       outside: program.outside,
       adapter,

@@ -1162,14 +1162,17 @@ export abstract class Host implements Lifecycle {
     // Whatever can fail comes before the old program is gone. Another Worker reads a program from the file that this one has open.
     const errno = program.id === NONE ? this.programFiles.keep(p.slot, file!.handle) : 0
     if (errno < 0) return errno
+    const path = this.absolute(p, executable)
+    // The Worker of a program with an adapter can't take it from the tables, where the core in Rust keeps the path of the file.
+    const strings = pack(argv, environ, hasAdapter ? path : "")
     // Until the process has the file and these, they belong to the thread that asks, and end with its Worker.
-    const job = this.request(p, p.slot, program, START, pack(argv, environ))
+    const job = this.request(p, p.slot, program, START, strings)
     if (!job) {
       kernel.releaseFiles(p.slot)
       return -ENOMEM
     }
     this.counters.execs++
-    const runs = { path: this.absolute(p, executable), args: argv.bytes, name }
+    const runs = { path, args: argv.bytes, name }
     if (kernel.hasThreads(p.slot)) {
       kernel.replace(p.slot, job, runs, only)
       return GONE
