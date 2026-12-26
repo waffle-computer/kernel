@@ -16,7 +16,7 @@ import {
   STAT_BYTES,
   STEP_LOOKS,
   type Task,
-  LockKind,
+  type LockKind,
 } from "../core.ts"
 import { observe as observeFor } from "../core/eventful.ts"
 import { lockAll as lockFor } from "../core/programs.ts"

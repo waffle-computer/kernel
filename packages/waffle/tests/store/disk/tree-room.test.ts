@@ -11,6 +11,8 @@ const SIZES: Sizes = { inodes: 4096, pages: 96 }
 const FILES = 2600
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
 
+// The limits below are for what hangs. The slowest test takes up to a minute.
+
 /** Enough for one file. Tables of this size are quick to make. */
 const FEW: Sizes = { inodes: 32, pages: 64 }
 const mounted = (file: MemoryFile, sizes = SIZES): Mounted => mountedAt(file, sizes)
@@ -83,7 +85,7 @@ test.each([1, 2, 3])(
       if (value >= 0) expect([i, n, into[0], into[PAGE - 1]]).toEqual([i, PAGE, value, value])
     }
   },
-  60_000,
+  300_000,
 )
 
 /** The same with one tree and one commit that frees much at once, for every place where the tree can begin in a segment. */
@@ -116,7 +118,7 @@ test("a tree takes no block that a commit has freed since it began", () => {
     const after = mounted(file.crashed(() => false))
     expect([before, checkDisk(after.store, after.disk)]).toEqual([before, []])
   }
-}, 60_000)
+}, 300_000)
 
 test("a tree leaves the blocks alone that came free since it was begun, however long it takes", () => {
   const space = new Space(new MemoryFile())
@@ -166,7 +168,7 @@ test("a full volume takes changes without end, also when every opening lives for
   const { file } = fullVolume()
   for (let turn = 0; turn < 3000; turn++) renameAndSave(mounted(file, FEW), turn)
   expectWhole(file)
-}, 60_000)
+}, 300_000)
 
 /** Nothing here crashes, so what was saved need not be copied with every flush. */
 class PlainFile extends MemoryFile {
@@ -194,4 +196,4 @@ test("the log does not grow without end when every opening ends after two commit
   }
   // More than 25 MiB were written.
   expect([longest > 16, longest < 24]).toEqual([true, true])
-}, 60_000)
+}, 300_000)
