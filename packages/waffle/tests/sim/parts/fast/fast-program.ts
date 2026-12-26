@@ -19,10 +19,13 @@ import { tidy } from "../../lock/tidy.ts"
 import { Seen } from "../../lock/watch.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
+import { setWorkerOf, sceneOf } from "../scene.ts"
 import {
   AT,
+  fileOf,
   formatTables,
   PAGES_WORKER,
+  processWord,
   rowOf,
   type Tables,
   TABLES_BYTES,
@@ -146,14 +149,14 @@ class FastWatch extends CallWatch {
 
 export const subject: Subject<FastPlan> = {
   sizes: [TABLES_BYTES],
-  setUp([memory], { workers }) {
+  setUp([memory], { workers }, alone) {
     formatTables(memory!)
-    const { kernel } = tablesFor(memory!, PAGE_OWNER)
-    const host = kernel.createHost(PAGES_WORKER)
-    kernel.pipe(host, false)
+    const scene = sceneOf(memory!, PAGES_WORKER, alone)
+    const host = scene.host()
+    scene.pipe(host)
     for (let worker = 0; worker < workers; worker++) {
-      tablesFor(memory!, worker).kernel.begin()
-      kernel.setProc(kernel.fork(host), P.Worker, worker)
+      sceneOf(memory!, worker, alone).begin()
+      setWorkerOf(memory!, scene.fork(host), worker)
     }
   },
   act: (context) => (context.me === pageOf(context.plan) ? endThem(context) : work(context)),
@@ -161,14 +164,14 @@ export const subject: Subject<FastPlan> = {
   check(rules, { plan, memories: [memory], notes }) {
     const { kernel } = tablesFor(memory!, PAGE_OWNER)
     const processes = Array.from({ length: plan.workers }, (_, worker): Process => {
-      const at = (field: number): number => kernel.proc(rowOfWorker(worker), field)
+      const at = (field: number): number => processWord(kernel, rowOfWorker(worker), field)
       const fds = Array.from({ length: KernelRows.MAX_FDS }, (_word, fd) => fd)
       return {
         isRunning: at(P.State) === ProcState.Running,
         open: fds.filter((fd) => at(P.Fds + fd) !== 0),
       }
     })
-    check(rules, notes, { plan, memory: memory!, processes, file: kernel.file(PAGES_ROW, PIPE) })
+    check(rules, notes, { plan, memory: memory!, processes, file: fileOf(kernel, PAGES_ROW, PIPE) })
   },
   nameOf: (_memory, address) => nameOf(address),
   noteOf: (kind) => N[kind] ?? Saw[kind] ?? Called[kind] ?? Seen[kind]!,

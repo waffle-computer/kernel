@@ -271,6 +271,33 @@ const inLine: PageCase = {
   },
 }
 
+/**
+ * The disk Worker of `old` stands in a call for its file, and goes on only after the clear. Firefox doesn't finish that before the Worker
+ * hears of it. There the Worker goes on once the clear has reached the page.
+ */
+async function clearWhileStill(t: Tabs, old: StorePage): Promise<void> {
+  await old.call("reached")
+  await old.call("listen")
+  const clearing = clear(t)
+  await (t.engine === Engine.Firefox ? old.call("hearsClear") : clearing)
+  await old.call("go")
+  await clearing
+}
+/** Chromium can stay for good inside the call that closes a file from before a clear. */
+const inErasure: PageCase = {
+  name: "eraseCorrupt ends when the site is cleared while it reads the volume, and removes nothing",
+  async work(t, volume) {
+    const old = await withVolume(t, volume)
+    await old.call("order", Deed.TEAR, volume)
+    const erasing = old.call("erase", volume, Trouble.PAUSE_READ)
+    await clearWhileStill(t, old)
+    const failed = await erasing
+    t.check("it says that the site was cleared", failed?.code === LOST, failed)
+    await old.close()
+    await expectUsable(t, await startedOrCleared(t, await openPage(t), volume), volume)
+  },
+}
+
 /** The page answers late, in tasks that are long one by one. */
 const keepBusy = ({ page }: Tab): Promise<void> =>
   page.evaluate(
@@ -322,5 +349,6 @@ export const CLEAR_CASES: readonly PageCase[] = during.concat(
   live,
   betweenTries,
   inLine,
+  inErasure,
   busy,
 )

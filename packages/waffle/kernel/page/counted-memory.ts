@@ -19,7 +19,8 @@ export class CountedMemory {
   makeTables({ base, bytes: more }: KernelLayout): SharedArrayBuffer {
     return this.make(base * Int32Array.BYTES_PER_ELEMENT + more)
   }
-  private make(length: number): SharedArrayBuffer {
+  /** Throws when the page may not have so many bytes more. */
+  make(length: number): SharedArrayBuffer {
     this.mustGoOn()
     const buffer = this.ledger.buffer(LABEL, { kind: "fixed-buffer", length: bytes(length) })
     this.made.push(buffer)

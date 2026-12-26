@@ -106,7 +106,10 @@ export class ApartHost extends SuspendHost {
 /** A second Worker beside that of `host`, with the same core. It starts whatever that one doesn't. */
 export function beside(
   { files, kernel: { memory, at }, image, core }: SuspendHost,
-  { coreOf = usualCore, ...options }: Pick<HostOptions, "compile" | "checked" | "memory"> & OwnCore,
+  {
+    coreOf = usualCore,
+    ...options
+  }: Pick<HostOptions, "compile" | "checked" | "memory" | "elsewhere"> & OwnCore,
   Host = SuspendHost,
   OwnFiles = Files,
 ): SuspendHost {
