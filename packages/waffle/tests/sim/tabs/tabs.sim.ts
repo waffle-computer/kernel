@@ -35,7 +35,7 @@ async function goesWell(input: TabsInput, first = 0): Promise<ReadonlySet<string
 
 test.each(Object.entries(repairedCases))(
   "%s goes well",
-  async (_name, input) => void (await goesWell(input)),
+  async (name, input) => void (await goesWell(input, FIRST_DRAW[name])),
   HANG_MS,
 )
 test.each(Object.entries(excusedCases))(
