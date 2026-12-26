@@ -93,7 +93,7 @@ export class Task {
   forChild = false
   /** Signal handlers that are running on stacks of their own. */
   handlers = 0
-  /** The signal of the handler that runs, or 0 before it is taken, see `CombinedCalls.handling`. */
+  /** The signal of the handler that runs, or 0 before it is taken, see `handling` in `kernel/core/handling.ts`. */
   handled = 0
   /** The process of the code around the kernel, which runs no program. */
   outside = false

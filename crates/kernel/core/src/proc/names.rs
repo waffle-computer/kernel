@@ -3,7 +3,8 @@ use super::{About, Subject, has_ended, shapes};
 use crate::calls::Behind;
 use crate::commands::{copy_path, steady};
 use crate::path::Who;
-use abi::layout::{Errno, FileType, ProcEntry, may, open_flag};
+use abi::Refusal;
+use abi::layout::{Errno, FileKind, FileType, ProcEntry, may, open_flag};
 use ground::Cut;
 use ground::bytes::Bytes;
 use ground::ids::{Fd, FileId, HandleId, InodeId, Node, ProcId, Slot};
@@ -208,7 +209,7 @@ pub fn lead(
     who: Who,
     looks: Slot,
     link: ProcId,
-) -> Packed<Result<Lead, Errno>> {
+) -> Packed<Result<Lead, Refusal>> {
     Packed::new(find_lead(quiet, area, who, looks, link))
 }
 #[inline(always)]
@@ -218,14 +219,14 @@ fn find_lead(
     who: Who,
     looks: Slot,
     link: ProcId,
-) -> Result<Lead, Errno> {
+) -> Result<Lead, Refusal> {
     let subject = Subject::of(link).ok_or(Errno::ENOENT)?;
     if subject.about == About::Entry(ProcEntry::Own) {
-        return own(looks).map(|own| Lead::To(Node::Computed(own)));
+        return Ok(Lead::To(Node::Computed(own(looks)?)));
     }
     let home = subject.home(quiet).ok_or(Errno::ENOENT)?;
     if !may_look(who, home) {
-        return Err(Errno::EACCES);
+        return Err(Errno::EACCES.into());
     }
     let node = match subject.about {
         About::Entry(ProcEntry::Exe) => {
@@ -233,18 +234,21 @@ fn find_lead(
             return if runs_one {
                 Ok(Lead::Path)
             } else {
-                Err(Errno::ENOENT)
+                Err(Errno::ENOENT.into())
             };
         }
         About::Entry(ProcEntry::Root) => Some(Node::Stored(InodeId::ROOT)),
-        About::Entry(ProcEntry::Cwd) => home.row().cwd().get().and_then(node_of),
+        About::Entry(ProcEntry::Cwd) => match home.row().cwd().get() {
+            Some(file) => node_of(file)?,
+            None => None,
+        },
         About::Entry(_) => None,
         About::Open(fd) => {
             let file = open_as(home, fd).ok_or(Errno::ENOENT)?;
-            node_of(file).or(Some(Node::Computed(link)))
+            node_of(file)?.or(Some(Node::Computed(link)))
         }
     };
-    node.map(Lead::To).ok_or(Errno::ENOENT)
+    Ok(Lead::To(node.ok_or(Errno::ENOENT)?))
 }
 /// The directory of the process that asks.
 #[inline(always)]
@@ -258,10 +262,13 @@ pub fn may_look(who: Who, home: Slot) -> bool {
     let row = home.row();
     who.uid == Uid::ROOT || row.uid().is(who.uid) && row.gid().is(who.gid)
 }
-/// The file of the store or of `/proc` behind an open file.
+/// The file of the store or of `/proc` behind an open file. A directory can also be in a folder whose files are not in the tables.
 #[inline(always)]
-pub fn node_of(file: FileId) -> Option<Node> {
-    handle_of(file)?.row().node().get()
+pub fn node_of(file: FileId) -> Result<Option<Node>, Refusal> {
+    if file.row().kind().is(FileKind::Folder) {
+        return Err(Refusal::NotHere);
+    }
+    Ok(handle_of(file).and_then(|handle| handle.row().node().get()))
 }
 /// By which name the file was opened that a link of `/proc` leads to.
 #[inline(never)]
@@ -308,6 +315,7 @@ fn handle_of(file: FileId) -> Option<HandleId> {
         | Behind::Socket
         | Behind::Watching
         | Behind::Process
+        | Behind::Folder
         | Behind::Elsewhere => return None,
     };
     handle.get()

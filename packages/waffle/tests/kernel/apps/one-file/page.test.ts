@@ -5,6 +5,7 @@ import { Pending } from "../../../../kernel/late/pending.ts"
 import { isSameSource, sourceOf } from "../../../../kernel/late/source.ts"
 import { Errno, Files, newStat, NONE, PAGE_OWNER, ROOT_INO, SOURCE_WORDS } from "../../core.ts"
 import { clear, put } from "./changes.ts"
+import { patient } from "./other-process.ts"
 import { ending, LOOKED_AT, ONE, OTHER, SYSTEM, TWO } from "./programs.ts"
 import { COMMAND, EXECS, HANG_MS, NOTHING, SPAWNS, type World, world } from "./world.ts"
 
@@ -28,7 +29,7 @@ const known = async (bytes: Uint8Array): Promise<Known> => ({
 /** Nobody knows more of the program in `one` than that the page has it. After somebody has asked, it is `loaded`. */
 async function pageWorld(loaded: Uint8Array): Promise<PageWorld> {
   const made = await world()
-  const { host, kernel } = made
+  const { host, other, kernel } = made
   const { files } = host
   const page = new Files(host.kernel.memory, host.kernel.at, PAGE_OWNER + 1)
   let dir = ""
@@ -47,8 +48,8 @@ async function pageWorld(loaded: Uint8Array): Promise<PageWorld> {
   let count = 0
   const folder = async ({ source, size }: Known = UNKNOWN): Promise<string> => {
     dir = `/work/page-${count++}`
-    await put(files, dir)
-    await files.patient(() => files.unlink(ROOT_INO, `${dir}/one`))
+    await put(other, dir)
+    await patient(() => other.unlink(`${dir}/one`))
     expect(await page.patient(() => page.imageFile(`${dir}/one`, source, size))).toBe(0)
     return dir
   }
@@ -84,7 +85,7 @@ test.each([
   "at any step the page puts another program into the file of one that %s",
   async (_what, isStarted) => {
     const [first, second] = await Promise.all([known(ONE), known(TWO)])
-    const { host, run, page, other, folder, isClean } = await pageWorld(ONE)
+    const { run, page, other, folder, isClean } = await pageWorld(ONE)
     const ends = new Set<number>()
     for (let step = 0; !ends.has(NONE); step++) {
       const dir = await folder(first)
@@ -92,10 +93,10 @@ test.each([
       if (isStarted) expect(await run(dir, path, NOTHING, 0)).toBe(LOOKED_AT)
       else await page.patient(() => page.fillContents(rowOf(page, path), first.source, ONE))
       expect(page.isElsewhere(rowOf(page, path))).toBe(false)
-      const replaces = (): number => other.imageFile(path, second.source, second.size)
+      const replaces = (): number => page.imageFile(path, second.source, second.size)
       ends.add(await run(dir, "l", replaces, step))
       if (!ends.has(NONE)) expect(await run(dir, path, NOTHING, 0)).toBe(OTHER)
-      await clear(host.files, dir)
+      await clear(other, dir)
       await isClean()
     }
     expect([OTHER, LOOKED_AT, ETXTBSY, Errno.NOEXEC, NONE]).toEqual(

@@ -796,9 +796,9 @@ export class LaneHost extends Host {
   }
   /** Compiles the program of `p`. Which adapter that has is asked of the open file again: somebody may have written to it since. */
   private async makeReady(p: Task, path: string): Promise<void> {
-    const file = this.fileFor(p)
+    const file = this.finder.openFor(p)
     if (!file || file.adapter === NO_ADAPTER) return this.failStart(p, ENOEXEC)
-    const program = this.knownIn(file.facts) ?? this.programs.in(file.key)
+    const program = this.finder.programIn(file)
     this.preparing.set(p, file.adapter)
     const errno = await this.compiledFrom(p, program, file)
     this.preparing.delete(p)

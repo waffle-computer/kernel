@@ -36,6 +36,9 @@ const TELLS_ALL: ReadonlySet<string> = new Set([
  * write over what the call has told.
  */
 const STAGED: ReadonlyMap<string, Kind> = new Map([
+  ["runtime_fs.fd_statfs", Kind.Output],
+  ["runtime_fs.path_statfs", Kind.Output],
+  ["runtime_fs.sysinfo", Kind.Output],
   ["runtime_net.bind", Kind.Input],
   ["runtime_net.connect", Kind.Input],
   ["runtime_net.send", Kind.Input],

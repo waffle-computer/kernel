@@ -1,5 +1,5 @@
 /** A thread waits for a word of its memory, and a signal handler runs that waits for another one. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import {
   type BlockingImport,
   parkPlacement,
@@ -10,6 +10,11 @@ import {
 import { threadImports } from "../../../kernel/threads/imports.ts"
 import { Disposition, Signal, type Task, WaitResult } from "../core.ts"
 import { makeWorld, type World } from "../world.ts"
+import { Core } from "../core/builds.ts"
+import { chooseForFile } from "../scene.ts"
+
+// This tries objects and calls that only the core in TypeScript has. The file goes with that one.
+await chooseForFile(afterAll, Core.TYPESCRIPT)
 
 const [OUTER, INNER] = [64, 128] as const
 const FOR_EVER = -1n
