@@ -2,4 +2,4 @@
 "@waffle-os/runtime": patch
 ---
 
-`stat` counts only the parts of a file that are there. A file that was made long with `ftruncate`, or written far behind its end, reported blocks for its holes too, and so did a symbolic link for its text. `du` and tools that look for sparse files now see what they see on Linux.
+With the kernel's core in Rust, `stat` counts only the parts of a file that are there, so `du` and tools that look for sparse files see what they see on Linux. Pages still run the core in TypeScript, which reports blocks for the holes of a file too, and for the text of a symbolic link.
