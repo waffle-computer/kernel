@@ -30,6 +30,8 @@ unsafe extern "C" {
     pub safe fn pause(bytes: u32) -> i32;
     /// The kernel's module cannot let go of the open file that this call kept.
     pub safe fn let_go();
+    /// The caller has set the alarm of its process, or stopped it.
+    pub safe fn alarm_is_set();
     /// The program has taken this signal, and runs its handler next.
     pub safe fn handles(signal: i32);
     #[link_name = "broken_pipe"]

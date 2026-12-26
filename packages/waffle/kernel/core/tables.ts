@@ -1,5 +1,12 @@
 /** The kernel's tables in a Wasm memory, for a core that is a Wasm module. The page and the disk Worker see the same bytes. */
-import { G, MOST_PROCS, P, PROC_BASE } from "../core-ts/combined/kernel/layout.ts"
+import {
+  G,
+  LANES,
+  MOST_PROCS,
+  P,
+  PAGE_OWNER,
+  PROC_BASE,
+} from "../core-ts/combined/kernel/layout.ts"
 import { begin, type KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import {
   DentryField,
@@ -18,29 +25,67 @@ const WORD_BYTES = 4
 const PAGE = 65536
 const ALIGNED = 64
 const upTo = (value: number, unit: number): number => Math.ceil(value / unit) * unit
-/** Behind the tables, the areas of the modules and the page's room. */
+/** Who gets an area behind the tables. Safari takes the whole memory from its page at once, so there is none that nobody needs. */
+export interface Areas {
+  /** Workers for programs that there can be at the same time. Their numbers are below this. */
+  readonly workers: number
+  readonly hasLanes?: boolean
+}
+export interface Tables extends Pick<Areas, "workers"> {
+  readonly tables: WebAssembly.Memory
+}
+/** The page's area comes first behind the tables, then its room, and then the areas of the Workers for programs. */
 const areasOf = (at: KernelLayout): number => upTo(at.base * WORD_BYTES + at.bytes, ALIGNED)
-/** With lanes, their room is behind the page's. With `groups`, programs can share a memory, and their table is last. */
-export const newTables = (
+/** Where the page's room begins. */
+export const roomOf = (at: KernelLayout): number => areasOf(at) + AREA.BYTES
+const workerAreasOf = (at: KernelLayout): number => upTo(roomOf(at) + ROOM.BYTES, ALIGNED)
+/** With lanes, the Worker that answers them has the next area. */
+const lanesAreaOf = (at: KernelLayout, workers: number): number =>
+  workerAreasOf(at) + workers * AREA.BYTES
+/** And its room for the calls of all lanes, which is as large as the window of one. */
+export const laneRoomOf = (at: KernelLayout, workers: number): number =>
+  lanesAreaOf(at, workers) + AREA.BYTES
+function areaAt(at: KernelLayout, workers: number, worker: number): number {
+  if (worker === PAGE_OWNER) return areasOf(at)
+  if (worker === LANES) return lanesAreaOf(at, workers)
+  if (worker < workers) return workerAreasOf(at) + worker * AREA.BYTES
+  throw new RangeError(
+    `the tables have areas for ${workers} Workers, and none for number ${worker}`,
+  )
+}
+/** The bits that a row's number has at most. A torn number is cut down to them, and may then name a row behind its table. */
+const maskOf = (rows: number): number => 2 ** Math.ceil(Math.log2(rows)) - 1
+const bytesAt = (at: KernelLayout, words: number): number => (at.base + words) * WORD_BYTES
+/** Where the last row ends that a torn number can name. With small tables that is behind all of them. */
+function reachOf(at: KernelLayout): number {
+  const rows = [
+    [at.inode, at.inodes, InodeField.WORDS],
+    [at.dentry, at.dentries, DentryField.WORDS],
+    [at.handle, at.handles, HandleField.WORDS],
+  ] as const
+  const ends = rows.map(([first, count, words]) => bytesAt(at, first + (maskOf(count) + 1) * words))
+  const processes = (PROC_BASE + MOST_PROCS * P.WORDS) * WORD_BYTES
+  const stays = bytesAt(at, stayWord(at, maskOf(at.inodes)) + 1)
+  return Math.max(processes, stays, ...ends)
+}
+/** With `groups`, programs can share a memory, and their table is last. */
+export function newTables(
   at: KernelLayout,
-  hasLanes = false,
+  { workers, hasLanes = false }: Areas,
   groups?: GroupTable,
-): WebAssembly.Memory => {
-  const rooms = hasLanes ? laneRoomOf(at) + WINDOW_BYTES : roomOf(at) + ROOM.BYTES
-  const end = upTo(rooms, ALIGNED)
-  const pages = Math.ceil((end + (groups ? groupTableBytes(groups) : 0)) / PAGE)
+): Tables {
+  const areas = hasLanes ? laneRoomOf(at, workers) + WINDOW_BYTES : lanesAreaOf(at, workers)
+  const end = upTo(areas, ALIGNED)
+  const bytes = Math.max(end + (groups ? groupTableBytes(groups) : 0), reachOf(at))
+  const pages = Math.ceil(bytes / PAGE)
   const tables = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
   begin(tables.buffer as unknown as SharedArrayBuffer)
   if (groups) formatGroups(new Int32Array(tables.buffer), end, groups)
-  return tables
+  return { tables, workers }
 }
 /** The bytes that belong to the module of one Worker or of the page. */
-export const areaOf = (tables: WebAssembly.Memory, at: KernelLayout, worker: number): Uint8Array =>
-  new Uint8Array(tables.buffer, areasOf(at) + worker * AREA.BYTES, AREA.BYTES)
-/** Where the page's room begins. */
-export const roomOf = (at: KernelLayout): number => areasOf(at) + ROOM.FROM
-/** And that for the calls of all lanes, which is as large as the window of one. Only the Worker that answers lanes uses it. */
-export const laneRoomOf = (at: KernelLayout): number => upTo(roomOf(at) + ROOM.BYTES, ALIGNED)
+export const areaOf = ({ tables, workers }: Tables, at: KernelLayout, worker: number): Uint8Array =>
+  new Uint8Array(tables.buffer, areaAt(at, workers, worker), AREA.BYTES)
 
 /**
  * The pages that one Worker's module has taken for a long write. The bytes of the program go there while nobody has the lock, and
@@ -91,20 +136,14 @@ export class HeldPages {
   }
 }
 
-/** The bits that a row's number has at most. A torn number is cut down to them, and may then name a row behind its table. */
-const maskOf = (rows: number): number => 2 ** Math.ceil(Math.log2(rows)) - 1
-/** What the module is told with its instance, see `crates/kernel/ground/src/at.rs`. */
-export function addressesOf(tables: WebAssembly.Memory, at: KernelLayout): Record<string, number> {
-  const bytes = (words: number): number => (at.base + words) * WORD_BYTES
-  const rows = [
-    [at.inode, at.inodes, InodeField.WORDS],
-    [at.dentry, at.dentries, DentryField.WORDS],
-    [at.handle, at.handles, HandleField.WORDS],
-  ] as const
-  const ends = rows.map(([first, count, words]) => bytes(first + (maskOf(count) + 1) * words))
-  const processes = (PROC_BASE + MOST_PROCS * P.WORDS) * WORD_BYTES
-  const stays = bytes(stayWord(at, maskOf(at.inodes)) + 1)
-  if (Math.max(processes, stays, ...ends) > tables.buffer.byteLength)
+/** What the module is told with its instance in `worker`, see `crates/kernel/ground/src/at.rs`. */
+export function addressesOf(
+  { tables, workers }: Tables,
+  at: KernelLayout,
+  worker: number,
+): Record<string, number> {
+  const bytes = (words: number): number => bytesAt(at, words)
+  if (reachOf(at) > tables.buffer.byteLength)
     throw new RangeError("a torn number of a row could lead out of the tables")
   const head = new Int32Array(tables.buffer, 0, G.WORDS)
   return {
@@ -116,6 +155,7 @@ export function addressesOf(tables: WebAssembly.Memory, at: KernelLayout): Recor
     handles: bytes(at.handle),
     stays: bytes(at.stays),
     areas: areasOf(at),
+    area: areaAt(at, workers, worker),
     bucket_mask: at.bucketMask,
     inode_mask: maskOf(at.inodes),
     dentry_mask: maskOf(at.dentries),

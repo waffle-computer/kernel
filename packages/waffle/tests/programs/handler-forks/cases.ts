@@ -19,6 +19,7 @@ const cases: readonly Case[] = PLACES.map((where) => interrupted(where, "exit", 
   interrupted("loop", "fork", 13),
   interrupted("loop", "heap", 7),
   interrupted("read", "deep", 7),
+  interrupted("raise", "deepest", 7),
   interrupted("loop", "vfork", 6),
   interrupted("loop", "jump", 7, "the program goes on rightly, after 3 jumps"),
   ["return", "leave"].map((what) => ({

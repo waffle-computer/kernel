@@ -19,6 +19,7 @@ use crate::{events, notices, pipes, proc, signal_files, sockets, terminals, time
 use abi::layout::{Device, Errno, FileKind, FileType, told};
 use abi::{Answer, LongAnswer, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
+use ground::host;
 use ground::ids::{FileId, HandleId, InodeId, Node, PageId};
 use ground::lock::{self, Locked, Outside};
 use ground::packed::Packed;
@@ -252,7 +253,7 @@ fn step_of_device(
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    let count = read_device(me, file.row().aux().get(), bytes)?;
+    let count = read_device(outside, me, file.row().aux().get(), bytes)?;
     let is_last = count == 0 || !step.has_more();
     if is_last || !me.has_threads() || !me.thread.uses().is(None) {
         return Ok(count);
@@ -281,16 +282,15 @@ fn keep_device(
 }
 /// One that has nothing, or only zeros. JavaScript has the random ones.
 #[inline(always)]
-fn read_device(me: Caller, number: i32, bytes: u32) -> Result<u32, Refusal> {
+fn read_device(outside: &Outside, me: Caller, number: i32, bytes: u32) -> Result<u32, Refusal> {
+    let count = bytes.min(STAGE_BYTES);
     match abi::Numbered::from_number(number) {
-        Some(Device::Null) => Ok(0),
-        Some(Device::Zero | Device::Full) => {
-            let count = bytes.min(STAGE_BYTES);
-            me.area().stage().part(0, count).clear();
-            Ok(count)
-        }
-        Some(Device::Random | Device::Urandom | Device::Tty) | None => Err(Refusal::NotHere),
+        Some(Device::Null) => return Ok(0),
+        Some(Device::Zero | Device::Full) => me.area().stage().part(0, count).clear(),
+        Some(Device::Random | Device::Urandom) => host::random(outside, count),
+        Some(Device::Tty) | None => return Err(Refusal::NotHere),
     }
+    Ok(count)
 }
 
 #[inline(always)]

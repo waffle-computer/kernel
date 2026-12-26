@@ -1,11 +1,11 @@
 //! The words that there is one of for the whole page. They are at the start of the memory.
 use super::files::WaitList;
 use super::memory_groups::{Loss, RunnerId};
-use super::processes::{Pid, Status, Workers};
+use super::processes::{Pid, Status};
 use crate::at;
-use crate::ids::{FileId, PipeId, Slot, WorkerId};
+use crate::ids::{FileId, PipeId, Slot};
 use crate::layout::{Over, global};
-use crate::rows::{Cut, Field};
+use crate::rows::Field;
 use crate::word::{Hint, OrZero, Word};
 
 macro_rules! globals {
@@ -59,8 +59,10 @@ globals! {
     locks_recovered: Word<u32> = LOCKS_RECOVERED;
     updates_undone: Word<u32> = UPDATES_UNDONE;
     words_undone: Word<u32> = WORDS_UNDONE;
-    /// A bit for each Worker that waits for a memory. They change it without the lock.
-    starving: Workers = STARVING;
+    /// How often a Worker found that all programs have what they may, and asked the others for what they only keep.
+    starving: Word<i32> = STARVING;
+    /// The same when its engine had no memory.
+    exhausted: Word<i32> = EXHAUSTED;
     /// The page sleeps on this word until somebody needs another Worker.
     demand: Word<i32> = DEMAND;
     /// How many more Workers may come. The page changes it.
@@ -108,15 +110,4 @@ globals! {
     group_row_high: Word<u32> = GROUP_ROW_HIGH;
     /// Who waits for the disk Worker.
     disk_wait: WaitList = DISK_WAIT;
-}
-/// Whether a Worker waits for a memory.
-#[inline(always)]
-pub fn starves(worker: WorkerId, does: bool) {
-    let word = starving().at(worker.index() / u32::BITS);
-    let bit = 1u32.wrapping_shl(worker.index());
-    if does {
-        word.set_bits(bit);
-    } else {
-        word.clear_bits(bit);
-    }
 }

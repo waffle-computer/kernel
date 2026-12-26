@@ -35,9 +35,12 @@ async function expectRoom(t: Tabs, { call }: StorePage): Promise<void> {
   const used = await call("usedBelow", FOLDERS * FILES)
   t.check("the room of the old files is free", used < FOLDERS * FILES, used)
 }
-/** A volume whose old `/tmp` is most of it, and a file that has no room beside that. */
+/**
+ * A volume whose old `/tmp` is most of it, and a file that has no room beside that. A volume keeps 16 MiB for the pages in memory, and
+ * the last save of a page makes its file no longer. So the old files alone must have room for both.
+ */
 const MIB = 1 << 20
-const [OLD_BYTES, NEW_BYTES] = [16 * MIB, 12 * MIB]
+const [OLD_BYTES, NEW_BYTES] = [32 * MIB, 12 * MIB]
 
 export const EMPTYING_CASES: readonly PageCase[] = [
   {

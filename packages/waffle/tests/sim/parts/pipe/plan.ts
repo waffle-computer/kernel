@@ -23,7 +23,7 @@ export const actorsOf = ({ writes, reads, borrows }: PipePlan): number =>
 export const slotOf = (actor: number): number => actor + 1
 
 export enum N {
-  /** A writer is about to write `a` bytes with one call, and `write` has answered `a`. */
+  /** A writer is about to put in the last `a` bytes of a write of `b`, and the kernel has answered that it took `a`. */
   WRITES = 1,
   WROTE = 2,
   /** `read` has answered `a`. After it come the `RUN`s that make up what it got. */

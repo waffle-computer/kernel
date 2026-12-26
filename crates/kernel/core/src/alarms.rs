@@ -8,37 +8,34 @@ use crate::signals::{send, threads_of};
 use abi::layout::ProcessState;
 use abi::times::{Milliseconds, Moment};
 use abi::{Answer, Refusal};
-use ground::Cut;
 use ground::host;
 use ground::ids::Slot;
 use ground::lock::{self, Locked};
-use ground::tables::area::Loaded;
 use ground::tables::processes::{Process, Signal};
 
 const NONE: Milliseconds = Milliseconds(0.0);
 /// One that is due and hasn't rung yet is still set, and 0 would say that it isn't. The least that a `timeval` can say.
 const LEAST: f64 = 1e-3;
 
-/// Tells how long it takes until the alarm rings, or 0 when none is set, and then how long after that it rings again, or 0. With
-/// `changes` the caller sets it to the two times, or stops it when `left` is 0.
+/// Puts onto the stage how long it takes until the alarm rings, or 0 when none is set, and then how long after that it rings again,
+/// or 0. With `changes` the caller sets it to the two times, or stops it when `left` is 0.
 #[unsafe(no_mangle)]
-pub extern "C" fn alarm_into(
+pub extern "C" fn exchange_alarm(
     caller: u32,
     changes: i32,
     left: Milliseconds,
     every: Milliseconds,
-) -> Loaded {
+) -> Answer {
     let (me, mut outside) = begin(caller);
     let now = host::moment(&outside);
-    let out = me.area().times();
     lock::with(&mut outside, me.worker, |locked| {
         let (was_left, was_every) = setting(me.process, now);
-        out.at(0).put(was_left);
-        out.at(1).put(was_every);
+        me.tell_time(0, was_left);
+        me.tell_time(1, was_every);
         if changes != 0 {
             set(locked, me, now, left, every);
         }
-        Ok::<_, Refusal>(out)
+        Ok::<_, Refusal>(())
     })
     .into()
 }

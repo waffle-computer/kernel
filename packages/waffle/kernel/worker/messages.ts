@@ -17,6 +17,8 @@ export type ToWorker =
 /** To the page. */
 export type FromWorker =
   | { readonly ready: true }
+  /** Its script and the page have other tables. It does nothing. */
+  | { readonly otherBuild: true }
   /** It has other Web Locks than the page, so the page could not see that it lives. It does nothing. */
   | { readonly otherLocks: true }
   | { readonly compiled: Compiled }

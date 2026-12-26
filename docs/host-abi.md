@@ -2499,11 +2499,13 @@ stop cancel every active timer handle.
 - `runtime_proc.eventfd(initval: i32, flags: i32) -> i32`: creates an `eventfd` kernel descriptor
   with initial uint32 counter `initval` and canonical wire flags (`1` `CLOEXEC`, `2` `NONBLOCK`,
   `4` `SEMAPHORE`). `read` requires at least 8 bytes (writing an 8-byte little-endian `uint64`);
-  `write` requires exactly 8 bytes and rejects `UINT64_MAX` with `-EINVAL`.
+  `write` requires exactly 8 bytes and rejects `UINT64_MAX` with `-EINVAL`. `-ENFILE` when 128
+  are open in the whole system.
 - `runtime_proc.timerfd_create(clockid: i32, flags: i32) -> i32`: creates a `timerfd` kernel
   descriptor for `CLOCK_REALTIME` (`0`), `CLOCK_MONOTONIC` (`1`), or `CLOCK_BOOTTIME` (`7`,
   aliased to monotonic); alarm clocks (`8`, `9`) fail with `-EPERM` and unknown clocks or flags
-  (`1` `CLOEXEC`, `2` `NONBLOCK`) fail with `-EINVAL`.
+  (`1` `CLOEXEC`, `2` `NONBLOCK`) fail with `-EINVAL`. `-ENFILE` when 64 are open in the whole
+  system.
 - `runtime_proc.timerfd_settime(fd: i32, flags: i32, new_ptr: u32, old_ptr: u32) -> i32`: arms or
   disarms a `timerfd` using a 32-byte `waffle_raw_itimerspec` at `new_ptr` (with canonical wire
   flags `1` `ABSTIME`, `2` `CANCEL_ON_SET` accepted on `REALTIME | ABSTIME`), optionally writing the
@@ -2511,7 +2513,8 @@ stop cancel every active timer handle.
   aliases).
 - `runtime_proc.timerfd_gettime(fd: i32, curr_ptr: u32) -> i32`: writes the current 32-byte
   `waffle_raw_itimerspec` remaining time and interval of a `timerfd` to `curr_ptr`. Requires
-  `RIGHT_FD_READ` (`-ENOTCAPABLE` on narrowed aliases).
+  `RIGHT_FD_READ` (`-ENOTCAPABLE` on narrowed aliases). The time left is until the timer comes
+  next, so it can be longer than the interval when the first time is further away than that.
 - `runtime_proc.signalfd(fd: i32, mask_ptr: u32, flags: i32) -> i32`: creates (`fd == -1`) or
   replaces the 64-bit signal mask (`fd >= 0`, preserving `O_NONBLOCK` and `O_CLOEXEC`) of a
   `signalfd` kernel descriptor using the 8-byte little-endian mask at `mask_ptr` (`SIGKILL` and
@@ -2520,7 +2523,7 @@ stop cancel every active timer handle.
   exact 128-byte Linux `struct signalfd_siginfo` records claimed from the calling process's pending
   signals (main thread only; secondary threads observe neither readiness nor records). A
   `sigqueue` record carries `ssi_code = SI_QUEUE`, the sender in `ssi_pid` and `ssi_uid`, and the
-  value in `ssi_int` and, zero-extended, `ssi_ptr`.
+  value in `ssi_int` and, zero-extended, `ssi_ptr`. `-ENFILE` when 64 are open in the whole system.
 - `runtime_proc.pidfd_open(pid: i32, flags: i32) -> i32`: creates a descriptor for the process `pid`,
   which stands for that process also when its number is given to a later one. `poll` and `epoll`
   tell `POLLIN` once the process has ended, and also `POLLHUP` once its status has been collected or
@@ -2530,6 +2533,7 @@ stop cancel every active timer handle.
 - `runtime_proc.epoll_create1(flags: i32) -> i32`: creates an `epoll` kernel descriptor with
   canonical wire flags (`1` `EPOLL_CLOEXEC`). Rejects unknown flags with `-EINVAL`. Direct `read`
   and `write` fail with `-EINVAL`; `poll` observes non-consuming readiness of the interest list.
+  `-EMFILE` when 64 are open in the whole system.
 - `runtime_proc.epoll_ctl(epfd: i32, op: i32, fd: i32, event_ptr: u32) -> i32`: adds (`1`), deletes
   (`2`), or modifies (`3`) `(targetOfd, fd)` in `epfd` using the 16-byte wire `epoll_event`
   (`events: u32` at offset 0, `data: u64` at offset 8; `event_ptr` is ignored for `DEL`). Enforces
@@ -2546,6 +2550,7 @@ stop cancel every active timer handle.
 - `runtime_proc.epoll_pwait(epfd: i32, events_ptr: u32, maxevents: i32, timeout_ns: i64, sigmask_ptr: u32, out_count_ptr: u32) -> i32`:
   waits for up to `maxevents` ready events (single-payload reply, 16 bytes per event), writing the
   delivered count to `*out_count_ptr` and returning `0`, `-errno`, or `1` on pending fork landing.
+  One call may tell only 512 of them, also when `maxevents` is larger. The next call tells the rest.
   Supports level-triggered, interest-keyed `EPOLLET`, `EPOLLONESHOT`, `EPOLLRDHUP`, nested `epoll`,
   and optional atomic `sigmask_ptr` swap. Every return restores the caller's mask and delivers what
   it lets through, including a host failure during the wait, which returns its errno. A
@@ -2557,7 +2562,8 @@ stop cancel every active timer handle.
   `RIGHT_FD_READ | RIGHT_FD_WRITE | RIGHT_FD_FILESTAT_GET | RIGHT_FD_FDSTAT_SET_FLAGS | RIGHT_POLL_FD_READWRITE`,
   support `dup`/`fork`/`exec`/`SCM_RIGHTS` inheritance, and appear in `/proc/<pid>/fd/N` as
   `anon_inode:[eventfd]`, `anon_inode:[timerfd]`, `anon_inode:[signalfd]`, and
-  `anon_inode:[eventpoll]`.
+  `anon_inode:[eventpoll]`. `fd_seek` fails with `ESPIPE` for each of them and for a descriptor of
+  `inotify`, where `lseek` on Linux answers 0.
   Its cells are initialized once, when it is published; adoption by the supervisor takes them
   as they are, so a signal sent to the child after publication stays pending.
 
@@ -4184,8 +4190,15 @@ answers a number from 0 on, or `-errno`.
 `fd_read` gives whole records of `struct inotify_event`: the number of the watch, the event, the number that joins both halves
 of a move and the length of the name, four bytes each, and then the name with zeros up to a multiple of 16. It fails with
 `EINVAL` when the first record does not fit, so also for one empty buffer. Without a record it waits, or fails with `EAGAIN`.
+One call may bring only 8 KiB of records, also into a larger buffer. The next one brings the rest.
 An event that is the same as the newest unread one is told once. A reader with 512 KiB of unread records loses what comes
-after them, and gets `IN_Q_OVERFLOW` for the watch `-1` at the end.
+after them, and gets `IN_Q_OVERFLOW` for the watch `-1` at the end. The records share their
+memory with the pipes of all programs, and a reader for whose next one there is no room loses it in the same way. In the core in
+Rust so do those who are told last of a change that thousands of watches hear of, and an `IN_ONESHOT` watch that loses it stays
+for the next one.
+
+Whoever watches a named pipe hears of it when somebody opens or closes it, but not when somebody reads or writes there, unlike on
+Linux.
 
 A file that has lost its last name and is still open goes on telling the directory where it was, under that name, unless the
 watch has `IN_EXCL_UNLINK`. The kernel knows the last 237 such names, and only those of files that were removed while somebody

@@ -12,4 +12,6 @@ export const ONLY_IN_ORDERS = {
   "new-mark-taken-back-at-once": "page-gives-up-twice",
   "looked-at-then-taken-over": "last-win",
   "freed-for-a-stopped-one-and-nobody-told": "last-win",
+  "told-to-stop-and-tidies-up-under-the-lock": "tidies-after-last-win",
+  "told-to-stop-and-keeps-what-it-had-left": "tidies-after-last-win",
 } satisfies Readonly<Record<string, keyof typeof lockSearches>>

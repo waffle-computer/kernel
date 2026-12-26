@@ -53,7 +53,7 @@ Workers, making instances and memories, suspending a program, timers, the disk a
   differ. Both sides also carry a checksum of the list, so a module for other tables does not start.
 - **One core in the end.** The two versions exist side by side only while calls move over. A call that Rust does not have
   yet goes on in TypeScript, on the same tables and under the same lock. The suite `compare` makes each call on both and
-  compares all tables. For programs with a memory of their own it also stops both at every step.
+  compares all tables. It also stops both at every step.
 
 ### How it is built and loaded
 
@@ -69,6 +69,11 @@ A page loads one file, `kernel.wasm`, at the same time as its programs. `bridge`
 programs with a memory of their own, one for those that share it between threads. Each file more would delay the start. The
 page compiles the modules once and sends them to its Workers. Nothing in the package loads them yet: a caller gives
 `SystemOptions.core` a function that gets the bytes of the file.
+
+`bun run prepare:package` puts `kernel.wasm` and `kernel-lanes.wasm` into `packages/waffle/kernel/core/`, with their checksums and
+a hash of the sources they were built from, and builds them again only when that hash differs. CI builds them once and hands
+them to its other jobs and to a release, as it does with `wafflify.wasm`. The published archive leaves them out as long as
+nothing loads them.
 
 The JavaScript that calls the modules is about 10 KB for the page and 6 KB for each Worker, compressed. A page that doesn't ask for this
 core gets none of it, because its first prompt would come later. So a caller brings that along too, in `SystemOptions.core` for the

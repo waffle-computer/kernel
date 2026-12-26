@@ -34,8 +34,17 @@ pub fn may_have<Id: Shared>(volume: i32, more: u32, leaving: u32) -> bool {
     if volume == store::FIRST_VOLUME || !has_disk_worker() {
         return true;
     }
-    let most = Id::count() / store::MEMORY_PARTS as u32;
-    Id::in_memory().get() + more as i32 - leaving as i32 <= most as i32
+    Id::in_memory().get() + more as i32 - leaving as i32 <= most_of::<Id>()
+}
+/// How many rows they may have beside a saved volume.
+#[inline(always)]
+pub fn most_of<Id: Shared>() -> i32 {
+    (Id::count() / store::MEMORY_PARTS as u32) as i32
+}
+/// How many of those nobody has.
+#[inline(always)]
+pub fn left_of<Id: Shared>() -> i32 {
+    most_of::<Id>() - Id::in_memory().get()
 }
 /// The files of this volume have so many more rows, or fewer. Only what is in memory counts.
 #[inline(always)]

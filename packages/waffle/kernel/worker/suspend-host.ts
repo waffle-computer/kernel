@@ -15,6 +15,7 @@ import {
 import {
   alarmOf,
   type Files,
+  ForRoom,
   type Kernel,
   HOME,
   Job,
@@ -29,6 +30,7 @@ import {
 import { copyGlobals, endSaving, goOnInHandler, modeOf } from "./handler-fork.ts"
 import { Host, mapOf, resumeJob } from "./host.ts"
 import { host } from "./host-calls.ts"
+import type { Waiting } from "./instances/memory-budget.ts"
 import { type HostOptions, Spread } from "./options.ts"
 import type { ProgramFile } from "./program-file.ts"
 import { arenaOf, type Image, Mode, type Program, rewind, type Snapshot } from "./program.ts"
@@ -342,10 +344,12 @@ export class SuspendHost extends Host {
     const hadSlice = this.current === p
     this.current = undefined
     const seen = this.kernel.parkedAt
-    const { image, yielding } = p
+    const { image, yielding, needsRoom } = p
+    p.needsRoom = ForRoom.NO
     // While its child waits, the parent can go on. It needs an instance of its own for that.
     const isFirstTurn = yielding && !this.computing.has(p) && this.mayBeThrough(p)
-    if (image && image.lenders.length > 0 && !isFirstTurn) {
+    const waitsAlone = needsRoom === ForRoom.NO || !this.waitTogether(image, needsRoom)
+    if (image && image.lenders.length > 0 && !isFirstTurn && waitsAlone) {
       tryStack(FRAMES_AHEAD)
       this.split(image, yielding)
     }
@@ -375,6 +379,16 @@ export class SuspendHost extends Host {
       if (this.listener.called || this.kernel.queued > 0) tryStack(FRAMES_AHEAD)
       this.look()
     })
+  }
+  /**
+   * Whether the parents that lent `image` wait as well when its program needs room. They would need room themselves, and end
+   * without it. But nobody may hold them by asking again and again, so they do that for one call only.
+   */
+  private waitTogether(image: Image | undefined, needsRoom: ForRoom): boolean {
+    if (!image) return false
+    const parents = image.lenders.map(({ proc }) => proc)
+    if (needsRoom === ForRoom.BEGINS) for (const parent of parents) parent.waitsBelow++
+    return parents.every(({ waitsBelow }) => waitsBelow <= 1)
   }
   /** Its stack was full in the middle of `pause`. It ends, so it will not wait any more. */
   private comeBack(p: Task): void {
@@ -594,6 +608,29 @@ export class SuspendHost extends Host {
     if (image) this.enter(image)
     else this.suspended()
   }
+  protected launchWithRoom(p: Task, program: Program, at: Waiting): undefined {
+    void this.withRoom(p, program, at, undefined, (errno) => {
+      const image = this.startCompiled(p, program, -errno)
+      if (image) this.enter(image)
+      else this.suspended()
+    })
+  }
+  /**
+   * `goOn` with what `Room.toGoOn` answers once `p` need not wait any more, or with 0 when somebody has ended it. It has just
+   * answered `BLOCK`.
+   */
+  private async withRoom(
+    p: Task,
+    program: Program,
+    at: Waiting,
+    pages: number | undefined,
+    goOn: (errno: number) => void,
+  ): Promise<void> {
+    this.resumed()
+    await this.pause(p)
+    const result = await this.repeat(p, () => this.room.toGoOn(p, program, at, pages))
+    goOn(result === BLOCK ? 0 : result)
+  }
   protected startCommand(p: Task, given: StartedAs): void {
     this.resumed()
     void this.startCommandLater(p, given)
@@ -708,8 +745,8 @@ export class SuspendHost extends Host {
     p.argv = argv
     p.environ = environ
     p.next = program
-    this.kernel.prepareExec(slot)
     this.kernel.runs(slot, { path, args: argv.bytes, name: path })
+    this.kernel.prepareExec(slot)
     this.beginTime()
     this.started(p)
   }
@@ -914,18 +951,40 @@ export class SuspendHost extends Host {
       return
     queueMicrotask(() => this.moveIn(image.program, lenders.concat(lender)))
   }
-  /** The last of `lenders` that lives gets an instance, and the others wait behind it. One for which there is no room ends. */
+  /** The last of `lenders` that lives gets an instance, and the others wait behind it. One for which there is none ends. */
   private moveIn(program: Program, lenders: Snapshot[]): void {
     for (let lender = this.nextLender(lenders); lender; lender = this.nextLender(lenders)) {
-      const home = this.second(program, lender.proc, lender.pages)
-      if (home) return this.goHome(home, lenders, lender)
-      lender.proc.over = signaled(Signal.KILL)
+      const at: Waiting = { rounds: undefined }
+      const errno = this.room.toGoOn(lender.proc, program, at, lender.pages)
+      if (errno === BLOCK) return this.moveInWithRoom(program, lenders, lender, at)
+      const home = this.room.take(lender.proc, program)
+      if (home) {
+        this.resumed()
+        return this.goHome(home, lenders, lender)
+      }
       this.bury(lender, lenders)
     }
   }
+  protected goOnWithRoom(program: Program, saved: Snapshot, at: Waiting): undefined {
+    this.moveInWithRoom(program, [], saved, at)
+  }
+  /** The same once there is room for `first`. */
+  private moveInWithRoom(
+    program: Program,
+    lenders: Snapshot[],
+    first: Snapshot,
+    at: Waiting,
+  ): void {
+    void this.withRoom(first.proc, program, at, first.pages, () => {
+      const home = this.room.take(first.proc, program)
+      if (home) return this.goHome(home, lenders, first)
+      this.suspended()
+      this.bury(first, lenders)
+      this.moveIn(program, lenders)
+    })
+  }
   private goHome(home: Image, lenders: Snapshot[], first: Snapshot): void {
     home.lenders = lenders
-    this.resumed()
     this.go(this.back(home, first))
   }
 }

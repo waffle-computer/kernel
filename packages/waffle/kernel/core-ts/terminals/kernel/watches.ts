@@ -4,7 +4,7 @@
  * loses events, and is then told so, after all that came before.
  */
 import { type Change, Change as C, type Witness } from "../../files/src/shared/witness.ts"
-import { DentryField as D, DentryFlag, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as N, type Layout, NAME_LENGTH, NAME_REMOVED, OVERFLOW_WORDS, OverflowField as O, isStaying, stayBit, stayWord } from "../../files/src/shared/layout.ts"
+import { COMPUTED, DentryField as D, DentryFlag, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as N, type Layout, NAME_LENGTH, NAME_REMOVED, OVERFLOW_WORDS, OverflowField as O, isStaying, stayBit, stayWord } from "../../files/src/shared/layout.ts"
 import { FileType as StoreType, ROOT_INO } from "../../files/src/store.ts"
 import { type FileType, type Kernel, MODULE_TAG, Ready } from "../../combined/kernel/kernel.ts"
 import { Access, BLOCK_BYTES, Errno, F, FD_CLOEXEC, FILE_ACCESS, MAX_TERMINALS, NONE } from "../../combined/kernel/layout.ts"
@@ -276,7 +276,8 @@ export class FileWatches implements FileType, Witness {
     const { kernel } = this
     for (let watch = kernel.words[row + V.Watches]!; watch !== 0; watch = kernel.words[row + V.Watches]!) {
       const next = kernel.words[this.watchAt(watch) + W.Next]!
-      this.unlist(watch)
+      // Rust takes them all from their files first, and its Worker can be lost before it has freed their rows.
+      if (kernel.words[this.watchAt(watch) + W.Inode] !== 0) this.unlist(watch)
       kernel.set(row + V.Watches, next)
       this.freeRow(watch)
       kernel.savepoint()
@@ -585,6 +586,8 @@ export class FileWatches implements FileType, Witness {
     const wrong: string[] = []
     const owned = Array.from({ length: MAX_INOTIFY }, () => 0)
     let count = 0
+    /** In Rust an inotify that closes takes its watches from their files first. Whoever is ended then leaves some on its own list. */
+    let leaving = 0
     let changes = 0
     for (let list = 0; list < WATCH_LISTS; list++)
       for (let watch = words[WATCH_LIST_BASE + list]!; watch !== 0; watch = words[this.watchAt(watch) + W.NextHere]!) {
@@ -595,9 +598,8 @@ export class FileWatches implements FileType, Witness {
         changes |= words[at + W.Mask]! | C.GONE
         if (listOf(ino) !== WATCH_LIST_BASE + list) wrong.push(`watch ${watch} is in the list of another file`)
         if (this.store.w[this.store.at.inode + ino * N.WORDS + N.MODE] === 0) wrong.push(`watch ${watch} is on a file that has gone`)
-        if (!isStaying(this.store.w, this.store.at, ino)) wrong.push(`watch ${watch} is on a file whose row may leave`)
+        if (ino < COMPUTED && !isStaying(this.store.w, this.store.at, ino)) wrong.push(`watch ${watch} is on a file whose row may leave`)
       }
-    if (count !== words[WATCHING_BASE + G.Count]) wrong.push(`${words[WATCHING_BASE + G.Count]} watches on files noted, ${count} there`)
     if (count === 0 && words[WATCHING_BASE + G.Names] !== 0) wrong.push("names of files are kept, and nobody watches")
     const missing = changes & HEARD & ~this.wanted
     if (missing !== 0 || (count === 0 && this.wanted !== 0)) wrong.push(`changes ${this.wanted.toString(16)} noted, ${changes.toString(16)} wanted`)
@@ -605,9 +607,13 @@ export class FileWatches implements FileType, Witness {
       const row = rowOf(inotify)
       const isFree = words[row + V.State] === InotifyState.FREE
       let own = 0
-      for (let watch = isFree ? 0 : words[row + V.Watches]!; watch !== 0; watch = words[this.watchAt(watch) + W.Next]!) own++
+      for (let watch = isFree ? 0 : words[row + V.Watches]!; watch !== 0; watch = words[this.watchAt(watch) + W.Next]!)
+        if (words[this.watchAt(watch) + W.Inode] === 0) leaving++
+        else own++
       if (own !== owned[inotify]) wrong.push(`inotify ${inotify} has ${own} watches, ${owned[inotify]} are its`)
     }
+    const noted = words[WATCHING_BASE + G.Count]
+    if (count + leaving !== noted) wrong.push(`${noted} watches on files noted, ${count} there, ${leaving} leaving`)
     return wrong
   }
 }

@@ -12,13 +12,21 @@ export interface RunnerInit extends CallerOptions {
 }
 /** To the Worker for one program. */
 export interface RunnerSetup extends RunnerInit {
+  /** The page's `TABLES_VERSION`. */
+  readonly version: number
   /** Its Web Lock, by which the page sees that it lives. */
   readonly lockName: string
   /** One that the page has. */
   readonly pageLock: string
 }
-/** The first message of that Worker, apart from its questions about the clock: it has its lock, or other locks than the page. */
-export type RunnerLives = { readonly lives: true } | { readonly otherLocks: true }
+/**
+ * The first message of that Worker, apart from its questions about the clock: it has its lock, or other locks than the page, or its
+ * script is from another build.
+ */
+export type RunnerLives =
+  | { readonly lives: true }
+  | { readonly otherLocks: true }
+  | { readonly otherBuild: true }
 /** About the Workers for one program: the page is to make or to end one. */
 export type RunnerNews =
   | { readonly wanted: number; readonly init: RunnerInit }

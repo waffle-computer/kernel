@@ -8,6 +8,8 @@ import { namesMisuse, type Plan, type Row, RowKind } from "./plan.ts"
 const ASK_MS = 2000
 /** How long somebody may look for what hangs. A debugger has half a minute. */
 const LOOK_MS = 45_000
+/** Where the threads are is shown for so many cases of a part that hang. With a broken kernel nearly all do, and each look takes long. */
+const MOST_LOOKS = 4
 /** So much of what the page said during a case is shown with what was wrong. */
 const SAID_LINES = 20
 /** So much of what the browser's processes wrote is shown with a page that has crashed. Chromium's stack takes about thirty lines. */
@@ -28,6 +30,11 @@ export class TestRun {
   version = ""
   /** What has to be closed when the suite is through, or has failed. */
   readonly closers: (() => Promise<void>)[] = []
+  /** What the threads of each open browser do. */
+  readonly browsers: (() => Promise<string>)[] = []
+  private looks = 0
+  /** Nobody has to look into one that is known to fail. */
+  private isKnown = false
   /** What the page has said since the case began. */
   private said: string[] = []
   /** When pages have crashed since the case began. */
@@ -61,6 +68,7 @@ export class TestRun {
     this.said = []
     this.crashes = []
     this.place = `in "${name}"`
+    this.isKnown = known !== undefined
     const time = new CaseTime(known === undefined ? undefined : this.plan.knownLimitMs)
     const started = performance.now()
     const ended = this.limited(() => work(time), limitMs, describe)
@@ -102,8 +110,19 @@ export class TestRun {
     const ended = await Promise.race([working, late])
     clearTimeout(timer)
     if (ended) return ended
-    const where = describe && (await Promise.race([describe().catch(String), Bun.sleep(LOOK_MS)]))
-    return { problem: `it did not end in ${limitMs} ms. ${where ?? ""}`, isLate: true }
+    const said = describe && (await Promise.race([describe().catch(String), Bun.sleep(LOOK_MS)]))
+    const where = [said, await this.threads()].filter(Boolean).join("\n")
+    return { problem: `it did not end in ${limitMs} ms. ${where}`, isLate: true }
+  }
+  /**
+   * For a case that hangs: where the threads of all browsers are, also when their pages answer. A page can't know that one of its
+   * Workers stands still, or that the browser does something in its name.
+   */
+  async threads(): Promise<string> {
+    if (this.isKnown || this.looks++ >= MOST_LOOKS) return ""
+    const looks = Promise.all(this.browsers.map((look) => look().catch(String)))
+    const said = await Promise.race([looks, Bun.sleep(LOOK_MS)])
+    return said ? said.join("\n") : `no browser said in ${LOOK_MS} ms where its threads are`
   }
   /** A line for whoever reads the output, such as a number. */
   note(text: string): void {

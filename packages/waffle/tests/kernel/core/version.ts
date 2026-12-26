@@ -5,7 +5,7 @@ import type { Guest } from "../../../kernel/abi/wire.ts"
 import { type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
 import type { BytesOf } from "../../../kernel/core/source.ts"
 import { compileCore } from "../../../kernel/core/load.ts"
-import { newTables } from "../../../kernel/core/tables.ts"
+import { newTables, type Tables } from "../../../kernel/core/tables.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
 import {
   type CombinedCalls,
@@ -18,7 +18,7 @@ import {
   type Task,
 } from "../core.ts"
 import { answering, SteppedFiles } from "../world.ts"
-import { buildOf, Core, coreNamed } from "./builds.ts"
+import { AREAS, buildOf, Core, coreNamed } from "./builds.ts"
 import { CheckedCore, type Tally } from "./checked.ts"
 import { type Sim, transparent } from "./sim.ts"
 
@@ -43,7 +43,7 @@ function asProgram(signature: string, args: readonly number[]): readonly unknown
   })
 }
 /** The Wasm memory of each set of tables. A Worker that gets both from another one adds them. */
-export const memories = new WeakMap<SharedArrayBuffer, WebAssembly.Memory>()
+export const memories = new WeakMap<SharedArrayBuffer, Tables>()
 /** What the calls needed, in the build for tests. */
 export const tallies: Tally[] = []
 const typescript = { ...answering }
@@ -60,14 +60,14 @@ export async function chooseCore(
   answering.isStepped = isStepped
   answering.isRepaired = true
   answering.tables = (at) => {
-    const tables = newTables(at, hasLanes)
-    const words = tables.buffer as unknown as SharedArrayBuffer
+    const tables = newTables(at, { ...AREAS, hasLanes })
+    const words = tables.tables.buffer as unknown as SharedArrayBuffer
     memories.set(words, tables)
     return words
   }
   answering.five = (calls, seat, guest, step) =>
     besideWorld(
-      { ...modules, tables: memories.get(calls.kernel.memory)! },
+      { ...modules, ...memories.get(calls.kernel.memory)! },
       isStepped,
       calls,
       seat,
@@ -94,12 +94,13 @@ const NO_WAITS: Omit<Waits, "pause"> = {
   broken_pipe: never,
   progress: never,
   go_on_from: never,
+  alarm_is_set: never,
 }
 
 /** A test may look at every pause, see `store-check.ts`. */
 export const watch: {
   stores?:
-    | ((tables: WebAssembly.Memory, calls: InWorker) => (site: number, address: number) => void)
+    | ((tables: Tables, calls: InWorker) => (site: number, address: number) => void)
     | undefined
 } = {}
 /** Which Worker makes the calls, and how large its tables are. */
@@ -107,9 +108,10 @@ export interface InWorker {
   readonly kernel: { readonly at: KernelLayout; readonly worker: number }
 }
 /** Runs `step` at every pause, and `beforeLock` when the module is about to take the lock. */
-function stoppable({ tables }: CoreModules, calls: CombinedCalls, step: () => void): Sim {
+function stoppable(all: CoreModules, calls: CombinedCalls, step: () => void): Sim {
+  const { tables } = all
   const { files, kernel } = calls
-  const look = watch.stores?.(tables, calls)
+  const look = watch.stores?.(all, calls)
   const lock = kernel.at.base + Head.LOCK
   const words = new Int32Array(tables.buffer)
   const pause = (site: number, address: number): void => {

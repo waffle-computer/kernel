@@ -146,7 +146,7 @@ import {
 } from "./programs.ts"
 import { dropNotedEnds, withOwnEnd } from "../how-it-ends.ts"
 import { eventStops, followed, watchAll } from "./event-stops.ts"
-import { TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
+import { MASTER, terminal, TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
 import { HOST_STOPS, setAlarmOf } from "./stopped-hosts.ts"
 import { eventsOf } from "./eventful.ts"
 import {
@@ -159,6 +159,7 @@ import { GATEWAY_STOPS } from "./stopped-gateways.ts"
 import { Timing } from "./timers.ts"
 import { WATCH_ENDS, watchStops } from "./watch-stops.ts"
 import { Watching } from "./watching.ts"
+import { WatchProgram } from "./watching-program.ts"
 
 class Stopped extends Error {}
 
@@ -1559,6 +1560,13 @@ interface End {
   afterwards?(h: Hand): readonly string[]
 }
 const STATUS = 5 << 8
+function watchesFour(h: Hand): void {
+  eventsOf(h.world)
+  const program = new WatchProgram(h)
+  if (program.inotify() !== 0) throw new Error("inotify")
+  for (const path of ["/open", "/etc", "/open/b", "/home/u/file"])
+    if (program.observe(0, path, 1)! < 0) throw new Error(path)
+}
 /** Of a child that has `signal` still to take, in a group of its own. */
 function grandchild(h: Hand, signal: Signal, hasThreads = false): number {
   const { kernel } = h.world
@@ -1671,6 +1679,18 @@ const ends: Readonly<Record<string, End>> = {
       pipe(h)
       write(h, 3, 60_000)
     },
+  },
+  "close an inotify, and be lost": {
+    prepare: (h) => watchesFour(h),
+    call: (h) => h.world.five.close(0),
+  },
+  "close an inotify beside a file without a name, and be lost": {
+    prepare: (h) => {
+      watchesFour(h)
+      h.open("/open/a")
+      h.unlink("/open/a")
+    },
+    call: (h) => h.world.five.close(0),
   },
   "exit of one that descriptors stand for": {
     prepare: (h) => {
@@ -1892,6 +1912,22 @@ const ends: Readonly<Record<string, End>> = {
       kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
       kernel.kill(h.task.pid, Signal.INT)
       kernel.claimSignal(h.task.slot)
+      goesOn(h, h.task)
+    },
+  },
+  "leave for a program that doesn't get an open file": {
+    prepare: (h) => {
+      closeAtExec(h, h.open("/open/a"))
+      goesOn(h, h.task)
+    },
+  },
+  // It leads a session and blocks SIGHUP, so that signal waits for the program that it goes on with.
+  "leave for a program that doesn't get the master of its terminal": {
+    prepare: (h) => {
+      h.world.kernel.setProc(h.task.slot, P.Blocked, 1 << Signal.HUP)
+      setsid(h)
+      terminal(h, 0)
+      closeAtExec(h, MASTER)
       goesOn(h, h.task)
     },
   },

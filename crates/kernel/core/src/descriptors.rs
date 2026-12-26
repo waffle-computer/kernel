@@ -20,6 +20,32 @@ pub extern "C" fn closes_with_exec(caller: u32, fd: i32) -> Answer {
         .ok_or(Refusal::Errno(Errno::EBADF))
         .into()
 }
+/// Whether the host has opened it. `EBADF` for anything else, as Preview 1 has it.
+#[unsafe(no_mangle)]
+pub extern "C" fn is_of_host(caller: u32, fd: i32) -> Answer {
+    // As for the one above.
+    match Caller::of(caller).descriptor(fd) {
+        Some(descriptor) if descriptor.is_of_host() => Ok(()),
+        _ => Err(Refusal::Errno(Errno::EBADF)),
+    }
+    .into()
+}
+/// `posix_fadvise`, which only looks at what it is told. As on Linux a pipe has no places, and `O_PATH` opens nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn advise(caller: u32, fd: i32, length: i64, advice: u32) -> Answer {
+    /// `POSIX_FADV_NOREUSE`.
+    const LAST: u32 = 5;
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |_| {
+        let file = me.file(fd)?;
+        match Behind::of(file.kind().get()) {
+            Behind::Pipe(_) | Behind::Fifo => Err(Errno::ESPIPE.into()),
+            _ if length < 0 || advice > LAST => Err(Errno::EINVAL.into()),
+            _ => Ok::<_, Refusal>(()),
+        }
+    })
+    .into()
+}
 /// `fcntl(F_SETFD)`
 #[unsafe(no_mangle)]
 pub extern "C" fn close_with_exec(caller: u32, fd: i32, closes: i32) -> Answer {

@@ -79,7 +79,7 @@ const FAULTS: Readonly<
         return pair
       }
     },
-    /^planted stopped at step \d+ leaves what measure never does\nprocess 0, word \d+: 63 and \d+/,
+    /^with threads: planted stopped at step \d+ leaves what measure never does\nwith threads: process 0, word \d+: 63 and \d+/,
   ],
 }
 for (const [name, [plant, found]] of Object.entries(FAULTS))

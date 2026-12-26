@@ -1,6 +1,8 @@
-import { copyFileSync, existsSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync } from "node:fs"
 import { join } from "node:path"
 import {
+  KERNEL,
+  prepareKernel,
   prepareWafflify,
   WAFFLIFY_ASSETS,
   wasiCommandBundle,
@@ -15,9 +17,13 @@ if (typeof Bun.Transpiler !== "function") {
 }
 const { buildNodeModules } = await import("./build")
 prepareWafflify(root)
+const core = prepareKernel(root)
 await buildNodeModules(root)
 for (const asset of [WAFFLIFY_ASSETS.companion, WAFFLIFY_ASSETS.prepare, WAFFLIFY_ASSETS.checksums])
   copyFileSync(join(root, "interrupt", asset), join(root, "dist/interrupt", asset))
+const coreFolder = join(root, "dist", KERNEL.folder)
+if (core.length > 0) mkdirSync(coreFolder, { recursive: true })
+for (const file of core) copyFileSync(join(root, KERNEL.folder, file), join(coreFolder, file))
 const required = [
   `dist/interrupt/${WAFFLIFY_ASSETS.companion}`,
   `dist/interrupt/${WAFFLIFY_ASSETS.prepare}`,

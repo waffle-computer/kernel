@@ -1,9 +1,12 @@
 /** How a page starts and ends when the server or the browser's storage fails it. Cases that a page can't play by itself. */
+import { join } from "node:path"
+import { TABLES_VERSION } from "../../../kernel/tables-version.ts"
 import type { LifeOfPage, Step } from "../page/api/life/in-page.ts"
 import type { Over } from "../page/api/life/over.ts"
 import type { ClearedEnd } from "../../page/page-life/cleared-end.ts"
 import { Engine, When } from "../runner/names.ts"
 import { CLEAR, TestPage } from "../runner/page.ts"
+import { planned } from "../runner/plan.ts"
 import { isSilenced, silenceFirst } from "../runner/silent-worker.ts"
 import { Site } from "../runner/sites.ts"
 import { navigateTestPage } from "../../../testing/browser-navigation.ts"
@@ -30,6 +33,7 @@ const SAVED = { filesystem: { storage: "opfs", name: "life" } } as const
 /** The disk gets less time at the end. */
 const IMPATIENT = { filesystem: { ...SAVED.filesystem, shutdownTimeoutMs: 2000 } }
 const RESTART = "STORAGE_RESTART_REQUIRED"
+const JAVASCRIPT = "text/javascript"
 /** With nothing, the page gets the file. */
 type Answer = () => Response | Promise<Response | undefined>
 interface InPage {
@@ -90,6 +94,9 @@ const beginLongBeforeSign = (
   options: Parameters<LifeOfPage["begin"]>[0],
 ): Promise<string | undefined> =>
   (globalThis as unknown as InPage).life.beginLongBeforeSign(options)
+const hideAtTurn = (
+  given: Readonly<Parameters<LifeOfPage["hideAtTurn"]>>,
+): Promise<readonly string[]> => (globalThis as unknown as InPage).life.hideAtTurn(...given)
 const beginBeside = (options: Parameters<LifeOfPage["begin"]>[0]): Promise<string | undefined> =>
   (globalThis as unknown as InPage).life.beginBeside(options)
 const isLost = (): boolean => (globalThis as unknown as InPage).life.isLost()
@@ -165,6 +172,25 @@ const scriptIsMissing =
     return unlike(
       [ended, again, said, await tab.evaluate(typed, undefined)],
       [undefined, undefined, "hi\n", "a text that nobody has saved"],
+    )
+  }
+/** The start says so before that Worker has touched anything, and the next one is right once all files are of one build again. */
+const scriptIsOld =
+  (path: string) =>
+  async ({ run, tab, server }: Bench): Promise<string | undefined> => {
+    const script = await Bun.file(join(planned.site(run.plan.folder, Site.Calls), path)).text()
+    const old = script.replaceAll(String(TABLES_VERSION), String(TABLES_VERSION + 1))
+    if (old === script) return `${path} doesn't say which tables it has`
+    server.answer(path, () => new Response(old, { headers: { "content-type": JAVASCRIPT } }))
+    const why = await tab.evaluate(begin, SAVED)
+    if (!why?.includes("from another build")) return `the start says ${why}`
+    const ended = await tab.evaluate(end, undefined)
+    server.behave()
+    const again = await tab.evaluate(begin, SAVED)
+    const said = await tab.evaluate(say, "echo hi")
+    return unlike(
+      [ended, again, said, await tab.evaluate(end, undefined)],
+      [undefined, undefined, "hi\n", undefined],
     )
   }
 /** Until the case is over, the page waits for the script. */
@@ -345,7 +371,7 @@ async function clearWithOldFolder(bench: Bench): Promise<string | undefined> {
 const STEPS: Readonly<Record<string, Step>> = {
   "the look for the site's folder": { owner: "StorageManager", method: "getDirectory", time: 1 },
   "the disk Worker's first lock": { owner: "LockManager", method: "request", time: 1 },
-  "the volume's lock": { owner: "LockManager", method: "request", time: 3 },
+  "the volume's lock": { owner: "LockManager", method: "request", of: "volume:", time: 1 },
   "the second look for the folder": { owner: "StorageManager", method: "getDirectory", time: 2 },
   "the look for the volume's file": {
     owner: "FileSystemDirectoryHandle",
@@ -571,6 +597,8 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       }),
   )
   .concat(
+    { name: `${PROGRAMS} is from another build`, work: scriptIsOld(PROGRAMS) },
+    { name: `${DISK} is from another build`, work: scriptIsOld(DISK) },
     {
       name: "a runtime ends while its page still loads what starts the Workers",
       work: startIsHeld(MACHINE),
@@ -638,6 +666,11 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       onlyIn: Engine.Firefox,
     },
     { name: "a volume without the site's sign", work: startWithoutSign },
+    {
+      name: "a page that is hidden just as its turn for the volume comes keeps nobody out",
+      work: async ({ tab }) =>
+        unlike(await tab.evaluate(hideAtTurn, [SAVED, SAVED.filesystem.name] as const), []),
+    },
     {
       name: "a start after a clear while the page was busy and a program saved",
       work: clearWhileBusy,

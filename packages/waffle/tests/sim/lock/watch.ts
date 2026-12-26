@@ -18,6 +18,8 @@ export enum Seen {
   WAKES = 103,
   /** Whoever has the number `a` in the lock is told to stop, or, when `b` is 0, may begin. */
   MARK = 104,
+  /** The word in which whoever changes the tables says so was `a` and is `b`. Only builds that check the lock have it. */
+  WORKS = 105,
 }
 /** The word for which somebody sleeps. */
 export enum For {
@@ -29,6 +31,7 @@ export const MICROSECONDS = 1000
 const ENDLESS = 2 ** 31 - 1
 export const LOCK = AT.base + Head.LOCK
 const TURNS = AT.base + Head.TURNS
+export const AT_WORK = AT.base + Head.AT_WORK
 const MARKS = AT.base + Head.RETIRED
 const END_OF_MARKS = AT.base + Head.DISK_HOLD
 
@@ -55,6 +58,10 @@ export class LockWatch implements Watch {
   staysAwake(address: number): void {
     if (address === TURNS) this.looks = 0
   }
+  /** The core in TypeScript says atomically who is at work. The one in Rust takes it back with a plain store. */
+  stored(address: number, old: number, now: number): void {
+    if (address === AT_WORK) this.watching.note(Seen.WORKS, old, now)
+  }
   changed(address: number, old: number, now: number): void {
     const { watching } = this
     if (address === LOCK) {
@@ -64,6 +71,7 @@ export class LockWatch implements Watch {
     if (address === TURNS) watching.note(Seen.TURNS, old, now)
     if (isMark(address) && ((old ^ now) & IS_RETIRED) !== 0)
       watching.note(Seen.MARK, address - MARKS, now & IS_RETIRED)
+    this.stored(address, old, now)
   }
   sleeps(address: number, limitMs: number): void {
     const what = wordOf(address)

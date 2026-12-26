@@ -22,6 +22,7 @@
 #![feature(asm_experimental_arch)]
 
 mod again;
+mod alarms;
 mod asks;
 mod attributes;
 mod children;
@@ -55,9 +56,11 @@ mod sleeps;
 mod sockets;
 mod starts;
 mod streams;
+mod system;
 mod terminals;
 mod threads;
 mod turns;
+mod volumes;
 mod waits;
 
 use abi::layout::answer;

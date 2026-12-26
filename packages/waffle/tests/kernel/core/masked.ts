@@ -12,7 +12,15 @@ import { coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
-import { type Case, type Cases, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
+import {
+  type Case,
+  type Cases,
+  type Findings,
+  holdsTime,
+  isInRust,
+  onWaits,
+  runCases,
+} from "./findings.ts"
 import { inTime, toRead } from "./polling.ts"
 import { BUFFER, Program } from "./program.ts"
 import { childOf } from "./relatives.ts"
@@ -20,7 +28,6 @@ import { chooseCore } from "./version.ts"
 
 const RAN_AND_RESTARTS = 1 | 2
 const LONG_MS = 100_000
-const SHORT_MS = 5
 const bitOf = (signal: Signal): bigint => 1n << BigInt(signal - 1)
 const [INT, TERM] = [bitOf(Signal.INT), bitOf(Signal.TERM)]
 
@@ -181,13 +188,12 @@ function casesOf({ make, ready, late, alwaysLooks, counted }: Kind): Cases {
     "a signal that the program leaves for later, and a wait with a limit"(f) {
       const waiter = make()
       leaves(waiter)
-      const unheard = (): void => {
-        const { deadline } = waiter.h.task
-        while (performance.now() < deadline) Bun.sleepSync(1)
-      }
-      const waits = onWaits(waiter.program, { unheard })
-      f.equal("the wait", waiter.wait(0n, SHORT_MS), 0)
-      f.equal("times that it slept", waits(), 1)
+      holdsTime((time) => {
+        const unheard = (): void => void (time.at = waiter.h.task.deadline)
+        const waits = onWaits(waiter.program, { unheard })
+        f.equal("the wait", waiter.wait(0n, LONG_MS), 0)
+        f.equal("times that it slept", waits(), 1)
+      })
       f.equal("what it found", waiter.found(), late)
       isRight(f, waiter)
     },

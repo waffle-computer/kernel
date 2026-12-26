@@ -6,7 +6,7 @@ import { OPFS_VFS, VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.
 import { fileNameOf, HANDOFF_MS } from "../../api/life/options.ts"
 import { oneInEach, pathsOf } from "../../../late/start-names.ts"
 import type { EraseSetup } from "../../disk-messages.ts"
-import { NeedsReload } from "../../needs-reload.ts"
+import { OtherLocks } from "../../needs-reload.ts"
 import { programRows } from "../../program-rows.ts"
 import { loading } from "../../runtime-files.ts"
 import { sourcesOf } from "../../sources.ts"
@@ -36,7 +36,7 @@ export async function eraseCorrupt(
     const disk = await startOwnDisk(setup, pageLock, { source })
     await disk.end()
   } catch (error) {
-    if (!(error instanceof NeedsReload)) throw error
+    if (!(error instanceof OtherLocks)) throw error
     throw new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, error.message)
   } finally {
     pageLock.release()

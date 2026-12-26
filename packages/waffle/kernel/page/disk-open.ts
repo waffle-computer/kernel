@@ -10,7 +10,7 @@ import {
 import { MountOver } from "../../store/disk/disk-loop.ts"
 import { holdVolume, isVolumeTaken } from "../../store/disk/disk-watch.ts"
 import { SiteSign } from "../../store/disk/site-sign.ts"
-import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
+import { answered, type GiveBack } from "../../store/disk/web-locks.ts"
 import { patiently } from "../../store/patience.ts"
 import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
 import { RuntimeStartupStage as Stage } from "../../vfs/shared/startup-stage.ts"
@@ -47,7 +47,7 @@ export interface VolumeLock {
 export const lockOf = (name: string): VolumeLock => ({
   take: (signal) => holdVolume(name, signal),
   isTaken: () => isVolumeTaken(name),
-  answered: () => isTaken(navigator.locks, `asked-${crypto.randomUUID()}`),
+  answered: () => answered(navigator.locks),
 })
 
 /** Waits for the volume as long as `patience` says, or until nobody wants it any more. */

@@ -4,15 +4,20 @@
  * thread gives to a second file always stands for one of the two. It takes the build that pauses before loads too. The TypeScript has
  * no such pauses.
  */
+import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { ENOTSOCK, Open, Whence } from "../../../kernel/abi/wire.ts"
 import { Device } from "../../../kernel/core-ts/combined/devices.ts"
-import { HandleField, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Message } from "../../../kernel/abi/socket-wire.ts"
+import {
+  HandleField,
+  InodeField,
+  PAGE,
+  STEP_PAGES,
+} from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
-import { F, Head, P, Task } from "../core.ts"
+import { Errno, F, Head, P, Task } from "../core.ts"
 import {
   copyOf,
   newProgramMemory,
@@ -23,17 +28,22 @@ import {
   tablesOf,
   WORKER,
 } from "../world.ts"
+import { makeFifo } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
+import { EventProgram } from "./eventful-program.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
 import {
   bytesOf,
+  fillAt,
   fstat,
   read,
   readAt,
   seek,
   setTimes,
+  symlink,
   toldOf,
   truncate,
+  unlink,
   write,
 } from "./programs.ts"
 import { RESULT, SOCKET_IMPORTS } from "./socket-steps.ts"
@@ -346,6 +356,28 @@ function lookWhileChanged(bad: string[]): string {
     if (told !== old && told !== changed) bad.push(`fstat at step ${step} tells of two moments`)
   })
 }
+/** What takes the name of a long file while a call cuts it. Nothing of it has a size, and nobody waits for it. */
+const inItsPlace: Readonly<Record<string, (other: Hand) => void>> = {
+  "a FIFO": (other) => makeFifo(other.world, PATH),
+  "a pipe": (other) => void symlink(other, `/proc/self/fd/${OWN}`, PATH),
+  "a file of /proc": (other) => void symlink(other, "/proc/self/comm", PATH),
+  "a terminal": (other) => void other.world.files.device(PATH, Device.TTY),
+}
+function cutWhileReplaced(name: string, put: (other: Hand) => void, bad: string[]): string {
+  const h = new Hand(false)
+  h.addProc()
+  if (new EventProgram(h).pipe() !== 0) bad.push("there is no pipe")
+  const file = h.open(PATH, { flags: Open.CREAT, write: true })
+  if (fillAt(h, file, STEP_PAGES * PAGE, 1) !== 0) bad.push("the file is not long")
+  const act = (other: Hand): void => {
+    if (unlink(other, PATH) !== 0) throw new Error("it keeps its name")
+    put(other)
+  }
+  return atEachStep(`cut a file while ${name} takes its name`, h, OWN, act, (step) => {
+    const errno = truncate(h, PATH, 0)
+    if (errno !== 0 && errno !== Errno.INVAL) bad.push(`cut, ${name}, at step ${step}: ${errno}`)
+  })
+}
 /** Two processes move one position, and no move is lost. */
 function seekTogether(bad: string[]): string {
   const [MINE, THEIR] = [5, 7] as const
@@ -377,5 +409,6 @@ export function between(): PartResult {
   for (const first of Object.keys(firsts))
     said.push(useWhileReplaced("read", first, bad), useWhileReplaced("write", first, bad))
   for (const use of ["recv", "send"]) said.push(useWhileReplaced(use, "a connection", bad))
+  for (const [name, put] of Object.entries(inItsPlace)) said.push(cutWhileReplaced(name, put, bad))
   return { text: said.join("\n"), bad }
 }
