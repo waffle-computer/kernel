@@ -90,7 +90,8 @@ test("a save that comes in the middle of them only makes the rest", async () => 
       ticket = day.store.askSync()
     }
     tellSeen(day.w)
-    while (ticket === undefined) yield 1
+    yield MINUTE_MS
+    expect(ticket).toBeDefined()
     expect(yield* synced(day, ticket)).toBe(0)
     expect(file.flushes - flushes).toBe(ALL)
   })
