@@ -8,7 +8,7 @@ import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { ending } from "../apps/one-file/programs.ts"
 import { thread } from "../compare/case.ts"
-import { F, HandleField, NONE, P } from "../core.ts"
+import { F, HandleField, NONE, P, type RustCore } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
 import { makeWorld } from "../world.ts"
 
@@ -25,8 +25,12 @@ test(
     const { files, kernel, seat, root, store, at } = world
     const task = seat.proc
     root.put(`/open/${NAME}`, ending(7), 0o755)
+    const row = world.rowOf(`/open/${NAME}`)
     const nothing = { entries: [], bytes: new SharedArrayBuffer(0) }
+    // A host without one takes it from the kernel.
+    const core = kernel.core as RustCore | undefined
     const host = new SuspendHost(kernel, files, new SystemImage(nothing), {
+      core: core && (() => core),
       compile: (id, source, checked, signal) => compile(id, source, ADMISSION, checked, signal),
       companion: () => Promise.reject(new Error("nobody forks")),
     })
@@ -42,7 +46,7 @@ test(
     const file = kernel.proc(task.slot, P.Program) - 1
     expect(file).not.toBe(NONE)
     const handle = at.handle + kernel.fileWord(file, F.Target) * HandleField.WORDS
-    expect(store[handle + HandleField.INODE]).toBe(world.rowOf(`/open/${NAME}`))
+    expect(store[handle + HandleField.INODE]).toBe(row)
     expect([P.Uses, P.UsesToo].map((use) => kernel.proc(task.slot, use))).toEqual([0, 0])
     expect(kernel.audit()).toEqual([])
   },
