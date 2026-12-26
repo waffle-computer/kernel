@@ -3,10 +3,13 @@
  * what is right. They aren't built yet, so each test is marked as failing, and the run says so once one passes. What goes
  * through them is in `../descriptors/local-services.test.ts`.
  */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { RuntimeLocalListener } from "../../../index.ts"
 import type { Runtime } from "../../../runtime.ts"
 import { endWorlds, World } from "../../kernel/page/api/catalog/world.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endWorlds)
 

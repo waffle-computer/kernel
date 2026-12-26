@@ -1,10 +1,13 @@
 /** How long calls about files still wait once their runtime ends. The clock is played. */
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { LastCalls } from "../../../../../kernel/page/own/last-calls.ts"
 import { letGo, setFileState, takeBack } from "../../../../../store/disk/disk-hold.ts"
 import { Errno, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import { FileState } from "../../../core.ts"
 import { machineOf } from "./machine.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const LIMIT_MS = 1000
 const DAY_MS = 86_400_000

@@ -5,20 +5,24 @@ import type { StartMachine } from "../../../kernel/page/api/page.ts"
 import { createRuntime } from "../../../kernel/page/api/start.ts"
 import { startMachine } from "../../../kernel/page/own/machine.ts"
 import type { Runtime } from "../../../runtime.ts"
+import { openSign } from "../../../store/disk/site-sign.ts"
 import { Errno } from "../../../vfs/errno.ts"
-import { type Files, FIRST_VOLUME, ROOT_INO, type Room, RoomKind } from "../../kernel/core.ts"
+import { type Files, Head } from "../../kernel/core.ts"
 import { type Deed, type Gate, type Order, PLACES, type Told, Trouble } from "./trouble.ts"
 
 /** The runtime's files are at the root of this site. */
 const FILES = "/"
 const DISK_WORKER = new URL("/disk-worker.js", location.href).href
-const PAUSES = new Set<Trouble>(PLACES).add(Trouble.PAUSE_HELD)
+const PAUSES = new Set<Trouble>(PLACES).add(Trouble.PAUSE_HELD).add(Trouble.PAUSE_READ)
 let trouble: Trouble | undefined
 /** The names go into the tree on the disk soon after every commit, so that the next start has to read them there. */
 let areTreesWritten = false
 /** To the disk Worker that was started last, see `Gate`. */
 let gate: Gate | undefined
 let atGate = Promise.withResolvers<void>()
+/** This page's own connection to the site's sign, once it listens for a clear. */
+let sign: IDBDatabase | undefined
+const signEnded = Promise.withResolvers<void>()
 const newCounter = (): Int32Array =>
   new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
 /** The runtime names its disk Worker by its address. Here it gets one of this test, because the page has another beside it. */
@@ -88,19 +92,13 @@ async function told(work: () => Promise<unknown>): Promise<Told | null> {
 /** What a page finds in a file. */
 export type Seen = { readonly text: string | null } | { readonly failed: Told }
 let runtime: Runtime | undefined
-/** The runtime's own store. The page's calls cannot set the mode of a file yet. */
-let store: Files | undefined
+/** The words of the runtime's store. */
+let words: Files["w"] | undefined
 function usedBlocks(): number {
-  const room: Room = {
-    kind: RoomKind.DISK,
-    blocks: 0,
-    free: 0,
-    available: 0,
-    files: 0,
-    freeFiles: 0,
-  }
-  store!.room(FIRST_VOLUME, room)
-  return room.blocks - room.free
+  const [all, free, unsaved] = [Head.DISK_BLOCKS, Head.DISK_FREE, Head.DIRTY_PAGE_COUNT].map(
+    (count) => Atomics.load(words!, count),
+  )
+  return all! - free! + unsaved!
 }
 /** Some change, and time for what the disk Worker does when nobody waits. */
 async function commit(i: number): Promise<void> {
@@ -109,7 +107,7 @@ async function commit(i: number): Promise<void> {
 }
 const start: StartMachine = async (...given) => {
   const machine = await startMachine(...given)
-  store = machine.files
+  words = machine.files.w
   return machine
 }
 const ops = {
@@ -131,6 +129,13 @@ const ops = {
     Atomics.store(gate!.room, 0, 1)
     gate!.gate.postMessage(undefined)
   },
+  /** From now on `hearsClear` can tell. */
+  async listen(): Promise<void> {
+    sign = await openSign(indexedDB)
+    sign.onclose = () => signEnded.resolve()
+  },
+  /** Once the browser has ended this page's connection to the site's sign, as it does in a clear. */
+  hearsClear: (): Promise<void> => signEnded.promise,
   async stop(): Promise<Told | null> {
     return told(() => runtime!.dispose())
   },
@@ -140,10 +145,7 @@ const ops = {
   async install(name: string, path: string): Promise<void> {
     const bytes = await (await fetch(`/${name}.wasm`)).bytes()
     await runtime!.filesystem.writeFile(path, bytes)
-    await store!.patient(() => {
-      store!.actFor(0, 0)
-      return store!.chmod(ROOT_INO, path, 0o755)
-    })
+    await runtime!.filesystem.chmod(path, 0o755)
   },
   /** What the program writes to its standard output. */
   async run(path: string, ...args: string[]): Promise<string> {

@@ -4,7 +4,8 @@
 //! [`lists_of`] which lists somebody has to be on to hear when that may have changed. Whoever changes such a file calls
 //! [`wake_waiters`](crate::waits::wake_waiters) for these lists. What the answers rest on is in the file of the feature.
 //!
-//! Rust knows every kind there is. [`Behind::Elsewhere`] is a file that is closed, and then TypeScript makes the whole call.
+//! Rust knows every kind there is. For a file in a folder of the computer, [`Behind::Folder`], and for one that is closed,
+//! [`Behind::Elsewhere`], TypeScript makes the whole call.
 use crate::calls::{Behind, Caller};
 use crate::pipes::{self, End};
 use crate::waits::look_again_at;
@@ -199,7 +200,7 @@ fn readiness_of(
         Behind::Socket => sockets::readiness(locked, row.socket().get(), want),
         Behind::Watching => reads.only_if(notices::can_read(row.inotify().get())),
         Behind::Process => process_files::readiness(row.process().get(), reads),
-        Behind::Elsewhere => return Err(Unsaid::Elsewhere),
+        Behind::Folder | Behind::Elsewhere => return Err(Unsaid::Elsewhere),
     })
 }
 
@@ -242,6 +243,6 @@ pub fn lists_of(locked: Locked, file: FileId, want: Want, known: Ready) -> Resul
         Behind::Socket => sockets::lists_of(locked, row.socket().get(), want),
         Behind::Watching => only(row.inotify().get().row().wait()),
         Behind::Process => only(row.process().get().row().wait()),
-        Behind::Elsewhere => return Err(Unsaid::Elsewhere),
+        Behind::Folder | Behind::Elsewhere => return Err(Unsaid::Elsewhere),
     })
 }

@@ -29,12 +29,12 @@ pages here still describe the release. Install it from npm to use what they show
 
 | Works now                                                                                                                                    | Not built yet                                                                            |
 | -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `createRuntime()` on a page, in Node and in Bun, `dispose()` and `probeRuntimeSupport()`                                                     | Folders of the computer as mounts in Node and Bun                                        |
+| `createRuntime()` on a page, in Node and in Bun, `dispose()` and `probeRuntimeSupport()`                                                     | Writing in a folder of the computer in Node and Bun                                      |
 | Options for the start, the volume, the Workers and the runtime's files, `runtimeAvailability()`, `filesystem.ready()` and `onOwnershipLost`  | `workers.media` and `workers.audioWorklet`                                               |
 | `run()` and commands with input, output and error streams                                                                                    |                                                                                          |
 | `openTerminal()` and a command's `terminal` option                                                                                           |                                                                                          |
 | `boot()` with its console, further terminals, `result` and `forceStop()`                                                                     | The option `graphics` of `boot()`                                                        |
-| Whole files by path: every `filesystem` call except those on the right                                                                       | `mounts.bind()`, `noexec`, `maxBytes` of the root, and `detach` of a mount in use        |
+| Whole files by path: every `filesystem` call except those on the right                                                                       | `mounts.bind()`, `noexec` of `tmpfs`, `maxBytes` of the root, `detach` of a mount in use |
 | `filesystem.root()` and `filesystem.reconcile()`: folders, open files, locks, replaced files and files that wait for their contents          | `replaceContent` and `watch` of a rooted folder                                          |
 | Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Shared memory and memory groups in a program: these imports answer `ENOSYS`              |
 | Programs of a core and libraries, with [`linkedSource()`](guides/link-libraries.md)                                                          |                                                                                          |
@@ -56,7 +56,7 @@ These package entries are gone: `./adapter/*`, `./workers/fs`, `./workers/previe
 `./testing/filesystem` works in Bun and Node.
 
 In Node and Bun, `createRuntime()` needs no option, and starts without any program.
-[Run Waffle on Node or Bun](guides/node-host.md) says what differs from a page. Folders of the computer can't be mounted yet.
+[Run Waffle on Node or Bun](guides/node-host.md) says what differs from a page. On Linux, programs can [read a folder of the computer](guides/node-host.md#read-a-linux-directory), but not write in it yet.
 
 ### Booted systems
 

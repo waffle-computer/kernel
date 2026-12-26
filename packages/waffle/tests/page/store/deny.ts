@@ -78,6 +78,22 @@ function pauseAtNames(isAsked: boolean): void {
     }
   }
 }
+/** How often a Worker that stands still looks whether it may go on. */
+const STILL_MS = 10
+/** Only once, and only when the page has a gate for it. */
+function standStill(): void {
+  if (hasPaused || !given) return
+  hasPaused = true
+  given.gate.postMessage(undefined)
+  while (Atomics.load(given.room, 0) === 0) Atomics.wait(given.room, 0, 0, STILL_MS)
+}
+function pauseInRead(): void {
+  const { read } = FileSystemSyncAccessHandle.prototype
+  FileSystemSyncAccessHandle.prototype.read = function (into, options) {
+    standStill()
+    return read.call(this, into, options)
+  }
+}
 const full = (): Error => new DOMException("the test's disk is full", "QuotaExceededError")
 /** From the last words on nothing is written, until there is room. */
 function fillDisk(): void {
@@ -173,6 +189,7 @@ const troubles: Readonly<Record<Trouble, () => void>> = {
   [Trouble.PAUSE_FILE]: () => pauseAt(directories, "getFileHandle"),
   [Trouble.PAUSE_OPEN]: () => pauseAt(FileSystemFileHandle.prototype, "createSyncAccessHandle"),
   [Trouble.PAUSE_HELD]: pauseAtRefusal,
+  [Trouble.PAUSE_READ]: pauseInRead,
 }
 // Before the Worker's own listener, which takes every message for its setup.
 addEventListener("message", (event: MessageEvent<Partial<Gate>>) => {

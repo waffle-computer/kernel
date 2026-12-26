@@ -1,5 +1,5 @@
 /** The filesystem for unit tests of products: what works without `root`. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { createTestFilesystem } from "../../../../../testing/filesystem.ts"
 import { memoryMachine } from "../../../../../testing/memory-machine.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
@@ -8,6 +8,9 @@ import { collectGarbage } from "../../../../collect-garbage.ts"
 import { PageStore } from "../../../../../kernel/page/own/store.ts"
 import { NO_END } from "../start-later.ts"
 import { errnoOf } from "./file-runtime.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const MIB = 1024 * 1024
 

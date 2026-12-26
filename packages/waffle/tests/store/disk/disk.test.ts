@@ -1,53 +1,43 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import {
   check,
   checkDisk,
   loseDisk,
   Head,
-  type Layout,
-  layoutOf,
   LoadField,
   LoadState,
   PAGE,
-  type StoreSizes as Sizes,
-  SharedStore,
   StoreErrno as Errno,
   newStat,
   OpenFlag,
-  ROOT_INO,
 } from "../../kernel/core.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { ROOT_BLOCKS, SEGMENT } from "../../../store/disk/space.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile, SECTOR } from "../memory-file.ts"
+import { type Mounted, mounted, type Sizes } from "../mounted.ts"
+import type { Programs } from "../programs.ts"
 
-const DISK = 9
-const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
-interface Volume {
-  store: SharedStore
-  disk: SharedDisk
-  file: MemoryFile
-  at: Layout
+await chooseForFile(afterAll)
+
+const SIZES: Sizes = { inodes: 256, pages: 256 }
+interface Volume extends Mounted {
+  readonly file: MemoryFile
 }
-function volume(file = new MemoryFile(), sizes = SIZES): Volume {
-  const at = layoutOf(sizes)
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, DISK, file)
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
-  store.loader = disk.loader
-  return { store, disk, file, at }
-}
+const volume = (file = new MemoryFile(), sizes = SIZES): Volume => ({
+  file,
+  ...mounted(file, sizes),
+})
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
-function put(store: SharedStore, path: string, pages: number, value: number): number {
-  const h = store.open(ROOT_INO, path, NEW, 0o644)
+function put(store: Programs, path: string, pages: number, value: number): number {
+  const h = store.open(path, NEW, 0o644)
   if (h < 0) return h
   const n = store.write(h, new Uint8Array(pages * PAGE).fill(value), 0)
   store.close(h)
   return n
 }
-function holds(store: SharedStore, path: string, pages: number, value: number): boolean {
-  const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+function holds(store: Programs, path: string, pages: number, value: number): boolean {
+  const h = store.open(path, OpenFlag.READ, 0)
   const into = new Uint8Array(pages * PAGE + 1)
   const n = store.read(h, into, 0)
   store.close(h)
@@ -59,13 +49,31 @@ const contents = (disk: SharedDisk): number =>
   disk.space.contents - ROOT_BLOCKS - disk.ownBlocks().length
 
 /** Files of 16 pages until one is refused. How many there are. */
-function fill(store: SharedStore): number {
+function fill(store: Programs): number {
   let made = 0
   while (made < 500 && put(store, `/new-${made}`, 16, 2) === 16 * PAGE) made++
   expect(made).toBeGreaterThan(0)
   expect(made).toBeLessThan(500)
   return made
 }
+
+test("the disk cannot take a request again while the loader is answering it", () => {
+  const first = volume()
+  expect(put(first.store, "/saved", 1, 7)).toBe(PAGE)
+  expect(first.store.sync()).toBe(0)
+  const { store, disk } = volume(first.file)
+  let loads = 0
+  store.loader = {
+    ...disk.loader,
+    load: (row, start, count) => {
+      loads++
+      expect(disk.serveLoads(false)).toBe(false)
+      return disk.loader.load(row, start, count)
+    },
+  }
+  expect(holds(store, "/saved", 1, 7)).toBe(true)
+  expect(loads).toBe(1)
+})
 
 test("a volume that may not grow refuses what it cannot save, saves all it accepted, and goes on when there is room", () => {
   const { store, disk, file } = volume()
@@ -74,8 +82,8 @@ test("a volume that may not grow refuses what it cannot save, saves all it accep
   file.limit = file.getSize()
   const made = fill(store)
   // Nothing can be added, and names can still change.
-  expect(store.mkdir(ROOT_INO, "/more", 0o755)).toBe(-Errno.NOSPC)
-  expect(store.rename(ROOT_INO, "/old-7", ROOT_INO, "/seven")).toBe(0)
+  expect(store.mkdir("/more", 0o755)).toBe(-Errno.NOSPC)
+  expect(store.rename("/old-7", "/seven")).toBe(0)
   for (let i = 0; i < 3; i++) expect(store.sync()).toBe(0)
   const crashed = volume(file.crashed(() => false))
   for (const { store: found } of [{ store }, crashed]) {
@@ -83,7 +91,7 @@ test("a volume that may not grow refuses what it cannot save, saves all it accep
     expect(holds(found, "/seven", 32, 1)).toBe(true)
   }
   // Deleting makes room, in the same file, and the next call that adds something finds it.
-  for (let i = 10; i < 60; i++) expect(store.unlink(ROOT_INO, `/old-${i}`)).toBe(0)
+  for (let i = 10; i < 60; i++) expect(store.unlink(`/old-${i}`)).toBe(0)
   expect(put(store, "/after", 8, 3)).toBe(8 * PAGE)
   expect(store.sync()).toBe(0)
   expect(file.getSize()).toBeLessThanOrEqual(file.limit)
@@ -100,13 +108,13 @@ test("a machine without disk space keeps what it could not save, says so at ever
   const made = fill(store)
   for (let i = 0; i < 3; i++) expect(store.sync()).toBe(-Errno.NOSPC)
   for (let i = 0; i < made; i++) expect(holds(store, `/new-${i}`, 16, 2)).toBe(true)
-  expect(store.mkdir(ROOT_INO, "/more", 0o755)).toBe(-Errno.NOSPC)
-  expect(store.rename(ROOT_INO, "/old", ROOT_INO, "/renamed")).toBe(0)
+  expect(store.mkdir("/more", 0o755)).toBe(-Errno.NOSPC)
+  expect(store.rename("/old", "/renamed")).toBe(0)
   expect(checkDisk(store, disk)).toEqual([])
   // A crash now shows the last state that was saved.
   const crashed = volume(file.crashed(() => true))
   expect(holds(crashed.store, "/old", 32, 1)).toBe(true)
-  expect(crashed.store.stat(ROOT_INO, "/new-0", true, newStat())).toBe(-Errno.NOENT)
+  expect(crashed.store.stat("/new-0", true, newStat())).toBe(-Errno.NOENT)
   file.isDiskFull = false
   expect(put(store, "/after", 8, 3)).toBe(8 * PAGE)
   expect(store.sync()).toBe(0)
@@ -119,12 +127,7 @@ test("a machine without disk space keeps what it could not save, says so at ever
 })
 
 test("names can be saved and files deleted on a disk that is full to the last byte", () => {
-  const { store, disk, file } = volume(new MemoryFile(), {
-    inodes: 2048,
-    dentries: 4096,
-    handles: 32,
-    pages: 256,
-  })
+  const { store, disk, file } = volume(new MemoryFile(), { inodes: 2048, pages: 256 })
   disk.checkpointAt = 1 << 16
   let made = 0
   for (; made < 40; made++) expect(put(store, `/f${made}`, 32, 1)).toBe(32 * PAGE)
@@ -132,13 +135,13 @@ test("names can be saved and files deleted on a disk that is full to the last by
   file.limit = file.getSize()
   // Many small commits without contents: the log grows, moves to new segments and starts again, all inside the file.
   for (let round = 0; round < 3000; round++) {
-    expect(store.chmod(ROOT_INO, `/f${round % made}`, 0o600 + (round % 8))).toBe(0)
+    expect(store.chmod(`/f${round % made}`, 0o600 + (round % 8))).toBe(0)
     expect(store.sync()).toBe(0)
     disk.step()
   }
   expect(disk.checkpoints).toBeGreaterThan(3)
   for (let i = 0; i < made; i++) {
-    expect(store.unlink(ROOT_INO, `/f${i}`)).toBe(0)
+    expect(store.unlink(`/f${i}`)).toBe(0)
     expect(store.sync()).toBe(0)
   }
   expect(checkDisk(store, disk)).toEqual([])
@@ -174,9 +177,9 @@ test("a commit that reached the log only at the second try stays when the next o
   expect(store.sync()).toBe(-Errno.NOSPC)
   // The contents did reach the disk. The records of that go into the next group, together with the end of the file.
   const stat = newStat()
-  expect(store.stat(ROOT_INO, "/a", true, stat)).toBe(0)
+  expect(store.stat("/a", true, stat)).toBe(0)
   const first = [0, 1, 2].map((page) => disk.index.blockOf(stat.ino, page))
-  expect(store.unlink(ROOT_INO, "/a")).toBe(0)
+  expect(store.unlink("/a")).toBe(0)
   file.write = MemoryFile.prototype.write
   expect(store.sync()).toBe(0)
   // Leave the next commit only the blocks of the file that is gone, if they are free.
@@ -193,16 +196,16 @@ test("a commit that reached the log only at the second try stays when the next o
   expect(put(store, "/b", 3, 3)).toBe(3 * PAGE)
   expect(store.sync()).toBe(0)
   const { store: found } = volume(cut)
-  expect(found.stat(ROOT_INO, "/a", true, newStat())).toBe(-Errno.NOENT)
-  expect(found.stat(ROOT_INO, "/b", true, newStat())).toBe(-Errno.NOENT)
+  expect(found.stat("/a", true, newStat())).toBe(-Errno.NOENT)
+  expect(found.stat("/b", true, newStat())).toBe(-Errno.NOENT)
 })
 
 test("an open file without a name keeps its contents on disk until it is closed", () => {
   const { store, disk } = volume()
-  const h = store.open(ROOT_INO, "/gone", NEW, 0o644)
+  const h = store.open("/gone", NEW, 0o644)
   expect(store.write(h, new Uint8Array(100 * PAGE).fill(7), 0)).toBe(100 * PAGE)
   expect(store.sync()).toBe(0)
-  expect(store.unlink(ROOT_INO, "/gone")).toBe(0)
+  expect(store.unlink("/gone")).toBe(0)
   expect(store.sync()).toBe(0)
   // Push it out of memory, and give its blocks every chance to be used again.
   for (let i = 0; i < 40; i++) {
@@ -231,7 +234,7 @@ test("a page that is needed during a large commit comes before the commit is don
   const w = store.w
   const ask = Head.LOADS + 3 * LoadField.WORDS
   const cold = newStat()
-  expect(store.stat(ROOT_INO, "/cold", true, cold)).toBe(0)
+  expect(store.stat("/cold", true, cold)).toBe(0)
   // Another Worker asks while the first part of the commit is being written.
   const { write, flush } = MemoryFile.prototype
   file.write = (from, options) => {
@@ -276,7 +279,7 @@ test("damaged contents are an error, not wrong bytes, and hide nothing beside th
   const damaged = first.file.crashed(() => true)
   damaged.data[first.disk.index.blockOf(2, 1) * PAGE + 100]! ^= 1
   const { store } = volume(damaged)
-  const h = store.open(ROOT_INO, "/a", OpenFlag.READ, 0)
+  const h = store.open("/a", OpenFlag.READ, 0)
   const into = new Uint8Array(4 * PAGE)
   expect(store.read(h, into, 0)).toBe(PAGE)
   expect(into.subarray(0, PAGE).every((byte) => byte === 1)).toBe(true)
@@ -302,7 +305,7 @@ test("a mount refuses a volume whose first blocks are damaged", () => {
 })
 
 test("when the disk Worker is gone, waiting ends with an error and memory can still be read", () => {
-  const { store, disk, at } = volume()
+  const { store, disk } = volume()
   put(store, "/cold", 100, 1)
   store.sync()
   for (let i = 0; i < 8; i++) {
@@ -313,15 +316,16 @@ test("when the disk Worker is gone, waiting ends with an error and memory can st
   store.onSync = () => store.waitSync(store.askSync())
   store.loader = { load: () => -Errno.IO, names: () => -Errno.IO }
   // It died with the lock, while a file was open for a change.
-  const w = store.w
-  Atomics.store(w, Head.LOCK, DISK)
+  const { w, at } = store
+  const { owner } = disk.lock
+  Atomics.store(w, Head.LOCK, owner)
   const seq = at.inode + 2 * 32 + 12
   w[seq]!++
-  loseDisk(w, at, DISK)
+  loseDisk(w, at, owner)
   expect(put(store, "/more", 1, 3)).toBe(-Errno.IO)
   expect(store.sync()).toBe(-Errno.IO)
   expect(holds(store, "/warm", 1, 2)).toBe(false)
-  const h = store.open(ROOT_INO, "/warm", OpenFlag.READ, 0)
+  const h = store.open("/warm", OpenFlag.READ, 0)
   const into = new Uint8Array(PAGE)
   expect(store.read(h, into, 99 * PAGE)).toBe(PAGE)
   expect(into.every((b) => b === 2)).toBe(true)

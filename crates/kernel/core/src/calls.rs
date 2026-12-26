@@ -125,9 +125,7 @@ impl Caller {
 #[inline(always)]
 pub fn node_of(file: FileId) -> Result<Node, Refusal> {
     let open = file.row();
-    if !is_stored(open.kind().get()) {
-        return Err(Errno::ENOTDIR.into());
-    }
+    Behind::of(open.kind().get()).stored_or(Errno::ENOTDIR)?;
     let handle = open.handle().get().ok_or(Refusal::NotHere)?;
     handle.row().node().get().ok_or(Refusal::NotHere)
 }
@@ -165,6 +163,8 @@ pub enum Behind {
     Watching,
     /// What `pidfd_open` makes.
     Process,
+    /// In a folder of the computer, whose files are not in the tables. Whoever knows them makes the whole call.
+    Folder,
     /// The file is closed. Nobody has it open, so only a call without the lock can see that, and it finds another file when it begins
     /// anew, or none.
     Elsewhere,
@@ -188,6 +188,7 @@ impl Behind {
             | Behind::Socket
             | Behind::Watching
             | Behind::Process => Err(otherwise.into()),
+            Behind::Folder => Err(Refusal::NotHere),
             Behind::Elsewhere => Err(ANOTHER_BY_NOW),
         }
     }
@@ -217,6 +218,7 @@ impl Behind {
             FileKind::Inotify => Behind::Watching,
             FileKind::Process => Behind::Process,
             FileKind::Fifo => Behind::Fifo,
+            FileKind::Folder => Behind::Folder,
             FileKind::Free => Behind::Elsewhere,
         }
     }

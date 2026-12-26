@@ -13,6 +13,7 @@ import { Errno, MAX_FDS, MAX_SIGNAL, Signal } from "../../../packages/waffle/ker
 import { LONGEST_PATH, ModeFlag } from "../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
 import { DupFlag, FOLLOW, NO_DISPATCH, STAT_BYTES } from "../../../packages/waffle/kernel/core-ts/combined/core/five.ts"
 import { GONE } from "../../../packages/waffle/kernel/core-ts/abi/calls.ts"
+import { Making, type Order } from "../../../packages/waffle/kernel/core/making.ts"
 
 const { BUSY, EXIST, LOOP, NOTEMPTY } = StoreErrno
 const { MFILE } = Errno
@@ -142,6 +143,12 @@ export class Model {
   }
   /** For a new file, a slash behind the name counts before its length, as on Linux. */
   private leaf(from: Node, path: string, way: { readonly person: Person; links: number }, isNewFile = false): Leaf | Failed {
+    const leaf = this.wayTo(from, path, way)
+    if (failed(leaf)) return leaf
+    return isTooLong(leaf) && !(isNewFile && leaf.hasSlash) ? -ENAMETOOLONG : leaf
+  }
+  /** The name may be longer than one can be. */
+  private wayTo(from: Node, path: string, way: { readonly person: Person; links: number }): Leaf | Failed {
     if (path === "") return -ENOENT
     const bare = path.replace(/(?<=.)\/+$/, "")
     const cut = bare.lastIndexOf("/") + 1
@@ -149,10 +156,7 @@ export class Model {
     if (failed(directory)) return directory
     if (directory.type !== FileType.DIR) return -ENOTDIR
     if (!this.may(way.person, directory, May.SEARCH)) return -EACCES
-    const name = bare.slice(cut)
-    const hasSlash = bare.length < path.length
-    const isTooLong = name.length > LONGEST_NAME && !(isNewFile && hasSlash)
-    return isTooLong ? -ENAMETOOLONG : { directory, name, hasSlash }
+    return { directory, name: bare.slice(cut), hasSlash: bare.length < path.length }
   }
   private add(person: Person, { directory, name }: Leaf, make: () => Node | Failed): Node | Failed {
     if (directory.nlink === 0) return -ENOENT
@@ -173,6 +177,7 @@ export class Model {
     return node
   }
   private base(p: Process, dirfd: number, path: string): Node | Failed {
+    if (path === "" && this.isRepaired) return -ENOENT
     if (path.startsWith("/")) return this.root
     if (dirfd === AT_CWD) return p.cwd
     return p.fds[dirfd]?.file.node ?? -EBADF
@@ -361,8 +366,10 @@ export class Model {
     if (leaf.name in kept) return directory ? kept[leaf.name]! : -EISDIR
     const node = leaf.directory.names.get(leaf.name)
     if (!node) return -ENOENT
-    if (!this.may(p, leaf.directory, May.WRITE | May.SEARCH)) return -EACCES
     const isDirectory = node.type === FileType.DIR
+    // Only a directory has such a name, and this call removes none.
+    if (this.isRepaired && leaf.hasSlash && !directory) return isDirectory ? -EISDIR : -ENOTDIR
+    if (!this.may(p, leaf.directory, May.WRITE | May.SEARCH)) return -EACCES
     if (isDirectory !== directory) return isDirectory ? -EISDIR : -ENOTDIR
     if (node.names.size > 0) return -NOTEMPTY
     this.change()
@@ -382,25 +389,21 @@ export class Model {
   rename(p: Process, dirfd: number, path: string, to: string): number {
     const [from, target] = [this.base(p, dirfd, path), this.base(p, AT_CWD, to)]
     if (failed(from)) return from
-    if (failed(target)) return target
-    const old = this.leaf(from, path, { person: p, links: 0 })
+    const old = this.isRepaired ? this.wayTo(from, path, { person: p, links: 0 }) : this.leaf(from, path, { person: p, links: 0 })
     if (failed(old)) return old
+    if (failed(target)) return target
     // As on Linux, the way to both names comes before the names.
-    const next = this.leaf(target, to, { person: p, links: 0 })
+    const next = this.isRepaired ? this.wayTo(target, to, { person: p, links: 0 }) : this.leaf(target, to, { person: p, links: 0 })
     if (failed(next)) return next
     if ([old.name, next.name].some((name) => ["", ".", ".."].includes(name))) return -BUSY
+    if (isTooLong(old)) return -ENAMETOOLONG
     const node = old.directory.names.get(old.name)
     if (!node) return -ENOENT
+    if (isTooLong(next)) return -ENAMETOOLONG
     const isDirectory = node.type === FileType.DIR
-    if (isDirectory && this.isWithin(next.directory, node)) return -EINVAL
     const over = next.directory.names.get(next.name)
-    if (over === node) return 0
-    const overIsDirectory = over?.type === FileType.DIR
-    if (over && overIsDirectory !== isDirectory) return overIsDirectory ? -EISDIR : -ENOTDIR
-    if (over && over.names.size > 0) return -NOTEMPTY
-    if (!this.may(p, old.directory, May.WRITE | May.SEARCH)) return -EACCES
-    if (next.directory.nlink === 0) return -ENOENT
-    if (!this.may(p, next.directory, May.WRITE | May.SEARCH)) return -EACCES
+    const refused = this.isRepaired ? this.refusesMove(p, old, next, node, over) : this.refusesMoveInTypeScript(p, old, next, node, over)
+    if (refused !== undefined) return refused
     this.change()
     old.directory.names.delete(old.name)
     next.directory.names.delete(next.name)
@@ -415,6 +418,32 @@ export class Model {
     this.touch(next.directory)
     if (over) this.lost(next.directory, over)
     return 0
+  }
+  /** What Linux asks before a move, in its order. No name has the sticky bit above it here. 0 when nothing has to be done. */
+  private refusesMove(p: Process, old: Leaf, next: Leaf, node: Node, over: Node | undefined): number | undefined {
+    const isDirectory = node.type === FileType.DIR
+    if (next.directory.nlink === 0) return -ENOENT
+    if (isDirectory && this.isWithin(next.directory, node)) return -EINVAL
+    if (over?.type === FileType.DIR && this.isWithin(old.directory, over)) return -NOTEMPTY
+    if ((old.hasSlash || next.hasSlash) && !isDirectory) return -ENOTDIR
+    if (over === node) return 0
+    if (![old, next].every(({ directory }) => this.may(p, directory, May.WRITE | May.SEARCH))) return -EACCES
+    const overIsDirectory = over?.type === FileType.DIR
+    if (over && overIsDirectory !== isDirectory) return overIsDirectory ? -EISDIR : -ENOTDIR
+    // A directory changes itself when it gets another one above it.
+    if (isDirectory && old.directory !== next.directory && !this.may(p, node, May.WRITE)) return -EACCES
+    return over && over.names.size > 0 ? -NOTEMPTY : undefined
+  }
+  private refusesMoveInTypeScript(p: Process, old: Leaf, next: Leaf, node: Node, over: Node | undefined): number | undefined {
+    const isDirectory = node.type === FileType.DIR
+    if (isDirectory && this.isWithin(next.directory, node)) return -EINVAL
+    if (over === node) return 0
+    const overIsDirectory = over?.type === FileType.DIR
+    if (over && overIsDirectory !== isDirectory) return overIsDirectory ? -EISDIR : -ENOTDIR
+    if (over && over.names.size > 0) return -NOTEMPTY
+    if (!this.may(p, old.directory, May.WRITE | May.SEARCH)) return -EACCES
+    if (next.directory.nlink === 0) return -ENOENT
+    return this.may(p, next.directory, May.WRITE | May.SEARCH) ? undefined : -EACCES
   }
   private isWithin(place: Node, directory: Node): boolean {
     for (let at = place; at !== this.root; at = at.parent!) if (at === directory) return true
@@ -479,58 +508,80 @@ export class Model {
     return 0
   }
 
-  // ---- What the system does as root. Named as in `Files`, so that both can be furnished by the same code. ----
+  // ---- What the page makes when a system begins ----
 
-  /** For whom the next of these calls is made. */
-  private acting = SYSTEM
-  actFor(uid: number, gid: number): void {
-    this.acting = { uid, gid }
+  /** Makes one thing of a list, see `kernel/core/making.ts`. Answers 0 or a negative errno. */
+  make(order: Order): number {
+    switch (order.kind) {
+      case Making.DIRECTORY: return this.makeDirectories(order.path) || this.giveAttributes(order)
+      case Making.ATTRIBUTES: return this.giveAttributes(order)
+      case Making.DEVICE: return this.makeNew(order.path, FileType.CHAR, order.mode, { rdev: order.device })
+      case Making.LINK: return this.makeNew(order.path, FileType.LINK, 0o777, { text: order.target, size: order.target.length })
+      case Making.LATER: return this.makeNew(order.path, FileType.FILE, order.mode, { source: order.source, flag: order.isOfImage ? ModeFlag.OF_IMAGE : 0, size: order.size })
+      case Making.TEXT: return this.makeText(order)
+      case Making.MOUNT: throw new Error("the model has one volume")
+    }
   }
-  chmod(_root: number, path: string, mode: number): number {
-    return this.setMode(this.acting, this.root, path, mode)
-  }
-  chown(_root: number, path: string, uid: number, gid: number): number {
-    const node = this.walk(this.root, path, true, { person: this.acting, links: 0 })
-    if (failed(node)) return node
-    if (this.acting.uid !== 0) return -EPERM
-    this.change()
-    Object.assign(node, { uid, gid, ctime: this.time })
-    return 0
-  }
-  symlink(text: string, _root: number, path: string): number {
-    return this.addAt(this.acting, this.root, path, () => this.node(FileType.LINK, 0o777, this.acting, { text, size: text.length }))
-  }
-  device(path: string, rdev: number): number {
-    return this.addAt(SYSTEM, this.root, path, () => this.node(FileType.CHAR, 0o666, SYSTEM, { rdev }))
-  }
-  /** The file is there with its size in one change. */
-  imageFile(path: string, source: Int32Array, size: number): number {
-    return this.addAt(SYSTEM, this.root, path, () => this.node(FileType.FILE, 0o755, SYSTEM, { source, flag: ModeFlag.OF_IMAGE, size }))
-  }
-  /** Each directory is made for the owner of the one above, and what follows is done for the owner of the last one. */
-  makeDirs(path: string): number {
-    this.acting = SYSTEM
-    const parts = path.split("/").slice(1)
-    for (const [i] of parts.entries()) {
-      const { acting } = this
-      const part = `/${parts.slice(0, i + 1).join("/")}`
-      this.addAt(acting, this.root, part, () => this.node(FileType.DIR, 0o755, acting))
-      const node = this.walk(this.root, part, true, { person: acting, links: 0 })
-      if (!failed(node)) this.actFor(node.uid, node.gid)
+  private readonly asRoot = () => ({ person: SYSTEM, links: 0 })
+  /**
+   * Each directory that is missing belongs to whoever has the one above. TypeScript goes on as that one, so it may not get far, and
+   * it makes the first one of a path as root.
+   */
+  private makeDirectories(path: string): number {
+    let above = this.root
+    let person: Person = SYSTEM
+    for (const [i, name] of path.split("/").entries()) {
+      if (name === "") continue
+      const part = path.split("/").slice(0, i + 1).join("/")
+      const isMissing = !["", ".", ".."].includes(name) && above.type === FileType.DIR && !above.names.has(name)
+      const place = isMissing ? this.leaf(this.root, part, { person, links: 0 }) : undefined
+      if (place !== undefined && failed(place)) return place
+      const owner = this.isRepaired ? above : person
+      const made = place ? this.add(person, place, () => this.node(FileType.DIR, 0o755, owner)) : above
+      if (failed(made)) return made
+      const next = this.walk(this.root, part, true, { person, links: 0 })
+      if (failed(next)) return next
+      above = next
+      if (!this.isRepaired) person = { uid: next.uid, gid: next.gid }
     }
     return 0
   }
-  putNow(path: string, bytes: Uint8Array, mode = 0o644): void {
-    this.makeDirs(path.slice(0, path.lastIndexOf("/")) || "/")
-    const node = this.opened(this.acting, this.root, path, Open.CREAT | Open.TRUNC, Access.WRITE, true, mode)
-    if (failed(node)) throw new Error(`${path}: ${node}`)
-    if (bytes.length === 0) return
-    if (node.type !== FileType.FILE) throw new Error(`${path}: ${-EBADF}`)
-    node.size = bytes.length
-    this.rewritten(node)
+  /** Nothing changes when the file has all of it. */
+  private giveAttributes({ path, owner, mode }: Extract<Order, { kind: typeof Making.DIRECTORY | typeof Making.ATTRIBUTES }>): number {
+    const node = this.walk(this.root, path, true, this.asRoot())
+    if (failed(node)) return node
+    const isOther = owner !== undefined && owner.uid !== node.uid
+    const changes = mode !== undefined && mode !== node.mode
+    if (!isOther && !changes) return 0
+    this.change()
+    if (isOther) Object.assign(node, owner)
+    if (changes) node.mode = mode
+    node.ctime = this.time
+    return 0
+  }
+  /** What is there stays. */
+  private makeNew(path: string, type: number, mode: number, more: Partial<Node>): number {
+    const leaf = this.leaf(this.root, path, this.asRoot())
+    if (failed(leaf)) return leaf
+    if (leaf.directory.names.has(leaf.name)) return 0
+    const made = this.add(SYSTEM, leaf, () => this.node(type, mode, leaf.directory, more))
+    return failed(made) ? made : 0
+  }
+  private makeText({ path, mode, bytes: { length: size }, replaces }: Extract<Order, { kind: typeof Making.TEXT }>): number {
+    const there = this.walk(this.root, path, false, this.asRoot())
+    if (there === -ENOENT) return this.makeNew(path, FileType.FILE, mode, { size })
+    if (failed(there)) return there
+    const file = replaces ? this.walk(this.root, path, true, this.asRoot()) : -ENOENT
+    // A directory stays, and so does a link that leads nowhere.
+    if (failed(file) || file.type !== FileType.FILE) return 0
+    file.size = size
+    file.source = undefined
+    this.rewritten(file)
+    return 0
   }
 }
 
+const isTooLong = ({ name }: Leaf): boolean => name.length > LONGEST_NAME
 function signalsIn(set: bigint): Set<number> {
   const signals = new Set(Array.from({ length: MAX_SIGNAL }, (_, i) => i + 1).filter((signal) => ((set >> BigInt(signal - 1)) & 1n) !== 0n))
   return ((set >> CANCEL_BIT) & 1n) !== 0n ? signals.add(Signal.CANCEL) : signals
