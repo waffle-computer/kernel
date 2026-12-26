@@ -2,8 +2,8 @@
 import { afterEach, expect, test } from "bun:test"
 import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { Reply } from "../../../kernel/lane/layout.ts"
-import { Head, LANES, LOCK_WAITERS, P, PROC_BASE } from "../core.ts"
-import { openPrograms, type Programs, REST_MS, SIGNAL, SUSPEND } from "./lane-programs.ts"
+import { asleepAt, Head, LANES, LOCK_WAITERS, P, PROC_BASE } from "../core.ts"
+import { comes, openPrograms, type Programs, SIGNAL, SUSPEND } from "./lane-programs.ts"
 
 const HANG_MS = 30_000
 const USR1 = 10
@@ -22,12 +22,23 @@ test(
     const { kernel } = host
     const program = await lanes.begin(0)
     expect(await program.call(SIGNAL, USR1, SignalMode.HANDLE)).toBe(Reply.Done)
-    program.ask(SUSPEND, 0, 0)
-    expect(await program.reply(REST_MS)).toBeUndefined()
     const why = broken.catch((error: Error) => error.message)
     const slot = kernel.find(program.pid)
+    /** Whether the program is in its wait, and what `/proc` would say of its sleep. */
+    const wait = () => ({
+      isSuspended: kernel.proc(slot, P.Suspended) === 1,
+      asleep: kernel.proc(slot, P.Asleep),
+    })
+    program.ask(SUSPEND, 0, 0)
+    const sleeps = (): boolean => {
+      const { isSuspended, asleep } = wait()
+      return isSuspended && asleep === asleepAt(kernel.proc(slot, P.Wake))
+    }
+    // A call that only begins wants the lock too, but nothing would have to go on with that one.
+    expect(await comes(sleeps)).toBe(true)
     const lock = kernel.at.base + Head.LOCK
     let isWaiting = false
+    let waitThen: ReturnType<typeof wait> | undefined
     await kernel.whenTaken(() => {
       // The page always leaves this mark too. From here on it is there once somebody waits for the lock.
       Atomics.and(kernel.words, lock, ~LOCK_WAITERS)
@@ -36,11 +47,13 @@ test(
       kernel.wakeProcess(slot)
       for (const end = performance.now() + NEVER_MS; performance.now() < end && !isWaiting;)
         isWaiting = (Atomics.load(kernel.words, lock) & LOCK_WAITERS) !== 0
+      waitThen = wait()
       // `condemn` itself sets this mark once it has the lock, but the call may get the lock before it.
       kernel.mutex.retire(LANES + 1)
     })
     kernel.condemn(LANES)
-    expect(isWaiting).toBe(true)
+    // It is awake, and still in the same wait.
+    expect({ isWaiting, ...waitThen }).toEqual({ isWaiting: true, isSuspended: true, asleep: 0 })
     const said = await Promise.race([why, Bun.sleep(NEVER_MS).then(() => "it goes on")])
     expect(said).toContain("told to stop")
   },
