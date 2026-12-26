@@ -45,8 +45,6 @@ const PLAIN =
 const ATTACKS = 20
 /** The folder in `tests/programs` with programs that wait for another process in every way. */
 const AREA = "lane"
-/** Files with the same bytes are one program for the kernel, and `costs` has no lane. */
-const OTHER_BYTES = ["-Wl,-z,stack-size=1114112"]
 /** This part runs only when somebody asks for it. */
 const COSTS = "costs"
 /** The Worker that answers is ended by the page. */
@@ -160,8 +158,7 @@ const suite: Suite = {
   // For `FIRST` and `STRANGERS`, whose page is asked for files and vouches for programs.
   build: (folder) => buildSite(Site.Late, planned.site(folder, Site.Late), { isChecked: true }),
   guests: async () =>
-    kernelGuests(...USUAL, "jsguest", "jsnamed", "costs", "late").concat(
-      kernelGuests("costs-lane").map((guest) => ({ ...guest, flags: OTHER_BYTES })),
+    kernelGuests(...USUAL, "jsguest", "jsnamed", "costs", "costs-lane", "late").concat(
       cPrograms(await findCases([`${AREA}/`])),
     ),
   async run(run: TestRun): Promise<void> {

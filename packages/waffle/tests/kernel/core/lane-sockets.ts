@@ -567,5 +567,5 @@ const cases: Cases = {
     f.isWhole(lanes.h)
   },
 }
-await chooseCore(process.env.LAB_CORE, coreFile, true)
+await chooseCore(process.env.LAB_CORE, coreFile)
 await runCases(cases as Readonly<Record<string, Case>>, () => false)
