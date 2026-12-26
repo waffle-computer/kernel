@@ -38,6 +38,7 @@ export const endSaving = (image: Image, map: RewindMap): number =>
     const { getGlobals, setGlobals } = map.accessors[NumericTypeSlot.I32]
     const read = (global: number): number => exports.__wafflify_get_i32!(getGlobals.indexOf(global))
     const arena = exports.__wafflify_arena!() >>> 0
+    place.guest.follow()
     const { view } = place.guest
     view.setUint32(arena + header.top, read(map.topGlobal), true)
     view.setUint32(arena + header.top_chunk_base, read(map.chunkGlobal), true)
