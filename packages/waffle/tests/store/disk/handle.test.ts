@@ -33,6 +33,7 @@ import {
 import { type DiskJob, type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import { readRoot } from "../../../store/disk/root.ts"
 import { SiteSign } from "../../../store/disk/site-sign.ts"
+import { SEGMENT } from "../../../store/disk/space.ts"
 import { isAllKept } from "../../../store/disk/unsaved.ts"
 import { openVolume, openWithRetries } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
@@ -438,6 +439,22 @@ test("a handle that ends again and again does not stop the volume", async () => 
   const first = await firstCall()
   for (const every of [23, 29, 31]) {
     const file = new EndingFile(new MemoryFile(), (call) => call >= first && call % every === 0)
+    expect(await run(file, busy(file), 1 << 14)).toBe(FINISHED)
+    expect(file.reopened).toBeGreaterThan(1)
+  }
+})
+test("nor one whose owner looks into each segment before its first save, and never comes to the last with one handle", async () => {
+  const before = new EndingFile(new MemoryFile())
+  await run(before, busy(before), 1 << 14)
+  const segments = 40
+  const used = (): MemoryFile => {
+    const file = before.memory.crashed(() => true)
+    file.truncate(segments * SEGMENT)
+    return file
+  }
+  const first = await firstCall(used())
+  for (const every of [segments + 1, segments + 3, segments + 7]) {
+    const file = new EndingFile(used(), (call) => call >= first && call % every === 0)
     expect(await run(file, busy(file), 1 << 14)).toBe(FINISHED)
     expect(file.reopened).toBeGreaterThan(1)
   }

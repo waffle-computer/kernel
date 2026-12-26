@@ -342,15 +342,24 @@ test("the file stays as long as it is when the quota has no room for all that is
   expect(file.getSize()).toBe(size)
 })
 
-/** Files of half a MiB that fit after the first ones, with or without room set aside. */
-function fitting(file: MemoryFile, hasAside: boolean): number {
+/** Files of half a MiB that fit after the first one, and after something else. */
+function fitting(file: MemoryFile, meanwhile: (mount: Mounted) => void = () => {}): number {
   const { store, disk } = mounted(file, SIZES)
   expect(put(store, "/a", 1, 1) || store.sync()).toBe(0)
-  if (hasAside) setAside(disk)
+  meanwhile({ store, disk })
   let count = 0
   while ((put(store, `/new${count}`, 50, PIECE) || store.sync()) === 0) count++
   expect(check(store).concat(checkDisk(store, disk))).toEqual([])
   return count
+}
+
+const allAside = ({ disk }: Mounted): void => setAside(disk)
+/** The browser ends the file when some of it is written, so the volume looks at its own marks before its next save. */
+function endedMeanwhile({ store, disk }: Mounted): void {
+  while (disk.space.marked.size <= RESERVE) setSomeAside(disk)
+  expect(disk.isStillMine()).toBe(true)
+  expect(put(store, "/a", 2, 1) || store.sync()).toBe(0)
+  setAside(disk)
 }
 
 /** So many files fit into the two segments of the log. With little room those are written, and nothing else. */
@@ -360,8 +369,17 @@ test.each([4, 12, 16])(
   (mib) => {
     const [plain, other] = [new SparseFile(), new SparseFile()]
     plain.room = other.room = mib * SEGMENT_BLOCKS
-    const lost = fitting(plain, false) - fitting(other, true)
+    const lost = fitting(plain) - fitting(other, allAside)
     expect([lost >= 0, lost <= LOG_PIECES]).toEqual([true, true])
+  },
+  HANG_MS,
+)
+test(
+  "that is so too when the file has ended meanwhile",
+  () => {
+    const [plain, other] = [new SparseFile(), new SparseFile()]
+    plain.room = other.room = 12 * SEGMENT_BLOCKS
+    expect(fitting(plain) - fitting(other, endedMeanwhile)).toBeLessThanOrEqual(LOG_PIECES)
   },
   HANG_MS,
 )
@@ -403,7 +421,7 @@ test.each([20, 40])(
     const [plain, other] = [new SparseFile(), new SparseFile()]
     plain.room = other.room = mib * SEGMENT_BLOCKS
     const kept = Math.ceil((SIZES.pages + 5 * SEGMENT_BLOCKS) / PIECE)
-    expect(fitting(other, true)).toBeGreaterThan(fitting(plain, false) - kept)
+    expect(fitting(other, allAside)).toBeGreaterThan(fitting(plain) - kept)
   },
   HANG_MS,
 )
@@ -421,7 +439,7 @@ test(
         else disk.setAside()
       errno = put(store, `/new${count}`, 50, PIECE) || store.sync()
     }
-    expect(count - 1).toBeGreaterThanOrEqual(fitting(plain, false) - LOG_PIECES)
+    expect(count - 1).toBeGreaterThanOrEqual(fitting(plain) - LOG_PIECES)
   },
   HANG_MS,
 )
@@ -440,7 +458,7 @@ test.each([20, 40])(
     })
     expect(disk.lacksAside).toBe(true)
     const count = fillUp(store)
-    expect(count).toBeGreaterThanOrEqual(fitting(plain, false) - Math.ceil(written / PAGE / PIECE))
+    expect(count).toBeGreaterThanOrEqual(fitting(plain) - Math.ceil(written / PAGE / PIECE))
     expect(check(store).concat(checkDisk(store, disk))).toEqual([])
   },
   HANG_MS,
@@ -475,7 +493,7 @@ test.each([12, 20, 40])(
   (mib) => {
     const [plain, other] = [new MemoryFile(), new MemoryFile()]
     plain.limit = other.limit = mib * SEGMENT
-    expect(fitting(other, true)).toBe(fitting(plain, false))
+    expect(fitting(other, allAside)).toBe(fitting(plain))
   },
   HANG_MS,
 )

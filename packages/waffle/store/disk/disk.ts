@@ -137,7 +137,7 @@ export class SharedDisk {
     this.space = volume.space
     this.index = volume.index
     this.log = volume.log
-    this.aside = new Aside(this.space, this.log)
+    this.aside = new Aside(this.space, this.log, volume.isNew)
     this.root = volume.root
     this.isOurs = volume.isNew
     this.hasTakenOver = volume.isNew
@@ -598,7 +598,7 @@ export class SharedDisk {
     const mustStay = volume.hasGap && root.isNewestInUse
     if (!this.flushUntil(() => (mustStay ? root.isNewestSafe : root.isReady))) return false
     const { isSettled } = root
-    // Every owner who writes comes by here once, and nothing of theirs has taken any room yet.
+    // Every owner who writes comes by here, and the first time nothing of theirs has taken any room yet.
     this.aside.look()
     this.root.claim(this.savedGroup)
     this.isOurs = true

@@ -22,10 +22,16 @@ const markOf = (segment: number): number => (segment + 1) * SEGMENT_BLOCKS - 1
 export class Aside {
   /** Nothing of it is given back any more. All was there once, or an earlier owner has left some, who may have had all of it. */
   private stays = false
+  /** `look` has not come to this segment yet. */
+  private unseen: number
   constructor(
     private readonly space: Space,
     private readonly log: SegmentLog,
-  ) {}
+    /** Nobody had this volume before, so there is nothing to look for. */
+    isNew: boolean,
+  ) {
+    this.unseen = isNew ? Infinity : 0
+  }
 
   get isDone(): boolean {
     return this.nextOfLog === undefined && this.hasSegments
@@ -113,11 +119,15 @@ export class Aside {
 
   /**
    * See what earlier owners have set aside. Before the first contents take any room, because others use all of it that nobody knows
-   * of. That is one short read for each segment whose last block is free.
+   * of. That is one short read for each segment whose last block is free. An owner does it once. When the file ends meanwhile, it goes
+   * on from there, or a file that ends again and again would never get past this.
    */
   look(): void {
-    for (let segment = 0; segment < this.space.segments; segment++)
-      if (!this.space.isUsed(markOf(segment)) && this.isMarked(segment)) this.found(segment)
+    for (; this.unseen < this.space.segments; this.unseen++) this.lookAt(this.unseen)
+    this.unseen = Infinity
+  }
+  private lookAt(segment: number): void {
+    if (!this.space.isUsed(markOf(segment)) && this.isMarked(segment)) this.found(segment)
   }
   private found(segment: number): void {
     this.space.wrote(segment * SEGMENT_BLOCKS, SEGMENT_BLOCKS)
