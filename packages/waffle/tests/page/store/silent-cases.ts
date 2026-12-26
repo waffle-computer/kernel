@@ -32,6 +32,8 @@ const inClose: readonly PageCase[] = [
       t.check("the start is well", failed === null, failed)
       await old.call("writeAndHide", FILE, LAST_WORDS)
       await clearWhileStill(t, old)
+      // One that wants its file back before that keeps it open, and notices the clear by itself.
+      await old.call("givesFileUp")
       await old.call("show")
       t.check("it hears of it", await old.call("hearsOfLoss"), "nothing in all that time")
       await stopped(old)

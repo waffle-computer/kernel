@@ -5,10 +5,17 @@ import type { StartMachine } from "../../../kernel/page/api/page.ts"
 import { createRuntime } from "../../../kernel/page/api/start.ts"
 import { startMachine } from "../../../kernel/page/own/machine.ts"
 import type { Runtime } from "../../../runtime.ts"
-import { letGo, takeBack } from "../../../store/disk/disk-hold.ts"
+import { fileState, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
 import { openSign } from "../../../store/disk/site-sign.ts"
 import { Errno } from "../../../vfs/errno.ts"
-import { type Files, FIRST_VOLUME, ROOT_INO, type Room, RoomKind } from "../../kernel/core.ts"
+import {
+  type Files,
+  FileState,
+  FIRST_VOLUME,
+  ROOT_INO,
+  type Room,
+  RoomKind,
+} from "../../kernel/core.ts"
 import { type Deed, type Gate, type Order, PLACES, type Told, Trouble } from "./trouble.ts"
 
 /** The runtime's files are at the root of this site. */
@@ -163,6 +170,10 @@ const ops = {
   async writeAndHide(path: string, text: string): Promise<void> {
     await runtime!.filesystem.writeFile(path, text)
     letGo(store!.w)
+  },
+  /** Until its disk Worker is about to close the file, which Chromium may never finish after a clear. */
+  async givesFileUp(): Promise<void> {
+    while (fileState(store!.w) === FileState.OPEN) await sleep(LOOK_EVERY_MS)
   },
   /** The page is shown again, and its programs want the disk. */
   async show(): Promise<void> {
