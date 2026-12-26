@@ -1,5 +1,5 @@
 /** Where the faults of the parts are planted. */
-import { coreFile } from "../disk/sources.ts"
+import { coreFile, kernelFile } from "../disk/sources.ts"
 import { Source as OfLock } from "../lock/changes.ts"
 
 const kernel = (name: string): string => coreFile("terminals", "kernel", name)
@@ -9,4 +9,9 @@ export const Source = {
   EPOLL: kernel("epoll.ts"),
   EVENTS: kernel("events.ts"),
   FILE_LOCKS: kernel("locks.ts"),
+  JOBS: coreFile("combined", "kernel", "jobs.ts"),
+  LINE: kernel("line.ts"),
+  TTY: kernel("tty.ts"),
+  /** The page's side of the terminal. */
+  PAGE_SCREEN: kernelFile("terminals", "screen.ts"),
 } as const

@@ -4,12 +4,15 @@ import type { AnySuite } from "../engine.ts"
 import { HANG_MS } from "../seed-tests.ts"
 import type { Search } from "./scripted.ts"
 
-/** No order of the list goes wrong, and together they come to all that the list is made for. */
-export function testOrders(name: string, search: Search): void {
+/**
+ * No order of the list goes wrong, and together they come to all that the list is made for. With `every` it takes only one of
+ * that many. The whole list is for `sim:long` then.
+ */
+export function testOrders(name: string, search: Search, every = 1): void {
   test(
-    `nothing goes wrong in any order of ${name}`,
+    `nothing goes wrong in ${every === 1 ? "any order" : `one of ${every} orders`} of ${name}`,
     async () => {
-      const { runs, isWhole, failure, missing } = await search.tryAll()
+      const { runs, isWhole, failure, missing } = await search.tryAll({ every })
       console.log(`${name}: ${runs} orders`)
       expect(failure?.violation).toBeUndefined()
       expect(isWhole).toBe(true)

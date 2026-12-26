@@ -14,6 +14,7 @@ import {
 import type { Context } from "../../threads.ts"
 import { AT } from "../tables.ts"
 import { type Life, type LivesPlan, N } from "./plan.ts"
+import type { Kept } from "./rules.ts"
 
 const [PROGRAM, MISSING] = ["/program", "/missing"] as const
 /** Two open files without a name, as a program has them that nobody else shall find. Each has a page, which is free again after it. */
@@ -59,14 +60,14 @@ function emptyInSteps(files: Files, handle: number): void {
 const handleWord = (files: Files, handle: number, field: number): number =>
   files.w[files.at.handle + handle * H.WORDS + field]!
 /**
- * The numbers of the Workers that have left handles of that kind open. For a handle that is no program's, the store has the row of a
- * file that doesn't exist: that of the Worker, counted from the last file on.
+ * Handles of that kind that are open. For a handle that is no program's, the store has the row of a file that doesn't exist: that of
+ * the Worker, counted from the last file on.
  */
-export const keptIn = (files: Files): readonly number[] =>
+export const keptIn = (files: Files): readonly Kept[] =>
   files
     .handles()
     .filter(({ handle }) => (handleWord(files, handle, H.FLAGS) & OpenFlag.QUIET) !== 0)
-    .map(({ row }) => row - MAX_FILES)
+    .map(({ handle, row }) => ({ handle, worker: row - MAX_FILES }))
 /** As the host does it for a program: it opens the file, looks at it and closes it later. It asks again until it need not wait. */
 async function openAndClose(files: Files): Promise<void> {
   const handle = await files.patient(() => files.open(ROOT_INO, PROGRAM, OpenFlag.PATH, 0))
