@@ -76,11 +76,13 @@ import {
   GONE,
   LONG,
   newWorker,
+  opensProgram,
   OTHER,
   restore,
   runsFile,
   type Tables,
   tablesOf,
+  takesPages,
   WORKER,
   type World,
 } from "../world.ts"
@@ -147,6 +149,7 @@ import {
 import { dropNotedEnds, withOwnEnd } from "../how-it-ends.ts"
 import { eventStops, followed, watchAll } from "./event-stops.ts"
 import { MASTER, terminal, TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
+import { hasDeleted, hasLongDeleted, LAST_CLOSES } from "./last-close.ts"
 import { HOST_STOPS, setAlarmOf } from "./stopped-hosts.ts"
 import { eventsOf } from "./eventful.ts"
 import {
@@ -346,6 +349,7 @@ function aChild(h: Hand): void {
 const single: Readonly<Record<string, Stop>> = {
   ...SOCKET_STOPS,
   ...GATEWAY_STOPS,
+  ...LAST_CLOSES,
   fork: { call: (h) => h.world.kernel.fork(h.task.slot) },
   "fork with open files": {
     prepare: (h) => {
@@ -1548,7 +1552,7 @@ const single: Readonly<Record<string, Stop>> = {
 
 /** The end of the calling process, which is alone in the lost Worker. Its parent, its children and everybody else live in the other one. */
 interface End {
-  prepare?(h: Hand): void
+  prepare?(h: Hand): void | Promise<void>
   /** The Worker is lost in this call, and not in the one that ends the process. */
   call?(h: Hand): unknown
   /** Somebody else buries this Worker too, after the lost one, and its number goes to a new one. */
@@ -1589,9 +1593,12 @@ function goesOn(h: Hand, task: Task): void {
   kernel.replace(left, START, NEXT)
   kernel.end(left, 0)
 }
-/** It has a program with two threads and a memory, for whose bytes the caller waits. */
+/**
+ * It has a program with two threads, a memory and the last use of a deleted file. The caller waits for its bytes. The Worker is about
+ * to start another program, whose file is deleted too, and is in the middle of a long write.
+ */
 function hasAnother(h: Hand): void {
-  const { kernel } = h.world
+  const { kernel, at, tasks } = h.world
   pipe(h)
   h.open("/open/a")
   const lost = child(h, GONE)
@@ -1602,6 +1609,7 @@ function hasAnother(h: Hand): void {
       h.open("/open/b")
       locksAll(h, 0)
       h.world.five.dup(2, 9, 0)
+      hasDeleted(h, "/home/u/file")
       thread(h, true)
       kernel.addMemory(lost.slot, 100)
       child(h)
@@ -1609,6 +1617,10 @@ function hasAnother(h: Hand): void {
     lost,
   )
   kernel.close(h.task.slot, 1)
+  const theirs = newWorker(kernel.memory, at, GONE, tasks)
+  opensProgram(theirs, "/bin/tool")
+  h.unlink("/bin/tool")
+  takesPages(theirs, GONE, 3)
   going(h, () => waits(() => read(h, 0, 100)), h.task)
 }
 const ends: Readonly<Record<string, End>> = {
@@ -1634,9 +1646,9 @@ const ends: Readonly<Record<string, End>> = {
     gone: GONE,
   },
   "give the number of a Worker to a new one, and be lost": {
-    prepare(h) {
+    async prepare(h) {
       hasAnother(h)
-      void h.world.kernel.recover(GONE)
+      await h.world.kernel.recover(GONE)
     },
     call: (h) => h.world.kernel.revive(GONE),
   },
@@ -1707,6 +1719,7 @@ const ends: Readonly<Record<string, End>> = {
       h.world.five.dup(2, 9, 0)
     },
   },
+  "exit with the last use of a deleted file that takes several steps": { prepare: hasLongDeleted },
   "exit with pipes": {
     prepare: (h) => {
       pipe(h)
@@ -1990,7 +2003,7 @@ async function tryEnd(
   const me = child(hand, WORKER)
   tasks.push(me)
   hand.world.seat.proc = me
-  prepare?.(hand)
+  await prepare?.(hand)
   const leaving = slot(hand)
   if (leaving === NONE) throw new Error(`${name}: nobody is there to leave`)
   const pid = kernel.proc(kernel.proc(leaving, P.Home), P.Pid)

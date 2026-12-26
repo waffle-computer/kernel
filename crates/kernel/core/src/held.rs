@@ -2,7 +2,7 @@
 //! and put another file there. So the thread keeps the file for the time of the call, as `fdget` does on Linux. TypeScript has
 //! the same two words for it, and the end of a thread lets go of both.
 use crate::calls::{AT_CWD, Caller, begin};
-use crate::ends::{can_drop, drop_use};
+use crate::ends::drop_use;
 use crate::locks;
 use crate::terminals;
 use abi::layout::kernel::NONE;
@@ -137,8 +137,7 @@ pub fn make_way(locked: Locked, me: Caller) {
     }
 }
 
-/// The call is over, or a handler runs in the middle of it. It keeps up to two files. `NOT_HERE` when nobody else has one of them any
-/// more and its end is for TypeScript.
+/// The call is over, or a handler runs in the middle of it. It keeps up to two files.
 #[unsafe(no_mangle)]
 pub extern "C" fn let_go(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
@@ -152,11 +151,6 @@ pub extern "C" fn let_go(caller: u32) -> Answer {
         terminals::end_call(locked, me.slot);
         if has_note {
             locks::stop_waiting(locked, me.slot);
-        }
-        // This stays, whoever has to do the rest.
-        locked.savepoint();
-        if !kept.iter().all(|word| can_drop(locked.quiet(), word.get())) {
-            return Err(Refusal::NotHere);
         }
         for word in kept {
             drop_use(locked, me.thread, word);

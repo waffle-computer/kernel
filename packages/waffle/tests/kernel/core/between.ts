@@ -12,6 +12,7 @@ import {
   PAGE,
   STEP_PAGES,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
@@ -28,9 +29,12 @@ import {
 } from "../world.ts"
 import { makeFifo } from "./added.ts"
 import { EventProgram } from "./eventful-program.ts"
+import { hasDeleted } from "./last-close.ts"
 import { BUFFER, Program } from "./program.ts"
 import {
   bytesOf,
+  close,
+  dupTo,
   fillAt,
   fstat,
   read,
@@ -241,6 +245,51 @@ function sendWhileReplaced(bad: string[]): string {
   })
 }
 
+/** The last use of a deleted file is at `OWN`, and another file at `NEXT`. */
+const NEXT = 1
+interface Race {
+  /** What the other thread closes. */
+  readonly closes: number
+  call(h: Hand): number | undefined
+  isRight(answer: number | undefined, theirs: number | undefined): boolean
+}
+/** Each number is closed once, and nothing of the file stays. */
+const RACES: Readonly<Record<string, Race>> = {
+  "close while another thread closes the file": {
+    closes: OWN,
+    call: (h) => close(h, OWN),
+    isRight: (errno, theirs) => [errno, theirs].filter((answer) => answer === 0).length === 1,
+  },
+  "dup2 onto a file that another thread closes": {
+    closes: OWN,
+    call: (h) => dupTo(h, NEXT, OWN, DupFlag.EXACT),
+    isRight: (errno) => errno === 0,
+  },
+  // TypeScript would find out too, so this asks the module, which has to know it by itself.
+  "dup2 of a file that another thread closes": {
+    closes: NEXT,
+    call: ({ task, world: { kernel } }) => kernel.core?.dup(task.slot, NEXT, OWN, true, false),
+    isRight: (fd) => fd === OWN || fd === -Errno.BADF,
+  },
+}
+function closeTogether(bad: string[]): string[] {
+  return Object.entries(RACES).map(([name, { closes, call, isRight }]) => {
+    const h = new Hand(false)
+    hasDeleted(h)
+    h.open("/etc")
+    const helper = secondThread(h)
+    let theirs: number | undefined
+    const act = ({ world: { kernel } }: Hand): void =>
+      void (theirs = kernel.close(helper.slot, closes))
+    return atEachStep(name, h, OWN, act, (step) => {
+      const answer = call(h)
+      if (!isRight(answer, theirs)) bad.push(`${name}, at step ${step}: ${answer} and ${theirs}`)
+      if (h.world.files.w[Head.DYING] !== 0) bad.push(`${name}, at step ${step}: the file stays`)
+      theirs = undefined
+    })
+  })
+}
+
 /** All that is told of a file was true at one moment. */
 function lookWhileChanged(bad: string[]): string {
   const h = new Hand(false)
@@ -315,7 +364,7 @@ export function between(): PartResult {
   const bad: string[] = []
   const said = Object.entries(acts).map(([name, act]) => tryAct(name, act, bad))
   said.push(readWhileWritten(bad), sendWhileReplaced(bad))
-  said.push(lookWhileChanged(bad), seekTogether(bad))
+  said.push(lookWhileChanged(bad), seekTogether(bad), ...closeTogether(bad))
   for (const [name, put] of Object.entries(inItsPlace)) said.push(cutWhileReplaced(name, put, bad))
   return { text: said.join("\n"), bad }
 }

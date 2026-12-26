@@ -27,7 +27,7 @@ use ground::held_pages::{
 };
 use ground::host;
 use ground::ids::{HandleId, InodeId, Owner, PageId};
-use ground::lock::{Ending, Outside};
+use ground::lock::{Ending, Locked, Outside};
 use ground::packed::Packed;
 use ground::tables::area::Area;
 use ground::tables::store::{Handle, PAGE_BYTES, Place, head, page_count};
@@ -84,7 +84,7 @@ fn take(
         if volume != store::FIRST_VOLUME && head().pages_left().get() < (page_count() >> 2) as i32 {
             edit.is_for_room();
         }
-        let first = first_held(*edit).ok_or(Refusal::NotHere)?;
+        let first = first_held(*edit, me.worker).ok_or(Refusal::NotHere)?;
         after(first, spare)?.begin_copy(area, spare * PAGE_BYTES + from);
         keep(*edit, me, file, step);
         Ok(bytes)
@@ -153,7 +153,7 @@ fn write(
     let mut most = u32::MAX;
     let halt = loop {
         let written = edit(outside, me.worker, |edit| {
-            let Some(first) = first_held(*edit) else {
+            let Some(first) = first_held(*edit, me.worker) else {
                 return Ok(Written::All(0));
             };
             let target = target_of(me, fd, step)?;
@@ -265,7 +265,7 @@ impl Write {
         let is_cut = self.is_later && !self.spot.is_position() && start > size;
         let mut unused = Unused::NONE;
         if bytes == 0 || is_cut {
-            free_all(edit, Some(first), unused);
+            free_all(*edit, edit.worker(), Some(first), unused);
             return Ok(Written::All(bytes));
         }
         let from = page_offset(start, page_index(start));
@@ -545,18 +545,23 @@ impl Hanging {
             page = front.next();
             unused.add_held(*edit, front);
         }
-        free_all(edit, self.next, unused);
+        free_all(*edit, edit.worker(), self.next, unused);
     }
 }
-/// Gives back the pages from `next` on, after those that are unused already. The Worker has none then.
+/// Gives back the pages of `worker` from `next` on, after those that are unused already. It has none then.
 #[inline(always)]
-fn free_all(edit: Edit, mut next: Option<HeldPage>, mut unused: Unused) {
+fn free_all(locked: Locked, worker: Owner, mut next: Option<HeldPage>, mut unused: Unused) {
     while let Some(page) = next {
         next = page.next();
-        unused.add_held(*edit, page);
+        unused.add_held(locked, page);
     }
-    unused.end(*edit);
-    hold_none(*edit);
+    unused.end(locked);
+    hold_none(locked, worker);
+}
+/// The same for all pages of a Worker, also of one that is lost.
+#[inline(never)]
+pub fn free_held(locked: Locked, worker: Owner) {
+    free_all(locked, worker, first_held(locked, worker), Unused::NONE);
 }
 
 /// Gives back the pages that a write has left behind which an exception ended. A program that ends does that.
@@ -576,7 +581,7 @@ fn give_back(outside: &mut Outside, worker: Owner) -> Result<(), Refusal> {
 #[inline(never)]
 fn give_all_back(outside: &mut Outside, worker: Owner) -> Packed<Result<(), Refusal>> {
     Packed::new(edit(outside, worker, |edit| {
-        free_all(edit, first_held(*edit), Unused::NONE);
+        free_held(*edit, worker);
         Ok(())
     }))
 }

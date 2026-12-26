@@ -8,7 +8,7 @@ import { Questions } from "../core-ts/late/questions.ts"
 import { ring } from "../lane/layout.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { AREA } from "./area.ts"
-import { HostCalls } from "./host-calls.ts"
+import { HostCalls, isOutOfStack } from "./host-calls.ts"
 import { THROWN } from "../abi/module-shape.ts"
 import { Answer } from "./shared-numbers.ts"
 import { addressesOf, areaOf, HeldPages, type Tables } from "./tables.ts"
@@ -77,7 +77,12 @@ export interface Around {
   /** What the Worker for programs without the tables sleeps on, in a system that has one. */
   readonly bell?: { readonly words: Int32Array } | undefined
   /** The page has left something for whoever has the lock next. */
-  readonly mutex: { readonly onDropped?: (() => void) | undefined; readonly holder?: number }
+  readonly mutex: {
+    readonly onDropped?: (() => void) | undefined
+    readonly holder?: number
+    /** The page may not wait for the lock. */
+    readonly mayPark: boolean
+  }
   /** The wake word of a thread that has to wait, as it was before anybody could wake it. */
   parkedAt: number
   /**
@@ -93,9 +98,6 @@ interface AtOnce {
   version(): number
   file_over(caller: number): void
 }
-/** V8 and JavaScriptCore throw a `RangeError`, and Firefox an error of its own. */
-const isOutOfStack = (error: unknown): boolean =>
-  /call stack|too much recursion/.test(String(error))
 /** Nobody has asked the lock's next holder for anything. */
 const NO_NOTES = 0
 const ALL_TERMINALS = -1
@@ -185,8 +187,6 @@ export class RustCore extends HostCalls {
       while (this.isNoted) {
         this.isNoted = false
         const answer = this.lookAfterTerminals()
-        // As after a change in TypeScript. That doesn't wait for the lock either, because the call before this one is over.
-        if (answer === Answer.NOT_HERE) return this.around.mutex.onDropped?.()
         if (answer !== Answer.DONE) return
       }
     } catch (error) {
