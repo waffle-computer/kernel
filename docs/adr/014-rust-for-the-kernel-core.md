@@ -70,6 +70,11 @@ programs with a memory of their own, one for those that share it between threads
 page compiles the modules once and sends them to its Workers. Nothing in the package loads them yet: a caller gives
 `SystemOptions.core` a function that gets the bytes of the file.
 
+`bun run prepare:package` puts `kernel.wasm` and `kernel-lanes.wasm` into `packages/waffle/kernel/core/`, with their checksums and
+a hash of the sources they were built from, and builds them again only when that hash differs. CI builds them once and hands
+them to its other jobs and to a release, as it does with `wafflify.wasm`. The published archive leaves them out as long as
+nothing loads them.
+
 The JavaScript that calls the modules is about 10 KB for the page and 6 KB for each Worker, compressed. A page that doesn't ask for this
 core gets none of it, because its first prompt would come later. So a caller brings that along too, in `SystemOptions.core` for the
 page, and its Workers are built with another `kernel/core/core-from.ts`.
