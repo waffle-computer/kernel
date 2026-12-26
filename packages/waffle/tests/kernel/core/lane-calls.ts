@@ -37,6 +37,7 @@ import { compileForLanes, loadModules } from "../../../kernel/core/load.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { laneRoomOf } from "../../../kernel/core/tables.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
+import type { Args } from "../../../kernel/lane/room.ts"
 import { Kind, SHAPES, type Shape } from "../../../kernel/lane/shapes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
@@ -127,6 +128,10 @@ const SIZE_AT = 32
 const NO_FILE = 77
 /** More often than a page that a call needs goes out of memory again before the call sees it. */
 const MANY_LOADS = 100
+/** `struct statfs`, and `struct sysinfo`. */
+const [STATFS_BYTES, SYSINFO_BYTES] = [88, 64]
+/** Times this, a byte is a word that has it four times. */
+const EACH_BYTE = 0x01010101
 const PIPE_BYTES = 65536
 /** So much a terminal keeps that nobody has seen yet. */
 const SCREEN_BYTES = 32_768
@@ -401,6 +406,31 @@ const cases: Cases = {
     const [at, length] = program.text(STAT, "/open/a")
     const here = program.now(FS, "path_filestat_ext", AT_CWD, FOLLOW, at, length, STAT, STAT_BYTES)
     f.equal("a path in the place of the answer", here, 0)
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
+  },
+  // The answer never is in the room. What the program had there may not be copied over it.
+  "what a volume and the system tell stays in the window"(f) {
+    const lanes = new Lanes()
+    const program = lanes.program()
+    const file = lanes.h.open("/open/a")
+    const path = program.text(PATH, "/open/a")
+    const calls: Readonly<Record<string, Args>> = {
+      fd_statfs: [file, STAT, STATFS_BYTES],
+      path_statfs: [AT_CWD, FOLLOW, ...path, STAT, STATFS_BYTES],
+      sysinfo: [STAT, SYSINFO_BYTES],
+    }
+    for (const [name, args] of Object.entries(calls)) {
+      const bytes = args.at(-1) as number
+      program.bytes.fill(OWN, STAT, STAT + bytes)
+      f.equal(name, program.now(FS, name, ...args), 0)
+      const words = new Uint32Array(program.bytes.slice(STAT, STAT + bytes).buffer)
+      const before = words.findIndex((word) => word === OWN * EACH_BYTE)
+      f.equal(`${name}: the first word that is as it was`, before, -1)
+      f.isTrue(
+        `${name}: tells something`,
+        words.some((word) => word !== 0),
+      )
+    }
     f.equal("calls in TypeScript", lanes.missed.join(), "")
   },
   async "a read that has waited goes by its own list"(f) {
