@@ -2,6 +2,7 @@
 import type { ConsoleMessage } from "playwright"
 import { LANES } from "../../../kernel/core.ts"
 import { NeedsReload } from "../../../kernel/page/needs-reload.ts"
+import { adapterPathOf } from "../adapters/folder.ts"
 import { KernelPage } from "../runner/kernel-page.ts"
 import { CLEAR } from "../runner/page.ts"
 import type { TestRun, Work } from "../runner/test-run.ts"
@@ -29,7 +30,7 @@ const STORM_REST_MS = 1000
 /** The share of Workers that are told before they are ended. */
 const MARKS = [1, 0]
 const LIMIT_MS = 50_000
-/** Workers that wait for a program. */
+/** Workers that wait for the next program with each adapter. */
 const SPARE = 2
 
 interface EndCases {
@@ -50,6 +51,7 @@ export async function endWorkers(
   { scripts, ringer }: EndCases,
 ): Promise<void> {
   const usual = scripts[0]!
+  const waiting = SPARE * new Set(lanes.map(adapterPathOf)).size
   let page!: KernelPage
   const all = MARKS.flatMap((mark): { name: string; work: Work }[] => {
     const how = mark === 1 ? "after it was told" : "at any moment"
@@ -60,7 +62,7 @@ export async function endWorkers(
       },
       {
         name: `ends: new lanes work after a program that never stops to ring, ${how}`,
-        work: () => ringerEnds(page, mark === 1, { ringer, usual }),
+        work: () => ringerEnds(page, mark === 1, { ringer, usual, waiting }),
       },
       { name: `ends: again and again, ${how}`, work: () => storm(run, page, mark, scripts) },
     ]
@@ -100,10 +102,16 @@ async function waitersEnd(
   await page.call("start", LANES)
   return wrongAfter(page, script)
 }
+interface RingerCase {
+  readonly ringer: string
+  readonly usual: Script
+  /** How many Workers wait for a program when none runs. */
+  readonly waiting: number
+}
 async function ringerEnds(
   page: KernelPage,
   isTold: boolean,
-  { ringer, usual }: { readonly ringer: string; readonly usual: Script },
+  { ringer, usual, waiting }: RingerCase,
 ): Promise<string | undefined> {
   const ready = "rings\n"
   await page.call("begin", `${ringer}; echo rings; wait $!; echo $?`)
@@ -116,7 +124,7 @@ async function ringerEnds(
   const text = await page.call<string>("printed")
   // The shell itself says "Killed", to its errors.
   if (text !== `${ready}137\nstatus 0 Killed\n`) return `the shell printed ${JSON.stringify(text)}`
-  const isAlone = await isSoon(async () => (await livingRunners(page)) === SPARE)
+  const isAlone = await isSoon(async () => (await livingRunners(page)) === waiting)
   return isAlone ? undefined : "a Worker of the old lanes is still there"
 }
 /** More programs than there are Workers from before. */
