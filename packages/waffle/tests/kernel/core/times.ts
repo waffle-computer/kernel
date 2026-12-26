@@ -8,6 +8,8 @@ import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { bridgesAlone, withTheRest } from "./files.ts"
 
 const ORIGIN = 1_700_000_000_000
+/** Of the program's memory. */
+const PAGES = 4
 const FD = 3
 const [LIST, OUT, BUFFER, BYTES] = [0, 256, 4096, 8] as const
 const SEEN = 77
@@ -73,7 +75,7 @@ function played(tries: readonly Try[]): readonly string[] {
   const equal = (what: string, got: unknown, want: unknown): void => {
     if (got !== want) wrong.push(`${what}: ${String(got)} instead of ${String(want)}`)
   }
-  const memory = new WebAssembly.Memory({ initial: 4 })
+  const memory = new WebAssembly.Memory({ initial: PAGES })
   const view = new DataView(memory.buffer)
   view.setUint32(LIST, BUFFER, true)
   view.setUint32(LIST + 4, BYTES, true)
@@ -98,7 +100,7 @@ function played(tries: readonly Try[]): readonly string[] {
       return 0
     }
   const offered: Imports = {
-    program: { memory },
+    program: { memory, pages: () => PAGES },
     kernel: { read, take_long: () => 0n, look_at: () => now().time, limit: () => now().time },
     host: {
       wait: wait(false),

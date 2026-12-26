@@ -16,6 +16,7 @@ import { formatGroups, GroupsHead, type GroupTable, groupTableBytes } from "./me
 
 const WORD_BYTES = 4
 const PAGE = 65536
+export const pagesIn = ({ buffer }: WebAssembly.Memory): number => buffer.byteLength / PAGE
 const ALIGNED = 64
 const upTo = (value: number, unit: number): number => Math.ceil(value / unit) * unit
 /** Behind the tables, the areas of the modules and the page's room. */
