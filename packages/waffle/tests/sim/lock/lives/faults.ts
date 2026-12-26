@@ -157,9 +157,9 @@ export const faults = [
   fault(
     "page-leaves-handles-of-an-ended-worker-open",
     CLEARED,
-    BURIAL,
-    "await kernel.whenTaken(() => files.close(handle), LOCK_LIMIT_MS)",
-    "await kernel.whenTaken(() => 0 * handle, LOCK_LIMIT_MS)",
+    KERNEL,
+    "await this.whenTaken(() => handles.close(handle), Infinity, isPointless)",
+    "await this.whenTaken(() => 0 * handle, Infinity, isPointless)",
   ),
   fault(
     "undone-before-its-end",

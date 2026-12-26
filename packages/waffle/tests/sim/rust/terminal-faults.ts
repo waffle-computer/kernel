@@ -139,8 +139,8 @@ const ofInput = [
     "page-not-told-of-an-echo",
     SCREEN,
     NOTES,
-    "    let arrived = row.line().arrived().get();\n    if !is_through(locked, terminal) {\n        terminal.note(locked);\n    }\n    if !row.line().arrived().is(arrived) || has_input(row) {\n        wake_waiters(locked, row.read_wait());\n    }\n    if row.master().is(Master::Program) {\n        wake_waiters(locked, row.master_wait());\n    }\n    show(locked, terminal);\n",
-    "    let arrived = row.line().arrived().get();\n    let is_echo = visible(row) == 0 && !is_stopped(row);\n    if !is_through(locked, terminal) {\n        terminal.note(locked);\n    }\n    if !row.line().arrived().is(arrived) || has_input(row) {\n        wake_waiters(locked, row.read_wait());\n    }\n    if row.master().is(Master::Program) {\n        wake_waiters(locked, row.master_wait());\n    }\n    if !is_echo {\n        show(locked, terminal);\n    }\n",
+    "    let arrived = row.line().arrived().get();\n    noting_ends(locked, terminal, || {\n        if !is_through(locked, terminal) {\n            terminal.note(locked);\n        }\n    });\n    if !row.line().arrived().is(arrived) || has_input(row) {\n        wake_waiters(locked, row.read_wait());\n    }\n    if row.master().is(Master::Program) {\n        wake_waiters(locked, row.master_wait());\n    }\n    show(locked, terminal);\n",
+    "    let arrived = row.line().arrived().get();\n    let is_echo = visible(row) == 0 && !is_stopped(row);\n    noting_ends(locked, terminal, || {\n        if !is_through(locked, terminal) {\n            terminal.note(locked);\n        }\n    });\n    if !row.line().arrived().is(arrived) || has_input(row) {\n        wake_waiters(locked, row.read_wait());\n    }\n    if row.master().is(Master::Program) {\n        wake_waiters(locked, row.master_wait());\n    }\n    if !is_echo {\n        show(locked, terminal);\n    }\n",
   ),
   fault(
     "nothing-shown-while-the-output-is-stopped",
@@ -212,8 +212,8 @@ const ofInput = [
     "read-without-its-time-limit",
     GOES_ON,
     SLAVE,
-    "        remember(locked, me, row, left, until);\n        hold(locked, me, file);\n",
-    "        remember(locked, me, row, left, None);\n        let _ = until;\n        hold(locked, me, file);\n",
+    "        remember(locked, me, row, left, until);\n",
+    "        remember(locked, me, row, left, None);\n        let _ = until;\n",
   ),
   fault(
     "read-gives-up-before-the-first-key",
@@ -294,16 +294,16 @@ const ofTheRow = [
     "notes-of-the-page-forgotten-when-a-worker-ends",
     SETTINGS,
     NOTES,
-    "            terminal.note(locked);\n",
-    "",
+    "            terminal.note(locked);\n            show_page_again(locked, terminal);\n",
+    "            show_page_again(locked, terminal);\n",
   ),
-  // Also when nothing in it is for TypeScript.
+  // No call asks any more whether typed keys could end somebody. So this is a read that always leaves them to TypeScript.
   fault(
-    "call-with-typed-keys-left-to-typescript",
+    "read-of-typed-keys-left-to-typescript",
     ThreadProperty.NO_ERROR,
     TERMINAL_CALLS,
-    "    if sends && !can_all_end(locked.quiet()) {\n        return Err(Refusal::NotHere);\n    }\n",
-    "    if sends {\n        return Err(Refusal::NotHere);\n    }\n",
+    "        if !file.row().flags().get().may_read() {\n            return Err(Errno::EBADF.into());\n        }\n",
+    "        if line::waiting(file.row().terminal().get().row()) > 0 {\n            return Err(Refusal::NotHere.into());\n        }\n",
   ),
   fault(
     "nobody-looks-for-notes-after-the-lock",
