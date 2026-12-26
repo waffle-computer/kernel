@@ -131,6 +131,7 @@ function read({ me, plan, note }: Context<TerminalPlan>, tables: Tables): void {
       if (count < 0 || (count === 0 && done === 0)) return void note(N.FAILED, count)
       const got = into.subarray(done, done + count)
       if (count > 0) tell(note, N.GOT, got, goesOn)
+      else note(N.READ_ENDS)
       letters += got.filter(isTypedLetter).length
       done += count
       if (goesOn) continue

@@ -74,6 +74,8 @@ export class Output {
   private readonly held = new Queue<Piece>()
   private end = 0
   private flow = RUNNING
+  /** At this step a key has started the output again. */
+  private startedAt = 0
   /** The writer that has printed a part of its call. */
   private turn = NOBODY
   /** How many bytes the call of each writer has moved since its last answer. */
@@ -95,9 +97,11 @@ export class Output {
   get isWaiting(): boolean {
     return !this.isStopped && this.held.held > 0
   }
-  /** The same, but a key that was typed after this step may show or not. */
+  /** The same, but a key may show or not that was typed after this step, or while the output was stopped until after it. */
   isLeftSince(step: number): boolean {
-    return !this.isStopped && this.held.some((piece) => !piece.isEcho || piece.step < step)
+    const mustShow = ({ isEcho, step: at }: Piece): boolean =>
+      !isEcho || Math.max(at, this.startedAt) < step
+    return !this.isStopped && this.held.some(mustShow)
   }
   private get tail(): number {
     return this.end - this.held.held
@@ -190,6 +194,7 @@ export class Output {
     if (!this.isIn(change, flow))
       return { property: STOPS, cause: "another key than planned stops the output or starts it" }
     this.put(echo.runs, true, change.step)
+    if (this.isStopped && flow.stopsAt === undefined) this.startedAt = change.step
     this.flow = flow
     this.takeBack(echo.length - length, change)
     if (this.flow.isMuted) this.rules.sometimes(MUTED)

@@ -150,9 +150,12 @@ class HeldUp extends LockOrders<TerminalPlan> {
     const shell = actorFor(shellOf(plan))
     this.look([], { plan })
     const { notes } = this
+    // The page counts from when it has typed what comes before.
+    const typedAt = this.noted(PAGE, Saw.TYPED)?.at ?? 0
     for (const { own, step } of this.allTakes(shell)) {
       const { at } = notes.find((note) => note.step === step)!
-      const key: Typed = { afterMs: at / MICROSECONDS + 1, letters, key: Key.INTERRUPT }
+      const afterMs = Math.max(0, at - typedAt) / MICROSECONDS + 1
+      const key: Typed = { afterMs, letters, key: Key.INTERRUPT }
       const types = plan.types.concat(key)
       yield this.caseWith([], { plan: { ...plan, types }, pauses: [[shell, own + 1, BOTH_MS]] })
     }

@@ -31,6 +31,8 @@ interface Call {
   hasSeen: boolean
   /** All that it could have got was thrown away since the last key came. */
   isRobbed: boolean
+  /** It has got a line, because the settings have changed since it began. That is a whole answer, however short it is. */
+  hasLine: boolean
 }
 
 export class Reader {
@@ -48,7 +50,12 @@ export class Reader {
       kept: 0,
       hasSeen: isReady,
       isRobbed: false,
+      hasLine: false,
     }
+  }
+  /** It takes what there is, and in line mode that is a line. */
+  takes(isLine: boolean): void {
+    if (isLine) this.call!.hasLine = true
   }
   waits(): void {
     if (this.call) this.call.hasWaited = true
@@ -99,11 +106,12 @@ export class Reader {
     call.kept += count
     if (goesOn !== 0) return
     this.call = undefined
-    const { modes, isOver, keyAt, kept } = call
+    const { modes, isOver, keyAt, kept, hasLine } = call
+    const mayBeShort = isOver || hasLine || isShut || at - keyAt >= NEARLY
     const isTimed = modes.every((mode) => mode === (Mode.TIMED as number))
     this.rules.always(
       TerminalProperty.LINES,
-      !isTimed || kept >= LEAST_KEYS || isOver || isShut || at - keyAt >= NEARLY,
+      !isTimed || kept >= LEAST_KEYS || mayBeShort,
       "a reader got fewer keys than it had asked for, and its time was not over",
       `${kept} instead of ${LEAST_KEYS} at step ${step}`,
     )

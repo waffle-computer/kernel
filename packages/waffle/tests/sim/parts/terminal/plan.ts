@@ -170,6 +170,8 @@ export enum N {
   AGAIN = 25,
   /** The page says at first that the kernel has the core in Rust. */
   IN_RUST = 26,
+  /** A `read` that has kept some keys is over, and its last step has brought no more. */
+  READ_ENDS = 27,
 }
 /** What the simulator saw of the tables. Each word was `a` and is `b`. */
 export enum Saw {

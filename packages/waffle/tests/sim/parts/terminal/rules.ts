@@ -161,6 +161,8 @@ class Story {
       case N.GOT:
         this.reader.gets(note, this.ends.isShut)
         return void this.got.set(actor, [])
+      case N.READ_ENDS:
+        return this.reader.gets(note, this.ends.isShut)
       case N.ASKS:
       case N.HAS:
         return this.sets(note)
@@ -256,6 +258,7 @@ class Story {
     }
     if (kind === N.READS && isNew && change.by(Saw.READ) !== 0) {
       this.isInFront(change, false, this.reader.since)
+      this.reader.takes(this.input.isWhole)
       return this.owes(change.actor, this.input.read(change, a!))
     }
     this.looks(change, call)
