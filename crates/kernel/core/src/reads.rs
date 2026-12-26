@@ -6,25 +6,29 @@
 //! of it, and the later steps are reads at a place. When they bring less, because somebody has cut the file, the position goes back.
 //! One that another process has too moves under the lock, together with the copy.
 //!
-//! For a page that is only on disk a read waits.
+//! For a page that is only on disk a read waits. When its pages push each other out of memory, a step ends before the next such page,
+//! see [`ends_before`].
 use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, begin};
 use crate::held::{Step, keep, opened};
 use crate::inodes::has_disk_worker;
-use crate::loads::ask_for;
+use crate::loads::{ask_for, ends_before};
 use crate::needs::Need;
 use crate::notices::{is_heard, tell_open};
 use crate::pages::{Halt, page_index, page_offset, place_of};
+use crate::writes::{AT_POSITION, Spot};
 use crate::{events, notices, pipes, proc, signal_files, sockets, terminals, timers};
-use abi::layout::{Device, Errno, FileKind, FileType, told};
+use abi::layout::{Device, Errno, FileKind, FileType, moved, told};
 use abi::{Answer, LongAnswer, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
 use ground::host;
 use ground::ids::{FileId, HandleId, InodeId, Node, PageId};
 use ground::lock::{self, Locked, Outside};
+use ground::packed::Packed;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::store::{Inode, PAGE_BYTES, Place};
 use ground::word::Word;
 
+/// So often a read looks at a file that somebody else is changing. Then it takes the lock, which that one needs too.
 const TRIES: u32 = 64;
 /// See `rest`. No call has so many bytes left.
 pub const NO_FILE: u32 = u32::MAX;
@@ -176,8 +180,9 @@ fn read_at_place(
     if !file.row().flags().get().may_read() {
         return Err(Errno::EBADF.into());
     }
-    for _ in 0..TRIES {
-        let copied = if me.is_alone() && !is_heard(told::READ) {
+    let mut tries = 0;
+    loop {
+        let copied = if tries < TRIES && me.is_alone() && !is_heard(told::READ) {
             Reader::of(opened(me, fd, step)?)?.look_at(me, position, bytes)
         } else {
             lock::with_hot(outside, me.worker, |locked| {
@@ -195,14 +200,17 @@ fn read_at_place(
         match copied {
             Ok(count) => return Ok(count),
             Err(Halt::Refused(refusal)) => return Err(refusal.into()),
-            Err(Halt::Torn) => {}
+            Err(Halt::Torn) => tries += 1,
             Err(Halt::Cold(page)) => {
-                let count = pages_from(page, position, bytes);
-                return Err(ask_for(outside, me, fd, step, page, count));
+                let read = Wanted {
+                    spot: Spot(position),
+                    bytes,
+                };
+                let reader = Reader::of(opened(me, fd, step)?)?;
+                return read.without(outside, me, fd, step, reader, page);
             }
         }
     }
-    Err(Refusal::NotHere.into())
 }
 /// The same for a file that this Worker has open without a descriptor, so nobody else closes it. For pages that are only on disk
 /// this says [`Refusal::Needs`].
@@ -248,12 +256,13 @@ fn read_file(
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    for _ in 0..TRIES {
+    let mut tries = 0;
+    loop {
         let file = opened(me, fd, step)?;
         // Another thread may close it at any moment, and then the row is somebody else's. And whoever watches files has to hear of
         // the read, which is a change of the tables.
         let is_alone = me.is_alone() && file.row().refs().is(1) && !is_heard(told::READ);
-        let copied = if is_alone {
+        let copied = if tries < TRIES && is_alone {
             Reader::of(file)?.step_alone(me, bytes)
         } else {
             step_shared(outside, me, fd, bytes, step)
@@ -261,16 +270,90 @@ fn read_file(
         match copied {
             Ok(count) => return Ok(count),
             Err(Halt::Refused(refusal)) => return Err(refusal.into()),
-            Err(Halt::Torn) => {}
+            Err(Halt::Torn) => tries += 1,
             Err(Halt::Cold(page)) => {
-                let count = pages_from(page, Reader::of(file)?.position.get(), bytes);
-                return Err(ask_for(outside, me, fd, step, page, count));
+                let read = Wanted {
+                    spot: AT_POSITION,
+                    bytes,
+                };
+                return read.without(outside, me, fd, step, Reader::of(file)?, page);
             }
         }
     }
-    Err(Refusal::NotHere.into())
 }
 
+/// What a step of a read still wants, from the position of the open file on or from a place.
+#[derive(Clone, Copy)]
+struct Wanted {
+    spot: Spot,
+    bytes: u32,
+}
+impl Wanted {
+    /// This page of the step is only on disk. The step brings what is there before it, or the call waits for the page.
+    #[inline(always)]
+    fn without(
+        self,
+        outside: &mut Outside,
+        me: Caller,
+        fd: i32,
+        step: Step,
+        reader: Reader,
+        page: u32,
+    ) -> Result<u32, Stop> {
+        let from = self.spot.start(reader.handle.row());
+        let mut missing = page;
+        if ends_before(me, step, reader.inode, page_index(from), page) {
+            match self.before(outside, me.number(), fd, step, page).unpack() {
+                Ok(count) => return Ok(count),
+                Err(Halt::Refused(refusal)) => return Err(refusal.into()),
+                // That one has left meanwhile.
+                Err(Halt::Cold(page)) => missing = page,
+                Err(Halt::Torn) => {}
+            }
+        }
+        let count = pages_from(missing, from, self.bytes);
+        Err(ask_for(outside, me, fd, step, missing, count))
+    }
+    /// The step up to this page. With [`moved::NEEDS_MORE`] beside the count, because it is not the end of the file.
+    #[inline(never)]
+    fn before(
+        self,
+        outside: &mut Outside,
+        caller: u32,
+        fd: i32,
+        step: Step,
+        page: u32,
+    ) -> Packed<Result<u32, Halt>> {
+        let me = Caller::of(caller);
+        Packed::new(lock::with(outside, me.worker, |locked| {
+            let file = opened(me, fd, step)?;
+            let row = file.row();
+            if !row.kind().is(FileKind::Regular) || !row.flags().get().may_read() {
+                return Err(Halt::Refused(ANOTHER_BY_NOW));
+            }
+            let reader = Reader::of(file)?;
+            let from = self.spot.start(reader.handle.row());
+            let there = page as f64 * PAGE_BYTES as f64 - from;
+            // Another thread has moved the position.
+            if there < 1.0 || there >= self.bytes as f64 {
+                return Err(Halt::Torn);
+            }
+            let part = there as u32;
+            let count = reader.copy_file(me.area().stage(), from, part)?;
+            keep(locked, me, file, step);
+            if self.spot.is_position() {
+                let rest = reader.leave(me, from + count as f64, self.bytes - count);
+                locked.set(reader.position, from + (count + rest) as f64);
+            }
+            reader.tell(locked, count, step);
+            Ok(if count == part {
+                count | moved::NEEDS_MORE
+            } else {
+                count
+            })
+        }))
+    }
+}
 /// On so many pages is what a read of `bytes` from `position` on wants, from the page `first` on.
 #[inline(always)]
 fn pages_from(first: u32, position: f64, bytes: u32) -> u32 {
@@ -334,13 +417,17 @@ impl Reader {
         if bytes <= STAGE_BYTES {
             return count;
         }
-        let begin = from + count as f64;
+        count + self.leave(me, from + count as f64, bytes - count)
+    }
+    /// How many of `bytes` bytes the later steps have, from `begin` on.
+    #[inline(always)]
+    fn leave(self, me: Caller, begin: f64, bytes: u32) -> u32 {
         // No more than what there is, and nothing when somebody has cut the file meanwhile.
         let there = (self.row.size().get() - begin).max(0.0);
-        let rest = there.min((bytes - count) as f64) as u32;
+        let rest = there.min(bytes as f64) as u32;
         me.area().position().put(begin);
         me.area().rest().put(rest);
-        count + rest
+        rest
     }
     /// Without the lock too. Whoever asks makes sure that nobody closes the file meanwhile.
     #[inline(always)]

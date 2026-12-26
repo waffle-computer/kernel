@@ -61,8 +61,8 @@ mod state {
     pub const HAS_WAITED: u32 = 1 << 13;
     /// No handler ends it, unless it says [`ENDS`] later.
     pub const GOES_ON: u32 = 1 << 14;
-    /// From here on is how often it has waited for the disk.
-    pub const ONE_LOAD: u32 = 1 << 16;
+    /// From here on is how often it has needed names or room from the disk since it has moved something.
+    pub const ONE_NEED: u32 = 1 << 16;
 }
 // The highest bit of `layout::step` that a program's call has. The one above it is for the page, which makes its calls without this.
 const _: () = assert!(step::SPLIT <= state::HOW);
@@ -147,10 +147,11 @@ impl Tries {
     pub fn paid(&self) -> u32 {
         self.paid
     }
-    /// The same for a call that nothing ends before it is through.
+    /// The same for a call that nothing ends before it is through. However long that is, only a step that needs the disk in vain
+    /// again and again fails.
     #[inline(always)]
     pub fn goes_on(&mut self, bytes: u32) {
-        self.state |= step::LATER;
+        self.state = (self.state % state::ONE_NEED) | step::LATER;
         if turns::is_used_up_by(bytes - self.paid) {
             self.paid = bytes;
             give_way();
@@ -332,12 +333,9 @@ fn go_on(state: u32, until: f64, reply: Reply) -> Next {
             seen,
             handled(state),
         ),
-        Err(StopOf::FromDisk(_)) if state / state::ONE_LOAD >= MOST_LOADS => {
-            Next::new(state, answer::NOT_HERE)
-        }
+        // As often as it takes. Pages can push each other out of memory, but not for ever.
         Err(StopOf::FromDisk(seen)) => {
-            let state = (state | state::QUESTION) + state::ONE_LOAD;
-            wait(state, until, until, seen, Handled::GoesOn)
+            wait(state | state::QUESTION, until, until, seen, Handled::GoesOn)
         }
         Err(StopOf::Refused(RefusalOf::Busy)) => {
             host::wait_for_lock();
@@ -345,8 +343,8 @@ fn go_on(state: u32, until: f64, reply: Reply) -> Next {
         }
         Err(StopOf::Refused(RefusalOf::Needs)) => {
             // The thread has kept the open file for that.
-            let asked = state / state::ONE_LOAD;
-            let state = (state | step::AGAIN | state::FILE) + state::ONE_LOAD;
+            let asked = state / state::ONE_NEED;
+            let state = (state | step::AGAIN | state::FILE) + state::ONE_NEED;
             Next::new(state, disk::errno_of_bringing(asked))
         }
     }
@@ -356,8 +354,6 @@ fn go_on(state: u32, until: f64, reply: Reply) -> Next {
 fn ends_here(state: u32) -> bool {
     state & step::LATER != 0 && !host::may_sleep()
 }
-/// A call asks the disk this often. More means that its pages push each other out of memory.
-const MOST_LOADS: u32 = 32;
 /// Sleeps until `wakes`, or until somebody wakes the caller. The call itself is late from `until` on.
 #[inline(never)]
 fn wait(state: u32, until: f64, wakes: f64, seen: Seen, handled: Handled) -> Next {
