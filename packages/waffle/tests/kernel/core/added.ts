@@ -36,11 +36,10 @@ modules.imports.push((seat, guest, calls) => {
   const { fifos, locks } = addedTo(calls.kernel)
   return { ...fifoImports(seat, guest, calls, fifos), ...lockImports(seat, guest, calls, locks) }
 })
-/** What is wrong with the tables of both, and with the mark up to which Rust looks for a `signalfd`. */
+/** What is wrong with the tables of both, and with the mark up to which a signal looks for a `signalfd`. */
 export function auditAdded(kernel: World["kernel"]): readonly string[] {
   const { fifos, locks } = addedTo(kernel)
-  const marks = kernel.core ? auditSignalFiles(kernel.words) : []
-  return fifos.audit().concat(locks.audit(), marks)
+  return fifos.audit().concat(locks.audit(), auditSignalFiles(kernel.words))
 }
 function auditSignalFiles(words: Int32Array): readonly string[] {
   const wrong: string[] = []

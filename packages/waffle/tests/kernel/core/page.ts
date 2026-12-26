@@ -85,7 +85,7 @@ import {
   answering,
   AT_CWD,
   broken,
-  clearNotesOfRust,
+  clearTerminalModes,
   copyOf,
   differences,
   LONG,
@@ -1514,7 +1514,7 @@ const cases: Readonly<Record<string, Case>> = {
       const terminals = terminalsOf(kernel)
       kernel.update(() => terminals.createForPage(ROWS, COLUMNS, USERS[1]!.uid, isUnseen))
       const [got, want] = [mine, theirs].map(({ world }) => {
-        clearNotesOfRust(world.words)
+        clearTerminalModes(world.words)
         return world.words.slice(TERMINAL_BASE, TERMINAL_BASE + T.WORDS).join()
       })
       f.equal(isUnseen ? "one that nobody sees" : "one for a person", got, want)

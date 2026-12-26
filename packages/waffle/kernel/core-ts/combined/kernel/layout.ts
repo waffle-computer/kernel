@@ -117,7 +117,7 @@ export enum G {
   Starving = 68,
   /** The same when its engine had no memory. */
   Exhausted = 69,
-  /** From this row on, there has never been a `signalfd`. Only Rust writes and reads it. */
+  /** From this row on, there has never been a `signalfd`. */
   SignalFileHigh = 70,
   /** The longest idle time that `/proc` has told anybody, in ticks. */
   Idle = 71,

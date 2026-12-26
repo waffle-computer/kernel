@@ -69,7 +69,7 @@ import {
   clearFreeFiles,
   clearFreeHandles,
   clearOpenedNames,
-  clearNotesOfRust,
+  clearTerminalModes,
   clearOldLinks,
   clock,
   copyOf,
@@ -796,7 +796,7 @@ export class Side {
     clearFreeFiles(tables)
     clearFreeHandles(tables)
     clearOpenedNames(tables)
-    clearNotesOfRust(words)
+    clearTerminalModes(words)
     clearOldLinks(tables)
     // TypeScript frees a file in a change of its own, after the one that takes its last name. So only whether something changed is the same.
     const changes = tables.store[Head.CHANGES]!
