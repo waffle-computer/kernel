@@ -9,8 +9,7 @@ import { Open } from "../../../kernel/abi/wire.ts"
 import { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
-import { DiskState, FIRST_VOLUME } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+import { DiskState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
@@ -132,7 +131,7 @@ class Cold {
     return Head.LOADS + (FIRST_PROCESS_LOAD + this.h.task.slot) * LoadField.WORDS
   }
   get words(): Int32Array {
-    return this.h.world.files.w
+    return this.h.world.store
   }
   /** What the disk does when it is woken. */
   serve(): void {
@@ -281,7 +280,7 @@ const opens =
   (path: string, flags = 0) =>
   (h: Hand): number => {
     const fd = open(h, path, flags)
-    return fd < 0 ? -fd : h.world.calls.close(h.task, fd)
+    return fd < 0 ? -fd : h.world.by.close(h.task, fd)
   }
 
 const ENTRY_BYTES = 24
@@ -427,14 +426,14 @@ function withSocket(h: Hand, call: (fd: number) => number): number {
   if (made !== 0) return made
   const fd = moved(h)
   const errno = call(fd)
-  return h.world.calls.close(h.task, fd) || errno
+  return h.world.by.close(h.task, fd) || errno
 }
 /** From now on somebody listens at the address, as `to`. */
 const listenAt = (h: Hand, address: Uint8Array, to: number): number =>
   withSocket(h, (fd) => {
     const errno = netWith(h, "bind", fd, address) || net(h, "listen", fd, 1)
     if (errno !== 0) return errno
-    return h.world.calls.dup(h.task, fd, to, true, false) === to ? 0 : -1
+    return h.world.by.dup(h.task, fd, to, true, false) === to ? 0 : -1
   })
 /** The address of the other side. */
 function peerOf(h: Hand, fd: number): string {
@@ -552,7 +551,7 @@ const cases: Cases = {
       cold.gives(what, call, want, () => {
         cold.serve()
         if (cold.parks > 1) return
-        f.equal("dup by the other thread", h.world.calls.dup(h.task, 0, 1, true, false), 1)
+        f.equal("dup by the other thread", h.world.by.dup(h.task, 0, 1, true, false), 1)
         if (isWatched) hearOf(h, Change.READ | Change.WRITTEN)
       })
       f.isTrue(`${what}: it waited for nothing`, cold.parks > 0)
@@ -601,7 +600,7 @@ const cases: Cases = {
       const fd = cold.try(() => open(h, path, Open.CREAT))
       f.equal("write", fillAt(h, fd, 0, 100), 0)
       cold.gives("size", () => resize(h, fd, size), 0)
-      f.equal("close", h.world.calls.close(h.task, fd), 0)
+      f.equal("close", h.world.by.close(h.task, fd), 0)
     }
     /** Makes the call in two new directories below `path`. Then the program is as before. */
     const makeCall = (
@@ -649,7 +648,7 @@ const cases: Cases = {
       const { h } = cold
       const goesTo = anotherThread(f, h)
       const goes = (): void => {
-        f.equal("dup", h.world.calls.dup(h.task, 1, NUMBER, true, false), NUMBER)
+        f.equal("dup", h.world.by.dup(h.task, 1, NUMBER, true, false), NUMBER)
         goesTo(1)
         if (isWatched) hearOf(h, ALL_CHANGES)
       }
@@ -766,7 +765,7 @@ const cases: Cases = {
     const [PAGES, WRITE] = [256, 20]
     const cold = new Cold(f, { pages: PAGES })
     const { h, words } = cold
-    f.isTrue("a volume", new Volumes(h.world.files).mount("/open", { pages: PAGES }) > FIRST_VOLUME)
+    h.world.root.mount("/open", PAGES)
     const fd = cold.try(() => make(h, "/open/long"))
     for (let i = 0; i < PAGES / WRITE - 2; i++) {
       words[Head.DISK_IDLE] = DiskState.IDLE
@@ -1130,7 +1129,7 @@ const cases: Cases = {
     const by = new Unfinished(task.slot)
     const path = "/home/u/pub/program"
     const content = Uint8Array.from({ length: 40 * PAGE_BYTES - 5 }, (_, i) => i % 251)
-    world.files.putNow(path, content, 0o755)
+    world.root.put(path, content, 0o755)
     let handle = 0
     const finds = (look: () => ProgramFacts | number) => (): number => {
       const facts = untilDone(f, h, look)

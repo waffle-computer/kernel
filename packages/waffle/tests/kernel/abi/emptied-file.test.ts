@@ -26,16 +26,14 @@ import {
 import { Core, coreNamed } from "../core/builds.ts"
 import { coreFile } from "../core/files.ts"
 import { chooseCore } from "../core/version.ts"
+import { copyOf, restore, tablesOf } from "../compared-tables.ts"
 import {
   answering,
   AT_CWD,
   broken,
-  copyOf,
   makeWorld,
   newWorker,
   OTHER,
-  restore,
-  tablesOf,
   WORKER,
   type World,
 } from "../world.ts"
@@ -97,11 +95,19 @@ const asProgram =
     const errno = five.open(AT_CWD, FOLLOW, PATH_AT, length, flags, rights, 0, MODE, OUT_AT)
     return errno === 0 ? view.getInt32(OUT_AT, true) : -errno
   }
-/** What `posix_spawn` opens for a child gets a certain descriptor. This one is free. */
+/** The descriptor that the next `open` gets. */
+function nextFdOf({ kernel, seat: { proc } }: World): number {
+  let fd = 0
+  while (kernel.file(proc.slot, fd) >= 0) fd++
+  return fd
+}
+/** What `posix_spawn` opens for a child gets a certain descriptor. This is the one that it would get anyway. */
 const asAction =
   (oflags: number): Opens =>
-  ({ calls, kernel, seat: { proc } }) => {
-    const fd = kernel.proc(proc.slot, P.FdHigh)
+  (world) => {
+    const { calls, seat } = world
+    const { proc } = seat
+    const fd = nextFdOf(world)
     const action = { kind: FileActionKind.OPEN, fd, path: LOG, oflags, mode: MODE } as const
     return calls.act(proc, action, new Unfinished(proc.slot))
   }
@@ -130,9 +136,9 @@ function prepare(files: Files): readonly Known[] {
     size: files.size(handle),
   }))
 }
-/** Does each of `acts` when `files` takes the lock for the time that `turns` has at its place. Answers how often it took the lock. */
+/** Does each of `acts` when `world` takes the lock for the time that `turns` has at its place. Answers how often it took the lock. */
 function atTurns(
-  files: World["files"],
+  world: World,
   turns: readonly number[],
   acts: readonly (() => void)[],
 ): () => number {
@@ -140,11 +146,11 @@ function atTurns(
   const come = (): void => {
     taken++
     acts.filter((_, at) => turns[at] === taken).forEach((act) => act())
-    files.meanwhile = come
+    world.meanwhile = come
   }
-  files.meanwhile = come
+  world.meanwhile = come
   return () => {
-    files.meanwhile = undefined
+    world.meanwhile = undefined
     return taken
   }
 }
@@ -161,7 +167,7 @@ function newScene(isShared = false): { world: World; other: World } {
   const other = newWorker(kernel.memory, at, OTHER, tasks)
   if (!isShared) return { world, other }
   guest.bind(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }))
-  return { world: { ...world, five: answering.five(calls, seat, guest) }, other }
+  return { world: world.with({ five: answering.five(calls, seat, guest) }), other }
 }
 function handleOf({ kernel, seat: { proc } }: World, fd: number): number {
   return kernel.handleOf(kernel.file(proc.slot, fd))
@@ -172,7 +178,7 @@ function inEveryOrder(moves: Moves, opens: Opens, isShared: boolean): Set<string
   const { world, other } = newScene(isShared)
   const { files, five } = world
   prepare(files).forEach(({ handle }) => files.close(handle))
-  const alone = atTurns(files, [], [])
+  const alone = atTurns(world, [], [])
   const first = opens(world)
   const turns = alone()
   five.close(first)
@@ -182,7 +188,7 @@ function inEveryOrder(moves: Moves, opens: Opens, isShared: boolean): Set<string
     const known = prepare(files)
     other.files.actFor(0, 0)
     const done = atTurns(
-      files,
+      world,
       order,
       moves.map((move) => () => expect(move(other.files)).toBe(0)),
     )
@@ -258,10 +264,10 @@ function sizeAfterwards(judge: World, openBefore: number, nextFd: number): numbe
 /** The Worker ends once at every step. All lengths that the file has afterwards. */
 function sizesAtEveryStep(call: Call): Set<number> {
   const { world, other } = newScene()
-  const { files, kernel, seat } = world
+  const { files } = world
   prepare(files).forEach(({ handle }) => files.close(handle))
   const openBefore = files.handles().length
-  const nextFd = kernel.proc(seat.proc.slot, P.FdHigh)
+  const nextFd = nextFdOf(world)
   const before = copyOf(tablesOf(world))
   const sizes = new Set<number>()
   for (let steps = 0; ; steps++) {
@@ -316,7 +322,7 @@ testInTypeScript(
     for (let turn = 1; !isOver; turn++) {
       const [long, next] = prepare(files) as [Known, Known]
       const { lock } = other.files
-      const done = atTurns(files, [turn], [() => void lock.take()])
+      const done = atTurns(world, [turn], [() => void lock.take()])
       files.lock.mayPark = false
       let opened = 0
       try {
@@ -363,7 +369,7 @@ function installedMeanwhile(act: (others: Files, ino: number) => void): Installe
     const ino = files.inodeOf(kept)
     expect(files.fillContents(ino, OLD, BROUGHT)).toBe(0)
     others.actFor(0, 0)
-    const done = atTurns(files, [turn], [() => act(others, ino)])
+    const done = atTurns(world, [turn], [() => act(others, ino)])
     expect(files.imageFile(LOG, NEW, NEW_SIZE)).toBe(0)
     isOver = done() < turn
     met.push({ source: files.sourceOf(ino), size: files.size(kept) })

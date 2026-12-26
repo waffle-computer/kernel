@@ -32,23 +32,11 @@ import {
   StoreErrno,
   USER,
 } from "../core.ts"
-import {
-  AT_CWD,
-  broken,
-  clock,
-  copyOf,
-  differences,
-  LONG,
-  makeWorld,
-  restore,
-  stopClock,
-  type Tables,
-  tablesOf,
-  type World,
-  worldOn,
-} from "../world.ts"
+import { copyOf, differences, restore, type Tables, tablesOf } from "../compared-tables.ts"
+import { AT_CWD, broken, clock, LONG, makeWorld, stopClock, type World, worldOn } from "../world.ts"
 import { Dice } from "./dice.ts"
 import { coreFile } from "./files.ts"
+import { whenFull } from "./full-tables.ts"
 import { InTypeScript } from "./made-in-typescript.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 import { chooseCore } from "./version.ts"
@@ -279,19 +267,19 @@ class Scene {
   /** What programs do meanwhile. */
   private use(): void {
     const { dice, h } = this
-    const { calls } = h.world
+    const { by } = h.world
     const path = `${dice.of(FOLDERS)}/${dice.of(NAMES)}`
     const act = dice.below(8)
-    if (act === 0) return void calls.mkdir(h.task, AT_CWD, path, 0o755)
-    if (act === 1) return void calls.symlink(h.task, dice.of(TARGETS), AT_CWD, path)
-    if (act === 2) return void calls.unlink(h.task, AT_CWD, path)
-    if (act === 3) return void calls.rmdir(h.task, AT_CWD, dice.of(FOLDERS))
-    if (act === 4) return void calls.unlink(h.task, AT_CWD, dice.of(FOLDERS))
+    if (act === 0) return void by.mkdir(h.task, AT_CWD, path, 0o755)
+    if (act === 1) return void by.symlink(h.task, dice.of(TARGETS), AT_CWD, path)
+    if (act === 2) return void by.unlink(h.task, AT_CWD, path)
+    if (act === 3) return void by.rmdir(h.task, AT_CWD, dice.of(FOLDERS))
+    if (act === 4) return void by.unlink(h.task, AT_CWD, dice.of(FOLDERS))
     if (act === 5) return void new Volumes(h.world.files).unmount(dice.of(FOLDERS))
     const fd = h.open(path, { flags: Open.CREAT, write: true })
     if (fd < 0) return
-    calls.write(h.task, fd, new Uint8Array(dice.below(3) * 5000).fill(7))
-    calls.close(h.task, fd)
+    by.write(h.task, fd, new Uint8Array(dice.below(3) * 5000).fill(7))
+    by.close(h.task, fd)
   }
   play(): void {
     const { dice, orders } = this
@@ -593,7 +581,7 @@ function largeProgram(size: number): void {
   })
   const bytes = new Uint8Array(LARGE_PAGES * PAGE).fill(7)
   makeAll(coreOf(world), [program(1, bytes.length)])
-  const filled = files.fillContents(rowOf(world, "/bin/large"), sourceOf(1), bytes)
+  const filled = files.fillContents(world.rowOf("/bin/large"), sourceOf(1), bytes)
   if (filled !== 0) wrong.push(`${what}: ${filled} for its bytes`)
   const live = tablesOf(world)
   const [old, before] = [timesIn(world), copyOf(live)]
@@ -606,26 +594,18 @@ function largeProgram(size: number): void {
   const other = unlike(wanted, treeOf(world, old)).concat(broken(world))
   wrong.push(...other.slice(0, 8).map((text) => `${what}: ${text}`))
 }
-function rowOf({ files }: World, path: string): number {
-  const found = newStat()
-  files.actFor(0, 0)
-  if (files.stat(ROOT_INO, path, false, found) !== 0) throw new Error(`${path} isn't there`)
-  return found.row
-}
-
 /** A link that says nothing misses no name. The one that the order before it has missed is none of this order. */
 function brokenLink(): void {
   const { world } = new Hand(false)
-  const { files } = world
-  files.actFor(0, 0)
-  files.symlink("/etc", ROOT_INO, "/broken")
+  world.root.symlink("/etc", "/broken")
   // Its size is no number then.
-  files.w[files.at.inode + rowOf(world, "/broken") * InodeField.WORDS + InodeField.SIZE + 1] = -1
+  const row = world.rowOf(world.root.look("/broken", false))
+  world.store[world.at.inode + row * InodeField.WORDS + InodeField.SIZE + 1] = -1
   const { answer, at } = makeAll(coreOf(world), [
     { kind: Making.DIRECTORY, path: "/none/x" },
     { kind: Making.DIRECTORY, path: "/broken/x", isNeeded: true },
   ])
-  const names = String(files.namesIn("/none"))
+  const names = String(world.files.namesIn("/none"))
   if (answer !== -StoreErrno.NOENT || at !== 1 || names !== ".,..,x")
     wrong.push(`behind a broken link: ${answer} at ${at}, and /none has ${names}`)
 }
@@ -673,6 +653,7 @@ await checkStores(process.env.LAB_CORE)
 const begun = performance.now()
 for (const durable of [false, true]) starts(durable)
 cold()
+wrong.push(...whenFull())
 brokenLists()
 brokenLink()
 for (const size of [9, (LARGE_PAGES - STEP_PAGES) * PAGE]) largeProgram(size)

@@ -25,6 +25,7 @@ import {
   signaled,
   startErrnoOf,
 } from "../core.ts"
+import { sceneOf } from "../scene.ts"
 import { build } from "../worker/module.ts"
 import { ADAPTER, type Lanes, type LanesOptions, openLanes, type Plan } from "./lane-page.ts"
 import { ending, execs, OTHER } from "./one-file/programs.ts"
@@ -64,8 +65,9 @@ const NEVER: Plan = { wanted: () => {} }
 
 async function open(plan: Plan, options?: LanesOptions): Promise<Lanes> {
   lanes = await openLanes({ lane: NOTHING }, ["lane"], plan, options)
-  lanes.host.files.putNow("/goes-on", execs(LANE), 0o755)
-  lanes.host.files.putNow(PLAIN, ending(OTHER), 0o755)
+  const { root } = await sceneOf(lanes.host)
+  root.put("/goes-on", execs(LANE), 0o755)
+  root.put(PLAIN, ending(OTHER), 0o755)
   return lanes
 }
 

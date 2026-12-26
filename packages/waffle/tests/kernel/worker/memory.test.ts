@@ -5,6 +5,7 @@ import { packed } from "../packed.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import { ENOMEM } from "../../../kernel/abi/wire.ts"
+import { sceneOf } from "../scene.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { brokenRules, Kernel, P, Task } from "../core.ts"
 import { sizeOf, spareMemory } from "../../../kernel/worker/program.ts"
@@ -84,9 +85,9 @@ async function withPrograms(
   diagnostic: (text: string) => void = () => {},
 ): Promise<SuspendHost> {
   const host = await bootReleased({ memory, diagnostic })
-  host.files.makeDirs("/work")
-  for (const [name, shape] of Object.entries(shapes))
-    await host.files.put(`/work/${name}`, build(shape), 0o755)
+  const { root } = await sceneOf(host)
+  root.mkdir("/work")
+  for (const [name, shape] of Object.entries(shapes)) root.put(`/work/${name}`, build(shape), 0o755)
   return host
 }
 /** Once nothing runs, only the instances that are kept count. */
@@ -523,7 +524,8 @@ testReleased(
   "memory that threads share counts for all programs, and stays when its program is over",
   async () => {
     const host = await withPrograms({ rest: growOnce(LIMITS.pages - LIMITS.spare - 600) })
-    await host.files.put("/work/shared", growsShared(STEP), 0o755)
+    const { root } = await sceneOf(host)
+    root.put("/work/shared", growsShared(STEP), 0o755)
     const { kernel, shared, slots } = host
     const status = async (script: string): Promise<string> =>
       (await sh(host, `${script}; echo $?`)).out
@@ -565,7 +567,8 @@ testReleased(
         memory: { pages, spare: 0, small: 0, shared: pages },
         diagnostic: () => {},
       })
-      host.files.makeDirs("/work")
+      const { root } = await sceneOf(host)
+      root.mkdir("/work")
       const { out, status } = await sh(host, NESTED)
       ends.push(`${pages} pages: status ${status}, ${JSON.stringify(out)}`)
       isRight(host)

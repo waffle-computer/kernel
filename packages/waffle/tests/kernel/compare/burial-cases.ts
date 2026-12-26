@@ -31,8 +31,8 @@ function lives(p: Program): void {
   childOf(theirs)
   open(theirs, "/open/b")
   // The locks go at once, and the files only when the Worker has stopped. The first of these is somebody else's too.
-  lockAll(p, lost.slot, FILE, LockKind.FLOCK)
-  for (const kind of [LockKind.PROCESS, LockKind.FLOCK]) lockAll(p, lost.slot, OWN_FILE, kind)
+  lockAll(p, lost, FILE, LockKind.FLOCK)
+  for (const kind of [LockKind.PROCESS, LockKind.FLOCK]) lockAll(p, lost, OWN_FILE, kind)
   const { kernel } = theirs
   kernel.addMemory(lost.slot, SOME_PAGES)
   if (kernel.reserve(lost.slot, 2 * BLOCK_BYTES) === NONE) throw new Error("no blocks")
@@ -134,7 +134,7 @@ export const BURIAL_CASES: Cases = {
   "bury a Worker that was closing files": {
     isInPieces: true,
     buries: GONE,
-    prepare: (p) => [pipe(p), open(p, "/open/a"), lockAll(p, p.task.slot, FILE, LockKind.FLOCK)],
+    prepare: (p) => [pipe(p), open(p, "/open/a"), lockAll(p, p.task, FILE, LockKind.FLOCK)],
     call: (p) => {
       for (const fd of [WRITES, FILE]) letsGo(p, fd)
       return bury(p)

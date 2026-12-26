@@ -45,6 +45,8 @@ interface Calls extends PageCalls {
   }
 }
 const IS_THERE = 0
+/** Its place among `USERS`. */
+const ROOT = 0
 const [TREES, PATHS] = [40, 400] as const
 /** That many a path may lead through. */
 const MOST_LINKS = 40
@@ -133,7 +135,7 @@ const cases: Cases = {
     for (let i = 0; i < TREES; i++) {
       const h = new Hand(false)
       const both = new Both(h.world)
-      grow(both.files, dice)
+      grow(h.world, dice)
       compare(f, both, dice, said)
       f.isWhole(h)
     }
@@ -149,13 +151,13 @@ const cases: Cases = {
   "a second name for a file of the system counts only where nobody but root can have made it"(f) {
     const h = new Hand(false)
     const both = new Both(h.world)
-    const { files, rust } = both
-    files.actFor(0, 0)
-    for (const path of ["/keep", "/drop"]) files.mkdir(ROOT_INO, path, 0o755)
-    files.putNow("/keep/file", Uint8Array.of(1))
+    const { rust } = both
+    const { root } = h.world
+    for (const path of ["/keep", "/drop"]) root.mkdir(path)
+    root.put("/keep/file", Uint8Array.of(1))
     for (const path of ["/keep/second", "/drop/planted"])
-      f.equal(path, files.link(ROOT_INO, "/keep/file", ROOT_INO, path), 0)
-    files.chmod(ROOT_INO, "/drop", 0o777)
+      f.equal(path, root.link("/keep/file", path), 0)
+    root.chmod("/drop", 0o777)
     const beside = { acts: ActsAs.File }
     f.equal("root's second name", rust.chmod("/keep/second", 0o644, beside), 0)
     f.equal("a planted one", rust.chmod("/drop/planted", 0o666, beside), -Errno.PERM)
@@ -165,9 +167,10 @@ const cases: Cases = {
   "a change where the page isn't root is made as the programs' user"(f) {
     const h = new Hand(false)
     const both = new Both(h.world)
-    const { files, rust } = both
-    files.mkdir(ROOT_INO, "/keep", 0o755)
-    files.symlink("/keep", ROOT_INO, "/tmp-way")
+    const { rust } = both
+    const { root } = h.world
+    root.mkdir("/keep")
+    root.symlink("/keep", "/tmp-way")
     const acts = ActsAs.Name
     f.equal(
       "a directory behind the link",
@@ -176,7 +179,7 @@ const cases: Cases = {
     )
     f.equal("a directory of the system", rust.mkdir("/keep/new", 0o755, { acts }), 0)
     const made = newStat()
-    f.equal("a look at it", files.stat(ROOT_INO, "/keep/new", false, made), 0)
+    f.equal("a look at it", rust.stat("/keep/new", false, made), 0)
     f.equal("its owner", made.uid, 0)
     f.equal("removal behind the link", rust.rmdir("/tmp-way/new", { acts }), -Errno.ACCES)
     f.equal(
@@ -196,7 +199,7 @@ const cases: Cases = {
     )
     f.equal("a move", rust.rename("/keep/new", "/keep/old", { acts }), 0)
     f.equal("a mode", rust.chmod("/keep/old", 0o777, { acts: ActsAs.File }), 0)
-    f.equal("a look after that", files.stat(ROOT_INO, "/keep/old", false, made), 0)
+    f.equal("a look after that", rust.stat("/keep/old", false, made), 0)
     f.equal("its mode", made.mode & 0o777, 0o777)
     f.equal(
       "removal of another one",
@@ -214,12 +217,13 @@ const cases: Cases = {
   "what the page makes for its programs in a directory of the system is theirs"(f) {
     const h = new Hand(false)
     const both = new Both(h.world)
-    const { files, rust } = both
-    files.mkdir(ROOT_INO, "/keep", 0o755)
-    files.symlink("/keep", ROOT_INO, "/way")
+    const { rust } = both
+    const { root } = h.world
+    root.mkdir("/keep")
+    root.symlink("/keep", "/way")
     const made = newStat()
     const owners = (name: string): string => {
-      f.equal(`a look at ${name}`, files.stat(ROOT_INO, name, false, made), 0)
+      f.equal(`a look at ${name}`, rust.stat(name, false, made), 0)
       return `${made.uid} ${made.gid}`
     }
     f.equal("as the user", rust.mkdir("/keep/new", 0o755, { acts: ActsAs.User }), -Errno.ACCES)
@@ -234,9 +238,10 @@ const cases: Cases = {
   "the page opens a file for whom it acts, and hears whether it is new"(f) {
     const h = new Hand(false)
     const both = new Both(h.world)
-    const { files, rust } = both
-    files.mkdir(ROOT_INO, "/keep", 0o755)
-    files.symlink("/keep", ROOT_INO, "/way")
+    const { rust } = both
+    const { root } = h.world
+    root.mkdir("/keep")
+    root.symlink("/keep", "/way")
     const { CREAT, DIRECTORY, EXCL, NOFOLLOW, READ, WRITE } = OpenFlag
     const opens = (name: string, flags: number, acts: ActsAs, from?: number): number | undefined =>
       rust.open(name, flags, 0o666, { acts, from })
@@ -250,10 +255,10 @@ const cases: Cases = {
     f.equal("behind a link", opens("/way/a", CREAT | WRITE, ActsAs.Owned), -Errno.ACCES)
     const handle = opens("/keep/a", CREAT | WRITE | EXCL, ActsAs.Owned)!
     f.isTrue("it is new", rust.hasMade)
-    f.equal("a write in TypeScript", files.write(handle, Uint8Array.of(1, 2), 0), 2)
+    f.equal("a write", rust.write(handle, Uint8Array.of(1, 2), 0), 2)
     closes(handle)
     const made = newStat()
-    f.equal("a look", files.stat(ROOT_INO, "/keep/a", false, made), 0)
+    f.equal("a look", rust.stat("/keep/a", false, made), 0)
     f.equal("its owner", made.uid, USER)
     f.equal("its mode", made.mode & 0o7777, 0o666)
     f.equal("its size", made.size, 2)
@@ -264,16 +269,16 @@ const cases: Cases = {
     closes(opens("/keep/a", READ | NOFOLLOW, ActsAs.File))
     f.equal("whom that was opened for", rust.uid, 0)
     f.equal("the link", opens("/way", READ | NOFOLLOW, ActsAs.Itself), -Errno.LOOP)
-    files.stat(ROOT_INO, "/keep", false, made)
-    closes(opens("a", READ, ActsAs.Itself, made.row))
+    closes(opens("a", READ, ActsAs.Itself, h.world.rowOf("/keep")))
     closes(opens("/way", DIRECTORY, ActsAs.Itself))
     f.isWhole(h)
   },
   "with as many open files as a process can have, TypeScript opens more"(f) {
     const h = new Hand(false)
     const both = new Both(h.world)
-    const { files, rust } = both
-    files.putNow("/one", Uint8Array.of(1))
+    const { rust } = both
+    const { root } = h.world
+    root.put("/one", Uint8Array.of(1))
     const handles: number[] = []
     const open = (): number | undefined =>
       rust.open("/one", OpenFlag.READ, 0, { acts: ActsAs.Itself })
@@ -291,53 +296,52 @@ const cases: Cases = {
   "a name goes only while its file has the contents that the page has seen"(f) {
     const h = new Hand(false)
     const both = new Both(h.world)
-    const { files, rust } = both
+    const { rust } = both
+    const { root } = h.world
     const NAME = "/seen"
-    const look = (): StoreStat => {
-      const seen = newStat()
-      f.equal("a look", files.stat(ROOT_INO, NAME, false, seen), 0)
-      return seen
-    }
+    const look = (): StoreStat => both.factsOf(NAME)
     const take = (seen: StoreStat): number | undefined =>
       rust.unlink(NAME, { acts: ActsAs.Name, expected: seen, unchanged: seen })
-    files.putNow(NAME, Uint8Array.of(1, 2, 3))
+    root.put(NAME, Uint8Array.of(1, 2, 3))
     const first = look()
-    const handle = files.open(ROOT_INO, NAME, OpenFlag.WRITE, 0)
-    f.equal("other bytes", files.write(handle, Uint8Array.of(4), 0), 1)
+    const fd = h.as(ROOT).open(NAME, { write: true })
+    f.equal("other bytes", h.world.by.write(h.task, fd, Uint8Array.of(4)), 1)
     const second = look()
     f.equal("as it was before that", take(first), -Errno.AGAIN)
     f.equal("with another size", take({ ...second, size: 4 }), -Errno.AGAIN)
-    f.equal("another mode", files.chmod(ROOT_INO, NAME, 0o600), 0)
+    f.equal("another mode", root.chmod(NAME, 0o600), 0)
     f.equal("as it is", take(second), 0)
     f.equal("once more", take(second), -Errno.NOENT)
-    files.close(handle)
+    h.world.by.close(h.task, fd)
     f.isWhole(h)
   },
   "both paths of a move count, however long they are"(f) {
     const h = new Hand(false)
     const both = new Both(h.world)
-    const { files, rust } = both
+    const { rust } = both
+    const { root } = h.world
     const long = (name: string): string => `/keep/${"./".repeat(100)}${name}`
-    files.mkdir(ROOT_INO, "/keep", 0o755)
-    files.mkdir(ROOT_INO, "/keep/one", 0o755)
-    files.mkdir(ROOT_INO, "/keep/two", 0o755)
-    files.symlink("/keep", ROOT_INO, "/way")
+    root.mkdir("/keep")
+    root.mkdir("/keep/one")
+    root.mkdir("/keep/two")
+    root.symlink("/keep", "/way")
     const behind = `/way/${"./".repeat(100)}two`
     const acts = ActsAs.Name
     f.equal("to behind a link", rust.rename(long("one"), behind, { acts }), -Errno.ACCES)
     f.equal("from behind a link", rust.rename(behind, long("one"), { acts }), -Errno.ACCES)
     f.equal("without a link", rust.rename(long("one"), long("three"), { acts }), 0)
-    f.equal("the new name", files.stat(ROOT_INO, "/keep/three", false, newStat()), 0)
+    f.equal("the new name", rust.stat("/keep/three", false, newStat()), 0)
     f.isWhole(h)
   },
   "the look at rights leaves a path as many links as the call may follow"(f) {
     const h = new Hand(false)
     const both = new Both(h.world)
-    const { files, rust } = both
-    files.mkdir(ROOT_INO, "/keep", 0o755)
-    files.chmod(ROOT_INO, "/keep", 0o777)
-    files.symlink("/keep", ROOT_INO, "/way1")
-    for (let i = 2; i <= MOST_LINKS + 1; i++) files.symlink(`/way${i - 1}`, ROOT_INO, `/way${i}`)
+    const { rust } = both
+    const { root } = h.world
+    root.mkdir("/keep")
+    root.chmod("/keep", 0o777)
+    root.symlink("/keep", "/way1")
+    for (let i = 2; i <= MOST_LINKS + 1; i++) root.symlink(`/way${i - 1}`, `/way${i}`)
     for (const acts of [ActsAs.User, ActsAs.Name]) {
       const most = `/way${MOST_LINKS}/new`
       f.equal(`a new directory, ${acts}`, rust.mkdir(most, 0o755, { acts }), 0)
@@ -353,13 +357,12 @@ const cases: Cases = {
   "a path without a slash begins in the directory that the page names"(f) {
     const h = new Hand(false)
     const both = new Both(h.world)
-    const { files, rust } = both
-    files.mkdir(ROOT_INO, "/keep", 0o755)
-    const keep = newStat()
-    files.stat(ROOT_INO, "/keep", false, keep)
-    const from = keep.row
+    const { rust } = both
+    const { root } = h.world
+    root.mkdir("/keep")
+    const from = h.world.rowOf("/keep")
     f.equal("a new directory", rust.mkdir("new", 0o755, { acts: ActsAs.Itself, from }), 0)
-    f.equal("a look at it", files.stat(ROOT_INO, "/keep/new", false, newStat()), 0)
+    f.equal("a look at it", rust.stat("/keep/new", false, newStat()), 0)
     f.equal("a look at it from there", rust.stat("new", false, newStat(), from), 0)
     f.equal("a look from the root", rust.stat("/new", false, newStat()), -Errno.NOENT)
     f.equal("removal as the user", rust.rmdir("new", { acts: ActsAs.User, from }), -Errno.ACCES)
@@ -372,12 +375,10 @@ const cases: Cases = {
     const core = h.world.kernel.core as RustCore
     const area = areaOf(core.modules, h.world.at, WORKER)
     const words = new Int32Array(area.buffer, area.byteOffset, area.length / 4)
-    const { files } = h.world
-    const elsewhere = newStat()
-    f.equal("a directory elsewhere", files.mkdir(ROOT_INO, "/elsewhere", 0o755), 0)
-    f.equal("a look at it", files.stat(ROOT_INO, "/elsewhere", false, elsewhere), 0)
+    const { root } = h.world
+    root.mkdir("/elsewhere")
     words[AREA.ASKED / 4 + ASKED.INO] = 12345
-    words[AREA.ASKED / 4 + ASKED.FROM] = elsewhere.row
+    words[AREA.ASKED / 4 + ASKED.FROM] = h.world.rowOf("/elsewhere")
     for (const acts of [ActsAs.User, ActsAs.Owned]) {
       words[AREA.ACTS_AS / 4] = acts
       const name = `/etc/of-root-${acts}`
@@ -386,27 +387,27 @@ const cases: Cases = {
     }
     f.equal("a directory from where it is", mkdir(h, "here"), 0)
     f.equal("its type", h.look("here").type, FileType.DIR)
-    const there = files.stat(ROOT_INO, "/elsewhere/here", false, newStat())
-    f.equal("nothing is made elsewhere", there, -Errno.NOENT)
+    f.isTrue("nothing is made elsewhere", !root.isThere("/elsewhere/here"))
   },
   "a removal is over, also when somebody takes the lock before its file is freed"(f) {
     const h = new Hand(false).with(makeWorld(false, PAGES))
     const { kernel, at, tasks } = h.world
     const { mutex } = newWorker(kernel.memory, at, OTHER, tasks).kernel
-    const { w, lock } = h.world.files
+    const { world } = h
+    const { store: w } = world
     let isTaken = false
     const both = new Both(h.world, () => {
-      if (isTaken || w[Head.DYING] === 0 || lock.holder !== 0) return
+      if (isTaken || w[Head.DYING] === 0 || world.lockHolder !== 0) return
       isTaken = true
       mutex.take()
     })
-    const { files, rust } = both
-    files.actFor(0, 0)
-    files.putNow("/long", new Uint8Array(LONG_BYTES))
+    const { rust } = both
+    const { root } = h.world
+    root.put("/long", new Uint8Array(LONG_BYTES))
     f.equal("removal", rust.unlink("/long", { acts: ActsAs.Name }), 0)
     f.isTrue("nobody came between", isTaken)
     mutex.drop()
-    f.equal("a look", files.stat(ROOT_INO, "/long", false, newStat()), -Errno.NOENT)
+    f.equal("a look", rust.stat("/long", false, newStat()), -Errno.NOENT)
     f.isTrue("the file is freed already", w[Head.DYING] !== 0)
     f.isWhole(h)
   },

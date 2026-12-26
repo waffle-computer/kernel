@@ -17,16 +17,8 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { THREAD_OVER } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { Errno, F, Head, P, Task } from "../core.ts"
-import {
-  copyOf,
-  newProgramMemory,
-  newWorker,
-  newWorkerWith,
-  OTHER,
-  restore,
-  tablesOf,
-  WORKER,
-} from "../world.ts"
+import { copyOf, restore, tablesOf } from "../compared-tables.ts"
+import { newProgramMemory, newWorker, newWorkerWith, OTHER, WORKER } from "../world.ts"
 import { makeFifo } from "./added.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { BUFFER, Program } from "./program.ts"
@@ -86,7 +78,7 @@ interface Act {
 }
 function fill(h: Hand, path: string, content: Uint8Array): void {
   const fd = h.open(path, { flags: Open.CREAT | Open.TRUNC, write: true })
-  const written = fd < 0 ? fd : h.world.calls.write(h.task, fd, content)
+  const written = fd < 0 ? fd : h.world.by.write(h.task, fd, content)
   if (written !== content.length) throw new Error(`${path}: ${written}`)
   h.world.five.close(fd)
 }
@@ -104,7 +96,7 @@ function readOn(wanted: number): Act {
     },
     act: (other, child) => {
       const into = new Uint8Array(THEIRS)
-      const count = other.world.calls.read(child!, OWN, into)
+      const count = other.world.by.read(child!, OWN, into)
       return into.subarray(0, count)
     },
     right: (got, theirs = new Uint8Array()) =>
@@ -211,7 +203,7 @@ function readWhileWritten(bad: string[]): string {
   const sequence = files.at.inode + h.look(PATH).ino * InodeField.WORDS + InodeField.SEQ
   const seen: string[] = []
   const file = h.open(PATH, { write: true })
-  h.world.calls.seek(h.task, file, SHORT, Whence.SET)
+  h.world.by.seek(h.task, file, SHORT, Whence.SET)
   const old = look()
   const world = newWorker(memory, at, WORKER, tasks, () => {
     if ((files.w[sequence]! & 1) === 0) seen.push(look())
@@ -237,7 +229,7 @@ function sendWhileReplaced(bad: string[]): string {
   const [own, next] = [pair(), pair()]
   const helper = secondThread(h)
   const act = (other: Hand): void => {
-    if (other.world.calls.dup(helper, next, own, true, false) !== own) throw new Error("it stays")
+    if (other.world.by.dup(helper, next, own, true, false) !== own) throw new Error("it stays")
   }
   return atEachStep("send while another thread puts a socket there", h, OWN, act, (step) => {
     const errno = new Program(h, SOCKET_PAGES).net("send", own, BUFFER, SHORT, 0, RESULT)
@@ -314,15 +306,15 @@ function readWhileReplaced(
   h.chmod(PATH, 0o666)
   const opens = (path: string, { device }: Source): number => {
     if (device === undefined) return h.open(PATH)
-    if (h.world.files.device(path, device) !== 0) throw new Error(`${name}: there is no device`)
+    h.world.root.device(path, device)
     return h.open(path)
   }
   const own = opens("/open/first", sources[first])
   const theirs = opens("/open/second", sources[second])
-  h.world.files.device(THIRD, Device.URANDOM)
+  h.world.root.device(THIRD, Device.URANDOM)
   const helper = secondThread(h)
   const act = (other: Hand): void => {
-    if (other.world.calls.dup(helper, theirs, own, true, false) !== own) throw new Error("it stays")
+    if (other.world.by.dup(helper, theirs, own, true, false) !== own) throw new Error("it stays")
     if (after === After.Ends) other.world.kernel.end(helper.slot, THREAD_OVER)
     if (after === After.Reused && other.open(THIRD) < 0) throw new Error("nobody opens it")
   }
@@ -339,7 +331,7 @@ function readWhileReplaced(
     const isInRust = tallies.at(-1)?.calls[`fd_${how}`]?.missed === 0
     if (!isInRust && (after === After.Reused || !isOfSecond)) wrong("it goes on to TypeScript")
     if (second !== "a file") return
-    const at = h.world.calls.seek(h.task, theirs, 0, Whence.CUR)
+    const at = h.world.by.seek(h.task, theirs, 0, Whence.CUR)
     if (at !== (isOfSecond && how === "read" ? wanted : 0)) wrong(`the file is at ${at}`)
   })
 }
@@ -375,7 +367,7 @@ const inItsPlace: Readonly<Record<string, (other: Hand) => void>> = {
   "a FIFO": (other) => makeFifo(other.world, PATH),
   "a pipe": (other) => void symlink(other, `/proc/self/fd/${OWN}`, PATH),
   "a file of /proc": (other) => void symlink(other, "/proc/self/comm", PATH),
-  "a terminal": (other) => void other.world.files.device(PATH, Device.TTY),
+  "a terminal": (other) => other.world.root.device(PATH, Device.TTY),
 }
 function cutWhileReplaced(name: string, put: (other: Hand) => void, bad: string[]): string {
   const h = new Hand(false)
@@ -400,14 +392,16 @@ function seekTogether(bad: string[]): string {
   h.open(PATH)
   const slot = h.world.kernel.fork(h.task.slot)
   const child = new Task(slot, h.world.kernel.proc(slot, P.Pid))
+  // Nobody comes between the steps of its calls.
+  const calm = newWorker(h.world.kernel.memory, h.world.at, WORKER, h.world.tasks)
   let moves = 0
   const move = (other: Hand): void => {
     moves += THEIR
-    other.world.calls.seek(child, OWN, THEIR, Whence.CUR)
+    other.world.by.seek(child, OWN, THEIR, Whence.CUR)
   }
   return atEachStep("seek while another process does", h, OWN, move, (step) => {
     const errno = seek(h, OWN, MINE, Whence.CUR)
-    const at = h.world.calls.seek(h.task, OWN, 0, Whence.CUR)
+    const at = calm.by.seek(h.task, OWN, 0, Whence.CUR)
     if (errno !== 0 || at !== MINE + moves)
       bad.push(`seek at step ${step}: ${errno}, and it is at ${at}`)
     moves = 0

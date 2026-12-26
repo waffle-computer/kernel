@@ -6,7 +6,6 @@
  */
 import { Open, Signal } from "../../../packages/waffle/kernel/core-ts/abi/wire.ts"
 import { DiskState, Head } from "../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
-import { OpenFlag, ROOT_INO } from "../../../packages/waffle/kernel/core-ts/files/src/store.ts"
 import { Disposition } from "../../../packages/waffle/kernel/core-ts/combined/kernel/kernel.ts"
 import {
   DupFlag,
@@ -17,23 +16,9 @@ import { P, W } from "../../../packages/waffle/kernel/core-ts/combined/kernel/la
 import { Network } from "../../../packages/waffle/kernel/core-ts/terminals/kernel/rows.ts"
 import type { RustCore } from "../../../packages/waffle/kernel/core/core.ts"
 import { Hand } from "./cases.ts"
-import {
-  allWritten,
-  AT_CWD,
-  broken,
-  clock,
-  copyInto,
-  copyOf,
-  differences,
-  LONG,
-  newWorker,
-  OTHER,
-  restore,
-  type Tables,
-  tablesOf,
-  WORKER,
-  type World,
-} from "./world.ts"
+import { copyInto, copyOf, differences, restore, type Tables, tablesOf } from "../../../packages/waffle/tests/kernel/compared-tables.ts"
+import { closeAlone, closeOrphans, openAlone, orphansOf, putDown } from "../../../packages/waffle/tests/kernel/in-typescript.ts"
+import { allWritten, answering, AT_CWD, broken, clock, LONG, newWorker, OTHER, WORKER, type World } from "./world.ts"
 
 class Stopped extends Error {}
 /** What becomes of the Worker whose call is cut off. */
@@ -92,7 +77,7 @@ const stops: Readonly<Record<string, Stop>> = {
     call: (h) => h.as(OWNER).open("fresh", create),
   },
   "make a file while the disk Worker sleeps": {
-    prepare: ({ world: { files } }) => void (files.w[Head.DISK_IDLE] = DiskState.IDLE),
+    prepare: ({ world: { store } }) => void (store[Head.DISK_IDLE] = DiskState.IDLE),
     call: (h) => h.as(OWNER).open("fresh", create),
     several: true,
   },
@@ -100,7 +85,7 @@ const stops: Readonly<Record<string, Stop>> = {
   // Of two, so that the lists of free rows go on behind the one that is taken.
   "make the first file of a directory, where others were": {
     prepare: (h) => {
-      h.root("mkdir", (calls) => calls.mkdir(h.task, AT_CWD, "/open/empty", 0o777))
+      h.root("mkdir", (by) => by.mkdir(h.task, AT_CWD, "/open/empty", 0o777))
       h.chmod("/open/empty", 0o777)
       for (const name of ["went", "too"]) {
         h.open(`/open/${name}`, create)
@@ -119,37 +104,37 @@ const stops: Readonly<Record<string, Stop>> = {
     call: (h) => h.open("/bin/tool", { write: true }),
     several: true,
   },
-  "make a directory": { call: (h) => h.world.calls.mkdir(h.task, AT_CWD, "/open/more", 0o755) },
+  "make a directory": { call: (h) => h.world.by.mkdir(h.task, AT_CWD, "/open/more", 0o755) },
   "remove a directory": {
-    prepare: (h) => h.root("mkdir", (calls) => calls.mkdir(h.task, AT_CWD, "/open/more", 0o755)),
-    call: (h) => h.world.calls.rmdir(h.task, AT_CWD, "/open/more"),
+    prepare: (h) => h.root("mkdir", (by) => by.mkdir(h.task, AT_CWD, "/open/more", 0o755)),
+    call: (h) => h.world.by.rmdir(h.task, AT_CWD, "/open/more"),
     several: true,
   },
-  "make a link": { call: (h) => h.world.calls.symlink(h.task, LONG, AT_CWD, "/open/link") },
-  "remove a link": { call: (h) => h.world.calls.unlink(h.task, AT_CWD, "/l1"), several: true },
+  "make a link": { call: (h) => h.world.by.symlink(h.task, LONG, AT_CWD, "/open/link") },
+  "remove a link": { call: (h) => h.world.by.unlink(h.task, AT_CWD, "/l1"), several: true },
   "give a file another name": {
     call: (h) =>
-      h.world.calls.link(h.task, AT_CWD, "/home/u/file", false, AT_CWD, `/open/${LONG}2`),
+      h.world.by.link(h.task, AT_CWD, "/home/u/file", false, AT_CWD, `/open/${LONG}2`),
   },
   "remove a file": {
-    call: (h) => h.world.calls.unlink(h.task, AT_CWD, "/home/u/file"),
+    call: (h) => h.world.by.unlink(h.task, AT_CWD, "/home/u/file"),
     several: true,
   },
   "rename a directory": {
-    call: (h) => h.world.calls.rename(h.task, AT_CWD, "/open/d", AT_CWD, "/home/u/d"),
+    call: (h) => h.world.by.rename(h.task, AT_CWD, "/open/d", AT_CWD, "/home/u/d"),
   },
   "rename a directory when the disk has everything": {
     prepare: (h) => allWritten(h.world),
-    call: (h) => h.world.calls.rename(h.task, AT_CWD, "/open/d", AT_CWD, "/home/u/d"),
+    call: (h) => h.world.by.rename(h.task, AT_CWD, "/open/d", AT_CWD, "/home/u/d"),
   },
   "rename a file onto another": {
-    call: (h) => h.world.calls.rename(h.task, AT_CWD, "/open/a", AT_CWD, "/open/b"),
+    call: (h) => h.world.by.rename(h.task, AT_CWD, "/open/a", AT_CWD, "/open/b"),
     several: true,
   },
-  "shut a directory": { call: (h) => h.world.calls.chmod(h.task, AT_CWD, "/home/u", true, 0o700) },
+  "shut a directory": { call: (h) => h.world.by.chmod(h.task, AT_CWD, "/home/u", 0o700) },
   "set the times of a file": {
     prepare: (h) => void h.open("/open/a", { write: true }),
-    call: (h) => h.world.calls.setTimes(h.task, 0, 5n, undefined),
+    call: (h) => h.world.by.setReadTime(h.task, 0, 5n),
   },
   dup: {
     prepare: (h) => void h.open("/etc"),
@@ -203,7 +188,7 @@ const stops: Readonly<Record<string, Stop>> = {
     several: true,
   },
   "close the end of a pipe": {
-    prepare: (h) => void h.world.calls.pipe(h.task, 0),
+    prepare: (h) => void h.world.by.pipe(h.task, 0),
     call: (h) => h.world.five.close(1),
     several: true,
   },
@@ -279,13 +264,9 @@ interface Tried {
   readonly bad: readonly string[]
 }
 
-/** Takes the lock from the lost Worker, takes back what it left, and gives the lock back. A test puts the Rust version here, see `packages/waffle/tests/kernel/core/second-module.ts`. */
+/** Takes the lock from the lost Worker, takes back what it left, and gives the lock back. A test puts another version here, see `packages/waffle/tests/kernel/core/second-module.ts`. */
 export const repair = {
-  with: ({ files }: World, gone: number): void => {
-    if (!files.lock.takeOver(gone + 1)) return
-    files.mend()
-    files.lock.drop()
-  },
+  with: (judge: World, gone: number): void => answering.takeOver(judge, gone),
 }
 /** What the disk Worker has to save. */
 const isListed = (now: Tables, before: Tables): boolean =>
@@ -293,10 +274,9 @@ const isListed = (now: Tables, before: Tables): boolean =>
     (list) => now.store[list] !== before.store[list],
   )
 /** As the host of a Worker does when a program comes back with an error. */
-export function abandonCall({ files, kernel }: World): void {
-  ;(kernel.core as RustCore | undefined)?.abandon()
-  kernel.abandon()
-  files.closeKept()
+export function abandonCall(world: World): void {
+  ;(world.kernel.core as RustCore | undefined)?.abandon()
+  putDown(world)
 }
 /** `look` answers what else is wrong with the tables. */
 export function tryAll(
@@ -328,10 +308,7 @@ export function tryAll(
   const next = goesOn ? hand.as(GROUP).open("/etc/passwd") : 0
   if (next < 0) throw new Error(`the file for the next call: ${next}`)
   // And a handle that TypeScript lets go of. It is another Worker's, so nobody misses a row for it.
-  const handle = goesOn
-    ? newWorker(memory, at, OTHER, tasks).files.open(ROOT_INO, "/etc/passwd", OpenFlag.READ, 0)
-    : 0
-  if (handle < 0) throw new Error(`the handle for the next call: ${handle}`)
+  const handle = goesOn ? openAlone(newWorker(memory, at, OTHER, tasks), "/etc/passwd") : 0
   hand.as(ROOT)
   prepare?.(hand)
   hand.as(ROOT)
@@ -377,8 +354,8 @@ export function tryAll(
     left = Infinity
     doomed.kernel.close(tasks[GROUP]!.slot, next)
     // The core in Rust makes that change by itself. What TypeScript has noted shows only when it closes something too.
-    doomed.kernel.update(() => doomed.files.release(handle))
-    const wrong = broken(judge, judge.files.orphansOf(OTHER))
+    closeAlone(doomed, handle)
+    const wrong = broken(judge, orphansOf(judge, OTHER))
     return view(doomed) === view(judge)
       ? wrong
       : wrong.concat("it remembers something that is not so")
@@ -391,12 +368,11 @@ export function tryAll(
   for (; bad.length === 0 && run(steps); steps++) {
     const say = (text: string): void =>
       void bad.push(`${name}${durable ? " (on disk)" : ""}, stopped at step ${steps}: ${text}`)
-    if (goesOn && judge.files.lock.holder !== 0) say("nobody else gets the lock")
-    if (judge.files.lock.holder === worker + 1) repair.with(judge, worker)
+    if (goesOn && judge.lockHolder !== 0) say("nobody else gets the lock")
+    if (judge.lockHolder === worker + 1) repair.with(judge, worker)
     else finish?.(judge)
-    // TypeScript opens a file for a call that names it, and may have ended before it could close that. The page does the same.
-    for (const handle of judge.files.orphansOf(worker)) judge.files.close(handle)
-    const theirs = judge.files.orphansOf(OTHER)
+    closeOrphans(judge, worker)
+    const theirs = orphansOf(judge, OTHER)
     for (const text of broken(judge, theirs).concat(look(judge))) say(text)
     // One that goes on wakes whoever its change was going to wake, also when the change is taken back. They look, and sleep again.
     const wakesInVain = goesOn && wakes

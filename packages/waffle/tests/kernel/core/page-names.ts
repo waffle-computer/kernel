@@ -6,10 +6,10 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { SignalInfo } from "../../../kernel/abi/calls.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
+import { Making } from "../../../kernel/core/making.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
 import { AskField, fileAt, LoadField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import {
   Disposition,
   Errno,
@@ -19,6 +19,7 @@ import {
   type Question,
   ROOT_INO,
   Signal,
+  SOURCE_WORDS,
   type StoreStat,
   THREAD_OVER,
 } from "../core.ts"
@@ -33,7 +34,7 @@ import { chooseCore } from "./version.ts"
 const FOLDER = "/open/net"
 const NAME = "brought"
 const PATH = `${FOLDER}/${NAME}`
-const { NOENT, IO, INTR } = Errno
+const { NOENT, IO, INTR, BADF } = Errno
 /** Another directory whose names the page brings, in a volume of its own. */
 const VOLUME = "/open/volume"
 /** Where a program goes while its call waits. Its names are all here. */
@@ -74,9 +75,7 @@ class Page {
   constructor() {
     const { kernel, at, tasks } = this.h.world
     this.own = newWorker(kernel.memory, at, OTHER, tasks)
-    this.own.files.actFor(0, 0)
-    this.own.files.makeDirs(FOLDER)
-    this.own.files.awaitNames(FOLDER)
+    this.own.root.awaitNames(FOLDER)
     this.hears((question) => this.questions.push(question))
     this.program.onPark = () => {
       this.waits++
@@ -89,11 +88,10 @@ class Page {
   }
   /** The file is there from now on. */
   put(name = NAME): void {
-    const errno = this.own.files.makeDirs(`${FOLDER}/${name}`)
-    if (errno < 0) throw new Error(`it cannot be made: ${errno}`)
+    this.own.root.mkdir(`${FOLDER}/${name}`)
   }
   take(name = NAME): void {
-    this.own.files.rmdir(1, `${FOLDER}/${name}`)
+    this.own.root.rmdir(`${FOLDER}/${name}`)
   }
   /** The same as a file. */
   putFile(): void {
@@ -109,9 +107,8 @@ class Page {
   }
   /** Only what the file is like is there, and its contents come when somebody wants them. */
   promise(): void {
-    const { source } = newStat()
-    const errno = this.own.files.pend(PATH, source.fill(7), CONTENTS.length, 0o666)
-    if (errno < 0) throw new Error(`it cannot be promised: ${errno}`)
+    const source = new Int32Array(SOURCE_WORDS).fill(7)
+    this.own.make([{ kind: Making.LATER, path: PATH, mode: 0o666, size: CONTENTS.length, source }])
   }
   fill({ ino, source }: Pick<Question, "ino" | "source">): void {
     const errno = this.own.files.fillContents(ino, source!, CONTENTS)
@@ -119,7 +116,7 @@ class Page {
   }
   /** The process works there from now on, as another thread of it has said. */
   goTo(path: string): void {
-    const errno = this.own.calls.enter(this.h.task.home, ROOT_INO, path)
+    const errno = this.own.by.chdir(this.h.task, path)
     if (errno !== 0) throw new Error(`nobody can work in ${path}: ${errno}`)
   }
   /**
@@ -129,17 +126,17 @@ class Page {
   leftBy(way: Way, hasOther = false): () => void {
     const { program, h } = this
     const { kernel } = h.world
-    this.own.files.makeDirs(ELSEWHERE)
-    if (hasOther) this.own.files.putNow(`${ELSEWHERE}/${NAME}`, CONTENTS, 0o666)
+    this.own.root.mkdir(ELSEWHERE)
+    if (hasOther) this.own.root.put(`${ELSEWHERE}/${NAME}`, CONTENTS, 0o666)
     this.goTo(FOLDER)
     if (way === Way.REUSES) program.from = h.open(FOLDER)
     const other = thread(h, h.task, true)
     h.task.threaded = true
     return () => {
       if (way === Way.REUSES) {
-        const { calls } = this.own
-        calls.close(h.task, program.from)
-        const again = calls.open(h.task, AT_CWD, ELSEWHERE, true, 0, 1, 0, 0)
+        const { by } = this.own
+        by.close(h.task, program.from)
+        const again = by.open(h.task, AT_CWD, ELSEWHERE, true, 0, 1, 0, 0)
         if (again !== program.from) throw new Error(`it has another number: ${again}`)
         return
       }
@@ -209,11 +206,11 @@ class Page {
   }
   /** Mounts a volume whose root has the number that the folder has in the first one. */
   mount(): void {
-    const { files } = this.own
-    files.makeDirs(VOLUME)
-    files.w[Head.NEXT_MEMORY_FILE] = fileAt(files.w, files.at, this.h.look(FOLDER).ino) - 1
-    if (new Volumes(files).mount(VOLUME, { mode: 0o1777 }) < 0) throw new Error("no volume")
-    files.awaitNames(VOLUME)
+    const { root, store, at } = this.own
+    root.mkdir(VOLUME)
+    store[Head.NEXT_MEMORY_FILE] = fileAt(store, at, this.own.rowOf(FOLDER)) - 1
+    root.mount(VOLUME, at.pages / 4, 0o1777)
+    root.awaitNames(VOLUME)
   }
   /** While the program first waits, `signal` comes, and its handler does this. A wait for the page goes on after most of them. */
   interrupt(
@@ -260,7 +257,7 @@ const cases: Record<string, Case> = {
     const page = new Page()
     const { program } = page
     page.act = (question) => {
-      f.equal("the lock meanwhile", page.h.world.files.lock.holder, 0)
+      f.equal("the lock meanwhile", page.h.world.lockHolder, 0)
       f.equal("who asks", question.slot, page.h.task.slot)
       page.put()
       page.answer(question)
@@ -396,6 +393,35 @@ const cases: Record<string, Case> = {
       page.hasAsked(f, NAME)
     }
   },
+  "a program that was stopped while it waits hears its signal by the same rule"(f) {
+    for (const [signal, flags, answer] of [
+      [Signal.INT, RAN, INTR],
+      [Signal.INT, RAN_AND_RESTARTS, 0],
+      [Signal.CHLD, RAN, 0],
+    ] as const) {
+      const page = new Page()
+      const { kernel } = page.h.world
+      const { pid, slot } = page.h.task
+      const what = `signal ${signal}, flags ${flags}`
+      let handled = 0
+      const brings = (question: Question): void => {
+        page.put()
+        page.answer(question)
+      }
+      page.interrupt(() => void handled++, brings, signal, flags)
+      const { act } = page
+      page.act = (question) => {
+        if (page.waits > 1) return act(question)
+        kernel.kill(pid, Signal.STOP)
+        f.isTrue(`${what}: it isn't stopped`, kernel.isStopped(slot))
+        act(question)
+        kernel.kill(pid, Signal.CONT)
+      }
+      f.equal(what, page.program.stat(PATH), answer)
+      f.equal(`${what}: handlers`, handled, 1)
+      page.hasAsked(f, NAME)
+    }
+  },
   "a signal handler wants another name, and the question of the call that waits stays"(f) {
     const page = new Page()
     const { program } = page
@@ -487,6 +513,18 @@ const cases: Record<string, Case> = {
     f.equal("waits for the page", page.waits, 1)
     page.keepsNothing(f)
     page.hasAsked(f, NAME)
+  },
+  "the number that stands for the working directory is no descriptor"(f) {
+    for (const isThreaded of [false, true]) {
+      const page = new Page()
+      if (isThreaded) page.leftBy(Way.LEAVES)
+      else page.goTo(FOLDER)
+      const what = isThreaded ? "with threads" : "with one thread"
+      f.equal(`fstat, ${what}`, page.program.fstat(AT_CWD), BADF)
+      f.equal(`its names, ${what}`, page.program.names(AT_CWD), BADF)
+      page.keepsNothing(f)
+      page.hasAsked(f)
+    }
   },
   "a call whose directory was left has it no longer after that"(f) {
     const page = new Page()

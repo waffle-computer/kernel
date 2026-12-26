@@ -15,12 +15,11 @@ import { stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, runCases } from "./findings.ts"
-import { makeForPage } from "./page-terminals.ts"
+import { makeForPage, makeTerminal, takeRest } from "./page-terminals.ts"
 import { Program } from "./program.ts"
 import { Rights } from "./programs.ts"
 import { childOf } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
-import { terminalsOf } from "./with-terminals.ts"
 
 const [OWN, NEW, FOLDER] = ["/dev/tty", "/dev/ptmx", "/dev/pts"] as const
 const [FIRST_SIDE, SECOND_SIDE, INNER] = [`${FOLDER}/0`, `${FOLDER}/1`, `${FOLDER}/ptmx`] as const
@@ -30,6 +29,8 @@ const [TTY, USER] = [5, 1000] as const
 const [FOR_ALL, ITS_OWN, READABLE] = [0o666, 0o620, 0o644] as const
 /** The type of a file and the bit for its group, as C has them above the permissions. */
 const [OF_A_FILE, SET_GROUP] = [0o100000, 0o2000] as const
+/** More than any terminal holds of what was printed. */
+const OUT_RING = 32_768
 const [READ_WRITE, ANY] = [May.READ | May.WRITE, 0] as const
 const CALLS = ["path_filestat_ext", "fd_filestat_ext", "path_access", "path_readlink"] as const
 const CHANGES = ["path_filestat_set_mode", "fd_filestat_set_mode"] as const
@@ -37,10 +38,10 @@ const CHANGES = ["path_filestat_set_mode", "fd_filestat_set_mode"] as const
 /** A program in a session of its own, with the names that a system has in `/dev`. */
 function scene(f: Findings): readonly [h: Hand, program: Program] {
   const h = new Hand(false)
-  const { files, kernel } = h.world
+  const { files, kernel, root } = h.world
   h.addProc()
   for (const [what, make] of devices(files)) f.equal(`make ${what}`, make(), 0)
-  f.equal(`make ${CONSOLE_NAME}`, files.device(CONSOLE_NAME, CONSOLE), 0)
+  root.device(CONSOLE_NAME, CONSOLE)
   const program = new Program(h)
   program.by = childOf(h, h.task, WORKER)
   kernel.setsid(program.by.slot)
@@ -275,10 +276,10 @@ const cases: Readonly<Record<string, Case>> = {
     has(f, program, FIRST_SIDE, { mode: ITS_OWN, owner: `0:${TTY}`, device: PTY_MAJOR })
     isGood(f, h, ...CHANGES)
   },
-  "a terminal that TypeScript has made has the usual mode, until somebody changes it"(f) {
+  "a terminal that the page has made has the usual mode, until somebody changes it"(f) {
     const [h, program] = scene(f)
     const { kernel } = h.world
-    const made = kernel.update(() => terminalsOf(kernel).createForPage(24, 80, 0, false))
+    const made = makeTerminal(kernel)
     f.equal("its number", made, 0)
     const want = { mode: ITS_OWN, owner: `0:${TTY}`, device: PTY_MAJOR }
     has(f, program, FIRST_SIDE, want)
@@ -311,7 +312,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("change it back", program.fchmod(console, ITS_OWN), 0)
     has(f, program, CONSOLE_NAME, { mode: ITS_OWN, owner: `0:${TTY}`, device: CONSOLE })
     f.equal("print there", program.writeText(console, "hello"), 0)
-    kernel.update(() => terminalsOf(kernel).hangUp(0))
+    takeRest(kernel, slot, 0, OUT_RING)
     has(f, program, CONSOLE_NAME, usual)
     f.equal("open it after it was closed", program.open(CONSOLE_NAME, Rights.BOTH), ENXIO)
     f.equal("the link", program.readlink(`/proc/self/fd/${console}`), CONSOLE_NAME)

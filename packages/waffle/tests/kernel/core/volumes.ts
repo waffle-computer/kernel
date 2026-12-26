@@ -13,17 +13,8 @@ import {
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { mountRow, volumesOf } from "../../../kernel/core-ts/files/src/shared/mounts.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
-import {
-  AT_CWD,
-  broken,
-  clock,
-  copyOf,
-  differences,
-  LONG,
-  restore,
-  stopClock,
-  tablesOf,
-} from "../world.ts"
+import { copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
+import { AT_CWD, broken, clock, LONG, stopClock } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { Program } from "./program.ts"
 import { Dice } from "./dice.ts"
@@ -114,34 +105,34 @@ class Scene {
   /** A file or a directory somewhere in a volume, perhaps. */
   private make(): void {
     const { dice, h } = this
-    const { calls } = h.world
+    const { by } = h.world
     const path = `${dice.of(PLACES)}/${dice.of(NAMES)}`
-    if (dice.rarely(3)) return void calls.mkdir(h.task, AT_CWD, path, 0o755)
-    if (dice.rarely(4)) return void calls.symlink(h.task, "somewhere", AT_CWD, path)
+    if (dice.rarely(3)) return void by.mkdir(h.task, AT_CWD, path, 0o755)
+    if (dice.rarely(4)) return void by.symlink(h.task, "somewhere", AT_CWD, path)
     const fd = h.open(path, { flags: Open.CREAT, write: true })
     if (fd < 0) return
-    calls.write(h.task, fd, new Uint8Array(dice.below(3) * 5000).fill(7))
+    by.write(h.task, fd, new Uint8Array(dice.below(3) * 5000).fill(7))
     if (dice.rarely(4)) this.open.push(fd)
-    else calls.close(h.task, fd)
+    else by.close(h.task, fd)
   }
   /** What is open or somebody's directory keeps its volume. */
   private use(): void {
     const { dice, h, open } = this
-    const { calls } = h.world
-    if (dice.rarely(4)) return void calls.chdir(h.task, dice.of(PLACES))
-    if (dice.rarely(2)) calls.chdir(h.task, "/")
+    const { by } = h.world
+    if (dice.rarely(4)) return void by.chdir(h.task, dice.of(PLACES))
+    if (dice.rarely(2)) by.chdir(h.task, "/")
     const fd = open.pop()
-    if (fd !== undefined) calls.close(h.task, fd)
+    if (fd !== undefined) by.close(h.task, fd)
   }
   play(): void {
     const { dice, h } = this
     const acts = [this.mount, this.mount, this.unmount, this.make, this.make, this.make, this.use]
     for (let step = 0; step < STEPS; step++) dice.of(acts).call(this)
-    for (const fd of this.open) h.world.calls.close(h.task, fd)
-    h.world.calls.chdir(h.task, "/")
+    for (const fd of this.open) h.world.by.close(h.task, fd)
+    h.world.by.chdir(h.task, "/")
     // The inner ones first.
     for (let left = PLACES.length; left > 0; left--) for (const path of PLACES) this.unmount(path)
-    const { w } = h.world.files
+    const { store: w } = h.world
     for (const volume of volumesOf(w))
       wrong.push(
         `volume ${volume} is ${MountState[w[mountRow(volume) + MountField.STATE]!]} in the end`,

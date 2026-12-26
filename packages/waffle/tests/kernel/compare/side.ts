@@ -30,24 +30,27 @@ import {
   WORKER_BASE,
 } from "../core.ts"
 import {
-  type Answering,
-  answering,
-  broken,
   clearFreeFiles,
   clearFreeHandles,
   clearOpenedNames,
   clearTerminalModes,
   clearOldLinks,
-  clock,
   copyInto,
   copyOf,
   joinWaiting,
-  makeWorld,
-  newWorker,
-  OTHER,
   restore,
   type Tables,
   tablesOf,
+} from "../compared-tables.ts"
+import {
+  type Answering,
+  answering,
+  broken,
+  clock,
+  inOneMoment,
+  makeWorld,
+  newWorker,
+  OTHER,
   WORKER,
   type World,
 } from "../world.ts"
@@ -168,6 +171,15 @@ function wrongNames({ store, at }: Tables): string[] {
   }
   return wrong
 }
+/** More than any system has counted when it begins. An odd number says that somebody is in the middle of a change. */
+const COUNTED = 1000
+/**
+ * How many changes the first files take is up to the core that makes them. A program can read one of these numbers, in what it hears
+ * of a move, and the other one is what a full disk was full at.
+ */
+function countAlike({ store }: World): void {
+  store[Head.MOVED] = store[Head.CHANGES] = COUNTED
+}
 /** A system in which a case has made its preparations. */
 export class Side {
   readonly program: Program
@@ -185,10 +197,12 @@ export class Side {
     clock.now = THEN
     Object.assign(answering, version.core)
     const world = makeWorld(isDurable, PAGES, PROCESSES)
+    countAlike(world)
     this.program = new Program(world, isShared)
     if (tried.isLost) this.leaveAlone()
     tried.prepare?.(this.program)
     this.program.goOn()
+    inOneMoment(world)
     this.live = tablesOf(world)
     this.judge = this.newWorker(OTHER)
     this.slept = this.wakeWords()

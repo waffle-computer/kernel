@@ -13,14 +13,9 @@ import {
   PtyFlag,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { L } from "../../../kernel/core-ts/terminals/kernel/line.ts"
-import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
+import { Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { ENXIO, Open } from "../../../kernel/core-ts/abi/wire.ts"
-import {
-  FD_CLOEXEC,
-  FILE_ACCESS,
-  G,
-  Signal,
-} from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import { FD_CLOEXEC, G, Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
   Disposition,
@@ -45,8 +40,16 @@ import { toRead, toWrite } from "./polling.ts"
 import { Asleep, BUFFER, OUT, Program } from "./program.ts"
 import { kill, Rights } from "./programs.ts"
 import { chooseCore } from "./version.ts"
-import { pageSide } from "./page-terminals.ts"
-import { raw, terminalsOf } from "./with-terminals.ts"
+import {
+  isOpen,
+  leaveNote,
+  makeForPage,
+  pageAsks,
+  pageSide,
+  terminalWord,
+  typesUnseen,
+} from "./page-terminals.ts"
+import { raw } from "./with-terminals.ts"
 
 /** What a program's dispatcher answers after a handler, and after one with `SA_RESTART`. */
 const RAN = 1
@@ -139,13 +142,8 @@ type Four = [Program, Program, Program, Program]
 /** What a new terminal has. */
 const settings = (): Uint8Array => new Uint8Array(defaultTermios().buffer)
 /** The descriptor of a terminal that the page shows. */
-function pageTerminal({ task, world: { kernel } }: Hand, takes: boolean): number {
-  const terminals = terminalsOf(kernel)
-  return kernel.update(() => {
-    terminals.create(Master.PAGE, 24, 80)
-    return terminals.open(task.slot, FIRST, 3 << FILE_ACCESS, 0, takes)
-  })
-}
+const pageTerminal = ({ task, world: { kernel } }: Hand, takes: boolean): number =>
+  makeForPage(kernel, task.slot, takes)
 const word = (value: number): Uint8Array => new Uint8Array(Int32Array.of(value).buffer)
 /** Until when the program sleeps, in milliseconds from now on. */
 const sleepsFor = (task: Task): number => task.deadline - performance.now()
@@ -199,7 +197,7 @@ const cases: Readonly<Record<string, Case>> = {
     reader.pipe()
     const other = (typist.by = secondThread(h))
     onWaits(reader, () => {
-      f.equal("dup2", h.world.calls.dup(other, 2, slave, true, false), slave)
+      f.equal("dup2", h.world.by.dup(other, 2, slave, true, false), slave)
       f.equal("type", typist.writeText(master, "for the first\r"), 0)
     })
     f.equal("read", reader.readText(slave), "for the first\n")
@@ -419,7 +417,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("read", one.readText(slave), "line\n")
     f.equal("type the next", other.writeText(master, "next\r"), 0)
     f.equal("the other one again", other.readText(slave), "next\n")
-    f.equal("who has the turn", terminalsOf(h.world.kernel).get(FIRST, Y.Reader), 0)
+    f.equal("who has the turn", terminalWord(h.world.kernel, FIRST, Y.Reader), 0)
     f.equal("what the calls leave", left(h, h.task), NOTHING_LEFT)
     f.isWhole(h)
     isInRust(f, h)
@@ -541,7 +539,7 @@ const cases: Readonly<Record<string, Case>> = {
   "settings that wait for output reach their own terminal when TypeScript has to go on"(f) {
     for (const request of [Ioctl.TCSETSW, Ioctl.TCSETSF]) {
       const h = new Hand(false)
-      const { kernel, calls } = h.world
+      const { kernel, by } = h.world
       const [one, two, writer, typist] = [0, 1, 2, 3].map(() => new Program(h)) as Four
       const [master, slave] = one.terminal(PtyFlag.NOCTTY)
       const [otherMaster, other] = one.terminal(PtyFlag.NOCTTY)
@@ -557,7 +555,7 @@ const cases: Readonly<Record<string, Case>> = {
         () => {
           // Its echo finds no room, so it waits for the next one who looks, and could send a signal.
           f.equal("type a key", typist.writeText(master, "k"), 0)
-          f.equal("dup2", calls.dup(h.task, other, slave, true, false), slave)
+          f.equal("dup2", by.dup(h.task, other, slave, true, false), slave)
         },
         () => jumpOut(writer.place.seat),
       )
@@ -610,7 +608,7 @@ const cases: Readonly<Record<string, Case>> = {
     byChild(h, two)
     one.list([BUFFER, OUT_RING + 100])
     f.equal("write", one.write(slave), undefined)
-    f.isTrue("nobody prints", terminalsOf(h.world.kernel).get(FIRST, Y.Writer) !== 0)
+    f.isTrue("nobody prints", terminalWord(h.world.kernel, FIRST, Y.Writer) !== 0)
     // A short one, because a call that may take several steps clears up behind itself.
     f.equal("a read that finds nothing", one.readText(slave, 10), "")
     f.equal("bytes that are read", two.readText(master, 20_000).length, 20_000)
@@ -637,7 +635,7 @@ const cases: Readonly<Record<string, Case>> = {
     one.ioctl(slave, Ioctl.TCSETS, raw(1, 0))
     two.by = secondThread(h)
     const { kernel } = h.world
-    const writer = (): number => terminalsOf(kernel).get(FIRST, Y.Writer)
+    const writer = (): number => terminalWord(kernel, FIRST, Y.Writer)
     const handled = handles(h, one, USR1, RAN, () =>
       f.equal("who prints while the handler runs", writer(), 0),
     )
@@ -705,10 +703,10 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a terminal opens by each of its names, and is the one of a session only when it may be"(f) {
     const h = new Hand(false)
-    const { files, kernel } = h.world
-    files.device(NEW, PTMX)
-    files.device(SIDE, PTY_MAJOR + FIRST)
-    files.device(NO_SIDE, PTY_MAJOR + FIRST + 1)
+    const { kernel, root } = h.world
+    root.device(NEW, PTMX)
+    root.device(SIDE, PTY_MAJOR + FIRST)
+    root.device(NO_SIDE, PTY_MAJOR + FIRST + 1)
     const program = new Program(h)
     program.by = childOf(h, h.task, WORKER)
     kernel.setsid(program.by.slot)
@@ -747,12 +745,12 @@ const cases: Readonly<Record<string, Case>> = {
     const grandchild = childOf(h, child, WORKER)
     kernel.setpgid(child.slot, grandchild.slot, grandchild.pid)
     // It has the terminal too, but not the master.
-    h.world.calls.close(grandchild, 0)
+    h.world.by.close(grandchild, 0)
     kernel.end(child.slot, 0)
     f.isWhole(h)
-    f.equal("the terminals that are left", terminalsOf(kernel).isOpen(FIRST), true)
+    f.equal("the terminals that are left", isOpen(kernel, FIRST), true)
     kernel.end(grandchild.slot, 0)
-    f.equal("the terminals that are left at last", terminalsOf(kernel).isOpen(FIRST), false)
+    f.equal("the terminals that are left at last", isOpen(kernel, FIRST), false)
     f.isWhole(h)
   },
   "the leader of a session ends, and the job that is stopped in the foreground hears of it once it goes on"(
@@ -853,7 +851,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { kernel } = h.world
     const program = new Program(h)
     const [, slave] = program.terminal(PtyFlag.NOCTTY)
-    kernel.update(() => terminalsOf(kernel).put(FIRST, Y.InputOver, 1))
+    pageAsks(kernel, FIRST, Y.InputOver, 1)
     f.equal("poll", program.poll(toRead(slave), toWrite(slave)), 0)
     f.equal("the answers", program.heard, "1 in, 2 out")
     f.equal("read", program.readText(slave), "")
@@ -885,7 +883,7 @@ const cases: Readonly<Record<string, Case>> = {
       kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
       // The page types without the lock, so nobody has looked at these keys when the call begins.
       const keys = new TextEncoder().encode("lost\x03kept?")
-      terminalsOf(kernel).line(FIRST).type(keys)
+      typesUnseen(kernel, FIRST, keys)
       const arg = request === Ioctl.TCSETSF ? settings() : Flush.INPUT
       f.equal("ioctl", program.ioctl(fd, request, arg), 0)
       f.equal("the signal", kernel.claimSignal(h.task.slot), Signal.INT)
@@ -939,7 +937,7 @@ const cases: Readonly<Record<string, Case>> = {
     words[G.Screens] = 0
     const wakes = words[G.ScreenWake]!
     f.equal("what the page can type before anybody has looked", page.type(FIRST, keys), 0)
-    terminalsOf(kernel).note(FIRST)
+    leaveNote(kernel, FIRST)
     page.serveNotes()
     f.equal("the terminal that the page looks at", words[G.Screens], 1 << FIRST)
     f.equal("wakes of the page", words[G.ScreenWake]! - wakes, 1)

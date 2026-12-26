@@ -1,9 +1,14 @@
 /** Epolls that others wait for: which of their watches have news. */
-import { afterEach, expect, mock, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test"
 import { addedTo } from "../../../kernel/core-install.ts"
 import { setShared } from "../../../store/clock.ts"
 import { Access, Ctl, P, Ready, TimerClock, WOULD_BLOCK } from "../core.ts"
 import { makeWorld, newTask, USERS } from "../world.ts"
+import { Core } from "../core/builds.ts"
+import { chooseForFile } from "../scene.ts"
+
+// This tries objects and calls that only the core in TypeScript has. The file goes with that one.
+await chooseForFile(afterAll, Core.TYPESCRIPT)
 
 afterEach(() => {
   mock.restore()
@@ -11,10 +16,10 @@ afterEach(() => {
 })
 
 function setUp() {
-  const { calls } = makeWorld()
-  const { kernel } = calls
+  const world = makeWorld()
+  const { kernel } = world
   const { events, epolls, timers } = addedTo(kernel)
-  const { slot } = newTask(calls, USERS[0]!)
+  const { slot } = newTask(world, USERS[0]!)
   const count = new Uint8Array(8)
   const newEvent = (): number => events.create(slot, 0, false, true, false)
   const newEpoll = (): number => epolls.create(slot, false)

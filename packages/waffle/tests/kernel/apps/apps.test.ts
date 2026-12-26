@@ -1,5 +1,5 @@
 /** Commands as trees: their start in one step, their end, and their numbers. The tables only, no program runs. */
-import { beforeEach, expect, test } from "bun:test"
+import { afterAll, beforeEach, expect, test } from "bun:test"
 import { packStart, type StartRequest, unpackStart } from "../../../kernel/worker/start-request.ts"
 import { ChildCode, Signal } from "../../../kernel/abi/wire.ts"
 import {
@@ -21,32 +21,34 @@ import {
   Start,
   startErrnoOf,
   startFor,
+  Task,
   valueOf,
   WaitFor,
 } from "../core.ts"
-import {
-  broken,
-  copyOf,
-  differences,
-  makeWorld,
-  newWorker,
-  OTHER,
-  restore,
-  tablesOf,
-  WORKER,
-} from "../world.ts"
+import { copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
+import { chooseForFile, testSteps } from "../scene.ts"
+import { broken, makeWorld, newWorker, OTHER } from "../world.ts"
+
+await chooseForFile(afterAll)
 
 const [FIRST_OWN, ROOT_FD] = [8, 3]
 const BLOCK_BYTES = 65_536
 /** What a request begins with. All behind it needs blocks. */
 const START_BYTES = Start.WORDS * Int32Array.BYTES_PER_ELEMENT
 const world = makeWorld()
-const { kernel: worker, words, at, tasks } = world
-const { kernel: page } = newWorker(worker.memory, at, PAGE_OWNER, tasks)
+const { words, at, tasks } = world
+/** What happens at each step of the page and of the Worker that runs the programs. */
+let step: (() => void) | undefined
+const stepped = (number: number): Kernel =>
+  newWorker(world.kernel.memory, at, number, tasks, () => step?.()).kernel
+const page = stepped(PAGE_OWNER)
+/** The number of that Worker. Nobody else here has it. */
+const RUNNER = 4
+const worker = stepped(RUNNER)
 /** Another Worker, which recovers what one has left. */
-const { kernel: other } = newWorker(worker.memory, at, OTHER, tasks)
+const { kernel: other } = newWorker(world.kernel.memory, at, OTHER, tasks)
 const self = page.createHost(PAGE_OWNER)
-world.calls.enter(self, 0, "/")
+world.by.chdir(new Task(self, page.proc(self, P.Pid)), "/")
 const [read, write] = page.pipe(self, true) as readonly [number, number]
 const input = page.dup(self, read, FIRST_OWN, false, true)
 const output = page.dup(self, write, FIRST_OWN, false, true)
@@ -59,7 +61,7 @@ words[PROC_BASE + self * P.WORDS + P.Fds + ROOT_FD]! |= FD_PREOPEN
 const fresh = copyOf(tablesOf(world))
 beforeEach(() => {
   restore(tablesOf(world), fresh)
-  for (const each of [page, worker, other]) each.chaos = undefined
+  step = undefined
 })
 
 const REQUEST: StartRequest = {
@@ -90,25 +92,32 @@ const isOver = (slot: number): boolean =>
   [ProcState.Zombie, ProcState.Free].includes(page.proc(slot, P.State))
 const text = (bytes: Uint8Array): string => Buffer.from(bytes).toString()
 
-test("a start gives the program all that it finds, in one step", () => {
-  let locks = 0
-  const { lock } = page
-  page.lock = () => (locks++, lock.call(page))
+/** What a program finds in its row. */
+const factsIn = (slot: number): readonly number[] =>
+  [P.Parent, P.Group, P.Session, P.Uid, P.Gid, P.Terminal, P.Gateway, P.Job].map((field) =>
+    page.proc(slot, field),
+  )
+testSteps("nobody finds a program that has only a part of what its start gives it", () => {
+  const isUsed = (slot: number): boolean => page.proc(slot, P.State) !== ProcState.Free
+  const slots = Array.from({ length: at.processes }, (_, slot) => slot)
+  const before = new Set(slots.filter(isUsed))
+  const seen = new Set<string>()
+  const look = (): void => {
+    // Whoever has the lock is in the middle of a change that nobody else can see.
+    if (world.lockHolder !== 0) return
+    const found = slots.filter((slot) => isUsed(slot) && !before.has(slot))
+    seen.add(found.map((slot) => factsIn(slot).join(" ")).join(", "))
+  }
+  look()
+  step = look
   const pid = start()
-  page.lock = lock
-  expect(locks).toBe(1)
+  step = undefined
+  expect(Array.from(seen)).toEqual(["", factsIn(page.find(pid)).join(" ")])
+})
+test("a start gives the program all that it finds", () => {
+  const pid = start()
   const slot = page.find(pid)
-  const fields = [P.Parent, P.Group, P.Session, P.Uid, P.Gid, P.Terminal, P.Gateway, P.Job]
-  expect(fields.map((field) => page.proc(slot, field))).toEqual([
-    self,
-    pid,
-    pid,
-    1000,
-    100,
-    0,
-    77,
-    Job.Begin,
-  ])
+  expect(factsIn(slot)).toEqual([self, pid, pid, 1000, 100, 0, 77, Job.Begin])
   expect(page.proc(slot, P.State)).toBe(ProcState.Ready)
   expect([0, 1, 2, ROOT_FD].map((fd) => page.file(slot, fd))).toEqual(
     [input, output, NONE, ROOT_FD].map((fd) => page.file(self, fd)),
@@ -266,19 +275,22 @@ test("nobody gets the number of a tree that still has somebody", () => {
 class Cut extends Error {}
 function cutAt(kernel: Kernel, n: number, work: () => unknown): boolean {
   let steps = 0
-  kernel.chaos = () => {
-    if (steps++ === n) throw new Cut()
+  let isCut = false
+  step = () => {
+    if (steps++ !== n) return
+    isCut = true
+    throw new Cut()
   }
   try {
     work()
     return false
   } catch (error) {
-    if (!(error instanceof Cut)) throw error
+    if (!isCut) throw error
     return true
   } finally {
-    kernel.chaos = undefined
-    // A throw right after the lock was taken leaves it so, and the next call finishes the job.
-    kernel.update(() => {})
+    step = undefined
+    // A throw right after the lock was taken can leave it so, and the next call of the same Worker finishes the job.
+    appCount(kernel, NONE)
   }
 }
 const COUNTED: Record<string, () => () => unknown> = {
@@ -302,7 +314,7 @@ const COUNTED: Record<string, () => () => unknown> = {
     return () => endApp(page, app, Signal.KILL)
   },
 }
-test.each(Object.entries(COUNTED))(
+testSteps.each(Object.entries(COUNTED))(
   "cut short at any step, %s leaves right counts",
   (name, make) => {
     const kernel = name === "a start" || name === "the kill of a tree" ? page : worker
@@ -319,10 +331,10 @@ test("a Worker that ends takes its processes out of their trees", async () => {
   const { app, slot } = begin()
   worker.fork(slot)
   const before = wakes()
-  page.condemn(WORKER)
+  page.condemn(RUNNER)
   expect(appCount(page, app)).toBe(0)
   expect(wakes()).toBeGreaterThan(before)
-  await other.recover(WORKER)
+  await other.recover(RUNNER)
   expect(page.audit()).toEqual([])
 })
 

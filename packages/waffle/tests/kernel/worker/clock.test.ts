@@ -1,9 +1,10 @@
 /** The time that a program has run, which `times` and `getrusage` tell. One thread plays all Workers. */
-import { expect, spyOn, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import { bootReleased } from "../check.ts"
 import { computedMs } from "../computed.ts"
 import { bytesOf, EXIT, SPAWN, text, times, WAITID } from "../foreign/code.ts"
 import { testReleased } from "../program-tests.ts"
+import { chooseForFile, sceneOf } from "../scene.ts"
 import { WaitOption } from "../../../kernel/abi/wire.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
@@ -13,6 +14,8 @@ import { makeWorld, newWorker, OTHER } from "../world.ts"
 import { Host } from "../../../kernel/worker/host.ts"
 import { Job, P, ProcState, type Task } from "../core.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+
+await chooseForFile(afterAll)
 
 const MODULE = 0
 /** The table has units of 0.01 ms. */
@@ -150,10 +153,11 @@ testReleased("a program that starts others has all the time that it has computed
   try {
     // Its time is counted only where it stops, and here that is never because a slice is over.
     const host = await bootReleased({ spread: Spread.NONE, sliceMs: Infinity })
-    const { files, kernel } = host
-    files.makeDirs("/work")
-    await files.put("/work/ends", ends, 0o755)
-    await files.put("/work/starts", starts, 0o755)
+    const { kernel } = host
+    const { root } = await sceneOf(host)
+    root.mkdir("/work")
+    root.put("/work/ends", ends, 0o755)
+    root.put("/work/starts", starts, 0o755)
     const stdout = (): void => {
       let ran = 0
       for (let slot = 0; slot < kernel.at.processes; slot++)

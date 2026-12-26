@@ -2,7 +2,7 @@
  * A signal comes before a thread runs another program, or while the threads of its process leave the old one, or after that. What
  * must come out is what Linux does.
  */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { GONE, SignalInfo } from "../../../kernel/abi/calls.ts"
 import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
@@ -17,6 +17,7 @@ import {
   Task,
   takeSignal,
 } from "../core.ts"
+import { chooseForFile } from "../scene.ts"
 import { idle } from "../world.ts"
 import {
   FIRST,
@@ -41,6 +42,8 @@ import {
   runs,
   scene,
 } from "./exec-scene.ts"
+
+await chooseForFile(afterAll)
 
 const { INT, KILL, CHLD, CONT, STOP } = Signal
 

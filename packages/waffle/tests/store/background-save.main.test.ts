@@ -1,7 +1,11 @@
 /** When changes are saved that no program asks to save. The times are those of `docs/storage.md` and of the kernel before this one. */
-import { expect, test } from "bun:test"
-import { OpenFlag, ROOT_INO, StoreErrno as Errno } from "../kernel/core.ts"
-import { afterPowerCut, type Day, liveDay, LoopFile, put, synced, valueOf } from "./disk-day.ts"
+import { afterAll, expect, test } from "bun:test"
+import { OpenFlag, StoreErrno as Errno } from "../kernel/core.ts"
+import { chooseForFile } from "../kernel/scene.ts"
+import { afterPowerCut, type Day, liveDay, LoopFile, synced } from "./disk-day.ts"
+import { put, valueOf } from "./one-value.ts"
+
+await chooseForFile(afterAll)
 
 /** After the last change. */
 const QUIET_MS = 40
@@ -68,11 +72,11 @@ test("changes of names and modes are saved like contents", async () => {
     put(store, "/gone", 1)
     expect(yield* synced(day)).toBe(0)
     const changes = [
-      () => store.chmod(ROOT_INO, "/a", 0o600),
-      () => store.rename(ROOT_INO, "/a", ROOT_INO, "/b"),
-      () => store.unlink(ROOT_INO, "/gone"),
-      () => store.mkdir(ROOT_INO, "/new", 0o755),
-      () => store.symlink("b", ROOT_INO, "/link"),
+      () => store.chmod("/a", 0o600),
+      () => store.rename("/a", "/b"),
+      () => store.unlink("/gone"),
+      () => store.mkdir("/new", 0o755),
+      () => store.symlink("b", "/link"),
     ]
     for (const change of changes) {
       const { flushes } = day.file
@@ -83,7 +87,7 @@ test("changes of names and modes are saved like contents", async () => {
     const found = afterPowerCut(day.file)
     expect(valueOf(found, "/link")).toBe(1)
     expect(valueOf(found, "/gone")).toBe(-Errno.NOENT)
-    expect(found.unlink(ROOT_INO, "/new")).toBe(-Errno.ISDIR)
+    expect(found.unlink("/new")).toBe(-Errno.ISDIR)
   })
 })
 
@@ -95,10 +99,10 @@ test("programs that only read, or whose calls are refused, cause no write", asyn
     yield SECOND_MS
     const { flushes } = file
     const refused = [
-      () => store.mkdir(ROOT_INO, "/a", 0o755),
-      () => store.unlink(ROOT_INO, "/none"),
-      () => store.rename(ROOT_INO, "/none", ROOT_INO, "/other"),
-      () => store.open(ROOT_INO, "/a", OpenFlag.CREAT | OpenFlag.EXCL | OpenFlag.WRITE, 0o644),
+      () => store.mkdir("/a", 0o755),
+      () => store.unlink("/none"),
+      () => store.rename("/none", "/other"),
+      () => store.open("/a", OpenFlag.CREAT | OpenFlag.EXCL | OpenFlag.WRITE, 0o644),
     ]
     for (const call of refused) {
       expect(call()).toBeLessThan(0)

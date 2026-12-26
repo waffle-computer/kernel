@@ -70,7 +70,7 @@ async function scene() {
   system.files.makeDirs(FOLDER)
   const worker = newWorker(system.memory, system.at, WORKER, [])
   worker.kernel.begin()
-  const { slot } = newTask(worker.calls, USERS[0]!)
+  const { slot } = newTask(worker, USERS[0]!)
   return { system, worker, slot }
 }
 function open({ calls }: World, slot: number, path: string, access: number): number {
