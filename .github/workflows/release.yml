@@ -176,6 +176,26 @@ jobs:
           node packages/waffle/scripts/build-wafflify.ts --verify
           echo 'WAFFLE_WAFFLIFY_PREBUILT=1' >> "$GITHUB_ENV"
 
+      - name: Identify the inputs of the kernel's core
+        id: kernel-key
+        run: node packages/waffle/scripts/build-kernel-files.ts --cache-key >> "$GITHUB_OUTPUT"
+
+      - name: Restore the exact kernel core verified by CI
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            packages/waffle/kernel/core/kernel.wasm
+            packages/waffle/kernel/core/kernel-lanes.wasm
+            packages/waffle/kernel/core/kernel.sha256
+            packages/waffle/kernel/core/kernel.input-hash
+          key: ${{ steps.kernel-key.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Verify the kernel's core before packaging
+        run: |
+          node packages/waffle/scripts/build-kernel-files.ts --verify
+          echo 'WAFFLE_KERNEL_PREBUILT=1' >> "$GITHUB_ENV"
+
       - name: Cache release package dependencies
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:

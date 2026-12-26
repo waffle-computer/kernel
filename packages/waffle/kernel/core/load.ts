@@ -1,15 +1,12 @@
 /** Gets the modules of the core ready for a kernel of a certain size. */
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
-import { BRIDGE_SECTION, type CoreModules } from "./core.ts"
+import type { CoreModules } from "./core.ts"
+import { ALONE, BRIDGE_SECTION } from "../abi/module-shape.ts"
 import { type BytesOf, CORE_FILE, LANES_FILE } from "./source.ts"
 import { type Areas, newTables, type Tables } from "./tables.ts"
 
 type Compiled = Omit<CoreModules, keyof Tables>
 
-/** A memory of one page or more that no thread shares, as a module says it. The page is written as long as `LIMITS_BYTES` needs. */
-const ALONE = Uint8Array.of(0x00, 0x81, 0x80, 0x80, 0x00)
-/** What says that a memory is shared, and has one page to 65,536. `scripts/kernel-module.ts` looks that it is that long. */
-export const LIMITS_BYTES = ALONE.length
 const PLACE_BYTES = 2
 /**
  * The two kinds of the small module beside programs. A module has to say whether threads share the memory that it imports, and
