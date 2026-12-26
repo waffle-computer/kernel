@@ -26,6 +26,7 @@ const CLOSURE_ENTRIES = [
   join("programs", "index.ts"),
   join("kernel", "node", "machine.ts"),
   join("kernel", "node", "entry.ts"),
+  join("kernel", "node", "program.ts"),
   join("kernel", "worker", "worker.ts"),
   join("kernel", "worker", "admission", "worker.ts"),
   join("kernel", "page", "disk-worker.ts"),

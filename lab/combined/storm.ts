@@ -4,7 +4,8 @@ import type { Burial } from "./burial.ts"
 import { Mishap, stuckAt } from "./core/mishap.ts"
 import type { Result } from "./driver.ts"
 import type { Script } from "./file-cases.ts"
-import { Doing, HOME, P, ProcState, W, WORKER_BASE } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import { W, WORKER_BASE } from "../../packages/waffle/tests/kernel/core.ts"
+import { Doing, HOME, P, ProcState } from "../../packages/waffle/kernel/core.ts"
 import type { System } from "./page.ts"
 
 export interface StormPlan {

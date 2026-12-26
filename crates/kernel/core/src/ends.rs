@@ -113,7 +113,8 @@ fn close_file(me: Locked, file: FileId, behind: Behind) {
         | Behind::Tty
         | Behind::Master
         | Behind::Socket
-        | Behind::Fifo => {}
+        | Behind::Fifo
+        | Behind::Folder => {}
         // The first has gone above, and nobody has an open file of a kind that there isn't.
         Behind::Store | Behind::Elsewhere => ground::trap(),
     }
@@ -125,6 +126,8 @@ fn close_file(me: Locked, file: FileId, behind: Behind) {
             fifos::closed(me, file);
             release_handle(me, row.name().get());
         }
+        // What stands for the folder in the tables. Nobody here can close the file of the computer.
+        Behind::Folder => release_handle(me, row.handle().get()),
         Behind::Tty => terminals::close_slave(me, row.terminal().get()),
         Behind::Master => terminals::close_master(me, row.terminal().get()),
         _ => {}

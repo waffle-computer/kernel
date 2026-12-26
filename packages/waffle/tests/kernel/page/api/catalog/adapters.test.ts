@@ -1,5 +1,5 @@
 /** Programs that bring JavaScript along: which files get their adapter, and when. A Worker would ask the table in `image`. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { NO_ADAPTER } from "../../../../../kernel/late/adapted.ts"
 import { sourceOf } from "../../../../../kernel/late/source.ts"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
@@ -9,7 +9,10 @@ import {
   type ProgramDefinition,
 } from "../../../../../kernel/page/types/programs.ts"
 import { newStat, ROOT_INO, versionOf } from "../../../core.ts"
+import { chooseForFile } from "../../../scene.ts"
 import { bytesOf, endWorlds, one, tell, TOOL_PATHS, until, WASM, wasmOf, World } from "./world.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endWorlds)
 
@@ -118,11 +121,11 @@ test("two programs with the same bytes each have their own adapter", async () =>
 })
 test("links lead to the adapter, and a copy or new contents have none", async () => {
   const world = open()
-  const { files, runtime } = world
+  const { beside, runtime } = world
   register(world)
   await world.exit(TOOL)
-  files.symlink(TOOL, ROOT_INO, "/tmp/symbolic")
-  files.link(ROOT_INO, TOOL, ROOT_INO, "/tmp/hard")
+  beside.root.symlink(TOOL, "/tmp/symbolic")
+  expect(beside.root.link(TOOL, "/tmp/hard")).toBe(0)
   await runtime.filesystem.writeFile("/tmp/copy", wasmOf(20), { mode: 0o755 })
   const paths = ["/tmp/symbolic", "/tmp/hard", "/tmp/copy"]
   expect(paths.map((path) => adapterOf(world, path))).toEqual([FIRST, FIRST, NO_ADAPTER])
@@ -133,20 +136,19 @@ test("links lead to the adapter, and a copy or new contents have none", async ()
 })
 test("a file that takes the program's name gets no adapter, and the program keeps its own elsewhere", async () => {
   const world = open()
-  const { files, runtime } = world
+  const { beside, runtime } = world
   register(world)
   await world.exit(TOOL)
   await runtime.filesystem.writeFile("/tmp/other", WASM, { mode: 0o755 })
-  files.actFor(0, 0)
-  files.rename(ROOT_INO, TOOL, ROOT_INO, "/tmp/moved")
-  files.rename(ROOT_INO, "/tmp/other", ROOT_INO, TOOL)
+  expect(beside.root.rename(TOOL, "/tmp/moved")).toBe(0)
+  expect(beside.root.rename("/tmp/other", TOOL)).toBe(0)
   expect([TOOL, "/tmp/moved"].map((path) => adapterOf(world, path))).toEqual([NO_ADAPTER, FIRST])
 })
 test("the release of a program takes its adapter back, also under another name", async () => {
   const world = open()
   const release = register(world)
   await world.exit(TOOL)
-  world.files.link(ROOT_INO, TOOL, ROOT_INO, "/tmp/hard")
+  expect(world.beside.root.link(TOOL, "/tmp/hard")).toBe(0)
   release()
   await until(async () => (await world.mode(TOOL)) === undefined)
   await until(() => adapterOf(world, "/tmp/hard") === NO_ADAPTER)

@@ -161,7 +161,7 @@ const copy = (p: Program, fd: number, from: number, flags = 0): Answer =>
 function somebodyLocks(p: Program): void {
   const child = childOf(p)
   as(p, child, () => open(p, "/open/b"))
-  lockAll(p, child.slot, 0, LockKind.FLOCK)
+  lockAll(p, child, 0, LockKind.FLOCK)
 }
 const ENDS: Cases = {
   // One is the last end of a pipe, which has to tell the other end.

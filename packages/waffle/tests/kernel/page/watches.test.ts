@@ -1,26 +1,24 @@
 /** Whoever watches files hears of every change, whatever happens beside that, until it leaves. */
-import { expect, spyOn, test } from "bun:test"
-import { OpenFlag, ROOT_INO } from "../core.ts"
-import { watchesFor } from "../../../kernel/core-install.ts"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import { PageWatches } from "../../../kernel/page/page-watch.ts"
 import { type WatchBatch, WatchBatchKind } from "../../../kernel/page/watch-batch.ts"
 import { pageStore } from "./page-store.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const SOME_LOOKS_MS = 30
+const NOTHING = new Uint8Array()
 
 function watched() {
   const store = pageStore()
-  watchesFor(store.worker, store.theirs)
   const heard: string[] = []
   const onBatch = ({ kind, events }: WatchBatch): void => {
     if (kind !== WatchBatchKind.events) heard.push(kind)
     heard.push(...events.map(({ name }) => String(name)))
   }
   const create = (name: string): void => {
-    const handle = store.theirs.open(ROOT_INO, `/${name}`, OpenFlag.CREAT, 0o600)
-    expect(handle).toBeGreaterThanOrEqual(0)
-    // An open file stays, also without its name.
-    expect(store.theirs.close(handle)).toBe(0)
+    expect(store.beside.system.write(`/${name}`, NOTHING)).toBe(0)
   }
   return { ...store, heard, onBatch, create }
 }
@@ -69,12 +67,12 @@ test("a new watch goes on when the last one of the same file ends while it is be
   watches.stop()
 })
 test("nobody goes on looking for a file that was gone again before its watch was ready", async () => {
-  const { files, theirs, tables, inRust, watches, heard, onBatch, create } = watched()
+  const { files, beside, tables, inRust, watches, heard, onBatch, create } = watched()
   create("gone")
   const patient = files.patient.bind(files)
   spyOn(files, "patient").mockImplementationOnce(async (work) => {
     const number = await patient(work)
-    expect(theirs.unlink(ROOT_INO, "/gone")).toBe(0)
+    expect(beside.system.unlink("/gone")).toBe(0)
     await watches.flush()
     return number
   })

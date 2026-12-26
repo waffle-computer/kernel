@@ -1,6 +1,6 @@
 /** What the page and a server hear of each other, over the way that `routeTo` gives. */
 import { heapStats } from "bun:jsc"
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import type { PreviewRequest, ResponseHead } from "../../../browser/net/http1.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
@@ -8,8 +8,12 @@ import { routeTo } from "../../../kernel/preview/route.ts"
 import type { RuntimeNetworkListenerRoute } from "../../../kernel/page/types/network.ts"
 import type { PreviewConnection } from "../../../preview/connection.ts"
 import type { PreviewServer } from "../../../preview/preview.ts"
-import { Domain, Errno, NetErrno, newAddress, P, Shut, SocketType } from "../core.ts"
+import { Domain, Errno, NetErrno, P } from "../core.ts"
+import { inet6 } from "../core/socket-steps.ts"
 import { bytesOf, Place, type Server, textOf, until } from "./place.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const PORT = 3000
 /** More than a connection holds. */
@@ -233,20 +237,22 @@ test("of two listeners on one port, the route of one never leads to the other", 
   server.close()
   // It has the port, connects to another computer in vain, and listens when somebody else does so already.
   const other = place.process()
-  const { sockets } = addedTo(place.worker)
+  const { sockets } = other
   const way = { connect: () => Promise.reject(new Error("no way")) }
   place.worker.setProc(other.slot, P.Gateway, await place.outside.gateway(way))
-  const domain = Domain.INET6
-  const fd = sockets.open(other.slot, domain, SocketType.STREAM, true, true)
-  const file = place.worker.file(other.slot, fd)
-  sockets.bind(file, { ...newAddress(), domain, port: PORT })
-  const host = new Uint8Array(16).fill(9)
-  const far = { ...newAddress(), domain, port: 80, isLocal: false, host }
-  sockets.connect(other.slot, file, far, true)
+  const fd = sockets.open(Domain.INET6)
+  sockets.reuse(fd)
+  expect(sockets.bind(fd, inet6(PORT))).toBe(0)
+  const far = inet6(
+    80,
+    Array.from({ length: 16 }, () => 9),
+  )
+  sockets.connect(fd, far)
   const wanted = program.listen(PORT)
   await settle()
-  sockets.connect(other.slot, file, far, true)
-  expect([sockets.listen(file, 1), sockets.listeners().length]).toEqual([0, 2])
+  sockets.connect(fd, far)
+  expect(sockets.listen(fd, 1)).toBe(0)
+  expect(addedTo(place.worker).sockets.listeners().length).toBe(2)
 
   const heard = new Heard()
   const route = routeTo(place.outside, wanted.listener)
@@ -256,7 +262,7 @@ test("of two listeners on one port, the route of one never leads to the other", 
   const line = route.connect(heard, {})
   expect(line !== null).toBe(isReached)
   await settle()
-  expect(sockets.accept(other.slot, file, false, true, true)).toBe(-Errno.AGAIN)
+  expect(sockets.accept(fd)).toBe(-Errno.AGAIN)
   const met = [wanted.hasNobody(), wanted.hasNobody(), wanted.hasNobody()]
   expect(met).toEqual([!isReached, !isReached, true])
   expect(heard.said).toEqual([])
@@ -353,14 +359,14 @@ test("a server that goes before it has read all is an error, also after the clos
 })
 
 test("so is one that has ended its side before", async () => {
-  const { place, server, route } = await begun()
+  const { server, route } = await begun()
   const heard = new Heard()
   const line = route.connect(heard, {})!
   void line.write(large())
   line.close()
   const peer = await server.accept()
   await settle()
-  addedTo(place.worker).sockets.shutdown(peer.file, Shut.WRITE)
+  peer.finish()
   peer.close()
   await until(heard.isOver)
   await settle()

@@ -460,3 +460,20 @@ test("after a clear nothing is removed, not even once", async () => {
   expect(storage.calls).toEqual([])
   expect(storage.files.size).toBe(1)
 })
+
+test("a clear right after the root was compared removes no file of the next tab", async () => {
+  const storage = new FakeStorage()
+  const { sign, clears } = playedSign()
+  const root = await VolumeFile.root(storage)
+  const file = await VolumeFile.open("main", root, storage, sign)
+  file.close()
+  spyOn(root, "isSameEntry").mockImplementationOnce(async () => {
+    clears()
+    storage.files = new Map(Array.from(storage.files.keys(), (name) => [name, new MemoryFile()]))
+    return true
+  })
+  storage.calls.length = 0
+  await expect(file.remove()).rejects.toThrow(SiteCleared)
+  expect(storage.calls).toEqual([])
+  expect(storage.files.size).toBe(1)
+})

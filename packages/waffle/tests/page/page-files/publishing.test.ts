@@ -1,5 +1,5 @@
 /** Replacing a file with an operation that is asked for again: while the disk is at work, when it fails, and what a watch hears. */
-import { afterEach, expect, onTestFinished, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, onTestFinished, spyOn, test } from "bun:test"
 import {
   Durability,
   type Publication,
@@ -20,6 +20,9 @@ import {
 } from "../../kernel/page/api/rooted/product.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { Heard } from "./heard.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 

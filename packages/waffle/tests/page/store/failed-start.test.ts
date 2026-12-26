@@ -1,10 +1,13 @@
 /** What a page can still do with a runtime that did not start. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { StartMachine } from "../../../kernel/page/api/page.ts"
 import { createRuntime } from "../../../kernel/page/api/start.ts"
 import { PAGE_OWNER } from "../../kernel/core.ts"
 import { type Made, makeRuntime } from "../../kernel/page/api/fake-worker.ts"
 import { machineOf } from "../../kernel/page/api/life/machine.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 const NO_ROOM = "no room for the page's process"
 const NOT_THERE = new Error("GET /programs/manifest.json: 404")
