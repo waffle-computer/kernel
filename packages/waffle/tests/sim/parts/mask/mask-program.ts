@@ -40,8 +40,6 @@ function holderOf(kernel: Kernel): number {
 interface Program {
   readonly kernel: Kernel
   readonly calls: SignalCalls
-  /** Its row. */
-  readonly slot: number
 }
 function programOf(
   { me, memories: [memory], wasm }: Context<MaskPlan>,
@@ -52,10 +50,10 @@ function programOf(
   const slot = slotIn(kernel)
   if (wasm) useRust(kernel, wasm)
   const calls = signalCallsFor(tables, slot, kernel.proc(slot, P.Home), wasm !== undefined)
-  return { kernel, calls, slot }
+  return { kernel, calls }
 }
 function hold(context: Context<MaskPlan>): void {
-  const { plan, note } = context
+  const { plan, note, pause } = context
   const { calls } = programOf(context, holderOf)
   const claim = (): boolean => {
     const signal = calls.claim()
@@ -68,13 +66,15 @@ function hold(context: Context<MaskPlan>): void {
     claim()
     return true
   }
+  const isDone = (): boolean => calls.isOver() || handle()
   for (let round = 0; round < plan.rounds; round++) {
-    calls.change(MaskChange.Block, maskOf(SIGNAL))
+    for (let step = 0; step < plan.rests; step++) pause()
+    note(N.BLOCKS, round)
+    if (calls.change(MaskChange.Block, maskOf(SIGNAL), isDone)) return
     note(N.HOLDS, round)
-    for (let look = 0; look < plan.looks; look++) if (calls.isOver() || handle()) return
+    for (let look = 0; look < plan.looks; look++) if (isDone()) return
     note(N.LETS_IN, round)
-    calls.change(MaskChange.Unblock, maskOf(SIGNAL))
-    if (calls.isOver() || handle()) return
+    if (calls.change(MaskChange.Unblock, maskOf(SIGNAL), isDone) || isDone()) return
   }
   if (!plan.isCaught) return
   while (!handle()) calls.sleep()
@@ -103,7 +103,7 @@ class MaskWatch extends CallWatch {
     if (slot < 0 || slot >= AT.processes) return
     const field: P = address - rowOf(slot)
     if (field === P.Kill) this.watching.note(Saw.ENDS, slot, now)
-    if (field === P.Pending || field === P.Shared) this.watching.note(Saw.WAITS, slot, now)
+    if (field === P.Pending || field === P.Shared) this.watching.note(Saw.WAITS, slot, now, field)
     if (field === P.Blocked) this.watching.note(Saw.MASKS, slot, now)
   }
 }

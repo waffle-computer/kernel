@@ -64,7 +64,7 @@ class Story {
   private readonly beginnings: Beginnings
   private readonly room: Room
   /** What stands in the pipe, in the order in which it went in. */
-  readonly stream = new Queue()
+  readonly stream = new Queue<Run>()
   /** Bytes that each writer has put in. */
   private readonly sent: number[]
   /** How many bytes the whole write has that an actor is in. */
@@ -152,7 +152,7 @@ class Story {
         this.rules.sometimes(PipeMoment.UNDONE)
         if (this.beginnings.isTakenBack(note)) return
         this.sent[victim]! -= a - b
-        return this.stream.putBack(a - b)
+        return void this.stream.takeLast(a - b)
       case Saw.TAIL:
         this.rules.sometimes(PipeMoment.UNDONE)
         if (this.waits.isWriter(victim)) return this.beginnings.takeBack(note)
