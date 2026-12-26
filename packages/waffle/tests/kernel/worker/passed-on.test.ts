@@ -5,11 +5,12 @@
 import { expect, test } from "bun:test"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { MEMORY } from "../../../kernel/worker/instances/memory-budget.ts"
+import { NoRoom } from "../../../kernel/worker/instances/refusal.ts"
 import { Slots } from "../../../kernel/worker/instances/slots.ts"
-import type { Image, Program } from "../../../kernel/worker/program.ts"
+import { type Image, type Program, sizeOf } from "../../../kernel/worker/program.ts"
 import { I32, Misc, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased, bootWith, releasedPrograms } from "../check.ts"
-import { Kernel } from "../core.ts"
+import { Kernel, Task } from "../core.ts"
 import { RELEASE } from "../places.ts"
 import { testInRust, testInTypeScript, testReleased } from "../program-tests.ts"
 import { build, call, constant, DROP } from "./module.ts"
@@ -219,6 +220,30 @@ testInRust("none are made while a program waits for room, or after it has found 
   host.kernel.countMemory(-others)
   expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
   expect(await afterwards(host)).toEqual({ ahead: 4, held: 4 })
+})
+testInRust("a saved program without room begins in no empty memory", async () => {
+  const host = await boot({ memory: { ...MEMORY, pages: 1000, spare: 0 } })
+  const { instances, kernel, slots } = host
+  await sh(host, "(:); :")
+  slots.makeRoom()
+  expect((await sh(host, "", { argv: ["/usr/bin/clear"] })).status).toBe(0)
+  expect(await afterwards(host)).toMatchObject({ held: 3 })
+  const program = await host.programFor("dash")
+  const p = new Task(0, 1)
+  /** All that is left, with the page that such a memory has. */
+  const most = (): number => 1000 - kernel.memoryHeld() + 1 - program.tables
+  const pages = most()
+  const image = instances.get(program, p, pages)
+  expect(sizeOf(image)).toBe(pages)
+  instances.give(image)
+  expect(kernel.memoriesHeld()).toBe(2)
+  const { made } = slots.counts
+  expect(() => instances.get(program, p, most() + 1)).toThrow(NoRoom)
+  expect(slots.counts.made).toBe(made)
+  // Only `clear` still has one.
+  expect(kernel.memoriesHeld()).toBe(1)
+  expect(kernel.memoryHeld()).toBe(slots.held)
+  expect(kernel.audit()).toEqual([])
 })
 test("a memory in which no program has begun is collected when somebody needs the room", () => {
   let attempts = 0

@@ -133,17 +133,19 @@ testInRust("a program in the memory of a larger one ends where it says", async (
   expect(await sh(host, "/work/asks")).toMatchObject({ status: ALL_RIGHT, err: "" })
   expect(host.slots.counts).toMatchObject({ passedOn: passedOn + 1, wrong: [] })
 })
-const NEXT: Readonly<Record<string, string>> = {
-  "the next one begins": "/work/stray; /work/asks",
-  "its process goes on as another one": "/work/becomes",
+/** What runs, and how many memories it hands on. An exec gets the next one before the last is gone, so that isn't the same. */
+const NEXT: Readonly<Record<string, readonly [string, number]>> = {
+  "the next one begins": ["/work/stray; /work/asks", 2],
+  "another process goes on as the next one": ["/work/stray; exec /work/asks", 2],
+  "its process goes on as another one": ["/work/becomes", 1],
 }
-for (const [when, script] of Object.entries(NEXT))
+for (const [when, [script, handedOn]] of Object.entries(NEXT))
   testInRust(`what a program wrote behind its end is gone when ${when}`, async () => {
     const host = await boot({ large: LARGE, stray: STRAY, becomes: BECOMES, asks: asks() }, 0)
     await sh(host, "/work/large")
     const { passedOn } = host.slots.counts
     expect(await sh(host, script)).toMatchObject({ status: ALL_RIGHT, err: "" })
-    expect(host.slots.counts).toMatchObject({ passedOn: passedOn + 2, wrong: [] })
+    expect(host.slots.counts).toMatchObject({ passedOn: passedOn + handedOn, wrong: [] })
   })
 testReleased("one that was larger in an earlier run does too", async () => {
   const host = await boot({ asks: asks() })

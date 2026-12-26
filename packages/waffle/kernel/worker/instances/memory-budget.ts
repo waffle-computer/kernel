@@ -224,9 +224,9 @@ export class MemoryBudget {
   refusal(pages: number, leaving = 0, all = pages): NoRoom | undefined {
     return this.refusalWithin(this.mostFor(all), pages, leaving)
   }
-  /** The same for the `pages` of a new instance that a saved program goes on in, see `fit`. */
-  refusalToFit(pages: number): NoRoom | undefined {
-    return this.refusalWithin(this.limits.pages, pages)
+  /** The same for the `pages` of a new instance that a saved program goes on in, see `fit`. So many of them count `already`. */
+  refusalToFit(pages: number, already: number): NoRoom | undefined {
+    return this.refusalWithin(this.limits.pages, pages, already)
   }
   private refusalWithin(most: number, pages: number, leaving = 0): NoRoom | undefined {
     const fits = (): boolean => this.kernel.memoryHeld() + this.shared() + pages - leaving <= most
