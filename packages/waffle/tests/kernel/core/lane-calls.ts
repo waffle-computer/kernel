@@ -465,24 +465,27 @@ const cases: Cases = {
     f.isWhole(lanes.h)
   },
   async "a read that waits for more keys keeps those that it has"(f) {
-    const { lanes, first, second, master, slave, disturb } = atTerminal(5)
-    // What this one has left for its second step is not for the next read.
-    longFile(lanes)
-    await first.open(LONG, RIGHT_READ)
-    f.equal("a long read", await lanes.through(first.read(first.out, 2 * STEP)), 0)
-    f.equal("type", await lanes.through(second.write(master, counted(2))), 0)
-    const reading = first.read(slave, 100)
-    f.isTrue("it waits", typeof reading !== "number")
-    disturb()
-    f.equal("type again", await lanes.through(second.write(master, counted(4).subarray(2))), 0)
-    await lanes.settle()
-    f.equal("type the last", await lanes.through(second.write(master, counted(5).subarray(4))), 0)
-    f.equal("read", await lanes.through(reading), 0)
-    f.equal("its count", first.out, 5)
-    f.isTrue("its bytes", isSame(first.bytes.slice(BUFFER, BUFFER + 5), counted(5)))
-    f.equal("what the call leaves", leftOf(lanes, first), "0,0,0")
-    f.equal("calls in TypeScript", lanes.missed.join(), "")
-    f.isWhole(lanes.h)
+    // The longer one begins where it can wait.
+    for (const wanted of [100, STEP]) {
+      const { lanes, first, second, master, slave, disturb } = atTerminal(5)
+      // What this one has left for its second step is not for the next read.
+      longFile(lanes)
+      await first.open(LONG, RIGHT_READ)
+      f.equal("a long read", await lanes.through(first.read(first.out, 2 * STEP)), 0)
+      f.equal("type", await lanes.through(second.write(master, counted(2))), 0)
+      const reading = first.read(slave, wanted)
+      f.isTrue("it waits", typeof reading !== "number")
+      disturb()
+      f.equal("type again", await lanes.through(second.write(master, counted(4).subarray(2))), 0)
+      await lanes.settle()
+      f.equal("type the last", await lanes.through(second.write(master, counted(5).subarray(4))), 0)
+      f.equal("read", await lanes.through(reading), 0)
+      f.equal("its count", first.out, 5)
+      f.isTrue("its bytes", isSame(first.bytes.slice(BUFFER, BUFFER + 5), counted(5)))
+      f.equal("what the call leaves", leftOf(lanes, first), "0,0,0")
+      f.equal("calls in TypeScript", lanes.missed.join(), "")
+      f.isWhole(lanes.h)
+    }
   },
   async "a handler ends a read that waits for more keys with those that it has"(f) {
     const { lanes, first, second, master, slave } = atTerminal(5)
