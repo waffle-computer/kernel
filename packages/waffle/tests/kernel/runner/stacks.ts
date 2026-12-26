@@ -1,10 +1,13 @@
 /** Where the threads of a process are in their code, as a debugger says it. */
+import { statSync } from "node:fs"
 import { mkdtemp, open, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 
 /** It first reads the browser's libraries. */
 const LIMIT_S = 30
+/** Nothing waits for a dump. */
+const DUMP_LIMIT_S = 120
 /** Whoever doesn't end when asked to is ended after that. */
 const GRACE_S = 2
 /** The first thread of a browser's process runs its page, or its network. */
@@ -20,6 +23,8 @@ const GDB = [
   "-ex",
   `thread apply all bt ${FRAMES_OF_OTHERS}`,
 ]
+/** What a dump says beside the stacks: what the program was at when it crashed, and where its files lay. */
+const OF_DUMP = ["-o", "register read", "-o", "image list -o -f"]
 const LLDB = [
   "--batch",
   "-o",
@@ -70,6 +75,17 @@ export function mappedIn(maps: string): Mapped[] {
     const nameAt = (address: number): string =>
       `${basename(path)}+${(address - start).toString(16)}`
     return { from: Number.parseInt(from, 16), to: Number.parseInt(to, 16), nameAt }
+  })
+}
+const FILE = /^\[\s*\d+\] 0x([0-9a-f]+) (\/.*)$/
+/** `said`: lldb's list of the files in a dump. It has no ends, and a file can't reach further than it is long. */
+function filesIn(said: string, sizeOf: (path: string) => number): Mapped[] {
+  return said.split("\n").flatMap((line) => {
+    const [, start, path] = FILE.exec(line) ?? []
+    if (!start || !path) return []
+    const from = Number.parseInt(start, 16)
+    const nameAt = (address: number): string => `${basename(path)}+${(address - from).toString(16)}`
+    return { from, to: from + sizeOf(path), nameAt }
   })
 }
 function frameOf(address: string | undefined, said: string, mapped: readonly Mapped[]): string {
@@ -156,4 +172,23 @@ export async function stacksOf(
   const why = (await said).split("\n").find((line) => REFUSED.test(line))
   const isLate = performance.now() - began >= limitS * 1000
   return `no stacks of ${pid}: ${why ?? `${command[0]} says nothing${isLate ? ` in ${limitS} s` : ""}`}`
+}
+
+/** lldb gives the thread that crashed first, and says there why. */
+const WHY = /^\* thread #1, .*stop reason = (.*)$/m
+const REGISTER = /^ +r\w\w? = .*$/gm
+const FAILED = /^error: .*$/m
+/** `said`: what lldb says of a dump. */
+export function crashIn(said: string, sizeOf: (path: string) => number): string {
+  const why = WHY.exec(said)?.[1] ?? FAILED.exec(said)?.[0] ?? "the debugger says nothing of it"
+  const registers = said.match(REGISTER) ?? []
+  return [why].concat(registers, shorten(said, filesIn(said, sizeOf))).join("\n")
+}
+const sizeOfFile = (path: string): number => statSync(path, { throwIfNoEntry: false })?.size ?? 0
+/** Where a program has crashed, from the dump that Linux has written of it. */
+export async function crashOf(dump: string, limitS = DUMP_LIMIT_S): Promise<string> {
+  const lldb = Object.keys(DEBUGGERS).find((name) => name.startsWith("lldb") && Bun.which(name))
+  if (!lldb) return "there is no debugger here"
+  const command = limitTo(limitS).concat(lldb, "--core", dump, LLDB, OF_DUMP)
+  return crashIn(await saidBy(command, limitS), sizeOfFile)
 }

@@ -1,0 +1,13 @@
+name: Keep the dumps of programs that crash
+description: Let Linux write the memory of a crashed program to a file in $RUNNER_TEMP/dumps, in all later steps of the job.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        # Ubuntu gives a dump to its crash reporter through a pipe, with all the holes that a file only notes down. WebKit's have
+        # about 20 GB of them. That takes a minute, and before its end nobody hears of the crash. A file takes two seconds.
+        mkdir "$RUNNER_TEMP/dumps"
+        sudo -n sysctl -w "kernel.core_pattern=$RUNNER_TEMP/dumps/%t.%p.%e"
+        # The runner starts all steps, and each gets its limits.
+        sudo -n prlimit --pid "$PPID" --core=unlimited:unlimited

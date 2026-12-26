@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { readFile, realpath } from "node:fs/promises"
 import { basename } from "node:path"
-import { debuggerFor, mappedIn, placesOf, shorten, stacksOf } from "./stacks.ts"
+import { crashIn, debuggerFor, mappedIn, placesOf, shorten, stacksOf } from "./stacks.ts"
 
 const MAPPED = mappedIn(
   [
@@ -78,6 +78,49 @@ test("both debuggers' stacks name libraries and places that are the same in each
 })
 test("a debugger that says nothing of threads gives no stacks", () => {
   expect(shorten("ptrace: Operation not permitted.\nNo threads.", MAPPED)).toEqual([])
+})
+/** Between the two libraries lies code that a program has compiled, and lldb says only where that begins. */
+const CRASHED = `(lldb) target create --core "11.Web"
+Core file '/dumps/11.Web' (x86_64) was loaded.
+(lldb) thread backtrace -c 40 1
+* thread #1, name = 'Pool A', stop reason = signal SIGSEGV: address not mapped to object (fault address: 0x10)
+  * frame #0: 0x00007f0000100020 libWeb.so.1\`___lldb_unnamed_symbol12 + 4
+    frame #1: 0x00007f0000a00030
+    frame #2: 0x00007f0001000010 libc.so.6\`start + 16
+(lldb) thread backtrace -c 16 all
+* thread #1, name = 'Pool A', stop reason = signal SIGSEGV: address not mapped to object (fault address: 0x10)
+  * frame #0: 0x00007f0000100020 libWeb.so.1\`___lldb_unnamed_symbol12 + 4
+  thread #2, name = 'Web', stop reason = signal 0
+    frame #0: 0x00007f0001000010 libc.so.6\`poll + 16
+(lldb) register read
+General Purpose Registers:
+       rax = 0x0000000000000000
+        r8 = 0x00007f0001000010  libc.so.6\`poll + 16
+    rflags = 0x0000000000000202
+(lldb) image list -o -f
+[  0] 0x00007f0000000000 /opt/web kit/lib/libWeb.so.1
+[  1] 0x00007f0000f00000 [vdso](0x00007f0000f00000)
+[  2] 0x00007f0001000000 /usr/lib/libc.so.6
+(lldb) quit`
+const A_FILE = 0x900000
+test("a dump says why and where the program crashed", () => {
+  expect(crashIn(CRASHED, () => A_FILE).split("\n")).toEqual([
+    "signal SIGSEGV: address not mapped to object (fault address: 0x10)",
+    "       rax = 0x0000000000000000",
+    "        r8 = 0x00007f0001000010  libc.so.6`poll + 16",
+    "  1 at this place: Pool A",
+    "    libWeb.so.1+100020",
+    "    compiled code",
+    "    libc.so.6+10 start + 16",
+    "  1 at this place: Web",
+    "    libc.so.6+10 poll + 16",
+  ])
+})
+test("a dump that no debugger can read says so", () => {
+  const said =
+    '(lldb) target create --core "1.Web"\nerror: Unable to find process plug-in for core file'
+  expect(crashIn(said, () => A_FILE)).toBe("error: Unable to find process plug-in for core file")
+  expect(crashIn("", () => A_FILE)).toBe("the debugger says nothing of it")
 })
 const ofProcess = (pid: number, what: string): Promise<string> =>
   readFile(`/proc/${pid}/${what}`, "latin1")
