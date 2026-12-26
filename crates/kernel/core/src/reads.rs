@@ -11,7 +11,7 @@
 use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, begin};
 use crate::held::{Step, keep, opened};
 use crate::inodes::has_disk_worker;
-use crate::loads::{ask_for, ends_before};
+use crate::loads::{ask_for, ends_before, is_lost};
 use crate::needs::Need;
 use crate::notices::{is_heard, tell_open};
 use crate::pages::{Halt, page_index, page_offset, place_of};
@@ -345,7 +345,8 @@ struct Wanted {
     bytes: u32,
 }
 impl Wanted {
-    /// This page of the step is only on disk. The step brings what is there before it, or the call waits for the page.
+    /// This page of the step is only on disk. The step brings what is there before it, or the call waits for the page. When the disk
+    /// cannot bring it, the whole read ends before it, and the next one gets the error.
     #[inline(always)]
     fn without(
         self,
@@ -357,9 +358,14 @@ impl Wanted {
         page: u32,
     ) -> Result<u32, Stop> {
         let from = self.spot.start(reader.handle.row());
+        let begin = page_index(from);
         let mut missing = page;
-        if ends_before(me, step, reader.inode, page_index(from), page) {
-            match self.before(outside, me.number(), fd, step, page).unpack() {
+        let is_last = begin < page && is_lost(me, reader.inode, page);
+        if is_last || ends_before(me, step, reader.inode, begin, page) {
+            match self
+                .before(outside, me.number(), fd, step, page, is_last)
+                .unpack()
+            {
                 Ok(count) => return Ok(count),
                 Err(Halt::Refused(refusal)) => return Err(refusal.into()),
                 // That one has left meanwhile.
@@ -370,7 +376,8 @@ impl Wanted {
         let count = pages_from(missing, from, self.bytes);
         Err(ask_for(outside, me, fd, step, missing, count))
     }
-    /// The step up to this page. With [`moved::NEEDS_MORE`] beside the count, because it is not the end of the file.
+    /// The step up to this page. With [`moved::NEEDS_MORE`] beside the count, because it is not the end of the file. `is_last`: the
+    /// call is over with it all the same, and leaves nothing to other steps.
     #[inline(never)]
     fn before(
         self,
@@ -379,6 +386,7 @@ impl Wanted {
         fd: i32,
         step: Step,
         page: u32,
+        is_last: bool,
     ) -> Packed<Result<u32, Halt>> {
         let me = Caller::of(caller);
         Packed::new(lock::with(outside, me.worker, |locked| {
@@ -398,11 +406,12 @@ impl Wanted {
             let count = reader.copy_file(me.area().stage(), from, part)?;
             keep(locked, me, file, step);
             if self.spot.is_position() {
-                let rest = reader.leave(me, from + count as f64, self.bytes - count);
+                let left = if is_last { 0 } else { self.bytes - count };
+                let rest = reader.leave(me, from + count as f64, left);
                 locked.set(reader.position, from + (count + rest) as f64);
             }
             reader.tell(locked, count, step);
-            Ok(if count == part {
+            Ok(if count == part && !is_last {
                 count | moved::NEEDS_MORE
             } else {
                 count
