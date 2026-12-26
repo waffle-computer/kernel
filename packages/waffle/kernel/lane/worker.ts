@@ -16,7 +16,10 @@ const post = (message: FromLaneWorker, moved: Transferable[] = []): void =>
 let host: LaneHost | undefined
 const early: ToLaneWorker[] = []
 
-async function start(setup: WorkerSetup, { spare, spins }: LaneSetup): Promise<void> {
+async function start(
+  setup: WorkerSetup,
+  { spare, spins, adapters, module }: LaneSetup,
+): Promise<void> {
   const joined = await join(setup)
   if (joined === Refusal.OtherLocks) return post({ otherLocks: true })
   if (joined === Refusal.Ended) return
@@ -27,6 +30,7 @@ async function start(setup: WorkerSetup, { spare, spins }: LaneSetup): Promise<v
     LaneCore,
     spare,
     spins,
+    module,
     compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
     companion,
     share: (compiled) => post({ compiled }),
@@ -36,8 +40,10 @@ async function start(setup: WorkerSetup, { spare, spins }: LaneSetup): Promise<v
     complain: (problem) => post({ problem }),
     onWanted: (wanted, init) => post({ wanted, init }, [init.port]),
     onSpent: (spent) => post({ spent }),
+    onRefused: (refused) => post({ refused }),
   })
   for (const compiled of setup.known) host.learn(compiled)
+  for (const adapter of adapters) host.hearOf(adapter)
   for (const file of setup.knownFiles) host.learnFile(file)
   for (const message of early.splice(0)) take(message)
   post({ ready: true })
@@ -47,6 +53,7 @@ function take(message: ToLaneWorker): void {
   if ("compiled" in message) host!.learn(message.compiled)
   if ("compiledFile" in message) host!.learnFile(message.compiledFile)
   if ("lost" in message) host!.lose(message)
+  if ("adapter" in message) host!.hearOf(message.adapter)
 }
 onmessage = ({ data }: MessageEvent<ToLaneWorker>) => {
   if ("setup" in data) return void start(data.setup, data.lanes)

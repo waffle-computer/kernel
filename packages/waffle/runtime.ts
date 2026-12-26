@@ -19,7 +19,6 @@ import type {
 import type { FilesystemRuntimeOptions, MountManager } from "./kernel/page/types/mounts.js"
 import type { RuntimeNetwork } from "./kernel/page/types/network.js"
 import type {
-  GuestLauncher,
   ProgramDefinition,
   ProgramsOptions,
   RuntimePrograms,
@@ -95,8 +94,15 @@ export interface Runtime {
    * Paths registered with the same source loader function share one compiled module.
    * Releasing the lease removes only this registration, never files or running processes. */
   registerProgram(name: string, program: ProgramDefinition): () => void
-  /** Releasing the lease removes only this registration, never running processes. */
-  registerAdapter(name: string, launch: GuestLauncher): () => void
+  /**
+   * Names the JavaScript that programs bring along: the default export of `module` is a `MakeAdapter`, see
+   * `@waffle-os/runtime/adapter`. A program gets it when `registerProgram` names it, and each process loads the module in a
+   * Worker of its own. Releasing the name removes only that. Programs that were registered with it keep it.
+   *
+   * The server has to send a `Content-Security-Policy` with `/runner.js`. Without it the program's scripts can make
+   * requests as the page's user, through `import()`. docs/guides/program-adapters.md has the header.
+   */
+  registerAdapter(name: string, module: string | URL): () => void
   /** Localhost services, name lookups and the ways out, made on first use. */
   network(): Promise<RuntimeNetwork>
   /** Lazy display ownership. Does not start a GPU service. */
