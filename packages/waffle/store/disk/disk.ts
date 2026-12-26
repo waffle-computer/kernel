@@ -217,24 +217,35 @@ export class SharedDisk {
   /** Our record is in the file, and nothing that this mount has found can go away or come back any more. */
   private hasTakenOver: boolean
   /**
+   * `prove` had to leave out a block of the last commit, and the disk may never have had it. A mount that finds it wrong goes back to
+   * the commit before, however many flushes have returned. Only a root record can say that the last commit counts all the same. So
+   * until ours says it and cannot be missing any more, nothing may go where the commit before has its contents. That is so whatever
+   * the page has heard of it.
+   */
+  private needsOurRecord = false
+  /**
    * What a mount goes by can be from the last few flushes before it, and so can a commit or a root record that it leaves
    * out. If a power cut takes that back, or brings it back, and leaves what is written from now on, the two do not fit
    * together. Nobody can tell for sure whether the power was cut. So before the first save of every mount as many flushes have
-   * to return as can be missing. When both records lead here, they stay as they are meanwhile, and `flushAhead` can have made
-   * these flushes before. Otherwise our record goes to its place first, and nothing else is written until then.
+   * to return as can be missing. When both records lead here, and `prove` has left nothing out, they stay as they are
+   * meanwhile, and `flushAhead` can have made these flushes before. Otherwise our record goes to its place first, and nothing
+   * else is written until then.
    */
   private takeOver(): boolean {
     if (this.canSettle && !this.flushUntil(() => this.root.isSettled)) return false
     if (!this.claim()) return false
     if (this.hasTakenOver) return true
     if (!this.flushUntil(() => this.root.isNewestSafe)) return false
+    // That is one flush too few for anything but the other record, see `isRecordThereFrom`.
+    if (this.needsOurRecord && !this.flushAgain()) return false
     this.hasTakenOver = !this.volume.hasGap || this.startOver()
     return this.hasTakenOver
   }
 
   /** Flushes alone make everything last that this mount has found. */
   private get canSettle(): boolean {
-    return !this.hasTakenOver && !this.volume.hasGap && this.root.isAgreed
+    if (this.hasTakenOver || this.volume.hasGap || this.needsOurRecord) return false
+    return this.root.isAgreed
   }
 
   /**
@@ -630,12 +641,12 @@ export class SharedDisk {
     const { root, volume } = this
     const mustStay = volume.hasGap && root.isNewestInUse
     if (!this.flushUntil(() => (mustStay ? root.isNewestSafe : root.isReady))) return false
-    const { isSettled } = root
+    const isSettled = this.canSettle && root.isSettled
     // Every owner who writes comes by here, and the first time nothing of theirs has taken any room yet.
     this.aside.look()
     this.root.claim(this.savedGroup)
     this.isOurs = true
-    if (!volume.hasGap && isSettled) this.hasTakenOver = true
+    if (isSettled) this.hasTakenOver = true
     return true
   }
   /** The root record carries the mark of this opening of the file. */
@@ -798,8 +809,10 @@ export class SharedDisk {
     if (this.unlogged.length === 0) this.held.add(this.freed.splice(0))
     const hasRoom = this.held.flushed()
     this.trees.flushed(this.loss)
-    // Whoever had the volume before may come back while the newest mark is its own, and it still needs all of the file.
-    if (hasRoom && (this.isOurs || this.hasTakenOver)) this.space.shrink(this.promised)
+    // Whoever had the volume before may come back while the newest mark is its own, and it still needs all of the file. So can the
+    // commit before the last one.
+    const isAllOurs = this.isOurs && !this.needsOurRecord
+    if (hasRoom && (isAllOurs || this.hasTakenOver)) this.space.shrink(this.promised)
     return true
   }
 
@@ -837,8 +850,10 @@ export class SharedDisk {
     // After its first flush, whatever none has covered is this mount's own. A sync that waits for that must not say that it is saved.
     if (isInDoubt && this.flushes > 0) throw new NotWritten(Errno.IO, "a block cannot be read")
     this.isProven = this.flush()
-    if (this.isProven && isInDoubt) this.tellDoubt()
-    return this.isProven
+    if (!this.isProven || !isInDoubt) return this.isProven
+    this.needsOurRecord = true
+    this.tellDoubt()
+    return true
   }
 
   /** Tell every sync up to number `want` how the last save went. Before it says that a write was refused, the browser was asked. */
