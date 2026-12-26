@@ -526,6 +526,30 @@ test("a small limit needs the Worker as soon as it is reached, because something
   await starting
 })
 
+test("a call that waits for a save needs the Worker too", async () => {
+  const { w, at, store } = world()
+  const starting = needed(w, at)
+  store.askSync()
+  await starting
+})
+
+test("while no Worker can begin, a call that waits for a save hears that there is no room", async () => {
+  const { w, at, store } = world()
+  const ending = new AbortController()
+  const woken = Promise.withResolvers<void>()
+  const starting = startWhenNeeded(w, at, ending.signal, {
+    start: () => Promise.resolve(undefined),
+    isPossible: () => false,
+    wake: async () => woken.resolve(),
+  })
+  const ticket = store.askSync()
+  await woken.promise
+  expect(w[Head.SYNC_DONE]).toBe(ticket)
+  expect(store.waitSync(ticket)).toBe(-Errno.NOSPC)
+  ending.abort("the end")
+  expect(await starting.catch(String)).toBe("the end")
+})
+
 test("a page that ends stops the wait for a need, and the Worker", async () => {
   const { w, at, keeper, file } = world()
   const ending = new AbortController()
