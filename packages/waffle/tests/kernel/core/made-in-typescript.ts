@@ -199,9 +199,10 @@ export class InTypeScript {
   }
 
   private mount(order: Of<typeof Making.MOUNT>): number {
-    const { path, mode, pages, isComputed: computed = false, namesCome, ifEmpty } = order
+    const { path, mode, pages, hasOwnRoom = false, namesCome, ifEmpty } = order
+    const { isComputed: computed = false } = order
     if (ifEmpty && !this.isEmpty(path)) return Math.min(0, this.look(path, true))
-    const volume = this.volumes.mount(path, { mode, pages, computed })
+    const volume = this.volumes.mount(path, { mode, pages, hasOwnRoom, computed })
     if (volume < 0) return orThere(volume, Errno.BUSY)
     if (namesCome) this.awaitNamesIn(volume)
     return 0

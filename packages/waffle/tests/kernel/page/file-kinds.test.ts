@@ -105,8 +105,10 @@ class Program extends ProgramCalls {
   }
 }
 
+/** Only Node and Bun have files in a folder of the computer. The cases of `api/node/folder` end threads that have some open. */
+type InPages = Exclude<keyof typeof Kind, "FOLDER">
 /** How a program gets each of them. Answers the descriptor. */
-const WAYS: Readonly<Record<keyof typeof Kind, (program: Program) => number>> = {
+const WAYS: Readonly<Record<InPages, (program: Program) => number>> = {
   TERMINAL(program) {
     const master = program.openMaster()
     // The other side opens only after `unlockpt`.

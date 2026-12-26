@@ -20,6 +20,8 @@ fn answer(_: Quiet, me: Caller, row: &'static File, asked: u32) -> Result<u32, R
     let kind = row.kind().get();
     let bytes = match Behind::of(kind) {
         Behind::Elsewhere => return Err(ANOTHER_BY_NOW),
+        // TypeScript asks whoever has the file.
+        Behind::Folder => return Err(Refusal::NotHere),
         // It is only a name.
         _ if row.flags().get().is_path_only() => return Err(Errno::EBADF.into()),
         // As on Linux these don't say that they are no terminal, but that they don't know the question.

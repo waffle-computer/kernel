@@ -107,15 +107,15 @@ fn say_link(
             Ok(())
         }
         About::Entry(ProcEntry::Cwd) => {
-            let directory = home.row().cwd().get().and_then(node_of);
-            let directory = directory.ok_or(Errno::ENOENT)?;
+            let file = home.row().cwd().get().ok_or(Errno::ENOENT)?;
+            let directory = node_of(file)?.ok_or(Errno::ENOENT)?;
             say_file(quiet, text, directory, OpenedBy::UNKNOWN, called)
         }
         About::Entry(ProcEntry::Exe) => say_exe(quiet, me, text, home, called),
         About::Entry(_) => Err(Errno::EINVAL.into()),
         About::Open(fd) => {
             let file = open_as(home, fd).ok_or(Errno::ENOENT)?;
-            match node_of(file) {
+            match node_of(file)? {
                 Some(node) => say_file(quiet, text, node, name_of(file), called),
                 None => Ok(say_nameless(text, file)?),
             }
@@ -255,7 +255,8 @@ fn say_nameless(text: Text, file: FileId) -> Result<(), Errno> {
             | FileKind::Device
             | FileKind::Image
             | FileKind::Computed
-            | FileKind::Fifo,
+            | FileKind::Fifo
+            | FileKind::Folder,
         )
         | None => return Err(Errno::ENOENT),
     }

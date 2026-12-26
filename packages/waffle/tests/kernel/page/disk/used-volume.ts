@@ -12,7 +12,7 @@ import { STORE_OWNER } from "../../../../kernel/page/disk-sleep.ts"
 import { troubleOf } from "../../../../kernel/page/disk-trouble.ts"
 import { PageFiles } from "../../../../kernel/page/page-files.ts"
 import type { SharedDisk } from "../../../../store/disk/disk.ts"
-import { VolumeFile } from "../../../../store/disk/disk-file.ts"
+import { type FirstLook, VolumeFile } from "../../../../store/disk/disk-file.ts"
 import { openVolume } from "../../../../store/disk/volume.ts"
 import { Errno } from "../../../../vfs/errno.ts"
 import { FakeStorage } from "../../../store/fake-storage.ts"
@@ -122,7 +122,7 @@ export class Site extends FakeStorage {
     super()
     if (file) this.files.set("one.1234", file)
   }
-  erase(image: SystemImage): Promise<string> {
+  erase(image: SystemImage, look?: Partial<FirstLook>): Promise<string> {
     const lock = {
       take: () => Promise.resolve(() => Promise.resolve()),
       isTaken: () => Promise.resolve(false),
@@ -130,7 +130,7 @@ export class Site extends FakeStorage {
     }
     return said(
       eraseVolume("one", programsOf(image), HANDOFF_MS, (name, patience, tellStage) =>
-        openThere()(name, patience, tellStage, lock, this),
+        openThere(look)(name, patience, tellStage, lock, this),
       ),
     )
   }
@@ -159,7 +159,11 @@ export async function start(file: MemoryFile, image: SystemImage): Promise<Progr
 /** The same without a look at the names before. */
 export async function startUnchecked(file: MemoryFile, image: SystemImage): Promise<Programs> {
   const tables = memoryFor(AT)
-  return installed(tables, openVolume(tables.memory, AT, STORE_OWNER, file, 0, EMPTIED), image)
+  return installed(
+    tables,
+    openVolume(tables.memory, AT, STORE_OWNER, file, undefined, EMPTIED),
+    image,
+  )
 }
 /** The volume as it is, with what a start gives away. */
 export function programsOn(file: MemoryFile): Programs {

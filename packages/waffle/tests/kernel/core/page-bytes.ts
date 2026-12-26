@@ -2,13 +2,25 @@
  * Files whose contents are elsewhere: a program of the system image, or what the page brings when somebody wants it. The test is the
  * page and has the image. In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/page-bytes.ts [CASE...]`.
  */
-import { Open, Whence } from "../../../kernel/abi/wire.ts"
+import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
+import { Making } from "../../../kernel/core/making.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { truncatePath } from "../../../kernel/core-ts/combined/more-calls.ts"
 import { ProgramFiles } from "../../../kernel/core-ts/combined/program-files.ts"
 import { Unfinished } from "../../../kernel/core-ts/combined/unfinished.ts"
-import { Disposition, Errno, Head, newStat, NO_PROGRAM, Signal } from "../core.ts"
+import {
+  Disposition,
+  Errno,
+  FIRST_VOLUME,
+  Head,
+  InodeField,
+  MountField,
+  mountRow,
+  newStat,
+  NO_PROGRAM,
+  Signal,
+} from "../core.ts"
 import { AT_CWD, stopClock } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
@@ -458,6 +470,55 @@ const cases: Record<string, Case> = {
     f.equal("fill of another file", page.step("fill", 0, page.file + 1), 0)
     f.equal("its contents are elsewhere", page.isElsewhere, true)
     f.isWhole(page.h)
+  },
+  "in a volume with its own room, a copy and a cut count only there"(f) {
+    const HOME = "/open/d"
+    const path = `${HOME}/tool`
+    /** The first page that is not in the row of a file, but on a page of the map. */
+    const FIRST_MAPPED = 7
+    const NEEDS = Math.ceil(LONG / PAGE) + 1
+    for (const [room, errno] of [
+      [NEEDS, 0],
+      [NEEDS - 1, Errno.NOSPC],
+    ] as const) {
+      const page = new System()
+      const { program, own } = page
+      const { w, at } = own.files
+      const kind = Making.MOUNT
+      own.root.make({ kind, path: HOME, mode: 0o755, pages: room, hasOwnRoom: true })
+      page.image.install(own, path, 0)
+      const volume = w[at.inode + own.rowOf(path) * InodeField.WORDS + InodeField.VOLUME]!
+      const [its, all] = [mountRow(volume), mountRow(FIRST_VOLUME)]
+      f.isTrue("it is a volume of its own", its !== all)
+      const before = w[all + MountField.PAGES]!
+      // The others have all that they may. When the volume itself is full, that they have room is no help.
+      w[all + MountField.LIMIT] = before + (errno === 0 ? 0 : 2 * NEEDS)
+      const counts = (what: string, pages: number): void => {
+        f.equal(`room for ${room}, ${what}: pages`, w[its + MountField.PAGES], pages)
+        f.equal(`room for ${room}, ${what}: of all`, w[all + MountField.PAGES], before)
+        f.isWhole(page.h)
+      }
+      f.equal(`room for ${room}: open to write`, program.open(path, Rights.BOTH), errno)
+      // What fits of a copy that finds no room stays with the file until somebody ends it, or empties the file.
+      counts("the copy", room)
+      const isElsewhere = own.files.isElsewhere(own.rowOf(path))
+      f.equal(`room for ${room}: its contents are elsewhere`, isElsewhere, errno !== 0)
+      if (errno !== 0) {
+        f.equal("make it empty", program.truncate(path, 0), 0)
+        counts("empty after a part", 0)
+        continue
+      }
+      isSame(f, "the copy", page.readFile(path), page.image.programs[0]!)
+      f.equal("make it shorter", program.truncate(path, PAGE + 1), 0)
+      counts("shorter", 2)
+      f.equal("make it longer", program.truncate(path, FIRST_MAPPED * PAGE), 0)
+      f.equal("open at the end", program.open(path, Rights.WRITE, FdFlag.APPEND), 0)
+      program.list([BUFFER, 2 * PAGE])
+      f.equal("write", program.write(program.opened!), 0)
+      counts("two pages and the map", 5)
+      f.equal("make it empty", program.truncate(path, 0), 0)
+      counts("empty", 0)
+    }
   },
   "a file that is not as long as its program stays as it was"(f) {
     const page = new System()

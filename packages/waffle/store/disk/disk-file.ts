@@ -355,12 +355,14 @@ export class VolumeFile implements DiskFile {
   }
 
   /**
-   * Delete the file, once it is closed. The root is compared before each try, because in Chromium a step in one from before a
-   * clear can delete the files of the next tab. So the file is looked up in the root that was compared, never in the old one.
+   * Delete the file, once it is closed. The root is compared before each try and the sign asked, because in Chromium a step in one from
+   * before a clear can delete the files of the next tab. So the file is looked up in the root that was compared, never in the old one.
    */
   async remove(): Promise<void> {
     const isRemoved = await insist(async () => {
       const root = await sameRoot(this.storage, this.root)
+      // A clear can come after that answer.
+      await stopIfCleared(this.sign)
       await root?.removeEntry(this.path)
       return root !== undefined
     }).catch((error: unknown) => {

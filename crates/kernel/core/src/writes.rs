@@ -148,7 +148,7 @@ pub extern "C" fn write_nothing(
         | Behind::Epoll
         | Behind::Watching
         | Behind::Process => Err::<u32, Refusal>(Errno::EINVAL.into()).into(),
-        Behind::Terminal => Err::<u32, Refusal>(Refusal::NotHere).into(),
+        Behind::Terminal | Behind::Folder => Err::<u32, Refusal>(Refusal::NotHere).into(),
         Behind::Elsewhere => Err::<u32, Refusal>(ANOTHER_BY_NOW).into(),
     }
 }
