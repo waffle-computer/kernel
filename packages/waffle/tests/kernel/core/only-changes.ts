@@ -8,14 +8,13 @@ import { Clock, FdFlag } from "../../../kernel/abi/wire.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Access, Job, PROC_BASE } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { Flag, TimerFlag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { Timer, TIMER_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { sharedNow, wallNow } from "../../../store/clock.ts"
-import { Errno, F, P, Signal } from "../core.ts"
+import { Errno, P, Signal } from "../core.ts"
 import { stopClock } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
-import { EDGE, EventProgram, inMs, setOf } from "./eventful-program.ts"
+import { comesDue, EDGE, EventProgram, inMs, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
 import { BUFFER } from "./program.ts"
@@ -64,12 +63,6 @@ function hearsChanges(f: Findings, program: EventProgram, fd: number, isBetween 
   const epoll = program.epoll()!
   f.equal("watch", program.watch(epoll, between, Ready.In | EDGE), 0)
   return epoll
-}
-const LONG_AGO = 1
-/** The time of a timer comes while others sleep, and nobody has looked since. */
-function comesDue({ world: { kernel }, task }: Hand, timer: number, at = LONG_AGO): void {
-  const row = TIMER_BASE + kernel.fileWord(kernel.file(task.home, timer), F.Target) * Timer.WORDS
-  new Float64Array(kernel.memory)[(row + Timer.Due) / 2] = at
 }
 
 /** One has heard of the timer and sleeps, and then another one makes the `act`. Of the next time it has to hear again. */
@@ -166,7 +159,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.isTrue("it is not due there", isDue())
     f.equal("it counts it too", program.take(timer), 1n)
     f.isTrue("it is due after a read", !isDue())
-    // When there is no room for the count it leaves everything as it is, whether Rust has told somebody or not.
+    // It counts only as many as there is room for, whether Rust has told somebody or not. A read gets the others too.
     const epoll = hearsChanges(f, program, timer)
     for (const isTold of [false, true]) {
       const often = { first: BigInt(LONG_MS) * 10n ** 6n, period: 1n }
