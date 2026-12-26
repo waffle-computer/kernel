@@ -287,13 +287,28 @@ wrote is lost then. It stays in memory, and the runtime tries again:
 
 A page finds out by calling `runtime.filesystem.sync()` after work that must not get lost. When that
 fails, keep the page open, and tell the person that their last changes are only in this tab until there
-is room. When the quota is used up, they can delete files of the site. When the device is full, that is
-not enough, and they have to make room on the device. When a later `sync()` returns, everything is saved.
+is room. They can delete files of the site, or make room on the device. When a later `sync()` returns,
+everything is saved.
 
 A volume keeps a few MiB of its file back, so that a deletion can be saved when the quota has nothing
-left. A browser gives a file its place on the device only when something is written there. So on a full
-device these MiB may not be there, and then a deletion is saved only after there is room again. The
-blocks of a deleted file are free after the save and four more flushes. Until then a power cut could
+left. That isn't enough on a device that is full itself. A browser lets a file get longer there, but gives
+it a place on the device only when something is written, and the few blocks that a deletion needs would
+be refused. So every volume that programs write to takes about 20 MiB more on the device: 16 MiB, and the
+few that were only kept back before. The runtime writes zeros there, once and in short pieces. It begins
+after a program's first save, goes on only while nothing has been saved for a second, and stops while the
+page is hidden. No save waits for all of it, and a volume that is only read writes nothing. 16 MiB is as
+much as the runtime usually keeps in memory of its files, so a deletion can be saved also when all of that
+has changed and waits.
+
+What an earlier page left in `/tmp` makes room on a full device too, already for the first save of a page.
+Only a write shows whether the device has room. So while such files are left, and fewer blocks are known to
+be there than that save needs, it writes zeros to the missing ones before anything else.
+
+When the tab closes before all of it is written, the next one goes on after its own first save. Until it
+is complete, and also when the quota or the device has no room for it, the volume works without it: on a
+full device a deletion may then be saved only once there is room again.
+
+The blocks of a deleted file are free after the save and four more flushes. Until then a power cut could
 bring the file back. When programs need these blocks, they wait for the flushes. When more blocks wait
 than are free, the runtime makes those flushes as soon as no program is waiting for the disk.
 

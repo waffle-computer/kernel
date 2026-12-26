@@ -255,7 +255,7 @@ function mountFrom(
   if (loss) held.takenByLog(loss.later.segments)
   const kept = new Kept(space, loss?.later, log.segments)
   held.fit()
-  space.fit()
+  space.fit(held.blocks.concat(kept.own))
   const { hasGap } = found
   const root = new Root(file, words, newest, older)
   writeLoss(root.words, loss)

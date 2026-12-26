@@ -17,7 +17,15 @@ import {
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
-import { hearLetGo, isClosed, isHeard, isLetGo, isOnceSaved, setFileState } from "./disk-hold.ts"
+import {
+  hearLetGo,
+  isClosed,
+  isHeard,
+  isHidden,
+  isLetGo,
+  isOnceSaved,
+  setFileState,
+} from "./disk-hold.ts"
 import { Flag } from "./head-values.ts"
 import { hasUnsaved, isAllKept } from "./unsaved.ts"
 
@@ -25,6 +33,8 @@ import { hasUnsaved, isAllKept } from "./unsaved.ts"
 const QUIET_MS = 40
 /** And at the latest this long after the first change, as today. */
 const LATEST_MS = 5000
+/** Room for deletions is set aside when nothing was saved for this long. */
+const ASIDE_AFTER_MS = 1000
 /** The flushes that a first save needs are made ahead when no program has needed the disk for this long. */
 const AHEAD_AFTER_MS = 100
 /** Ask the browser this often, while something is saved, whether the file is still the site's. An answer takes about half a millisecond. */
@@ -115,6 +125,8 @@ class DiskLoop {
   private losses = 0
   /** When the last commit was made that a program waited for. */
   private syncedAt = 0
+  /** When the last one of all was made, or this began. */
+  private savedAt = performance.now()
   /** When a program last got something from the disk, or this began. */
   private readAt = performance.now()
   /** What `onUnsaved` heard last, and whether the store had failed by then. */
@@ -208,10 +220,12 @@ class DiskLoop {
   private async idle(wake: number, leftMs: number): Promise<void> {
     const { disk } = this.job
     if (disk.step()) return
-    const calmMs = this.aheadAt() - performance.now()
+    const now = performance.now()
+    const calmMs = this.aheadAt() - now
     if (calmMs <= 0) return disk.flushAhead()
-    const limitMs = Math.min(leftMs, calmMs)
-    return this.restInReach(wake, limitMs)
+    const asideMs = this.asideAt() - now
+    if (asideMs <= 0) return this.setAside()
+    return this.restInReach(wake, Math.min(leftMs, calmMs, asideMs))
   }
   /** Sleeps. As long as the browser owes an answer, it does so in a way that lets this Worker hear it. */
   private async restInReach(wake: number, limitMs: number): Promise<void> {
@@ -233,6 +247,17 @@ class DiskLoop {
     return isSeen && disk.isUnsettled ? this.readAt + AHEAD_AFTER_MS : Infinity
   }
 
+  /** When room for deletions can be set aside, or never. */
+  private asideAt(): number {
+    const { w, disk } = this.job
+    return !isHidden(w) && disk.lacksAside ? this.savedAt + ASIDE_AFTER_MS : Infinity
+  }
+  private async setAside(): Promise<void> {
+    const { disk } = this.job
+    if (disk.needsRoomAside) await this.growFirst(() => disk.growForAside())
+    else disk.setAside()
+  }
+
   /** So many pages are changed that programs would soon find none. What the disk did not take waits for the next try. */
   private isCrowded(): boolean {
     const { w, disk } = this.job
@@ -245,13 +270,13 @@ class DiskLoop {
    * So the file grows only when the browser has just answered, which in WebKit takes the page too. False if the file has to go
    * first, or has ended.
    */
-  private async growFirst(): Promise<boolean> {
-    const { disk, file } = this.job
+  private async growFirst(grow = () => this.job.disk.growAhead()): Promise<boolean> {
+    const { file } = this.job
     // From before this question, which may stay without an answer.
     const trustedUntil = this.askedAt + ASK_EVERY_MS
     const isAnswered = await this.workUntil(this.ask(), trustedUntil)
     if (!isAnswered || this.isGivenUp || file.isLost) return false
-    disk.growAhead()
+    grow()
     return true
   }
 
@@ -288,7 +313,7 @@ class DiskLoop {
     if (!isAsked || now > trustedUntil || !disk.canSaveNow || isInDoubt(w))
       return this.rest(wake, Math.max(0, end - now))
     disk.save(true, true)
-    this.syncedAt = performance.now()
+    this.syncedAt = this.savedAt = performance.now()
     this.tellUnsaved()
     // What did not work, or took too long, is tried again once the browser has answered. So is a save in which a doubt came.
     if (file.isLost || disk.isRefused || this.syncedAt > trustedUntil) return
@@ -336,7 +361,8 @@ class DiskLoop {
     early?.catch(() => undefined)
     const isSync = want !== Atomics.load(w, Head.SYNC_DONE)
     disk.save(isSync, isLast)
-    if (isSync) this.syncedAt = performance.now()
+    this.savedAt = performance.now()
+    if (isSync) this.syncedAt = this.savedAt
     // Before anything else: the page may end while the browser is asked.
     this.tellUnsaved()
     // A save can take so long that whoever waits for it needs a newer answer.
