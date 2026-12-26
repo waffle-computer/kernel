@@ -32,6 +32,8 @@ import { WORKER, type World } from "../kernel/world.ts"
 
 /** Leave the first Wasm page for arguments and results. */
 const MOST_BYTES = 69 * PAGE_BYTES
+/** struct statfs, in bytes. */
+const STATFS = { BYTES: 88, FREE: 16 } as const
 /** What the store's flags are for libc. */
 const HOW = [
   [OpenFlag.CREAT, Open.CREAT],
@@ -250,6 +252,13 @@ export class Programs {
     return this.make({ kind: Making.ATTRIBUTES, path, owner: { uid, gid } })
   }
 
+  /** Blocks free on the volume of the open root directory. */
+  freeBlocks(): number {
+    const errno = this.by.call(this.task, "fd_statfs", 0, STATFS.BYTES)
+    if (errno !== 0) throw new Error(`fstatfs: ${errno}`)
+    const view = new DataView(this.program.memory.buffer, this.program.out)
+    return Number(view.getBigUint64(STATFS.FREE, true))
+  }
   sync(): number {
     return this.by.call(this.task, "fd_sync", 0)
   }
