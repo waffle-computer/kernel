@@ -44,7 +44,7 @@ class Story {
   private blocked = 0
   /** By the word: signals that wait there for the thread or its process. */
   private readonly waiting = new Map<number, number>()
-  /** A signal had come, and the thread let it in, when it began the call that holds it back. */
+  /** `kill` had answered, and the thread let the signal in, when it began the call that holds it back. */
   private isDue = false
   /** Signals that ended the thread, and those whose handlers ran. */
   readonly ends: number[] = []
@@ -64,7 +64,7 @@ class Story {
     if (actor === (Role.HOLDER as number)) this.isAsleep = kind === (Called.SLEEPS as number)
     switch (kind) {
       case N.BLOCKS:
-        this.isDue = this.hasCome
+        this.isDue = this.answers.length > 0 && this.hasCome
         return
       case N.HOLDS:
         return this.holds(note)

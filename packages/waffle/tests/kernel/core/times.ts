@@ -3,7 +3,7 @@
  * answers, and the clock stands still but for the waits. `LAB_CORE_MODULES=DIRECTORY bun packages/waffle/tests/kernel/core/times.ts`.
  */
 import { JS_TAG, newBroken } from "../../../kernel/abi/gate.ts"
-import { THROWN } from "../../../kernel/core/core.ts"
+import { THROWN } from "../../../kernel/abi/module-shape.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { bridgesAlone, withTheRest } from "./files.ts"
 

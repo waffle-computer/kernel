@@ -10,6 +10,7 @@ const planFor = (isSecond: boolean, isCaught: boolean): MaskPlan => ({
   isChecked: false,
   rounds: 1,
   looks: 1,
+  rests: 0,
   isSecond,
   isCaught,
   after: 0,
@@ -23,7 +24,9 @@ class WhileHeld extends EveryTurn<MaskPlan> {
   *all(plan: MaskPlan): Generator<Case<MaskPlan>> {
     for (const script of this.twoTurnsOf(plan, Role.HOLDER, Role.SENDER)) {
       const { notes } = this.run(this.caseWith(script, { plan }))
-      const holds = notes.find(({ kind }) => kind === N.HOLDS)!
+      const holds = notes.find(({ kind }) => kind === N.HOLDS)
+      // The signal came before that call, and has ended the thread.
+      if (!holds) continue
       const next = Array.from(this.accesses()).find(
         ({ actor, step }) => actor === Role.HOLDER && step > holds.step,
       )!
