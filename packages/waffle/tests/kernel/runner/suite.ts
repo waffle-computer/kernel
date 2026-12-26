@@ -20,15 +20,15 @@ export interface Suite {
   readonly isHidden?: boolean
   /** It is about the new kernel, and uses the programs of the new C library when somebody has them. */
   readonly usesNewLibrary?: boolean
-  /** It runs the files that the package gives to Node. They are made anew before anything else is built. */
+  /** It runs the files that the package gives to Node, or packs them. They are made anew before anything else is built. */
   readonly usesPackage?: boolean
   /**
    * It makes thousands of small Wasm memories, one after the other. From the fifth on Bun collects all garbage before it makes one,
    * and that takes longer than a whole try. `MANY_MEMORIES` keeps it from that.
    */
   readonly makesManyMemories?: boolean
-  /** The page that it opens in browsers, unless it builds that itself. */
-  site?(kernel: Kernel): Site
+  /** The runner builds this part's site once with the core selected for the run. */
+  site?(kernel: Kernel, part: string): Site
   /** The C programs that it needs, when only cases with one of these words are wanted. */
   guests?(wanted: readonly string[]): readonly Guest[] | Promise<readonly Guest[]>
   /** Makes more into the folder of the run, once and before all parts. */
