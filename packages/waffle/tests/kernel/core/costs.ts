@@ -37,7 +37,7 @@ import {
 import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { AT_CWD, idle, newTask, USERS, WORKER } from "../world.ts"
 import { Command, Flock } from "./added.ts"
-import { buildOf, Core } from "./builds.ts"
+import { AREAS, buildOf, Core } from "./builds.ts"
 import { callerOf, type Made, type Turns } from "./caller.ts"
 import "./with-terminals.ts"
 import { type Name as SocketName, socketCosts, WANTED as FOR_SOCKETS } from "./costs-sockets.ts"
@@ -101,7 +101,7 @@ const DEEP = "/open/one/two/three/four"
 async function newKernel(core: Core, bytesOf: BytesOf): Promise<CombinedCalls> {
   const at = kernelLayout({ pages: PAGES, processes: PROCESSES })
   const modules =
-    core === Core.TYPESCRIPT ? undefined : await loadModules(buildOf(core, bytesOf), at)
+    core === Core.TYPESCRIPT ? undefined : await loadModules(buildOf(core, bytesOf), at, AREAS)
   const memory = modules ? wordsOf(modules) : newMemory(at)
   SharedStore.format(memory, at, false)
   const kernel = new Kernel(memory, at, WORKER)

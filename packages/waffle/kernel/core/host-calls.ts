@@ -161,6 +161,7 @@ export interface KernelExports {
   pass_memory(caller: number, to: number): number
   create_host(caller: number, uid: number, gid: number, now: number): number
   wait_into(caller: number, which: number, id: number, how: number): number
+  kill(caller: number, pid: number, signal: number): number
   thread_kill(caller: number, thread: number, signal: number): number
   leave_wait(caller: number): number
   wake_again(caller: number): number
@@ -172,8 +173,9 @@ export interface KernelExports {
   set_suspended(caller: number, isSuspended: number, saved: number): number
   claim_signal(caller: number): number
   signal_group(caller: number, group: number, signal: number): number
-  alarm_into(caller: number, changes: number, left: number, every: number): number
+  exchange_alarm(caller: number, changes: number, left: number, every: number): number
   ring_alarm(caller: number): number
+  run_time(caller: number, isWhole: number): number
   start_for(caller: number, now: number, ...how: StartWords): number
   end_app(caller: number, app: number, signal: number): number
   app_count(caller: number, app: number): number
@@ -207,8 +209,7 @@ export interface WithoutLock {
   reserve_memory(caller: number, pages: number, most: number): number
   set_memory_pages(memory: number, pages: number): undefined
   grow_memory(memory: number, from: number, to: number): number
-  begin_starving(caller: number): undefined
-  end_starving(caller: number): undefined
+  starve(caller: number, isExhausted: number): number
   be_ready(caller: number): undefined
   set_idle(caller: number, isIdle: number): undefined
   set_load(caller: number, processes: number): undefined
@@ -716,6 +717,10 @@ export abstract class HostCalls {
 
   // Signals
 
+  /** The process of `slot` sends it, see `Calls.kill`. `undefined` when TypeScript has to do it. */
+  kill(slot: number, pid: number, signal: number): number | undefined {
+    return this.call("kill", this.caller(slot), pid, signal)
+  }
   /** To one thread of the process of `slot`. */
   tell(slot: number, thread: number, signal: number): number {
     return this.ask("thread_kill", this.caller(slot), thread, signal)
@@ -759,11 +764,20 @@ export abstract class HostCalls {
   /** Puts the alarm of the process into `old`, and sets it anew if there is a `next`. */
   exchangeAlarm(slot: number, old: AlarmSetting, next?: Readonly<AlarmSetting>): true {
     const [left, every] = [next?.left ?? 0, next?.every ?? 0]
-    const at = this.ask("alarm_into", this.caller(slot), Number(next !== undefined), left, every)
-    const told = new Float64Array(this.words.buffer, at, 2)
+    this.ask("exchange_alarm", this.caller(slot), Number(next !== undefined), left, every)
+    const told = this.toldTimes(2)
     old.left = told[0]!
     old.every = told[1]!
     return true
+  }
+  /** Times that a call has put onto the stage. */
+  private toldTimes(count: number): Float64Array {
+    return new Float64Array(this.stage.buffer, this.stage.byteOffset, count)
+  }
+  /** Milliseconds that a thread has run, or with `all` its whole process. */
+  runTime(slot: number, all: boolean): number {
+    this.ask("run_time", this.caller(slot), Number(all))
+    return this.toldTimes(1)[0]!
   }
   /** `undefined` when TypeScript has to do it. */
   ringAlarm(slot: number): true | undefined {
@@ -949,7 +963,7 @@ export abstract class HostCalls {
     return true
   }
 
-  // Memories of programs. The first six take no lock.
+  // Memories of programs. The first five take no lock.
 
   countMemory(pages: number): number | undefined {
     return this.withoutLock("count_memory", this.caller(0), pages)
@@ -965,13 +979,9 @@ export abstract class HostCalls {
   growMemory(memory: number, from: number, to: number): boolean {
     return this.withoutLock("grow_memory", memory, from, to) !== 0
   }
-  beginStarving(): true {
-    this.withoutLock("begin_starving", this.caller(0))
-    return true
-  }
-  endStarving(): true {
-    this.withoutLock("end_starving", this.caller(0))
-    return true
+  /** How often that has been asked. */
+  starve(isExhausted: boolean): number | undefined {
+    return this.withoutLock("starve", this.caller(0), Number(isExhausted))
   }
   releaseMemory(slot: number): true {
     return this.do("release_memory", this.caller(slot))

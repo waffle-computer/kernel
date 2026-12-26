@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 /** The Worker that answers all lanes. */
-import { admission } from "../worker/admission/office.ts"
+import { admissionBy } from "../worker/admission/office.ts"
 import { companion } from "../worker/companion.ts"
 import { compile } from "../worker/compile.ts"
 import { coreFrom, LaneCore } from "../core.ts"
@@ -18,8 +18,10 @@ const early: ToLaneWorker[] = []
 
 async function start(setup: WorkerSetup, { spare, spins }: LaneSetup): Promise<void> {
   const joined = await join(setup)
+  if (joined === Refusal.OtherBuild) return post({ otherBuild: true })
   if (joined === Refusal.OtherLocks) return post({ otherLocks: true })
   if (joined === Refusal.Ended) return
+  const admission = admissionBy(setup.admission)
   host = new LaneHost(joined.kernel, joined.files, new SystemImage(setup.image), {
     ...setup.options,
     core: coreFrom(setup.options.core),

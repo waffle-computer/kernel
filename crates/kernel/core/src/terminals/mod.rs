@@ -8,6 +8,7 @@
 //! terminal, see `notes`.
 mod line;
 mod master;
+mod names;
 mod notes;
 mod open;
 mod page;
@@ -17,15 +18,18 @@ mod settings;
 mod slave;
 
 pub use master::{has_output, is_left, takes_keys};
+pub use names::{
+    TerminalName, behind, may_use, say_name, set_mode, set_open_mode, tell_named, tell_open,
+};
 pub use notes::note_all;
-pub use open::{TerminalName, close_slave, open_named};
+pub use open::{close_slave, open_named};
 pub use sessions::{control, for_new_session, hang_up as close_master, leader_ends, leads};
 pub use slave::{can_print, can_read, end_call, is_hung_up, wait_to_print};
 
 use crate::calls::{Caller, begin};
 use crate::ends::can_all_end;
 use crate::held::{Step, opened};
-use abi::layout::FileKind;
+use abi::layout::{Errno, FileKind};
 use abi::{Refusal, Reply, Stop};
 use ground::host;
 use ground::ids::FileId;
@@ -90,7 +94,7 @@ fn read_side(
         let file = begun_on(locked, me, fd, step)?;
         let side = side_of(file)?;
         if !file.row().flags().get().may_read() {
-            return Err(Refusal::NotHere.into());
+            return Err(Errno::EBADF.into());
         }
         can_signal(locked, file, false)?;
         match side {
@@ -107,7 +111,7 @@ pub fn write(caller: u32, fd: i32, bytes: u32, step: Step) -> Reply {
         let file = begun_on(locked, me, fd, step)?;
         let side = side_of(file)?;
         if !file.row().flags().get().may_write() {
-            return Err(Refusal::NotHere.into());
+            return Err(Errno::EBADF.into());
         }
         can_signal(locked, file, side == Side::Master)?;
         match side {

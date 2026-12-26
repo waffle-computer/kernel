@@ -68,13 +68,7 @@ export const STARTS: Round = {
 /** Writes to its output, where another program may wait for it. */
 export const WRITES: Round = {
   imports: [WRITE],
-  code: constant(STDOUT).concat(
-    constant(LIST),
-    constant(1),
-    constant(OUT),
-    call(0),
-    DROP,
-  ),
+  code: constant(STDOUT).concat(constant(LIST), constant(1), constant(OUT), call(0), DROP),
 }
 /** Makes and removes a directory. */
 export const MAKES: Round = {

@@ -5,16 +5,18 @@ import { join } from "node:path"
 import { type CampaignOptions, runCampaign } from "../campaign.ts"
 import { parseSeed } from "../random.ts"
 import { JobKind } from "../shard.ts"
+import type { Asides } from "../threads/baton.ts"
 import { caseOf, withPlan } from "../threads/cases.ts"
 import { End } from "../threads/control.ts"
 import type { Case, Lab } from "../threads/lab.ts"
 import { openLab, ThreadRunner } from "../threads/runner.ts"
 import { Happened } from "../threads/subject.ts"
 import type { ThreadSuite } from "../threads/suite.ts"
-import { parseTrace } from "../trace.ts"
+import { parseTrace, type TraceEnd } from "../trace.ts"
 import { runInWorker } from "../worker-process.ts"
 import type { GatePlan } from "./programs/gate.ts"
-import { forms, Place, Scene, type ScenePlan, TOUCHED } from "./programs/scenes.ts"
+import { forms, TOUCHED } from "./programs/forms.ts"
+import { Place, Queue, Scene, type ScenePlan, STORED, TIMES } from "./programs/scenes.ts"
 import { gate } from "./suites/gate.ts"
 
 const MAIN = join(import.meta.dir, "suites", "main.ts")
@@ -50,17 +52,24 @@ afterAll(async () => {
 })
 
 /** One scene with no pauses, so that only the order of the two actors is left to the seed. */
-function play(scene: Scene, seed = 1n, place?: Place) {
-  const one: Case<ScenePlan> = { ...caseOf(scenes, seed), plan: { scene, place }, pauses: [] }
+function play(scene: Scene, seed = 1n, place?: Place, asides?: Asides) {
+  const plan = { scene, place }
+  const one: Case<ScenePlan> = { ...caseOf(scenes, seed), plan, pauses: [], asides }
   const { end, message, notes: all, hash } = lab.run(one, true)
-  const said = all.filter(({ kind }) => kind >= 0)
+  const said = all.filter(({ kind }) => kind >= 0 && kind !== STORED)
+  const changes = all.filter(({ kind }) => kind === STORED).map(({ a, b, d }) => [a, b, d])
   const notes = said.map(({ kind, a }) => [kind, a] as const)
   const missed = all.filter(({ kind }) => kind === Happened.MISSED)
-  return { end, message, missed, hash, notes, kinds: said.map(({ kind }) => kind) }
+  const held = all.filter(({ kind }) => kind === Happened.HELD)
+  const kinds = said.map(({ kind }) => kind)
+  return { end, message, missed, held, changes, hash, notes, kinds }
 }
 const seeds = Array.from({ length: 20 }, (_, seed) => BigInt(seed))
 
 const additions = ({ adds }: GatePlan): number => adds.reduce((sum, count) => sum + count, 0)
+
+const violationOf = (trace: string) =>
+  (JSON.parse(trace.trimEnd().split("\n").at(-1)!) as TraceEnd).violation
 
 function campaign(options: Partial<CampaignOptions> = {}) {
   const all = Array.from({ length: SEEDS }, (_, seed) => BigInt(seed))
@@ -88,6 +97,8 @@ test.each(gate.mutants.filter(({ name }) => name !== STAND_STILL).map(({ name })
     const [failure] = report.failures
     const text = await Bun.file(failure!.minimized).text()
     const { input } = parseTrace(text).subject
+    const { property, cause } = failure!.violation
+    expect(violationOf(text)).toMatchObject({ property, cause })
     const { plan, asides } = input as Case<GatePlan>
     expect(asides).toBeUndefined()
     const found = caseOf(gate, parseSeed(failure!.seed)).plan
@@ -146,6 +157,48 @@ test("messages of one sender keep their order", () => {
     ])
 })
 
+test("tasks of one kind keep their order", () => {
+  for (const seed of seeds) {
+    const { notes } = play(Scene.QUEUES, seed)
+    for (const queue of Object.values(Queue))
+      expect(notes.filter(([kind]) => kind === queue).map(([, i]) => i)).toEqual([0, 1, 2])
+  }
+})
+
+test("whoever sleeps for longest is woken first", () => {
+  for (const seed of seeds) expect(play(Scene.OLDEST, seed).kinds).toEqual([0])
+})
+
+test("a wait that may take no time is over at once", () => {
+  expect(play(Scene.NO_TIME).kinds).toEqual([1])
+})
+
+test("others come in between two plain accesses", () => {
+  const looks = seeds.flatMap((seed) => play(Scene.LOOK_TWICE, seed).kinds)
+  expect(looks).toContain(1)
+  // The two halves of `+=` are two of them, so an addition of somebody else can be lost.
+  const sums = seeds.flatMap((seed) => play(Scene.ADD, seed).kinds)
+  expect(sums).toHaveLength(seeds.length)
+  expect(Math.min(...sums)).toBeLessThan(2 * TIMES)
+})
+
+test("an actor that is doomed ends after so many accesses", () => {
+  for (const seed of seeds) {
+    const { end, kinds } = play(Scene.DOOM, seed)
+    expect(end).toBe(End.FINISHED)
+    expect(kinds[0]).toBeGreaterThanOrEqual(TIMES)
+    expect(kinds[0]).toBeLessThan(100 * TIMES)
+  }
+})
+
+test("an actor is put aside now and then, when the case says so", () => {
+  const asides: Asides = { odds: 0.5, oddsAtRisk: 0.5, ms: [1], who: [1] }
+  const { held } = play(Scene.TERMINATE, 1n, undefined, asides)
+  expect(held.length).toBeGreaterThan(0)
+  expect(new Set(held.map(({ actor }) => actor))).toEqual(new Set([1]))
+  expect(play(Scene.TERMINATE).held).toEqual([])
+})
+
 test("a terminated actor touches nothing once it is gone", () => {
   for (const seed of seeds)
     expect(play(Scene.TERMINATE, seed)).toMatchObject({ end: End.FINISHED, kinds: [1] })
@@ -177,9 +230,43 @@ test("every way to name one element is a step", () => {
 })
 
 test("whatever would go past the scheduler is refused", () => {
-  const { kinds } = play(Scene.BULK)
-  expect(kinds).toHaveLength(19)
+  const { end, message, kinds } = play(Scene.REFUSED)
+  expect(kinds).toHaveLength(14)
   expect(kinds).not.toContain(0)
+  // The scene catches each of them, and still it does not pass.
+  expect(end).toBe(End.THREW)
+  expect(message).toMatch(/^Error: The simulator has no /)
+})
+
+test("copies do what those of the browser do", () => {
+  for (const seed of seeds)
+    expect(play(Scene.COPIES, seed).kinds).toEqual(
+      // All eight, two of them, and whether each copy at the ends is right.
+      [
+        [9, 8, 8, 1, 2, 3, 4, 0],
+        [1, 2],
+        [1, 1, 1, 1, 1],
+      ].flat(),
+    )
+})
+
+test("others may find a copy half done, and no access at which somebody ends comes between the halves", () => {
+  const all = Array.from({ length: 200 }, (_, seed) => play(Scene.HALF_COPY, BigInt(seed)).notes)
+  expect(all.some(([seen]) => seen![1] === 1)).toBe(true)
+  for (const [, atTheEnd] of all) expect(atTheEnd).toEqual([1, 0])
+})
+
+test("a watch hears of plain stores that change a word, also of those that a copy makes", () => {
+  for (const seed of seeds)
+    expect(play(Scene.STORED, seed).changes).toEqual([
+      [1, 0, 7],
+      [1, 7, 8],
+      // `set`, then `fill`, and then `copyWithin`.
+      [1, 8, 6],
+      [0, 0, 6],
+      [2, 5, 6],
+      [4, 0, 6],
+    ])
 })
 
 test.each(Object.values(Place))(
@@ -192,6 +279,39 @@ test.each(Object.values(Place))(
       })
   },
 )
+
+test("an error that somebody has reported ends the run, although that one is ended before its next event", () => {
+  for (const seed of seeds)
+    expect(play(Scene.GONE_WITH_AN_ERROR, seed)).toMatchObject({
+      end: End.THREW,
+      message: "Error: reported before the end",
+    })
+})
+
+test("code is cut off once, before the access that was asked for, and goes on after that", () => {
+  const { end, notes } = play(Scene.CUT_OFF)
+  expect(end).toBe(End.FINISHED)
+  expect(notes).toEqual([
+    [1, 3],
+    [1, 3],
+    [2, 3 + TIMES],
+  ])
+})
+
+test("what an ended actor's code catches lets it tidy up with so many accesses, and no more", () => {
+  // Two of them say how much it had worked.
+  for (const seed of seeds)
+    expect(play(Scene.TIDIES_UP, seed)).toMatchObject({
+      end: End.FINISHED,
+      notes: [
+        [1, 0],
+        [1, TIMES - 2],
+      ],
+    })
+  for (const seed of seeds)
+    for (const scene of [Scene.TIDIES_NOTHING, Scene.ENDS_IN_A_TIMER, Scene.ENDS_IN_A_PROMISE])
+      expect(play(scene, seed)).toMatchObject({ end: End.FINISHED, notes: [[1, 0]] })
+})
 
 test("nobody ends in a smaller plan that lets nobody end", async () => {
   const runner = await ThreadRunner.open(gate)

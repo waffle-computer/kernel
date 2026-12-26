@@ -3,7 +3,7 @@
  * these tests ask TypeScript either way.
  */
 import { newTables } from "../../../../kernel/core/tables.ts"
-import { coreNamed, modulesFor } from "../../core/builds.ts"
+import { AREAS, coreNamed, modulesFor } from "../../core/builds.ts"
 import { coreFile } from "../../core/files.ts"
 import {
   type CoreModules,
@@ -24,7 +24,7 @@ export interface TestMemory {
 }
 export function memoryFor(at: KernelLayout): TestMemory {
   if (!compiled) return { memory: newMemory(at), core: undefined }
-  const core = { ...compiled, tables: newTables(at) }
+  const core = { ...compiled, ...newTables(at, AREAS) }
   return { memory: wordsOf(core), core }
 }
 const fail = (error: unknown): never => {

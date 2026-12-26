@@ -1,13 +1,13 @@
 //! `send` and `recv` with all that belongs to them. The bytes of a connection go the way of `read` and `write`. A datagram arrives
 //! as a whole or not at all, so its steps change nothing that anybody sees before the last one.
 use crate::program::{LONGEST_CALL, Pieces, Span};
-use crate::sockets::{NamePlace, no_place, staged_address};
+use crate::sockets::{NamePlace, no_place, socket_type, staged_address};
 use crate::streams::{
     EndsWith, Moved, READ_AT_ONCE, WRITE_AT_ONCE, read_pieces, tries_for, write_at_position,
 };
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::Tried;
-use crate::{Here, host, once_free};
+use crate::{Here, again, host, once_free, replied};
 use abi::layout::{Errno, SocketType, answer, area, feature, message, step, wire};
 use abi::{Answer, Failure, RefusalOf, Reply, StopOf};
 
@@ -169,7 +169,8 @@ fn send_from(
 ) -> Here<u32> {
     const KNOWN: i32 = message::DONTWAIT | message::NOSIGNAL;
     turns(0);
-    let is_stream = match type_of(fd)? {
+    let done = again::done_before();
+    let is_stream = match type_of(fd, done)? {
         Ok(kind) => kind == SocketType::Stream as u32,
         Err(failure) => return Some(Err(failure)),
     };
@@ -180,7 +181,7 @@ fn send_from(
         return Some(Err(Errno::ENOTSUP.into()));
     }
     let sent = if is_stream {
-        send_bytes(fd, from, bytes, flags)?
+        send_bytes(fd, from, bytes, flags, done.unwrap_or(0))?
     } else {
         // Nobody waits to send one.
         let to = match address_of(to, to_bytes)? {
@@ -196,17 +197,22 @@ fn send_from(
         0
     }))
 }
-/// Which type of socket it is. Whoever asks makes the call for that type, and the kernel looks again then.
+/// Which type of socket it is. Whoever asks makes the call for that type, and the kernel looks again then. Only a call on a
+/// connection has `done` a part, see `again`, and goes on in the open file that it had then.
 #[inline(always)]
-fn type_of(fd: i32) -> Here<u32> {
-    crate::sockets::socket_type(fd)
+fn type_of(fd: i32, done: Option<u32>) -> Here<u32> {
+    if done.is_some() {
+        return Some(Ok(SocketType::Stream as u32));
+    }
+    socket_type(fd)
 }
-/// Answers how many have gone.
+/// Answers how many have gone. The try before this one has sent `done` of them.
 #[inline(always)]
-fn send_bytes(fd: i32, from: Span, bytes: u32, flags: i32) -> Here<u32> {
+fn send_bytes(fd: i32, from: Span, bytes: u32, flags: i32, done: u32) -> Here<u32> {
     let bytes = bytes.min(LONGEST_CALL);
-    let mut tries =
-        tries_for(bytes > WRITE_AT_ONCE).saying(late_if(flags & message::DONTWAIT != 0));
+    let mut tries = tries_for(bytes > WRITE_AT_ONCE)
+        .saying(late_if(flags & message::DONTWAIT != 0))
+        .behind(done);
     let moved = write_at_position(&mut tries, fd, Pieces::one(from), bytes);
     tries.spend(moved.bytes);
     let is_broken = moved.is_broken() && moved.bytes == 0;
@@ -245,6 +251,12 @@ fn address_of(at: u32, bytes: u32) -> Here<u32> {
 }
 /// The datagram goes to the peer of the socket.
 const TO_PEER: u32 = u32::MAX;
+/// A datagram that needs another step. Behind a lane this try may be one that can't wait, also not for the lock. Then the next one
+/// makes the call from its start, because nobody has seen anything of it yet.
+#[inline(always)]
+fn starts_anew() -> bool {
+    again::hands_on(0)
+}
 #[inline(always)]
 fn send_one(fd: i32, mut pieces: Pieces, total: u32, to: u32) -> Here<()> {
     let mut tries = tries_for(total > READ_AT_ONCE);
@@ -262,7 +274,7 @@ fn send_one(fd: i32, mut pieces: Pieces, total: u32, to: u32) -> Here<()> {
             Tried::Failed(failure) => return Some(Err(failure)),
             Tried::NotHere => return None,
         }
-        if done == total {
+        if done == total || starts_anew() {
             tries.spend(total);
             return Some(Ok(()));
         }
@@ -277,19 +289,18 @@ pub fn write_one(fd: i32, pieces: u32, count: u32) -> Reply {
 }
 #[inline(always)]
 fn write_from(fd: i32, pieces: u32, count: u32) -> Here<u32> {
-    if type_of(fd)?.ok()? != SocketType::Dgram as u32 {
+    if socket_type(fd)?.ok()? != SocketType::Dgram as u32 {
         return None;
     }
-    let (list, total) = Pieces::of(pieces, count)?;
+    let (list, total) = match Pieces::of(pieces, count) {
+        Ok(list) => list,
+        Err(errno) => return Some(Err(errno.into())),
+    };
     Some(send_one(fd, list, total, TO_PEER)?.map(|()| total))
 }
 #[inline(always)]
 fn reply_of(came: Here<u32>) -> Reply {
-    match came {
-        Some(Ok(bytes)) => Reply::with(Answer::DONE, bytes),
-        Some(Err(failure)) => Reply::with(Answer::from_number(-failure.number()), 0),
-        None => Reply::with(Answer::from_number(answer::NOT_HERE), 0),
-    }
+    replied(came.map(|moved| moved.map(|bytes| Reply::with(Answer::DONE, bytes))))
 }
 /// The same as `read` and `write` end with it.
 #[inline(always)]
@@ -407,7 +418,8 @@ fn receive_to(
         | message::NOSIGNAL
         | message::CLOEXEC;
     turns(0);
-    let is_stream = match type_of(fd)? {
+    let done = again::done_before();
+    let is_stream = match type_of(fd, done)? {
         Ok(kind) => kind == SocketType::Stream as u32,
         Err(failure) => return Some(Err(failure)),
     };
@@ -423,7 +435,7 @@ fn receive_to(
         return Some(Err(Errno::ENOTSUP.into()));
     }
     let (told_bytes, told_flags) = if is_stream {
-        let came = match receive_bytes(fd, into, bytes, flags)? {
+        let came = match receive_bytes(fd, into, bytes, flags, done.unwrap_or(0))? {
             Ok(came) => came,
             Err(failure) => return Some(Err(failure)),
         };
@@ -465,15 +477,18 @@ fn how_of(flags: i32) -> u32 {
     };
     peek | late_if(flags & message::DONTWAIT != 0)
 }
+/// Answers how many have come. The try before this one has put down `done` of them.
 #[inline(always)]
-fn receive_bytes(fd: i32, into: Span, bytes: u32, flags: i32) -> Here<u32> {
+fn receive_bytes(fd: i32, into: Span, bytes: u32, flags: i32, done: u32) -> Here<u32> {
     let is_peek = flags & message::PEEK != 0;
     let (ends_with, all) = if flags & message::WAITALL != 0 && !is_peek {
         (EndsWith::Nothing, step::ALL | step::MORE)
     } else {
         (EndsWith::Less, 0)
     };
-    let mut tries = tries_for(bytes > READ_AT_ONCE).saying(how_of(flags) | all);
+    let mut tries = tries_for(bytes > READ_AT_ONCE)
+        .saying(how_of(flags) | all)
+        .behind(done);
     let list = Pieces::one(into);
     let moved = read_pieces(&mut tries, list, bytes, ends_with, |done, wanted, how| {
         kernel::peek(caller(), fd, wanted, how, done)
@@ -534,7 +549,7 @@ fn receive_one(fd: i32, pieces: Pieces, total: u32, saying: u32) -> Here<Came> {
         }
         done += came;
         moved += came;
-        if done == wanted {
+        if done == wanted || starts_anew() {
             tries.spend(moved);
             return Some(Ok(Came { length, port, form }));
         }
@@ -548,9 +563,12 @@ pub fn read_one(fd: i32, pieces: u32, count: u32) -> Reply {
 }
 #[inline(always)]
 fn read_to(fd: i32, pieces: u32, count: u32) -> Here<u32> {
-    if type_of(fd)?.ok()? != SocketType::Dgram as u32 {
+    if socket_type(fd)?.ok()? != SocketType::Dgram as u32 {
         return None;
     }
-    let (list, total) = Pieces::of(pieces, count)?;
+    let (list, total) = match Pieces::of(pieces, count) {
+        Ok(list) => list,
+        Err(errno) => return Some(Err(errno.into())),
+    };
     Some(receive_one(fd, list, total, 0)?.map(|came| came.length.min(total)))
 }

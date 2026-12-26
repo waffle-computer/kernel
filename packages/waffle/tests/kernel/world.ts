@@ -57,6 +57,7 @@ import {
   SocketState,
   T,
   TERMINAL_BASE,
+  TerminalRow,
   WORD_BYTES,
   WORKER_BASE,
   STARTED_FIELDS,
@@ -311,7 +312,7 @@ export function runsFile(world: World, slot: number): void {
   kernel.setProc(slot, P.Program, kernel.proc(slot, P.Uses))
   kernel.setProc(slot, P.Uses, 0)
 }
-/** The mask as a program gets it: the quick way first. */
+/** The mask as a program gets it: the quick way first. When it fails, a signal that has come before stays for the end of the call. */
 export function maskIn(
   { five, calls, seat, kernel }: World,
   how: number,
@@ -320,7 +321,7 @@ export function maskIn(
 ): number {
   const first = five.quickMask(how, set, old)
   if (first === SLOW) return five.mask(how, set, old)
-  if (calls.gone(seat.proc) || kernel.deliverable(seat.proc.slot))
+  if (first === 0 && (calls.gone(seat.proc) || kernel.deliverable(seat.proc.slot)))
     throw new Error("the quick answer was not all there was to do")
   return first
 }
@@ -489,8 +490,18 @@ interface Table {
   /** Fields that hold a time of day, or a note that says nothing about the system. */
   readonly times?: readonly number[]
 }
-/** Rows of what programs wait for like files. The first word of each is 0 when it is free. */
-const FEATURES = [
+interface Feature extends Pick<Table, "name" | "words" | "isUnused"> {
+  readonly first: number
+  readonly count: number
+  /** The field that is 0 in a free row. */
+  readonly state: number
+}
+/** Who stands beside a watch among those with something to tell means nothing while it isn't one of them. */
+const isNeighbourOfNone = (table: Int32Array, row: number, field: number): boolean =>
+  (field === features.Watch.NextReady || field === features.Watch.PreviousReady) &&
+  table[row + features.Watch.IsReady] === 0
+/** Rows of what programs wait for like files. */
+const FEATURES: readonly Feature[] = [
   {
     name: "eventfd",
     first: features.EVENT_BASE,
@@ -525,6 +536,7 @@ const FEATURES = [
     words: features.Watch.WORDS,
     count: features.MAX_WATCHES,
     state: features.Watch.Epoll,
+    isUnused: isNeighbourOfNone,
   },
   {
     name: "inotify",
@@ -540,7 +552,7 @@ const FEATURES = [
     count: features.MAX_PROCESS_FILES,
     state: features.ProcessFile.Life,
   },
-] as const
+]
 /** What a new file fills in. The other fields are as they have to be in a free inode already. */
 const IDLE_INODE = [
   I.UID,
@@ -643,15 +655,22 @@ export function clearFreeHandles({ at, store }: Tables): void {
 }
 /**
  * By which name a file was opened. Only Rust notes that, for `/proc/PID/fd/N`. The core in TypeScript says any name of the file, as it
- * always did, because it goes when the last call is in Rust. `core/repaired.ts` has the cases for it.
+ * always did, because it goes when the last call is in Rust. `core/repaired.ts` and `core/terminal-names.ts` have the cases for it.
  */
-export function clearOpenedNames({ at, store }: Tables): void {
+export function clearOpenedNames({ at, store, kernel: words }: Tables): void {
+  for (let row = FILE_BASE; row < FILE_BASE + MAX_FILES * F.WORDS; row += F.WORDS)
+    if (words[row + F.Kind] === Kind.TERMINAL) words[row + F.Aux] = 0
   for (let handle = 1; handle < store[Head.HANDLE_HIGH]!; handle++) {
     const row = at.handle + handle * H.WORDS
     const ino = store[row + H.INODE]!
     // Of a file of `/proc` this word says how far somebody has read.
     if (ino < COMPUTED && !isDirectoryIn(store, at, ino)) store[row + H.DIR_AT] = 0
   }
+}
+/** The modes of terminals. Only Rust has them, see `core/terminal-names.ts`. TypeScript goes before it would need them. */
+export function clearTerminalModes(words: Int32Array): void {
+  for (let terminal = 0; terminal < MAX_TERMINALS; terminal++)
+    words[TERMINAL_BASE + terminal * T.WORDS + TerminalRow.Mode] = 0
 }
 const isDirectoryIn = (store: Int32Array, at: Layout, ino: number): boolean =>
   ino > 0 && ino < COMPUTED && store[at.inode + ino * I.WORDS + I.MODE]! >>> 16 === FileType.DIR
@@ -854,7 +873,7 @@ export function differences(left: Tables, right: Tables, undone = false): string
       idle: upTo(COMMAND_WORDS),
       isFree: hasNoProcess,
     },
-    ...FEATURES.map(({ name, first, words, count, state }) => ({
+    ...FEATURES.map(({ name, first, words, count, state, isUnused }) => ({
       name,
       of: "kernel" as const,
       from: first,
@@ -862,6 +881,7 @@ export function differences(left: Tables, right: Tables, undone = false): string
       words,
       idle: upTo(words),
       isFree: (table: Int32Array, row: number) => table[row + state] === 0,
+      isUnused,
     })),
     {
       name: "socket",

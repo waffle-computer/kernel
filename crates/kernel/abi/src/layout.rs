@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
-/// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = -269829603;
+/// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
+pub const VERSION: i32 = 941465889;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -30,6 +30,7 @@ pub mod global {
     pub const PROC_HIGH: u32 = 264;
     pub const MARKS: u32 = 268;
     pub const STARVING: u32 = 272;
+    pub const EXHAUSTED: u32 = 276;
     pub const IDLE: u32 = 284;
     pub const DISK_WAIT: u32 = 288;
     pub const LOAD_AT: u32 = 420;
@@ -429,7 +430,6 @@ pub mod kernel {
     pub const MOST_PROCS: i32 = 1024;
     pub const NONE: i32 = -1;
     pub const NO_BIRTH: i32 = 0;
-    pub const OWNER_WORDS: i32 = 3;
     pub const PAGE_OWNER: i32 = 64;
     pub const PIPE_BASE: i32 = 32878;
     pub const PIPE_BUF: i32 = 4096;
@@ -565,7 +565,7 @@ pub mod head {
     pub const DISK_BLOCKS: u32 = 1344;
     pub const DISK_FREE: u32 = 1348;
     pub const DISK_AVAILABLE: u32 = 1352;
-    pub const SITE: u32 = 1356;
+    pub const DOUBTS_SETTLED: u32 = 1356;
     pub const MEMORY_INODES: u32 = 1364;
     pub const MEMORY_SLOTS: u32 = 1368;
     pub const WORK_AT: u32 = 1372;
@@ -573,6 +573,7 @@ pub mod head {
     pub const LOST_BY: u32 = 1380;
     pub const LOST_TO: u32 = 1384;
     pub const LOST_AT: u32 = 1388;
+    pub const SEEN: u32 = 1396;
     pub const MOUNTS: u32 = 1408;
     pub const HELD: u32 = 1920;
     pub const LOADS: u32 = 2432;
@@ -704,11 +705,6 @@ crate::numbered! { Durable
     Disk = 1,
     Worker = 2,
 }
-crate::numbered! { SiteState
-    Kept = 0,
-    Unsure = 1,
-    Cleared = 2,
-}
 crate::numbered! { FileType
     Unknown = 0,
     Fifo = 1,
@@ -816,25 +812,26 @@ pub mod terminal {
     pub const TERMIOS: u32 = 32;
     pub const RULES: u32 = 128;
     pub const WORDS: u32 = 720;
-    pub const BLOCK: u32 = 204;
-    pub const SESSION: u32 = 208;
-    pub const MASTER: u32 = 212;
-    pub const SLAVES: u32 = 216;
-    pub const HAD_SLAVE: u32 = 220;
-    pub const WIDTH_PIXELS: u32 = 224;
-    pub const HEIGHT_PIXELS: u32 = 228;
-    pub const LOCKED: u32 = 232;
-    pub const WANTED: u32 = 236;
-    pub const ASKED_SIZE: u32 = 240;
-    pub const ASKED_END: u32 = 244;
-    pub const READ_WAIT: u32 = 248;
-    pub const ROOM_WAIT: u32 = 380;
-    pub const MASTER_WAIT: u32 = 512;
-    pub const OWNER: u32 = 644;
-    pub const WRITER: u32 = 648;
-    pub const INPUT_OVER: u32 = 652;
-    pub const READER: u32 = 656;
-    pub const END: u32 = 660;
+    pub const BLOCK: u32 = 208;
+    pub const SESSION: u32 = 212;
+    pub const MASTER: u32 = 216;
+    pub const SLAVES: u32 = 220;
+    pub const HAD_SLAVE: u32 = 224;
+    pub const WIDTH_PIXELS: u32 = 228;
+    pub const HEIGHT_PIXELS: u32 = 232;
+    pub const LOCKED: u32 = 236;
+    pub const WANTED: u32 = 240;
+    pub const ASKED_SIZE: u32 = 244;
+    pub const ASKED_END: u32 = 248;
+    pub const READ_WAIT: u32 = 252;
+    pub const ROOM_WAIT: u32 = 384;
+    pub const MASTER_WAIT: u32 = 516;
+    pub const OWNER: u32 = 648;
+    pub const WRITER: u32 = 652;
+    pub const INPUT_OVER: u32 = 656;
+    pub const READER: u32 = 660;
+    pub const MODE: u32 = 664;
+    pub const END: u32 = 668;
 }
 pub mod terminal_line {
     pub const RAW_TAIL: u32 = 0;
@@ -857,7 +854,8 @@ pub mod terminal_line {
     pub const RAW_HEAD: u32 = 64;
     pub const OUT_TAIL: u32 = 68;
     pub const SHOWN: u32 = 72;
-    pub const WORDS: u32 = 76;
+    pub const TAKEN: u32 = 76;
+    pub const WORDS: u32 = 80;
 }
 pub mod termios {
     pub const IFLAG: u32 = 0;
@@ -1767,7 +1765,6 @@ pub mod area {
     pub const ASIDE: u32 = 91328;
     pub const NAMED: u32 = 95488;
     pub const NAMES_KEPT: u32 = 256;
-    pub const COUNT: u32 = 65;
     pub const PATH_BYTES: u32 = 4096;
     pub const LONGEST_PATH: u32 = 4095;
     pub const PATH_ROOM: u32 = 4160;

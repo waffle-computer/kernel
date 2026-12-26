@@ -6,6 +6,8 @@ import type { RuntimeStartupStage } from "../../vfs/shared/startup-stage.ts"
 import type { BellOf, KernelLayout } from "../core.ts"
 
 interface Setup {
+  /** The page's `TABLES_VERSION`. */
+  readonly version: number
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
   /** A Web Lock that the page has. */
@@ -66,6 +68,8 @@ export type DiskTrouble = { readonly message: string } & (
 )
 export type TellStage = (stage: RuntimeStartupStage, detail?: StorageErrorDetail) => void
 
+/** The disk Worker says `moved` no more often than that. So for so long after one the page can't know whether the disk goes on. */
+export const TELL_EVERY_MS = 100
 /** To the page. */
 export type FromDisk =
   /** It holds its Web Lock, which tells its end from now on. It has not touched the store yet. */
@@ -77,5 +81,7 @@ export type FromDisk =
   /** The disk has taken something of the last save. */
   | { readonly moved: true }
   | { readonly trouble: DiskTrouble }
+  /** This Worker's script and the page have other tables. */
+  | { readonly otherBuild: true }
   /** This Worker has other Web Locks than the page. */
   | { readonly otherLocks: true }

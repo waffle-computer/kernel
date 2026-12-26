@@ -54,6 +54,7 @@ threads load their files from the installed package.
 | --- | --- |
 | `filesystem: { storage: "opfs" }` | Fails with `StorageUnavailableError`. Only a page has that storage. |
 | `workers` | Fails with a `TypeError`. The runtime starts its own threads. |
+| `files` | Fails with a `TypeError`. The runtime takes its files from the installed package. |
 
 Release 0.0.212 needs `nodeWorkers()` instead. Its
 [own version of this page](https://github.com/waffle-computer/kernel/blob/%40waffle-os/runtime%400.0.212/docs/guides/node-host.md)

@@ -1,5 +1,5 @@
 //! Open files: `open`, `dup` and `close`. Each is one change under the lock. What is rare goes back to TypeScript with nothing
-//! changed: links to what is open without a name, and files whose bytes are elsewhere.
+//! changed: files whose bytes are elsewhere.
 use crate::calls::{Caller, Given, is_stored};
 use crate::create::{Maker, NewFile};
 use crate::ends::{can_close, put_descriptor};
@@ -9,6 +9,7 @@ use crate::leaf::{Last, Leaf, entry_of};
 use crate::notices::{is_told_of_end, tell_opened};
 use crate::path::*;
 use crate::proc;
+use crate::reopen::reopen;
 use crate::stat::Question;
 use crate::terminals::{self, TerminalName};
 use crate::writes::empty;
@@ -30,6 +31,7 @@ use ground::tables::global;
 use ground::tables::processes::Process;
 use ground::tables::store::{Handle, HandleOwner, Inode, OpenedBy, head};
 use ground::undo::{Marked, Notes};
+use ground::word::Named;
 
 /// What a program asks for.
 #[derive(Clone, Copy)]
@@ -119,17 +121,26 @@ pub fn open(
     let opened = edit_hot(outside, me.worker, |edit| {
         let question = given.by(edit.quiet(), me)?;
         let opening = Opening::plan(edit, me, question, wanted)?;
-        if let Way::Terminal(name) = opening.way {
-            let flags = FileFlags::new(wanted.fd_flags, wanted.access, false);
-            let (closes, takes) = (wanted.has(open::CLOEXEC), !wanted.has(open::NOCTTY));
-            let fd = terminals::open_named(*edit, me.number(), name, flags, closes, takes);
-            return Ok(Opened::At(fd.unpack()?.index()));
-        }
-        opening.make(edit, me, question, wanted, ms)
+        let is_path_only = wanted.has(flag::PATH);
+        let flags = FileFlags::new(wanted.fd_flags, wanted.access, is_path_only);
+        let (closes, takes) = (wanted.has(open::CLOEXEC), !wanted.has(open::NOCTTY));
+        let (caller, rights) = (me.number(), wanted.permission());
+        let fd = match opening.way {
+            Way::Whole | Way::Half => return opening.make(edit, me, question, wanted, ms),
+            Way::Terminal(name) => {
+                terminals::open_named(*edit, caller, name, flags, closes, takes).unpack()?
+            }
+            Way::Linked(link) => {
+                reopen(*edit, caller, link, rights, flags, closes, takes).unpack()?
+            }
+        };
+        Ok(Opened::At(fd.index()))
     });
     charge_links(outside, me.area());
     opened
 }
+/// `truncate` opens a long file for itself, to cut it in several steps. Somebody may have put something else in its place by then.
+const HAS_NO_SIZE: Errno = Errno::EINVAL;
 /// What an `open` takes.
 #[derive(Clone, Copy)]
 struct Opening {
@@ -148,6 +159,8 @@ enum Way {
     Half,
     /// A terminal has rows of its own, and needs none of the store.
     Terminal(TerminalName),
+    /// What is open already behind this link of `/proc`, and has no name in the store.
+    Linked(ProcId),
 }
 #[derive(Clone, Copy)]
 enum Target {
@@ -185,11 +198,17 @@ impl Opening {
         let target = if wanted.has(flag::CREAT) {
             find_or_plan(edit, question, wanted)?
         } else {
-            let found = find_goal(quiet, question)?;
-            opened_itself(found, question.follow)?.into()
+            find_goal(quiet, question)?.into()
         };
         let way = match target {
             Target::There(inode, _) => way_into(question.who, inode.row(), wanted)?,
+            Target::Computed(_) if wanted.is_for_call => return Err(HAS_NO_SIZE.into()),
+            Target::Computed(link) if question.follow && proc::is_link(link) => {
+                if wanted.has(flag::DIRECTORY) {
+                    return Err(Errno::ENOTDIR.into());
+                }
+                Way::Linked(link)
+            }
             Target::Computed(file) => {
                 proc::may_open(quiet, question.who.uid, file, wanted.for_store(true))?;
                 Way::Whole
@@ -249,8 +268,7 @@ impl Opening {
                 (made.id(), new.name().into())
             }
             Target::Computed(node) => {
-                // Somebody has put it in the place of the long file that a call was to cut.
-                let fd = fd.ok_or(Refusal::NotHere)?;
+                let fd = fd.ok_or(HAS_NO_SIZE)?;
                 let flags = FileFlags::new(wanted.fd_flags, wanted.access, wanted.has(flag::PATH));
                 let closes = wanted.has(open::CLOEXEC);
                 let kept = wanted.for_store(question.follow);
@@ -385,13 +403,12 @@ fn open_computed(
     marked.fill(global::file_hint(), to.next());
     Ok(())
 }
-/// A path that has led to the link of an open pipe or terminal means that open file itself, and TypeScript opens it.
+/// What every handle leads to, also those of the page and of the Workers.
 #[inline(always)]
-fn opened_itself(found: Goal, follow: bool) -> Result<Goal, Refusal> {
-    match found.node() {
-        Node::Computed(file) if follow && proc::is_link(file) => Err(Refusal::NotHere),
-        _ => Ok(found),
-    }
+pub fn open_nodes(_: Quiet) -> impl Iterator<Item = Node> {
+    (1..head().handle_high().get() as i32)
+        .filter_map(HandleId::from_word)
+        .filter_map(|handle| handle.row().node().get())
 }
 /// What a new handle says, but for its file.
 #[inline(always)]
@@ -425,6 +442,9 @@ fn way_into(who: Who, row: &Inode, wanted: Wanted) -> Result<Way, Refusal> {
     if is_directory && changes {
         return Err(Errno::EISDIR.into());
     }
+    if wanted.is_for_call && kind != Some(FileType::File) {
+        return Err(HAS_NO_SIZE.into());
+    }
     if !only_name && !who.may(row, mode, wanted.permission()) {
         return Err(Errno::EACCES.into());
     }
@@ -434,11 +454,9 @@ fn way_into(who: Who, row: &Inode, wanted: Wanted) -> Result<Way, Refusal> {
     }
     let way = match kind {
         Some(FileType::Dir) => Some(Way::Whole),
-        Some(FileType::Char) => way_to_device(row.aux().get())
-            .filter(|way| matches!(way, Way::Whole) || !only_name && !wanted.is_for_call),
+        Some(FileType::Char) => way_to_device(who, row, wanted)?,
         // One whose bytes are in the system image, or still with the page, says so here.
         Some(FileType::File) => row.aux().is(0).then_some(Way::Whole),
-        Some(FileType::Fifo) if wanted.is_for_call => None,
         Some(FileType::Fifo) => Some(if only_name { Way::Whole } else { Way::Half }),
         Some(FileType::Link | FileType::Socket | FileType::Unknown) | None => None,
     };
@@ -446,13 +464,23 @@ fn way_into(who: Who, row: &Inode, wanted: Wanted) -> Result<Way, Refusal> {
 }
 /// Most devices are nothing but their number.
 #[inline(always)]
-fn way_to_device(number: i32) -> Option<Way> {
-    match abi::Numbered::from_number(number) {
-        Some(Device::Null | Device::Zero | Device::Full | Device::Random | Device::Urandom) => {
-            Some(Way::Whole)
-        }
-        Some(Device::Tty) | None => TerminalName::of(number).map(Way::Terminal),
+fn way_to_device(who: Who, row: &Inode, wanted: Wanted) -> Result<Option<Way>, Refusal> {
+    let number = row.aux().get();
+    if let Some(Device::Null | Device::Zero | Device::Full | Device::Random | Device::Urandom) =
+        abi::Numbered::from_number(number)
+    {
+        return Ok(Some(Way::Whole));
     }
+    let Some(name) = TerminalName::of(number) else {
+        return Ok(None);
+    };
+    // Its node lets everybody in. Whoever only wants the name needs no right to it, but it has to be there.
+    if wanted.has(flag::PATH) {
+        terminals::may_use(who, row, 0).unpack()?;
+        return Ok(Some(Way::Whole));
+    }
+    terminals::may_use(who, row, wanted.permission()).unpack()?;
+    Ok(Some(Way::Terminal(name)))
 }
 #[inline(always)]
 fn kind_of(kind: Option<FileType>) -> FileKind {
@@ -481,14 +509,6 @@ pub fn find_goal(quiet: Quiet, question: Question) -> Result<Goal, Refusal> {
 #[inline(always)]
 pub fn find_node(quiet: Quiet, question: Question) -> Result<Node, Refusal> {
     find_goal(quiet, question).map(Goal::node)
-}
-/// The same for a call that TypeScript makes when the path leads to `/proc`.
-#[inline(always)]
-pub fn find_stored(quiet: Quiet, question: Question) -> Result<InodeId, Refusal> {
-    match find_node(quiet, question)? {
-        Node::Stored(inode) => Ok(inode),
-        Node::Computed(_) => Err(Refusal::NotHere),
-    }
 }
 /// For `O_CREAT`. A link as the last name leads on to where the file is or shall be.
 #[inline(always)]
@@ -551,7 +571,7 @@ fn open_there(quiet: Quiet, question: Question, wanted: Wanted) -> Result<Goal, 
     if is_new {
         return Err(Errno::EEXIST.into());
     }
-    opened_itself(found, follow)
+    Ok(found)
 }
 /// `O_CREAT` opens no directory, and says so after a look at the name.
 #[inline(always)]

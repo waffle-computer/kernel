@@ -12,6 +12,7 @@ import {
 } from "../world.ts"
 import type { Case } from "./case.ts"
 import { Ended } from "./program.ts"
+import { withOwnEnd } from "../how-it-ends.ts"
 import { comparable, Side, type Version } from "./side.ts"
 
 /** So much is said about one difference. */
@@ -134,8 +135,12 @@ function brokenAt(side: Side, step: number): string[] {
  * Both are stopped at each of their steps. Whatever the second one leaves must be something that the first one can leave
  * too: the tables before the call, those after it, or one of a few between when the call is several changes.
  */
-async function compareStops(sides: readonly [Side, Side], { isInPieces }: Case): Promise<Compared> {
+async function compareStops(
+  sides: readonly [Side, Side],
+  { isInPieces, ends }: Case,
+): Promise<Compared> {
   const [one, two] = sides
+  const { pid } = two.program.task
   const [name, other] = sides.map(({ version }) => version.name)
   const bad: string[] = []
   const known: Left[] = []
@@ -149,12 +154,21 @@ async function compareStops(sides: readonly [Side, Side], { isInPieces }: Case):
     return bad.length === 0
   })
   if (bad.length > 0) return { text: "", bad }
+  const allowed =
+    ends === undefined
+      ? known
+      : known.concat(
+          known.map(({ tables, onTerminals }) => ({
+            tables: withOwnEnd(tables, pid, ends),
+            onTerminals,
+          })),
+        )
   const others = await stopEverywhere(two, (step) => {
     bad.push(...brokenAt(two, step))
     const left = leftBy(two, room)
     room = left.tables
-    if (isInPieces || known.some((state) => isSame(left, state))) return bad.length === 0
-    const all = known.map((state) => differencesAfter(left, state))
+    if (isInPieces || allowed.some((state) => isSame(left, state))) return bad.length === 0
+    const all = allowed.map((state) => differencesAfter(left, state))
     const nearest = all.reduce((least, some) => (some.length < least.length ? some : least))
     bad.push(`${other} stopped at step ${step} leaves what ${name} never does`)
     bad.push(...nearest.slice(0, MOST_TOLD))
@@ -169,11 +183,14 @@ export interface Compared {
   readonly text: string
   readonly bad: readonly string[]
 }
-/** `isShared`: the program has threads, so its memory is of the other kind. */
+/**
+ * `isShared`: the program has threads, so its memory is of the other kind. Both kinds are stopped at each step, one of them
+ * without a disk and the other one with it, because the stops take most of the time.
+ */
 const WAYS = [
-  { isDurable: false, isShared: false },
-  { isDurable: false, isShared: true },
-  { isDurable: true, isShared: false },
+  { isDurable: false, isShared: false, stops: false },
+  { isDurable: false, isShared: true, stops: true },
+  { isDurable: true, isShared: false, stops: true },
 ] as const
 export async function compareCase(
   tried: Case,
@@ -181,13 +198,13 @@ export async function compareCase(
 ): Promise<Compared> {
   const texts: string[] = []
   const ways = WAYS.filter(({ isShared }) => isShared || !tried.needsThreads)
-  for (const { isDurable, isShared } of ways) {
+  for (const { isDurable, isShared, stops } of ways) {
     const make = (version: Version): Side => new Side(version, tried, isDurable, isShared)
     const sides = (): [Side, Side] => [make(versions[0]), make(versions[1])]
     const about = `${isDurable ? "with a disk: " : ""}${isShared ? "with threads: " : ""}`
     const whole = await compareWhole(sides(), tried)
     if (whole.length > 0) return { text: about, bad: whole.map((text) => about + text) }
-    if (isShared && !tried.needsThreads) continue
+    if (!stops) continue
     const { text, bad } = await compareStops(sides(), tried)
     if (bad.length > 0) return { text: about, bad: bad.map((one) => about + one) }
     texts.push(about + text)
