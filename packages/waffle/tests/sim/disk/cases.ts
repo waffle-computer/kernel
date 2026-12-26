@@ -13,6 +13,8 @@ const NEW_TREES: Partial<Turn> = { checkpointAt: 1 }
 const ONE_NEW_TREE: Partial<Turn> = { checkpointAt: BLOCK }
 
 const write = op(OpKind.WRITE, { length: BLOCK })
+/** Files with the same bytes. */
+const alike = (path: string): Op => op(OpKind.WRITE, { path, length: BLOCK, fill: 1 })
 const sync = op(OpKind.SYNC)
 const mkdir = op(OpKind.MKDIR, { path: "/d" })
 const chmod = op(OpKind.CHMOD)
@@ -101,6 +103,8 @@ const cannotRead = (what: Aim, times = 1): Partial<Turn> => ({
 })
 /** Where the first contents of a new volume go, and the next ones. */
 const [FIRST_CONTENTS, NEXT_CONTENTS] = [2, 3] as const
+/** The same for the second one of three blocks that come next. */
+const SECOND_OF_THREE = NEXT_CONTENTS + 1
 /** From this call on the device does not give the block any more. */
 const givesNoMore = (point: Target, block: number): Fault =>
   faultAt(point, { times: FOREVER, block })
@@ -511,6 +515,71 @@ export const cases = {
     turn([sync, mkdir, sync], {
       ...powerCut(),
       faults: [givesNoMore(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), NEXT_CONTENTS)],
+    }),
+  ),
+  /** Only the middle one of three blocks in a row. The two beside it can be read, so they have to be there. */
+  "one-of-three-stays-unreadable": scenario(
+    FIREFOX,
+    turn([write, sync, threeBlocks, sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    turn([sync, mkdir, sync], {
+      ...powerCut(),
+      faults: [givesNoMore(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), SECOND_OF_THREE)],
+    }),
+  ),
+  /** The page has heard of the block, and then another tab can read it and writes it again. From there on it is saved like any other. */
+  "block-in-doubt-is-written-again": scenario(
+    FIREFOX,
+    turn([write, sync, write, sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    turn([sync], {
+      faults: [givesNoMore(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), NEXT_CONTENTS)],
+    }),
+    turn([sync, ...chmodAndSync(5)], powerCut()),
+  ),
+  /** Another file has the same bytes as the block that may be missing. That one is saved. */
+  "block-in-doubt-has-a-twin": scenario(
+    FIREFOX,
+    turn([alike("/b"), sync, alike("/a"), sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    turn([sync, mkdir, sync, ...chmodAndSync(5)], {
+      ...powerCut(),
+      faults: [givesNoMore(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), NEXT_CONTENTS)],
+    }),
+  ),
+  /** The tab itself writes the same bytes once more. Of that block the page has heard nothing, so its `fsync` has to fail. */
+  "own-block-like-one-in-doubt": scenario(
+    WEBKIT,
+    turn([other, sync, alike("/a"), sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    turn([sync, alike("/c"), sync, mkdir, sync], {
+      ...powerCut(),
+      faults: [
+        givesNoMore(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), NEXT_CONTENTS),
+        faultAt(at(IoCall.WRITE, Aim.LOG), { kind: FaultKind.ENDED_FORGETTING }),
+        givesNoMore(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), NEXT_CONTENTS + 1),
+      ],
+    }),
+  ),
+  /** Two files get the same bytes in one commit, and both blocks may be missing. The next tab can read one of them again. */
+  "one-of-two-alike-comes-back": scenario(
+    FIREFOX,
+    turn([write, sync, alike("/b"), alike("/c"), sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    turn([sync], {
+      faults: [NEXT_CONTENTS, NEXT_CONTENTS + 1].map((block) =>
+        givesNoMore(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), block),
+      ),
+    }),
+    turn([sync], {
+      ...powerCut(),
+      faults: [givesNoMore(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), NEXT_CONTENTS)],
+    }),
+  ),
+  /** The device does not give a saved block, and later the file ends so often that the mount is over. Then an `fsync` fails for that. */
+  "unread-block-before-the-file-ends-for-good": scenario(
+    FIREFOX,
+    turn([write, sync]),
+    turn([sync, other, sync], {
+      faults: [
+        givesNoMore(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), FIRST_CONTENTS),
+        faultAt(at(IoCall.WRITE, Aim.CONTENTS), { kind: FaultKind.ENDED, times: SOME }),
+      ],
     }),
   ),
   /** The file ends, and when it is opened again, it does not give what an `fsync` has saved. That is on the disk, so nobody hears of it. */

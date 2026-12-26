@@ -1,19 +1,14 @@
 import type { Aim } from "./aims.ts"
+import { type Loss, Losses } from "./doubt.ts"
 import { recordIn, ROOT_BYTES, WholeRoots } from "./whole-roots.ts"
 
 /** What a disk writes whole or not at all. */
 export const SECTOR = 512
 /** The operating system keeps, writes and forgets whole pages of a file. */
 const PAGE_SECTORS = 8
-const BLOCK = PAGE_SECTORS * SECTOR
+export const BLOCK = PAGE_SECTORS * SECTOR
 /** Where the two root records begin. */
 const ROOT_SECTORS = [0, PAGE_SECTORS] as const
-
-/** A block of the file that a failed flush has lost, and what reads still showed of it. */
-export interface LostBlock {
-  readonly block: number
-  readonly bytes: Uint8Array
-}
 
 /** Contents by sector number. A sector that is missing holds zeros. Sectors are never changed in place. */
 type Sectors = Map<number, Uint8Array>
@@ -104,6 +99,9 @@ export class Medium {
   private unsaved: Unsaved[] = []
   /** Sectors that a failed flush lost, though reads still show them. */
   private forgotten = new Set<number>()
+  /** The blocks of them that the disk doesn't have, also after they were written again, until a flush has saved that. */
+  private losses = new Losses()
+  private readonly shown = (block: number): Uint8Array => blockIn(this.cached, block)
   /** So many flushes have returned. */
   flushes = 0
   /** What each of the last flushes brought, oldest first, and what the disk surely had before the first of them. */
@@ -128,35 +126,27 @@ export class Medium {
     return this.unsaved.length === 0 && this.forgotten.size === 0
   }
 
-  /**
-   * Blocks that a failed flush has lost, all or in part, and that nobody has written again. Reads still show them. One that a
-   * flush had covered before is on the disk with the same bytes, and not lost.
-   */
-  get lost(): readonly LostBlock[] {
-    const sectors = Array.from(this.forgotten).filter((sector) => this.lacks(sector))
-    const blocks = new Set(sectors.map((sector) => Math.floor(sector / PAGE_SECTORS)))
-    return Array.from(blocks, (block) => ({ block, bytes: this.blockAt(block) }))
+  /** Blocks that a failed flush has lost, and that the disk does not have yet. Reads still show them. */
+  get lost(): readonly Loss[] {
+    return this.losses.all.filter(({ isGone }) => !isGone)
   }
-  /** Whether a program still finds that there. */
-  shows({ block, bytes }: LostBlock): boolean {
-    return Buffer.compare(this.blockAt(block), bytes) === 0
+  /** What the page has heard of this block, as long as it may be missing. */
+  doubtOf(block: number): Loss | undefined {
+    const loss = this.losses.of(block)
+    return loss?.told === undefined ? undefined : loss
   }
-  /** What a block holds that would be the same after any power cut. */
-  kept(block: number): LostBlock | undefined {
-    const isThere = Array.from({ length: PAGE_SECTORS }, (_, i) => block * PAGE_SECTORS + i).every(
-      (sector) => !this.lacks(sector),
+  /** The device does not give this lost block any more, and the page hears that changes since then may be missing. */
+  tell(block: number, since: number): void {
+    this.losses.tell(block, since)
+  }
+  /** Blocks that the disk may not have, or not for certain. */
+  get unsure(): ReadonlySet<number> {
+    const events = this.recent.flat().concat(this.unsaved)
+    const sectors = events.flatMap((event) =>
+      event.kind === EventKind.WRITE ? Array.from(event.sectors.keys()) : [],
     )
-    return isThere ? { block, bytes: this.blockAt(block) } : undefined
-  }
-  /** Whether the disk has something else there than a read shows. */
-  private lacks(sector: number): boolean {
-    const [shown, there] = [this.cached, this.saved].map((from) => from.get(sector) ?? EMPTY_SECTOR)
-    return Buffer.compare(shown!, there!) !== 0
-  }
-  private blockAt(block: number): Uint8Array {
-    const bytes = new Uint8Array(BLOCK)
-    this.read(bytes, block * BLOCK)
-    return bytes
+    const known = this.losses.all.map(({ block }) => block)
+    return new Set(sectors.concat(Array.from(this.forgotten)).map(blockWith).concat(known))
   }
 
   copy(): Medium {
@@ -167,6 +157,7 @@ export class Medium {
     other.savedSize = this.savedSize
     other.unsaved = this.unsaved.slice()
     other.forgotten = new Set(this.forgotten)
+    other.losses = this.losses.copy()
     other.flushes = this.flushes
     other.recent = this.recent.slice()
     other.settled = new Map(this.settled)
@@ -212,6 +203,8 @@ export class Medium {
       this.cached.set(number, sector)
       this.touched.add(number)
     }
+    if (this.losses.size > 0)
+      this.losses.wrote(new Set(Array.from(sectors.keys(), blockWith)), this.shown)
     const isIdle = needless > 0
     this.unsaved.push({ kind: EventKind.WRITE, sectors, size: this.cachedSize, kinds, isIdle })
   }
@@ -261,6 +254,7 @@ export class Medium {
   }
   private settle(events: readonly Unsaved[]): void {
     this.settledSize = bring(events, events.length, this.settled, this.settledSize)
+    this.losses.saved((block) => blockIn(this.settled, block))
     this.noteRoot()
   }
   private noteRoot(): void {
@@ -320,6 +314,7 @@ export class Medium {
   }
   /** What a program finds is what the disk has, and nothing is on its way. */
   private start(): void {
+    this.losses.cut((block) => blockIn(this.saved, block))
     this.unsaved = []
     this.recent = []
     this.forgotten.clear()
@@ -345,6 +340,14 @@ export class Medium {
     for (const number of Array.from(this.forgotten)) {
       if (this.saved.get(number) === this.cached.get(number)) this.forgotten.delete(number)
     }
+    // One that a flush had covered before is on the disk with the same bytes, and not lost.
+    const lacking = Array.from(this.forgotten).filter((number) => !this.hasSame(number))
+    for (const block of new Set(lacking.map(blockWith))) this.losses.add(block, this.shown)
+  }
+  /** Whether a read shows of this sector what the disk has. */
+  private hasSame(sector: number): boolean {
+    const [shown, there] = [this.cached, this.saved].map((from) => from.get(sector) ?? EMPTY_SECTOR)
+    return Buffer.compare(shown!, there!) === 0
   }
 
   /**
@@ -392,6 +395,15 @@ export class Medium {
     this.savedSize = bring(events, resizes, this.saved, this.savedSize)
   }
 }
+
+const blockWith = (sector: number): number => Math.floor(sector / PAGE_SECTORS)
+const blockIn = (sectors: Sectors, block: number): Uint8Array =>
+  Buffer.concat(
+    Array.from(
+      { length: PAGE_SECTORS },
+      (_, index) => sectors.get(block * PAGE_SECTORS + index) ?? EMPTY_SECTOR,
+    ),
+  )
 
 /**
  * Bring events to a disk in their order, and tell its new length. Lengths are journaled, so only the oldest of them count.

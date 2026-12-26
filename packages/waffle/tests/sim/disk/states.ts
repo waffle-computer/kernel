@@ -1,7 +1,11 @@
 import type { Past } from "./tab.ts"
+import type { Clock } from "./volume-program.ts"
 
 const NS_PER_MS = 1_000_000n
-export const msOf = (ns: bigint): number => Number(ns / NS_PER_MS)
+const msOf = (ns: bigint): number => Number(ns / NS_PER_MS)
+const FIRST_DATE = Date.UTC(2026, 0, 1)
+/** What a program calls the present moment, in ms since 1970. */
+export const dateOf = ({ now, ahead }: Clock): number => Math.floor(FIRST_DATE + now + ahead)
 
 /** One state that the volume once had. */
 export interface State {
@@ -111,12 +115,17 @@ export class States {
 
 /**
  * Whether `ms` is when the last change was made of all that is left. Several states can look like that, and not every change
- * says its time, so it may be any until the next one that does.
+ * says its time, so it may be any until the next one that does, or until `latest`.
  */
-export function isTimeOf(ms: number, { row }: Match, isLike: (state: State) => boolean): boolean {
+export function isTimeOf<Known extends Pick<State, "changedAt">>(
+  ms: number,
+  row: readonly Known[],
+  isLike: (state: Known) => boolean,
+  latest = Infinity,
+): boolean {
   return row.some((state, index) => {
     if (!isLike(state) || ms < msOf(state.changedAt)) return false
     const next = row.slice(index + 1).find(({ changedAt }) => changedAt > state.changedAt)
-    return next === undefined || ms <= msOf(next.changedAt)
+    return ms <= (next ? msOf(next.changedAt) : latest)
   })
 }

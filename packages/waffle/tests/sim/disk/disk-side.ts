@@ -23,6 +23,7 @@ import { readInode } from "../../../store/disk/index.ts"
 import { rescueLater, rescueVolume } from "../../../store/disk/rescue.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import type { Answering, Tables } from "./calls.ts"
+import { dateOf } from "./states.ts"
 
 /** The number by which the lock knows the disk Worker. */
 const DISK = DISK_OWNER + 1
@@ -33,7 +34,6 @@ export interface Clock {
   /** How far the date is from where it was when the volume was made, beyond the time that has passed. */
   ahead: number
 }
-const FIRST_DATE = Date.UTC(2026, 0, 1)
 /** Time that has passed in timers. The clock of the programs does not know it. */
 const waited = performance.now.bind(performance)
 
@@ -112,7 +112,7 @@ export class DiskSide implements Answering {
     const { file, checkpointAt, clock } = options
     this.file = file
     performance.now = () => clock.now + waited()
-    Date.now = () => Math.floor(FIRST_DATE + clock.now + clock.ahead)
+    Date.now = () => dateOf(clock)
     const { disk, saysAllIsThere } = open(tables, options)
     this.disk = disk
     this.saysAllIsThere = saysAllIsThere

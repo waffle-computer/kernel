@@ -6,7 +6,7 @@ import type { Lacking } from "./model.ts"
 import { canonicalEntry, EntryType, pictureOf } from "./picture.ts"
 import { plainFile } from "./plain-file.ts"
 import { type World } from "../engine.ts"
-import type { Clock, FoundEntry, MountOptions } from "./volume-program.ts"
+import type { Clock, FoundEntry, MountOptions, Place } from "./volume-program.ts"
 
 export interface AuditOptions {
   readonly past: Past
@@ -26,6 +26,8 @@ export interface Shown {
   readonly version: number
   /** Since when it says that saved changes are missing. */
   readonly lostSince: number | undefined
+  /** Where it has those of its pages that the disk may lose, or has lost. */
+  readonly places: readonly Place[]
 }
 
 /**
@@ -40,12 +42,12 @@ export function audit(
 ): Shown | undefined {
   const { past, pages, clock } = options
   const file = plainFile(medium.copy())
-  const mounted = everything(program, { pages, checkpointAt: Infinity, file, clock })
+  const mounted = everything(program, { pages, checkpointAt: Infinity, file, clock }, medium.unsure)
   if (typeof mounted === "string") {
     world.always(DiskCheck.OPENS, false, "a volume does not open", mounted)
     return undefined
   }
-  const { found, lostSince } = mounted
+  const { found, lostSince, places } = mounted
   const facts = new Map(found.map((entry) => [entry.path, entry.facts] as const))
   const lacking = lackingIn(found)
   const { outcome, version, detail } = past.judge(
@@ -55,20 +57,21 @@ export function audit(
   )
   const isAllowed = outcome === Outcome.ALLOWED
   // Every flush that returned has reached this disk. So only what the page has heard of before can be missing.
+  const doubts = version < 0 ? [] : past.stateAt(version).doubts(medium)
   const isKnown =
     lostSince === undefined ||
     lostSince === past.lostSince ||
-    (isAllowed && past.stateAt(version).lacksSome(medium))
-  const why = isKnown ? "" : "it says that saved changes are missing"
+    doubts.some(({ told, isGone }) => isGone && told === lostSince)
+  const which = found.filter(({ errno }) => errno !== 0)
+  const unread = which.map(({ path, errno }) => `${path}: errno ${errno}`).join(", ")
+  const why = isKnown ? "" : `it says that changes since ${lostSince} are missing\n${unread}`
   world.always(DiskCheck.OPENS, isKnown, "a volume does not open", why)
   if (!isKnown) return undefined
   const isRead = isAllowed || lacking.size === 0
-  const which = found.filter(({ errno }) => errno !== 0)
-  const unread = isRead ? "" : which.map(({ path, errno }) => `${path}: errno ${errno}`).join(", ")
-  world.always(DiskCheck.STATE, isRead, "contents are gone", unread)
+  world.always(DiskCheck.STATE, isRead, "contents are gone", isRead ? "" : unread)
   if (!isRead) return undefined
   world.always(DiskCheck.STATE, isAllowed, CAUSES[outcome], detail)
-  return isAllowed ? { version, lostSince } : undefined
+  return isAllowed ? { version, lostSince, places } : undefined
 }
 
 const lackingIn = (found: readonly FoundEntry[]): Lacking =>
@@ -86,14 +89,19 @@ export function linesOf(program: VolumeProgram, found: readonly FoundEntry[]): s
 interface Mounted {
   readonly found: readonly FoundEntry[]
   readonly lostSince: number | undefined
+  readonly places: readonly Place[]
 }
-function everything(program: VolumeProgram, options: MountOptions): Mounted | string {
+function everything(
+  program: VolumeProgram,
+  options: MountOptions,
+  blocks: ReadonlySet<number>,
+): Mounted | string {
   try {
     const volume = program.mount(options)
     const { lostSince } = volume
     const all = volume.everything()
     const found = all.map((entry) => (entry.errno === 0 ? entry : volume.readable(entry)))
-    return { found, lostSince }
+    return { found, lostSince, places: volume.placesOf(all, blocks) }
   } catch (error) {
     return String(error)
   }

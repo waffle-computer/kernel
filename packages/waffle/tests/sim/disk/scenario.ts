@@ -4,10 +4,11 @@ import { audit } from "./audit.ts"
 import { DiskCheck, DiskWitness } from "./checks.ts"
 import { harmEach } from "./harm.ts"
 import type { Engine, FaultKind } from "./device.ts"
-import { Medium, NOTHING_SURVIVES } from "./medium.ts"
+import { BLOCK, Medium, NOTHING_SURVIVES } from "./medium.ts"
 import { Model, OpKind, type Op } from "./model.ts"
 import { plainFile } from "./plain-file.ts"
 import { type World } from "../engine.ts"
+import { dateOf } from "./states.ts"
 import { End, Tab, type Session, type Turn, type VolumeProgram } from "./tab.ts"
 
 export interface DiskInput {
@@ -80,7 +81,6 @@ export function turn(ops: Turn["ops"], part: Partial<Turn> = {}): Turn {
   return { ...PLAIN_TURN, ops, ...part }
 }
 
-export const BLOCK = 4096
 const BLOCKS_AT_ONCE = 16
 
 /** The folder that every mount empties. */
@@ -161,7 +161,7 @@ async function take(
   program.emptyOld(session.old)
   const found = audit(world, program, medium, session)
   if (found === undefined) return
-  const { version: shown, lostSince } = found
+  const { version: shown, lostSince, places } = found
   world.note(`shows state ${shown}, fsync covers ${past.confirmed}, latest was ${past.latest}`)
   if (open.tab) {
     await open.tab.comeBack(turn, past.pictureAt(shown))
@@ -175,6 +175,7 @@ async function take(
   const state = past.stateAt(shown)
   if (medium.isSaved) state.keepNumbers(state)
   state.mayBe(past.oldestLike(shown))
+  state.foundIn(places)
   state.giveUp(medium)
   open.tab = new Tab(session, program, turn)
   // A program that is started again mostly goes on where it was cut off.
@@ -235,7 +236,7 @@ export async function runScenario(
     past,
     changes: 0,
     roots: 0,
-    called: new Map(),
+    newest: 0,
     old: input.old,
   }
   if (input.old > 0) await fillOld(start("old files"), session)
@@ -245,6 +246,7 @@ export async function runScenario(
     const name = `tab ${turn.tab}`
     const open = tabs.get(turn.tab) ?? { worker: start(name) }
     tabs.set(turn.tab, open)
+    session.newest = Math.max(session.newest, dateOf(session.clock))
     session.clock.ahead = turn.ahead
     await open.worker.call(name, (program) => take(program, open, turn, session, unsaved))
     if (open.tab && !open.tab.isOver) continue
@@ -258,7 +260,7 @@ export async function runScenario(
   if (input.old > 0) await freeOld(start("end of the old files"), session)
   // What is harmed can't be told from what is gone already.
   const { past: last } = session
-  if (input.harms === 0 || last.stateAt(last.latest).isInDoubt) return
+  if (input.harms === 0 || last.stateAt(last.latest).doubts(medium).length > 0) return
   const worker = start("harm")
   await worker.call("harm", async (program) => {
     // One call is all that the last commit has.

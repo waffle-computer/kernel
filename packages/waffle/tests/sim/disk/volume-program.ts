@@ -69,6 +69,12 @@ export interface FoundEntry {
   /** The pages that cannot be read, when somebody has asked for the rest. See `readable`. */
   readonly lacks?: readonly number[]
 }
+/** A page of a file, and the block that it is in. */
+export interface Place {
+  readonly path: string
+  readonly page: number
+  readonly block: number
+}
 /** Eight words that stand for contents, like their SHA-256. Some are 0, also the last one. */
 function hashWords(stamp: number): Int32Array {
   return Int32Array.from({ length: SOURCE_WORDS }, (_, i) =>
@@ -298,6 +304,18 @@ export class Volume extends DiskSide {
     }
     this.calls.close(handle)
     return { ...entry, bytes, lacks }
+  }
+
+  /** Which pages of these files are in these blocks. */
+  placesOf(found: readonly FoundEntry[], blocks: ReadonlySet<number>): readonly Place[] {
+    const places: Place[] = []
+    if (blocks.size === 0) return places
+    const paths = new Map(found.map(({ path, facts }) => [facts.number, path]))
+    this.disk.index.eachBlock((file, page, block) => {
+      const path = paths.get(file)
+      if (path !== undefined && blocks.has(block)) places.push({ path, page, block })
+    })
+    return places
   }
 
   // ---- What the volume shows ----

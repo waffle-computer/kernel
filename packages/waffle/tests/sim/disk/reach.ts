@@ -35,10 +35,14 @@ export class Reach {
 
   /** Whether one of them explains that something fails. It began after so many of them, or the last time the disk Worker slept. */
   explains(volume: Volume | undefined, since = this.faults): boolean {
-    const { faults, refusedWrites, isHurt, endings } = this.device
+    const { faults, refusedWrites, isHurt } = this.device
     if (faults > since || refusedWrites > this.overcome) return true
     if (!volume) return false
-    return (isHurt && volume.hasFailed) || (endings >= ENDINGS_MOST && volume.isBroken)
+    return (isHurt && volume.hasFailed) || this.hasLostFile(volume)
+  }
+  /** The file has ended again and again, and that was the end of the mount. */
+  hasLostFile(volume: Volume): boolean {
+    return this.device.endings >= ENDINGS_MOST && volume.isBroken
   }
   /** Whether it goes on saving, or has a reason not to. A write that was refused is none: the disk may have room again. */
   isSaving(volume: Volume): boolean {

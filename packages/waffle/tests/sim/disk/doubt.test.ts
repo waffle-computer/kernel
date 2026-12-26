@@ -1,125 +1,131 @@
 import { expect, test } from "bun:test"
-import { answered, type Called } from "./doubt.ts"
-import { History } from "./history.ts"
-import { AfterFailure, Medium, NOTHING_SURVIVES } from "./medium.ts"
+import { AfterFailure, BLOCK, Medium, NOTHING_SURVIVES } from "./medium.ts"
 import { Model, OpKind } from "./model.ts"
 import { op } from "./scenario.ts"
 
-const BLOCK = 4096
-const NS_PER_MS = 1_000_000n
 const plain = (): number => 0
-/** When `/a` was saved, when it was written over, and when `/b` came. */
-const [SAVED, WRITTEN, LATER] = [10, 20, 30] as const
-/** Where the first page of the second `/a` is, and the other one. */
-const [LOST, KEPT] = [5, 6] as const
+/** Since when changes may be missing. */
+const SINCE = 20
+/** Where the two pages of `/a` are, the first of which is lost, and the page of `/b`. */
+const [LOST, KEPT, TWIN] = [5, 6, 7] as const
 
-/** Contents that no other write has. */
+/** Contents that no other stamp gives. */
 const contents = (stamp: number, pages = 1): Uint8Array =>
   new Uint8Array(Int32Array.from({ length: (pages * BLOCK) / 4 }, (_, i) => stamp ^ i).buffer)
+const [FIRST, OTHER] = [contents(1 << 16), contents(2 << 16)] as const
 
 interface Life {
   readonly medium: Medium
-  readonly past: History<Model>
-  readonly called: Called
+  readonly state: Model
 }
-function write({ past }: Life, path: string, bytes: Uint8Array, ms: number): void {
-  const model = past.stateAt(past.latest).copy()
-  if (!model.has(path)) model.created(path)
-  model.wrote(path, bytes, 0)
-  const changed = BigInt(ms) * NS_PER_MS
-  model.learn(path, { number: path.charCodeAt(1), changed, modified: changed, contents: changed })
-  past.add(model.picture(), model)
-}
-/** An `fsync` covers the first `/a`. The flush of the second one fails, and the system forgets its first page. */
+/** `/b` has the same bytes as the first page of `/a`. The flush of that one fails, and the system forgets it. A mount shows both. */
 function afterFailedFlush(): Life {
-  const first = new Model()
-  const life: Life = {
-    medium: new Medium(),
-    past: new History(first.picture(), first),
-    called: new Map(),
-  }
-  const { medium, past } = life
-  write(life, "/a", contents(1 << 16, 2), SAVED)
-  past.confirm(past.latest, { flush: 1, group: 1 })
-  const second = contents(2 << 16, 2)
-  write(life, "/a", second, WRITTEN)
+  const [medium, state] = [new Medium(), new Model()]
+  state.created("/a")
+  state.wrote("/a", FIRST, 0)
+  state.wrote("/a", OTHER, BLOCK)
+  state.created("/b")
+  state.wrote("/b", FIRST, 0)
   medium.resize(8 * BLOCK)
-  medium.write(second.subarray(BLOCK), KEPT * BLOCK)
+  medium.write(OTHER, KEPT * BLOCK)
+  medium.write(FIRST, TWIN * BLOCK)
   medium.flush()
-  medium.write(second.subarray(0, BLOCK), LOST * BLOCK)
+  medium.write(FIRST, LOST * BLOCK)
   medium.failFlush(NOTHING_SURVIVES, AfterFailure.FORGOTTEN, plain)
-  return life
+  state.foundIn([
+    { path: "/a", page: 0, block: LOST },
+    { path: "/a", page: 1, block: KEPT },
+    { path: "/b", page: 0, block: TWIN },
+  ])
+  return { medium, state }
 }
-const answer = (life: Life, told?: number, found = life.past.latest): number[] =>
-  answered({ ...life, found, version: life.past.latest, told }).flatMap(({ block, isKnown }) =>
-    isKnown ? [block] : [],
-  )
-const lacks = ({ past, medium }: Life, path: string, page: number): boolean =>
-  past.stateAt(past.latest).pictureWithout(new Map([[path, [page]]]), medium) !== undefined
+const cutPower = ({ medium }: Life): void => medium.cutPower(NOTHING_SURVIVES, plain)
+const mayLack = ({ state, medium }: Life, path: string, page: number): boolean =>
+  state.pictureWithout(new Map([[path, [page]]]), medium) !== undefined
 
-test("a block may be missing after a power cut when the page has heard of it before the answer", () => {
+test("a lost block may be missing after a power cut when the page has heard of it", () => {
   const life = afterFailedFlush()
-  expect(answer(life, WRITTEN)).toEqual([LOST])
+  expect(life.medium.lost.map(({ block }) => block)).toEqual([LOST])
+  life.medium.tell(LOST, SINCE)
+  expect(life.state.doubts(life.medium)).toMatchObject([{ told: SINCE, isGone: false }])
   // As long as the system has it, a mount has to show it.
-  expect(lacks(life, "/a", 0)).toBe(false)
-  life.medium.cutPower(NOTHING_SURVIVES, plain)
-  expect(lacks(life, "/a", 0)).toBe(true)
-  expect(lacks(life, "/a", 1)).toBe(false)
+  expect(mayLack(life, "/a", 0)).toBe(false)
+  cutPower(life)
+  expect(mayLack(life, "/a", 0)).toBe(true)
+  expect(life.state.doubts(life.medium)).toMatchObject([{ told: SINCE, isGone: true }])
+  // One in the same file, and one with the same bytes.
+  expect(mayLack(life, "/a", 1)).toBe(false)
+  expect(mayLack(life, "/b", 0)).toBe(false)
 })
 
-test("without a word before the answer nothing may be missing, whatever the page hears later", () => {
+test("without a word to the page nothing may be missing", () => {
   const life = afterFailedFlush()
-  expect(answer(life)).toEqual([])
-  expect(answer(life, WRITTEN)).toEqual([])
-  life.medium.cutPower(NOTHING_SURVIVES, plain)
-  expect(lacks(life, "/a", 0)).toBe(false)
+  cutPower(life)
+  expect(mayLack(life, "/a", 0)).toBe(false)
+  expect(life.medium.lost).toEqual([])
 })
 
-test("what the page has heard of an older commit says nothing of this one", () => {
+test("a block that is written again counts as saved once a flush has returned, whatever the page has heard", () => {
   const life = afterFailedFlush()
-  expect(answer(life, SAVED - 1)).toEqual([])
-  life.medium.cutPower(NOTHING_SURVIVES, plain)
-  expect(lacks(life, "/a", 0)).toBe(false)
+  const { medium, state } = life
+  medium.tell(LOST, SINCE)
+  medium.write(FIRST, LOST * BLOCK)
+  expect(state.doubts(medium)).toHaveLength(1)
+  const unsaved = { state, medium: medium.copy() }
+  cutPower(unsaved)
+  expect(mayLack(unsaved, "/a", 0)).toBe(true)
+  medium.flush()
+  expect(state.doubts(medium)).toEqual([])
+  medium.write(OTHER, LOST * BLOCK)
+  cutPower(life)
+  expect(mayLack(life, "/a", 0)).toBe(false)
 })
 
-test("a page can only hear of what the mount has found, not of what it has written itself", () => {
-  const life = afterFailedFlush()
-  expect(answer(life, WRITTEN, life.past.latest - 1)).toEqual([])
-  life.medium.cutPower(NOTHING_SURVIVES, plain)
-  expect(lacks(life, "/a", 0)).toBe(false)
+test("where flushes can be lost, one alone does not make a block saved again", () => {
+  const { medium } = afterFailedFlush()
+  const loose = new Medium(1)
+  loose.write(FIRST, LOST * BLOCK)
+  loose.failFlush(NOTHING_SURVIVES, AfterFailure.FORGOTTEN, plain)
+  for (const disk of [medium, loose]) {
+    disk.write(FIRST, LOST * BLOCK)
+    disk.flush()
+  }
+  expect([medium, loose].map(({ lost }) => lost.length)).toEqual([0, 1])
+  loose.flush()
+  expect(loose.lost).toEqual([])
 })
 
-test("a block that is written again before the answer has to be there", () => {
+test("a block that is lost by writing something else over it has no excuse", () => {
   const life = afterFailedFlush()
-  life.medium.write(contents(2 << 16, 2).subarray(0, BLOCK), LOST * BLOCK)
-  life.medium.flush()
-  expect(answer(life, WRITTEN)).toEqual([])
+  life.medium.tell(LOST, SINCE)
+  life.medium.write(OTHER, LOST * BLOCK)
+  cutPower(life)
+  expect(mayLack(life, "/a", 0)).toBe(false)
 })
 
-test("only the page that had the block may be missing, until somebody writes over it", () => {
+test("a page that a program writes is somewhere else from then on", () => {
   const life = afterFailedFlush()
-  expect(answer(life, WRITTEN)).toEqual([LOST])
-  write(life, "/b", contents(3 << 16), LATER)
-  const kept = life.past.stateAt(life.past.latest)
-  life.medium.cutPower(NOTHING_SURVIVES, plain)
-  expect(lacks(life, "/a", 0)).toBe(true)
-  expect(lacks(life, "/b", 0)).toBe(false)
-  expect(kept.lacksSome(life.medium)).toBe(true)
-  write(life, "/a", contents(4 << 16), LATER + 1)
-  expect(lacks(life, "/a", 0)).toBe(false)
-  expect(life.past.stateAt(life.past.latest).lacksSome(life.medium)).toBe(false)
+  const { medium, state } = life
+  medium.tell(LOST, SINCE)
+  cutPower(life)
+  expect([LOST, KEPT].map((block) => state.isIn(block))).toEqual([true, true])
+  state.wrote("/a", FIRST, 0)
+  expect([LOST, KEPT].map((block) => state.isIn(block))).toEqual([false, true])
+  expect(mayLack(life, "/a", 0)).toBe(false)
+  expect(state.doubts(medium)).toEqual([])
 })
 
 test("programs leave a file alone that has lost a page, but for deleting or emptying it", () => {
   const life = afterFailedFlush()
-  answer(life, WRITTEN)
-  life.medium.cutPower(NOTHING_SURVIVES, plain)
-  const state = life.past.stateAt(life.past.latest)
+  const { medium, state } = life
   const allows = (kind: OpKind, length = BLOCK): boolean =>
     state.allows(op(kind, { path: "/a", length }))
   const asks = [OpKind.READ, OpKind.WRITE, OpKind.TRUNCATE, OpKind.UNLINK]
+  medium.tell(LOST, SINCE)
+  state.giveUp(medium)
   expect(asks.map((kind) => allows(kind))).toEqual([true, true, true, true])
-  state.giveUp(life.medium)
+  cutPower(life)
+  state.giveUp(medium)
   expect(asks.map((kind) => allows(kind))).toEqual([false, false, false, true])
   expect(allows(OpKind.TRUNCATE, 0)).toBe(true)
   state.resized("/a", 0)

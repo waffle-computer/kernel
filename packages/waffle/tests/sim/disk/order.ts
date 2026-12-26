@@ -286,7 +286,7 @@ class LooseVolume {
     const wasFlushed = traces.saved >= volume.group || traces.highest > volume.group
     const known = !isMissing && wasFlushed ? knownReasons(this.lacks(look)) : []
     for (const reason of known) world.sometimes(reason)
-    const isTime = since === heardSince || isTimeOf(since, match, isLike)
+    const isTime = since === heardSince || isTimeOf(since, match.row, isLike)
     const isRight =
       this.expect(
         TELLS,

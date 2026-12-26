@@ -20,15 +20,19 @@ export function heardIn(report: RunReport): readonly Heard[] {
 }
 
 /**
- * What it has to be when a block of contents can't be written again. No other rule says that an `fsync` fails as long as the block is
- * missing, and that the page hears of it once in a tab at most. Each case ends with a tab that makes one more change, and one that looks.
+ * What it has to be when a block of contents can't be written again. No other rule says that the page hears of it once in a tab at most.
+ * Each case ends with a tab that makes one more change, and one that looks.
  */
 export const heard: Partial<Record<CaseName, readonly Heard[]>> = {
   "commit-written-again-reads-twice": [SAVED, FAILED, SAVED, SAVED],
   "commit-written-again-stays-unreadable": [SAVED, FAILED, DOUBT, SAVED, SAVED, SAVED],
+  "one-of-three-stays-unreadable": [SAVED, FAILED, DOUBT, SAVED, SAVED, SAVED],
+  "one-of-two-alike-comes-back": [SAVED, FAILED, DOUBT, SAVED, DOUBT, SAVED, DOUBT, SAVED, DOUBT],
   "saved-block-stays-unreadable": [SAVED, SAVED, SAVED, SAVED],
   "own-block-stays-unreadable": [SAVED, FAILED, FAILED, SAVED, SAVED],
   // Here the block belongs to the last commit after the power cut too, so each mount says it.
   "own-commit-stays-unreadable": [SAVED, FAILED, FAILED, DOUBT, SAVED, DOUBT, SAVED, DOUBT],
+  "own-block-like-one-in-doubt": [SAVED, FAILED, DOUBT, SAVED, FAILED, FAILED, DOUBT, SAVED, DOUBT],
+  "unread-block-before-the-file-ends-for-good": [SAVED, DOUBT, SAVED, FAILED, SAVED],
   "own-block-comes-back": [SAVED, FAILED, SAVED, SAVED],
 }

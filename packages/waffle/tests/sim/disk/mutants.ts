@@ -94,6 +94,13 @@ export const lastCommitMutants: readonly SuiteMutant[] = [
   },
 ]
 const RECORD_WRITTEN = "this.file, bytes, place * PAGE"
+const FLUSHES = "      this.space.file.flush()\n"
+/** Some flushes after a tab has found a volume, a saved block of a file is written over. */
+const writesOver = (block: number, isMeant: string): string =>
+  `      if (this.flushes === 5 && !this.volume.isNew && ${isMeant})
+        this.space.file.write(new Uint8Array(PAGE).fill(7), { at: ${block} * PAGE })
+${FLUSHES}`
+const LOOKS_AGAIN = "contentsAt(file, run, LOOKS_MOST)"
 const TELLS_DOUBT = "    if (this.isProven && isInDoubt) this.tellDoubt()\n"
 const LAST_IS_SAVED = "    const isLastSaved = this.log.group <= this.savedGroup\n"
 const OWN_BLOCK_FAILS =
@@ -229,10 +236,53 @@ export const mutants: readonly DiskDefect[] = [
     // A block that the device does not give at the first look is left out, and the page hears of a loss that is none.
     name: "last-commit-read-only-once",
     file: VOLUME,
-    find: "contentsAt(file, run, LOOKS_MOST)",
+    find: LOOKS_AGAIN,
     replace: "contentsAt(file, run)",
     caughtBy: DiskCheck.REPLIES,
     foundIn: "commit-written-again-reads-twice",
+  },
+  {
+    name: "last-commit-read-only-twice",
+    file: VOLUME,
+    find: LOOKS_AGAIN,
+    replace: "contentsAt(file, run, 2)",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "commit-written-again-stays-unreadable",
+  },
+  {
+    // For one block that the device does not give, the store gives up those beside it.
+    name: "whole-run-given-up",
+    file: VOLUME,
+    find: `    const pieces = ${LOOKS_AGAIN}\n`,
+    replace: `    let pieces: readonly Piece[] | undefined = []
+    for (let looks = 0; looks < LOOKS_MOST; looks++) {
+      try {
+        pieces = readRun(file, run)
+        break
+      } catch (error) {
+        if (!(error instanceof Unreadable)) throw error
+      }
+    }
+`,
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "one-of-three-stays-unreadable",
+  },
+  {
+    // Once the page has heard of a block, it can be lost for any other reason.
+    name: "block-lost-after-it-was-written-again",
+    file: DISK,
+    find: FLUSHES,
+    replace: writesOver(3, "this.doubt === undefined"),
+    caughtBy: DiskCheck.STATE,
+    foundIn: "block-in-doubt-is-written-again",
+  },
+  {
+    name: "twin-of-a-block-in-doubt-lost",
+    file: DISK,
+    find: FLUSHES,
+    replace: writesOver(2, "this.doubt !== undefined"),
+    caughtBy: DiskCheck.STATE,
+    foundIn: "block-in-doubt-has-a-twin",
   },
   {
     name: "unreadable-block-left-out-in-silence",
@@ -265,8 +315,27 @@ export const mutants: readonly DiskDefect[] = [
     file: DISK,
     find: "    this.doubt = this.index.latest.slice()\n",
     replace: "    this.doubt = new Int32Array(this.index.latest.length)\n",
-    caughtBy: DiskCheck.OPENS,
+    caughtBy: DiskCheck.REPLIES,
     foundIn: "commit-written-again-stays-unreadable",
+  },
+  {
+    // Changes since then are all there.
+    name: "doubt-told-with-a-later-time",
+    file: DISK,
+    find: "    this.doubt = this.index.latest.slice()\n",
+    replace: "    this.doubt = this.index.latest.map((word, i) => (i === 1 ? word + 1 : word))\n",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "commit-written-again-stays-unreadable",
+  },
+  {
+    // The commit that the mount has found may be missing, and the page doesn't hear that: every sync fails instead.
+    name: "found-commit-fails-for-good",
+    file: DISK,
+    find: OWN_BLOCK_FAILS,
+    replace: OWN_BLOCK_FAILS.replace(" && this.flushes > 0", ""),
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "commit-written-again-stays-unreadable",
+    alsoIn: ["own-commit-stays-unreadable"],
   },
   {
     name: "last-commit-counts-as-saved",
@@ -302,7 +371,7 @@ export const mutants: readonly DiskDefect[] = [
     replace: "    if (isInDoubt && this.flushes > 0) return (this.isProven = this.flush())\n",
     caughtBy: DiskCheck.STATE,
     foundIn: "own-block-stays-unreadable",
-    alsoIn: ["own-commit-stays-unreadable"],
+    alsoIn: ["own-commit-stays-unreadable", "own-block-like-one-in-doubt"],
   },
   {
     // Those of a commit that was cut short, when the file is opened again.
@@ -565,7 +634,7 @@ export const mutants: readonly DiskDefect[] = [
     file: ROOT,
     find: "state: Slot.UNREAD, unread: error }",
     replace: "state: Slot.BLANK }",
-    caughtBy: DiskCheck.GIVES,
+    caughtBy: DiskCheck.REPLIES,
     foundIn: "no-root-record-can-be-read",
   },
   {
@@ -576,7 +645,7 @@ export const mutants: readonly DiskDefect[] = [
     replace: `  const unread = places.find((place) => place.unread)?.unread
   if (unread) return { whole: [] }
 `,
-    caughtBy: DiskCheck.GIVES,
+    caughtBy: DiskCheck.REPLIES,
     foundIn: "newest-root-record-cannot-be-read",
     alsoIn: ["older-root-record-cannot-be-read"],
   },

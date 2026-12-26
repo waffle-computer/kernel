@@ -121,6 +121,9 @@ function pagesOf(all: Int32Array): readonly Int32Array[] {
     all.subarray(page * BLOCK_WORDS, (page + 1) * BLOCK_WORDS),
   )
 }
+/** Whether all of it is what programs have written, and none of it empty. */
+export const areContents = (bytes: Uint8Array): boolean =>
+  pagesOf(wordsOf(bytes)).every((page) => !isEmpty(page) && kindOfPage(page) === Aim.CONTENTS)
 function kindOfPage(page: Int32Array): Aim | undefined {
   if (begins(page, NODE_MAGIC)) return Aim.NODE
   if (begins(page, MAP_MAGIC)) return Aim.SPACE_MAP

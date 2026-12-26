@@ -89,6 +89,10 @@ export class History<State> {
   stateAt(version: number): State {
     return this.versions[version]!.state
   }
+  /** All of them until this one, oldest first. */
+  upTo(version: number): readonly Version<State>[] {
+    return this.versions.slice(0, version + 1)
+  }
 
   /**
    * `misses` says what else is wrong if this is the state that a mount shows. `looksOf`: what a state looks like when the mount
