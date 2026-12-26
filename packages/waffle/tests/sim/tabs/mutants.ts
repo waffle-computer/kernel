@@ -412,8 +412,8 @@ export const mutants: readonly SuiteMutant[] = [
   {
     name: "tries-on-after-a-clear",
     file: storeFile("disk-file.ts"),
-    find: "      if (sign && !(await sign.isKept())) throw new SiteCleared()\n      await pause",
-    replace: "      await pause",
+    find: "    await stopIfCleared(sign)\n  }\n}\n",
+    replace: "  }\n}\n",
     caughtBy: Rule.SETTLES,
   },
   {
