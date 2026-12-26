@@ -77,16 +77,16 @@ interface Next extends Mounted {
   readonly file: Hesitating
   /** Of `/a`, page by page. */
   readonly blocks: readonly number[]
-  /** How often the page has heard that something may be missing, but for what the mount says itself. */
+  /** What the page has heard: since when something may be missing. Without what the mount says itself. */
   readonly doubts: number[]
 }
-/** `beforeMount` can make a place bad. */
+/** The last commit has a second file behind `/a`, whose contents are elsewhere. `beforeMount` can make a place bad. */
 function afterFailedFlush(pages = PAGES, beforeMount = (_file: Hesitating): void => {}): Next {
   const file = new Hesitating()
   const first = mounted(file, SIZES)
-  put(first.store, "/a", OLD, pages)
+  for (const path of ["/a", "/c"]) put(first.store, path, OLD, pages)
   expect(first.store.sync()).toBe(0)
-  put(first.store, "/a", NEW, pages)
+  for (const path of ["/c", "/a"]) put(first.store, path, NEW, pages)
   file.failure = new DOMException("the device fails", "UnknownError")
   expect(first.store.sync()).toBe(-Errno.IO)
   beforeMount(file)
@@ -132,6 +132,19 @@ test("when a block of that commit stays unreadable, the page hears once that som
   expect([doubts, lostSince(store.w)]).toEqual([[since], undefined])
   const after = afterPowerCut(next)
   expect(pagesOf(after.store)).toEqual([NEW, -Errno.IO, NEW])
+})
+
+test("nobody hears of a doubt when the file ends before that flush returns, and the block is there at the next try", () => {
+  const next = afterFailedFlush()
+  const { file, store, disk, blocks, doubts } = next
+  file.bad = blocks[MIDDLE]!
+  file.failure = new HandleLost("ended")
+  disk.save()
+  expect([file.failure, disk.isStillMine()]).toEqual([undefined, true])
+  file.bad = -1
+  expect(store.sync()).toBe(0)
+  expect([doubts, lostSince(store.w)]).toEqual([[], undefined])
+  expect(pagesOf(afterPowerCut(next).store)).toEqual(filled(NEW))
 })
 
 test("a page that has heard of a doubt when the volume opened does not hear of a second one", () => {

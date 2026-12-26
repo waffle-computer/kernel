@@ -191,7 +191,7 @@ export class SharedDisk {
   }
   /** Called when that shows only after the mount. */
   onDoubt: () => void = () => {}
-  /** The device does not give all of the last commit, and nobody can say whether the rest ever got to the disk. */
+  /** The device does not give a part of the last commit that the mount has found, and that may never have got to the disk. */
   private tellDoubt(): void {
     if (this.loss || this.doubt) return
     this.doubt = this.index.latest.slice()

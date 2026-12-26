@@ -132,7 +132,7 @@ page that changes may be missing. Later starts say nothing once that place is wr
 log as soon as the disk has nothing else to do, a record with the next save. So a page that only reads can
 hear of a record at each start.
 
-Nor can a start tell whether the last save ever reached the disk, so it writes that one again before
+A start can't always tell whether the last save ever reached the disk, so it writes that one again before
 `fsync` confirms anything. When the device doesn't give a part of its contents in three looks, the rest is
 saved, reading that part fails with `EIO`, and the page is told, if it wasn't at the start, that changes
 may be missing.
