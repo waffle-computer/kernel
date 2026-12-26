@@ -22,7 +22,7 @@ use crate::path::{
 };
 use crate::shares::{count_rows, may_have};
 use crate::stat::{Head64, Question};
-use crate::writes::empty;
+use crate::writes::{clear_pages, empty};
 use abi::layout::{
     Errno, FileType, Making, dentry, making_how, mode_flag, order, overflow, store, told,
 };
@@ -530,7 +530,7 @@ impl Work<'_> {
         let edit = self.edit;
         edit.open(file);
         self.put_text(file, row.source(), order.text)?;
-        let left = empty(edit, file, self.ms, None);
+        let left = clear_pages(edit, file, self.ms, None);
         // That takes it for a change by somebody else.
         let bits = row.mode().get().bits() | mode_flag::OF_IMAGE as u32;
         edit.set(row.mode(), Mode::new(FileType::File, bits));
@@ -586,10 +586,6 @@ impl Work<'_> {
             let times = Times::take(edit.quiet(), self.ms);
             touch_file(edit, file, order.text.len() as f64, times, None);
             return Ok(true);
-        }
-        if source.is_some() {
-            free_pieces(edit, row.volume().get(), source);
-            edit.set(row.source(), None);
         }
         let left = empty(edit, file, self.ms, None);
         // The bytes come with the next step.

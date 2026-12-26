@@ -69,6 +69,11 @@ const ownCases: readonly PageCase[] = [
     right: ["loaded", true, "4000\n", "loaded"],
     async got(place) {
       const { programs } = place.runtime
+      // With the core in Rust the page has a process of its own from the first contents on that it brings.
+      await programs.preload({
+        name: "tool",
+        programs: [{ path: "/usr/bin/tool", source: toolBytes }],
+      })
       await place.sh("true")
       const before = place.counts().processes
       await programs.preload(await prepared("counting-threads"))

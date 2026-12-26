@@ -3,19 +3,21 @@
 //!
 //! A start may take long, and a handler of the program may run meanwhile. So the Worker has the file open for itself, and the
 //! thread gets it with [`keep_program`] only when another Worker shall read it.
+use crate::asks::{self, source_of};
 use crate::calls::{AT_CWD, Caller, Given, begin, staged_path};
 use crate::ends::release_handle;
 use crate::files::{fill_handle, find_goal};
 use crate::folder::open_again;
 use crate::path::{Who, charge_links};
 use crate::reads::read_behind;
-use abi::layout::{Errno, FileKind, FileType, may, open_flag, store};
+use abi::layout::{Errno, FileKind, FileType, Wants, may, open_flag, store};
 use abi::{Answer, Refusal, Small};
 use ground::edit::{Edit, edit};
 use ground::free::Free;
-use ground::ids::{EntryId, HandleId, InodeId, Node};
-use ground::lock::{self, Quiet};
-use ground::tables::area::{Area, Loaded, Program};
+use ground::host;
+use ground::ids::{HandleId, InodeId, Node};
+use ground::lock::{self, Outside, Quiet};
+use ground::tables::area::{Area, Loaded, Program, STAGE_BYTES};
 use ground::tables::files::FileFlags;
 use ground::tables::store::{HandleOwner, OpenedBy};
 use ground::word::Named;
@@ -91,11 +93,10 @@ fn tell(area: &Area, inode: InodeId, handle: Option<HandleId>) -> &Program {
     to.file().put(row.file().get() & !store::ON_DISK);
     to.inode().put(Some(inode));
     to.handle().put(handle);
-    let source = EntryId::from_word(row.aux().get());
+    let source = source_of(inode);
     to.is_elsewhere().put(source.is_some());
     if let Some(source) = source {
-        let words = to.source();
-        words.take(source.piece().bytes().part(0, words.len()));
+        to.source().take(source);
     }
     to
 }
@@ -126,20 +127,34 @@ impl Small for Brought {
         self.0
     }
 }
-/// Brings up to `bytes` from `position` on to the stage, and answers how many. 0 at the end.
+/// Brings up to `bytes` from `position` on to the stage, and answers how many. 0 at the end. Contents that are elsewhere come first.
 #[unsafe(no_mangle)]
 pub extern "C" fn read_program(caller: u32, handle: i32, position: f64, bytes: u32) -> Answer {
-    let (me, _) = begin(caller);
-    read(me, handle, position, bytes).into()
+    let (me, mut outside) = begin(caller);
+    read(&mut outside, me, handle, position, bytes).into()
 }
 #[inline(always)]
-fn read(me: Caller, handle: i32, position: f64, bytes: u32) -> Result<Brought, Refusal> {
+fn read(
+    outside: &mut Outside,
+    me: Caller,
+    handle: i32,
+    position: f64,
+    bytes: u32,
+) -> Result<Brought, Refusal> {
     let (handle, inode) = opened(handle)?;
-    // Its pages say nothing yet.
-    if !inode.row().aux().is(0) {
-        return Err(Refusal::NotHere);
+    if inode.row().aux().is(0) {
+        return read_behind(me, handle, position, bytes).map(Brought);
     }
-    read_behind(me, handle, position, bytes).map(Brought)
+    let program = lock::with(outside, me.worker, |_| {
+        if inode.row().aux().is(0) {
+            // They have just come.
+            return Err(Refusal::Busy);
+        }
+        asks::contents(me.area(), inode, Wants::ToRead).unpack()
+    })?;
+    let bytes = bytes.min(STAGE_BYTES);
+    let size = host::show(outside, program, position, bytes);
+    Ok(Brought((size - position).max(0.0).min(bytes as f64) as u32))
 }
 /// The thread has this very file open too, so that another Worker can read it. The job that starts the program takes it over.
 #[unsafe(no_mangle)]

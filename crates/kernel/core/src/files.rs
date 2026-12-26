@@ -1,5 +1,6 @@
-//! Open files: `open`, `dup` and `close`. Each is one change under the lock. What is rare goes back to TypeScript with nothing
-//! changed: files whose bytes are elsewhere.
+//! Open files: `open`, `dup` and `close`. Opening a file may first need its contents, except for `O_PATH`, `O_TRUNC`
+//! and programs read directly from the system image.
+use crate::asks;
 use crate::calls::{Caller, Given, is_stored};
 use crate::create::{Maker, NewFile};
 use crate::ends::put_descriptor;
@@ -15,8 +16,8 @@ use crate::stat::Question;
 use crate::terminals::{self, TerminalName};
 use crate::writes::empty;
 use abi::layout::{
-    Device, Errno, FileKind, FileType, access, fd_flag, kept_rows, may, open, open_flag as flag,
-    store,
+    Device, Errno, FileKind, FileType, Wants, access, fd_flag, kept_rows, may, open,
+    open_flag as flag, store,
 };
 use abi::{Opened, Refusal, makes_directory};
 use ground::Cut;
@@ -24,7 +25,7 @@ use ground::change::commit_hot;
 use ground::edit::{Edit, edit_hot};
 use ground::free::{Free, Fresh};
 use ground::host;
-use ground::ids::{Fd, FileId, HandleId, InodeId, Node, Owner, ProcId};
+use ground::ids::{Fd, FileId, HandleId, InodeId, Node, Owner, ProcId, ProgramId};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::Side;
 use ground::tables::files::{Descriptor, File, FileFlags};
@@ -32,6 +33,7 @@ use ground::tables::global;
 use ground::tables::processes::Process;
 use ground::tables::store::{Handle, HandleOwner, Inode, OpenedBy, head};
 use ground::undo::{Marked, Notes};
+use ground::word::Named;
 
 /// What a program asks for.
 #[derive(Clone, Copy)]
@@ -126,7 +128,9 @@ pub fn open(
         let (closes, takes) = (wanted.has(open::CLOEXEC), !wanted.has(open::NOCTTY));
         let (caller, rights) = (me.number(), wanted.permission());
         let fd = match opening.way {
-            Way::Whole | Way::Half => return opening.make(edit, me, question, wanted, ms),
+            Way::Whole | Way::Half | Way::InImage(_) => {
+                return opening.make(edit, me, question, wanted, ms);
+            }
             Way::Terminal(name) => {
                 terminals::open_named(*edit, caller, name, flags, closes, takes).unpack()?
             }
@@ -155,6 +159,8 @@ struct Opening {
 #[derive(Clone, Copy)]
 enum Way {
     Whole,
+    /// It is a program of the system image, and is read there.
+    InImage(ProgramId),
     /// A FIFO waits for its other end, and has no descriptor before that.
     Half,
     /// A terminal has rows of its own, and needs none of the store.
@@ -201,7 +207,7 @@ impl Opening {
             find_goal(quiet, question)?.into()
         };
         let way = match target {
-            Target::There(inode, _) => way_into(question.who, inode.row(), wanted)?,
+            Target::There(inode, _) => way_into(me, question.who, inode, wanted)?,
             Target::Computed(_) if wanted.is_for_call => return Err(HAS_NO_SIZE.into()),
             Target::Computed(link) if question.follow && proc::is_link(link) => {
                 if wanted.has(flag::DIRECTORY) {
@@ -272,16 +278,23 @@ impl Opening {
                 let flags = FileFlags::new(wanted.fd_flags, wanted.access, wanted.has(flag::PATH));
                 let closes = wanted.has(open::CLOEXEC);
                 let kept = wanted.for_store(question.follow);
-                open_computed(edit, me.process, fd, file, node, kept, flags, closes)?;
+                let node = Node::Computed(node);
+                open_known(edit, me.process, fd, file, node, kept, flags, closes)?;
                 return Ok(Opened::At(fd.index()));
             }
         };
         let (row, to, behind) = (inode.row(), file.id(), handle.id.row());
         let kind = row.mode().get().kind();
-        let (aux, name) = if kind == Some(FileType::Dir) {
-            (0, OpenedBy::UNKNOWN)
-        } else {
-            (row.aux().get(), name)
+        let (aux, name) = match (way, kind) {
+            (Way::InImage(program), _) => (program.word(), name),
+            // For `O_PATH` its contents may be elsewhere still. What stands for them is not for the open file.
+            (_, Some(FileType::File)) => (0, name),
+            (_, Some(FileType::Dir)) => (0, OpenedBy::UNKNOWN),
+            _ => (row.aux().get(), name),
+        };
+        let kind = match way {
+            Way::InImage(_) => FileKind::Image,
+            Way::Whole | Way::Half | Way::Terminal(_) | Way::Linked(_) => kind_of(kind),
         };
         let mut notes = edit.notes();
         let taking = handle.note(&mut notes);
@@ -309,7 +322,7 @@ impl Opening {
         );
         marked.put(opened, Some(Node::Stored(inode)));
         marked.put(opens, opens.get() + 1);
-        marked.put(file_kind, kind_of(kind));
+        marked.put(file_kind, kind);
         // That a long one is empty is told with the last step.
         tell_opened(*edit, handle.id, inode, is_emptied && left == 0);
         let Some((fd, descriptor, high)) = placed else {
@@ -362,16 +375,16 @@ pub fn fill(
     marked.fill(file.field(File::aux), aux);
     marked.fill(file.field(File::mark), 0);
 }
-/// Opens a file of `/proc`. It has fewer rows to change than one of the store. The free handle has no room in a register, so this
-/// finds it once more.
+/// Opens what isn't found by a path of the store: a file of `/proc`, or one that the page keeps by its row. The free handle has no room
+/// in a register, so this finds it once more.
 #[inline(never)]
 #[expect(clippy::too_many_arguments, reason = "each of them is one register")]
-fn open_computed(
+fn open_known(
     edit: Edit,
     process: &'static Process,
     fd: Fd,
     file: Fresh<FileId>,
-    node: ProcId,
+    node: Node,
     kept: i32,
     flags: FileFlags,
     closes_with_exec: bool,
@@ -379,14 +392,18 @@ fn open_computed(
     const NO_DEVICE: i32 = 0;
     let handle = Free::<HandleId>::find(edit.quiet()).ok_or(Errno::ENFILE)?;
     let to = file.id();
-    let kind = if proc::is_directory(node) {
-        FileKind::Directory
-    } else {
-        FileKind::Computed
+    let kind = match node {
+        Node::Computed(file) if proc::is_directory(file) => FileKind::Directory,
+        Node::Computed(_) => FileKind::Computed,
+        Node::Stored(_) => FileKind::Regular,
     };
     let mut notes = edit.notes();
     let taking = handle.note(&mut notes);
     let opened = notes.note(handle.id.row().node());
+    let opens = match node {
+        Node::Stored(inode) => Some(notes.note(inode.row().opens())),
+        Node::Computed(_) => None,
+    };
     let file_kind = notes.note(to.row().kind());
     let descriptor = notes.note(process.fds().at(fd.index()));
     let high = notes.note(process.fd_high());
@@ -394,7 +411,10 @@ fn open_computed(
     taking.take(marked);
     let name = OpenedBy::UNKNOWN;
     fill(marked, file, handle, name, flags, kept, NO_DEVICE);
-    marked.put(opened, Some(Node::Computed(node)));
+    marked.put(opened, Some(node));
+    if let Some(opens) = opens {
+        marked.put(opens, opens.get() + 1);
+    }
     marked.put(file_kind, kind);
     marked.put(descriptor, Some(Descriptor::new(to, closes_with_exec)));
     if fd.index() >= high.get() {
@@ -402,6 +422,17 @@ fn open_computed(
     }
     marked.fill(global::file_hint(), to.next());
     Ok(())
+}
+/// The page keeps this file, which it knows by its row, as if it had opened its name with `O_PATH`.
+#[inline(always)]
+pub fn open_row(edit: Edit, me: Caller, inode: InodeId) -> Result<Fd, Errno> {
+    let quiet = edit.quiet();
+    let fd = free_descriptor(quiet, me, 0).ok_or(Errno::EMFILE)?;
+    let file = free_file(quiet, me).ok_or(Errno::ENFILE)?;
+    let flags = FileFlags::new(0, 0, true);
+    let node = Node::Stored(inode);
+    open_known(edit, me.process, fd, file, node, flag::PATH, flags, false)?;
+    Ok(fd)
 }
 /// What every handle leads to, also those of the page and of the Workers.
 #[inline(always)]
@@ -423,9 +454,10 @@ pub fn fill_handle(
     marked.fill(new.field(Handle::opened_by), name);
     marked.fill(new.field(Handle::position), 0.0);
 }
-/// How the file at `row` opens, if that can be as asked. `NotHere` when TypeScript has to do it.
+/// How a file opens, if that can be as asked. `NotHere` when TypeScript has to do it.
 #[inline(always)]
-fn way_into(who: Who, row: &Inode, wanted: Wanted) -> Result<Way, Refusal> {
+fn way_into(me: Caller, who: Who, inode: InodeId, wanted: Wanted) -> Result<Way, Refusal> {
+    let row = inode.row();
     let mode = row.mode().get();
     let kind = mode.kind();
     let is_directory = kind == Some(FileType::Dir);
@@ -453,12 +485,31 @@ fn way_into(who: Who, row: &Inode, wanted: Wanted) -> Result<Way, Refusal> {
     let way = match kind {
         Some(FileType::Dir) => Some(Way::Whole),
         Some(FileType::Char) => way_to_device(who, row, wanted)?,
-        // One whose bytes are in the system image, or still with the page, says so here.
-        Some(FileType::File) => row.aux().is(0).then_some(Way::Whole),
+        Some(FileType::File) if row.aux().is(0) => Some(Way::Whole),
+        // A call that opens it for itself looks then what it needs.
+        Some(FileType::File) if only_name || wanted.has(flag::TRUNC) || wanted.is_for_call => {
+            Some(Way::Whole)
+        }
+        Some(FileType::File) => Some(way_to_contents(me, inode, wanted)?),
         Some(FileType::Fifo) => Some(if only_name { Way::Whole } else { Way::Half }),
         Some(FileType::Link | FileType::Socket | FileType::Unknown) | None => None,
     };
     way.ok_or(Refusal::NotHere)
+}
+/// Its contents are in the system image, or still with the page. The page itself waits in TypeScript for them.
+#[inline(always)]
+fn way_to_contents(me: Caller, inode: InodeId, wanted: Wanted) -> Result<Way, Refusal> {
+    if me.worker == Owner::PAGE {
+        return Err(Refusal::NotHere);
+    }
+    let what = if wanted.writes() {
+        Wants::ToChange
+    } else {
+        Wants::ToRead
+    };
+    asks::contents(me.area(), inode, what)
+        .unpack()
+        .map(Way::InImage)
 }
 /// Most devices are nothing but their number.
 #[inline(always)]

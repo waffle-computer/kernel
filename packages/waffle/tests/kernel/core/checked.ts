@@ -2,6 +2,7 @@
 import { type Around, type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
 import type { KernelExports, WithoutLock } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
+import type { Question } from "../../../kernel/core-ts/late/questions.ts"
 import { stepped } from "../../../kernel/worker/stepped.ts"
 import { ownWork } from "../../../../../lab/combined/core/mishap.ts"
 import { type Sim, transparent } from "./sim.ts"
@@ -236,10 +237,10 @@ export class CheckedCore extends RustCore {
     ino: number,
     what: number,
     hash: number,
-    name: string,
+    more: Pick<Question, "name" | "source">,
   ): number {
     this.mustBeFree("request")
-    return super.request(slot, ino, what, hash, name)
+    return super.request(slot, ino, what, hash, more)
   }
   /** For what the host asks for by itself. No call that a program makes in Wasm comes here. */
   private byHost<T>(work: () => T): T {

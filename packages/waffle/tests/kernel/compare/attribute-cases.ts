@@ -481,7 +481,12 @@ export const ATTRIBUTE_CASES: Cases = {
   },
   "cut nothing by its name": { call: (p) => truncate(p, "/open/none", 0) },
   "give a file less than nothing by its name": { call: (p) => truncate(p, "/open/a", -1) },
-  "cut a program by its name": { notInRust: true, call: (p) => truncate(p, "/bin/tool", 0) },
+  "cut a program by its name": { call: (p) => truncate(p, "/bin/tool", 0) },
+  // Its bytes come into the file first.
+  "cut a program by its name, but not its start": {
+    isInPieces: true,
+    call: (p) => truncate(p, "/bin/tool", 3),
+  },
 
   // ---- Lists ----
   "list a directory": { prepare: (p) => open(p, "/home/u"), call: (p) => list(p, 4096) },

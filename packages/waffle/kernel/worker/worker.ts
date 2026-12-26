@@ -23,6 +23,7 @@ import { tellFailures } from "./failures.ts"
 import { takeForkFile } from "./fork-files.ts"
 import type { Compiled, CompiledFile } from "./program.ts"
 import { SuspendHost } from "./suspend-host.ts"
+import { fillWaiting } from "../late/filled.ts"
 import { SystemImage } from "../late/system-image.ts"
 
 export type { FromWorker, ToWorker }
@@ -108,8 +109,8 @@ export const ops = {
   /** A file whose contents the page brings when somebody wants them, and then these contents. */
   pend: (path: string, source: Int32Array, size: number, mode?: number) =>
     files.patient(() => files.pend(path, source, size, mode)),
-  fillPending: (ino: number, source: Int32Array, bytes: Uint8Array) =>
-    files.patient(() => files.fillContents(ino, source, bytes)),
+  fillPending: (row: number, source: Int32Array, bytes: Uint8Array) =>
+    fillWaiting(kernel, files, row, source, bytes),
   awaitNames: (path: string) => files.patient(() => files.awaitNames(path)),
   /** Put an empty volume in memory on a directory, and take it away with all that is in it. */
   mount: (path: string, options?: MountOptions) =>

@@ -383,7 +383,9 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.equal("to make one", h.open("/open/late", { flags: Open.PATH | Open.CREAT, write: true }), -ENOENT)
     h.equal("a directory to write", h.open("/etc", { flags: Open.PATH, write: true }), 2)
     h.equal("a program of the image to write", h.open("/bin/tool", { flags: Open.PATH, write: true }), 3)
-    h.equal("it is still one", h.row(3, F.Kind), FileKind.Image)
+    // Nobody has copied it into its file, so whoever opens it now still reads the image.
+    h.equal("the same program to read", h.open("/bin/tool"), 4)
+    h.equal("it is still one", h.row(4, F.Kind), FileKind.Image)
     h.equal("write", h.world.calls.write(h.task, 0, new Uint8Array(1)), -EBADF)
   },
   "a program of the image that is opened to append"(h) {
