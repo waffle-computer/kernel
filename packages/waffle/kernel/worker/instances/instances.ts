@@ -85,11 +85,6 @@ export class Instances {
     this.refused = Math.min(this.refused, pages)
     this.refusedAt = performance.now()
   }
-  private hasGiven(pages: number): void {
-    const { calmMs = CALM_MS } = this.options
-    if (performance.now() - this.refusedAt >= calmMs)
-      this.refused = Math.max(this.refused, pages + 1)
-  }
 
   /**
    * One for `program` in process `p`. With `pages` it is for a saved program, which needs that much room and its copies. Throws
@@ -139,13 +134,33 @@ export class Instances {
   private own(program: Program, pages: number): Image {
     const kept = this.slots.take(program)
     if (kept) return this.forSaved(kept, pages)
+    const asked = this.askEngine(program, pages)
+    if (asked) return asked
     // Nobody has measured yet whether this is faster with the core in TypeScript too.
     const memory = this.kernel.core && this.slots.takeMemory(program)
+    return this.newFor(program, pages, memory)
+  }
+  private newFor(program: Program, pages: number, memory?: WebAssembly.Memory): Image {
     if (pages > 0) this.checkRoomFor(program, pages, memory)
-    const image = this.forSaved(this.made(program, memory), pages)
-    // What was here before says nothing about what the engine still has.
-    if (!memory) this.hasGiven(neededFor(program, pages))
-    return image
+    return this.forSaved(this.made(program, memory), pages)
+  }
+  /**
+   * Once the engine has refused nothing for a while, the next instance that is as large as what it refused gets a new memory, also
+   * when one is here already: only that tells whether the engine has some again. Undefined when it is too early to ask or the
+   * answer was no, and then what is here may still do.
+   */
+  private askEngine(program: Program, pages: number): Image | undefined {
+    const { calmMs = CALM_MS } = this.options
+    const needed = neededFor(program, pages)
+    if (needed < this.refused || performance.now() - this.refusedAt < calmMs) return undefined
+    try {
+      const image = this.newFor(program, pages)
+      this.refused = needed + 1
+      return image
+    } catch (error) {
+      if (isExhausted(error)) this.hasRefused(needed)
+      return undefined
+    }
   }
   /**
    * Throws when a saved program can't go on in a new instance. That would be made for nothing, and WebKit may collect garbage for

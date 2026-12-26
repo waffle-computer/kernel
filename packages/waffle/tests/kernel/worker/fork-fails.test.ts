@@ -1,5 +1,5 @@
 /** A fork that fails halfway ends only the program that asked for it: the others in its Worker go on, and so does the Worker. */
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { ContinuationAbi } from "../../../interrupt/continuation-abi.ts"
 import { EIO, ENOMEM } from "../../../kernel/abi/wire.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
@@ -28,12 +28,16 @@ const linesOf = (out: string): string[] => out.trim().split("\n").toSorted()
 
 const { doing } = engine
 afterEach(() => void (engine.doing = doing))
-/** The engine has no room for the copies of a program's functions `most` times, as soon as `when` says so. */
-function refuseCopies(when: () => boolean, most = 1): { readonly refused: () => number } {
+/** The engine has no room for the copies of a program's functions, or for another `step`, `most` times, as soon as `when` says so. */
+function refuseCopies(
+  when: () => boolean,
+  most = 1,
+  step = Doing.NewCompanion,
+): { readonly refused: () => number } {
   const real = engine.doing
   let refused = 0
   engine.doing = (what) => {
-    if (what !== Doing.NewCompanion || refused >= most || !when()) return real(what)
+    if (what !== step || refused >= most || !when()) return real(what)
     refused++
     throw new RangeError("Out of memory")
   }
@@ -177,26 +181,64 @@ testReleased.each([
     expect([await isSent(false), await isSent(true)]).toEqual([true, false])
   },
 )
+const FORKS = "(:); (:); (:)"
 /** 4 MiB of text, so the shell is larger from then on. */
 const GROWS = `y=0123456789abcdef; ${"y=$y$y$y$y; ".repeat(9)}`
+/**
+ * Another Worker had no memory. No instance is kept, so each place for a parent is a new one. With the core in Rust an idle Worker
+ * has empty memories for them.
+ */
+async function bootRefused(options: Partial<HostOptions> = {}): Promise<SuspendHost> {
+  const host = await bootOne({
+    kept: { slots: 0, pages: 0, grown: 0 },
+    sliceMs: Infinity,
+    ...options,
+  })
+  new Kernel(host.kernel.memory, host.kernel.at, 1).starve(true)
+  // It hears of that at its first fork.
+  await sh(host, "(:)")
+  return host
+}
+/** How many instances `script` has needed besides that of the shell. */
+async function placesFor(host: SuspendHost, script: string): Promise<number> {
+  const { slots } = host
+  // As a Worker does itself that has nothing else to do. With the core in Rust it can make empty memories then.
+  slots.tidy()
+  const { made } = slots.counts
+  expect((await sh(host, `${script}; echo parent`)).out).toBe("parent\n")
+  return slots.counts.made - made - 1
+}
 testReleased(
   "after a while without a refusal, a memory from the engine is enough again for forks up to its size",
   async () => {
-    const madeFor = async (calmMs: number, script: string): Promise<number> => {
-      // Nothing is kept, so each place for a parent is a new instance.
-      const kept = { slots: 0, pages: 0, grown: 0 }
-      const host = await bootOne({ calmMs, kept, sliceMs: Infinity })
-      new Kernel(host.kernel.memory, host.kernel.at, 1).starve(true)
-      const { made } = host.slots.counts
-      expect((await sh(host, `${script}; echo parent`)).out).toBe("parent\n")
-      // The shell itself is one of them.
-      return host.slots.counts.made - made - 1
+    expect(await placesFor(await bootRefused({ calmMs: Infinity }), FORKS)).toBe(3)
+    const host = await bootRefused({ calmMs: 0 })
+    // The shell itself got one after that while.
+    expect(await placesFor(host, FORKS)).toBe(0)
+    expect(await placesFor(host, `${GROWS}${FORKS}`)).toBe(1)
+    expect(await placesFor(host, `${GROWS}${FORKS}`)).toBe(0)
+  },
+)
+testReleased(
+  "an engine that still has no memory after that while is asked again only a while later",
+  async () => {
+    const host = await bootRefused()
+    const now = performance.now.bind(performance)
+    const clock = spyOn(performance, "now")
+    const wait = (minutes: number): void =>
+      void clock.mockImplementation(() => now() + minutes * 60_000)
+    try {
+      wait(1)
+      // The start of the shell asks. It gets an instance all the same, and nothing counts twice.
+      const { refused } = refuseCopies(() => true, 1, Doing.NewInstance)
+      expect(await placesFor(host, FORKS)).toBe(3)
+      expect(refused()).toBe(1)
+      wait(2)
+      expect(await placesFor(host, FORKS)).toBe(0)
+      await goesOn(host)
+    } finally {
+      clock.mockRestore()
     }
-    const forks = "(:); (:); (:)"
-    expect(await madeFor(Infinity, forks)).toBe(3)
-    // The engine has given the shell its own memory after that while.
-    expect(await madeFor(0, forks)).toBe(0)
-    expect(await madeFor(0, `${forks}; ${GROWS}${forks}`)).toBe(1)
   },
 )
 testReleased("a child from the queue that finds no room waits for some", async () => {
