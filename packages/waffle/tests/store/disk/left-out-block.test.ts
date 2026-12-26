@@ -3,11 +3,11 @@ import { newStat, OpenFlag, PAGE, StoreErrno as Errno } from "../../kernel/core.
 import { chooseForFile } from "../../kernel/scene.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { lostSince } from "../../../store/disk/disk-hold.ts"
-import { SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
+import { ROOT_BLOCKS, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { type Mounted, mounted, type Sizes } from "../mounted.ts"
 import { put, valueOf } from "../one-value.ts"
-import { isContents, isLog, Recorder, type Write } from "../recorder.ts"
+import { isContents, isLog, isRoot, Recorder, type Write } from "../recorder.ts"
 
 await chooseForFile(afterAll)
 
@@ -20,12 +20,14 @@ const SIZES: Sizes = { inodes: 256, pages: 256 }
 const [OLD, NEW, NEWEST, NEXT] = [1, 2, 3, 4]
 const HANG_MS = 120_000
 
-/** Which writes of the flush in which the power goes are on the disk. */
-const ARRIVALS: Record<string, (write: Write) => boolean> = {
-  nothing: () => false,
-  everything: () => true,
-  "only contents": isContents,
-  "all but the log": (write) => !isLog(write),
+/** How many bytes there are of each write of the flush in which the power goes. */
+const ARRIVALS: Record<string, (write: Write) => number> = {
+  nothing: () => 0,
+  everything: ({ bytes }) => bytes.length,
+  "only contents": (write) => (isContents(write) ? write.bytes.length : 0),
+  "all but the log": (write) => (isLog(write) ? 0 : write.bytes.length),
+  "half of a root record": (write) => (isRoot(write) ? write.bytes.length / 2 : 0),
+  "half of a root record and all else": (write) => write.bytes.length / (isRoot(write) ? 2 : 1),
 }
 
 /** Blocks that the device does not give, and flushes that fail. The system goes on showing what the disk never got. */
@@ -35,8 +37,10 @@ class LeavesOut extends Recorder {
   /** The flush after so many others fails. */
   failsIn = Infinity
   private readonly failed = new Set<number>()
-  /** Gets every disk that a power cut during a flush can leave. */
-  whenCut: ((cut: string, left: MemoryFile) => void) | undefined
+  /** Gets every disk that a power cut during a flush can leave, and which steps are missing there although their flushes had returned. */
+  whenCut: ((cut: string, left: MemoryFile, missing: readonly number[]) => void) | undefined
+  /** The next write of a root record stops in the middle with an error. */
+  tearsRecord = false
 
   private badIn(at: number, length: number): number | undefined {
     return Array.from(this.bad).find(
@@ -50,7 +54,10 @@ class LeavesOut extends Recorder {
   }
   override write(from: Uint8Array, options: { at: number }): number {
     this.bad.delete(this.badIn(options.at, from.length) ?? -1)
-    return super.write(from, options)
+    if (!this.tearsRecord || options.at >= ROOT_BLOCKS * PAGE) return super.write(from, options)
+    this.tearsRecord = false
+    super.write(from.subarray(0, from.length / 2), options)
+    throw new DOMException("the device fails", "UnknownError")
   }
   override flush(): void {
     this.cut()
@@ -73,12 +80,15 @@ class LeavesOut extends Recorder {
   }
   private cutWithout(missing: readonly number[]): void {
     const now = this.steps.length - 1
-    for (const [name, arrives] of Object.entries(ARRIVALS)) {
-      const left = this.after((step, write) => {
-        if (step === now) return arrives(write)
-        return !missing.includes(step) && !this.failed.has(step)
-      })
-      this.whenCut?.(`flush ${now} with ${name}, without [${missing.join()}] before it`, left)
+    for (const [name, lengthOf] of Object.entries(ARRIVALS)) {
+      const left = this.after(
+        (step) => step < now && !missing.includes(step) && !this.failed.has(step),
+      )
+      for (const write of this.steps[now]!)
+        left.write(write.bytes.subarray(0, lengthOf(write)), write)
+      left.flush()
+      const cut = `flush ${now} with ${name}, without [${missing.join()}] before it`
+      this.whenCut?.(cut, left, missing)
     }
   }
 }
@@ -104,14 +114,17 @@ function makeFolders({ store }: Mounted, name: string): void {
 
 interface Next extends Mounted {
   readonly file: LeavesOut
+  /** A sync has answered that the new version of `/a` is saved, after the flush of this step. */
+  answeredAt: number
   /** Where `/a` was before the last commit. */
   readonly before: number
   /** Power cuts since then that have taken `/a`, or what else `isKept` asks for. */
   readonly lost: readonly string[]
 }
-type Kept = (left: Mounted) => boolean
-/** Whatever is missing, one of its versions is there. */
-const hasA: Kept = ({ store }) => [OLD, NEW, NEWEST].includes(valueOf(store, "/a"))
+/** `isOldFine`: no sync has answered yet, or the power cut has taken what that answer counts on. */
+type Kept = (left: Mounted, isOldFine: boolean) => boolean
+const hasA: Kept = ({ store }, isOldFine) =>
+  [NEW, NEWEST].concat(isOldFine ? OLD : []).includes(valueOf(store, "/a"))
 
 /**
  * `/a` was saved, and then once more together with `/b`. That flush has failed. The next mount finds the commit, and the device does
@@ -133,17 +146,26 @@ function afterFailedFlush(
   file.failsIn = 0
   save(first, "/b", NEW, -Errno.IO)
   const lost: string[] = []
-  file.whenCut = (cut, left) => void (isKept(mounted(left, SIZES)) || lost.push(cut))
   const next = mounted(file, SIZES)
   file.bad.add(blockOf(next, "/b"))
-  return { file, before, lost, ...next }
+  const all: Next = { file, before, lost, answeredAt: Infinity, ...next }
+  file.whenCut = (cut, left, missing) => {
+    const isOldFine = all.answeredAt === Infinity || missing.some((step) => step <= all.answeredAt)
+    if (!isKept(mounted(left, SIZES), isOldFine)) lost.push(cut)
+  }
+  return all
+}
+/** Nothing has changed, and a program asks whether all is saved. */
+function syncNothing(next: Next, { store }: Mounted = next): void {
+  expect(store.sync()).toBe(0)
+  next.answeredAt = Math.min(next.answeredAt, next.file.steps.length - 2)
 }
 
 /** What comes between that mount and the first commit after it. Whoever makes that commit is the answer. */
 const WAYS: Record<string, (next: Next) => Mounted> = {
   "comes at once": (next) => next,
   "comes after a sync that had nothing to save": (next) => {
-    expect(next.store.sync()).toBe(0)
+    syncNothing(next)
     return next
   },
   "comes when the page has seen the doubt": (next) => {
@@ -153,13 +175,27 @@ const WAYS: Record<string, (next: Next) => Mounted> = {
     return next
   },
   "comes after the file was opened again": (next) => {
-    expect(next.store.sync()).toBe(0)
+    syncNothing(next)
     expect(next.disk.isStillMine()).toBe(true)
     return next
   },
+  "comes after a sync of the file that was opened again": (next) => {
+    syncNothing(next)
+    expect(next.disk.isStillMine()).toBe(true)
+    syncNothing(next)
+    return next
+  },
   "comes from another tab": (next) => {
-    expect(next.store.sync()).toBe(0)
+    syncNothing(next)
     return mounted(next.file, SIZES)
+  },
+  "comes from another tab, after a sync there": (next) => {
+    syncNothing(next)
+    const last = mounted(next.file, SIZES)
+    syncNothing(next, last)
+    // Else the tab before could go on where this one does.
+    expect(next.disk.isStillMine()).toBe(false)
+    return last
   },
   "comes after two starts that saved nothing": ({ file, disk }) => {
     expect(disk.step()).toBe(true)
@@ -175,10 +211,26 @@ test.each(Object.entries(WAYS))(
     save(last, "/c", NEXT)
     // Where `/a` was before. Else this shows nothing.
     expect(blockOf(last, "/c")).toBe(next.before)
+    // Until the other root record has been written too.
+    for (let i = 0; i <= APART; i++) save(last, "/c", i)
     expect(next.lost).toEqual([])
   },
   HANG_MS,
 )
+
+test("a record that is written only in part does not go over the one that says that the commit is saved", () => {
+  const next = afterFailedFlush()
+  const { file } = next
+  syncNothing(next)
+  const last = mounted(file, SIZES)
+  file.tearsRecord = true
+  save(last, "/c", NEXT, -Errno.IO)
+  expect(file.tearsRecord).toBe(false)
+  // The tab is gone, and the device gives `/b` again, as it was before.
+  const left = new MemoryFile(file)
+  for (const block of file.bad) left.write(new Uint8Array(PAGE), { at: block * PAGE })
+  expect(valueOf(mounted(left, SIZES).store, "/a")).toBe(NEW)
+})
 
 /** A volume that says at each start that changes are missing, because no page has seen that yet. */
 function withKnownLoss(): MemoryFile {
@@ -191,11 +243,21 @@ function withKnownLoss(): MemoryFile {
   save(next, "/z", NEXT)
   return left
 }
-test(
-  "the same in a volume that tells of an older loss already",
-  () => {
+test.each([
+  ["nobody has seen", (): void => {}],
+  [
+    "the page has seen after a sync",
+    (next: Next): void => {
+      syncNothing(next)
+      next.disk.forgetLoss()
+    },
+  ],
+] as const)(
+  "the same in a volume that tells of an older loss, which %s",
+  (_, before) => {
     const next = afterFailedFlush(withKnownLoss())
     expect([next.disk.loss, next.disk.volume.hasGap]).toEqual([expect.anything(), false])
+    before(next)
     save(next, "/c", NEXT)
     expect(blockOf(next, "/c")).toBe(next.before)
     expect(next.lost).toEqual([])
