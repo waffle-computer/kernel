@@ -1,5 +1,6 @@
 /** A Worker that is ended while its program prints: what counts of the output can also be seen. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
+import { Core } from "../core/builds.ts"
 import {
   Access,
   FILE_ACCESS,
@@ -12,6 +13,9 @@ import {
   kernelLayout,
 } from "../core.ts"
 import { EndingKernel } from "../ending-kernel.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll, Core.TYPESCRIPT)
 
 const [LOST, OTHER] = [1, 2]
 const [ROWS, COLUMNS] = [24, 80]

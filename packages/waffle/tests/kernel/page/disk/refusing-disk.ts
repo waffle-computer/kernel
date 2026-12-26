@@ -1,15 +1,13 @@
 /** A disk Worker over a file in memory that refuses to be written for some time. */
 import {
+  DISK_OWNER,
   DiskHold,
   Head,
   isDirty,
-  layoutOf,
+  type KernelLayout,
   OpenFlag,
-  PAGE_OWNER,
   ROOT_INO,
-  SharedStore,
   sleep,
-  type StoreSizes,
 } from "../../core.ts"
 import { progressTeller, ToldFile } from "../../../../kernel/page/disk-progress.ts"
 import { isOnceSaved } from "../../../../store/disk/disk-hold.ts"
@@ -19,9 +17,14 @@ import { openVolume } from "../../../../store/disk/volume.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { mounted } from "../../../store/mounted.ts"
 import { put } from "../../../store/one-value.ts"
+import { coreFile } from "../../core/files.ts"
+import { chooseCore } from "../../core/version.ts"
 
-export const SIZES: StoreSizes = { inodes: 64, dentries: 128, handles: 16, pages: 64 }
-const DISK = 9
+/** For the volumes that are looked at in here. Nobody waits for it before this Worker listens, or the first message would be lost. */
+const chosen = chooseCore(process.env.LAB_CORE, coreFile)
+
+const SIZES = { inodes: 64, pages: 64 }
+const DISK = DISK_OWNER + 1
 /** When a program deletes a file. A disk that refuses takes that too, unlike a new file. */
 export const Moment = {
   /** The disk refuses the last save. */
@@ -46,6 +49,7 @@ export const Device = {
 export type Device = (typeof Device)[keyof typeof Device]
 export interface RefusingDisk {
   readonly memory: SharedArrayBuffer
+  readonly at: KernelLayout
   /** What each write finds, once the volume is mounted. */
   readonly writes: readonly Device[]
   /** What any later one finds. */
@@ -60,6 +64,8 @@ export interface LateFile {
   readonly moment: Moment
   /** Whether the volume has all changes, as of the last time that its file closed. */
   readonly isSaved: Int32Array
+  /** Becomes 1 once the program has deleted its file. Until then the disk goes no further. */
+  readonly isDone: Int32Array
 }
 /** Told to whoever started it. */
 export const Told = {
@@ -68,6 +74,8 @@ export const Told = {
   REFUSED: "refused",
   /** The save goes on once the page has let go of the file. */
   SLOW: "slow",
+  /** The time has come for the program that deletes a file. */
+  LATE: "late",
   /** The lock is given back, or taken again. */
   GIVEN: "given",
   TAKEN: "taken",
@@ -82,25 +90,21 @@ const tell = (what: Told): void => postMessage(what)
 /** The page has written both before it ends. */
 export const LAST = "/last"
 export const GONE = "/gone"
-/** Deletes one of them at a moment that the test has chosen. */
+/** The program that deletes one of them at a moment that the test has chosen. It runs beside the page, which hears when that is. */
 class LateProgram {
-  private readonly w: Int32Array
   private hasRefused = false
   private isDone = false
   constructor(
-    private readonly memory: SharedArrayBuffer,
+    private readonly w: Int32Array,
     private readonly late: LateFile | undefined,
-  ) {
-    this.w = new Int32Array(memory)
-  }
+  ) {}
   private isTime(moment: Moment): boolean {
     return !this.isDone && this.late?.moment === moment
   }
   private change(): void {
     this.isDone = true
-    // Not before the volume is mounted.
-    const store = new SharedStore(this.memory, layoutOf(SIZES), PAGE_OWNER)
-    if (store.unlink(ROOT_INO, GONE) !== 0) throw new Error("the program could not delete its file")
+    tell(Told.LATE)
+    Atomics.wait(this.late!.isDone, 0, 0)
   }
   refused(): void {
     this.hasRefused = true
@@ -119,7 +123,7 @@ class LateProgram {
   closing(file: MemoryFile): void {
     if (!this.late) return
     const { store } = mounted(new MemoryFile(file), SIZES)
-    const isThere = (path: string): boolean => store.open(ROOT_INO, path, OpenFlag.READ, 0) >= 0
+    const isThere = (path: string): boolean => store.open(path, OpenFlag.READ, 0) >= 0
     Atomics.store(this.late.isSaved, 0, Number(isThere(LAST) && !isThere(GONE)))
     if (this.isTime(Moment.CLOSING)) this.change()
   }
@@ -177,10 +181,10 @@ class RefusingFile extends MemoryFile implements OpenFile {
 }
 
 async function serve(refusing: RefusingDisk): Promise<void> {
-  const { memory, writes, rest, late, isCleared = false, isSilent = false } = refusing
-  const at = layoutOf(SIZES)
-  const w = new Int32Array(memory)
-  const device = new RefusingFile(new LateProgram(memory, late), isCleared, isSilent)
+  await chosen
+  const { memory, at, writes, rest, late, isCleared = false, isSilent = false } = refusing
+  const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+  const device = new RefusingFile(new LateProgram(w, late), isCleared, isSilent)
   const file = new ToldFile(
     device,
     progressTeller(w, () => tell(Told.MOVED)),

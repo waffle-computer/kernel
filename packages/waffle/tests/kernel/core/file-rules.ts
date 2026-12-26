@@ -4,24 +4,13 @@
  */
 import { ENOTSUP, ModeBit, Open } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
-import { FIRST_VOLUME, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+import { InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { ALL_CHANGES, Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import {
-  Change,
-  Errno,
-  F,
-  FOLLOW,
-  HandleField,
-  Head,
-  P,
-  PROC_BASE,
-  ROOT_INO,
-  StoreErrno,
-} from "../core.ts"
-import { clock, copyOf, differences, stopClock, tablesOf, WORKER } from "../world.ts"
+import { Change, Errno, F, FOLLOW, HandleField, Head, P, PROC_BASE, StoreErrno } from "../core.ts"
+import { copyOf, differences, tablesOf } from "../compared-tables.ts"
+import { clock, stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { eventsOf } from "./eventful.ts"
@@ -214,7 +203,7 @@ const cases: Cases = {
       [0o077, 0o7777, 0o7700],
       [0o022, 0o170644, 0o644],
     ] as const) {
-      h.world.calls.umask(h.task, mask)
+      h.world.by.umask(h.task, mask)
       const path = `/open/mode-${mode}-${mask}`
       h.open(path, { flags: Open.CREAT, write: true, mode })
       f.equal(path, h.look(path).mode & ALL, want)
@@ -694,8 +683,8 @@ const cases: Cases = {
   "a file that is only in memory is saved at once, whatever the disk says"(f) {
     const h = new Hand(true)
     const program = new Program(h)
-    const { files } = h.world
-    f.isTrue("a volume in memory", new Volumes(files).mount("/open/d") > FIRST_VOLUME)
+    const { root, store } = h.world
+    root.mount("/open/d")
     const [flags, write] = [Open.CREAT, true]
     const inMemory = h.open("/open/d/file", { flags, write })
     const folder = h.open("/open/d", { flags: Open.DIRECTORY })
@@ -704,8 +693,8 @@ const cases: Cases = {
     let waits = 0
     program.onPark = () => {
       waits++
-      files.w[Head.SYNC_DONE] = files.w[Head.SYNC_WANT]!
-      files.w[Head.SYNC_ERRNO] = Errno.IO
+      store[Head.SYNC_DONE] = store[Head.SYNC_WANT]!
+      store[Head.SYNC_ERRNO] = Errno.IO
       h.world.kernel.wakeDiskWaiters()
     }
     const saves = (state: string, wantOnDisk: number, wantWaits: number): void => {
@@ -724,7 +713,7 @@ const cases: Cases = {
         }
     }
     saves("while the disk has no room", Errno.IO, 1)
-    files.w[Head.DISK_GONE] = 1
+    store[Head.DISK_GONE] = 1
     saves("when the disk is gone", Errno.IO, 0)
     f.isWhole(h)
   },
@@ -778,14 +767,14 @@ const cases: Cases = {
   },
   "no way leads up from a directory that is gone"(f) {
     const h = new Hand(false)
-    const { calls, files } = h.world
-    const rowOf = (path: string): number => files.find(ROOT_INO, path, true)
+    const { by } = h.world
+    const rowOf = (path: string): number => h.world.rowOf(path)
     const [ABOVE, HERE, MANY] = ["/open/above", "/open/above/here", 100]
     mkdir(h, ABOVE)
     mkdir(h, HERE)
     const row = rowOf(ABOVE)
     const [{ ino }, own] = [h.look(ABOVE), h.look(HERE).ino]
-    f.equal("chdir", calls.chdir(h.task, HERE), 0)
+    f.equal("chdir", by.chdir(h.task, HERE), 0)
     f.equal("rmdir", rmdir(h, HERE), 0)
     f.equal("up from what is gone", h.look("..").ino, ino)
     f.equal("rmdir above", rmdir(h, ABOVE), 0)
@@ -907,8 +896,8 @@ const cases: Cases = {
       reader.onPark = () => {
         pages[parks++]!.answer()
         if (parks < waits.length) return
-        const { calls } = h.world
-        const errno = calls.letGo(child.by!, calls.truncate(child.by!, fd, left))
+        const { by, calls } = h.world
+        const errno = calls.letGo(child.by!, by.truncate(child.by!, fd, left))
         f.equal("the child cuts the file", errno, 0)
       }
       reader.list([BUFFER, 3 * STEP])
@@ -929,8 +918,8 @@ const cases: Cases = {
     const page = new ColdFile(h, "/open/long", 2)
     reader.onPark = () => {
       page.answer()
-      const { calls } = h.world
-      const cut = calls.letGo(child.by!, calls.truncate(child.by!, fd, STEP))
+      const { by, calls } = h.world
+      const cut = calls.letGo(child.by!, by.truncate(child.by!, fd, STEP))
       f.equal("the child cuts the file", cut, 0)
       f.equal("and moves the position", child.seekTo(fd, THEIRS), 0)
     }

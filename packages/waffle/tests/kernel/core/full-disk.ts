@@ -20,7 +20,7 @@ import {
   ROOT_INO,
   Task,
 } from "../core.ts"
-import { answering, furnish, newTask, newWorker, tablesFor, USERS, type World } from "../world.ts"
+import { answering, FURNITURE, newTask, newWorker, tablesFor, USERS, type World } from "../world.ts"
 import { coreFile } from "./files.ts"
 import {
   fillAt,
@@ -242,8 +242,8 @@ async function main(seed: number, ms: number): Promise<boolean> {
   await hear(disk)
   const world = newWorker(shared, at, 0, [])
   parking.park = () => void Atomics.wait(nobody, 0, 0, 1)
-  furnish(world.files)
-  const tasks = Array.from({ length: PROGRAMS }, () => newTask(world.calls, USERS[0]!))
+  world.make(FURNITURE)
+  const tasks = Array.from({ length: PROGRAMS }, () => newTask(world, USERS[0]!))
   const workers = tasks.map(({ slot, pid }, i) => {
     world.kernel.setProc(slot, P.Worker, i + 1)
     return begin({ tables, at, told, worker: i + 1, task: { slot, pid }, seed })

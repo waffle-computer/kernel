@@ -1,5 +1,6 @@
 /** Packages that a page installs, on real tables and with a Worker that this thread plays. */
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { Making } from "../../../../../kernel/core/making.ts"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { linkedSource } from "../../../../../kernel/linking/linked-source.ts"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import {
@@ -26,6 +27,9 @@ import {
   WASM,
   World,
 } from "./world.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endWorlds)
 
@@ -172,13 +176,13 @@ test("another name never gets what somebody writes to the first one meanwhile", 
   const tool = new Tool({ bytes: right })
   await installPrograms(world.runtime, [tool.pkg])
   await world.exit("/usr/bin/tool")
-  const { files } = world
+  const { files, beside } = world
   let isWritten = false
   const end = around(files, "read", (call, { given: [, , at] }) => {
     // The page has read one piece of the file.
     if (Number(at) > 0 && !isWritten) {
       isWritten = true
-      files.putNow("/usr/bin/tool", wrong, 0o755)
+      beside.root.put("/usr/bin/tool", wrong)
     }
     return call()
   })
@@ -308,11 +312,12 @@ test("a file that somebody has put in its place stays", async () => {
 test("what an earlier page has left is taken over with its mode, and stays without its contents", async () => {
   const world = new World(toolBehaviours(tell))
   await world.runtime.programs.ready
-  const { files } = world
+  const { root } = world.beside
   const left = new Int32Array(8).fill(7)
-  for (const dir of ["/usr/bin", "/bin"]) await files.patient(() => files.makeDirs(dir))
-  await files.patient(() => files.imageFile("/bin/tool", left, 123))
-  await files.patient(() => (files.actFor(0, 0), files.chmod(1, "/bin/tool", 0o711)))
+  root.mkdir("/usr/bin")
+  const earlier = { path: "/bin/tool", mode: 0o755, size: 123, source: left }
+  root.make({ kind: Making.LATER, ...earlier, isOfImage: true })
+  expect(root.chmod("/bin/tool", 0o711)).toBe(0)
   const tool = new Tool()
   const installation = await installPrograms(world.runtime, [tool.pkg])
   expect(await world.mode("/bin/tool")).toBe(0o711)

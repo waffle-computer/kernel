@@ -8,14 +8,7 @@ import type { Runtime } from "../../../runtime.ts"
 import { fileState, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
 import { openSign } from "../../../store/disk/site-sign.ts"
 import { Errno } from "../../../vfs/errno.ts"
-import {
-  type Files,
-  FileState,
-  FIRST_VOLUME,
-  ROOT_INO,
-  type Room,
-  RoomKind,
-} from "../../kernel/core.ts"
+import { type Files, FileState, Head } from "../../kernel/core.ts"
 import { type Deed, type Gate, type Order, PLACES, type Told, Trouble } from "./trouble.ts"
 
 /** The runtime's files are at the root of this site. */
@@ -108,19 +101,13 @@ async function told(work: () => Promise<unknown>): Promise<Told | null> {
 /** What a page finds in a file. */
 export type Seen = { readonly text: string | null } | { readonly failed: Told }
 let runtime: Runtime | undefined
-/** The runtime's own store. The page's calls cannot set the mode of a file yet. */
-let store: Files | undefined
+/** The words of the runtime's store. */
+let words: Files["w"] | undefined
 function usedBlocks(): number {
-  const room: Room = {
-    kind: RoomKind.DISK,
-    blocks: 0,
-    free: 0,
-    available: 0,
-    files: 0,
-    freeFiles: 0,
-  }
-  store!.room(FIRST_VOLUME, room)
-  return room.blocks - room.free
+  const [all, free, unsaved] = [Head.DISK_BLOCKS, Head.DISK_FREE, Head.DIRTY_PAGE_COUNT].map(
+    (count) => Atomics.load(words!, count),
+  )
+  return all! - free! + unsaved!
 }
 /** Some change, and time for what the disk Worker does when nobody waits. */
 async function commit(i: number): Promise<void> {
@@ -129,7 +116,7 @@ async function commit(i: number): Promise<void> {
 }
 const start: StartMachine = async (...given) => {
   const machine = await startMachine(...given)
-  store = machine.files
+  words = machine.files.w
   return machine
 }
 const ops = {
@@ -169,15 +156,15 @@ const ops = {
   /** The last thing that is written before the page is hidden, and gives its volume to others. */
   async writeAndHide(path: string, text: string): Promise<void> {
     await runtime!.filesystem.writeFile(path, text)
-    letGo(store!.w)
+    letGo(words!)
   },
   /** Until its disk Worker is about to close the file, which Chromium may never finish after a clear. */
   async givesFileUp(): Promise<void> {
-    while (fileState(store!.w) === FileState.OPEN) await sleep(LOOK_EVERY_MS)
+    while (fileState(words!) === FileState.OPEN) await sleep(LOOK_EVERY_MS)
   },
   /** The page is shown again, and its programs want the disk. */
   async show(): Promise<void> {
-    takeBack(store!.w)
+    takeBack(words!)
   },
   /** Whether the page hears that its volume is gone. */
   async hearsOfLoss(): Promise<boolean> {
@@ -190,10 +177,7 @@ const ops = {
   async install(name: string, path: string): Promise<void> {
     const bytes = await (await fetch(`/${name}.wasm`)).bytes()
     await runtime!.filesystem.writeFile(path, bytes)
-    await store!.patient(() => {
-      store!.actFor(0, 0)
-      return store!.chmod(ROOT_INO, path, 0o755)
-    })
+    await runtime!.filesystem.chmod(path, 0o755)
   },
   /** What the program writes to its standard output. */
   async run(path: string, ...args: string[]): Promise<string> {

@@ -2,10 +2,14 @@
  * WebKit keeps a page that is left for the way back, and stops its Workers within milliseconds. A file that is still open by then, or its
  * lock, keeps every other page out for as long as the browser keeps that one.
  */
-import { expect, test } from "bun:test"
-import { FileState } from "../../kernel/core.ts"
+import { afterAll, expect, test } from "bun:test"
 import { fileState, letGo } from "../../../store/disk/disk-hold.ts"
-import { type Day, liveDay, LoopFile, put } from "../disk-day.ts"
+import { FileState } from "../../kernel/core.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+import { type Day, liveDay, LoopFile } from "../disk-day.ts"
+import { put } from "../one-value.ts"
+
+await chooseForFile(afterAll)
 
 const MOST_MS = 10_000
 
@@ -40,7 +44,7 @@ class TurnedFile extends LoopFile {
 }
 /** Something is saved for the last time, and then the disk Worker is done with the file. */
 function* givenUp({ store, w }: Day): Generator<number, void> {
-  put(store, "/a", 1)
+  expect(put(store, "/a", 1)).toBeGreaterThan(0)
   letGo(w)
   for (let ms = 0; fileState(w) !== FileState.CLOSED; ms++) {
     if (ms > MOST_MS) throw new Error("the file is never closed")
