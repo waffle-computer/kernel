@@ -4,7 +4,7 @@ import { PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
 import { PageCore } from "../../../kernel/core/page.ts"
 import { type PageSide, TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
-import { G, type Kernel, T, TERMINAL_BASE } from "../core.ts"
+import { G, type Kernel, T, TERMINAL_BASE, TerminalRow } from "../core.ts"
 import { terminalsOf } from "./with-terminals.ts"
 
 const READ_WRITE = 3 << FILE_ACCESS
@@ -72,8 +72,14 @@ export const terminalWord = ({ words }: Kernel, terminal: number, word: number):
   Atomics.load(words, placeOf(terminal, word))
 export const isOpen = (kernel: Kernel, terminal: number): boolean =>
   terminalWord(kernel, terminal, T.State) !== 0
-/** The page changes a word while somebody else has the lock, and leaves a note for them. */
-export function pageAsks({ words }: Kernel, terminal: number, word: number, value: number): void {
-  Atomics.store(words, placeOf(terminal, word), value)
+/** A note for whoever has the lock: the page has done something with this terminal. */
+export const leaveNote = ({ words }: Kernel, terminal: number): number =>
   Atomics.or(words, G.Notes, 1 << terminal)
+/** The page changes a word while somebody else has the lock, and leaves a note for them. */
+export function pageAsks(kernel: Kernel, terminal: number, word: number, value: number): void {
+  Atomics.store(kernel.words, placeOf(terminal, word), value)
+  leaveNote(kernel, terminal)
 }
+/** Nobody types any more. A starter that collects what a program prints says so. */
+export const endInput = (kernel: Kernel, terminal: number): void =>
+  kernel.update(() => kernel.set(placeOf(terminal, TerminalRow.InputOver), 1))
