@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
 import { check, Head, PAGE, newStat, OpenFlag } from "../../kernel/core.ts"
+import { Core } from "../../kernel/core/builds.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { MemoryFile } from "../memory-file.ts"
@@ -7,7 +8,7 @@ import { beside, inMemory, mounted } from "../mounted.ts"
 import { put } from "../one-value.ts"
 import type { Programs } from "../programs.ts"
 
-await chooseForFile(afterAll)
+const core = await chooseForFile(afterAll)
 
 const FEW = { inodes: 32, pages: 64 }
 
@@ -41,7 +42,10 @@ const PAGES = 64
  */
 const LEFT_BY_BUSY = 15
 /** A volume with so few pages that files push each other out. A call that fetches without end fails. */
-function crowded(pages = PAGES, file = new MemoryFile()): {
+function crowded(
+  pages = PAGES,
+  file = new MemoryFile(),
+): {
   store: Programs
   disk: SharedDisk
   commits: () => number
@@ -85,7 +89,17 @@ test("a read ends when unsaved pages leave too little room for all of it", () =>
   write("/unsaved", 28, 3)
   const before = commits()
   const into = new Uint8Array(40 * PAGE + 1)
-  expect(store.read(big, into, 0)).toBe(40 * PAGE)
+  // TypeScript returns a prefix after READ_TRIES disk waits. Rust completes the read in one call.
+  let read = store.read(big, into, 0)
+  if (core !== Core.TYPESCRIPT) expect(read).toBe(40 * PAGE)
+  expect(read).toBeGreaterThan(0)
+  while (read < 40 * PAGE) {
+    const more = store.read(big, into.subarray(read), read)
+    expect(more).toBeGreaterThan(0)
+    read += more
+  }
+  expect(read).toBe(40 * PAGE)
+  expect(store.read(big, into.subarray(read), read)).toBe(0)
   expect(loads()).toBeGreaterThan(0)
   expect(into.subarray(0, 40 * PAGE).every((b) => b === 1)).toBe(true)
   // It did not need a commit: the pages came one after another.
