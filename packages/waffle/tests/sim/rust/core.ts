@@ -73,8 +73,11 @@ const watched = (offered: WebAssembly.Exports, heed: () => void): WebAssembly.Ex
   )
 class OnlyRust extends RustCore {
   declare readonly kernel: WebAssembly.Exports
+  /** The functions of the module itself. Another module can only call these with a vector. */
+  readonly ownExports: WebAssembly.Exports
   constructor(modules: CoreModules, around: Around, sim: Imports, heed: () => void) {
     super(modules, around, sim)
+    this.ownExports = this.kernel
     this.kernel = watched(this.kernel, heed)
   }
   /** Its answer is in the tables, and not what the module gives back. */
@@ -130,8 +133,22 @@ export function pipesOfPage(kernel: Kernel, { memory }: WasmContext, slot: numbe
 export const terminalsOfPage = (kernel: Kernel, inTypeScript: Terminals): TerminalsInRust =>
   new TerminalsInRust(kernel.pageCore as PageCore, inTypeScript)
 
+/** What another module needs to call this core. */
+export function offeredBy({ core }: Kernel): WebAssembly.Exports {
+  if (!(core instanceof OnlyRust)) throw new Error("this needs the core in Rust")
+  return core.ownExports
+}
+
 interface Checks {
   change_pair(worker: number, pair: number, seen: number): number
+  change_pair_and_close(
+    worker: number,
+    pair: number,
+    seen: number,
+    one: number,
+    other: number,
+  ): number
+  break_pair(worker: number, pair: number, seen: number): number
   refuse_pair(worker: number, pair: number): number
 }
 /** Changes two words together, with the lock and the undo log of the core. */
@@ -160,6 +177,27 @@ export class PairInRust {
   change(): void {
     const { kernel, checks, pair, seen } = this
     this.call(Answer.DONE, () => checks.change_pair(kernel.worker, pair, seen))
+  }
+  /** In the same change the Worker closes these files, which it has open for itself. 0 stands for none. */
+  changeAndClose(one: number, other: number): void {
+    const { kernel, checks, pair, seen } = this
+    this.call(Answer.DONE, () =>
+      checks.change_pair_and_close(kernel.worker, pair, seen, one, other),
+    )
+  }
+  /** Stops in the middle of the change and throws, as a call that breaks down. `inside` runs there. Then the core takes it back. */
+  breakOff(inside: () => void): never {
+    const { kernel, checks, pair, seen } = this
+    const half = (): void => {
+      try {
+        this.call(Answer.DONE, () => checks.break_pair(kernel.worker, pair, seen))
+      } catch (error) {
+        if (error instanceof WebAssembly.RuntimeError) inside()
+        throw error
+      }
+    }
+    kernel.core!.whole(half)
+    throw new Error("the change in Rust goes on after its end")
   }
   /** The same change, which the core has to take back by itself. */
   refuse(): void {
