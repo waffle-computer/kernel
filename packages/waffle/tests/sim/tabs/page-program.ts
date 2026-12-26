@@ -15,6 +15,7 @@ import { NeedsReload } from "../../../kernel/page/needs-reload.ts"
 import { diskEnded, type OwnDisk } from "../../../kernel/page/own-disk.ts"
 import { startOwnDisk } from "../../../kernel/page/start-own.ts"
 import type { LeaderRuntime, PresenceStartup } from "../../../kernel/page/types/tabs.ts"
+import { TABLES_VERSION } from "../../../kernel/tables-version.ts"
 import { unlessAborted } from "../../../kernel/late/aborts.ts"
 import { lifeLock, watchSite } from "../../../store/disk/disk-watch.ts"
 import { KeptLock, whenReleased } from "../../../store/disk/web-locks.ts"
@@ -104,7 +105,15 @@ async function startMachine(
   const w = new Int32Array(shared)
   format(w)
   const pageLock = new KeptLock(navigator.locks, life)
-  const setup = { memory: shared, at: AT, name: plan.volume!, life, pageLock: life, places: 0 }
+  const setup = {
+    version: TABLES_VERSION,
+    memory: shared,
+    at: AT,
+    name: plan.volume!,
+    life,
+    pageLock: life,
+    places: 0,
+  }
   const watchEnd = new AbortController()
   let isLost = false
   let isStopped = false
