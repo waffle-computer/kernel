@@ -1304,6 +1304,52 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the bytes of the first piece, once for each", count(came, OWN), 200)
     f.isWhole(h)
   },
+  "a program's memory grows between two calls that move the same number of bytes"(f) {
+    const [FIRST, MOST] = [2, 4]
+    // The part beside the program moves the first ones over the stage, and the last ones into pages that it has taken.
+    const LENGTHS = [PAGE, 2 * PAGE, 5 * PAGE]
+    const BESIDE = 0xee
+    const limits = { initial: FIRST, maximum: MOST, shared: true }
+    for (const shared of [undefined, new WebAssembly.Memory(limits)]) {
+      const h = new Hand(true)
+      const program = new Program(h, FIRST, shared, false, MOST)
+      const memory = program.place.memory!
+      const kind = shared ? "threads share it" : "it has no threads"
+      let byte = 0
+      const file = h.open("/open/a", { flags: Open.CREAT, write: true })
+      /** Each piece into the file, and back to where it was. Nothing beside them changes. */
+      const move = (what: string, ...pieces: readonly Piece[]): void => {
+        const total = pieces.reduce((sum, [, bytes]) => sum + bytes, 0)
+        const all = `${kind}, ${what}, ${total} bytes`
+        const filled = pieces.map((piece) => [...piece, ++byte] as const)
+        program.bytes.fill(BESIDE, BUFFER)
+        for (const [at, bytes, its] of filled) program.bytes.fill(its, at, at + bytes)
+        const before = program.bytes.slice(BUFFER)
+        program.list(...pieces)
+        f.equal(`${all}: written`, [program.writeAt(file, 0), program.moved].join(), `0,${total}`)
+        for (const [at, bytes] of pieces) program.bytes.fill(0, at, at + bytes)
+        f.equal(`${all}: read`, [program.readAt(file, 0), program.moved].join(), `0,${total}`)
+        const wrong = program.bytes.subarray(BUFFER).findIndex((its, i) => its !== before[i])
+        f.equal(`${all}: the first wrong byte`, wrong, -1)
+      }
+      for (const bytes of LENGTHS) {
+        move("before", [BUFFER, bytes])
+        move("another place", [BUFFER + bytes, bytes])
+      }
+      for (const what of ["two pieces", "two pieces again"])
+        move(what, [BUFFER, PAGE], [BUFFER + 2 * PAGE, PAGE])
+      for (let pages = FIRST; pages < MOST; pages++) {
+        const end = memory.buffer.byteLength
+        memory.grow(1)
+        for (const bytes of LENGTHS) {
+          move("the same place", [BUFFER + bytes, bytes])
+          move("behind the old end", [end + 100, bytes])
+          move("over the old end", [end - 100, bytes])
+        }
+      }
+      f.isWhole(h)
+    }
+  },
   "a read asks the disk for a page that is not here"(f) {
     const h = new Hand(true)
     const reader = new Program(h)

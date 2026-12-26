@@ -147,6 +147,8 @@ export class Program {
     shared?: WebAssembly.Memory,
     /** Promises bring the answers of its calls, as for most programs. They go through `promised`. */
     isPromised = false,
+    /** To so many pages its memory can grow. */
+    most = pages,
   ) {
     const { world } = h
     const calls = world.calls as Calls<Task>
@@ -155,7 +157,7 @@ export class Program {
       : parkPlacement(calls, () => this.onPark())
     this.budget = placement.budget
     const wanted = WANTED.map(([module, name]) => ({ module, name }))
-    const outside = { initial: pages, maximum: pages }
+    const outside = { initial: pages, maximum: most }
     const core = world.kernel.core as RustCore | undefined
     this.place = makePlace({ wanted, outside }, world.calls, placement, core, shared)
     this.place.guest.bind(this.place.memory!)
