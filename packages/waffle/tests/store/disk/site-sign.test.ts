@@ -1,5 +1,5 @@
 import { afterEach, expect, setSystemTime, test } from "bun:test"
-import { type SignBook, SiteSign, youthLeft } from "../../../store/disk/site-sign.ts"
+import { type Sign, type SignBook, SiteSign, youthLeft } from "../../../store/disk/site-sign.ts"
 import { oldSign, PlayedDatabases } from "./played-databases.ts"
 
 const NEVER = new Promise<never>(() => {})
@@ -239,6 +239,61 @@ test.each([
     expect(calls).toBe(before)
   },
 )
+
+test.each([
+  { what: "nothing happens", happens: () => {}, isCleared: false },
+  {
+    what: "the browser's storage starts again",
+    happens: (all: PlayedDatabases) => all.ends(),
+    isCleared: false,
+  },
+  {
+    what: "the site is cleared",
+    happens: (all: PlayedDatabases) => all.clears(),
+    isCleared: true,
+  },
+  {
+    what: "a new page came right after a clear",
+    happens(all: PlayedDatabases) {
+      all.clears()
+      all.sign = oldSign("made by a new page")
+    },
+    isCleared: true,
+  },
+])(
+  "whoever is about to close a file hears of a clear and of nothing else, when $what",
+  async ({ happens, isCleared }) => {
+    const databases = new PlayedDatabases()
+    const sign = await found(databases)
+    happens(databases)
+    expect(await sign.isCleared()).toBe(isCleared)
+    expect(databases.unfinished).toBe(0)
+  },
+)
+
+test("whoever is about to close a file waits for no sign that is late, and for no database that has ended and stays silent", async () => {
+  const databases = new PlayedDatabases()
+  databases.ready = NEVER
+  const late = (await SiteSign.find(databases))!
+  const book: SignBook = { read: gone, close: () => {} }
+  const ended = new SiteSign(() => NEVER, { book, sign: oldSign("one") })
+  for (const sign of [late, ended]) {
+    const usual = sign.isKept().then(() => "the usual question")
+    const first = await Promise.race([sign.isCleared(), usual])
+    expect(first).toBe(false)
+  }
+})
+
+test("a connection that is silent only while a page is left tells of a clear afterwards", async () => {
+  let isLeft = true
+  const read = async (): Promise<Sign> => (isLeft ? NEVER : oldSign("one"))
+  const sign = new SiteSign(gone, { book: { read, close() {} }, sign: oldSign("one") }, MOST_MS)
+  expect(await sign.isCleared()).toBe(false)
+  isLeft = false
+  // The disk Worker sleeps for longer than any question may take.
+  await Bun.sleep(2 * MOST_MS)
+  expect(await says(sign)).toEqual([true, true])
+})
 
 test("when a connection stays silent, nobody waits for another one as well", async () => {
   let opens = 0

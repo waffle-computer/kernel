@@ -278,6 +278,14 @@ export class VolumeFile implements DiskFile {
   close(): void {
     this.handle.close()
   }
+  /**
+   * For whoever is about to close the file. When the site was cleared while it was open, Chromium (159 and 161 at least) can stay inside
+   * that call for good, and only the end of the Worker frees the file then. A page can end its Worker once this one says why it has
+   * stopped. Takes a moment, and up to half a second when a clear is likely.
+   */
+  async isSiteCleared(): Promise<boolean> {
+    return this.sign?.isCleared() ?? false
+  }
 
   /** See `OpenFile.looking`. */
   get looking(): Promise<void> | undefined {
@@ -355,12 +363,14 @@ export class VolumeFile implements DiskFile {
   }
 
   /**
-   * Delete the file, once it is closed. The root is compared before each try, because in Chromium a step in one from before a
-   * clear can delete the files of the next tab. So the file is looked up in the root that was compared, never in the old one.
+   * Delete the file, once it is closed. The root is compared before each try and the sign asked, because in Chromium a step in one from
+   * before a clear can delete the files of the next tab. So the file is looked up in the root that was compared, never in the old one.
    */
   async remove(): Promise<void> {
     const isRemoved = await insist(async () => {
       const root = await sameRoot(this.storage, this.root)
+      // A clear can come after that answer.
+      await stopIfCleared(this.sign)
       await root?.removeEntry(this.path)
       return root !== undefined
     }).catch((error: unknown) => {

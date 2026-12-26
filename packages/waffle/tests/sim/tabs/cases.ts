@@ -506,6 +506,8 @@ export const FIRST_DRAW: Readonly<Record<string, number>> = {
   "leaves-the-volume-with-a-stopped-page": 58,
   "does-not-notice-that-its-volume-was-taken": 292,
   "tries-on-after-a-clear": 806,
+  "keeps-the-volume-after-its-last-save": 198,
+  "sleeps-on-a-lock-that-came-too-late": 40,
   "a clear just before a disk Worker lists the folder that it has compared": 54,
   "a tab that is stopped when its disk Worker is just done with a save": 366,
   "a second clear before a tab can say that the first one has broken the files": 9009105,

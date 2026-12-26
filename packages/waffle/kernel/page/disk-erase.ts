@@ -1,5 +1,6 @@
 /** Erases a volume, but only one that no start can open. For the disk Worker, which has nothing else to do then. */
 import { Trouble, VolumeError } from "../../store/disk/damage.ts"
+import { SiteCleared } from "../../store/disk/disk-file.ts"
 import type { OpenFile } from "../../store/disk/disk-loop.ts"
 import { Errno } from "../../vfs/errno.ts"
 import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
@@ -67,6 +68,7 @@ export async function eraseVolume(
   const { file, giveBack } = await open(name, patience, () => {}).catch(sayBusy)
   if (file) {
     await insistOnDamage(file, programs)
+    if (await file.isSiteCleared()) throw new SiteCleared()
     file.close()
     await file.remove()
   }
