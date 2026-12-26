@@ -207,7 +207,7 @@ test("a thread has taken a signal and has to leave before the handler begins: th
 })
 test("a taken signal counts as handled when the C library begins the handler, and not before", () => {
   const { page, pid, slot, second } = caught()
-  const program = new Program(newWorker(page.memory, page.at, FIRST, [new Task(slot, pid)]))
+  const program = new Program(newWorker(page.memory, page.at, FIRST, [new Task(slot, pid)]), false)
   const taken = (): number => page.proc(slot, P.Taken)
   /** What the C library does, and `then` comes before the handler. */
   const begins = (then = (): void => {}): unknown => {

@@ -10,10 +10,10 @@ import { type Image, PAGE, Program } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { HEADER_BYTES, I32, Kind, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
-import { type Kernel, kernelLayout, NONE } from "../core.ts"
+import { type Kernel, NONE } from "../core.ts"
 import { testInRust, testReleased } from "../program-tests.ts"
 import { chooseForFile, resize, sceneOf } from "../scene.ts"
-import { newWorker, tablesFor } from "../world.ts"
+import { makeWorld } from "../world.ts"
 import {
   build,
   call,
@@ -158,8 +158,7 @@ test("a program that calls a function it does not have is refused, although the 
 })
 
 const budget = (checked: boolean): { readonly kernel: Kernel; readonly budget: MemoryBudget } => {
-  const at = kernelLayout({})
-  const { kernel } = newWorker(tablesFor(at), at, 0, [])
+  const { kernel } = makeWorld()
   const limited = new MemoryBudget(
     kernel,
     () => 0,
