@@ -19,6 +19,8 @@ class Story {
   /** Whom somebody has woken for the lock, and who has not had it since. */
   private woken = 0
   private changes = 0
+  /** The step of the last note. */
+  private last = 0
 
   constructor(
     private readonly rules: Rules,
@@ -33,7 +35,8 @@ class Story {
     })
   }
   add(note: Note): void {
-    const { actor, kind, a, b } = note
+    const { actor, kind, a, b, step } = note
+    this.last = step
     this.asks.add(note)
     this.asides.add(note)
     if (kind === N.RETIRED) return this.stop(note)
@@ -116,6 +119,7 @@ class Story {
       `${changes} changes left ${first} and ${second}`,
     )
     this.asks.finish()
+    this.asides.finish(this.last)
     this.lock.end()
   }
 }

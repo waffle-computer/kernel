@@ -175,7 +175,7 @@ const startInPage = (path: string): Promise<string> =>
 const runInPage = (name: string): Promise<string | undefined> =>
   (globalThis as unknown as InPage).pageCases.run(name)
 const isFreeInPage = (): boolean => (globalThis as unknown as InPage).pageCases.isFree()
-const describeInPage = (): string => (globalThis as unknown as InPage).pageCases.describe()
+const describeInPage = (): Promise<string> => (globalThis as unknown as InPage).pageCases.describe()
 
 const suite: Suite = {
   about: "The page's own calls: commands, files, terminals and the like",

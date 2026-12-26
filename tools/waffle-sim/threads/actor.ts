@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 /** The thread of one actor. It stays from run to run, and starts the code under test anew for each. */
 import type { ProgramGlobals } from "../program.ts"
-import { Baton, CutOff, Over, type Timing } from "./baton.ts"
+import { Baton, CutOff, Ended, Over, type Timing } from "./baton.ts"
 import { type Loaded, loadCode, outsiderOf } from "./code.ts"
 import { A, ACTORS_AT, C, type ControlMemory, End, readText, Status } from "./control.ts"
 import { globalsFor } from "./globals.ts"
@@ -10,8 +10,9 @@ import { Mail } from "./mail.ts"
 import { guardNatives } from "./natives.ts"
 import { enter, Realm } from "./realm.ts"
 import { rest } from "./rest.ts"
-import type { Context, Subject } from "./subject.ts"
+import type { Context, Subject, WasmContext } from "./subject.ts"
 import { watchCopies } from "./views.ts"
+import { stepsFor, type WasmParts } from "./wasm.ts"
 
 export interface ActorSetup {
   readonly me: number
@@ -20,6 +21,8 @@ export interface ActorSetup {
   readonly code: string
   /** Names that each case brings along. */
   readonly added: readonly string[]
+  /** Of the first memory. */
+  readonly wasm: (Pick<WasmParts, "codes" | "numbers"> & Pick<WasmContext, "memory">) | undefined
 }
 /** What the actors read of a case. */
 export interface SharedCase extends Timing {
@@ -32,12 +35,24 @@ type Actor = Omit<ActorSetup, "code" | "added"> &
     readonly outsider: Subject<unknown>
   }
 
-function contextOf({ me, memories }: Actor, realm: Realm, plan: unknown): Context<unknown> {
+const FIRST_MEMORY = 1
+function wasmOf({ wasm }: Actor, realm: Realm): WasmContext | undefined {
+  if (!wasm) return undefined
+  const { memory, numbers } = wasm
+  const codes = Object.entries(wasm.codes).map(([name, code]) => [
+    name,
+    { module: code.module, sim: stepsFor(realm, FIRST_MEMORY, memory, code) },
+  ])
+  return { memory, numbers, codes: Object.fromEntries(codes) as WasmContext["codes"] }
+}
+function contextOf(actor: Actor, realm: Realm, plan: unknown): Context<unknown> {
+  const { me, memories } = actor
   const { baton, mail, mourners } = realm
   return {
     me,
     plan,
     memories,
+    wasm: wasmOf(actor, realm),
     note: (kind, a, b, d) => realm.note(kind, a, b, d),
     post: (to, data) => {
       baton.step(C.ATOMIC_ODDS)
@@ -48,9 +63,9 @@ function contextOf({ me, memories }: Actor, realm: Realm, plan: unknown): Contex
     pause: () => baton.step(C.ATOMIC_ODDS),
     busy: (ms) => baton.busy(ms),
     beMainThread: () => realm.beMainThread(),
-    terminate: (actor) => {
+    terminate: (actor, goesOn) => {
       baton.step(C.ATOMIC_ODDS)
-      baton.terminate(actor)
+      baton.terminate(actor, goesOn)
     },
     doom: (actor, steps) => {
       baton.step(C.ATOMIC_ODDS)
@@ -58,7 +73,8 @@ function contextOf({ me, memories }: Actor, realm: Realm, plan: unknown): Contex
     },
     cutOff: (steps) => baton.cutOff(steps),
     wasCutOff: (error) => error instanceof CutOff,
-    atRisk: () => void (baton.isAtRisk = true),
+    wasEnded: (error) => error instanceof Ended,
+    atRisk: baton.atRisk,
     isGone: (actor) => baton.statusOf(actor) === Status.DEAD,
     gone: (actor) =>
       new Promise((resolve) => {
@@ -76,19 +92,28 @@ async function run(actor: Actor): Promise<void> {
   const baton = new Baton(control, me, timing)
   const realm = enter(new Realm(baton, memories, new Mail(words, control.mail), outsider.isQuiet))
   running = realm
-  realm.watch = outsider.watch?.({ note: (kind, a, b, d) => realm.note(kind, a, b, d) })
+  realm.watch = outsider.watch?.({
+    note: (kind, a, b, d) => realm.note(kind, a, b, d),
+    atRisk: baton.atRisk,
+    peek: (address) => baton.peek(FIRST_MEMORY, address),
+  })
   tell(words, C.READY)
   try {
     baton.awaitTurn()
     // An error of its loading counts as one of its first step.
     const { subject } = boot(globalsFor(names, true, globals))
-    await live(realm, () => subject.act(contextOf(actor, realm, plan)))
+    await live(realm, () => subject.act(contextOf(actor, realm, plan))).catch(unlessEnded)
+    if (baton.isEnded) baton.die()
     baton.end()
   } catch (error) {
     fail(baton, error)
   }
   // What the code left waiting may still run a little. It reaches nothing any more.
   await turn()
+}
+/** Its program need not catch that. */
+function unlessEnded(error: unknown): void {
+  if (!(error instanceof Ended)) throw error
 }
 function fail(baton: Baton, error: unknown): void {
   // Whoever is over does not have the turn any more, whatever its own code made of that.
@@ -122,8 +147,12 @@ self.onmessage = async ({ data }: MessageEvent<ActorSetup>) => {
   watchCopies()
   guardNatives()
   const { code, added, ...rest } = data
+  const { memories, wasm } = rest
+  // The buffer that came by itself is another object for the same bytes, and the code under test takes this one.
+  const first = wasm?.memory.buffer as unknown as SharedArrayBuffer | undefined
+  const buffers = first ? memories.with(0, first) : memories
   const { names, boot } = await loadCode(code)
   const outsider = outsiderOf({ names, boot }, added)
   self.postMessage("ready")
-  void serve({ ...rest, names, boot, outsider })
+  void serve({ ...rest, memories: buffers, names, boot, outsider })
 }
