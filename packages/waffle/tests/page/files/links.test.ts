@@ -1,6 +1,9 @@
 /** Where `mkdirp` makes its folders when the path goes through links. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { codeOf, startWithLinks, stopAll } from "./start.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(stopAll)
 

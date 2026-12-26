@@ -1,6 +1,9 @@
 /** What the tests of files leave behind for those that run after them in the same process. */
-import { expect, spyOn, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import { Disk, fileRuntime } from "./file-runtime.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 /** So long a disk that goes on would have many turns. */
 const LONG_MS = 50
