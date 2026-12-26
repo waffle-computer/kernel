@@ -160,7 +160,9 @@ export class Ends {
         `program ${program} got ${a} at step ${step}`,
       )
   }
-  /** Whether a signal had been sent to it by then, with a key too, or the page has ended it, or the terminal or the shell was gone. */
+  /**
+   * Whether a signal had been sent to it by then, with a key too, or the page has ended it, or the terminal or the shell was gone.
+   */
   private isKilled(program: number, step: number): boolean {
     const group = this.groupOf(program)
     const isSent = this.of(program).some(

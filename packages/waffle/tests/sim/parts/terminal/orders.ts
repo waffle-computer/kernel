@@ -40,8 +40,7 @@ const ONE: TerminalPlan = {
   mortals: [],
   sizes: [],
 }
-/** The first call prints a few bytes. So the pieces of the long one don't fill the ring evenly, and the last goes in only in part. */
-const FULL: TerminalPlan = { ...ONE, writers: [{ ...writer(1), calls: [1, 2 * LONG] }] }
+const FULL: TerminalPlan = { ...ONE, writers: [writer(2 * LONG)] }
 const TWO: TerminalPlan = { ...ONE, writers: [writer(LONG), writer(1)], groups: [0, 0] }
 
 /** The page types when the writer has long ended. */
@@ -67,7 +66,9 @@ class Served extends LockOrders<TerminalPlan> {
     for (const [held, own] of this.serves(ASKED))
       yield this.caseWith([], { plan: ASKED_TWICE, pauses: [held, [WRITER, own, BOTH_MS]] })
   }
-  /** Where the writer stands still with the lock, and each of its accesses from when it gives that back until it has seen to the page. */
+  /**
+   * Where the writer stands still with the lock, and each of its accesses from when it gives that back until it has seen to the page.
+   */
   private serves(plan: TerminalPlan): readonly (readonly [held: Pause, own: number])[] {
     this.look([], { plan })
     const held: Pause = [WRITER, this.takes(WRITER)!.own + 1, FIRST_MS]

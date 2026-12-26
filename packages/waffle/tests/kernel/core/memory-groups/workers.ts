@@ -102,7 +102,7 @@ export class Workers {
   left = Infinity
   private readonly parts: readonly Int32Array[]
   constructor(module: WebAssembly.Module, groups: GroupTable = { rows: ROWS, members: MEMBERS }) {
-    const tables = newTables(this.at, false, groups.rows > 0 ? groups : undefined)
+    const tables = newTables(this.at, groups.rows > 0 ? groups : undefined)
     this.words = new Int32Array(tables.buffer)
     this.calls = new Map(
       BOTH.concat(PAGE_OWNER).map((worker) => [worker, this.start(module, tables, worker)]),

@@ -1,18 +1,14 @@
 /** The page's side of the lanes: it starts and ends Workers for programs that run JavaScript in their realm. */
+import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 import { type KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
-import type { WorkerSetup } from "../worker/join.ts"
 import type { BellOf } from "../core.ts"
+import type { CountedMemory } from "./counted-memory.ts"
 import { excuse } from "./needs-reload.ts"
 import { type StartLimit, within } from "./start-limit.ts"
 import { tellClock } from "../worker/page-clock.ts"
+import { reasonOf } from "../worker/script/error.ts"
 import { Bell, L, Reply, Turn } from "../lane/layout.ts"
-import type {
-  RunnerInit,
-  RunnerLives,
-  RunnerLost,
-  RunnerSetup,
-  ToLaneWorker,
-} from "../lane/messages.ts"
+import type { RunnerInit, RunnerLives, RunnerLost, RunnerSetup } from "../lane/messages.ts"
 
 interface Running {
   readonly worker: Worker
@@ -20,12 +16,14 @@ interface Running {
   readonly words: Int32Array
   /** Ends the wait for its first message. */
   readonly spoke: () => void
+  /** Its lane is not counted any more. */
+  readonly uncount: (() => void) | undefined
 }
 export interface RunnersOptions {
-  /** Makes the Worker for one program. */
-  readonly make: () => Worker
-  readonly spare: number
-  readonly spins?: number | undefined
+  readonly bell: BellOf
+  /** Of the Worker for one program. */
+  readonly source: WorkerSource
+  readonly counted: CountedMemory | undefined
   readonly locks: Locks
   /** The names of their own Web Locks begin with its name. Nobody else has such names. */
   readonly pageLock: KeptLock
@@ -33,6 +31,7 @@ export interface RunnersOptions {
   readonly startLimit?: StartLimit | undefined
   /** This page can start no Worker any more. */
   readonly onNeedsReload: (error: unknown) => void
+  readonly onError: (error: unknown) => void
   /** The whole system has ended. */
   readonly ended: AbortSignal
 }
@@ -43,17 +42,8 @@ export class Runners {
   /** Those in a row that have said nothing. */
   private silent = 0
   private needsReload = false
-  constructor(
-    private readonly bell: BellOf,
-    private readonly options: RunnersOptions,
-  ) {}
+  constructor(private readonly options: RunnersOptions) {}
 
-  /** Starts the Worker that answers. It asks for the others. */
-  begin(worker: Worker, setup: WorkerSetup): void {
-    const { spare, spins } = this.options
-    const message: ToLaneWorker = { setup, lanes: { spare, spins } }
-    worker.postMessage(message)
-  }
   /** Its Worker has other Web Locks, so the page could not tell whether it lives. */
   private async hearOfLocks(changesBefore: number): Promise<void> {
     const { pageLock, onNeedsReload } = this.options
@@ -76,23 +66,34 @@ export class Runners {
   /** `onLost`: there is no such Worker, it had an error before it could take a program, or it has ended by itself. */
   start(number: number, init: RunnerInit, onLost: (lost: RunnerLost) => void): void {
     let hasLived = false
-    const lose = (why: string): void => {
-      console.error(`runner ${number}: ${why}`)
+    const drop = (): void => {
       this.end(number)
       onLost({ lost: number, hasLived })
     }
+    const lose = (why: string): void => {
+      console.error(`runner ${number}: ${why}`)
+      drop()
+    }
+    /** The browser can't make one. That isn't the program's fault, so the app hears why. */
+    const fail = (why: string): void => {
+      this.options.onError(new Error(`the Worker for a program with an adapter: ${why}`))
+      drop()
+    }
     if (this.needsReload) return lose("the page needs a reload first")
+    const { control, window } = init.lane
+    let uncount: (() => void) | undefined
     try {
-      const { make, pageLock, locks, ended } = this.options
+      const { source, counted, pageLock, locks, ended } = this.options
+      uncount = counted?.add(control.byteLength + window.byteLength)
       const { changes } = pageLock
       const { promise: spoken, resolve: spoke } = Promise.withResolvers<void>()
-      const worker = make()
+      const worker = createModuleWorker(source)
       const lockName = `${pageLock.name}-lane-${this.started++}`
       tellClock(worker)
-      worker.onerror = ({ message }) => {
+      worker.onerror = (event) => {
         // A program goes on after an error that nobody has caught, like any page.
-        if (hasLived) console.error(`runner ${number}: ${message}`)
-        else lose(message)
+        if (hasLived) console.error(`runner ${number}: ${event.message}`)
+        else fail(reasonOf(source, event))
       }
       // Only the first message is from the Worker. The program can send others.
       worker.onmessage = ({ data }: MessageEvent<RunnerLives>) => {
@@ -111,21 +112,27 @@ export class Runners {
         whenReleased(locks, lockName, ended).then(tell, () => {})
       }
       const setup: RunnerSetup = { ...init, lockName, pageLock: pageLock.name }
-      this.running.set(number, { worker, words: new Int32Array(init.lane.control), spoke })
+      this.running.set(number, { worker, words: new Int32Array(control), spoke, uncount })
       worker.postMessage(setup, [init.port])
       void this.hearFirst(spoken, lose)
     } catch (error) {
-      lose(String(error))
+      // Without a Worker there is none to end.
+      if (!this.running.has(number)) uncount?.()
+      fail(String(error))
     }
   }
-  /** The program of this one is gone. Its realm may be changed in any way, so nobody uses it again. */
+  /**
+   * The program of this one is gone. Its realm may be changed in any way, so nobody uses it again. Its lane stops counting now, although
+   * the browser may keep the Worker for a moment longer, and in WebKit for good.
+   */
   end(number: number): void {
     const running = this.running.get(number)
     if (!running) return
-    const { worker, words, spoke } = running
+    const { worker, words, spoke, uncount } = running
     this.running.delete(number)
     spoke()
     worker.terminate()
+    uncount?.()
     // WebKit keeps a Worker that sleeps, and perhaps nobody answers its call any more.
     words[L.Reply] = Reply.Gone
     Atomics.store(words, L.Turn, Turn.Program)
@@ -138,7 +145,7 @@ export class Runners {
       ([number, { words }]) =>
         `lane ${number}: turn ${words[L.Turn]}, asleep ${words[L.Asleep]}, attention ${words[L.Attention]}, import ${words[L.Import]}, reply ${words[L.Reply]}, result ${words[L.Result]}, news ${words[L.News]}`,
     )
-    return lines.concat(`bell: rings ${this.bell.words[Bell.Rings]}`)
+    return lines.concat(`bell: rings ${this.options.bell.words[Bell.Rings]}`)
   }
   stop(): void {
     for (const number of Array.from(this.running.keys())) this.end(number)

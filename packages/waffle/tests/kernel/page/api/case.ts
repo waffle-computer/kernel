@@ -47,6 +47,15 @@ export class Place {
     })
     return { out: textOf(stdout.bytes), err: textOf(stderr.bytes), exit }
   }
+  /** What a program can do with files and the page's calls can't. There has to be a system already. */
+  async inFiles(work: (files: Machine["files"]) => number): Promise<void> {
+    const { files } = this
+    const errno = await files.patient(() => {
+      files.actFor(0, 0)
+      return work(files)
+    })
+    if (errno < 0) throw new Error(`errno ${-errno}`)
+  }
   /** Processes, open files, pipes and blocks in use. */
   counts(): Counts {
     return this.machine!.kernel.counts()

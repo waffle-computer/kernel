@@ -1,16 +1,17 @@
 /** A page with the Worker that answers all lanes. The page and the Worker for all other programs are in one thread. */
-import { mkdtemp, rm } from "node:fs/promises"
+import type { NumberedAdapter } from "../../../kernel/lane/adapters.ts"
 import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
-import type { RunnerInit } from "../../../kernel/lane/messages.ts"
+import type { RefusedStart, RunnerInit } from "../../../kernel/lane/messages.ts"
 import { LANES } from "../../../kernel/core.ts"
 import { loadImage, SystemImage } from "../../../kernel/late/system-image.ts"
-import { makeVouched, type Vouched } from "../../../kernel/late/vouched.ts"
+import type { Vouched } from "../../../kernel/late/vouched.ts"
 import { tellClock } from "../../../kernel/worker/page-clock.ts"
 import type { Compiled } from "../../../kernel/worker/program.ts"
-import { bootWith } from "../check.ts"
-import { NONE } from "../core.ts"
-import { SCRATCH } from "../places.ts"
+import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+import { bootImage } from "../check.ts"
+import { type Files, NONE } from "../core.ts"
 import type { FromLane, ToLane } from "./lane-worker.ts"
+import type { OwnCore } from "./own-core.ts"
 import { type Page, pageOn } from "./page.ts"
 
 /** What the page does with a program that was compiled here, and when it is asked for a Worker. */
@@ -21,14 +22,32 @@ export interface Plan {
 export interface Told {
   send(message: ToLane): void
 }
-export interface Lanes extends Page {
+export interface Lanes extends Page, Told {
   /** The process of `early`. */
   readonly pid: number
   readonly vouched: Vouched
+  /** What the page heard of programs whose adapters failed. */
+  readonly refused: readonly RefusedStart[]
   /** Rejects when the Worker that answers has given up, and says why. */
   readonly broken: Promise<never>
   /** Ends that Worker. */
   close(): void
+}
+/** The one that `bootImage` gives to a program behind a lane. */
+export const ADAPTER: NumberedAdapter = { number: 1, url: "/adapter.js" }
+export interface LanesOptions extends OwnCore {
+  /** A program that this Worker is given before it exists. */
+  readonly early?: string
+  /** What is done meanwhile. */
+  readonly between?: (host: SuspendHost) => void
+  /** Those that the page has told of by then. */
+  readonly adapters?: readonly NumberedAdapter[]
+  /** So often this Worker looks for the next call before it takes a turn. */
+  readonly spins?: number | undefined
+  /** This Worker never gets a byte of a program's file. */
+  readonly isStuck?: boolean
+  /** Those of the page. */
+  readonly Files?: typeof Files
 }
 
 /** Each program gets a Worker, which is kept in `workers` so that the test can end it. */
@@ -43,19 +62,15 @@ export const givesWorkers = (workers: Worker[]): Plan => ({
   },
 })
 
-/**
- * `lanes` are those of the `programs` that run behind a lane, and `early` is one that this Worker is given before it exists. It
- * looks for the next call `spins` times before it takes a turn.
- */
+/** `lanes` are those of the `programs` that run behind a lane. */
 export async function openLanes(
   programs: Readonly<Record<string, Uint8Array>>,
   lanes: readonly string[],
   plan: Plan,
-  { early, spins }: { readonly early?: string; readonly spins?: number } = {},
+  { early, between, adapters = [ADAPTER], spins, isStuck, ...own }: LanesOptions = {},
 ): Promise<Lanes> {
   const rows = Object.keys(programs).map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
-  const folder = await mkdtemp(`${SCRATCH}/kernel-lanes-`)
-  for (const [id, bytes] of Object.entries(programs)) await Bun.write(`${folder}/${id}.wasm`, bytes)
+  const image = await loadImage(rows, async (id) => programs[id]!)
   const bell = { worker: LANES, words: new Int32Array(makeBell()) }
   const worker = new Worker(new URL("./lane-worker.ts", import.meta.url))
   const told: Told = {
@@ -64,35 +79,39 @@ export async function openLanes(
       host.kernel.wakeWorker(LANES)
     },
   }
-  const host = await bootWith(rows, (id) => `${folder}/${id}.wasm`, undefined, {
+  const host = await bootImage(new SystemImage(image), undefined, {
     bell,
     lanes,
     diagnostic: () => {},
     share: (compiled) => plan.compiled?.(told, compiled),
+    ...own,
   })
-  await rm(folder, { recursive: true })
+  const refused: RefusedStart[] = []
   const broken = Promise.withResolvers<never>()
   const up = Promise.withResolvers<void>()
   worker.onerror = ({ message }) => broken.reject(new Error(message))
   worker.onmessage = ({ data }: MessageEvent<FromLane>) => {
     if ("failed" in data) return broken.reject(new Error(data.failed))
     if ("compiled" in data) return host.learn(data.compiled)
+    if ("refused" in data) return void refused.push(data.refused)
+    if ("spent" in data) return
     up.resolve()
     plan.wanted(told, data.wanted, data.init)
   }
   const { memory, at } = host.kernel
-  const loaded = await loadImage(rows, async (id) => programs[id]!)
-  const image = { ...loaded, vouched: makeVouched() }
   const page = pageOn(host)
   const pid = early === undefined ? NONE : page.start(early)
   // Worker 0 gives it away, and that rings.
   while (early !== undefined && Atomics.load(bell.words, Bell.Rings) === 0) await Bun.sleep(1)
-  worker.postMessage({ memory, at, bell, image, lanes, spins } satisfies ToLane)
+  between?.(host)
+  worker.postMessage({ memory, at, bell, image, adapters, spins, isStuck } satisfies ToLane)
   await Promise.race([up.promise, broken.promise])
   return {
     ...page,
+    ...told,
     pid,
-    vouched: new SystemImage(image).vouched,
+    vouched: host.image.vouched,
+    refused,
     broken: broken.promise,
     ended: () => Promise.race([page.ended(), broken.promise]),
     close: () => worker.terminate(),

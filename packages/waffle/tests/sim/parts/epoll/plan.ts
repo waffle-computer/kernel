@@ -30,7 +30,9 @@ export interface EpollPlan extends Checked {
   readonly isHeard: boolean
   /** Of so many events the parent wants to hear at most. */
   readonly most: number
-  /** Who ends somewhere, and the page undoes or finishes what that one left. A parent that ends wants only one event, see `untold`. */
+  /**
+   * Who ends somewhere, and the page undoes or finishes what that one left. A parent that ends wants only one event, see `untold`.
+   */
   readonly ends?: typeof PROGRAM | typeof PARENT | undefined
 }
 export const WATCHES = 3

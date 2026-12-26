@@ -143,7 +143,9 @@ export enum N {
   SHOWS = 11,
   /** The signal `b` is about to go to program `a`. */
   SENDS = 12,
-  /** The page is about to end the process of Worker `a`, or has heard that the Worker is gone. Later it has undone what that one left. */
+  /**
+   * The page is about to end the process of Worker `a`, or has heard that the Worker is gone. Later it has undone what that one left.
+   */
   ENDS = 13,
   BURIED = 14,
   /** The shell is about to ask for `b`, an `Asks` with the value `a`. It has it, or was refused with an errno. */

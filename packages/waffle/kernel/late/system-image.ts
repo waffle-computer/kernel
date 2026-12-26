@@ -14,6 +14,7 @@ import {
   PTY_MAJOR,
   type Files,
 } from "../core.ts"
+import { Adapted, makeAdapted } from "./adapted.ts"
 import { isSameSource, sourceOf } from "./source.ts"
 import { directoryOf, OPEN_DIRS, pathsOf, type ProgramRow, TEMPORARY } from "./start-names.ts"
 import { FOREIGN, makeVouched, Vouched } from "./vouched.ts"
@@ -31,6 +32,8 @@ export interface ImageData {
   readonly bytes: SharedArrayBuffer
   /** Without it nobody hears of a program that the page vouches for. */
   readonly vouched?: SharedArrayBuffer
+  /** Nor, without this one, of a file with an adapter. */
+  readonly adapted?: SharedArrayBuffer
 }
 
 export class SystemImage {
@@ -39,13 +42,15 @@ export class SystemImage {
   /** What stands for the bytes of each, one after another. */
   private readonly sources: Int32Array
   readonly vouched: Vouched
-  constructor({ entries, bytes, vouched = makeVouched() }: ImageData) {
+  readonly adapted: Adapted
+  constructor({ entries, bytes, vouched = makeVouched(), adapted = makeAdapted() }: ImageData) {
     if (entries.length > FOREIGN)
       throw new RangeError(
         `the system has ${entries.length} programs, and at most ${FOREIGN} are possible`,
       )
     this.entries = entries
     this.vouched = new Vouched(vouched, entries.length)
+    this.adapted = new Adapted(adapted)
     this.bytes = new Uint8Array(bytes)
     this.sources = new Int32Array(entries.length * SOURCE_WORDS)
     for (const [i, { source }] of entries.entries()) this.sources.set(source, i * SOURCE_WORDS)
@@ -104,7 +109,7 @@ export async function loadImage(
     at += entry.size
     return entry
   })
-  return { entries, bytes, vouched: makeVouched() }
+  return { entries, bytes, vouched: makeVouched(), adapted: makeAdapted() }
 }
 
 const DEVICES = {

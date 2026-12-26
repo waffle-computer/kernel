@@ -5,7 +5,7 @@
 import { MessageChannelConstructor } from "../../proc/intrinsics/channels.ts"
 import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { EAGAIN, Signal } from "../abi/wire.ts"
+import { EAGAIN, ENOEXEC, Signal } from "../abi/wire.ts"
 import {
   type BlockingImport,
   causeOf,
@@ -38,9 +38,12 @@ import { unpack, unpackState } from "../worker/hand-over.ts"
 import { Host } from "../worker/host.ts"
 import type { HostOptions } from "../worker/options.ts"
 import { makePlace, type Program } from "../worker/program.ts"
+import type { ProgramFile } from "../worker/program-file.ts"
+import { NO_ADAPTER } from "../late/adapted.ts"
 import type { SystemImage } from "../late/system-image.ts"
 import { Turns } from "../worker/turns.ts"
 import { WorkerStarts } from "../worker-starts.ts"
+import type { NumberedAdapter } from "./adapters.ts"
 import {
   Bell,
   FAULT,
@@ -49,12 +52,14 @@ import {
   L,
   type LaneBuffers,
   makeLane,
+  REASON_BYTES,
   Reply,
   Special,
   Turn,
+  WINDOW_START,
   WORDS_PER_ARGUMENT,
 } from "./layout.ts"
-import type { RunnerInit, RunnerLost } from "./messages.ts"
+import type { RefusedStart, RunnerInit, RunnerLost } from "./messages.ts"
 import { ALWAYS, type Shape, SHAPES } from "./shapes.ts"
 
 /** Longest sleep while a program is being compiled here. */
@@ -77,12 +82,13 @@ const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?
 
 /** To the Worker of a program, once. */
 export interface RunnerStart {
+  /** The path that it was started by, for reports. */
   readonly name: string
   readonly module: WebAssembly.Module
   /** The memory that its instance gets. */
   readonly outside: OutsideMemory | undefined
   /** Where its adapter is. */
-  readonly adapter: string | undefined
+  readonly adapter: string
   readonly argv: StringBlock
   readonly environ: StringBlock
 }
@@ -91,12 +97,15 @@ export interface LaneOptions extends HostOptions {
   readonly onWanted: (runner: number, init: RunnerInit) => void
   /** This runner is used up, and its Worker may be ended at once: it never had anything of others. */
   readonly onSpent: (runner: number) => void
+  readonly onRefused: (refused: RefusedStart) => void
   /** How many Workers wait for a program. */
   readonly spare: number
   /** How long to look for the next call before going to sleep, in tries. */
   readonly spins?: number
   /** Makes the calls that are in Rust, in a Worker that has a core for them. */
   readonly LaneCore?: typeof LanesInRust | undefined
+  /** What it makes them with. The page sends that. */
+  readonly module?: WebAssembly.Module | undefined
 }
 type Answer = number | Promise<number>
 type LaneImport = (...args: readonly (number | bigint)[]) => Answer
@@ -118,13 +127,17 @@ class Runner {
   readonly wide: BigInt64Array
   /** A call is being answered, so it is not the program's turn whatever the lane says. */
   busy = false
-  /** Its program has made a call, so the message that starts it has arrived. */
+  /** It has said whether it can run its program, so the message that starts it has arrived. */
   began = false
   /** Its wait is over, and its call has neither been answered nor begun to wait again. */
   moving = false
   /** The calls that wait for the program's signal handlers, the innermost last. */
   readonly handling: Handling[] = []
   task: Task | undefined
+  /** The path that its program was started by, for reports. */
+  path = ""
+  /** The number of the one that its program has. */
+  adapter = NO_ADAPTER
   seat: Seat<Task> | undefined
   /** Its program counts as running, so a stop is only reported once this Worker takes that back. */
   runs = false
@@ -162,8 +175,16 @@ class Runner {
 }
 interface Waiter {
   readonly p: Task
-  readonly runner: Runner
+  /** None while its program is being compiled. */
+  readonly runner: Runner | undefined
   readonly go: () => void
+}
+/** A process with a program that is compiled. It waits for a runner. */
+interface Ready {
+  readonly p: Task
+  readonly program: Program
+  readonly path: string
+  readonly adapter: number
 }
 
 export class LaneHost extends Host {
@@ -175,8 +196,11 @@ export class LaneHost extends Host {
   /** There are fewer spare Workers than there should be, until a pause is over. */
   private isShort = false
   private nextRunner = 0
-  /** Processes that wait for a runner or for their program. */
-  private readonly starting: Task[] = []
+  private readonly unplaced: Ready[] = []
+  /** They have no runner yet, because their programs are still being compiled. */
+  private readonly preparing = new Set<Task>()
+  /** Where they are, by number. */
+  private readonly adapters = new Map<number, string>()
   private readonly waiting = new Map<number, Waiter>()
   private turned = (): void => {}
   private readonly turns = new Turns(() => this.turned())
@@ -218,11 +242,15 @@ export class LaneHost extends Host {
       return WAITS
     }
     const { core } = this
-    if (core?.modules.lanes && own.LaneCore)
-      this.rust = new own.LaneCore(core, core.modules.lanes, this.calls, waits, {
+    if (core) {
+      const { LaneCore, module } = own
+      // TypeScript would make all these calls then, and nobody would notice.
+      if (!LaneCore || !module) throw new Error("what makes these calls in Rust is not here")
+      this.rust = new LaneCore(core, module, this.calls, waits, {
         note,
         take: () => this.takeLate(),
       })
+    }
     /** Answers `BLOCK` when the wait is over. Then `serve` makes the whole call again. */
     const patient =
       (seat: Seat<Task>, call: LaneImport, seldom: SeldomWaits): LaneImport =>
@@ -282,6 +310,11 @@ export class LaneHost extends Host {
     }
   }
 
+  /** The page tells of each before a file has it. The message may come after the first process that needs it. */
+  hearOf({ number, url }: NumberedAdapter): void {
+    this.adapters.set(number, url)
+  }
+
   /**
    * One that has lived takes its program with it. If it had none, another one comes after a pause, because that could end the
    * same way. When the page could not make it and there is no other, whoever waits for one ends, and the next program makes the
@@ -297,18 +330,17 @@ export class LaneHost extends Host {
       return this.keepSpare()
     }
     const hasOther = this.runners.some(({ task }) => !task)
-    for (const p of (lost.task ? [lost.task] : []).concat(
-      hasOther ? [] : this.starting.splice(0),
-    )) {
-      p.next = undefined
-      if (!this.calls.gone(p)) p.over = this.notBegun(p)
-      this.conclude(p, LEAVE)
-      this.finish(p)
-    }
+    const others = hasOther ? [] : this.unplaced.splice(0).map(({ p }) => p)
+    for (const p of (lost.task ? [lost.task] : []).concat(others)) this.failStart(p, EAGAIN)
   }
-
-  private notBegun({ slot }: Task): number {
-    return isBeginning(this.kernel, slot) ? notStarted(EAGAIN) : exited(CANNOT_START)
+  /** `p` is over, and no code of its program has run. `errno` is for whoever asks why, unless somebody has ended it. */
+  private failStart(p: Task, errno: number): void {
+    if (!this.calls.gone(p)) p.over = this.notBegun(p, errno)
+    this.conclude(p, LEAVE)
+    this.finish(p)
+  }
+  private notBegun({ slot }: Task, errno: number): number {
+    return isBeginning(this.kernel, slot) ? notStarted(errno) : exited(CANNOT_START)
   }
 
   // The loop
@@ -365,14 +397,13 @@ export class LaneHost extends Host {
     return false
   }
   /**
-   * Somebody waits for a program that this Worker compiles, whoever it is from, or for one that the page sends. That message
-   * can come a little after the ring that announces it. Only turns of the event loop let any of this in.
+   * Somebody waits for a program that this Worker compiles, whoever it is from, or for something that the page sends. That
+   * message can come a little after the ring that announces it. Only turns of the event loop let any of this in.
    */
   private get isLoading(): boolean {
-    return (
-      this.starting.some(({ next }) => !next!.module && !next!.failure) ||
-      Array.from(this.waiting.values()).some(({ p }) => p.awaited?.work !== undefined)
-    )
+    if (this.preparing.size > 0 || this.unplaced.some(({ adapter }) => !this.adapters.has(adapter)))
+      return true
+    return Array.from(this.waiting.values()).some(({ p }) => p.awaited?.work !== undefined)
   }
   private sleep(rings: number): void {
     const { bell, kernel } = this
@@ -466,10 +497,26 @@ export class LaneHost extends Host {
   private answer(runner: Runner): void {
     const p = runner.task!
     runner.busy = true
-    if (!runner.began) hasBegun(this.kernel, p.slot)
-    runner.began = true
+    if (!runner.began && !this.begins(runner, p)) return this.refused(runner, p)
     if (this.mayGoOn(runner, p)) return this.perform(runner)
     this.holdBack(runner, p).catch((error: unknown) => this.leave(runner, error))
+  }
+  /** Its first word. No code of the program has run yet, so this is true. */
+  private begins(runner: Runner, p: Task): boolean {
+    runner.began = true
+    if (runner.words[L.Import] !== Special.Begins) return false
+    hasBegun(this.kernel, p.slot)
+    return true
+  }
+  private refused(runner: Runner, p: Task): void {
+    const { words, lane, path, adapter } = runner
+    const length = Math.min(words[L.Args]!, REASON_BYTES)
+    const text = new Uint8Array(lane.window).slice(WINDOW_START, WINDOW_START + length)
+    const why = new TextDecoder().decode(text)
+    this.own.onRefused({ program: path, adapter, why })
+    // Whoever has killed it meanwhile hears that.
+    if (!this.calls.gone(p)) p.over = this.notBegun(p, ENOEXEC)
+    this.leave(runner, LEAVE)
   }
   /**
    * A stop holds a program here at its next call, for others see nothing of it but its calls. To say for each call that it runs,
@@ -489,6 +536,7 @@ export class LaneHost extends Host {
     if (runner.hasJumped) return this.dropCall(runner)
     const index = words[L.Import]!
     try {
+      if (index === Special.Begins) return this.done(runner, 0)
       if (index === Special.Handled) return this.handled(runner, words[L.Args]!)
       if (index === Special.Ended) return this.ended(runner)
       const served = runner.served[index]
@@ -608,10 +656,10 @@ export class LaneHost extends Host {
     const runner = this.runnerOf(p)
     return new Promise((resolve) => {
       // It has left, and nobody goes on with its call.
-      if (!runner) return
-      runner.moving = false
+      if (!runner && !this.preparing.has(p)) return
+      if (runner) runner.moving = false
       const go = (): void => {
-        runner.moving = true
+        if (runner) runner.moving = true
         p.deadline = Infinity
         this.kernel.wakesUp(p.slot)
         resolve()
@@ -625,7 +673,7 @@ export class LaneHost extends Host {
     const waiter = this.waiting.get(slot)
     if (!waiter) return
     const { p, runner, go } = waiter
-    if (!this.mayGoOn(runner, p)) {
+    if (runner && !this.mayGoOn(runner, p)) {
       // It is stopped. What it waited for can wait until it goes on, and that is another wake-up.
       p.seen = this.kernel.parkedAt
       p.deadline = Infinity
@@ -663,39 +711,61 @@ export class LaneHost extends Host {
     for (let slot = kernel.nextJob(false); slot !== NONE; slot = kernel.nextJob(false)) {
       const job = kernel.takeJob(slot)
       const p = this.adoptTask(slot)
-      const [argv, environ] = unpack(unpackState(kernel.data(job.block, job.bytes), p))
+      const [argv, environ, path] = unpack(unpackState(kernel.data(job.block, job.bytes), p))
       kernel.finishJob(slot)
       p.argv = argv
       p.environ = environ
-      p.next = this.programs.of(job.module)
-      this.starting.push(p)
+      void this.makeReady(p, new TextDecoder().decode(path))
       found = true
     }
-    if (found) this.keepSpare()
     return found
+  }
+  /** Compiles the program of `p`. Which adapter that has is asked of the open file again: somebody may have written to it since. */
+  private async makeReady(p: Task, path: string): Promise<void> {
+    const file = this.fileFor(p)
+    if (!file || file.adapter === NO_ADAPTER) return this.failStart(p, ENOEXEC)
+    const program = this.knownIn(file.facts) ?? this.programs.in(file.key)
+    this.preparing.add(p)
+    const errno = await this.compiledFrom(p, program, file)
+    this.preparing.delete(p)
+    file.forget()
+    this.kernel.closeProgram(p.slot)
+    if (errno !== 0) return this.failStart(p, errno)
+    this.unplaced.push({ p, program: program.toRun, path, adapter: file.adapter })
+    this.keepSpare()
+  }
+  /** 0 when `program` is compiled or `p` was ended meanwhile, or why it can't be. */
+  private async compiledFrom(p: Task, program: Program, file: ProgramFile): Promise<number> {
+    let waits = this.prepared(p, { file }, program.toRun)
+    while (waits === BLOCK && !this.calls.gone(p)) {
+      await this.wait(p)
+      waits = this.prepared(p, { file }, program.toRun)
+    }
+    if (program.toRun.module || this.calls.gone(p)) return 0
+    return waits === 0 ? this.failureOf(program) : -waits
   }
   /** Give processes that wait for one a Worker. */
   private place(): boolean {
     let found = false
-    for (const p of this.starting.splice(0)) {
+    for (const ready of this.unplaced.splice(0)) {
+      const { p, adapter } = ready
       const runner = this.runners.find(({ task }) => task === undefined)
-      if (this.calls.gone(p)) {
-        p.next = undefined
-        this.conclude(p, LEAVE)
-        this.finish(p)
-      } else if (runner && p.next!.module) this.assign(runner, p, p.next!)
-      else {
-        this.starting.push(p)
+      const url = this.adapters.get(adapter)
+      if (this.calls.gone(p)) this.failStart(p, 0)
+      else if (runner && url !== undefined) {
+        runner.adapter = adapter
+        this.assign(runner, ready, url)
+      } else {
+        this.unplaced.push(ready)
         continue
       }
       found = true
     }
     return found
   }
-  private assign(runner: Runner, p: Task, program: Program): void {
+  private assign(runner: Runner, { p, program, path }: Ready, adapter: string): void {
     const wanted = program.wanted.concat(ALWAYS)
     const { seat, guest, imports } = makePlace({ wanted }, this.calls, this.placement)
-    p.next = undefined
     guest.bind({ buffer: runner.lane.window } as unknown as WebAssembly.Memory)
     seat.proc = p
     this.rust?.join(imports, seat, runner.lane.window)
@@ -707,6 +777,7 @@ export class LaneHost extends Host {
       return flags
     }
     runner.task = p
+    runner.path = path
     runner.seat = seat
     runner.served = wanted.map(({ module, name }) => {
       const shape = SHAPES.get(`${module}.${name}`)
@@ -720,10 +791,10 @@ export class LaneHost extends Host {
     })
     this.attend(runner)
     const start: RunnerStart = {
-      name: program.name,
+      name: path,
       module: program.module!,
       outside: program.outside,
-      adapter: this.own.adapters?.[program.name],
+      adapter,
       argv: p.argv,
       environ: p.environ,
     }

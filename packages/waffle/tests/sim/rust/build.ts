@@ -66,6 +66,9 @@ function choice({ name, file, find, replace }: Mutant, number: number): string {
   return `(if ${isWrong} { ${replace} } else { ${find} })`
 }
 function plantAll(all: Sources): void {
+  // The name says which one counts.
+  const names = new Set(RUST_FAULTS.map(({ name }) => name))
+  if (names.size < RUST_FAULTS.length) throw new Error("two planted faults have the same name")
   replaceIn(
     all,
     "planted",

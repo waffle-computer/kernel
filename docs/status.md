@@ -44,7 +44,8 @@ pages here still describe the release. Install it from npm to use what they show
 | `getListenerSnapshot()`, `subscribeListeners()` and `resolveListener()` of the network: the servers of programs, and a way to each           |                                                                                          |
 | Option `networkEgress` of a command: its programs reach other computers over TCP and find their names                                        | Datagrams to other computers                                                             |
 |                                                                                                                                              | Windows, graphics and sound                                                              |
-| Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Program adapters and launchers, `argv0`, and the option `memoryGroups`                   |
+| Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Launchers of program packages, `argv0`, and the option `memoryGroups`                    |
+| Programs that bring JavaScript of their own, on a page: [`registerAdapter()`](guides/program-adapters.md)                                    |                                                                                          |
 | `sharedMemory.snapshot()`, `sharedMemory.check()`, and a system that doesn't fit the option `sharedMemory` doesn't start                     | Refusing a program whose shared memory is over the limit: it runs, and `onError` is told |
 
 The [import index](host-abi.md#import-index) lists the guest imports that aren't built yet.
@@ -72,6 +73,10 @@ None, if Vite builds the app with `waffle()`: it makes the runtime's Workers and
 Without a bundler that does this, name their folder with `createRuntime({ files: "./runtime/" })`.
 [Bundlers](guides/bundlers.md#without-vite) says what belongs in it. Up to now a page looked for these files at the
 root of its site. A page that still has them there says `files: "/"`.
+
+Whoever serves the runtime's `runner.js`, which Vite calls `assets/runner-<hash>.js`, has to send
+[a header of its own](guides/program-adapters.md#send-this-header-with-the-runner) with it. Without that header, a
+program's own JavaScript can make requests as the page's user.
 
 The test suite `vite-app` builds such an app from the packed package. The suites `package` and `under-path`
 have the files at the root and in a folder.

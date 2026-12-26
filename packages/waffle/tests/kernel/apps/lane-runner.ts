@@ -29,6 +29,7 @@ function run(caller: Caller, guest: Guest, { module, outside, argv, environ }: R
     Ask.PAUSE,
     wrapped("i", () => 0, newBroken()),
   )
+  caller.begins()
   _start()
   caller.end(0, 0)
 }

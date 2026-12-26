@@ -13,7 +13,6 @@ const later: Record<string, () => unknown> = {
   audio: () => runtime.audio(),
   display: () => runtime.display(),
   media: () => runtime.media(),
-  registerAdapter: () => runtime.registerAdapter("/bin/x", () => Promise.reject(new Error())),
   "mounts.bind": async () => mounts.bind(await filesystem.root("/"), "/x", { readOnly: true }),
 }
 test.each(Object.entries(later))("%s says that it is not built yet", async (name, call) => {

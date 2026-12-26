@@ -67,7 +67,10 @@ export class Calls {
       `actor ${actor} at step ${step}, and ${this.callers.get(word)} has called it at the word ${word}`,
     )
   }
-  /** The page has called every process and every Worker, in case this actor did not come to it. It looks at its own words again after a while. */
+  /**
+   * The page has called every process and every Worker, in case this actor did not come to it. It looks at its own words again after a
+   * while.
+   */
   buried(actor: number): void {
     for (const [word, by] of this.cutShort)
       if (by === actor && !PAGE_WORDS.has(word)) this.cutShort.delete(word)

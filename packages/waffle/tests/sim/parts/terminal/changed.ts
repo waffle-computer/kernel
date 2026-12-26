@@ -15,10 +15,6 @@ export class Changed {
     const [from, to] = this.words.get(what) ?? NONE
     return to - from
   }
-  /** Where a position was before. */
-  from(what: Saw): number {
-    return (this.words.get(what) ?? NONE)[0]
-  }
   /** What the word is now, if it is another one. */
   now(what: Saw): number | undefined {
     const [from, to] = this.words.get(what) ?? NONE

@@ -57,7 +57,9 @@ export class ProgramFile {
   constructor(
     private readonly files: ProgramFiles,
     private readonly slot: number,
-    private readonly facts: ProgramFacts,
+    readonly facts: ProgramFacts,
+    /** The number of the adapter that the page gave it with these contents, or `NO_ADAPTER`. */
+    readonly adapter: number,
     private readonly budget: MemoryBudget,
     private readonly by: Unfinished,
   ) {}
