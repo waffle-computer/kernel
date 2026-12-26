@@ -160,7 +160,7 @@ test("a thread that forks sleeps until the others stand still", async () => {
   await Promise.race([isHeld, Bun.sleep(1)])
   expect(looks).toBeGreaterThan(0)
   other.setRunning(thread, false)
-  other.tellHolder(thread)
+  other.stoodStill(thread)
   await isHeld
   expect(kernel.areHeld(p.slot)).toBe(true)
 })

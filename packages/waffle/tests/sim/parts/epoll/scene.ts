@@ -1,7 +1,7 @@
 /** An epoll in a run that hasn't begun, or that is over, whichever core the kernel has. */
 import { Step } from "../../../../kernel/core/shared-numbers.ts"
-import { Ctl, EPOLL_EVENT_BYTES, Epolls, F, Kind } from "../../../kernel/core.ts"
-import { AT_POSITION, wholeOf } from "../../rust/program.ts"
+import { Ctl, Epolls, F, Kind } from "../../../kernel/core.ts"
+import { AT_POSITION, eventsOn, wholeOf } from "../../rust/program.ts"
 import { SceneInRust } from "../../rust/scene.ts"
 import type { WasmAlone } from "../../threads.ts"
 import { type Scene, SceneInTypeScript } from "../scene.ts"
@@ -9,8 +9,6 @@ import { halfOf } from "./plan.ts"
 
 /** One byte is all that anybody writes. */
 const byte = new Uint8Array(1)
-/** In the words of an event as a program gets it: behind the events, which take two. */
-const NUMBER = 2
 
 export interface EpollScene extends Scene {
   /** An epoll, with the lowest descriptor that is free. */
@@ -81,9 +79,7 @@ class InRust extends SceneInRust implements EpollScene {
   heard(slot: number, epoll: number, most: number): readonly number[] {
     const { calls, core } = this
     const told = this.done(calls.epoll_wait(core.caller(slot), epoll, most, Step.LATE))
-    const words = new Uint32Array(core.stage.slice(0, told * EPOLL_EVENT_BYTES).buffer)
-    const size = EPOLL_EVENT_BYTES / words.BYTES_PER_ELEMENT
-    return Array.from({ length: told }, (_, event) => words[event * size + NUMBER]!)
+    return eventsOn(core.stage, told).map(([, number]) => number)
   }
 }
 export const epollSceneOf = (

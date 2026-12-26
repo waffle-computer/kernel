@@ -3,7 +3,7 @@ import { FdFlag } from "../../../kernel/abi/wire.ts"
 import type { Around, RustCore } from "../../../kernel/core/core.ts"
 import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
-import { Disposition, Job, MaskChange, P } from "../../kernel/core.ts"
+import { Disposition, Job, MaskChange, NONE, P } from "../../kernel/core.ts"
 import { AT } from "../lock/tables.ts"
 import type { Scene } from "../parts/scene.ts"
 import { rowOf } from "../parts/tables.ts"
@@ -13,7 +13,6 @@ import type { ProgramExports } from "./program.ts"
 
 /** Without a program that comes from a file. */
 const NO_VERSION = 0n
-const NONE = -1
 
 /** What only programs call. The part beside them passes these numbers on as they are. */
 interface SceneExports extends ProgramExports {

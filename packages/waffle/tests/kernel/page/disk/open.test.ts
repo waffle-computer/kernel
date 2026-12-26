@@ -1,5 +1,5 @@
 /** How a disk Worker comes by a volume that somebody else may still have. */
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { FakeLocks } from "../../../../../../tools/waffle-sim/origin/locks.ts"
 import {
   HandoffStorage,
@@ -22,6 +22,7 @@ import {
   type SiteStorage,
 } from "../../../../store/disk/disk-file.ts"
 import { MountOver } from "../../../../store/disk/disk-loop.ts"
+import type { Databases } from "../../../../store/database.ts"
 import { type Sign, type SignBook, SiteSign } from "../../../../store/disk/site-sign.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { FileState } from "../../core.ts"
@@ -380,6 +381,51 @@ test.each(OPENINGS)(
     expect(site.asked.length).toBe(asked)
   },
 )
+test.each(OPENINGS)(
+  "$what doesn't list the site's folder when the site was cleared since that was compared",
+  async ({ opening }) => {
+    const site = siteWithFile([])
+    const { sign, clear } = signUntilClear()
+    const root = site.getDirectory()
+    let isListed = false
+    site.isSameEntry = () => {
+      clear()
+      return Promise.resolve(true)
+    }
+    site.keys = async function* () {
+      isListed = true
+      yield* site.names
+    }
+    const file = opening({ root, sign })(VOLUME, patient(0), () => {}, lockThatIsTaken(false), site)
+    await expect(file).rejects.toBeInstanceOf(SiteCleared)
+    expect(isListed).toBe(false)
+  },
+)
+test.each(OPENINGS)(
+  "$what doesn't ask for a file when the site was cleared since that was listed",
+  async ({ opening }) => {
+    const site = siteWithFile([])
+    const { sign, clear } = signUntilClear()
+    const root = site.getDirectory()
+    const getFileHandle = spyOn(site, "getFileHandle")
+    site.keys = async function* () {
+      clear()
+      yield* site.names
+    }
+    const file = opening({ root, sign })(VOLUME, patient(0), () => {}, lockThatIsTaken(false), site)
+    await expect(file).rejects.toBeInstanceOf(SiteCleared)
+    expect(getFileHandle).not.toHaveBeenCalled()
+  },
+)
+test.each(OPENINGS)("$what doesn't wait for a site's sign that is late", async ({ opening }) => {
+  const site = siteWithFile([])
+  const silent = { open: () => ({}), databases: () => new Promise(() => {}) }
+  const sign = SiteSign.find(silent as unknown as Databases)
+  const isAnswered = sign.then((late) => late?.isKept()).then(() => "the sign")
+  const open = opening({ root: site.getDirectory(), sign })
+  const file = open(VOLUME, patient(0), () => {}, lockThatIsTaken(false), site)
+  expect(await Promise.race([isAnswered, file.then(() => "the file")])).toBe("the file")
+})
 test("a start that waits for the volume's lock asks for no file once the site was cleared", async () => {
   const site = siteWithFile([])
   const { sign, clear } = signUntilClear()

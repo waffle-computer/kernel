@@ -106,6 +106,6 @@ export const sceneOf = (
 ): Scene => (alone ? new SceneInRust(worker, alone) : new SceneInTypeScript(memory, worker))
 
 /** In which Worker a process runs. That is up to the page and the host, so no call says it. */
-export function runsIn(memory: SharedArrayBuffer, slot: number, worker: number): void {
+export function setWorkerOf(memory: SharedArrayBuffer, slot: number, worker: number): void {
   new Int32Array(memory)[rowOf(slot) + P.Worker] = worker
 }

@@ -1,4 +1,5 @@
 /** Runs cases: the threads of the actors, the memory under test, and what came out of each run. */
+import { errorCause } from "../errors.ts"
 import type { ProgramGlobals } from "../program.ts"
 import type { ActorSetup, SharedCase } from "./actor.ts"
 import { type Asides, resetRow } from "./baton.ts"
@@ -11,7 +12,7 @@ import {
   CHANGE_POINTS,
   controlMemory,
   draw,
-  type End,
+  End,
   MAX_ACTORS,
   MAX_TRACED,
   NOTE_WORDS,
@@ -152,17 +153,32 @@ export class Lab<Plan> {
     for (const thread of this.threads) thread.terminate()
   }
 
+  /** The error of a setup that breaks down, as a call of the code under test may in it. */
+  private setUp(plan: Plan): string | undefined {
+    try {
+      this.subject.setUp?.(this.memories, plan, this.alone)
+      return undefined
+    } catch (error) {
+      return errorCause(error)
+    }
+  }
   /** With `keep`, `accesses` has the last ones of this run. */
   run(one: Case<Plan>, keep = false): Outcome<Plan> {
     const { words, times, control, memories } = this
     if (one.actors > this.threads.length)
       throw new Error(`${one.actors} actors, and only ${this.threads.length} threads`)
     for (const memory of memories) new Uint8Array(memory).fill(0)
-    this.subject.setUp?.(memories, one.plan, this.alone)
+    const error = this.setUp(one.plan)
     // The number of the run stays, or the threads would take the next one for an old one.
     words.fill(0, C.PARKED, SWITCHES_AT)
     times.fill(0)
     const first = this.prepare(one)
+    if (error !== undefined) {
+      // Nobody has a turn in such a run.
+      words[C.END] = End.THREW
+      writeText(words, C.MESSAGE, control.message, error)
+      return this.outcome(one, first)
+    }
     words[C.KEEP] = Number(keep)
     const { plan, globals, pauses, asides, stepMs, schedule } = one
     const script = schedule.policy === Policy.SCRIPT ? schedule.switches : []

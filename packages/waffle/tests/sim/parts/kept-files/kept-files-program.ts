@@ -14,7 +14,7 @@ import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
 import { LETTERS } from "../runs.ts"
-import { runsIn, type Scene, sceneOf } from "../scene.ts"
+import { type Scene, sceneOf, setWorkerOf } from "../scene.ts"
 import { AT, formatTables, PAGES_WORKER, TABLES_BYTES, tablesFor, usedRows } from "../tables.ts"
 import { type KeptCalls, keptCallsFor, ToldToLeave } from "./calls.ts"
 import { CALLER, HELPER, type KeptPlan, N, PARTNER, PIPES, Place, Saw } from "./plan.ts"
@@ -158,7 +158,7 @@ export const subject: Subject<KeptPlan> = {
     for (let pipe = 0; pipe < PIPES; pipe++) scene.pipe(shell)
     for (const actor of [CALLER, PARTNER]) {
       const slot = scene.fork(shell)
-      runsIn(memory!, slot, actor)
+      setWorkerOf(memory!, slot, actor)
       const other = actor === CALLER ? farEnd : nearEnd
       for (let pipe = 0; pipe < PIPES; pipe++) scene.close(slot, other(plan, pipe))
     }

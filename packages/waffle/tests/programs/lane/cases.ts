@@ -27,7 +27,9 @@ const UNTAKEN_MS = 20_000
 const cases: readonly Case[] = [
   {
     name: "a signal that nobody can take ends each call that waits, and nothing stands still",
-    script: `${LATER} no-dispatcher`,
+    // It holds the only end that could write, so there is never a byte. Another program that waits for this one to be over would
+    // wait for ever when the two are cut off.
+    script: "first make in$$; no-dispatcher <>in$$; rm in$$",
     out: lines("sleep: EINTR", "the whole time: 0", "read: EINTR", "and it goes on"),
     limitMs: UNTAKEN_MS,
   },

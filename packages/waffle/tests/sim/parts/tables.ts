@@ -10,6 +10,7 @@ import {
   MAX_WORKERS,
   P,
   PAGE_OWNER,
+  sleep,
   WOULD_BLOCK,
 } from "../../kernel/core.ts"
 
@@ -63,6 +64,11 @@ export const usedRows = (
     (word) => word !== 0,
   ).length
 
+/** Stops this Worker while its wake word is `seen`, as a real one does between two programs. It can end early, so look again. */
+export function sleepWhile(kernel: Kernel, seen: number, limitMs = Infinity): void {
+  kernel.helpStarving()
+  sleep(kernel.words, kernel.workerWakeAt, seen, limitMs)
+}
 /** Sleeps after a call that has to wait, until its process is called or the time is over. */
 export function untilWoken(kernel: Kernel, slot: number, until = Infinity): void {
   const seen = kernel.parkedAt
@@ -71,7 +77,7 @@ export function untilWoken(kernel: Kernel, slot: number, until = Infinity): void
     if (processWord(kernel, slot, P.Wake) !== seen) return
     const left = until - performance.now()
     if (left <= 0) return
-    kernel.sleep(wake, left)
+    sleepWhile(kernel, wake, left)
   }
 }
 /** Makes a call again whenever something has happened, until there is an answer. */
