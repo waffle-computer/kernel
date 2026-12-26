@@ -20,6 +20,8 @@ const RETURN_MS = 1000
 const SILENCE_MS = 5000
 /** A page waits a second for the browser to end its disk Worker, before it asks who has the lock. Times in ms are not quite exact. */
 const WORKER_ENDS_MS = 999
+/** Then it asks for a lock and hears two answers. It can stand still meanwhile, so that has to fit into this much of its own time. */
+const ASKS_MS = 100
 /** A disk Worker waits for half a second before it takes the volume from a stopped page, and asks the browser a few times. */
 const TAKEN_BACK_MS = 1000
 /** The page hears of a clear at once, and its disk Worker finds out what it meant. */
@@ -33,11 +35,10 @@ const SETTLE_MS = 8000
 /** Of the site, as far as the rules need it. */
 export interface Tabs {
   readonly tabs: readonly Tab[]
-  readonly browser: { readonly isBroken: boolean }
+  /** `wasClearedOpening`: a disk Worker had just asked for the volume's file when the site's data went. */
+  readonly browser: { readonly isBroken: boolean; readonly wasClearedOpening: boolean }
   /** What the browser gives now to one that asks for the first time. */
   readonly locks: FakeLocks
-  /** A tab was opening the volume when the site's data went. */
-  readonly wasClearedOpening: boolean
   /** In ms. */
   readonly now: number
   /** The tab whose page has led under this id. */
@@ -158,11 +159,11 @@ export class Rules {
    * that has heard of a leader may ask, and so may one whose disk Worker the browser hasn't ended in time.
    */
   asksForAll(tab: Tab): void {
-    const since = tab.knowsSince(this.site.now, LAG_MS, LOOK_MS)
+    const { now } = this.site
     const mayAsk =
       tab.state.role === Role.Follower ||
       this.hasRival(tab) ||
-      tab.hasSlowWorker(this.site.now - WORKER_ENDS_MS, since)
+      tab.hasSlowWorker(now - WORKER_ENDS_MS, tab.knowsSince(now, ASKS_MS, LOOK_MS))
     // One from before a clear has other locks, and those are not looked at.
     const kept = this.site.tabs.filter(
       (other) =>
@@ -178,8 +179,8 @@ export class Rules {
     this.check(Rule.SAVES_ALL, isTold, "a tab has lost changes and does not say so", tab)
   }
   private get isBroken(): boolean {
-    const { browser, wasClearedOpening } = this.site
-    return browser.isBroken && wasClearedOpening
+    const { isBroken, wasClearedOpening } = this.site.browser
+    return isBroken && wasClearedOpening
   }
   private check(rule: Rule, holds: boolean, cause: string, tab?: Tab): void {
     this.world.always(rule, holds, cause, holds ? "" : this.describe(tab))

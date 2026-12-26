@@ -102,6 +102,10 @@ export class Browser {
     this.post(client, run, "database"),
   )
   private readonly clients = new Map<string, Client>()
+  /** The Workers that have asked for the site's own file, and have no answer yet. */
+  private readonly asking = new Set<string>()
+  /** When the site's data went last, there was one. No Worker can take its question back, and in Chromium this one breaks the files. */
+  wasClearedOpening = false
 
   constructor(
     private readonly world: World,
@@ -183,6 +187,8 @@ export class Browser {
         origin,
         client: files,
         answer: () => new Promise((resolve) => this.post(name, resolve, "file")),
+        asks: () => void this.asking.add(name),
+        answered: () => void this.asking.delete(name),
         opened: () => this.news.opened(name),
         closed: () => this.news.closed(name),
         writes: (bytes, before) => this.news.writes(name, bytes, before),
@@ -292,6 +298,7 @@ export class Browser {
     const { actor, files, locks } = client
     if (!actor.alive) return
     this.world.kill(actor)
+    this.asking.delete(actor.name)
     locks.exit(actor.name)
     for (const { free } of files.stop())
       this.later(OriginTaskKind.Unlock, client, this.pause("unlock", UNLOCK_MS), free)
@@ -358,6 +365,7 @@ export class Browser {
     })
   }
   private clearFiles(): void {
+    this.wasClearedOpening = this.asking.size > 0
     if (this.engine === Engine.Chromium) {
       this.origin.clearSiteData()
       return this.setUpLocks()

@@ -7,6 +7,9 @@ export interface Reach {
   readonly client: OpfsClient
   /** Resolves in a later turn of the client. */
   answer(): Promise<void>
+  /** The client asks for the site's own file, to make it or to open it, and has its answer. */
+  asks(): void
+  answered(): void
   /** The client has the site's own file open now. */
   opened(): void
   closed(): void
@@ -36,15 +39,22 @@ class SiteDirectory implements Directory {
     for await (const { name } of this.inside.values()) yield name
   }
   async getFileHandle(name: string, options?: { create?: boolean }): Promise<object> {
-    await this.reach.answer()
-    const entry = await this.inside.getFileHandle(name, options)
+    const entry = await this.ask(() => this.inside.getFileHandle(name, options))
     return {
       createSyncAccessHandle: async () => {
-        await this.reach.answer()
-        const handle = (await entry.createSyncAccessHandle()) as unknown as DiskFile
+        const handle = await this.ask(() => entry.createSyncAccessHandle())
         this.reach.opened()
-        return this.watched(handle, name)
+        return this.watched(handle as unknown as DiskFile, name)
       },
+    }
+  }
+  private async ask<T>(work: () => Promise<T>): Promise<T> {
+    this.reach.asks()
+    try {
+      await this.reach.answer()
+      return await work()
+    } finally {
+      this.reach.answered()
     }
   }
   async removeEntry(name: string): Promise<void> {

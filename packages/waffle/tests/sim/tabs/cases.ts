@@ -216,10 +216,24 @@ export const repairedCases: Readonly<Record<string, TabsInput>> = {
   },
 }
 
+/** No fault, but some draw of each was one in the eyes of a rule before it had its exception. */
+export const excusedCases: Readonly<Record<string, TabsInput>> = {
+  // The disk takes longer for one save than the page may stand still, and the clear gives its Worker something to ask after that.
+  "a tab that is stopped when its disk Worker is just done with a save": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP],
+    steps: [step(Act.PUBLISH, 0, 190), step(Act.KEEP, 0, 150), step(Act.CLEAR, 0, REST_MS)],
+  },
+  // The page of the second tab is gone, but not yet its disk Worker. That one breaks Chromium's files for the site.
+  "a clear while the disk Worker of a crashed page opens the volume": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP, DESKTOP],
+    steps: [step(Act.PUBLISH, 1, 50), step(Act.CRASH, 1, 3), step(Act.CLEAR, 0, REST_MS, 2)],
+  },
+}
+
 /** Planted faults right beside an exception, or that take a rare history, each with a history that has to find it. */
 export const faultCases: Readonly<Record<string, TabsInput>> = {
-  "follower-waits-for-the-volume-itself":
-    repairedCases["a tab that comes back while the one in line is busy"]!,
   "looks-at-the-volume-by-asking-for-it":
     repairedCases["a hidden tab that is stopped while it looks whether the volume is free"]!,
   "waits-for-a-page-that-looks":
@@ -234,6 +248,20 @@ export const faultCases: Readonly<Record<string, TabsInput>> = {
       step(Act.WRITE, 0, REST_MS),
       step(Act.KEEP, 0, REST_MS),
       step(Act.CRASH_DISK, 1, REST_MS),
+    ],
+  },
+  // The same page of the first tab is kept. Another one is hidden while it starts, and is busy for longer than its disk Worker lives.
+  "asks-long-after-its-disk-worker-is-gone": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP, PHONE],
+    steps: [
+      step(Act.WRITE, 0, REST_MS),
+      step(Act.KEEP, 0, REST_MS),
+      step(Act.CRASH, 1, 3000),
+      step(Act.OPEN, 1, 40, 1),
+      step(Act.HIDE, 1, 300),
+      step(Act.STALL, 1, 9000, 1),
+      step(Act.SHOW, 1, REST_MS),
     ],
   },
   // The first tab is hidden while it starts, and stopped. The browser takes long to end its disk Worker, so the page takes the volume away
@@ -260,6 +288,36 @@ export const faultCases: Readonly<Record<string, TabsInput>> = {
       step(Act.SHOW, 0, REST_MS),
     ],
   },
+  // The first page asks who has the volume, is busy for longer than its disk Worker lives, and takes the lock after that.
+  "goes-by-an-old-look": {
+    engine: Engine.Chromium,
+    tabs: [PHONE, PHONE],
+    steps: [
+      step(Act.PUBLISH, 1, 25),
+      step(Act.HIDE, 0, 1010),
+      step(Act.STALL, 0, 9000, 1),
+      step(Act.SHOW, 0, REST_MS),
+    ],
+  },
+  // The second tab follows the first one, which is stopped just as it takes the locks from its disk Worker.
+  "waits-only-for-the-turn-of-its-leader": {
+    engine: Engine.Chromium,
+    tabs: [PHONE, PHONE],
+    steps: [
+      step(Act.PUBLISH, 1, 80),
+      step(Act.HIDE, 0, 925),
+      step(Act.SUSPEND, 0, 2 * REST_MS),
+      step(Act.SHOW, 0, REST_MS),
+    ],
+  },
+  // A clear while the disk Worker of a new page looks for the volume's file, and one more tab after that.
+  "asks-for-its-file-long-after-its-look": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP],
+    steps: [step(Act.PUBLISH, 0, 60), step(Act.CLEAR, 0, REST_MS), step(Act.OPEN, 0, REST_MS, 1)],
+  },
+  "keeps-the-volume-after-its-last-save":
+    excusedCases["a tab that is stopped when its disk Worker is just done with a save"]!,
   "leaves-the-volume-with-a-stopped-page":
     repairedCases["a page that is stopped as it takes the lock from its dead disk Worker"]!,
   "sleeps-on-a-lock-that-came-too-late":
@@ -334,4 +392,8 @@ export const faultCases: Readonly<Record<string, TabsInput>> = {
     repairedCases["a tab that is hidden again and stopped with the lock and without its file"]!,
   "reports-a-loss-that-is-none":
     repairedCases["a tab that is refused its volume and leaves just then"]!,
+}
+/** Hardly any draw of these finds the fault, so the test begins with the one that does. All others begin with the first. */
+export const FIRST_DRAW: Readonly<Record<string, number>> = {
+  "waits-only-for-the-turn-of-its-leader": 41,
 }

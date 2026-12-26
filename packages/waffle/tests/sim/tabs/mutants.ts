@@ -160,6 +160,14 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.STOPS_WITHOUT,
   },
   {
+    // Beside a disk Worker that was just done with a save: this one has had the time.
+    name: "keeps-the-volume-after-its-last-save",
+    file: DISK_LOOP,
+    find: "    file.close()\n    await giveLockBack()\n",
+    replace: "    await after(150)\n    file.close()\n    await giveLockBack()\n",
+    caughtBy: Rule.STOPS_WITHOUT,
+  },
+  {
     name: "left-page-keeps-the-volume",
     file: PARKING,
     find: "    leaveVolume(this.w, this.view.lastSaveMs)\n",
@@ -167,12 +175,12 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.STOPS_WITHOUT,
   },
   {
-    // As it was once: a page that is busy when its turn comes keeps the volume from the tab that comes back.
-    name: "follower-waits-for-the-volume-itself",
+    // The browser can stop a page that has just taken the turn from its own disk Worker, and then that turn is never over.
+    name: "waits-only-for-the-turn-of-its-leader",
     file: DISK_WATCH,
     find: "        await whenOneReleased(locks, [this.turn.name, lifeLock(life)], signal)\n",
-    replace: "        await locks.request(volumeLock(volume), { signal }, () => undefined)\n",
-    caughtBy: Rule.TELLS_WHY,
+    replace: "        await whenReleased(locks, this.turn.name, signal)\n",
+    caughtBy: Rule.SETTLES,
   },
   {
     // As it was once: a page that is stopped before it hears the answer has the volume.
@@ -227,6 +235,22 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.LEADS_WITH_VOLUME,
   },
   {
+    // Beside a page that takes the lock from its own disk Worker: this one takes it from whoever has it.
+    name: "takes-the-lock-from-anybody",
+    file: DISK_WATCH,
+    find: "  const isMeant = (names: readonly string[]): boolean => names.includes(lifeLock(life))\n",
+    replace: "  const isMeant = (names: readonly string[]): boolean => names.length > 0\n",
+    caughtBy: Rule.LEADS_WITH_VOLUME,
+  },
+  {
+    // Beside the same page: this one was busy after its look, and the next tab has the lock by then.
+    name: "goes-by-an-old-look",
+    file: DISK_WATCH,
+    find: "    if (performance.now() - askedAt > LOOK_COUNTS_MS) continue\n",
+    replace: "",
+    caughtBy: Rule.LEADS_WITH_VOLUME,
+  },
+  {
     // As it was once: a page that is stopped as it takes the lock from its dead disk Worker keeps every other tab out.
     name: "leaves-the-volume-with-a-stopped-page",
     file: DISK_WATCH,
@@ -250,6 +274,16 @@ export const mutants: readonly SuiteMutant[] = [
     file: pageFile("stuck-volume.ts"),
     find: "    if (isGone) return\n",
     replace: "",
+    caughtBy: Rule.LEAVES_KEPT,
+  },
+  {
+    // Beside a page that asks before it can have heard that its disk Worker is gone: this one has the time to hear it.
+    name: "asks-long-after-its-disk-worker-is-gone",
+    file: pageFile("stuck-volume.ts"),
+    find: "    await answerOr(freeVolume(name, life, locks), undefined)\n",
+    replace: `    await new Promise((resolve) => setTimeout(resolve, 200))
+    await answerOr(freeVolume(name, life, locks), undefined)
+`,
     caughtBy: Rule.LEAVES_KEPT,
   },
   {
@@ -364,6 +398,15 @@ export const mutants: readonly SuiteMutant[] = [
     file: storeFile("disk-file.ts"),
     find: "    const sign = await look.sign\n",
     replace: "    if (error) throw error\n    const sign = await look.sign\n",
+    caughtBy: Rule.TELLS_WHY,
+  },
+  {
+    // Beside a disk Worker that has just asked for the file when the site's data goes: this one asks only after that.
+    name: "asks-for-its-file-long-after-its-look",
+    file: storeFile("disk-file.ts"),
+    find: "    const entry = await root.getFileHandle(path, { create: true })\n",
+    replace:
+      "    await pause(400)\n    const entry = await root.getFileHandle(path, { create: true })\n",
     caughtBy: Rule.TELLS_WHY,
   },
   {
