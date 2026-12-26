@@ -26,6 +26,9 @@ const LOCK = "volume:shared"
 const MINE = "this tab"
 const OTHER = "another tab"
 const FINISHED = "the course is over"
+/** A last save has more than 200. */
+const FEWEST_STEPS = 100
+const HANG_MS = 60_000
 
 const ends: (() => void)[] = []
 afterEach(() => {
@@ -58,6 +61,8 @@ class Tab {
   onClose = (): void => {}
   onReopen = (_signal?: AbortSignal): void | Promise<void> => {}
   onLock = (): void => {}
+  /** Its disk Worker sleeps until somebody wakes it, and nobody has since it looked. */
+  sleepsForGood = false
   /** WebKit tells a Worker that its wait is over only when the page has time. */
   pageHasTime: Promise<void> = Promise.resolve()
   readonly at = kernelLayout(SIZES)
@@ -141,7 +146,8 @@ class Tab {
       owner: DISK,
       disk: this.disk,
       file: this.file,
-      sleep: () => {
+      sleep: (wake, limitMs) => {
+        this.sleepsForGood = limitMs === Infinity && Atomics.load(this.w, Head.DISK_WAKE) === wake
         if (course.next().done) throw new Error(FINISHED)
       },
       takeLock: async (signal) => void (giveBack = await takeAgain("shared", signal, this.lock)),
@@ -200,6 +206,64 @@ test.each<{ moment: string; plan: (tab: Tab, show: () => void) => void }>([
   expect(tab.story).toEqual([Fate.Away, Fate.Back])
   expect(tab.locks.requested).toEqual([LOCK])
 })
+
+const SHARED = ["load", "store", "add", "exchange", "compareExchange"] as const
+/** Calls `then` once, just before the disk Worker looks at a shared word, or changes one, for the `step`-th time from now. */
+function beforeStep(step: number, then: () => void): void {
+  let steps = 0
+  const spies = SHARED.map((name) => {
+    const real = Atomics[name].bind(Atomics) as (...given: unknown[]) => never
+    return spyOn(Atomics, name).mockImplementation((...given: unknown[]) => {
+      if (++steps === step) then()
+      return real(...given)
+    })
+  })
+  ends.push(() => {
+    for (const spy of spies) spy.mockRestore()
+  })
+}
+/** What becomes of a tab that is seen again at that step after it was hidden. Nothing if its disk Worker sleeps for good before that. */
+async function seenAgainAt(step: number, isOtherInLine: boolean): Promise<string | undefined> {
+  const tab = new Tab()
+  let end: string | undefined
+  await tab.live(
+    (function* () {
+      if (isOtherInLine) tab.takenByAnother()()
+      tab.write()
+      let isSeen = false
+      tab.eyes.see(Sight.Hidden)
+      beforeStep(step, () => {
+        isSeen = true
+        tab.eyes.see(Sight.Visible)
+      })
+      const isOver = (): boolean => tab.sleepsForGood || (isSeen && tab.state === "OPEN")
+      do {
+        yield
+      } while (!isOver())
+      if (isSeen) end = `${tab.state}, held by ${tab.holder}`
+    })(),
+  )
+  for (const stop of ends.splice(0)) stop()
+  return end
+}
+test.each([
+  { others: "nobody else waits for it", isOtherInLine: false },
+  { others: "another one waits for it", isOtherInLine: true },
+])(
+  "a page that is seen again has its volume, whatever its last save has just done, when $others",
+  async ({ isOtherInLine }) => {
+    const wrong: string[] = []
+    let step = 1
+    for (; ; step++) {
+      const end = await seenAgainAt(step, isOtherInLine)
+      if (end === undefined) break
+      if (end !== `OPEN, held by ${MINE}`) wrong.push(`step ${step}: ${end}`)
+    }
+    expect(wrong).toEqual([])
+    expect(step).toBeGreaterThan(FEWEST_STEPS)
+  },
+  HANG_MS,
+)
 
 test("a tab that is hidden once more before it has its volume back leaves the line for it", async () => {
   const tab = new Tab()
