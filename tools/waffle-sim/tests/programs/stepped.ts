@@ -11,6 +11,7 @@ export const Scene = {
   WAIT: "wait",
   TERMINATE: "terminate",
   CUT_OFF: "cut off",
+  SET_UP: "set up",
 } as const
 export type Scene = (typeof Scene)[keyof typeof Scene]
 export interface SteppedPlan {
@@ -101,6 +102,7 @@ const first: Readonly<Record<Scene, Play>> = {
     code.add(0)
     note(2, words[0]!)
   },
+  [Scene.SET_UP]: ({ note }, _code, words) => note(words[0]!),
 }
 const second: Readonly<Partial<Record<Scene, Play>>> = {
   [Scene.ADD]: addPlainly,
@@ -118,6 +120,13 @@ const second: Readonly<Partial<Record<Scene, Play>>> = {
 
 export const subject: Subject<SteppedPlan> = {
   sizes: [SIZE * WORD],
+  setUp(_memories, { scene }, alone) {
+    if (scene !== Scene.SET_UP) return
+    const { memory, modules } = alone!
+    const imports = { kernel: { memory } }
+    const code = new WebAssembly.Instance(modules.stepped!, imports).exports as unknown as Stepped
+    for (let i = 0; i < TIMES; i++) code.add(0)
+  },
   act(context) {
     const { wasm, me, plan, memories } = context
     const { memory, codes } = wasm!

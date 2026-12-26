@@ -1,7 +1,7 @@
 /** What a program asks an epoll for, whichever core the kernel has. */
-import { type Ctl, Epolls, F, type Kernel } from "../../../kernel/core.ts"
+import { type Ctl, Epolls, type Kernel } from "../../../kernel/core.ts"
 import { ProgramInRust } from "../../rust/program.ts"
-import { untilAnswered } from "../tables.ts"
+import { targetOf, untilAnswered } from "../tables.ts"
 
 /** Hears that the watch with this number has these events. `upper` is the other half of the number. */
 type Tell = (number: number, upper: number, events: number) => void
@@ -20,9 +20,6 @@ export interface EpollCalls {
   /** What is there, or an errno. The pipe is one that nobody waits for. */
   read(fd: number, into: Uint8Array): number
 }
-export const pipeBehind = (kernel: Kernel, slot: number, fd: number): number =>
-  kernel.fileWord(kernel.file(slot, fd), F.Target)
-
 export function epollCallsFor(kernel: Kernel, slot: number, isInRust: boolean): EpollCalls {
   // Also with the other core, because changes in TypeScript call the watches through it.
   const epolls = new Epolls(kernel)
@@ -36,6 +33,6 @@ export function epollCallsFor(kernel: Kernel, slot: number, isInRust: boolean): 
           tell(number, upper, events),
         ),
       ),
-    read: (fd, into) => kernel.readPipe(slot, pipeBehind(kernel, slot, fd), true, into),
+    read: (fd, into) => kernel.readPipe(slot, targetOf(kernel, slot, fd), true, into),
   }
 }

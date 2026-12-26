@@ -5,6 +5,7 @@ export {
   type Note,
   type Rules,
   type Subject,
+  type WasmAlone,
   type WasmContext,
   type Watch,
   type Watching,

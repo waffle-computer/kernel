@@ -3,6 +3,7 @@
  * each access to shared memory, and makes the choice itself from the state that all of them share. So going on costs
  * almost nothing, and only a change of actors costs two threads their sleep.
  */
+import { errorCause } from "../errors.ts"
 import {
   A,
   ACTORS_AT,
@@ -611,8 +612,7 @@ export class Baton {
     const { c } = this
     if (c[C.REPORTED] !== 0) return
     c[C.REPORTED] = 1
-    const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
-    writeText(c, C.MESSAGE, this.memory.message, text)
+    writeText(c, C.MESSAGE, this.memory.message, errorCause(error))
   }
   /** The run is over for everybody. */
   finish(how: End): never {
