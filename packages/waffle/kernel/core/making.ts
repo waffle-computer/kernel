@@ -8,7 +8,7 @@ import { AREA } from "./area.ts"
 
 /** What an order makes. */
 export const Making = {
-  /** A directory, and all above it that is missing. They belong to whoever has the one above. */
+  /** A directory, and all above it that is missing. They belong to whoever has the one above, and right below `/` to root. */
   DIRECTORY: 1,
   /** Nothing. It only changes what is there. */
   ATTRIBUTES: 2,
