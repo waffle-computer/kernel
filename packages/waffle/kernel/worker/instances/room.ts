@@ -2,11 +2,12 @@
  * Reserves instances for processes that still have another one. So a call that starts a program or forks can say that there is no
  * memory while whoever has made it is there to hear it. How long somebody waits for some is for `MemoryBudget`.
  */
+import { PROGRAM_MAX_MEMORY_PAGES } from "../../../memory/shared-memory-limits.ts"
 import { BLOCK } from "../../abi/calls.ts"
 import { ENOMEM } from "../../abi/wire.ts"
 import { type Kernel, NONE, type Task } from "../../core.ts"
 import { type Image, pagesOf, type Program, sizeOf, weightOf } from "../program.ts"
-import { MOST_PAGES } from "../shared-images.ts"
+import { suits } from "../shared-images.ts"
 import type { Instances } from "./instances.ts"
 import type { Attempt, MemoryBudget, Waiting } from "./memory-budget.ts"
 
@@ -35,7 +36,9 @@ export class Room {
 
   /** Whether there is room for a program of which nobody knows yet how large it is. Hardly any begins with more. */
   get isAmple(): boolean {
-    return !this.instances.mayRefuse(MOST_PAGES) && !this.budget.refusal(MOST_PAGES)
+    const many = PROGRAM_MAX_MEMORY_PAGES
+    const { instances, budget } = this
+    return !instances.mayRefuse(many) && !budget.refusal(many) && instances.shared.isAmple
   }
 
   // Instances
@@ -122,8 +125,7 @@ export class Room {
     const { image } = p
     if (!program.shared || !image || image.number === NONE) return this.reserve(p, program)
     const lender = image.lenders.at(-1)
-    // It keeps its memory, which only has to be large enough.
-    if (!lender) return this.growFor(image, program)
+    if (!lender) return this.keepFor(p, image, program)
     // A process has only one shared memory. The one that it has borrowed goes back first.
     const { kernel } = this
     kernel.passMemory(p.home, lender.proc.home)
@@ -131,9 +133,12 @@ export class Room {
     if (why !== undefined) kernel.passMemory(lender.proc.home, p.home)
     return why
   }
-  private growFor({ memory }: Image, { first }: Program): unknown {
+  /** `p` keeps its shared memory, which only has to be large enough. One of the wrong kind goes back before it gets another. */
+  private keepFor(p: Task, { memory, number }: Image, program: Program): unknown {
+    const { shared } = this.instances
+    if (!suits(shared.get(number), program)) return this.refusalElsewhere(p, program)
     try {
-      this.instances.shared.grow(memory, first.pages)
+      shared.grow(memory, program.first.pages)
       return undefined
     } catch (error) {
       return error
@@ -153,10 +158,13 @@ export class Room {
   private refusalElsewhere(p: Task, program: Program, leaving = this.leavingWith(p)): unknown {
     const { budget, instances } = this
     const { image } = p
-    const { first, shared, tables } = program
-    if (!shared) return budget.refusal(newOf(program), leaving)
+    const { first, tables } = program
+    if (!program.shared) return budget.refusal(newOf(program), leaving)
     const own = image?.lenders.length === 0 ? image.number : NONE
-    const missing = instances.shared.missingFor(first.pages, own)
+    const { shared } = instances
+    const why = shared.refusalFor(program, own)
+    if (why) return why
+    const missing = shared.missingFor(program, own)
     // A memory that grows counts as large as it is then, see `SharedImages.grow`.
     const largest = missing === 0 ? tables : Math.max(first.pages, tables)
     return budget.refusalToShare(missing) ?? budget.refusal(missing + tables, leaving, largest)

@@ -2,7 +2,7 @@
 import { kernelLayout } from "../../../../../kernel/core.ts"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import { reservedFor } from "../../../../../kernel/worker/settled.ts"
-import { MOST_PAGES } from "../../../../../kernel/worker/shared-images.ts"
+import { PROGRAM_MAX_MEMORY_PAGES } from "../../../../../memory/shared-memory-limits.ts"
 import {
   bytes,
   declareSharedMemoryPlatform,
@@ -21,7 +21,10 @@ const LOOKS = 500
 const LOOK_MS = 10
 const PAGE_BYTES = 65536
 /** Of every program with threads. In WebKit there is a page more for each Worker. */
-export const THREADS_BYTES = reservedFor(MOST_PAGES) * PAGE_BYTES
+export const THREADS_BYTES = reservedFor(PROGRAM_MAX_MEMORY_PAGES) * PAGE_BYTES
+/** Of `large-threads`, which may have 1 GiB, and what it needs at least. */
+const LARGE_BYTES = reservedFor(16384) * PAGE_BYTES
+const LARGE_FIRST_BYTES = reservedFor(8192) * PAGE_BYTES
 const THREADS: ProcessPlan = {
   pid: 1,
   executable: "/usr/bin/counting-threads",
@@ -47,9 +50,14 @@ async function reaches(place: Place, wanted: number): Promise<boolean> {
   for (let look = 0; look < LOOKS && reserved(place) !== wanted; look++) await sleep(LOOK_MS)
   return reserved(place) === wanted
 }
-async function runThreads({ runtime }: Place): Promise<number | null | undefined> {
-  await installPrograms(runtime, [await prepared("counting-threads")])
-  return (await runtime.run("/usr/bin/counting-threads")).exit?.status
+/** The status of the program, or the error with which it does not start. */
+async function runThreads(
+  { runtime }: Place,
+  name = "counting-threads",
+): Promise<number | string | null | undefined> {
+  await installPrograms(runtime, [await prepared(name)])
+  const { exit } = await runtime.run(`/usr/bin/${name}`)
+  return exit?.kind === "start-failed" ? exit.error : exit?.status
 }
 const atMost = (budget: number): SharedMemoryDeclaration =>
   declareSharedMemoryPlatform({
@@ -64,6 +72,17 @@ async function emptySystem(place: Place): Promise<number> {
   await place.runtime.dispose()
   if (!(await reaches(place, 0))) throw new Error(`${reserved(place)} bytes are left`)
   return size
+}
+/** Whether `large-threads` runs on a page with so much room beside its `empty` system, and then nothing is left. */
+async function fillsRoom(empty: number, room: number): Promise<readonly unknown[]> {
+  const own = new Place({ sharedMemory: atMost(empty + room) })
+  try {
+    await own.runtime.filesystem.ready()
+    return [await runThreads(own, "large-threads"), await reaches(own, empty + room)]
+  } finally {
+    await own.runtime.dispose()
+    await reaches(own, 0)
+  }
 }
 
 export const observeCases: readonly PageCase[] = [
@@ -100,6 +119,34 @@ export const observeCases: readonly PageCase[] = [
         return { before, room, after: sharedMemory.check(THREADS).kind, left: availableBytes }
       } finally {
         await own.runtime.dispose()
+      }
+    },
+  },
+  {
+    name: "a program that begins with more than the limit has room for is refused, and others run",
+    right: { large: "ENOMEM", made: false, small: [0, true] },
+    async got(place) {
+      const limit = (await emptySystem(place)) + THREADS_BYTES
+      const own = new Place({ sharedMemory: atMost(limit) })
+      try {
+        await own.runtime.filesystem.ready()
+        const before = reserved(own)
+        const large = await runThreads(own, "large-threads")
+        const made = reserved(own) !== before
+        return { large, made, small: [await runThreads(own), await reaches(own, limit)] }
+      } finally {
+        await own.runtime.dispose()
+      }
+    },
+  },
+  {
+    name: "a program that begins with more than others counts with all that it may have, or with less",
+    right: { all: [0, true], first: [0, true] },
+    async got(place) {
+      const empty = await emptySystem(place)
+      return {
+        all: await fillsRoom(empty, LARGE_BYTES),
+        first: await fillsRoom(empty, LARGE_FIRST_BYTES),
       }
     },
   },

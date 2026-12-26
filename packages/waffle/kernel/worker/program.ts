@@ -171,6 +171,8 @@ export interface RunSize {
 export interface SharedMemory {
   readonly number: number
   readonly memory: WebAssembly.Memory
+  /** How many pages a program may have in it. */
+  readonly most: number
   readonly size: RunSize
   readonly sizeAt: SharedSize
   /** Every instance on it is made in here, see `settled.ts`. */

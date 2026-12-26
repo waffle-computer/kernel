@@ -97,7 +97,7 @@ test("a program begins with its own bytes in its memory, whoever had that before
 })
 test("a program with more memory finds nothing of one that wrote behind its own end", async () => {
   // The first makes the memory large, which stays so.
-  const programs = { a: threadedWith(9), b: writesFar, c: readsFar }
+  const programs = { a: threadedWith(9), b: writesFar(), c: readsFar() }
   expect(await beside(programs, "/work/a; /work/b; /work/c; echo $?")).toBe("0\n")
 })
 test("a program whose file is written again gets no more threads", async () => {

@@ -25,6 +25,12 @@ const BROUGHT: readonly Guest[] = [
   guestOf(join(API, "catalog/forks.c")),
   threads,
   { ...threads, name: "strange-threads", isUnprepared: true },
+  // It begins with 512 MiB and may have 1 GiB.
+  {
+    ...threads,
+    name: "large-threads",
+    flags: ["-Wl,--initial-memory=536870912", "-Wl,--max-memory=1073741824"],
+  },
   // The page gets its two files, `/parts.raw` and `/parts.side`, and joins them itself.
   {
     ...guestOf(join(API, "catalog/parts.c")),

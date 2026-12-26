@@ -2,6 +2,7 @@
 import { expect } from "bun:test"
 import { compile } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
+import { makeAllowance, SharedAllowance } from "../../../kernel/worker/instances/shared-allowance.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import type { Compiled } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
@@ -18,6 +19,8 @@ interface Given {
   readonly instead?: Instead
   /** One more Worker may come once a process asks for its next program. */
   readonly hasRoomThen?: boolean
+  /** The page's limit has room for no more shared memory. */
+  readonly isFull?: boolean
 }
 class RoomyHost extends SuspendHost {
   override exec(...given: Parameters<SuspendHost["exec"]>): number {
@@ -45,11 +48,12 @@ function failCopyOnce(image: SystemImage, name: string): void {
 }
 
 /** Runs a script on a new kernel where something else happens when `cat` is compiled. */
-async function run(script: string, { prepare, instead, hasRoomThen }: Given = {}) {
+async function run(script: string, { prepare, instead, hasRoomThen, isFull }: Given = {}) {
   const rows = await releasedPrograms(RELEASE)
   const admission = { admitter: () => Promise.reject(new Error("no program comes from outside")) }
   const host = await bootReleased({
     diagnostic: () => {},
+    ...(isFull && { allowance: new SharedAllowance(makeAllowance()) }),
     // The shell gets an instance of its own when a turn ends, and on a busy computer that can be before `cat` is compiled.
     ...(hasRoomThen
       ? { Host: RoomyHost, spread: Spread.BUSY }
@@ -75,6 +79,14 @@ testReleased("the shell goes on when that program can't be compiled", async () =
     instead: () => Promise.reject(new RangeError("no memory")),
   })
   expect({ out, status }).toEqual({ out: "137\n2\n", status: 0 })
+})
+testReleased("it stays when its program might need memory that the page has no room for", async () => {
+  const { out } = await run("cat </dev/null; echo $?", {
+    instead: () => Promise.reject(new RangeError("no memory")),
+    isFull: true,
+  })
+  // So the shell's child could still hear that there is none.
+  expect(out).toBe("126\n")
 })
 testReleased("the process can be killed while its program is compiled", async () => {
   let isGivenUp = false

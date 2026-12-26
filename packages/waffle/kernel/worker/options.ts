@@ -1,5 +1,6 @@
 /** What the page tells a Worker about running programs, and what the Worker counts while it does. */
 import type { Around, CombinedCalls, CoreModules, Question, RustCore } from "../core.ts"
+import type { SharedAllowance } from "./instances/shared-allowance.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { Admit } from "./admission/admitted.ts"
 import type { MemoryLimits } from "./instances/memory-budget.ts"
@@ -68,9 +69,10 @@ export interface HostOptions {
   readonly share?: (compiled: Compiled) => void
   /** The same for a program in a file, which has no number: one that was compiled before anybody started it, or that has threads. */
   readonly shareFile?: (file: CompiledFile) => void
-  /** Tell them about a shared memory that this one made, and how many pages such a memory may have. */
+  /** Tell them about a shared memory that this one made. */
   readonly shareMemory?: (known: KnownMemory) => void
-  readonly mostPages?: number
+  /** What the page allows for all of them. Without it there is no limit. */
+  readonly allowance?: SharedAllowance
   /** Ask for a call after a turn of the event loop. Bun handles many port messages in one turn, so it needs another way. */
   readonly askTurn?: (turn: () => void) => void
   /**
@@ -93,7 +95,7 @@ export interface HostOptions {
   readonly foresees?: boolean
 }
 /** What the page tells a Worker of them. That makes its core of the modules. */
-export interface SentOptions extends Partial<Omit<HostOptions, "core">> {
+export interface SentOptions extends Partial<Omit<HostOptions, "core" | "allowance">> {
   readonly core?: CoreModules | undefined
 }
 export interface Counters {

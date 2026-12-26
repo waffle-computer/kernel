@@ -71,6 +71,11 @@ const NEEDS: readonly Need[] = [
     when: /<setjmp\.h>/,
     flags: "-mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false -lsetjmp".split(" "),
   },
+  // With threads it gets more than others only when it begins with more.
+  {
+    when: /\bLARGE_THREADS_MEMORY\b/,
+    flags: ["-Wl,--initial-memory=1073741824", "-Wl,--max-memory=4026531840"],
+  },
   // The others are compiled without them, as by somebody who doesn't know them.
   { when: /\bSTACK_COMPILE_FLAGS\b/, flags: STACK_COMPILE_FLAGS },
 ]

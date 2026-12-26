@@ -8,8 +8,17 @@ import { isFailedAllocation } from "../../../proc/intrinsics/allocation.ts"
  * throws a `RangeError` of its own.
  */
 export class NoRoom extends RangeError {
-  constructor(readonly isForGood: boolean) {
-    super("the programs of this page have no memory left")
+  constructor(
+    readonly isForGood: boolean,
+    why = "the programs of this page have no memory left",
+  ) {
+    super(why)
+  }
+}
+/** Another Worker has left a shared memory that will do, but this one can't use it before the page has told it of that. */
+export class NotHeardYet extends NoRoom {
+  constructor(why: string) {
+    super(false, why)
   }
 }
 /** Whether an engine has no memory left. It may have some once it has collected its garbage. */
@@ -18,6 +27,10 @@ export const isExhausted = (error: unknown): boolean =>
 /** Whether it may work once somebody has given up memory. */
 export const mayPass = (error: unknown): boolean =>
   error instanceof NoRoom ? !error.isForGood : isFailedAllocation(error)
+
+/** Whether an engine has none, or the programs or the page may have no more. */
+export const hasNoMemory = (error: unknown): boolean =>
+  error instanceof NoRoom || isExhausted(error)
 
 /** Why the browser doesn't take a program. A download that failed is a `TypeError`, and an import that nobody has a `LinkError`. */
 export function reasonOf(error: unknown): number {

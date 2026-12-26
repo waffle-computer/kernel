@@ -22,6 +22,7 @@ import { type Admission, compile } from "./compile.ts"
 import { tellFailures } from "./failures.ts"
 import { takeForkFile } from "./fork-files.ts"
 import type { Compiled, CompiledFile } from "./program.ts"
+import { SharedAllowance } from "./instances/shared-allowance.ts"
 import { SuspendHost } from "./suspend-host.ts"
 import { fillWaiting } from "../late/filled.ts"
 import { SystemImage } from "../late/system-image.ts"
@@ -49,7 +50,7 @@ const earlyFiles: CompiledFile[] = []
 const earlyMemories: KnownMemory[] = []
 /** False when this Worker must not touch the tables. */
 async function start(setup: WorkerSetup): Promise<boolean> {
-  const { image, options, known, knownFiles, memories } = setup
+  const { image, options, known, knownFiles, memories, allowance } = setup
   const joined = await join(setup)
   if (joined === Refusal.OtherBuild) post({ otherBuild: true })
   if (joined === Refusal.OtherLocks) post({ otherLocks: true })
@@ -65,6 +66,7 @@ async function start(setup: WorkerSetup): Promise<boolean> {
     shareFile: (compiledFile) => post({ compiledFile }),
     want: (asked) => post({ asked }),
     shareMemory: (shared) => post({ shared }),
+    allowance: new SharedAllowance(allowance),
     diagnostic: (text) => {
       diagnostics.add(text)
       console.error(text)

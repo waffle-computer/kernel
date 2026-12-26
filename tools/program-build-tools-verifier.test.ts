@@ -196,7 +196,7 @@ test("a threads guest imports one shared capped env.memory and carries the wasi-
   })
 })
 
-test("a threaded cap is exact and above 256 MiB needs initial memory past the default", () => {
+test("a threaded cap is exact and above 256 MiB needs initial memory above that too", () => {
   fixture((path, sdk) => {
     const target = "wasm32-wasip1-threads"
     const threadMaximumPages = 512
@@ -208,11 +208,13 @@ test("a threaded cap is exact and above 256 MiB needs initial memory past the de
       writeFileSync(path, threadedModuleBytes({ maximum }))
       assert.throws(() => verifyWasiGuest(path, recipe), /guest memory cap changed/)
     }
-    // A maximum above 256 MiB is kept only when initial memory exceeds the 32 MiB default.
+    // The runtime gives more than 256 MiB only to a program that begins with more.
     const large = { ...recipe, threadMaximumPages: 8192 }
     writeFileSync(path, threadedModuleBytes({ maximum: 8192 }))
-    assert.throws(() => verifyWasiGuest(path, large), /runtime substitutes its default/)
-    writeFileSync(path, threadedModuleBytes({ initial: threadMaximumPages + 1, maximum: 8192 }))
+    assert.throws(() => verifyWasiGuest(path, large), /the runtime gives at most 4096 of/)
+    writeFileSync(path, threadedModuleBytes({ initial: 4096, maximum: 8192 }))
+    assert.throws(() => verifyWasiGuest(path, large), /the runtime gives at most 4096 of/)
+    writeFileSync(path, threadedModuleBytes({ initial: 4097, maximum: 8192 }))
     verifyWasiGuest(path, large)
     writeFileSync(path, threadedModuleBytes({ initial: 16384, maximum: 61441 }))
     assert.throws(
@@ -288,10 +290,10 @@ test("non-threaded shared-memory guest imports one capped shared env.memory with
       /guest memory cap changed/,
     )
 
-    // A maximum above 256 MiB is kept only when initial memory exceeds that default.
+    // The same for a program without threads.
     const large = { sdk, sharedMemory: true, sharedMemoryMaximumPages: 61440 } as const
     writeFileSync(path, nonThreadedSharedModuleBytes({ maximum: 61440 }))
-    assert.throws(() => verifyWasiGuest(path, large), /runtime substitutes its default/)
+    assert.throws(() => verifyWasiGuest(path, large), /the runtime gives at most 4096 of/)
     writeFileSync(path, nonThreadedSharedModuleBytes({ initial: 16384, maximum: 61440 }))
     verifyWasiGuest(path, large)
     writeFileSync(path, nonThreadedSharedModuleBytes({ initial: 16384, maximum: 65536 }))

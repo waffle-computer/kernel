@@ -1265,12 +1265,12 @@ function readLimits(reader: Reader): MemoryLimits {
   return { flags, initial, maximum }
 }
 
-/** The runtime runs a shared memory with exactly the maximum it declares. */
-function verifyAdmittedMaximum(path: string, memory: MemoryLimits, threaded: boolean) {
+/** A program must not count on a larger maximum than the runtime gives it. */
+function verifyAdmittedMaximum(path: string, memory: MemoryLimits) {
   assert.equal(
-    admittedMaximumPages(memory.initial, memory.maximum ?? 0, threaded),
+    admittedMaximumPages(memory.initial, memory.maximum ?? 0),
     memory.maximum,
-    `${path}: the runtime substitutes its default for a ${memory.maximum}-page maximum unless initial memory exceeds that default (docs/shared-memory.md)`,
+    `${path}: the runtime gives at most ${PROGRAM_MAX_MEMORY_PAGES} of the ${memory.maximum} pages it declares, unless its initial memory is larger than that (docs/shared-memory.md)`,
   )
 }
 
@@ -1358,7 +1358,7 @@ function verifyThreadedMemory(
     `${path}: threaded guest memory must be shared with a maximum`,
   )
   assert.equal(memory.maximum, maximum, `${path}: guest memory cap changed`)
-  verifyAdmittedMaximum(path, memory, true)
+  verifyAdmittedMaximum(path, memory)
   assert.ok(
     WebAssembly.Module.imports(module).some(
       (entry) => entry.module === WasiThreads.Module && entry.name === WasiThreads.Spawn,
@@ -1398,7 +1398,7 @@ function verifySharedMemory(
     `${path}: shared-memory guest memory must be shared with a maximum`,
   )
   assert.equal(memory.maximum, maximum, `${path}: guest memory cap changed`)
-  verifyAdmittedMaximum(path, memory, false)
+  verifyAdmittedMaximum(path, memory)
   assert.ok(
     !WebAssembly.Module.imports(module).some(
       (entry) => entry.module === WasiThreads.Module && entry.name === WasiThreads.Spawn,

@@ -29,6 +29,8 @@ export interface WorkerSetup {
   readonly known: readonly Compiled[]
   readonly knownFiles: readonly CompiledFile[]
   readonly memories: readonly KnownMemory[]
+  /** The words of the page's `SharedAllowance`. */
+  readonly allowance: Int32Array
   readonly bell: BellOf | undefined
 }
 export interface Joined {

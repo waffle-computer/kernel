@@ -5,7 +5,7 @@
  */
 import { ForRoom, type Kernel, type Rounds, type Task } from "../../core.ts"
 import { dropLarge, type Image, PAGE, type Program, sizeOf } from "../program.ts"
-import { isExhausted, mayPass, NoRoom, reasonOf } from "./refusal.ts"
+import { isExhausted, mayPass, NoRoom, NotHeardYet, reasonOf } from "./refusal.ts"
 
 /** In pages of 64 KiB. */
 export interface MemoryLimits {
@@ -258,8 +258,9 @@ export class MemoryBudget {
     const isOver = rounds && (rounds.left === 0 || kernel.memoryHeld() >= rounds.held)
     if (isOver || !mayPass(why)) return -reasonOf(why)
     kernel.starve(isExhausted(why))
+    const canChange = isLast || isExhausted(why) || why instanceof NotHeardYet
     const next = {
-      held: isLast || isExhausted(why) ? Infinity : kernel.memoryHeld(),
+      held: canChange ? Infinity : kernel.memoryHeld(),
       until: performance.now() + (isLast ? LAST_WAIT_MS : ROOM_WAIT_MS),
       left: (rounds?.left ?? (isLast ? LAST_TRIES : ROOM_TRIES)) - 1,
     }

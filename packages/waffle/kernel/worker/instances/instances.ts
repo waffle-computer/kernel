@@ -15,7 +15,7 @@ import {
   type Program,
   type SharedMemory,
 } from "../program.ts"
-import { MOST_PAGES, SharedImages } from "../shared-images.ts"
+import { SharedImages } from "../shared-images.ts"
 import { Slots } from "./slots.ts"
 
 /** Makes an instance, in `memory` when there is one already. `given` is as for `instantiate`. */
@@ -49,7 +49,7 @@ export class Instances {
     private readonly counters: Pick<Counters, "starved">,
     private readonly begin: Begin,
   ) {
-    const { memory, checked, kept, mostPages = MOST_PAGES } = options
+    const { memory, checked, kept, allowance } = options
     this.budget = new MemoryBudget(
       kernel,
       () => this.shared.held,
@@ -66,9 +66,7 @@ export class Instances {
       checked ? (program) => this.untouched(program) : undefined,
       () => this.shared.makeRoom(),
     )
-    this.shared = new SharedImages(kernel, mostPages, this.budget, (known) =>
-      options.shareMemory?.(known),
-    )
+    this.shared = new SharedImages(kernel, this.budget, options, allowance)
     kernel.onStarving = (isExhausted) => {
       // The other Worker doesn't say how much it has asked for.
       if (isExhausted) this.hasRefused(1)
@@ -203,19 +201,23 @@ export class Instances {
     if (memory) this.slots.begun(image)
     return image
   }
+  /** Clears the shared memory of `image`. The program before had `pages` in it, and the memory has `had` for this one. */
+  private clear({ exports }: Image, pages: number, had: number): void {
+    exports.__waffle_clear(0, pages * PAGE)
+    // The program before may have written behind its own end. The rest of that is cleared when this one grows to there.
+    exports.__waffle_clear(pages * PAGE, had * PAGE)
+  }
   /** The first instance of a process on a shared memory. With `pages` the caller puts a program into it. */
   private firstOnShared(program: Program, p: Task, pages: number): Image {
-    const memory = this.shared.memoryFor(program, p.home)
     const size = neededFor(program, pages)
+    const { memory, isNew } = this.shared.memoryFor(program, p.home, size)
     // The program may say how large its memory is at least, and the engine compares.
     const had = Math.min(this.shared.grow(memory.memory, size), size)
     const image = this.onShared(program, memory)
-    const before = memory.size.value
-    image.exports.__waffle_clear(0, before * PAGE)
-    // The program before may have written behind its own end. The rest of that is cleared when this one grows to there.
-    image.exports.__waffle_clear(before * PAGE, had * PAGE)
+    // Looking through a new one would make the browser fetch all of it, which can be gigabytes.
+    if (!isNew) this.clear(image, memory.size.value, had)
     memory.size.value = size
-    if (program.first.length > 0) {
+    if (!isNew && program.first.length > 0) {
       // The bytes that came with the instance are gone now as well. Another one brings them again.
       this.shared.drop(image)
       return this.forSaved(this.onShared(program, memory), pages)
