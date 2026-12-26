@@ -58,13 +58,14 @@ export class Neighbourhood {
   async beside(
     script: string,
     limitMs = 1500,
+    run: typeof sh = sh,
   ): Promise<{ readonly result: Result | undefined; readonly wrong: string[] }> {
     const { host } = this
     const wrong: string[] = []
     const neighbour = sh(host, SCRIPT, OWNER)
     await pause(QUIET_MS)
     const asked = this.live()
-    const ran = sh(host, script)
+    const ran = run(host, script)
     makeStranger(host.kernel, asked)
     const result = await within(ran, limitMs)
     if (result === NOT_DONE) {
