@@ -384,9 +384,7 @@ function readWhileReplaced(
     const isOfSecond = sources[second].isAll(got, wanted)
     if (errno !== 0 || !(isOfSecond || sources[first].isAll(got, wanted)))
       wrong(`errno ${errno}, ${got.length} bytes that are not all of one`)
-    // TypeScript makes the call when the first one is closed before Rust has seen what it is, and then it reads the second one.
-    const isInRust = tallies.at(-1)?.calls[`fd_${how}`]?.missed === 0
-    if (!isInRust && (after === After.Reused || !isOfSecond)) wrong("it goes on to TypeScript")
+    if (tallies.at(-1)?.calls[`fd_${how}`]?.missed !== 0) wrong("it goes on to TypeScript")
     if (second !== "a file") return
     const at = h.world.calls.seek(h.task, theirs, 0, Whence.CUR)
     if (at !== (isOfSecond && how === "read" ? wanted : 0)) wrong(`the file is at ${at}`)
