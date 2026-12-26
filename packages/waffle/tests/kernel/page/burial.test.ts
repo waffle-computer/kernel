@@ -65,9 +65,9 @@ test("a burial ends when the system is given up while another Worker keeps the l
 test("pages that a lost Worker has taken for a long write are free again", async () => {
   const TAKEN = 300
   const { page, files, undertaker } = burying()
-  const { w, at } = files
+  const { w } = files
   const left = w[Head.PAGES_LEFT]!
-  takesPages({ files, at }, OTHER, TAKEN)
+  takesPages({ files, at: page.at }, OTHER, TAKEN)
   expect(auditFiles(page, files)).toEqual([])
   await undertaker.condemn({
     worker: { terminate() {} } as unknown as Worker,

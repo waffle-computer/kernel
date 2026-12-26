@@ -154,7 +154,6 @@ import { MASTER, terminal, TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
 import { hasDeleted, hasLongDeleted, LAST_CLOSES } from "./last-close.ts"
 import { HOST_STOPS, setAlarmOf } from "./stopped-hosts.ts"
 import { eventsOf } from "./eventful.ts"
-import { EventProgram, setOf } from "./eventful-program.ts"
 import {
   SOCKET_ENDS,
   SOCKET_STOPS,
