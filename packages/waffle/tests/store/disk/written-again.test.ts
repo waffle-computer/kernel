@@ -1,0 +1,221 @@
+import { expect, test } from "bun:test"
+import {
+  newStat,
+  OpenFlag,
+  PAGE,
+  ROOT_INO,
+  type SharedStore,
+  StoreErrno as Errno,
+  type StoreSizes as Sizes,
+} from "../../kernel/core.ts"
+import { HandleLost } from "../../../store/disk/disk-file.ts"
+import { lostSince } from "../../../store/disk/disk-hold.ts"
+import { NO_ERROR } from "../../../store/disk/head-values.ts"
+import { msAt } from "../../../store/time.ts"
+import { BadFile } from "../bad-file.ts"
+import { type Mounted, mounted } from "../mounted.ts"
+
+/**
+ * A flush has failed, the system has forgotten the bytes, and the page is gone. The next mount still finds that commit, and
+ * writes it again before it says that anything is saved. For that it has to read it, and the device may not give a block.
+ */
+const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
+/** Pages of the file, and the one in the middle. */
+const [PAGES, MIDDLE] = [3, 1]
+const [OLD, NEW] = [1, 2]
+const LOOKS_MOST = 3
+
+class Hesitating extends BadFile {
+  /** So often the device does not give the block `bad`, and then it does. */
+  misses = Infinity
+  /** What the next flush throws. The system forgets the bytes then. */
+  failure: Error | undefined
+  override read(into: Uint8Array, options: { at: number }): number {
+    try {
+      return super.read(into, options)
+    } catch (error) {
+      if (--this.misses === 0) this.bad = -1
+      throw error
+    }
+  }
+  override flush(): void {
+    const { failure } = this
+    if (!failure) return super.flush()
+    this.failure = undefined
+    this.forget()
+    throw failure
+  }
+}
+
+function put(store: SharedStore, path: string, value: number, pages = PAGES): void {
+  const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+  expect(store.write(h, new Uint8Array(pages * PAGE).fill(value), 0)).toBe(pages * PAGE)
+  store.close(h)
+}
+/** What each page of `/a` begins with, or the error. */
+function pagesOf(store: SharedStore, pages = PAGES): number[] {
+  const h = store.open(ROOT_INO, "/a", OpenFlag.READ, 0)
+  const values = Array.from({ length: pages }, (_, page) => {
+    const into = new Uint8Array(PAGE)
+    const count = store.read(h, into, page * PAGE)
+    return count === PAGE ? into[0]! : count
+  })
+  store.close(h)
+  return values
+}
+const filled = (value: number, pages = PAGES): number[] =>
+  Array.from({ length: pages }, () => value)
+
+/** Where the pages of `/a` are. */
+function blocksOf({ store, disk }: Mounted, pages: number): number[] {
+  const stat = newStat()
+  expect(store.stat(ROOT_INO, "/a", true, stat)).toBe(0)
+  return Array.from({ length: pages }, (_, page) => disk.index.blockOf(stat.ino, page))
+}
+
+interface Next extends Mounted {
+  readonly file: Hesitating
+  /** Of `/a`, page by page. */
+  readonly blocks: readonly number[]
+  /** What the page has heard: since when something may be missing. Without what the mount says itself. */
+  readonly doubts: number[]
+}
+/** The last commit has a second file behind `/a`, whose contents are elsewhere. `beforeMount` can make a place bad. */
+function afterFailedFlush(pages = PAGES, beforeMount = (_file: Hesitating): void => {}): Next {
+  const file = new Hesitating()
+  const first = mounted(file, SIZES)
+  for (const path of ["/a", "/c"]) put(first.store, path, OLD, pages)
+  expect(first.store.sync()).toBe(0)
+  for (const path of ["/c", "/a"]) put(first.store, path, NEW, pages)
+  file.failure = new DOMException("the device fails", "UnknownError")
+  expect(first.store.sync()).toBe(-Errno.IO)
+  beforeMount(file)
+  const { store, disk } = mounted(file, SIZES)
+  const blocks = blocksOf({ store, disk }, pages)
+  const doubts: number[] = []
+  disk.onDoubt = () => void doubts.push(lostSince(store.w)!)
+  return { file, store, disk, blocks, doubts }
+}
+const afterPowerCut = ({ file }: Next): Mounted =>
+  mounted(
+    file.crashed(() => false),
+    SIZES,
+  )
+
+test.each([1, PAGES])(
+  "a commit of %i pages that no flush has covered is written again, also when the device gives a block only at a later look",
+  (pages) => {
+    for (let misses = 1; misses < LOOKS_MOST; misses++) {
+      const next = afterFailedFlush(pages)
+      Object.assign(next.file, { bad: next.blocks.at(-1), misses })
+      expect(next.store.sync()).toBe(0)
+      expect([next.file.bad, next.doubts, lostSince(next.store.w)]).toEqual([-1, [], undefined])
+      const after = afterPowerCut(next)
+      expect(lostSince(after.store.w)).toBeUndefined()
+      expect(pagesOf(after.store, pages)).toEqual(filled(NEW, pages))
+    }
+  },
+)
+
+test("when a block of that commit stays unreadable, the page hears once that something may be missing, and all the rest is saved", () => {
+  const next = afterFailedFlush()
+  const { file, store, disk, blocks, doubts } = next
+  file.bad = blocks[MIDDLE]!
+  expect(store.sync()).toBe(0)
+  const since = msAt(disk.index.latest, 0)
+  expect([doubts, lostSince(store.w)]).toEqual([[since], since])
+  // The page has seen it, and the file is opened again.
+  disk.forgetLoss()
+  expect(disk.isStillMine()).toBe(true)
+  put(store, "/b", 5)
+  expect(store.sync()).toBe(0)
+  expect([doubts, lostSince(store.w)]).toEqual([[since], undefined])
+  const after = afterPowerCut(next)
+  expect(pagesOf(after.store)).toEqual([NEW, -Errno.IO, NEW])
+})
+
+test("nobody hears of a doubt when the file ends before that flush returns, and the block is there at the next try", () => {
+  const next = afterFailedFlush()
+  const { file, store, disk, blocks, doubts } = next
+  file.bad = blocks[MIDDLE]!
+  file.failure = new HandleLost("ended")
+  disk.save()
+  expect(file.failure).toBeUndefined()
+  expect(disk.isStillMine()).toBe(true)
+  file.bad = -1
+  expect(store.sync()).toBe(0)
+  expect([doubts, lostSince(store.w)]).toEqual([[], undefined])
+  expect(pagesOf(afterPowerCut(next).store)).toEqual(filled(NEW))
+})
+
+test("a page that has heard of a doubt when the volume opened does not hear of a second one", () => {
+  const { file, store, blocks, doubts } = afterFailedFlush(PAGES, (file) => (file.bad = 0))
+  const told = lostSince(store.w)
+  expect(told).toBeDefined()
+  file.bad = blocks[MIDDLE]!
+  expect(store.sync()).toBe(0)
+  expect([doubts, lostSince(store.w)]).toEqual([[], told])
+})
+
+/** Until a mount has saved a few times, it puts nothing down. */
+function saveOften(store: SharedStore): void {
+  for (let i = 0; i < 6; i++) {
+    put(store, "/b", i)
+    expect(store.sync()).toBe(0)
+  }
+}
+test.each([
+  ["", false],
+  [", also beside new contents that no commit names yet", true],
+])(
+  "a commit that this mount has flushed is saved: with a bad block of it when the file is opened again, all goes on and nobody hears of a doubt%s",
+  (_, isGathering) => {
+    const next = afterFailedFlush()
+    const { file, store, disk, doubts } = next
+    saveOften(store)
+    put(store, "/a", 7)
+    expect(store.sync()).toBe(0)
+    put(store, "/b", 8)
+    if (isGathering) disk.putDown()
+    expect(disk.isGathering).toBe(isGathering)
+    file.forget()
+    file.bad = blocksOf(next, PAGES)[MIDDLE]!
+    expect(disk.isStillMine()).toBe(true)
+    expect(store.sync()).toBe(0)
+    expect([doubts, lostSince(store.w)]).toEqual([[], undefined])
+    expect(pagesOf(afterPowerCut(next).store)).toEqual(filled(7))
+  },
+)
+
+/** What this mount has written for `/a` when its file ends, and no flush has covered. */
+const OWN: Record<string, (next: Next) => void> = {
+  "a commit": ({ file, disk }) => {
+    file.failure = new HandleLost("ended")
+    disk.save()
+  },
+  "contents that no commit names yet": ({ file, disk }) => {
+    disk.putDown()
+    expect(disk.isGathering).toBe(true)
+    file.forget()
+  },
+}
+test.each(Object.entries(OWN))(
+  "while the device does not give a block of %s, a sync of the same mount fails, and it succeeds once the block is there",
+  (_, write) => {
+    const next = afterFailedFlush()
+    const { file, store, disk, doubts } = next
+    saveOften(store)
+    put(store, "/a", 7)
+    write(next)
+    expect(disk.isStillMine()).toBe(true)
+    file.bad = blocksOf(next, PAGES)[MIDDLE]!
+    for (let i = 0; i < 2; i++) expect([store.sync(), disk.refusal]).toEqual([-Errno.IO, Errno.IO])
+    // It is not a loss: the page hears that a save was refused, as long as nothing is gone.
+    expect([doubts, lostSince(store.w)]).toEqual([[], undefined])
+    file.bad = -1
+    expect([store.sync(), disk.refusal]).toEqual([0, NO_ERROR])
+    put(store, "/b", 9)
+    expect(store.sync()).toBe(0)
+    expect(pagesOf(afterPowerCut(next).store)).toEqual(filled(7))
+  },
+)
