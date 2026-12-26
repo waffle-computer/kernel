@@ -4,6 +4,7 @@
  */
 import { FdFlag, Open, SetTime } from "../../kernel/abi/wire.ts"
 import { Making, type Order } from "../../kernel/core/making.ts"
+import { PAGE_BYTES } from "../../memory/wasm-pages.ts"
 import type { SharedDisk } from "../../store/disk/disk.ts"
 import { putNs, TIME_NOW } from "../../store/time.ts"
 import { AT_CWD, Callers, type Seen } from "../kernel/callers.ts"
@@ -29,9 +30,8 @@ import {
 } from "../kernel/core.ts"
 import { WORKER, type World } from "../kernel/world.ts"
 
-/** The program's memory. One call moves so much at most, as long as the first pages have the rest that it needs. */
-const MEMORY_PAGES = 70
-const MOST_BYTES = (MEMORY_PAGES - 1) * 65536
+/** Leave the first Wasm page for arguments and results. */
+const MOST_BYTES = 69 * PAGE_BYTES
 /** What the store's flags are for libc. */
 const HOW = [
   [OpenFlag.CREAT, Open.CREAT],
@@ -83,9 +83,8 @@ export class Programs {
     // It stands for a program, which gets no more than one.
     kernel.setProc(slot, P.IsPage, 0)
     this.task = new Task(slot, kernel.proc(slot, P.Pid))
-    // Somebody else may call while this one waits, so each has its own.
-    const memory = new WebAssembly.Memory({ initial: MEMORY_PAGES, maximum: MEMORY_PAGES })
-    this.program = new Program<InWorld>(world, false, memory, () => this.waits())
+    // Each Worker has its own guest, so another can call while this one waits.
+    this.program = new Program<InWorld>(world, false, world.guest.memory, () => this.waits())
     this.by = new Callers(world, this.program)
     this.by.umask(this.task, 0)
     // This is what `sync` takes, and no other file gets the number 0.
@@ -136,6 +135,10 @@ export class Programs {
     piece: (from: number, count: number) => Uint8Array,
     moved: (from: number) => void,
   ): number {
+    const { memory } = this.program
+    const pages = 1 + Math.ceil(Math.min(length, MOST_BYTES) / PAGE_BYTES)
+    const extra = pages - memory.buffer.byteLength / PAGE_BYTES
+    if (extra > 0) memory.grow(extra)
     for (let done = 0; ;) {
       const bytes = piece(done, Math.min(MOST_BYTES, length - done))
       const list = this.program.pieceOf(bytes)
