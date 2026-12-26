@@ -44,6 +44,13 @@ about the file that it has opened, and gives the start to the lane Worker, which
 copy or change of a file can bring other code together with somebody's adapter. The page starts the lane
 Worker with the first such program.
 
+## A program's memory
+
+A Worker keeps the memories of programs that have ended and uses them again, so a memory can be
+larger than its program knows. It clears what the program before has left, and the kernel takes no
+address behind the end that the program counts. A program that writes there by mistake may not trap,
+and finds its own bytes again if it grows that far.
+
 ## Which programs the kernel trusts
 
 A prepared program has the checks that let the kernel stop it, and functions that the kernel calls
