@@ -199,15 +199,15 @@ export const pipeFaults = [
     "end-left-to-typescript",
     ThreadProperty.NO_ERROR,
     ENDS,
-    "!can_leave(locked.quiet(), me.slot)",
-    "true",
+    "        leave(locked, me.slot, Status::from_number(status), now);\n",
+    "        return Err(Refusal::NotHere);\n",
   ),
   fault(
     "close-left-to-typescript",
     ThreadProperty.NO_ERROR,
     CALLS,
     "files::close(&mut outside, me, fd)",
-    "Err::<(), _>(Refusal::NotHere)",
+    "Err::<bool, _>(Refusal::NotHere)",
   ),
   // With the other answer after which the host makes a call in TypeScript.
   fault(
@@ -215,7 +215,7 @@ export const pipeFaults = [
     ThreadProperty.NO_ERROR,
     CALLS,
     "files::close(&mut outside, me, fd)",
-    "Err::<(), _>(Refusal::FromPage)",
+    "Err::<bool, _>(Refusal::FromPage)",
   ),
   // The part beside a program would go on as if the pipe had places.
   fault(

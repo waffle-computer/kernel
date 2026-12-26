@@ -30,8 +30,9 @@ export class Findings {
   isTrue(what: string, holds: boolean): void {
     if (!holds) this.wrong.push(what)
   }
-  /** Nobody has the lock, and the tables agree with each other. */
+  /** Nobody has the lock, the tables agree with each other, and in Rust no file waits to be freed: whoever has left one does that. */
   isWhole(h: Hand): void {
+    if (h.world.kernel.core) this.equal("files to be freed", h.world.files.w[Head.DYING]!, 0)
     this.equal("the lock", h.world.words[h.world.at.base + Head.LOCK], 0)
     const wrong = broken(h.world).concat(auditAdded(h.world.kernel))
     this.equal("the tables", wrong.slice(0, 3).join("; "), "")
@@ -58,17 +59,27 @@ export class ColdFile {
     this.kept = this.w[this.page]!
     this.w[this.page] = COLD_MAP
   }
-  /** What became of the question for the page. */
+  /** What became of the last question, for this page or another one. */
   get state(): number {
     return this.w[this.question + LoadField.STATE]!
   }
   get isAsked(): boolean {
     return this.state === LoadState.ASKED && this.w[this.question + LoadField.FIRST] === this.index
   }
+  /** So many pages from this one on are asked for. */
+  get count(): number {
+    return this.w[this.question + LoadField.COUNT]!
+  }
   /** The disk brings the page, and wakes whoever is on the list by then. */
   answer(): void {
-    this.w[this.page] = this.kept
+    this.comeBack()
     this.answerInVain()
+  }
+  comeBack(): void {
+    this.w[this.page] = this.kept
+  }
+  leave(): void {
+    this.w[this.page] = COLD_MAP
   }
   /** The page has to make room for another one before the call sees it. */
   answerInVain(): void {
@@ -77,6 +88,12 @@ export class ColdFile {
   }
 }
 
+/** What the first process waits for the disk to bring: a page, or one of the numbers beside those. */
+export function askedFor({ world: { words, at }, task }: Hand): number | undefined {
+  const question = at.base + Head.LOADS + (FIRST_PROCESS_LOAD + task.slot) * LoadField.WORDS
+  const isAsked = words[question + LoadField.STATE] === LoadState.ASKED
+  return isAsked ? words[question + LoadField.FIRST] : undefined
+}
 /** Somebody wants to hear of `changes` from now on, and nobody listens. For calls that go other ways then. */
 export function hearOf({ world: { files } }: Hand, changes: number): void {
   const tell = (): void => {}

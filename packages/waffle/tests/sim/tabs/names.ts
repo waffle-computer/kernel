@@ -24,7 +24,7 @@ export const TabsRule = {
   LEAVES_KEPT: "tabs.leaves-kept-pages-alone",
   /** A tab that comes back goes on with its runtime, unless another tab has written or has the volume. */
   KEEPS_RUNTIME: "tabs.a-tab-that-comes-back-goes-on",
-  /** A runtime that ends has saved everything, unless its files or its disk Worker are gone. */
+  /** A runtime that ends has saved everything, unless its files or its disk Worker are gone. And no old tab deletes the files of a new one. */
   SAVES_ALL: "tabs.saves-everything",
   /** Each lease, start and presence ends with the reason for it. */
   TELLS_WHY: "tabs.every-end-tells-its-reason",
@@ -32,6 +32,9 @@ export const TabsRule = {
   LEAVES_CLEAN: "tabs.leaves-nothing-behind",
 } as const
 export type TabsRule = (typeof TabsRule)[keyof typeof TabsRule]
+
+/** The same rule can be broken in other ways, so a test asks for this one. */
+export const LATE_QUESTION = "a question after the clear deletes the files of the tabs after it"
 
 /** Rare states that a search has to reach, or its silence says little. */
 export const TabsWitness = {
@@ -69,5 +72,7 @@ export const TabsExcuse = {
   STOPPED_TAKING: "excused.a-page-is-stopped-as-it-takes-the-lock-from-its-own-worker",
   /** The browser stops a tab when its disk Worker is done with a save, but hasn't given the volume up yet. */
   JUST_SAVED: "excused.a-tab-is-stopped-just-after-a-save",
+  /** The site's data went between an old tab's question for its files and the answer. In Chromium that can delete what a new tab has made. */
+  DELETED_FILES: "excused.a-question-from-before-a-clear-deletes-the-new-files",
 } as const
 export type TabsExcuse = (typeof TabsExcuse)[keyof typeof TabsExcuse]
