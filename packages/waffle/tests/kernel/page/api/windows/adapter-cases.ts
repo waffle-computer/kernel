@@ -1,6 +1,6 @@
 /** Windows and the graphics card in a page that also has programs with JavaScript of their own. */
 import { addScripts } from "../adapters/cases.ts"
-import { ENV, type PageCase, Place, textOf } from "../case.ts"
+import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { settled } from "../files/cases.ts"
 import {
   CARD,
@@ -34,6 +34,39 @@ function heard(): {
     if (all.includes(SAYS)) resolve(all)
   }
   return { said, stdout: { onChunk } }
+}
+
+type Begin = (own: Place, canvas: HTMLCanvasElement) => Promise<unknown>
+const showsPicture: Begin = async ({ runtime }, canvas) => showRed(await runtime.display(), canvas)
+const runsScript: Begin = async (own) => {
+  await addScripts(own, SCRIPTS)
+  return own.runtime.run(SCRIPTS, STAYS, { env: ENV })
+}
+/** What begins, and with how many new Workers the runtime ends. The last of them is made then, and hasn't said a word. */
+const ENDS: readonly { readonly begin: readonly Begin[]; readonly workers: number }[] = [
+  { begin: [showsPicture], workers: 1 },
+  { begin: [runsScript], workers: 1 },
+  { begin: [showsPicture, runsScript], workers: 2 },
+  { begin: [showsPicture, runsScript], workers: 3 },
+]
+/** The Workers, timers and memory that are left of a runtime that ends in the middle of a start. */
+async function leftBy({ begin, workers }: (typeof ENDS)[number]): Promise<unknown> {
+  const before = counted()
+  return counting(async (counts) => {
+    const own = new Place(CARD_DISPLAY)
+    const canvas = newCanvas()
+    try {
+      await own.runtime.filesystem.ready()
+      const wanted = counts.left.workers + workers
+      const begun = begin.map((start) => start(own, canvas).catch(() => {}))
+      while (counts.left.workers < wanted) await sleep(0)
+      await own.runtime.dispose()
+      await Promise.all(begun)
+      return [await settled(counts), await freedTo(before)]
+    } finally {
+      canvas.remove()
+    }
+  })
 }
 
 export const besideAdapters: readonly PageCase[] = [
@@ -112,21 +145,13 @@ export const besideAdapters: readonly PageCase[] = [
     },
   },
   {
-    name: "a runtime that ends while its display and its first program with JavaScript of its own begin leaves nothing",
-    right: [NOTHING, true],
+    name: "a runtime that ends while the Workers of its display and of its first program with JavaScript of its own start leaves nothing",
+    right: ENDS.map(() => [NOTHING, true]),
     async got({ runtime }) {
       await runtime.dispose()
-      const before = counted()
-      return counting(async (counts) => {
-        const own = new Place(CARD_DISPLAY)
-        await addScripts(own, SCRIPTS)
-        await own.runtime.filesystem.ready()
-        const display = own.runtime.display().catch(() => {})
-        const program = own.runtime.run(SCRIPTS, STAYS, { env: ENV }).catch(() => {})
-        await own.runtime.dispose()
-        await Promise.all([display, program])
-        return [await settled(counts), await freedTo(before)]
-      })
+      const all: unknown[] = []
+      for (const end of ENDS) all.push(await leftBy(end))
+      return all
     },
   },
 ]
