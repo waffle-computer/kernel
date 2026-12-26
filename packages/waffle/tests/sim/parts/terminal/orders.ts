@@ -24,6 +24,7 @@ import {
 } from "./plan.ts"
 import { TerminalKnown } from "./known.ts"
 import {
+  ANOTHER_BURIED,
   BEING_TOLD,
   DROPPED_IN_READ,
   DROPPED_WHEN_SHUT,
@@ -395,6 +396,13 @@ const GOES_ON_SLOWLY: readonly TerminalPlan[] = [
   { ...WOKEN_SLOWLY, groups: [0, 1], asks: [{ afterMs: 20, what: Asks.GROUP, value: 1 }] },
 ]
 const WAKES_MS = 50
+/** Two writers, and the page buries the other one first. */
+const TWO_END: TerminalPlan = { ...ONE_BY_ONE, writers: [writer(1), writer(1)], groups: [0, 0, 0] }
+const OTHER = WRITER + 1
+/** So late the other one ends. The page stands still in that burial until the writer has the lock. */
+const [ENDS_FIRST_MS, IN_BURIAL_MS] = [10, 12] as const
+/** The writer stands still when it has given the lock back. The page still does when the writer goes on, and ends. */
+const [WRITER_STANDS_MS, PAGE_STANDS_MS] = [5, 10] as const
 /** So late the writer begins, and so long it has the lock then. The second key comes meanwhile. */
 const [LATE_MS, SECOND_KEY_MS] = [20, 20] as const
 class OutOfTime extends LockOrders<TerminalPlan> {
@@ -404,6 +412,7 @@ class OutOfTime extends LockOrders<TerminalPlan> {
     yield* this.wokenSlowly()
     for (const plan of GOES_ON_SLOWLY) yield* this.goesOnSlowly(plan)
     yield* this.endsBeforeItWakes(ONE_BY_ONE)
+    yield* this.buriedOneByOne(TWO_END)
     yield* this.heldBack()
   }
   private *wokenSlowly(): Generator<Case<TerminalPlan>> {
@@ -430,10 +439,7 @@ class OutOfTime extends LockOrders<TerminalPlan> {
    * heard of the key. In every second order the page stands still before it buries the writer.
    */
   private *endsBeforeItWakes(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
-    const late: Pause = [WRITER, 1, LATE_MS]
-    this.look([], { plan, pauses: [late] })
-    const pauses = [late, [WRITER, this.takes(WRITER)!.own + 1, SECOND_KEY_MS] as const]
-    this.look([], { plan, pauses })
+    const pauses = this.untilTheSecondKey({ plan, pauses: [[WRITER, 1, LATE_MS]] })
     const { step: from } = this.noted(WRITER, Saw.WAITING)!
     const gives = this.givesBack(WRITER, from)!
     const { step: to } = this.takes(WRITER, gives.step)!
@@ -446,6 +452,54 @@ class OutOfTime extends LockOrders<TerminalPlan> {
       const waits: Pause = [PAGE, buries!.own, WAKES_MS]
       yield this.caseWith([], { ...ended, pauses: pauses.concat([waits]) })
     }
+  }
+  /**
+   * The other writer ends. The page has woken everybody for that, but is not through with the burial, when the writer takes the
+   * reader off the list. The writer ends before it has woken the reader, and only then is the page through with the other one. It
+   * stands still once more before it buries the writer.
+   */
+  private *buriedOneByOne(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
+    const one = this.endsFirst(plan)
+    const pauses = this.untilTheSecondKey(one)
+    const gives = this.givesBack(WRITER, this.noted(WRITER, Saw.WAITING)!.step)!
+    const ended: Held = {
+      ...one,
+      pauses: pauses.concat([[WRITER, gives.own + 1, WRITER_STANDS_MS]]),
+      deaths: one.deaths!.concat([[WRITER, gives.own + 2]]),
+    }
+    this.look([], ended)
+    const { step: to } = this.noted(PAGE, N.BURIED)!
+    const { step: from } = this.givesBack(PAGE, this.lastTake(to).step)!
+    for (const { own, step } of this.accessesOf(PAGE, from - 1)) {
+      if (step > to) return
+      const stands = ended.pauses.concat([[PAGE, own, PAGE_STANDS_MS]])
+      this.look([], { ...ended, pauses: stands })
+      const [next] = this.accessesOf(PAGE, this.noted(PAGE, N.BURIED)!.step)
+      yield this.caseWith([], { ...ended, pauses: stands.concat([[PAGE, next!.own, WAKES_MS]]) })
+    }
+  }
+  /** The other writer ends. The page has woken everybody then, and stands still before it has the lock for the last time there. */
+  private endsFirst(plan: TerminalPlan): Held {
+    const pauses: readonly Pause[] = [
+      [WRITER, 1, LATE_MS],
+      [OTHER, 1, ENDS_FIRST_MS],
+    ]
+    const deaths = [[OTHER, 2]] as const
+    this.look([], { plan, pauses, deaths })
+    const { own } = this.lastTake(this.noted(PAGE, N.BURIED)!.step)
+    return { plan, pauses: pauses.concat([[PAGE, own, IN_BURIAL_MS]]), deaths }
+  }
+  /** Of the lock by the page, before that step. */
+  private lastTake(before: number): Access {
+    return this.allTakes(PAGE).findLast(({ step }) => step < before)!
+  }
+  /** The writer has the lock when the second key comes, and looks at it after that. `notes` are those of such a run then. */
+  private untilTheSecondKey(one: Held): readonly Pause[] {
+    this.look([], one)
+    const held: Pause = [WRITER, this.takes(WRITER)!.own + 1, SECOND_KEY_MS]
+    const pauses = one.pauses.concat([held])
+    this.look([], { ...one, pauses })
+    return pauses
   }
   private *heldBack(): Generator<Case<TerminalPlan>> {
     // The core looks at the clock, and then the reader stands still before it has the lock, or anywhere else until it gives that back.
@@ -646,7 +700,7 @@ export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
     ),
     "a-read-out-of-time": searchOf(
       suite,
-      [OUT_OF_TIME, TOLD_OF_KEYS, BEING_TOLD, WAKER_ENDED],
+      [OUT_OF_TIME, TOLD_OF_KEYS, BEING_TOLD, WAKER_ENDED, ANOTHER_BURIED],
       (runner) => new OutOfTime(runner, suite, SLOW, PAGE).all(),
     ),
     "every-end-of-a-shell": everyEndOf(suite, {

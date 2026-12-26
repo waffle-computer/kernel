@@ -74,6 +74,8 @@ export const OUT_OF_TIME = "terminal.read-out-of-time"
 export const TOLD_OF_KEYS = "terminal.reader-told-of-more-keys"
 /** There were keys for a `read`, whoever had to wake it had ended, and it waited until the page had buried that one. */
 export const WAKER_ENDED = "terminal.waker-ended-before-the-reader-knew"
+/** The same, and before that the page was through with the burial of somebody else. */
+export const ANOTHER_BURIED = "terminal.another-one-buried-before-the-reader-knew"
 /** Keys came for a `read` when somebody else had already begun to wake it, for these keys or for something else. */
 export const BEING_TOLD = "terminal.keys-for-a-reader-that-is-being-told"
 /** A Worker had ended between a change that prints and the word that tells the page, and somebody else told it. */
