@@ -13,6 +13,7 @@ import { COMPUTED } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { FileSystem } from "../../../kernel/core-ts/combined/devices.ts"
 import { MAX_FDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { ENTRIES, Entry } from "../../../kernel/core-ts/late/proc.ts"
+import { correctBlocks } from "../blocks.ts"
 import { Errno, FOLLOW, Head, P, STAT_BYTES, type Task } from "../core.ts"
 import {
   AT_CWD,
@@ -318,7 +319,10 @@ let repaired = 0
 /** The calls of a program, with the core in Rust beside it or without. */
 class Side {
   private readonly place: Place
-  constructor(world: World, core?: RustCore) {
+  constructor(
+    private readonly world: World,
+    private readonly core?: RustCore,
+  ) {
     const placement = parkPlacement(world.calls as Calls<Task>, () => {
       throw new Error("nothing has to wait here")
     })
@@ -339,6 +343,7 @@ class Side {
     place.beside?.enter(task.slot)
     const by = place.imports[MODULES[name]]![name] as unknown as (...args: readonly Arg[]) => number
     const errno = by(...args)
+    if (!this.core) correctBlocks(this.world.files, place.memory!, name, args, errno)
     return `${errno} ${this.written(OUT_AT, BUFFER_AT)} ${this.written(BUFFER_AT, BUFFER_AT + MOST_ROOM)}`
   }
   private written(from: number, to: number): string {

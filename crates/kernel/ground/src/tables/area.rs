@@ -331,7 +331,7 @@ mod found {
     pub const UID: u32 = 8;
     pub const GID: u32 = 12;
     pub const LINKS: u32 = 16;
-    pub const DEVICE: u32 = 20;
+    pub const DEVICE_OR_PAGES: u32 = 20;
     pub const SIZE: u32 = 24;
     pub const ACCESSED: u32 = 32;
     pub const MODIFIED: u32 = 40;
@@ -347,7 +347,8 @@ row! {
         uid: Own<Uid> = UID;
         gid: Own<Gid> = GID;
         links: Own<u32> = LINKS;
-        device: Own<u32> = DEVICE;
+        /// The number of a device. Of a file how many pages of it there are, because the others are holes.
+        device_or_pages: Own<u32> = DEVICE_OR_PAGES;
         size: Own<i64> = SIZE;
         accessed: Own<i64> = ACCESSED;
         modified: Own<i64> = MODIFIED;

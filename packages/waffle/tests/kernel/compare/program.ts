@@ -4,6 +4,7 @@ import { causeOf, clearSeat, parkPlacement } from "../../../kernel/abi/placement
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
+import { correctBlocks } from "../blocks.ts"
 import { type ChildStart, P, type RustCore, Task } from "../core.ts"
 import { jumpOut, StillWaits } from "../still-waits.ts"
 import { OTHER, type World } from "../world.ts"
@@ -119,7 +120,9 @@ export class Program {
       ...args: readonly (number | bigint)[]
     ) => number
     try {
-      return this.withCause(place, () => call(...args))
+      const result = this.withCause(place, () => call(...args))
+      if (!this.kernel.core) correctBlocks(this.world.files, this.memory, name, args, result)
+      return result
     } catch (error) {
       if (error instanceof StillWaits) {
         error.over()

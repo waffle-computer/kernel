@@ -136,6 +136,7 @@ pub struct Found {
     /// The inode's number, and the volume, the type and the permissions above it.
     pub ids: u64,
     pub owner: u64,
+    /// How many names it has. Above that the number of a device, or how many pages of a file there are.
     pub links: u64,
     pub size: u64,
     /// In nanoseconds, as the two below.

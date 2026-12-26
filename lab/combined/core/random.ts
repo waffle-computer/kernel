@@ -117,13 +117,15 @@ function statStep(dice: Dice): Step {
       if (typeof node === "number") return -node
       const time = (at: number, wanted: bigint): bigint => match.timeOf(wanted, said.getBigInt64(out + at, true))
       const times = { atime: time(40, node.atime), mtime: time(48, node.mtime), ctime: time(56, node.ctime) }
-      record(memory, out, { ...node, ...times }, placeOf(node, match, [said.getUint32(out, true), said.getUint32(out + 8, true)]))
+      const place = placeOf(node, match, [said.getUint32(out, true), said.getUint32(out + 8, true)])
+      record(memory, out, { ...node, ...times }, place, blocksOf(node, model.isRepaired))
       return 0
     },
   }
 }
-/** A file takes whole pages, and `stat` counts 512 bytes. */
-const blocksOf = (size: number): number => Math.ceil(size / 4096) * 8
+/** Blocks of 512 bytes in a page of 4 KiB. A hole has none, but the calls in TypeScript go by the length. */
+const PAGE_BLOCKS = 8
+const blocksOf = (node: Node, isRepaired: boolean): number => (isRepaired ? node.pages.size : Math.ceil(node.size / 4096)) * PAGE_BLOCKS
 /** What a program sees as the device of a file: the volume that it is on. The first one is on disk, if there is a disk. */
 const FIRST_VOLUME = FileSystem.FILES
 /**
@@ -136,11 +138,11 @@ function placeOf(node: Node, match: Match, said: readonly [volume: number, ino: 
   return [FIRST_VOLUME, match.numberOf(node, said[1])]
 }
 /** The record that `stat` leaves, field by field as the C library declares it. */
-function record(memory: DataView, out: number, node: Node, [volume, ino]: readonly [volume: number, ino: number]): void {
+function record(memory: DataView, out: number, node: Node, [volume, ino]: readonly [volume: number, ino: number], blocks: number): void {
   const long = (at: number, value: number | bigint): void => memory.setBigUint64(out + at, BigInt(value), true)
   const word = (at: number, value: number): void => memory.setUint32(out + at, value, true)
   const rdev = node.type === FileType.CHAR ? node.rdev : 0
-  for (const [at, value] of [[0, volume], [8, ino], [16, node.type], [24, node.nlink], [32, node.size], [80, blocksOf(node.size)]] as const) long(at, value)
+  for (const [at, value] of [[0, volume], [8, ino], [16, node.type], [24, node.nlink], [32, node.size], [80, blocks]] as const) long(at, value)
   for (const [at, value] of [[40, node.atime], [48, node.mtime], [56, node.ctime]] as const) long(at, value)
   for (const [at, value] of [[64, StatHas.MODE | StatHas.OWNER | StatHas.BLOCKS | (rdev === 0 ? 0 : StatHas.RDEV)], [68, node.mode], [72, node.uid], [76, node.gid], [88, rdev], [92, 0]] as const) word(at, value)
 }

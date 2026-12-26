@@ -36,6 +36,8 @@ import { EventProgram } from "./eventful-program.ts"
 import { hasDeleted } from "./last-close.ts"
 import { BUFFER, Program } from "./program.ts"
 import {
+  besideBlocks,
+  blocksOf,
   bytesOf,
   close,
   dupTo,
@@ -45,7 +47,6 @@ import {
   seek,
   setTimes,
   symlink,
-  toldOf,
   truncate,
   unlink,
   write,
@@ -453,9 +454,11 @@ function lookWhileChanged(bad: string[]): string {
   // The cut changes the size and the time.
   setTimes(h, PATH)
   h.open(PATH)
+  let blocks = 0
   const look = (): string => {
     const errno = fstat(h, OWN)
-    return errno === 0 ? toldOf(h) : `errno ${errno}`
+    blocks = blocksOf(h)
+    return errno === 0 ? besideBlocks(h) : `errno ${errno}`
   }
   const old = look()
   const change = (other: Hand): void => {
@@ -469,6 +472,28 @@ function lookWhileChanged(bad: string[]): string {
   return atEachStep("fstat while somebody cuts the file", h, OWN, change, (step) => {
     const told = look()
     if (told !== old && told !== changed) bad.push(`fstat at step ${step} tells of two moments`)
+    if (blocks < blocksIn(SHORT) || blocks > blocksIn(LENGTH))
+      bad.push(`fstat at step ${step} tells of ${blocks} blocks`)
+  })
+}
+/** Another thread closes a deleted file meanwhile, and its row goes to one that is as long and has only holes. */
+function lookWhileClosed(bad: string[]): string {
+  const HOLLOW = "/open/hollow"
+  const h = new Hand(false)
+  fill(h, PATH, text(Kind.Old))
+  h.open(PATH)
+  unlink(h, PATH)
+  const helper = secondThread(h)
+  const act = (other: Hand): void => {
+    if (other.world.kernel.close(helper.home, OWN) < 0) throw new Error("it stays open")
+    fill(other, HOLLOW, new Uint8Array())
+    if (truncate(other, HOLLOW, LENGTH) !== 0) throw new Error("it stays empty")
+  }
+  return atEachStep("fstat while another thread closes the file", h, OWN, act, (step) => {
+    const errno = fstat(h, OWN)
+    const blocks = blocksOf(h)
+    if (errno === 0 ? blocks !== blocksIn(LENGTH) : errno !== Errno.BADF)
+      bad.push(`fstat at step ${step} of a file that is closed: errno ${errno}, ${blocks} blocks`)
   })
 }
 /** What takes the name of a long file while a call cuts it. Nothing of it has a size, and nobody waits for it. */
@@ -521,7 +546,7 @@ export function between(): PartResult {
   said.push(readWhileAppended(bad), readWhileWritten(bad), sendWhileReplaced(bad))
   for (const swap of swaps)
     said.push(readWhileReplaced("read", swap, bad), readWhileReplaced("pread", swap, bad))
-  said.push(addWhileReplaced(bad), lookWhileChanged(bad), seekTogether(bad), ...closeTogether(bad))
+  said.push(addWhileReplaced(bad), lookWhileChanged(bad), lookWhileClosed(bad), seekTogether(bad), ...closeTogether(bad))
   for (const [name, put] of Object.entries(inItsPlace)) said.push(cutWhileReplaced(name, put, bad))
   return { text: said.join("\n"), bad }
 }

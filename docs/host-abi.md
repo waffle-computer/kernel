@@ -3583,15 +3583,15 @@ a little-endian u64 512-byte block count and a little-endian u64 device number. 
 record and its padding are unchanged. `fd_filestat_ext` and `path_filestat_ext` require
 `buf_len == 96`; any other length returns `EINVAL` without writing any destination byte.
 
-| Offset | Field    | Meaning                                                                                                                                                              |
-| ------ | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0      | filestat | The Preview 1 record                                                                                                                                                 |
-| 64     | flags    | Bit 0: `mode` is set. Bit 1: `uid` and `gid` are set. Bit 2: `blocks` is set. Bit 3: a FIFO. Bit 4: `rdev` is set                                                    |
-| 68     | mode     | Permission, set-id and sticky bits (`07777`)                                                                                                                         |
-| 72     | uid      | The inode's owner                                                                                                                                                    |
-| 76     | gid      | The inode's group                                                                                                                                                    |
-| 80     | blocks   | Logical-size 512-byte block estimate (`ceil(size / 4096) * 8` for non-empty regular files, else 0; not always physical storage allocation, e.g. inline diskfs files) |
-| 88     | rdev     | A character device's number in musl's `dev_t` layout, which `major()` and `minor()` decode                                                                           |
+| Offset | Field    | Meaning                                                                                                                                           |
+| ------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0      | filestat | The Preview 1 record                                                                                                                              |
+| 64     | flags    | Bit 0: `mode` is set. Bit 1: `uid` and `gid` are set. Bit 2: `blocks` is set. Bit 3: a FIFO. Bit 4: `rdev` is set                                 |
+| 68     | mode     | Permission, set-id and sticky bits (`07777`)                                                                                                      |
+| 72     | uid      | The inode's owner                                                                                                                                 |
+| 76     | gid      | The inode's group                                                                                                                                 |
+| 80     | blocks   | 512-byte blocks in those 4096-byte pages of a regular file that are there, else 0. A hole has none, but may count while only the disk knows of it |
+| 88     | rdev     | A character device's number in musl's `dev_t` layout, which `major()` and `minor()` decode                                                        |
 
 Preview 1 has no FIFO filetype, so the Preview 1 record of a FIFO or a pipe descriptor reports
 filetype 0 (unknown), and the extended filestat sets bit 3 (`FILESTAT_EXT_FIFO`), so the libc
