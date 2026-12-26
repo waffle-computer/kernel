@@ -1,6 +1,6 @@
 //! What a program asks about its descriptors, and what `fcntl` changes. Also `umask`, which only new files ask for.
 use crate::calls::{AT_CWD, Behind, Caller, begin};
-use crate::ends::{can_close, put_descriptor};
+use crate::ends::put_descriptor;
 use crate::proc;
 use abi::fdstat::FdStat;
 use abi::layout::{Errno, FileKind, FileType, access, fd_flag, open_flag, wire};
@@ -176,12 +176,11 @@ fn move_to(outside: &mut Outside, me: Caller, from: i32, to: i32) -> Result<(), 
     let to = place(to).ok_or(Errno::EBADF)?;
     lock::with(outside, me.worker, |locked| {
         let moved = from.get().ok_or(Errno::EBADF)?;
-        let old = to.get().ok_or(Errno::EBADF)?;
+        if to.is(None) {
+            return Err(Errno::EBADF.into());
+        }
         if core::ptr::eq(from, to) {
             return Ok(());
-        }
-        if !can_close(locked.quiet(), me.process, Some(old.file())) {
-            return Err(Refusal::NotHere);
         }
         let moved = Descriptor::new(moved.file(), moved.closes_with_exec());
         put_descriptor(locked, me.process, to, Some(moved));

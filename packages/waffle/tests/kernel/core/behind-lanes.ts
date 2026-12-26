@@ -31,7 +31,16 @@ export const [LIST, OUT, STAT, PATH, SECOND, MASK, TIME, INFO, EVENT, BUFFER] = 
 export const PIECE_BYTES = 8
 export const PAGE = 4096
 /** The calls of the kernel that tell when the module makes them. */
-const WATCHED = ["truncate", "write", "write_pages", "send", "receive"]
+const WATCHED = [
+  "read",
+  "read_at",
+  "receive",
+  "send",
+  "take_pages",
+  "truncate",
+  "write",
+  "write_pages",
+]
 /** What a dispatcher answers after a handler, and after one with `SA_RESTART`. */
 export const [RAN, RAN_AND_RESTARTS] = [1, 1 | 2]
 const HANG_MS = 10_000

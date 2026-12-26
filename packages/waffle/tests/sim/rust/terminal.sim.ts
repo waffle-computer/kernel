@@ -20,6 +20,7 @@ const ONLY_IN_ORDERS = {
   "more-shown-than-typed-once-the-terminal-is-shut": "a-terminal-shut-while-it-is-emptied-in-rust",
   "all-output-dropped-when-a-stopped-terminal-is-shut":
     "a-terminal-shut-while-it-is-emptied-in-rust",
+  "reader-with-some-keys-not-told-of-more": "a-read-out-of-time-in-rust",
   "page-not-told-again-when-a-worker-ends": "a-paste-longer-than-its-ring-in-rust",
   "line-ends-a-read-that-asks-for-more": "a-line-during-a-read-in-rust",
 } as const

@@ -27,7 +27,7 @@ interface Flow {
 const RUNNING: Flow = { stopsAt: undefined, stopsFrom: Infinity, isMuted: false }
 /**
  * While the terminal looks at keys, the page gets what they show 256 bytes at a time, as on Linux. So the key that stops the output also
- * keeps the page from seeing what the last keys before it have shown.
+ * keeps the page from seeing what the last keys before it have shown, and the `^C` of one that interrupts too.
  */
 const MOST_HIDDEN = 255
 export interface View {
@@ -89,6 +89,8 @@ export class Output {
   private readonly moved = new Map<number, number>()
   /** From where on output was there when the one who has the lock took it. */
   private tailBefore = 0
+  /** Up to here the page may see it when a key stops it now, see `MOST_HIDDEN`. That is up to where it went when the lock was taken. */
+  private seenTo = 0
 
   constructor(
     private readonly rules: Rules,
@@ -124,6 +126,7 @@ export class Output {
   /** Somebody else has the lock now. */
   begins(): void {
     this.tailBefore = this.tail
+    this.seenTo = this.end
   }
 
   // Writers
@@ -203,6 +206,7 @@ export class Output {
     if (this.isStopped && flow.stopsAt === undefined) this.startedAt = change.step
     this.flow = flow
     this.takeBack(echo.length - length, change)
+    if (keys.includes(Key.INTERRUPT)) this.interrupted(isShown)
     if (this.flow.isMuted) this.rules.sometimes(MUTED)
     return undefined
   }
@@ -219,7 +223,7 @@ export class Output {
       if (key === (Key.STOP as number) && flow === RUNNING)
         flow = {
           stopsAt: end,
-          stopsFrom: Math.max(this.end, end - MOST_HIDDEN),
+          stopsFrom: Math.max(this.seenTo, end - MOST_HIDDEN),
           isMuted: false,
         }
       if (key === (Key.START as number) || key === (Key.INTERRUPT as number)) flow = RUNNING
@@ -232,6 +236,11 @@ export class Output {
       end += shown.length
     }
     return { runs: runsIn(Uint8Array.from(bytes)), length: bytes.length, flow }
+  }
+  /** The key has taken back what others had shown, also in earlier looks while the output was stopped. Only its own sign comes after that. */
+  private interrupted(isShown: boolean): void {
+    const sign = isShown ? shownAs(Key.INTERRUPT).length : 0
+    this.seenTo = Math.min(this.seenTo, this.end - sign)
   }
   /** What nobody will see of the end of the output. */
   private takeBack(length: number, change: Changed): void {

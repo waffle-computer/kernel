@@ -240,6 +240,14 @@ const ofInput = [
     "",
   ),
   fault("read-gives-up-too-early", LINES, TTY, "const TENTH_MS = 100\n", "const TENTH_MS = 60\n"),
+  // It goes on when its time is over, and not when more keys come.
+  fault(
+    "reader-with-some-keys-not-told-of-more",
+    GOES_ON,
+    TTY,
+    "      return this.kernel.waitOn(slot, rowOf(terminal) + Y.ReadWait)\n",
+    "      if (state.until < Infinity) return this.kernel.block(slot)\n      return this.kernel.waitOn(slot, rowOf(terminal) + Y.ReadWait)\n",
+  ),
   // These three stand beside the known fault. Here the time is not over yet.
   fault(
     "read-ends-as-soon-as-its-input-is-gone",

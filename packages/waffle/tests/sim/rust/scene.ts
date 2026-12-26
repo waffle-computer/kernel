@@ -32,7 +32,8 @@ interface SceneExports extends ProgramExports {
 const nobodyElse = (worker: number): Around => ({
   at: AT,
   worker,
-  mutex: {},
+  // Nobody else has the lock, so it never waits. If it had to, `awaitLock` says so.
+  mutex: { mayPark: true },
   parkedAt: 0,
   awaitLock() {
     throw new Error("a scene is made while somebody has the lock")

@@ -1,4 +1,5 @@
 //! `close`, `dup` and `fcntl`, and `umask`.
+use crate::names::{and_reap, reap};
 use crate::program::{Span, bad_address};
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::{Here, errno_of, once_free, or_negative};
@@ -55,7 +56,7 @@ mod slow {
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_close")]
 pub extern "C" fn fd_close(fd: i32) -> Done {
     turns(0);
-    match once_free(|| kernel::close(caller(), fd)) {
+    match and_reap(once_free(|| kernel::close(caller(), fd))) {
         Some(closed) => finish(Call::Close, 0, errno_of(closed)),
         None => elsewhere(Call::Close, 0, 0, || slow::fd_close(fd)),
     }
@@ -83,7 +84,11 @@ fn copy_to(fd: i32, target: i32, flags: i32) -> Here<u32> {
     if flags != exact | cloexec {
         return Some(Err(Errno::EINVAL.into()));
     }
-    once_free(|| kernel::dup(caller(), fd, target, exact, cloexec))
+    let copy = once_free(|| kernel::dup(caller(), fd, target, exact, cloexec));
+    if exact != 0 {
+        reap();
+    }
+    copy
 }
 
 /// `mode` 2 asks, 1 sets it and 0 takes it away.
@@ -149,7 +154,10 @@ pub extern "C" fn fd_fdstat_set_flags(fd: i32, flags: i32) -> Done {
 pub extern "C" fn fd_renumber(from: i32, to: i32) -> Done {
     turns(0);
     match once_free(|| kernel::renumber(caller(), from, to)) {
-        Some(moved) => finish(Call::Renumber, 0, errno_of(moved)),
+        Some(moved) => {
+            reap();
+            finish(Call::Renumber, 0, errno_of(moved))
+        }
         None => elsewhere(Call::Renumber, 0, 0, || slow::fd_renumber(from, to)),
     }
 }

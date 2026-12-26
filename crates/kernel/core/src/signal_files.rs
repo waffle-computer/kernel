@@ -15,6 +15,7 @@ use ground::lock::{self, Locked, Outside};
 use ground::packed::Packed;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::events::SignalFile;
+use ground::tables::global;
 use ground::tables::processes::{Signal, SignalSet};
 use ground::word::Named;
 
@@ -32,10 +33,17 @@ pub fn has_any(file: SignalFileId, thread: Slot) -> bool {
 }
 
 /// This signal waits from now on, and an `epoll` that watches a file for it may have to tell that. Whoever reads the file is woken with
-/// the process.
-#[inline(never)]
+/// the process. Most systems never have such a file, and then this looks at no row.
+#[inline(always)]
 pub fn tell_sent(me: Locked, signal: Signal) {
-    for file in SignalFileId::first(SignalFileId::MOST) {
+    let high = global::signal_file_high().get();
+    if high != 0 {
+        tell_files(me, signal, high);
+    }
+}
+#[inline(never)]
+fn tell_files(me: Locked, signal: Signal, high: u32) {
+    for file in SignalFileId::first(high) {
         let row = file.row();
         if row.is_used().get() && row.mask().get().has(signal) {
             tell_watchers(me, row.wait());
@@ -50,6 +58,12 @@ pub fn make(me: Locked, signals: u32) -> Result<SignalFileId, Errno> {
     let new = free.ok_or(Errno::ENFILE)?;
     new.clear(me.quiet());
     me.fill(new.field(SignalFile::mask), readable(signals));
+    // The mark never goes back. As the first free row is taken, it says how many files there were at one time.
+    let high = global::signal_file_high();
+    let after = new.id().index() + 1;
+    if after > high.get() {
+        me.set(high, after);
+    }
     me.set(new.id().row().is_used(), true);
     Ok(new.id())
 }

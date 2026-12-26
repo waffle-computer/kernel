@@ -3,7 +3,7 @@ import { ofWall, sharedNow, toShared } from "../../../../store/clock.ts"
 import { FROM_THREAD } from "../../combined/calls.ts"
 import { codeOf, valueOf } from "../../combined/kernel/child-status.ts"
 import { type FileType, type Kernel, Ready } from "../../combined/kernel/kernel.ts"
-import { Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, P, PROC_BASE } from "../../combined/kernel/layout.ts"
+import { Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, G, P, PROC_BASE } from "../../combined/kernel/layout.ts"
 import { newFileFor } from "./epoll.ts"
 import { Kind, NONBLOCK } from "./kinds.ts"
 import { Event as V, EVENT_BASE, MAX_EVENTS, MAX_SIGNAL_FILES, MAX_TIMERS, MOST_TICKS, SIGNAL_BASE, SignalFile as S, Timer as M, TIMER_BASE } from "./rows.ts"
@@ -281,6 +281,7 @@ export class SignalFiles implements FileType {
       const object = claim(kernel, SIGNAL_BASE, S.WORDS, MAX_SIGNAL_FILES)
       if (object < 0) return -Errno.NFILE
       kernel.words[SIGNAL_BASE + object * S.WORDS + S.Mask] = mask
+      if (object >= kernel.words[G.SignalFileHigh]!) kernel.set(G.SignalFileHigh, object + 1)
       return newFileFor(kernel, slot, Kind.SIGNAL, object, flagsOf(nonblock), cloexec ? FD_CLOEXEC : 0)
     })
   }

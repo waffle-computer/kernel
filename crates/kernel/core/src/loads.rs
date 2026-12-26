@@ -8,7 +8,8 @@ use crate::reads::Reader;
 use crate::waits::wait_on;
 use abi::layout::{Errno, FileKind, LoadState};
 use abi::{Refusal, Seen, Stop};
-use ground::ids::InodeId;
+use core::cmp::Ordering;
+use ground::ids::{InodeId, Owner};
 use ground::lock::{self, Locked, Outside};
 use ground::packed::Packed;
 use ground::tables::global;
@@ -38,7 +39,8 @@ fn keep_file(outside: &mut Outside, caller: u32, fd: i32, step: Step) -> Result<
     })
 }
 
-/// Has the disk Worker bring `count` pages of a file from `first` on. Answers how the call waits for that, or why it cannot.
+/// Has the disk Worker bring `count` pages of a file from `first` on, or fewer when others push them out of memory. Answers how the
+/// call waits for that, or why it cannot.
 #[inline(always)]
 pub fn ask_for(
     outside: &mut Outside,
@@ -95,6 +97,7 @@ fn ask(
         return Err(Errno::EIO.into());
     }
     if state != Some(LoadState::Asked) {
+        let count = worth_asking(answered_for(me, step, reader.inode), first, count);
         put_question(row, Some(reader.inode), first, count);
         // Either whoever loses the disk sees the question, or this sees that nobody will answer it.
         if is_disk_gone() {
@@ -103,6 +106,39 @@ fn ask(
     }
     hold(locked, me, file);
     Ok(wait_on(locked, me.slot, global::disk_wait()))
+}
+/// The count for a page that has left again before the call saw all of its pages. The disk Worker brings one page for it.
+const ALONE: u32 = 0;
+/// How many pages to ask for from `first` on, of the `count` that the call wants. When this page has come for the call already, those
+/// that came with it may have pushed it out, so there are fewer each time. One in front of the last question was there by then.
+#[inline(always)]
+fn worth_asking(answered: Option<&Load>, first: u32, count: u32) -> u32 {
+    const FEWER: u32 = 4;
+    let Some(row) = answered else {
+        return count;
+    };
+    match first.cmp(&row.first().get()) {
+        Ordering::Greater => count,
+        Ordering::Equal => (row.count().get() / FEWER).min(count),
+        Ordering::Less => ALONE,
+    }
+}
+/// What the disk has brought last for this call, when that was of this file.
+#[inline(always)]
+fn answered_for(me: Caller, step: Step, inode: InodeId) -> Option<&'static Load> {
+    // The page makes its call from the start again, and doesn't say so.
+    let has_waited = step.is_again() || me.worker == Owner::PAGE;
+    let row = me.slot.load();
+    let is_done = row.state().load() == Some(LoadState::Done) && row.inode().is(Some(inode));
+    (has_waited && is_done).then_some(row)
+}
+/// Whether a step that begins at the page `begin` ends before `page`, which is only on disk, instead of waiting for it. Only when one of
+/// its pages has left while the call waited for another. With hardly any room they would push each other out for ever. That one has
+/// come again [`ALONE`], and like this the call gets on by it.
+#[inline(always)]
+pub fn ends_before(me: Caller, step: Step, inode: InodeId, begin: u32, page: u32) -> bool {
+    answered_for(me, step, inode)
+        .is_some_and(|row| row.count().is(ALONE) && (begin..page).contains(&row.first().get()))
 }
 /// Whether an earlier try of this call has asked the same, and the disk could not bring it.
 #[inline(always)]

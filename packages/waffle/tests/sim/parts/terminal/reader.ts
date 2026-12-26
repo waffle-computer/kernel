@@ -116,6 +116,10 @@ export class Reader {
   get wantsMore(): boolean {
     return this.call?.hasSeen === true
   }
+  /** Its time runs, so it goes on when nobody tells it anything. */
+  get hasLimit(): boolean {
+    return this.call !== undefined && isTimed(this.call) && this.call.runsFrom < Infinity
+  }
   /** It has got some keys and is not over. */
   get keeps(): boolean {
     return this.call !== undefined && this.call.kept > 0

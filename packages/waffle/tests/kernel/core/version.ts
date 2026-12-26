@@ -71,11 +71,11 @@ export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): 
       step,
     )
 }
-/** The five calls never wait in Rust, and there is no program here whose signal handlers could run. Each world adds its pause. */
+/** The five calls wait for nothing but the lock in Rust, and there is no program here whose signal handlers could run. Each world adds the lock and its pause. */
 const never = (): never => {
   throw new Error("nothing here waits")
 }
-const NO_WAITS: Omit<Waits, "pause"> = {
+const NO_WAITS: Omit<Waits, "pause" | "may_sleep"> = {
   wait: never,
   wait_once: never,
   wait_on: never,
@@ -83,7 +83,6 @@ const NO_WAITS: Omit<Waits, "pause"> = {
   now: never,
   of_shared: never,
   of_wall: never,
-  may_sleep: never,
   wait_for_lock: never,
   let_go: never,
   handles: (() => {}) as WebAssembly.ImportValue,
@@ -172,6 +171,7 @@ function besideWorld(
   const waits = {
     ...NO_WAITS,
     pause: pause as WebAssembly.ImportValue,
+    may_sleep: (() => Number(core.around.mutex.mayPark)) as WebAssembly.ImportValue,
     wait_for_lock: (() => core.around.awaitLock()) as WebAssembly.ImportValue,
   }
   const pages = (): number => guest.pages()

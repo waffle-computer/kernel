@@ -75,6 +75,7 @@ export const ONLY_IN_ORDERS = {
   "typed-over-keys-that-may-come-back": "a-paste-longer-than-its-ring",
   "keys-said-to-be-taken-before-it-counts": "a-paste-longer-than-its-ring",
   "page-not-told-of-room-for-the-rest-of-a-paste": "a-paste-longer-than-its-ring",
+  "reader-with-some-keys-not-told-of-more": "a-read-out-of-time",
   "read-ends-as-soon-as-its-input-is-gone": "input-thrown-away-during-a-read",
   "read-ends-with-nothing-although-keys-are-left": "input-thrown-away-during-a-read",
   "more-shown-than-typed-once-the-terminal-is-shut": "a-terminal-shut-while-it-is-emptied",

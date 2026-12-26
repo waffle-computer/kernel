@@ -3,7 +3,7 @@
 //! so. So nobody reads a byte that is announced and not there yet, and a write of up to `PIPE_BUF` goes in whole or not at all.
 //!
 //! Only a long read of the page has them from the ring itself, see `show`.
-use crate::calls::{Caller, begin};
+use crate::calls::{ANOTHER_BY_NOW, Caller, begin};
 use crate::fifos;
 use crate::files::{bind, new_file, note_maker};
 use crate::held::{Step, keep, opened};
@@ -88,6 +88,16 @@ fn end_of(row: &File, end: FileKind, is_open: bool) -> Result<PipeId, Refusal> {
     }
     Err(Refusal::NotHere)
 }
+/// The same for a `read` or `write` that has just looked what the file is. TypeScript has the terminals without a side and the files of
+/// the system image. When it is anything else, another thread has put it there since, and the call begins anew.
+#[inline(always)]
+fn end_by_now(row: &File, end: FileKind, is_open: bool) -> Result<PipeId, Refusal> {
+    let is_theirs = || row.kind().is(FileKind::Terminal) || row.kind().is(FileKind::Image);
+    match end_of(row, end, is_open) {
+        Err(Refusal::NotHere) if !is_theirs() => Err(ANOTHER_BY_NOW),
+        found => found,
+    }
+}
 /// A part of the ring from a position of the stream on, and what goes around its end.
 #[inline(always)]
 pub fn parts(pipe: PipeId, position: u32, count: u32) -> (&'static Bytes, &'static Bytes) {
@@ -111,7 +121,7 @@ pub fn read(
     lock::with_hot(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let flags = file.row().flags().get();
-        let pipe = end_of(file.row(), FileKind::PipeRead, flags.may_read())?;
+        let pipe = end_by_now(file.row(), FileKind::PipeRead, flags.may_read())?;
         let row = pipe.row();
         let there = held(row);
         if there == 0 {
@@ -216,7 +226,7 @@ pub fn write(
     lock::with_hot(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let flags = file.row().flags().get();
-        let pipe = end_of(file.row(), FileKind::PipeWrite, flags.may_write())?;
+        let pipe = end_by_now(file.row(), FileKind::PipeWrite, flags.may_write())?;
         let row = pipe.row();
         if row.readers().is(0) {
             return Err(Errno::EPIPE.into());

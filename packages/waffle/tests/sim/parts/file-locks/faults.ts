@@ -105,8 +105,8 @@ export const faults = [
     "nobody-looks-again-after-a-death",
     ThreadProperty.PROGRESS,
     KERNEL,
-    "    this.wakeEveryone()\n    if (this.handles?.mayReap) await this.handles.reapLater()\n",
-    "    if (this.handles?.mayReap) await this.handles.reapLater()\n",
+    "    this.wakeEveryone()\n    if (this.handles) await this.freeOwn(this.handles, worker, isPointless)\n",
+    "    if (this.handles) await this.freeOwn(this.handles, worker, isPointless)\n",
   ),
   fault(
     "row-used-again-without-a-note",

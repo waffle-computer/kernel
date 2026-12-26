@@ -87,7 +87,7 @@ fn with_both(
 }
 /// Frees what the change has left. It is over by then, whatever happens here.
 #[inline(always)]
-fn and_reap(changed: Here<u32>) -> Here<u32> {
+pub fn and_reap(changed: Here<u32>) -> Here<u32> {
     const NOTHING: u32 = 0;
     let changed = changed?;
     if changed.is_ok_and(|left| left != NOTHING) {
@@ -95,8 +95,9 @@ fn and_reap(changed: Here<u32>) -> Here<u32> {
     }
     Some(changed)
 }
+/// The same after a call that doesn't say whether it has left something. The kernel sees without the lock when there is nothing.
 #[inline(never)]
-fn reap() {
+pub fn reap() {
     loop {
         match kernel::reap(caller()).result() {
             Ok(1..) => {}
