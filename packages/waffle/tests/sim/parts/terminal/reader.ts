@@ -25,15 +25,27 @@ interface Call {
   isOver: boolean
   /** So many bytes it has got already. */
   kept: number
+  /** There were keys for it when it began, or some have come since. */
+  hasSeen: boolean
+  /** All that it could have got was thrown away since the last key came. */
+  isRobbed: boolean
 }
 
 export class Reader {
   private call: Call | undefined
   constructor(private readonly rules: Rules) {}
-  /** Each try says so. */
-  tries({ at }: Note, modes: readonly number[]): void {
+  /** Each try says so. `isReady` when keys have come before. */
+  tries({ at }: Note, modes: readonly number[], isReady: boolean): void {
     this.settings(modes)
-    this.call ??= { modes, hasWaited: false, keyAt: at, isOver: false, kept: 0 }
+    this.call ??= {
+      modes,
+      hasWaited: false,
+      keyAt: at,
+      isOver: false,
+      kept: 0,
+      hasSeen: isReady,
+      isRobbed: false,
+    }
   }
   waits(): void {
     if (this.call) this.call.hasWaited = true
@@ -48,6 +60,12 @@ export class Reader {
     if (call === undefined) return
     call.isOver ||= at - call.keyAt >= NEARLY
     call.keyAt = at
+    call.hasSeen = true
+    call.isRobbed = false
+  }
+  /** The input was thrown away. */
+  drops(): void {
+    if (this.call) this.call.isRobbed = true
   }
   /** Its process is stopped. After that the call begins anew, or ends with what it has got. */
   stops(): void {
@@ -56,9 +74,19 @@ export class Reader {
     call.isOver = true
     call.hasWaited = false
   }
+  /** It has seen some keys and is not over. */
+  get wantsMore(): boolean {
+    return this.call?.hasSeen === true
+  }
   /** It has got some keys and is not over. */
   get keeps(): boolean {
     return this.call !== undefined && this.call.kept > 0
+  }
+  /** Its time has run out, and since the last key came the input was thrown away. */
+  isRobbed(now: number): boolean {
+    const { call } = this
+    if (call === undefined || !call.isRobbed || call.kept > 0) return false
+    return call.modes.includes(Mode.TIMED) && now - call.keyAt >= PATIENCE
   }
   gets({ a: count, b: goesOn, step, at }: Note, isShut: boolean): void {
     const call = this.call!

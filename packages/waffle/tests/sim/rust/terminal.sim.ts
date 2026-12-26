@@ -23,6 +23,7 @@ const SHORT_LISTS = [
   "keys-after-the-output-is-stopped-in-rust",
   "keys-while-the-settings-change-in-rust",
   "keys-while-the-input-is-thrown-away-in-rust",
+  "input-thrown-away-during-a-read-in-rust",
   "every-end-of-a-shell-in-rust",
 ] as const
 

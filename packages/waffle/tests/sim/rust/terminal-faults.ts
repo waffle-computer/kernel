@@ -180,6 +180,13 @@ const ofInput = [
     "        remember(locked, me, row, left, None);\n        let _ = until;\n        hold(locked, me, file);\n",
   ),
   fault(
+    "read-gives-up-before-the-first-key",
+    ENDS,
+    SLAVE,
+    "    let runs_from_start = !is_line_mode(settings) && settings.key(key::MIN) == 0;\n",
+    "    let runs_from_start = !is_line_mode(settings);\n",
+  ),
+  fault(
     "reader-not-told-of-new-settings",
     GOES_ON,
     SETTINGS_CALLS,

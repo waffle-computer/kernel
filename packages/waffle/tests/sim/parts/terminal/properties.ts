@@ -51,6 +51,8 @@ export const HUNG_UP = "terminal.hung-up"
 export const MUTED = "terminal.muted"
 /** The shell throws the input away, and the terminal first looks at a key that interrupts and that nobody had looked at yet. */
 export const SEEN_FIRST = "terminal.interrupted-before-input-is-dropped"
+/** The shell has thrown the input away while a `read` that had seen some keys waited for more. */
+export const DROPPED_IN_READ = "terminal.input-dropped-during-a-read"
 /** A Worker had ended between a change that prints and the word that tells the page, and somebody else told it. */
 export const TOLD_LATER = "terminal.output-told-by-another-one"
 /** The page took output when the shell had already seen its last program end. */

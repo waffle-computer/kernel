@@ -43,7 +43,10 @@ export class Page {
     this.tables = tablesOfPage(context.memories[0]!)
     const { kernel, files, terminals } = this.tables
     const { wasm } = context
-    if (wasm) useRustInPage(kernel, wasm)
+    if (wasm) {
+      useRustInPage(kernel, wasm)
+      context.note(N.IN_RUST)
+    }
     this.undertaker = new Undertaker(kernel, files)
     this.notices = new Notices(kernel.words)
     this.screens = new Screens(wasm ? terminalsOfPage(kernel, terminals) : terminals, this.notices)

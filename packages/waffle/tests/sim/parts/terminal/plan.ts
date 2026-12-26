@@ -168,6 +168,8 @@ export enum N {
   LOOKED = 24,
   /** This program has waited for the lock, so it makes the same call once more. Nothing has come of it before. */
   AGAIN = 25,
+  /** The page says at first that the kernel has the core in Rust. */
+  IN_RUST = 26,
 }
 /** What the simulator saw of the tables. Each word was `a` and is `b`. */
 export enum Saw {

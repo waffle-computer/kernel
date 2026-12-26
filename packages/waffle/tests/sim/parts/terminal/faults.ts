@@ -174,6 +174,14 @@ const ofInput = [
     "    if (tenthsOf(read) > 0) this.setLimit(line, state, tenthsOf(read))\n",
     "",
   ),
+  // Beside the known fault: here nobody has thrown anything away.
+  fault(
+    "read-gives-up-before-the-first-key",
+    ENDS,
+    TTY,
+    "    if (line.readable === 0) state.until = Infinity\n    else if (state.arrived",
+    "    if (state.arrived",
+  ),
   fault(
     "reader-not-told-of-new-settings",
     GOES_ON,

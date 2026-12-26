@@ -18,9 +18,19 @@ import {
   senderOf,
   shellOf,
   type TerminalPlan,
+  type Typed,
   type Writer,
 } from "./plan.ts"
-import { HUNG_UP, MUTED, SEEN_FIRST, SHOWN_LATE, TerminalMoment, TOLD_LATER } from "./properties.ts"
+import { TerminalKnown } from "./known.ts"
+import {
+  DROPPED_IN_READ,
+  HUNG_UP,
+  MUTED,
+  SEEN_FIRST,
+  SHOWN_LATE,
+  TerminalMoment,
+  TOLD_LATER,
+} from "./properties.ts"
 
 const WRITER = FIRST_PROGRAM
 const writer = (letters: number): Writer => ({ calls: [letters], piece: 1 << 20, polls: false })
@@ -144,6 +154,27 @@ class HeldUp extends LockOrders<TerminalPlan> {
     }
   }
 }
+/** A reader has seen fewer keys than it asks for, and waits for more for a tenth of a second. Then the shell throws the input away. */
+const ROBBED: TerminalPlan = { ...ONE, reads: true, groups: [0, 0], mode: Mode.TIMED }
+const ROBBED_MS = [1, 50, 95] as const
+const FEW: Typed = { afterMs: 0, letters: 3, isOpen: true }
+/** No other key comes until that time is over, or one does. */
+const LATER: readonly (readonly Typed[])[] = [
+  [{ afterMs: 200, letters: 5, isOpen: true }],
+  [
+    { afterMs: 97, letters: 1, isOpen: true },
+    { afterMs: 200, letters: 5, isOpen: true },
+  ],
+]
+class Robbed extends LockOrders<TerminalPlan> {
+  *all(): Generator<Case<TerminalPlan>> {
+    for (const afterMs of ROBBED_MS)
+      for (const later of LATER) {
+        const asks = [{ afterMs, what: Asks.DROP, value: Flush.INPUT }]
+        yield this.caseWith([], { plan: { ...ROBBED, asks, types: [FEW].concat(later) } })
+      }
+  }
+}
 /** A writer finds no room. In that try it stands still before each of its accesses, until the page has taken all that was printed. */
 class OutOfRoom extends LockOrders<TerminalPlan> {
   *all(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
@@ -214,6 +245,12 @@ export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
     ),
     "keys-while-the-settings-change": dropSearch(FRESH),
     "keys-while-the-input-is-thrown-away": dropSearch(DROPS),
+    "input-thrown-away-during-a-read": searchOf(
+      suite,
+      // Only the core in TypeScript does this wrong.
+      suite.wasm ? [DROPPED_IN_READ] : [DROPPED_IN_READ, TerminalKnown.END_OF_DROPPED_INPUT],
+      (runner) => new Robbed(runner, suite, ROBBED, PAGE).all(),
+    ),
     "every-end-of-a-shell": everyEndOf(suite, {
       plans: [STOPPED],
       mortal: actorFor(shellOf(STOPPED)),

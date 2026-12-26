@@ -12,6 +12,7 @@ import { joined, type Run, textOf } from "../runs.ts"
 import { Changed, type Move } from "./changed.ts"
 import { Ends } from "./ends.ts"
 import { Input } from "./input.ts"
+import { TerminalKnown } from "./known.ts"
 import { Output } from "./output.ts"
 import {
   actorFor,
@@ -29,6 +30,7 @@ import {
   type TerminalPlan,
 } from "./plan.ts"
 import {
+  DROPPED_IN_READ,
   SEEN_FIRST,
   SHOWN_LATE,
   TerminalMoment,
@@ -83,6 +85,7 @@ class Story {
   /** What stands in the row in the end, by what the page has read there. */
   private readonly last = new Map<number, Note>()
 
+  private isInRust = false
   /** The settings that there may be. While the shell asks for new ones, it is either. */
   private modes: readonly number[]
 
@@ -118,7 +121,7 @@ class Story {
   private begins(note: Note): void {
     this.begun.set(note.actor, note)
     this.calls.set(note.actor, { note, isNew: true, hasDropped: false })
-    if (note.kind === N.READS) this.reader.tries(note, this.modes)
+    if (note.kind === N.READS) this.reader.tries(note, this.modes, this.input.isReady)
   }
   private tells({ actor, kind }: Note): void {
     if (kind === Saw.SHOWN && this.isUntold) {
@@ -140,6 +143,11 @@ class Story {
         return this.output.answers(actor - FIRST_PROGRAM, a, step)
       case N.LEAVES:
         return this.output.passesOn(actor - FIRST_PROGRAM)
+      case N.IN_RUST:
+        this.isInRust = true
+        return
+      case N.FAILED:
+        return this.fails(note)
       case Happened.DIED:
         return this.passesOn(actor - FIRST_PROGRAM)
       case Seen.MARK:
@@ -177,9 +185,17 @@ class Story {
     }
   }
   private sets({ kind, a: mode, b: what }: Note): void {
+    if (kind === N.HAS && dropsInput(what, mode) && this.reader.wantsMore)
+      this.rules.sometimes(DROPPED_IN_READ)
     if (!setsMode(what)) return
     this.modes = kind === N.HAS ? [mode] : this.modes.concat(mode)
     this.reader.settings(this.modes)
+  }
+  /** Only a reader is told 0. */
+  private fails({ a: answer, step, at }: Note): void {
+    if (this.isInRust || answer !== 0 || this.ends.isShut || !this.reader.isRobbed(at)) return
+    this.rules.sometimes(TerminalKnown.END_OF_DROPPED_INPUT)
+    this.ends.excuse(step)
   }
   private passesOn(writer: number): void {
     if (this.output.writes === writer) this.rules.sometimes(TerminalMoment.BROKEN)
@@ -274,6 +290,7 @@ class Story {
       hasRoomFor: (some) => output.hasRoomFor(some, isShown),
     })
     if (change.by(Saw.EDIT) > 0) this.reader.comes(change.at)
+    if (change.now(Saw.READ) !== undefined) this.reader.drops()
     if (isAsked && change.now(Saw.READ) !== undefined) call.hasDropped = true
     if (ends.isShut) output.abandon()
     const view = { isShown, isInterrupted: input.isInterruptNext }
