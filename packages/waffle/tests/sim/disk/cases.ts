@@ -79,6 +79,11 @@ const refusesLog = (nth = 0, times = 1): Fault =>
 const tearsRecord = (what: Aim, bytes: number, part: Partial<Fault> = {}): Fault =>
   faultAt(at(IoCall.WRITE, what), { kind: FaultKind.TORN, bytes, ...part })
 const FOREVER = 1_000
+/** The first call that is about this once a mount has begun to write the last commit again. */
+const whenWrittenAgain = (call: IoCall, what: Aim): Target => ({
+  ...at(call, what),
+  since: { call: IoCall.WRITE, what: Aim.RECORD_AGAIN },
+})
 /** The nth root record that the turn writes arrives only in part. */
 const tears = (root: number, bytes: number, part: Partial<Fault> = {}): Fault => ({
   ...PLAIN_FAULT,
@@ -487,6 +492,12 @@ export const cases = {
     FIREFOX,
     turn([write, sync, write, sync], { faults: [flushFails(Aim.LOG, 1)] }),
     turn([sync], powerCut()),
+  ),
+  /** The same, and the device does not give the contents at once when the next mount writes them again. */
+  "commit-written-again-reads-twice": scenario(
+    FIREFOX,
+    turn([write, sync, write, sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    turn([sync], { ...powerCut(), faults: [faultAt(whenWrittenAgain(IoCall.READ, Aim.CONTENTS))] }),
   ),
   /** The same, counted for a code whose first commit is also its first flush. */
   "sync-after-failed-second-flush": scenario(

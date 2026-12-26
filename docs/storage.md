@@ -132,6 +132,11 @@ page that changes may be missing. Later starts say nothing once that place is wr
 log as soon as the disk has nothing else to do, a record with the next save. So a page that only reads can
 hear of a record at each start.
 
+Nor can a start tell whether the last save ever reached the disk, so it writes that one again before
+`fsync` confirms anything. When the device doesn't give a part of its contents in three looks, the rest is
+saved, reading that part fails with `EIO`, and the page is told, if it wasn't at the start, that changes
+may be missing.
+
 So a power cut never leaves a new site that can't start, and a volume that was saved more often than that
 is never begun anew. When only its records are gone, the contents of its files are still in there, but a
 rescue needs a whole record too, so there is no call yet that gets them out.
