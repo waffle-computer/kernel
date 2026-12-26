@@ -144,8 +144,9 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   In others the page is one of the readers. With the core in Rust it copies long pieces from the ring by
   itself, without the lock, and then asks whether they were still there.
 - `epoll` has a program that adds, changes or drops one watch of an epoll, or reads the bytes that all
-  watches wait for, and ends in the middle. Its parent has to hear of what there was before, or of what
-  there is after that. `epoll/orders.ts` ends the program before each access of every change.
+  watches wait for. Its parent has to hear of what there was before, or of what there is after that. One of
+  the two may end in the middle. `epoll/orders.ts` ends the program before each access of every change, and
+  in one list the parent before each access while it waits for news.
 - `file-locks` has programs that lock files and bytes of them, wait for each other, and end with what they
   have. They also close a second descriptor of a file, which costs a process its own locks there. In some
   runs three or four of them wait for each other in a circle, and one has to be refused. In
@@ -160,13 +161,12 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
 
 Some things do not happen in these suites yet:
 
-- `mask`: a signal that comes just before the call that holds it back has to be handled first, and nobody
-  checks that.
+- `mask`: only one signal comes, so nobody checks in which order two of them are handled.
 - `fast-calls`: a copy never takes the place of an open descriptor, and none is marked to close with the next
   `exec`. Nobody closes the last descriptor of a file.
 - `pipe`: at most one process ends in the middle of a call, and none both reads and writes.
 - `epoll`: no watched file is closed or replaced, nobody hears of a hangup, and all watches wait for bytes
-  in a pipe. The parent always asks for more events than there are, and never ends in the middle of its call.
+  in a pipe. A parent that ends in the middle of its call has asked for only one event.
 - `file-locks`: no program opens a file twice, and none closes its last descriptor of one before it ends.
 - `terminal`: one program reads at most, and it always waits for what is typed. When a Worker hears that it
   has to stop, nothing tidies up after the call that was cut short.

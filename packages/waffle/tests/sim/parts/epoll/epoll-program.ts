@@ -1,4 +1,4 @@
-/** The program that changes an epoll, its parent that waits for news, and the page that ends the program and writes. */
+/** The program that changes an epoll, its parent that waits for news, and the page that ends one of them and writes. */
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import {
   EpollBit,
@@ -28,6 +28,7 @@ import {
 import { type EpollCalls, epollCallsFor } from "./calls.ts"
 import {
   type EpollPlan,
+  MOST,
   N,
   newNumber,
   oldNumber,
@@ -52,14 +53,14 @@ const EVENTS: Readonly<Record<Trigger, number>> = {
   [Trigger.EDGE]: Ready.In | EpollBit.ET,
   [Trigger.ONESHOT]: Ready.In | EpollBit.ONESHOT,
 }
-/** More than there are watches, or bytes. */
-const MOST = 8
 /** Longer than anybody is put aside. By then everybody has done what they can. */
 const LONG_MS = 1000
 
 const byte = new Uint8Array(1)
-const write = (kernel: Kernel): number =>
-  kernel.writePipe(PARENT_SLOT, targetOf(kernel, PARENT_SLOT, TO), false, byte)
+/** A process that is there until the end. */
+const survivorOf = ({ ends }: EpollPlan): number => (ends === PARENT ? PROGRAM_SLOT : PARENT_SLOT)
+const write = (kernel: Kernel, slot: number): number =>
+  kernel.writePipe(slot, targetOf(kernel, slot, TO), false, byte)
 /** Answers 0 when it got what was there. */
 function read(calls: EpollCalls, hasBytes: boolean): number {
   const count = calls.read(FROM, new Uint8Array(MOST))
@@ -80,11 +81,11 @@ function change(context: Context<EpollPlan>, tables: Tables): void {
   note(N.CHANGED, calls.control(EPOLL, how, fdOf(which), EVENTS[now], number, upper))
 }
 function hear(context: Context<EpollPlan>, tables: Tables): void {
-  const { note } = context
+  const { plan, note } = context
   const calls = callsOf(context, tables, PARENT_SLOT)
   const tell = (number: number, upper: number, events: number) =>
     note(N.TOLD, number, events, upper)
-  note(N.HEARD, calls.wait(EPOLL, MOST, tell))
+  note(N.HEARD, calls.wait(EPOLL, plan.most, tell))
 }
 async function endAndWrite(context: Context<EpollPlan>): Promise<void> {
   const { plan, memories, note, terminate, gone, beMainThread, wasm } = context
@@ -94,15 +95,17 @@ async function endAndWrite(context: Context<EpollPlan>): Promise<void> {
   new Epolls(kernel)
   if (wasm) useRustInPage(kernel, wasm)
   await rest()
-  if (plan.ends) {
-    terminate(PROGRAM)
-    await new Undertaker(kernel, files).find({ number: PROGRAM, gone: gone(PROGRAM) })
+  const { ends } = plan
+  if (ends !== undefined) {
+    terminate(ends)
+    await new Undertaker(kernel, files).find({ number: ends, gone: gone(ends) })
     note(N.BURIED)
     await rest()
   }
   note(N.WRITES)
-  if (!wasm) return void (await kernel.whenTaken(() => write(kernel)))
-  const pipes = pipesOfPage(kernel, wasm, PARENT_SLOT)
+  const slot = survivorOf(plan)
+  if (!wasm) return void (await kernel.whenTaken(() => write(kernel, slot)))
+  const pipes = pipesOfPage(kernel, wasm, slot)
   await kernel.whenFree(() => pipes.write(TO, byte))
 }
 
@@ -175,15 +178,17 @@ export const subject: Subject<EpollPlan> = {
   check(rules, { plan, memories: [memory], notes }, alone) {
     const words = new Int32Array(memory!)
     if (isBroken(rules, words)) return
-    const scene = epollSceneOf(memory!, PARENT, alone)
-    const heard = (): readonly number[] => scene.heard(PARENT_SLOT, EPOLL, MOST)
+    const { ends } = plan
+    const scene = epollSceneOf(memory!, ends === PARENT ? PROGRAM : PARENT, alone)
+    const slot = survivorOf(plan)
+    const heard = (): readonly number[] => scene.heard(slot, EPOLL, MOST)
     const later = [heard(), heard()]
-    scene.write(PARENT_SLOT, TO)
+    scene.write(slot, TO)
     later.push(heard())
     if (isBroken(rules, words)) return
-    // The program has the epoll too, unless it has ended already.
-    if (!plan.ends) scene.end(PROGRAM_SLOT)
-    scene.end(PARENT_SLOT)
+    // Both have the epoll, unless one has ended already.
+    if (ends !== PROGRAM) scene.end(PROGRAM_SLOT)
+    if (ends !== PARENT) scene.end(PARENT_SLOT)
     const left = {
       epolls: usedRows(words, EPOLL_BASE, MAX_EPOLLS, Epoll.WORDS, Epoll.State),
       watches: usedRows(words, WATCH_BASE, MAX_WATCHES, Watch.WORDS, Watch.Epoll),

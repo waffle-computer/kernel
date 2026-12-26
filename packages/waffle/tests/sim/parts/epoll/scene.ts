@@ -6,6 +6,7 @@ import { AT_POSITION, wholeOf } from "../../rust/program.ts"
 import { SceneInRust } from "../../rust/scene.ts"
 import type { WasmAlone } from "../../threads.ts"
 import { type Scene, SceneInTypeScript } from "../scene.ts"
+import { halfOf } from "./plan.ts"
 
 /** One byte is all that anybody writes. */
 const byte = new Uint8Array(1)
@@ -58,7 +59,9 @@ class InTypeScript extends SceneInTypeScript implements EpollScene {
   }
   heard(slot: number, epoll: number, most: number): readonly number[] {
     const heard: number[] = []
-    this.epolls.wait(slot, epoll, most, true, (_index, _events, number) => void heard.push(number))
+    this.epolls.wait(slot, epoll, most, true, (_index, _events, number) => {
+      heard.push(halfOf(number))
+    })
     return heard
   }
 }

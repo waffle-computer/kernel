@@ -5,7 +5,7 @@ import { NOBODY } from "../owners.ts"
 import { LockProperty } from "../properties.ts"
 import { LockRules } from "../rules.ts"
 import { MICROSECONDS, Seen } from "../watch.ts"
-import { diskActor, LAST_LOCK_MS, type LivesPlan, N, numberOf, PAGE } from "./plan.ts"
+import { diskActor, LAST_LOCK_MS, type LivesPlan, N, PAGE } from "./plan.ts"
 
 export const LivesProperty = {
   /** Only a Worker that the page ends is told to stop, and only that one stops. If it asks, it does nothing more. */
@@ -47,6 +47,11 @@ export const LivesMoment = {
  */
 export const BROKEN_AFTER_STOP = "lives.broken-after-stop"
 
+/** A handle that a call has made only for itself, and the number of its Worker. */
+export interface Kept {
+  readonly handle: number
+  readonly worker: number
+}
 export interface Left {
   readonly plan: LivesPlan
   readonly pair: readonly [number, number]
@@ -54,8 +59,8 @@ export interface Left {
   readonly noted: number
   /** `Head.NAMES`. */
   readonly names: number
-  /** The Workers whose calls have left handles open that they had made only for themselves. */
-  kept(): readonly number[]
+  /** Those that are still open. */
+  kept(): readonly Kept[]
   audit(): readonly string[]
 }
 
@@ -76,6 +81,8 @@ class Story {
   private readonly askedInVain = new Set<number>()
   /** Whose call broke down, and what tidies up after it has not come to its end since. */
   readonly untidy = new Set<number>()
+  /** Who has opened each handle last. */
+  readonly openers = new Map<number, number>()
   /** Whose last change has closed files. */
   private readonly freeing = new Set<number>()
   changes = 0
@@ -126,6 +133,9 @@ class Story {
         return void (this.told.has(a) && this.askedInVain.add(note.actor))
       case N.TIDIED:
         return this.tidyUp(note)
+      // The page opens none.
+      case N.OPENS:
+        return void (note.actor !== PAGE && this.openers.set(a, note.actor))
       case N.ENTER:
         this.freeing.delete(note.actor)
         return this.enter(note)
@@ -286,7 +296,7 @@ export function check(rules: Rules, notes: readonly Note[], left: Left): void {
   const { plan, pair, noted, names, kept, audit } = left
   const story = new Story(rules, plan.disk ? diskActor(plan) : NOBODY, plan.asks === true)
   for (const note of notes) story.add(note)
-  const { changes, givesUp, isGivenUp, told, untidy, lock } = story
+  const { changes, givesUp, isGivenUp, told, untidy, openers, lock } = story
   const [first, second] = pair
   // The page has ended everybody wherever they were, and nobody looks at these tables again.
   if (givesUp && !isGivenUp && story.isPageKeptOut) return
@@ -316,14 +326,14 @@ export function check(rules: Rules, notes: readonly Note[], left: Left): void {
     "a number is free, and its next Worker would be told to stop",
     marks,
   )
-  // The next broken call of the same Worker would close it, or the page once the Worker is gone.
-  const careless = new Set(Array.from(untidy, (actor) => numberOf(plan, actor)))
-  const open = kept().filter((worker) => !careless.has(worker))
+  // The next broken call of the same Worker would close it, or the page once the Worker is gone. That excuses nobody who had its
+  // number before.
+  const open = kept().filter(({ handle }) => !untidy.has(openers.get(handle)!))
   rules.always(
     LivesProperty.CLEARED,
     open.length === 0,
     "a call broke down, and the handle that it had for itself is still open",
-    `of Worker ${open.join(" and ")}`,
+    `of ${open.map(({ handle, worker }) => `Worker ${worker}, opened by actor ${openers.get(handle)}`).join(" and ")}`,
   )
   const [wrong] = audit()
   rules.always(LivesProperty.TABLES, wrong === undefined, "the tables do not fit together", wrong)
