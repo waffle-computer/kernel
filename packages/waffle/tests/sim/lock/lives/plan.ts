@@ -113,6 +113,9 @@ export enum N {
   ASKS = 16,
   /** It has opened the handle `a`, or the page has undone that somebody closed it. */
   OPENS = 17,
-  /** A call hears that its Worker has to stop. Not the one that asks before it tidies up, which leaves its lock to the page. */
+  /**
+   * A call hears that its Worker has to stop. Not one that only asks for that with `heed`: before it tidies up a Worker may still have
+   * the lock, and leaves it to the page.
+   */
   HEARS = 18,
 }

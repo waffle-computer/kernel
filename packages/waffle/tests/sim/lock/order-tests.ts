@@ -1,6 +1,6 @@
 /** Tests that go through a list of orders. */
 import { expect, test } from "bun:test"
-import type { AnySuite } from "../engine.ts"
+import { type AnySuite, openRunner } from "../engine.ts"
 import { HANG_MS } from "../seed-tests.ts"
 import type { Search } from "./scripted.ts"
 
@@ -17,6 +17,23 @@ export function testOrders(name: string, search: Search, every = 1): void {
       expect(failure?.violation).toBeUndefined()
       expect(isWhole).toBe(true)
       expect(missing).toEqual([])
+    },
+    HANG_MS,
+  )
+}
+/** This seed finds nothing, and comes to the state for which it was kept. If it no longer does, another seed has to take its place. */
+export function testStory(suite: AnySuite, seed: number, state: string): void {
+  test(
+    `seed ${seed} of ${suite.name} finds nothing and comes to ${state}`,
+    async () => {
+      const runner = await openRunner(suite)
+      try {
+        const { violation, coverage } = await runner.runSeed(BigInt(seed))
+        expect(violation).toBeUndefined()
+        expect(Object.keys(coverage.sometimes)).toContain(state)
+      } finally {
+        runner.close()
+      }
     },
     HANG_MS,
   )

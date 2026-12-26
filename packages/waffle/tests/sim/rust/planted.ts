@@ -1,6 +1,7 @@
 /** What is different in the kernel's core in Rust when the simulator runs it. */
 import { type Mutant, type SuiteMutant, ThreadProperty } from "../engine.ts"
 import { fault, Source } from "../lock/changes.ts"
+import { winsTheLockAgain } from "../lock/lives/faults.ts"
 import { LivesProperty } from "../lock/lives/rules.ts"
 import { LockProperty } from "../lock/properties.ts"
 import { TurnProperty } from "../lock/turns/properties.ts"
@@ -43,7 +44,7 @@ const freesTheLockAndTellsNobody = fault(
 )
 /**
  * `find` is a `let`, or other whole statements, or an expression that can stand in parentheses, and `replace` is what stands
- * there instead. One module has all of them, and is told with its start which one counts. Only `keepsWhatItWaitedFor` isn't in it.
+ * there instead. One module has all of them, and is told with its start which one counts. Only `faultsInTheWait` are not in it.
  * The same fault in the TypeScript core has the same name. There are more of those, and each of the others has its reason. None is
  * missing because nothing found it.
  *
@@ -250,13 +251,15 @@ const lives = [
  * Rust, wins it again while it waits, hears that it has to stop, and keeps it. In the orders of `ends-after-stop-in-rust` a Worker may
  * leave its lock to the page, and there too this one has to be found.
  */
-export const keepsWhatItWaitedFor = fault(
+const keepsWhatItWaitedFor = fault(
   "told-to-stop-and-keeps-the-lock-it-waited-for",
   FREE,
   Source.LOCK,
   "    this.releaseFor(this.owner)\n    this.onRetired()\n",
   "    this.onRetired()\n",
 )
+/** These are in no module. */
+export const faultsInTheWait = [keepsWhatItWaitedFor, winsTheLockAgain]
 /** Somebody else than the page says that the page no longer waits. */
 const TAKES_MARK_BACK =
   "    let seen = head().turns().load();\n    head().turns().exchange(seen, seen & !store::PAGE_WAITS);\n"
