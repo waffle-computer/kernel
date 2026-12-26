@@ -4,7 +4,7 @@ import { Core } from "../core/builds.ts"
 import { coreFile } from "../core/files.ts"
 import { checkStores, saveReached, strayStores } from "../core/store-check.ts"
 import { compareBoth } from "../hosts/compare.ts"
-import { buildCorePage, openCorePage } from "../runner/core-page.ts"
+import { openCorePage } from "../runner/core-page.ts"
 import { Engine, When } from "../runner/names.ts"
 import { Site } from "../runner/sites.ts"
 import { MINUTE_MS, ONLY_NEW, PAGES, shareOf, shares, type Suite } from "../runner/suite.ts"
@@ -40,7 +40,6 @@ const suite: Suite = {
   makesManyMemories: true,
   when: When.Night,
   site: () => Site.Core,
-  build: buildCorePage,
   run: compare,
 }
 export default suite

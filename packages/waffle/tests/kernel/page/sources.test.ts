@@ -22,6 +22,7 @@ test("a folder has all of them, with these names", () => {
     lanes: `${ORIGIN}/lane-worker.js`,
     runner: `${ORIGIN}/runner.js`,
     disk: `${ORIGIN}/disk-worker.js`,
+    display: `${ORIGIN}/display-worker.js`,
     admission: `${ORIGIN}/admission-worker.js`,
     manifest: `${ORIGIN}/programs/manifest.json`,
   })
@@ -45,8 +46,9 @@ test.each([
 })
 test("a Worker that the page names comes from there, and the others from the folder", () => {
   const runner = (): Worker => new Worker("")
-  const sources = sourcesOf("./runtime/", { program: "/mine.js", runner }, PAGE)
-  expect([sources.program, sources.runner]).toEqual(["/mine.js", runner])
+  const mine = { program: "/mine.js", runner, display: "/display.js" }
+  const sources = sourcesOf("./runtime/", mine, PAGE)
+  expect(sources).toMatchObject(mine)
   expect(sources.disk).toBe(`${ORIGIN}/apps/one/runtime/disk-worker.js`)
 })
 test.each(["https://cdn.example/runtime/", "//cdn.example/", "http://site.example/", "data:,x"])(

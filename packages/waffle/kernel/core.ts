@@ -20,6 +20,7 @@ export {
   Start,
   Starting,
   appCount,
+  appOf,
   endApp,
   hasBegun,
   isBeginning,

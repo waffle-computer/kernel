@@ -187,7 +187,8 @@ static int run_sibling_after_main_open(void) {
   waffle_gpu_encode_call_device_push_error_scope(&ctx, dev, WGPUErrorFilter_Validation);
   expect_eq(gpu_append(conn, probe, (uint32_t)writer.offset), ERR_EPIPE, "append-after-close");
   uint32_t reopened = 0;
-  expect_eq(gpu_open(0, &reopened), ERR_EPIPE, "reopen-after-close");
+  expect_eq(gpu_open(0, &reopened), 0, "reopen-after-close");
+  expect_eq(gpu_close(reopened), 0, "close-reopened");
   puts("THREADED_GPU_OK mode=sibling-after-main-open");
   return 0;
 }
@@ -253,10 +254,11 @@ static int run_simultaneous_open(void) {
   expect_eq(gpu_close(conn), 0, "close-winner");
   expect_eq(gpu_close(conn), 0, "close-idempotent");
   expect_eq(gpu_close(2u), ERR_EBADF, "close-stale-id");
-  uint32_t again = 0;
-  expect_eq(gpu_open(0, &again), ERR_EPIPE, "reopen-epipe");
   uint8_t unused = 0;
   expect_eq(gpu_append(2u, &unused, 0), ERR_EBADF, "append-stale-id");
+  uint32_t again = 0;
+  expect_eq(gpu_open(0, &again), 0, "reopen");
+  expect_eq(gpu_close(again), 0, "close-reopened");
   puts("THREADED_GPU_OK mode=simultaneous-open");
   return 0;
 }

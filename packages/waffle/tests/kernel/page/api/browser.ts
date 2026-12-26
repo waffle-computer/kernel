@@ -31,6 +31,8 @@ import { pageFilesCases } from "./page-files/cases.ts"
 import { signalCases } from "./page-files/signal-cases.ts"
 import { rootedCases } from "./rooted/cases.ts"
 import { streamCases } from "./streams/cases.ts"
+import { besideAdapters } from "./windows/adapter-cases.ts"
+import { windowsCases } from "./windows/cases.ts"
 import { programCases } from "../../../page/programs/cases.ts"
 // For the suite `page-tabs`.
 import "./tabs/in-page.ts"
@@ -57,6 +59,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   programs: programCases,
   rooted: rootedCases,
   streams: streamCases,
+  windows: windowsCases.concat(besideAdapters),
 }
 const all: ReadonlyMap<string, PageCase> = new Map(
   Object.entries(CASES).flatMap(([part, cases]) =>

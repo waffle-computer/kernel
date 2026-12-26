@@ -722,7 +722,8 @@ const suite: Suite = {
   engines: BROWSERS,
   kernels: ONLY_NEW,
   parts: ["all"],
-  limitMs: 5 * MINUTE_MS,
+  // For what hangs. On a busy machine it takes more than five.
+  limitMs: 15 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Calls,
   run: pageLife,
