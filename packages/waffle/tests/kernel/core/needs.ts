@@ -127,7 +127,7 @@ class Cold {
   ) {
     const disks: NearDisk[] = []
     const world = worldOn((memory, at) => {
-      disks.push(new NearDisk(memory, at, false, this.file, most))
+      disks.push(new NearDisk(memory, at, false, this.file, most, most !== undefined))
     }, sizes)
     this.near = disks[0]!
     this.h = new Hand(false).with(world)

@@ -140,8 +140,8 @@ export function treeOf(
   const totals = Object.entries(TOTALS).map(([what, field]) => `${what}: ${w[field]}`)
   const volumes = Array.from(volumesOf(w), (volume) => {
     const row = mountRow(volume)
-    const { STATE, PAGES, LIMIT, MAPS } = MountField
-    const rest = [PAGES, LIMIT, MAPS].map((field) => w[row + field])
+    const { STATE, PAGES, LIMIT, MAPS, OWN_ROOM } = MountField
+    const rest = [PAGES, LIMIT, MAPS, OWN_ROOM].map((field) => w[row + field])
     return `volume ${volume}: ${MountState[w[row + STATE]!]} ${rest.join(" ")}`
   })
   const tree = new Tree(files, before, bring)
