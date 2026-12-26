@@ -194,15 +194,15 @@ function noteFree(worker: QuietWorker) {
   return { seen, stuck: { ...FREE, free } }
 }
 test.each([
-  { how: "hangs", last: FileState.OPEN },
-  { how: "never finishes closing", last: FileState.CLOSING },
-  { how: "was lost", last: FileState.CLEARED },
-  { how: "was on its way back until now", last: FileState.RETURNING },
-  // It says so before it is out of the line for the volume.
-  { how: "is closed", last: FileState.CLOSED },
+  { how: "hangs", last: FileState.OPEN, waits: true },
+  { how: "never finishes closing", last: FileState.CLOSING, waits: true },
+  { how: "was lost", last: FileState.CLEARED, waits: true },
+  { how: "was on its way back until now", last: FileState.RETURNING, waits: true },
+  { how: "is closed before it is out of the line", last: FileState.LEAVING, waits: true },
+  { how: "was given to others", last: FileState.CLOSED, waits: false },
 ])(
-  "the end of a Worker whose file $how waits until others can have the volume",
-  async ({ last }) => {
+  "the end of a Worker whose file $how waits only if others can't have the volume yet",
+  async ({ last, waits }) => {
     const w = words()
     const worker = new QuietWorker()
     const { seen, stuck } = noteFree(worker)
@@ -213,7 +213,7 @@ test.each([
     expect(seen).toEqual([])
     await Promise.all([disk.end(), disk.end()])
     expect(worker.isEnded).toBe(true)
-    expect(seen).toEqual([true])
+    expect(seen).toEqual(waits ? [true] : [])
   },
 )
 test("a Worker that is taking its volume back can have it at any moment, so its end waits for that too", async () => {

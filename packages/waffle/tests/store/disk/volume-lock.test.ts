@@ -14,7 +14,7 @@ import {
   lifeLock,
   VolumeLine,
 } from "../../../store/disk/disk-watch.ts"
-import { holdLock } from "../../../store/disk/web-locks.ts"
+import { holdLock, whenReleased } from "../../../store/disk/web-locks.ts"
 import { HeldTasks } from "../../fixtures/held-tasks.ts"
 
 const VOLUME = "one"
@@ -269,6 +269,8 @@ async function siteWithStoppedPage(): Promise<{ locks: FakeLocks; page: BusyPage
 }
 async function stopWhileItTakes(locks: FakeLocks, busy: BusyPage): Promise<void> {
   const page = locks.manager("busy")
+  // A page waits for the end of its disk Worker anyway, and gets that lock too.
+  void whenReleased(page, lifeLock(LIFE)).catch(() => {})
   const request = (name: string, options: LockOptions, use: () => unknown) => {
     if (options.steal) busy.isBusy = true
     return page.request(name, options, use)

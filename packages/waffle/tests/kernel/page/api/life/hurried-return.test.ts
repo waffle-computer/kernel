@@ -240,9 +240,15 @@ test("a page that is left hears at once that its disk Worker has left the line, 
   const tab = new Tab()
   const page = Promise.withResolvers<void>()
   tab.pageHasTime = page.promise
-  let isBusy = true
-  const goOn = (): void => {
-    isBusy = false
+  let hasAnswered = false
+  const heard: (string | boolean)[] = []
+  const hear = (): void => void heard.push(tab.state, hasAnswered)
+  const goOn = async (): Promise<void> => {
+    hear()
+    whenSaying(FileState.CLOSED, "after", hear)
+    // Longer than the Worker needs for the rest.
+    await Bun.sleep(20)
+    hasAnswered = true
     page.resolve()
   }
   const course = (function* () {
@@ -251,11 +257,12 @@ test("a page that is left hears at once that its disk Worker has left the line, 
     tab.takenByAnother()
     void tab.locks.whenQueued(LOCK).then(() => {
       tab.eyes.see(Sight.Hidden)
-      whenSaying(FileState.CLOSED, "after", goOn)
+      whenSaying(FileState.LEAVING, "after", () => void goOn())
     })
     tab.eyes.see(Sight.Visible)
     yield
-    expect([tab.state, isBusy]).toEqual(["CLOSED", false])
+    // Others can have the volume only when the browser has answered.
+    expect(heard).toEqual(["LEAVING", false, "CLOSED", true])
   })()
   await tab.live(course)
 })

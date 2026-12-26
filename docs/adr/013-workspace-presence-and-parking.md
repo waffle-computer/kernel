@@ -133,8 +133,11 @@ browser refuses one. These rules replace those below about the liveness lock, th
   So a page holds `taking:` and the workspace's name while it looks and takes. A disk Worker that has just got
   the workspace waits for that lock, for a second at most, before it opens a file. If its lock was taken by
   then, it gets in line again.
-- A page that ends its disk Worker waits for that Worker's own lock, and asks `query()` only if the browser
-  hasn't ended the Worker after a second.
+- A disk Worker calls its file closed only when others can have the workspace lock, and a page doesn't wait for
+  the end of such a Worker. For any other it waits until that Worker's own lock is free, and asks `query()` only
+  if the browser hasn't ended the Worker after a second.
+- Whoever only waits for somebody's end asks for that one's lock in shared mode. A page that the browser stops
+  as it gets such a lock then keeps nobody else waiting. So a shared lock says nothing about who somebody is.
 - Chromium can stop the page just as it has taken the workspace lock, and then the page keeps that lock. So the
   page leaves `owner:` with its disk Worker. The next disk Worker gets `owner:` when the old one is gone. If it
   still has no workspace half a second later, it asks `query()` who has. A holder without a disk Worker's own
