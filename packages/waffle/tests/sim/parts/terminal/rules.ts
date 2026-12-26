@@ -13,6 +13,7 @@ import { Changed, type Move } from "./changed.ts"
 import { CALLS, Ends } from "./ends.ts"
 import { Input } from "./input.ts"
 import { TerminalKnown } from "./known.ts"
+import { News } from "./news.ts"
 import { Output } from "./output.ts"
 import {
   actorFor,
@@ -70,6 +71,7 @@ class Story {
   private readonly output: Output
   private readonly ends: Ends
   private readonly reader: Reader
+  private readonly news: News
   private readonly room: Room
   private readonly calls = new Map<number, Call>()
   /** The last call of each actor, also when it has given the lock back since. */
@@ -104,6 +106,7 @@ class Story {
     this.output = new Output(rules, plan)
     this.ends = new Ends(rules, plan, front)
     this.reader = new Reader(rules)
+    this.news = new News(rules, actorFor(plan.writers.length))
     this.room = new Room(rules)
   }
   add(note: Note): void {
@@ -111,6 +114,7 @@ class Story {
     const { owners } = this.parts.lock
     const { holder } = owners
     this.room.add(note)
+    this.news.add(note)
     // The rules of the lock must not take this for something that it does.
     if (kind === N.TOLD) return this.parts.lock.leaves(note)
     this.parts.add(note)
@@ -127,7 +131,9 @@ class Story {
   private begins(note: Note): void {
     this.begun.set(note.actor, note)
     this.calls.set(note.actor, { note, isNew: true, hasDropped: false })
-    if (note.kind === N.READS) this.reader.tries(note, this.modes, this.input.isReady)
+    if (note.kind !== N.READS) return
+    this.news.tries(note, this.reader.hasLimit)
+    this.reader.tries(note, this.modes, this.input.isReady)
   }
   private tells({ actor, kind }: Note): void {
     if (kind === Saw.SHOWN && this.isUntold) {
@@ -139,7 +145,10 @@ class Story {
     this.printer = NOBODY
   }
   private changesHands(before: number): void {
-    if (this.calls.get(before)?.note.kind === N.READS) this.reader.looked(this.input.isReady)
+    if (this.calls.get(before)?.note.kind === N.READS) {
+      this.reader.looked(this.input.isReady)
+      this.news.waits()
+    }
     this.calls.delete(before)
     this.output.begins()
   }
@@ -249,7 +258,9 @@ class Story {
     const program = this.ends.stop(slot, signal, step)
     if (signal === 0) return
     this.passesOn(program)
-    if (this.isReader(program)) this.reader.stops()
+    if (!this.isReader(program)) return
+    this.reader.stops()
+    this.news.forgets()
   }
   private changes(change: Changed): void {
     const call = this.calls.get(change.actor)
@@ -327,8 +338,8 @@ class Story {
       isAsked,
       hasRoomFor: (some) => output.hasRoomFor(some, isShown),
     })
-    if (change.by(Saw.EDIT) > 0) this.reader.comes()
-    if (change.now(Saw.READ) !== undefined) this.reader.drops()
+    if (change.by(Saw.EDIT) > 0) this.comes(change)
+    if (change.now(Saw.READ) !== undefined) this.dropped()
     // What a key that interrupts throws away is not yet what the shell has asked for.
     if (isAsked && change.now(Saw.READ) !== undefined && !input.isInterruptNext)
       call.hasDropped = true
@@ -340,6 +351,15 @@ class Story {
     if (isAsked) rules.sometimes(SEEN_FIRST)
     ends.interrupt(since, change.step)
     input.interrupted(change)
+  }
+  private comes(change: Changed): void {
+    this.reader.comes()
+    const isStopped = this.ends.isStopped(this.plan.writers.length)
+    if (this.input.isReady && !isStopped) this.news.comes(change)
+  }
+  private dropped(): void {
+    this.reader.drops()
+    this.news.forgets()
   }
   private mayDrop({ note: { kind, a, b }, hasDropped }: Call): boolean {
     return kind === N.ASKS && dropsInput(b, a) && !hasDropped

@@ -247,6 +247,13 @@ const ofInput = [
   ),
   fault("read-ignores-the-least-count", LINES, SLAVE, "count >= needs.least as u32", "true"),
   fault("read-gives-up-too-early", LINES, SLAVE, "tenths as f64 * TENTH", "tenths as f64 * 60.0"),
+  fault(
+    "reader-with-some-keys-not-told-of-more",
+    GOES_ON,
+    SLAVE,
+    "wait_if_it_may(locked, me, file, row.read_wait())?",
+    "if until.is_some() { wait_alone(me.slot) } else { wait_if_it_may(locked, me, file, row.read_wait())? }",
+  ),
   // As in TypeScript, where it is a known fault.
   fault(
     "line-ends-a-read-that-asks-for-more",

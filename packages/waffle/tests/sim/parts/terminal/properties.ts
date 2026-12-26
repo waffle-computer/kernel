@@ -66,6 +66,8 @@ export const HIDDEN_WHEN_SHUT = "terminal.echo-dropped-when-shut"
 export const LINE_IN_READ = "terminal.line-during-a-read"
 /** The time of a `read` was over, and it had got fewer keys than it had asked for. */
 export const OUT_OF_TIME = "terminal.read-out-of-time"
+/** More keys came for a `read` that waited and had some already, and it heard of them. */
+export const TOLD_OF_KEYS = "terminal.reader-told-of-more-keys"
 /** A Worker had ended between a change that prints and the word that tells the page, and somebody else told it. */
 export const TOLD_LATER = "terminal.output-told-by-another-one"
 /** The page typed the rest of a long paste because somebody had told it of room. */

@@ -169,11 +169,11 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   so that a key stops the output while it has no room, or comes just before the shell throws the input away.
   In one list the shell does that while a program waits for the rest of its keys, and in another it asks for
   whole lines then, and a short line comes. In one more the page types more than the terminal has room for,
-  and the reader ends while it makes room for the rest. The page looks by itself only every two seconds here,
-  so the rules notice when nobody tells it of the room. Another list lets the time of a `read` run out, also
-  while keys come that are not for it yet, or that it finds only when it goes on. In the last one the page
-  shuts the terminal while the shell has the lock and is about to throw everything away, also when the last key
-  stops the output.
+  and the reader ends while it makes room for the rest, or the shell throws away what is there. The page looks
+  by itself only every two seconds here, so the rules notice when nobody tells it of the room, apart from the
+  known fault below. Another list lets the time of a `read` run out, also while keys come one by one, or are
+  not for it yet, or when it finds them only as it goes on. In the last one the page shuts the terminal while
+  the shell has the lock and is about to throw everything away, also when the last key stops the output.
 
 Some things do not happen in these suites yet:
 
@@ -188,11 +188,12 @@ Some things do not happen in these suites yet:
   more than the terminal has room for, and no random plan does. No program has a handler for the signal of a
   new size, so nobody checks that it comes. Nobody checks either whether the group in front is told when the
   shell ends after the page has shut the terminal. Of the time limit of a `read` the checks see that the call
-  does not come back too early, and that it does come back, but not how late. When a Worker hears that it has
-  to stop, nothing tidies up after the call that was cut short.
+  does not come back too early, and that it does come back, but not how late. A `read` that waits has to hear
+  at once of more keys, but nobody checks how soon it does when the Worker that should tell it has ended. When a
+  Worker hears that it has to stop, nothing tidies up after the call that was cut short.
 
-Two faults are known here, and only the core in TypeScript has them. Both are about a `read` with a least
-count and a time limit, and `parts/terminal/known.ts` names them:
+Three faults are known here, and only the core in TypeScript has them. `parts/terminal/known.ts` names them.
+The first two are about a `read` with a least count and a time limit:
 
 - The shell throws the input away while the call waits for more keys. When the time is over, the call answers
   0, which means the end of the input. While the terminal is open, the checks let a 0 pass only when input was
@@ -202,6 +203,9 @@ count and a time limit, and `parts/terminal/known.ts` names them:
   than the least count. The checks let a line do that on this core only. Any other short answer needs a reason
   on both cores: the time limit is over since the program last got keys or saw new ones, the program was
   stopped, or the terminal is shut.
+- A Worker makes room for the rest of a long paste, and ends before it has told the page. Nobody else tells
+  it then, so the paste goes on only when the page looks by itself. The checks let the page type late after
+  such an end on this core only.
 
 They all use the kernel's lock too, and its checks hold there as well. In the end the rules in
 `lab/isolation/rules.ts` look at all tables. `test:sim` goes through the short lists, and
