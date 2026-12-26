@@ -1893,9 +1893,10 @@ const ends: Readonly<Record<string, End>> = {
       goesOn(h, h.task)
     },
   },
-  // It leads a session, so the program that it goes on with gets SIGHUP.
+  // It leads a session and blocks SIGHUP, so that signal waits for the program that it goes on with.
   "leave for a program that doesn't get the master of its terminal": {
     prepare: (h) => {
+      h.world.kernel.setProc(h.task.slot, P.Blocked, 1 << Signal.HUP)
       setsid(h)
       terminal(h, 0)
       closeAtExec(h, MASTER)
