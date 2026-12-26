@@ -1,17 +1,17 @@
 /** What the page and a Worker send each other about the graphics card. The memory of a connection goes with them, and the rest is in there. */
-import { EBADF, ENODEV } from "../abi/wire.ts"
 
-export const Ask = {
+// A build writes the values of an enum where they are used. A table would be a file of its own that a page's start has to load.
+export enum Ask {
   /** A program opens a connection. */
-  Open: "open",
+  Open = "open",
   /** A thread uses one that another thread has opened. */
-  Find: "find",
-} as const
-export const Tell = {
-  Close: "close",
+  Find = "find",
+}
+export enum Tell {
+  Close = "close",
   /** A process may be over. The tables say so. */
-  Ended: "ended",
-} as const
+  Ended = "ended",
+}
 
 /** One connection, as both ends have it. `reader` keeps a second thread from reading at the same time. */
 export interface Link {
@@ -29,23 +29,23 @@ export interface Image {
 }
 /** `slot` is the row of the process, and `app` the number of the program that the page has started it with. */
 export interface OpenQuestion extends Image {
-  readonly kind: typeof Ask.Open
+  readonly kind: Ask.Open
   readonly slot: number
   readonly app: number
   readonly worker: number
 }
 export interface FindQuestion extends Image {
-  readonly kind: typeof Ask.Find
+  readonly kind: Ask.Find
   readonly id: number
   readonly worker: number
 }
 export type Question = OpenQuestion | FindQuestion
 export interface CloseNews extends Image {
-  readonly kind: typeof Tell.Close
+  readonly kind: Tell.Close
   readonly id: number
   readonly worker: number
 }
-export type News = CloseNews | { readonly kind: typeof Tell.Ended; readonly pid: number }
+export type News = CloseNews | { readonly kind: Tell.Ended; readonly pid: number }
 /** Or why there is none, as a negative errno. */
 export type Answer = Link | number
 
@@ -66,9 +66,4 @@ export interface Gone extends Image {
 export interface Desk {
   answer(question: Question): Answer
   hear(news: News): void
-}
-/** For a page that has opened no display, so that no program can have a graphics card. */
-export const NO_DESK: Desk = {
-  answer: ({ kind }) => (kind === Ask.Open ? -ENODEV : -EBADF),
-  hear() {},
 }

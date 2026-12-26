@@ -36,7 +36,7 @@ import { reservedFor } from "../worker/settled.ts"
 import { type KnownMemory, MOST_PAGES } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
-import { type Desk, type Gone, type GraphicsRequest, NO_DESK } from "../graphics/messages.ts"
+import { Ask, type Desk, type Gone, type GraphicsRequest } from "../graphics/messages.ts"
 import { ForkFiles } from "./fork-files.ts"
 import type { MakeWorker } from "./first-workers.ts"
 import { type Sources, sourcesOf } from "./sources.ts"
@@ -209,6 +209,12 @@ async function loadPrograms(
 /** One that a Worker has made itself has all copies, so it is worth more than a file of the build. */
 const copiesOf = ({ companions = [], fork }: Compiled): number =>
   companions.length === fork?.files ? Infinity : companions.length
+
+/** For a page that has opened no display, so that no program can have a graphics card. */
+const NO_DESK: Desk = {
+  answer: ({ kind }) => (kind === Ask.Open ? -Errno.ENODEV : -Errno.EBADF),
+  hear() {},
+}
 
 export class System {
   readonly kernel: Kernel
