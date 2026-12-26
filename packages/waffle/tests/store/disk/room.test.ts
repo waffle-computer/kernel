@@ -76,6 +76,25 @@ function crowded(
   }
 }
 
+// Filling the same mount makes the last write reach the pages reserved for loads.
+test.skipIf(core !== Core.TYPESCRIPT)(
+  "a read gets the whole file when unsaved writes reach the reserve for loads",
+  () => {
+    const { store, commits, write } = crowded()
+    const big = write("/big", 40, 1)
+    expect(store.sync()).toBe(0)
+    write("/other", 20, 2)
+    expect(store.sync()).toBe(0)
+    write("/unsaved", 28, 3)
+    const before = commits()
+    const into = new Uint8Array(40 * PAGE + 1)
+    expect(store.read(big, into, 0)).toBe(40 * PAGE)
+    expect(into.subarray(0, 40 * PAGE).every((b) => b === 1)).toBe(true)
+    expect(commits()).toBe(before)
+    expect(check(store)).toEqual([])
+  },
+)
+
 test("a read ends when unsaved pages leave too little room for all of it", () => {
   // Reopen with the file entirely on disk, independent of which pages the first mount evicted.
   const file = new MemoryFile()
