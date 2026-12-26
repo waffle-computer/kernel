@@ -5,7 +5,9 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { repair } from "../../../../../lab/combined/core/stops.ts"
+import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Open, Whence } from "../../../kernel/abi/wire.ts"
+import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
 import {
   FIRST_VOLUME,
   HandleField,
@@ -17,7 +19,7 @@ import {
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { HeldPages } from "../../../kernel/core/tables.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
-import { DIRECT_PAGES as DIRECT, Errno, F, Head, mountRow } from "../core.ts"
+import { DIRECT_PAGES as DIRECT, Errno, F, Head, mountRow, OpenFlag } from "../core.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import {
   copyOf,
@@ -32,7 +34,8 @@ import {
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, type Findings, isInRust, runCases } from "./findings.ts"
+import { answerAll, type Cases, type Findings, isInRust, runCases } from "./findings.ts"
+import { OwnPage } from "./own-page.ts"
 import { BUFFER, Program } from "./program.ts"
 import { chooseCore } from "./version.ts"
 
@@ -317,6 +320,34 @@ function copiedBy(work: () => void): number {
   }
 }
 
+/** Whether 4 pages of a file get new bytes with one write, by the page or a program, when `left` pages are free and no more come. */
+function isWhole(f: Findings, left: number, isByPage: boolean): boolean {
+  const [LENGTH, PLACE] = [4 * PAGE, (DIRECT + 2) * PAGE]
+  const scene = new Scene(f, { cache: 64 })
+  const { h, program } = scene
+  const { rust } = new OwnPage(h.world)
+  const handle = rust.open(PATH, OpenFlag.WRITE, 0, { acts: ActsAs.Itself })!
+  const writtenByPage = (): number | undefined => {
+    const bytes = scene.bytes(LENGTH)
+    let count = rust.write(handle, bytes, PLACE)
+    for (; count === BLOCK; count = rust.write(handle, bytes, PLACE)) answerAll(h)
+    rust.over()
+    return count
+  }
+  f.equal("the first write", writtenByPage(), LENGTH)
+  // The disk answers, but it makes no room.
+  program.onPark = () => answerAll(h)
+  const filler = h.open("/open/filler", { flags: Open.CREAT, write: true })
+  program.list([BUFFER, PAGE])
+  while (h.head(Head.PAGES_LEFT) > left && program.write(filler) === 0);
+  const count = isByPage
+    ? writtenByPage()
+    : scene.call(program, Way.PLACE, PLACE, scene.bytes(LENGTH))
+  f.isWhole(h)
+  scene.end()
+  return count === LENGTH
+}
+
 /** Writes of several lengths behind a file of 5 pages that has `size` bytes, in a volume with room for `left` pages more. */
 function fillsUp(f: Findings, way: Way, size: number, left: number): void {
   const limit = 5 + left
@@ -394,6 +425,17 @@ const cases: Cases = {
       scene.end()
     }
     f.isTrue(`it waited ${waits} times`, waits > 0 && waits < MOST - FEWEST)
+  },
+  "the page writes all at once with as few pages as a program"(f) {
+    // Down to where neither can, and up to where nobody has to ask.
+    const [FEWEST, MOST] = [14, 34]
+    let whole = 0
+    for (let left = FEWEST; left <= MOST; left++) {
+      const byProgram = isWhole(f, left, false)
+      f.equal(`${left} pages left: the page writes all`, isWhole(f, left, true), byProgram)
+      if (byProgram) whole++
+    }
+    f.isTrue(`${whole} whole writes`, whole > 0 && whole < MOST - FEWEST)
   },
   "when the disk takes nothing more, a long write ends with what is in the file"(f) {
     const BEFORE = 1000

@@ -312,11 +312,10 @@ const cases: Cases = {
     const free = h.head(Head.PAGES_LEFT)
     const bytes = bytesOf(NEW, 20_000)
     let done = 0
-    let count = 0
-    do {
-      done += count
-      count = rust.write(file.handle, bytes.subarray(done), DIRECT_PAGES * PAGE + done)
-    } while (count > 0)
+    const next = (): number | undefined =>
+      rust.write(file.handle, bytes.subarray(done), DIRECT_PAGES * PAGE + done)
+    let count = next()
+    for (; isDone(count) && count > 0; count = next()) done += count
     f.equal("the end of it", count, -Errno.NOSPC)
     f.equal("all but the page of the map", done, (free - 1) * PAGE)
     f.equal("the size", file.size, DIRECT_PAGES * PAGE + done)

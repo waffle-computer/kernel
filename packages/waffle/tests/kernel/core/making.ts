@@ -10,7 +10,12 @@ import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { type Made, makePart } from "../../../kernel/core/making-in-rust.ts"
 import { Making, ORDER, type Order, partsOf } from "../../../kernel/core/making.ts"
-import { InodeField, PAGE, STEP_PAGES } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import {
+  InodeField,
+  MountField,
+  PAGE,
+  STEP_PAGES,
+} from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { SIZE_MOST } from "../../../kernel/core-ts/files/src/shared/shared-store.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
@@ -24,6 +29,7 @@ import {
   Head,
   isDirty,
   MAX_TERMINALS,
+  mountRow,
   newStat,
   PAGE_OWNER,
   PTMX,
@@ -652,6 +658,21 @@ function rowOf({ files }: World, path: string): number {
   return found.row
 }
 
+/** A text over another one in a volume in memory. The file has one page before and after it. */
+function textOverText(): void {
+  const { world } = new Hand(false)
+  const { files } = world
+  const volume = new Volumes(files).mount("/open", { pages: 8 })
+  for (const byte of [1, 2]) {
+    const bytes = new Uint8Array(100).fill(byte)
+    const order = { kind: Making.TEXT, path: "/open/text", mode: 0o644, bytes, replaces: true }
+    const { answer } = makeAll(coreOf(world), [order])
+    const pages = files.w[mountRow(volume) + MountField.PAGES]!
+    if (answer !== 0 || pages !== 1) wrong.push(`text ${byte}: ${answer}, and ${pages} pages`)
+  }
+  wrong.push(...broken(world).map((text) => `a text over a text: ${text}`))
+}
+
 /** A link that says nothing misses no name. The one that the order before it has missed is none of this order. */
 function brokenLink(): void {
   const { world } = new Hand(false)
@@ -715,6 +736,7 @@ cold()
 fullTables()
 brokenLists()
 brokenLink()
+textOverText()
 for (const size of [9, (LARGE_PAGES - STEP_PAGES) * PAGE]) largeProgram(size)
 for (let seed = 1; seed <= SEEDS && wrong.length < MOST_WRONG; seed++) {
   clock.now += seed

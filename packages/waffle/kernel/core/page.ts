@@ -479,7 +479,7 @@ export class PageCore {
   }
   /**
    * Writes as many bytes at `place` as one change can, and answers how many. Nobody has the lock while the page copies them.
-   * `undefined` also when there are too few free pages, or when the disk has to make room first. Smaller writes ask it to.
+   * `undefined` also when the disk has to make room first. Smaller writes ask it to.
    */
   writeLong(
     slot: number,

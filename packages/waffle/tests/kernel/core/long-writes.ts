@@ -51,6 +51,7 @@ import {
   type Findings,
   hearOf,
   isInRust,
+  onWaits,
   runCases,
 } from "./findings.ts"
 import { BUFFER, type Piece, Program } from "./program.ts"
@@ -687,6 +688,35 @@ const cases: Cases = {
     }
     team.byOne(long(Way.PLACE, 20_000, 1000))
     f.equal("waits", waits, pages.length)
+    team.compare("afterwards")
+    disk.check(PATH)
+  },
+  "a long write goes on when its first page and its last one push each other out of memory"(f) {
+    const team = new Team(f, new Hand(true))
+    const { h, one } = team
+    const disk = new Disk(f, h)
+    team.byOne(long(Way.POSITION, 40_000, 0, OLD))
+    disk.take()
+    disk.finish()
+    const [first, last] = [new ColdFile(h, PATH, 0), new ColdFile(h, PATH, 5)]
+    const waits = onWaits(
+      one,
+      () => first.answer(),
+      () => {
+        first.leave()
+        last.answer()
+      },
+      () => {
+        last.leave()
+        first.answer()
+      },
+      () => {
+        f.isTrue("what comes before the last page is written by now", !first.isBack)
+        last.answer()
+      },
+    )
+    team.byOne(long(Way.PLACE, 20_000, 1000))
+    f.equal("waits", waits(), 4)
     team.compare("afterwards")
     disk.check(PATH)
   },
