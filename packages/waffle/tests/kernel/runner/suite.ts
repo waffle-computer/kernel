@@ -27,8 +27,8 @@ export interface Suite {
    * and that takes longer than a whole try. `MANY_MEMORIES` keeps it from that.
    */
   readonly makesManyMemories?: boolean
-  /** The page that it opens in browsers, unless it builds that itself. */
-  site?(kernel: Kernel): Site
+  /** The runner builds this part's site once with the core selected for the run. */
+  site?(kernel: Kernel, part: string): Site
   /** The C programs that it needs, when only cases with one of these words are wanted. */
   guests?(wanted: readonly string[]): readonly Guest[] | Promise<readonly Guest[]>
   /** Makes more into the folder of the run, once and before all parts. */

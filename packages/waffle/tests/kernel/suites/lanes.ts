@@ -25,8 +25,7 @@ import { cPrograms, findCases } from "../runner/areas.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
-import { planned } from "../runner/plan.ts"
-import { buildSite, Site } from "../runner/sites.ts"
+import { Site } from "../runner/sites.ts"
 import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 import { joins, JOINED } from "../worker/threaded.ts"
@@ -154,9 +153,8 @@ const suite: Suite = {
   parts: Object.keys(PARTS).concat("programs", FIRST, STRANGERS, REALM, ENDS, COSTS),
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
-  site: () => Site.New,
-  // For `FIRST` and `STRANGERS`, whose page is asked for files and vouches for programs.
-  build: (folder) => buildSite(Site.Late, planned.site(folder, Site.Late), { isChecked: true }),
+  // These two parts ask the page for files and let it vouch for programs.
+  site: (_kernel, part) => (part === FIRST || part === STRANGERS ? Site.Late : Site.New),
   guests: async () =>
     kernelGuests(...USUAL, "jsguest", "jsnamed", "costs", "costs-lane", "late").concat(
       cPrograms(await findCases([`${AREA}/`])),

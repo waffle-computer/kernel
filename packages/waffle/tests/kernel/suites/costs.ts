@@ -1,7 +1,7 @@
 /** What single calls cost with the core in TypeScript and with the one in Rust. It goes with the TypeScript core. */
 import { Core } from "../core/builds.ts"
 import type { Times } from "../core/costs.ts"
-import { buildCorePage, openCorePage } from "../runner/core-page.ts"
+import { openCorePage } from "../runner/core-page.ts"
 import { When } from "../runner/names.ts"
 import { Site } from "../runner/sites.ts"
 import { MINUTE_MS, ONLY_NEW, PAGES, type Suite } from "../runner/suite.ts"
@@ -47,7 +47,6 @@ const suite: Suite = {
   when: When.Night,
   isHidden: true,
   site: () => Site.Core,
-  build: buildCorePage,
   run: costs,
 }
 export default suite
