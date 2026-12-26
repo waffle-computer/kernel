@@ -219,7 +219,11 @@ export const computer: Computer = {
     if (position !== AT_END && position > Number.MAX_SAFE_INTEGER) return -errnos.EFBIG
     return tried(() => writeSync(file, from, 0, from.length, position))
   },
-  cut: (file, size) => done(() => ftruncateSync(file, size)),
+  cut(file, size) {
+    // Both hosts take that for 0, and the file would be empty.
+    if (size < 0) return -errnos.EINVAL
+    return done(() => ftruncateSync(file, size))
+  },
   save: (file) => done(() => fsyncSync(file)),
   setMode: (file, mode) => done(() => chmodSync(magic(file), mode)),
   // `process.umask()` sets it to 0 for a moment, and another thread may make a file just then.

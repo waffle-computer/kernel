@@ -268,6 +268,20 @@ test("a file that is open for neither reading nor writing can't be cut, as in th
   expect([cut(FOLDER), cut("/open")]).toEqual([-EINVAL, -EINVAL])
   expect(textAt("file")).toBe(INSIDE)
 })
+test("no size below 0 empties a file, also when no C library has looked at it first", () => {
+  const { by, seat } = world
+  const ownPath = "/open/own"
+  const own = by.open(seat.proc, AT_CWD, ownPath, true, Open.CREAT, BOTH, 0, 0o666)
+  const file = openFile("file")
+  for (const size of [-1, Number.MIN_SAFE_INTEGER, -(2 ** 63)]) {
+    const byNumber = [own, file].map((fd) => by.truncate(seat.proc, fd, size))
+    const byPath = [ownPath, `${FOLDER}/file`].map((path) =>
+      by.call(seat.proc, "path_truncate", AT_CWD, path, size),
+    )
+    expect(byNumber.concat(byPath)).toEqual([-EINVAL, -EINVAL, -EINVAL, -EINVAL])
+  }
+  expect(textAt("file")).toBe(INSIDE)
+})
 test("a process that can have no more descriptors makes no file and empties none", () => {
   const { kernel, seat } = world
   const first = openFile("file")

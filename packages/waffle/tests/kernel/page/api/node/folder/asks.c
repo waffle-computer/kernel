@@ -15,6 +15,7 @@
 #include <sys/statvfs.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <wasi/api.h>
 
 #define SHOWN 4096
 static int at = AT_FDCWD;
@@ -176,6 +177,12 @@ static long do_ftruncate(char **a) {
   (void)a;
   return ftruncate(fd, size);
 }
+/* The same without the checks of the C library, as any program can make it. */
+static long do_rawsize(char **a) {
+  (void)a;
+  errno = __wasi_fd_filestat_set_size(fd, (__wasi_filesize_t)size);
+  return errno ? -1 : 0;
+}
 static long do_times(char **a) { return utimensat(at, a[0], NULL, 0); }
 /* The date of the contents, in seconds and nanoseconds. The other date stays. A link is not followed. */
 static long do_date(char **a) {
@@ -300,7 +307,7 @@ static const struct {
     {"times", 1, do_times},       {"futimes", 0, do_futimes}, {"fsync", 0, do_fsync},     {"dir", 0, do_dir},
     {"names", 1, do_names},       {"count", 0, do_count},     {"fork", 0, do_fork},       {"wait", 0, do_wait},
     {"exec", 0, do_exec},         {"flags", 0, do_flags},     {"mode", 1, do_mode},       {"umask", 1, do_umask},
-    {"size", 1, do_size},         {"append", 1, do_append},   {"lchmod", 1, do_lchmod},   {"fchmod", 0, do_fchmod},
+    {"size", 1, do_size},         {"rawsize", 0, do_rawsize}, {"append", 1, do_append},   {"lchmod", 1, do_lchmod},   {"fchmod", 0, do_fchmod},
     {"date", 3, do_date},         {"flock", 1, do_flock},     {"lock", 4, do_lock},       {"locked", 4, do_locked},
     {"epoll", 0, do_epoll},     {"skip", 1, do_skip},         {"tell", 0, do_tell},         {"back", 0, do_back},
 };

@@ -90,6 +90,8 @@ const WRITES: Script = [
   ["fsync", "0"],
   ["size -1", "-1"],
   ["ftruncate", INVALID],
+  ["rawsize", INVALID],
+  ["seek 0 e", "7"],
   ["truncate /at/new", INVALID],
   ["size 3", "3"],
   ["truncate /at/a", A_DIRECTORY],

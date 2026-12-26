@@ -90,9 +90,13 @@ path in it fail with `ENOTSUP`. To use the same files in your own code, use `nod
 What a program changes is changed on the computer at once:
 
 - New files belong to the user who runs your process and have the mode that the program asked for.
-  No program can set the setuid or setgid bit of a file there.
+  A default ACL of their directory still counts, unless it takes away exactly what the umask of your
+  process would. A file system without modes gives them its own. No program can set the setuid or
+  setgid bit of a file there.
 - A program can't rename or link a file from the directory to another one of its system, or back.
   That fails with `EXDEV`, as between two disks on Linux, and `mv` then copies the file.
+- `linkat` ignores `AT_SYMLINK_FOLLOW` there: the link itself gets another name, not the file that
+  it leads to.
 - `flock` and `fcntl` lock files between the programs of one runtime. Other processes on the
   computer don't see those locks.
 - Dates are exact to a microsecond. When a program sets only one date of a file, the other one is
