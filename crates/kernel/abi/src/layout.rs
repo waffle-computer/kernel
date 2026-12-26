@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = -85327569;
+pub const VERSION: i32 = 1683571244;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -344,6 +344,7 @@ crate::numbered! { FileKind
     Fifo = 23,
     Inotify = 24,
     Process = 25,
+    Folder = 26,
 }
 pub mod access {
     pub const READ: i32 = 1;
@@ -732,6 +733,7 @@ pub mod mode_flag {
     pub const NAMES_COME: i32 = 32768;
     pub const NAMES_COMPUTED: i32 = 16384;
     pub const OF_IMAGE: i32 = 8192;
+    pub const OUTSIDE: i32 = 4096;
 }
 pub mod may {
     pub const SEARCH: i32 = 1;
@@ -1378,6 +1380,7 @@ crate::numbered! { Errno
     EISDIR = 31,
     ELOOP = 32,
     EMFILE = 33,
+    EMLINK = 34,
     EMSGSIZE = 35,
     ENAMETOOLONG = 37,
     ENETUNREACH = 40,
@@ -1407,6 +1410,7 @@ crate::numbered! { Errno
     EROFS = 69,
     ESPIPE = 70,
     ESRCH = 71,
+    ESTALE = 72,
     ETIMEDOUT = 73,
     ETXTBSY = 74,
     EXDEV = 75,

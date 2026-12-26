@@ -23,7 +23,7 @@ export type MountSpec = { readonly createMountPoint?: boolean } & (
     }
   | {
       readonly at: BytePath
-      /** One non-root Linux directory per kernel, available through nodeWorkers(). */
+      /** A directory of the computer, in Node and Bun on Linux. A runtime can have one at a time, and not at `/`. */
       readonly type: "host"
       readonly hostPath: string
       readonly readOnly?: boolean

@@ -45,6 +45,80 @@ export interface Lent extends Held {
   readonly bytes: Uint8Array<ArrayBuffer>
 }
 
+/** A program's file while it is open, wherever that is. */
+export interface Contents {
+  /** Which contents it had when it was opened, or when they came. */
+  readonly key: string
+  /** What tells them from others that this file has had. */
+  readonly version: bigint
+  /** The key of this file with the contents of another time. */
+  keyAt(version: bigint): string
+  readonly size: number
+  /** Its contents are still to come. Until then the page may not know which they are, or how many bytes. */
+  readonly pending?: StoredContents | undefined
+  /** Answers how many bytes it has read. `BLOCK` when that has to be asked again. */
+  read(into: Uint8Array, at: number): number
+  /** 0, or `ETXTBSY` when somebody has written to the file since it was opened. */
+  check(): number
+  /** The call of the thread `slot` keeps it too, so that another Worker can read that very file. Answers 0, or why it can't be. */
+  keep(slot: number): number
+  close(): void
+}
+/** One of the store. */
+export class StoredContents implements Contents {
+  /** `facts` are what it was when it was opened, or when its contents came. `slot` has it open, and `by` waits for its bytes. */
+  constructor(
+    private readonly files: ProgramFiles,
+    private readonly slot: number,
+    readonly facts: ProgramFacts,
+    private readonly by: Unfinished,
+  ) {}
+  get key(): string {
+    return this.facts.key
+  }
+  get version(): bigint {
+    return this.facts.version
+  }
+  get size(): number {
+    return this.facts.size
+  }
+  get pending(): StoredContents | undefined {
+    return this.facts.source ? this : undefined
+  }
+  keyAt(version: bigint): string {
+    const { volume, ino } = this.facts
+    return keyOf({ volume, ino, version })
+  }
+  read(into: Uint8Array, at: number): number {
+    return this.files.read(this.slot, this.facts.handle, into, at, this.by)
+  }
+  check(): number {
+    const now = this.now()
+    if (typeof now === "number") return now
+    return now.key === this.key ? 0 : -ETXTBSY
+  }
+  /** What it is by now. */
+  now(): ProgramFacts | number {
+    return this.files.now(this.slot, this.facts.handle)
+  }
+  keep(slot: number): number {
+    return this.files.keep(slot, this.facts.handle)
+  }
+  close(): void {
+    this.files.close(this.slot, this.facts.handle)
+  }
+}
+/** Programs in files that are not in the store, such as those in a folder of the computer in Node. */
+export interface ProgramsElsewhere {
+  /**
+   * The file to which `path` leads for the process `slot`. `look` finds what is in the store, and gets another path when this one comes
+   * out of there again. What it answers is the answer when the path ends in the store.
+   */
+  find(slot: number, path: string, look: (path: string) => number): Contents | number
+  /** The one in this row, which a call has kept, or why it can't be read. Undefined when it is one of the store. */
+  kept(row: number): Contents | number | undefined
+}
+
 export class ProgramFile {
   private bytes = new Uint8Array(0)
   private held: Held | undefined
@@ -53,35 +127,20 @@ export class ProgramFile {
   /** So many of them are there. */
   private at = 0
 
-  /** `facts` are what it was when it was opened, or when its contents came. `slot` has it open, and `by` waits for its bytes. */
   constructor(
-    private readonly files: ProgramFiles,
-    private readonly slot: number,
-    readonly facts: ProgramFacts,
+    readonly contents: Contents,
     /** The number of the adapter that the page gave it with these contents, or `NO_ADAPTER`. */
     readonly adapter: number,
     private readonly budget: MemoryBudget,
-    private readonly by: Unfinished,
   ) {}
-  /** Which contents it had then. */
   get key(): string {
-    return this.facts.key
+    return this.contents.key
   }
-  /** What tells them from others that this file has had. */
   get version(): bigint {
-    return this.facts.version
+    return this.contents.version
   }
-  /** The key of this file with the contents of another time. */
   keyAt(version: bigint): string {
-    const { volume, ino } = this.facts
-    return keyOf({ volume, ino, version })
-  }
-  /** Its contents are still to come. Until then the page may not know which they are, or how many bytes. */
-  get isPending(): boolean {
-    return this.facts.source !== undefined
-  }
-  get handle(): number {
-    return this.facts.handle
+    return this.contents.keyAt(version)
   }
 
   /**
@@ -91,29 +150,23 @@ export class ProgramFile {
    * one by now.
    */
   readAll(waiter: Task): Uint8Array | number {
-    if (this.isPending) return -ETXTBSY
-    const bytes = this.read(this.facts.size, waiter)
-    if (typeof bytes === "number") return bytes
-    const now = this.now()
-    if (typeof now === "number") return now
-    return now.key === this.key ? bytes : -ETXTBSY
+    const { contents } = this
+    if (contents.pending) return -ETXTBSY
+    const bytes = this.read(contents.size, waiter)
+    return typeof bytes === "number" ? bytes : contents.check() || bytes
   }
   /** The same for the first `length` bytes, or for all when there are fewer, whatever they are by now. */
   read(length: number, waiter: Task): Uint8Array | number {
-    const { files, slot, handle, by } = this
-    const end = Math.min(length, this.facts.size)
+    const { contents } = this
+    const end = Math.min(length, contents.size)
     const errno = this.makeRoom(waiter, end)
     if (errno !== 0) return errno
     for (let n = 1; n > 0 && this.at < end; this.at += n) {
       const into = this.bytes.subarray(this.at, Math.min(end, this.at + READ_BYTES))
-      n = files.read(slot, handle, into, this.at, by)
+      n = contents.read(into, this.at)
       if (n < 0) return n
     }
     return this.bytes.subarray(0, Math.min(end, this.at))
-  }
-  /** What it is by now. */
-  now(): ProgramFacts | number {
-    return this.files.now(this.slot, this.handle)
   }
   /** 0 when there is room for `length` bytes, `BLOCK` while `waiter` has to wait for that, or why there is none. */
   private makeRoom(waiter: Task, length: number): number {
@@ -149,7 +202,7 @@ export class ProgramFile {
   }
   close(): void {
     this.forget()
-    this.files.close(this.slot, this.handle)
+    this.contents.close()
   }
 }
 /** `undefined` when the engine has no array that is so long. */

@@ -90,7 +90,7 @@ fn fdstat_of(me: Caller, fd: i32) -> Result<FdStat, Refusal> {
     let kind = if has_position {
         type_of_stored(file)?
     } else {
-        type_of(kind.ok_or(Refusal::NotHere)?)
+        type_of(kind.ok_or(Refusal::NotHere)?)?
     };
     let flags = file.flags().get();
     Ok(FdStat {
@@ -116,8 +116,8 @@ fn type_of_stored(file: &File) -> Result<i32, Refusal> {
 }
 /// Of a file that has no handle of the store.
 #[inline(always)]
-fn type_of(kind: FileKind) -> i32 {
-    match kind {
+fn type_of(kind: FileKind) -> Result<i32, Refusal> {
+    Ok(match kind {
         FileKind::Terminal | FileKind::Tty | FileKind::Master => wire::FT_CHAR,
         FileKind::Socket => wire::FT_SOCKET,
         FileKind::Free
@@ -135,7 +135,8 @@ fn type_of(kind: FileKind) -> i32 {
         | FileKind::Fifo
         | FileKind::Inotify
         | FileKind::Process => wire::FT_UNKNOWN,
-    }
+        FileKind::Folder => return Err(Refusal::NotHere),
+    })
 }
 /// `fcntl(F_SETFL)`. Everybody who shares the open file has the new flags.
 #[unsafe(no_mangle)]
