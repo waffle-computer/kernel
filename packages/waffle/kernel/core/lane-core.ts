@@ -45,6 +45,7 @@ import {
 } from "../lane/room.ts"
 import { SHAPES } from "../lane/shapes.ts"
 import { type Imports, offeredBy, type RustCore } from "./core.ts"
+import { handles } from "./handling.ts"
 import { Answer } from "./shared-numbers.ts"
 import { laneRoomOf } from "./tables.ts"
 
@@ -384,7 +385,7 @@ export class LaneCore {
       of_wall: as(ofWall),
       wait_for_lock: as(() => core.around.awaitLock()),
       let_go: as(() => kernel.releaseFiles(slotOf())),
-      handles: as((signal: number) => calls.handles(this.now.lane.seat.proc, signal)),
+      handles: as((signal: number) => handles(this.now.lane.seat.proc, signal)),
       // The signal waits by then, so `called` runs its handler.
       broken_pipe: as(() => {
         const result = calls.brokenPipe(this.now.lane.seat.proc)
