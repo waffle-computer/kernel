@@ -3,7 +3,7 @@
  * over from it. Then the first one goes on, at any point of the other one's change. In the other list a Worker ends before each
  * access of its calls.
  */
-import type { Case } from "../../engine.ts"
+import type { Case, ThreadSuite } from "../../engine.ts"
 import { isAtLock, LockOrders, type Script } from "../../lock/lock-orders.ts"
 import { FROM_STOPPED } from "../../lock/properties.ts"
 import { searchOf } from "../../lock/scripted.ts"
@@ -11,7 +11,6 @@ import { Seen } from "../../lock/watch.ts"
 import { everyEndOf } from "../every-end.ts"
 import { type FastPlan, pageOf, VICTIM } from "./plan.ts"
 import { BY_ITSELF, HEARD, UNDONE } from "./rules.ts"
-import { fastCalls } from "./suite.ts"
 
 const plan: FastPlan = { isChecked: false, workers: 2, times: 2, after: 0 }
 const [HEIR, PAGE] = [1, pageOf(plan)] as const
@@ -77,16 +76,14 @@ class TakenOver extends LockOrders<FastPlan> {
 
 const EACH_BY_ITSELF = Object.values(BY_ITSELF)
 
-export const fastSearches = {
-  "taken-over-in-a-fast-call": searchOf(
-    fastCalls,
-    [FROM_STOPPED, HEARD, ...EACH_BY_ITSELF],
-    (runner) => new TakenOver(runner, fastCalls, plan, VICTIM).all(),
+export const fastSearchesOf = (suite: ThreadSuite<FastPlan>) => ({
+  "taken-over-in-a-fast-call": searchOf(suite, [FROM_STOPPED, HEARD, ...EACH_BY_ITSELF], (runner) =>
+    new TakenOver(runner, suite, plan, VICTIM).all(),
   ),
-  "every-end-of-a-fast-call": everyEndOf(fastCalls, {
+  "every-end-of-a-fast-call": everyEndOf(suite, {
     plans: [{ ...plan, times: 1 }],
     mortal: VICTIM,
     first: VICTIM,
     reaches: [UNDONE, ...EACH_BY_ITSELF],
   }),
-}
+})
