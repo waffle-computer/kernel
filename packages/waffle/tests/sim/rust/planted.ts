@@ -201,15 +201,15 @@ const lives = [
     "stop-left-to-typescript",
     NO_ERROR,
     BURIAL,
-    "        if !can_end_programs(locked.quiet(), gone) {\n            return Err(Refusal::NotHere);\n        }\n",
+    "        locked.retire(gone);\n",
     "        return Err(Refusal::NotHere);\n",
   ),
   fault(
     "burial-left-to-typescript",
     NO_ERROR,
     BURIAL,
-    "!can_end_programs(locked.quiet(), gone) || !can_release(locked.quiet(), gone)",
-    "true",
+    "        close_orphans(locked);\n",
+    "        return Err(Refusal::NotHere);\n",
   ),
   fault(
     "given-up-and-some-not-told",
