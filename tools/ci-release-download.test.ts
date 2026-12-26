@@ -3,8 +3,10 @@ import { fileURLToPath } from "node:url"
 import { releaseCacheInventory } from "./ci-release-cache.ts"
 import { expect, test } from "bun:test"
 import {
+  constants,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   readlink,
   readdir,
@@ -484,17 +486,22 @@ test("bootstrap asks again when a server is busy or a connection breaks", async 
   })
 })
 
-test("a download that breaks leaves its file alone afterwards", async () => {
+test("a download that breaks is reported only when its file is closed", async () => {
   await scratch(async (root) => {
-    const paths = Array.from({ length: 50 }, (_, index) => join(root, String(index)))
-    const saveNext = async (path: string): Promise<void> => {
-      const broken = new Response(new ReadableStream({ start: (body) => body.error(lost()) }))
-      await expect(saveReleaseResponse(path, broken)).rejects.toThrow("terminated")
-      await rm(path, { force: true })
-    }
-    await Promise.all(paths.map(saveNext))
+    // A pipe opens for writing only when somebody reads from it, so the file opens long after the download has broken.
+    const path = join(root, "pipe")
+    expect(spawnSync("mkfifo", [path]).status).toBe(0)
+    const order: string[] = []
+    const broken = new Response(new ReadableStream({ start: (body) => body.error(lost()) }))
+    const saving = saveReleaseResponse(path, broken).catch((error: unknown) =>
+      order.push(String(error)),
+    )
     await Bun.sleep(100)
-    expect(await readdir(root)).toEqual([])
+    order.push("opened")
+    const reader = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
+    await saving
+    await reader.close()
+    expect(order).toEqual(["opened", String(lost())])
   })
 })
 
