@@ -248,6 +248,20 @@ test("once the volume is lost every call says so, also one that needs no disk, a
   await runtime.dispose().catch(() => {})
   expect(seen).toEqual(["failed", "told when failed", "disposed"])
 })
+test("a start that finds its volume lost at its end rejects with that, although nobody has told the page yet", async () => {
+  const { runtime, filesystem, files } = await fileRuntime({ disk: Disk.CALM, options: PERSISTENT })
+  const seen: string[] = []
+  filesystem.onStateChange = ({ status }) => void seen.push(status)
+  filesystem.onOwnershipLost = ({ reason }) => void seen.push(reason)
+  // The machine is there, and the start goes on with what it does after that.
+  setFileState(files.w, FileState.CLEARED)
+  loseDisk(files.w, files.at, DISK_OWNER + 1)
+  const error = await errnoOf(filesystem.ready())
+  expect(error).toMatchObject(LOST)
+  expect(String(error)).toContain("The site's data was cleared")
+  expect([filesystem.ownershipLost, seen]).toEqual([true, ["failed", "storage-lost"]])
+  await runtime.dispose()
+})
 test("files that were only in memory are no volume, so without their Worker the disk has failed", async () => {
   const { runtime, filesystem, files } = await fileRuntime()
   await filesystem.writeFile("/work/file", "x")

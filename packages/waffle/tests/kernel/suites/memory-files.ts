@@ -181,14 +181,14 @@ const CASES: readonly MemoryCase[] = [
   },
   {
     name: "files have what the page allows",
-    options: { memoryPlaces: SMALL_LIMIT },
+    options: { memoryPages: SMALL_LIMIT },
     work: fillsUp(SMALL_LIMIT),
   },
   { name: "512 MB when the page says nothing", work: fillsUp(USUAL_PAGES) },
   {
     name: "what files had is there for the next ones, and they keep their contents",
     // Two such files don't fit.
-    options: { memoryPlaces: REST_LIMIT },
+    options: { memoryPages: REST_LIMIT },
     work: (page) =>
       prints(
         page,

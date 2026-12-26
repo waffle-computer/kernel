@@ -1,6 +1,6 @@
 //! Where a process works: `chdir` and `fchdir`. It has that directory open, so nobody gets the row while it works there.
 use crate::calls::{AT_CWD, Caller, Given, begin, node_of, staged_path, with_paths};
-use crate::ends::{can_drop_alone, drop_file};
+use crate::ends::drop_file;
 use crate::files::{fill, find_node, free_file};
 use crate::path::Who;
 use crate::proc;
@@ -15,6 +15,7 @@ use ground::ids::{FileId, HandleId, Node};
 use ground::lock::Quiet;
 use ground::tables::files::{Descriptor, FileFlags};
 use ground::tables::global;
+use ground::tables::store::OpenedBy;
 
 /// What a directory is open for where a process works.
 const READABLE: FileFlags = FileFlags::new(0, access::READ, false);
@@ -67,6 +68,7 @@ pub extern "C" fn settle_in(caller: u32) -> Answer {
             edit,
             me,
             Node::ROOT,
+            OpenedBy::UNKNOWN,
             open_flag::READ,
             FileKind::Directory,
             READABLE,
@@ -85,11 +87,9 @@ fn work_in(edit: Edit, me: Caller, node: Node) -> Result<(), Refusal> {
     can_work_in(quiet, me, node)?;
     let cwd = me.process.cwd();
     let old = cwd.get();
-    if !old.is_none_or(|old| can_drop_alone(quiet, old)) {
-        return Err(Refusal::NotHere);
-    }
     let flags = open_flag::DIRECTORY | open_flag::PATH;
-    let file = open_again(edit, me, node, flags, FileKind::Directory, READABLE)?;
+    let name = OpenedBy::UNKNOWN;
+    let file = open_again(edit, me, node, name, flags, FileKind::Directory, READABLE)?;
     edit.set(cwd, Some(file));
     if let Some(old) = old {
         drop_file(*edit, old);
@@ -120,6 +120,7 @@ pub fn open_again(
     edit: Edit,
     me: Caller,
     node: Node,
+    name: OpenedBy,
     flags: i32,
     kind: FileKind,
     own: FileFlags,
@@ -135,7 +136,7 @@ pub fn open_again(
     let file_kind = notes.note(to.row().kind());
     let marked = notes.mark();
     taking.take(marked);
-    fill(marked, file, handle, own, flags, NO_DEVICE);
+    fill(marked, file, handle, name, own, flags, NO_DEVICE);
     marked.put(opened, Some(node));
     marked.put(file_kind, kind);
     marked.fill(global::file_hint(), to.next());

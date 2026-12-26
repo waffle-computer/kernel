@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 import type { Plugin, PreviewServer, ViteDevServer } from "vite"
 
 export interface WaffleViteOptions {
@@ -61,6 +62,12 @@ function packageName(directory: string): unknown {
   }
 }
 
+/** The folder of the package that this file is in, as source or in `dist`. */
+function packageFolder(): string {
+  const own = dirname(fileURLToPath(import.meta.url))
+  return packageName(own) === RUNTIME_PACKAGE ? own : dirname(own)
+}
+
 /** Whether `input` is the runtime's own `entry`, not an app's file at the same path. */
 function isRuntimeEntry(input: unknown, entry: RegExp): boolean {
   if (typeof input !== "string") return false
@@ -91,7 +98,8 @@ function workerOutput(): Plugin {
     name: "waffle:worker-output",
     options(options) {
       split = isRuntimeEntry(options.input, DISPLAY_WORKER_ENTRY)
-      return null
+      // An app names a program's adapter with `./adapter.ts?worker&url`. Without this, Vite takes its default export away.
+      return { ...options, preserveEntrySignatures: "exports-only" }
     },
     outputOptions(options) {
       if (split) return
@@ -124,6 +132,11 @@ export function waffle(options: WaffleViteOptions = {}): Plugin {
         optimizeDeps: { exclude: Array.from(new Set(exclude)) },
         worker: { format: "es", plugins: () => [workerOutput()] },
       }
+    },
+    // The dev server gives `wafflify.wasm` only from folders in this list. A linked package, or one in a store that several apps
+    // share, is outside of the app. In `config` the list would replace Vite's own.
+    configResolved({ server }) {
+      server.fs.allow.push(packageFolder())
     },
     transform(code, id) {
       const ext = runtimeAudioOwnerExtension(id)

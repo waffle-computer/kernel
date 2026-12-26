@@ -5,6 +5,7 @@ export {
   type Note,
   type Rules,
   type Subject,
+  type WasmContext,
   type Watch,
   type Watching,
 } from "../../../../tools/waffle-sim/threads/subject.ts"

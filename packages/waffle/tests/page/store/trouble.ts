@@ -19,13 +19,18 @@ export const Trouble = {
   NO_GROWTH: "no more room",
   /** Every read takes long, until the page says `go`. */
   SLOW: "slow reads",
+  /** Nothing is wrong. The reads of pages that begin with `LARGE_WORDS` are counted. */
+  COUNTED: "counted reads",
   /** The disk Worker stops before a step of the start until the page says `go`. */
   PAUSE_ROOT: "pause at the root",
   PAUSE_LOCK: "pause at the lock",
   PAUSE_COMPARE: "pause when the root is compared",
   PAUSE_NAMES: "pause at the names of the files",
+  PAUSE_NAMED: "pause after the name of a file",
   PAUSE_FILE: "pause at the file",
   PAUSE_OPEN: "pause when the file is opened",
+  /** It stops once the browser has refused the file, because somebody else has it open. */
+  PAUSE_HELD: "pause when the file is held",
 } as const
 export type Trouble = (typeof Trouble)[keyof typeof Trouble]
 /** Where a start may be when the site is cleared. */
@@ -34,12 +39,15 @@ export const PLACES = [
   Trouble.PAUSE_LOCK,
   Trouble.PAUSE_COMPARE,
   Trouble.PAUSE_NAMES,
+  Trouble.PAUSE_NAMED,
   Trouble.PAUSE_FILE,
   Trouble.PAUSE_OPEN,
 ] as const
 
 /** The file begins with them. */
 export const LAST_WORDS = "from now on"
+/** Every page of the large file of `while-busy.c` begins with them. */
+export const LARGE_WORDS = "a page of the large file"
 
 /** What a case knows of an error that the page got. */
 export interface Told {
@@ -51,7 +59,7 @@ export interface Told {
 /**
  * The first message to a disk Worker that stops. It says with an empty message that it has stopped, and goes on after one.
  * One with a full disk says when `LAST_WORDS` are saved. It hears nothing while it sleeps, so it looks whether `room` is 1.
- * One with slow reads counts them in `reads`.
+ * One with slow or counted reads counts them in `reads`.
  */
 export interface Gate {
   readonly gate: MessagePort
@@ -70,6 +78,9 @@ export const Deed = {
   /** Has the file open until `RELEASE`, without the volume's lock. A tab that is just ending can do that. */
   HOLD: "hold",
   RELEASE: "release",
+  /** Has the volume's lock until `UNLOCK`. */
+  LOCK: "lock",
+  UNLOCK: "unlock",
   /** Deletes the volume's file, as a person can in the browser's tools. */
   DELETE: "delete",
   /** Remembers a directory, for `BREAK`. */

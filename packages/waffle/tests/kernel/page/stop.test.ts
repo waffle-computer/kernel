@@ -41,6 +41,7 @@ async function systemWith(kernel: Kernel, files: Files, own = mountedDisk()): Pr
     pending: { stop: () => {} },
     ended: new AbortController(),
     keeperEnd: new AbortController(),
+    watchEnd: new AbortController(),
     pageLock: { release: () => {} },
   }) as unknown as System
 }
@@ -60,7 +61,7 @@ async function openSystem() {
   return { system, files, disk, file, page, worker }
 }
 const isToldToClose = async (w: Int32Array): Promise<void> => {
-  while (Atomics.load(w, Head.DISK_HOLD) !== DiskHold.LET_GO) await Bun.sleep(1)
+  while (Atomics.load(w, Head.DISK_HOLD) === DiskHold.KEEP) await Bun.sleep(1)
 }
 
 test.each([0, Errno.NOSPC])(
@@ -211,7 +212,7 @@ test(
     const freed = Promise.withResolvers<void>()
     const free = (): Promise<void> => (asked.resolve(), freed.promise)
     const own = startMounted({
-      stuck: { isThere: async () => true, isHeld: async () => false, free },
+      stuck: { isThere: async () => true, free },
     })
     const system = await systemWith(new Kernel(memory, at, PAGE_OWNER), files, own)
     let isOver = false

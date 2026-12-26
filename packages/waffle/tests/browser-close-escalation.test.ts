@@ -179,6 +179,7 @@ class FakeBrowser {
     then = "",
     /** The helper's code. */
     helperCode = idle,
+    engine: "firefox" | "webkit" = "webkit",
   ) {
     this.helperFile = join(root, "helper")
     const script = `const env = { ...process.env };
@@ -188,7 +189,7 @@ await Bun.write(${JSON.stringify(this.helperFile)}, String(helper.pid));
 ${idle};
 ${then}`
     this.leader = Bun.spawn([process.execPath, "-e", script], {
-      env: tree.options("webkit", {}).env,
+      env: tree.options(engine, {}).env,
       detached: true,
       stdout: "ignore",
       stderr: "inherit",
@@ -246,6 +247,27 @@ ${then}`
     if (errors.length) throw errors[0]
   }
 }
+
+/** The heading of a list of threads. */
+const THREADS = /^ *PID +LWP +STAT +WCHAN +COMMAND$/m
+/**
+ * Its process, the thread, a state, what it waits for, and a name, which the kernel cuts at 15
+ * characters.
+ */
+const THREAD = /^ *(\d+) +(\d+) +[A-Z]\S* +\S+ +(\S.{0,14})$/
+/** Each list of threads that was printed. A line of another shape is there as a whole. */
+function threadLists(calls: readonly (readonly unknown[])[]): (string | string[])[][] {
+  const lists = calls.flatMap(([text]) => String(text).split(THREADS).slice(1))
+  const read = (line: string): string | string[] => THREAD.exec(line)?.slice(1) ?? line
+  return lists.map((list) => list.trim().split("\n").map(read))
+}
+function mainThread(pid: number): string[] {
+  return [String(pid), String(pid), readFileSync(`/proc/${pid}/comm`, "utf8").trim()]
+}
+const haveMoreThreads = (pids: readonly number[]) => (): boolean =>
+  pids.every((pid) => readdirSync(`/proc/${pid}/task`).length > 1)
+const ofOthers = (pids: readonly number[], threads: (string | string[])[]) =>
+  threads.filter(([pid]) => !pids.includes(Number(pid)))
 
 /** A tagged, detached stand-in for a launched browser. */
 async function standInBrowser(
@@ -369,7 +391,30 @@ describe("browser close escalation", () => {
         const output = printed()
         expect(output).toContain("did not settle during teardown; its processes:")
         expect(output).toMatch(/PID +PPID +PGID +STAT +WCHAN/)
+        expect(output).not.toMatch(THREADS)
         expect(output).toContain("SIGKILL stopped ")
+      }, fake.cleanups())
+    },
+    KILLED_BROWSER_TEST_MS,
+  )
+
+  linuxTest(
+    "a Firefox whose close never settles also has its threads listed, once and without command lines",
+    async () => {
+      const tree = new LaunchedBrowserProcesses()
+      const fake = new FakeBrowser(root, tree, "", idle, "firefox")
+      await guarded(async () => {
+        const pids = [fake.leader.pid, await fake.ready()]
+        await eventually(haveMoreThreads(pids), "the stand-in browser has no second thread")
+        const main = pids.map(mainThread)
+        const owner = hungOwner(tree)
+        expect(await closeBrowserResources(noContexts(), new Set([owner]), 200)).toEqual([])
+        const lists = threadLists(errors.mock.calls)
+        expect(lists).toHaveLength(1)
+        const [threads = []] = lists
+        expect(threads).toEqual(expect.arrayContaining(main))
+        expect(threads.length).toBeGreaterThan(main.length)
+        expect(ofOthers(pids, threads)).toEqual([])
       }, fake.cleanups())
     },
     KILLED_BROWSER_TEST_MS,

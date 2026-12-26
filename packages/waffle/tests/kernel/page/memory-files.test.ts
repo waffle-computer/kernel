@@ -128,6 +128,8 @@ test("the Worker gives its memory back when files go", () => {
   // One save is enough. When nobody changes anything after that, there is no other.
   keeper().commit()
   expect(file.used).toBeLessThanOrEqual(MOST_WHEN_EMPTY)
+  // Room for deletions is for a device that others use too.
+  expect(keeper().lacksAside).toBe(false)
 })
 
 /** The same numbers in each run. */
@@ -385,7 +387,7 @@ test("a file at the limit can still be changed and made shorter", () => {
   expect(store.write(handle, new Uint8Array(PAGE), 2 * PAGE)).toBe(PAGE)
 })
 test("a limit that no word of the tables can hold is none", () => {
-  const limit = memoryLimit({ memoryPlaces: 2 ** 41 })
+  const limit = memoryLimit({ memoryPages: 2 ** 41 })
   const { store, fill, keeper } = world(new FileInMemory(), limit)
   store.mkdir(ROOT_INO, "/run", 0o755)
   expect(new Volumes(store).mount("/run", { pages: limit })).toBeGreaterThan(0)

@@ -1,5 +1,4 @@
-//! What is told when a file is opened and closed. While somebody watches, an open file remembers the name by which it was found, so
-//! that nobody has to go through all names later.
+//! What is told when a file is opened and closed.
 use super::telling::{By, tell_watchers};
 use super::{is_heard, tell_open};
 use crate::leaf::{Last, Leaf, entry_with};
@@ -11,7 +10,6 @@ use ground::lock::{Locked, Quiet};
 use ground::tables::area::Side;
 use ground::tables::processes::Process;
 use ground::tables::store::Handle;
-use ground::word::Named;
 
 /// What can happen to a file through an open one.
 pub const OF_OPEN_FILES: i32 = told::READ
@@ -33,7 +31,7 @@ fn is_noted(handle: &Handle) -> bool {
 /// The name that a path ends with, or the one that its links lead to, when that is one of this file. Nobody asks for it unless
 /// somebody wants to hear of open files. A directory has one name, which is found without this.
 #[inline(always)]
-pub fn name_behind(quiet: Quiet, question: Question, inode: InodeId) -> Option<EntryId> {
+fn name_behind(quiet: Quiet, question: Question, inode: InodeId) -> Option<EntryId> {
     if !is_heard(OF_OPEN_FILES) || inode.row().mode().get().is(FileType::Dir) {
         return None;
     }
@@ -109,28 +107,13 @@ fn tell_by_path(
 }
 /// A path has led to this file, and `handle` is new. `is_emptied`: what was in it is gone.
 #[inline(always)]
-pub fn tell_opened(
-    me: Locked,
-    handle: HandleId,
-    inode: InodeId,
-    name: Option<EntryId>,
-    is_emptied: bool,
-) {
+pub fn tell_opened(me: Locked, handle: HandleId, inode: InodeId, is_emptied: bool) {
     if is_heard(OF_OPEN_FILES) {
-        tell_of_new(me, handle, inode, name, is_emptied);
+        tell_of_new(me, handle, inode, is_emptied);
     }
 }
 #[inline(never)]
-fn tell_of_new(
-    me: Locked,
-    handle: HandleId,
-    inode: InodeId,
-    name: Option<EntryId>,
-    is_emptied: bool,
-) {
-    if let Some(name) = name {
-        me.set(handle.row().dir_at(), name.word());
-    }
+fn tell_of_new(me: Locked, handle: HandleId, inode: InodeId, is_emptied: bool) {
     if is_noted(handle.row()) {
         tell_open(me, told::OPENED, inode, handle);
     }

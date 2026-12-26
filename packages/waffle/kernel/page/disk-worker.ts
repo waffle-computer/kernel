@@ -4,6 +4,7 @@
  * volume it does the same with a file in its own memory, and nothing is saved.
  */
 import "../core-install.ts"
+import type { FirstLook } from "../../store/disk/disk-file.ts"
 import { lostSince } from "../../store/disk/disk-hold.ts"
 import { runDisk } from "../../store/disk/disk-loop.ts"
 import { holdLife } from "../../store/disk/disk-watch.ts"
@@ -11,6 +12,7 @@ import { FileInMemory } from "../../store/disk/memory-file.ts"
 import { openInMemory } from "../../store/disk/volume.ts"
 import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
 import { DISK_OWNER, Kernel } from "../core.ts"
+import { TABLES_VERSION } from "../tables-version.ts"
 import { eraseVolume } from "./disk-erase.ts"
 import type {
   EraseSetup,
@@ -21,7 +23,7 @@ import type {
   TellStage,
 } from "./disk-messages.ts"
 import { foundIn, mountVolume } from "./disk-mount.ts"
-import { openOwn, takeAgain } from "./disk-open.ts"
+import { lookFirst, openOwn, openThere, takeAgain } from "./disk-open.ts"
 import { progressTeller, ToldFile } from "./disk-progress.ts"
 import { diskSleep, keepSaving, STORE_OWNER } from "./disk-sleep.ts"
 import { troubleOf } from "./disk-trouble.ts"
@@ -39,43 +41,54 @@ addEventListener("message", ({ data }: MessageEvent<Setup | EraseSetup | GoAhead
   else void serve(data)
 })
 async function serve(setup: Setup): Promise<void> {
-  const { memory, at, life, pageLock, bell } = setup
+  const { version, memory, at, life, pageLock, bell } = setup
+  if (version !== TABLES_VERSION) return post({ otherBuild: true })
   let kernel: Kernel | undefined
   try {
+    const look = setup.name === undefined ? undefined : await lookFirst()
     if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
     const tables = new Kernel(memory, at, DISK_OWNER, bell)
     kernel = tables
     await holdLife(life)
     post({ here: true })
     if (setup.name === undefined) await serveMemory(setup, tables)
-    else await serveVolume(setup, tables)
+    else await serveVolume(setup, tables, look)
   } catch (error) {
     kernel?.wakeDiskWaiters()
     post({ trouble: troubleOf(error) })
   }
 }
-async function serveVolume(setup: OwnDiskSetup, kernel: Kernel): Promise<void> {
-  const { memory, at, name, checkpointAt, places, patience, programs } = setup
-  const { file: opened, giveBack } = await openOwn(name, patience, tellStage)
+async function serveVolume(
+  setup: OwnDiskSetup,
+  kernel: Kernel,
+  look: FirstLook | undefined,
+): Promise<void> {
+  const { memory, at, name, checkpointAt, memoryPages, patience, programs } = setup
+  const { file: opened, giveBack } = await openOwn(look)(name, patience, tellStage)
   await going.promise
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   const tellMoved = progressTeller(w, () => post({ moved: true }))
   const file = new ToldFile(opened, tellMoved)
   const started = performance.now()
-  const disk = await mountVolume(memory, at, file, programs, places)
+  const disk = await mountVolume(memory, at, file, programs, memoryPages)
   if (checkpointAt) disk.checkpointAt = checkpointAt
   disk.onAnswered = () => kernel.wakeDiskWaiters()
   disk.lock.onDropped = kernel.mutex.onDropped
-  post({ ready: performance.now() - started, lostSince: lostSince(w), found: foundIn(disk) })
+  const isInDoubt = disk.loss === undefined
+  const [ready, found] = [performance.now() - started, foundIn(disk)]
+  post({ ready, lostSince: lostSince(w), isInDoubt, found })
   const take = (signal: AbortSignal): Promise<GiveBack> => takeAgain(name, signal)
   await keepSaving({ memory, at, kernel, disk, file, giveBack, take })
 }
 /** The same with a file that is only here. */
-async function serveMemory({ memory, at, places }: MemorySetup, kernel: Kernel): Promise<void> {
+async function serveMemory(
+  { memory, at, memoryPages }: MemorySetup,
+  kernel: Kernel,
+): Promise<void> {
   await going.promise
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   const file = new FileInMemory()
-  const disk = openInMemory(memory, at, STORE_OWNER, file, places)
+  const disk = openInMemory(memory, at, STORE_OWNER, file, memoryPages)
   disk.onAnswered = () => kernel.wakeDiskWaiters()
   disk.lock.onDropped = kernel.mutex.onDropped
   post({ ready: 0, lostSince: undefined })
@@ -89,12 +102,13 @@ async function serveMemory({ memory, at, places }: MemorySetup, kernel: Kernel):
 async function erase(setup: EraseSetup): Promise<void> {
   const { name, life, pageLock, handoffTimeoutMs, programs } = setup
   try {
+    const look = await lookFirst()
     if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
     await holdLife(life)
     post({ here: true })
     // A page that has given this Worker up may have a runtime on the volume by now.
     await going.promise
-    await eraseVolume(name, programs, handoffTimeoutMs)
+    await eraseVolume(name, programs, handoffTimeoutMs, openThere(look))
     post({ erased: true })
   } catch (error) {
     post({ trouble: troubleOf(error) })

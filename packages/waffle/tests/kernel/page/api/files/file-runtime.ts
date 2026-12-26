@@ -18,6 +18,7 @@ import {
   Kernel,
   type KernelLayout,
   kernelLayout,
+  PAGE,
   PAGE_OWNER,
   type PageInRust,
 } from "../../../core.ts"
@@ -91,14 +92,23 @@ function keepInMemory(memory: SharedArrayBuffer, at: KernelLayout, pages: number
   turn()
   return () => void (hasEnded = true)
 }
+interface DiskWanted extends Pick<Wanted, "file">, Required<Pick<Wanted, "disk" | "pages">> {
+  /** How many pages all files in memory may have, when the test says it. */
+  readonly budget: number | undefined
+}
 /** Begins the disk that a test wants, and answers how to end it. */
 function startDisk(
   { memory, at }: Pick<FileRuntime, "memory" | "at">,
-  { disk, file, pages }: Pick<Wanted, "file"> & Required<Pick<Wanted, "disk" | "pages">>,
+  { disk, file, pages, budget }: DiskWanted,
 ): () => void {
-  if (disk === Disk.NONE) return keepInMemory(memory, at, pages)
-  const near = new NearDisk(memory, at, disk === Disk.FORGETFUL, file)
+  if (disk === Disk.NONE) return keepInMemory(memory, at, budget ?? pages)
+  const near = new NearDisk(memory, at, disk === Disk.FORGETFUL, file, budget)
   return () => near.end()
+}
+/** In pages, when the options have one. */
+function budgetIn({ filesystemBudget }: RuntimeOptions): number | undefined {
+  const bytes = filesystemBudget?.tmpfsBytes
+  return bytes === undefined ? undefined : Math.floor(bytes / PAGE)
 }
 export async function fileRuntime({
   disk = Disk.NONE,
@@ -109,7 +119,7 @@ export async function fileRuntime({
 }: Wanted = {}): Promise<FileRuntime> {
   const at = kernelLayout({ ...SIZES, pages })
   const { memory, core: modules } = memoryFor(at)
-  const endDisk = startDisk({ memory, at }, { disk, file, pages })
+  const endDisk = startDisk({ memory, at }, { disk, file, pages, budget: budgetIn(options) })
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, life, lastCalls, supplies, resolve } = startLater(options)
   const core = pageCore(kernel, modules)
@@ -130,9 +140,12 @@ export async function fileRuntime({
     image,
     watches: () => watches,
     bring: (...file) => pending.bringContents(...file),
+    serveGraphics: () => {},
+    dropGraphics: () => {},
     compileAhead: () => Promise.resolve(),
     placeCopies: () => {},
     packedProblem: () => undefined,
+    openLanes: () => Promise.reject(new Error("no program can start here")),
     // As the disk's Worker, it goes on until everything is saved.
     stop: async () => {
       const isSaved = disk === Disk.NONE || (await saved(files))

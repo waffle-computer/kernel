@@ -1,8 +1,6 @@
 /** Many pages of one site, in random order: each loss is told once, and nothing else is. */
 import { afterEach, expect, setSystemTime, test } from "bun:test"
 import type { ChangesLost } from "../../../../kernel/page/disk-errors.ts"
-import { setFileState } from "../../../../store/disk/disk-hold.ts"
-import { FileState } from "../../core.ts"
 import { type Page, Site } from "./played-pages.ts"
 
 const NOON = Date.UTC(2026, 11, 25, 12)
@@ -88,7 +86,7 @@ class Story {
   private async stepOf(open: Open): Promise<void> {
     const canReturn = !this.holder && open.awaySince === this.saves
     if (!canReturn || this.random(2) === 0) return this.close(open)
-    setFileState(open.page.w, FileState.OPEN)
+    open.page.takeBack()
     open.page.changes.back()
     open.page.changes.reopened()
     this.holder = open
@@ -119,7 +117,7 @@ class Story {
   }
   private giveAway(open: Open): void {
     open.page.changes.look()
-    setFileState(open.page.w, FileState.CLOSED)
+    open.page.giveAway()
     open.awaySince = this.saves
     this.away.push(open)
     this.holder = undefined

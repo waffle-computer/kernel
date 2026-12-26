@@ -50,8 +50,10 @@ export class Screen {
   async read(): Promise<Uint8Array<ArrayBuffer> | undefined> {
     if (this.left <= 0) await this.nextShare()
     while (!this.isClosed) {
-      // Whoever prints or leaves after this sets it again. So it comes before both questions, or the last one leaves unseen.
+      // Whoever prints, takes keys or leaves after this sets it again. So it comes before all three questions, or the last one leaves
+      // unseen, or the rest of a long paste waits for ever.
       this.screens.forget(this.terminal)
+      this.type()
       // The last program may print before it leaves, so this question comes first.
       const isLast =
         this.isLast || (this.endsWhenLeft && this.screens.terminals.isLeft(this.terminal))
@@ -103,9 +105,13 @@ export class Screen {
 
   /** Something may have changed. Output that nobody waits for stays where it is. */
   look(hasOutput: boolean): void {
+    this.type()
+    if (hasOutput) this.wake()
+  }
+  /** What there is room for. */
+  private type(): void {
     const { terminals } = this.screens
     if (this.input.pour((bytes) => terminals.type(this.terminal, bytes))) this.screens.sooner()
-    if (hasOutput) this.wake()
   }
   private wake(): void {
     this.goOn?.()

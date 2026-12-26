@@ -7,6 +7,7 @@ import {
   Head,
   layoutOf,
   MountField,
+  type MountOptions,
   mountRow,
   newStat,
   OpenFlag,
@@ -264,10 +265,10 @@ for (const [what, act] of Object.entries(STOPPED_ACTS))
 
 test.each([2 ** 31, 2 ** 40, Number.MAX_SAFE_INTEGER])(
   "a budget of %p pages is a lot",
-  (places) => {
+  (memoryPages) => {
     const at = layoutOf(SIZES)
     const memory = new SharedArrayBuffer(at.bytes)
-    const disk = openVolume(memory, at, DISK, new MemoryFile(), places)
+    const disk = openVolume(memory, at, DISK, new MemoryFile(), memoryPages)
     const store = new SharedStore(memory, at, PROGRAMS)
     store.onSync = () => disk.commit()
     store.loader = disk.loader
@@ -276,5 +277,100 @@ test.each([2 ** 31, 2 ** 40, Number.MAX_SAFE_INTEGER])(
     expect(new Volumes(store).mount("/m")).toBeGreaterThan(FIRST_VOLUME)
     const handle = store.open(ROOT_INO, "/m/file", NEW, 0o644)
     expect(store.write(handle, new Uint8Array(PAGE), 0)).toBe(PAGE)
+  },
+)
+
+// The last one is more than the whole cache, so the disk Worker has to keep most of it.
+test.each([12, SIZES.pages / 2 + 12, SIZES.pages * 2])(
+  "beside a saved volume all mounts share a budget of %p pages, and no page is missing",
+  (memoryPages) => {
+    const at = layoutOf(SIZES)
+    const memory = new SharedArrayBuffer(at.bytes)
+    const disk = openVolume(memory, at, DISK, new MemoryFile(), memoryPages)
+    const store = new SharedStore(memory, at, PROGRAMS)
+    store.onSync = () => disk.commit()
+    store.loader = disk.loader
+    const volumes = new Volumes(store)
+    for (const path of ["/m", "/n"]) {
+      expect(store.mkdir(ROOT_INO, path, 0o755)).toBe(0)
+      expect(volumes.mount(path, { pages: memoryPages })).toBeGreaterThan(FIRST_VOLUME)
+    }
+    // Pages of files, without those that only say where these are.
+    const fill = (path: string, most: number): number => {
+      const handle = store.open(ROOT_INO, path, NEW, 0o644)
+      let pages = 0
+      while (pages < most && store.write(handle, new Uint8Array(PAGE), pages * PAGE) === PAGE)
+        pages++
+      expect(store.close(handle)).toBe(0)
+      return pages
+    }
+    const taken = (): number => store.w[mountRow(FIRST_VOLUME) + MountField.PAGES]!
+    expect(fill("/m/a", 5)).toBe(5)
+    fill("/n/a", memoryPages)
+    expect(taken()).toBe(memoryPages)
+    expect([fill("/m/b", 1), fill("/n/b", 1)]).toEqual([0, 0])
+    expect(fill("/saved", 20)).toBe(20)
+    expect(store.unlink(ROOT_INO, "/m/a")).toBe(0)
+    expect(fill("/n/b", 9)).toBe(5)
+    expect(check(store)).toEqual([])
+  },
+)
+
+/** Volumes in memory beside a saved one, when all together may have `memoryPages`. */
+function inBudget(memoryPages: number, volumes: Readonly<Record<string, MountOptions>>) {
+  const at = layoutOf(SIZES)
+  const memory = new SharedArrayBuffer(at.bytes)
+  const disk = openVolume(memory, at, DISK, new MemoryFile(), memoryPages)
+  const store = new SharedStore(memory, at, PROGRAMS)
+  store.onSync = () => disk.commit()
+  store.loader = disk.loader
+  for (const [path, options] of Object.entries(volumes)) {
+    expect(store.mkdir(ROOT_INO, path, 0o755)).toBe(0)
+    expect(new Volumes(store).mount(path, options)).toBeGreaterThan(FIRST_VOLUME)
+  }
+  return store
+}
+/** Files of one page, until there is no room. Answers how many. */
+function fillPages(store: SharedStore, path: string): number {
+  for (let count = 0; ; count++) {
+    const handle = store.open(ROOT_INO, `${path}/${count}`, NEW, 0o644)
+    const written = store.write(handle, new Uint8Array(PAGE), 0)
+    expect(store.close(handle)).toBe(0)
+    if (written === PAGE) continue
+    expect(written).toBe(FULL)
+    return count
+  }
+}
+
+test.each([0, 1, 12])(
+  "the system's own files have their room beside a budget of %p pages, full or not",
+  (memoryPages) => {
+    const OWN = 5
+    const store = inBudget(memoryPages, { "/m": {}, "/own": { pages: OWN, hasOwnRoom: true } })
+    expect(roomAt(store, "/own")).toMatchObject({ blocks: OWN, free: OWN, available: OWN })
+    expect(fillPages(store, "/m")).toBe(memoryPages)
+    expect(roomAt(store, "/own")).toMatchObject({ blocks: OWN, free: OWN, available: OWN })
+    // As many as it may have and no more, and nothing of the budget.
+    expect(fillPages(store, "/own")).toBe(OWN)
+    expect(roomAt(store, "/own")).toMatchObject({ blocks: OWN, free: 0, available: 0 })
+    expect(store.w[mountRow(FIRST_VOLUME) + MountField.PAGES]).toBe(memoryPages)
+    // What is deleted there is no room for programs.
+    expect(store.unlink(ROOT_INO, "/own/0")).toBe(0)
+    expect(roomAt(store, "/own")).toMatchObject({ free: 1 })
+    expect(store.w[mountRow(FIRST_VOLUME) + MountField.PAGES]).toBe(memoryPages)
+    // Whatever is mounted next in its row is an ordinary one.
+    const volumes = new Volumes(store)
+    expect(volumes.unmount("/own")).toBe(0)
+    expect(volumes.mount("/own")).toBeGreaterThan(FIRST_VOLUME)
+    expect(fillPages(store, "/own")).toBe(0)
+    expect(check(store)).toEqual([])
+  },
+)
+
+test.each([12, SIZES.pages / 2 + 12])(
+  "a mount without a limit of its own may have the whole budget of %p pages",
+  (memoryPages) => {
+    const store = inBudget(memoryPages, { "/m": {} })
+    expect(roomAt(store, "/m")).toMatchObject({ blocks: memoryPages, free: memoryPages })
   },
 )

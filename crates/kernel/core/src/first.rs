@@ -1,12 +1,11 @@
 //! Process number 1, and the end of a whole system. A page that only runs programs has neither.
 use crate::calls::begin;
-use crate::ends::can_signal;
 use crate::groups::processes;
 use crate::signals::send;
 use abi::layout::{Errno, Over, ProcessState, kernel, reboot_command};
 use abi::{Answer, Refusal};
 use ground::ids::Slot;
-use ground::lock::{self, Locked, Quiet};
+use ground::lock::{self, Locked};
 use ground::tables::global;
 use ground::tables::processes::{Pid, Signal, Status};
 
@@ -45,9 +44,6 @@ pub extern "C" fn reboot(caller: u32, command: u32) -> Answer {
         if !global::over().is(Over::No) {
             return Err(Errno::EBUSY.into());
         }
-        if !can_all_be_ended(locked.quiet()) {
-            return Err(Refusal::NotHere);
-        }
         end_system(locked, why, Status::NONE);
         Ok(())
     })
@@ -58,9 +54,6 @@ pub extern "C" fn reboot(caller: u32, command: u32) -> Answer {
 pub extern "C" fn force_stop(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        if !can_all_be_ended(locked.quiet()) {
-            return Err(Refusal::NotHere);
-        }
         if global::over().is(Over::No) {
             end_system(locked, Over::Stopped, Status::NONE);
         } else {
@@ -76,16 +69,10 @@ pub extern "C" fn force_stop(caller: u32) -> Answer {
 pub extern "C" fn end_everybody(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        if !can_all_be_ended(locked.quiet()) {
-            return Err(Refusal::NotHere);
-        }
         end_all(locked);
         Ok(())
     })
     .into()
-}
-fn can_all_be_ended(quiet: Quiet) -> bool {
-    can_signal(quiet, processes(quiet))
 }
 /// The system is over, and everybody ends with it.
 pub fn end_system(me: Locked, why: Over, status: Status) {

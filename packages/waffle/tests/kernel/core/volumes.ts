@@ -104,7 +104,13 @@ class Scene {
     const computed = path === "/proc" || dice.rarely(9)
     const pages = dice.rarely(2) ? undefined : dice.below(20)
     const mode = dice.rarely(3) ? 0o1777 : undefined
-    const options = { computed, ...(pages !== undefined && { pages }), ...(mode && { mode }) }
+    const hasOwnRoom = dice.rarely(3)
+    const options = {
+      computed,
+      hasOwnRoom,
+      ...(pages !== undefined && { pages }),
+      ...(mode && { mode }),
+    }
     const more = ` ${JSON.stringify(options)}`
     this.both("mount", path, more, (volumes) => volumes.mount(path, options))
   }

@@ -1,11 +1,11 @@
 //! Changes of names: `mkdir`, `mkfifo`, `symlink`, `link`, `rename`, `unlink` and `rmdir`. Each is one change under the lock, so nobody sees a
 //! file with two names during a `rename`, or with none.
 use crate::attributes::owns;
-use crate::calls::{Caller, Given, begin, with_paths};
+use crate::calls::{Caller, Given, begin, can_be_path, with_paths};
 use crate::create::{make_named, runs_as_group};
 use crate::entries::{NewEntry, free_pieces, may_add, may_change, rows_of, take_away};
-use crate::files::find_node;
-use crate::inodes::{Times, dirty_inode, is_kept, lacks_room, no_room, touch_directory};
+use crate::files::{find_node, is_leaving};
+use crate::inodes::{Times, dirty_inode, hand_back, is_kept, lacks_room, no_room, touch_directory};
 use crate::leaf::{Last, Leaf, entry_of};
 use crate::notices::{By, keep_last_name, tell, tell_gone};
 use crate::path::{Name, Who, count_links_anew};
@@ -16,12 +16,13 @@ use abi::layout::{Errno, FileType, may, mode_bit, store, told};
 use abi::{Answer, MAKE_FIFO, Refusal};
 use core::arch::wasm32::v128;
 use ground::edit::{Edit, Names, edit};
+use ground::free::Listed;
 use ground::host;
-use ground::ids::{EntryId, InodeId, Node};
+use ground::ids::{EntryId, HandleId, InodeId, Node};
 use ground::lock::{Locked, Outside, Quiet};
 use ground::tables::area::{Area, Side};
 use ground::tables::processes::Uid;
-use ground::tables::store::{Mode, head};
+use ground::tables::store::{Mode, OpenedBy, head};
 use ground::word::Named;
 
 /// Makes a directory, or a FIFO when the mode has [`abi::MAKE_FIFO`].
@@ -126,9 +127,13 @@ pub extern "C" fn symlink(
         make_link(outside, me, given, Aside::put(me, text))
     })
 }
-/// The next step of freeing files that nothing names or holds. Answers whether there is more to do.
+/// The next step of freeing files that nothing names or holds. Answers whether there is more to do. Mostly there is nothing, and then
+/// it takes no lock.
 #[unsafe(no_mangle)]
 pub extern "C" fn reap(caller: u32) -> Answer {
+    if !is_any_dying() {
+        return Answer::DONE;
+    }
     let (me, mut outside) = begin(caller);
     let ms = host::now(&outside);
     edit(&mut outside, me.worker, |edit| {
@@ -239,9 +244,7 @@ fn make_node(outside: &mut Outside, me: Caller, given: Given, mode: u32) -> Resu
 #[inline(always)]
 fn make_link(outside: &mut Outside, me: Caller, given: Given, text: Aside) -> Result<(), Refusal> {
     const EVERYTHING: u32 = 0o777;
-    if text.bytes == 0 {
-        return Err(Errno::ENOENT.into());
-    }
+    can_be_path(text.bytes)?;
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
         let question = given.by(edit.quiet(), me)?;
@@ -407,9 +410,11 @@ fn move_name(
         // First, because it may not get the row of a name that goes.
         let renamed = new.give(edit, inode);
         tell_of_move(*edit, inode, entry, renamed);
+        pass_name(edit, inode, entry, renamed.into());
         take_away(edit, entry);
         if let Some((there, old)) = over {
             keep_last_name(*edit, there, old);
+            pass_name(edit, old, there, OpenedBy::REMOVED);
             take_away(edit, there);
         }
         let times = Times::take(quiet, ms);
@@ -559,12 +564,30 @@ fn remove_name(
         edit.open_names(Names::Move, parent, inode);
         tell(*edit, told::DELETED, inode, By::Name(entry), 0);
         keep_last_name(*edit, entry, inode);
+        pass_name(edit, inode, entry, OpenedBy::REMOVED);
         take_away(edit, entry);
         let times = Times::take(edit.quiet(), ms);
         let is_gone = lose_name(edit, parent, inode, times);
         touch_directory(edit, parent, times);
         Ok(is_gone && reap_step(edit, ms))
     })
+}
+/// Whoever has this file open by the name `from` has it by `to` from now on. So its name is still known when it has several. The undo
+/// has room for all handles that there can be.
+#[inline(always)]
+fn pass_name(edit: Edit, inode: InodeId, from: EntryId, to: OpenedBy) {
+    if !inode.row().opens().is(0) && !is_directory(inode) {
+        pass_to_handles(edit, inode, from, to);
+    }
+}
+#[inline(never)]
+fn pass_to_handles(edit: Edit, inode: InodeId, from: EntryId, to: OpenedBy) {
+    let handles = (1..HandleId::high().get() as i32).filter_map(HandleId::from_word);
+    for row in handles.map(HandleId::row) {
+        if row.node().is(Some(Node::Stored(inode))) && row.opened_by().is(from.into()) {
+            edit.set(row.opened_by(), to);
+        }
+    }
 }
 /// `parent` has lost a name of this one. Answers whether nothing names or holds it any more.
 #[inline(always)]
@@ -583,7 +606,7 @@ pub fn lose_name(edit: Edit, parent: InodeId, inode: InodeId, times: Times) -> b
     dirty_inode(edit, inode);
     let is_gone = row.links().is(0) && row.opens().is(0);
     if is_gone {
-        let_die(edit, inode);
+        let_die(*edit, inode);
     }
     is_gone
 }
@@ -592,9 +615,29 @@ pub fn lose_name(edit: Edit, parent: InodeId, inode: InodeId, times: Times) -> b
 
 /// Nothing names or holds this one any more.
 #[inline(always)]
-pub fn let_die(edit: Edit, inode: InodeId) {
-    edit.set(inode.row().next_dying(), head().dying().get());
-    edit.set(head().dying(), Some(inode));
+pub fn let_die(me: Locked, inode: InodeId) {
+    me.set(inode.row().next_dying(), head().dying().get());
+    me.set(head().dying(), Some(inode));
+}
+/// Nobody has this one open any more. What it has is freed after this change, by [`reap`], because it may be a lot.
+#[inline(always)]
+pub fn closed_last(me: Locked, inode: InodeId) {
+    let row = inode.row();
+    if row.links().is(0) {
+        let_die(me, inode);
+    } else if is_leaving(row) {
+        hand_back(me, inode);
+    }
+}
+/// The next one that is freed. Another one than before says that a change has left something for [`reap`].
+#[inline(always)]
+pub fn next_to_free(_: Locked) -> Option<InodeId> {
+    head().dying().get()
+}
+/// Whether a file waits to be freed. Whoever asks without the lock may hear of one that somebody else frees right now.
+#[inline(always)]
+pub fn is_any_dying() -> bool {
+    head().dying().load().is_some()
 }
 /// Frees what the first dying file has, and then the file. Of a long one it frees only a part, so that nobody waits for the size of
 /// somebody else's file, and the next step goes on. Whoever is ended before that leaves it to the next one that comes here. Answers

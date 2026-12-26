@@ -4,6 +4,7 @@
 //! was printed. Everything else changes under it.
 use super::files::WaitList;
 use super::processes::{Pid, Uid};
+use super::store::Mode;
 use crate::abi::layout::{
     Flow, Master, kernel, new_termios, pty, ring, terminal, terminal_call as call, terminal_line,
     termios,
@@ -65,6 +66,8 @@ row! {
         /// The thread whose `read` has waited longest. Others get nothing until that is over, whoever wakes first. On Linux a `read`
         /// has `atomic_read_lock` for that.
         reader: Word<OrZero<Slot>> = READER;
+        /// The core in TypeScript, which makes some terminals before this one can, leaves it empty.
+        mode: Word<Mode> = MODE;
     }
 }
 impl TerminalId {
@@ -196,6 +199,8 @@ row! {
         out_tail: Word<u32> = OUT_TAIL;
         /// Output up to here may be read. It follows from the line, and is written after each of its changes.
         shown: Word<u32> = SHOWN;
+        /// Typed bytes up to here are taken for good, so the page may type over them. It is `raw_tail` after each change that counts.
+        taken: Word<u32> = TAKEN;
     }
 }
 
@@ -332,14 +337,17 @@ impl<'held> Editing<'held> {
     }
 }
 impl Terminal {
-    /// All that was changed so far counts, and output up to `shown` may be read. Not before that: whoever reads it needs no lock,
-    /// and no undo reaches what they have.
+    /// All that was changed so far counts. Output up to `shown` may be read, and the keys that were taken may be typed over. Not
+    /// before that: whoever does it needs no lock, and no undo reaches what they have read or typed.
     #[inline(always)]
     pub fn save(&self, locked: Locked, shown: u32) {
         locked.savepoint();
-        let word = self.ends().shown();
-        if !word.is(shown) {
-            word.store(shown);
+        let ends = self.ends();
+        let taken = self.line().raw_tail().get();
+        for (word, end) in [(ends.shown(), shown), (ends.taken(), taken)] {
+            if !word.is(end) {
+                word.store(end);
+            }
         }
     }
 }

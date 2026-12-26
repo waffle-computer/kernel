@@ -1,17 +1,10 @@
-import type { GraphicsGrant } from "./protocol.js"
+import type { DisplayGpuClient } from "./gpu-bindings.js"
 
 export interface GraphicsSession {
   revoke(): void
 }
 
-export interface ImageEligibility {
-  readonly pid: number
-  readonly generation: number
-  readonly signal: AbortSignal
-  active(): boolean
-}
-
-interface SessionOwner {
+export interface SessionOwner {
   readonly display: object
   /**
    * The end of the display and the session's own revocation. They stay apart because a running
@@ -19,27 +12,22 @@ interface SessionOwner {
    * See "A joined abort signal keeps its page" in plans/browser-workarounds.md.
    */
   readonly ends: readonly AbortSignal[]
-  launch(image: ImageEligibility): GraphicsGrant
+  opened(client: DisplayGpuClient): void
 }
 
 const sessions = new WeakMap<GraphicsSession, SessionOwner>()
-/** Each primary grant a session issued for one image, with whether it is still unrevoked. */
-const primaryGrants = new WeakMap<GraphicsGrant, () => boolean>()
-
-export function registerPrimaryGrant(grant: GraphicsGrant, live: () => boolean): void {
-  primaryGrants.set(grant, live)
-}
-
-/** True only for a session's unrevoked primary grant; a direct grant or none is false. */
-export function primaryGrantLive(grant: GraphicsGrant | undefined): boolean {
-  const live = grant && primaryGrants.get(grant)
-  return live !== undefined && live()
-}
 
 export function sessionEnded(owner: SessionOwner): boolean {
   return owner.ends.some((end) => end.aborted)
 }
 
+/** Its programs get no connection any more, though the last one may not be closed yet. */
+export function isRevoked(session: GraphicsSession): boolean {
+  const owner = sessions.get(session)
+  return !owner || sessionEnded(owner)
+}
+
+/** Throws for a session of another display, and for one that has ended. */
 export function graphicsSessionOwner(session: GraphicsSession, display: object): SessionOwner {
   const owner = sessions.get(session)
   if (owner?.display !== display) throw new Error("Foreign graphics session")
@@ -47,14 +35,13 @@ export function graphicsSessionOwner(session: GraphicsSession, display: object):
   return owner
 }
 
-/** The broker can resolve a policy without loading the display port or open codec. */
 export function registerSession(
   display: object,
   lifetime: AbortSignal,
-  launch: SessionOwner["launch"],
+  opened: SessionOwner["opened"],
 ): GraphicsSession {
   const controller = new AbortController()
   const session = Object.freeze({ revoke: () => controller.abort() })
-  sessions.set(session, { display, ends: [lifetime, controller.signal], launch })
+  sessions.set(session, { display, ends: [lifetime, controller.signal], opened })
   return session
 }

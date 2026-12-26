@@ -3,6 +3,8 @@
  * keeps its faults. With `LAB_CORE=typescript` each case has to fail, and that shows that it sees the fault.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/repaired.ts [CASE...]`.
  */
+// First, because it takes the place of the browser's clock.
+import "./still-clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
@@ -20,7 +22,19 @@ import {
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { ALL_CHANGES, Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
 import { ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
-import { Disposition, Errno, MAX_THREADS, NONE, P, Task, THREAD_OVER } from "../core.ts"
+import {
+  Disposition,
+  Errno,
+  F,
+  MAX_THREADS,
+  NONE,
+  P,
+  ProgramFiles,
+  StoreErrno,
+  Task,
+  THREAD_OVER,
+  Unfinished,
+} from "../core.ts"
 import { LONG, stopClock, USERS, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
@@ -34,6 +48,7 @@ import {
   INFINITE,
   kill,
   limitsOf,
+  link,
   mkdir,
   pipe,
   rename,
@@ -41,12 +56,14 @@ import {
   setLimits,
   setpgid,
   signal,
+  symlink,
   threadExit,
   threadKill,
   unlink,
 } from "./programs.ts"
 import { Asleep, BUFFER, OUT, Program } from "./program.ts"
 import { childOf, NEXT, secondThread, START, thread } from "./relatives.ts"
+import { smallCases } from "./repaired-calls.ts"
 import { socketCases } from "./repaired-sockets.ts"
 import "./timers.ts"
 import "./with-terminals.ts"
@@ -57,6 +74,8 @@ const FIRST_THREAD = 1
 /** Which of the first processes belong to somebody else than root, and the one that is number 1 where there is one. */
 const [FIRST, OWNER, STRANGER] = [0, 1, 3]
 const EVERYBODY = -1
+/** Two names of one file, and what is said of a name that is gone. */
+const [FIRST_NAME, SECOND_NAME, REMOVED] = ["/open/a", "/open/d/second", "removed"]
 /** Where `waitid` writes the time of the child, in nanoseconds. */
 const TIME_IN_INFO = 24
 const NS_PER_UNIT = 10_000n
@@ -106,6 +125,33 @@ function isAt(
   f.equal(`the signal that ends it ${when}`, kernel.proc(slot, P.Kill), ends)
   f.equal(`the signal that stopped it ${when}`, kernel.proc(slot, P.Stopped), stops)
 }
+/** The file `/open/a` with a second name in another directory, and what `/proc/self/fd` says of the files that somebody opens. */
+class Named {
+  readonly h: Hand
+  constructor(
+    readonly f: Findings,
+    isDurable: boolean,
+  ) {
+    this.h = new Hand(isDurable)
+    this.does("link", link(this.h, FIRST_NAME, SECOND_NAME))
+  }
+  does(what: string, errno: number): void {
+    this.f.equal(what, errno, 0)
+  }
+  open(path: string, how: Parameters<Hand["open"]>[1] = {}): number {
+    const fd = this.h.open(path, how)
+    this.f.isTrue(`open ${path}: ${fd}`, fd >= 0)
+    return fd
+  }
+  has(what: string, fd: number, name: string): void {
+    this.isOf(what, this.h.row(fd, F.Target), name)
+  }
+  isOf(what: string, handle: number, name: string): void {
+    const { files } = this.h.world
+    const said = files.pathOfOpen(files.inoOf(handle), handle)
+    this.f.equal(what, said === -StoreErrno.NOENT ? REMOVED : said, name)
+  }
+}
 const waitsFor = (h: Hand, { slot }: Task): number => {
   const { kernel } = h.world
   return kernel.proc(slot, P.Pending) | kernel.proc(slot, P.Shared)
@@ -115,6 +161,7 @@ const waitsFor = (h: Hand, { slot }: Task): number => {
 const FROM_BACKGROUND = {
   read: [Rare.TTIN, (program: Program, fd: number) => program.readText(fd)],
   write: [Signal.TTOU, (program: Program, fd: number) => program.writeText(fd, "x")],
+  "write nothing": [Signal.TTOU, (program: Program, fd: number) => program.writeText(fd, "")],
   change: [
     Signal.TTOU,
     (program: Program, fd: number) => program.ioctl(fd, Ioctl.TCSETS, toStop()),
@@ -249,8 +296,8 @@ const cases: Cases = {
     const child = childOf(h, h.task)
     setpgid(h, child.pid, child.pid)
     const second = thread(h, child, true)
-    kernel.setTime(child.slot, 300)
-    kernel.setTime(second, 20)
+    kernel.ran(child.slot, 300)
+    kernel.ran(second, 20)
     kernel.setProc(child.slot, P.CpuChildren, 1)
     const tells = (what: string, event: WaitOption): void => {
       const options = event | WaitOption.NOHANG | WaitOption.WUSAGE
@@ -275,11 +322,11 @@ const cases: Cases = {
     const { task, world } = h
     const { kernel } = world
     const second = thread(h, task, true)
-    kernel.setTime(task.slot, 600)
-    kernel.setTime(second, 100)
+    kernel.ran(task.slot, 600)
+    kernel.ran(second, 100)
     kernel.replace(second, START, NEXT)
     // What follows until it has left is no longer its program's.
-    kernel.setTime(second, 101)
+    kernel.ran(second, 101)
     for (const slot of [task.slot, second]) kernel.end(slot, kernel.exitOf(slot))
     f.equal("the time of the next program's thread", kernel.timeOf(task.slot, false), 100)
     f.equal("the time of the process", kernel.timeOf(task.slot, true), 701)
@@ -291,13 +338,13 @@ const cases: Cases = {
     const program = new Program(h)
     const child = childOf(h, h.task)
     const below = childOf(h, child)
-    kernel.setTime(below.slot, 50 * HOUR + 1)
+    kernel.ran(below.slot, 50 * HOUR + 1)
     kernel.end(below.slot, 0)
     f.equal("its own child", kernel.wait(child.slot, WaitFor.Any, 0, false, new Int32Array(2)), 0)
     f.equal("the time of that one", kernel.childrenTime(child.slot), 50 * HOUR + 1)
     const second = thread(h, child, true)
-    kernel.setTime(child.slot, 20 * HOUR + 2)
-    kernel.setTime(second, 30 * HOUR + 3)
+    kernel.ran(child.slot, 20 * HOUR + 2)
+    kernel.ran(second, 30 * HOUR + 3)
     kernel.replace(second, START, NEXT)
     for (const slot of [child.slot, second]) kernel.end(slot, kernel.exitOf(slot))
     f.equal("the thread that goes on", kernel.timeOf(child.slot, false), 30 * HOUR + 3)
@@ -402,8 +449,7 @@ const cases: Cases = {
     f.equal("nobody watches a itself", program.forget(there, 2), 0)
     program.news(there)
     f.equal("close", program.close(a), 0)
-    // On Linux `all` hears "1:8 a". Here TypeScript closes a file that has no name, and it knows no last names.
-    told("closed", nothing, nothing)
+    told("closed", "1:8 a", nothing)
     f.equal("the tree", program.observe(all, "/", ALL_CHANGES | Bit.RECURSIVE), 2)
     f.equal("only the tree", program.forget(all, 1), 0)
     program.news(all)
@@ -651,12 +697,110 @@ const cases: Cases = {
     f.equal("the next file", h.open("/etc"), 1)
     f.isWhole(h)
   },
+  // Package managers give one file many names, and programs look for their packages beside the one they opened.
+  "an open file has the name that it was opened by, however that was"(f) {
+    const n = new Named(f, false)
+    const { h } = n
+    n.does("symlink", symlink(h, "d/second", "/open/leads"))
+    const two = n.open(SECOND_NAME)
+    n.has("the first name", n.open(FIRST_NAME), FIRST_NAME)
+    n.has("the second name", two, SECOND_NAME)
+    n.has("a remembered path", n.open(SECOND_NAME), SECOND_NAME)
+    h.look("/open/./d/second")
+    n.has("after stat", n.open("/open/./d/second"), SECOND_NAME)
+    n.has("through a link", n.open("/open/leads"), SECOND_NAME)
+    const create = { flags: Open.CREAT, write: true }
+    n.has("through a link, with O_CREAT", n.open("/open/leads", create), SECOND_NAME)
+    n.has("from a directory", n.open("second", { dir: n.open("/open/d") }), SECOND_NAME)
+    n.has("emptied", n.open(SECOND_NAME, { flags: Open.TRUNC, write: true }), SECOND_NAME)
+    n.has("a new file", n.open("/open/fresh", create), "/open/fresh")
+    n.has("a copy", dupTo(h, two, 20, 0), SECOND_NAME)
+    f.isWhole(h)
+  },
+  "the program that a start keeps has the name that it was found by, also after a move"(f) {
+    const n = new Named(f, false)
+    const { h } = n
+    const { calls, kernel } = h.world
+    const programs = new ProgramFiles(calls)
+    h.chmod(FIRST_NAME, 0o755)
+    const found = programs.open(h.task, SECOND_NAME, new Unfinished(h.task.slot))
+    if (typeof found === "number") throw new Error(`no program: ${found}`)
+    n.isOf("the open one", found.handle, SECOND_NAME)
+    n.does("keep", programs.keep(h.task.slot, found.handle))
+    const kept = kernel.fileWord(kernel.proc(h.task.slot, P.Uses) - 1, F.Target)
+    n.isOf("the one that is kept", kept, SECOND_NAME)
+    programs.close(h.task.slot, found.handle)
+    n.does("rename", rename(h, SECOND_NAME, "/open/moved"))
+    n.isOf("after a rename", kept, "/open/moved")
+    kernel.releaseFiles(h.task.slot)
+    f.isWhole(h)
+  },
+  "a move passes the name of an open file on, and a removal or another file takes it away"(f) {
+    for (const isDurable of [false, true]) {
+      const n = new Named(f, isDurable)
+      const { h } = n
+      const [one, two, other] = [n.open(FIRST_NAME), n.open(SECOND_NAME), n.open("/open/b")]
+      n.does("rename", rename(h, SECOND_NAME, "/open/moved"))
+      n.has("after a rename", two, "/open/moved")
+      n.has("the other name after that", one, FIRST_NAME)
+      n.does("rename", rename(h, "/open/d", "/open/folder"))
+      n.does("rename", rename(h, "/open/moved", "/open/folder/moved"))
+      n.has("in a directory that was moved", two, "/open/folder/moved")
+      n.does("rename", rename(h, "/open/b", "/open/folder/moved"))
+      n.has("another file has its place", two, REMOVED)
+      n.has("and has that name", other, "/open/folder/moved")
+      n.has("the other name still", one, FIRST_NAME)
+      n.does("unlink", unlink(h, "/open/folder/moved"))
+      n.has("a name that was removed", other, REMOVED)
+      n.does("link", link(h, FIRST_NAME, "/open/b"))
+      n.has("a new name is not the one it had", two, REMOVED)
+      n.does("unlink", unlink(h, FIRST_NAME))
+      n.has("a file that has another one left", one, REMOVED)
+      f.isWhole(h)
+    }
+  },
+  "the links of `/proc` say the name of an open file and pass it on, also while somebody watches"(
+    f,
+  ) {
+    const linkOf = (fd: number): string => `/proc/self/fd/${fd}`
+    for (const isWatched of [false, true]) {
+      const n = new Named(f, false)
+      const { h } = n
+      h.addProc()
+      eventsOf(h.world)
+      const program = new WatchProgram(h)
+      const says = (what: string, fd: number, name: string): void =>
+        f.equal(what, program.readlink(linkOf(fd)), name)
+      const [first, second] = [n.open(FIRST_NAME), n.open(SECOND_NAME)]
+      if (isWatched) {
+        const watches = program.inotify()!
+        for (const at of ["/open", "/open/d"])
+          f.isTrue(`a watch of ${at}`, program.observe(watches, at, ALL_CHANGES)! > 0)
+      }
+      says("the first", first, FIRST_NAME)
+      says("the second", second, SECOND_NAME)
+      const again = n.open(linkOf(second))
+      const created = n.open(linkOf(second), { flags: Open.CREAT, write: true })
+      says("opened again", again, SECOND_NAME)
+      says("opened again with O_CREAT", created, SECOND_NAME)
+      n.does("rename", rename(h, SECOND_NAME, "/open/moved"))
+      for (const fd of [second, again, created]) says("after a rename", fd, "/open/moved")
+      n.does("write", program.writeText(created, "x")!)
+      n.does("unlink", unlink(h, "/open/moved"))
+      // Whoever watches hears the other name of the file, and nobody else may take that for this one.
+      n.does("write", program.writeText(created, "x")!)
+      for (const fd of [second, again, created]) says("after unlink", fd, "/ (deleted)")
+      says("opened again after that", n.open(linkOf(second)), "/ (deleted)")
+      says("the first still", first, FIRST_NAME)
+      f.isWhole(h)
+    }
+  },
 }
 
 const chosen = coreNamed(process.env.LAB_CORE)
 stopClock()
 await chooseCore(chosen, coreFile)
-const all = { ...cases, ...socketCases }
+const all = { ...cases, ...smallCases, ...socketCases }
 await runCases(chosen === Core.TYPESCRIPT ? turned(all) : all, () => false)
 
 /** The same cases, each of which has to fail. */

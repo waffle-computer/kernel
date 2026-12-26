@@ -7,6 +7,9 @@ import {
 } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { SIGNAL_RECORD, SignalRecord } from "../../../kernel/core-ts/terminals/kernel/events.ts"
+import { Timer, TIMER_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import type { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { F } from "../core.ts"
 import { ANSWERS, BUFFER, OUT, PROC, Program } from "./program.ts"
 
 /** Behind the answers of `stat` and before the bytes of the program. */
@@ -29,6 +32,12 @@ export const inMs = (first: number, period = 0): Times => ({
   first: BigInt(first) * NS_PER_MS,
   period: BigInt(period) * NS_PER_MS,
 })
+const LONG_AGO = 1
+/** The time of a timer comes while others sleep, and nobody has looked since. */
+export function comesDue({ world: { kernel }, task }: Hand, timer: number, at = LONG_AGO): void {
+  const row = TIMER_BASE + kernel.fileWord(kernel.file(task.home, timer), F.Target) * Timer.WORDS
+  new Float64Array(kernel.memory)[(row + Timer.Due) / 2] = at
+}
 /** What each event of an `epoll` has, in the order in which they are shown. */
 const NEWS = [
   [Ready.In, "in"],

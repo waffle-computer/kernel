@@ -3,8 +3,9 @@ import { expect } from "bun:test"
 import { FakeLocks } from "../../../../../../tools/waffle-sim/origin/locks.ts"
 import { EMPTIED, foundIn } from "../../../../kernel/page/disk-mount.ts"
 import { LostChanges, type NoteStorage } from "../../../../kernel/page/own/lost-changes.ts"
+import { letGo, setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../../../store/disk/disk-watch.ts"
-import { OpenFlag, ROOT_INO, type StoreSizes } from "../../core.ts"
+import { FileState, OpenFlag, ROOT_INO, type StoreSizes } from "../../core.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { mounted } from "../../../store/mounted.ts"
 
@@ -126,6 +127,15 @@ export class Page {
   }
   save(): void {
     expect(this.tab.store.sync()).toBe(0)
+  }
+  /** Others can have the volume now. */
+  giveAway(state = FileState.CLOSED): void {
+    letGo(this.w)
+    setFileState(this.w, state)
+  }
+  takeBack(): void {
+    takeBack(this.w)
+    setFileState(this.w, FileState.OPEN)
   }
   /** The disk Worker lives a little longer than the page. */
   async end(): Promise<void> {

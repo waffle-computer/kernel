@@ -4,7 +4,7 @@ import { expect, test } from "bun:test"
 
 const PACKAGE = join(import.meta.dir, "../../../../..")
 const START = join(PACKAGE, "kernel/page/api/start.ts")
-const THREADS = /node:worker_threads|class HostWorker/
+const THREADS = /node:worker_threads|class (HostWorker|Folders)/
 
 async function codeFor(target: "browser" | "bun"): Promise<string> {
   const { outputs } = await Bun.build({ entrypoints: [START], target, splitting: true })

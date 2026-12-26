@@ -8,7 +8,7 @@
  * A note stays as it was written. Its writer or its reader takes it away, and no key is used twice. So two pages can't undo what the
  * other one has written, although nothing keeps them from writing at the same time.
  */
-import { fileState, isDiskGone } from "../../../store/disk/disk-hold.ts"
+import { fileState, isAway, isDiskGone } from "../../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import {
   hasUnsaved,
@@ -114,7 +114,7 @@ export class LostChanges {
       volume: found.id,
       isOnDisk: !found.isNew || Atomics.load(w, Head.COMMITS) > 0,
       last: String(time),
-      isGivenUp: fileState(w) === FileState.CLOSED,
+      isGivenUp: isAway(w),
       since: msOf(found.latest),
       left: Date.now(),
     }

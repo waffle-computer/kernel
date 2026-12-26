@@ -1,6 +1,6 @@
 //! What a thread and its process do with signals: `sigprocmask`, `sigsuspend`, `sigtimedwait`, `sigpending`, `sigaction` and
 //! `raise`.
-use crate::program::Span;
+use crate::program::{Span, bad_address};
 use crate::sleeps::{TIMESPEC_BYTES, milliseconds};
 use crate::turns::{
     Call, Done, caller, elsewhere, finish, mask_turns, missed, returns, returns_quietly, taken,
@@ -11,7 +11,7 @@ use crate::{Here, host, once_free, or_negative, registers};
 use abi::Numbered;
 use abi::child::became;
 use abi::layout::{
-    Errno, MaskChange, claimed, kernel::MAX_SIGNAL, signal, signal_mode, step, wire,
+    Disposition, Errno, MaskChange, claimed, kernel::MAX_SIGNAL, signal, signal_mode, step, wire,
 };
 use abi::{RefusalOf, StopOf};
 
@@ -44,8 +44,6 @@ mod slow {
         pub safe fn sigtimedwait(set: u32, signal: u32, info: u32, time: u32) -> i32;
         #[link_name = "runtime_proc.claim_signal"]
         pub safe fn claim_signal(info: u32) -> i32;
-        #[link_name = "runtime_proc.signal_pending"]
-        pub safe fn signal_pending(out: u32) -> i32;
         #[link_name = "runtime_proc.signal"]
         pub safe fn signal(signal: i32, mode: i32) -> i32;
     }
@@ -90,12 +88,15 @@ pub fn mask_at(address: u32) -> Option<u32> {
 
 #[unsafe(export_name = "runtime_proc.signal_mask")]
 pub extern "C" fn signal_mask(how: i32, set: u32, old: u32) -> Done {
-    let result = if change(how, set, old).is_some() {
-        taken(Call::Mask);
-        wire::SUCCESS
-    } else {
-        missed(Call::Mask, 0, 0);
-        slow::signal_mask(how, set, old)
+    let result = match change(how, set, old) {
+        Some(changed) => {
+            taken(Call::Mask);
+            or_negative(changed)
+        }
+        None => {
+            missed(Call::Mask, 0, 0);
+            slow::signal_mask(how, set, old)
+        }
     };
     if how & wire::NO_DISPATCH == 0 {
         returns(result)
@@ -103,58 +104,73 @@ pub extern "C" fn signal_mask(how: i32, set: u32, old: u32) -> Done {
         returns_quietly(result)
     }
 }
-/// `set` and `old` are 0 when the program has none. Nothing when this is for the import that was there before.
+/// `set` and `old` are 0 when the program has none.
 #[inline(always)]
-fn change(how: i32, set: u32, old: u32) -> Option<()> {
+fn change(how: i32, set: u32, old: u32) -> Here<u32> {
     /// No change: the kernel only tells the mask.
     const READ_ONLY: i32 = -1;
     mask_turns();
-    let (change, bits) = if set == 0 {
-        (READ_ONLY, 0)
+    let (Some(bits), Some(out)) = (mask_at(set), Span::of(old, MASK_BYTES)) else {
+        return bad_address();
+    };
+    let change = if set == 0 {
+        READ_ONLY
     } else {
         // libc sets that bit when no handler may run. None does here.
-        let change = MaskChange::from_number(how & !wire::NO_DISPATCH)?;
-        (change.number(), mask_at(set)?)
+        match MaskChange::from_number(how & !wire::NO_DISPATCH) {
+            Some(change) => change.number(),
+            None => return Some(Err(Errno::EINVAL.into())),
+        }
     };
-    let out = Span::of(old, MASK_BYTES)?;
     let before = kernel::mask(caller(), change, bits).result().ok()?;
     if old != 0 {
         out.put_long::<0>(for_program(before));
     }
-    Some(())
+    Some(Ok(0))
 }
 
-/// Makes a call that waits while its thread has another mask, see [`Masked::with`].
-#[inline(always)]
-pub fn with_mask<T>(mask: Option<u32>, wait: impl FnOnce() -> Here<T>) -> Here<T> {
-    let _masked = Masked::with(mask)?;
-    wait()
-}
-/// Its thread has another mask until this goes. A call with much in it keeps one of these and needs no closure, which would lie on
-/// a stack in memory.
+/// A thread has another mask until this goes. A call keeps one of these and needs no closure, which would lie on a stack in memory.
 pub struct Masked {
     has_mask: bool,
 }
 impl Masked {
-    /// Without a mask the thread waits with its own one. Nothing when the mask would hold back a signal that has come already: its
-    /// handler runs before the call, and the import that was there before sees to that.
+    /// Without a mask the thread waits with its own one.
     #[inline(always)]
-    fn with(mask: Option<u32>) -> Option<Masked> {
-        if mask.is_some_and(|mask| kernel::holds_back(caller(), mask)) {
-            return None;
-        }
+    fn with(mask: Option<u32>) -> Masked {
         // Neither of the two has an errno.
         let _ =
             once_free(|| kernel::suspend(caller(), i32::from(mask.is_some()), mask.unwrap_or(0)));
-        Some(Masked { has_mask: true })
+        Masked { has_mask: true }
     }
-    /// The same with the mask at this address of the program. At 0 there is none, and this does nothing.
+    /// With the mask at this address of the program. When it would hold back a signal that has come already, the handler of that runs
+    /// before the call, and may change the mask. This looks again after a stop too, but not for ever: a program can leave a signal
+    /// where it is, as the C library does while it has a lock of its own.
     #[inline(always)]
-    pub fn at(address: u32) -> Option<Masked> {
-        if address == 0 {
-            return Some(Masked { has_mask: false });
+    fn read_from(address: u32) -> Here<Masked> {
+        const LOOKS: u32 = 3;
+        let mut left = LOOKS;
+        loop {
+            let Some(mask) = mask_at(address) else {
+                return bad_address();
+            };
+            if left == 0 || !kernel::holds_back(caller(), mask) {
+                return Some(Ok(Masked::with(Some(mask))));
+            }
+            // A lane runs handlers only when a call is over.
+            if cfg!(feature = "lane") {
+                return None;
+            }
+            host::run_handlers();
+            left -= 1;
         }
-        Masked::with(Some(mask_at(address)?))
+    }
+    /// The same, but at 0 there is no mask, and this does nothing.
+    #[inline(always)]
+    pub fn at(address: u32) -> Here<Masked> {
+        if address == 0 {
+            return Some(Ok(Masked { has_mask: false }));
+        }
+        Masked::read_from(address)
     }
 }
 impl Drop for Masked {
@@ -185,11 +201,15 @@ fn suspend(mask: u32, bytes: u32) -> Here<u32> {
     if !matches!(bytes, 0 | MASK_BYTES) {
         return Some(Err(Errno::EINVAL.into()));
     }
-    let set = Span::of(mask, MASK_BYTES)?;
-    let mask = (bytes != 0).then(|| from_program(set.long::<0>()));
-    with_mask(mask, || {
-        Tries::new(Handled::Ends).until_over(|how| kernel::pause(caller(), how))
-    })
+    let _masked = if bytes == 0 {
+        Masked::with(None)
+    } else {
+        match Masked::read_from(mask)? {
+            Ok(masked) => masked,
+            Err(failure) => return Some(Err(failure)),
+        }
+    };
+    Tries::new(Handled::Ends).until_over(|how| kernel::pause(caller(), how))
 }
 
 /// Without `info` the program doesn't ask who sent the signal, and without `time` it waits as long as it takes.
@@ -207,11 +227,18 @@ pub extern "C" fn sigtimedwait(set: u32, signal: u32, info: u32, time: u32) -> D
 fn take(set: u32, signal: u32, info: u32, time: u32) -> Here<u32> {
     const NUMBER_BYTES: u32 = 4;
     turns(0);
-    let signals = mask_at(set).filter(|_| set != 0)?;
-    let signal = Span::of(signal, NUMBER_BYTES)?.unless_at_zero()?;
-    let info = Span::of(info, INFO_BYTES)?.unless_at_zero();
+    let (Some(signals), Some(signal)) = (
+        mask_at(set).filter(|_| set != 0),
+        Span::of(signal, NUMBER_BYTES).and_then(Span::unless_at_zero),
+    ) else {
+        return bad_address();
+    };
+    let (Some(info), Some(time)) = (Span::of(info, INFO_BYTES), Span::of(time, TIMESPEC_BYTES))
+    else {
+        return bad_address();
+    };
     let mut tries = Tries::new(Handled::Ends);
-    if let Some(time) = Span::of(time, TIMESPEC_BYTES)?.unless_at_zero() {
+    if let Some(time) = time.unless_at_zero() {
         let Some(time) = milliseconds(time) else {
             return Some(Err(Errno::EINVAL.into()));
         };
@@ -229,7 +256,7 @@ fn take(set: u32, signal: u32, info: u32, time: u32) -> Here<u32> {
         Err(failure) => return Some(Err(failure)),
     };
     signal.put_word::<0>(taken & claimed::SIGNAL);
-    if let Some(info) = info {
+    if let Some(info) = info.unless_at_zero() {
         tell(info, taken, sender);
     }
     Some(Ok(0))
@@ -290,14 +317,14 @@ fn tell(info: Span, taken: u32, (pid, status): (u32, i32)) {
 pub extern "C" fn signal_pending(out: u32) -> Done {
     turns(0);
     let Some(out) = Span::of(out, MASK_BYTES) else {
-        return elsewhere(Call::Pending, 0, 0, || slow::signal_pending(out));
+        return finish(Call::Pending, 0, -(Errno::EFAULT as i32));
     };
     out.put_long::<0>(for_program(kernel::held_signals(caller())));
     finish(Call::Pending, 0, wire::SUCCESS)
 }
 
-/// One call for all that a program does with signals besides its mask. Those of real time are for the import that was there
-/// before, and so is what is about no signal in particular: when a program may not be disturbed, and `abort`.
+/// One call for all that a program does with signals besides its mask. What is about no signal in particular is for the import that
+/// was there before: when a program may not be disturbed, and `abort`.
 #[unsafe(export_name = "runtime_proc.signal")]
 pub extern "C" fn signal(signal: i32, mode: i32) -> Done {
     match handle(signal, mode) {
@@ -308,14 +335,40 @@ pub extern "C" fn signal(signal: i32, mode: i32) -> Done {
 #[inline(always)]
 fn handle(signal: i32, mode: i32) -> Here<u32> {
     const CALLER: i32 = 0;
+    const NO_SIGNAL: i32 = 0;
     turns(0);
-    let signal = in_tables(signal)?;
-    match mode & signal_mode::MASK {
+    let asked = mode & signal_mode::MASK;
+    if signal == NO_SIGNAL || asked == signal_mode::ABORT && is_number(signal) {
+        return None;
+    }
+    let Some(signal) = in_tables(signal) else {
+        return Some(of_real_time(signal, asked).map_err(Into::into));
+    };
+    match asked {
         signal_mode::DEFAULT | signal_mode::IGNORE | signal_mode::HANDLE => {
             once_free(|| kernel::dispose(caller(), signal, mode))
         }
         signal_mode::RAISE => once_free(|| kernel::thread_kill(caller(), CALLER, signal)),
         signal_mode::QUERY => once_free(|| kernel::disposition(caller(), signal)),
-        _ => None,
+        _ => Some(Err(Errno::EINVAL.into())),
     }
+}
+/// A program can say what it does with a signal of real time, but the tables have no room for these, and nobody sends one.
+#[inline(always)]
+fn of_real_time(signal: i32, asked: i32) -> Result<u32, Errno> {
+    if !is_number(signal) {
+        return Err(Errno::EINVAL);
+    }
+    match asked {
+        signal_mode::DEFAULT | signal_mode::IGNORE | signal_mode::HANDLE => Ok(0),
+        signal_mode::RAISE => Err(Errno::ENOSYS),
+        signal_mode::QUERY => Ok(Disposition::Default as u32),
+        _ => Err(Errno::EINVAL),
+    }
+}
+/// Each signal has a bit in the mask of a program.
+#[inline(always)]
+fn is_number(signal: i32) -> bool {
+    const BITS_PER_BYTE: i32 = 8;
+    (1..=wire::MASK_BYTES * BITS_PER_BYTE).contains(&signal)
 }

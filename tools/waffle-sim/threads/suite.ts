@@ -2,6 +2,7 @@
 import type { Mutant, ProgramGlobals } from "../program.ts"
 import type { SuiteMutant } from "../suite.ts"
 import type { Dice } from "./dice.ts"
+import type { WasmParts } from "./wasm.ts"
 
 /** In how many of the seeds actors are put aside, how many of them, how often, and for how long. */
 export interface Holdups {
@@ -22,6 +23,8 @@ export interface ThreadSuite<Plan = unknown> {
   readonly mutants: readonly SuiteMutant[]
   /** What is different from the code that ships, so that a seed gets to what matters. */
   readonly changes: readonly Mutant[]
+  /** Builds the code in WebAssembly that the program calls. It gets those of the changes and defects that are in Rust. */
+  readonly wasm?: (changes: readonly Mutant[]) => Promise<WasmParts>
   /** The most actors that a plan has. */
   readonly actors: number
   /** Accesses of a usual run, so that switches and deaths fall inside it, and the most that a run may make. */

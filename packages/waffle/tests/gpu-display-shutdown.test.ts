@@ -11,7 +11,6 @@ import { DisplayService } from "../browser/display/service.js"
 import * as gpuServiceModule from "../browser/gpu/service.js"
 import { GpuScheduler, type GpuConnection } from "../browser/gpu/scheduler.js"
 import { gpuPayloadLayout } from "../browser/display/generated/graphics-layout.js"
-import { enrollGraphics } from "./fixtures/gpu/service-access.js"
 import { deferred, settle } from "./fixtures/gpu/core-fixture.js"
 
 const cleanups: (() => unknown)[] = []
@@ -112,22 +111,17 @@ for (const mode of ["suspend", "dispose", "already-revoking"] as const)
     })
     const rig = bridge()
     const owner = createDisplayOwner(() => {}, {
-      commandBytes: 64,
-      completionBytes: 64,
       worker: () => rig.value as unknown as Worker,
     })
-    const grant = owner.display.grant({ gpu: true, surfaces: [] })
-    enrollGraphics(grant)
-    cleanups.push(() => grant.connection.port.close())
+    const grant = owner.grant()
     const open: GraphicsOpen = {
-      type: "open",
       id: 1,
       control: new SharedArrayBuffer(64),
       commands: new SharedArrayBuffer(128),
       replies: new SharedArrayBuffer(128),
       arena: new SharedArrayBuffer(gpuPayloadLayout.byteLength),
     }
-    grant.connection.port.postMessage(open)
+    grant.open(open)
     await task()
     expect(rig.connections).toHaveLength(1)
     rig.connections[0]!.completions.start(
@@ -159,12 +153,12 @@ for (const mode of ["suspend", "dispose", "already-revoking"] as const)
     await settle()
     try {
       expect(rig.state.revokes).toBe(1)
-      expect(Atomics.load(new Int32Array(grant.connection.revocation), 0)).toBe(1)
+      expect(Atomics.load(new Int32Array(open.control), 0)).toBe(-64)
       expect(Atomics.load(new Int32Array(rig.state.gate!), 0)).toBeGreaterThanOrEqual(0)
       expect(rig.state.stops).toBe(0)
       expect(disposed).toBe(false)
       expect(retired).toBe(false)
-      expect(() => owner.display.grant({ gpu: true, surfaces: [] })).toThrow("disposed")
+      expect(() => owner.grant()).toThrow("disposed")
       for (let n = 0; n < 6; n++) await rig.turn()
       expect(rig.state.abandoned).toBe(1)
       expect(rig.replies.filter((reply) => reply.type === "retired")).toHaveLength(1)

@@ -64,12 +64,11 @@ test("a program's link leads the page to nothing that the program can't change",
 })
 test("one of root's own links means nothing in a directory that programs can change", async () => {
   const { root, files, others } = await system()
-  // Programs can't make one that is root's, but they can give it another name or move the directory that has it.
+  // Programs can neither make one that is root's nor give it another name, but they can move the directory that has it.
   await root.symlink("/usr/bin", "/usr/sbin")
   others.actFor(USER, USER)
-  const errno = others.link(ROOT_INO, "/usr/sbin", ROOT_INO, "/work/bin")
-  expect([0, -StoreErrno.PERM]).toContain(errno)
-  if (errno !== 0) await asRoot(files, () => files.symlink("/usr/bin", ROOT_INO, "/work/bin"))
+  expect(others.link(ROOT_INO, "/usr/sbin", ROOT_INO, "/work/bin")).toBe(-StoreErrno.PERM)
+  await asRoot(files, () => files.symlink("/usr/bin", ROOT_INO, "/work/bin"))
   expect((await root.stat("/work/bin", { follow: false })).uid).toBe(0)
   await expectHarmless(root, "/work/bin")
 

@@ -8,7 +8,6 @@ import {
   ON_DISK,
   PAGE,
   ROOT_INO,
-  SiteState,
   STAT_BYTES,
   STEP_PAGES,
 } from "../core.ts"
@@ -190,7 +189,6 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => p.call("fd_filestat_ext", 0, STAT_BYTES - 8),
   },
   "look at an open file with no room": {
-    notInRust: true,
     prepare: (p) => open(p, "/open/a"),
     call: (p) => p.call("fd_filestat_get", 0, { at: FAR }),
   },
@@ -379,7 +377,6 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => p.readAt(0, 100, 10),
   },
   "read at a place before the start": {
-    notInRust: true,
     prepare: (p) => file(p, 100),
     call: (p) => p.readAt(0, -1, 10),
   },
@@ -396,7 +393,6 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => p.readAt(0, 0, 10),
   },
   "read at a place in what is not open for that": {
-    notInRust: true,
     prepare: (p) => open(p, "/open/a", { rights: READ_WRITE & ~READ }),
     call: (p) => p.readAt(0, 0, 10),
   },
@@ -600,26 +596,36 @@ export const ATTRIBUTE_CASES: Cases = {
     },
     call: (p) => p.call("fd_sync", 0),
   },
-  "save a file while the page doesn't know whether the site was cleared": {
+  "save a file while nobody knows whether the site was cleared": {
     prepare: (p) => {
       open(p, "/open/a")
       allSaved(p)
-      p.world.files.w[Head.SITE] = SiteState.UNSURE
+      p.world.files.w[Head.FILE_DOUBTS] = 1
     },
-    call: (p) => p.call("fd_sync", 0),
+    call: (p) => [p.call("fd_sync", 0), p.call("fd_datasync", 0)],
   },
-  "save everything while the page doesn't know whether the site was cleared": {
+  "save everything while nobody knows whether the site was cleared": {
     prepare: (p) => {
       allSaved(p)
-      p.world.files.w[Head.SITE] = SiteState.UNSURE
+      p.world.files.w[Head.FILE_DOUBTS] = 1
     },
     call: (p) => p.call("sync"),
   },
-  "save a file when the site was cleared": {
+  "save a file when the disk Worker has looked into an earlier doubt only": {
     prepare: (p) => {
       open(p, "/open/a")
       allSaved(p)
-      p.world.files.w[Head.SITE] = SiteState.CLEARED
+      p.world.files.w[Head.FILE_DOUBTS] = 2
+      p.world.files.w[Head.DOUBTS_SETTLED] = 1
+    },
+    call: (p) => p.call("fd_sync", 0),
+  },
+  "save a file when the disk Worker has looked into every doubt": {
+    prepare: (p) => {
+      open(p, "/open/a")
+      allSaved(p)
+      p.world.files.w[Head.FILE_DOUBTS] = 2
+      p.world.files.w[Head.DOUBTS_SETTLED] = 2
     },
     call: (p) => p.call("fd_sync", 0),
   },

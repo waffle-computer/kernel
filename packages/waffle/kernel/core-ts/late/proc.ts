@@ -11,6 +11,7 @@ import type { Kernel } from "../combined/kernel/kernel.ts"
 import { Access, F, FILE_ACCESS, FileKind, isStored, LAST_PID, MAX_FDS, NONE, P, ProcState } from "../combined/kernel/layout.ts"
 import type { ComputedFiles } from "../files/src/shared/computed.ts"
 import { COMPUTED, InodeField as I, ModeFlag, MountField as M } from "../files/src/shared/layout.ts"
+import { OUTSIDE } from "../files/src/shared/lookup.ts"
 import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
 import { type DirSink, Errno, FileType, OpenFlag, ROOT_INO, type Stat, Time } from "../files/src/store.ts"
 import { nsAt } from "../files/src/time.ts"
@@ -92,7 +93,7 @@ export class Proc implements ComputedFiles {
   refresh: (slot: number) => void = () => {}
   /** What an open file is called that is no file of the store, or nothing. */
   nameOfOpen: (file: number) => string | undefined = () => undefined
-  /** The row of the open file behind `OPEN_FILE`, and the process and descriptor that have it. */
+  /** The row of the open file that a link was about last, as behind `OPEN_FILE`, and the process and descriptor that have it. */
   readonly opened = { file: NONE, slot: NONE, fd: NONE }
   /** The text that somebody reads in pieces. A file is computed when its first byte is read. */
   private kept = { handle: 0, node: 0, text: new Uint8Array(0) }
@@ -279,7 +280,8 @@ export class Proc implements ComputedFiles {
   private cwdOf(slot: number): number {
     const { kernel } = this
     const row = kernel.proc(slot, P.Cwd) - 1
-    const ino = row < 0 ? 0 : this.files.inoOf(kernel.fileWord(row, F.Target))
+    const handle = row < 0 ? 0 : kernel.fileWord(row, F.Target)
+    const ino = this.files.outsideFrom(row, handle) || this.files.inoOf(handle)
     // Without the lock the row can be somebody else's by now.
     return ino > 0 && kernel.proc(slot, P.Cwd) - 1 === row ? ino : ENOENT
   }
@@ -293,12 +295,12 @@ export class Proc implements ComputedFiles {
     const { kernel } = this
     const row = kernel.file(slot, fd)
     if (row < 0) return ENOENT
+    Object.assign(this.opened, { file: row, slot, fd })
     if (isStored(kernel.fileWord(row, F.Kind))) {
       const ino = this.files.inoOf(kernel.fileWord(row, F.Target))
       return ino > 0 && kernel.file(slot, fd) === row ? ino : ENOENT
     }
-    Object.assign(this.opened, { file: row, slot, fd })
-    return OPEN_FILE
+    return this.files.outsideFrom(row, kernel.handleOf(row)) || OPEN_FILE
   }
   linkText(node: number): string | number {
     const entry = this.entryOf(node)
@@ -312,7 +314,8 @@ export class Proc implements ComputedFiles {
     if (entry === Entry.EXE) return this.exeOf(slot)
     const ino = this.behind(slot, entry - Entry.FD)
     if (ino !== OPEN_FILE) {
-      const name = this.nameOf(ino)
+      const isElsewhere = ino < 0 || this.files.paths.isOutside(ino)
+      const name = isElsewhere ? this.nameOf(ino) : this.files.pathOfOpen(ino, this.kernel.fileWord(this.opened.file, F.Target))
       return name === ENOENT ? NAMELESS : name
     }
     const { kernel, opened } = this
@@ -320,13 +323,19 @@ export class Proc implements ComputedFiles {
     return this.nameOfOpen(opened.file) ?? (isTerminal ? "/dev/tty" : `pipe:[${kernel.fileWord(opened.file, F.Target)}]`)
   }
   private nameOf(ino: number): string | number {
-    return ino < 0 ? ino : this.files.pathNow(ino)
+    if (ino < 0) return ino
+    const { paths } = this.files
+    // The tables only know the directory in which that file is somewhere.
+    if (paths.isOutside(ino)) return this.nameOfOpen(paths.outside.from) ?? ENOENT
+    return this.files.pathNow(ino)
   }
   private exeOf(slot: number): string | number {
     const { path } = this.kernel.commands.of(slot)
     // The path may have gone through links. Whoever asked has looked up its own path by now.
     const ino = this.files.find(ROOT_INO, path, true)
     if (ino >= 0) return this.nameOf(ino)
+    // Whoever started a program from there has noted what it is called there.
+    if (ino === OUTSIDE) return path
     return ino < LOWEST_ERRNO ? ino : `${path} (deleted)`
   }
 

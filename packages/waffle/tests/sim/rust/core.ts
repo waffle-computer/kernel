@@ -1,0 +1,162 @@
+/** The kernel's core in Rust, as the page and the Workers of a simulation have it. This is bundled with their program. */
+import { type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
+import { answerOf } from "../../../kernel/core/reply.ts"
+import { Answer } from "../../../kernel/core/shared-numbers.ts"
+import type { Waited } from "../../../kernel/core/host-calls.ts"
+import type { PageCore } from "../../../kernel/core/page.ts"
+import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
+import { addressesOf, type Tables } from "../../../kernel/core/tables.ts"
+import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
+import { Errno, type Kernel, type Terminals } from "../../kernel/core.ts"
+import { AREAS } from "../../kernel/core/builds.ts"
+import type { WasmContext } from "../threads.ts"
+
+const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
+/** The part beside programs. Nobody has a program here, so it is a module without anything in it. */
+const nothing = (): WebAssembly.Module =>
+  new WebAssembly.Module(Uint8Array.of(0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00))
+/** Every Worker that makes calls has a number below that of `AREAS`. */
+const tablesIn = ({ memory }: WasmContext): Tables => ({ tables: memory, workers: AREAS.workers })
+/** The module is also told which of its planted faults counts. */
+const told = (wasm: WasmContext, { at, worker }: Kernel): Record<string, number> => ({
+  ...addressesOf(tablesIn(wasm), at, worker),
+  ...wasm.numbers,
+})
+/**
+ * In the system the core in Rust may leave any call to TypeScript, and nobody notices, because both cores keep the same rules. Here
+ * each such call fails the run, so a suite that passes has looked at Rust. These may answer so, for these reasons:
+ *
+ * - `take_over`: it says so that the Worker didn't have the lock, see `TakenOver`.
+ * - `take_pages` and `rest`: only a file has pages and a place where the next step goes on. The part beside a program asks for both
+ *   at a pipe too, and hears that it is none. `program.ts` looks at what they answer.
+ * - `mask`: it changes the mask without the lock, and leaves to `set_mask` what needs it. The suite of the mask has to come to both.
+ */
+const MAY_ANSWER_SO: ReadonlySet<string> = new Set(["take_over", "take_pages", "rest", "mask"])
+function leave(name: string): never {
+  throw new Error(`the core in Rust left ${name} to TypeScript`)
+}
+type Call = (...given: unknown[]) => unknown
+/** After these the host makes the call in TypeScript. The second one says that the page has to bring a name first. */
+const FOR_TYPESCRIPT: ReadonlySet<unknown> = new Set([Answer.NOT_HERE, Answer.FROM_PAGE])
+/** One number, two in one, or a long one, see `Answer`, `Reply` and `LongAnswer` in `crates/kernel/abi`. */
+const isOneOf = (answers: ReadonlySet<unknown>, answer: unknown): boolean =>
+  typeof answer === "bigint"
+    ? answers.has(answerOf(answer)) || answers.has(Number(answer))
+    : answers.has(answer)
+/** Nothing is open under that number. */
+const NOTHING_OPEN: ReadonlySet<unknown> = new Set([-Errno.BADF])
+/**
+ * What the module offers. Every way to it goes through these. When the page ends a program, its Worker may still run for a while, and
+ * has no open files any more. In the system that program hears so, and its next change says that it has to stop. Here `heed` does at
+ * once, or the rules would take it for a call that fails.
+ */
+const watched = (offered: WebAssembly.Exports, heed: () => void): WebAssembly.Exports =>
+  Object.fromEntries(
+    Object.entries(offered).map(([name, value]) => {
+      if (typeof value !== "function" || MAY_ANSWER_SO.has(name)) return [name, value]
+      const call: Call = value as Call
+      const watchedCall: Call = (...given) => {
+        const answer = call(...given)
+        const isLeft = isOneOf(FOR_TYPESCRIPT, answer)
+        if (isLeft || isOneOf(NOTHING_OPEN, answer)) heed()
+        return isLeft ? leave(name) : answer
+      }
+      return [name, watchedCall]
+    }),
+  )
+class OnlyRust extends RustCore {
+  declare readonly kernel: WebAssembly.Exports
+  constructor(modules: CoreModules, kernel: Kernel, sim: Imports) {
+    super(modules, kernel, sim)
+    this.kernel = watched(this.kernel, () => kernel.heed())
+  }
+  /** Its answer is in the tables, and not what the module gives back. */
+  override wait(...given: Parameters<RustCore["wait"]>): Waited {
+    return super.wait(...given) ?? leave("wait_into")
+  }
+}
+function newCore(kernel: Kernel, wasm: WasmContext): RustCore {
+  const { module, sim } = wasm.codes.core!
+  const bridge = nothing()
+  const modules = { kernel: module, bridge, sharedBridge: bridge, ...tablesIn(wasm) }
+  return new OnlyRust(modules, kernel, { sim, at: told(wasm, kernel) })
+}
+/** As a Worker for programs has it. */
+export function useRust(kernel: Kernel, wasm: WasmContext): void {
+  kernel.core = newCore(kernel, wasm)
+}
+/** As `PageCore` offers it. While the page has the lock, TypeScript would make every change, and no suite comes to that. */
+export function useRustInPage(kernel: Kernel, wasm: WasmContext): void {
+  const core = newCore(kernel, wasm)
+  kernel.pageCore = {
+    get ready() {
+      return kernel.mutex.held() ? leave("a call of the page, which has the lock,") : core
+    },
+  }
+}
+
+/**
+ * How a process of the page reads and writes. It looks at the numbers of its core with a `DataView`, which the simulator doesn't
+ * have for shared memory.
+ */
+export function pipesOfPage(kernel: Kernel, { memory }: WasmContext, slot: number): PipesInRust {
+  const words = new Int32Array(memory.buffer)
+  const page = {
+    get ready() {
+      return kernel.pageCore!.ready
+    },
+    bytes: new Uint8Array(memory.buffer),
+    view: { getUint32: (place: number) => words[place / WORD_BYTES]! >>> 0 },
+  }
+  return new PipesInRust(page as unknown as PageCore, slot)
+}
+
+/** How the page types, looks and asks for things. What the page does while it has the lock is in TypeScript. */
+export const terminalsOfPage = (kernel: Kernel, inTypeScript: Terminals): TerminalsInRust =>
+  new TerminalsInRust(kernel.pageCore as PageCore, inTypeScript)
+
+interface Checks {
+  change_pair(worker: number, pair: number, seen: number): number
+  refuse_pair(worker: number, pair: number): number
+}
+/** Changes two words together, with the lock and the undo log of the core. */
+export class PairInRust {
+  private readonly checks: Checks
+  constructor(
+    private readonly kernel: Kernel,
+    wasm: WasmContext,
+    /** Where the words are, and three more for what each change has found there and how many there were. In bytes. */
+    private readonly pair: number,
+    private readonly seen: number,
+  ) {
+    const { module, sim } = wasm.codes.checks!
+    const host = {
+      woken: (slot: number) => kernel.onWake?.(slot),
+      notes: () => kernel.mutex.onDropped?.(),
+    }
+    this.checks = new WebAssembly.Instance(module, {
+      kernel: { memory: wasm.memory },
+      at: told(wasm, kernel),
+      host: { now: Date.now, moment: Date.now, ring() {}, spend() {}, ...host },
+      sim,
+    }).exports as unknown as Checks
+  }
+  /** Whatever breaks it off leaves the lock and half a change behind, as in any call. The caller tidies up. */
+  change(): void {
+    const { kernel, checks, pair, seen } = this
+    this.call(Answer.DONE, () => checks.change_pair(kernel.worker, pair, seen))
+  }
+  /** The same change, which the core has to take back by itself. */
+  refuse(): void {
+    const { kernel, checks, pair } = this
+    this.call(-Errno.INVAL, () => checks.refuse_pair(kernel.worker, pair))
+  }
+  private call(expected: number, make: () => number): void {
+    for (;;) {
+      const answer = make()
+      if (answer === expected) return
+      if (answer !== Answer.BUSY) throw new Error(`the change in Rust answers ${answer}`)
+      this.kernel.awaitLock()
+    }
+  }
+}

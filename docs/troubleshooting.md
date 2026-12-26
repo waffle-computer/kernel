@@ -15,15 +15,14 @@ The page is not cross-origin isolated. Waffle requires `SharedArrayBuffer` and d
 4. Serve over HTTPS or `localhost`. A `file://` URL has no HTTP headers.
 5. Call `probeRuntimeSupport()` from `@waffle-os/runtime` before `createRuntime()` if you want to show a fallback UI instead of throwing.
 
-## `Filesystem worker failed: uncaught error`
+## `cannot load`, and the address of a Worker
 
-`runtime.filesystem.state.status` is `"failed"` and filesystem calls reject. The filesystem worker did not boot.
+The start fails, and every call rejects with a message such as `Worker 0: cannot load https://app.example/assets/worker-B3al92-T.js.` or `disk Worker: cannot load …`. The server doesn't have the file, or answers with another one, often the app's page.
 
-1. Open the browser Network tab and check for a 404 or MIME error on the worker URL.
-2. In Vite, ensure `waffle()` from `@waffle-os/runtime/vite` is enabled so Vite does not strip `new Worker(new URL(..., import.meta.url))` during `optimizeDeps` or split worker chunks on WebKit.
-3. In a manual build, verify `fs`, `processOwner`, `preview1` and `notification`
-   for commands. Add `display` for graphics. OPFS with an `fs` factory requires
-   `opfsIo`. Check the [worker entry table](guides/bundlers.md#non-vite-bundlers).
+1. Open the address. It must give JavaScript, with a content type for it and the isolation headers above.
+2. In Vite, add `waffle()` from `@waffle-os/runtime/vite` to `vite.config.ts`, and publish all of `dist/`. After an update, reload the page: an old page asks for files that are gone.
+3. If the address ends in `.ts`, your bundler hasn't made the runtime's Workers. `Bun.build` and `esbuild` don't. [Build them into a folder](guides/bundlers.md#without-vite) and name it with the option `files`.
+4. With `files`, the folder needs all files of the table there, from the same version of `@waffle-os/runtime` as the page. If `programs/manifest.json` is missing, the start rejects with a `RuntimeFileError` that has its address.
 
 ## Node cannot load the runtime or start a worker
 

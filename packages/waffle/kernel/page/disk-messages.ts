@@ -6,14 +6,16 @@ import type { RuntimeStartupStage } from "../../vfs/shared/startup-stage.ts"
 import type { BellOf, KernelLayout } from "../core.ts"
 
 interface Setup {
+  /** The page's `TABLES_VERSION`. */
+  readonly version: number
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
   /** A Web Lock that the page has. */
   readonly pageLock: string
   /** A random text. This Worker holds the Web Lock of that name as long as it lives, and the page waits for it. */
   readonly life: string
-  /** Pages of volumes in memory that this Worker keeps when the cache has no room. */
-  readonly places: number
+  /** All files in memory may have so many pages together, in the cache and with this Worker. */
+  readonly memoryPages: number
   readonly bell?: BellOf | undefined
 }
 /** Whoever gives a system its disk Worker gets this for it. */
@@ -76,20 +78,28 @@ export type DiskTrouble = { readonly message: string } & (
 )
 export type TellStage = (stage: RuntimeStartupStage, detail?: StorageErrorDetail) => void
 
+/** The disk Worker says `moved` no more often than that. So for so long after one the page can't know whether the disk goes on. */
+export const TELL_EVERY_MS = 100
 /** To the page. */
 export type FromDisk =
   /** It holds its Web Lock, which tells its end from now on. It has not touched the store yet. */
   | { readonly here: true }
   | { readonly stage: RuntimeStartupStage; readonly detail?: StorageErrorDetail | undefined }
-  /** `lostSince`: commits that were saved after this time are missing, in ms since 1970. Files in memory have no `found`. */
+  /**
+   * `lostSince`: commits that were saved after this time are missing, in ms since 1970. `isInDoubt`: they may be, but the device cannot
+   * read the place that would tell. Files in memory have no `found`.
+   */
   | {
       readonly ready: number
       readonly lostSince: number | undefined
+      readonly isInDoubt?: boolean
       readonly found?: FoundVolume
     }
   | { readonly erased: true }
   /** The disk has taken something of the last save. */
   | { readonly moved: true }
   | { readonly trouble: DiskTrouble }
+  /** This Worker's script and the page have other tables. */
+  | { readonly otherBuild: true }
   /** This Worker has other Web Locks than the page. */
   | { readonly otherLocks: true }

@@ -18,6 +18,7 @@ export {
   STAT_BYTES,
 } from "../../kernel/core-ts/combined/core/five.ts"
 export {
+  asleepAt,
   BLOCK_BASE,
   BLOCK_BYTES,
   COMMAND_BASE,
@@ -35,6 +36,7 @@ export {
   MOST_PROCS,
   QUEUE_BASE,
   ROOT_UID,
+  SMALL_PIPE_BYTES,
   TERMINAL_BASE,
   W,
   WORD_BYTES,
@@ -46,7 +48,9 @@ export { check, checkDisk } from "../../../../lab/files/src/shared/check.ts"
 export {
   COLD_MAP,
   DIRECT_PAGES,
+  COMPUTED,
   DentryField,
+  DentryFlag,
   END,
   HAS_SOURCE,
   HandleField,
@@ -66,7 +70,6 @@ export {
   PLACES_LOST_LEAST,
   PageField,
   PageState,
-  SiteState,
   STEP_LOOKS,
   STEP_PAGES,
   type Sizes as StoreSizes,
@@ -75,8 +78,10 @@ export {
   ownerWord,
   stayBit,
   stayWord,
+  NAME_REMOVED,
 } from "../../kernel/core-ts/files/src/shared/layout.ts"
-export { freePage } from "../../kernel/core-ts/files/src/shared/changes.ts"
+export { freePage, freeSlot } from "../../kernel/core-ts/files/src/shared/changes.ts"
+export { bucketOf } from "../../kernel/core-ts/files/src/shared/name-hash.ts"
 export { leftInMemory } from "../../kernel/core-ts/files/src/shared/disk-state.ts"
 export { LOCK_MISUSED, LockMisused, LockTaken } from "../../kernel/core-ts/files/src/shared/lock.ts"
 export { MORE, stepPages } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
@@ -85,14 +90,23 @@ export { brokenRules, brokenRulesLocked } from "../../../../lab/isolation/rules.
 export { Disposition } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export { Waiter } from "../../kernel/core-ts/late/askings.ts"
 export { STARTED_FIELDS } from "../../kernel/core-ts/late/commands.ts"
+export { EVENT_BYTES as EPOLL_EVENT_BYTES } from "../../kernel/core-ts/terminals/event-calls.ts"
 export { takeSignal, TimerClock } from "../../kernel/core-ts/terminals/kernel/events.ts"
 export { Kind } from "../../kernel/core-ts/terminals/kernel/kinds.ts"
+export { Epolls } from "../../kernel/core-ts/terminals/kernel/epoll.ts"
 export { Flow, L as LineWord, RINGS } from "../../kernel/core-ts/terminals/kernel/line.ts"
-export { LockKind, LockMode, Locks, NO_END } from "../../kernel/core-ts/terminals/kernel/locks.ts"
+export {
+  LockKind,
+  LockMode,
+  type LockRequest,
+  Locks,
+  NO_END,
+} from "../../kernel/core-ts/terminals/kernel/locks.ts"
 export { type Address, SocketState } from "../../kernel/core-ts/terminals/kernel/sockets.ts"
 export * as KernelRows from "../../kernel/core-ts/combined/kernel/layout.ts"
 export * as ModuleRows from "../../kernel/core-ts/terminals/kernel/rows.ts"
 export {
+  newRead,
   PTY_MAJOR,
   Terminals,
   Y as TerminalRow,
@@ -100,6 +114,7 @@ export {
 export {
   Cc,
   CC_BYTE,
+  defaultTermios,
   FlowCall,
   Flush,
   Iflag,

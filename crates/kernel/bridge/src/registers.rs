@@ -42,6 +42,9 @@ global_asm!(
     ".functype readlink (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
     ".import_module readlink, kernel",
     ".import_name readlink, readlink",
+    ".functype statfs (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
+    ".import_module statfs, kernel",
+    ".import_name statfs, statfs",
     ".functype truncate_at (i32, i32, i64, i32, v128, v128, v128, v128) -> (i32)",
     ".import_module truncate_at, kernel",
     ".import_name truncate_at, truncate_at",
@@ -297,6 +300,8 @@ with_path! {
     access;
     /// The number means nothing.
     readlink;
+    /// The number says whether to follow a link at the end.
+    statfs;
     /// In place of the directory it takes a descriptor of `inotify`, and the number is the mask. Answers the number of the watch.
     watch_file;
     /// Neither number means anything.

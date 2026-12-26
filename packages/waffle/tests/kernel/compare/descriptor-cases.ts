@@ -1,7 +1,9 @@
 /** Calls that ask about descriptors and change them, and `umask`. */
 import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
-import { DupFlag, FD_PREOPEN, LockKind, P, PROC_BASE } from "../core.ts"
+import { Durable, DupFlag, FD_PREOPEN, Head, LockKind, P, PROC_BASE } from "../core.ts"
+import { forgetName } from "../world.ts"
 import {
+  allSaved,
   as,
   type Cases,
   childOf,
@@ -19,6 +21,8 @@ import {
 import type { Answer, Program } from "./program.ts"
 
 const NOBODY_HAS = 9
+/** Nothing has this name before. `/open/new` is a link. */
+const MINE = "/open/mine"
 const FAR = 0xffff_fff8
 /** What `fd_cloexec` does. */
 const [STAYS, CLOSES, ASK] = [0, 1, 2] as const
@@ -85,7 +89,6 @@ const FLAGS: Cases = {
   },
   "flags of one that is not open": { call: (p) => flagsOf(p, NOBODY_HAS) },
   "flags with a wrong pointer": {
-    notInRust: true,
     prepare: (p) => open(p, "/etc"),
     call: (p) => p.call("fd_fdstat_get", 0, { at: FAR }),
   },
@@ -125,8 +128,8 @@ const RENUMBER: Cases = {
     isInPieces: true,
     prepare: (p) => {
       open(p, "/etc")
-      open(p, "/open/new", CREATE)
-      unlink(p, "/open/new")
+      open(p, MINE, CREATE)
+      unlink(p, MINE)
     },
     call: (p) => p.call("fd_renumber", 0, 1),
   },
@@ -175,6 +178,24 @@ const ENDS: Cases = {
     isInPieces: true,
     prepare: awaited,
     call: (p) => close(p, 1),
+  },
+  // The disk Worker may take its row back then, and hears of it. A name leaves memory only while nobody has the file open, so it was
+  // opened by another one, which is gone since.
+  "close the last of a file whose name is only on the disk": {
+    isInPieces: true,
+    prepare: (p) => {
+      const { files } = p.world
+      p.call("path_create_directory", CWD, "/open/place")
+      open(p, MINE, CREATE)
+      close(p, 0)
+      p.call("path_link", CWD, 0, MINE, CWD, "/open/place/other")
+      allSaved(p)
+      if (files.w[Head.DURABLE] !== Durable.NO) forgetName(p.world, "/open/place")
+      open(p, MINE)
+      unlink(p, MINE)
+      allSaved(p)
+    },
+    call: (p) => close(p, 0),
   },
   "copy a file onto the end of a pipe that somebody waits for": {
     isInPieces: true,
@@ -254,8 +275,58 @@ const UMASK: Cases = {
     call: (p) => p.call("umask", 0o077),
   },
   "a umask with a wrong pointer": {
-    notInRust: true,
     call: (p) => p.call("umask", 0o077, { at: FAR + 6 }),
+  },
+}
+
+/** `posix_fadvise`: how the program will read, and one number more than there are. */
+const [WILL_NEED, NO_ADVICE] = [3, 6] as const
+const advise = (p: Program, fd: number, advice: number = WILL_NEED): Answer =>
+  p.call("fd_advise", fd, 0, 4096, advice)
+const ADVICE: Cases = {
+  "say how a file will be read": {
+    prepare: (p) => open(p, "/etc/passwd"),
+    call: (p) => [advise(p, 0), advise(p, 0, NO_ADVICE), advise(p, 0, -1)].join(),
+  },
+  "say how a directory will be read": {
+    prepare: (p) => open(p, "/etc"),
+    call: (p) => advise(p, 0),
+  },
+  "say how one will be read that is not open": {
+    call: (p) => [advise(p, NOBODY_HAS), advise(p, -1, NO_ADVICE)].join(),
+  },
+}
+
+/** Its name is `/`. */
+const NAME_BYTES = 1
+const HOST: Cases = {
+  "what the host has opened": {
+    prepare: openRoot,
+    call: (p) => p.call("fd_prestat_get", 0),
+  },
+  "the name of what the host has opened": {
+    prepare: openRoot,
+    call: (p) =>
+      [0, NAME_BYTES, NAME_BYTES + 7].map((room) => p.call("fd_prestat_dir_name", 0, room)).join(),
+  },
+  "what the program itself has opened is not the host's": {
+    prepare: (p) => [openRoot(p), open(p, "/")],
+    call: (p) =>
+      [1, NOBODY_HAS, -1]
+        .flatMap((fd) => [
+          p.call("fd_prestat_get", fd),
+          p.call("fd_prestat_dir_name", fd, NAME_BYTES),
+        ])
+        .join(),
+  },
+  "what the host has opened, with a wrong pointer": {
+    prepare: openRoot,
+    call: (p) =>
+      [
+        p.call("fd_prestat_get", 0, { at: FAR + 6 }),
+        p.call("fd_prestat_dir_name", 0, { at: FAR, length: NAME_BYTES }),
+        p.call("fd_prestat_get", NOBODY_HAS, { at: FAR + 6 }),
+      ].join(),
   },
 }
 
@@ -266,4 +337,6 @@ export const DESCRIPTOR_CASES: Cases = {
   ...ENDS,
   ...COPIES,
   ...UMASK,
+  ...ADVICE,
+  ...HOST,
 }

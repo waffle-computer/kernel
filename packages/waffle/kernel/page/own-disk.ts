@@ -1,29 +1,41 @@
 /** The disk Worker that a page has for itself: how it starts, what it says, and how the page ends it once everything is saved. */
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
-import { fileState, isAway, isClosed, isComingBack, letGo } from "../../store/disk/disk-hold.ts"
+import {
+  fileState,
+  isClosed,
+  isComingBack,
+  isVolumeFree,
+  letGo,
+  letGoOnceSaved,
+} from "../../store/disk/disk-hold.ts"
 import { NO_ERROR } from "../../store/disk/head-values.ts"
 import { hasUnsaved, isAllKept, type StoreWords } from "../../store/disk/unsaved.ts"
 import { Errno, VfsErrnoError } from "../../vfs/errno.ts"
 import { FileState, Head } from "../core.ts"
 import { waitOnPage } from "../events/page-waits.ts"
 import { errorOf, SavesLost } from "./disk-errors.ts"
-import { reasonOf } from "../worker/script-error.ts"
+import { reasonOf } from "../worker/script/error.ts"
 import type { MakeWorker } from "./first-workers.ts"
-import type {
-  DiskTrouble,
-  EraseSetup,
-  FoundVolume,
-  FromDisk,
-  GoAhead,
-  MemorySetup,
-  OwnDiskSetup,
-  TellStage,
+import {
+  type DiskTrouble,
+  type EraseSetup,
+  type FoundVolume,
+  type FromDisk,
+  type GoAhead,
+  type MemorySetup,
+  type OwnDiskSetup,
+  TELL_EVERY_MS,
+  type TellStage,
 } from "./disk-messages.ts"
+import { OtherBuild } from "./needs-reload.ts"
 import { type StartLimit, within } from "./start-limit.ts"
 import { answerOr, NEVER_STUCK, type StuckVolume, stuckVolume } from "./stuck-volume.ts"
 
 /** WebKit loses some wake-ups. */
 const LOOK_MS = 50
+/** The Worker has this much of the page's limit to close its file, once the tries are over, and no more than so long. */
+const CLOSE_SHARE = 1 / 4
+const CLOSE_MS = 1000
 
 export interface DiskHooks {
   readonly source: WorkerSource
@@ -53,7 +65,9 @@ export class OwnDisk {
   found: FoundVolume | undefined
   /** When the device has last finished something. */
   private movedAt = -Infinity
-  /** It has given its file and its lock back, and won't take them again. */
+  /** The browser has ended it, and nothing else says so. */
+  private isGone = false
+  /** It has given the volume to others, and the page doesn't want it back any more. */
   private hasLetGo = false
   private ending: Promise<void> | undefined
   private readonly here = Promise.withResolvers<void>()
@@ -111,14 +125,15 @@ export class OwnDisk {
     if ("here" in data) this.here.resolve()
     else if ("stage" in data) this.hooks.tellStage(data.stage, data.detail)
     else if ("moved" in data) this.movedAt = performance.now()
+    else if ("otherBuild" in data) this.opened.reject(new OtherBuild("the disk Worker"))
     else if ("otherLocks" in data) this.opened.reject(OTHER_LOCKS)
     else if ("trouble" in data) this.fail(data.trouble)
     else if ("erased" in data) this.opened.resolve()
     else this.open(data)
   }
-  private open({ lostSince, found }: Extract<FromDisk, { ready: number }>): void {
+  private open({ lostSince, isInDoubt, found }: Extract<FromDisk, { ready: number }>): void {
     this.found = found
-    if (lostSince !== undefined) this.hooks.onError(new SavesLost(lostSince))
+    if (lostSince !== undefined) this.hooks.onError(new SavesLost(lostSince, isInDoubt))
     this.opened.resolve()
   }
   /**
@@ -140,19 +155,20 @@ export class OwnDisk {
   }
   private async leave(): Promise<void> {
     this.worker.terminate()
+    // It sleeps when it has let go, and Chromium needs two seconds to end one that sleeps.
     if (!this.hasLetGo) await this.stuck.free()
   }
 
   /**
-   * Has it save everything and close the file. Waits as long as the device takes something, and then for `limitMs`. Answers
-   * whether all is saved: a file that takes long only to close has its last save behind it. A page that has given its file to
-   * others doesn't take it back for that: what its programs wrote since is lost as in a crash, and like what the disk refused
-   * before, it is not saved.
+   * Has it save everything and close the file. Waits as long as the device takes something, and then for `limitMs`, but no longer
+   * than until the Worker is `gone`. Answers whether all is saved: a file that takes long only to close has its last save behind
+   * it. A page that has given its file to others before doesn't take it back for that: what its programs wrote since is lost as in
+   * a crash, and like what the disk refused by then, it is not saved.
    */
-  async close(store: StoreWords, limitMs: number): Promise<boolean> {
+  async close(store: StoreWords, limitMs: number, gone?: Promise<void>): Promise<boolean> {
+    void gone?.then(() => (this.isGone = true))
     const isKept = await this.saveLast(store, limitMs)
-    // The Worker calls its file closed as soon as it leaves the line for the volume, and may have just got the lock or get it yet.
-    this.hasLetGo = isAway(store.w) && !(await this.stuck.isHeld())
+    this.hasLetGo = isVolumeFree(store.w)
     return isKept
   }
   private async saveLast(store: StoreWords, limitMs: number): Promise<boolean> {
@@ -161,23 +177,44 @@ export class OwnDisk {
     // The file closes also when the disk has refused its last save, and only a save that a sync waited for leaves its error. A volume
     // that doesn't come back puts one of its own there.
     const wasSaved = Atomics.load(w, Head.SYNC_ERRNO) === NO_ERROR
-    await this.whileIn(w, isComingBack, limitMs)
+    await this.whileIn(w, isComingBack, this.untilQuiet(limitMs))
     if (wasClosed && !isOpen(w)) return wasSaved && !hasUnsaved(store)
-    letGo(w)
-    await this.whileIn(w, isOpen, limitMs)
+    await this.saveAndClose(w, limitMs)
     const isSavedNow = isAllSaved(store)
     if (this.trouble || fileState(w) !== FileState.CLOSING) return isSavedNow
     // A file that never finishes closing may be gone, with all that was saved.
     return isSavedNow && (await answerOr(this.stuck.isThere(), false))
   }
+  /**
+   * The disk may take in a moment what it refuses now. So its Worker keeps the file and tries again, until the time for that is over
+   * or the page is hidden or left. If the Worker gave the file back first, somebody else could have the volume by the next try. The
+   * last part of the limit is for the close, and also a page that comes to that too late leaves the Worker as much time.
+   */
+  private async saveAndClose(w: Int32Array, limitMs: number): Promise<void> {
+    const closeMs = Math.min(CLOSE_MS, limitMs * CLOSE_SHARE)
+    const untilQuiet = this.untilQuiet(limitMs)
+    const triesEnd = performance.now() + limitMs - closeMs
+    letGoOnceSaved(w)
+    await this.whileIn(w, isOpen, () => triesEnd)
+    if (fileState(w) === FileState.OPEN) letGo(w)
+    const closeEnd = performance.now() + closeMs
+    await this.whileIn(w, isOpen, () => Math.max(untilQuiet(), closeEnd))
+  }
+  private get isWorking(): boolean {
+    return !this.trouble && !this.isGone
+  }
+  /** When the device will have finished nothing for so long. That time begins with this call, and again whenever it finishes something. */
+  private untilQuiet(limitMs: number): () => number {
+    const started = performance.now()
+    return () => Math.max(started, this.movedAt + TELL_EVERY_MS) + limitMs
+  }
   private async whileIn(
     w: Int32Array,
     isSo: (w: Int32Array) => boolean,
-    limitMs: number,
+    end: () => number,
   ): Promise<void> {
-    const started = performance.now()
-    while (isSo(w) && !this.trouble) {
-      const left = Math.max(started, this.movedAt) + limitMs - performance.now()
+    while (isSo(w) && this.isWorking) {
+      const left = end() - performance.now()
       if (left <= 0) return
       await fileChange(w, Math.min(left, LOOK_MS))
     }

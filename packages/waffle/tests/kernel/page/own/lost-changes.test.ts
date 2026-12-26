@@ -183,7 +183,7 @@ test("what a start throws away from `/tmp` is no loss", async () => {
 test("neither is what a hidden page has written to `/tmp` after it has saved everything and given its file away", async () => {
   const { site, page } = await changed()
   page.save()
-  setFileState(page.w, FileState.CLOSED)
+  page.giveAway()
   const other = await site.open()
   page.create("/tmp/file")
   await page.close()
@@ -249,7 +249,7 @@ test("of two pages that wait for the same one, only one tells it", async () => {
 test("a page that has the workspace already hears it too", async () => {
   const { site, page } = await changed()
   // This one has given its file away, and the other one goes on with the volume.
-  setFileState(page.w, FileState.CLOSED)
+  page.giveAway()
   const other = await site.open()
   expect(await heard(other)).toEqual([])
   await page.close()
@@ -260,7 +260,7 @@ test("a page that has given its file away says nothing of others until it has it
   const site = new Site()
   setSystemTime(SAVED_AT)
   const page = await site.open()
-  setFileState(page.w, FileState.CLOSED)
+  page.giveAway()
   const other = await site.begin()
   other.changes.started()
   setSystemTime(CHANGED_AT)
@@ -271,7 +271,7 @@ test("a page that has given its file away says nothing of others until it has it
   await other.end()
   // The other one's disk Worker could have saved it after all.
   expect(await heard(page)).toEqual([])
-  setFileState(page.w, FileState.OPEN)
+  page.takeBack()
   page.changes.reopened()
   // It has not looked at the volume again, and only knows what was there when it was opened itself.
   expect(await heard(page)).toEqual([loss(0)])
@@ -281,7 +281,7 @@ test("what a page had that gave its file away before anything was ever saved is 
   const page = await site.begin()
   page.changes.started()
   page.change("/last")
-  setFileState(page.w, FileState.CLOSED)
+  page.giveAway()
   await (await site.open()).close()
   const other = await site.open()
   setSystemTime(CLOSED_AT)
@@ -289,14 +289,20 @@ test("what a page had that gave its file away before anything was ever saved is 
   other.hearAll()
   expect(await heard(other)).toEqual([loss(0)])
 })
-test("a page that has given its file away knows that nobody saves its changes, whatever others write", async () => {
-  const { site, page } = await changed()
-  setFileState(page.w, FileState.CLOSED)
-  await (await site.open()).end()
-  await page.close()
-  // Nobody can say any more when it saved last, so this is when it was opened.
-  expect(await heard(await site.open())).toEqual([loss(0)])
-})
+test.each([
+  ["has given its file away", FileState.CLOSED],
+  ["leaves the line for it", FileState.LEAVING],
+])(
+  "a page that %s knows that nobody saves its changes, whatever others write",
+  async (_, state) => {
+    const { site, page } = await changed()
+    page.giveAway(state)
+    await (await site.open()).end()
+    await page.close()
+    // Nobody can say any more when it saved last, so this is when it was opened.
+    expect(await heard(await site.open())).toEqual([loss(0)])
+  },
+)
 
 test.each([FileState.CHANGED, FileState.CLEARED])(
   "a page whose volume is gone (%p) was told of that itself, and leaves no note",
@@ -394,7 +400,7 @@ test.each<[string, (note: string) => string]>([
 ])("a note that nobody can read, with %s, goes away", async (_, change) => {
   const { site, page } = await changed()
   // So the note's own time would count.
-  setFileState(page.w, FileState.CLOSED)
+  page.giveAway()
   await page.close()
   const [[note, text]] = Array.from(site.storage.entries) as [[string, string]]
   site.storage.entries.set(note, change(text))

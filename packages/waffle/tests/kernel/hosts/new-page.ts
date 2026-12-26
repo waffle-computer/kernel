@@ -4,7 +4,7 @@ import { current, ops } from "../../../../../lab/combined/page.ts"
 import { CASES, runCases } from "../../../../../lab/terminals/cases.ts"
 import { place, screens } from "../../../../../lab/terminals/page.ts"
 import type { Terminal } from "../../programs/case.ts"
-import { expose } from "./in-page.ts"
+import { expose, THREADS } from "./in-page.ts"
 import {
   beginWith,
   COLUMNS,
@@ -78,7 +78,12 @@ class NewMachine implements Machine {
     return processes === 0 ? [] : [`${processes} processes go on`]
   }
   audit = (): Promise<readonly string[]> => current().audit()
-  describe = async (): Promise<string> => String(await ops.whereabouts!())
+  /** The runner looks at the browser's threads before anything is ended. */
+  async describe(): Promise<string> {
+    const where = String(await ops.whereabouts!())
+    const threads = await fetch(THREADS).then((answer) => answer.text(), String)
+    return `${where}\n${threads}`.trimEnd()
+  }
   async dispose(): Promise<void> {}
 }
 expose(new NewMachine())

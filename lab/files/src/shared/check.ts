@@ -24,6 +24,7 @@ import {
 } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
 import type { SharedDisk } from "./disk.ts"
 import {
+  hasOwnRoom,
   mountRow,
   volumeIn,
   volumesOf,
@@ -296,9 +297,11 @@ function inspect(store: SharedStore): string[] {
     say(
       `${w[mountRow(FIRST_VOLUME) + MountField.MAPS]} maps of files in memory counted, there are ${maps}`,
     )
+  // The first row counts the pages of all others, except of those that have their own room.
+  const common = volumesOf(w).filter((volume) => !hasOwnRoom(w, volume))
   used.set(
     FIRST_VOLUME,
-    volumesOf(w).reduce((sum, volume) => sum + (used.get(volume) ?? 0), 0),
+    common.reduce((sum, volume) => sum + (used.get(volume) ?? 0), 0),
   )
   for (const volume of volumesOf(w).concat(FIRST_VOLUME)) {
     const counted = w[mountRow(volume) + MountField.PAGES]!

@@ -1,6 +1,6 @@
 /** What a suite is. Each has a file in `../suites/`, and a line in `suites.ts`. */
 import type { Guest } from "./guests.ts"
-import { Engine, Kernel, PLAYWRIGHT_ENGINES, type When } from "./names.ts"
+import { Engine, Kernel, PLAYWRIGHT_ENGINES, When } from "./names.ts"
 import type { Site } from "./sites.ts"
 import type { TestRun } from "./test-run.ts"
 
@@ -14,24 +14,34 @@ export interface Suite {
   /** How long one part may take before it is ended. */
   readonly limitMs: number
   readonly when: When
+  /** For a suite of `When.Change` that CI doesn't run whole: its parts for each engine. An engine that isn't here has none. */
+  readonly onChange?: Partial<Record<Engine, readonly string[]>>
   /** Neither in the list of suites nor in `all`. */
   readonly isHidden?: boolean
   /** It is about the new kernel, and uses the programs of the new C library when somebody has them. */
   readonly usesNewLibrary?: boolean
-  /** It runs the files that the package gives to Node. They are made anew before anything else is built. */
+  /** It runs the files that the package gives to Node, or packs them. They are made anew before anything else is built. */
   readonly usesPackage?: boolean
   /**
    * It makes thousands of small Wasm memories, one after the other. From the fifth on Bun collects all garbage before it makes one,
    * and that takes longer than a whole try. `MANY_MEMORIES` keeps it from that.
    */
   readonly makesManyMemories?: boolean
-  /** The page that it opens in browsers, unless it builds that itself. */
-  site?(kernel: Kernel): Site
+  /** The runner builds this part's site once with the core selected for the run. */
+  site?(kernel: Kernel, part: string): Site
   /** The C programs that it needs, when only cases with one of these words are wanted. */
   guests?(wanted: readonly string[]): readonly Guest[] | Promise<readonly Guest[]>
   /** Makes more into the folder of the run, once and before all parts. */
   build?(folder: string): Promise<void>
   run(run: TestRun): Promise<void>
+}
+/** The parts that run in this engine when `asked` stood for the suite: a word for several suites, or nothing for its own name. */
+export function partsFor(
+  { parts, onChange }: Pick<Suite, "parts" | "onChange">,
+  engine: Engine,
+  asked: string | undefined,
+): readonly string[] {
+  return asked === When.Change && onChange ? (onChange[engine] ?? []) : parts
 }
 export const MINUTE_MS = 60_000
 /**

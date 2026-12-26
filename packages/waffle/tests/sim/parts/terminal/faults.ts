@@ -1,0 +1,341 @@
+import { fault } from "../../lock/changes.ts"
+import { Source } from "../changes.ts"
+import { PartProperty } from "../rules.ts"
+import { TerminalProperty } from "./properties.ts"
+
+const { JOBS, KERNEL, LINE, PAGE_SCREEN, TTY } = Source
+const {
+  ANSWERS,
+  ECHO,
+  ENDS,
+  FRONT,
+  GOES_ON,
+  INPUT,
+  LEFT,
+  LINES,
+  ROW,
+  SCREEN,
+  SETTINGS,
+  STOPS,
+  TURNS,
+} = TerminalProperty
+
+/** Who may print, and what of it the page gets. */
+const ofOutput = [
+  fault(
+    "others-write-between-two-parts-of-a-call",
+    TURNS,
+    TTY,
+    "      if (writer !== 0 && writer !== slot + 1) return",
+    "      if (writer < 0) return",
+  ),
+  fault(
+    "turn-given-up-after-each-part",
+    TURNS,
+    TTY,
+    "      if (count === from.length && !goesOn) this.giveTurn(slot, terminal)\n",
+    "      if (count === from.length) this.giveTurn(slot, terminal)\n",
+  ),
+  fault(
+    "new-settings-that-do-not-wait-for-a-writer",
+    TURNS,
+    TTY,
+    "request === Ioctl.TCSETS ? 0 : this.afterWriter(slot, terminal)",
+    "0",
+  ),
+  fault(
+    "turn-kept-by-a-writer-that-is-gone",
+    GOES_ON,
+    TTY,
+    "    kernel.onAway = (slot) => this.callLeft(slot)\n",
+    "",
+  ),
+  fault(
+    "no-second-look-at-the-room",
+    GOES_ON,
+    TTY,
+    "    this.want(terminal, room)\n    return this.line(terminal).write(from)\n",
+    "    this.want(terminal, room)\n    return 0\n",
+  ),
+  fault(
+    "print-says-that-all-went-in",
+    ANSWERS,
+    TTY,
+    "      if (count > 0) {\n        this.show(terminal)\n        return count\n",
+    "      if (count > 0) {\n        this.show(terminal)\n        return from.length\n",
+  ),
+  fault(
+    "output-shown-before-it-counts",
+    SCREEN,
+    LINE,
+    "    store.savepoint()\n    const shown = this.shownEnd\n",
+    "    const shown = this.shownEnd\n",
+  ),
+  fault(
+    "page-told-of-output-only-when-it-has-all-before",
+    SCREEN,
+    LINE,
+    "    if (words[row + L.Shown] !== shown) Atomics",
+    "    if (words[row + L.Shown] !== shown && this.tail === words[row + L.Shown]) Atomics",
+  ),
+  fault(
+    "page-asks-who-is-left-after-its-last-look",
+    SCREEN,
+    PAGE_SCREEN,
+    "      if (isLast) return undefined\n",
+    "      if (this.isLast || this.screens.terminals.isLeft(this.terminal)) return undefined\n",
+  ),
+  fault(
+    "printed-although-a-key-has-stopped-it",
+    STOPS,
+    LINE,
+    "    if (this.isStopped) return 0\n    const plain",
+    "    const plain",
+  ),
+  fault(
+    "output-of-an-ended-writer-never-told",
+    SCREEN,
+    TTY,
+    "    this.line(terminal).save()\n    this.goOn(terminal)\n",
+    "    this.goOn(terminal)\n",
+  ),
+  fault(
+    "output-dropped-by-each-interrupt",
+    SCREEN,
+    LINE,
+    "    if (shows() || !flushes) return\n",
+    "    if (!flushes && shows()) return\n",
+  ),
+  fault(
+    "output-dropped-with-the-input",
+    SCREEN,
+    LINE,
+    "    if (what === Flush.INPUT) return this.save()\n",
+    "",
+  ),
+]
+/** What becomes of typed keys. */
+const ofInput = [
+  fault(
+    "printed-text-taken-back-with-the-echo",
+    ECHO,
+    LINE,
+    "    if (!this.isStopped) this.mark()\n    this.draining = true\n",
+    "    this.draining = true\n",
+  ),
+  // Of what programs print it still hears.
+  fault(
+    "page-not-told-of-an-echo",
+    SCREEN,
+    TTY,
+    "    const { arrived } = line\n    if (!this.takesKeys(terminal, line)) this.note(terminal)\n    if (line.arrived !== arrived || line.hasInput) this.kernel.wakeWaiters(rowOf(terminal) + Y.ReadWait)\n    if (this.get(terminal, Y.Master) === Master.PROGRAM) this.kernel.wakeWaiters(rowOf(terminal) + Y.MasterWait)\n    this.show(terminal)\n",
+    "    const { arrived } = line\n    const isEcho = line.isEmpty && !line.isStopped\n    if (!this.takesKeys(terminal, line)) this.note(terminal)\n    if (line.arrived !== arrived || line.hasInput) this.kernel.wakeWaiters(rowOf(terminal) + Y.ReadWait)\n    if (!isEcho) this.show(terminal)\n",
+  ),
+  fault(
+    "nothing-shown-while-the-output-is-stopped",
+    ECHO,
+    LINE,
+    "    return this.isMuted || this.tryEcho(byte, literal, startsLine) || this.mute()\n",
+    "    return this.isMuted || this.mute() || this.tryEcho(byte, literal, startsLine)\n",
+  ),
+  fault(
+    "any-key-starts-the-output-again",
+    STOPS,
+    LINE,
+    "    if (iflag & Iflag.IXANY) this.restart()\n    const byte = this.mapped(input)\n",
+    "    this.restart()\n    const byte = this.mapped(input)\n",
+  ),
+  fault(
+    "input-kept-although-it-is-interrupted",
+    INPUT,
+    LINE,
+    "      this.dropInput()\n      this.backToMark()\n",
+    "      this.backToMark()\n",
+  ),
+  fault(
+    "input-dropped-by-any-new-settings",
+    INPUT,
+    TTY,
+    "    if (request === Ioctl.TCSETSF) this.flush(terminal, Flush.INPUT)\n",
+    "    this.flush(terminal, Flush.INPUT)\n",
+  ),
+  fault(
+    "output-dropped-by-new-settings",
+    SCREEN,
+    TTY,
+    "    if (request === Ioctl.TCSETSF) this.flush(terminal, Flush.INPUT)\n",
+    "    if (request === Ioctl.TCSETSF) this.flush(terminal, Flush.BOTH)\n",
+  ),
+  fault(
+    "keys-dropped-that-nobody-has-looked-at",
+    ECHO,
+    TTY,
+    "    if (what !== Flush.OUTPUT) this.takesKeys(terminal, this.line(terminal))\n",
+    "    if (what !== Flush.OUTPUT) this.put(terminal, T.Rules + L.RawTail, Atomics.load(this.kernel.words, rowOf(terminal) + T.Rules + L.RawHead))\n",
+  ),
+  // Beside what the key that interrupts may throw away for want of room.
+  fault(
+    "keys-before-an-interrupt-always-left-out",
+    INPUT,
+    LINE,
+    "      const signal = this.takeKey(raw)\n",
+    "      const signal = this.keysBeforeSignal() > 0 ? undefined : this.takeKey(raw)\n",
+  ),
+  fault(
+    "all-finished-lines-read-at-once",
+    LINES,
+    LINE,
+    "    const left = (end - s[L.ReadTail]!) | 0\n",
+    "    const left = this.readable\n",
+  ),
+  fault(
+    "read-ignores-the-least-count",
+    LINES,
+    TTY,
+    "nonblocking || isOver ? 1 : leastOf(read)",
+    "1",
+  ),
+  fault(
+    "read-without-its-time-limit",
+    GOES_ON,
+    TTY,
+    "    if (tenthsOf(read) > 0) this.setLimit(line, state, tenthsOf(read))\n",
+    "",
+  ),
+  // These two stand beside the known fault. Here the time is not over yet.
+  fault(
+    "read-ends-as-soon-as-its-input-is-gone",
+    ENDS,
+    TTY,
+    "    if (isOver) return 0\n",
+    "    if (isOver || (begun !== 0 && state.until !== Infinity && line.readable === 0)) return 0\n",
+  ),
+  // And here nobody has thrown anything away.
+  fault(
+    "read-gives-up-before-the-first-key",
+    ENDS,
+    TTY,
+    "    if (line.readable === 0) state.until = Infinity\n    else if (state.arrived",
+    "    if (state.arrived",
+  ),
+  fault(
+    "reader-not-told-of-new-settings",
+    GOES_ON,
+    TTY,
+    "    this.line(terminal).setTermios(next)\n    this.goOn(terminal)\n",
+    "    this.line(terminal).setTermios(next)\n",
+  ),
+]
+/** Whom the terminal stops and ends. */
+const ofPrograms = [
+  fault(
+    "key-interrupts-the-session-and-not-the-group-in-front",
+    ENDS,
+    TTY,
+    "signalGroup(this.kernel, this.get(terminal, T.Foreground), signal)\n    this.lines",
+    "signalGroup(this.kernel, this.get(terminal, Y.Session), signal)\n    this.lines",
+  ),
+  fault(
+    "new-size-sent-as-a-hang-up",
+    ENDS,
+    TTY,
+    "signalGroup(this.kernel, this.get(terminal, T.Foreground), Signal.WINCH)",
+    "signalGroup(this.kernel, this.get(terminal, T.Foreground), Signal.HUP)",
+  ),
+  fault(
+    "every-group-without-a-shell-is-hung-up",
+    ENDS,
+    JOBS,
+    "if (hasStopped(kernel, group) && isOrphaned(kernel, group, session, slot)) hangUp",
+    "if (isOrphaned(kernel, group, session, slot)) hangUp",
+  ),
+  fault(
+    "writers-behind-are-always-held-back",
+    ENDS,
+    TTY,
+    "      if (kernel.words[row + T.Termios + TermiosWord.LFLAG]! & Lflag.TOSTOP) {\n",
+    "      {\n",
+  ),
+  fault(
+    "reader-behind-reads",
+    FRONT,
+    TTY,
+    "begun === 0 ? this.background(slot, terminal, Signal.TTIN, -Errno.IO) : 0",
+    "0",
+  ),
+  fault(
+    "writer-behind-prints",
+    FRONT,
+    TTY,
+    "      if (kernel.words[row + T.Termios + TermiosWord.LFLAG]! & Lflag.TOSTOP) {\n",
+    "      if (slot < 0) {\n",
+  ),
+  fault(
+    "end-of-the-shell-tells-nobody",
+    ENDS,
+    TTY,
+    "    this.release(terminal)\n    if (group > 0) signalGroup(this.kernel, group, Signal.HUP, slot)\n",
+    "    this.release(terminal)\n",
+  ),
+  fault(
+    "hang-up-tells-nobody",
+    ENDS,
+    TTY,
+    "    kernel.sendLocked(leader, Signal.HUP)\n    kernel.sendLocked(leader, Signal.CONT)\n",
+    "",
+  ),
+  fault(
+    "reader-behind-gets-an-error",
+    ENDS,
+    TTY,
+    "    if (isOrphaned(kernel, group, words[row + P.Session]!, NONE)) return -Errno.IO\n",
+    "    if (signal === Signal.TTIN) return -Errno.IO\n",
+  ),
+]
+/** What the page leaves in the row, and what is left there. */
+const ofTheRow = [
+  fault(
+    "notes-of-the-page-forgotten-when-a-worker-ends",
+    SETTINGS,
+    TTY,
+    "    kernel.onRecovered = () => this.noteAll()\n",
+    "",
+  ),
+  fault(
+    "nobody-looks-for-notes-after-the-lock",
+    LEFT,
+    TTY,
+    "    kernel.mutex.onDropped = () => this.serveNotes()\n",
+    "",
+  ),
+  fault(
+    "page-not-woken",
+    PartProperty.CALLED,
+    KERNEL,
+    "    if (at < PROC_BASE) return void Atomics.notify(words, at)\n",
+    "    if (at < PROC_BASE) return\n",
+  ),
+  fault(
+    "newer-size-forgotten",
+    SETTINGS,
+    TTY,
+    "      Atomics.compareExchange(this.kernel.words, row + Y.AskedSize, size, 0)\n",
+    "      Atomics.store(this.kernel.words, row + Y.AskedSize, 0)\n",
+  ),
+  fault(
+    "group-in-front-changed-without-the-lock",
+    ROW,
+    TTY,
+    "    this.put(terminal, T.Foreground, group)\n    // Somebody may",
+    "    this.kernel.commit()\n    this.kernel.words[rowOf(terminal) + T.Foreground] = group\n    this.kernel.mutex.take()\n    // Somebody may",
+  ),
+  fault(
+    "terminal-kept-by-a-session-without-a-leader",
+    SETTINGS,
+    TTY,
+    "    kernel.onLeaderEnd = (slot) => this.leaderEnds(slot)\n",
+    "",
+  ),
+]
+
+export const faults = ofOutput.concat(ofInput, ofPrograms, ofTheRow)

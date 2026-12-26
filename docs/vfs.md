@@ -121,16 +121,17 @@ await mounts.unmount(cache.id)
   now. After the runtime has lost its workspace, it throws.
 - **Limits.** `filesystemBudget.tmpfsBytes` is what all `tmpfs` mounts may have together, and `maxBytes` what one of them may
   have. Both count in pages of 4 KiB. A write past them fails with `ENOSPC`. Without a budget it is 512 MiB. Without a saved
-  root, the files of the root count too, see [Without storage](storage.md#without-storage). Beside a saved root, a budget
-  below 8 MiB counts for each mount by itself.
+  root, the files of the root count too, see [Without storage](storage.md#without-storage). A file of more than 28 KiB also
+  takes pages that say where its contents are, about one for each 4 MiB. The time zones in `/usr/share/zoneinfo` don't count.
 - **How many files.** All mounts in memory together may have 2,048 files, folders and links, and 4,096
   names. The devices in `/dev` are about 50 of both. A name of more than 28 bytes counts as two to six. What a symbolic link
   says counts too, as one name for each 56 bytes begun. Past either limit a program gets `ENOSPC`, and the saved files keep
   their room. Deleting files makes room again. `statfs` tells how many still fit.
-- **Other types.** `procfs` can only be at `/proc` and `devfs` only at `/dev`. A second `diskfs`, `zoneinfofs` and `host`
-  fail with `ENOTSUP`.
+- **Other types.** `procfs` can only be at `/proc` and `devfs` only at `/dev`. A second `diskfs` and
+  `zoneinfofs` fail with `ENOTSUP`. `host` is a [directory of the computer](guides/node-host.md#read-a-linux-directory) in Node
+  and Bun on Linux, and fails with `ENOTSUP` on a page.
 
-`mounts.bind()`, `noexec`, `maxBytes` of the root, and `unmount()` with `detach: true` while the mount is in use aren't built
+`mounts.bind()`, `noexec` of a `tmpfs`, `maxBytes` of the root, and `unmount()` with `detach: true` while the mount is in use aren't built
 yet.
 
 ## Rooted filesystems
@@ -198,8 +199,8 @@ when the owner of a `posix` range waits for one of the page's.
   `EISDIR`. Earlier versions answered `undefined` there too.
 - `writeFile` makes the directories on the way. `remove` takes a directory away with everything in it.
 - With `ifContent`, `writeFile` and `remove` act only on a file that has exactly these bytes. Otherwise `writeFile` fails
-  with `EAGAIN`, and `remove` answers `false`. A file that the page may not write is `EACCES`, and a path below a file is
-  `ENOTDIR`.
+  with `EAGAIN`, and `remove` answers `false`. A file that the page may not read, or not write, is `EACCES`, and a path below
+  a file is `ENOTDIR`.
 - `writeFileDurable` is done when the disk has the file. In memory, where nothing lasts, it fails before anything changes.
 - Every name has one spelling. A path with another one, such as an escape for a letter that UTF-8 can say, is `EINVAL`,
   and nothing is made.
@@ -537,6 +538,10 @@ files and nodes of the tree of names, or a part of the log.
   one only if a group is missing in between. The tree is written anew every few MiB of log.
 - **Blocks that were given up** wait for four more flushes before anything is written over them. Some
   browsers don't say in which order a disk writes flushes, so a power cut can undo the last few.
+- **The first save of a tab** also waits for five flushes, because a power cut could still undo what the tab has
+  read. A tab that somebody looks at makes them ahead, once no program has read from the disk for 100 ms. Its
+  first save then has one flush, like any other. A tab that opens in the background makes none until somebody
+  looks at it. After a loss, or when the two records name different trees, only the first save itself makes them.
 - **A checksum** covers every block, also those of files. A read of a damaged block fails with `EIO`.
 
 Whoever changes a volume writes a random number of its own into the record first. A hidden page that gave

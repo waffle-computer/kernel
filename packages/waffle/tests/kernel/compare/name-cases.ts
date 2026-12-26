@@ -96,7 +96,6 @@ export const NAME_CASES: Cases = {
   },
   "make a directory in memory": { prepare: mountMemory, call: (p) => mkdir(p, `${MEMORY}/more`) },
   "make a directory outside of the memory": {
-    notInRust: true,
     call: (p) => p.call("path_create_directory_mode", CWD, { at: 0xffff_fff0, length: 9 }, 0o755),
   },
   "make a directory that somebody watches": {
@@ -111,7 +110,6 @@ export const NAME_CASES: Cases = {
     call: (p) => symlink(p, "t".repeat(LONGEST_PATH), winding("/open/", "link")),
   },
   "make a link with a text that is too long": {
-    notInRust: true,
     call: (p) => symlink(p, "t".repeat(LONGEST_PATH + 1), "/open/link"),
   },
   "make a link with a text outside the memory": {
@@ -132,6 +130,9 @@ export const NAME_CASES: Cases = {
   // ---- link ----
   "give a file another name": {
     call: (p) => link(p.as(OWNER), "/homel/pub/../file", `/open/${LONG}2`),
+  },
+  "give a file another name that somebody may only read": {
+    call: (p) => link(p.as(STRANGER), "/etc/passwd", "/open/c"),
   },
   "give a file that somebody watches another name": {
     prepare: watched,

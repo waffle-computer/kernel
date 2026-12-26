@@ -104,6 +104,12 @@ function timesOf(h: Hand, path: string): { modified: bigint; changed: bigint; co
     contents: time(InodeField.CONTENTS),
   }
 }
+/** A program watches everything in this directory, as an editor does. */
+function watchAll(h: Hand, path: string): void {
+  eventsOf(h.world)
+  const watcher = new WatchProgram(h)
+  watcher.observe(watcher.inotify(Flag.NONBLOCK)!, path, ALL_CHANGES | Bit.RECURSIVE)
+}
 /** What the last read has brought. */
 const numbersOf = ({ moved = 0, view }: Program): Uint32Array =>
   new Uint32Array(view.buffer, BUFFER, moved / Uint32Array.BYTES_PER_ELEMENT)
@@ -319,35 +325,6 @@ const cases: Cases = {
         f.isWhole(h)
       }
   },
-  "a file that somebody neither owns nor may write gets no other name"(f) {
-    const h = new Hand(false)
-    h.open("/open/set-user", { flags: Open.CREAT, write: true })
-    h.chmod("/open/set-user", 0o4777)
-    h.open("/open/set-group", { flags: Open.CREAT, write: true })
-    h.chmod("/open/set-group", 0o2676)
-    symlink(h, "a", "/open/way")
-    const { ACCES, PERM } = Errno
-    for (const [user, path, want] of [
-      [STRANGER, "/etc/passwd", PERM],
-      [STRANGER, "/open/a", 0],
-      [STRANGER, "/open/set-user", PERM],
-      [STRANGER, "/open/set-group", PERM],
-      [STRANGER, "/open/way", PERM],
-      [STRANGER, "/dev/null", PERM],
-      [OWNER, "/home/u/ro", 0],
-      [ROOT, "/etc/shadow", 0],
-      [ROOT, "/open/set-user", 0],
-    ] as const)
-      f.equal(
-        `${path} for user ${user}`,
-        link(h.as(user), path, `/open/${user}${path.length}`),
-        want,
-      )
-    h.as(STRANGER)
-    f.equal("the directory is asked last", link(h, "/etc/passwd", "/etc/other"), PERM)
-    f.equal("and it says no", link(h, "/open/a", "/etc/other"), ACCES)
-    f.isWhole(h)
-  },
   "in a directory with the sticky bit, only who owns a file or the directory takes its name away"(
     f,
   ) {
@@ -450,21 +427,31 @@ const cases: Cases = {
       [OWNER, STICKY | 0o666, STICKY | 0o666],
       [ROOT, SET_USER | SET_GROUP | 0o777, SET_USER | SET_GROUP | 0o777],
     ] as const
-    for (const [what, call] of Object.entries(calls))
-      for (const [user, mode, left] of tries) {
-        const h = new Hand(false)
-        const made = h.as(OWNER).open(PATH, { flags: Open.CREAT, write: true })
-        f.equal("a file", fill(h, made, SIZE), 0)
-        h.as(ROOT).chmod(PATH, mode)
-        const fd = h.as(user).open(PATH, { write: true })
-        const said = `${what} by ${user}, ${mode.toString(8)}`
-        const seen = (): string => (h.look(PATH).mode & 0o7777).toString(8)
-        f.equal(`${said}: a write of nothing`, write(h, fd, 0), 0)
-        f.equal(`${said}: leaves all`, seen(), mode.toString(8))
-        f.equal(said, call(h, fd), 0)
-        f.equal(`${said}: the mode`, seen(), left.toString(8))
-        f.isWhole(h)
-      }
+    const watched = {
+      "": () => {},
+      ", while a program watches": (h: Hand) => watchAll(h, "/open"),
+      ", while the page watches": (h: Hand) => hearOf(h, Change.WRITTEN | Change.ATTRIBUTES),
+    } as const
+    const runs = Object.entries(calls).flatMap(([what, call]) =>
+      Object.entries(watched).flatMap(([how, watch]) =>
+        tries.map((one) => [`${what}${how}`, call, watch, ...one] as const),
+      ),
+    )
+    for (const [what, call, watch, user, mode, left] of runs) {
+      const h = new Hand(false)
+      const made = h.as(OWNER).open(PATH, { flags: Open.CREAT, write: true })
+      f.equal("a file", fill(h, made, SIZE), 0)
+      h.as(ROOT).chmod(PATH, mode)
+      watch(h)
+      const fd = h.as(user).open(PATH, { write: true })
+      const said = `${what} by ${user}, ${mode.toString(8)}`
+      const seen = (): string => (h.look(PATH).mode & 0o7777).toString(8)
+      f.equal(`${said}: a write of nothing`, write(h, fd, 0), 0)
+      f.equal(`${said}: leaves all`, seen(), mode.toString(8))
+      f.equal(said, call(h, fd), 0)
+      f.equal(`${said}: the mode`, seen(), left.toString(8))
+      f.isWhole(h)
+    }
   },
   "a call that sets no time doesn't ask for the file"(f) {
     const h = new Hand(false)

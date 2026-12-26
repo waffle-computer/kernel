@@ -6,6 +6,7 @@ use crate::pipes::End;
 use crate::rights::settled;
 use crate::stat::{Head64, Question, stat};
 use abi::layout::{Errno, FileKind, Job, VERSION, area, caller, open_how};
+use abi::times::Milliseconds;
 use abi::{Answer, ON_STAGE, REGISTERS, Refusal, Small, start};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
@@ -70,6 +71,12 @@ impl Caller {
     pub fn area(self) -> &'static Area {
         self.worker.area()
     }
+    /// Puts a time onto the stage, for whoever called. `index` says which one of several it is.
+    #[inline(always)]
+    pub fn tell_time(self, index: u32, Milliseconds(time): Milliseconds) {
+        const BYTES: u32 = size_of::<f64>() as u32;
+        self.area().stage().put_long(index * BYTES, time.to_bits());
+    }
     /// The word of a descriptor.
     #[inline(always)]
     pub fn place(self, fd: Fd) -> &'static Word<OrZero<Descriptor>> {
@@ -118,9 +125,7 @@ impl Caller {
 #[inline(always)]
 pub fn node_of(file: FileId) -> Result<Node, Refusal> {
     let open = file.row();
-    if !is_stored(open.kind().get()) {
-        return Err(Errno::ENOTDIR.into());
-    }
+    Behind::of(open.kind().get()).stored_or(Errno::ENOTDIR)?;
     let handle = open.handle().get().ok_or(Refusal::NotHere)?;
     handle.row().node().get().ok_or(Refusal::NotHere)
 }
@@ -158,7 +163,10 @@ pub enum Behind {
     Watching,
     /// What `pidfd_open` makes.
     Process,
-    /// The end of one of these is still for TypeScript. So is a word that says nothing we know.
+    /// In a folder of the computer, whose files are not in the tables. Whoever knows them makes the whole call.
+    Folder,
+    /// The file is closed. Nobody has it open, so only a call without the lock can see that, and it finds another file when it begins
+    /// anew, or none.
     Elsewhere,
 }
 impl Behind {
@@ -180,7 +188,8 @@ impl Behind {
             | Behind::Socket
             | Behind::Watching
             | Behind::Process => Err(otherwise.into()),
-            Behind::Elsewhere => Err(Refusal::NotHere),
+            Behind::Folder => Err(Refusal::NotHere),
+            Behind::Elsewhere => Err(ANOTHER_BY_NOW),
         }
     }
     /// This names every kind there is. Whoever adds one gives it a name of its own in `Behind`, and then the compiler shows each
@@ -209,6 +218,7 @@ impl Behind {
             FileKind::Inotify => Behind::Watching,
             FileKind::Process => Behind::Process,
             FileKind::Fifo => Behind::Fifo,
+            FileKind::Folder => Behind::Folder,
             FileKind::Free => Behind::Elsewhere,
         }
     }
@@ -344,6 +354,9 @@ impl Given {
         node_of(me.directory(self.directory).ok_or(Errno::EBADF)?)
     }
 }
+
+/// Before a call has the lock, another thread can put something else at its descriptor. Then the call begins anew.
+pub const ANOTHER_BY_NOW: Refusal = Refusal::Busy;
 
 /// No path is empty, and none is too long.
 #[inline(always)]

@@ -98,8 +98,8 @@ export enum Head {
   TURNS = 335,
   /** In blocks of 4 KiB, as of the last commit: what the volume's file can hold, what of that is free, and what programs can fill. */
   DISK_BLOCKS = 336, DISK_FREE = 337, DISK_AVAILABLE = 338,
-  /** What the page knows of the site's data, a `SiteState`. */
-  SITE = 339,
+  /** So many of `FILE_DOUBTS` the disk Worker has looked into. */
+  DOUBTS_SETTLED = 339,
   /**
    * Inodes, and slots of the names' table, that all volumes in memory have together. Theirs cannot leave the tables, so beside a
    * saved volume there is a limit on both, see `mostInMemory`.
@@ -110,6 +110,10 @@ export enum Head {
    * told to stop, and who last lost the lock to somebody else, to whom and when. Times are milliseconds and wrap.
    */
   WORK_AT = 343, STOP_AT = 344, LOST_BY = 345, LOST_TO = 346, LOST_AT = 347,
+  /** 1 while nobody can see the page. Then the disk Worker leaves undone what no program needs. */
+  PAGE_HIDDEN = 348,
+  /** 1 once somebody has looked at the page of this volume. */
+  SEEN = 349,
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
   MOUNTS = 352,
   /**
@@ -138,12 +142,17 @@ export enum AskField {
 
 export const MAX_VOLUMES = 16
 /**
- * The part of all pages that volumes in memory may have together, beside what the disk Worker keeps for them, and beside a saved
- * volume also of all inodes and names. Nothing else can make room for theirs.
+ * The part of all pages in the cache that volumes in memory may have together. The disk Worker keeps the rest of theirs. Beside a
+ * saved volume it is also their part of all inodes and names. Nothing else can make room for those.
  */
 export const MEMORY_SHARE = 0.5
-/** So many pages the disk Worker usually keeps for them: 512 MB, as today. */
-export const MEMORY_PLACES = 131_072
+/** So many pages all files in memory may have together when nobody says how many: 512 MiB. */
+export const MEMORY_PAGES = 131_072
+/**
+ * So many pages the system's own files may have beside those. These are the time zones, which take one each: 598 when a program
+ * reads them all. Only one that somebody has read takes its page.
+ */
+export const SYSTEM_PAGES = 640
 /** The volume that a disk can save. Every inode is in it that says nothing else. */
 export const FIRST_VOLUME = 0
 export enum MountField {
@@ -156,7 +165,9 @@ export enum MountField {
   /** Pages in use, and how many there may be. */
   PAGES = 4, LIMIT = 5,
   /** Only in the first row: how many of the pages are maps. They cannot leave the cache. */
-  MAPS = 6, WORDS = 8,
+  MAPS = 6,
+  /** 1 when its pages count only here: it has the system's own files, see `SYSTEM_PAGES`. */
+  OWN_ROOM = 7, WORDS = 8,
 }
 export enum MountState {
   FREE = 0,
@@ -188,6 +199,8 @@ export enum DiskHold {
   LET_GO = 1,
   /** The disk Worker has begun its last save since. */
   HEARD = 2,
+  /** The page ends. The file closes once everything is saved, and a disk that refuses is asked again until then. */
+  ONCE_SAVED = 3,
 }
 export enum FileState {
   OPEN = 0,
@@ -203,6 +216,8 @@ export enum FileState {
   CLOSING = 5,
   /** Somebody wants the file back. The disk Worker is in line for the lock, or has it and opens the file. */
   RETURNING = 6,
+  /** Closed too, and nobody wants the file back. The disk Worker is leaving the line for the lock, and may still get it. */
+  LEAVING = 7,
 }
 
 /** What becomes of changes in the first volume. */
@@ -213,14 +228,6 @@ export enum Durable {
   DISK = 1,
   /** It has them in its own memory, so that they can leave the shared one. Nothing is saved, and no sync waits. */
   WORKER = 2,
-}
-
-/** Whether the site's data was cleared. The browser gives a sign first, and what it meant is known a moment later. */
-export enum SiteState {
-  KEPT = 0,
-  /** There was a sign. Until the page knows more, nobody may ask the browser for the site's files. */
-  UNSURE = 1,
-  CLEARED = 2,
 }
 
 export enum DiskState {
@@ -295,6 +302,8 @@ export enum ModeFlag {
   NAMES_COMPUTED = 0x4000,
   /** On a file: the page made it for a program of its own, and nobody has written to it since. So the page may change it, whether its contents are here or not. */
   OF_IMAGE = 0x2000,
+  /** On a directory: the tables know nothing of what is in it, and a path that gets there goes on elsewhere, see `Outside`. Only the root of such a volume is an inode. */
+  OUTSIDE = 0x1000,
 }
 /** From this number on a file is computed and has no inode. */
 export const COMPUTED = 2 ** 30
@@ -333,8 +342,17 @@ export const INLINE_NAME_WORDS = DentryField.WORDS - DentryField.NAME
 export enum OverflowField { NEXT = 1, NAME = 2 }
 export const OVERFLOW_WORDS = DentryField.WORDS - OverflowField.NAME
 
+/** In `HandleField.DIR_AT`: the name by which the file was opened is gone. */
+export const NAME_REMOVED = 1 << 30
 export enum HandleField {
-  INODE = 0, FLAGS = 1, OWNER = 2, FLOCK = 3, DIR_AT = 4, NEXT = 5,
+  INODE = 0, FLAGS = 1, OWNER = 2, FLOCK = 3,
+  /**
+   * Of a directory: the name that its listing was at last, as a hint. Of any other file: the name that it was opened by, which
+   * only the core in Rust notes, and which a move there passes on. With `NAME_REMOVED` once that is gone, and then the rest is a hint
+   * for those who watch. 0 when nobody has said.
+   */
+  DIR_AT = 4,
+  NEXT = 5,
   /** Where the next read or write is, a double. Only the joined kernel uses it. */
   POSITION = 6, WORDS = 8,
 }

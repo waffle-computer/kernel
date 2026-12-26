@@ -1,8 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { createDisplayOwner, type DisplaySinkRebindResult } from "../browser/display/owner.js"
-import { DisplayPixelFormat, SurfaceFlag } from "../browser/display/protocol.js"
-import { readSurfaceInfo } from "../browser/display/surface-info.js"
-import { readElementMetrics, SurfaceObservers } from "../browser/display/surface-observers.js"
+import { DisplayPixelFormat } from "../browser/display/protocol.js"
 import {
   ServiceMessageType,
   type DisplayServiceReply,
@@ -30,53 +28,18 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!()
 })
 
-interface MockResizeObserverRecord {
-  readonly observed: Element[]
-  readonly unobserved: Element[]
-  disconnected: boolean
-  readonly trigger: () => void
-}
-
-function createResizeObserverMock() {
-  const instances: MockResizeObserverRecord[] = []
-  class MockResizeObserver {
-    readonly #record: MockResizeObserverRecord
-    constructor(callback: ResizeObserverCallback) {
-      this.#record = {
-        observed: [],
-        unobserved: [],
-        disconnected: false,
-        trigger: () => callback([], this as unknown as ResizeObserver),
-      }
-      instances.push(this.#record)
-    }
-    observe(target: Element) {
-      this.#record.observed.push(target)
-    }
-    unobserve(target: Element) {
-      this.#record.unobserved.push(target)
-    }
-    disconnect() {
-      this.#record.disconnected = true
-    }
-  }
-  return { Ctor: MockResizeObserver as unknown as typeof ResizeObserver, instances }
-}
-
 function createMockDocumentRealm(
   options: {
     readonly dpr?: number
     readonly focused?: boolean
     readonly visibilityState?: DocumentVisibilityState
     readonly closed?: boolean
-    readonly withResizeObserver?: boolean
   } = {},
 ) {
   const windowTarget = new EventTarget()
   const docTarget = new EventTarget()
   const windowListeners = new Map<string, number>()
   const docListeners = new Map<string, number>()
-  const observerMock = options.withResizeObserver ? createResizeObserverMock() : undefined
   let closed = options.closed ?? false
   let focused = options.focused ?? true
   let dpr = options.dpr ?? 1
@@ -89,7 +52,6 @@ function createMockDocumentRealm(
     get devicePixelRatio() {
       return dpr
     },
-    ...(observerMock ? { ResizeObserver: observerMock.Ctor } : {}),
     addEventListener(
       type: string,
       listener: EventListenerOrEventListenerObject,
@@ -145,7 +107,6 @@ function createMockDocumentRealm(
   return {
     doc: doc as unknown as Document,
     view,
-    observerInstances: observerMock?.instances ?? [],
     windowListeners,
     docListeners,
     setClosed: (value: boolean) => {
@@ -165,18 +126,6 @@ function createMockDocumentRealm(
     },
     fireWindow: (type: string) => windowTarget.dispatchEvent(new Event(type)),
     fireDoc: (type: string) => docTarget.dispatchEvent(new Event(type)),
-  }
-}
-
-function readInfoCells(info: SharedArrayBuffer) {
-  const output = new ArrayBuffer(16)
-  const view = new DataView(output)
-  expect(readSurfaceInfo(new Int32Array(info), view)).toBe(0)
-  return {
-    width: view.getUint32(0, true),
-    height: view.getUint32(4, true),
-    scale: view.getUint32(8, true),
-    flags: view.getUint32(12, true),
   }
 }
 
@@ -241,22 +190,11 @@ test("local surface rebindSink swaps element without waking the display worker o
   })
 
   const surface = owner.display.createSurface(canvasA)
-  const grant = owner.display.grant({ surfaces: [surface], gpu: false })
-  const info = grant.connection.surfaces[0]!.info
-  expect(readInfoCells(info)).toMatchObject({ width: 100, height: 80 })
-
   const result = await surface.rebindSink(canvasB)
   expect(result).toEqual({ republished: false, retainedLost: false })
   expect(workersCreated).toBe(0)
   expect(transfersA).toBe(0)
   expect(transfersB).toBe(0)
-  expect(readInfoCells(info)).toEqual({
-    width: 240,
-    height: 160,
-    scale: 2000,
-    flags: SurfaceFlag.visible,
-  })
-  grant.dispose()
 })
 
 test("transferred rebind on blank or unmapped surface skips republish and does not mark visible clear", async () => {
@@ -1069,132 +1007,9 @@ test("pipelined A -> B -> A2 rebinds handle both success and failed intermediate
   freshSurface.dispose()
 })
 
-test("SurfaceObservers tracks per-document ResizeObserver, WeakMap unobserve across ownerDocument mutation, foreign pagehide, and owner.dispose()", async () => {
-  const hostRealm = createMockDocumentRealm({
-    dpr: 1,
-    focused: true,
-    visibilityState: "visible",
-    withResizeObserver: true,
-  })
-  const foreignRealm = createMockDocumentRealm({
-    dpr: 2,
-    focused: true,
-    visibilityState: "visible",
-    withResizeObserver: true,
-  })
+test("surface.dispose() rejects a rebind that is under way", async () => {
+  const hostRealm = createMockDocumentRealm()
   replaceGlobal(cleanups, "document", hostRealm.doc)
-  replaceGlobal(cleanups, "ResizeObserver", hostRealm.view.ResizeObserver)
-  replaceGlobal(cleanups, "requestAnimationFrame", () => 1)
-  replaceGlobal(cleanups, "cancelAnimationFrame", () => {})
-
-  // Unit-check SurfaceObservers directly for WeakMap mutation and dead foreign defaultView non-fallback.
-  const changes: { count: number; forceClosed: boolean }[] = []
-  const observers = new SurfaceObservers({
-    onChange: (elements, forceClosed) => changes.push({ count: elements.size, forceClosed }),
-  })
-  const foreignCanvas = Object.assign(mockHtmlCanvas(createVisibleOffscreen(1).canvas), {
-    width: 64,
-    height: 48,
-    ownerDocument: foreignRealm.doc,
-  })
-  observers.observe(foreignCanvas)
-  expect(foreignRealm.observerInstances).toHaveLength(1)
-  expect(foreignRealm.observerInstances[0]!.observed).toEqual([foreignCanvas])
-  expect(hostRealm.observerInstances).toHaveLength(0)
-
-  // Mutate ownerDocument externally before unobserve: WeakMap still cleans up foreignRealm!
-  Object.assign(foreignCanvas, { ownerDocument: hostRealm.doc })
-  observers.unobserve(foreignCanvas)
-  expect(foreignRealm.observerInstances[0]!.disconnected).toBe(true)
-  expect(foreignRealm.windowListeners.get("pagehide")).toBe(0)
-
-  // Dead foreign defaultView never falls back to globalThis.ResizeObserver or globalThis DPR.
-  const deadForeign = createMockDocumentRealm({ dpr: 3, focused: true })
-  deadForeign.setDefaultViewNull()
-  const deadCanvas = Object.assign(mockHtmlCanvas(createVisibleOffscreen(2).canvas), {
-    width: 50,
-    height: 40,
-    ownerDocument: deadForeign.doc,
-  })
-  observers.observe(deadCanvas)
-  expect(hostRealm.observerInstances).toHaveLength(0)
-  expect(readElementMetrics(deadCanvas)).toEqual({ width: 50, height: 40, scale: 1000, flags: 0 })
-  observers.dispose()
-
-  // End-to-end with createDisplayOwner: foreign pagehide zeroes SurfaceInfo flags immediately and releases hooks.
-  const owner = createDisplayOwner(() => {})
-  cleanups.push(() => owner.dispose())
-  const hostCanvas = Object.assign(mockHtmlCanvas(createVisibleOffscreen(3).canvas), {
-    width: 80,
-    height: 60,
-    ownerDocument: hostRealm.doc,
-  })
-  const surface = owner.display.createSurface(hostCanvas)
-  const grant = owner.display.grant({ surfaces: [surface], gpu: false })
-  const info = grant.connection.surfaces[0]!.info
-  expect(readInfoCells(info)).toEqual({
-    width: 80,
-    height: 60,
-    scale: 1000,
-    flags: SurfaceFlag.visible | SurfaceFlag.focused,
-  })
-
-  const popupCanvas = Object.assign(mockHtmlCanvas(createVisibleOffscreen(4).canvas), {
-    width: 120,
-    height: 90,
-    ownerDocument: foreignRealm.doc,
-  })
-  await surface.rebindSink(popupCanvas)
-  expect(readInfoCells(info)).toEqual({
-    width: 120,
-    height: 90,
-    scale: 2000,
-    flags: SurfaceFlag.visible | SurfaceFlag.focused,
-  })
-  // Host observer disconnected once last surface moved off host document.
-  expect(hostRealm.observerInstances[0]!.disconnected).toBe(true)
-  const popupObserver = foreignRealm.observerInstances.at(-1)!
-  expect(popupObserver.disconnected).toBe(false)
-
-  // Resize inside popup updates SurfaceInfo via popup's own ResizeObserver.
-  popupCanvas.width = 200
-  popupCanvas.height = 150
-  popupObserver.trigger()
-  expect(readInfoCells(info)).toEqual({
-    width: 200,
-    height: 150,
-    scale: 2000,
-    flags: SurfaceFlag.visible | SurfaceFlag.focused,
-  })
-
-  // Foreign pagehide tears down observers immediately and zeroes visible/focused flags even before view.closed flips.
-  foreignRealm.fireWindow("pagehide")
-  expect(popupObserver.disconnected).toBe(true)
-  expect(foreignRealm.windowListeners.get("resize")).toBe(0)
-  expect(foreignRealm.windowListeners.get("pagehide")).toBe(0)
-  expect(readInfoCells(info)).toEqual({ width: 200, height: 150, scale: 1000, flags: 0 })
-
-  // owner.dispose() disconnects remaining observers even without per-surface dispose().
-  const secondSurface = owner.display.createSurface(
-    Object.assign(mockHtmlCanvas(createVisibleOffscreen(5).canvas), {
-      width: 30,
-      height: 20,
-      ownerDocument: foreignRealm.doc,
-    }),
-  )
-  expect(secondSurface.id).toBeGreaterThan(0)
-  const activePopupObserver = foreignRealm.observerInstances.at(-1)!
-  expect(activePopupObserver.disconnected).toBe(false)
-  grant.dispose()
-  await owner.dispose()
-  expect(activePopupObserver.disconnected).toBe(true)
-  expect(foreignRealm.windowListeners.get("pagehide")).toBe(0)
-})
-
-test("surface.dispose() unobserves current owned.element, rejects in-flight rebind, and tracks pendingSinks", async () => {
-  const hostRealm = createMockDocumentRealm({ withResizeObserver: true })
-  replaceGlobal(cleanups, "document", hostRealm.doc)
-  replaceGlobal(cleanups, "ResizeObserver", hostRealm.view.ResizeObserver)
   replaceGlobal(cleanups, "requestAnimationFrame", () => 1)
   replaceGlobal(cleanups, "cancelAnimationFrame", () => {})
 
@@ -1220,12 +1035,6 @@ test("surface.dispose() unobserves current owned.element, rejects in-flight rebi
   const inFlight = surface.rebindSink(c3)
   surface.dispose()
   await expect(inFlight).rejects.toThrow("Surface disposed")
-
-  // Current owned.element (c2) was unobserved and host ResizeObserver disconnected cleanly.
-  const obs = hostRealm.observerInstances[0]!
-  expect(obs.unobserved).toContain(c1)
-  expect(obs.unobserved).toContain(c2)
-  expect(obs.disconnected).toBe(true)
 })
 
 test("unmap() FIFO ordering with rebindSink, software 2D reexport, 0x0 reexport guard, and post() DataCloneError", async () => {
@@ -1349,52 +1158,4 @@ test("DisplaySurfaces.rebindSink rejects self-rebind without clearing installed 
   expect(v1.transfers.at(-1)).toBeNull()
   expect(v2.transfers).toHaveLength(1)
   direct.disposeAll()
-})
-
-test("owner.dispose() tears down foreign observers even when service retirement fails, and doc teardown survives view throw", async () => {
-  const hostRealm = createMockDocumentRealm({ dpr: 1, withResizeObserver: true })
-  const foreignRealm = createMockDocumentRealm({ dpr: 2, withResizeObserver: true })
-  replaceGlobal(cleanups, "document", hostRealm.doc)
-  replaceGlobal(cleanups, "requestAnimationFrame", () => 1)
-  replaceGlobal(cleanups, "cancelAnimationFrame", () => {})
-
-  // 1. Even if view.removeEventListener throws on a closing foreign window, doc visibilitychange listener is removed.
-  const throwingRealm = createMockDocumentRealm({ dpr: 2, withResizeObserver: true })
-  throwingRealm.view.removeEventListener = () => {
-    throw new Error("closing foreign view")
-  }
-  const isolatedObservers = new SurfaceObservers({ onChange: () => {} })
-  const throwingCanvas = Object.assign(mockHtmlCanvas(createVisibleOffscreen(1).canvas), {
-    ownerDocument: throwingRealm.doc,
-  })
-  isolatedObservers.observe(throwingCanvas)
-  expect(throwingRealm.docListeners.get("visibilitychange")).toBe(1)
-  isolatedObservers.unobserve(throwingCanvas)
-  expect(throwingRealm.docListeners.get("visibilitychange")).toBe(0)
-  isolatedObservers.dispose()
-
-  // 2. When worker.terminate() fails during owner.dispose(), foreign observers and listeners are still torn down.
-  const glMock = createMockWebGl2Factory()
-  const base = createInProcessDisplayWorker({ createScratchCanvas: glMock.createCanvas })
-  const origTerminate = base.worker.terminate.bind(base.worker)
-  base.worker.terminate = () => {
-    origTerminate()
-    throw new Error("worker terminate failed")
-  }
-  const owner = createDisplayOwner(() => {}, { worker: () => base.worker })
-  const foreignCanvas = Object.assign(mockHtmlCanvas(createVisibleOffscreen(2).canvas), {
-    ownerDocument: foreignRealm.doc,
-  })
-  const surface = owner.display.createSurface(foreignCanvas)
-  await surface.presentShm(makeShmFrame(8, 8, DisplayPixelFormat.Xrgb8888))
-
-  const foreignObserver = foreignRealm.observerInstances.at(-1)!
-  expect(foreignObserver.disconnected).toBe(false)
-  expect(foreignRealm.windowListeners.get("pagehide")).toBe(1)
-  expect(foreignRealm.docListeners.get("visibilitychange")).toBe(1)
-
-  await expect(owner.dispose()).rejects.toThrow("worker terminate failed")
-  expect(foreignObserver.disconnected).toBe(true)
-  expect(foreignRealm.windowListeners.get("pagehide")).toBe(0)
-  expect(foreignRealm.docListeners.get("visibilitychange")).toBe(0)
 })

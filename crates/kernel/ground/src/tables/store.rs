@@ -1,8 +1,8 @@
 //! The file store: inodes, names, handles and pages. A page chooses the sizes of these tables when it starts, and makes sure that
 //! a number which is cut to them stays inside the memory.
 use crate::abi::layout::{
-    DiskState, Durable, FileType, LoadState, SiteState, ask, dentry, handle, head, inode, load,
-    mount, name_hash, overflow, page, store,
+    DiskState, Durable, FileType, LoadState, ask, dentry, handle, head, inode, load, mount,
+    name_hash, overflow, page, store,
 };
 use crate::abi::stored::Stored;
 use crate::abi::{Numbered, stored_as};
@@ -60,6 +60,8 @@ row! {
         /// When its bytes last changed.
         contents: Word<i64> = CONTENTS;
         aux: Word<i32> = AUX;
+        /// What stands for the bytes of a file while they are elsewhere, as a long name has its own.
+        source: Word<OrZero<EntryId>> = AUX;
         /// How many of its names are in memory.
         named: Word<u32> = NAMED;
         /// The first pages, then a page of more, and a page of such pages.
@@ -191,12 +193,47 @@ row! {
         owner: Word<HandleOwner> = OWNER;
         /// Whether it has a lock on the file.
         flock: Word<i32> = FLOCK;
+        /// Of a directory: the name that its listing was at last, as a hint.
         dir_at: Word<i32> = DIR_AT;
+        /// Of any other file of the store. A move passes it on.
+        opened_by: Word<OpenedBy> = DIR_AT;
         /// Up to where a file of `/proc` has been read. A read from there goes on with the same text.
         text_at: Word<u32> = DIR_AT;
         next: Word<OrZero<HandleId>> = NEXT;
         position: Word<f64> = POSITION;
     }
+}
+/// By which name somebody has opened a file. It is nobody's when nothing has noted it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct OpenedBy(i32);
+impl OpenedBy {
+    pub const UNKNOWN: OpenedBy = OpenedBy(0);
+    /// The name is gone, also when the file has others.
+    pub const REMOVED: OpenedBy = OpenedBy(store::NAME_REMOVED);
+    #[inline(always)]
+    pub fn is_removed(self) -> bool {
+        self.0 & store::NAME_REMOVED != 0
+    }
+    /// The name, or only a hint for those who watch when that `is_removed`.
+    #[inline(always)]
+    pub fn name(self) -> Option<EntryId> {
+        EntryId::from_word(self.0 & !store::NAME_REMOVED)
+    }
+    /// With a name that somebody has looked up, which changes nothing about whether the one it was opened by is gone.
+    #[inline(always)]
+    pub fn or_by(self, found: Option<EntryId>) -> OpenedBy {
+        OpenedBy(self.0 & store::NAME_REMOVED | found.map_or(0, EntryId::word))
+    }
+}
+impl From<EntryId> for OpenedBy {
+    #[inline(always)]
+    fn from(name: EntryId) -> OpenedBy {
+        OpenedBy(name.word())
+    }
+}
+stored_as! {
+    OpenedBy: i32, OpenedBy, |by: OpenedBy| by.0;
 }
 /// Whose a handle is.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -226,6 +263,13 @@ impl Stored for HandleOwner {
     }
 }
 impl HandleId {
+    /// Those of all open files.
+    #[inline(always)]
+    pub fn open() -> impl Iterator<Item = HandleId> {
+        (1..head().handle_high().get() as i32)
+            .filter_map(HandleId::from_word)
+            .filter(|handle| !handle.row().node().is(None))
+    }
     #[inline(always)]
     pub fn row(self) -> &'static Handle {
         // SAFETY: the page has looked that a number which is cut with this mask leads to a place in the memory.
@@ -292,6 +336,8 @@ row! {
         limit: Word<i32> = LIMIT;
         /// How many of them say where others are. Only in the first row.
         maps: Word<i32> = MAPS;
+        /// Not 0 when its pages count only here: it has the system's own files.
+        own_room: Word<i32> = OWN_ROOM;
     }
 }
 #[inline(always)]
@@ -346,11 +392,15 @@ row! {
         is_committing: Word<bool> = COMMITTING;
         /// No other tab can take back what this one has found on the disk.
         is_marked: Word<bool> = MARKED;
-        /// How many pages the disk Worker has room for, and how many of them it had free after it saved last.
+        /// How many pages the disk Worker has room for, and how many of them it had free after it saved last. Of those the site may
+        /// fill the ones that are available.
         disk_pages: Word<i32> = DISK_BLOCKS;
         disk_free: Word<i32> = DISK_FREE;
-        /// Whether the site's data was cleared.
-        site: Word<SiteState> = SITE;
+        disk_available: Word<i32> = DISK_AVAILABLE;
+        /// How often something has happened after which the volume's file may not be the site's any more, and how many of these times the
+        /// disk Worker has looked into. The page counts the first without the lock.
+        file_doubts: Word<i32> = FILE_DOUBTS;
+        doubts_settled: Word<i32> = DOUBTS_SETTLED;
         /// Why the disk takes no more than what is unsaved now, as an errno, or 0. And what `changes` said when it was tried last.
         full: Word<i32> = FULL;
         full_at: Word<i32> = FULL_AT;

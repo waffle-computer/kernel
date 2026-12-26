@@ -1,5 +1,5 @@
 //! `fd_readdir` and `path_readlink`.
-use crate::program::{Path, Span};
+use crate::program::{Path, Span, bad_address};
 use crate::registers;
 use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
@@ -48,8 +48,9 @@ pub extern "C" fn fd_readdir(fd: i32, to: u32, room: u32, cookie: i64, out: u32)
 #[inline(always)]
 fn list(fd: i32, to: u32, room: u32, mut cookie: i64, out: u32) -> Here<u32> {
     turns(0);
-    let mut left = Span::of(to, room)?;
-    let out = Span::of(out, COUNT_BYTES)?;
+    let (Some(mut left), Some(out)) = (Span::of(to, room), Span::of(out, COUNT_BYTES)) else {
+        return bad_address();
+    };
     let mut done = 0;
     let mut starts = Starts::at(fd);
     loop {
@@ -93,7 +94,9 @@ pub extern "C" fn path_readlink(
 #[inline(always)]
 fn read_link(directory: i32, path: u32, bytes: u32, to: u32, room: u32, out: u32) -> Here<()> {
     turns(bytes);
-    let path = Path::of(path, bytes)?;
+    let Some(path) = Path::of(path, bytes) else {
+        return bad_address();
+    };
     let read = Starts::at(directory).find(|directory, _| {
         path.send();
         registers::readlink(directory, 0, path).result()

@@ -150,12 +150,7 @@ static inline const char *put(int fd, const char *bytes) {
   if (count < 0) return error_name(errno);
   return count == (ssize_t)strlen(bytes) ? "ok" : "a part";
 }
-/* Which of the events there are. */
-static inline const char *events_of(int fd, int events, int ms) {
-  struct pollfd ask = {fd, (short)events, 0};
-  int count = poll(&ask, 1, ms);
-  if (count < 0) return error_name(errno);
-  if (count == 0) return "nothing";
+static inline const char *names_of_events(int events) {
   static const struct {
     int event;
     const char *name;
@@ -163,9 +158,16 @@ static inline const char *events_of(int fd, int events, int ms) {
   char *all = text();
   *all = 0;
   for (size_t at = 0; at < sizeof known / sizeof *known; at++)
-    if (ask.revents & known[at].event) strcat(all, known[at].name);
+    if (events & known[at].event) strcat(all, known[at].name);
   if (*all) all[strlen(all) - 1] = 0;
   return all;
+}
+/* Which of the events there are. */
+static inline const char *events_of(int fd, int events, int ms) {
+  struct pollfd ask = {fd, (short)events, 0};
+  int count = poll(&ask, 1, ms);
+  if (count < 0) return error_name(errno);
+  return count == 0 ? "nothing" : names_of_events(ask.revents);
 }
 
 /* How a child ended or stopped. */

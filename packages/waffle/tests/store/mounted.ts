@@ -15,7 +15,7 @@ export interface Mounted {
 export function mounted(file: MemoryFile, sizes: StoreSizes, emptied?: Emptied): Mounted {
   const at = layoutOf(sizes)
   const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, DISK, file, 0, emptied)
+  const disk = openVolume(memory, at, DISK, file, undefined, emptied)
   const store = new SharedStore(memory, at, PROGRAMS)
   store.onSync = () => disk.commit()
   store.loader = disk.loader

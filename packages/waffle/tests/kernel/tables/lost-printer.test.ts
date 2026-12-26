@@ -11,31 +11,13 @@ import {
   Terminals,
   kernelLayout,
 } from "../core.ts"
+import { EndingKernel } from "../ending-kernel.ts"
 
 const [LOST, OTHER] = [1, 2]
 const [ROWS, COLUMNS] = [24, 80]
 const WRITING = Access.Write << FILE_ACCESS
 const at = kernelLayout({ pages: 256, processes: 64 })
 
-class Ended extends Error {}
-/** The kernel of a Worker that can be ended right after what it did begins to count. */
-class EndingKernel extends Kernel {
-  private atEnd: Int32Array | undefined
-  private ends = false
-  override savepoint(): void {
-    super.savepoint()
-    if (!this.ends) return
-    this.ends = false
-    this.atEnd = this.words.slice()
-    throw new Ended()
-  }
-  /** Ends it in the middle of `act`. It would tidy up after an error, so all is put back to how it was then. */
-  endIn(act: () => void): void {
-    this.ends = true
-    expect(act).toThrow(Ended)
-    this.words.set(this.atEnd!)
-  }
-}
 /** A program with an open terminal. */
 function printer(kernel: Kernel, terminal: number): (text: string) => number {
   kernel.begin()

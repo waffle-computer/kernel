@@ -64,7 +64,9 @@ function inspectPack(directory: string, manifest: typeof runtimeManifest | typeo
     for (const [name, target] of Object.entries(manifest.exports)) {
       // prepare copies the program tools and generates Node entries only for the final archives.
       if (name === "./tooling") continue
-      expect(files.has(join("package", target.bun)), target.bun).toBe(true)
+      // An entry with nothing but types has no other file.
+      const source = "bun" in target ? target.bun : target.types
+      expect(files.has(join("package", source)), source).toBe(true)
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true })

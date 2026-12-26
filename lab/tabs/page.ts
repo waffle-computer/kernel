@@ -9,6 +9,7 @@ import {
   isSaved,
 } from "../../packages/waffle/kernel/core-ts/files/src/shared/disk-state.ts"
 import { Head } from "../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
+import { watchDevice } from "./device.ts"
 import { Tab, type TabOptions, TabState } from "./tab.ts"
 
 /** The number in the lock of a Worker that no tab ever starts, so nobody takes it for its own. */
@@ -28,6 +29,13 @@ async function tellSteps(opened: Tab): Promise<void> {
     told = opened.story.length
     console.log([new Date().toISOString(), opened.id, opened.state].concat(news).join(" "))
   }
+}
+/** The page is left just when it has been busy for a while, so that its Workers wait for an answer of the browser. */
+async function leaveBusy(busyMs: number) {
+  const end = performance.now() + busyMs
+  while (performance.now() < end);
+  const isSaved = tab!.leave()
+  return { isSaved, ms: Math.round(performance.now() - end) }
 }
 const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   /** Returns once this tab leads and has started, or sees another one that does. */
@@ -99,12 +107,12 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async close() {
     return tab!.close()
   },
-  /** The page is left just when it has been busy for a while, so that its Workers wait for an answer of the browser. */
-  async leaveBusy(busyMs: number) {
-    const end = performance.now() + busyMs
-    while (performance.now() < end);
-    const isSaved = tab!.leave()
-    return { isSaved, ms: Math.round(performance.now() - end) }
+  leaveBusy,
+  /** The same, with how long the device needed for a small save at most, all this time. */
+  async leaveBusyOnDevice(busyMs: number) {
+    const slowest = await watchDevice()
+    const left = await leaveBusy(busyMs)
+    return { ...left, deviceMs: Math.round(await slowest()) }
   },
   /** The store can't read its own tree any more, as after an error of the disk. */
   async failStore() {

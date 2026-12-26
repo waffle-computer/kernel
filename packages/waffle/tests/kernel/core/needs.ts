@@ -4,13 +4,14 @@
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/needs.ts [CASE...]`.
  */
 import { BLOCK, type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
-import { Open } from "../../../kernel/abi/wire.ts"
+import { TypeFlag } from "../../../kernel/abi/socket-wire.ts"
+import { Open, Whence } from "../../../kernel/abi/wire.ts"
 import { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
 import { DiskState, FIRST_VOLUME } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
-import { Domain } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import {
@@ -18,6 +19,7 @@ import {
   DISK_OWNER,
   Disposition,
   Errno,
+  HandleField,
   Head,
   leftInMemory,
   LibcOpen,
@@ -40,7 +42,7 @@ import { AT_CWD, newWorker, stopClock, WORKER, worldOn } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, type Findings, hearOf, runCases } from "./findings.ts"
+import { type Cases, type Findings, hearOf, isInRust, runCases } from "./findings.ts"
 import {
   access,
   bytesOf,
@@ -54,9 +56,12 @@ import {
   mkdir,
   mkfifo,
   moved,
+  net,
+  netWith,
   open,
   Rights,
   parking,
+  placeOf,
   read,
   readAt,
   readlink,
@@ -72,14 +77,18 @@ import {
   truncate,
   unlink,
 } from "./programs.ts"
-import { Program } from "./program.ts"
+import { BUFFER, OUT, Program } from "./program.ts"
 import { childOf, thread } from "./relatives.ts"
-import { inet, putAddress, unix } from "./socket-steps.ts"
+import { ADDRESS, inet, LENGTH, putAddress, unix } from "./socket-steps.ts"
 import { Talker } from "./talker.ts"
 import { chooseCore } from "./version.ts"
 
 const chosen = coreNamed(process.env.LAB_CORE)
 const PAGE_BYTES = 4096
+const WASM_PAGE = 65_536
+const FEW_BYTES = 100
+/** More than one step of a call waits for room. */
+const MANY_WAITS = 65
 /** A call never asks so often. */
 const MOST_PARKS = 5000
 /** For all files of a system that saves nothing. */
@@ -88,6 +97,9 @@ const FEW_PAGES = 100
 const RAN = 1
 /** A descriptor that no other has in these cases. */
 const NUMBER = 7
+/** Two more, for listeners. */
+const DOORS = 20
+const LONGEST_NAME = 64
 /** What somebody can hear of a file. */
 const ALL_CHANGES = 0xfff
 /** For a call that would sleep and never come back. */
@@ -116,7 +128,7 @@ class Cold {
   ) {
     const disks: NearDisk[] = []
     const world = worldOn((memory, at) => {
-      disks.push(new NearDisk(memory, at, false, this.file, most))
+      disks.push(new NearDisk(memory, at, false, this.file, most, most !== undefined))
     }, sizes)
     this.near = disks[0]!
     this.h = new Hand(false).with(world)
@@ -412,6 +424,132 @@ function makeTwo(
   f.equal("fchdir", fchdir(cold.h, 0), 0)
 }
 const TWO = ["/one", "/two"] as const
+/** A relative path of these always starts where the program works. */
+const FROM_HERE = ["chdir", "bind", "connect"]
+/** Makes a call with a new local socket, and closes that. */
+function withSocket(h: Hand, call: (fd: number) => number): number {
+  const made = net(h, "socket", Domain.UNIX, SocketType.STREAM, 0, OUT)
+  if (made !== 0) return made
+  const fd = moved(h)
+  const errno = call(fd)
+  return h.world.calls.close(h.task, fd) || errno
+}
+/** From now on somebody listens at the address, as `to`. */
+const listenAt = (h: Hand, address: Uint8Array, to: number): number =>
+  withSocket(h, (fd) => {
+    const errno = netWith(h, "bind", fd, address) || net(h, "listen", fd, 1)
+    if (errno !== 0) return errno
+    return h.world.calls.dup(h.task, fd, to, true, false) === to ? 0 : -1
+  })
+/** The address of the other side. */
+function peerOf(h: Hand, fd: number): string {
+  const { bytes, view } = placeOf(h.world).guest
+  view.setUint32(LENGTH, LONGEST_NAME, true)
+  const errno = net(h, "getpeername", fd, ADDRESS, LENGTH)
+  return errno === 0
+    ? bytes.slice(ADDRESS, ADDRESS + view.getUint32(LENGTH, true)).join()
+    : `errno ${errno}`
+}
+
+/** In a small memory where this is not a quarter, the disk Worker lets everything go that can leave whenever it brings something. */
+const [SMALL, FEW_LEFT] = [128, 20]
+/** What the disk Worker brings for one question at most. */
+const PAGES_AT_ONCE = 64
+/** No case here waits as often. */
+const TOO_OFTEN = 400
+function positionOf({ task, world: { files, kernel } }: Hand, fd: number): number {
+  const handle = kernel.handleOf(kernel.file(task.slot, fd))
+  const at = files.at.handle + handle * HandleField.WORDS + HandleField.POSITION
+  return new Float64Array(files.w.buffer, files.w.byteOffset)[at >> 1]!
+}
+/** Each page of a file has bytes of its own. */
+const markOf = (page: number): number => 1 + (page % 250)
+/**
+ * A program with a file of which only the disk has the pages, each in a place of its own. The rest of memory is full of what a full
+ * disk doesn't take, but for `left` pages. In memory the file is in a volume that is never saved.
+ */
+function crowded(f: Findings, count: number, left: number, isInMemory = false) {
+  const cold = new Cold(f, { pages: SMALL })
+  const { h, near, words } = cold
+  if (isInMemory) {
+    const volume = new Volumes(h.world.files).mount("/open/d", { pages: SMALL })
+    f.isTrue("a volume in memory", volume > FIRST_VOLUME)
+  }
+  const fd = cold.try(() => make(h, "/open/d/pieces"))
+  const other = cold.try(() => make(h, "/open/other"))
+  const program = new Program(h, Math.ceil((BUFFER + (count + 1) * PAGE_BYTES) / WASM_PAGE))
+  const waits = { count: 0 }
+  program.onPark = () => {
+    if (++waits.count > TOO_OFTEN) throw new Error("it asks for ever")
+    cold.serve()
+  }
+  const writes = (to: number, page: number): number | undefined => {
+    program.bytes.fill(markOf(page), BUFFER, BUFFER + PAGE_BYTES)
+    program.list([BUFFER, PAGE_BYTES])
+    return program.writeAt(to, page * PAGE_BYTES)
+  }
+  // From the end to the start, so that no page lies behind the one before it.
+  for (let page = count - 1; page >= 0; page--) {
+    f.equal(`page ${page}`, writes(fd, page), 0)
+    near.disk.commit()
+  }
+  near.forget()
+  cold.file.isDiskFull = true
+  for (let page = 0; words[Head.PAGES_LEFT]! > left && writes(other, page) === 0; page++);
+  waits.count = 0
+  return { cold, program, fd, waits }
+}
+
+/** What a read finds of a file with a few pages. */
+interface Damaged {
+  /** So many pages are in memory, and the disk cannot bring the next one. */
+  readonly there: number
+  /** So many pages the read wants. */
+  readonly wanted: number
+  /** Another process has the same open file, and makes the next read. */
+  readonly isShared: boolean
+  /** The disk is gone, and not only a place of it. */
+  readonly isGone: boolean
+}
+function readsWhatIsThere(f: Findings, { there, wanted, isShared, isGone }: Damaged): void {
+  const PAGES = 6
+  const [bytes, part] = [wanted * PAGE_BYTES, there * PAGE_BYTES]
+  const what = `${wanted} pages with ${there} in memory${isShared ? ", of two processes" : ""}${isGone ? ", without a disk" : ""}`
+  const cold = new Cold(f)
+  const { h, file } = cold
+  const { seat } = h.world
+  const fd = cold.try(() => make(h, "/open/long"))
+  f.equal(`${what}: write`, fill(h, fd, PAGES * PAGE_BYTES), 0)
+  f.equal(`${what}: back to the start`, seek(h, fd, 0), 0)
+  const next = isShared ? childOf(h, h.task) : h.task
+  cold.cold(`${what}: the first pages`, () => readAt(h, fd, 0, part), 0)
+  if (isGone) cold.lose()
+  else file.isBad = true
+  cold.gives(`${what}: at a place`, () => readAt(h, fd, 0, bytes), 0)
+  f.equal(`${what}: what that brings`, moved(h), part)
+  f.equal(`${what}: the position after it`, positionOf(h, fd), 0)
+  cold.gives(what, () => read(h, fd, bytes), 0)
+  f.equal(`${what}: what it brings`, moved(h), part)
+  f.equal(`${what}: the position`, positionOf(h, fd), part)
+  seat.proc = next
+  cold.gives(`${what}: the next read`, () => read(h, fd, bytes), Errno.IO)
+  f.equal(`${what}: the position after the error`, positionOf(h, fd), part)
+  if (!isGone) {
+    file.isBad = false
+    cold.gives(`${what}: a read of the rest`, () => read(h, fd, PAGES * PAGE_BYTES), 0)
+    f.equal(`${what}: the rest`, moved(h), (PAGES - there) * PAGE_BYTES)
+  }
+  f.isWhole(h)
+}
+/** One step brings two pages. So the first step comes to the lost page, or the second one at its start or later. */
+function readBeforeLostPages(f: Findings, isShared: boolean): void {
+  const reads = [1, 2, 3].flatMap((there) => [
+    { there, wanted: there + 1 },
+    { there, wanted: 6 },
+  ])
+  for (const isGone of [false, true])
+    for (const each of reads) readsWhatIsThere(f, { ...each, isShared, isGone })
+}
 
 /** What another thread does while a call waits. */
 interface Away {
@@ -558,6 +696,9 @@ const cases: Cases = {
       unlink: (h) => unlink(h, "x"),
       rmdir: (h) => rmdir(h, "in"),
       chdir: (h) => chdir(h, "in"),
+      bind: (h) => withSocket(h, (fd) => netWith(h, "bind", fd, unix("new"))),
+      connect: (h) =>
+        withSocket(h, (fd) => tells(netWith(h, "connect", fd, unix("door")), () => peerOf(h, fd))),
     }
     const PARTS = ["", "/x", "/long", "/way", "/in", "/new"]
     const makeFile = (cold: Cold, path: string, size: number): void => {
@@ -583,6 +724,7 @@ const cases: Cases = {
         cold.gives("symlink", () => symlink(h, `to${index}`, `${path}/way`), 0)
         makeFile(cold, `${path}/x`, 100 + index)
         makeFile(cold, `${path}/long`, LONG + index)
+        cold.gives("a listener", () => listenAt(h, unix(`${path}/door`), DOORS + index), 0)
       })
       f.equal("the number to start at", host.dup(h.task, 0, NUMBER, true, false), NUMBER)
       told = ""
@@ -601,7 +743,7 @@ const cases: Cases = {
       f.equal(`${what}: the second file that it still keeps`, second, 0)
       if (what === "chdir") cold.gives("stat", () => tells(stat(h, "."), () => toldOf(h)), 0)
       cold.gives("chdir", () => chdir(h, "/"), 0)
-      for (const fd of [0, 1, NUMBER]) f.equal("close", host.close(h.task, fd), 0)
+      for (const fd of [0, 1, NUMBER, DOORS, DOORS + 1]) f.equal("close", host.close(h.task, fd), 0)
       return told
     }
     /** Those that wait a second time. */
@@ -618,8 +760,8 @@ const cases: Cases = {
       }
       const seen = new Map<string, string>()
       for (const [index, what] of Object.keys(calls).entries()) {
-        // It has no number to start at, and a list has nothing else.
-        if (what === (start === AT_CWD ? "list" : "chdir")) continue
+        // A list has nothing but a number to start at, and the others have none.
+        if (start === AT_CWD ? what === "list" : FROM_HERE.includes(what)) continue
         const path = `/open/${index}`
         const lines = [makeCall(cold, path, what, start, { at, goes })]
         for (const name of TWO.flatMap((name) => PARTS.map((part) => name + part)))
@@ -662,6 +804,36 @@ const cases: Cases = {
     f.isTrue("it waited for nothing", cold.parks > 0)
     cold.gives("stat where it began", () => stat(h, "/open/one/new"), 0)
     cold.gives("stat where the program is now", () => stat(h, "/open/two/new"), Errno.NOENT)
+    f.isWhole(h)
+  },
+  // It keeps its socket then, and with one thread alone nobody keeps the directory where the path starts.
+  "a connect that has waited for room looks its path up again when the other thread is over"(f) {
+    const cold = new Cold(f)
+    const { h } = cold
+    const [HOME, DOOR] = ["/open/home", "/open/home/door"]
+    cold.gives("mkdir", () => mkdir(h, HOME), 0)
+    f.equal("the directory", open(h, HOME), 0)
+    f.equal("chdir", chdir(h, HOME), 0)
+    const server = new Talker(f, h, childOf(h, h.task))
+    const listener = server.listener(unix(DOOR))
+    const quick = SocketType.STREAM | TypeFlag.NONBLOCK
+    while (server.connect(server.socket(Domain.UNIX, quick), unix(DOOR)) === 0);
+    const goesTo = anotherThread(f, h)
+    const waits: string[] = []
+    parking.park = () => {
+      if (waits.length > 2) throw new Error("it waits for ever")
+      waits.push(cold.isAsked ? "the disk" : "room")
+      if (cold.isAsked) return cold.serve()
+      goesTo(0, true)
+      cold.near.forget()
+      f.equal("accept", server.accept(listener), 0)
+    }
+    const connects = (fd: number): number => netWith(h, "connect", fd, unix("door"))
+    f.equal("connect", withSocket(h, connects), 0)
+    parking.park = undefined
+    f.equal("what it waited for", waits.join(), "room,the disk")
+    for (const word of [P.Uses, P.UsesToo])
+      f.equal("a file that the thread still keeps", h.world.kernel.proc(h.task.slot, word), 0)
     f.isWhole(h)
   },
   "an open of a FIFO that has waited for its directory waits for the other end of that very one"(
@@ -727,6 +899,10 @@ const cases: Cases = {
     cold.cold("resize, once it can", getsLonger, 0)
     f.isWhole(h)
   },
+  "a read gets what comes before a page that the disk cannot bring": (f) =>
+    readBeforeLostPages(f, false),
+  "a read of a shared open file gets what comes before a page that the disk cannot bring": (f) =>
+    readBeforeLostPages(f, true),
   "the disk cannot read a page of a file that is read or written"(f) {
     const PAGES = 6
     const cold = new Cold(f)
@@ -849,6 +1025,236 @@ const cases: Cases = {
     f.equal("the size", cold.look("/open/long").size, 64 * 5 * PAGE_BYTES)
     cold.cold("a text that has left", (h) => readlink(h, "/many/3/100"), 0)
     f.isWhole(h)
+  },
+  "a long read asks the disk no more often than it has to"(f) {
+    for (const run of [8, 24, Infinity]) {
+      for (const pages of [16, 64, 128, 1024]) {
+        const cold = new Cold(f, { pages: 4096 })
+        const { h } = cold
+        const bytes = pages * PAGE_BYTES
+        const fd = cold.try(() => make(h, "/open/long"))
+        const program = new Program(h, Math.ceil((BUFFER + bytes) / WASM_PAGE))
+        const questions: { first: number; count: number }[] = []
+        program.onPark = () => {
+          const [first, count] = [LoadField.FIRST, LoadField.COUNT].map(
+            (field) => cold.words[cold.question + field]!,
+          ) as [number, number]
+          if (cold.isAsked) questions.push({ first, count })
+          cold.serve()
+        }
+        const chunk = Math.min(run, pages)
+        // From the end to the start, so that no run lies behind the one before it.
+        for (let from = (Math.ceil(pages / chunk) - 1) * chunk; from >= 0; from -= chunk) {
+          program.list([BUFFER, (Math.min(from + chunk, pages) - from) * PAGE_BYTES])
+          f.equal("write", program.writeAt(fd, from * PAGE_BYTES), 0)
+          cold.near.disk.commit()
+        }
+        cold.near.forget()
+        questions.length = 0
+        program.list([BUFFER, bytes])
+        f.equal("read", program.readAt(fd, 0), 0)
+        f.equal("its count", program.moved, bytes)
+        const inVain = questions.filter(({ first, count }, index) => {
+          const isAgain = index > 0 && first <= questions[index - 1]!.first
+          return isAgain || count < Math.min(pages - first, PAGES_AT_ONCE)
+        })
+        const what = `${pages} pages, ${chunk} in a row`
+        f.isTrue(`${what}: it asks`, questions.length > 0)
+        f.equal(`${what}: questions for a page again or for too few`, JSON.stringify(inVain), "[]")
+        f.isWhole(h)
+      }
+    }
+  },
+  // The pages push each other out of memory then.
+  "a read ends when there is room for hardly any page, and the full disk takes nothing"(f) {
+    const PAGES = 12
+    const reads = {
+      "two pages": [0, 2 * PAGE_BYTES],
+      "two pages from the middle of one": [FEW_BYTES, 2 * PAGE_BYTES],
+      "a long one": [0, PAGES * PAGE_BYTES],
+      "a long one from the middle of a page": [FEW_BYTES, (PAGES - 1) * PAGE_BYTES],
+      "more than there is": [PAGE_BYTES + FEW_BYTES, PAGES * PAGE_BYTES],
+    } as const
+    const makeRead = (isInMemory: boolean, left: number, name: keyof typeof reads): void => {
+      const [from, bytes] = reads[name]
+      const count = Math.min(bytes, PAGES * PAGE_BYTES - from)
+      for (const isAtPosition of [false, true]) {
+        const { cold, program, fd, waits } = crowded(f, PAGES, left, isInMemory)
+        const how = isAtPosition ? "read" : "pread"
+        const what = `${how} of ${name}, ${isInMemory ? "in memory" : "on the disk"}, ${left} left`
+        f.equal(`${what}: seek`, program.seek(fd, from, Whence.SET), 0)
+        const serve = program.onPark
+        let position = -1
+        program.onPark = () => {
+          position = positionOf(cold.h, fd)
+          serve()
+        }
+        program.bytes.fill(0, BUFFER)
+        program.list([BUFFER, bytes])
+        f.equal(what, isAtPosition ? program.read(fd) : program.readAt(fd, from), 0)
+        f.equal(`${what}: its count`, program.moved, count)
+        const wrong = program.bytes
+          .subarray(BUFFER, BUFFER + count)
+          .findIndex((byte, at) => byte !== markOf(Math.floor((from + at) / PAGE_BYTES)))
+        f.equal(`${what}: the first wrong byte`, wrong, -1)
+        // The disk Worker brings all of a volume in memory for one question.
+        f.isTrue(`${what}: it waited ${waits.count} times`, waits.count > 1 !== isInMemory)
+        const end = isAtPosition ? from + count : from
+        f.equal(`${what}: the position at its last wait`, position, isInMemory ? from : end)
+        f.equal(`${what}: the position after it`, positionOf(cold.h, fd), end)
+        isInRust(f, cold.h, "fd_read", "fd_pread")
+        f.isWhole(cold.h)
+      }
+    }
+    for (const isInMemory of [false, true])
+      for (const left of [0, FEW_LEFT])
+        for (const name of Object.keys(reads))
+          makeRead(isInMemory, left, name as keyof typeof reads)
+  },
+  "a write ends when there is room for hardly any page, and the full disk takes nothing"(f) {
+    const PAGES = 12
+    const writes = {
+      "two pages in part": PAGE_BYTES,
+      "a long one": (PAGES - 2) * PAGE_BYTES,
+    }
+    for (const isInMemory of [false, true])
+      for (const left of [0, FEW_LEFT])
+        for (const [name, bytes] of Object.entries(writes)) {
+          const { cold, program, fd, waits } = crowded(f, PAGES, left, isInMemory)
+          const what = `${name}, ${isInMemory ? "in memory" : "on the disk"}, ${left} left`
+          program.bytes.fill(255, BUFFER, BUFFER + bytes)
+          program.list([BUFFER, bytes])
+          // The full disk takes nothing, but a volume in memory has room for changes to what is there.
+          f.equal(what, program.writeAt(fd, FEW_BYTES), isInMemory ? 0 : Errno.NOSPC)
+          f.equal(`${what}: its count`, program.moved, isInMemory ? bytes : undefined)
+          f.isTrue(`${what}: it waited ${waits.count} times`, waits.count > 0)
+          const end = isInMemory ? FEW_BYTES + bytes : 0
+          const wantedAt = (at: number): number =>
+            at >= FEW_BYTES && at < end ? 255 : markOf(Math.floor(at / PAGE_BYTES))
+          program.list([BUFFER, PAGES * PAGE_BYTES])
+          f.equal(`${what}: a read after it`, program.readAt(fd, 0), 0)
+          f.equal(`${what}: the count of the read`, program.moved, PAGES * PAGE_BYTES)
+          const wrong = program.bytes
+            .subarray(BUFFER, BUFFER + PAGES * PAGE_BYTES)
+            .findIndex((byte, at) => byte !== wantedAt(at))
+          f.equal(`${what}: the first wrong byte`, wrong, -1)
+          isInRust(f, cold.h, "fd_pwrite", "fd_pread")
+          f.isWhole(cold.h)
+        }
+  },
+  "a write to pages that are only on the disk is one change when there is room"(f) {
+    const PAGES = 18
+    const writes = {
+      "a few bytes on two pages": [PAGE_BYTES - FEW_BYTES, 2 * FEW_BYTES],
+      "8 KiB from the middle of a page": [FEW_BYTES, 2 * PAGE_BYTES],
+      "a long one from the middle of a page": [FEW_BYTES, 16 * PAGE_BYTES],
+    } as const
+    for (const [what, [from, bytes]] of Object.entries(writes)) {
+      const cold = new Cold(f, { pages: 4096 })
+      const { h, words } = cold
+      const fd = cold.try(() => make(h, "/open/pieces"))
+      const program = new Program(h, Math.ceil((BUFFER + bytes) / WASM_PAGE))
+      let waits = 0
+      program.onPark = () => {
+        waits++
+        cold.serve()
+      }
+      // From the end to the start, so that no page lies behind the one before it.
+      for (let page = PAGES - 1; page >= 0; page--) {
+        program.list([BUFFER, PAGE_BYTES])
+        f.equal("write", program.writeAt(fd, page * PAGE_BYTES), 0)
+        cold.near.disk.commit()
+      }
+      cold.near.forget()
+      waits = 0
+      const before = words[Head.CHANGES]!
+      program.list([BUFFER, bytes])
+      f.equal(what, program.writeAt(fd, from), 0)
+      f.equal(`${what}: its count`, program.moved, bytes)
+      f.equal(`${what}: changes`, words[Head.CHANGES]! - before, 1)
+      f.isTrue(`${what}: it waited ${waits} times`, waits > 1)
+      f.isWhole(h)
+    }
+  },
+  // As on Linux: a program hears of a part only when the disk is full or can't be read.
+  "one write and one read of more than memory holds go on until all is done"(f) {
+    for (const { pages, words, waits } of [
+      { pages: 128, words: 3_000_000, waits: MANY_WAITS },
+      { pages: 4096, words: 10_000_000, waits: 1 },
+    ]) {
+      const bytes = words * Uint32Array.BYTES_PER_ELEMENT
+      const what = `${bytes} bytes with ${pages} pages`
+      const cold = new Cold(f, { pages })
+      const { h } = cold
+      const fd = cold.try(() => make(h, "/open/long"))
+      // The long write begins in the middle of a page.
+      cold.gives("a few bytes", () => fill(h, fd, FEW_BYTES), 0)
+      const program = new Program(h, Math.ceil((BUFFER + bytes) / WASM_PAGE))
+      let parks = 0
+      program.onPark = () => {
+        if (++parks > MOST_PARKS) throw new Error("it asks for ever")
+        cold.serve()
+      }
+      const numbers = new Uint32Array(program.bytes.buffer, BUFFER, words)
+      for (let i = 0; i < words; i++) numbers[i] = i
+      program.list([BUFFER, bytes])
+      f.equal(`${what}: write`, program.write(fd), 0)
+      f.equal(`${what}: its count`, program.moved, bytes)
+      f.isTrue(`${what}: it waited ${parks} times for room`, parks >= waits)
+      numbers.fill(0)
+      cold.near.forget()
+      parks = 0
+      f.equal(`${what}: read`, program.readAt(fd, FEW_BYTES), 0)
+      f.equal(`${what}: the count of the read`, program.moved, bytes)
+      f.isTrue(`${what}: it waited ${parks} times for the disk`, parks >= waits)
+      f.equal(
+        `${what}: the first wrong number`,
+        numbers.findIndex((each, i) => each !== i),
+        -1,
+      )
+      isInRust(f, h, "fd_write", "fd_pread")
+      f.isWhole(h)
+    }
+  },
+  // Its first step has less than a page for its first bytes, and two pages more because others can move its place meanwhile.
+  "a long write from the middle of a page takes the pages that are left"(f) {
+    const [WORDS, OTHER_FD] = [200 * 1024, 9]
+    const bytes = WORDS * Uint32Array.BYTES_PER_ELEMENT
+    // From one with which it has to wait to one with which it needs only one step.
+    for (let left = 300; left < 700; left += 25) {
+      const cold = new Cold(f, { pages: 4096 })
+      const { h, words } = cold
+      const what = `with ${left} pages`
+      const fd = cold.try(() => make(h, "/open/long"))
+      cold.gives(`${what}: a few bytes`, () => fill(h, fd, FEW_BYTES), 0)
+      f.equal("dup", h.world.calls.dup(h.task, fd, OTHER_FD, true, false), OTHER_FD)
+      const program = new Program(h, Math.ceil((BUFFER + bytes) / WASM_PAGE))
+      const numbers = new Uint32Array(program.bytes.buffer, BUFFER, WORDS)
+      for (let i = 0; i < WORDS; i++) numbers[i] = i
+      program.list([BUFFER, bytes])
+      let taken = words[Head.PAGES_LEFT]! - left
+      const giveBack = (): void => {
+        words[Head.PAGES_LEFT]! += taken
+        taken = 0
+      }
+      program.onPark = () => {
+        giveBack()
+        cold.serve()
+      }
+      words[Head.PAGES_LEFT] = left
+      f.equal(`${what}: write`, program.write(fd), 0)
+      f.equal(`${what}: its count`, program.moved, bytes)
+      giveBack()
+      numbers.fill(0)
+      f.equal(`${what}: read`, program.readAt(fd, FEW_BYTES), 0)
+      f.equal(
+        `${what}: the first wrong number`,
+        numbers.findIndex((each, i) => each !== i),
+        -1,
+      )
+      isInRust(f, h, "fd_write", "fd_pread")
+      f.isWhole(h)
+    }
   },
   // Nobody saves that before the write is over.
   "a write that finds no room does not wait for what it has changed itself"(f) {
@@ -1156,6 +1562,14 @@ const cases: Cases = {
 }
 /** What TypeScript gets wrong. That core is a copy that goes when the last call is in Rust, so it stays as it is. */
 const ONLY_IN_RUST: ReadonlySet<string> = new Set([
+  // The one in TypeScript ends with a part after so many waits.
+  "one write and one read of more than memory holds go on until all is done",
+  "a long read asks the disk no more often than it has to",
+  "a read ends when there is room for hardly any page, and the full disk takes nothing",
+  "a write ends when there is room for hardly any page, and the full disk takes nothing",
+  "a long write from the middle of a page takes the pages that are left",
+  // The one in TypeScript gives only the error, and leaves the position where it was. So nothing is lost.
+  "a read of a shared open file gets what comes before a page that the disk cannot bring",
   "after any number of renames on a full disk, a file in a directory that has left memory can be deleted",
 ])
 /** The build that a page gets doesn't tell its steps. */

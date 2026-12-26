@@ -87,7 +87,7 @@ export class Site extends FakeStorage {
     }
     return said(
       eraseVolume("one", programsOf(image), HANDOFF_MS, (name, patience, tellStage) =>
-        openThere(name, patience, tellStage, lock, this),
+        openThere()(name, patience, tellStage, lock, this),
       ),
     )
   }
@@ -116,7 +116,7 @@ export async function start(file: MemoryFile, image: SystemImage): Promise<Files
 /** The same without a look at the names before. */
 export async function startUnchecked(file: MemoryFile, image: SystemImage): Promise<Files> {
   const memory = newMemory(AT)
-  return installed(memory, openVolume(memory, AT, STORE_OWNER, file, 0, EMPTIED), image)
+  return installed(memory, openVolume(memory, AT, STORE_OWNER, file, undefined, EMPTIED), image)
 }
 /** The volume as it is, with what a start gives away. */
 export function filesIn(file: MemoryFile): Files {
