@@ -2,7 +2,6 @@
  * What the core's build and whoever loads it both know of a module. The build depends on this file and on few others, so that
  * CI builds the core again only when something about it has changed.
  */
-import { WasmOp } from "../../memory/wasm-format.ts"
 
 /** The custom section of `CORE_FILE` with the small module beside programs, because each file that a page asks for delays its start. */
 export const BRIDGE_SECTION = "bridge"
@@ -15,6 +14,8 @@ export const ALONE = /* @__PURE__ */ Uint8Array.of(0x00, 0x81, 0x80, 0x80, 0x00)
 export const LIMITS_BYTES = 5
 
 const EXTERNREF = 0x6f
+// Four opcodes of their own, because all of `WasmOp` would come along into the Worker of the lanes.
+const [BLOCK, TRY_TABLE, END, RETURN] = [0x02, 0x1f, 0x0b, 0x0f] as const
 type Bytes = readonly number[]
 /**
  * What goes wrong inside a call, such as a full stack, is an exception of JavaScript, and a program could catch that and go on
@@ -27,8 +28,4 @@ type Bytes = readonly number[]
  * the module's first.
  */
 export const guarded = (code: Bytes, result: number, caught: Bytes): number[] =>
-  [WasmOp.Block, EXTERNREF, WasmOp.TryTable, result, 1, 0, 0, 0].concat(
-    code,
-    [WasmOp.End, WasmOp.Return, WasmOp.End],
-    caught,
-  )
+  [BLOCK, EXTERNREF, TRY_TABLE, result, 1, 0, 0, 0].concat(code, [END, RETURN, END], caught)
