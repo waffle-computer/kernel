@@ -7,6 +7,9 @@ import { bytesAt, endOf, LANE_WORKERS, lanesIn, moduleOf } from "./cases.ts"
 const JS = "/usr/bin/js"
 const SAYS = ["-e", "os.write('here\\n')"]
 const LAST_LOOK_MS = 300
+const ROUNDS = 4
+/** An adapter that adds nothing. */
+const NOTHING = "export default () => ({ imports: {} })"
 const LOOK_MS = 5
 /** `tool` under another name. */
 const OWN = "/usr/bin/own"
@@ -29,17 +32,30 @@ async function registerAhead({ runtime }: Place) {
   })
   return seen
 }
-/** Registers `tool` with an adapter, and settles when it could start. */
-async function loadAhead({ runtime }: Place, path: string, adapter: string): Promise<void> {
+/** Registers `tool` with an adapter, and settles when it could start. Answers how to take both back. */
+async function loadAhead(
+  { runtime }: Place,
+  path: string,
+  adapter: string,
+): Promise<() => Promise<void>> {
   const loaded = Promise.withResolvers<void>()
-  runtime.registerAdapter("own", adapter)
-  runtime.registerProgram(path, {
+  const freeName = runtime.registerAdapter("own", adapter)
+  const takeBack = runtime.registerProgram(path, {
     adapter: "own",
     preload: true,
     source: () => bytesAt("/tool.wasm"),
     onLoad: ({ kind }) => kind === "loaded" && loaded.resolve(),
   })
   await loaded.promise
+  return async () => {
+    freeName()
+    await takeBack()
+  }
+}
+/** The Workers for one program each that nobody has ended. */
+const runnersIn = ({ workers }: Watch): number => {
+  const { href } = new URL("/runner.js", location.href)
+  return Array.from(workers.values()).filter((url) => url === href).length
 }
 const say = async ({ runtime }: Place): Promise<string> =>
   textOf((await runtime.run(JS, SAYS)).stdout.bytes)
@@ -103,6 +119,33 @@ export const aheadCases: readonly PageCase[] = [
         await sleep(LAST_LOOK_MS)
         return [await asked(), await endOf(own, OWN), heard]
       })
+    },
+  },
+  {
+    name: "a Worker waits for the programs of an adapter only until the page takes them back, however often it registers them",
+    right: Array.from({ length: ROUNDS }, () => [1, STARTED, 1, 0]),
+    async got(place) {
+      await place.runtime.dispose()
+      const watch = new Watch()
+      const seen: unknown[] = []
+      try {
+        return await withOptions(place, {}, async (own) => {
+          for (let round = 0; round < ROUNDS; round++) {
+            const takeBack = await loadAhead(own, OWN, moduleOf(NOTHING))
+            await sleep(LAST_LOOK_MS)
+            const before = runnersIn(watch)
+            const end = await endOf(own, OWN)
+            await sleep(LAST_LOOK_MS)
+            const after = runnersIn(watch)
+            await takeBack()
+            await sleep(LAST_LOOK_MS)
+            seen.push([before, end, after, runnersIn(watch)])
+          }
+          return seen
+        })
+      } finally {
+        watch.stop()
+      }
     },
   },
   {

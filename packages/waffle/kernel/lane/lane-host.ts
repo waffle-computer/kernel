@@ -104,8 +104,12 @@ export interface LaneOptions extends HostOptions {
   /** This runner is used up, and its Worker may be ended at once: it never had anything of others. */
   readonly onSpent: (runner: number) => void
   readonly onRefused: (refused: RefusedStart) => void
-  /** How many Workers wait for the next program with each adapter. Before there is an adapter, so many wait for the first one. */
+  /** This adapter had no file any more, and now no start needs it either. */
+  readonly onUnneeded: (adapter: number) => void
+  /** How many Workers wait for the next program with each adapter. */
   readonly spare: number
+  /** The page has had no adapter yet, so these Workers wait for the first one that comes. */
+  readonly awaitsFirst: boolean
   /** How long to look for the next call before going to sleep, in tries. */
   readonly spins?: number
   /** Makes the calls that are in Rust, in a Worker that has a core for them. */
@@ -184,6 +188,13 @@ class Runner {
     return !this.busy && this.task !== undefined && Atomics.load(this.words, L.Turn) === Turn.Kernel
   }
 }
+/** For the Workers that wait for programs with one adapter. */
+class Supply {
+  /** One that ends its Worker holds up no other. */
+  readonly starts = new WorkerStarts()
+  /** `undefined` is for the first one that comes. */
+  constructor(readonly adapter?: NumberedAdapter) {}
+}
 interface Waiter {
   readonly p: Task
   /** None while its program is being compiled. */
@@ -203,15 +214,16 @@ export class LaneHost extends Host {
   protected readonly entrance = undefined
   private readonly bell: Int32Array
   private readonly runners: Runner[] = []
-  private readonly starts = new WorkerStarts()
-  /** There are fewer spare Workers than there should be, until a pause is over. */
-  private isShort = false
+  /** By the number of the adapter. */
+  private readonly supplies = new Map<number, Supply>()
+  /** The numbers of those that no file has any more. */
+  private readonly unused = new Set<number>()
+  /** There are fewer spare Workers than there should be, until a pause is over at this time. */
+  private shortUntil = Infinity
   private nextRunner = 0
   private readonly unplaced: Ready[] = []
-  /** They have no runner yet, because their programs are still being compiled. */
-  private readonly preparing = new Set<Task>()
-  /** By number. */
-  private readonly adapters = new Map<number, NumberedAdapter>()
+  /** They have no runner yet, because their programs are still being compiled. Each with the number of its adapter. */
+  private readonly preparing = new Map<Task, number>()
   private readonly waiting = new Map<number, Waiter>()
   private turned = (): void => {}
   private readonly turns = new Turns(() => this.turned())
@@ -245,6 +257,7 @@ export class LaneHost extends Host {
     super(kernel, files, image, own)
     this.bell = kernel.bell!.words
     this.spins = own.spins ?? SPINS
+    if (own.awaitsFirst) this.supplies.set(NO_ADAPTER, new Supply())
     this.seenWake = kernel.workerWake
     const waits = promisedWaits<Task>(this.calls, (p) => this.wait(p))
     const { whole, again } = waits
@@ -303,21 +316,31 @@ export class LaneHost extends Host {
    * Has Workers ready for the next programs, with their adapters: loading one can take longer than all the rest of a start.
    */
   private keepSpare(): void {
-    this.isShort = !this.starts.isPossible
-    if (this.isShort) return
-    if (this.adapters.size === 0) this.keepFor(NO_ADAPTER)
-    for (const number of this.adapters.keys()) this.keepFor(number)
+    this.shortUntil = Infinity
+    for (const [number, supply] of this.supplies) {
+      if (this.unused.has(number) && !this.isAwaited(number)) continue
+      const { isPossible, possibleAt } = supply.starts
+      if (isPossible) this.keepFor(number, supply)
+      else this.shortUntil = Math.min(this.shortUntil, possibleAt)
+    }
   }
-  /** `NO_ADAPTER` is for Workers that can still get any. */
-  private keepFor(number: number): void {
-    const adapter = this.adapters.get(number)
+  private keepFor(number: number, { adapter, starts }: Supply): void {
     const waiting = this.runners.filter(({ task }) => !task)
+    // Those that can still get any.
     const open = adapter ? waiting.filter((each) => each.adapter === NO_ADAPTER) : []
     const ready = waiting.filter((each) => each.adapter === number)
     for (let missing = this.own.spare - ready.length; missing > 0; missing--) {
       const runner = open.pop() ?? this.newRunner()
+      starts.succeeded()
       if (adapter) runner.expect(adapter)
     }
+  }
+  /** Whether a process waits for a Worker with this adapter, or will once its program is compiled. */
+  private isAwaited(number: number): boolean {
+    return (
+      this.unplaced.some(({ adapter }) => adapter === number) ||
+      Array.from(this.preparing.values()).includes(number)
+    )
   }
   /**
    * The channel to its Worker is made here, and this end never moves: Firefox loses messages of a port that came from elsewhere,
@@ -330,15 +353,35 @@ export class LaneHost extends Host {
     const runner = new Runner(this.nextRunner++, lane, port1)
     this.runners.push(runner)
     onWanted(runner.number, { lane, port: port2, spins })
-    this.starts.succeeded()
     return runner
+  }
+  /** Nobody uses this one again, or for the first time. */
+  private letGo(runner: Runner): void {
+    this.runners.splice(this.runners.indexOf(runner), 1)
+    this.own.onSpent(runner.number)
   }
 
   /** The page tells of each before a file has it. The message may come after the first process that needs it. */
   hearOf(adapter: NumberedAdapter): void {
-    this.adapters.set(adapter.number, adapter)
+    this.supplies.delete(NO_ADAPTER)
+    this.supplies.set(adapter.number, new Supply(adapter))
     // No Worker waits for its programs yet.
-    this.isShort = true
+    this.shortUntil = -Infinity
+  }
+  /** No file has this one any more, and none ever gets it again. A start that is under way may still need it. */
+  forget(adapter: number): void {
+    this.unused.add(adapter)
+  }
+  /** Ends the Workers that wait for programs which can't come any more. The page has to know an adapter for as long as it can fail. */
+  private dropUnused(): void {
+    for (const number of this.unused) {
+      const theirs = this.runners.filter(({ adapter }) => adapter === number)
+      if (this.isAwaited(number) || theirs.some(({ isStarting }) => isStarting)) continue
+      for (const runner of theirs) if (!runner.task) this.letGo(runner)
+      this.unused.delete(number)
+      this.supplies.delete(number)
+      this.own.onUnneeded(number)
+    }
   }
 
   /**
@@ -352,7 +395,7 @@ export class LaneHost extends Host {
     if (hasLived && lost.task) return void this.kernel.kill(lost.task.pid, Signal.KILL)
     this.runners.splice(this.runners.indexOf(lost), 1)
     if (hasLived) {
-      this.starts.lost(undefined)
+      this.supplies.get(lost.adapter)?.starts.lost(undefined)
       return this.keepSpare()
     }
     if (lost.task) this.failStart(lost.task, EAGAIN)
@@ -406,7 +449,8 @@ export class LaneHost extends Host {
     }
     const now = performance.now()
     this.workedAt = now
-    if (this.isShort) this.keepSpare()
+    if (this.unused.size > 0) this.dropUnused()
+    if (this.shortUntil <= now) this.keepSpare()
     for (const { p } of Array.from(this.waiting.values())) if (p.until <= now) this.woken(p.slot)
     // One that computes makes no call in which it would hear its alarm.
     for (const runner of this.runners) if (runner.due <= now) this.hear(runner, now)
@@ -432,7 +476,7 @@ export class LaneHost extends Host {
    * message can come a little after the ring that announces it. Only turns of the event loop let any of this in.
    */
   private get isLoading(): boolean {
-    if (this.preparing.size > 0 || this.unplaced.some(({ adapter }) => !this.adapters.has(adapter)))
+    if (this.preparing.size > 0 || this.unplaced.some(({ adapter }) => !this.supplies.has(adapter)))
       return true
     return Array.from(this.waiting.values()).some(({ p }) => p.awaited?.work !== undefined)
   }
@@ -446,7 +490,7 @@ export class LaneHost extends Host {
     const now = performance.now()
     for (const { p } of this.waiting.values()) limit = Math.min(limit, p.until - now)
     for (const { due } of this.runners) limit = Math.min(limit, due - now)
-    if (this.isShort) limit = Math.min(limit, this.starts.possibleAt - now)
+    limit = Math.min(limit, this.shortUntil - now)
     kernel.helpStarving()
     const before = kernel.doing(Doing.Sleep)
     if (limit > 0 && !this.isNeeded) sleep(bell, Bell.Rings, rings, limit)
@@ -671,8 +715,7 @@ export class LaneHost extends Host {
     runner.task = undefined
     this.waiting.delete(p.slot)
     this.reply(runner, Reply.Gone, 0)
-    this.runners.splice(this.runners.indexOf(runner), 1)
-    this.own.onSpent(runner.number)
+    this.letGo(runner)
     if (p.over !== undefined) this.finish(p)
     else this.forgetTask(p)
   }
@@ -756,7 +799,7 @@ export class LaneHost extends Host {
     const file = this.fileFor(p)
     if (!file || file.adapter === NO_ADAPTER) return this.failStart(p, ENOEXEC)
     const program = this.knownIn(file.facts) ?? this.programs.in(file.key)
-    this.preparing.add(p)
+    this.preparing.set(p, file.adapter)
     const errno = await this.compiledFrom(p, program, file)
     this.preparing.delete(p)
     file.forget()
@@ -781,7 +824,7 @@ export class LaneHost extends Host {
     for (const ready of this.unplaced.splice(0)) {
       const { p } = ready
       const runner = this.waitingFor(ready.adapter)
-      const adapter = this.adapters.get(ready.adapter)
+      const adapter = this.supplies.get(ready.adapter)?.adapter
       if (this.calls.gone(p)) this.failStart(p, 0)
       else if (runner && adapter) this.assign(runner, ready, adapter)
       else {
@@ -790,6 +833,7 @@ export class LaneHost extends Host {
       }
       found = true
     }
+    if (found) this.keepSpare()
     return found
   }
   private assign(runner: Runner, { p, program, path }: Ready, adapter: NumberedAdapter): void {
@@ -829,7 +873,6 @@ export class LaneHost extends Host {
       environ: p.environ,
     }
     runner.start(start)
-    this.keepSpare()
   }
   private askForPort({ number: runner, adapter }: Runner, p: Task): void {
     this.own.onStarting({ runner, adapter, pid: p.pid, parentPid: this.calls.ppid(p) })

@@ -165,6 +165,55 @@ test("that Worker hears of each adapter once, and another one in its place of al
   const { lanes: setup } = lastOf(LANE_WORKER).heard[0] as Extract<ToLaneWorker, { setup: object }>
   expect(setup.adapters).toEqual(told)
 })
+test("an adapter that no file has any more is taken back, and has another number with the next file", async () => {
+  const { system } = await boot()
+  const lanes = await system.openLanes()
+  const first = lastOf(LANE_WORKER)
+  const { lanes: before } = first.heard[0] as Extract<ToLaneWorker, { setup: object }>
+  first.heard.length = 0
+  const numbered = (number: number) => ({ number, url: BUN.url, connects: false })
+  const [one, other] = [1, 2].map((ino) => lanes.adapt(file(ino), BUN)!) as [() => void, () => void]
+  one()
+  one()
+  await settle()
+  expect(first.heard).toEqual([{ adapter: numbered(1) }])
+  other()
+  await settle()
+  const again = lanes.adapt(file(3), BUN)!
+  expect(first.heard.slice(1)).toEqual([{ unused: 1 }, { adapter: numbered(2) }])
+  /** What a Worker in the place of that one is told. */
+  const nextSetup = async () => {
+    await system.kill(LANES)
+    await system.start(LANES)
+    const { lanes: setup } = lastOf(LANE_WORKER).heard[0] as Extract<
+      ToLaneWorker,
+      { setup: object }
+    >
+    return [setup.awaitsFirst, setup.adapters]
+  }
+  expect([before.awaitsFirst, before.adapters]).toEqual([true, []])
+  expect(await nextSetup()).toEqual([false, [numbered(2)]])
+  again()
+  await settle()
+  expect(lastOf(LANE_WORKER).heard.at(-1)).toEqual({ unused: 2 })
+  expect(await nextSetup()).toEqual([false, []])
+})
+test("a file that gets other contents keeps its adapter, and one for which there is no room leaves none", async () => {
+  const { system } = await boot()
+  const lanes = await system.openLanes()
+  const { heard } = lastOf(LANE_WORKER)
+  const undo = lanes.adapt(file(1), BUN)!
+  heard.length = 0
+  undo()
+  lanes.adapt(file(1), BUN)
+  await settle()
+  expect(heard).toEqual([])
+  let ino = 2
+  while (lanes.adapt(file(ino), BUN)) ino++
+  expect(lanes.adapt(file(ino), BASH)).toBeUndefined()
+  await settle()
+  expect(heard).toEqual([{ adapter: { number: 2, url: BASH.url, connects: false } }, { unused: 2 }])
+})
 test("when it can't start, whoever needs it and `onError` hear why, and the next one tries again", async () => {
   const { system, errors } = await boot()
   failure = "no such file"
@@ -295,8 +344,13 @@ test("a page that needs a reload starts no Worker for lanes, whoever asks for on
 test("a program whose adapter fails is told to `onError`, with the names of both", async () => {
   const { system, errors } = await boot()
   const lanes = await system.openLanes()
-  for (const adapter of [BUN, BASH]) lanes.adapt(file(1), adapter)
+  lanes.adapt(file(1), BUN)
+  const undo = lanes.adapt(file(2), BASH)!
+  // The program was started before.
+  undo()
+  await settle()
   lastOf(LANE_WORKER).say({ refused: { program: "/usr/bin/bash", adapter: 2, why: "Error: no" } })
+  lastOf(LANE_WORKER).say({ unneeded: 2 })
   expect(errors).toEqual([
     `Error: /usr/bin/bash can't run, because its adapter bash (${BASH.url}) failed: Error: no`,
   ])

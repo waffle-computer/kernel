@@ -25,9 +25,20 @@ export interface LanesOptions extends RunnersOptions {
   readonly module?: WebAssembly.Module | undefined
 }
 const SPARE = 1
+/** An adapter under a number, for as long as files have it and starts need it. */
+interface Known {
+  readonly number: number
+  readonly adapter: PageAdapter
+  /** What takes it back from each file that has it. */
+  readonly files: Set<() => void>
+  /** The Workers have heard that no file has it. From the next file on it has another number. */
+  isUnused: boolean
+}
 
 export class Lanes {
-  private readonly adapters: PageAdapter[] = []
+  private readonly known = new Map<number, Known>()
+  /** The last number that was given. 0 stands for no adapter. */
+  private last = 0
   private readonly runners: Runners
   /** The Worker that answers. */
   private worker: Worker | undefined
@@ -38,14 +49,36 @@ export class Lanes {
 
   /** Programs start from this file with the adapter from now on, as long as it has the contents that it has. Answers how to take that back, or nothing when there is no room. */
   adapt(file: AdaptedFile, adapter: PageAdapter): (() => void) | undefined {
-    return this.options.adapted.add(file, this.numberOf(adapter))
+    const known = this.knownAs(adapter)
+    const { number, files } = known
+    const undo = this.options.adapted.add(file, number)
+    if (!undo) {
+      this.lookAgain(known)
+      return undefined
+    }
+    files.add(undo)
+    return () => {
+      undo()
+      files.delete(undo)
+      this.lookAgain(known)
+    }
   }
-  private numberOf(adapter: PageAdapter): number {
-    const known = this.adapters.indexOf(adapter)
-    if (known >= 0) return numberAt(known)
-    const number = numberAt(this.adapters.push(adapter) - 1)
-    this.send({ adapter: numbered(adapter, number) })
-    return number
+  private knownAs(adapter: PageAdapter): Known {
+    const all = Array.from(this.known.values())
+    const found = all.find((each) => each.adapter === adapter && !each.isUnused)
+    if (found) return found
+    const known = { number: ++this.last, adapter, files: new Set<() => void>(), isUnused: false }
+    this.known.set(known.number, known)
+    this.send({ adapter: numbered(known) })
+    return known
+  }
+  /** Workers wait for the programs of an adapter until no file has it. One that gets other contents loses it and has it again at once. */
+  private lookAgain(known: Known): void {
+    queueMicrotask(() => {
+      if (known.isUnused || known.files.size > 0) return
+      known.isUnused = true
+      this.send({ unused: known.number })
+    })
   }
 
   /** Starts the Worker that answers. It asks for the others. Those of the one before are gone. */
@@ -53,13 +86,16 @@ export class Lanes {
     const { spare = SPARE, spins, module } = this.options
     this.runners.stop()
     this.worker = worker
-    const adapters = this.adapters.map((adapter, i) => numbered(adapter, numberAt(i)))
-    worker.postMessage({ setup, lanes: { spare, spins, adapters, module } } satisfies ToLaneWorker)
+    for (const { number, isUnused } of this.known.values()) if (isUnused) this.known.delete(number)
+    const adapters = Array.from(this.known.values(), numbered)
+    const lanes = { spare, awaitsFirst: this.last === 0, spins, adapters, module }
+    worker.postMessage({ setup, lanes } satisfies ToLaneWorker)
   }
   hear(from: Worker, data: RunnerNews): void {
     if ("wanted" in data) this.start(from, data)
     else if ("starting" in data) this.connect(data.starting)
     else if ("spent" in data) this.runners.end(data.spent)
+    else if ("unneeded" in data) this.known.delete(data.unneeded)
     else this.tellRefused(data.refused)
   }
   private start(from: Worker, { wanted, init }: { wanted: number; init: RunnerInit }): void {
@@ -83,7 +119,7 @@ export class Lanes {
     )
   }
   private adapterOf(number: number): PageAdapter {
-    return this.adapters[number - numberAt(0)]!
+    return this.known.get(number)!.adapter
   }
   describe(): readonly string[] {
     return this.runners.describe()
@@ -95,9 +131,7 @@ export class Lanes {
     this.runners.stop()
   }
 }
-/** 0 stands for no adapter. */
-const numberAt = (index: number): number => index + 1
-const numbered = ({ url, connect }: PageAdapter, number: number): NumberedAdapter => ({
+const numbered = ({ number, adapter: { url, connect } }: Known): NumberedAdapter => ({
   number,
   url,
   connects: connect !== undefined,

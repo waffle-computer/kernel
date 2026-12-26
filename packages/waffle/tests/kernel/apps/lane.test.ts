@@ -38,6 +38,8 @@ const SEVEN = 7
 const OTHER_WORKER = 3
 /** Long enough for a start that should not happen to happen. */
 const SETTLE_MS = 40
+/** The pause after the last of them has two seconds, which is long for the start of a small program. */
+const LOSSES = 4
 /** Two things that happen at once come in both orders. */
 const ROUNDS = 20
 const LANE = "/usr/bin/lane"
@@ -95,6 +97,13 @@ function adaptPlain({ files, image }: Lanes["host"], { number }: NumberedAdapter
 function slotOf(kernel: Kernel, pid: number): number {
   const slots = Array.from({ length: kernel.at.processes }, (_, slot) => slot)
   return slots.find((each) => kernel.proc(each, P.Pid) === pid)!
+}
+/** The Worker that answers has its program, which can start once there is a Worker for it. */
+async function untilCompiled(kernel: Kernel, pid: number): Promise<void> {
+  const slot = slotOf(kernel, pid)
+  // It closes the file then.
+  while (kernel.proc(slot, P.Worker) !== LANES || kernel.proc(slot, P.Program) !== 0)
+    await Bun.sleep(1)
 }
 const REASON = "Error: its module is not there"
 const REFUSING = played((caller) => caller.refuse(REASON))
@@ -235,10 +244,7 @@ test(
       { adapters: [] },
     )
     const pid = start(LANE)
-    const slot = slotOf(kernel, pid)
-    // The Worker that answers closes the file once the program is compiled.
-    while (kernel.proc(slot, P.Worker) !== LANES || kernel.proc(slot, P.Program) !== 0)
-      await Bun.sleep(1)
+    await untilCompiled(kernel, pid)
     await Bun.sleep(SETTLE_MS)
     expect(seen).toEqual([])
     send({ adapter: ADAPTER })
@@ -290,6 +296,133 @@ test(
   HANG_MS,
 )
 test(
+  "a Worker waits for programs only while a file has their adapter, however many adapters come and go",
+  async () => {
+    const waiting = new Set<number>()
+    const gone: number[] = []
+    let made = 0
+    const { send, newsUntil } = await open({
+      wanted: (_, runner) => (made++, void waiting.add(runner)),
+      unneeded: (adapter) => void gone.push(adapter),
+    })
+    const numbers = Array.from({ length: ROUNDS }, (_, round) => ADAPTER.number + round)
+    for (const number of numbers) {
+      if (number !== ADAPTER.number) send({ adapter: { ...ADAPTER, number } })
+      // Each gets one, and the numbers of Workers begin with 0.
+      const runner = number - ADAPTER.number
+      while (!waiting.has(runner)) await Bun.sleep(1)
+      send({ unused: number })
+      expect(await newsUntil(runner)).toEqual([runner])
+      waiting.delete(runner)
+    }
+    await Bun.sleep(SETTLE_MS)
+    expect([made, waiting.size, gone]).toEqual([ROUNDS, 0, numbers])
+  },
+  HANG_MS,
+)
+test(
+  "a start that is under way gets its Worker and its adapter although no file has that any more",
+  async () => {
+    const seen: string[] = []
+    const gone: number[] = []
+    const made: number[] = []
+    const plan = played((caller, { adapter }) => {
+      seen.push(adapter.url)
+      caller.begins()
+      caller.end(0, SEVEN)
+    })
+    const { start, ended, send, kernel } = await open({
+      wanted: (page, runner, init) => {
+        made.push(runner)
+        plan.wanted(page, runner, init)
+      },
+      unneeded: (adapter) => void gone.push(adapter),
+    })
+    // After this one comes a pause, in which there is none for the program.
+    send({ lost: 0, hasLived: true })
+    const pid = start(LANE)
+    await untilCompiled(kernel, pid)
+    send({ unused: ADAPTER.number })
+    await Bun.sleep(SETTLE_MS)
+    expect(gone).toEqual([])
+    expect(await ended()).toEqual([pid, exited(SEVEN)])
+    while (gone.length === 0) await Bun.sleep(1)
+    await Bun.sleep(SETTLE_MS)
+    // No other Worker came to wait for a program that can't come.
+    expect([seen, made, gone]).toEqual([[ADAPTER.url], [0, 1], [ADAPTER.number]])
+    expect(kernel.audit()).toEqual([])
+  },
+  HANG_MS,
+)
+test(
+  "an adapter that no file has any more is needed until a program that is still being read is over",
+  async () => {
+    const gone: number[] = []
+    const plan: Plan = { ...NEVER, unneeded: (adapter) => void gone.push(adapter) }
+    const { start, ended, send, kernel, host } = await open(plan, { isStuck: true })
+    adaptPlain(host, ADAPTER)
+    const before = kernel.memoryHeld()
+    const pid = start(PLAIN)
+    while (kernel.memoryHeld() === before) await Bun.sleep(1)
+    send({ unused: ADAPTER.number })
+    await Bun.sleep(SETTLE_MS)
+    expect(gone).toEqual([])
+    kernel.kill(pid, Signal.KILL)
+    expect(await ended()).toEqual([pid, signaled(Signal.KILL)])
+    while (gone.length === 0) await Bun.sleep(1)
+    expect(gone).toEqual([ADAPTER.number])
+  },
+  HANG_MS,
+)
+test(
+  "the page hears why a program could not run before it hears that nobody needs the adapter any more",
+  async () => {
+    const order: string[] = []
+    const refusing = played((caller) => {
+      // This Worker answers lanes in turns, so it hears that before it gets the reason.
+      lanes!.send({ unused: ADAPTER.number })
+      Bun.sleepSync(SETTLE_MS)
+      caller.refuse(REASON)
+    })
+    const { start, ended, refused } = await open({
+      ...refusing,
+      unneeded: () => void order.push(`after ${refused.length}`),
+    })
+    start(LANE)
+    await ended()
+    while (order.length === 0) await Bun.sleep(1)
+    expect(order).toEqual(["after 1"])
+  },
+  HANG_MS,
+)
+test(
+  "the pauses after Workers whose adapter ends them hold up no program with another adapter",
+  async () => {
+    const heard: string[] = []
+    const plan = played(
+      (caller) => {
+        caller.begins()
+        caller.end(0, SEVEN)
+      },
+      (url, runner) => {
+        heard.push(url)
+        if (url === ADAPTER.url && heard.length <= LOSSES + 1)
+          lanes!.send({ lost: runner, hasLived: true })
+      },
+    )
+    const { start, ended, host } = await open(plan, { adapters: [ADAPTER, SECOND] })
+    adaptPlain(host, SECOND)
+    while (heard.length < LOSSES + 1) await Bun.sleep(1)
+    const pid = start(PLAIN)
+    expect(await ended()).toEqual([pid, exited(SEVEN)])
+    // Another one waits for `SECOND` before the pause of `ADAPTER` is over.
+    while (heard.length < LOSSES + 2) await Bun.sleep(1)
+    expect(heard.filter((url) => url === ADAPTER.url).length).toBe(LOSSES)
+    expect(heard.at(LOSSES + 1)).toBe(SECOND.url)
+  },
+  HANG_MS,
+)
+test(
   "a program goes on waiting for a Worker when one for another adapter can't be made",
   async () => {
     const { start, ended, send, kernel } = await open(
@@ -302,9 +435,7 @@ test(
     // After this one comes a pause, in which there is none for the program.
     send({ lost: 0, hasLived: true })
     const pid = start(LANE)
-    const slot = slotOf(kernel, pid)
-    while (kernel.proc(slot, P.Worker) !== LANES || kernel.proc(slot, P.Program) !== 0)
-      await Bun.sleep(1)
+    await untilCompiled(kernel, pid)
     send({ lost: 1, hasLived: false })
     expect(await ended()).toEqual([pid, exited(SEVEN)])
     expect(kernel.audit()).toEqual([])

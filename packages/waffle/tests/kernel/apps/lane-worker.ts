@@ -28,7 +28,7 @@ export interface LaneStart {
 }
 export type ToLane =
   | LaneStart
-  | Extract<ToLaneWorker, { compiled: unknown } | { adapter: unknown }>
+  | Extract<ToLaneWorker, { compiled: unknown } | { adapter: unknown } | { unused: unknown }>
   | RunnerLost
 export interface Failed {
   readonly failed: string
@@ -53,6 +53,7 @@ function start({ memory, at, bell, image, adapters, spins, isStuck }: LaneStart)
     new SystemImage(image),
     {
       spare: 1,
+      awaitsFirst: adapters.length === 0,
       spins,
       askTurn: (turn) => void setImmediate(turn),
       compile: async (id, source, checked, signal) => {
@@ -66,6 +67,7 @@ function start({ memory, at, bell, image, adapters, spins, isStuck }: LaneStart)
       onStarting: (starting) => post({ starting }),
       onSpent: (spent) => post({ spent }),
       onRefused: (refused) => post({ refused }),
+      onUnneeded: (unneeded) => post({ unneeded }),
       diagnostic: (text) => console.error(text),
     },
   )
@@ -79,5 +81,6 @@ onmessage = ({ data }: MessageEvent<ToLane>) => {
   if ("lost" in data) host!.lose(data)
   else if ("compiled" in data) host!.learn(data.compiled)
   else if ("adapter" in data) host!.hearOf(data.adapter)
+  else if ("unused" in data) host!.forget(data.unused)
   else start(data)
 }
