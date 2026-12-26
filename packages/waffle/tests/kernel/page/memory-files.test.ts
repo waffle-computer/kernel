@@ -483,7 +483,10 @@ test("the Worker is needed before the last page is gone, and not for a few", asy
 test("a full table of files needs the Worker too, also while there are pages enough", async () => {
   const { w, at, store, question } = world()
   const waits = new Error("it waits")
+  let [asked, first] = [0, 0]
   const waitForEver = (): never => {
+    asked = question()
+    first = w[asked + LoadField.FIRST]!
     throw waits
   }
   store.loader = { load: waitForEver, names: waitForEver, room: waitForEver }
@@ -493,7 +496,9 @@ test("a full table of files needs the Worker too, also while there are pages eno
   }
   expect(fillTable).toThrow(waits)
   expect(w[Head.PAGES_LEFT]).toBeGreaterThan(SIZES.pages / 2)
-  expect(w[question() + LoadField.FIRST]).toBe(LOAD_ROOM)
+  expect(first).toBe(LOAD_ROOM)
+  // The call was cut off here, and has taken its question back. A program in a Worker would still wait.
+  Atomics.store(w, asked + LoadField.STATE, LoadState.ASKED)
   await starting
 })
 

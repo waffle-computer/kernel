@@ -242,7 +242,7 @@ test("of two listeners on one port, the route of one never leads to the other", 
   place.worker.setProc(other.slot, P.Gateway, await place.outside.gateway(way))
   const fd = sockets.open(Domain.INET6)
   sockets.reuse(fd)
-  expect(sockets.bind(fd, inet6(PORT, []))).toBe(0)
+  expect(sockets.bind(fd, inet6(PORT))).toBe(0)
   const far = inet6(
     80,
     Array.from({ length: 16 }, () => 9),

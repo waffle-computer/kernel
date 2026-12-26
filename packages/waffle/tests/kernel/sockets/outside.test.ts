@@ -148,14 +148,17 @@ test.each(FAMILIES)(
     let failure = reach()
     for (; failure === -NetErrno.ALREADY; failure = reach()) await Bun.sleep(1)
     expect(failure).toBe(-NetErrno.CONNREFUSED)
-    expect(first.line.listen(1)).toBe(0)
+    // Rust lets only one listen at an address, as Linux does.
+    const isRefused = core !== undefined && firstDomain === secondDomain
+    expect(first.line.listen(1)).toBe(isRefused ? -NetErrno.ADDRINUSE : 0)
+    if (isRefused) return outside.stop()
     // In the order in which they began to listen.
     const [older, newer] = listeningIn(outside.sockets)
     // The core in TypeScript knows only the port, and lets two listen at one address too. The kernel takes the one whose socket is
     // older then.
     const looks = [outside.isListening(older!), outside.isListening(newer!)]
     expect(looks).toEqual([core !== undefined, true])
-    const hasBoth = core !== undefined && firstDomain !== secondDomain
+    const hasBoth = core !== undefined
     const dialOlder = () => outside.dial(older!).then(ignore, (error: Error) => error.message)
     expect(await dialOlder()).toBe(hasBoth ? undefined : "errno 14")
     expect([first.hasSomebody(), second.hasSomebody()]).toEqual([false, hasBoth])

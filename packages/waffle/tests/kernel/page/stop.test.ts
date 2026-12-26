@@ -74,6 +74,12 @@ async function openSystem() {
   return { system, files, disk, file, page, beside: new Beside(memory, at) }
 }
 type Opened = Awaited<ReturnType<typeof openSystem>>
+/** The page deletes the large file, and frees it later. What a program deletes, that one frees itself. */
+function removeLarge(files: PageFiles): void {
+  files.actFor(0, 0)
+  expect(files.unlink(ROOT_INO, "/large")).toBe(0)
+  expect(files.w[Head.DYING]).not.toBe(0)
+}
 const isToldToClose = async (w: Int32Array): Promise<void> => {
   while (Atomics.load(w, Head.DISK_HOLD) === DiskHold.KEEP) await Bun.sleep(1)
 }
@@ -104,7 +110,7 @@ async function awaySystem(errno: number) {
   beside.root.put("/kept", ONE)
   beside.root.put("/large", new Uint8Array(LARGE))
   expect(disk.commit()).toBe(0)
-  expect(beside.system.unlink("/large")).toBe(0)
+  removeLarge(files)
   file.isDiskFull = errno !== 0
   letGo(files.w)
   expect(Math.abs(disk.commit())).toBe(errno)
@@ -154,8 +160,7 @@ test("a large file that was just deleted is freed before the last save, not afte
   const { w } = files
   beside.root.put("/large", new Uint8Array(LARGE))
   expect(disk.commit()).toBe(0)
-  expect(beside.system.unlink("/large")).toBe(0)
-  expect(w[Head.DYING]).not.toBe(0)
+  removeLarge(files)
   const answer = system.stop()
   await isToldToClose(w)
   expect(disk.commit()).toBe(0)
@@ -177,7 +182,7 @@ test.each(Object.values(Moment))(
     const { w } = files
     beside.root.put("/large", new Uint8Array(LARGE))
     expect(disk.commit()).toBe(0)
-    expect(beside.system.unlink("/large")).toBe(0)
+    removeLarge(files)
     beside.root.put("/last", ONE)
     // It is cut off before it gives the lock back, and does nothing after that.
     const worker = new LockKeeper(page, HOME)
@@ -232,7 +237,7 @@ test(
 /** Gives up a system whose file the browser never finishes closing. `whileClosing` runs in between. */
 async function stopStuck(
   isFull: boolean,
-  whileClosing: (beside: Beside) => void,
+  whileClosing: (files: PageFiles) => void,
 ): Promise<boolean> {
   const at = kernelLayout()
   const tables = memoryFor(at)
@@ -250,7 +255,7 @@ async function stopStuck(
     const system = await systemWith(page, files)
     const answer = system.stop()
     while (fileState(files.w) !== FileState.CLOSING) await Bun.sleep(1)
-    whileClosing(beside)
+    whileClosing(files)
     return await answer
   } finally {
     disk.terminate()
@@ -262,7 +267,8 @@ test(
     const answers = await Promise.all([
       stopStuck(false, () => {}),
       stopStuck(true, () => {}),
-      stopStuck(false, (beside) => beside.root.put("/late", ONE)),
+      // No Worker may change anything by then.
+      stopStuck(false, (files) => expect(files.makeDirs("/late")).toBe(0)),
     ])
     expect(answers).toEqual([true, false, false])
   },

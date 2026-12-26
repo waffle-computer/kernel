@@ -16,8 +16,11 @@ import { openVolume } from "../../../../store/disk/volume.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { mounted } from "../../../store/mounted.ts"
 import { put } from "../../../store/one-value.ts"
-// It chooses the core for the volumes that are looked at in here.
-import "../beside.ts"
+import { coreFile } from "../../core/files.ts"
+import { chooseCore } from "../../core/version.ts"
+
+// For the volumes that are looked at in here.
+await chooseCore(process.env.LAB_CORE, coreFile)
 
 const SIZES = { inodes: 64, pages: 64 }
 const DISK = DISK_OWNER + 1
