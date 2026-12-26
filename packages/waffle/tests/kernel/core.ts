@@ -89,6 +89,9 @@ export { brokenRules, brokenRulesLocked } from "../../../../lab/isolation/rules.
 export { Disposition } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export { Waiter } from "../../kernel/core-ts/late/askings.ts"
 export { STARTED_FIELDS } from "../../kernel/core-ts/late/commands.ts"
+export { EVENT_BYTES, TimerFlag } from "../../kernel/core-ts/terminals/event-calls.ts"
+/** How `eventfd`, `timerfd_create`, `signalfd` and the like make a descriptor. */
+export { Flag } from "../../kernel/core-ts/terminals/event-calls.ts"
 export { takeSignal, TimerClock } from "../../kernel/core-ts/terminals/kernel/events.ts"
 export { Kind } from "../../kernel/core-ts/terminals/kernel/kinds.ts"
 export { Epolls } from "../../kernel/core-ts/terminals/kernel/epoll.ts"

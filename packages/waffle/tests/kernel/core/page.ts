@@ -33,7 +33,7 @@ import { FileSystem } from "../../../kernel/core-ts/combined/devices.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { FD_CLOEXEC, Kept } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
-import { Master } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
+import { PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { COLD_MAP } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { INOTIFY_BASE, Inotify } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
@@ -104,6 +104,7 @@ import { asText } from "./proc-scene.ts"
 import { mkdir, rename as renames, unlink, wait, write as writes } from "./programs.ts"
 import { childOf, thread } from "./relatives.ts"
 import { chooseCore, memories } from "./version.ts"
+import { isOpen, terminalWord } from "./page-terminals.ts"
 import { terminalsOf } from "./with-terminals.ts"
 
 /** More calls of a program that the page can make. */
@@ -1596,13 +1597,13 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the rest", page.look(), "a")
     f.equal("nothing more", page.look(), "")
     terminals.askSize(FIRST, 50, 132)
-    const size = [T.Rows, T.Columns].map((word) => terminalsOf(h.world.kernel).get(FIRST, word))
+    const size = [T.Rows, T.Columns].map((word) => terminalWord(h.world.kernel, FIRST, word))
     f.equal("the size", size.join(), "50,132")
     terminals.askEnd(FIRST)
     f.equal("a read at the end", page.read(0), 0)
     f.equal("a write at the end", page.write(0, 1), -Errno.IO)
     f.equal("the last side", page.close(0), 0)
-    f.isTrue("somebody has it still", !terminalsOf(h.world.kernel).isOpen(FIRST))
+    f.isTrue("somebody has it still", !isOpen(h.world.kernel, FIRST))
     f.isWhole(h)
   },
   "keys that are typed while somebody has the lock are not typed twice"(f) {
@@ -1672,11 +1673,9 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "the page gets a terminal when programs can have no more"(f) {
     const h = new Hand(false)
-    const { kernel } = h.world
     const page = pageOf(h.world, pageProcess(h.world))
-    const terminals = terminalsOf(kernel)
     const ofPrograms = Array.from({ length: MAX_TERMINALS }, () =>
-      kernel.update(() => terminals.create(Master.PROGRAM, ROWS, COLUMNS)),
+      h.world.by.call(h.task, "tty_openpt", PtyFlag.NOCTTY),
     )
     const refused = ofPrograms.indexOf(-Errno.NOSPC)
     f.equal("how many programs can have", refused, MAX_TERMINALS - Kept.Terminals)

@@ -16,13 +16,10 @@ import {
   STAT_BYTES,
   STEP_LOOKS,
   type Task,
-  F,
-  type LockKind,
-  LockMode,
-  Locks,
-  NO_END,
+  LockKind,
 } from "../core.ts"
 import { observe as observeFor } from "../core/eventful.ts"
+import { lockAll as lockFor } from "../core/programs.ts"
 import { allWritten, AT_CWD } from "../world.ts"
 import type { Answer, Program } from "./program.ts"
 
@@ -155,12 +152,7 @@ export function allSaved(p: Pick<Program, "world">): void {
   p.world.store[Head.MARKED] = 1
 }
 /** Locks all of an open file, for the process or for whoever has that file. */
-export function lockAll(p: Program, slot: number, fd: number, kind: LockKind): void {
-  const { files, kernel } = p.world
-  const file = kernel.file(slot, fd)
-  const inode = files.inoOf(kernel.fileWord(file, F.Target))
-  const all = { kind, inode, mode: LockMode.WRITE, start: 0, end: NO_END }
-  if (new Locks(kernel).change(slot, file, all, false) !== 0) throw new Error("no lock")
-}
+export const lockAll = (p: Program, owner: Task, fd: number, kind: LockKind): void =>
+  lockFor(p.world, owner, fd, kind)
 /** The caller hears of all that happens to a file, or in a directory, with a new descriptor. */
 export const observe = (p: Program, path: string): void => observeFor(p.world, p.task, path)

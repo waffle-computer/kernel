@@ -151,6 +151,7 @@ import { eventStops, followed, watchAll } from "./event-stops.ts"
 import { TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
 import { HOST_STOPS, setAlarmOf } from "./stopped-hosts.ts"
 import { eventsOf } from "./eventful.ts"
+import { EventProgram, setOf } from "./eventful-program.ts"
 import {
   SOCKET_ENDS,
   SOCKET_STOPS,
@@ -520,10 +521,9 @@ const single: Readonly<Record<string, Stop>> = {
       pipe(h)
       pipe(h)
       write(h, 3, BLOCK_BYTES)
-      const { events, signals } = eventsOf(h.world)
-      const { slot } = h.task
-      events.create(slot, 0, false, false, false)
-      signals.create(slot, 1 << Signal.INT, false, false)
+      const program = new EventProgram(h)
+      program.eventfd(0)
+      program.signalfd(-1, setOf(Signal.INT))
       const [timing, watching] = [new Timing(h), new Watching(h)]
       timing.set(timing.create(), LONG_MS)
       watching.control(watching.create(), Ctl.ADD, 0)
@@ -553,7 +553,7 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: (h) => {
       const { slot, pid } = h.task
       const { kernel } = h.world
-      const fd = eventsOf(h.world).signals.create(slot, 1 << Signal.INT, false, false)
+      const fd = new EventProgram(h).signalfd(-1, setOf(Signal.INT))!
       const watching = new Watching(h)
       watching.control(watching.create(), Ctl.ADD, fd)
       kernel.changeMask(slot, 0, 1 << Signal.INT)

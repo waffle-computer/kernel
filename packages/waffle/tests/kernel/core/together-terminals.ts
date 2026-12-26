@@ -13,7 +13,7 @@ import {
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { Disposition, F, MAX_TERMINALS, P, ProcState, T } from "../core.ts"
-import { makeForPage, pageSide } from "./page-terminals.ts"
+import { isOpen, makeForPage, pageSide, terminalWord } from "./page-terminals.ts"
 import {
   BUFFER,
   type Choose,
@@ -28,7 +28,6 @@ import {
   type Subject,
 } from "./together.ts"
 import type { Dice } from "./dice.ts"
-import { terminalsOf } from "./with-terminals.ts"
 
 const SETTINGS = 3072
 /** What people type and programs print, as bytes. */
@@ -140,7 +139,7 @@ function withoutRepaired(side: Side, slot: number, text: Uint8Array): Uint8Array
   const { kernel } = side.runners.get(slot)!.worker
   const repairs = new Repairs(side)
   const inFront = Array.from({ length: MAX_TERMINALS }, (_, terminal) =>
-    terminalsOf(kernel).get(terminal, T.Foreground),
+    terminalWord(kernel, terminal, T.Foreground),
   ).filter((group) => group > 0)
   const stop = text.findIndex((byte) => SIGNAL_KEYS.get(byte) === Signal.TSTP)
   return text.filter((byte, i) => {
@@ -165,9 +164,10 @@ function pageStep(dice: Dice, from: Side, slot: number): Step {
   const pick = dice.below(1000)
   /** One of those that the page has. */
   const onOne = (side: Side, act: (terminal: number) => number): number => {
-    const terminals = terminalsOf(kernelOf(side))
+    const kernel = kernelOf(side)
     const all = Array.from({ length: MAX_TERMINALS }, (_, terminal) => terminal).filter(
-      (terminal) => terminals.isOpen(terminal) && terminals.get(terminal, Y.Master) === Master.PAGE,
+      (terminal) =>
+        isOpen(kernel, terminal) && terminalWord(kernel, terminal, Y.Master) === Master.PAGE,
     )
     return all.length === 0 ? 0 : act(all[pick % all.length]!)
   }
@@ -259,7 +259,7 @@ const stepOf: Choose = (dice, side, slot, index) => {
       const master = masters.length > 0 && !dice.rarely(20) ? dice.of(masters) : fd
       const file = kernel.file(slot, master)
       const terminal = kernel.fileWord(file, F.Target)
-      const isLocked = terminalsOf(kernel).get(terminal, Y.Locked) !== 0
+      const isLocked = terminalWord(kernel, terminal, Y.Locked) !== 0
       if (isLocked && !dice.rarely(10)) return tell(master, Ioctl.TIOCSPTLCK, wordOf(0))
       const flags = dice.of([0, 0, 0, 1, 2, 4])
       if (dice.rarely(3)) return ask(master, Ioctl.TIOCGPTPEER, flags)
@@ -342,7 +342,6 @@ const ENDED: ReadonlySet<number> = new Set([ProcState.Zombie, ProcState.Free])
  */
 function watchLeaders(side: Side): () => boolean {
   const { kernel } = side.workers[0]!
-  const terminals = terminalsOf(kernel)
   const homes = Array.from(side.runners.keys()).filter((slot) => kernel.homeOf(slot) === slot)
   const isHeld = (slot: number): boolean =>
     kernel.isStopped(slot) &&
@@ -351,7 +350,7 @@ function watchLeaders(side: Side): () => boolean {
   const leaders = homes.filter((slot) => {
     const terminal = kernel.proc(slot, P.Terminal) - 1
     const leads = kernel.proc(slot, P.Session) === kernel.proc(slot, P.Pid)
-    return leads && terminal >= 0 && held.has(terminals.get(terminal, T.Foreground))
+    return leads && terminal >= 0 && held.has(terminalWord(kernel, terminal, T.Foreground))
   })
   const pids = leaders.map((slot) => kernel.proc(slot, P.Pid))
   const hasEnded = (slot: number, i: number): boolean =>

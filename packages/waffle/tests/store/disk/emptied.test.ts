@@ -16,7 +16,7 @@ import { chooseForFile } from "../../kernel/scene.ts"
 import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
 import { nsAt } from "../../../store/time.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { type Mounted, mounted, rescued } from "../mounted.ts"
+import { beside, type Mounted, mounted, rescued } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 import { isLog, Recorder } from "../recorder.ts"
 
@@ -571,6 +571,41 @@ test.each([false, true])(
     isRight(next)
   },
 )
+
+const WAITS = "waits"
+class HasToWait extends Error {}
+function unlessItWaits(call: () => number): number | typeof WAITS {
+  try {
+    return call()
+  } catch (error) {
+    if (error instanceof HasToWait) return WAITS
+    throw error
+  }
+}
+test("whoever writes while the room of the old files is on its way waits for it, and is not refused", () => {
+  const file = fullAtStart(false)
+  const system = open(file)
+  // As in a page where nobody has written for a while: from then on nothing is on its way.
+  while (system.disk.step());
+  // Nobody answers it while the disk Worker is at work. A wait ends its call here.
+  const other = beside(system.store)
+  other.loader = system.disk.loader
+  other.onSync = () => {
+    throw new HasToWait()
+  }
+  const answers: (number | typeof WAITS)[] = []
+  const { flush } = MemoryFile.prototype
+  file.flush = () => {
+    flush.call(file)
+    answers.push(unlessItWaits(() => other.mkdir(`/other${answers.length}`, 0o755)))
+  }
+  put(system.store, "/new")
+  expect(answers).toContain(WAITS)
+  expect(answers.filter((answer) => answer !== WAITS && answer !== 0)).toEqual([])
+  expect(system.head[Head.FULL]).toBe(0)
+  rest(system)
+  isRight(system)
+})
 
 // ---- Damage ----
 
