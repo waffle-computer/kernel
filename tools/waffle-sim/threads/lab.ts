@@ -89,7 +89,7 @@ export interface Access {
   /** Which one of the actor's own, as scripts, deaths and pauses count them. */
   readonly own: number
 }
-/** Only real time tells that a thread is gone. Under `bun test`, Bun ends one at the first rejection that nobody handles. */
+/** Only real time tells that a thread is gone that could not say so. */
 const HANG_MS = 30_000
 const FAIR = 2 ** 32 - 1
 const MICROSECONDS = 1000
@@ -106,17 +106,21 @@ export class Lab<Plan> {
   private readonly threads: Worker[] = []
   private readonly memories: readonly SharedArrayBuffer[]
   private number = 0
-  /** The first of the memories, for code in WebAssembly. */
-  private readonly memory: WebAssembly.Memory | undefined
+  /** What every thread gets. */
+  private readonly setup: Omit<ActorSetup, "me" | "after">
   private constructor(
     readonly subject: Subject<Plan>,
+    { code, added }: Pick<ActorSetup, "code" | "added">,
     wasm: WasmParts | undefined,
   ) {
-    this.memory = wasm && memoryOf(wasm)
-    const first = this.memory?.buffer as SharedArrayBuffer | undefined
+    const memory = wasm && memoryOf(wasm)
+    const first = memory?.buffer as SharedArrayBuffer | undefined
     this.memories = subject.sizes.map((size, i) =>
       i === 0 && first ? first : new SharedArrayBuffer(size),
     )
+    const { control, memories } = this
+    const shared = memory && { memory, codes: wasm.codes, numbers: wasm.numbers }
+    this.setup = { control, memories, code, added, wasm: shared }
   }
 
   static async open<Plan>(
@@ -126,19 +130,15 @@ export class Lab<Plan> {
     wasm?: WasmParts,
   ): Promise<Lab<Plan>> {
     if (actors > MAX_ACTORS) throw new Error(`at most ${MAX_ACTORS} actors, and not ${actors}`)
-    const lab = new Lab(outsiderOf(await loadCode(text), added) as Subject<Plan>, wasm)
-    const { control, memories, memory } = lab
-    const shared = memory && wasm && { memory, codes: wasm.codes, numbers: wasm.numbers }
-    await Promise.all(
-      upTo(actors).map((me) =>
-        lab.startThread({ me, control, memories, code: text, added, wasm: shared }),
-      ),
-    )
+    const subject = outsiderOf(await loadCode(text), added) as Subject<Plan>
+    const lab = new Lab(subject, { code: text, added }, wasm)
+    await Promise.all(upTo(actors).map((me) => lab.startThread(me)))
     return lab
   }
-  private startThread(setup: ActorSetup): Promise<void> {
+  private startThread(me: number): Promise<void> {
+    const setup: ActorSetup = { ...this.setup, me, after: this.number }
     const thread = new Worker(new URL("./actor.ts", import.meta.url).href)
-    this.threads.push(thread)
+    this.threads[me] = thread
     return new Promise((resolve, reject) => {
       thread.onmessage = () => resolve()
       thread.onerror = (event) => reject(new Error(event.message))
@@ -170,7 +170,13 @@ export class Lab<Plan> {
     this.await(C.READY, one.actors)
     this.give(first)
     this.await(C.PARKED, this.threads.length)
+    this.replaceLost()
     return this.outcome(one, first)
+  }
+  /** The next run waits for these as for all others, until they are ready. */
+  private replaceLost(): void {
+    for (const me of this.threads.keys())
+      if (this.words[rowOf(me) + A.LOST] !== 0) void this.startThread(me)
   }
   /** Sets the rows of all actors, and answers who has the first turn. */
   private prepare({ seed, actors, schedule, deaths, limit }: Case<Plan>): number {
