@@ -26,6 +26,7 @@ export const Trouble = {
   PAUSE_LOCK: "pause at the lock",
   PAUSE_COMPARE: "pause when the root is compared",
   PAUSE_NAMES: "pause at the names of the files",
+  PAUSE_NAMED: "pause after the name of a file",
   PAUSE_FILE: "pause at the file",
   PAUSE_OPEN: "pause when the file is opened",
   /** It stops once the browser has refused the file, because somebody else has it open. */
@@ -38,6 +39,7 @@ export const PLACES = [
   Trouble.PAUSE_LOCK,
   Trouble.PAUSE_COMPARE,
   Trouble.PAUSE_NAMES,
+  Trouble.PAUSE_NAMED,
   Trouble.PAUSE_FILE,
   Trouble.PAUSE_OPEN,
 ] as const

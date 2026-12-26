@@ -493,7 +493,12 @@ export const faultCases: Readonly<Record<string, TabsInput>> = {
 }
 /** Hardly any draw of these comes to what the test is about, so it begins with the one that does. All others begin with the first. */
 export const FIRST_DRAW: Readonly<Record<string, number>> = {
-  "waits-only-for-the-turn-of-its-leader": 41,
-  "a second clear before a tab can say that the first one has broken the files": 0x8976e2,
-  "a question from before a clear that is answered only after a new tab has made its file": 6000067,
+  "goes-by-an-old-look": 38,
+  "ends-a-start-with-the-browsers-error": 56,
+  "leaves-the-volume-with-a-stopped-page": 58,
+  "does-not-notice-that-its-volume-was-taken": 292,
+  "tries-on-after-a-clear": 806,
+  "a tab that is stopped when its disk Worker is just done with a save": 366,
+  "a second clear before a tab can say that the first one has broken the files": 9009105,
+  "a question from before a clear that is answered only after a new tab has made its file": 6000958,
 }
