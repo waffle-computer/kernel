@@ -98,18 +98,28 @@ export const gate: ThreadSuite<GatePlan> = {
         adds.flatMap((count, i) => (count > 1 ? { adds: adds.with(i, count - 1), isMortal } : [])),
       ),
 }
-/** Its check throws the first time and never again, as when there is no memory for a moment. */
-export const gateWithOneError: ThreadSuite<GatePlan> = {
+/** `checks` says how many runs were checked, this one included. */
+const withCheck = (name: string, line: string): ThreadSuite<GatePlan> => ({
   ...gate,
-  name: "gate-with-one-error",
+  name,
   mutants: [],
   changes: [
     { name: "count-the-checks", file: PROGRAM, find: NOBODY, replace: `${NOBODY}let checks = 0\n` },
     {
-      name: "throw-in-the-first-check",
+      name: "throw-in-some-checks",
       file: PROGRAM,
       find: SUM,
-      replace: `${SUM}    if (++checks === 1) throw new Error("no memory")\n`,
+      replace: `${SUM}    checks++\n    ${line}\n`,
     },
   ],
-}
+})
+/** Its check throws the first time and never again, as when there is no memory for a moment. */
+export const gateWithOneError = withCheck(
+  "gate-with-one-error",
+  'if (checks === 1) throw new Error("no memory")',
+)
+/** Its check always throws, and each time there is one more line after the first, as when a stack is deeper. */
+export const gateWithAStack = withCheck(
+  "gate-with-a-stack",
+  'throw new Error("no memory" + "\\n    at the check".repeat(checks))',
+)

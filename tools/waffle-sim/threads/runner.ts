@@ -22,8 +22,8 @@ export const ThreadProperty = {
   PROGRESS: "threads.progress",
 } as const
 
-/** Two runs seldom have the same numbers in their errors. */
-const causeOf = (message: string): string => message.replaceAll(/\d+/g, "#")
+/** Two runs of one case may have other numbers in their errors, and after the first line a stack that is not as deep. */
+const causeOf = (message: string): string => message.split("\n", 1)[0]!.replaceAll(/\d+/g, "#")
 /** The code under test may also fail when the checks ask it something. Then the run has failed, and its seed repeats that. */
 function check<Plan>(
   { subject, alone }: Lab<Plan>,
