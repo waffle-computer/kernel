@@ -10,10 +10,10 @@ import { Slots } from "../../../kernel/worker/instances/slots.ts"
 import { type Image, type Program, sizeOf } from "../../../kernel/worker/program.ts"
 import { I32, Misc, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased, bootWith, releasedPrograms } from "../check.ts"
-import { Kernel, Task } from "../core.ts"
+import { Task } from "../core.ts"
 import { RELEASE } from "../places.ts"
 import { testInRust, testInTypeScript, testReleased } from "../program-tests.ts"
-import { sceneOf } from "../scene.ts"
+import { besideHost, sceneOf } from "../scene.ts"
 import { build, call, constant, DROP } from "./module.ts"
 
 /** A child has its parent's memory for as long as it likes. After a time the parent would get another one, and that would be counted. */
@@ -179,8 +179,10 @@ async function afterwards({ slots, kernel }: Host): Promise<{ ahead: number; hel
   return { ahead: slots.counts.ahead, held: kernel.memoriesHeld() }
 }
 /** As if programs of another Worker had so many memories. */
-const elsewhere = ({ kernel: { memory, at } }: Host, memories: number): void =>
-  void new Kernel(memory, at, 1).countMemories(memories)
+async function elsewhere(host: Host, memories: number): Promise<void> {
+  const { kernel } = await besideHost(host, 1)
+  kernel.countMemories(memories)
+}
 
 testInRust("two empty memories wait for the next new programs", async () => {
   const host = await boot()
@@ -200,7 +202,7 @@ testInRust("two empty memories wait for the next new programs", async () => {
 })
 testInRust("the memories of all Workers count", async () => {
   const host = await boot()
-  elsewhere(host, 4)
+  await elsewhere(host, 4)
   expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
   expect(await afterwards(host)).toEqual({ ahead: 1, held: 7 })
   // The first one takes the empty memory, and the second one that of `clear`.

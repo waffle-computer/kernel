@@ -1,18 +1,40 @@
-/** The shared memories that a page makes before a program with threads asks for one. */
-import { expect, test } from "bun:test"
-import { Kernel, NONE, PAGE_OWNER, SharedStore, kernelLayout, newMemory } from "../core.ts"
+/** The shared memories that a program with threads has left, which the next one on another Worker takes. */
+import { afterAll, expect, test } from "bun:test"
+import { newTables } from "../../../kernel/core/tables.ts"
+import { type Kernel, type KernelLayout, kernelLayout, LANES, NONE, SharedStore } from "../core.ts"
+import { Core } from "../core/builds.ts"
+import { memories } from "../core/version.ts"
+import { chooseForFile } from "../scene.ts"
+import { newWorker, tablesFor } from "../world.ts"
+
+const core = await chooseForFile(afterAll)
 
 const SOME_PAGES = 10
+const MAKER = 2
 
-test.each([0, 1, 31, 32, 63])("Worker %i takes a memory that the page has made", (worker) => {
+/** The usual tables of a test have no place for Workers with such high numbers. */
+function tablesForAll(at: KernelLayout): SharedArrayBuffer {
+  if (core === Core.TYPESCRIPT) return tablesFor(at)
+  const all = newTables(at, { workers: LANES })
+  const memory = all.tables.buffer as unknown as SharedArrayBuffer
+  memories.set(memory, all)
+  return memory
+}
+
+test.each([0, 1, 31, 32, 63])("Worker %i takes a memory that another one has made", (worker) => {
   const at = kernelLayout({ pages: 256, processes: 64 })
-  const memory = newMemory(at)
+  const memory = tablesForAll(at)
   SharedStore.format(memory, at, false)
-  const page = new Kernel(memory, at, PAGE_OWNER)
-  const number = page.addMemory(NONE, SOME_PAGES)
-  const kernel = new Kernel(memory, at, worker)
+  const kernelOf = (number: number): Kernel => newWorker(memory, at, number, []).kernel
+  const maker = kernelOf(MAKER)
+  const home = maker.createHost(MAKER)
+  const number = maker.addMemory(home, SOME_PAGES)
+  const kernel = kernelOf(worker)
   kernel.begin()
   kernel.learnMemory(number)
   const slot = kernel.createHost(worker)
+  // The first program is still in it.
+  expect(kernel.takeMemory(slot, 0)).toBe(NONE)
+  maker.releaseMemory(home)
   expect(kernel.takeMemory(slot, 0)).toBe(number)
 })
