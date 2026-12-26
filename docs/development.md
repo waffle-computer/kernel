@@ -166,16 +166,17 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   types, and signals. Its checks work out from the terminal's row what the page has to show and what the
   reader has to get. `terminal/orders.ts` ends a writer before each access of its calls, also while it does
   the page's work, or ends the shell. In other lists somebody stands still with the lock while the page types,
-  so that a key stops the output while it has no room, or comes just before the shell throws the input away.
-  In one list the shell does that while a program waits for the rest of its keys, and in another it asks for
-  whole lines then, and a short line comes. In one more the page types more than the terminal has room for,
-  and the reader ends while it makes room for the rest, or the shell throws away what is there. The page looks
-  by itself only every two seconds here, so the rules notice when nobody tells it of the room, apart from the
-  known fault below. Another list lets the time of a `read` run out, also while keys come one by one, or are
-  not for it yet, or when it finds them only as it goes on. There somebody also stands still while they wake
-  the reader for another reason, so whoever has the next key finds nobody waiting. In the last one the page
-  shuts the terminal while the shell has the lock and is about to throw everything away, also when the last
-  key stops the output.
+  so that a key stops the output while it has no room, also with the key that interrupts right behind it, or
+  that one comes just before the shell throws the input away. In one list the shell does that while a program waits for
+  the rest of its keys, and in another it asks for whole lines then, and a short line comes. In one more the
+  page types more than the terminal has room for, and the reader ends while it makes room for the rest, or the
+  shell throws away what is there. The page looks by itself only every two seconds here, so the rules notice
+  when nobody tells it of the room, apart from the known fault below. Another list lets the time of a `read`
+  run out, also while keys come one by one, or are not for it yet, or when it finds them only as it goes on.
+  There somebody also stands still while they wake the reader for another reason, so whoever has the next key
+  finds nobody waiting. Or they end before they have woken it, and the page has to do that. In the last one
+  the page shuts the terminal while the shell has the lock and is about to throw something away, also when the
+  last key stops the output.
 
 Some things do not happen in these suites yet:
 
@@ -191,8 +192,9 @@ Some things do not happen in these suites yet:
   new size, so nobody checks that it comes. Nobody checks either whether the group in front is told when the
   shell ends after the page has shut the terminal. Of the time limit of a `read` the checks see that the call
   does not come back too early, and that it does come back, but not how late. A `read` that waits has to hear
-  at once of more keys, but nobody checks how soon it does when the Worker that should tell it has ended. When a
-  Worker hears that it has to stop, nothing tidies up after the call that was cut short.
+  at once of more keys. When the Worker that should tell it has ended, that counts only from when the page has
+  buried that one, and nobody checks how soon the page does. When a Worker hears that it has to stop, nothing
+  tidies up after the call that was cut short.
 
 Three faults are known here, and only the core in TypeScript has them. `parts/terminal/known.ts` names them.
 The first two are about a `read` with a least count and a time limit:

@@ -6,7 +6,13 @@ import { Queue, type Run } from "../runs.ts"
 import type { Changed } from "./changed.ts"
 import { bytesIn, callsOf, NEW_LINE, NOBODYS, runsIn, shownAs } from "./letters.ts"
 import { Key, Saw, type TerminalPlan } from "./plan.ts"
-import { HIDDEN_WHEN_SHUT, MUTED, TerminalMoment, TerminalProperty } from "./properties.ts"
+import {
+  HIDDEN_WHEN_SHUT,
+  MUTED,
+  STOP_LEFT_OUT,
+  TerminalMoment,
+  TerminalProperty,
+} from "./properties.ts"
 
 const { ANSWERS, ECHO, SCREEN, STOPS, TURNS } = TerminalProperty
 
@@ -89,7 +95,10 @@ export class Output {
   private readonly moved = new Map<number, number>()
   /** From where on output was there when the one who has the lock took it. */
   private tailBefore = 0
-  /** Up to here the page may see it when a key stops it now, see `MOST_HIDDEN`. That is up to where it went when the lock was taken. */
+  /**
+   * Up to here the page may see it when a key stops it now, see `MOST_HIDDEN`. That is up to where it went when the lock was taken, or
+   * up to where the page may have looked since. Whoever throws the input away looks at the keys twice with one lock.
+   */
   private seenTo = 0
 
   constructor(
@@ -127,6 +136,11 @@ export class Output {
   begins(): void {
     this.tailBefore = this.tail
     this.seenTo = this.end
+  }
+
+  /** From now on the page may take what is there up to this position. */
+  letsSee(to: number): void {
+    this.seenTo = Math.max(this.seenTo, to)
   }
 
   // Writers
@@ -199,8 +213,11 @@ export class Output {
       isInterrupted &&
       change.now(Saw.FLOW) === 0 &&
       !this.hasRoomFor(keys.concat(Key.INTERRUPT), isShown)
-    const flow = goesOn ? RUNNING : echo.flow
-    if (!this.isIn(change, flow))
+    const isLeftOut =
+      isInterrupted && !this.isStoppedAfter(change) && this.mayLeaveStopOut(keys, isShown)
+    if (isLeftOut) this.rules.sometimes(STOP_LEFT_OUT)
+    const flow = goesOn || isLeftOut ? RUNNING : echo.flow
+    if (this.isStoppedAfter(change) !== (flow.stopsAt !== undefined))
       return { property: STOPS, cause: "another key than planned stops the output or starts it" }
     this.put(echo.runs, true, change.step)
     if (this.isStopped && flow.stopsAt === undefined) this.startedAt = change.step
@@ -210,11 +227,15 @@ export class Output {
     if (this.flow.isMuted) this.rules.sometimes(MUTED)
     return undefined
   }
-  /** Whether the terminal says the same of its flow. */
-  private isIn(change: Changed, flow: Flow): boolean {
+  /** The first key without room waits for some. If one that interrupts comes later, all before it are left out, also the one that stops. */
+  private mayLeaveStopOut(keys: readonly number[], isShown: boolean): boolean {
+    const stops = keys.lastIndexOf(Key.STOP)
+    return stops > 0 && !this.hasRoomFor(keys.slice(0, stops), isShown)
+  }
+  /** What the terminal says of its flow. */
+  private isStoppedAfter(change: Changed): boolean {
     const now = change.now(Saw.FLOW)
-    const isStopped = now === undefined ? this.isStopped : now !== 0
-    return isStopped === (flow.stopsAt !== undefined)
+    return now === undefined ? this.isStopped : now !== 0
   }
   private echoOf(keys: readonly number[], isShown: boolean, tail: number): Echo {
     let { flow, end } = this

@@ -146,6 +146,13 @@ const ofInput = [
     "    this.restart()\n    const byte = this.mapped(input)\n",
   ),
   fault(
+    "output-still-stopped-after-an-interrupt",
+    STOPS,
+    LINE,
+    "    this.restart()\n    const shows = ",
+    "    const shows = ",
+  ),
+  fault(
     "input-kept-although-it-is-interrupted",
     INPUT,
     LINE,
@@ -255,6 +262,14 @@ const ofInput = [
     TTY,
     "    // Somebody may have been waiting for a line that is theirs only now, or no longer.\n    this.kernel.wakeWaiters(rowOf(terminal) + Y.ReadWait)\n",
     "    this.kernel.set(rowOf(terminal) + Y.ReadWait, 0)\n",
+  ),
+  // Somebody had taken the reader off the list and ended before it woke it.
+  fault(
+    "reader-not-told-at-a-burial",
+    GOES_ON,
+    KERNEL,
+    "    this.wakeEveryone()\n    if (this.handles) await this.freeOwn(this.handles, worker, isPointless)\n",
+    "    if (this.handles) await this.freeOwn(this.handles, worker, isPointless)\n",
   ),
   // These three stand beside the known fault. Here the time is not over yet.
   fault(
