@@ -103,6 +103,7 @@ export class Page {
     for (const [i, { afterMs }] of plan.types.entries()) {
       await delay(afterMs)
       if (this.isShut) return
+      this.context.note(N.TYPES, keys[i]!.length)
       this.keys.add(keys[i]!)
       this.screen.typed()
     }
