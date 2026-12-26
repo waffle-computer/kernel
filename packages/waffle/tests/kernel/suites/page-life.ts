@@ -32,7 +32,6 @@ const SAVED = { filesystem: { storage: "opfs", name: "life" } } as const
 /** The disk gets less time at the end. */
 const IMPATIENT = { filesystem: { ...SAVED.filesystem, shutdownTimeoutMs: 2000 } }
 const RESTART = "STORAGE_RESTART_REQUIRED"
-const HIDDEN = "The page was hidden while its persistent filesystem was opening"
 /** With nothing, the page gets the file. */
 type Answer = () => Response | Promise<Response | undefined>
 interface InPage {
@@ -86,6 +85,10 @@ const beginAcrossClear = ([options, path]: readonly [
 const beginIntoClear = (
   given: Readonly<Parameters<LifeOfPage["beginIntoClear"]>>,
 ): Promise<string | undefined> => (globalThis as unknown as InPage).life.beginIntoClear(...given)
+const beginAsCleared = (
+  given: Readonly<Parameters<LifeOfPage["beginAsCleared"]>>,
+): ReturnType<LifeOfPage["beginAsCleared"]> =>
+  (globalThis as unknown as InPage).life.beginAsCleared(...given)
 const beginBeforeSign = (
   given: Readonly<Parameters<LifeOfPage["beginBeforeSign"]>>,
 ): Promise<string | undefined> => (globalThis as unknown as InPage).life.beginBeforeSign(...given)
@@ -98,12 +101,6 @@ const hideAtTurn = (
 ): Promise<readonly string[]> => (globalThis as unknown as InPage).life.hideAtTurn(...given)
 const beginBeside = (options: Parameters<LifeOfPage["begin"]>[0]): Promise<string | undefined> =>
   (globalThis as unknown as InPage).life.beginBeside(options)
-const beginHidden = (
-  options: Parameters<LifeOfPage["begin"]>[0],
-): ReturnType<LifeOfPage["beginHidden"]> =>
-  (globalThis as unknown as InPage).life.beginHidden(options)
-const holdLoading = (): void => (globalThis as unknown as InPage).life.holdLoading()
-const goOnLoading = (): void => (globalThis as unknown as InPage).life.goOnLoading()
 const isLost = (): boolean => (globalThis as unknown as InPage).life.isLost()
 const say = (script: string): Promise<string> => (globalThis as unknown as InPage).life.sh(script)
 const end = (): Promise<string | undefined> => (globalThis as unknown as InPage).life.end()
@@ -220,37 +217,6 @@ const startIsHeld =
     await noWorkerIsLeft(tab)
     return wrong
   }
-const WAITING = { ...SAVED, workspaceOwnership: { onBusy: "wait" } } as const
-/** Its own lock is all that a page has while it loads, so any other page gets the volume, and gives it back. */
-const otherStartsFirst =
-  (options: typeof SAVED | typeof WAITING) =>
-  async ({ tab }: Bench): Promise<string | undefined> => {
-    await tab.evaluate(holdLoading, undefined)
-    const starting = tab.evaluate(begin, options)
-    await untilObserved(
-      async () => (await tab.evaluate(locks, undefined)).some((name) => name.startsWith("page-")),
-      "the page's own lock",
-    )
-    const other = await tab.evaluate(beginBeside, options)
-    await tab.evaluate(goOnLoading, undefined)
-    const started = await starting
-    const said = await tab.evaluate(say, "echo hi")
-    return unlike(
-      [other, started, said, await tab.evaluate(end, undefined)],
-      [undefined, undefined, "hi\n", undefined],
-    )
-  }
-/** As on a phone. The start is given up, and another page can have the volume. */
-async function hiddenWhileLoading({ tab }: Bench): Promise<string | undefined> {
-  await tab.evaluate(holdLoading, undefined)
-  const why = await tab.evaluate(beginHidden, SAVED)
-  await untilObserved(
-    async () => (await tab.evaluate(locks, undefined)).length === 0,
-    "a page without locks",
-  )
-  const other = await tab.evaluate(beginBeside, SAVED)
-  return unlike([why, other], [HIDDEN, undefined])
-}
 /** The start says so at once, and keeps nothing for it. */
 async function volumeIsTaken({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(takeVolume, SAVED.filesystem.name)
@@ -446,6 +412,19 @@ async function clearWhileOpen({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(clear, `/${CLEAR}`)
   return unlike(await startAgain(tab), undefined)
 }
+/** By then the page has only had the browser note the site. It asks for its first lock after the clear, as its Workers do. */
+const clearWhileLoading =
+  (options: typeof SAVED | object, isOld: boolean) =>
+  async ({ tab }: Bench): Promise<string | undefined> => {
+    if (isOld) {
+      await tab.evaluate(begin, SAVED)
+      await tab.evaluate(say, "echo old >/work/file; sync")
+      await tab.evaluate(end, undefined)
+      await tab.reload()
+    }
+    const seen = await tab.evaluate(beginAsCleared, [options, `/${CLEAR}`] as const)
+    return unlike([seen, await tab.evaluate(end, undefined)], [[[], undefined, "hi\n"], undefined])
+  }
 /** A database that a disk Worker opened once more just then, Chromium 159 opened for nobody after that. */
 async function leaveInClear({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(begin, SAVED)
@@ -635,15 +614,6 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       work: startIsHeld(MACHINE),
     },
     { name: "a start that is refused because another page has the volume", work: volumeIsTaken },
-    {
-      name: "a page that still loads keeps no other one from the volume",
-      work: otherStartsFirst(SAVED),
-    },
-    {
-      name: "a page that still loads, and would wait for the volume, keeps no other one from it",
-      work: otherStartsFirst(WAITING),
-    },
-    { name: "a page that is hidden while it loads has no lock any more", work: hiddenWhileLoading },
     { name: "a program is killed while the second Worker doesn't come", work: secondIsHeld },
     { name: "a second Worker that fails once is asked for again", work: secondFailsOnce },
     { name: "a first Worker for programs that stays silent", work: firstIsSilent(PROGRAMS) },
@@ -687,6 +657,18 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     {
       name: "a start after a clear while the volume was open",
       work: clearWhileOpen,
+    },
+    {
+      name: "a clear while a page still loads",
+      work: clearWhileLoading({}, false),
+    },
+    {
+      name: "a clear while a page still loads that is about to open a volume",
+      work: clearWhileLoading(SAVED, false),
+    },
+    {
+      name: "a clear while a page still loads, on a site that had files",
+      work: clearWhileLoading(SAVED, true),
     },
     {
       name: "the site's databases after a page that was left right after a clear",

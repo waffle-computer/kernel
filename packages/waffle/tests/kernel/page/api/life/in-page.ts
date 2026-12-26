@@ -138,6 +138,18 @@ let left: WeakRef<object> | undefined
 let runtime: Runtime | undefined
 let giveBack = (): void => {}
 let goOn = (): void => {}
+/** From now on this page gets no file, until `goOn`. */
+function holdLoading(): void {
+  const { fetch } = globalThis
+  const going = Promise.withResolvers<void>()
+  const late = (...given: Parameters<typeof fetch>): Promise<Response> =>
+    going.promise.then(() => fetch(...given))
+  globalThis.fetch = late as typeof fetch
+  goOn = () => {
+    globalThis.fetch = fetch
+    going.resolve()
+  }
+}
 const live = (): Runtime => {
   if (!runtime) throw new Error("nothing was begun")
   return runtime
@@ -177,6 +189,25 @@ const inPage = {
       return worker
     }
     return inPage.begin({ ...options, workers: { disk } })
+  },
+  /** The same, and the site is cleared while the page still loads what its start needs. Tells what the page then says, too. */
+  async beginAsCleared(options: RuntimeOptions, path: string): Promise<readonly unknown[]> {
+    const { has } = CacheStorage.prototype
+    const entry = Promise.withResolvers<void>()
+    CacheStorage.prototype.has = function (this: CacheStorage, name) {
+      return has.call(this, name).finally(entry.resolve)
+    }
+    const { fetch } = globalThis
+    holdLoading()
+    const failure = inPage.begin(options)
+    // The browser has the site on its list by then.
+    await entry.promise
+    CacheStorage.prototype.has = has
+    const before = await heldLocks()
+    await fetch(path)
+    goOn()
+    const why = await failure
+    return [before, why, why === undefined && (await sh(live(), "echo hi"))]
   },
   /** The same, and the site is cleared just before the disk Worker takes this step. */
   beginIntoClear(
@@ -256,31 +287,6 @@ const inPage = {
     giveBack()
     await sleep(2 * NO_TIME_MS)
     return (await heldLocks()).filter((name) => name === lock)
-  },
-  /**
-   * From now on this page gets no file, and any other one does. A server can't do that: browsers let a page wait that asks for the
-   * same address as another one before it.
-   */
-  holdLoading(): void {
-    const { fetch } = globalThis
-    const going = Promise.withResolvers<void>()
-    globalThis.fetch = Object.assign(
-      (...given: Parameters<typeof fetch>) => going.promise.then(() => fetch(...given)),
-      { preconnect: () => {} },
-    )
-    goOn = () => {
-      globalThis.fetch = fetch
-      going.resolve()
-    }
-  },
-  goOnLoading: (): void => goOn(),
-  /** The page is hidden as soon as it has its own lock. Tells why the start has failed. */
-  async beginHidden(options: RuntimeOptions): Promise<string | undefined> {
-    const { ready, see } = createHiding(options)
-    const failure = codeOf(ready)
-    while (!(await heldLocks()).some((name) => name.startsWith("page-"))) await sleep(LOOK_MS)
-    see(Sight.Hidden)
-    return failure
   },
   /** Another page starts with the same volume and ends again. Tells how it started. */
   async beginBeside(options: RuntimeOptions): Promise<string | undefined> {
