@@ -17,7 +17,7 @@ export const Source = {
   INTRINSICS: join(PACKAGE, "proc", "intrinsics", "core.ts"),
 } as const
 
-const change = (name: string, file: string, find: string, replace: string): Mutant => ({
+export const change = (name: string, file: string, find: string, replace: string): Mutant => ({
   name,
   file,
   find,

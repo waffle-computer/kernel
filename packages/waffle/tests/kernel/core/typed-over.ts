@@ -21,13 +21,11 @@ import { broken, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { Doomed } from "./lost.ts"
-import { pageSide } from "./page-terminals.ts"
+import { makeTerminal, openSide, pageSide } from "./page-terminals.ts"
 import { bytesOf, made, read, wordAt } from "./programs.ts"
-import { ofPage } from "./terminals.ts"
 import { chooseCore } from "./version.ts"
 import { raw } from "./with-terminals.ts"
 
-const [TERMINAL, FD] = [0, 0] as const
 const SETTINGS = 320
 const WORD_BYTES = 4
 /** So many keys are in the kernel when nobody reads. */
@@ -59,7 +57,6 @@ const {
   at,
   tasks,
 } = world
-const row = TERMINAL_BASE + TERMINAL * T.WORDS
 
 /** The page as it is, but it looks only when it is told to. */
 class Page {
@@ -80,7 +77,7 @@ class Page {
     this.screen = new Screens(
       pageSide(newWorker(memory, at, OTHER, tasks).kernel),
       watching,
-    ).attach(TERMINAL, this.typed)
+    ).attach(terminal, this.typed)
     void this.screen.read()
   }
   get hasAll(): boolean {
@@ -106,10 +103,15 @@ class Page {
 
 kernel.beFirst(0)
 for (const { slot } of tasks) kernel.setProc(slot, P.Worker, OTHER)
-ofPage(hand)
+// Once the first process is running, a terminal for the page leaves the console free.
+const terminal = makeTerminal(kernel)
+if (terminal < 0) throw new Error(`make terminal: ${terminal}`)
+const fd = openSide(kernel, hand.task.slot, terminal)
+if (fd < 0) throw new Error(`open terminal: ${fd}`)
+const row = TERMINAL_BASE + terminal * T.WORDS
 for (const [index, word] of new Int32Array(raw(1, 0).buffer).entries())
   wordAt(hand, SETTINGS + index * WORD_BYTES, word)
-if (made(hand, "runtime_proc", "tty_ioctl", FD, Ioctl.TCSETS, SETTINGS) !== 0)
+if (made(hand, "runtime_proc", "tty_ioctl", fd, Ioctl.TCSETS, SETTINGS) !== 0)
   throw new Error("the terminal keeps its settings")
 const reader = hand.task
 const slot = kernel.fork(reader.slot)
@@ -138,7 +140,7 @@ const as = (h: Hand, task: Task): Hand => {
 /** The next keys, or none when the program has to wait. */
 function keysOf(h: Hand): Uint8Array {
   try {
-    const errno = read(h, FD, PIECE)
+    const errno = read(h, fd, PIECE)
     if (errno !== 0) throw new Error(`the read of the next one fails with ${errno}`)
     return bytesOf(h)
   } catch (error) {
@@ -162,7 +164,7 @@ async function lostAt(stop: number, looks: Looks): Promise<readonly string[] | u
   rings.set(ringsBefore)
   const page = new Page(paste.subarray(FULL))
   await page.settle()
-  const isLost = doomed.isLostAt(stop, (other) => read(as(hand.with(other), lost), FD, COUNT))
+  const isLost = doomed.isLostAt(stop, (other) => read(as(hand.with(other), lost), fd, COUNT))
   if (!isLost) {
     page.leave()
     return undefined

@@ -172,7 +172,7 @@ function create(file: DiskFile, space = new Space(file)): Found {
     hasGap: false,
     kept,
     held: new Held(space),
-    repeat: (unlogged) => repeat(file, root, log, unlogged),
+    repeat: (...how) => repeat(file, root, log, ...how),
   }
 }
 
@@ -292,8 +292,11 @@ function mountFrom(
   const root = new Root(file, words, newest, older)
   writeLoss(root.words, loss)
   // With a gap, something after the last commit proves that a flush has returned for it.
-  const again = (unlogged: readonly Int32Array[]): void =>
-    log.group === found.here.group && hasGap ? root.repeat() : repeat(file, root, log, unlogged)
+  const again: Volume["repeat"] = (...how) => {
+    if (log.group !== found.here.group || !hasGap) return repeat(file, root, log, ...how)
+    root.repeat()
+    return true
+  }
   return {
     space,
     log,
@@ -349,39 +352,53 @@ function repeat(
   root: Root,
   log: SegmentLog,
   unlogged: readonly Int32Array[],
-): void {
+  isLastSaved: boolean,
+): boolean {
   root.repeat()
   log.clearNext()
   const last = log.repeat()
   // Each on its own: what the last group has in use is untouched, even when records that are not in the log yet give it up.
-  const runs = contentsLeft(unlogged).concat(last ? contentsLeft([last]) : [])
-  for (const run of runs) writeAgain(file, run)
+  const hasUnlogged = writeAgain(file, contentsLeft(unlogged))
+  const hasLast = writeAgain(file, last ? contentsLeft([last]) : [])
+  return hasUnlogged && (hasLast || isLastSaved)
 }
 
-function writeAgain(file: DiskFile, run: Run): void {
-  const pieces = contentsAt(file, run)
-  if (!pieces) throw new Damaged("contents of the last commit")
-  for (const { block, bytes } of pieces) writeAll(file, bytes, block * PAGE)
+/**
+ * False when the device doesn't give a block, however often it is asked. The rest is written. All looks come at once: everybody
+ * who needs the disk waits here, and a page that is left has no time for a pause.
+ */
+function writeAgain(file: DiskFile, runs: readonly Run[]): boolean {
+  let hasAll = true
+  for (const run of runs) {
+    const pieces = contentsAt(file, run, LOOKS_MOST)
+    if (!pieces) throw new Damaged("contents of the last commit")
+    for (const { block, bytes } of pieces) writeAll(file, bytes, block * PAGE)
+    hasAll &&= sizeOf(pieces) === run.sums.length * PAGE
+  }
+  return hasAll
 }
 
 interface Piece {
   readonly block: number
   readonly bytes: Uint8Array
 }
+const sizeOf = (pieces: readonly Piece[]): number =>
+  pieces.reduce((size, { bytes }) => size + bytes.length, 0)
 /**
  * What blocks hold, if it is what their commit wrote. Those that the device cannot read are left out. They may be right, and
- * without them a commit would be given up that was saved. Whoever reads such a page gets an error.
+ * without them a commit would be given up that was saved. Whoever reads such a page gets an error. `looks`: how often each
+ * block is asked for.
  */
-function contentsAt(file: DiskFile, run: Run): readonly Piece[] | undefined {
+function contentsAt(file: DiskFile, run: Run, looks = 1): readonly Piece[] | undefined {
   try {
     return readRun(file, run)
   } catch (error) {
     if (!(error instanceof Unreadable)) throw error
   }
   const { block, sums } = run
-  if (sums.length === 1) return []
+  if (sums.length === 1) return looks > 1 ? contentsAt(file, run, looks - 1) : []
   const each = Array.from(sums, (sum, i) =>
-    contentsAt(file, { ...run, block: block + i, sums: [sum] }),
+    contentsAt(file, { ...run, block: block + i, sums: [sum] }, looks),
   )
   return each.every((pieces) => pieces !== undefined) ? each.flat() : undefined
 }

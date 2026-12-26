@@ -135,13 +135,16 @@ export function atEachStep(
   hand: Hand,
   user: number,
   act: (other: Hand) => void,
-  call: (step: number) => void,
+  call: (step: number, position: (fd: number) => number) => void,
 ): string {
   const {
     kernel: { memory, words },
     at,
     tasks,
   } = hand.world
+  // Read the position through the original Worker. A stepped seek could run the other program in the middle of the check.
+  const { by } = hand.world
+  const position = (fd: number): number => by.seek(hand.task, fd, 0, Whence.CUR)
   const live = tablesOf(hand.world)
   const before = copyOf(live)
   const lock = at.base + Head.LOCK
@@ -159,7 +162,7 @@ export function atEachStep(
       act(other)
     })
     hand.with(world).as(user)
-    call(step)
+    call(step, position)
     if (left >= 0) return `${name}: ${step} steps, ${done} times in between`
   }
   throw new Error(`${name}: it never ends`)
@@ -199,10 +202,10 @@ function readWhileAppended(bad: string[]): string {
   const act = ({ task, world: { by } }: Hand): void => {
     if (by.write(task, theirs, whole.subarray(WANTED)) !== SHORT) throw new Error("no room")
   }
-  return atEachStep(name, h, OWN, act, (step) => {
+  return atEachStep(name, h, OWN, act, (step, position) => {
     const errno = read(h, OWN, LONG)
     const got = bytesOf(h)
-    const at = h.world.by.seek(h.task, OWN, 0, Whence.CUR)
+    const at = position(OWN)
     if (errno !== 0 || at !== got.length || !has(got, whole.subarray(0, at)))
       bad.push(`${name}, at step ${step}: errno ${errno}, ${got.length} bytes, and it is at ${at}`)
   })
@@ -391,7 +394,7 @@ function readWhileReplaced(
     if (after === After.Ends) other.world.kernel.end(helper.slot, THREAD_OVER)
     if (after === After.Reused && other.open(THIRD) < 0) throw new Error("nobody opens it")
   }
-  return atEachStep(name, h, OWN, act, (step) => {
+  return atEachStep(name, h, OWN, act, (step, position) => {
     const wrong = (what: string): void => void bad.push(`${name}, at step ${step}: ${what}`)
     const program = new Program(h, SOCKET_PAGES)
     program.list([BUFFER, wanted])
@@ -402,7 +405,7 @@ function readWhileReplaced(
       wrong(`errno ${errno}, ${got.length} bytes that are not all of one`)
     if (tallies.at(-1)?.calls[`fd_${how}`]?.missed !== 0) wrong("it goes on to TypeScript")
     if (second !== "a file") return
-    const at = h.world.by.seek(h.task, theirs, 0, Whence.CUR)
+    const at = position(theirs)
     if (at !== (isOfSecond && how === "read" ? wanted : 0)) wrong(`the file is at ${at}`)
   })
 }
@@ -420,7 +423,7 @@ function addWhileReplaced(bad: string[]): string {
   const act = (other: Hand): void => {
     if (other.world.by.dup(helper, file, OWN, true, false) !== OWN) throw new Error("it stays")
   }
-  return atEachStep(name, h, OWN, act, (step) => {
+  return atEachStep(name, h, OWN, act, (step, position) => {
     const program = new EventProgram(telling(h))
     program.view.setBigUint64(BUFFER, 1n, true)
     program.view.setBigUint64(BUFFER + NUMBER_BYTES, 2n, true)
@@ -428,7 +431,7 @@ function addWhileReplaced(bad: string[]): string {
     const answer = `${program.write(OWN)}, ${program.moved} bytes`
     if (tallies.at(-1)?.calls.fd_write?.missed !== 0)
       bad.push(`${name}, at step ${step}: it goes on to TypeScript`)
-    const inFile = h.world.by.seek(h.task, file, 0, Whence.CUR)
+    const inFile = position(file)
     const got = `${answer}, ${inFile} in the file, counted ${program.take(NEXT)}`
     const isRight =
       got === "0, 16 bytes, 0 in the file, counted 3" ||
@@ -493,16 +496,14 @@ function seekTogether(bad: string[]): string {
   h.open(PATH)
   const slot = h.world.kernel.fork(h.task.slot)
   const child = new Task(slot, h.world.kernel.proc(slot, P.Pid))
-  // Nobody comes between the steps of its calls.
-  const calm = newWorker(h.world.kernel.memory, h.world.at, WORKER, h.world.tasks)
   let moves = 0
   const move = (other: Hand): void => {
     moves += THEIR
     other.world.by.seek(child, OWN, THEIR, Whence.CUR)
   }
-  return atEachStep("seek while another process does", h, OWN, move, (step) => {
+  return atEachStep("seek while another process does", h, OWN, move, (step, position) => {
     const errno = seek(h, OWN, MINE, Whence.CUR)
-    const at = calm.by.seek(h.task, OWN, 0, Whence.CUR)
+    const at = position(OWN)
     if (errno !== 0 || at !== MINE + moves)
       bad.push(`seek at step ${step}: ${errno}, and it is at ${at}`)
     moves = 0

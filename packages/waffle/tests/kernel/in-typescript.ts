@@ -1,7 +1,7 @@
 /** What a test does only because of the core in TypeScript, also when that stands behind the one in Rust. It goes with that core. */
 import type { Order } from "../../kernel/core/making.ts"
 import { InTypeScript } from "./core/made-in-typescript.ts"
-import { OpenFlag, ROOT_INO, Volumes } from "./core.ts"
+import { LockKind, LockMode, type Locks, NO_END, OpenFlag, ROOT_INO, Volumes } from "./core.ts"
 import type { World } from "./world.ts"
 
 type Files = Pick<World, "files">
@@ -46,4 +46,19 @@ export function closeAlone(
 export function putDown({ kernel, files }: Pick<World, "kernel" | "files">): void {
   kernel.abandon()
   files.closeKept()
+}
+
+/** TypeScript rejects lock calls on a FIFO. Its recovery still has to release both locks left by a lost Worker. */
+export function lockFifoInTypeScript(
+  { kernel, files, seat }: World,
+  locks: Locks,
+  fd: number,
+): void {
+  const { slot } = seat.proc
+  const file = kernel.file(slot, fd)
+  const inode = locks.placeOf(file, files.inoOf(kernel.handleOf(file)))
+  for (const kind of [LockKind.FLOCK, LockKind.PROCESS]) {
+    const all = { kind, inode, mode: LockMode.WRITE, start: 0, end: NO_END }
+    if (locks.change(slot, file, all, false) !== 0) throw new Error("no lock on the FIFO")
+  }
 }

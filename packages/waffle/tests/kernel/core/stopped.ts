@@ -88,6 +88,7 @@ import {
   WORKER,
   type World,
 } from "../world.ts"
+import { lockFifoInTypeScript } from "../in-typescript.ts"
 import { toRead, toWrite } from "./polling.ts"
 import { auditAdded, Command, dropOldNotes, FIFO, Flock, makeFifo } from "./added.ts"
 import {
@@ -1608,7 +1609,7 @@ function hasAnother(h: Hand): void {
     h,
     () => {
       kernel.close(lost.slot, 0)
-      h.open("/open/b")
+      h.open("/open/b", { write: true })
       locksAll(h, 0)
       h.world.five.dup(2, 9, 0)
       hasDeleted(h, "/home/u/file")
@@ -1695,7 +1696,9 @@ const ends: Readonly<Record<string, End>> = {
       makeFifo(h.world)
       h.open(FIFO, { write: true })
       h.open("/etc")
-      locksAll(h, 0)
+      const { kernel } = h.world
+      if (kernel.core) locksAll(h, 0)
+      else lockFifoInTypeScript(h.world, addedTo(kernel).locks, 0)
       const watching = new Watching(h)
       watching.control(watching.create(), Ctl.ADD, 0)
       // It keeps the epoll, and not the file that is watched.
