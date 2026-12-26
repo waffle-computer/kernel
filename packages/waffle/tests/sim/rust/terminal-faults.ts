@@ -87,8 +87,8 @@ const ofOutput = [
     "output-shown-before-it-counts",
     SCREEN,
     TERMINALS,
-    "        locked.savepoint();\n        let word = self.ends().shown();\n        if !word.is(shown) {\n            word.store(shown);\n        }\n",
-    "        let word = self.ends().shown();\n        if !word.is(shown) {\n            word.store(shown);\n        }\n        locked.savepoint();\n",
+    "        locked.savepoint();\n",
+    "        self.ends().shown().store(shown);\n        locked.savepoint();\n",
   ),
   fault(
     "page-told-of-output-only-when-it-has-all-before",
@@ -286,7 +286,7 @@ const ofTheRow = [
     "notes-of-the-page-forgotten-when-a-worker-ends",
     SETTINGS,
     NOTES,
-    "    for terminal in TerminalId::first(TerminalId::MOST) {\n        if terminal.row().is_used().get() {\n            terminal.note(locked);\n        }\n    }\n",
+    "            terminal.note(locked);\n",
     "",
   ),
   // Also when nothing in it is for TypeScript.

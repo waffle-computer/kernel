@@ -1,10 +1,8 @@
 /** What each instance of the Rust module has to itself in the shared memory, in bytes. No program can reach it. */
-import { MASK_WORDS, PAGE_OWNER } from "../core-ts/combined/kernel/layout.ts"
+import { MASK_WORDS } from "../core-ts/combined/kernel/layout.ts"
 import { MAX_INOTIFY } from "../core-ts/terminals/kernel/rows.ts"
 
 const ALIGNED = 64
-/** The Workers that run programs, and the page, which has the number after theirs. The disk Worker has no instance. */
-export const COUNT = PAGE_OWNER + 1
 /** The longest path that Rust takes, and room after it for the vector steps of a search and for whole pieces of a link's text. */
 const PATH_BYTES = 4096
 export const LONGEST_PATH = PATH_BYTES - 1
@@ -19,7 +17,7 @@ const STAGE_BYTES = 8192
 /** The path of a call, and what a link on the way says. */
 const PATHS = ALIGNED
 const KEPT_AT = PATHS + 2 * PATH_ROOM
-/** Paths a Worker remembers. */
+/** Paths a Worker remembers. With half as many it needs 41 KB less, and `stat` of 200 files in turn takes a tenth longer. */
 const KEPT_BITS = 9
 /** One remembered path, in words. The path itself has 64 bytes, and then comes what `stat` answers for `SEQ` of its inode. */
 export const KEPT = {
@@ -200,7 +198,6 @@ export const AREA = {
   ASIDE,
   NAMED,
   NAMES_KEPT,
-  COUNT,
   PATH_BYTES,
   LONGEST_PATH,
   PATH_ROOM,
@@ -213,13 +210,10 @@ export const AREA = {
   KEPT_BYTES,
   BYTES,
 } as const
-const AREAS_BYTES = COUNT * BYTES
 
 /** What the page has in the place of a program's memory, for the paths and bytes of one call, see `page.ts`. */
 const ROOM_ANSWER = 1024
 export const ROOM = {
-  /** Behind the areas. */
-  FROM: AREAS_BYTES,
   /** What the kernel answers, and lists of pieces. */
   ANSWER: 0,
   PATH: ROOM_ANSWER,

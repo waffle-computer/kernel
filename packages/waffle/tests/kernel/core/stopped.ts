@@ -146,7 +146,7 @@ import {
 } from "./programs.ts"
 import { dropNotedEnds, withOwnEnd } from "../how-it-ends.ts"
 import { eventStops, followed, watchAll } from "./event-stops.ts"
-import { TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
+import { MASTER, terminal, TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
 import { HOST_STOPS, setAlarmOf } from "./stopped-hosts.ts"
 import { eventsOf } from "./eventful.ts"
 import {
@@ -159,6 +159,7 @@ import { GATEWAY_STOPS } from "./stopped-gateways.ts"
 import { Timing } from "./timers.ts"
 import { WATCH_ENDS, watchStops } from "./watch-stops.ts"
 import { Watching } from "./watching.ts"
+import { WatchProgram } from "./watching-program.ts"
 
 class Stopped extends Error {}
 
@@ -1003,6 +1004,14 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => write(h, 0, 5),
   },
+  "take the name of a process away": {
+    prepare: (h) => {
+      h.addProc()
+      h.world.kernel.commands.rename(h.task.slot, "its-old-name")
+      h.open("/proc/self/comm", { write: true })
+    },
+    call: (h) => write(h, 0, 0),
+  },
   mkdir: { call: (h) => mkdir(h, "/open/more") },
   "mkdir with a long name, where others were": {
     prepare: (h) => {
@@ -1551,6 +1560,13 @@ interface End {
   afterwards?(h: Hand): readonly string[]
 }
 const STATUS = 5 << 8
+function watchesFour(h: Hand): void {
+  eventsOf(h.world)
+  const program = new WatchProgram(h)
+  if (program.inotify() !== 0) throw new Error("inotify")
+  for (const path of ["/open", "/etc", "/open/b", "/home/u/file"])
+    if (program.observe(0, path, 1)! < 0) throw new Error(path)
+}
 /** Of a child that has `signal` still to take, in a group of its own. */
 function grandchild(h: Hand, signal: Signal, hasThreads = false): number {
   const { kernel } = h.world
@@ -1664,6 +1680,18 @@ const ends: Readonly<Record<string, End>> = {
       write(h, 3, 60_000)
     },
   },
+  "close an inotify, and be lost": {
+    prepare: (h) => watchesFour(h),
+    call: (h) => h.world.five.close(0),
+  },
+  "close an inotify beside a file without a name, and be lost": {
+    prepare: (h) => {
+      watchesFour(h)
+      h.open("/open/a")
+      h.unlink("/open/a")
+    },
+    call: (h) => h.world.five.close(0),
+  },
   "exit of one that descriptors stand for": {
     prepare: (h) => {
       LAST.at = followed(h)
@@ -1715,6 +1743,20 @@ const ends: Readonly<Record<string, End>> = {
       openAs(h, "/open/b", Rights.BOTH)
       lock(h, 1, Command.SET_FILE, LockMode.WRITE, [0, 0])
       waitsForAll(h, other)
+    },
+  },
+  // Rust leaves this one to TypeScript, because of the deleted file. Such a watch keeps no row of a file in memory.
+  "exit with a watch on a file of /proc, and with a deleted file": {
+    prepare: (h) => {
+      h.addProc()
+      h.open("/open/a")
+      h.unlink("/open/a")
+      eventsOf(h.world)
+      const program = new WatchProgram(h)
+      if (program.inotify() !== 1) throw new Error("inotify")
+      // In TypeScript nobody can watch it.
+      const isRust = h.world.kernel.core !== undefined
+      if (isRust && program.observe(1, "/proc/self/status", 1) !== 1) throw new Error("no watch")
     },
   },
   "exit with a lock that a child has too": {
@@ -1884,6 +1926,22 @@ const ends: Readonly<Record<string, End>> = {
       kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
       kernel.kill(h.task.pid, Signal.INT)
       kernel.claimSignal(h.task.slot)
+      goesOn(h, h.task)
+    },
+  },
+  "leave for a program that doesn't get an open file": {
+    prepare: (h) => {
+      closeAtExec(h, h.open("/open/a"))
+      goesOn(h, h.task)
+    },
+  },
+  // It leads a session and blocks SIGHUP, so that signal waits for the program that it goes on with.
+  "leave for a program that doesn't get the master of its terminal": {
+    prepare: (h) => {
+      h.world.kernel.setProc(h.task.slot, P.Blocked, 1 << Signal.HUP)
+      setsid(h)
+      terminal(h, 0)
+      closeAtExec(h, MASTER)
       goesOn(h, h.task)
     },
   },
@@ -2105,8 +2163,11 @@ const READS_PROC = [
   "read it for the page",
 ]
 const IN_NO_STEP = new Set(READS_PROC.concat("list", SOCKETS_ONLY_IN_RUST))
-/** In TypeScript the page makes several calls for it. */
-const ONLY_IN_RUST = new Set(["the page's process begins in the root directory"])
+/** In TypeScript the page makes several calls for the first one, and half of the old name is there when the second one stops. */
+const ONLY_IN_RUST = new Set([
+  "the page's process begins in the root directory",
+  "take the name of a process away",
+])
 
 /** What the kernel does after a Worker that is lost, and has no name for outside of it. */
 interface Finishing {

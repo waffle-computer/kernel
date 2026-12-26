@@ -3,16 +3,21 @@
  * Workers that they run in. A page loads this file with the first of them.
  */
 import type { NumberedAdapter, PageAdapter } from "../lane/adapters.ts"
-import type { RefusedStart, RunnerInit, RunnerNews, ToLaneWorker } from "../lane/messages.ts"
+import type {
+  RefusedStart,
+  RunnerInit,
+  RunnerNews,
+  Starting,
+  ToLaneWorker,
+} from "../lane/messages.ts"
 import type { Adapted, AdaptedFile } from "../late/adapted.ts"
-import { type Kernel, LANES } from "../core.ts"
+import { LANES } from "../core.ts"
 import type { WorkerSetup } from "../worker/join.ts"
 import { Runners, type RunnersOptions } from "./runners.ts"
 
 export interface LanesOptions extends RunnersOptions {
-  readonly kernel: Kernel
   readonly adapted: Adapted
-  /** How many Workers wait for a program. */
+  /** How many Workers wait for the next program with each adapter. */
   readonly spare?: number | undefined
   /** Tries before an end of a lane goes to sleep. */
   readonly spins?: number | undefined
@@ -20,9 +25,20 @@ export interface LanesOptions extends RunnersOptions {
   readonly module?: WebAssembly.Module | undefined
 }
 const SPARE = 1
+/** An adapter under a number, for as long as files have it and starts need it. */
+interface Known {
+  readonly number: number
+  readonly adapter: PageAdapter
+  /** What takes it back from each file that has it. */
+  readonly files: Set<() => void>
+  /** The Workers have heard that no file has it. From the next file on it has another number. */
+  isUnused: boolean
+}
 
 export class Lanes {
-  private readonly adapters: PageAdapter[] = []
+  private readonly known = new Map<number, Known>()
+  /** The last number that was given. 0 stands for no adapter. */
+  private last = 0
   private readonly runners: Runners
   /** The Worker that answers. */
   private worker: Worker | undefined
@@ -33,14 +49,36 @@ export class Lanes {
 
   /** Programs start from this file with the adapter from now on, as long as it has the contents that it has. Answers how to take that back, or nothing when there is no room. */
   adapt(file: AdaptedFile, adapter: PageAdapter): (() => void) | undefined {
-    return this.options.adapted.add(file, this.numberOf(adapter))
+    const known = this.knownAs(adapter)
+    const { number, files } = known
+    const undo = this.options.adapted.add(file, number)
+    if (!undo) {
+      this.lookAgain(known)
+      return undefined
+    }
+    files.add(undo)
+    return () => {
+      undo()
+      files.delete(undo)
+      this.lookAgain(known)
+    }
   }
-  private numberOf(adapter: PageAdapter): number {
-    const known = this.adapters.indexOf(adapter)
-    if (known >= 0) return numberAt(known)
-    const number = numberAt(this.adapters.push(adapter) - 1)
-    this.send({ adapter: { number, url: adapter.url } })
-    return number
+  private knownAs(adapter: PageAdapter): Known {
+    const all = Array.from(this.known.values())
+    const found = all.find((each) => each.adapter === adapter && !each.isUnused)
+    if (found) return found
+    const known = { number: ++this.last, adapter, files: new Set<() => void>(), isUnused: false }
+    this.known.set(known.number, known)
+    this.send({ adapter: numbered(known) })
+    return known
+  }
+  /** Workers wait for the programs of an adapter until no file has it. One that gets other contents loses it and has it again at once. */
+  private lookAgain(known: Known): void {
+    queueMicrotask(() => {
+      if (known.isUnused || known.files.size > 0) return
+      known.isUnused = true
+      this.send({ unused: known.number })
+    })
   }
 
   /** Starts the Worker that answers. It asks for the others. Those of the one before are gone. */
@@ -48,15 +86,16 @@ export class Lanes {
     const { spare = SPARE, spins, module } = this.options
     this.runners.stop()
     this.worker = worker
-    const adapters = this.adapters.map(({ url }, i): NumberedAdapter => ({
-      number: numberAt(i),
-      url,
-    }))
-    worker.postMessage({ setup, lanes: { spare, spins, adapters, module } } satisfies ToLaneWorker)
+    for (const { number, isUnused } of this.known.values()) if (isUnused) this.known.delete(number)
+    const adapters = Array.from(this.known.values(), numbered)
+    const lanes = { spare, awaitsFirst: this.last === 0, spins, adapters, module }
+    worker.postMessage({ setup, lanes } satisfies ToLaneWorker)
   }
   hear(from: Worker, data: RunnerNews): void {
     if ("wanted" in data) this.start(from, data)
+    else if ("starting" in data) this.connect(data.starting)
     else if ("spent" in data) this.runners.end(data.spent)
+    else if ("unneeded" in data) this.known.delete(data.unneeded)
     else this.tellRefused(data.refused)
   }
   private start(from: Worker, { wanted, init }: { wanted: number; init: RunnerInit }): void {
@@ -65,23 +104,35 @@ export class Lanes {
       if (from === this.worker) this.send(lost)
     })
   }
+  private connect(starting: Starting): void {
+    void this.runners.connect(starting, this.adapterOf(starting.adapter).connect!)
+  }
   private send(message: ToLaneWorker): void {
     this.worker?.postMessage(message)
     // It sleeps, and reads its messages when it is woken.
     this.options.kernel.wakeWorker(LANES)
   }
   private tellRefused({ program, adapter, why }: RefusedStart): void {
-    const { name, url } = this.adapters[adapter - numberAt(0)]!
+    const { name, url } = this.adapterOf(adapter)
     this.options.onError(
       new Error(`${program} can't run, because its adapter ${name} (${url}) failed: ${why}`),
     )
   }
+  private adapterOf(number: number): PageAdapter {
+    return this.known.get(number)!.adapter
+  }
   describe(): readonly string[] {
     return this.runners.describe()
+  }
+  look(): void {
+    this.runners.look()
   }
   stop(): void {
     this.runners.stop()
   }
 }
-/** 0 stands for no adapter. */
-const numberAt = (index: number): number => index + 1
+const numbered = ({ number, adapter: { url, connect } }: Known): NumberedAdapter => ({
+  number,
+  url,
+  connects: connect !== undefined,
+})

@@ -46,6 +46,8 @@ export interface LaneCalls {
    * otherwise nobody watches the others. `Atomics.waitAsync` waits for that.
    */
   readonly news: Int32Array
+  /** To the page, when `connect` was registered with the adapter. The scripts of the program can take it, so it proves nothing. */
+  readonly port: MessagePort | undefined
   /** Free bytes of the window. */
   readonly left: number
   /** Forget what is in the window. */
@@ -106,6 +108,7 @@ export class Caller implements LaneCalls, Cut {
   private readonly results: Result[] = []
   private readonly spins: number
   isCut = false
+  port: MessagePort | undefined
   /** Signal handlers that run now, inside each other. */
   private depth = 0
   /** The program's signal dispatcher, once there is an instance. Until then a signal stays where it is. */

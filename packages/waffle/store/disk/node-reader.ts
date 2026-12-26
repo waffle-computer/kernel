@@ -1,6 +1,6 @@
 import { checksum, PAGE } from "../../kernel/core.ts"
 import { Damaged } from "./damage.ts"
-import { type DiskFile, HandleLost } from "./disk-file.ts"
+import { type DiskFile, HandleLost, readAt } from "./disk-file.ts"
 import { NODE_WORDS } from "./node.ts"
 import type { NodeReader } from "./tree.ts"
 
@@ -63,7 +63,7 @@ class NodeWindows {
   }
 }
 
-/** Reads nodes of the tree, and throws `Damaged` for one that is not what its parent says. */
+/** Reads nodes of the tree. Throws `Damaged` for one that is not what its parent says, and `Unreadable` when nobody can tell. */
 export function nodeReader(file: DiskFile): NodeReader {
   const windows = new NodeWindows(file)
   const fits = (words: Int32Array, block: number, sum: number): boolean =>
@@ -72,13 +72,7 @@ export function nodeReader(file: DiskFile): NodeReader {
     const near = windows.find(block)
     if (near && fits(near, block, sum)) return near
     const words = new Int32Array(NODE_WORDS)
-    try {
-      file.read(new Uint8Array(words.buffer), { at: block * PAGE })
-    } catch (error) {
-      throw error instanceof HandleLost
-        ? error
-        : new Damaged(`names and metadata in block ${block} cannot be read: ${String(error)}`)
-    }
+    readAt(file, new Uint8Array(words.buffer), block * PAGE)
     if (!fits(words, block, sum)) throw new Damaged(`names and metadata in block ${block}`)
     return words
   }

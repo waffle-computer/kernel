@@ -152,6 +152,24 @@ export const slowDisk = (): Worker =>
       }
       return write.call(this, from, options)
     }`)
+/** The same, but in its own time that costs nothing: its clock stands still until it closes the file. */
+export const timelessDisk = (): Worker =>
+  changedDisk(`
+    const { now } = performance
+    const { close } = prototype
+    prototype.write = function (from, options) {
+      if (isMarked(from)) {
+        const met = performance.now()
+        performance.now = () => met
+        new BroadcastChannel(${JSON.stringify(MARK)}).postMessage("hangs")
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${SLOW_MS})
+      }
+      return write.call(this, from, options)
+    }
+    prototype.close = function () {
+      performance.now = now
+      return close.call(this)
+    }`)
 /**
  * Once it has the volume's lock back after it wrote the marked text, it says "opens" and waits until the page answers that it is
  * hidden again. Later it says "busy", and for a while the browser can't end it.

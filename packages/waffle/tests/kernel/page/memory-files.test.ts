@@ -128,6 +128,8 @@ test("the Worker gives its memory back when files go", () => {
   // One save is enough. When nobody changes anything after that, there is no other.
   keeper().commit()
   expect(file.used).toBeLessThanOrEqual(MOST_WHEN_EMPTY)
+  // Room for deletions is for a device that others use too.
+  expect(keeper().lacksAside).toBe(false)
 })
 
 /** The same numbers in each run. */

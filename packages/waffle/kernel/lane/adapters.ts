@@ -1,5 +1,6 @@
 /** What a program brings along to run JavaScript beside its Wasm module. The page names the module that has it. */
 import type { GuestMemory } from "../abi/wire.ts"
+import type { AdapterOptions } from "../page/types/programs.ts"
 import type { LaneCalls } from "./caller.ts"
 
 export interface Adapter {
@@ -14,15 +15,17 @@ export interface Adapter {
 }
 export type MakeAdapter = (guest: GuestMemory, lane: LaneCalls) => Adapter
 /** What a page has registered under a name. */
-export interface PageAdapter {
+export interface PageAdapter extends AdapterOptions {
   readonly name: string
-  /** Of a module whose default export is a `MakeAdapter`. Only the Workers of programs that have the adapter load it. */
+  /** Of a module whose default export is a `MakeAdapter`. Only the Workers that run or await programs with the adapter load it. */
   readonly url: string
 }
 /** As the Workers know it. The page gives no number twice. */
 export interface NumberedAdapter {
   readonly number: number
   readonly url: string
+  /** Its programs wait for a port from the page. */
+  readonly connects: boolean
 }
 
 /** Of anything that JavaScript of others has thrown. An object without a prototype has no text, and would throw again. */

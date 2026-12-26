@@ -1,8 +1,9 @@
 //! The memory of the program. Every look into it is in this file or in `registers`: other threads may write it at any moment, so
 //! what is read once is used once, and only a [`Span`] leads there.
+use crate::Here;
 use crate::registers::{put_whole, take_into};
 use crate::turns::caller;
-use abi::layout::{area, wire};
+use abi::layout::{Errno, area, wire};
 use abi::{ON_STAGE, REGISTERS};
 use core::arch::asm;
 use memory::{holds, start};
@@ -90,6 +91,11 @@ mod memory {
 pub struct Span {
     at: u32,
     bytes: u32,
+}
+/// What a call answers that names bytes outside the memory.
+#[inline(always)]
+pub fn bad_address<T>() -> Here<T> {
+    Some(Err(Errno::EFAULT.into()))
 }
 impl Span {
     const NONE: Span = Span { at: 0, bytes: 0 };
@@ -281,6 +287,11 @@ impl Span {
         take(offset, self);
     }
 }
+/// A number that a call has left on the stage for this module.
+#[inline(always)]
+pub fn take_long(offset: u32) -> u64 {
+    kernel::take_long(caller(), offset)
+}
 /// Bytes of the program onto the stage.
 #[inline(never)]
 pub fn put(mut offset: u32, mut from: Span) {
@@ -345,18 +356,15 @@ pub struct Path {
     bytes: u32,
 }
 impl Path {
-    /// Nothing for one that is too long, or that is not in the memory. JavaScript tells the program so.
+    /// Nothing for one that is not in the memory.
     #[inline(always)]
     pub fn of(at: u32, bytes: u32) -> Option<Path> {
-        if bytes > area::LONGEST_PATH {
-            return None;
-        }
-        let whole = if bytes <= REGISTERS {
-            REGISTERS
-        } else {
-            bytes.next_multiple_of(REGISTERS)
+        let whole = match bytes {
+            0..=REGISTERS => Some(REGISTERS),
+            _ if bytes <= area::LONGEST_PATH => Some(bytes.next_multiple_of(REGISTERS)),
+            _ => None,
         };
-        match Span::of(at, whole) {
+        match whole.and_then(|whole| Span::of(at, whole)) {
             Some(text) => Some(Path {
                 registers: Span {
                     at,
@@ -365,16 +373,23 @@ impl Path {
                 text,
                 bytes,
             }),
-            None => Path::at_the_end(at, bytes),
+            None => Path::in_no_pieces(at, bytes),
         }
     }
-    /// One so close to the end of the memory that a whole piece cannot be read.
+    /// One so close to the end of the memory that a whole piece cannot be read, or one that is too long. The kernel refuses that by
+    /// its length, between its other checks, so nobody reads its text.
     #[inline(always)]
-    fn at_the_end(at: u32, bytes: u32) -> Option<Path> {
+    fn in_no_pieces(at: u32, bytes: u32) -> Option<Path> {
+        let whole = Span::of(at, bytes)?;
+        let (text, bytes) = match bytes {
+            0 => (Span::NONE, 0),
+            1..=area::LONGEST_PATH => (whole, bytes | ON_STAGE),
+            _ => (Span::NONE, area::LONGEST_PATH + 1),
+        };
         Some(Path {
             registers: Span::of(0, REGISTERS)?,
-            text: Span::of(at, bytes)?,
-            bytes: if bytes == 0 { 0 } else { bytes | ON_STAGE },
+            text,
+            bytes,
         })
     }
     /// How many, and whether they all are on the stage.
@@ -434,22 +449,27 @@ pub struct Pieces {
     current: Span,
 }
 impl Pieces {
-    /// The list, and how many bytes all pieces have together, cut to what one call moves. Nothing when the list or a piece is not
-    /// in the memory.
+    /// The list, and how many bytes all pieces have together, cut to what one call moves. As on Linux, nothing is moved when any
+    /// piece is outside the memory, also when those before it are right, and a list of no pieces may have any address.
     #[inline(always)]
-    pub fn of(at: u32, count: u32) -> Option<(Pieces, u32)> {
+    pub fn of(at: u32, count: u32) -> Result<(Pieces, u32), Errno> {
         if count > wire::MOST_PIECES as u32 {
-            return None;
+            return Err(Errno::EINVAL);
         }
-        let list = Span::of(at, count * PIECE_BYTES)?;
+        let list = match count {
+            0 => Span::NONE,
+            _ => Span::of(at, count * PIECE_BYTES).ok_or(Errno::EFAULT)?,
+        };
         let mut left = list;
         let mut total = 0;
         while !left.is_empty() {
-            let bytes = piece(left.split_off(PIECE_BYTES))?.bytes;
+            let bytes = piece(left.split_off(PIECE_BYTES))
+                .ok_or(Errno::EFAULT)?
+                .bytes;
             // Neither is over 4 GiB, so the sum of two is right in 64 bits.
             total = (total as u64 + bytes as u64).min(LONGEST_CALL as u64) as u32;
         }
-        Some((
+        Ok((
             Pieces {
                 list,
                 current: Span::NONE,
@@ -495,15 +515,22 @@ impl Pieces {
         }
         done
     }
-    /// Whether the next so many bytes are together.
-    #[inline(always)]
-    pub fn begin_with(mut self, bytes: u32) -> bool {
-        self.next(bytes).bytes == bytes
-    }
     /// Puts the next `most` bytes onto the stage. Answers how many there were.
     #[inline(always)]
     pub fn gather(&mut self, most: u32) -> u32 {
         self.walk(most, put)
+    }
+    /// The same, and how many of them are in the first piece.
+    #[inline(always)]
+    pub fn gather_from_first(&mut self, most: u32) -> (u32, u32) {
+        let mut first = 0;
+        let staged = self.walk(most, |at, part| {
+            if at == 0 {
+                first = part.bytes;
+            }
+            put(at, part);
+        });
+        (staged, first)
     }
     /// Puts the next `most` bytes into the pages that the kernel has taken for this Worker, behind those that are there already.
     /// Answers how many there were.

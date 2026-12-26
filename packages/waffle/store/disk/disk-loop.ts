@@ -17,14 +17,26 @@ import {
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
-import { hearLetGo, isClosed, isHeard, isLetGo, isOnceSaved, setFileState } from "./disk-hold.ts"
+import {
+  hearLetGo,
+  isClosed,
+  isHeard,
+  isHidden,
+  isLetGo,
+  isOnceSaved,
+  setFileState,
+} from "./disk-hold.ts"
 import { Flag } from "./head-values.ts"
 import { hasUnsaved, isAllKept } from "./unsaved.ts"
 
 /** Commit once programs have been quiet this long, as today. */
 const QUIET_MS = 40
+/** Half of what a page that is left waits. A last save that took longer is not done once more. */
+const SAVE_AGAIN_WITHIN_MS = 125
 /** And at the latest this long after the first change, as today. */
 const LATEST_MS = 5000
+/** Room for deletions is set aside when nothing was saved for this long. */
+const ASIDE_AFTER_MS = 1000
 /** The flushes that a first save needs are made ahead when no program has needed the disk for this long. */
 const AHEAD_AFTER_MS = 100
 /** Ask the browser this often, while something is saved, whether the file is still the site's. An answer takes about half a millisecond. */
@@ -115,6 +127,8 @@ class DiskLoop {
   private losses = 0
   /** When the last commit was made that a program waited for. */
   private syncedAt = 0
+  /** When the last one of all was made, or this began. */
+  private savedAt = performance.now()
   /** When a program last got something from the disk, or this began. */
   private readAt = performance.now()
   /** What `onUnsaved` heard last, and whether the store had failed by then. */
@@ -208,10 +222,12 @@ class DiskLoop {
   private async idle(wake: number, leftMs: number): Promise<void> {
     const { disk } = this.job
     if (disk.step()) return
-    const calmMs = this.aheadAt() - performance.now()
+    const now = performance.now()
+    const calmMs = this.aheadAt() - now
     if (calmMs <= 0) return disk.flushAhead()
-    const limitMs = Math.min(leftMs, calmMs)
-    return this.restInReach(wake, limitMs)
+    const asideMs = this.asideAt() - now
+    if (asideMs <= 0) return this.setAside()
+    return this.restInReach(wake, Math.min(leftMs, calmMs, asideMs))
   }
   /** Sleeps. As long as the browser owes an answer, it does so in a way that lets this Worker hear it. */
   private async restInReach(wake: number, limitMs: number): Promise<void> {
@@ -233,6 +249,17 @@ class DiskLoop {
     return isSeen && disk.isUnsettled ? this.readAt + AHEAD_AFTER_MS : Infinity
   }
 
+  /** When room for deletions can be set aside, or never. */
+  private asideAt(): number {
+    const { w, disk } = this.job
+    return !isHidden(w) && disk.lacksAside ? this.savedAt + ASIDE_AFTER_MS : Infinity
+  }
+  private async setAside(): Promise<void> {
+    const { disk } = this.job
+    if (disk.needsRoomAside) await this.growFirst(() => disk.growForAside())
+    else disk.setAside()
+  }
+
   /** So many pages are changed that programs would soon find none. What the disk did not take waits for the next try. */
   private isCrowded(): boolean {
     const { w, disk } = this.job
@@ -245,13 +272,13 @@ class DiskLoop {
    * So the file grows only when the browser has just answered, which in WebKit takes the page too. False if the file has to go
    * first, or has ended.
    */
-  private async growFirst(): Promise<boolean> {
-    const { disk, file } = this.job
+  private async growFirst(grow = () => this.job.disk.growAhead()): Promise<boolean> {
+    const { file } = this.job
     // From before this question, which may stay without an answer.
     const trustedUntil = this.askedAt + ASK_EVERY_MS
     const isAnswered = await this.workUntil(this.ask(), trustedUntil)
     if (!isAnswered || this.isGivenUp || file.isLost) return false
-    disk.growAhead()
+    grow()
     return true
   }
 
@@ -288,7 +315,7 @@ class DiskLoop {
     if (!isAsked || now > trustedUntil || !disk.canSaveNow || isInDoubt(w))
       return this.rest(wake, Math.max(0, end - now))
     disk.save(true, true)
-    this.syncedAt = performance.now()
+    this.syncedAt = this.savedAt = performance.now()
     this.tellUnsaved()
     // What did not work, or took too long, is tried again once the browser has answered. So is a save in which a doubt came.
     if (file.isLost || disk.isRefused || this.syncedAt > trustedUntil) return
@@ -336,7 +363,8 @@ class DiskLoop {
     early?.catch(() => undefined)
     const isSync = want !== Atomics.load(w, Head.SYNC_DONE)
     disk.save(isSync, isLast)
-    if (isSync) this.syncedAt = performance.now()
+    this.savedAt = performance.now()
+    if (isSync) this.syncedAt = this.savedAt
     // Before anything else: the page may end while the browser is asked.
     this.tellUnsaved()
     // A save can take so long that whoever waits for it needs a newer answer.
@@ -370,6 +398,11 @@ class DiskLoop {
     const { w } = this.job
     return isOnceSaved(w) && Atomics.load(w, Head.FAILED) === Flag.DOWN
   }
+  /** Something was changed during the last save, and the disk took that one quickly. */
+  private isWorthAnother(began: number): boolean {
+    const isQuick = performance.now() - began < SAVE_AGAIN_WITHIN_MS
+    return isQuick && !this.job.disk.isRefused && hasUnsaved(this.job)
+  }
   /**
    * Save, close the file, and wait until somebody wants it back. Then go on, but only if it is as it was. The file goes also when
    * the disk did not take the last save: another tab may be the one in which somebody makes room.
@@ -377,6 +410,7 @@ class DiskLoop {
   private async letGo(wake: number): Promise<void> {
     const { w, disk, file, giveLockBack } = this.job
     hearLetGo(w)
+    const began = performance.now()
     await this.commit(true)
     if (file.isLost) return
     if (this.hasTime && (isInDoubt(w) || hasUnsaved(this.job))) {
@@ -391,6 +425,10 @@ class DiskLoop {
     }
     // A page that is left lets go once more for that.
     if (!isHeard(w)) return
+    // One that says nothing more gets one more save, and never a third one: a program may go on writing for ever, and others wait for
+    // the file.
+    if (this.isWorthAnother(began)) await this.commit(true)
+    if (file.isLost || !isHeard(w)) return
     // WebKit closes it only when the page has time, and a page that is left has none before it knows this.
     setFileState(w, FileState.CLOSING)
     // Said first, looked second. A page that wants the file back asks for it first and looks second. So either it sees that it has

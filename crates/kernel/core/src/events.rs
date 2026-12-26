@@ -1,6 +1,6 @@
 //! `eventfd`: a number that programs add to and take away.
-use crate::calls::Caller;
-use crate::held::{Step, opened};
+use crate::calls::{ANOTHER_BY_NOW, Caller};
+use crate::held::{Step, hold, opened};
 use crate::waits::{wait_if_it_may, wake_waiters};
 use abi::layout::{Errno, FileKind, object_flag};
 use abi::{Refusal, Stop};
@@ -71,7 +71,7 @@ pub fn read(
     });
     Packed::new(answer)
 }
-/// Adds the number on the stage. The call waits while there is no room for all of it.
+/// Adds the first number on the stage. The call waits while there is no room for all of it, and comes again when it has more.
 #[inline(never)]
 pub fn write(
     outside: &mut Outside,
@@ -84,9 +84,9 @@ pub fn write(
     let answer = lock::with(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let event = event_of(file)?;
-        // Each piece is a write of its own then, as on Linux.
-        if bytes != BYTES || step.is_split() {
-            return Err(Refusal::NotHere.into());
+        // As on Linux, each piece is a write of its own and has one number.
+        if bytes < BYTES || !step.has_number() {
+            return Err(Errno::EINVAL.into());
         }
         let more = me.area().staged(0).long(0);
         if more == FULL {
@@ -97,8 +97,12 @@ pub fn write(
             let seen = wait_if_it_may(locked, me, file, event.write_wait())?;
             return Err(Stop::NotYet(seen));
         }
+        if bytes > BYTES {
+            hold(locked, me, file);
+        }
         put(locked, event, count + more);
-        if more > 0 {
+        // As on Linux, a 0 is news as well for those who watch it.
+        if count + more > 0 {
             wake_waiters(locked, event.read_wait());
         }
         Ok(BYTES)
@@ -112,7 +116,7 @@ fn event_of(file: FileId) -> Result<&'static Event, Refusal> {
     if row.kind().is(FileKind::Event) {
         Ok(row.event().get().row())
     } else {
-        Err(Refusal::NotHere)
+        Err(ANOTHER_BY_NOW)
     }
 }
 #[inline(always)]

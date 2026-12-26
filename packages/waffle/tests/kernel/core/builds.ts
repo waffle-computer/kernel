@@ -5,6 +5,7 @@
 import type { CoreModules, BytesOf, KernelLayout } from "../core.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { loadModules } from "../../../kernel/core/load.ts"
+import type { Areas } from "../../../kernel/core/tables.ts"
 
 export const Core = {
   TYPESCRIPT: "typescript",
@@ -37,11 +38,13 @@ export const FOLDER_FOR_PAGES = FOLDERS[Core.RUST]
 export const FILES: readonly string[] = Object.values(FOLDERS).flatMap((folder) =>
   [CORE_FILE, LANES_FILE].map((file) => `${folder}/${file}`),
 )
+/** No test has a Worker for programs with a higher number than 7. */
+export const AREAS: Areas = { workers: 8 }
 /** Undefined for TypeScript, which needs nothing. */
 export async function modulesFor(
   core: Core,
   bytesOf: BytesOf,
   at: KernelLayout,
 ): Promise<CoreModules | undefined> {
-  return core === Core.TYPESCRIPT ? undefined : loadModules(buildOf(core, bytesOf), at)
+  return core === Core.TYPESCRIPT ? undefined : loadModules(buildOf(core, bytesOf), at, AREAS)
 }

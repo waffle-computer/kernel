@@ -6,8 +6,11 @@ import { liveDay, LoopFile, SIZES } from "../disk-day.ts"
 import { type Mounted, mounted } from "../mounted.ts"
 import { isLog } from "../recorder.ts"
 
-/** Together they are most of the volume. */
-const MANY = 45
+/**
+ * Together they are most of the volume, and so much that the file could get shorter with what is set aside in it. With more than
+ * 64 MiB, the tab that deletes them would flush until they are free, and leave nothing to the one that reads.
+ */
+const MANY = 72
 const PAGES = 200
 const FIRST = 7
 const DRAFT = 99
