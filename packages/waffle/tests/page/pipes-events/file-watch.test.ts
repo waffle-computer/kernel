@@ -41,12 +41,15 @@ class Heard {
   }
   /** The kernel knows of the watch when this is over, and nothing has been heard yet. */
   static async on(page: Page, path: string, recursive = false): Promise<Heard> {
+    // Create it before subscribing so only a write can announce that the watch is ready.
+    const probe = `${path}/probe`
+    expect(page.program.write(probe, new Uint8Array())).toBe(0)
     const heard = new Heard(page, path, recursive)
-    for (let round = 0; !heard.all().includes("change probe"); round++) {
-      page.program.write(`${path}/probe`, encoder.encode(`${round}`))
-      await Bun.sleep(1)
+    while (heard.batches.length === 0) {
+      expect(page.program.write(probe, encoder.encode("x"))).toBe(1)
+      await page.runtime.filesystem.sync()
     }
-    await heard.isQuiet()
+    expect(heard.all()).toContain("change probe")
     heard.forget()
     return heard
   }
