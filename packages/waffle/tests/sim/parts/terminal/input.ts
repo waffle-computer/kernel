@@ -36,6 +36,8 @@ export class Input {
   /** Where lines end that somebody may read. */
   private ends: number[] = []
   private looked = 0
+  /** How many of the keys the page has typed by now. */
+  private typed = 0
   isWhole: boolean
   isShown: boolean
 
@@ -51,9 +53,12 @@ export class Input {
   private get end(): number {
     return this.from + this.held.length
   }
-  /** The key that the terminal looks at next will interrupt programs. */
+  types(upTo: number): void {
+    this.typed = upTo
+  }
+  /** The key that the terminal looks at next is typed and will interrupt programs. */
   get isInterruptNext(): boolean {
-    return this.keys[this.looked] === (Key.INTERRUPT as number)
+    return this.looked < this.typed && this.keys[this.looked] === (Key.INTERRUPT as number)
   }
   /** Whether a reader could have something at once. A reader that waits for more keys gets those that are there after a while. */
   get isReady(): boolean {

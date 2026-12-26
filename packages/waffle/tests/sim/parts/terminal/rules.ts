@@ -178,6 +178,8 @@ class Story {
         return this.sleeps(actor - FIRST_PROGRAM)
       case Saw.STOPPED:
         return void this.stops.push(note)
+      case Saw.TYPED:
+        return this.input.types(b)
       case Saw.TAIL:
         return this.takes(note)
       case Saw.WHOLE:
@@ -291,7 +293,9 @@ class Story {
     })
     if (change.by(Saw.EDIT) > 0) this.reader.comes(change.at)
     if (change.now(Saw.READ) !== undefined) this.reader.drops()
-    if (isAsked && change.now(Saw.READ) !== undefined) call.hasDropped = true
+    // What a key that interrupts throws away is not yet what the shell has asked for.
+    if (isAsked && change.now(Saw.READ) !== undefined && !input.isInterruptNext)
+      call.hasDropped = true
     if (ends.isShut) output.abandon()
     const view = { isShown, isInterrupted: input.isInterruptNext }
     const wrong = output.isAbandoned ? undefined : output.shows(change, keys, view)

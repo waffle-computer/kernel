@@ -141,19 +141,30 @@ const dropsWith = (what: Asks, value: number): TerminalPlan => ({
 })
 const FRESH = dropsWith(Asks.FRESH, Mode.SILENT)
 const DROPS = dropsWith(Asks.DROP, Flush.INPUT)
-/** The shell stands still each time it has just got the lock. The page types the key that interrupts meanwhile. */
+/**
+ * The shell stands still each time it has just got the lock. The page types the key that interrupts meanwhile, and so many letters
+ * behind it.
+ */
 class HeldUp extends LockOrders<TerminalPlan> {
-  *all(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
+  *all(plan: TerminalPlan, letters = 0): Generator<Case<TerminalPlan>> {
     const shell = actorFor(shellOf(plan))
     this.look([], { plan })
     const { notes } = this
     for (const { own, step } of this.allTakes(shell)) {
       const { at } = notes.find((note) => note.step === step)!
-      const types = [{ afterMs: at / MICROSECONDS + 1, letters: 0, key: Key.INTERRUPT }]
+      const key: Typed = { afterMs: at / MICROSECONDS + 1, letters, key: Key.INTERRUPT }
+      const types = plan.types.concat(key)
       yield this.caseWith([], { plan: { ...plan, types }, pauses: [[shell, own + 1, BOTH_MS]] })
     }
   }
 }
+/** There is also older input. The key throws that away, and then the shell what came behind the key. */
+const typedBefore = (plan: TerminalPlan): TerminalPlan => ({
+  ...plan,
+  types: [{ afterMs: 0, letters: 1 }],
+  asks: plan.asks.map((asked) => ({ ...asked, afterMs: BOTH_MS })),
+})
+const LETTERS_BEHIND = 3
 /** A reader has seen fewer keys than it asks for, and waits for more for a tenth of a second. Then the shell throws the input away. */
 const ROBBED: TerminalPlan = { ...ONE, reads: true, groups: [0, 0], mode: Mode.TIMED }
 const ROBBED_MS = [1, 50, 95] as const
@@ -211,7 +222,12 @@ const NOT_BEGUN: Pause = [WRITER + 1, 1, 5]
 /** `suite` has one of the two cores. */
 export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
   const dropSearch = (plan: TerminalPlan): Search =>
-    searchOf(suite, [SEEN_FIRST], (runner) => new HeldUp(runner, suite, plan, PAGE).all(plan))
+    searchOf(
+      suite,
+      [SEEN_FIRST],
+      (runner) => new HeldUp(runner, suite, plan, PAGE).all(plan),
+      (runner) => new HeldUp(runner, suite, plan, PAGE).all(typedBefore(plan), LETTERS_BEHIND),
+    )
   return {
     "every-end-of-a-writer": everyEndOf(suite, {
       plans: [ONE],
