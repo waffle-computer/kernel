@@ -5,6 +5,7 @@
 import { expect } from "bun:test"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
+import type { Image } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
 import { Job, Kernel, type Task } from "../core.ts"
@@ -52,6 +53,8 @@ class Narrow extends SuspendHost {
   bytesLeft = 0
   /** Happens when a program is about to be compiled that takes long. */
   compiles = (): void => {}
+  /** When each program had to look again as it began. */
+  readonly deadlines: number[] = []
 
   override wait(p: Task): Promise<void> {
     const { comes } = this
@@ -59,6 +62,10 @@ class Narrow extends SuspendHost {
     this.comes = undefined
     comes()
     return withLeft(this.bytesLeft, () => super.wait(p))
+  }
+  protected override enter(first: Image): void {
+    this.deadlines.push(first.place.seat.proc.deadline)
+    super.enter(first)
   }
   protected override compilesLater(bytes: Uint8Array): boolean {
     const takesLong = super.compilesLater(bytes)
@@ -157,3 +164,20 @@ testReleased(
   },
   TIMEOUT_MS,
 )
+testReleased("a program that gets its memory at once begins without a deadline", async () => {
+  const { host, other, memory, canWait } = await withSender(() => {
+    other.countMemory(KEPT)
+    host.slots.makeRoom()
+    memory.pages = host.kernel.memoryHeld()
+  })
+  const { kernel } = host
+  const { starve } = kernel
+  let count = 0
+  kernel.starve = (all) => {
+    starve.call(kernel, all)
+    if (count++ === 0) other.countMemory(-KEPT)
+  }
+  expect(await canWait(":", AMPLE_STACK)).toBe(true)
+  expect(count).toBe(1)
+  expect(new Set(host.deadlines)).toEqual(new Set([Infinity]))
+})

@@ -587,11 +587,16 @@ export class SuspendHost extends Host {
   }
   /**
    * Begins the wait of a program that does not run yet. This stack may be that of another one, which has filled it, and
-   * nobody hears what fails in `work`. So that gets a stack of its own.
+   * nobody hears what fails in `work`. So that gets a stack of its own, and still knows what was to be waited for.
    */
   private apart(work: () => Promise<void>): void {
+    const { kernel } = this
+    const { parkedAt } = kernel
     this.resumed()
-    queueMicrotask(() => void work())
+    queueMicrotask(() => {
+      kernel.parkedAt = parkedAt
+      void work()
+    })
   }
   private async startLater(
     p: Task,
@@ -631,7 +636,10 @@ export class SuspendHost extends Host {
     }
     this.apart(() => this.withRoom(p, program, at, undefined, start))
   }
-  /** `goOn` with what `Room.toGoOn` answers once `p` need not wait any more, or with 0 when somebody has ended it. */
+  /**
+   * `goOn` with what `Room.toGoOn` answers once `p` need not wait any more, or with 0 when somebody has ended it. It has just
+   * answered `BLOCK`, and only a pause takes away the deadline that `p` has by that.
+   */
   private async withRoom(
     p: Task,
     program: Program,
@@ -639,6 +647,7 @@ export class SuspendHost extends Host {
     pages: number | undefined,
     goOn: (errno: number) => void,
   ): Promise<void> {
+    await this.pause(p)
     const result = await this.repeat(p, () => this.room.toGoOn(p, program, at, pages))
     goOn(result === BLOCK ? 0 : result)
   }
