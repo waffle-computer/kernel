@@ -315,6 +315,7 @@ pub enum Call {
     Advise = 110,
     OfHost = 111,
     NameOfHost = 112,
+    ChildrenTime = 113,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.

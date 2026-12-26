@@ -4,7 +4,7 @@
  *
  * Neither the thread that counts nor who reads takes a lock, so a word and its byte may come from different moments. The byte
  * changes only when the time is 3 hours past what it says then. So both still tell the time of the word when there are up to 3
- * hours between them.
+ * hours between them. That is so for a thread that runs. An ended thread or child can leave days at once.
  */
 export const LONG_TIME = { STEP: 2 ** 31, MARGIN: 2 ** 30, MOST_STEPS: 0xff } as const
 /** So many of them are a millisecond. */

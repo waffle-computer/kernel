@@ -1,5 +1,6 @@
 //! How long programs have run, in hundredths of a millisecond. A word of 32 bits begins again at 0 after 12 hours, so a byte beside
-//! it says how long it is at least. `long-times.ts` has the same for TypeScript, and says why no lock is needed to read them.
+//! it says how long it is at least. `long-times.ts` has the same for TypeScript, and says why the time of a thread that runs can be
+//! read without the lock. What ended threads and children leave comes at once, so it is read with the lock or in a quiet view.
 use crate::calls::begin;
 use crate::signals::threads_of;
 use abi::layout::{LongTime, long_time};
@@ -27,6 +28,18 @@ pub extern "C" fn run_time(caller: u32, is_whole: i32) -> Answer {
     };
     let told = units.map(|units| me.tell_time(0, Milliseconds(units as f64 / UNITS_PER_MS)));
     told.into()
+}
+/// Puts onto the stage how long the children have run that the caller's process has waited for, with those that they waited for, in
+/// the units of the tables.
+#[unsafe(no_mangle)]
+pub extern "C" fn children_time(caller: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |_| {
+        let time = time_of(me.process, LongTime::Children);
+        me.area().stage().put_long(0, time);
+        Ok::<_, Refusal>(())
+    })
+    .into()
 }
 /// How long all threads of a process have run, also those that have left.
 #[inline(always)]

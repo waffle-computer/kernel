@@ -572,6 +572,7 @@ class Room {
     }
     const { EXITED, NOHANG, NOWAIT, WUSAGE } = WaitOption
     const proc: Rights = {
+      children_cpu_time: { args: [OUT] },
       claim_signal: { args: [OUT], before: send(Signal.INT) },
       clock_nanosleep: { args: [Clock.MONOTONIC, 0, NUMBERS, OUT] },
       epoll_ctl: { args: change },
