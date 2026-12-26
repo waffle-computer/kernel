@@ -11,7 +11,8 @@ import {
   wasiLibcBuildInputs,
   waylandSdkBuildInputs,
 } from "./package-inputs.js"
-import { verifyWafflify, WAFFLIFY_ASSETS } from "./program-tools-package.ts"
+import { verifyBuilt } from "./built-wasm.ts"
+import { KERNEL, WAFFLIFY, WAFFLIFY_ASSETS } from "./program-tools-package.ts"
 import { assertSamePackagePayload } from "../../../scripts/npm-release-archive.ts"
 import { assertPackedStackTrace } from "../scripts/packed-source/stack-trace.ts"
 import { CommandCleanupError, confirmsRetirement, startOwned } from "../scripts/owned-command.ts"
@@ -38,7 +39,13 @@ async function assertWafflifyAssets(packedRoot: string): Promise<void> {
       if (!source.equals(packed)) throw new Error(`archive changed ${directory}/${asset} bytes`)
     }
   }
-  verifyWafflify(packedRoot)
+  verifyBuilt(packedRoot, WAFFLIFY)
+  // Nothing in the archive loads it yet.
+  const cores = [KERNEL.folder, join("dist", KERNEL.folder)].flatMap((directory) =>
+    KERNEL.modules.map((module) => join(directory, module)),
+  )
+  const packed = cores.find((path) => existsSync(join(packedRoot, path)))
+  if (packed) throw new Error(`the archive has ${packed}, which nothing loads`)
 }
 
 function verifyExportTargets(root: string, entry: Record<string, unknown>): void {

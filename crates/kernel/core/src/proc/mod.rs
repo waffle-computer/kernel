@@ -11,6 +11,7 @@ mod shapes;
 mod stats;
 mod text;
 
+use crate::files::open_nodes;
 use crate::signals::rows_in_use;
 use crate::threads::NO_THREAD;
 use abi::Numbered;
@@ -19,11 +20,11 @@ use ground::ids::{Fd, Node, ProcId, Slot, VolumeId};
 use ground::lock::Quiet;
 use ground::tables::processes::Pid;
 use ground::text::Text;
-pub use links::{read_link, say_path};
+pub use links::{read_link, say_path, say_program};
 pub use listing::{list, listed};
 pub use names::{
     Lead, above, child, copy_exe, is_directory, is_link, kind, lead, may_open, may_search, may_use,
-    opened_by,
+    open_file, opened_by,
 };
 pub use reads::{AT_POSITION, has_end, read, write};
 pub use stats::stat;
@@ -223,6 +224,17 @@ fn about(number: u32) -> Option<About> {
         return ProcEntry::from_number(number as i32).map(About::Entry);
     }
     Fd::from_program((number - FIRST_FD) as i32).map(About::Open)
+}
+
+/// Whether a file is open that is about the process or thread with this number, or about a thread that was found under it.
+#[inline(always)]
+pub fn has_open(quiet: Quiet, pid: Pid) -> bool {
+    open_nodes(quiet).any(|node| {
+        let Node::Computed(file) = node else {
+            return false;
+        };
+        Subject::of(file).is_some_and(|subject| subject.pid == pid || subject.under == pid)
+    })
 }
 
 /// The row of a process or of a thread. The first thread has the number of its process, and the others have their own. So each of

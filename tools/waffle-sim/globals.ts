@@ -15,7 +15,7 @@ import { dateFor, performanceFor, Timers } from "./time.ts"
 import type { WaiterTable } from "./waits.ts"
 
 const MAX_RANDOM_BYTES = 65_536
-const LOGICAL_CORES = 4
+export const LOGICAL_CORES = 4
 
 /** What the actors of one world share. */
 export interface SharedServices {

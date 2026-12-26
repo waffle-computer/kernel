@@ -298,6 +298,21 @@ test("code is cut off once, before the access that was asked for, and goes on af
   ])
 })
 
+test("what an ended actor's code catches lets it tidy up with so many accesses, and no more", () => {
+  // Two of them say how much it had worked.
+  for (const seed of seeds)
+    expect(play(Scene.TIDIES_UP, seed)).toMatchObject({
+      end: End.FINISHED,
+      notes: [
+        [1, 0],
+        [1, TIMES - 2],
+      ],
+    })
+  for (const seed of seeds)
+    for (const scene of [Scene.TIDIES_NOTHING, Scene.ENDS_IN_A_TIMER, Scene.ENDS_IN_A_PROMISE])
+      expect(play(scene, seed)).toMatchObject({ end: End.FINISHED, notes: [[1, 0]] })
+})
+
 test("nobody ends in a smaller plan that lets nobody end", async () => {
   const runner = await ThreadRunner.open(gate)
   try {

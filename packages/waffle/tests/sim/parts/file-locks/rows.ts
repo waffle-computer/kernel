@@ -14,9 +14,16 @@ export interface Owner {
 
 export class Rows {
   private readonly words = new Int32Array(MAX_LOCKS * L.WORDS)
+  /** What whoever has the kernel's lock has changed so far. In the middle of that a row can look like one of somebody else. */
+  private readonly changed = new Map<number, number>()
   /** Word `a` of the table is `b` from now on. */
   add({ a, b }: Note): void {
-    this.words[a] = b
+    this.changed.set(a, b)
+  }
+  /** The kernel's lock is free again, so the table is whole. */
+  settle(): void {
+    for (const [word, value] of this.changed) this.words[word] = value
+    this.changed.clear()
   }
   /** The modes of all locks of this owner that lie over the byte. More than one is wrong. */
   over({ number, inode }: Owner, byte: number): readonly LockMode[] {

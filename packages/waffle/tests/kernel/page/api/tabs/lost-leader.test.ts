@@ -44,7 +44,7 @@ async function afterLoss(app: (runtime: Runtime) => void, reason: OwnerLoss["rea
       lock: {
         isTaken: async () => isTaken,
         isWith: async () => false,
-        whenFree: () => new Promise(() => {}),
+        whenLeft: () => new Promise(() => {}),
       },
       links: undefined as never,
       view: undefined,

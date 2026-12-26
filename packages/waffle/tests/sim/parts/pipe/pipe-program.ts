@@ -8,32 +8,23 @@ import {
   PAGE_OWNER,
 } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
+import { useRust } from "../../rust/core.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
 import { LETTERS } from "../runs.ts"
-import {
-  AT,
-  formatTables,
-  PAGES_WORKER,
-  TABLES_BYTES,
-  tablesFor,
-  untilAnswered,
-  usedRows,
-} from "../tables.ts"
+import { AT, formatTables, PAGES_WORKER, TABLES_BYTES, tablesFor, usedRows } from "../tables.ts"
+import { PIPE, type PipeCalls, pipeCallsFor, READ_FD, WRITE_FD } from "./calls.ts"
 import { actorsOf, letterOf, N, type PipePlan, readerOf, Saw, slotOf } from "./plan.ts"
 import { check } from "./rules.ts"
 
-const [READ_FD, WRITE_FD] = [0, 1] as const
-/** The only one. */
-const PIPE = 0
 const ROW = K.PIPE_BASE + PIPE * K.I.WORDS
 /** No writer has this letter. */
 const MINE = 255
 /** More than any reader can get from a pipe that works. */
 const MOST_RUNS = 100
 
-function write({ me, plan, note }: Context<PipePlan>, kernel: Kernel): void {
+function write({ me, plan, note }: Context<PipePlan>, kernel: Kernel, calls: PipeCalls): void {
   const slot = slotOf(me)
   kernel.close(slot, READ_FD)
   let count = 0
@@ -41,14 +32,13 @@ function write({ me, plan, note }: Context<PipePlan>, kernel: Kernel): void {
     const bytes = Uint8Array.from({ length: size }, (_, i) => letterOf(me, count + i))
     count += size
     for (let sent = 0; sent < size;) {
-      note(N.WRITES, size - sent)
-      const wrote = untilAnswered(kernel, slot, () =>
-        kernel.writePipe(slot, PIPE, false, bytes.subarray(sent)),
-      )
+      note(N.WRITES, size - sent, size)
+      const wrote = calls.write(bytes, sent)
       note(N.WROTE, wrote)
       if (wrote <= 0) return
       sent += wrote
     }
+    calls.endWrite()
   }
   note(N.CLOSES)
 }
@@ -64,14 +54,14 @@ function tell({ note }: Context<PipePlan>, bytes: Uint8Array): void {
     runs++
   }
 }
-function read(context: Context<PipePlan>, kernel: Kernel): void {
+function read(context: Context<PipePlan>, kernel: Kernel, calls: PipeCalls): void {
   const { me, plan, note } = context
   const slot = slotOf(me)
   note(N.CLOSES)
   kernel.close(slot, WRITE_FD)
   const into = new Uint8Array(plan.reads[me - readerOf(plan, 0)]!)
   for (;;) {
-    const count = untilAnswered(kernel, slot, () => kernel.readPipe(slot, PIPE, false, into))
+    const count = calls.read(into)
     note(N.GOT, count)
     if (count <= 0) return
     tell(context, into.subarray(0, count))
@@ -107,7 +97,8 @@ const FIELDS: ReadonlyMap<number, Saw> = new Map([
   [ROW + K.I.Block, Saw.BLOCK],
 ])
 class PipeWatch extends CallWatch {
-  stored(address: number, old: number, now: number): void {
+  override stored(address: number, old: number, now: number): void {
+    super.stored(address, old, now)
     const what = FIELDS.get(address)
     if (what !== undefined) this.watching.note(what, old, now)
   }
@@ -128,10 +119,12 @@ export const subject: Subject<PipePlan> = {
     kernel.close(shell, WRITE_FD)
   },
   act(context) {
-    const { me, plan, memories } = context
+    const { me, plan, memories, wasm } = context
     const { kernel } = tablesFor(memories[0]!, me)
-    if (me < readerOf(plan, 0)) write(context, kernel)
-    else if (me < readerOf(plan, plan.reads.length)) read(context, kernel)
+    if (wasm) useRust(kernel, wasm)
+    const calls = pipeCallsFor(kernel, slotOf(me), wasm !== undefined)
+    if (me < readerOf(plan, 0)) write(context, kernel, calls)
+    else if (me < readerOf(plan, plan.reads.length)) read(context, kernel, calls)
     else borrow(context, kernel)
     kernel.end(slotOf(me), 0)
   },
