@@ -9,13 +9,21 @@ import {
   P,
   type ProgramFacts,
   ProgramFiles,
+  type Rounds,
   type Task,
   Unfinished,
 } from "../core.ts"
+import { NO_ADAPTER } from "../late/adapted.ts"
+import type { MemoryBudget } from "./instances/memory-budget.ts"
 import type { KnownPrograms } from "./known-programs.ts"
-import type { MemoryBudget } from "./memory-budget.ts"
-import type { Program } from "./program.ts"
-import { isWasm, ProgramFile, type ProgramsElsewhere, StoredContents } from "./program-file.ts"
+import { Program } from "./program.ts"
+import {
+  type Contents,
+  isWasm,
+  ProgramFile,
+  type ProgramsElsewhere,
+  StoredContents,
+} from "./program-file.ts"
 
 /** How often one script may name another as its interpreter, as on Linux. */
 const MAX_SCRIPTS = 5
@@ -26,6 +34,8 @@ export class Starting {
   request: ExecRequest
   /** Not for a program that is known without a look into its file. */
   file: ProgramFile | undefined
+  /** While it waits for room for the program's memory. */
+  rounds: Rounds | undefined
   private found: Program | undefined
   /** Which of the names it is at. */
   private at = 0
@@ -46,6 +56,10 @@ export class Starting {
   /** The name that it is started by. */
   get name(): string {
     return this.names[this.at]!
+  }
+  /** What it starts brings JavaScript along. Then it runs in a Worker of its own, and only the open file says so. */
+  get hasAdapter(): boolean {
+    return this.file !== undefined && this.file.adapter !== NO_ADAPTER
   }
   private named(): ExecRequest {
     const { argv, environ } = this.asked
@@ -132,10 +146,16 @@ export class ProgramFinder {
     if (file === NONE) return undefined
     const kept = this.elsewhere?.kept(file)
     if (typeof kept === "number") return undefined
-    if (kept) return new ProgramFile(kept, this.budget)
+    if (kept) return this.withoutAdapter(kept)
     const handle = kernel.fileWord(file, F.Target)
     const facts = handle === 0 ? 0 : this.files.now(p.slot, handle)
     return typeof facts === "number" ? undefined : this.stored(p, facts, new Unfinished(p.slot))
+  }
+
+  /** The program in a file that is open. */
+  programIn({ contents, key }: ProgramFile): Program {
+    const known = contents.pending ? this.inImage(contents.pending.facts) : NONE
+    return known === NONE ? this.programs.in(key) : this.programs.of(known)
   }
 
   private search(p: Task, start: Starting): number {
@@ -153,14 +173,16 @@ export class ProgramFinder {
     const path = start.request.executable
     if (!elsewhere) return this.followStored(p, start, path)
     const found = elsewhere.find(p.home, path, (next) => this.followStored(p, start, next))
-    return typeof found === "number" ? found : start.opens(new ProgramFile(found, this.budget))
+    return typeof found === "number" ? found : start.opens(this.withoutAdapter(found))
   }
   private followStored(p: Task, start: Starting, path: string): number {
     const { files } = this
     const found = files.find(p, path, start.by)
     if (typeof found === "number") return found
     const program = this.knownIn(found)
-    if (program && !this.needsFile(p, program)) return start.finds(program)
+    // Only its file tells another Worker which adapter it has.
+    const isKnown = program && this.adapterOf(found) === NO_ADAPTER
+    if (isKnown && !this.needsFile(p, program)) return start.finds(program)
     // The name may lead to another file by now. From here on only the one that is open counts.
     const opened = files.open(p, path, start.by)
     return typeof opened === "number" ? opened : start.opens(this.stored(p, opened, start.by))
@@ -169,9 +191,11 @@ export class ProgramFinder {
   private examine(p: Task, start: Starting, file: ProgramFile): number {
     const { pending } = file.contents
     if (pending) return this.arrived(p, start, pending)
-    const head = file.read(HEAD_BYTES)
+    const head = file.read(HEAD_BYTES, this.calls.caller ?? p)
     if (typeof head === "number") return head
     if (!isWasm(head)) return start.interpret(head)
+    // The Worker that answers lanes compiles it, and gets its file. So it has no number here, whatever it is.
+    if (start.hasAdapter) return start.finds(new Program(file.key, NONE))
     return start.finds(this.programs.in(file.key))
   }
   /** Looks at the open file again, until its contents are there or it is one of the image. */
@@ -179,12 +203,23 @@ export class ProgramFinder {
     const now = contents.now()
     if (typeof now === "number") return now
     const known = this.inImage(now)
-    if (known !== NONE) return start.finds(this.programs.of(known))
+    if (known !== NONE)
+      return start.finds(
+        start.hasAdapter ? new Program(contents.key, NONE) : this.programs.of(known),
+      )
     if (now.source) return this.whole(p, now.row)
     return start.opens(this.stored(p, now, start.by))
   }
   private stored({ slot }: Task, facts: ProgramFacts, by: Unfinished): ProgramFile {
-    return new ProgramFile(new StoredContents(this.files, slot, facts, by), this.budget)
+    const contents = new StoredContents(this.files, slot, facts, by)
+    return new ProgramFile(contents, this.adapterOf(facts), this.budget)
+  }
+  /** The page gives adapters only to files of the store. */
+  private withoutAdapter(contents: Contents): ProgramFile {
+    return new ProgramFile(contents, NO_ADAPTER, this.budget)
+  }
+  private adapterOf(file: ProgramFacts): number {
+    return this.calls.image.adapted.of(file)
   }
 
   /** The program in a file, when that is certain without a look into it. */

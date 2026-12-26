@@ -4,6 +4,7 @@ import type { FileWatches, Kernel, PageInRust } from "../../core.ts"
 import type { SystemImage } from "../../late/system-image.ts"
 import type { CountedMemory } from "../counted-memory.ts"
 import type { MakeWorker } from "../first-workers.ts"
+import type { Lanes } from "../lanes.ts"
 import type { Directories } from "../own/directories.ts"
 import type { Ending } from "../own/ending.ts"
 import type { Saving } from "../own/files/saving.ts"
@@ -58,6 +59,8 @@ export interface Machine {
   ) => string | undefined
   /** A page has none. */
   readonly folders?: HostFolders | undefined
+  /** Starts what programs with an adapter need, unless it is there. */
+  readonly openLanes: () => Promise<Pick<Lanes, "adapt">>
   /** Answers whether all files were saved. */
   readonly stop: () => Promise<boolean>
 }

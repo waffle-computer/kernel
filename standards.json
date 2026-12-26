@@ -225,7 +225,7 @@
     "includeEntryExports": true,
     "ignoreIssues": {
       // Package conditions (package.json exports), not directory globs, define the externally consumed API.
-      "packages/waffle/{index,workspaces,vite}.ts": ["exports", "types"],
+      "packages/waffle/{adapter,index,workspaces,vite}.ts": ["exports", "types"],
       "packages/waffle/programs/index.ts": ["exports", "types"],
       "packages/waffle/preview/index.ts": ["exports", "types"],
       "packages/waffle/browser/display/worker-entry.ts": ["exports", "types"],
@@ -322,9 +322,10 @@
           "tests/kernel/runner/{part,fork-copies,shell-package,check-names}.ts",
           // Started by hand, when a recipe needs a new list of functions.
           "tests/kernel/runner/fork-functions.ts",
-          "tests/kernel/hosts/{adapter,bundled,core-from-in-rust,core-page,new-page,page-core-in-rust,system}.ts",
+          "tests/kernel/hosts/{bundled,core-from-in-rust,core-page,new-page,page-core-in-rust,system}.ts",
+          "tests/kernel/adapters/{nothing,scripts}.ts",
           // An app that a suite installs and builds outside of the repository.
-          "tests/kernel/vite-app/{main,vite.config}.ts",
+          "tests/kernel/vite-app/{adapter,main,vite.config}.ts",
           "tests/kernel/page/api/node/host.ts",
           // The core's tests that a suite or CI starts by path, or somebody by hand: with other sizes than in the suites, in V8,
           // and to time two builds.

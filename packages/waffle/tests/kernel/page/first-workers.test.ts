@@ -127,6 +127,7 @@ const startMachine: StartMachine = async (_options, onError, life) => {
     bring: (...file) => system.pending.bringContents(...file),
     placeCopies: (...given) => system.forkFiles.place(...given),
     compileAhead: (path) => system.compileAhead(path),
+    openLanes: () => system.openLanes(),
     packedProblem,
     stop: () => system.stop(),
   }

@@ -1,0 +1,255 @@
+/** A call that needs more memory than there is waits while all Workers give up what they only keep, for as long as that helps. */
+import { expect, test } from "bun:test"
+import { BLOCK } from "../../../kernel/abi/calls.ts"
+import { EIO, ENOEXEC, ENOMEM } from "../../../kernel/abi/wire.ts"
+import {
+  LAST_TRIES,
+  MemoryBudget,
+  ROOM_TRIES,
+} from "../../../kernel/worker/instances/memory-budget.ts"
+import { NoRoom } from "../../../kernel/worker/instances/refusal.ts"
+import { PAGE } from "../../../kernel/worker/program.ts"
+import { Slots } from "../../../kernel/worker/instances/slots.ts"
+import { ForRoom, Kernel, kernelLayout, newMemory, Task } from "../core.ts"
+
+/** There is room for two that are large, but not beside what somebody keeps or for a third one. */
+const [ALL, LARGE, KEPT] = [150, 60, 40]
+/** The most that the memories of programs with threads have together. */
+const SHARED = 100
+
+interface Worker {
+  readonly kernel: Kernel
+  /** What it only keeps, and how often it was to give that up. */
+  kept: number
+  asked: number
+}
+function worker(kernel: Kernel): Worker {
+  const made: Worker = { kernel, kept: 0, asked: 0 }
+  kernel.onStarving = () => {
+    kernel.countMemory(-made.kept)
+    made.kept = 0
+    made.asked++
+  }
+  return made
+}
+/** Two Workers. In the first one a large program wants to fork. The memories of programs with threads have `shared` pages. */
+function scene(shared = 0) {
+  const at = kernelLayout({})
+  const memory = newMemory(at)
+  const [mine, other] = [0, 1].map((number) => worker(new Kernel(memory, at, number))) as [
+    Worker,
+    Worker,
+  ]
+  const budget = new MemoryBudget(
+    mine.kernel,
+    () => shared,
+    () => mine.kernel.onStarving?.(false),
+    { pages: ALL, spare: 0, small: 0, shared: SHARED },
+  )
+  const p = new Task(0, 1)
+  mine.kernel.countMemory(LARGE)
+  const fork = (): number => {
+    p.deadline = Infinity
+    p.needsRoom = ForRoom.NO
+    return budget.room(p, p, () => budget.refusal(LARGE))
+  }
+  return { mine, other, budget, p, fork }
+}
+type Scene = ReturnType<typeof scene>
+const [NONE, FOR_NOW, FOR_GOOD] = ["none", "for now", "for good"]
+function refusal(call: () => void): string {
+  try {
+    call()
+    return NONE
+  } catch (error) {
+    if (!(error instanceof NoRoom)) throw error
+    return error.isForGood ? FOR_GOOD : FOR_NOW
+  }
+}
+const keeps = (one: Worker): void => {
+  one.kept = KEPT
+  one.kernel.countMemory(KEPT)
+}
+const waits = ({ p, fork }: Scene): void => {
+  const isFirst = p.rounds === undefined
+  expect(fork()).toBe(BLOCK)
+  expect(p.needsRoom).toBe(isFirst ? ForRoom.BEGINS : ForRoom.GOES_ON)
+  expect(p.deadline).toBeLessThan(Infinity)
+}
+const untilOver = ({ p }: Pick<Scene, "p">): Promise<void> =>
+  Bun.sleep(Math.max(0, p.deadline - performance.now()) + 1)
+
+test("its own Worker gives up first, and nobody waits when that is enough", () => {
+  const { mine, other, p, fork } = scene()
+  keeps(mine)
+  expect(fork()).toBe(0)
+  other.kernel.helpStarving()
+  expect([mine.asked, other.asked, p.rounds]).toEqual([1, 0, undefined])
+})
+test("then it waits for the others, and each of them gives up once", () => {
+  const all = scene()
+  const { mine, other, p, fork } = all
+  keeps(other)
+  waits(all)
+  const { deadline } = p
+  // Something else has woken it.
+  waits(all)
+  expect(p.deadline).toBe(deadline)
+  for (const { kernel } of [other, mine, other]) kernel.helpStarving()
+  expect([mine.asked, other.asked]).toEqual([1, 1])
+  expect(fork()).toBe(0)
+  expect(p.rounds).toBeUndefined()
+})
+test("it hears that there is no room once nobody has given up anything", async () => {
+  const all = scene()
+  const { mine, other, p, fork } = all
+  other.kernel.countMemory(LARGE)
+  waits(all)
+  await untilOver(all)
+  expect(fork()).toBe(-ENOMEM)
+  expect([mine.asked, p.rounds]).toEqual([2, undefined])
+  // Its next fork asks anew.
+  waits(all)
+})
+test("what its own Worker keeps only since it asked is given up as well", async () => {
+  const all = scene()
+  const { mine, other, fork } = all
+  // A program that runs, and ends while the fork waits.
+  mine.kernel.countMemory(KEPT)
+  waits(all)
+  mine.kept = KEPT
+  await untilOver(all)
+  expect(fork()).toBe(0)
+  expect([mine.asked, other.asked]).toEqual([2, 0])
+})
+test("as long as the others give up something it asks again, but not for ever", async () => {
+  const all = scene()
+  const { mine, other, fork } = all
+  other.kernel.countMemory(LARGE)
+  for (let round = 0; round < ROOM_TRIES; round++) {
+    waits(all)
+    await untilOver(all)
+    other.kernel.countMemory(-1)
+  }
+  expect(fork()).toBe(-ENOMEM)
+  expect(mine.asked).toBe(ROOM_TRIES + 1)
+})
+test("what is larger than all together may have is refused at once", () => {
+  const { mine, budget, p } = scene()
+  const at = { rounds: undefined }
+  expect(budget.room(p, p, () => budget.refusal(ALL + 1))).toBe(-ENOMEM)
+  expect(budget.hold(p, at, (ALL + 1) * PAGE)).toBe(-ENOMEM)
+  expect(mine.asked).toBe(0)
+})
+test("the bytes of a program wait for room like a fork, and count once there is some", async () => {
+  const { mine, other, budget, p } = scene()
+  const at = { rounds: undefined }
+  keeps(other)
+  expect(budget.hold(p, at, LARGE * PAGE)).toBe(BLOCK)
+  expect(at.rounds).toBeDefined()
+  expect(p.rounds).toBeUndefined()
+  other.kernel.helpStarving()
+  const held = budget.hold(p, at, LARGE * PAGE)
+  expect(mine.kernel.memoryHeld()).toBe(LARGE * 2)
+  if (typeof held === "number") throw new Error(`refused: ${held}`)
+  held.back()
+  expect(mine.kernel.memoryHeld()).toBe(LARGE)
+})
+/** So often a call of `p` waits before it hears something else than `BLOCK`, but at most `most` times. */
+async function rounds(p: Task, call: () => number, most: number): Promise<number> {
+  for (let round = 0; round < most; round++) {
+    if (call() !== BLOCK) return round
+    await untilOver({ p })
+  }
+  return most
+}
+test("an engine without memory may have some after each round, though nobody has given up anything", async () => {
+  const { budget, p } = scene()
+  const fails = (): number => budget.room(p, p, () => new RangeError("Out of memory"))
+  expect(await rounds(p, fails, Infinity)).toBe(ROOM_TRIES)
+})
+test("whoever would end waits longer, and then others may have ended", async () => {
+  const { other, budget, p } = scene()
+  other.kernel.countMemory(LARGE)
+  const goOn = (): number => budget.room(p, p, () => budget.refusal(LARGE), true)
+  expect(await rounds(p, goOn, ROOM_TRIES + 1)).toBe(ROOM_TRIES + 1)
+  expect(p.rounds?.left).toBe(LAST_TRIES - ROOM_TRIES - 1)
+  other.kernel.countMemory(-LARGE)
+  expect(goOn()).toBe(0)
+})
+test("whatever else is wrong is no reason to wait", () => {
+  const { mine, budget, p } = scene()
+  const wrong = [new WebAssembly.LinkError("no such import"), new TypeError("no network")]
+  expect(wrong.map((error) => budget.room(p, p, () => error))).toEqual([-ENOEXEC, -EIO])
+  expect([mine.asked, p.rounds]).toEqual([0, undefined])
+})
+test("memories that threads share count for everybody", async () => {
+  // Without them there would be room for the child.
+  const all = scene(KEPT)
+  waits(all)
+  await untilOver(all)
+  expect(all.fork()).toBe(-ENOMEM)
+})
+test("nobody waits when only they are in the way, because no engine gives one back", () => {
+  const { mine, budget, p, fork } = scene(ALL - LARGE + 1)
+  mine.kernel.countMemory(-LARGE)
+  expect(fork()).toBe(-ENOMEM)
+  expect(budget.hold(p, { rounds: undefined }, LARGE * PAGE)).toBe(-ENOMEM)
+  expect(mine.asked).toBe(0)
+})
+test("one more of them is refused for good when they have all that they may", () => {
+  const { mine, budget } = scene(SHARED)
+  mine.kernel.countMemory(-LARGE)
+  const share = (pages: number): string => refusal(() => budget.share(pages, pages, () => {}))
+  expect([share(0), share(1)]).toEqual([NONE, FOR_GOOD])
+  expect(mine.kernel.memoryHeld()).toBe(0)
+})
+test("one of them may go in later when a program is in the way", () => {
+  const { mine, budget } = scene(KEPT)
+  const share = (): string => refusal(() => budget.share(LARGE, LARGE, () => {}))
+  expect(share()).toBe(FOR_NOW)
+  mine.kernel.countMemory(-LARGE)
+  expect(share()).toBe(NONE)
+})
+
+test("the engine collects once what a Worker has let go, however often somebody asks for room", () => {
+  let [gone, attempts, hasMemory] = [1, 0, true]
+  const others = (): number => gone
+  const slots = new Slots(undefined, undefined, undefined, others, () => {
+    attempts++
+    return hasMemory
+  })
+  /** How often it was to collect while somebody asked again and again. */
+  const asked = (isExhausted: boolean): number => {
+    const before = attempts
+    for (let i = 0; i < ROOM_TRIES; i++) {
+      slots.makeRoom(isExhausted)
+      gone = 0
+    }
+    return attempts - before
+  }
+  expect(asked(false)).toBe(1)
+  // As long as it has a memory to give, it may have collected nothing. That matters to an engine that has none elsewhere.
+  expect(asked(true)).toBe(ROOM_TRIES)
+  hasMemory = false
+  expect([asked(true), asked(true)]).toEqual([1, 0])
+  gone = 1
+  expect(asked(false)).toBe(1)
+})
+test("the other Workers hear whether the programs have what they may, or an engine had no memory", () => {
+  const { mine, other } = scene()
+  const heard: boolean[] = []
+  other.kernel.onStarving = (isExhausted) => heard.push(isExhausted)
+  const hears = (...asked: readonly boolean[]): boolean[] => {
+    heard.length = 0
+    for (const isExhausted of asked) mine.kernel.starve(isExhausted)
+    for (let i = 0; i < 2; i++) other.kernel.helpStarving()
+    return heard.slice()
+  }
+  expect([hears(false), hears(true), hears()]).toEqual([[false], [true], []])
+  expect(hears(true, false, false)).toEqual([true])
+  // One that asks for itself still hears the others.
+  mine.kernel.starve(true)
+  other.kernel.starve(false)
+  expect(hears()).toEqual([true])
+})

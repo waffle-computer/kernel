@@ -108,10 +108,6 @@ impl Word<u32> {
     pub(crate) fn take_bits(&self) -> u32 {
         self.atomic().swap(0, SeqCst) as u32
     }
-    #[inline(always)]
-    pub(crate) fn clear_bits(&self, bits: u32) {
-        self.atomic().fetch_and(!bits as i32, SeqCst);
-    }
 }
 impl Word<i32> {
     #[inline(always)]

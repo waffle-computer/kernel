@@ -24,12 +24,18 @@ const MANIFEST = "/programs/manifest.json"
 const MACHINE = "/machine.js"
 /** What the page's calls about files need. The page asks for it when a program has first said something, or with the first such call. */
 const FILE_CALLS = "/code.js"
+/** What programs with an adapter need. The page asks for it with the first of them. */
+const LANES = "/lanes.js"
 /** Has asked for them. The browser doesn't say which file it waits for. */
 const PAGE = "/page.js"
 const SAVED = { filesystem: { storage: "opfs", name: "life" } } as const
 /** The disk gets less time at the end. */
 const IMPATIENT = { filesystem: { ...SAVED.filesystem, shutdownTimeoutMs: 2000 } }
 const RESTART = "STORAGE_RESTART_REQUIRED"
+/** EAGAIN, as Linux counts. */
+const NOT_NOW = "start-failed 11"
+const NEEDS_RELOAD =
+  "Error: The site's data was cleared, so this page needs a reload before it can start anything."
 /** With nothing, the page gets the file. */
 type Answer = () => Response | Promise<Response | undefined>
 interface InPage {
@@ -122,6 +128,8 @@ const leave = (what: Over): Promise<void> => (globalThis as unknown as InPage).l
 const isGone = (): boolean => (globalThis as unknown as InPage).life.isGone()
 const clearWithLateFile = (path: string): Promise<void> =>
   (globalThis as unknown as InPage).life.clearWithLateFile(path)
+const connectAfterClear = (path: string): ReturnType<LifeOfPage["connectAfterClear"]> =>
+  (globalThis as unknown as InPage).life.connectAfterClear(path)
 const lateFileBesideOther = ([path, options]: readonly [
   string,
   Parameters<LifeOfPage["begin"]>[0],
@@ -140,6 +148,8 @@ const forget = (database: string): Promise<void> =>
 const found = (kind: string): Promise<unknown> => (globalThis as unknown as InPage).life.found(kind)
 const write = (path: string): Promise<readonly string[] | undefined> =>
   (globalThis as unknown as InPage).life.write(path)
+const adapted = (name: string): ReturnType<LifeOfPage["adapted"]> =>
+  (globalThis as unknown as InPage).life.adapted(name)
 
 const unlike = (got: unknown, right: unknown): string | undefined =>
   JSON.stringify(got) === JSON.stringify(right)
@@ -480,6 +490,13 @@ async function lateFileOfOldPage({ run, tab }: Bench): Promise<string | undefine
     return unlike([started, ended, again], [undefined, "OWNER_LOST", undefined])
   return unlike([started, ended, again, found], [undefined, undefined, undefined, "new\n"])
 }
+/** Chromium gives the Workers of this page other Web Locks after a clear, so the page could not tell when such a program is gone. */
+async function portsAfterClear({ run, tab }: Bench): Promise<string | undefined> {
+  const { before, last, heard } = await tab.evaluate(connectAfterClear, `/${CLEAR}`)
+  const isRefused = run.plan.engine === Engine.Chromium
+  const right = ["exited 0", isRefused ? NOT_NOW : "exited 0", isRefused ? [NEEDS_RELOAD] : []]
+  return unlike([before, last, heard], right)
+}
 /** The page that ends has to give its file back at once. Else Chromium before 161 deletes what others have saved since the clear. */
 async function clearWhileEnding({ tab }: Bench): Promise<string | undefined> {
   const seen = await tab.evaluate(clearedEnd, `/${CLEAR}`)
@@ -491,6 +508,8 @@ async function clearWhileEnding({ tab }: Bench): Promise<string | undefined> {
 }
 
 const RELOAD = "Load the page again"
+/** EIO, as Linux counts. */
+const UNREADABLE = "start-failed 5"
 /** The script never comes while `answer` is what the server says. Only a page that is older than the server has to be loaded again. */
 const fileCallsFail =
   (answer: Answer, reason: string) =>
@@ -506,6 +525,18 @@ const fileCallsFail =
       ["RuntimeFileError", reason, reason === "other-version", undefined, "text"],
     )
   }
+/** The page hears why. To the program that starts it, the file can't be read. */
+async function adapterCodeIsGone({ tab, server }: Bench): Promise<string | undefined> {
+  server.answer(LANES, GONE["is gone"]!)
+  await tab.evaluate(begin, {})
+  const { end: first, wrong } = await tab.evaluate(adapted, "first")
+  const heard = wrong.map(([name, why, message]) => [name, why, message?.includes(RELOAD)])
+  server.behave()
+  return unlike(
+    [first, heard, await tab.evaluate(adapted, "second")],
+    [UNREADABLE, [["RuntimeFileError", "other-version", true]], { end: "exited 0", wrong: [] }],
+  )
+}
 const CUT_AFTER_MS = 50
 /** What goes wrong once with a script that the server has all the time. */
 const ONCE: Readonly<Record<string, Answer>> = {
@@ -601,6 +632,10 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       name: "the script for calls about files breaks off each time",
       work: fileCallsFail(ONCE["that breaks off once"]!, "unreachable"),
     },
+    {
+      name: "the server has no script for programs with an adapter any more",
+      work: adapterCodeIsGone,
+    },
     ...Object.entries(ONCE).map(([what, answer]) => ({
       name: `a script for calls about files ${what} is asked for again`,
       work: fileCallsFailOnce(answer),
@@ -653,6 +688,10 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     {
       name: "a page from before a clear uses its old folder beside a new one",
       work: lateFileOfOldPage,
+    },
+    {
+      name: "a program with a port to the page starts after a clear only when the page can tell its end",
+      work: portsAfterClear,
     },
     ...stepCases,
     ...KINDS.map((kind) => ({

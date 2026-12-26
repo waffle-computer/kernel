@@ -37,6 +37,13 @@ A program that runs JavaScript in its Worker's own realm could change whatever t
 reach. So it gets a Worker of its own, without the kernel's memory. It has two small buffers that no
 other process has, and the lane Worker reads its calls from them.
 
+The page says which files hold such programs, and which [adapter](guides/program-adapters.md) each has.
+It writes the number of the file and the time of its contents into a table that all Workers share
+(`kernel/late/adapted.ts`), before the file has any contents that could run. A Worker asks this table
+about the file that it has opened, and gives the start to the lane Worker, which asks again. So no name,
+copy or change of a file can bring other code together with somebody's adapter. The page starts the lane
+Worker with the first such program.
+
 ## Which programs the kernel trusts
 
 A prepared program has the checks that let the kernel stop it, and functions that the kernel calls

@@ -124,6 +124,8 @@ export type {
 } from "./kernel/page/types/commands.js"
 export type { CommandLeaderExit } from "./proc/types.js"
 export type {
+  AdapterOptions,
+  ConnectedProgram,
   ProgramHandle,
   ProgramLoadState,
   ProgramMode,
