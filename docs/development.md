@@ -8,7 +8,7 @@ imports resolve to generated files. See [architecture](architecture.md).
 
 ## Set up
 
-You need [Bun](https://bun.sh) and the Rust toolchain pinned in `rust-toolchain.toml`. Building wafflify for WebAssembly also needs `rustup target add wasm32-unknown-unknown`. CI uses Bun 1.4.4. From the repository root:
+You need [Bun](https://bun.sh) and the Rust toolchain pinned in `rust-toolchain.toml`. Building wafflify for WebAssembly and the kernel's core in Rust also need `rustup target add wasm32-unknown-unknown`. CI uses Bun 1.4.4. From the repository root:
 
 ```sh
 bun install --frozen-lockfile
@@ -108,12 +108,13 @@ The suites in `packages/waffle/tests/sim/lock/` have the kernel's lock:
   middle of a change, and the page undoes what they leave half done. For others only the call breaks down, as
   with a full stack, or a change of the page throws halfway. Then the lock has to be free again at once, with
   nothing changed.
-  A Worker that was told to stop may go on until it is ended. In half of the runs it asks first whether it
-  was told so, as the kernel's host does after a broken call, and then leaves everything to the page, also the
-  lock. In the others it tidies up without asking, as the kernel does when a change breaks down in what
-  follows it. It may also want to free files that nothing names any more. It must not change the tables beside
-  somebody else then. In some runs even its end is an error that its code can catch. WebKit was not seen to do
-  that, but the lock has to hold all the same.
+  A Worker that was told to stop may go on until it is ended. In half of the runs it asks whether it was told so
+  before it tidies up, as the kernel's host does after a broken call. If it was, it leaves everything to the
+  page, also the lock, and the rules notice when it still changes the tables or tidies up all the same. In the
+  other runs it tidies up without asking, as the kernel does when a change breaks down in what follows it. It
+  may also want to free files that nothing names any more. It must not change the tables beside somebody else
+  then. In some runs even its end is an error that its code can catch. WebKit was not seen to do that, but the
+  lock has to hold all the same.
 
 Neither suite checks when a call of the page gives up that has a time limit.
 
@@ -127,31 +128,40 @@ faults, and `sim:long` goes through all of them to the end.
 
 The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel each, on its real tables:
 
-- `mask` has a thread that holds a signal back and lets it in again, several times, while somebody sends it
-  that signal once. `mask/orders.ts` lets each of the two go on in the middle of the other one's calls.
+- `mask` has a thread that holds a signal back and lets it in again, several times, while another process
+  sends it that signal once. `mask/orders.ts` lets each of the two go on in the middle of the other one's calls.
 - `fast-calls` has Workers that copy and close descriptors, while the page ends one of them or gives up all.
   In some runs a call breaks down halfway, and what tidies up after it may break down too.
   `fast/orders.ts` ends that one before each access of a call, or lets it go on after it was told to stop,
   while another one takes the lock over from it.
 - `pipe` has writers, readers, and a process that takes the blocks of empty pipes. Its checks know from the
   scheduler where each call has put its bytes, so they can say what every reader has to get, and whether
-  somebody sleeps on although there are bytes or room for it. In `pipe/orders.ts` one goes on in the middle
+  somebody sleeps on although there are bytes or room for it. Whenever somebody gives the lock back, the pipe
+  has to have as much room as it says. In `pipe/orders.ts` one goes on in the middle
   of the other one's calls: a reader and a writer, or a writer and whoever takes the pipe's block. In one
-  more list the pipe gets a block while a writer waits for room.
-- `epoll` has a program that adds, changes or drops one watch of an epoll, and ends in the middle. Its
-  parent has to hear of what was watched before, or of what is watched after the change. `epoll/orders.ts`
-  ends the program before each access of every change.
+  more list the pipe gets a block while a writer waits for room. In some runs all readers leave and writers
+  have to hear of that, or a process ends in the middle of a call and the page takes back what it had begun.
+  In others the page is one of the readers. With the core in Rust it copies long pieces from the ring by
+  itself, without the lock, and then asks whether they were still there.
+- `epoll` has a program that adds, changes or drops one watch of an epoll, or reads the bytes that all
+  watches wait for, and ends in the middle. Its parent has to hear of what there was before, or of what
+  there is after that. `epoll/orders.ts` ends the program before each access of every change.
 - `file-locks` has programs that lock files and bytes of them, wait for each other, and end with what they
-  have. In `file-locks/orders.ts` two of them want each other's bytes, or one ends before each access of its
-  calls while another one waits.
+  have. They also close a second descriptor of a file, which costs a process its own locks there. In some
+  runs three or four of them wait for each other in a circle, and one has to be refused. In
+  `file-locks/orders.ts` two of them want each other's bytes, or one ends before each access of its calls
+  while another one waits.
 
 Some things do not happen in these suites yet:
 
-- `pipe`: no writer is left without readers, so none is told `EPIPE`, and nobody ends in the middle of a
-  call.
-- `epoll`: no watched file is closed, replaced or read empty, nobody hears of a hangup, and all watches wait
-  for bytes in a pipe.
-- `file-locks`: all programs of a run use the same kind of lock, and none closes a file before it ends.
+- `mask`: a signal that comes just before the call that holds it back has to be handled first, and nobody
+  checks that.
+- `fast-calls`: a copy never takes the place of an open descriptor, and none is marked to close with the next
+  `exec`. Nobody closes the last descriptor of a file.
+- `pipe`: at most one process ends in the middle of a call, and none both reads and writes.
+- `epoll`: no watched file is closed or replaced, nobody hears of a hangup, and all watches wait for bytes
+  in a pipe. The parent always asks for more events than there are, and never ends in the middle of its call.
+- `file-locks`: no program opens a file twice, and none closes its last descriptor of one before it ends.
 
 They all use the kernel's lock too, and its checks hold there as well. In the end the rules in
 `lab/isolation/rules.ts` look at all tables. `test:sim` goes through the short lists, and
@@ -177,10 +187,10 @@ engines and processors that move plain reads and writes, and nothing about bugs 
 The simulator rewrites a program so that `a[i]` is a step when `a` is shared memory, also in `a?.[i]`,
 `a[i] += 1` or a default. Some forms can't be rewritten, such as `a[i] ||= 1` and `const { 5: x } = a`, and
 are refused when the program is built. `fill`, `slice` and `set` copy in two steps, so others may find them
-half done. `copyWithin`, and `set` from shared memory to shared memory, first read in two steps and then
-write in two. Other functions that go through a whole array, such as `indexOf` and
-`Object.values`, are refused when they run. Other ways to reach shared memory go past the scheduler
-unnoticed. These are known, and there may be more:
+half done. Nobody ends between the two, and nobody's code is cut off there, as in a browser. `copyWithin`,
+and `set` from shared memory to shared memory, first read in two steps and then write in two. Other functions
+that go through a whole array, such as `indexOf` and `Object.values`, are refused when they run. Other ways
+to reach shared memory go past the scheduler unnoticed. These are known, and there may be more:
 
 - `a["5"]` and `const { "5": x } = a`
 - `{ ...a }` and `const { ...rest } = a`
@@ -190,10 +200,11 @@ unnoticed. These are known, and there may be more:
 
 ### Simulate threads with the core in Rust
 
-The suites of the lock, of pipes and of file locks are there once more, with the same plans and the same rules:
-`lock-lives-in-rust`, `lock-turns-in-rust`, `pipe-in-rust` and `file-locks-in-rust`. There the Workers make
-their changes with the [core in Rust](adr/014-rust-for-the-kernel-core.md), and so does the page as long as it
-does not have the lock itself. In `lock-turns-in-rust` only those Workers do that wait for the lock. The ones
+Each of these suites is there once more, with the same plans and the same rules: `lock-lives-in-rust`,
+`lock-turns-in-rust`, `mask-in-rust`, `fast-calls-in-rust`, `pipe-in-rust`, `epoll-in-rust` and
+`file-locks-in-rust`. There the Workers make their changes with the
+[core in Rust](adr/014-rust-for-the-kernel-core.md), and so does the page as long as it does not have the lock
+itself. In `lock-turns-in-rust` only those Workers do that wait for the lock. The ones
 that take it again and again step aside after each change, and that is TypeScript, as is all that the page
 does there. The lists of orders are there too, with `-in-rust` behind their names. All of them need the
 compiler from `rust-toolchain.toml`, so they run by name only:
@@ -223,23 +234,18 @@ A run that finds nothing says less there than the words "the core passes" would:
   tells Workers to stop, clears away what they leave, and gives up the system. How the undo log keeps readers
   of files out isn't tested.
 - A call that breaks down may leave a turn that is still to be counted. Nothing checks what becomes of it.
-- In half of the runs of `lock-lives-in-rust` a Worker asks whether it was told to stop before it tidies up,
-  and then leaves everything to the page. Nothing checks that it does no more after that.
-- What tidies up after a broken call also closes the handles that the call had kept. No Worker has such a
-  handle, no call that breaks down closes files, and what brings a program only looks at a file and never
-  opens one.
-- Of all that programs can ask for, the other two suites have only `read` and `write` at a pipe, file locks,
-  `close` and the end of a process. They also take blocks and give them back, and the page clears away one
-  program. The rest of the kernel has no suite on this core, `epoll` neither.
-- At a pipe nobody stops reading while somebody still writes, no program ends in the middle of a call, and all
-  calls may wait. All file locks of a run are of one kind, and three programs hardly ever wait for each other
-  in a circle. Each program has one thread.
-- The page can copy a long piece of a pipe from the ring itself, without the lock, and asks afterwards whether
-  it was still there. No suite has a page that reads.
+- Of all that programs can ask for, the other suites have only `read` and `write` at a pipe, `epoll_ctl` and
+  `epoll_pwait` for one end of a pipe, file locks, `dup`, `close`, the end of a process, and one signal that is
+  sent with `kill`, held back and handled. They also take blocks and give them back, and the page clears away
+  one program or gives up the system. The rest of the kernel has no suite on this core.
+- An epoll is made in TypeScript before anybody runs, and after the run TypeScript asks it what it has to tell.
+- At a pipe only the read beside an epoll never waits. A program has one thread, except that in some runs of
+  `mask-in-rust` there is a second one, which holds all signals back.
 - Nobody has a program, so the part of the core that stands beside programs is not there. `rust/program.ts`
-  does for a pipe and a file lock what that part does: it moves the bytes, waits, and makes a call again. It
-  has no signals and no time limits, moves all bytes from one place, and gives the range of a lock from the
-  start of the file. A fault in the real part would not show.
+  does for these calls what that part does: it moves the bytes, waits, makes a call again, and asks after a
+  change of the mask whether a handler has to run. It has no time limits, no signal cuts another call short, it
+  moves all bytes from one place, and gives the range of a lock from the start of the file. A fault in the real
+  part would not show.
 - Some of it is still TypeScript: the change that frees files, those of the disk Worker, those that the page
   makes with the lock in hand, waiting for the lock, and writers that step aside.
 
@@ -442,13 +448,13 @@ and Release waits up to 90 minutes for its exact push run.
 On a versioned push to `main`, `.github/workflows/release.yml` runs six least-privilege jobs:
 
 1. `qualify` verifies the release plan and CI evidence (skipping CI polling when the merge parent already proved full CI, or waiting for exact-SHA push CI otherwise).
-2. `pack` restores the verified `wafflify.wasm` and `wafflify-prepare.wasm` artifacts, builds and checks both archives once (the runtime's from [rewritten source](#pack-the-runtime)), runs `tarball-smoke.ts`, `pack-check.ts`, and `standards publint` on both tarballs, and uploads an immutable SHA-256-bound manifest artifact plus the retained runtime pack.
+2. `pack` restores the verified `wafflify.wasm` and `wafflify-prepare.wasm` artifacts and the kernel's `kernel.wasm` and `kernel-lanes.wasm`, builds and checks both archives once (the runtime's from [rewritten source](#pack-the-runtime)), runs `tarball-smoke.ts`, `pack-check.ts`, and `standards publint` on both tarballs, and uploads an immutable SHA-256-bound manifest artifact plus the retained runtime pack.
 3. `publish` downloads the artifact by ID in an isolated job (`id-token: write`), validates every tarball without executing repository code, and submits missing versions to npm with provenance.
 4. `tag` verifies npm registry metadata, archive digests, and SLSA v1 provenance before creating the Git tags and GitHub releases (keeping `@waffle-os/relay@<version>` as a draft until binaries attach).
 5. `build-binaries` runs in parallel with `publish` and `tag`, building the static musl relay binaries and `wafflify` CLI and smoke-testing them against the retained runtime tarball.
 6. `attach-binaries` downloads the verified binary assets by ID, uploads missing or incomplete assets via the GitHub REST API, verifies every asset digest, and publishes the `@waffle-os/relay@<version>` draft release.
 
-To recover an interrupted release after `main` has moved on, use **Re-run failed jobs** on the original Release run for that release commit so `GITHUB_SHA` and the retained artifact IDs stay intact. If a `wafflify.wasm` cache entry was evicted, dispatch `ci.yml` on current `main` (or rerun the original Main CI producer run if Wafflify inputs changed since the release commit, because dispatching current `main` repopulates only its own cache key), then rerun the failed jobs on the original Release run. Manual `workflow_dispatch` on `release.yml` evaluates and repairs only the current `main` tip.
+To recover an interrupted release after `main` has moved on, use **Re-run failed jobs** on the original Release run for that release commit so `GITHUB_SHA` and the retained artifact IDs stay intact. If the cache entry of `wafflify.wasm` or of the kernel's core was evicted, dispatch `ci.yml` on current `main` (or rerun the original Main CI producer run if the inputs of that module changed since the release commit, as those of the core often do, because dispatching current `main` repopulates only its own cache key), then rerun the failed jobs on the original Release run. Manual `workflow_dispatch` on `release.yml` evaluates and repairs only the current `main` tip.
 
 From a clean checkout, pack and verify candidate archives without publishing:
 

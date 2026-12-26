@@ -189,7 +189,13 @@ export class MemoryBudget {
    * then.
    */
   refusal(pages: number, leaving = 0, all = pages): NoRoom | undefined {
-    const most = this.mostFor(all)
+    return this.refusalWithin(this.mostFor(all), pages, leaving)
+  }
+  /** The same for the `pages` of a new instance that a saved program goes on in, see `fit`. */
+  refusalToFit(pages: number): NoRoom | undefined {
+    return this.refusalWithin(this.limits.pages, pages)
+  }
+  private refusalWithin(most: number, pages: number, leaving = 0): NoRoom | undefined {
     const fits = (): boolean => this.kernel.memoryHeld() + this.shared() + pages - leaving <= most
     return fits() || (dropLarge() && fits()) ? undefined : this.tooMuch(pages, most)
   }
@@ -244,9 +250,15 @@ export class MemoryBudget {
   /** What this Worker only keeps for its next fork goes first. */
   private reserve(pages: number, most: number): boolean {
     const own = most - this.shared()
-    return (
-      this.kernel.reserveMemory(pages, own) ||
-      (dropLarge() && this.kernel.reserveMemory(pages, own))
-    )
+    return this.reserveIn(own, pages) || (dropLarge() && this.reserveIn(own, pages))
+  }
+  /**
+   * It looks first, because `reserveMemory` counts the pages before it knows whether they fit. Beside a program that keeps asking
+   * for too much, others would be refused what is there. Two that fit alone but not together may still both be refused when they
+   * ask at the same moment.
+   */
+  private reserveIn(own: number, pages: number): boolean {
+    const { kernel } = this
+    return kernel.memoryHeld() + pages <= own && kernel.reserveMemory(pages, own)
   }
 }

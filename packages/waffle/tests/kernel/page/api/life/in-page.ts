@@ -3,7 +3,9 @@ import { type PageView, pageView, Sight } from "../../../../../kernel/page/api/l
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
+import { lifeLock } from "../../../../../store/disk/disk-watch.ts"
 import { openSign } from "../../../../../store/disk/site-sign.ts"
+import { holdLock } from "../../../../../store/disk/web-locks.ts"
 import { Errno, type ErrnoCode, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import { DASH, ENV, sleep, textOf } from "../case.ts"
 import { holdSign } from "./held-sign.ts"
@@ -18,6 +20,11 @@ export async function sh(runtime: Runtime, script: string): Promise<string> {
 }
 const errnoName = (errno: ErrnoCode): string =>
   Object.entries(Errno).find(([, value]) => value === errno)![0]
+/** The name of an error, the reason for it if it has one, and its message. */
+function partsOf(error: Error & { readonly reason?: string }): readonly string[] {
+  const { name, reason, message } = error
+  return [name, String(reason), message]
+}
 /** Nothing, or why it failed. */
 export async function codeOf(work: Promise<unknown>): Promise<string | undefined> {
   try {
@@ -37,6 +44,8 @@ export async function heldLocks(): Promise<string[]> {
 }
 
 const LOOK_MS = 10
+/** A disk Worker that is busy for so long hears of nothing meanwhile. */
+const NO_TIME_MS = 300
 /** All browsers but Firefox have cleared a site by then. */
 const CLEAR_MS = 1000
 
@@ -50,18 +59,20 @@ const NOT_EXPECTED_MS = 21_000
 export interface Step {
   readonly owner: string
   readonly method: string
+  /** Only the calls whose first argument begins like this count. */
+  readonly of?: string
   readonly time: number
 }
 
 export const volumeLock = (volume: string): string => `volume:${volume}`
-/** Somebody else has the volume until the answer is called. */
+/**
+ * Somebody else has the volume until the answer is called. Like every owner it has the lock of a living disk Worker too. Who has none is
+ * a page that the browser has stopped, and loses the volume to whoever waits for it.
+ */
 export async function ownVolume(name: string): Promise<() => void> {
-  const taken = Promise.withResolvers<() => void>()
-  void navigator.locks.request(
-    volumeLock(name),
-    () => new Promise<void>((resolve) => taken.resolve(resolve)),
-  )
-  return taken.promise
+  const endLife = await holdLock(navigator.locks, lifeLock(crypto.randomUUID()))
+  const endVolume = await holdLock(navigator.locks, volumeLock(name))
+  return () => void endVolume().then(endLife)
 }
 
 /** As on a phone, where a page that nobody looks at gives its volume away. */
@@ -81,7 +92,7 @@ function createHiding(options: RuntimeOptions) {
     tell(Sight.Hidden)
     while ((await heldLocks()).some((name) => name.startsWith(volumeLock("")))) await sleep(LOOK_MS)
   }
-  return { ready: created.filesystem.ready(), hide }
+  return { ready: created.filesystem.ready(), hide, see: (sight: Sight) => tell(sight) }
 }
 
 interface Beside {
@@ -172,7 +183,7 @@ const inPage = {
   beginIntoClear(
     options: RuntimeOptions,
     path: string,
-    { owner, method, time }: Step,
+    { owner, method, of = "", time }: Step,
   ): Promise<string | undefined> {
     const script = `
       import ${JSON.stringify(new URL("/disk-worker.js", location.href).href)}
@@ -180,7 +191,8 @@ const inPage = {
       const { ${method}: real } = prototype
       let calls = 0
       prototype.${method} = async function (...given) {
-        if (++calls === ${time}) await fetch(${JSON.stringify(new URL(path, location.href).href)})
+        const counts = String(given[0]).startsWith(${JSON.stringify(of)})
+        if (counts && ++calls === ${time}) await fetch(${JSON.stringify(new URL(path, location.href).href)})
         return real.apply(this, given)
       }`
     const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
@@ -215,6 +227,37 @@ const inPage = {
     await letGo()
     return failure
   },
+  /**
+   * The page is hidden while it waits for its volume, and its turn comes before the disk Worker has said that it waits no more. Tells who
+   * has the volume when all of that is over, or why the start has failed.
+   */
+  async hideAtTurn(options: RuntimeOptions, volume: string): Promise<readonly string[]> {
+    const script = `
+      import ${JSON.stringify(new URL("/disk-worker.js", location.href).href)}
+      const { abort } = AbortController.prototype
+      AbortController.prototype.abort = function (...why) {
+        for (const end = performance.now() + ${NO_TIME_MS}; performance.now() < end;);
+        return abort.apply(this, why)
+      }`
+    const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
+    const disk = (): Worker => new Worker(url, { type: "module" })
+    const { ready, hide, see } = createHiding({ ...options, workers: { disk } })
+    const failure = await codeOf(ready)
+    if (failure !== undefined) return [failure]
+    await sh(live(), "echo old >/work/file; sync")
+    await hide()
+    const giveBack = await ownVolume(volume)
+    const lock = volumeLock(volume)
+    see(Sight.Visible)
+    const waits = async (): Promise<boolean> =>
+      (await navigator.locks.query()).pending!.some(({ name }) => name === lock)
+    while (!(await waits())) await sleep(LOOK_MS)
+    see(Sight.Hidden)
+    await sleep(NO_TIME_MS / 2)
+    giveBack()
+    await sleep(2 * NO_TIME_MS)
+    return (await heldLocks()).filter((name) => name === lock)
+  },
   /** Another page starts with the same volume and ends again. Tells how it started. */
   async beginBeside(options: RuntimeOptions): Promise<string | undefined> {
     const { life, close } = await openBeside()
@@ -240,18 +283,25 @@ const inPage = {
     await Promise.all(writing)
     return found
   },
-  /** Nothing, or the name of the error, the reason for it and its message. */
+  /** Nothing, or what is wrong. */
   write: (path: string): Promise<readonly string[] | undefined> =>
     live()
       .filesystem.writeFile(path, "text")
-      .then(
-        () => undefined,
-        (error: Error & { readonly reason?: string }) => [
-          error.name,
-          String(error.reason),
-          error.message,
-        ],
-      ),
+      .then(() => undefined, partsOf),
+  /** How a program with an adapter ends, and what goes wrong while it is loaded. */
+  async adapted(name: string) {
+    const module = new Blob(["export default () => ({ imports: {} })"], { type: "text/javascript" })
+    const path = `/usr/bin/${name}`
+    const wrong: (readonly string[])[] = []
+    live().registerAdapter(name, URL.createObjectURL(module))
+    live().registerProgram(path, {
+      adapter: name,
+      source: async () => new Uint8Array(await (await fetch("/programs/echo.wasm")).arrayBuffer()),
+      onLoad: (state) => state.kind === "error" && wrong.push(partsOf(state.error as Error)),
+    })
+    const { exit } = await live().run(path)
+    return { end: `${exit?.kind} ${exit?.code}`, wrong }
+  },
   /** Kills it once it has a process, whether a Worker has that yet or not. */
   async killed(script: string): Promise<unknown> {
     const command = live().spawn(DASH, ["-c", script], { env: ENV })

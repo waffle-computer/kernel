@@ -10,7 +10,7 @@ import {
 import { MountOver } from "../../store/disk/disk-loop.ts"
 import { holdVolume, isVolumeTaken } from "../../store/disk/disk-watch.ts"
 import { SiteSign } from "../../store/disk/site-sign.ts"
-import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
+import { answered, type GiveBack } from "../../store/disk/web-locks.ts"
 import { patiently } from "../../store/patience.ts"
 import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
 import { RuntimeStartupStage as Stage } from "../../vfs/shared/startup-stage.ts"
@@ -36,18 +36,24 @@ const RESTART_MS = 1000
 
 /** How to ask for the volume's lock. A test plays the browser. */
 export interface VolumeLock {
-  /** Until this Worker has it. The signal ends the wait. */
-  take(signal: AbortSignal): Promise<GiveBack>
+  /** Until this Worker has it. `late` ends the wait for somebody else who has it, and `unwanted` every wait. */
+  take(late: AbortSignal, unwanted?: AbortSignal): Promise<GiveBack>
   /** Whether anybody has it. */
   isTaken(): Promise<boolean>
   /** Something that the browser answers after it has given out what was free. */
   answered(): Promise<unknown>
 }
-/** The browser answers questions about locks in their order. So nobody else has the lock, or this comes first. */
-export const lockOf = (name: string): VolumeLock => ({
-  take: (signal) => holdVolume(name, signal),
-  isTaken: () => isVolumeTaken(name),
-  answered: () => isTaken(navigator.locks, `asked-${crypto.randomUUID()}`),
+/**
+ * The browser answers questions about locks in their order. So nobody else has the lock, or this comes first. It asks twice because
+ * whoever has got the lock asks once more, see `holdVolume`.
+ */
+export const lockOf = (
+  name: string,
+  locks: Pick<LockManager, "query" | "request"> = navigator.locks,
+): VolumeLock => ({
+  take: (late, unwanted) => holdVolume(name, unwanted, locks, late),
+  isTaken: () => isVolumeTaken(name, locks),
+  answered: () => answered(locks).then(() => answered(locks)),
 })
 
 /** Waits for the volume as long as `patience` says, or until nobody wants it any more. */
@@ -59,7 +65,7 @@ export async function takeVolume(
 ): Promise<GiveBack> {
   const { onBusy, reloadGraceMs } = patience
   const late = new AbortController()
-  const taking = lock.take(unwanted ? AbortSignal.any([late.signal, unwanted]) : late.signal)
+  const taking = lock.take(late.signal, unwanted)
   // It counts once it is waited for.
   taking.catch(() => {})
   const isFree = await Promise.race([taking.then(() => true), lock.answered().then(() => false)])

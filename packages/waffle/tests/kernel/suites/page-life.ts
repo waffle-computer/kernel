@@ -24,6 +24,8 @@ const MANIFEST = "/programs/manifest.json"
 const MACHINE = "/machine.js"
 /** What the page's calls about files need. The page asks for it when a program has first said something, or with the first such call. */
 const FILE_CALLS = "/code.js"
+/** What programs with an adapter need. The page asks for it with the first of them. */
+const LANES = "/lanes.js"
 /** Has asked for them. The browser doesn't say which file it waits for. */
 const PAGE = "/page.js"
 const SAVED = { filesystem: { storage: "opfs", name: "life" } } as const
@@ -90,6 +92,9 @@ const beginLongBeforeSign = (
   options: Parameters<LifeOfPage["begin"]>[0],
 ): Promise<string | undefined> =>
   (globalThis as unknown as InPage).life.beginLongBeforeSign(options)
+const hideAtTurn = (
+  given: Readonly<Parameters<LifeOfPage["hideAtTurn"]>>,
+): Promise<readonly string[]> => (globalThis as unknown as InPage).life.hideAtTurn(...given)
 const beginBeside = (options: Parameters<LifeOfPage["begin"]>[0]): Promise<string | undefined> =>
   (globalThis as unknown as InPage).life.beginBeside(options)
 const isLost = (): boolean => (globalThis as unknown as InPage).life.isLost()
@@ -137,6 +142,8 @@ const forget = (database: string): Promise<void> =>
 const found = (kind: string): Promise<unknown> => (globalThis as unknown as InPage).life.found(kind)
 const write = (path: string): Promise<readonly string[] | undefined> =>
   (globalThis as unknown as InPage).life.write(path)
+const adapted = (name: string): ReturnType<LifeOfPage["adapted"]> =>
+  (globalThis as unknown as InPage).life.adapted(name)
 
 const unlike = (got: unknown, right: unknown): string | undefined =>
   JSON.stringify(got) === JSON.stringify(right)
@@ -345,7 +352,7 @@ async function clearWithOldFolder(bench: Bench): Promise<string | undefined> {
 const STEPS: Readonly<Record<string, Step>> = {
   "the look for the site's folder": { owner: "StorageManager", method: "getDirectory", time: 1 },
   "the disk Worker's first lock": { owner: "LockManager", method: "request", time: 1 },
-  "the volume's lock": { owner: "LockManager", method: "request", time: 3 },
+  "the volume's lock": { owner: "LockManager", method: "request", of: "volume:", time: 1 },
   "the second look for the folder": { owner: "StorageManager", method: "getDirectory", time: 2 },
   "the look for the volume's file": {
     owner: "FileSystemDirectoryHandle",
@@ -488,6 +495,8 @@ async function clearWhileEnding({ tab }: Bench): Promise<string | undefined> {
 }
 
 const RELOAD = "Load the page again"
+/** EIO, as Linux counts. */
+const UNREADABLE = "start-failed 5"
 /** The script never comes while `answer` is what the server says. Only a page that is older than the server has to be loaded again. */
 const fileCallsFail =
   (answer: Answer, reason: string) =>
@@ -503,6 +512,18 @@ const fileCallsFail =
       ["RuntimeFileError", reason, reason === "other-version", undefined, "text"],
     )
   }
+/** The page hears why. To the program that starts it, the file can't be read. */
+async function adapterCodeIsGone({ tab, server }: Bench): Promise<string | undefined> {
+  server.answer(LANES, GONE["is gone"]!)
+  await tab.evaluate(begin, {})
+  const { end: first, wrong } = await tab.evaluate(adapted, "first")
+  const heard = wrong.map(([name, why, message]) => [name, why, message?.includes(RELOAD)])
+  server.behave()
+  return unlike(
+    [first, heard, await tab.evaluate(adapted, "second")],
+    [UNREADABLE, [["RuntimeFileError", "other-version", true]], { end: "exited 0", wrong: [] }],
+  )
+}
 const CUT_AFTER_MS = 50
 /** What goes wrong once with a script that the server has all the time. */
 const ONCE: Readonly<Record<string, Answer>> = {
@@ -598,6 +619,10 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       name: "the script for calls about files breaks off each time",
       work: fileCallsFail(ONCE["that breaks off once"]!, "unreachable"),
     },
+    {
+      name: "the server has no script for programs with an adapter any more",
+      work: adapterCodeIsGone,
+    },
     ...Object.entries(ONCE).map(([what, answer]) => ({
       name: `a script for calls about files ${what} is asked for again`,
       work: fileCallsFailOnce(answer),
@@ -638,6 +663,11 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       onlyIn: Engine.Firefox,
     },
     { name: "a volume without the site's sign", work: startWithoutSign },
+    {
+      name: "a page that is hidden just as its turn for the volume comes keeps nobody out",
+      work: async ({ tab }) =>
+        unlike(await tab.evaluate(hideAtTurn, [SAVED, SAVED.filesystem.name] as const), []),
+    },
     {
       name: "a start after a clear while the page was busy and a program saved",
       work: clearWhileBusy,

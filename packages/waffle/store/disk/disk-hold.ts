@@ -75,9 +75,14 @@ export const isHeard = (w: Int32Array): boolean =>
   Atomics.load(w, Head.DISK_HOLD) === DiskHold.HEARD || isOnceSaved(w)
 /** Its last save is done, and nobody can use the file. It may be on its way back. */
 export const isClosed = (w: Int32Array): boolean =>
-  fileState(w) === FileState.CLOSED || fileState(w) === FileState.RETURNING
+  isOut(fileState(w)) || fileState(w) === FileState.RETURNING
+const isOut = (state: FileState): boolean =>
+  state === FileState.CLOSED || state === FileState.LEAVING
 /** The page has given its file to others, and hasn't asked for it back. */
-export const isAway = (w: Int32Array): boolean => fileState(w) === FileState.CLOSED && isLetGo(w)
+export const isAway = (w: Int32Array): boolean => isOut(fileState(w)) && isLetGo(w)
+/** The lock is free for others too, and the disk Worker asks for it only when the page wants the file back. */
+export const isVolumeFree = (w: Int32Array): boolean =>
+  fileState(w) === FileState.CLOSED && isLetGo(w)
 /** It has asked for it back, and doesn't have it yet. */
 export const isComingBack = (w: Int32Array): boolean =>
   !isLetGo(w) && (isClosed(w) || fileState(w) === FileState.CLOSING)
