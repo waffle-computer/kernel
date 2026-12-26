@@ -16,18 +16,18 @@ import { formatGroups, GroupsHead, type GroupTable, groupTableBytes } from "./me
 
 const WORD_BYTES = 4
 const PAGE = 65536
+export const pagesIn = ({ buffer }: WebAssembly.Memory): number => buffer.byteLength / PAGE
 const ALIGNED = 64
 const upTo = (value: number, unit: number): number => Math.ceil(value / unit) * unit
 /** Behind the tables, the areas of the modules and the page's room. */
 const areasOf = (at: KernelLayout): number => upTo(at.base * WORD_BYTES + at.bytes, ALIGNED)
-/** With lanes, their room is behind the page's. With `groups`, programs can share a memory, and their table is last. */
-export const newTables = (
-  at: KernelLayout,
-  hasLanes = false,
-  groups?: GroupTable,
-): WebAssembly.Memory => {
-  const rooms = hasLanes ? laneRoomOf(at) + WINDOW_BYTES : roomOf(at) + ROOM.BYTES
-  const end = upTo(rooms, ALIGNED)
+/**
+ * The room for lanes is behind the page's. Any page can get a program behind one later, and by then all Workers have this memory. So
+ * the room is there from the start: Safari takes all that a shared memory may grow to at once, so a later one would save nothing.
+ * With `groups`, programs can share a memory, and their table is last.
+ */
+export const newTables = (at: KernelLayout, groups?: GroupTable): WebAssembly.Memory => {
+  const end = upTo(laneRoomOf(at) + WINDOW_BYTES, ALIGNED)
   const pages = Math.ceil((end + (groups ? groupTableBytes(groups) : 0)) / PAGE)
   const tables = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
   begin(tables.buffer as unknown as SharedArrayBuffer)

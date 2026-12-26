@@ -33,6 +33,7 @@ export function machineOf(
     compileAhead: () => Promise.resolve(),
     placeCopies: () => {},
     packedProblem: () => undefined,
+    openLanes: () => Promise.reject(new Error("no program can start here")),
     stop,
   }
 }

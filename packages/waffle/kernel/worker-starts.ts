@@ -8,7 +8,8 @@ const MOST_PAUSE_MS = 10_000
  * lived for longer than the longest one. A page never stops trying: what was missing, such as memory or a script, may be there again.
  */
 export class WorkerStarts {
-  private isOver = false
+  /** No Worker can be started any more. */
+  isOver = false
   /** Starts that have failed since the last one that didn't. */
   failures = 0
   /** Workers that were lost or could not be started, without one in between that has lived for long. */
@@ -53,7 +54,6 @@ export class WorkerStarts {
       { cause: error },
     )
   }
-  /** No Worker can be started any more. */
   giveUp(): void {
     this.isOver = true
   }

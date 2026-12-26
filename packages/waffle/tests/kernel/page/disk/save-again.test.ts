@@ -52,8 +52,6 @@ interface Ending {
   readonly told: readonly Told[]
   /** Until the disk Worker has said that it gave the lock back. The page can see sooner that the file is closed. */
   untilGiven(): Promise<void>
-  /** The page had to end the disk Worker to have the lock. */
-  readonly isFreed: () => boolean
 }
 async function page(disk: Omit<RefusingDisk, "memory">, then: Then = {}): Promise<Ending> {
   const at = layoutOf(SIZES)
@@ -79,13 +77,7 @@ async function page(disk: Omit<RefusingDisk, "memory">, then: Then = {}): Promis
   const store = new SharedStore(memory, at, PAGE_OWNER)
   expect([put(store, LAST, 2), put(store, GONE, 2)]).toEqual([PAGE, PAGE])
   const words: StoreWords = { w: store.w, at }
-  let isFreed = false
-  const stuck = {
-    isThere: async () => true,
-    isHeld: async () => false,
-    free: async () => void (isFreed = true),
-  }
-  const own = await startMounted({ stuck }, quiet)
+  const own = await startMounted({}, quiet)
   const eyes = new Eyes()
   const parking = new Parking(eyes, Park.Auto)
   parking.opened(store.w)
@@ -98,7 +90,7 @@ async function page(disk: Omit<RefusingDisk, "memory">, then: Then = {}): Promis
   const untilGiven = async (): Promise<void> => {
     while (!told.includes(Told.GIVEN)) await Promise.race([Bun.sleep(1), failed])
   }
-  return { eyes, close, words, told, untilGiven, isFreed: () => isFreed }
+  return { eyes, close, words, told, untilGiven }
 }
 const full = (times: number): Omit<RefusingDisk, "memory"> => ({
   writes: Array<Device>(times).fill(Device.FULL),
@@ -109,25 +101,23 @@ const FULL = { writes: [], rest: Device.FULL }
 test.each([0, 1, 2, 3])(
   "a last save that the disk refuses is tried again, and nobody else can have the volume before. Refused: %i",
   async (refusals) => {
-    const { close, words, told, untilGiven, isFreed } = await page(full(refusals))
+    const { close, words, told, untilGiven } = await page(full(refusals))
     expect([await close(NEVER), isAllKept(words)]).toEqual([true, true])
     await untilGiven()
     expect(told).toEqual(Array<Told>(refusals).fill(Told.REFUSED).concat(Told.GIVEN))
-    expect(isFreed()).toBe(false)
   },
 )
 test("a disk that never takes it is given up in time, the page says so, and others can have the volume", async () => {
-  const { close, words, told, untilGiven, isFreed } = await page(FULL)
+  const { close, words, told, untilGiven } = await page(FULL)
   expect([await close(SHORT_MS), isAllKept(words)]).toEqual([false, false])
   await untilGiven()
   // One try and the last one, and each asks twice at most. Without a pause between them there would be hundreds.
   expect(told.filter((one) => one === Told.REFUSED).length).toBeLessThan(MANY_TRIES)
-  expect(isFreed()).toBe(false)
 })
 test("a disk that refuses once and then hangs is given up too", async () => {
-  const { close, told, isFreed } = await page({ writes: [Device.FULL], rest: Device.HANGS })
+  const { close, told } = await page({ writes: [Device.FULL], rest: Device.HANGS })
   expect(await close(SHORT_MS)).toBe(false)
-  expect([told, isFreed()]).toEqual([[Told.REFUSED], true])
+  expect(told).toEqual([Told.REFUSED])
 })
 test("a site that is cleared while the end tries again ends it at once", async () => {
   let w: Int32Array | undefined
@@ -137,7 +127,7 @@ test("a site that is cleared while the end tries again ends it at once", async (
   )
   ;({ w } = ending.words)
   expect(await ending.close(NEVER)).toBe(false)
-  expect([Atomics.load(w, Head.FILE_STATE), ending.isFreed()]).toEqual([FileState.CLEARED, true])
+  expect(Atomics.load(w, Head.FILE_STATE)).toBe(FileState.CLEARED)
 })
 test("a page that ends saves everything before it waits for what a doubt meant, because the browser may never say so", async () => {
   const { close, words } = await page({ ...full(0), isSilent: true })
@@ -170,16 +160,13 @@ test.each([0, 1])(
   "a volume that somebody else has changed is not tried again, and what was not saved by then is not saved. Refused before: %i",
   async (refusals) => {
     const refused = Array<Device>(refusals).fill(Device.FULL)
-    const { close, words, told, isFreed } = await page({
+    const { close, words, told } = await page({
       writes: refused.concat(Device.TAKEN),
       rest: Device.WELL,
     })
     expect(await close(NEVER)).toBe(false)
     expect(Atomics.load(words.w, Head.FILE_STATE)).toBe(FileState.CHANGED)
-    expect([told.filter((what) => what === Told.REFUSED).length, isFreed()]).toEqual([
-      refusals,
-      true,
-    ])
+    expect(told.filter((what) => what === Told.REFUSED)).toHaveLength(refusals)
   },
 )
 

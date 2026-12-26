@@ -3,7 +3,9 @@ import { type PageView, pageView, Sight } from "../../../../../kernel/page/api/l
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
+import { lifeLock } from "../../../../../store/disk/disk-watch.ts"
 import { openSign } from "../../../../../store/disk/site-sign.ts"
+import { holdLock } from "../../../../../store/disk/web-locks.ts"
 import { Errno, type ErrnoCode, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import { DASH, ENV, sleep, textOf } from "../case.ts"
 import { holdSign } from "./held-sign.ts"
@@ -18,6 +20,11 @@ export async function sh(runtime: Runtime, script: string): Promise<string> {
 }
 const errnoName = (errno: ErrnoCode): string =>
   Object.entries(Errno).find(([, value]) => value === errno)![0]
+/** The name of an error, the reason for it if it has one, and its message. */
+function partsOf(error: Error & { readonly reason?: string }): readonly string[] {
+  const { name, reason, message } = error
+  return [name, String(reason), message]
+}
 /** Nothing, or why it failed. */
 export async function codeOf(work: Promise<unknown>): Promise<string | undefined> {
   try {
@@ -58,14 +65,14 @@ export interface Step {
 }
 
 export const volumeLock = (volume: string): string => `volume:${volume}`
-/** Somebody else has the volume until the answer is called. */
+/**
+ * Somebody else has the volume until the answer is called. Like every owner it has the lock of a living disk Worker too. Who has none is
+ * a page that the browser has stopped, and loses the volume to whoever waits for it.
+ */
 export async function ownVolume(name: string): Promise<() => void> {
-  const taken = Promise.withResolvers<() => void>()
-  void navigator.locks.request(
-    volumeLock(name),
-    () => new Promise<void>((resolve) => taken.resolve(resolve)),
-  )
-  return taken.promise
+  const endLife = await holdLock(navigator.locks, lifeLock(crypto.randomUUID()))
+  const endVolume = await holdLock(navigator.locks, volumeLock(name))
+  return () => void endVolume().then(endLife)
 }
 
 /** As on a phone, where a page that nobody looks at gives its volume away. */
@@ -276,18 +283,25 @@ const inPage = {
     await Promise.all(writing)
     return found
   },
-  /** Nothing, or the name of the error, the reason for it and its message. */
+  /** Nothing, or what is wrong. */
   write: (path: string): Promise<readonly string[] | undefined> =>
     live()
       .filesystem.writeFile(path, "text")
-      .then(
-        () => undefined,
-        (error: Error & { readonly reason?: string }) => [
-          error.name,
-          String(error.reason),
-          error.message,
-        ],
-      ),
+      .then(() => undefined, partsOf),
+  /** How a program with an adapter ends, and what goes wrong while it is loaded. */
+  async adapted(name: string) {
+    const module = new Blob(["export default () => ({ imports: {} })"], { type: "text/javascript" })
+    const path = `/usr/bin/${name}`
+    const wrong: (readonly string[])[] = []
+    live().registerAdapter(name, URL.createObjectURL(module))
+    live().registerProgram(path, {
+      adapter: name,
+      source: async () => new Uint8Array(await (await fetch("/programs/echo.wasm")).arrayBuffer()),
+      onLoad: (state) => state.kind === "error" && wrong.push(partsOf(state.error as Error)),
+    })
+    const { exit } = await live().run(path)
+    return { end: `${exit?.kind} ${exit?.code}`, wrong }
+  },
   /** Kills it once it has a process, whether a Worker has that yet or not. */
   async killed(script: string): Promise<unknown> {
     const command = live().spawn(DASH, ["-c", script], { env: ENV })
