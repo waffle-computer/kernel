@@ -461,14 +461,8 @@ export const mutants: readonly DiskDefect[] = [
     // Without a record, a file of whole segments counts as a volume that has lost its first commits.
     name: "record-that-cannot-be-read-counts-as-none",
     file: ROOT,
-    find: "    file.read(new Uint8Array(words.buffer), { at })\n    return words\n",
-    replace: `    try {
-      file.read(new Uint8Array(words.buffer), { at })
-    } catch {
-      words.fill(0)
-    }
-    return words
-`,
+    find: "state: Slot.UNREAD, unread: error }",
+    replace: "state: Slot.BLANK }",
     caughtBy: DiskCheck.GIVES,
     foundIn: "no-root-record-can-be-read",
   },
