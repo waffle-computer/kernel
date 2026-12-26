@@ -90,8 +90,8 @@ export interface SharedFilesystemOptions {
    * Once disposal has ended the kernel's parked waits (workspace and file locks, watch reads),
    * how long the page may see no answer and no finished storage call while a request waits on the
    * kernel, final sync included, before it stops the kernel's Worker (default 10,000 ms, at most
-   * 2,147,483,647). Each answer and each finished storage call it sees restarts it; it looks for
-   * finished calls ten times per limit. Waits on guest code never count. Unsynced writes may be lost.
+   * 2,147,483,647). Each answer and each finished storage call it hears of restarts it, which
+   * is at most every 100 ms. Waits on guest code never count. Unsynced writes may be lost.
    */
   readonly shutdownTimeoutMs?: number
 }

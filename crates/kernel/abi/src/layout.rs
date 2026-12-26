@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 1165461464;
+pub const VERSION: i32 = 664572757;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -565,7 +565,7 @@ pub mod head {
     pub const DISK_BLOCKS: u32 = 1344;
     pub const DISK_FREE: u32 = 1348;
     pub const DISK_AVAILABLE: u32 = 1352;
-    pub const SITE: u32 = 1356;
+    pub const DOUBTS_SETTLED: u32 = 1356;
     pub const MEMORY_INODES: u32 = 1364;
     pub const MEMORY_SLOTS: u32 = 1368;
     pub const WORK_AT: u32 = 1372;
@@ -573,6 +573,7 @@ pub mod head {
     pub const LOST_BY: u32 = 1380;
     pub const LOST_TO: u32 = 1384;
     pub const LOST_AT: u32 = 1388;
+    pub const SEEN: u32 = 1396;
     pub const MOUNTS: u32 = 1408;
     pub const HELD: u32 = 1920;
     pub const LOADS: u32 = 2432;
@@ -704,11 +705,6 @@ crate::numbered! { Durable
     Disk = 1,
     Worker = 2,
 }
-crate::numbered! { SiteState
-    Kept = 0,
-    Unsure = 1,
-    Cleared = 2,
-}
 crate::numbered! { FileType
     Unknown = 0,
     Fifo = 1,
@@ -834,7 +830,8 @@ pub mod terminal {
     pub const WRITER: u32 = 648;
     pub const INPUT_OVER: u32 = 652;
     pub const READER: u32 = 656;
-    pub const END: u32 = 660;
+    pub const MODE: u32 = 660;
+    pub const END: u32 = 664;
 }
 pub mod terminal_line {
     pub const RAW_TAIL: u32 = 0;

@@ -4,6 +4,7 @@
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/facts.ts [CASE...]`, with `SEED` for other trees.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { Open } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { type Facts, factsAt, factsOfOpen } from "../../../kernel/core/facts-in-rust.ts"
@@ -11,6 +12,9 @@ import { FactsText } from "../../../kernel/core/facts.ts"
 import { type AskedPath, PAGE_ITSELF } from "../../../kernel/core/page.ts"
 import { ActsAs, Answer, PathHow } from "../../../kernel/core/shared-numbers.ts"
 import { ModeFlag } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import { CONSOLE } from "../../../kernel/devices/number.ts"
+import { devices } from "../../../kernel/late/system-image.ts"
 import { Rights } from "../../../kernel/page/own/files/rights.ts"
 import { End, Links, type Start, Walk } from "../../../kernel/page/own/rooted/walk.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
@@ -22,13 +26,14 @@ import {
   Head,
   InodeField,
   newStat,
+  P,
   ROOT_INO,
   StoreErrno,
   type StoreStat,
   USER,
   Waiter,
 } from "../core.ts"
-import { copyOf, differences, LONG, newWorker, OTHER, tablesOf, worldOn } from "../world.ts"
+import { copyOf, differences, LONG, newWorker, OTHER, tablesOf, WORKER, worldOn } from "../world.ts"
 import { Dice } from "./dice.ts"
 import { Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -36,6 +41,9 @@ import { type Cases, type Findings, runCases } from "./findings.ts"
 import { bare } from "../../../kernel/page/own/files/paths.ts"
 import { grow, type Growth, pathBy, TOP } from "./grown-tree.ts"
 import { OwnPage } from "./own-page.ts"
+import { makeForPage } from "./page-terminals.ts"
+import { Program } from "./program.ts"
+import { childOf } from "./relatives.ts"
 import { howOf, mountIn, startAt } from "./rooted-starts.ts"
 import { chooseCore } from "./version.ts"
 
@@ -48,6 +56,13 @@ const [TREES, PATHS] = [40, 300] as const
 const MODE = 0o755
 const TEXT = Uint8Array.of(1, 2, 3)
 const MOST_TRIES = 20
+const [CONSOLE_NAME, FIRST_SIDE, SECOND_SIDE] = [
+  "/dev/console",
+  "/dev/pts/0",
+  "/dev/pts/1",
+] as const
+/** What a new terminal says of itself, besides whose it is. Its node in TypeScript belongs to root. */
+const OF_TERMINALS = { gid: 5, mode: 0o620 } as const
 /** Every kind of answer has to come up so often. */
 const SELDOM = 3
 /** Somebody comes between two steps of a call, which only the build for tests lets happen. */
@@ -382,6 +397,44 @@ const cases: Cases = {
     f.isTrue("what stands for it", typeof tool === "object" && tool.stat?.aux === 1)
     f.isWhole(h)
   },
+  "a terminal says itself whose it is, and is found again by the number of its node"(f) {
+    const h = new Hand(false)
+    const looks = new Looks(h.world)
+    const program = withTerminals(f, h)
+    const { slot } = program.by!
+    for (const path of [CONSOLE_NAME, "/dev/tty", "/dev/ptmx", "/dev/pts/ptmx"])
+      same(f, looks, `${path} without a terminal`, looks.everywhere(path))
+    const [first, second] = [looks.everywhere(FIRST_SIDE), looks.everywhere(SECOND_SIDE)]
+    f.equal("no terminal", looks.inRust(first), -Errno.NOENT)
+    f.isTrue("the page's terminal", makeForPage(h.world.kernel, slot) >= 0)
+    h.world.kernel.beFirst(slot)
+    h.world.kernel.setProc(slot, P.Uid, USER)
+    const [master, side] = program.terminal(PtyFlag.NOCTTY)
+    const byName = program.open(SECOND_SIDE, 0, 0, Open.PATH)
+    f.equal("only its name is open", byName, 0)
+    const name = program.opened!
+    for (const [asking, uid] of [
+      [looks.everywhere(CONSOLE_NAME), 0],
+      [first, 0],
+      [second, USER],
+    ] as const) {
+      const { path } = asking
+      const node = looks.inTypeScript(asking)
+      if (typeof node === "number" || !node.stat) return f.equal(path, node, "a file")
+      const stat = { ...node.stat, ...OF_TERMINALS, uid }
+      const told = looks.inRust(asking, { expected: stat, unchanged: stat })
+      f.equal(path, unlike(told, { ...node, stat }), "")
+    }
+    const [found, held] = [looks.inRust(second), looks.open(slot, name, FactsText.LINK)]
+    const statOf = (told: Told): string => JSON.stringify(typeof told === "object" && told.stat)
+    f.equal("the name that is open", statOf(held), statOf(found))
+    for (const [what, fd] of Object.entries({ "a side": side, "a master": master }))
+      f.equal(what, looks.open(slot, fd, FactsText.LINK), -StoreErrno.XDEV)
+    f.equal("close the master", program.close(master), 0)
+    f.equal("without its master", looks.inRust(second), -Errno.NOENT)
+    f.equal("the open name of it", looks.open(slot, name, FactsText.LINK), -Errno.NOENT)
+    f.isWhole(h)
+  },
   "without a rooted folder the page is root only where the path leads word for word"(f) {
     const h = new Hand(false)
     const looks = new Looks(h.world)
@@ -640,6 +693,16 @@ const cases: Cases = {
       f.isTrue("somebody has replaced it", before !== after)
     }
   },
+}
+/** A program, and the names that a system has in `/dev`. */
+function withTerminals(f: Findings, h: Hand): Program {
+  h.addProc()
+  const { files } = h.world
+  for (const [what, make] of devices(files)) f.equal(`make ${what}`, make(), 0)
+  f.equal(`make ${CONSOLE_NAME}`, files.device(CONSOLE_NAME, CONSOLE), 0)
+  const program = new Program(h)
+  program.by = childOf(h, h.task, WORKER)
+  return program
 }
 /** As a program does that puts a file of the system where the page looks for one of its own. */
 function plantIn(files: Files, dice: Dice): void {

@@ -71,6 +71,7 @@ async function deletedAfter({ duringLastFlush, whileClosed }: Course): Promise<S
     getSize: data.getSize.bind(data),
     truncate: data.truncate.bind(data),
     close: () => {},
+    isSiteKept: async () => true,
     isCurrent: async () => true,
     reopen: async () => true,
   }
