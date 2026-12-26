@@ -537,8 +537,8 @@ export class Model {
   }
   private readonly asRoot = () => ({ person: SYSTEM, links: 0 })
   /**
-   * Each directory that is missing belongs to whoever has the one above. TypeScript goes on as that one, so it may not get far, and
-   * it makes the first one of a path as root.
+   * Each directory that is missing belongs to whoever has the one above, but right below `/` to root. TypeScript goes on as whoever has
+   * the last one, so it may not get far.
    */
   private makeDirectories(path: string): number {
     let above = this.root
@@ -549,7 +549,7 @@ export class Model {
       const isMissing = !["", ".", ".."].includes(name) && above.type === FileType.DIR && !above.names.has(name)
       const place = isMissing ? this.leaf(this.root, part, { person, links: 0 }) : undefined
       if (place !== undefined && failed(place)) return place
-      const owner = this.isRepaired ? above : person
+      const owner = this.isRepaired && above !== this.root ? above : person
       const made = place ? this.add(person, place, () => this.node(FileType.DIR, 0o755, owner)) : above
       if (failed(made)) return made
       const next = this.walk(this.root, part, true, { person, links: 0 })
