@@ -15,12 +15,8 @@ import {
   Head,
   Kernel,
   MAX_WORKERS,
-  newStat,
   nextTurn,
-  OpenFlag,
   PAGE_OWNER,
-  ROOT_INO,
-  StoreErrno,
   W,
   WORD_BYTES,
   WORKER_BASE,
@@ -31,6 +27,7 @@ import { FIRST, foundAt, isBehindTables, namePair, PairWatch, SECOND, seenBy } f
 import { AT, formatTables, nameOf, storeWords, TABLES_BYTES } from "../tables.ts"
 import { tidy } from "../tidy.ts"
 import { Seen } from "../watch.ts"
+import { bringPrograms, installProgram, keptIn, openNameless } from "./files.ts"
 import {
   actorOf,
   type Cut,
@@ -85,11 +82,13 @@ interface Tables {
   /** With the core in Rust. */
   readonly pair?: PairInRust | undefined
 }
-/** `inside` runs in the middle of the change. */
+const nothing = (): void => {}
+/** `inside` runs in the middle of the change, and `done` when it is whole. */
 function change(
   kernel: Kernel,
   { note, atRisk }: Context<LivesPlan>,
-  inside: () => void = () => {},
+  inside: () => void = nothing,
+  done: () => void = nothing,
 ): void {
   kernel.lock()
   const { words } = kernel
@@ -103,6 +102,7 @@ function change(
   kernel.chaos = () => {
     kernel.chaos = undefined
     note(N.DONE)
+    done()
   }
   kernel.commit()
 }
@@ -111,76 +111,63 @@ function changeAlone({ kernel, pair }: Tables, context: Context<LivesPlan>): voi
   if (pair) return pair.change()
   change(kernel, context)
 }
-/** The one that breaks down. In Rust every other one is one that is refused. */
-function changeUntilCut(tables: Tables, cut: Cut, context: Context<LivesPlan>): void {
-  if (tables.pair && cut.change % 2 === 1) return tables.pair.refuse()
-  changeAlone(tables, context)
-}
 class Halfway extends Error {}
-/** Two open files without a name, as a program has them that nobody else shall find. Each has a page, which is free again after it. */
-const NAMELESS = 2
-const CONTENTS = new Uint8Array(100).fill(7)
-/** Those of ended Workers stay open, because no process has them here. So there may be no room for more, and that is no fault. */
-function openNameless(files: Files, me: number): readonly number[] {
-  const handles: number[] = []
-  for (let i = 0; i < NAMELESS; i++) {
-    const path = `/${me}-${i}`
-    const handle = files.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o600)
-    if (handle === -StoreErrno.NOSPC) break
-    if (handle <= 0 || files.unlink(ROOT_INO, path) !== 0) throw new Error(`no file: ${handle}`)
-    handles.push(handle)
-    const written = files.write(handle, CONTENTS, 0)
-    if (written !== CONTENTS.length && written !== -StoreErrno.NOSPC)
-      throw new Error(`wrote ${written}`)
-  }
-  return handles
-}
 /** Each of its changes, which may close files that nobody names. In Rust one that is refused comes before each of the others. */
-function nextChange(tables: Tables, context: Context<LivesPlan>, frees = false): void {
+function nextChange(
+  tables: Tables,
+  context: Context<LivesPlan>,
+  frees = false,
+  done?: () => void,
+): void {
   const { kernel, files, pair } = tables
   if (!frees || !files) {
     pair?.refuse()
     return changeAlone(tables, context)
   }
   const handles = openNameless(files, context.me)
-  change(kernel, context, () => {
+  const close = (): void => {
     for (const handle of handles) files.release(handle)
     context.note(N.FREES)
-  })
-}
-/** As the host looks up a program: it asks again until it need not wait. */
-async function load(
-  files: Files,
-  steps: number,
-  { note, wasEnded }: Context<LivesPlan>,
-): Promise<void> {
-  const found = newStat()
-  try {
-    for (let i = 0; i < steps; i++) {
-      await files.patient(() => files.stat(ROOT_INO, "/", true, found))
-      await nextTurn()
-    }
-  } catch (error) {
-    if (wasEnded(error)) return
-    if (!(error instanceof Condemned)) throw error
-    note(N.STOPPED)
   }
-  note(N.LOADED)
+  change(kernel, context, close, done)
+}
+/**
+ * The one that breaks down. One that closes files may do so while it still opens them. In Rust every other one of the rest is one
+ * that is refused.
+ */
+function changeUntilCut(
+  tables: Tables,
+  cut: Cut,
+  context: Context<LivesPlan>,
+  frees: boolean | undefined,
+): void {
+  if (frees)
+    return nextChange(tables, context, frees, () => {
+      if (cut.whenDone) context.cutOff(cut.steps)
+    })
+  if (tables.pair && cut.change % 2 === 1) return tables.pair.refuse()
+  changeAlone(tables, context)
 }
 /** Tidies up after a call that broke down. False when that has broken down too. */
 function tidied({ kernel, files }: Tables, context: Context<LivesPlan>): boolean {
   const say = (): void => context.note(N.TIDIED)
+  if (context.plan.asks) context.note(N.ASKS, kernel.worker + 1)
   if (!tidy(kernel, context, files, say)) return false
   say()
   return true
 }
 /** A change that is cut off somewhere. */
-function cutChange(tables: Tables, cut: Cut, context: Context<LivesPlan>): void {
+function cutChange(
+  tables: Tables,
+  cut: Cut,
+  context: Context<LivesPlan>,
+  frees: boolean | undefined,
+): void {
   const { kernel } = tables
   const { plan, cutOff, wasCutOff, wasEnded } = context
-  cutOff(cut.steps)
+  if (!cut.whenDone) cutOff(cut.steps)
   try {
-    changeUntilCut(tables, cut, context)
+    changeUntilCut(tables, cut, context, frees)
   } catch (error) {
     if (!wasCutOff(error) || wasEnded(error)) throw error
     kernel.chaos = undefined
@@ -213,7 +200,7 @@ async function work(context: Context<LivesPlan>): Promise<void> {
   kernel.begin()
   // Both at once, so that somebody waits for either when it fails. Bun's test runner ends a thread for an error that nobody hears.
   await Promise.all([
-    life.loads && load(files, life.loads, context),
+    life.loads && bringPrograms(files, life, context),
     changeAll({ kernel, files, pair }, life, context),
   ])
 }
@@ -226,7 +213,7 @@ async function changeAll(
   const { note, wasEnded } = context
   try {
     for (let i = 0; i < times; i++) {
-      if (cut?.change === i) cutChange(tables, cut, context)
+      if (cut?.change === i) cutChange(tables, cut, context, frees)
       else nextChange(tables, context, frees)
       rest(restMs)
       if (loads) await nextTurn()
@@ -381,7 +368,10 @@ class Page {
 
 export const subject: Subject<LivesPlan> = {
   sizes: [TABLES_BYTES],
-  setUp: ([memory]) => formatTables(memory!),
+  setUp([memory]) {
+    formatTables(memory!)
+    installProgram(memory!)
+  },
   act(context) {
     const { me, plan, beMainThread } = context
     if (plan.disk && me === diskActor(plan)) return save(context)
@@ -405,6 +395,7 @@ export const subject: Subject<LivesPlan> = {
       pair: [kernel.words[FIRST]!, kernel.words[SECOND]!],
       noted: w[Head.UNDO]!,
       names: w[Head.NAMES]!,
+      kept: () => keptIn(new Files(memory!, AT, PAGE_OWNER + 1)),
       audit: () =>
         kernel
           .audit()
