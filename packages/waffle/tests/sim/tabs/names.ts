@@ -60,12 +60,14 @@ export type TabsWitness = (typeof TabsWitness)[keyof typeof TabsWitness]
 export const TabsExcuse = {
   /** A seen tab neither leads nor follows, because whoever has the volume can't answer. */
   HELD_UP: "excused.whoever-has-the-volume-cannot-answer",
-  /** Chromium refuses the site's files to every tab, after a clear in the middle of a start. */
+  /** Chromium refuses the site's files to every tab, because the site's data went between a disk Worker's question for its file and the answer. */
   BROKEN_FILES: "excused.a-clear-has-broken-the-sites-files",
   /**
    * The browser takes long to end a disk Worker, so the page takes the volume's lock away from it, and Chromium stops the page just then.
    * The next disk Worker in line soon takes the volume back, and until one comes that harms nobody.
    */
   STOPPED_TAKING: "excused.a-page-is-stopped-as-it-takes-the-lock-from-its-own-worker",
+  /** The browser stops a tab when its disk Worker is done with a save, but hasn't given the volume up yet. */
+  JUST_SAVED: "excused.a-tab-is-stopped-just-after-a-save",
 } as const
 export type TabsExcuse = (typeof TabsExcuse)[keyof typeof TabsExcuse]
