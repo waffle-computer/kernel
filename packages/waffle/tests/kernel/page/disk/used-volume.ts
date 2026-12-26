@@ -159,7 +159,11 @@ export async function start(file: MemoryFile, image: SystemImage): Promise<Progr
 /** The same without a look at the names before. */
 export async function startUnchecked(file: MemoryFile, image: SystemImage): Promise<Programs> {
   const tables = memoryFor(AT)
-  return installed(tables, openVolume(tables.memory, AT, STORE_OWNER, file, 0, EMPTIED), image)
+  return installed(
+    tables,
+    openVolume(tables.memory, AT, STORE_OWNER, file, undefined, EMPTIED),
+    image,
+  )
 }
 /** The volume as it is, with what a start gives away. */
 export function programsOn(file: MemoryFile): Programs {
