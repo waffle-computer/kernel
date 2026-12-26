@@ -77,7 +77,10 @@ class Story {
   private readonly brokenAgain = new Set<number>()
   /** Whose code was cut off by its end, and only tidies up. */
   private readonly tidying = new Set<number>()
-  /** Who won the lock after it was told to stop, and broke down with it. One that asks first leaves that lock to the page. */
+  /**
+   * Who won the lock after it was told to stop, and broke down with it. One that asks first leaves that lock to the page. So does one
+   * that the browser has ended there. It may say only after that what another of its calls had heard before.
+   */
   private readonly leftToPage = new Set<number>()
   /** Who has asked whether it was told to stop, and was. */
   private readonly askedInVain = new Set<number>()
@@ -195,10 +198,9 @@ class Story {
     const isEnded = a === 1
     if (isEnded) this.tidying.add(actor)
     const { holder, isStopped } = this.lock.owners
-    if (!isEnded && holder === actor && isStopped) {
-      this.rules.sometimes(BROKEN_AFTER_STOP)
-      if (this.asks) this.leftToPage.add(actor)
-    }
+    const isLate = holder === actor && isStopped
+    if (isLate && !isEnded) this.rules.sometimes(BROKEN_AFTER_STOP)
+    if (isLate && (isEnded || this.asks)) this.leftToPage.add(actor)
     if (this.broken.has(actor)) this.brokenAgain.add(actor)
     if (this.inside === actor) this.broken.add(actor)
   }
