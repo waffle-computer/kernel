@@ -1,6 +1,6 @@
 /** What is different in the kernel's core in Rust when the simulator runs it. */
 import { type Mutant, type SuiteMutant, ThreadProperty } from "../engine.ts"
-import { fault } from "../lock/changes.ts"
+import { fault, Source } from "../lock/changes.ts"
 import { LivesProperty } from "../lock/lives/rules.ts"
 import { LockProperty } from "../lock/properties.ts"
 import { TurnProperty } from "../lock/turns/properties.ts"
@@ -46,10 +46,11 @@ const freesTheLockAndTellsNobody = fault(
  * there instead. One module has all of them, and is told with its start which one counts. The same fault in the TypeScript core
  * has the same name. There are more of those, and each of the others has its reason. None is missing because nothing found it.
  *
- * With both cores the same code in TypeScript waits for the lock, steps aside, gives up a system, and sees to what the disk Worker
- * has left. That is most of `lock/turns/faults.ts`, and in `lock/lives/faults.ts`:
+ * With both cores the same code in TypeScript waits for the lock, steps aside, asks whether a Worker has to stop, gives up a system,
+ * and sees to what the disk Worker has left. That is most of `lock/turns/faults.ts`, and in `lock/lives/faults.ts`:
  *
  * - `given-up-while-one-is-gone-with-the-lock`, `undone-before-its-end`, `page-gives-up-and-keeps-the-lock`, `names-stay-closed`
+ * - `asks-and-goes-on`
  * - `told-to-stop-and-takes-the-lock-to-free-files`: only a wait in a promise gets the lock there.
  * - `told-to-stop-and-keeps-what-it-had-left`: a call in Rust that finds its own lock leaves it to TypeScript.
  *
@@ -243,6 +244,18 @@ const lives = [
     "    edit.set(head().dying(), None);\n",
   ),
 ]
+/**
+ * This one is in the TypeScript that waits for the lock with both cores, so it is not in the module. A Worker gives the lock back in
+ * Rust, wins it again while it waits, hears that it has to stop, and keeps it. It stands beside the exception for one that the
+ * browser ends there, and `ends-after-stop-in-rust` finds it.
+ */
+export const keepsWhatItWaitedFor = fault(
+  "told-to-stop-and-keeps-the-lock-it-waited-for",
+  FREE,
+  Source.LOCK,
+  "    this.releaseFor(this.owner)\n    this.onRetired()\n",
+  "    this.onRetired()\n",
+)
 /** Somebody else than the page says that the page no longer waits. */
 const TAKES_MARK_BACK =
   "    let seen = head().turns().load();\n    head().turns().exchange(seen, seen & !store::PAGE_WAITS);\n"

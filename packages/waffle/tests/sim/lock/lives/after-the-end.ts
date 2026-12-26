@@ -59,10 +59,17 @@ abstract class GoesOn extends LastWins {
     for (const { own, step } of steps) if (step <= last) yield script.concat([[other, own, VICTIM]])
   }
   /** The heir's first change that is done when the page could come. */
-  protected heirWhenReady(): Note {
+  private heirWhenReady(): Note {
     return this.notes.find(
       ({ actor, kind, at }) => actor === HEIR && kind === (N.DONE as number) && at > PAGE_READY,
     )!
+  }
+  /** The victim waits after each change, and the page would come there. So the heir makes the time pass before its first one. */
+  protected victimsTurn(): Script {
+    const heirFirst: Script = [[VICTIM, 1, HEIR]]
+    this.look(heirFirst)
+    const ready = this.heirWhenReady()
+    return heirFirst.concat([[HEIR, this.givesBack(HEIR, ready.step)!.own + 1, VICTIM]])
   }
   /** What it does once it knows that it has to stop. */
   private afterStop(script: Script): readonly Access[] {
@@ -136,6 +143,34 @@ export class TidiesAfterLastWin extends GoesOn {
 /** `abandon` makes about so many accesses. */
 const MOST_AGAIN = 8
 
+/** Two of its calls want the lock, one right after the other. */
+const wantsItTwice: Partial<Life> = { times: 1, restMs: 0, loads: 1 }
+/**
+ * The page tells the victim to stop before that one has the lock for the first time. What brings its program hears that and gives
+ * the lock back. Its change wins the lock again, and the browser ends it at one step after the other. When it asks first, it leaves
+ * that lock to the page, and only then it says what the first call has heard. This is what went wrong with seed 1465 of
+ * `lock-lives-in-rust`, where the rule took that lock for one that the Worker keeps.
+ */
+export class EndsAfterStop extends GoesOn {
+  constructor(runner: ThreadRunner<LivesPlan>, suite: ThreadSuite<LivesPlan>, whole: LivesPlan) {
+    const life = { ...whole.lives[0]![0]!, ...wantsItTwice }
+    super(runner, suite, { ...whole, lives: whole.lives.with(0, [life]) })
+  }
+  protected override pageComes(): Script {
+    const begins = this.victimsTurn()
+    this.look(begins)
+    return begins.concat([[VICTIM, this.takes(VICTIM)!.own, PAGE]])
+  }
+  override *all(): Generator<Case<LivesPlan>> {
+    for (const script of this.victimGoesOn(this.pageComes())) {
+      this.chooseSeed(script)
+      const last = this.lastSteps(script)
+      yield this.caseWith(script)
+      for (const own of last) yield this.caseWith(script, { deaths: [[VICTIM, own, TIDIES]] })
+    }
+  }
+}
+
 /** It closes files in each change, so also in the last one before it hears that it has to stop, and it brings a program meanwhile. */
 const frees: Partial<Life> = { times: 12, restMs: 0, frees: true, loads: 20 }
 /** The heir still wants the lock when the page is ready. */
@@ -151,13 +186,9 @@ export class FreesAfterStop extends GoesOn {
   }
   /** The page comes as soon as the victim has given the lock back after its first change. */
   protected override pageComes(): Script {
-    // The victim waits after each change, and the page would come there. So the heir makes the time pass before its first one.
-    const heirFirst: Script = [[VICTIM, 1, HEIR]]
-    this.look(heirFirst)
-    const ready = this.heirWhenReady()
-    const begins = heirFirst.concat([[HEIR, this.givesBack(HEIR, ready.step)!.own + 1, VICTIM]])
+    const begins = this.victimsTurn()
     this.look(begins)
-    const done = this.noted(VICTIM, N.DONE, ready.step)!
+    const done = this.noted(VICTIM, N.DONE)!
     return begins.concat([[VICTIM, this.givesBack(VICTIM, done.step)!.own + 1, PAGE]])
   }
   override *all(): Generator<Case<LivesPlan>> {
@@ -192,12 +223,6 @@ class SeeksAfterStop extends GoesOn {
   ) {
     const life = { ...whole.lives[0]![0]!, ...seeks(steps) }
     super(runner, suite, { ...whole, lives: whole.lives.with(0, [life]).with(1, [busyHeir]) })
-  }
-  private victimsTurn(): Script {
-    const heirFirst: Script = [[VICTIM, 1, HEIR]]
-    this.look(heirFirst)
-    const ready = this.heirWhenReady()
-    return heirFirst.concat([[HEIR, this.givesBack(HEIR, ready.step)!.own + 1, VICTIM]])
   }
   /** From when its change is done until it takes the lock again to free the second file. */
   stepsUntilItFrees(): number {

@@ -46,6 +46,8 @@ export const LivesMoment = {
  * of orders has to.
  */
 export const BROKEN_AFTER_STOP = "lives.broken-after-stop"
+/** A Worker said that it was told to stop while it had a lock that it leaves to the page. Hardly any seed comes to that either. */
+export const LEFT_TO_PAGE = "lives.left-to-page"
 
 /** A handle that a call has made only for itself, and the number of its Worker. */
 export interface Kept {
@@ -78,8 +80,9 @@ class Story {
   /** Whose code was cut off by its end, and only tidies up. */
   private readonly tidying = new Set<number>()
   /**
-   * Who won the lock after it was told to stop, and broke down with it. One that asks first leaves that lock to the page. So does one
-   * that the browser has ended there. It may say only after that what another of its calls had heard before.
+   * Who won the lock after it was told to stop, and broke down with it or was ended there. When it asks first, it leaves that lock to
+   * the page, and may say only after that what another of its calls had heard before. `EndsAfterStop` has the orders that need this.
+   * One that goes on has to give the lock back, and `told-to-stop-and-keeps-the-lock-it-waited-for` is found there.
    */
   private readonly leftToPage = new Set<number>()
   /** Who has asked whether it was told to stop, and was. */
@@ -200,7 +203,7 @@ class Story {
     const { holder, isStopped } = this.lock.owners
     const isLate = holder === actor && isStopped
     if (isLate && !isEnded) this.rules.sometimes(BROKEN_AFTER_STOP)
-    if (isLate && (isEnded || this.asks)) this.leftToPage.add(actor)
+    if (isLate && this.asks) this.leftToPage.add(actor)
     if (this.broken.has(actor)) this.brokenAgain.add(actor)
     if (this.inside === actor) this.broken.add(actor)
   }
@@ -291,9 +294,12 @@ class Story {
       "a Worker was turned away that nobody had ended",
       `actor ${actor} at step ${step}`,
     )
+    const hasLock = lock.owners.holder === actor
+    const isLeft = hasLock && this.leftToPage.has(actor)
+    if (isLeft) rules.sometimes(LEFT_TO_PAGE)
     rules.always(
       LockProperty.FREE,
-      lock.owners.holder !== actor || this.leftToPage.has(actor),
+      !hasLock || isLeft,
       "somebody was told to stop and has the lock",
       `actor ${actor} at step ${step}`,
     )

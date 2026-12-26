@@ -5,10 +5,11 @@ import { lockLivesInRust, lockSearchesInRust, lockTurnsInRust } from "./suites.t
 /** As for the core in TypeScript. */
 const [TURNS, LIVES, FAULT_SEEDS] = [1_000, 500, 5_000] as const
 const suites = [lockTurnsInRust, lockLivesInRust]
-/** The same faults need the same lists there. */
+/** The first two need the same lists there. Seeds find the last one too, but only its list shows that it is beside an exception. */
 const ONLY_IN_ORDERS = {
   "looked-at-then-taken-over": "last-win-in-rust",
   "told-to-stop-and-tidies-up-under-the-lock": "tidies-after-last-win-in-rust",
+  "told-to-stop-and-keeps-the-lock-it-waited-for": "ends-after-stop-in-rust",
 } as const
 
 /** One seed in about two thousand finds this one, and here is the first. */
@@ -23,6 +24,6 @@ for (const suite of suites) {
 testFaults(lockLivesInRust, [RARE], FAULT_SEEDS, RARE_FROM)
 testFaultsInOrders(ONLY_IN_ORDERS, lockSearchesInRust, suites)
 
-/** It has only a few thousand. The long run has the others. */
-const SHORT_LIST = "last-win-in-rust"
-testOrders(SHORT_LIST, lockSearchesInRust[SHORT_LIST])
+/** One has a few thousand, the other a few hundred. The long run has the others. */
+for (const name of ["last-win-in-rust", "ends-after-stop-in-rust"] as const)
+  testOrders(name, lockSearchesInRust[name])

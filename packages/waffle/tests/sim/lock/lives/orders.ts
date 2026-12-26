@@ -4,6 +4,7 @@ import { FROM_STOPPED } from "../properties.ts"
 import { searchOf } from "../scripted.ts"
 import {
   bothPlan,
+  EndsAfterStop,
   FreesAfterStop,
   seeksAfterStop,
   stopPlan,
@@ -11,7 +12,7 @@ import {
 } from "./after-the-end.ts"
 import { LastWins, plan } from "./last-wins.ts"
 import { type LivesPlan, PAGE } from "./plan.ts"
-import { BROKEN_AFTER_STOP, LivesMoment } from "./rules.ts"
+import { BROKEN_AFTER_STOP, LEFT_TO_PAGE, LivesMoment } from "./rules.ts"
 import { lockLives } from "./suite.ts"
 
 type Runner = ThreadRunner<LivesPlan>
@@ -43,5 +44,12 @@ export const livesSearchesOf = (suite: ThreadSuite<LivesPlan>) => ({
     [LivesMoment.HEARD],
     ...plans.map((whole) => (runner: Runner) => seeksAfterStop(runner, suite, whole)),
   ),
+})
+/** With the core in TypeScript, what brings a program takes the lock one turn later, so there no order of this list needs the excuse. */
+export const livesSearchesOfRust = (suite: ThreadSuite<LivesPlan>) => ({
+  "ends-after-stop": searchOf(suite, [LEFT_TO_PAGE, FROM_STOPPED], function* (runner) {
+    for (const asks of [false, true])
+      yield* new EndsAfterStop(runner, suite, { ...plan, asks }).all()
+  }),
 })
 export const livesSearches = livesSearchesOf(lockLives)

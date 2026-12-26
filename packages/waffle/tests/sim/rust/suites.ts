@@ -1,6 +1,6 @@
 /** The suites and lists of orders that also run on the kernel's core in Rust. */
 import type { AnySuite, SuiteMutant, ThreadSuite } from "../engine.ts"
-import { livesSearchesOf } from "../lock/lives/orders.ts"
+import { livesSearchesOf, livesSearchesOfRust } from "../lock/lives/orders.ts"
 import { lockLives, planInRust } from "../lock/lives/suite.ts"
 import type { Search } from "../lock/scripted.ts"
 import { turnSearchesOf } from "../lock/turns/orders.ts"
@@ -19,7 +19,7 @@ import { pipe } from "../parts/pipe/suite.ts"
 import { terminalSearchesOf } from "../parts/terminal/orders.ts"
 import { terminal } from "../parts/terminal/suite.ts"
 import { kernelInRust } from "./build.ts"
-import { RUST_CHANGES, RustFaults } from "./planted.ts"
+import { keepsWhatItWaitedFor, RUST_CHANGES, RustFaults } from "./planted.ts"
 
 const SUFFIX = "-in-rust"
 /** With the same rules and program. Only the core is another one, and the faults are planted there. */
@@ -35,7 +35,7 @@ const inRust = <Plan>(
 })
 
 export const lockLivesInRust = {
-  ...inRust(lockLives, RustFaults.LIVES),
+  ...inRust(lockLives, RustFaults.LIVES.concat(keepsWhatItWaitedFor)),
   plan: planInRust,
 } satisfies typeof lockLives
 /** Writers have the core in TypeScript, because only that one steps aside. Those who wait for them have the one in Rust. */
@@ -69,6 +69,7 @@ const named = <Name extends string>(searches: Readonly<Record<Name, Search>>) =>
 export const lockSearchesInRust = named({
   ...turnSearchesOf(lockTurnsInRust),
   ...livesSearchesOf(lockLivesInRust),
+  ...livesSearchesOfRust(lockLivesInRust),
 })
 export const partSearchesInRust = named({
   ...maskSearchesOf(maskInRust),
