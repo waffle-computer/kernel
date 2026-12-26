@@ -128,7 +128,9 @@ leads to a whole volume, and otherwise fails with `EIO`.
 
 After a power cut, only a later save or the newer record can tell that a save is missing. When the device
 can't read a place where that could be, the start looks a few more times. Then it goes on, and tells the
-page that changes may be missing. The next save writes over that place, and later starts say nothing.
+page that changes may be missing. Later starts say nothing once that place is written over: a place in the
+log as soon as the disk has nothing else to do, a record with the next save. So a page that only reads can
+hear of a record at each start.
 
 So a power cut never leaves a new site that can't start, and a volume that was saved more often than that
 is never begun anew. When only its records are gone, the contents of its files are still in there, but a
