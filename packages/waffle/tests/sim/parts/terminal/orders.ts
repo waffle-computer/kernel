@@ -66,7 +66,9 @@ class Served extends LockOrders<TerminalPlan> {
     for (const [held, own] of this.serves(ASKED))
       yield this.caseWith([], { plan: ASKED_TWICE, pauses: [held, [WRITER, own, BOTH_MS]] })
   }
-  /** Where the writer stands still with the lock, and each of its accesses from when it gives that back until it has seen to the page. */
+  /**
+   * Where the writer stands still with the lock, and each of its accesses from when it gives that back until it has seen to the page.
+   */
   private serves(plan: TerminalPlan): readonly (readonly [held: Pause, own: number])[] {
     this.look([], { plan })
     const held: Pause = [WRITER, this.takes(WRITER)!.own + 1, FIRST_MS]
