@@ -93,6 +93,10 @@ const beginAcrossClear = ([options, path]: readonly [
 const beginIntoClear = (
   given: Readonly<Parameters<LifeOfPage["beginIntoClear"]>>,
 ): Promise<string | undefined> => (globalThis as unknown as InPage).life.beginIntoClear(...given)
+const beginAsCleared = (
+  given: Readonly<Parameters<LifeOfPage["beginAsCleared"]>>,
+): ReturnType<LifeOfPage["beginAsCleared"]> =>
+  (globalThis as unknown as InPage).life.beginAsCleared(...given)
 const beginBeforeSign = (
   given: Readonly<Parameters<LifeOfPage["beginBeforeSign"]>>,
 ): Promise<string | undefined> => (globalThis as unknown as InPage).life.beginBeforeSign(...given)
@@ -437,6 +441,19 @@ async function clearWhileOpen({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(clear, `/${CLEAR}`)
   return unlike(await startAgain(tab), undefined)
 }
+/** By then the page has only had the browser note the site. It asks for its first lock after the clear, as its Workers do. */
+const clearWhileLoading =
+  (options: typeof SAVED | object, isOld: boolean) =>
+  async ({ tab }: Bench): Promise<string | undefined> => {
+    if (isOld) {
+      await tab.evaluate(begin, SAVED)
+      await tab.evaluate(say, "echo old >/work/file; sync")
+      await tab.evaluate(end, undefined)
+      await tab.reload()
+    }
+    const seen = await tab.evaluate(beginAsCleared, [options, `/${CLEAR}`] as const)
+    return unlike([seen, await tab.evaluate(end, undefined)], [[undefined, "hi\n"], undefined])
+  }
 /** A database that a disk Worker opened once more just then, Chromium 159 opened for nobody after that. */
 async function leaveInClear({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(begin, SAVED)
@@ -678,6 +695,18 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     {
       name: "a start after a clear while the volume was open",
       work: clearWhileOpen,
+    },
+    {
+      name: "a clear while a page still loads",
+      work: clearWhileLoading({}, false),
+    },
+    {
+      name: "a clear while a page still loads that is about to open a volume",
+      work: clearWhileLoading(SAVED, false),
+    },
+    {
+      name: "a clear while a page still loads, on a site that had files",
+      work: clearWhileLoading(SAVED, true),
     },
     {
       name: "the site's databases after a page that was left right after a clear",

@@ -20,6 +20,11 @@ const RETURN_MS = 1000
 const SILENCE_MS = 5000
 /** A page waits a second for the browser to end its disk Worker, before it asks who has the lock. Times in ms are not quite exact. */
 const WORKER_ENDS_MS = 999
+/**
+ * Then it asks for a lock and hears two answers. It can stand still meanwhile, so that has to fit into the last five looks at which
+ * it ran, which is `ASKS_MS / LOOK_MS`, and never into less than this.
+ */
+const ASKS_MS = 100
 /** A disk Worker waits for half a second before it takes the volume from a stopped page, and asks the browser a few times. */
 const TAKEN_BACK_MS = 1000
 /** The page hears of a clear at once, and its disk Worker finds out what it meant. */
@@ -33,11 +38,8 @@ const SETTLE_MS = 8000
 /** Of the site, as far as the rules need it. */
 export interface Tabs {
   readonly tabs: readonly Tab[]
-  readonly browser: { readonly isBroken: boolean }
   /** What the browser gives now to one that asks for the first time. */
   readonly locks: FakeLocks
-  /** A tab was opening the volume when the site's data went. */
-  readonly wasClearedOpening: boolean
   /** In ms. */
   readonly now: number
   /** The tab whose page has led under this id. */
@@ -47,12 +49,7 @@ export interface Tabs {
 const RESTART = /Restart the browser/
 
 /** `hasRival`: another tab has the volume, or had it just now. */
-interface Facts {
-  readonly hasRival: boolean
-  /** A start that was under way when the site's data went has broken Chromium's files for every tab. */
-  readonly isBroken: boolean
-}
-type IsTrue = (tab: Tab, facts: Facts) => boolean
+type IsTrue = (tab: Tab, hasRival: boolean) => boolean
 type Reasons = readonly (readonly [says: RegExp, isTrue: IsTrue])[]
 /** Whoever reads this knows what to do. */
 const CLEARED = /cleared.*([Rr]eload|loaded again)/
@@ -63,16 +60,14 @@ const waitFor = ({ isReady }: Tab): Wait | undefined => (isReady ? undefined : W
 const isOld = ({ runtimeClears }: Tab): boolean => runtimeClears > 0
 const isHarmed = (tab: Tab): boolean => tab.hasClearBegun || tab.hasCrashed
 const LEFT = [/left the workspace/, (tab: Tab) => tab.hasLeft || isHarmed(tab)] as const
-const ENDED = [
-  /no longer holds/,
-  (tab: Tab, { isBroken }: Facts) => isHarmed(tab) || tab.wasHidden || isBroken,
-] as const
+const LOST = /no longer holds/
+const ENDED = [LOST, (tab: Tab) => isHarmed(tab) || tab.wasHidden] as const
 const REASONS: Readonly<Record<Over, Reasons>> = {
   [Over.Lease]: [LEFT, [/parked its storage/, (tab) => tab.page.window.isAway], ENDED],
   [Over.Start]: [
     LEFT,
     [/hid before/, (tab) => tab.page.window.isAway],
-    [RIVAL, (_tab, { hasRival }) => hasRival],
+    [RIVAL, (_tab, hasRival) => hasRival],
     ENDED,
   ],
 }
@@ -108,17 +103,18 @@ export class Rules {
   }
   over(tab: Tab, what: Over, reason: unknown): void {
     const { message = "" } = (reason ?? {}) as Partial<Error>
-    const facts = { hasRival: this.hasRival(tab), isBroken: this.isBroken }
-    const isToldBy = (known: Facts): boolean =>
-      REASONS[what].some(([says, isTrue]) => says.test(message) && isTrue(tab, known))
-    const isTold = isToldBy({ ...facts, isBroken: false })
-    if (!isTold && isToldBy(facts)) return this.reach(Excuse.BROKEN_FILES)
+    const hasRival = this.hasRival(tab)
+    const isTold = REASONS[what].some(
+      ([says, isTrue]) => says.test(message) && isTrue(tab, hasRival),
+    )
+    if (!isTold && tab.isRefusedByChance && LOST.test(message))
+      return this.reach(Excuse.BROKEN_FILES)
     this.check(Rule.TELLS_WHY, isTold, `a ${what} ends with "${message}"`, tab)
   }
   ended(tab: Tab): void {
     const { error } = tab.state
     if (!error) return this.check(Rule.TELLS_WHY, tab.hasLeft, "a presence ends by itself", tab)
-    if (this.isBroken && RESTART.test(error.message)) return this.reach(Excuse.BROKEN_FILES)
+    if (tab.isRefusedByChance && RESTART.test(error.message)) return this.reach(Excuse.BROKEN_FILES)
     const isTold =
       (tab.hasClearBegun && CLEARED.test(error.message)) ||
       (tab.hasCrashed && CRASHED.test(error.message))
@@ -158,11 +154,11 @@ export class Rules {
    * that has heard of a leader may ask, and so may one whose disk Worker the browser hasn't ended in time.
    */
   asksForAll(tab: Tab): void {
-    const since = tab.knowsSince(this.site.now, LAG_MS, LOOK_MS)
+    const { now } = this.site
     const mayAsk =
       tab.state.role === Role.Follower ||
       this.hasRival(tab) ||
-      tab.hasSlowWorker(this.site.now - WORKER_ENDS_MS, since)
+      tab.hasSlowWorker(now - WORKER_ENDS_MS, tab.knowsSince(now, ASKS_MS, LOOK_MS))
     // One from before a clear has other locks, and those are not looked at.
     const kept = this.site.tabs.filter(
       (other) =>
@@ -176,10 +172,6 @@ export class Rules {
     const isExcused = !tab.leftWithout || tab.hasCrashed || tab.clears > 0
     const isTold = isExcused || tab.hasReported || tab.savedChanges >= tab.changes
     this.check(Rule.SAVES_ALL, isTold, "a tab has lost changes and does not say so", tab)
-  }
-  private get isBroken(): boolean {
-    const { browser, wasClearedOpening } = this.site
-    return browser.isBroken && wasClearedOpening
   }
   private check(rule: Rule, holds: boolean, cause: string, tab?: Tab): void {
     this.world.always(rule, holds, cause, holds ? "" : this.describe(tab))
@@ -215,11 +207,12 @@ export class Rules {
   }
   private lookAtStopped(tab: Tab): void {
     const givesUp = tab.kind.parks || tab.isKept
-    const isWrong = givesUp && tab.hasVolume && !tab.stoppedSaving
+    const isWrong = givesUp && tab.hasVolume && !tab.stoppedSaving && !tab.stoppedAfterSave
     const hasTaken = isWrong && tab.hasJustTaken
     const isMissed = hasTaken && this.isWaitedFor(tab)
     const kept = "a stopped page keeps the volume that it took from its own disk Worker"
     this.within(Rule.STOPS_WITHOUT, tab, isMissed, TAKEN_BACK_MS, kept)
+    if (givesUp && tab.hasVolume && tab.stoppedAfterSave) return this.reach(Excuse.JUST_SAVED)
     if (hasTaken) return this.reach(Excuse.STOPPED_TAKING)
     this.check(Rule.STOPS_WITHOUT, !isWrong, "a tab is stopped with the volume", tab)
   }

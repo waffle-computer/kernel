@@ -89,6 +89,8 @@ export interface PageOptions {
 export interface FileNews {
   opened(client: string): void
   closed(client: string): void
+  /** It has asked in vain, because the site's files are broken. `isByChance`: no page can help it. */
+  refused(client: string, isByChance: boolean): void
   writes(client: string, bytes: Uint8Array, before: Uint8Array): void
   /** It takes the lock away from whoever has it, before that happens. */
   steals(client: string, lock: string): void
@@ -102,6 +104,11 @@ export class Browser {
     this.post(client, run, "database"),
   )
   private readonly clients = new Map<string, Client>()
+  /**
+   * Chromium refuses the site's files to everybody until it is started again or the site is cleared once more, and no page can help
+   * it: the question that broke them was asked before the site's data went.
+   */
+  private isBrokenByChance = false
 
   constructor(
     private readonly world: World,
@@ -183,6 +190,8 @@ export class Browser {
         origin,
         client: files,
         answer: () => new Promise((resolve) => this.post(name, resolve, "file")),
+        breaks: (isInTime) => void (this.isBrokenByChance = isInTime),
+        refused: () => this.news.refused(name, this.isBrokenByChance),
         opened: () => this.news.opened(name),
         closed: () => this.news.closed(name),
         writes: (bytes, before) => this.news.writes(name, bytes, before),
@@ -339,10 +348,6 @@ export class Browser {
     else if (!page.isStopped && !page.standing) this.world.thaw(page.actor)
   }
 
-  /** Chromium refuses the site's files to everybody until it is started again. */
-  get isBroken(): boolean {
-    return this.origin.opfs.originBroken
-  }
   /** It has begun to clear the site's data. Pages can hear of that before the files are gone. */
   get isClearing(): boolean {
     return this.databases.isClearing
@@ -358,6 +363,8 @@ export class Browser {
     })
   }
   private clearFiles(): void {
+    // With the old files goes whatever was wrong with them.
+    this.isBrokenByChance = false
     if (this.engine === Engine.Chromium) {
       this.origin.clearSiteData()
       return this.setUpLocks()
