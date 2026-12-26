@@ -77,7 +77,7 @@ who has the volume, and never the page. Two things that Chromium before 161 does
 files when a page from before a clear closes its old ones, and it refuses all files when somebody asks for the
 site's folder while such an old file is still open.
 
-`known.ts` of each folder lists what is wrong and not repaired yet. A test fails as soon as one of those
+`disk/known.ts` lists what is wrong in the volume and not repaired yet. A test fails as soon as one of those
 is gone, so that the repair takes it off the list.
 
 ```sh
