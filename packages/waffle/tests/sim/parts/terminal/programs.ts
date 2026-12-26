@@ -54,8 +54,13 @@ function through(
   }
 }
 /** Says for all bytes who wrote them, and where they no longer count on. */
-export function tell(note: Context<TerminalPlan>["note"], what: N, bytes: Uint8Array): void {
-  note(what, bytes.length)
+export function tell(
+  note: Context<TerminalPlan>["note"],
+  what: N,
+  bytes: Uint8Array,
+  goesOn = false,
+): void {
+  note(what, bytes.length, Number(goesOn))
   const each = ({ writer, first, length }: Run): void => note(N.RUN, writer, first, length)
   for (const run of runsIn(bytes).slice(0, MOST_RUNS)) each(run)
 }
@@ -125,7 +130,7 @@ function read({ me, plan, note }: Context<TerminalPlan>, tables: Tables): void {
       const count = through(kernel, slot, step, () => calls.until)
       if (count < 0 || (count === 0 && done === 0)) return void note(N.FAILED, count)
       const got = into.subarray(done, done + count)
-      if (count > 0) tell(note, N.GOT, got)
+      if (count > 0) tell(note, N.GOT, got, goesOn)
       letters += got.filter(isTypedLetter).length
       done += count
       if (goesOn) continue

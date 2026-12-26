@@ -161,6 +161,20 @@ const ofInput = [
     "    const left = this.readable\n",
   ),
   fault(
+    "read-ignores-the-least-count",
+    LINES,
+    TTY,
+    "nonblocking || isOver ? 1 : leastOf(read)",
+    "1",
+  ),
+  fault(
+    "read-without-its-time-limit",
+    GOES_ON,
+    TTY,
+    "    if (tenthsOf(read) > 0) this.setLimit(line, state, tenthsOf(read))\n",
+    "",
+  ),
+  fault(
     "reader-not-told-of-new-settings",
     GOES_ON,
     TTY,

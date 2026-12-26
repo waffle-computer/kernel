@@ -52,7 +52,7 @@ export const tablesOfPage = (memory: SharedArrayBuffer): Tables =>
   withTerminals(tablesForPage(memory))
 
 /** With `TIMED`: so many keys, or those of a tenth of a second. */
-const [LEAST_KEYS, TENTHS] = [5, 1] as const
+export const [LEAST_KEYS, TENTHS] = [5, 1] as const
 export function settingsOf(mode: Mode, holdsBack: boolean): Int32Array {
   const words = defaultTermios()
   words[TermiosWord.IFLAG]! |= Iflag.IXON

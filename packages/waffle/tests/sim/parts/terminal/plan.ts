@@ -130,7 +130,10 @@ export enum N {
   WROTE = 3,
   /** It is about to say that its call ends here. */
   LEAVES = 4,
-  /** A program is about to read, and `read` has answered `a`. After that come the `RUN`s that make up what it got. */
+  /**
+   * A program is about to read, and `read` has answered `a`. When `b` is 1, the call keeps that and goes on. After that come the `RUN`s
+   * that make up what it got.
+   */
   READS = 5,
   GOT = 6,
   /** Letters that count on, from writer `a`, beginning with the letter `b`, and `d` of them. */

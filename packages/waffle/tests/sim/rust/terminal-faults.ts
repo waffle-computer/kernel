@@ -171,6 +171,14 @@ const ofInput = [
     "end.wrapping_sub(line.read_tail().get()) + 1",
     "readable(line) + 1",
   ),
+  fault("read-ignores-the-least-count", LINES, SLAVE, "count >= needs.least as u32", "true"),
+  fault(
+    "read-without-its-time-limit",
+    GOES_ON,
+    SLAVE,
+    "        remember(locked, me, row, left, until);\n        hold(locked, me, file);\n",
+    "        remember(locked, me, row, left, None);\n        let _ = until;\n        hold(locked, me, file);\n",
+  ),
   fault(
     "reader-not-told-of-new-settings",
     GOES_ON,

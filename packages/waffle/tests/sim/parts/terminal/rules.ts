@@ -35,6 +35,7 @@ import {
   TerminalProperty,
   TOLD_LATER,
 } from "./properties.ts"
+import { Reader } from "./reader.ts"
 import { FIRST_SIZE } from "./tables.ts"
 
 const { ANSWERS, ECHO, GOES_ON, INPUT, LEFT, ROW, SCREEN, SETTINGS, STOPS } = TerminalProperty
@@ -63,6 +64,7 @@ class Story {
   private readonly input: Input
   private readonly output: Output
   private readonly ends: Ends
+  private readonly reader: Reader
   private readonly calls = new Map<number, Call>()
   /** The last call of each actor, also when it has given the lock back since. */
   private readonly begun = new Map<number, Note>()
@@ -94,6 +96,7 @@ class Story {
     this.input = new Input(rules, plan)
     this.output = new Output(rules, plan)
     this.ends = new Ends(rules, plan, front)
+    this.reader = new Reader(rules)
   }
   add(note: Note): void {
     const { actor, kind, a, b, d } = note
@@ -115,6 +118,7 @@ class Story {
   private begins(note: Note): void {
     this.begun.set(note.actor, note)
     this.calls.set(note.actor, { note, isNew: true, hasDropped: false })
+    if (note.kind === N.READS) this.reader.tries(note, this.modes)
   }
   private tells({ actor, kind }: Note): void {
     if (kind === Saw.SHOWN && this.isUntold) {
@@ -147,6 +151,7 @@ class Story {
         if (this.ends.hasLeft) this.rules.sometimes(SHOWN_LATE)
         return void this.got.set(actor, [])
       case N.GOT:
+        this.reader.gets(note, this.ends.isShut)
         return void this.got.set(actor, [])
       case N.ASKS:
       case N.HAS:
@@ -174,14 +179,16 @@ class Story {
   private sets({ kind, a: mode, b: what }: Note): void {
     if (!setsMode(what)) return
     this.modes = kind === N.HAS ? [mode] : this.modes.concat(mode)
+    this.reader.settings(this.modes)
   }
   private passesOn(writer: number): void {
     if (this.output.writes === writer) this.rules.sometimes(TerminalMoment.BROKEN)
     this.output.passesOn(writer)
   }
-  private sleeps(writer: number): void {
-    if (writer < 0 || this.output.writes === NOBODY || writer >= this.plan.writers.length) return
-    const isOwn = this.output.writes === writer
+  private sleeps(program: number): void {
+    if (this.isReader(program) && !this.ends.isStopped(program)) this.reader.waits()
+    if (program < 0 || this.output.writes === NOBODY || program >= this.plan.writers.length) return
+    const isOwn = this.output.writes === program
     this.rules.sometimes(isOwn ? TerminalMoment.FULL : TerminalMoment.WAITED)
   }
 
@@ -200,9 +207,9 @@ class Story {
     if (what === Saw.RAW) this.looksSince ??= step
   }
   /** All that was changed since the last time counts from here on. */
-  private whole({ actor, step }: Note): void {
+  private whole({ actor, step, at }: Note): void {
     const { moves, stops } = this
-    const change = new Changed(actor, step, moves)
+    const change = new Changed(actor, step, at, moves)
     this.moves = new Map()
     this.stops = []
     if (moves.size > 0) this.changes(change)
@@ -213,7 +220,9 @@ class Story {
   }
   private stop(slot: number, signal: number, step: number): void {
     const program = this.ends.stop(slot, signal, step)
-    if (signal !== 0) this.passesOn(program)
+    if (signal === 0) return
+    this.passesOn(program)
+    if (this.isReader(program)) this.reader.stops()
   }
   private changes(change: Changed): void {
     const call = this.calls.get(change.actor)
@@ -264,6 +273,7 @@ class Story {
       isAsked,
       hasRoomFor: (some) => output.hasRoomFor(some, isShown),
     })
+    if (change.by(Saw.EDIT) > 0) this.reader.comes(change.at)
     if (isAsked && change.now(Saw.READ) !== undefined) call.hasDropped = true
     if (ends.isShut) output.abandon()
     const view = { isShown, isInterrupted: input.isInterruptNext }
@@ -333,16 +343,19 @@ class Story {
   }
   /** Why it should have gone on. */
   private whyNot(program: number): string | undefined {
-    const { plan, ends, output } = this
+    const { ends, output } = this
     if (ends.isStopped(program)) return "it is stopped"
-    if (program === plan.writers.length) return this.whyNotRead()
+    if (this.isReader(program)) return this.whyNotRead()
     return output.isStopped ? undefined : `it still has ${output.unprinted(program)} bytes`
+  }
+  private isReader(program: number): boolean {
+    return this.plan.reads && program === this.plan.writers.length
   }
   private whyNotRead(): string | undefined {
     const { input } = this
     if (input.isReady) return "there is something to read"
-    if (input.unseen === 0) return undefined
-    return `the terminal has not looked at ${input.unseen} keys`
+    if (input.unseen > 0) return `the terminal has not looked at ${input.unseen} keys`
+    return this.reader.keeps ? "its call has got keys, and its time is over" : undefined
   }
   /** Everybody has left the terminal, and nobody has shut it before. */
   private isComplete(): void {

@@ -9,7 +9,7 @@ export const TerminalProperty = {
   STOPS: "terminal.stops",
   /** Every typed key comes to the reader, once and in order, unless somebody throws it away. */
   INPUT: "terminal.input",
-  /** `read` gives a whole line, or all that is there when the settings say so. */
+  /** `read` gives a whole line, or all that is there when the settings say so, and not before there is as much as they ask for. */
   LINES: "terminal.lines",
   /** `read` and `write` answer how many bytes they have moved. */
   ANSWERS: "terminal.answers",

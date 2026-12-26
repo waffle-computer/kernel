@@ -8,6 +8,7 @@ export class Changed {
   constructor(
     readonly actor: number,
     readonly step: number,
+    readonly at: number,
     private readonly words: ReadonlyMap<Saw, Move>,
   ) {}
   /** By how much a position has moved. */
