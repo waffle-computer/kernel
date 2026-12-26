@@ -6,7 +6,7 @@ import { LOCK_MISUSED } from "../core.ts"
 import { scratchTemplate } from "../../../testing/browser-tmpdir.ts"
 import type { Plan } from "./plan.ts"
 import { readRows } from "./report.ts"
-import { answerOf, TestRun } from "./test-run.ts"
+import { answerOf, TestRun, type Watched } from "./test-run.ts"
 
 const root = await mkdtemp(scratchTemplate("test-run-"))
 afterAll(() => rm(root, { recursive: true, force: true }))
@@ -14,6 +14,7 @@ afterAll(() => rm(root, { recursive: true, force: true }))
 const MISUSE = `console: ${LOCK_MISUSED}: 1 gives the lock back, and 2 has it`
 /** More than what is shown of all that a page says. */
 const MANY_LINES = 50
+const CRASH_LOOK_MS = 1
 let runs = 0
 
 function newRun() {
@@ -25,7 +26,7 @@ function newRun() {
     wanted: [],
     done: [],
   }
-  const run = new TestRun(plan as unknown as Plan, undefined as never)
+  const run = new TestRun(plan as unknown as Plan, undefined as never, CRASH_LOOK_MS)
   return { run, browserLog: plan.browserLog, read: () => readRows(plan.rows) }
 }
 /** The page says it, and then much else. */
@@ -34,6 +35,10 @@ function misuse(run: TestRun): void {
   for (let line = 0; line < MANY_LINES; line++) run.log(`console: line ${line}`)
 }
 const right = async (): Promise<void> => {}
+const browser = (threads: Watched["threads"], isCrashed = false): Watched => ({
+  threads,
+  hasCrashed: async () => isCrashed,
+})
 
 test("a case that is wrong for another reason names the misuse too", async () => {
   const { run, read } = newRun()
@@ -59,8 +64,8 @@ test("a case that hangs shows what is known of it, and one who gives no answer i
 const never = (): Promise<string> => new Promise(() => {})
 test("a case that hangs shows where the browser's threads are, also when its page answers", async () => {
   const { run, read } = newRun()
-  run.browsers.push(async () => "one waits")
-  run.browsers.push(() => Promise.reject(new Error("no such process")))
+  run.browsers.push(browser(async () => "one waits"))
+  run.browsers.push(browser(() => Promise.reject(new Error("no such process"))))
   await run.test("answers", never, { limitMs: 1, describe: async () => "all is well" })
   await run.test("isn't asked", never, { limitMs: 1 })
   const threads = "one waits\nError: no such process"
@@ -73,7 +78,7 @@ test("a case that hangs shows where the browser's threads are, also when its pag
 test("nobody looks for the threads of a case that is known to fail, nor of very many", async () => {
   const { run, read } = newRun()
   let looks = 0
-  run.browsers.push(async () => `look ${++looks}`)
+  run.browsers.push(browser(async () => `look ${++looks}`))
   await run.test("known", never, { limitMs: 1, known: "nobody knows" })
   expect(looks).toBe(0)
   for (let hang = 0; hang < 10; hang++) await run.test(`hang ${hang}`, never, { limitMs: 1 })
@@ -181,6 +186,34 @@ test("a case that is wrong says that a page crashed in it, with the browser's la
   expect(next!.problem).toBe("expected 1, got 2")
 })
 
+const HOUR_MS = 3_600_000
+test("a case whose page has crashed ends at once, and not when its time is over", async () => {
+  const { run, browserLog, read } = newRun()
+  await writeFile(browserLog, "pw:browser [pid=7][err] ASSERTION FAILED +9ms\n")
+  run.browsers.push(browser(() => Promise.reject(new Error("no such process"))))
+  run.browsers.push(browser(async () => "It writes its dump", true))
+  let recovered = 0
+  const recover = async (): Promise<number> => ++recovered
+  expect(await run.test("case", never, { limitMs: HOUR_MS, recover })).toBe(false)
+  expect(recovered).toBe(1)
+  const [first, threads, crashed, words] = read().results[0]!.problem!.split("\n")
+  expect(first).toBe("the page's process crashed and writes its dump. Error: no such process")
+  expect(threads).toBe("It writes its dump")
+  expect(crashed).toStartWith("A page crashed at ")
+  expect(words).toContain("ASSERTION FAILED")
+})
+test("nobody looks for a crash in a case that makes one, nor after a case", async () => {
+  const { run, read } = newRun()
+  let looks = 0
+  const hasCrashed = async (): Promise<boolean> => ++looks > 0
+  run.browsers.push({ threads: async () => "", hasCrashed })
+  const long = (): Promise<void> => Bun.sleep(20 * CRASH_LOOK_MS)
+  expect(await run.test("crashes", long, { limitMs: HOUR_MS, crashes: true })).toBe(true)
+  await run.test("short", right, { limitMs: HOUR_MS })
+  await long()
+  expect(looks).toBe(0)
+  expect(read().results.map(({ problem }) => problem)).toEqual([undefined, undefined])
+})
 test("a case may end a page on purpose", async () => {
   const { run, read } = newRun()
   expect(await run.test("case", async () => run.pageCrashed())).toBe(true)
