@@ -1,10 +1,9 @@
 /** Somebody sends a signal while a thread changes what it holds back: each goes on in the middle of the other one's call. */
-import type { Case } from "../../engine.ts"
+import type { Case, ThreadSuite } from "../../engine.ts"
 import { searchOf } from "../../lock/scripted.ts"
 import { EveryTurn, everyTwoTurnsOf } from "../every-turn.ts"
 import { type MaskPlan, N, Role } from "./plan.ts"
 import { MaskMoment } from "./rules.ts"
-import { mask } from "./suite.ts"
 
 /** One call to hold the signal back and one to let it in, and nothing between them. */
 const planFor = (isSecond: boolean, isCaught: boolean): MaskPlan => ({
@@ -37,14 +36,14 @@ class WhileHeld extends EveryTurn<MaskPlan> {
 const alone = planFor(false, false)
 
 /** The thread goes first, so its calls are over before the signal comes, unless the other one is let in between. */
-export const maskSearches = {
-  "every-turn-of-a-mask-change": everyTwoTurnsOf(mask, {
+export const maskSearchesOf = (suite: ThreadSuite<MaskPlan>) => ({
+  "every-turn-of-a-mask-change": everyTwoTurnsOf(suite, {
     plans: [alone, planFor(true, false), planFor(false, true), planFor(true, true)],
     first: Role.HOLDER,
     other: Role.SENDER,
     reaches: [MaskMoment.WAITED, MaskMoment.AT_ONCE],
   }),
-  "sent-while-it-is-held-back": searchOf(mask, [MaskMoment.WAITED], (runner) =>
-    new WhileHeld(runner, mask, alone, Role.HOLDER).all(alone),
+  "sent-while-it-is-held-back": searchOf(suite, [MaskMoment.WAITED], (runner) =>
+    new WhileHeld(runner, suite, alone, Role.HOLDER).all(alone),
   ),
-}
+})
