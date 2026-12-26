@@ -1,5 +1,7 @@
 /// <reference lib="webworker" />
 /** Tries the kernel's core in a Worker of a page, because a page itself may not wait for a lock. */
+// Install the comparison clock before the store captures performance.now.
+import "../core/still-clock.ts"
 import type { BytesOf } from "../core.ts"
 import type { Core } from "../core/builds.ts"
 import { timesOf } from "../core/costs.ts"
