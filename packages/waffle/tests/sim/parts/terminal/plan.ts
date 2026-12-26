@@ -29,13 +29,15 @@ export enum Key {
   START = 0x11,
   STOP = 0x13,
 }
-/** So many letters and a new line, or one key. With both, the key comes first. */
+/** So many letters and a new line, or one key. With both, the key comes first. All of it is typed at once. */
 export interface Typed {
   readonly afterMs: number
   readonly letters: number
   /** The new line is left out. With whole lines, nobody can read these letters before more is typed. */
   readonly isOpen?: boolean
   readonly key?: Key
+  /** Keys behind all that. */
+  readonly last?: readonly Key[]
 }
 /** A signal to a program. */
 export interface Sent {
@@ -203,6 +205,6 @@ export enum Saw {
   TAKEN = FIRST_OF_PART + 12,
   /** Who types and looks, a `Master`. */
   MASTER = FIRST_OF_PART + 13,
-  /** The list of those who wait for keys, a bit for each process. */
+  /** Who hears of new keys, a bit for each process: a reader that waits, and whoever polls the terminal for anything, such as room. */
   WAITING = FIRST_OF_PART + 14,
 }

@@ -106,7 +106,7 @@ class Story {
     this.output = new Output(rules, plan)
     this.ends = new Ends(rules, plan, front)
     this.reader = new Reader(rules)
-    this.news = new News(rules, actorFor(plan.writers.length))
+    this.news = new News(rules, plan.writers.length)
     this.room = new Room(rules)
   }
   add(note: Note): void {
@@ -200,6 +200,8 @@ class Story {
         return this.input.types(b)
       case Saw.TAIL:
         return this.takes(note)
+      case Saw.SHOWN:
+        return this.output.letsSee(b)
       case Saw.WHOLE:
         return this.whole(note)
     }

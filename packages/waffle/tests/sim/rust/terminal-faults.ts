@@ -12,6 +12,7 @@ import { TerminalProperty } from "../parts/terminal/properties.ts"
 import { Crate } from "./crates.ts"
 
 const {
+  BURIAL,
   GROUPS,
   LINE,
   LOCK,
@@ -157,6 +158,13 @@ const ofInput = [
     "    restart(line);\n",
   ),
   fault(
+    "output-still-stopped-after-an-interrupt",
+    STOPS,
+    LINE,
+    "    restart(editing.line());\n",
+    "",
+  ),
+  fault(
     "input-kept-although-it-is-interrupted",
     INPUT,
     LINE,
@@ -261,6 +269,8 @@ const ofInput = [
     "    // Somebody may have waited for a line that is theirs only now, or no longer.\n    wake_waiters(locked, row.read_wait());\n",
     "    locked.set(&row.read_wait().waiting[0], 0);\n",
   ),
+  // Somebody had taken the reader off the list and ended before it woke it.
+  fault("reader-not-told-at-a-burial", GOES_ON, BURIAL, "changed.is_ok()", "false"),
   // As in TypeScript, where it is a known fault.
   fault(
     "line-ends-a-read-that-asks-for-more",

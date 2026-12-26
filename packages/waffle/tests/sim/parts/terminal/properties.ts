@@ -54,6 +54,8 @@ export const TerminalMoment = {
 export const HUNG_UP = "terminal.hung-up"
 /** The output was stopped, and keys that came then could not be shown for want of room. */
 export const MUTED = "terminal.muted"
+/** There was no room for a key before the one that stops the output, and the next key interrupts. So the terminal never stops it. */
+export const STOP_LEFT_OUT = "terminal.stop-key-left-out"
 /** The shell throws the input away, and the terminal first looks at a key that interrupts and that nobody had looked at yet. */
 export const SEEN_FIRST = "terminal.interrupted-before-input-is-dropped"
 /** The shell has thrown the input away while a `read` that had seen some keys waited for more. */
@@ -68,6 +70,8 @@ export const LINE_IN_READ = "terminal.line-during-a-read"
 export const OUT_OF_TIME = "terminal.read-out-of-time"
 /** More keys came for a `read` that waited and had some already, and it heard of them. */
 export const TOLD_OF_KEYS = "terminal.reader-told-of-more-keys"
+/** There were keys for a `read`, whoever had to wake it had ended, and it waited until the page had buried that one. */
+export const WAKER_ENDED = "terminal.waker-ended-before-the-reader-knew"
 /** Keys came for a `read` when somebody else had already begun to wake it, for these keys or for something else. */
 export const BEING_TOLD = "terminal.keys-for-a-reader-that-is-being-told"
 /** A Worker had ended between a change that prints and the word that tells the page, and somebody else told it. */
