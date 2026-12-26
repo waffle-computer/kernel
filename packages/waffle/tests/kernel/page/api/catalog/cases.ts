@@ -576,6 +576,29 @@ const loadedCases: readonly PageCase[] = [
     },
   },
   {
+    name: "a removal waits for a script whose interpreter is a link",
+    right: [false, true],
+    async got(place) {
+      const { runtime } = place
+      await place.sh("ln -s /usr/bin/dash /work/shell")
+      const text = "echo up\nwhile sleep 0.05; do :; done\n"
+      const installation = await installPrograms(runtime, [
+        script("/usr/bin/stays", "/work/shell", text),
+      ])
+      let said = ""
+      const stdout = { onChunk: (bytes: Uint8Array) => void (said += textOf(bytes)) }
+      const running = runtime.spawn("/usr/bin/stays", [], { env: ENV, stdout })
+      await until(() => said !== "")
+      let isGone = false
+      const gone = installation.dispose().then(() => (isGone = true))
+      await sleep(SETTLE_MS)
+      const early = isGone
+      await running.kill()
+      await gone
+      return [early, isGone]
+    },
+  },
+  {
     name: "a program of 100 MB is loaded once and runs again",
     right: ["/usr/bin/large a\n", "large b\n", 1],
     got: (place) =>

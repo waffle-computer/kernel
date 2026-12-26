@@ -233,16 +233,23 @@ export class Installer {
     await Promise.all(used.map((each) => users.areGone(each)))
   }
   private async usedOf(users: Users, entry: Entry, collect: Collect): Promise<Used> {
-    let others: readonly string[] = []
-    try {
-      others = await users.otherPaths(entry.paths)
-    } catch (error) {
-      // Its own paths are still known.
-      collect(error)
+    const namesOf = async (paths: readonly string[]): Promise<readonly string[]> => {
+      try {
+        return await users.namesOf(paths)
+      } catch (error) {
+        // These are still known.
+        collect(error)
+        return paths
+      }
     }
     // What runs a script can be a script too.
     const runner = this.chainOf(entry).findLast(({ interpreter }) => interpreter !== undefined)
-    return { paths: entry.paths.concat(others), interpreter: runner?.interpreter }
+    const interpreter = runner?.interpreter
+    const [paths, interpreters] = await Promise.all([
+      namesOf(entry.paths),
+      interpreter === undefined ? undefined : namesOf([interpreter]),
+    ])
+    return { paths, interpreters }
   }
   /** A program, what runs it if it is a script, and so on, as far as they were installed here. */
   private chainOf(entry: Entry): readonly Entry[] {
