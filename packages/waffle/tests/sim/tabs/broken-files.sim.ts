@@ -13,6 +13,7 @@ interface Openable {
 /** What the client does with a folder that it has. Each asks the browser once. */
 const QUESTIONS = {
   "for a file to make": (folder: Directory) => () => folder.getFileHandle(FILE, { create: true }),
+  "to remove a file": (folder: Directory) => () => folder.removeEntry(FILE),
   "for a file to open": async (folder: Directory) => {
     const entry = (await folder.getFileHandle(FILE, { create: true })) as Openable
     return () => entry.createSyncAccessHandle()
@@ -84,6 +85,25 @@ test("a question after a clear deletes what a new tab has made, and breaks nothi
   await Promise.allSettled([old.getFileHandle(FILE)])
   expect(told).toEqual(["deletes late"])
   expect(origin.opfs.originBroken).toBe(false)
+})
+
+test("a listing breaks the files of a new tab that has only asked for the folder", async () => {
+  for (const isInTime of [true, false]) {
+    const origin = new Origin()
+    const breaks: boolean[] = []
+    let answer = Promise.resolve()
+    const reach = { answer: () => answer, breaks: (inTime: boolean) => void breaks.push(inTime) }
+    const old = await (storageOf(reachOf(origin, "old", reach)) as SiteStorage).getDirectory()
+    const { promise, resolve } = Promise.withResolvers<void>()
+    answer = promise
+    if (!isInTime) origin.clearSiteData()
+    const listing = Array.fromAsync(old.keys())
+    if (isInTime) origin.clearSiteData()
+    await (storageOf(reachOf(origin, "new", {})) as SiteStorage).getDirectory()
+    resolve()
+    expect(await listing).toEqual([])
+    expect(breaks).toEqual([isInTime])
+  }
 })
 
 /** A tab whose first disk Worker the page has ended, and whose second one is `disk`. */

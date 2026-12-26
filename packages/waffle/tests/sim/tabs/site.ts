@@ -155,7 +155,7 @@ export class Site {
           this.rules.starts(tab)
           tab.isReady = tab.wasHidden = tab.hasCrashed = false
           tab.runtimeClears = 0
-          tab.hasFile = tab.isFileOpen = false
+          tab.hasFile = tab.isFileOpen = tab.hasLostFiles = false
           tab.hasRuntimeClearBegun = this.browser.isClearing
           tab.words = undefined
         },

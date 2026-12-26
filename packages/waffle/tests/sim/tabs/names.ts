@@ -33,6 +33,9 @@ export const TabsRule = {
 } as const
 export type TabsRule = (typeof TabsRule)[keyof typeof TabsRule]
 
+/** The same rule can be broken in other ways, so a test asks for this one. */
+export const LATE_QUESTION = "a question after the clear deletes the files of the tabs after it"
+
 /** Rare states that a search has to reach, or its silence says little. */
 export const TabsWitness = {
   /** Another tab leads after the first one was closed, was hidden or has crashed. */
@@ -69,5 +72,7 @@ export const TabsExcuse = {
   STOPPED_TAKING: "excused.a-page-is-stopped-as-it-takes-the-lock-from-its-own-worker",
   /** The browser stops a tab when its disk Worker is done with a save, but hasn't given the volume up yet. */
   JUST_SAVED: "excused.a-tab-is-stopped-just-after-a-save",
+  /** The site's data went between an old tab's question for its files and the answer. In Chromium that can delete what a new tab has made. */
+  DELETED_FILES: "excused.a-question-from-before-a-clear-deletes-the-new-files",
 } as const
 export type TabsExcuse = (typeof TabsExcuse)[keyof typeof TabsExcuse]

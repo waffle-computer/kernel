@@ -57,35 +57,81 @@ test("a try to open a file that was closed before the clear breaks the site's fi
   }
 })
 
-test("once a new page has asked for the site's files, such a try deletes what was made since the clear", async () => {
+/** What a new page does with the site's folder after the clear, and an old one with the folder from before. */
+type Folder = ReturnType<Origin["opfs"]["handle"]>
+const USES = {
+  "has not come": undefined,
+  "has only asked for the folder": () => undefined,
+  "has listed the folder": (folder: Folder) => Array.fromAsync(folder.values()),
+  "has looked for a file": (folder: Folder) => folder.getFileHandle("nothing"),
+  "has looked for a folder": (folder: Folder) => folder.getDirectoryHandle("nothing"),
+  "has made a file": (folder: Folder) => folder.getFileHandle("fresh", { create: true }),
+} as const
+const OLD_CALLS = [
+  "open",
+  "make",
+  "remove",
+  "look for a file",
+  "look for a folder",
+  "list",
+] as const
+type OldCall = (typeof OLD_CALLS)[number]
+const oldCalls = (folder: Folder, attempt: () => Promise<string>) =>
+  ({
+    open: attempt,
+    make: () => folder.getFileHandle("late", { create: true }),
+    remove: () => folder.removeEntry("volume"),
+    "look for a file": () => folder.getFileHandle("volume"),
+    "look for a folder": () => folder.getDirectoryHandle("volume"),
+    list: () => Array.fromAsync(folder.values()),
+  }) as const satisfies Readonly<Record<OldCall, () => Promise<unknown>>>
+
+/** Each was tried four times or more. The file was closed before the clear. */
+const BREAKS: Readonly<Record<keyof typeof USES, readonly OldCall[]>> = {
+  "has not come": ["open", "make", "remove"],
+  "has only asked for the folder": ["remove", "look for a file", "look for a folder", "list"],
+  "has listed the folder": [],
+  "has looked for a file": [],
+  "has looked for a folder": [],
+  "has made a file": [],
+}
+const NAMES = Object.keys(USES) as (keyof typeof USES)[]
+test.each(NAMES)("which old calls break the site's files when a new page %s", async (name) => {
+  const broken: OldCall[] = []
+  for (const call of OLD_CALLS) {
+    const { origin, handle, attempt } = await site()
+    const old = origin.opfs.handle(new OpfsClient("old"))
+    handle.close()
+    origin.clearSiteData()
+    const use = USES[name]
+    if (use) await Promise.allSettled([use(origin.opfs.handle(new OpfsClient("new")))])
+    await Promise.allSettled([oldCalls(old, attempt)[call]()])
+    if (origin.opfs.originBroken) broken.push(call)
+  }
+  expect(broken).toEqual([...BREAKS[name]])
+})
+
+test.each(OLD_CALLS)("an old page's try to %s deletes what a new one has made", async (call) => {
   const { origin, handle, attempt, findAnew } = await site()
+  const old = origin.opfs.handle(new OpfsClient("old"))
   handle.close()
   origin.clearSiteData()
   const fresh = await (await findAnew()).createSyncAccessHandle()
-  expect(await attempt()).toBe(GONE)
+  await Promise.allSettled([oldCalls(old, attempt)[call]()])
   expect(origin.opfs.originBroken).toBe(false)
   expect(origin.opfs.names()).toEqual([])
   // Whoever has the new file open hears nothing of it.
   expect(fresh.write(new Uint8Array(1))).toBe(1)
 })
 
-test("a listing of the folder from before the clear deletes them too", async () => {
+test("an old listing says nothing of a new page that has only asked for the folder, and is refused after that", async () => {
   const { origin, findAnew } = await site()
   const old = origin.opfs.handle(new OpfsClient("old"))
-  origin.clearSiteData()
-  const fresh = origin.opfs.handle(new OpfsClient("new"))
-  await fresh.getDirectoryHandle("made", { create: true })
-  await findAnew()
-  const listing = Array.fromAsync(old.values())
-  expect(await listing.catch((error: Error) => error.name)).toBe("InvalidStateError")
-  expect(origin.opfs.names()).toEqual([])
-})
-
-test("a question for the site's folder is enough, and then such a try breaks nothing", async () => {
-  const { origin, handle, attempt } = await site()
-  handle.close()
+  const listing = () => Array.fromAsync(old.values()).catch((error: Error) => error.name)
   origin.clearSiteData()
   origin.opfs.handle(new OpfsClient("new"))
-  expect(await attempt()).toBe(GONE)
-  expect(origin.opfs.originBroken).toBe(false)
+  expect(await listing()).toEqual([])
+  origin.clearSiteData()
+  await findAnew()
+  expect(await listing()).toBe("InvalidStateError")
 })

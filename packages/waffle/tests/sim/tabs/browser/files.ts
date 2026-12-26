@@ -8,7 +8,7 @@ export interface Reach {
   /** Resolves in a later turn of the client. */
   answer(): Promise<void>
   /**
-   * A question of this client, to make the site's own file or to open it, has broken all of the site's files. `isInTime`: when it was
+   * A question of this client about its folder or its file has broken all of the site's files. `isInTime`: when it was
    * asked, its folder was still the site's. A clear came before the answer, and nobody can take a question back.
    */
   breaks(isInTime: boolean): void
@@ -64,30 +64,20 @@ class SiteDirectory implements Directory {
     return this.reach.origin.opfs.names().length > 0
   }
   private async ask<T>(work: () => Promise<T>): Promise<T> {
-    const { origin } = this.reach
+    const { reach } = this
+    const { opfs } = reach.origin
     const isInTime = this.isCurrent
-    await this.reach.answer()
-    const wasBroken = origin.opfs.originBroken
-    // It breaks the files at once, if it does.
-    const answer = this.heard(work, isInTime)
-    if (!wasBroken && origin.opfs.originBroken) this.reach.breaks(isInTime)
-    return answer
+    await reach.answer()
+    const [hadFiles, wasBroken] = [this.hasFiles, opfs.originBroken]
+    const [answer] = await Promise.allSettled([work()])
+    if (!wasBroken && opfs.originBroken) reach.breaks(isInTime)
+    if (!this.isCurrent && hadFiles && !this.hasFiles) reach.deletes(isInTime)
+    if (answer.status === "fulfilled") return answer.value
+    if (opfs.originBroken) reach.refused()
+    throw answer.reason
   }
-  private async heard<T>(work: () => Promise<T>, isInTime: boolean): Promise<T> {
-    const hadFiles = this.hasFiles
-    try {
-      return await work()
-    } catch (error) {
-      if (this.reach.origin.opfs.originBroken) this.reach.refused()
-      throw error
-    } finally {
-      if (!this.isCurrent && hadFiles && !this.hasFiles) this.reach.deletes(isInTime)
-    }
-  }
-  async removeEntry(name: string): Promise<void> {
-    const isInTime = this.isCurrent
-    await this.reach.answer()
-    await this.heard(() => this.inside.removeEntry(name), isInTime)
+  removeEntry(name: string): Promise<void> {
+    return this.ask(() => this.inside.removeEntry(name))
   }
   /** A file that a clear has taken from the site can still be written, and nobody will ever read it. */
   private watched(handle: DiskFile, name: string): DiskFile {

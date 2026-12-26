@@ -1,7 +1,7 @@
 /** Short histories of what was wrong once, and of what a person would try first. */
 import { Act, type Step, type TabsInput } from "./acts.ts"
 import { Engine } from "./browser/browser.ts"
-import { TabsExcuse as Excuse } from "./names.ts"
+import { LATE_QUESTION, TabsExcuse as Excuse } from "./names.ts"
 
 const PHONE = { parks: true, isNewer: false, startsHidden: false } as const
 const DESKTOP = { ...PHONE, parks: false } as const
@@ -233,6 +233,20 @@ interface ExcusedCase {
   readonly input: TabsInput
   readonly excuse: Excuse
 }
+/**
+ * The first tab is stopped while its disk Worker opens the volume. The site is cleared and loaded anew, and the new tab makes its file. Then
+ * somebody looks at the first tab again.
+ */
+const STOPPED_AS_IT_ASKS: TabsInput = {
+  engine: Engine.Chromium,
+  tabs: [DESKTOP],
+  steps: [
+    step(Act.WRITE, 0, 23),
+    step(Act.SUSPEND, 0, 318),
+    step(Act.CLEAR, 0, 3000, 2),
+    step(Act.SHOW, 0, REST_MS),
+  ],
+}
 /** No fault, but some draw of each comes to an exception. Without that one it would be a fault in the eyes of a rule. */
 export const excusedCases = {
   // The disk takes longer for one save than the page may stand still, and the clear gives its Worker something to ask after that.
@@ -271,7 +285,20 @@ export const excusedCases = {
       ],
     },
   },
+  "a question from before a clear that is answered only after a new tab has made its file": {
+    excuse: Excuse.DELETED_FILES,
+    input: STOPPED_AS_IT_ASKS,
+  },
 } as const satisfies Readonly<Record<string, ExcusedCase>>
+
+/** Beside that exception: the same history, but the disk Worker asks only when somebody looks at its tab again. */
+export const faultsBesideAnException: Readonly<Record<string, TabsInput>> = {
+  "opens-a-file-long-after-it-was-found": STOPPED_AS_IT_ASKS,
+}
+/** What some draw has to show of a planted fault, where the rule alone would not tell which check has found it. */
+export const FAULT_CAUSE: Readonly<Record<string, string>> = {
+  "opens-a-file-long-after-it-was-found": LATE_QUESTION,
+}
 
 /** The same faults in a site whose data was cleared before. The pages are all from after that. */
 export const faultsAfterAClear: Readonly<Record<string, TabsInput>> = {
@@ -468,4 +495,5 @@ export const faultCases: Readonly<Record<string, TabsInput>> = {
 export const FIRST_DRAW: Readonly<Record<string, number>> = {
   "waits-only-for-the-turn-of-its-leader": 41,
   "a second clear before a tab can say that the first one has broken the files": 0x8976e2,
+  "a question from before a clear that is answered only after a new tab has made its file": 6000067,
 }

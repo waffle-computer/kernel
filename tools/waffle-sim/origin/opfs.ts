@@ -36,6 +36,33 @@ function lockedError(name: string): DOMException {
   )
 }
 
+/** What was done with the site's files since the last clear. */
+const Use = {
+  NONE: "none",
+  /** Somebody has asked for the root, and has done nothing with it. */
+  ASKED: "asked",
+  /** Somebody has made, opened, removed, listed or looked for something in it, also in vain. */
+  USED: "used",
+} as const
+type Use = (typeof Use)[keyof typeof Use]
+
+/** What a handle is used for. */
+const Call = {
+  LOOK: "look",
+  LIST: "list",
+  CREATE: "create",
+  OPEN: "open",
+  REMOVE: "remove",
+} as const
+type Call = (typeof Call)[keyof typeof Call]
+
+/** Through a handle from before the clear, these calls break the origin. Seen in Chromium 159.0.8154.6. */
+const BREAKING: Readonly<Record<Use, readonly Call[]>> = {
+  [Use.NONE]: [Call.CREATE, Call.OPEN, Call.REMOVE],
+  [Use.ASKED]: [Call.LOOK, Call.LIST, Call.REMOVE],
+  [Use.USED]: [],
+}
+
 /** Each handle's path from the root, which `isSameEntry` compares. */
 const handlePaths = new WeakMap<object, string>()
 
@@ -84,10 +111,8 @@ export class FakeOpfsDirectory {
   private bucket: number
   /** On the root: a stale handle broke the origin, and every directory create fails. */
   private broken = false
-  /** On the root: OPFS was used again since the last clear. */
-  private reopened = false
-  /** On the root: somebody has asked for it since the last clear, and has perhaps done nothing with it. */
-  private isAskedFor = false
+  /** On the root. */
+  private use: Use = Use.NONE
   /** On the root: the last clear severed every handle from before it. */
   private severs = false
   /** On the root: how often the browser's storage process restarted; on a root handle, until then. */
@@ -108,11 +133,11 @@ export class FakeOpfsDirectory {
   /**
    * Clear site data with every storage type, as Chromium 159 does: everything under the root goes
    * and the origin gets a new bucket at the same path. Open sync handles keep their files, which
-   * no path reaches again. A create, a sync handle open or a remove through a handle made before
-   * this fails `NotFoundError` and breaks the origin: every directory create after it fails
-   * `InvalidStateError` until the site is cleared again. Once somebody has asked for the new root,
-   * such a call, a lookup or a listing breaks nothing, but deletes all files made since the clear, and
-   * whoever has one open goes on without an error. A sync handle open on a file that was open at the clear
+   * no path reaches again. A call through a handle made before this fails, and can break the origin:
+   * every directory create after it fails `InvalidStateError` until the site is cleared again.
+   * `BREAKING` says which calls do that. It depends on what others have done since the clear. Once
+   * somebody has used the new root, no such call breaks anything, but each deletes all files made since the
+   * clear, and whoever has one open goes on without an error. A sync handle open on a file that was open at the clear
    * does no harm at all: it fails as before, also after that client ended. That Chromium deletes the
    * new files also when an old sync handle closes is left to the persistent browser tests. Calls on
    * the root itself always reach the new bucket.
@@ -122,8 +147,7 @@ export class FakeOpfsDirectory {
     this.stickHeld()
     this.clearFiles()
     this.bucket++
-    this.reopened = false
-    this.isAskedFor = false
+    this.use = Use.NONE
     this.broken = false
   }
 
@@ -181,7 +205,7 @@ export class FakeOpfsDirectory {
 
   /** What `getDirectory()` answers `client` now: a handle on the root that a clear makes stale. */
   handle(client?: OpfsClient): FakeOpfsDirectory {
-    this.root.isAskedFor = true
+    if (this.root.use === Use.NONE) this.root.use = Use.ASKED
     const handle = this.root.view(client)
     handle.bucket = this.root.bucket
     handle.restarts = this.root.restarts
@@ -201,13 +225,26 @@ export class FakeOpfsDirectory {
     return view
   }
 
-  /** A call through this handle on `name`; `writes` when it creates, opens or removes. */
-  private reach(name: string, writes: boolean): void {
+  /** Whether this is a handle from before a clear. */
+  private get isStale(): boolean {
+    return this !== this.root && this.bucket !== this.root.bucket
+  }
+
+  /** A call through this handle on `name`. */
+  private reach(name: string, call: Call): void {
     this.requireAlive()
-    if (this === this.root || this.bucket === this.root.bucket) return
-    if (this.root.isAskedFor) this.root.clearFiles()
-    else if (writes) this.root.broken = true
-    throw notFound(name)
+    if (this.isStale) throw this.miss(name, call)
+    this.root.use = Use.USED
+  }
+
+  /** What a call through a handle from before a clear does to the origin, and the error it meets. */
+  private miss(name: string, call: Call): DOMException {
+    const { root } = this
+    root.broken ||= BREAKING[root.use].includes(call)
+    if (root.use === Use.USED) root.clearFiles()
+    const isListed = call === Call.LIST && this.prefix === "" && root.use === Use.USED
+    const isMade = call === Call.CREATE && root.use !== Use.NONE
+    return isListed || isMade ? brokenOriginError() : notFound(name)
   }
 
   /** Fail if the browser has ended this handle. */
@@ -289,7 +326,7 @@ export class FakeOpfsDirectory {
 
   /** Put an empty directory at `name`, as an earlier page left it. */
   addDirectory(name: string): void {
-    this.root.reopened = true
+    this.root.use = Use.USED
     this.directories.set(name, new FakeOpfsDirectory(this.hooks, this.childPath(name), this.root))
   }
 
@@ -313,10 +350,9 @@ export class FakeOpfsDirectory {
   async getDirectoryHandle(name: string, options?: CreateOption): Promise<FakeOpfsDirectory> {
     const path = this.childPath(name)
     this.hooks.onGetDirectory?.(path, Boolean(options?.create))
-    this.reach(name, Boolean(options?.create))
+    this.reach(name, options?.create ? Call.CREATE : Call.LOOK)
     this.requireAttached()
     if (options?.create && this.root.broken) throw brokenOriginError()
-    this.root.reopened ||= options?.create === true
     const found = this.directories.get(name)
     if (found) return this.sameClient(found)
     if (!options?.create) throw notFound(name)
@@ -333,7 +369,7 @@ export class FakeOpfsDirectory {
     const path = this.childPath(name)
     const lookup = this.hooks.onGetFile?.(path, Boolean(options?.create))
     if (lookup) await lookup
-    this.reach(name, Boolean(options?.create))
+    this.reach(name, options?.create ? Call.CREATE : Call.LOOK)
     this.requireAttached()
     if (this.root.stalled && options?.create) return new Promise<never>(() => {})
     let file = this.files.get(name)
@@ -365,7 +401,7 @@ export class FakeOpfsDirectory {
           const refused = this.refusal(name, path)
           throw this.hooks.contentionError?.(name) ?? refused
         }
-        this.reach(name, true)
+        this.reach(name, Call.OPEN)
         const client = this.client ?? this.hooks.client?.()
         const handle = new SyncHandle({
           file: opened,
@@ -385,7 +421,7 @@ export class FakeOpfsDirectory {
   async removeEntry(name: string, options?: RemoveOption): Promise<void> {
     const path = this.childPath(name)
     this.hooks.onRemoveEntry?.(path)
-    this.reach(name, true)
+    this.reach(name, Call.REMOVE)
     const file = this.files.get(name)
     if (file) {
       if (file.holder) throw this.refusal(name, path)
@@ -407,17 +443,17 @@ export class FakeOpfsDirectory {
    * The only listing here. `entries()` and iterating the handle itself can crash a page in WebKit:
    * see `ListedDirectory`. Through a root from before a clear, Chromium answers `InvalidStateError`
    * instead of `NotFoundError` once a page used OPFS again, even though the new page can still create files.
+   * If that page has only asked for the root, Chromium lists nothing, without an error, and the origin is broken.
    */
   async *values(): AsyncIterableIterator<OpfsEntry> {
     this.hooks.onList?.(this.prefix)
-    const stale = this !== this.root && this.bucket !== this.root.bucket
-    if (stale && this.prefix === "" && this.root.reopened && !this.root.severs) {
-      this.root.clearFiles()
-      throw brokenOriginError()
+    this.requireAlive()
+    if (this.isStale && this.prefix === "" && this.root.use === Use.ASKED) {
+      this.root.broken = true
+      return
     }
-    this.reach(this.prefix, false)
+    this.reach(this.prefix, Call.LIST)
     if (this.root.broken) throw brokenOriginError()
-    this.root.reopened = true
     for (const name of this.directories.keys()) {
       yield { name, kind: "directory" }
     }

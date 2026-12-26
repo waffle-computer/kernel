@@ -4,7 +4,12 @@
  */
 import { PresenceRole as Role, PresenceWait as Wait } from "../../../kernel/page/types/tabs.ts"
 import type { FakeLocks, World } from "../engine.ts"
-import { TabsExcuse as Excuse, TabsRule as Rule, TabsWitness as Witness } from "./names.ts"
+import {
+  LATE_QUESTION,
+  TabsExcuse as Excuse,
+  TabsRule as Rule,
+  TabsWitness as Witness,
+} from "./names.ts"
 import { Over } from "./protocol.ts"
 import { holderIn, type Tab } from "./tab.ts"
 
@@ -58,7 +63,7 @@ const RIVAL = /Another page leads/
 const waitFor = ({ isReady }: Tab): Wait | undefined => (isReady ? undefined : Wait.Leader)
 /** Its runtime is from before a clear of the site's data. */
 const isOld = ({ runtimeClears }: Tab): boolean => runtimeClears > 0
-const isHarmed = (tab: Tab): boolean => tab.hasClearBegun || tab.hasCrashed
+const isHarmed = (tab: Tab): boolean => tab.hasClearBegun || tab.hasCrashed || tab.hasLostFiles
 const LEFT = [/left the workspace/, (tab: Tab) => tab.hasLeft || isHarmed(tab)] as const
 const LOST = /no longer holds/
 const ENDED = [LOST, (tab: Tab) => isHarmed(tab) || tab.wasHidden] as const
@@ -116,7 +121,7 @@ export class Rules {
     if (!error) return this.check(Rule.TELLS_WHY, tab.hasLeft, "a presence ends by itself", tab)
     if (tab.isRefusedByChance && RESTART.test(error.message)) return this.reach(Excuse.BROKEN_FILES)
     const isTold =
-      (tab.hasClearBegun && CLEARED.test(error.message)) ||
+      ((tab.hasClearBegun || tab.hasLostFiles) && CLEARED.test(error.message)) ||
       (tab.hasCrashed && CRASHED.test(error.message))
     this.check(Rule.TELLS_WHY, isTold, `a presence ends with "${error.message}"`, tab)
   }
@@ -129,25 +134,31 @@ export class Rules {
     const since = tab.lineAt - tab.lineMs - 2 * LOOK_MS
     const others = hasWaited ? this.site.tabs.filter((other) => other !== tab) : []
     const hasOwner = others.some((other) => other.hadLockIn(tab.page.locks, since))
-    const hasReason = writer !== tab || hasOwner || isOld(tab) || tab.hasCrashed
+    const hasReason = writer !== tab || hasOwner || isOld(tab) || tab.hasCrashed || tab.hasLostFiles
     this.check(Rule.KEEPS_RUNTIME, hasReason, "a tab loses its runtime to nobody", tab)
   }
   /**
-   * Whoever made the files hears nothing of it, and goes on writing to one that nobody can open any more. No page could help it if the
-   * question was asked before the clear. No history has come to that, so it is not excused.
+   * Whoever made the files hears nothing of it, and goes on writing to one that nobody can open any more. No page can help it if the
+   * question was asked before the clear. Then only the tabs that have lost their files are excused, and no later question.
    */
   deletes(tab: Tab, isInTime: boolean): void {
-    const how = isInTime ? "a question from before the clear" : "a question after the clear"
-    this.check(Rule.SAVES_ALL, false, `${how} deletes the files of the tabs after it`, tab)
+    this.check(Rule.SAVES_ALL, isInTime, LATE_QUESTION, tab)
+    if (!isInTime) return
+    this.reach(Excuse.DELETED_FILES)
+    for (const other of this.site.tabs) other.losesFiles(this.site.locks)
   }
   /** Nobody else would hear that something was not saved. */
   reports(tab: Tab, error: unknown): void {
-    const isTrue = tab.hasRuntimeClearBegun || tab.hasCrashed || tab.changes > tab.savedChanges
+    const isTrue =
+      tab.hasRuntimeClearBegun ||
+      tab.hasCrashed ||
+      tab.hasLostFiles ||
+      tab.changes > tab.savedChanges
     this.check(Rule.SAVES_ALL, isTrue, `a page reports: ${String(error)}`, tab)
   }
   /** A tab has left. It had made `changes` before, and had the volume then. */
   saves(tab: Tab, changes: number): void {
-    const isExcused = tab.hasRuntimeClearBegun || tab.hasCrashed || tab.isClosed
+    const isExcused = tab.hasRuntimeClearBegun || tab.hasCrashed || tab.hasLostFiles || tab.isClosed
     const isSaved = isExcused || tab.savedChanges >= changes
     this.check(Rule.SAVES_ALL, isSaved, "a tab has left, and not all of its changes are saved", tab)
   }
@@ -167,21 +178,22 @@ export class Rules {
       tab.state.role === Role.Follower ||
       this.hasRival(tab) ||
       tab.hasSlowWorker(now - WORKER_ENDS_MS, tab.knowsSince(now, ASKS_MS, LOOK_MS))
-    // Only pages with the same locks are looked at. One from before a clear has to be loaded again anyway.
+    // Only pages with the same locks are looked at. One with locks from before a clear has to be loaded again anyway.
+    const { locks } = this.site
     const kept = this.site.tabs.filter(
       (other) =>
         other !== tab &&
         other.isKept &&
         other.isOpen &&
-        other.clears === 0 &&
-        other.page.locks === tab.page.locks,
+        other.page.locks === locks &&
+        tab.page.locks === locks,
     )
     const isHarmless = mayAsk || kept.every(({ page }) => !page.isStopped)
     const cause = "a page ends those that the browser keeps, without need"
     this.check(Rule.LEAVES_KEPT, isHarmless, cause, tab)
   }
   hasLeft(tab: Tab): void {
-    const isExcused = !tab.leftWithout || tab.hasCrashed || tab.clears > 0
+    const isExcused = !tab.leftWithout || tab.hasCrashed || tab.hasLostFiles || tab.clears > 0
     const isTold = isExcused || tab.hasReported || tab.savedChanges >= tab.changes
     this.check(Rule.SAVES_ALL, isTold, "a tab has lost changes and does not say so", tab)
   }
