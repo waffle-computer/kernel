@@ -199,8 +199,8 @@ export const pipeFaults = [
     "end-left-to-typescript",
     ThreadProperty.NO_ERROR,
     ENDS,
-    "!can_leave(locked.quiet(), me.slot)",
-    "true",
+    "        leave(locked, me.slot, Status::from_number(status), now);\n",
+    "        return Err(Refusal::NotHere);\n",
   ),
   fault(
     "close-left-to-typescript",
