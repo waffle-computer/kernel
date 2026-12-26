@@ -471,8 +471,8 @@ pub struct Extent {
     pub keeps_some: bool,
 }
 /// The page at `index` to write into, or a new one in its place with what must be kept of it. The disk Worker saves it. Whoever
-/// calls gives the old one back with `Unused`, but not before the change has all its pages: one that is taken again at once would
-/// be written over, and an undo would bring it back.
+/// calls gives the old one back with [`give_back`], but not before the change has all its pages: one that is taken again at once
+/// would be written over, and an undo would bring it back.
 #[inline(never)]
 pub fn page_to_write(
     edit: Edit,
@@ -543,10 +543,24 @@ fn dirty_page(edit: Edit, page: PageId) {
     edit.set_hot(head().dirty_pages(), page.word());
     edit.add_hot(head().dirty_page_count(), 1);
 }
-/// Its file has a page less. One that the disk Worker is at stays on its list. For a page with another one in its place there is
-/// `Unused`, which counts nothing.
+/// Its file has a page less.
 #[inline(never)]
 pub fn free_page(edit: Edit, page: PageId) {
+    let row = page.row();
+    let volume = row
+        .inode()
+        .get()
+        .map_or(store::FIRST_VOLUME, |inode| inode.row().volume().get());
+    count_pages(edit, volume, -1);
+    if volume != store::FIRST_VOLUME && row.index().get() < 0 {
+        edit.add_hot(first_mount_maps(), -1);
+    }
+    give_back(edit, page);
+}
+/// No file has it any more. One that the disk Worker is at stays on its list. This counts nothing, because another one may be in its
+/// place.
+#[inline(never)]
+pub fn give_back(edit: Edit, page: PageId) {
     let row = page.row();
     let state = row.state().get();
     if state != 0 {
@@ -558,14 +572,6 @@ pub fn free_page(edit: Edit, page: PageId) {
     }
     if state != 0 {
         return;
-    }
-    let volume = row
-        .inode()
-        .get()
-        .map_or(store::FIRST_VOLUME, |inode| inode.row().volume().get());
-    count_pages(edit, volume, -1);
-    if volume != store::FIRST_VOLUME && row.index().get() < 0 {
-        edit.add_hot(first_mount_maps(), -1);
     }
     let mut notes = edit.notes();
     let place = notes.note_hot(row.place());
