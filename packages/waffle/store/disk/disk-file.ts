@@ -72,6 +72,9 @@ interface Insisting {
   readonly sign?: SiteSign | undefined
   readonly signal?: AbortSignal | undefined
 }
+/** Nobody has to ask again: the file is not there, or somebody has found out that the site was cleared. */
+const isAnswer = (error: unknown): boolean =>
+  error instanceof SiteCleared || nameOf(error) === NOT_THERE
 /**
  * Try until it works, for a while. A Worker that was just stopped may hold the file a moment longer, and the browser's
  * process for storage may be starting again. Only a file that is not there is an answer, and a clear of the site's data, after which
@@ -84,10 +87,11 @@ async function insist<T>(work: () => Promise<T>, { sign, signal }: Insisting = {
     try {
       return await work()
     } catch (error) {
-      if (performance.now() > end || nameOf(error) === NOT_THERE) throw error
-      if (sign && !(await sign.isKept())) throw new SiteCleared()
-      await pause(LOOK_AGAIN_MS, signal)
+      if (performance.now() > end || isAnswer(error)) throw error
     }
+    await pause(LOOK_AGAIN_MS, signal)
+    // Not before the pause: in Chromium 159, 37 of 100 clears broke the site's files then, and 10 of 100 like this.
+    await stopIfCleared(sign)
   }
 }
 const bytesLeft = (file: DiskFile, at: number): number => Math.max(0, file.getSize() - at)
@@ -113,6 +117,16 @@ export class SiteCleared extends Error {
     super("the site's data was cleared, so this page has to be loaded again")
   }
 }
+/**
+ * For whoever asks the browser for the site's files again, right before that. Some versions of Chromium (159 is one) can refuse them to
+ * everybody until the browser is started again, when somebody opens or makes a file in the folder from before a clear, or asks for
+ * the site's folder while a file from before is still open. The answer takes about 1 ms. A clear between it and the next step isn't
+ * noticed, and can still do that harm: in Chromium 159 it did in 3 of 140 clears while a Worker tried every 20 ms, and in 39 of 40
+ * when the Worker didn't ask. When the sign can't tell, this goes on as if nothing was cleared.
+ */
+export async function stopIfCleared(sign: SiteSign | undefined): Promise<void> {
+  if (sign && !(await sign.isKept())) throw new SiteCleared()
+}
 /** What tells later whether the site's data was cleared. Whoever opens a volume looks for it before the file. */
 export interface FirstLook {
   readonly root: Promise<Directory>
@@ -130,8 +144,10 @@ export async function openUnlessCleared<T>(
   try {
     return await open()
   } catch (error) {
+    // The sign may give no answer the next time, and then the folder would be asked for.
+    if (error instanceof SiteCleared) throw error
     const sign = await look.sign
-    if (sign && !(await sign.isKept())) throw new SiteCleared()
+    await stopIfCleared(sign)
     if (sign?.isOld || (await isKnownRoot(storage, look.root))) throw error
     throw new SiteCleared()
   }
@@ -190,11 +206,12 @@ export class VolumeFile implements DiskFile {
     volume: string,
     root: Directory,
     storage = siteStorage(),
+    sign?: SiteSign,
   ): Promise<VolumeFile | undefined> {
     const path = await pathIn(volume, root, storage)
     if (path === undefined) return undefined
     const entry = await root.getFileHandle(path)
-    return new VolumeFile(storage, root, path, await openHandle(entry))
+    return new VolumeFile(storage, root, path, await openHandle(entry, { sign }), sign)
   }
 
   private call<T>(work: () => T): T {
@@ -342,7 +359,7 @@ export class VolumeFile implements DiskFile {
       await insist(() => this.openSame(how), how)
       return true
     } catch (error) {
-      if (error instanceof SiteCleared || nameOf(error) === NOT_THERE) return false
+      if (isAnswer(error)) return false
       throw error
     }
   }
