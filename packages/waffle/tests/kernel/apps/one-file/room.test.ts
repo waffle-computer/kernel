@@ -43,6 +43,8 @@ test.each([
   async (bytes, free) => {
     const host = await boot({
       memory: LIMITS,
+      // An idle Worker would make empty memories, which count too.
+      kept: { slots: 12, pages: 480, grown: 32, ahead: 0 },
       compile: (id, source, checked, signal) => compile(id, source, ADMISSION, checked, signal),
     })
     const { kernel, slots } = host

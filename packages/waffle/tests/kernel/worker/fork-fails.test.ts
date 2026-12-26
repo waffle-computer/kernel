@@ -99,9 +99,10 @@ testReleased("a parent for which there is never room ends after a while", async 
   await goesOn(host)
 })
 testReleased("an instance that was only kept doesn't mean that there is memory again", async () => {
-  const host = await bootOne()
-  // This leaves two of the shell, with their copies. The third one is refused.
+  // On a busy computer the script below can need three shells. Those of the last two that end are kept, with their copies.
+  const host = await bootOne({ kept: { slots: 2, pages: 480, grown: 32 } })
   await sh(host, "(sleep 0.05; :); :")
+  // The shell begins in one of them and gets the other after its first fork. After the second one there is none.
   const { refused } = refuseCopies(() => true, Infinity)
   const twice = `${UNTIL_ALONE} & ${UNTIL_ALONE} & echo parent`
   expect((await sh(host, twice)).status).toBe(KILLED)

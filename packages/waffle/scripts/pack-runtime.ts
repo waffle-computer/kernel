@@ -99,9 +99,12 @@ function describe({ tables, constants, initializers }: RewriteReport): string {
     .join("\n")
 }
 
-/** Packs the working tree the way a release does, apart from the commit a release records. */
-export function packRuntime(destination: string): void {
-  run(process.execPath, ["prepare.ts"], packageRoot)
+/**
+ * Packs the working tree the way a release does, apart from the commit a release records. `isPrepared`:
+ * the caller has just made `dist`. Then this only reads it, so other work that reads it can run beside.
+ */
+export function packRuntime(destination: string, isPrepared: boolean): void {
+  if (!isPrepared) run(process.execPath, ["prepare.ts"], packageRoot)
   mkdirSync(destination, { recursive: true })
   const scratch = createStageScratch()
   try {
@@ -114,7 +117,9 @@ export function packRuntime(destination: string): void {
 }
 
 if (import.meta.main) {
-  const { values } = parseArgs({ options: { destination: { type: "string" } } })
-  assert.ok(values.destination, "Usage: bun scripts/pack-runtime.ts --destination DIR")
-  packRuntime(values.destination)
+  const { values } = parseArgs({
+    options: { destination: { type: "string" }, prepared: { type: "boolean", default: false } },
+  })
+  assert.ok(values.destination, "Usage: bun scripts/pack-runtime.ts --destination DIR [--prepared]")
+  packRuntime(values.destination, values.prepared)
 }

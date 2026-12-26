@@ -12,7 +12,7 @@ import type {
   ServiceBootstrap,
 } from "../browser/display/service-protocol.js"
 import { graphicsOpen as open, rig as coreRig } from "./fixtures/gpu/core-fixture.js"
-import { enrollGraphics, serviceReaderOwner } from "./fixtures/gpu/service-access.js"
+import { serviceReaderOwner } from "./fixtures/gpu/service-access.js"
 
 const cleanups: (() => unknown)[] = []
 afterEach(async () => {
@@ -117,7 +117,6 @@ function retire(current: ReturnType<typeof rig>, grant = 1): void {
 function guarded(original: GraphicsOpen) {
   let reads = 0
   const envelope: GraphicsOpen = {
-    type: "open",
     id: original.id,
     get control(): SharedArrayBuffer {
       reads++
@@ -548,8 +547,6 @@ function pageRig(
     terminate() {},
   }
   const owner = createDisplayOwner(() => {}, {
-    commandBytes: 4096,
-    completionBytes: 4096,
     worker: () => {
       workers++
       return worker as unknown as Worker
@@ -568,9 +565,7 @@ function pageRig(
   const surface = owner.display.createSurface(element)
   cleanups.push(() => owner.dispose())
   const grant = () => {
-    const selected = owner.display.grant({ gpu: true, surfaces: [surface] })
-    enrollGraphics(selected)
-    cleanups.push(() => selected.connection.port.close())
+    const selected = owner.grant({ surfaces: [surface] })
     return selected
   }
   return {
@@ -590,7 +585,7 @@ test("page enrollment is lazy and precedes exactly one native transfer across re
   expect(current.workers()).toBe(0)
   const first = current.grant()
   expect(current.workers()).toBe(0)
-  first.connection.port.postMessage(open())
+  first.open(open())
   await task()
   expect(current.history).toEqual(["bootstrap", "surface-register", "transfer", "open"])
   const initial = current.messages.find((message) => message.type === "open")
@@ -598,7 +593,7 @@ test("page enrollment is lazy and precedes exactly one native transfer across re
   first.dispose()
   await first.retired()
   const second = current.grant()
-  second.connection.port.postMessage(open(2))
+  second.open(open(2))
   await task()
   const opens = current.messages.filter((message) => message.type === "open")
   expect(opens[1]?.surfaces).toEqual([{ id: current.surface.id }])
@@ -615,7 +610,7 @@ for (const boundary of ["register", "transfer"] as const) {
       if (where === boundary) surface.dispose()
     })
     const first = current.grant()
-    first.connection.port.postMessage(open())
+    first.open(open())
     await task()
     expect(current.messages.filter((message) => message.type === "surface-register")).toHaveLength(
       1,

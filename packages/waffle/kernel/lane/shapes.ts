@@ -157,6 +157,14 @@ const PROC: Readonly<Record<string, string>> = {
   tty_open_peer: "i i *4",
   tty_openpt: "i *4",
 }
+/** No program behind a lane has the graphics card, so nothing is copied. The kernel's end answers that, as for any program without one. */
+const GPU: Readonly<Record<string, string>> = {
+  open: "i i",
+  append: "i i i",
+  completions: "i i i I i",
+  payload: "i i i i",
+  close: "i",
+}
 /** They answer a negative errno, as all of `runtime_proc` does, and the others of their module a positive one. */
 const NEGATIVE: ReadonlySet<string> = new Set([
   "runtime_fs.inotify_add_watch",
@@ -283,5 +291,6 @@ export const SHAPES: ReadonlyMap<string, Shape> = new Map(
     parsed("runtime_fs", FS),
     parsed("runtime_net", NET),
     parsed("runtime_proc", PROC),
+    parsed("runtime_gpu", GPU),
   ),
 )
