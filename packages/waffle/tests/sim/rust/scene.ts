@@ -20,6 +20,8 @@ interface SceneExports extends ProgramExports {
   /** `kind` says what is made. Answers a descriptor. */
   make(caller: number, kind: number, about: number, flags: number): number
   set_flags(caller: number, fd: number, flags: number): number
+  /** With no flags its ends stay open when another program begins. */
+  pipe(caller: number, flags: number): number
   /** The path is on the stage. */
   open_staged(caller: number, flags: number, how: number, mode: number, bytes: number): number
   setsid(caller: number): number
@@ -78,8 +80,7 @@ export class SceneInRust implements Scene {
     core.finishJob(thread)
   }
   pipe(slot: number): void {
-    const made = this.core.pipes(slot, 1)
-    if (typeof made === "number") this.works(made)
+    this.works(this.calls.pipe(this.core.caller(slot), 0))
   }
   copy(slot: number, fd: number): void {
     this.works(this.core.dup(slot, fd, 0, false, false))
