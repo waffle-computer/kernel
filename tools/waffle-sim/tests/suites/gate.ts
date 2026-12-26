@@ -8,6 +8,7 @@ const PROGRAM = join(import.meta.dir, "..", "programs", "gate.ts")
 const ENTER = "if (holder === NOBODY) break"
 const ADD = "words[Word.SUM]! += 1"
 const WAKE = "if (Atomics.load(words, Word.SLEEPERS) > 0) Atomics.notify(words, Word.HOLDER, 1)"
+const SIZES = "  sizes: [Word.COUNT * Int32Array.BYTES_PER_ELEMENT],\n"
 const SUM = "    const sum = words[Word.SUM]!\n"
 const THROUGH = '    if (plan.isMortal && me === plan.adds.length) post(KEEPER, "through")\n'
 
@@ -56,7 +57,16 @@ export const gate: ThreadSuite<GatePlan> = {
       THROUGH,
       `    void Promise.reject(new Error("nobody waits for this"))\n${THROUGH}`,
     ),
-    // Nobody throws while the actors run, and yet the seed has to be named.
+    // In these two nobody throws while the actors run, and yet the seed has to be named.
+    defect(
+      "throw-in-the-setup",
+      ThreadProperty.NO_ERROR,
+      SIZES,
+      `${SIZES}  setUp(_memories, { adds }) {
+    if (adds.length > 1) throw new Error(\`no gate for \${adds.length}\`)
+  },
+`,
+    ),
     defect(
       "throw-in-a-check",
       ThreadProperty.NO_ERROR,

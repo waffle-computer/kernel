@@ -111,7 +111,8 @@ test.each(gate.mutants.filter(({ name }) => name !== STAND_STILL).map(({ name })
     const hasLess = additions(plan) < additions(found)
     expect(hasLess || failure!.minimizedEvents < failure!.events).toBe(true)
     const changed = join(out, `${mutant}-changed.jsonl`)
-    await Bun.write(changed, text.replace('"what":"', '"what":"NOT_'))
+    // Its first event, or its end when the setup has thrown and there is none.
+    await Bun.write(changed, text.replace(/"(what|accesses)":"/, "$&NOT_"))
     const [same, another] = await Promise.all(
       [failure!.minimized, changed].map((path) =>
         runInWorker(MAIN, { kind: JobKind.REPLAY, path }),

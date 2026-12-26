@@ -16,7 +16,7 @@ import type { ThreadSuite } from "./suite.ts"
 
 /** Checks that every run makes by itself. */
 export const ThreadProperty = {
-  /** No actor threw, or left a rejection unhandled, and the checks after the run came to their end. */
+  /** No actor threw, or left a rejection unhandled, and neither did the setup or the checks after the run throw. */
   NO_ERROR: "threads.no-error",
   /** Everybody comes to an end, unless somebody ended them. */
   PROGRESS: "threads.progress",
