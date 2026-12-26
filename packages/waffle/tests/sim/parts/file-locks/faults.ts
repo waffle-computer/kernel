@@ -36,6 +36,27 @@ export const faults = [
     "      if (slot < 0 || words[waitOf(slot) + Q.Pid] !== pid) return steps > 0\n",
   ),
   fault(
+    "flock-in-the-way-of-bytes",
+    REFUSED,
+    FILE_LOCKS,
+    "      if ((other === LockKind.FLOCK) !== (kind === LockKind.FLOCK)) continue\n",
+    "",
+  ),
+  fault(
+    "close-takes-the-locks-on-every-file",
+    ROWS,
+    FILE_LOCKS,
+    "this.isRow(row, LockKind.PROCESS, pid) && this.kernel.words[row + L.Inode] === place",
+    "this.isRow(row, LockKind.PROCESS, pid)",
+  ),
+  fault(
+    "given-up-by-a-close-and-nobody-told",
+    WAITS,
+    FILE_LOCKS,
+    "    if (this.dropAll((row) => this.isRow(row, LockKind.PROCESS, pid) && this.kernel.words[row + L.Inode] === place)) this.wake(place)\n",
+    "    this.dropAll((row) => this.isRow(row, LockKind.PROCESS, pid) && this.kernel.words[row + L.Inode] === place)\n",
+  ),
+  fault(
     "refused-by-its-own-lock",
     REFUSED,
     FILE_LOCKS,
@@ -55,6 +76,14 @@ export const faults = [
     FILE_LOCKS,
     "        this.kernel.set(waitOf(slot) + Q.Pid, owner)\n",
     "",
+  ),
+  // Whoever asks last waits for one that waits for one that waits for it.
+  fault(
+    "looks-only-two-steps-far-for-a-circle",
+    ThreadProperty.PROGRESS,
+    FILE_LOCKS,
+    "    for (let steps = 0; steps < this.kernel.at.processes; steps++) {\n      if (pid === owner) return true\n",
+    "    for (let steps = 0; steps < 2; steps++) {\n      if (pid === owner) return true\n",
   ),
   fault(
     "part-given-up-and-nobody-told",

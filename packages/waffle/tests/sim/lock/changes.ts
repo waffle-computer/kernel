@@ -8,6 +8,7 @@ export const Source = {
   LOCK: tableFile("lock.ts"),
   LAYOUT: tableFile("layout.ts"),
   DISK_STATE: tableFile("disk-state.ts"),
+  STORE: tableFile("shared-store.ts"),
   KERNEL: coreFile("combined", "kernel", "kernel.ts"),
   BURIAL: join(PACKAGE, "kernel", "page", "burial.ts"),
   /** The page's side there is written after `BURIAL`, and here after `System`. */
