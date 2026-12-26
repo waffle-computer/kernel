@@ -1,4 +1,4 @@
-/** The program that changes an epoll, its parent that waits for news, and the page that ends the program and writes. */
+/** The program that changes an epoll, its parent that waits for news, and the page that ends one of them and writes. */
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import {
   Ctl,
@@ -29,6 +29,8 @@ import {
 import { type EpollCalls, epollCallsFor, pipeBehind } from "./calls.ts"
 import {
   type EpollPlan,
+  halfOf,
+  MOST,
   N,
   newNumber,
   oldNumber,
@@ -36,6 +38,7 @@ import {
   PROGRAM,
   Saw,
   Trigger,
+  upperHalfOf,
   WATCHES,
 } from "./plan.ts"
 import { check } from "./rules.ts"
@@ -51,8 +54,6 @@ const EVENTS: Readonly<Record<Trigger, number>> = {
   [Trigger.EDGE]: Ready.In | EpollBit.ET,
   [Trigger.ONESHOT]: Ready.In | EpollBit.ONESHOT,
 }
-/** More than there are watches, or bytes. */
-const MOST = 8
 /** Longer than anybody is put aside. By then everybody has done what they can. */
 const LONG_MS = 1000
 
@@ -64,11 +65,15 @@ function neverWaitFor(kernel: Kernel, fd: number): void {
   kernel.update(() => kernel.set(word, kernel.words[word]! | NONBLOCK))
 }
 const byte = new Uint8Array(1)
-const write = (kernel: Kernel): number =>
-  kernel.writePipe(PARENT_SLOT, pipeBehind(kernel, PARENT_SLOT, TO), false, byte)
-function heardNow(epolls: Epolls): readonly number[] {
+/** A process that is there until the end. */
+const survivorOf = ({ ends }: EpollPlan): number => (ends === PARENT ? PROGRAM_SLOT : PARENT_SLOT)
+const write = (kernel: Kernel, slot: number): number =>
+  kernel.writePipe(slot, pipeBehind(kernel, slot, TO), false, byte)
+function heardNow(epolls: Epolls, slot: number): readonly number[] {
   const heard: number[] = []
-  epolls.wait(PARENT_SLOT, EPOLL, MOST, true, (_index, _events, number) => void heard.push(number))
+  epolls.wait(slot, EPOLL, MOST, true, (_index, _events, number) => {
+    heard.push(halfOf(number))
+  })
   return heard
 }
 
@@ -87,13 +92,16 @@ function change(context: Context<EpollPlan>, tables: Tables): void {
   const calls = callsOf(context, tables, PROGRAM_SLOT)
   tables.kernel.mutex.chaos = atRisk
   if (reads) return note(N.CHANGED, read(calls, hasBytes))
-  note(N.CHANGED, calls.control(EPOLL, how, fdOf(which), EVENTS[now], newNumber(which)))
+  const number = newNumber(which)
+  const upper = upperHalfOf(number)
+  note(N.CHANGED, calls.control(EPOLL, how, fdOf(which), EVENTS[now], number, upper))
 }
 function hear(context: Context<EpollPlan>, tables: Tables): void {
-  const { note } = context
+  const { plan, note } = context
   const calls = callsOf(context, tables, PARENT_SLOT)
-  const tell = (number: number, events: number) => note(N.TOLD, number, events)
-  note(N.HEARD, calls.wait(EPOLL, MOST, tell))
+  const tell = (number: number, upper: number, events: number) =>
+    note(N.TOLD, number, events, upper)
+  note(N.HEARD, calls.wait(EPOLL, plan.most, tell))
 }
 async function endAndWrite(context: Context<EpollPlan>): Promise<void> {
   const { plan, memories, note, terminate, gone, beMainThread, wasm } = context
@@ -103,15 +111,17 @@ async function endAndWrite(context: Context<EpollPlan>): Promise<void> {
   new Epolls(kernel)
   if (wasm) useRustInPage(kernel, wasm)
   await rest()
-  if (plan.ends) {
-    terminate(PROGRAM)
-    await new Undertaker(kernel, files).find({ number: PROGRAM, gone: gone(PROGRAM) })
+  const { ends } = plan
+  if (ends !== undefined) {
+    terminate(ends)
+    await new Undertaker(kernel, files).find({ number: ends, gone: gone(ends) })
     note(N.BURIED)
     await rest()
   }
   note(N.WRITES)
-  if (!wasm) return void (await kernel.whenTaken(() => write(kernel)))
-  const pipes = pipesOfPage(kernel, wasm, PARENT_SLOT)
+  const slot = survivorOf(plan)
+  if (!wasm) return void (await kernel.whenTaken(() => write(kernel, slot)))
+  const pipes = pipesOfPage(kernel, wasm, slot)
   await kernel.whenFree(() => pipes.write(TO, byte))
 }
 
@@ -166,10 +176,12 @@ export const subject: Subject<EpollPlan> = {
     for (let which = 0; which <= WATCHES; which++) {
       if (which > 0) kernel.dup(parent, FROM, 0, false, false)
       if (which === WATCHES) continue
-      epolls.control(parent, EPOLL, Ctl.ADD, fdOf(which), EVENTS[old], oldNumber(which), 0)
+      const number = oldNumber(which)
+      const upper = upperHalfOf(number)
+      epolls.control(parent, EPOLL, Ctl.ADD, fdOf(which), EVENTS[old], number, upper)
     }
-    if (hasBytes) write(kernel)
-    if (isHeard) heardNow(epolls)
+    if (hasBytes) write(kernel, parent)
+    if (isHeard) heardNow(epolls, parent)
     kernel.setProc(kernel.fork(parent), P.Worker, PROGRAM)
   },
   act(context) {
@@ -183,13 +195,14 @@ export const subject: Subject<EpollPlan> = {
     const { kernel } = tablesFor(memory!, PAGE_OWNER)
     const epolls = new Epolls(kernel)
     if (isBroken(rules, kernel)) return
-    const later = [heardNow(epolls), heardNow(epolls)]
-    write(kernel)
-    later.push(heardNow(epolls))
+    const slot = survivorOf(plan)
+    const later = [heardNow(epolls, slot), heardNow(epolls, slot)]
+    write(kernel, slot)
+    later.push(heardNow(epolls, slot))
     if (isBroken(rules, kernel)) return
-    // The program has the epoll too, unless it has ended already.
-    if (!plan.ends) kernel.end(PROGRAM_SLOT, 0)
-    kernel.end(PARENT_SLOT, 0)
+    // Both have the epoll, unless one has ended already.
+    if (plan.ends !== PROGRAM) kernel.end(PROGRAM_SLOT, 0)
+    if (plan.ends !== PARENT) kernel.end(PARENT_SLOT, 0)
     const left = {
       epolls: usedRows(kernel.words, EPOLL_BASE, MAX_EPOLLS, Epoll.WORDS, Epoll.State),
       watches: usedRows(kernel.words, WATCH_BASE, MAX_WATCHES, Watch.WORDS, Watch.Epoll),

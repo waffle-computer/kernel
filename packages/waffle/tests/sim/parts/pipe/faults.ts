@@ -5,7 +5,7 @@ import { PartProperty } from "../rules.ts"
 import { PipeProperty } from "./rules.ts"
 
 const { KERNEL } = Source
-const { ANSWERS, BLOCKS, END, LEFT, ORDER, UNREAD, WAITS, WHOLE } = PipeProperty
+const { ANSWERS, BLOCKS, END, LEFT, ORDER, ROOM, UNREAD, WAITS, WHOLE } = PipeProperty
 
 export const faults = [
   fault(
@@ -24,10 +24,17 @@ export const faults = [
   ),
   fault(
     "block-taken-without-a-note",
-    PartProperty.TABLES,
+    ROOM,
     KERNEL,
     "    this.set(row + I.Block, block)\n    this.set(row + I.Bytes, BLOCK_BYTES)\n",
     "    words[row + I.Block] = block\n    this.set(row + I.Bytes, BLOCK_BYTES)\n",
+  ),
+  fault(
+    "more-room-without-a-note",
+    ROOM,
+    KERNEL,
+    "    this.set(row + I.Bytes, BLOCK_BYTES)\n",
+    "    words[row + I.Bytes] = BLOCK_BYTES\n",
   ),
   fault(
     "block-given-back-and-still-used",
