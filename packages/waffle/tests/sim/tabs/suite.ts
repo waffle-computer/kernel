@@ -50,9 +50,9 @@ const LEFT_OUT: readonly Mutant[] = [
     name: "unfurnished",
     file: pageFile("api/life/run.ts"),
     find: `      const { furnished } = await import("../../own/machine.ts")
-      return furnished(machine, life, onError)
+      const all = await furnished(machine, life, onError)
 `,
-    replace: "      return machine as Started\n",
+    replace: "      const all = machine as Started\n",
   },
   {
     name: "without-calls",

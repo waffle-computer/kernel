@@ -51,6 +51,8 @@ export const TabsWitness = {
   OLD_AND_NEW: "tabs.old-and-new-runtimes",
   /** The disk was so slow that a page that is left could not wait for it. */
   LEFT_TOO_SOON: "tabs.left-before-the-last-save",
+  /** The disk Worker made a flush that the first save needs, before anything was changed. */
+  FLUSHED_AHEAD: "tabs.flushed-ahead-of-the-first-save",
 } as const
 export type TabsWitness = (typeof TabsWitness)[keyof typeof TabsWitness]
 

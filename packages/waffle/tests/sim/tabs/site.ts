@@ -59,10 +59,11 @@ export class Site {
       closed: (client) => this.ownerOf(client).hearsOfFile(client, false),
       writes: (client, bytes, before) => this.wrote(client, bytes, before),
       asksForAll: (client) => {
-        const asker = this.tabs.find(({ page }) => page.actor.name === client)
+        const asker = this.pageNamed(client)
         if (asker && engine === Engine.Chromium) this.rules.asksForAll(asker)
       },
       steals: (client, lock) => {
+        this.pageNamed(client)?.takes(lock)
         for (const tab of this.open) if (tab.isRobbedBy(client, lock)) this.hasRobbed = true
       },
     })
@@ -105,15 +106,23 @@ export class Site {
 
   // What the pages do
 
+  private pageNamed(client: string): Tab | undefined {
+    return this.tabs.find(({ name }) => name === client)
+  }
   private ownerOf(client: string): Tab {
     return this.tabs.find(({ page }) => page.workers.some(({ actor }) => actor.name === client))!
   }
   private wrote(client: string, bytes: Uint8Array, before: Uint8Array): void {
     const wordsOf = ({ buffer, byteOffset, byteLength }: Uint8Array): Int32Array =>
       new Int32Array(buffer.slice(byteOffset, byteOffset + byteLength))
-    const [, builds = 0, changes = 0] = wordsOf(bytes)
+    const [number = 0, builds = 0, changes = 0] = wordsOf(bytes)
     const [last = 0] = wordsOf(before)
     const tab = this.ownerOf(client)
+    // A flush ahead of the first save writes the record that is there once more, and nothing is saved with it.
+    if (number === last) {
+      this.world.sometimes(Witness.FLUSHED_AHEAD)
+      return this.rules.writes(tab, client, last, last)
+    }
     this.rules.writes(tab, client, builds, last)
     tab.savedChanges = changes
     if (this.writer && this.writer !== tab) this.world.sometimes(Witness.HANDED_OVER)

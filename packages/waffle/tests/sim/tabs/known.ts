@@ -9,5 +9,10 @@ export const Known = {
    * It still has the only open file, and leads on. The page leads too, waits for the file, and says after a while that it can't have it.
    */
   TAKES_FROM_THE_NEXT: "known.the-lock-of-a-dead-worker-is-taken-from-the-next-one",
+  /**
+   * A page takes the lock away from its own disk Worker in the same way, and Chromium stops the page just then. The page has the volume
+   * itself now, and no other tab can start until somebody looks at that page or closes it.
+   */
+  STOPPED_TAKING: "known.a-page-is-stopped-as-it-takes-the-lock-from-its-own-worker",
 } as const
 export type Known = (typeof Known)[keyof typeof Known]

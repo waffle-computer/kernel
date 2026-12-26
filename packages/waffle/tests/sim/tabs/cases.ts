@@ -23,6 +23,17 @@ export const knownCases: Readonly<Record<Known, TabsInput>> = {
     tabs: [PHONE, PHONE],
     steps: [step(Act.PUBLISH, 1, 20), step(Act.SUSPEND, 0, 2000), step(Act.SHOW, 0, REST_MS)],
   },
+  // The first tab is hidden while it starts, and the browser takes long to end its disk Worker. It stops the page a second later.
+  [Known.STOPPED_TAKING]: {
+    engine: Engine.Chromium,
+    tabs: [PHONE, PHONE],
+    steps: [
+      step(Act.PUBLISH, 1, 25),
+      step(Act.HIDE, 0, 905),
+      step(Act.SUSPEND, 0, REST_MS),
+      step(Act.SHOW, 0, REST_MS),
+    ],
+  },
 }
 
 /** What was wrong once. */

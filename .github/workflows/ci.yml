@@ -186,6 +186,8 @@ jobs:
               - "lab/files/src/shared/**"
               - "lab/{abi,combined/core,isolation}/**"
               - "packages/waffle/tests/{kernel,sim,store}/**"
+              # `bun run sim` also has suites for the core in Rust, which it builds.
+              - "packages/waffle/scripts/{build-kernel,kernel-module}.ts"
               - "package.json"
               - "bun.lock"
               - ".github/workflows/ci.yml"
@@ -515,7 +517,7 @@ jobs:
               - "tools/wasi-cxx-sysroot-outputs.txt"
               # The core in TypeScript, which has to do the same, and what the tests of both need.
               - "packages/waffle/{core,interrupt,kernel,link,memory,proc,store,vfs}/**"
-              - "packages/waffle/tests/kernel/**"
+              - "packages/waffle/tests/{kernel,sim}/**"
               - "lab/**"
               - "packages/waffle/scripts/{build-kernel,kernel-module}.ts"
               - "packages/waffle/tooling/{kernel-numbers,kernel-tables}.ts"
@@ -1624,7 +1626,8 @@ jobs:
   kernel-core:
     name: Kernel core in Rust (${{ matrix.name }})
     needs: artifacts
-    # Each half takes about as long as the other. The first one has all that `listed.ts` asks about, so nothing goes from one to the other.
+    # The halves run side by side, because one after the other they would be the slowest job. The first one has all that `listed.ts`
+    # asks about, so nothing goes from one to the other.
     strategy:
       fail-fast: false
       matrix:
@@ -1684,6 +1687,10 @@ jobs:
           mkdir "$LAB_REACHED"
           (cd packages/waffle && bun tests/kernel/run.ts contract,core-scripts,compare bun --side-by-side "$(nproc)" --minutes 30)
           bun packages/waffle/tests/kernel/core/listed.ts
+      # The Core job has the same suites with the core in TypeScript.
+      - name: Simulate the kernel's lock, pipes and file locks with the core in Rust
+        if: matrix.half == 'programs'
+        run: bun run test:sim:rust
       - name: Get the programs that the kernel's tests start
         if: matrix.half == 'programs'
         run: bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"

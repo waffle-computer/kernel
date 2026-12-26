@@ -3,7 +3,6 @@ import { prepareSubject, runCase, SeededDecisions, Verdict } from "../engine.ts"
 import { HANG_MS, testFaults, testSeeds } from "../seed-tests.ts"
 import type { TabsInput } from "./acts.ts"
 import { besideKnown, knownCases, repairedCases } from "./cases.ts"
-import { Known } from "./known.ts"
 import { tabsSuite } from "./suite.ts"
 
 /** About one seed in a hundred has a tab that waits for a leader that the browser has stopped. */
@@ -13,22 +12,22 @@ const DRAWS = 40
 
 const code = await prepareSubject(tabsSuite)
 
-/** How many of the draws meet `known`. None of them breaks a rule. */
-async function drawsWith(input: TabsInput, known?: Known): Promise<number> {
+/** How many of the draws meet `state`. None of them breaks a rule. */
+async function drawsWith(input: TabsInput, state?: string): Promise<number> {
   let met = 0
   for (let draw = 0; draw < DRAWS; draw++) {
     const decisions = new SeededDecisions(BigInt(draw))
     const report = await runCase(code, { seed: 0n, input, decisions })
     expect(report.violation).toBeUndefined()
     expect(report.verdict).toBe(Verdict.PASSED)
-    if (known && known in report.coverage.sometimes) met++
+    if (state && state in report.coverage.sometimes) met++
   }
   return met
 }
 
-test.each(Object.values(Known))(
+test.each(Object.entries(knownCases))(
   "%s is still there",
-  async (known) => expect(await drawsWith(knownCases[known], known)).toBeGreaterThan(0),
+  async (state, input) => expect(await drawsWith(input, state)).toBeGreaterThan(0),
   HANG_MS,
 )
 test.each(Object.entries(repairedCases))(

@@ -279,7 +279,7 @@
       "packages/waffle/tests/programs/*/{,*.}cases.ts": ["exports"],
       // The simulator builds these programs by path, and calls what they export.
       "packages/waffle/tests/sim/**/*-program.ts": ["exports"],
-      "tools/waffle-sim/tests/programs/{gate,scenes}.ts": ["exports"]
+      "tools/waffle-sim/tests/programs/{gate,scenes,stepped}.ts": ["exports"]
     },
     "tags": ["-@browserEntry", "-@compileFixture", "-@public"],
     // `standards` comes from @shaulavo/standards in the monorepo root package.json; the host
@@ -302,7 +302,7 @@
           "tests/sim/{main,long}.ts",
           // Started by path, for all orders of the lists.
           "tests/sim/try-orders.ts",
-          "tests/sim/{disk,lock,parts,tabs}/**/*{.sim,-program}.ts",
+          "tests/sim/{disk,lock,parts,rust,tabs}/**/*{.sim,-program}.ts",
           // For work on what the suites of the disk try.
           "tests/sim/disk/{case,rates,sweep,torn-pairs}.ts",
           // The kernel's Workers are started by path.
@@ -328,10 +328,10 @@
           "tests/kernel/page/api/node/host.ts",
           // The core's tests that a suite or CI starts by path, or somebody by hand: with other sizes than in the suites, in V8,
           // and to time two builds.
-          "tests/kernel/core/{borders,borders-node,epolls,events,file-rules,full-disk,hard-tests,lane-calls,lane-room,like-linux,listed,long-writes,masked}.ts",
+          "tests/kernel/core/{borders,borders-node,epolls,events,file-rules,full-disk,hard-tests,lane-calls,lane-room,lane-sockets,like-linux,listed,long-writes,masked}.ts",
           "tests/kernel/core/{meeting,memory-groups,messages,mid-look,needs,nested-epolls,page,page-contents,page-names,polls,proc-files}.ts",
-          "tests/kernel/core/{proc-linux,proc-names,process-files,readers,refused,repaired,rights,rooted,second-module,second-names,shares,talks}.ts",
-          "tests/kernel/core/{terminal-waits,thrown,times,two-builds,volumes,waiting,watched}.ts",
+          "tests/kernel/core/{proc-later,proc-linux,proc-names,process-files,readers,refused,repaired,rights,rooted,second-module,second-names,shares,talks}.ts",
+          "tests/kernel/core/{terminal-names,terminal-waits,thrown,times,two-builds,volumes,waiting,watched}.ts",
           "tests/programs/*/{,*.}cases.ts",
           // Workers, pages and hosts that tests bundle or start by path. They are listed by name so
           // an orphaned fixture is still reported as unused.

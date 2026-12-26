@@ -110,6 +110,8 @@ export enum Head {
    * told to stop, and who last lost the lock to somebody else, to whom and when. Times are milliseconds and wrap.
    */
   WORK_AT = 343, STOP_AT = 344, LOST_BY = 345, LOST_TO = 346, LOST_AT = 347,
+  /** 1 once somebody has looked at the page of this volume. */
+  SEEN = 349,
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
   MOUNTS = 352,
   /**

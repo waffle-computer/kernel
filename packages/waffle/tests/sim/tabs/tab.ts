@@ -58,10 +58,12 @@ export class Tab {
   hasCrashed = false
   /** The browser has begun to clear the site's data since its page was opened, or was at it then. */
   hasClearBegun = false
-  /** The page of another tab took the volume's lock away from its disk Worker, which lives on. */
-  wasRobbed = false
   /** The same since it began its last runtime. */
   hasRuntimeClearBegun = false
+  /** Its page has asked the browser to take the volume's lock away from whoever has it. */
+  private hasTaken = false
+  /** The page of another tab took the volume's lock away from its disk Worker, which lives on. */
+  wasRobbed = false
   /** Clears of the site's data that its page has lived through. */
   clears = 0
   /** The same since it began its last runtime. */
@@ -159,6 +161,15 @@ export class Tab {
   /** It has given its volume up. How long it once waited for it says nothing about the way back. */
   hasParked(): void {
     this.lineMs = 0
+  }
+  /** Its page takes this lock away from whoever has it. */
+  takes(lock: string): void {
+    this.hasTaken ||= lock === LOCK
+  }
+  /** Its page has the volume's lock, which it took away from somebody. */
+  get hasTakenItself(): boolean {
+    const { actor, locks } = this.page
+    return this.hasTaken && holderIn(locks) === actor.name
   }
   /** The page `client` takes this lock away. */
   isRobbedBy(client: string, lock: string): boolean {

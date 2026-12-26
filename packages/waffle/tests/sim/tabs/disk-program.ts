@@ -24,14 +24,18 @@ import { AT, type DiskSetup } from "./protocol.ts"
 /** Its own number, that of the record before it, and how many changes it has. */
 const RECORD_WORDS = 3
 const NOTHING = 0
+/** So many flushes the first save of a mount needs before it. */
+const AHEAD = 2
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 const newNumber = (): number => crypto.getRandomValues(new Int32Array(1))[0]! | 1
 
 /** In place of a volume. */
 class OneRecord {
-  /** The number of the record that this Worker has read or written last. */
-  private last: number
+  /** What this Worker has read or written last. */
+  private last: Int32Array
+  /** Flushes that are left to make before the first save. */
+  private ahead = AHEAD
   constructor(
     private readonly w: Int32Array,
     private readonly file: DiskFile,
@@ -39,24 +43,36 @@ class OneRecord {
   ) {
     this.last = this.read()
   }
-  private read(): number {
+  private read(): Int32Array {
     const record = new Int32Array(RECORD_WORDS)
     this.file.read(new Uint8Array(record.buffer), { at: 0 })
-    return record[0] ?? NOTHING
+    return record
+  }
+  private write(record: Int32Array): void {
+    this.file.write(new Uint8Array(record.buffer), { at: 0 })
+    this.file.flush()
   }
   isStillMine(): boolean {
-    return this.read() === this.last
+    return this.read()[0] === this.last[0]
   }
   async save(): Promise<void> {
     if (Atomics.load(this.w, Head.DIRTY_INODES) === END) return
-    const record = Int32Array.of(newNumber(), this.last, beginSave(this.w))
+    const record = Int32Array.of(newNumber(), this.last[0]!, beginSave(this.w))
     this.device.saving(true)
     await pause(this.device.workMs())
     this.device.saving(false)
-    this.file.write(new Uint8Array(record.buffer), { at: 0 })
-    this.file.flush()
-    this.last = record[0]!
+    this.write(record)
+    this.last = record
+    this.ahead = 0
     endSave(this.w)
+  }
+  get isUnsettled(): boolean {
+    return this.ahead > 0 && this.last[0] !== NOTHING
+  }
+  /** The record that this mount has found goes along as it was. */
+  flushAhead(): void {
+    this.write(this.last)
+    this.ahead--
   }
   answer(want: number): void {
     Atomics.store(this.w, Head.SYNC_DONE, want)
@@ -74,7 +90,7 @@ class OneRecord {
   readonly isShortOfFree = false
   readonly canSaveNow = true
   step = (): boolean => false
-  serveLoads(): void {}
+  serveLoads = (): boolean => false
   learnRoom(): void {}
 }
 
