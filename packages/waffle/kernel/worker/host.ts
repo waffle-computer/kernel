@@ -848,8 +848,10 @@ export abstract class Host implements Lifecycle {
     const { program } = image
     const child = this.child(parent, slot)
     parent.forkResult = child.pid
+    // A parent that has reserved an instance here goes on in that. There may be none for its child elsewhere.
     if (
       !saved.shared &&
+      !this.room.has(parent) &&
       this.mayQueue(parent, program, resumeJob(program)) &&
       this.sendCaptured(program, { ...saved, proc: child }, true)
     ) {

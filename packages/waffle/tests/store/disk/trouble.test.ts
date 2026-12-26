@@ -101,10 +101,17 @@ test("a root record that a failed flush has forgotten is written again by the ne
 })
 
 const ELSEWHERE = new Int32Array(SOURCE_WORDS).fill(4711)
-/** A volume with 500 files and one large file, whose tree is on disk and not in memory. `pieces` pages of that one lie far apart. */
-function withTree(pieces = 4): { file: MemoryFile; nodes: TreeNode[] } {
+/**
+ * A volume with 500 files and one large file, whose tree is on disk and not in memory. `pieces` pages of that one lie far apart.
+ * `prepare` can put something else there first.
+ */
+function withTree(
+  pieces = 4,
+  prepare = (_: SharedStore): void => {},
+): { file: MemoryFile; nodes: TreeNode[] } {
   const file = new MemoryFile()
   const { store, disk } = volume(file)
+  prepare(store)
   expect(store.symlink("file-1", ROOT_INO, "/link")).toBe(0)
   const h = store.open(ROOT_INO, "/elsewhere", NEW, 0o644)
   expect(setSource(store, h, ELSEWHERE, 12_345)).toBe(0)
@@ -264,20 +271,23 @@ function damagedAt(file: MemoryFile, block: number): MemoryFile {
   file.data[block * PAGE + 2000]! ^= 1
   return file
 }
-test.each([
+/** A node of the tree that has only places of the large file, the last ones. */
+function lastOfLarge({ file, nodes }: ReturnType<typeof withTree>): number {
+  const stat = newStat()
+  expect(volume(file).store.stat(ROOT_INO, "/large", true, stat)).toBe(0)
+  return nodes.filter((node) => node.level === 0).findLast((node) => node.fileAt(0) === stat.ino)!
+    .block
+}
+const HURT = [
   ["damaged", damagedAt],
   ["one that the device cannot read", badAt],
-] as const)(
+] as const
+test.each(HURT)(
   "a node of the tree that is %s hurts only what needs it, until a commit does",
   (_, hurt) => {
-    const { file, nodes } = withTree(200)
+    const made = withTree(200)
     const stat = newStat()
-    expect(volume(file).store.stat(ROOT_INO, "/large", true, stat)).toBe(0)
-    // One that has only places of the large file, the last ones.
-    const leaf = nodes
-      .filter((node) => node.level === 0)
-      .findLast((node) => node.fileAt(0) === stat.ino)!
-    const { store } = volume(hurt(file, leaf.block))
+    const { store } = volume(hurt(made.file, lastOfLarge(made)))
     expect(look(store, "/large", DIRECT_PAGES)).toBe(0)
     expect(look(store, "/large", DIRECT_PAGES + 199 * PAGE_WORDS)).toBe(-Errno.IO)
     expect(look(store, "/file-3")).toBe(3)
@@ -291,5 +301,24 @@ test.each([
     expect(put(store, "/more", 1)).toBe(-Errno.IO)
     expect(look(store, "/file-3")).toBe(77)
     expect(store.stat(ROOT_INO, "/file-4", true, stat)).toBe(0)
+  },
+)
+
+test.each(HURT)(
+  "what a commit did not change can still be read when it needs a node of the tree that is %s",
+  (_, hurt) => {
+    const made = withTree(200, (store) => {
+      expect(store.mkdir(ROOT_INO, "/folder", 0o755)).toBe(0)
+      expect(put(store, "/folder/file", 5)).toBe(PAGE)
+    })
+    const { store } = volume(hurt(made.file, lastOfLarge(made)))
+    put(store, "/file-3", 77)
+    expect(store.unlink(ROOT_INO, "/large")).toBe(0)
+    expect(store.sync()).toBe(-Errno.IO)
+    expect(look(store, "/folder/file")).toBe(5)
+    // More than there is room for.
+    for (let i = 10; i < 500; i++) expect(look(store, `/file-${i}`)).toBe(i & 0xff)
+    // This one could not be written, so it has to stay in memory.
+    expect(look(store, "/file-3")).toBe(77)
   },
 )

@@ -598,3 +598,36 @@ testReleased.each([new RangeError("could not allocate memory"), "out of memory"]
     take.mockRestore()
   },
 )
+testReleased(
+  "the others hear of a browser without memory also when what one Worker keeps was enough",
+  async () => {
+    const host = await withPrograms({ grow: growOnce(1) })
+    const { kernel, slots } = host
+    const heard: boolean[] = []
+    const other = new Kernel(kernel.memory, kernel.at, 1)
+    other.onStarving = (isExhausted) => heard.push(isExhausted)
+    const take = spyOn(slots, "take").mockImplementationOnce(() => {
+      throw new RangeError("could not allocate memory")
+    })
+    expect((await sh(host, "/work/grow; echo $?")).out).toBe("0\n")
+    take.mockRestore()
+    other.helpStarving()
+    expect(heard).toEqual([true])
+  },
+)
+testReleased("a Worker without memory still hears that another one had none either", async () => {
+  const { kernel } = await bootReleased()
+  const heard: boolean[] = []
+  kernel.onStarving = (isExhausted) => heard.push(isExhausted)
+  const other = new Kernel(kernel.memory, kernel.at, 1)
+  for (const isExhausted of [true, false]) {
+    // Of its own it hears nothing.
+    kernel.starve(isExhausted)
+    kernel.helpStarving()
+    expect(heard).toEqual([])
+    other.starve(isExhausted)
+    kernel.starve(isExhausted)
+    kernel.helpStarving()
+    expect(heard.splice(0)).toEqual([isExhausted])
+  }
+})

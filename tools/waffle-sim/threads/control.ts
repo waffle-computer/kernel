@@ -70,6 +70,8 @@ export enum A {
   GOES_ON = 8,
   /** Set in the middle of a call of the browser itself, where it does not end. */
   INSIDE = 9,
+  /** 1 once its thread has ended, so that this actor needs another one. */
+  LOST = 10,
   WORDS = 16,
 }
 /** What stands in `A.TURN`. */

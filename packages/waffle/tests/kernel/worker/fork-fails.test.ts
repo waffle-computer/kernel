@@ -16,7 +16,9 @@ const KILLED = 137
 const FAULT = 1
 const CHILDREN = 6
 /** Something computes, so each child waits in the queue, and the only Worker takes it from there. Nothing else forks, so all are heard of. */
-const QUEUED = `while :; do :; done & i=0; while [ $i -lt ${CHILDREN} ]; do (exit 3); echo $?; i=$((i+1)); done; kill $!; wait`
+const queued = (children: number): string =>
+  `while :; do :; done & i=0; while [ $i -lt ${children} ]; do (exit 3); echo $?; i=$((i+1)); done; kill $!; wait`
+const QUEUED = queued(CHILDREN)
 /** One of the children has ended with `status`, and all others as they wanted. */
 const oneEnded = (status: number): string[] =>
   [String(status)].concat(Array.from({ length: CHILDREN - 1 }, () => "3"))
@@ -265,6 +267,29 @@ testReleased("one for which there is never room ends, and its parent hears of it
   const { out } = await sh(host, QUEUED)
   expect(linesOf(out)).toEqual(oneEnded(KILLED))
   expect(refused()).toBeGreaterThan(1)
+  await goesOn(host)
+})
+/** Whoever needs an instance has to ask the engine for it. */
+const NONE_KEPT = { slots: 0, pages: 0, grown: 0, ahead: 0 }
+testReleased(
+  "a child stays where its parent has an instance when there may be no other",
+  async () => {
+    const host = await bootOne({ spread: Spread.CROWDED, kept: NONE_KEPT })
+    new Kernel(host.kernel.memory, host.kernel.at, 1).starve(true)
+    refuseCopies(() => host.counters.taken > 0, Infinity)
+    const { out } = await sh(host, queued(1))
+    expect({ out, taken: host.counters.taken }).toEqual({ out: "3\n", taken: 0 })
+    await goesOn(host)
+  },
+)
+/** Something computes, so `cat` would start in another Worker, which could do so at once because it is compiled. */
+const LEAVES = `echo a >x; cat x; (while :; do :; done) & job=$!; cat x & wait $!; echo $?; kill $job; wait $job || :`
+testReleased("a program starts where it has an instance when there may be no other", async () => {
+  const host = await bootOne({ spread: Spread.CROWDED, kept: NONE_KEPT })
+  new Kernel(host.kernel.memory, host.kernel.at, 1).starve(true)
+  refuseCopies(() => host.counters.taken > 0, Infinity, Doing.NewInstance)
+  const { out } = await sh(host, LEAVES)
+  expect({ out, taken: host.counters.taken }).toEqual({ out: "a\na\n0\n", taken: 0 })
   await goesOn(host)
 })
 

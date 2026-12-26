@@ -145,6 +145,7 @@ export {
   PAGE,
   PAGE_WORDS,
   ROOM_TRIES,
+  fileAt,
 } from "./core-ts/files/src/shared/layout.ts"
 export {
   LockTaken,
