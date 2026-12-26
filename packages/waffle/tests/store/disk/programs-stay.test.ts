@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import {
   loseDisk,
   newStat,
@@ -13,7 +13,7 @@ import { MemoryFile } from "../memory-file.ts"
 import { beside, type Mounted, mounted, type Sizes } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 
-await chooseForFile()
+await chooseForFile(afterAll)
 
 /** Commands start also when the disk is gone: the names of the system's programs don't leave memory with those of other files. */
 

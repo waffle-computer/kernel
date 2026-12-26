@@ -1,5 +1,5 @@
 /** What counts as lost when a store's memory goes right after a save. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { Head, InodeField, isDirty, OpenFlag } from "../../kernel/core.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { hasUnsaved } from "../../../store/disk/unsaved.ts"
@@ -7,7 +7,7 @@ import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 
-await chooseForFile()
+await chooseForFile(afterAll)
 
 const SIZES = { inodes: 64, pages: 64 }
 const ONE = new Uint8Array([1])

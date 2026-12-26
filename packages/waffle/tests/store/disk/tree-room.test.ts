@@ -1,11 +1,11 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { check, checkDisk, PAGE, StoreErrno as Errno, OpenFlag } from "../../kernel/core.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { ROOT_BLOCKS, SEGMENT, SEGMENT_BLOCKS, Space } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { type Mounted, mounted as mountedAt, type Sizes } from "../mounted.ts"
 
-await chooseForFile()
+await chooseForFile(afterAll)
 
 const SIZES: Sizes = { inodes: 4096, pages: 96 }
 const FILES = 2600

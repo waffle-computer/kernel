@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import {
   check,
   checkDisk,
@@ -18,7 +18,7 @@ import { MemoryFile, SECTOR } from "../memory-file.ts"
 import { type Mounted, mounted, type Sizes } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 
-await chooseForFile()
+await chooseForFile(afterAll)
 
 const SIZES: Sizes = { inodes: 256, pages: 256 }
 interface Volume extends Mounted {

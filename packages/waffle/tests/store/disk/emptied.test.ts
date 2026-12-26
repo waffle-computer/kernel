@@ -1,5 +1,5 @@
 /** A saved volume begins with an empty `/tmp`. What was in the old one is freed in steps, wherever the page ends meanwhile. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import {
   check,
   checkDisk,
@@ -20,7 +20,7 @@ import { type Mounted, mounted, rescued } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 import { isLog, Recorder } from "../recorder.ts"
 
-await chooseForFile()
+await chooseForFile(afterAll)
 
 const SIZES = { inodes: 512, pages: 512 }
 const MODE = 0o1777
