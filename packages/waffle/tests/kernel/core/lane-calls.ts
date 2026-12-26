@@ -23,7 +23,11 @@ import {
   Whence,
 } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
-import { HandleField, LOAD_ROOM } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import {
+  DentryField as D,
+  HandleField,
+  LOAD_ROOM,
+} from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
@@ -243,13 +247,16 @@ function takeKind({ task, world: { files, kernel } }: Hand, fd: number): () => v
   w[mode] = 0
   return () => void (w[mode] = before)
 }
-/** A file whose bytes are still with the page, so TypeScript opens it. Answers what gives it back. */
-function putElsewhere(h: Hand, path: string): () => void {
+/** There is a file with this name that nobody finds, as in tables that are wrong. TypeScript opens it. Answers what puts it back. */
+function putLost(h: Hand, path: string): () => void {
   const { files } = h.world
+  const { w, at } = files
   files.putNow(path, counted(1), 0o666)
-  const source = files.at.inode + h.look(path).ino * InodeField.WORDS + InodeField.AUX
-  files.w[source] = 1
-  return () => void (files.w[source] = 0)
+  const { ino } = h.look(path)
+  let child = at.dentry + D.CHILD
+  while (w[child] !== ino) child += D.WORDS
+  w[child] = 0
+  return () => void (w[child] = ino)
 }
 /** A program with a handler for HUP that makes calls itself, while a `read` waits. */
 async function readWithHandler(
@@ -1084,10 +1091,10 @@ const cases: Cases = {
       await lanes.settle()
       f.equal(`${what}: chdir of the other thread`, world.calls.chdir(other, "/"), 0)
       isThere()
-      const giveBack = goesOn ? putElsewhere(h, "/open/cold/new") : undefined
+      const putBack = goesOn ? putLost(h, "/open/cold/new") : undefined
       answerAll(h)
       f.equal(`${what}: what it answers`, await lanes.through(opening), goesOn ? ENOSYS : 0)
-      giveBack?.()
+      putBack?.()
       f.equal(`${what}: calls there`, lanes.missed.join(), goesOn ? OPEN : "")
       if (goesOn) f.equal("where TypeScript begins", world.calls.cwd(task), ino)
       world.calls.letGo(task, 0)
