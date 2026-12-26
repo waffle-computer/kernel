@@ -8,6 +8,7 @@ const PROGRAM = join(import.meta.dir, "..", "programs", "gate.ts")
 const ENTER = "if (holder === NOBODY) break"
 const ADD = "words[Word.SUM]! += 1"
 const WAKE = "if (Atomics.load(words, Word.SLEEPERS) > 0) Atomics.notify(words, Word.HOLDER, 1)"
+const SUM = "    const sum = words[Word.SUM]!\n"
 const THROUGH = '    if (plan.isMortal && me === plan.adds.length) post(KEEPER, "through")\n'
 
 function defect(name: string, caughtBy: string, find: string, replace: string): SuiteMutant {
@@ -54,6 +55,13 @@ export const gate: ThreadSuite<GatePlan> = {
       ThreadProperty.NO_ERROR,
       THROUGH,
       `    void Promise.reject(new Error("nobody waits for this"))\n${THROUGH}`,
+    ),
+    // Nobody throws while the actors run, and yet the seed has to be named.
+    defect(
+      "throw-in-a-check",
+      ThreadProperty.NO_ERROR,
+      SUM,
+      `${SUM}    if (entered.length > 2) throw new Error(\`no sum of \${entered.length}\`)\n`,
     ),
     defect("go-past", ThreadProperty.NO_ERROR, ADD, `${ADD}\n      Array.from(words)`),
     // Takes the thread and never gives it back, so no check of the run itself can name it.

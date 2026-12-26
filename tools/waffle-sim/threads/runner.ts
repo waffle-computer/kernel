@@ -1,5 +1,6 @@
 /** Runs the seeds of a suite for several threads, and says of each what a run in a `World` says. */
 import { canonical, sha256 } from "../canonical.ts"
+import { errorCause } from "../errors.ts"
 import { PropertyLedger, sameFailure } from "../properties.ts"
 import { formatSeed, parseSeed, type Seed } from "../random.ts"
 import { mutantNamed, type Runner, type RunReport } from "../run.ts"
@@ -15,37 +16,47 @@ import type { ThreadSuite } from "./suite.ts"
 
 /** Checks that every run makes by itself. */
 export const ThreadProperty = {
-  /** No actor threw, or left a rejection unhandled. */
+  /** No actor threw, or left a rejection unhandled, and the checks after the run came to their end. */
   NO_ERROR: "threads.no-error",
   /** Everybody comes to an end, unless somebody ended them. */
   PROGRESS: "threads.progress",
 } as const
 
+/** Two runs seldom have the same numbers in their errors. */
+const causeOf = (message: string): string => message.replaceAll(/\d+/g, "#")
+/** The code under test may also fail when the checks ask it something. Then the run has failed, and its seed repeats that. */
+function check<Plan>(
+  { subject, alone }: Lab<Plan>,
+  outcome: Outcome<Plan>,
+  rules: PropertyLedger,
+): void {
+  try {
+    subject.check(rules, outcome, alone)
+  } catch (error) {
+    const message = errorCause(error)
+    rules.always(ThreadProperty.NO_ERROR, false, causeOf(message), message)
+  }
+}
 /** The checks of a run that is over. */
 function judge<Plan>(
-  { subject, alone }: Lab<Plan>,
+  lab: Lab<Plan>,
   outcome: Outcome<Plan>,
 ): Pick<RunReport, "violation" | "coverage"> {
   const { end, message } = outcome
   const rules = new PropertyLedger()
-  // Two runs seldom have the same numbers in their errors.
-  const cause = message.replaceAll(/\d+/g, "#")
-  rules.always(ThreadProperty.NO_ERROR, end !== End.THREW, cause, message)
+  rules.always(ThreadProperty.NO_ERROR, end !== End.THREW, causeOf(message), message)
   if (end !== End.THREW) {
     const why = end === End.STUCK ? "nobody can go on" : "it goes on for ever"
     rules.always(ThreadProperty.PROGRESS, end === End.FINISHED, why, message)
   }
-  if (end === End.FINISHED) subject.check(rules, outcome, alone)
+  if (end === End.FINISHED) check(lab, outcome, rules)
   return { violation: rules.violation, coverage: rules.coverage() }
 }
 
 const isRust = (file: string): boolean => file.endsWith(".rs")
-/** Builds the suite, with or without a defect, and starts its threads. */
-export async function openLab<Plan>(
-  suite: ThreadSuite<Plan>,
-  mutant?: string,
-): Promise<{ readonly lab: Lab<Plan>; readonly build: string }> {
-  const { program, actors, globals } = suite
+/** Builds the suite, with or without a defect. `added` are the names that its program may use besides those of a browser. */
+export async function buildSuite<Plan>(suite: ThreadSuite<Plan>, mutant?: string) {
+  const { program, globals } = suite
   const added = globals?.names ?? []
   const changes = suite.changes.concat(mutantNamed(suite, mutant) ?? [])
   const inRust = changes.filter(({ file }) => isRust(file))
@@ -58,9 +69,16 @@ export async function openLab<Plan>(
     changes.filter(({ file }) => !isRust(file)),
     added,
   )
-  const wasm = await suite.wasm?.(inRust)
+  return { code, added, wasm: await suite.wasm?.(inRust) }
+}
+/** Starts its threads too. */
+export async function openLab<Plan>(
+  suite: ThreadSuite<Plan>,
+  mutant?: string,
+): Promise<{ readonly lab: Lab<Plan>; readonly build: string }> {
+  const { code, added, wasm } = await buildSuite(suite, mutant)
   const build = wasm ? sha256(code.fingerprint + wasm.fingerprint) : code.fingerprint
-  return { lab: await Lab.open<Plan>(code, actors, added, wasm), build }
+  return { lab: await Lab.open<Plan>(code, suite.actors, added, wasm), build }
 }
 
 export class ThreadRunner<Plan> implements Runner {

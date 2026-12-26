@@ -291,7 +291,10 @@ A run that finds nothing says less there than the words "the core passes" would:
   kernel has no suite on this core.
 - What is there when a run begins, such as processes, pipes, files, an epoll or a terminal, is made by calls of
   the same core. Nobody else has a turn then, no planted fault counts, and the rules only look at what
-  follows. TypeScript writes the empty tables before that, and reads them for the rules after the run.
+  follows. TypeScript still writes the empty tables before that and the word that says in which Worker a
+  program runs, and it reads the tables for the rules after the run. As long as there are two cores,
+  `tests/sim/rust/scenes.sim.ts` compares the memory with which 40 runs of each suite begin on both, and
+  names the words that may differ.
 - No program has the other side of a terminal, and none makes a session or a group while others run.
 - At a pipe only the read beside an epoll never waits, and at a terminal only a `write`. A program has one
   thread, except that in some runs of `mask-in-rust` there is a second one, which holds all signals back.
