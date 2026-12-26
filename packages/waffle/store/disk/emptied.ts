@@ -12,7 +12,7 @@ import {
   Words,
 } from "../../kernel/core.ts"
 import { nsAt, nsOf, putNs } from "../time.ts"
-import { Damaged } from "./damage.ts"
+import { isMissing } from "./disk-file.ts"
 import { type Index, readInode } from "./index.ts"
 import { Item } from "./items.ts"
 
@@ -97,13 +97,13 @@ export function putInode(out: Words, file: number, inode: Int32Array): void {
   out.push(Record.INODE, file, NO_CUT, count, ...inode.subarray(0, count))
 }
 
-/** Whether the disk has what was written there. */
+/** Whether the disk gives what was written there. */
 function isReadable(look: () => void): boolean {
   try {
     look()
     return true
   } catch (error) {
-    if (error instanceof Damaged) return false
+    if (isMissing(error)) return false
     throw error
   }
 }

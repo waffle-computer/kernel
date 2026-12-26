@@ -1,7 +1,9 @@
 /* An epoll that `poll` or another epoll waits for. */
 #include "common.h"
 #include <sys/epoll.h>
+#include <netinet/in.h>
 #include <sys/eventfd.h>
+#include <sys/socket.h>
 
 enum { BLOCK = 4096 };
 static int counter, ends[2];
@@ -135,9 +137,89 @@ static void too_many(void) {
   printf(", and another one comes: %s\n", refused(watch(other, inner, EPOLLIN)));
 }
 
+/* How many events there are now, and when they are asked for again. */
+static void say(const char *what, int events) {
+  struct epoll_event event;
+  const int first = epoll_wait(events, &event, 1, 0);
+  printf(", %s: %d %d", what, first, epoll_wait(events, &event, 1, 0));
+}
+/* The outer epoll wants to hear only of changes, and the inner one has something to tell all the time. */
+static void changes(void) {
+  static const struct {
+    const char *about;
+    int bits, is_deep;
+  } ways[] = {
+      {"all news", EPOLLIN, 0},
+      {"changes", EPOLLIN | EPOLLET, 0},
+      {"one", EPOLLIN | EPOLLONESHOT, 0},
+      {"all news, with an epoll between", EPOLLIN, 1},
+  };
+  for (size_t at = 0; at < sizeof ways / sizeof *ways; at++) {
+    counter = sure(eventfd(0, 0), "eventfd");
+    const int inner = new_watch(counter, ways[at].bits);
+    const int between = ways[at].is_deep ? new_watch(inner, EPOLLIN) : inner;
+    const int outer = new_watch(between, EPOLLIN | EPOLLET);
+    printf("%s", ways[at].about);
+    say("nothing", outer);
+    add();
+    say("the first", outer);
+    add();
+    say("more", outer);
+    say("the inner one", inner);
+    say("after that", outer);
+    add();
+    say("more", outer);
+    take_all();
+    say("all are taken", outer);
+    add();
+    say("and one comes", outer);
+    sure(watch(inner, sure(eventfd(1, 0), "eventfd"), EPOLLIN), "epoll_ctl");
+    say("a new watch", outer);
+    sure(change(inner, EPOLL_CTL_MOD, counter, ways[at].bits), "epoll_ctl");
+    say("a changed one", outer);
+    if (ways[at].is_deep) printf(", somebody waits: %s", hears(inner, outer, add));
+    putchar('\n');
+  }
+}
+/* A watch that is changed keeps its place among those that have something to tell. */
+static void places(void) {
+  enum { ALL = 3 };
+  struct epoll_event events[ALL];
+  int all[ALL];
+  const int inner = sure(epoll_create1(0), "epoll_create1");
+  for (int at = 0; at < ALL; at++) {
+    all[at] = sure(eventfd(1, 0), "eventfd");
+    struct epoll_event event = {.events = EPOLLIN, .data.u32 = at};
+    sure(epoll_ctl(inner, EPOLL_CTL_ADD, all[at], &event), "epoll_ctl");
+  }
+  struct epoll_event other = {.events = EPOLLIN | EPOLLOUT, .data.u32 = ALL};
+  sure(epoll_ctl(inner, EPOLL_CTL_MOD, all[0], &other), "epoll_ctl");
+  const int count = epoll_wait(inner, events, ALL, 0);
+  printf("in this order:");
+  for (int at = 0; at < count; at++) printf(" %u", events[at].data.u32);
+  putchar('\n');
+}
+/* A socket can be written to before it is connected, as Linux says it, and it says so once more then. */
+static void connects(void) {
+  struct sockaddr_in here = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+  socklen_t size = sizeof here;
+  const int listener = sure(socket(AF_INET, SOCK_STREAM, 0), "socket");
+  sure(bind(listener, (struct sockaddr *)&here, sizeof here), "bind");
+  sure(listen(listener, 1), "listen");
+  sure(getsockname(listener, (struct sockaddr *)&here, &size), "getsockname");
+  const int own = sure(socket(AF_INET, SOCK_STREAM, 0), "socket");
+  const int inner = new_watch(own, EPOLLOUT), outer = new_watch(inner, EPOLLIN | EPOLLET);
+  printf("a socket");
+  say("before", outer);
+  sure(connect(own, (struct sockaddr *)&here, sizeof here), "connect");
+  say("connected", outer);
+  putchar('\n');
+}
+
 int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"by-poll", by_poll}, {"by-outer", by_outer}, {"room", room}, {"some", some}, {"too-many", too_many},
+      {"changes", changes}, {"places", places}, {"connects", connects},
   };
   begin();
   return PLAY(scenes, count > 1 ? args[1] : NULL);

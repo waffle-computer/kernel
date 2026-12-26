@@ -93,8 +93,7 @@ export const lastCommitMutants: readonly SuiteMutant[] = [
     caughtBy: OrderCheck.TELLS,
   },
 ]
-const RECORD_WRITTEN =
-  "this.file, new Uint8Array(record.buffer), placeOf(record[R.GENERATION]!) * PAGE"
+const RECORD_WRITTEN = "this.file, bytes, place * PAGE"
 /** What an owner writes again before its first commit. */
 const REPEATED = "contentsLeft(unlogged).concat(last ? contentsLeft([last]) : [])"
 
@@ -462,14 +461,8 @@ export const mutants: readonly DiskDefect[] = [
     // Without a record, a file of whole segments counts as a volume that has lost its first commits.
     name: "record-that-cannot-be-read-counts-as-none",
     file: ROOT,
-    find: "    file.read(new Uint8Array(words.buffer), { at })\n    return words\n",
-    replace: `    try {
-      file.read(new Uint8Array(words.buffer), { at })
-    } catch {
-      words.fill(0)
-    }
-    return words
-`,
+    find: "state: Slot.UNREAD, unread: error }",
+    replace: "state: Slot.BLANK }",
     caughtBy: DiskCheck.GIVES,
     foundIn: "no-root-record-can-be-read",
   },
@@ -477,14 +470,9 @@ export const mutants: readonly DiskDefect[] = [
     // As if nothing had ever been saved here. The next save then begins a new volume in the same file.
     name: "root-that-cannot-be-read-counts-as-a-new-volume",
     file: ROOT,
-    find: "  const slots = wordsOf(file).map((words) => ({ words, state: judge(words) }))\n",
-    replace: `  let found: Int32Array[]
-  try {
-    found = wordsOf(file)
-  } catch {
-    return []
-  }
-  const slots = found.map((words) => ({ words, state: judge(words) }))
+    find: "  const unread = places.find((place) => place.unread)?.unread\n",
+    replace: `  const unread = places.find((place) => place.unread)?.unread
+  if (unread) return { whole: [] }
 `,
     caughtBy: DiskCheck.GIVES,
     foundIn: "newest-root-record-cannot-be-read",
@@ -494,13 +482,9 @@ export const mutants: readonly DiskDefect[] = [
     // The last commit then counts as one that never arrived, and its place in the log is written over.
     name: "contents-that-cannot-be-read-count-as-lost",
     file: VOLUME,
-    find: "  if (file.read(bytes, { at: block * PAGE }) !== bytes.length) return undefined\n",
-    replace: `  try {
-    if (file.read(bytes, { at: block * PAGE }) !== bytes.length) return undefined
-  } catch {
-    return undefined
-  }
-`,
+    find: "    return readRun(file, run)\n  } catch (error) {\n",
+    replace:
+      "    return readRun(file, run)\n  } catch (error) {\n    if (error instanceof Unreadable) return undefined\n",
     caughtBy: DiskCheck.GIVES,
     foundIn: "last-contents-cannot-be-read",
   },
@@ -640,8 +624,8 @@ export const orderMutants: readonly SuiteMutant[] = [
   {
     name: "newest-tree-taken-for-whole",
     file: VOLUME,
-    find: "  if (!older || leadsToSame(newest!, older)) return",
-    replace: "  if (newest) return",
+    find: "  if (!older || leadsToSame(newest!, older))\n    return",
+    replace: "  if (newest)\n    return",
     caughtBy: OrderCheck.OPENS,
   },
   {

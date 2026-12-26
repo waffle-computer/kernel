@@ -180,6 +180,8 @@ export class GpuSurfaces {
 export class SurfaceConnection implements SurfaceTarget {
   readonly #references = new Set<SurfaceReference>()
   readonly #allowed = new Map<number, Binding>()
+  /** The surfaces that may show a picture of this connection. */
+  readonly #painted = new Set<number>()
   #live = true
   readonly #sink: { owner: CompletionOwner | undefined }
 
@@ -386,7 +388,9 @@ export class SurfaceConnection implements SurfaceTarget {
       presenter.canvas.transferToImageBitmap(),
       presenter.width,
       presenter.height,
+      this,
     )
+    this.#painted.add(reference.id)
     presenter.slot.stage(ticket, bitmap, validation)
     this.counts.presents++
     return { status: gpuStream.enums["enum.status"].success, ticket }
@@ -425,6 +429,9 @@ export class SurfaceConnection implements SurfaceTarget {
     }
     this.#allowed.clear()
     this.#references.clear()
+    // Nobody paints there any more, and what stays would be a dead program's picture.
+    for (const id of this.#painted) this.surfaceOwner.presentation.wipe(id, this)
+    this.#painted.clear()
     if (failures.length) throw new AggregateError(failures, "GPU presenter cleanup failed")
   }
 

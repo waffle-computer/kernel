@@ -30,8 +30,8 @@ const ROOM = 9000
 /** Fits into one step of the module, but goes out in parts when the pipe has only `LITTLE` room. */
 const PARTED = 6000
 const LITTLE = 3000
-/** No program has as much memory. */
-const NOWHERE = 0xffff_fff0
+/** Only TypeScript cuts a program of the image. */
+const TOOL = "/bin/tool"
 const [OWN, THIRD] = [0x41, 0x7a]
 const chosen = coreNamed(process.env.LAB_CORE)
 
@@ -211,7 +211,7 @@ function writesOn(
 /** In which call a program breaks down, and how. Only Rust copies in such a way that `cutCopy` ends it. */
 interface Broken {
   readonly needsRust: boolean
-  readonly call: (h: Hand, program: Program, file: number) => void
+  readonly call: (h: Hand, program: Program) => void
 }
 const BROKEN: Readonly<Record<string, Broken>> = {
   "a long read": {
@@ -230,15 +230,15 @@ const BROKEN: Readonly<Record<string, Broken>> = {
   },
   "a call of TypeScript": {
     needsRust: false,
-    // When there is no place for the answer, Rust asks TypeScript.
-    call: ({ world: { calls } }, program, fd) => {
-      const { fdstat } = calls
-      calls.fdstat = (...asked) => {
-        calls.fdstat = fdstat
-        fdstat.apply(calls, asked)
+    // Rust begins with it. The file is cut and closed again when it breaks down.
+    call: ({ world: { files } }, program) => {
+      const { waited } = files
+      files.waited = (...asked) => {
+        files.waited = waited
+        waited.apply(files, asked)
         throw new RangeError("Maximum call stack size exceeded.")
       }
-      program.flagsTo(fd, NOWHERE)
+      program.truncate(TOOL, 0)
     },
   },
 }
@@ -267,7 +267,7 @@ function breakDown(f: Findings, call: Broken["call"]): void {
   doomed.list([BUFFER, LONG])
   f.isTrue(
     "it broke down",
-    isThrown(() => call(h, doomed, file)),
+    isThrown(() => call(h, doomed)),
   )
   bury(f, h, victim.slot, other)
   next.fill(0)

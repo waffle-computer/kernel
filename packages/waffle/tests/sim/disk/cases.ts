@@ -604,9 +604,9 @@ export const cases = {
     turn([read]),
   ),
   /**
-   * One place has a new root record, which leads to a tree. The next mount cannot read it, so it ends and leaves everything as it
-   * is. A mount that only passed over this one would lose nothing: as soon as both places have a record, and the disk keeps the order
-   * of its flushes, each of the two alone leads to all that was saved. One that took the volume for a new one would lose it all.
+   * One place has a new root record, which leads to a tree. The next mount cannot read it, and goes on with the older one. That
+   * loses nothing: as soon as both places have a record, and the disk keeps the order of its flushes, each of the two alone leads to
+   * all that was saved. A mount that took the volume for a new one would lose it all.
    */
   "newest-root-record-cannot-be-read": scenario(
     FIREFOX,
@@ -615,8 +615,8 @@ export const cases = {
     turn([read]),
   ),
   /**
-   * Neither of the two. The rest of the file can be read, and must not be taken for one that has lost its records. A mount ends at
-   * the first of them, so the second fault comes only to one that goes on.
+   * Neither of the two, so the mount ends and leaves everything as it is. The rest of the file can be read, and must not be taken for
+   * one that has lost its records.
    */
   "no-root-record-can-be-read": scenario(
     FIREFOX,
@@ -624,7 +624,7 @@ export const cases = {
     turn([other, sync], cannotRead(Aim.NEWEST_RECORD, 2)),
     turn([read]),
   ),
-  /** The older one alone. Nobody can say that it is the older one, so the mount ends too. */
+  /** The older one alone. The mount goes on with the newest, as if there were no other. */
   "older-root-record-cannot-be-read": scenario(
     FIREFOX,
     turn([write, sync]),

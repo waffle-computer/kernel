@@ -3,9 +3,9 @@ import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import type { CoreModules } from "./core.ts"
 import { ALONE, BRIDGE_SECTION } from "../abi/module-shape.ts"
 import { type BytesOf, CORE_FILE, LANES_FILE } from "./source.ts"
-import { newTables } from "./tables.ts"
+import { type Areas, newTables, type Tables } from "./tables.ts"
 
-type Compiled = Omit<CoreModules, "tables">
+type Compiled = Omit<CoreModules, keyof Tables>
 
 const PLACE_BYTES = 2
 /**
@@ -27,8 +27,12 @@ export async function compileCore(bytesOf: BytesOf): Promise<Compiled> {
   const [bridge, sharedBridge] = await bridgesIn(kernel)
   return { kernel, bridge: bridge!, sharedBridge: sharedBridge! }
 }
-export async function loadModules(bytesOf: BytesOf, at: KernelLayout): Promise<CoreModules> {
-  return { ...(await compileCore(bytesOf)), tables: newTables(at) }
+export async function loadModules(
+  bytesOf: BytesOf,
+  at: KernelLayout,
+  areas: Areas,
+): Promise<CoreModules> {
+  return { ...(await compileCore(bytesOf)), ...newTables(at, areas) }
 }
 /** The small module for the calls of programs behind lanes. No start loads it: a page needs it with its first such program. */
 export const compileForLanes = (bytesOf: BytesOf): Promise<WebAssembly.Module> =>
