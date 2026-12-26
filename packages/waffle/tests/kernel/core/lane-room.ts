@@ -37,6 +37,7 @@ import { AREA } from "../../../kernel/core/area.ts"
 import { type Imports, offeredBy, type RustCore } from "../../../kernel/core/core.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
+import { copiesOf, unsigned } from "../../../kernel/lane/room.ts"
 import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { buildPauses, watchLanes } from "../../../scripts/build-kernel.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -184,6 +185,18 @@ function countsAt(at: number, unit: number): readonly number[] {
   )
 }
 
+/** Some bytes of the window, up to `end` and without it. */
+interface Stretch {
+  readonly from: number
+  readonly end: number
+}
+/** What the lane copies from the room into the window after this call. */
+const copiedAfter = (call: string, args: Args): readonly Stretch[] =>
+  copiesOf(call, SHAPES.get(call)!).tells.map(({ kind, at, bytes, count }) => {
+    const from = unsigned(args, at)
+    return { from, end: from + (kind === Kind.Output ? unsigned(args, count) * bytes : bytes) }
+  })
+
 /** How a call is made when nothing is wrong with it. */
 interface Right {
   readonly args: Args
@@ -248,6 +261,10 @@ class Room {
   private readonly reached = new Set<number>()
   private readonly strays = new Map<string, string>()
   private readonly errors: string[] = []
+  /** See `copiedAfter`. Only while a call is made as it is right, because the others may name a place twice. */
+  private copied: readonly Stretch[] = []
+  /** The calls whose answer goes into the window, and then the lane copies what was there before over it. */
+  private readonly undone = new Set<string>()
   private now = ""
   private way = SHORT_WAY
   /** What a long write into a file has left after its first step. */
@@ -437,6 +454,9 @@ class Room {
       stage.set(named(from, bytes), offset)
     const empty = (offset: number, to: number, bytes: number): void => {
       const place = named(to, bytes)
+      const at = to >>> 0
+      if (this.copied.some(({ from, end }) => at < end && at + place.length > from))
+        this.undone.add(this.now)
       place.set(stage.subarray(offset, offset + place.length))
     }
     const pour = (from: number, bytes: number): void => void named(from, bytes)
@@ -788,10 +808,12 @@ class Room {
   /** The call as it is right, and with each of its addresses changed. Answers what these are. */
   private *all(call: string, right: Right): Generator<string> {
     this.now = call
+    this.copied = copiedAfter(call, right.args)
     // The first one may remove what it names, and those after it find nothing.
     this.make(call, right)
     if (right.other) this.make(call, right, right.other)
     const answer = this.make(call, right)
+    this.copied = []
     if (answer === Answer.NOT_HERE) this.errors.push(`${call} is not made in Rust`)
     for (const part of SHAPES.get(call)!.parts.flatMap(withLength)) {
       if (part.kind === Kind.I32 || part.kind === Kind.I64) continue
@@ -891,6 +913,7 @@ class Room {
     for (const call of MESSAGES) this.inParts(call)
     addresses.add(this.cutShort(LIST_NAMES))
     addresses.add(this.emptied(READ))
+    for (const call of this.undone) this.errors.push(`${call}: its answer is copied over`)
     const { bytes, sites, strays, errors, reached } = this
     const isAround = (_: number, at: number): boolean => at < START || at >= START + WINDOW_BYTES
     if (strays.size === 0 && bytes.some((byte, at) => isAround(byte, at) && byte !== AROUND))
