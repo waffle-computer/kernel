@@ -5,8 +5,8 @@ import type { PageCore } from "./page.ts"
 export class VolumesInRust implements VolumeCore {
   constructor(private readonly core: PageCore) {}
 
-  mount(path: string, mode: number, pages: number): number | undefined {
-    return this.core.ask((core) => core.mount(path, mode, pages))
+  mount(path: string, mode: number, pages: number, hasOwnRoom = false): number | undefined {
+    return this.core.ask((core) => core.mount(path, mode, pages, hasOwnRoom))
   }
   unmount(path: string): number | undefined {
     return this.core.ask((core) => core.unmount(path))

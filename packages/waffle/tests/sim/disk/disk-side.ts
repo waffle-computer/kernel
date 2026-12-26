@@ -89,7 +89,7 @@ function open({ memory, at }: Tables, { file, isRescue, isLater }: MountOptions)
     return { disk, saysAllIsThere: missing.nodes === 0 && !missing.isLogCut }
   }
   const emptied = oldFiles > 0 ? EMPTIED : undefined
-  return { disk: openVolume(memory, at, DISK, file, 0, emptied), saysAllIsThere: true }
+  return { disk: openVolume(memory, at, DISK, file, undefined, emptied), saysAllIsThere: true }
 }
 
 export class DiskSide implements Answering {

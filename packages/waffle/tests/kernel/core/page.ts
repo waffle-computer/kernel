@@ -709,7 +709,8 @@ class ColdPage {
   constructor(most?: number) {
     const disks: NearDisk[] = []
     const world = worldOn(
-      (memory, at) => void disks.push(new NearDisk(memory, at, false, undefined, most)),
+      (memory, at) =>
+        void disks.push(new NearDisk(memory, at, false, undefined, most, most !== undefined)),
     )
     this.near = disks[0]!
     this.h = new Hand(false).with(world)

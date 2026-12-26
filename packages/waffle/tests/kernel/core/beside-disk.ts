@@ -26,8 +26,8 @@ import type { Dice } from "./dice.ts"
 import { FILES } from "./together-files.ts"
 import type { Neighbour, Side, Step, Subject } from "./together.ts"
 
-/** So many pages the volumes in memory may have for themselves. */
-const PLACES = 64
+/** So many pages the files in memory may have together. */
+const MEMORY_PAGES = 64
 /** What differs is told, but not all of it. */
 const MOST_TOLD = 3
 /** How long the disk took. */
@@ -119,7 +119,7 @@ class Disk implements Neighbour {
       }
       return write(from, to)
     }
-    this.disk = openVolume(memory, at, DISK_OWNER + 1, file, PLACES)
+    this.disk = openVolume(memory, at, DISK_OWNER + 1, file, MEMORY_PAGES)
     const kernel = new Kernel(memory, at, DISK_OWNER)
     kernel.onWake = (slot) => void side.woken.add(slot)
     this.disk.onAnswered = () => kernel.wakeDiskWaiters()
