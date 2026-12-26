@@ -96,6 +96,8 @@ export class Programs {
     const load = Head.LOADS + (FIRST_PROCESS_LOAD + this.task.slot) * LoadField.WORDS
     if (Atomics.load(w, load + LoadField.STATE) === LoadState.ASKED) {
       const [row, first] = [w[load + LoadField.INODE]!, w[load + LoadField.FIRST]!]
+      // A commit inside bring can serve other requests. It must not take this one again.
+      Atomics.store(w, load + LoadField.STATE, LoadState.NONE)
       w[load + LoadField.ERRNO] = this.bring(row, first, w[load + LoadField.COUNT]!)
       Atomics.store(w, load + LoadField.STATE, LoadState.DONE)
       return

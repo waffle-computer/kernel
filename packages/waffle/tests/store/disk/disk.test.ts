@@ -57,6 +57,24 @@ function fill(store: Programs): number {
   return made
 }
 
+test("the disk cannot take a request again while the loader is answering it", () => {
+  const first = volume()
+  expect(put(first.store, "/saved", 1, 7)).toBe(PAGE)
+  expect(first.store.sync()).toBe(0)
+  const { store, disk } = volume(first.file)
+  let loads = 0
+  store.loader = {
+    ...disk.loader,
+    load: (row, start, count) => {
+      loads++
+      expect(disk.serveLoads(false)).toBe(false)
+      return disk.loader.load(row, start, count)
+    },
+  }
+  expect(holds(store, "/saved", 1, 7)).toBe(true)
+  expect(loads).toBe(1)
+})
+
 test("a volume that may not grow refuses what it cannot save, saves all it accepted, and goes on when there is room", () => {
   const { store, disk, file } = volume()
   for (let i = 0; i < 60; i++) expect(put(store, `/old-${i}`, 32, 1)).toBe(32 * PAGE)
