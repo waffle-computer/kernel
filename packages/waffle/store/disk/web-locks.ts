@@ -23,7 +23,8 @@ export async function insist<T>(ask: () => Promise<T>, signal?: AbortSignal): Pr
   }
 }
 /** Before the browser is asked again. */
-export const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, AGAIN_MS))
+export const pause = (ms = AGAIN_MS): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms))
 
 /** Resolves when the lock is free for others. */
 export type GiveBack = () => Promise<void>
@@ -75,14 +76,26 @@ function requestLock(
     signal,
   )
 }
-/** Resolves when nobody has the lock. Only then is its holder gone. */
-export function whenReleased(
+/**
+ * Resolves when nobody has the lock. Only then is its holder gone. The wait is shared: the browser can stop a page just as it hears of
+ * that, and others may wait for the same.
+ */
+export function whenReleased(locks: Locks, name: string, signal?: AbortSignal): Promise<void> {
+  return insist(() => locks.request(name, { signal, mode: "shared" }, () => undefined), signal)
+}
+/** Resolves when nobody has one of the locks. */
+export async function whenOneReleased(
   locks: Locks,
-  name: string,
-  signal?: AbortSignal,
-  mode?: LockMode,
+  names: readonly string[],
+  signal: AbortSignal,
 ): Promise<void> {
-  return insist(() => locks.request(name, { signal, mode }, () => undefined), signal)
+  const over = new AbortController()
+  const either = AbortSignal.any([signal, over.signal])
+  try {
+    await Promise.race(names.map((name) => whenReleased(locks, name, either)))
+  } finally {
+    over.abort()
+  }
 }
 /**
  * Whether somebody else has the lock now. The one who looks has it for a moment if it is free, so it is a shared one: two
@@ -94,15 +107,19 @@ export function isTaken(locks: Locks, name: string): Promise<boolean> {
   )
 }
 
-/** Everything that the page or Worker with this lock has now. Nothing if nobody has it. */
+/**
+ * Everything that the page or Worker with this lock has now. Nothing if nobody has it. Shared ones don't count: a page that waited for
+ * somebody's end gets one with that one's name.
+ */
 export async function locksBeside(
   locks: Pick<LockManager, "query">,
   name: string,
 ): Promise<readonly string[]> {
   const { held = [] } = await locks.query()
-  const holder = held.find((lock) => lock.name === name)?.clientId
+  const owned = held.filter(({ mode }) => mode !== "shared")
+  const holder = owned.find((lock) => lock.name === name)?.clientId
   if (holder === undefined) return []
-  return held.filter(({ clientId }) => clientId === holder).map((lock) => lock.name!)
+  return owned.filter(({ clientId }) => clientId === holder).map((lock) => lock.name!)
 }
 /** Whether one and the same page or Worker has both locks now. */
 export const haveSameHolder = async (

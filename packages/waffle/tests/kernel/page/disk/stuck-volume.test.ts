@@ -1,6 +1,8 @@
 /** How a page lets others have the volume of a disk Worker that it has ended, whatever the browser makes of that. */
 import { expect, test } from "bun:test"
+import { FakeLocks } from "../../../../../../tools/waffle-sim/origin/locks.ts"
 import { stuckVolume } from "../../../../kernel/page/stuck-volume.ts"
+import { holdLock } from "../../../../store/disk/web-locks.ts"
 
 const LIFE = "disk:mine"
 const VOLUME = "volume:one"
@@ -52,6 +54,18 @@ test("a Worker that the browser ends in a moment is waited for. Nothing is taken
   await freeing
   // At that question Chromium ends the pages that it keeps for going back.
   expect([stolen, looks()]).toEqual([[], 0])
+})
+test("a page that follows and has no time when that Worker ends doesn't hold up the end", async () => {
+  const locks = new FakeLocks()
+  await holdLock(locks.manager(WORKER), LIFE)
+  const goOn = Promise.withResolvers<void>()
+  void locks.manager("follower").request(LIFE, { mode: "shared" }, () => goOn.promise)
+  const freeing = volumeIn(locks.manager("page") as LockManager).free()
+  await locks.whenQueued(LIFE)
+  locks.exit(WORKER)
+  await freeing
+  expect([locks.holder(LIFE), locks.queries]).toEqual(["follower", 0])
+  goOn.resolve()
 })
 test(
   "the volume is taken from a Worker that the browser lets go on, and no request for its lock stays behind",

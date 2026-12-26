@@ -30,6 +30,7 @@ use ground::tables::global;
 use ground::tables::processes::Process;
 use ground::tables::store::{Handle, HandleOwner, Inode, OpenedBy, head};
 use ground::undo::{Marked, Notes};
+use ground::word::Named;
 
 /// What a program asks for.
 #[derive(Clone, Copy)]
@@ -393,6 +394,13 @@ fn opened_itself(found: Goal, follow: bool) -> Result<Goal, Refusal> {
         _ => Ok(found),
     }
 }
+/// What every handle leads to, also those of the page and of the Workers.
+#[inline(always)]
+pub fn open_nodes(_: Quiet) -> impl Iterator<Item = Node> {
+    (1..head().handle_high().get() as i32)
+        .filter_map(HandleId::from_word)
+        .filter_map(|handle| handle.row().node().get())
+}
 /// What a new handle says, but for its file.
 #[inline(always)]
 pub fn fill_handle(
@@ -434,8 +442,7 @@ fn way_into(who: Who, row: &Inode, wanted: Wanted) -> Result<Way, Refusal> {
     }
     let way = match kind {
         Some(FileType::Dir) => Some(Way::Whole),
-        Some(FileType::Char) => way_to_device(row.aux().get())
-            .filter(|way| matches!(way, Way::Whole) || !only_name && !wanted.is_for_call),
+        Some(FileType::Char) => way_to_device(who, row, wanted)?,
         // One whose bytes are in the system image, or still with the page, says so here.
         Some(FileType::File) => row.aux().is(0).then_some(Way::Whole),
         Some(FileType::Fifo) if wanted.is_for_call => None,
@@ -446,13 +453,23 @@ fn way_into(who: Who, row: &Inode, wanted: Wanted) -> Result<Way, Refusal> {
 }
 /// Most devices are nothing but their number.
 #[inline(always)]
-fn way_to_device(number: i32) -> Option<Way> {
-    match abi::Numbered::from_number(number) {
-        Some(Device::Null | Device::Zero | Device::Full | Device::Random | Device::Urandom) => {
-            Some(Way::Whole)
-        }
-        Some(Device::Tty) | None => TerminalName::of(number).map(Way::Terminal),
+fn way_to_device(who: Who, row: &Inode, wanted: Wanted) -> Result<Option<Way>, Refusal> {
+    let number = row.aux().get();
+    if let Some(Device::Null | Device::Zero | Device::Full | Device::Random | Device::Urandom) =
+        abi::Numbered::from_number(number)
+    {
+        return Ok(Some(Way::Whole));
     }
+    let Some(name) = TerminalName::of(number) else {
+        return Ok(None);
+    };
+    // Its node lets everybody in. Whoever only wants the name needs no right to it, but it has to be there.
+    if wanted.has(flag::PATH) {
+        terminals::may_use(who, row, 0).unpack()?;
+        return Ok(Some(Way::Whole));
+    }
+    terminals::may_use(who, row, wanted.permission()).unpack()?;
+    Ok((!wanted.is_for_call).then_some(Way::Terminal(name)))
 }
 #[inline(always)]
 fn kind_of(kind: Option<FileType>) -> FileKind {

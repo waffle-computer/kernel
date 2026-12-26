@@ -13,12 +13,14 @@ import {
   type Locks,
   locksBeside,
   pause,
+  whenOneReleased,
   whenReleased,
 } from "./web-locks.ts"
 
 const volumeLock = (volume: string): string => `volume:${volume}`
+const LIFE = "disk:"
 /** The Web Lock that a disk Worker holds as long as it lives. `life` is a random text that the page has given it. */
-export const lifeLock = (life: string): string => `disk:${life}`
+export const lifeLock = (life: string): string => LIFE + life
 
 /**
  * The disk Worker takes this before anything else and never gives it back. The browser does, however the Worker ends:
@@ -39,7 +41,11 @@ const takingLock = (volume: string): string => `taking:${volume}`
 const LOOK_COUNTS_MS = 500
 /** So nobody has to wait longer than this for such a page. */
 const TAKING_MS = 1000
+/** A page gives back within milliseconds what it has taken, unless the browser has stopped it. */
+const STOPPED_MS = 500
 type AllLocks = Pick<LockManager, "query" | "request">
+const eitherOf = (own: AbortSignal, given: AbortSignal | undefined): AbortSignal =>
+  given ? AbortSignal.any([own, given]) : own
 /**
  * Whoever has a volume's file open holds this. It keeps a second owner out. Only disk Workers may wait for it. The browser gives a
  * lock also to a page that has no time for a while, and then nobody else could have the volume.
@@ -65,23 +71,30 @@ async function holdUnlessTaken(
 ): Promise<GiveBack | undefined> {
   // Asked for first, so they are there before anybody sees who has the volume. The turn goes last, because pages look when it is over.
   const over = new AbortController()
-  let isMine = true
-  const lose = (): void => void (isMine = false)
   const beside = [ownerLock(volume), TURN + crypto.randomUUID()].map((name) =>
-    holdLock(locks, name, over.signal, lose).catch(() => undefined),
+    holdLock(locks, name, over.signal).catch(() => undefined),
   )
   const endBeside = async (): Promise<void> => {
     // The browser may still refuse one, or a page have it that looks. Nobody needs it any more.
     over.abort()
     await Promise.all(beside.map(async (held) => (await held)?.()))
   }
+  const waiting = new AbortController()
+  // The last owner is gone when this one comes.
+  void beside[0]!
+    .then((isGiven) => isGiven && freeFromStopped(volume, eitherOf(waiting.signal, signal), locks))
+    .catch(() => undefined)
+  let isMine = true
+  const lose = (): void => void (isMine = false)
   let endVolume: GiveBack | undefined
   const giveBack = async (): Promise<void> => {
     await endVolume?.()
     await endBeside()
   }
   try {
-    endVolume = await holdLock(locks, volumeLock(volume), signal, lose)
+    endVolume = await holdLock(locks, volumeLock(volume), signal, lose).finally(() =>
+      waiting.abort(),
+    )
     await whenNobodyTakes(volume, signal, locks)
   } catch (error) {
     await giveBack()
@@ -99,7 +112,7 @@ async function whenNobodyTakes(
 ): Promise<void> {
   const late = new AbortController()
   const timer = setTimeout(() => late.abort(), TAKING_MS)
-  const over = signal ? AbortSignal.any([late.signal, signal]) : late.signal
+  const over = eitherOf(late.signal, signal)
   try {
     await whenReleased(locks, takingLock(volume), over)
   } catch (error) {
@@ -141,8 +154,8 @@ export class VolumeLine {
     const { volume, locks } = this
     for (;;) {
       if (this.turn?.life === life) {
-        // Shared, because others wait for it too.
-        await whenReleased(locks, this.turn.name, signal, "shared")
+        // The turn alone isn't enough: the browser can stop a page that has just taken it from the Worker.
+        await whenOneReleased(locks, [this.turn.name, lifeLock(life)], signal)
         if (!(await hasVolumeOwner(volume, locks))) return
       }
       const names = await insist(() => locksBeside(locks, volumeLock(volume)), signal)
@@ -164,19 +177,36 @@ export async function freeVolume(
   life: string,
   locks: AllLocks = navigator.locks,
 ): Promise<void> {
-  await locks.request(takingLock(volume), {}, () => takeFrom(volume, life, locks))
+  const isMeant = (names: readonly string[]): boolean => names.includes(lifeLock(life))
+  await locks.request(takingLock(volume), {}, () => takeFrom(volume, isMeant, locks))
 }
-async function takeFrom(volume: string, life: string, locks: AllLocks): Promise<void> {
+/**
+ * For a disk Worker that has the lock beside the volume, but not the volume. The browser may have stopped a page just as it had taken the
+ * volume from its own disk Worker. That page then keeps it until somebody looks at it. It is told from an owner by its missing life lock.
+ */
+async function freeFromStopped(volume: string, over: AbortSignal, locks: AllLocks): Promise<void> {
+  await pause(STOPPED_MS)
+  if (over.aborted) return
+  const isPage = (names: readonly string[]): boolean =>
+    names.length > 0 && !names.some((name) => name.startsWith(LIFE))
+  if (!isPage(await locksBeside(locks, volumeLock(volume))) || over.aborted) return
+  // The stopped page has this one too.
+  await locks.request(takingLock(volume), { steal: true }, () => takeFrom(volume, isPage, locks))
+}
+/** `isMeant` hears which locks the volume's holder has. */
+async function takeFrom(
+  volume: string,
+  isMeant: (names: readonly string[]) => boolean,
+  locks: AllLocks,
+): Promise<void> {
   for (;;) {
     const askedAt = performance.now()
     const names = await locksBeside(locks, volumeLock(volume))
-    if (!names.includes(lifeLock(life))) return
+    if (!isMeant(names)) return
     if (performance.now() - askedAt > LOOK_COUNTS_MS) continue
-    // That Worker's turn goes last, because pages look when it is over.
-    const owner = names.filter((name) => name === ownerLock(volume))
-    const turns = names.filter((name) => name.startsWith(TURN))
-    // Asked for all at once. This page can lose its time after any of them, and then nobody could go on.
-    const taking = [volumeLock(volume)].concat(owner, turns)
+    // Pages look when that Worker's turn is over, so it goes last. The lock that they look at stays with the Worker. So whoever gets
+    // that one knows that the Worker is gone.
+    const taking = [volumeLock(volume)].concat(names.filter((name) => name.startsWith(TURN)))
     await Promise.all(taking.map((name) => locks.request(name, { steal: true }, () => undefined)))
     return
   }

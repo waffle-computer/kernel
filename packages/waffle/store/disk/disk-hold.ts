@@ -1,5 +1,6 @@
 import { msAt } from "../time.ts"
 import { DiskHold, FileState, Head, LossState } from "../../kernel/core.ts"
+import { Flag } from "./head-values.ts"
 
 /**
  * A tab that is hidden has to let go of the volume's file, so that another one can have it. Its programs live on. For
@@ -30,6 +31,10 @@ function tell(w: Int32Array, hold: number): void {
 export function doubtFile(w: Int32Array): void {
   Atomics.add(w, Head.FILE_DOUBTS, 1)
   wake(w)
+}
+/** Somebody looks at the page. From now on the disk Worker makes the flushes ahead that the first save needs. */
+export function tellSeen(w: Int32Array): void {
+  if (Atomics.exchange(w, Head.SEEN, Flag.UP) === Flag.DOWN) wake(w)
 }
 /** Since when changes that were saved are missing, in ms since 1970, or undefined when none are. 0 when nothing is left. See `Loss`. */
 export function lostSince(w: Int32Array): number | undefined {
@@ -63,9 +68,14 @@ export const isHeard = (w: Int32Array): boolean =>
   Atomics.load(w, Head.DISK_HOLD) === DiskHold.HEARD || isOnceSaved(w)
 /** Its last save is done, and nobody can use the file. It may be on its way back. */
 export const isClosed = (w: Int32Array): boolean =>
-  fileState(w) === FileState.CLOSED || fileState(w) === FileState.RETURNING
+  isOut(fileState(w)) || fileState(w) === FileState.RETURNING
+const isOut = (state: FileState): boolean =>
+  state === FileState.CLOSED || state === FileState.LEAVING
 /** The page has given its file to others, and hasn't asked for it back. */
-export const isAway = (w: Int32Array): boolean => fileState(w) === FileState.CLOSED && isLetGo(w)
+export const isAway = (w: Int32Array): boolean => isOut(fileState(w)) && isLetGo(w)
+/** The lock is free for others too, and the disk Worker asks for it only when the page wants the file back. */
+export const isVolumeFree = (w: Int32Array): boolean =>
+  fileState(w) === FileState.CLOSED && isLetGo(w)
 /** It has asked for it back, and doesn't have it yet. */
 export const isComingBack = (w: Int32Array): boolean =>
   !isLetGo(w) && (isClosed(w) || fileState(w) === FileState.CLOSING)

@@ -4,13 +4,16 @@ import type { RunReport } from "./engine.ts"
 import type { Search } from "./lock/scripted.ts"
 import { lockSearches } from "./lock/searches.ts"
 import { partSearches } from "./parts/searches.ts"
+import { rustSearches } from "./rust/suites.ts"
 
 const searches: Readonly<Record<string, Search>> = { ...lockSearches, ...partSearches }
+/** They need Rust's compiler, so they only run when somebody names them. */
+const byName: Readonly<Record<string, Search>> = { ...searches, ...rustSearches }
 
 /**
- * `bun try-orders.ts [--part I/N] [--seconds S] [--mutant NAME] [NAME …]`: all orders of these searches, or of all. With
- * `--part` it takes every Nth of them, so that several processes can share the list. It ends at the first one that is wrong,
- * and also fails when it has not come to what a search is made for.
+ * `bun try-orders.ts [--part I/N] [--seconds S] [--mutant NAME] [NAME …]`: all orders of these searches, or of all but
+ * those by name. With `--part` it takes every Nth of them, so that several processes can share the list. It ends at the first
+ * one that is wrong, and also fails when it has not come to what a search is made for.
  */
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -23,9 +26,9 @@ const { values, positionals } = parseArgs({
 })
 type Named = readonly [name: string, search: Search]
 function named(name: string): Named {
-  const search = searches[name]
+  const search = byName[name]
   if (search) return [name, search]
-  throw new Error(`No search ${name}, only: ${Object.keys(searches).join(", ")}`)
+  throw new Error(`No search ${name}, only: ${Object.keys(byName).join(", ")}`)
 }
 function share(): readonly Named[] {
   const [part = NaN, parts = NaN] = values.part.split("/").map(Number)
