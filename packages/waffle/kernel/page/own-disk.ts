@@ -24,10 +24,10 @@ import {
   type GoAhead,
   type MemorySetup,
   type OwnDiskSetup,
-  siteCleared,
   TELL_EVERY_MS,
   type TellStage,
 } from "./disk-messages.ts"
+import { siteCleared } from "./site-cleared.ts"
 import { OtherBuild } from "./needs-reload.ts"
 import { type StartLimit, within } from "./start-limit.ts"
 import { answerOr, NEVER_STUCK, type StuckVolume, stuckVolume } from "./stuck-volume.ts"

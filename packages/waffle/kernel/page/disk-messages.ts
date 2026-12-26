@@ -1,8 +1,7 @@
 /** What a page and its disk Worker tell each other. */
 import type { ErrnoCode } from "../../vfs/errno.ts"
 import type { StorageErrorDetail } from "../../vfs/runtime-error.ts"
-import { SITE_CLEARED } from "../../store/disk/site-sign.ts"
-import { VfsErrorCode } from "../../vfs/shared/error-code.ts"
+import type { VfsErrorCode } from "../../vfs/shared/error-code.ts"
 import type { RuntimeStartupStage } from "../../vfs/shared/startup-stage.ts"
 import type { BellOf, KernelLayout } from "../core.ts"
 
@@ -67,11 +66,6 @@ export type DiskTrouble = { readonly message: string } & (
   | { readonly code: VfsErrorCode; readonly detail?: StorageErrorDetail | undefined }
   | { readonly errno: ErrnoCode }
 )
-/** Only a new page can start again. */
-export const siteCleared = (): DiskTrouble => ({
-  code: VfsErrorCode.OwnerLost,
-  message: SITE_CLEARED,
-})
 export type TellStage = (stage: RuntimeStartupStage, detail?: StorageErrorDetail) => void
 
 /** The disk Worker says `moved` no more often than that. So for so long after one the page can't know whether the disk goes on. */

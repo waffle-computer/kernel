@@ -6,7 +6,8 @@ import { Errno } from "../../vfs/errno.ts"
 import type { StorageErrorDetail } from "../../vfs/runtime-error.ts"
 import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
 import { FileState } from "../core.ts"
-import { type DiskTrouble, siteCleared } from "./disk-messages.ts"
+import type { DiskTrouble } from "./disk-messages.ts"
+import { siteCleared } from "./site-cleared.ts"
 
 /** This Worker knows what is wrong, and says so in the page's words. */
 export class DiskRefusal extends Error {
