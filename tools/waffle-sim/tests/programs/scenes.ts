@@ -72,6 +72,8 @@ export interface ScenePlan {
   readonly place?: Place
   /** What `COPY_OF` copies. */
   readonly value?: number
+  /** So many accesses the second one may still make after its end in `ENDS_UNHEARD`. */
+  readonly goesOn?: number
 }
 type Play = (context: Context<ScenePlan>, words: Int32Array) => void | Promise<void>
 
@@ -349,8 +351,8 @@ const first: Readonly<Record<Scene, Play>> = {
     await later(LONG_MS)
   },
   [Scene.OTHER_FAILS]: (_context, words) => void addUnheard(words),
-  async [Scene.ENDS_UNHEARD]({ note, terminate, gone }) {
-    terminate(1)
+  async [Scene.ENDS_UNHEARD]({ plan, note, terminate, gone }) {
+    terminate(1, plan.goesOn)
     await gone(1)
     note(1)
   },

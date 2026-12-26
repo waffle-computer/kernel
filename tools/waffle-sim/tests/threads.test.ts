@@ -372,6 +372,15 @@ test("the others go on when an actor is ended whose work nobody waits for", () =
     expect(play(Scene.ENDS_UNHEARD, seed)).toMatchObject({ end: End.FINISHED, kinds: [1] })
 })
 
+// Without `bun test` this run passes. Here nobody can tell the end from an error that the actor makes while it tidies up.
+test("a promise that ends with an actor that may tidy up fails the run, and the message names that cause", () => {
+  for (const seed of seeds) {
+    const { end, message } = play(Scene.ENDS_UNHEARD, seed, { goesOn: TIMES })
+    expect(end).toBe(End.THREW)
+    expect(message).toContain("If its end is that error, nothing is wrong")
+  }
+})
+
 test("a run in new threads is the same as in the old ones", () => {
   const { hash } = play(Scene.OTHER_FAILS)
   const before = play(Scene.QUEUES)
