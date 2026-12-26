@@ -1,6 +1,6 @@
 /** The next program begins with the signal mask of the thread that called exec, whatever the other threads and their Workers do meanwhile. */
 import { afterAll, expect, test } from "bun:test"
-import { MaskChange, Signal } from "../core.ts"
+import { Condemned, MaskChange, Signal } from "../core.ts"
 import { chooseForFile, testSteps } from "../scene.ts"
 import {
   FIRST,
@@ -78,13 +78,16 @@ for (const [name, change] of Object.entries(CHANGES))
   })
 
 /** The first thread changes its mask, and `happens` comes at the given step of that. False when there are fewer. */
-const changeWithout = (
-  all: Scene,
-  how: MaskChange,
-  step: number,
-  happens: () => void,
-  withLock = true,
-): boolean => changeMask(all, all.first, how, bits(INT), { step, happens, withLock }).isInside
+const changeWithout = (all: Scene, how: MaskChange, step: number, happens: () => void): boolean =>
+  changeMask(all, all.first, how, bits(INT), { step, happens, withLock: true }).isInside
+/** One that was told to stop gets the lock no more, so a change that needs it is over there. */
+function untilStopped(change: () => void): void {
+  try {
+    change()
+  } catch (error) {
+    if (!(error instanceof Condemned)) throw error
+  }
+}
 /** A process whose first thread is about to make that change. */
 function before(how: MaskChange): Scene {
   const all = scene()
@@ -120,8 +123,12 @@ for (const how of [MaskChange.Block, MaskChange.Unblock]) {
           leave(third)
           page.condemn(FIRST)
         }
-        // One that was told to stop gets the lock no more.
-        isInside = changeWithout(all, how, step, stop, false)
+        isInside = false
+        const stopInside = (): void => {
+          isInside = true
+          stop()
+        }
+        untilStopped(() => changeWithout(all, how, step, stopInside))
         if (!isInside) stop()
         await page.recover(FIRST)
         expect(outcome(all)).toBe(runs(0, bits(USR2)))

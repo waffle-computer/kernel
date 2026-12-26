@@ -143,6 +143,7 @@ When the TypeScript core goes, `compare/`, `hosts/compare.ts`, `suites/compare.t
 - **What no test comes to:** in Bun, `core-scripts` and the parts of `contract` that stop or count look at each store of the Rust core. With `LAB_REACHED` they write down which lines they came to, and `core/listed.ts` then names the lines that change the tables and that nobody came to.
 - **Never on `today`.** Linux says what is right.
 - A runner with four processors runs one part at a time when nothing is said. Give it `--side-by-side 2`.
+- **When a browser crashes:** the case ends with that as soon as it is seen. The failed job's step "Show where browsers crashed" has the reason, the registers and the stacks, with places in the browser's libraries that are the same in each run. They come from the dump, which is not kept.
 
 ## The kernel before this one
 

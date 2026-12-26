@@ -178,6 +178,9 @@ function onFirstWait(program: Program, act: () => void): () => number {
 }
 /** A signal in a mask of the program. */
 const bitOf = (signal: number): bigint => 1n << BigInt(signal - 1)
+/** The program's mask, as `sigprocmask` has it. */
+const maskOf = ({ task, world: { kernel } }: Hand): bigint =>
+  BigInt(kernel.proc(task.slot, P.Blocked) >>> 1)
 const send = ({ task, world: { kernel } }: Hand): void => void kernel.kill(task.pid, Signal.INT)
 /** A signal comes while `call` waits, and its handler jumps out of the call. No other one runs after that. */
 function jumpsOut(f: Findings, h: Hand, program: Program, call: () => void): void {
@@ -1185,6 +1188,88 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the wait", program.suspend(bitOf(Signal.INT)), undefined)
     f.equal("handlers that ran before it slept", atWait, 1)
   },
+  "a mask that lets a signal in runs its handler when it comes back"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const [INT, TERM] = [bitOf(Signal.INT), bitOf(Signal.TERM)]
+    let inHandler: bigint | undefined
+    const handled = handles(h, program, RAN, () => void (inHandler = maskOf(h)))
+    f.equal("a mask for both", program.mask(MaskChange.Block, INT | TERM), 0)
+    send(h)
+    f.equal("a mask that lets it in", program.mask(MaskChange.Unblock, INT), 0)
+    f.equal("the one before that", program.oldMask, INT | TERM)
+    f.equal("handlers that ran", handled(), 1)
+    f.equal("the mask in the handler", inHandler, TERM)
+    f.isWhole(h)
+    isInRust(f, h, "signal_mask")
+  },
+  "a signal that has come is handled before a mask that holds it back"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const [INT, TERM] = [bitOf(Signal.INT), bitOf(Signal.TERM)]
+    let inHandler: bigint | undefined
+    const handled = handles(h, program, RAN, () => {
+      inHandler = maskOf(h)
+      program.maskToCome = TERM
+    })
+    send(h)
+    f.equal("a mask that holds it back", program.mask(MaskChange.Block, INT), 0)
+    f.equal("handlers that ran", handled(), 1)
+    f.equal("the mask in the handler", inHandler, 0n)
+    f.equal("the mask that the handler has put there", maskOf(h), TERM)
+    f.isWhole(h)
+    isInRust(f, h, "signal_mask")
+  },
+  // The C library holds signals back for a moment of its own, and no handler may run in there.
+  "a quiet mask holds back a signal that has come, and its handler runs afterwards"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const INT = bitOf(Signal.INT)
+    const handled = handles(h, program, RAN)
+    send(h)
+    f.equal("a quiet mask", program.mask(MaskChange.Block | NO_DISPATCH, INT), 0)
+    f.equal("the one before that", program.oldMask, 0n)
+    f.equal("handlers that ran", handled(), 0)
+    f.equal("the mask", maskOf(h), INT)
+    f.equal("signals that wait", program.pending(), INT)
+    f.equal("a mask that lets it in", program.mask(MaskChange.Unblock, INT), 0)
+    f.equal("handlers that ran afterwards", handled(), 1)
+    f.isWhole(h)
+    isInRust(f, h, "signal_mask")
+  },
+  "a program that leaves a signal for later gets its mask"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const INT = bitOf(Signal.INT)
+    h.world.kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+    let asked = 0
+    program.place.seat.dispatch = () => {
+      asked++
+      return 0
+    }
+    send(h)
+    f.equal("a mask that holds it back", program.mask(MaskChange.Block, INT), 0)
+    f.isTrue("nobody asked for the handler", asked > 0)
+    f.equal("the mask", maskOf(h), INT)
+    f.equal("signals that wait", program.pending(), INT)
+    f.isWhole(h)
+    isInRust(f, h, "signal_mask")
+  },
+  "a mask that lets a signal in that nobody handles ends the program"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const TERM = bitOf(Signal.TERM)
+    f.equal("a mask for it", program.mask(MaskChange.Block, TERM), 0)
+    h.world.kernel.kill(h.task.pid, Signal.TERM)
+    let end: unknown
+    try {
+      program.mask(MaskChange.Set, 0n)
+    } catch (error) {
+      end = error
+    }
+    f.isTrue("the program goes on", end === LEAVE)
+    isInRust(f, h, "signal_mask")
+  },
   "a stop holds before the mask that lets it in comes back"(f) {
     const h = new Hand(false)
     const program = new Program(h)
@@ -1206,6 +1291,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the change of the mask", program.mask(MaskChange.Unblock, bitOf(STOP_FROM_KEYS)), 0)
     f.equal("rests before it came back", rests, 1)
     f.isWhole(h)
+    isInRust(f, h, "signal_mask")
   },
   "a stop that comes between two calls holds before the next one comes back"(f) {
     const h = new Hand(false)

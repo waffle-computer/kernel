@@ -33,6 +33,7 @@ import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
+import { correctBlocks } from "../blocks.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import {
   F,
@@ -63,7 +64,6 @@ import {
 } from "../core.ts"
 import {
   clearBehindEnds,
-  clearFreeFiles,
   clearFreeHandles,
   clearOpenedNames,
   clearTerminalModes,
@@ -571,7 +571,12 @@ export class Side {
     const call = runner.calls[name](...(given as number[]))
     const whole = isOver ? call : call.then((result) => runner.settle().then(() => result))
     whole.then(
-      (result) => over(String(result)),
+      (result) => {
+        const { files } = runner.worker
+        const { memory } = runner.place
+        if (!kernel.core) correctBlocks(files, memory!, IMPORTS[name][1], own, result)
+        over(String(result))
+      },
       (error) => {
         over(error === LEAVE ? LEFT : (causeOf(runner.place.seat, error) as Error).name)
         runner.hasFailed = error !== LEAVE && slot !== 0
@@ -798,7 +803,6 @@ export class Side {
     countTimers(words)
     for (const page of unusedPages(tables)) tables.store.fill(0, page, page + PAGE_WORDS)
     clearBehindEnds(tables)
-    clearFreeFiles(tables)
     clearFreeHandles(tables)
     clearOpenedNames(tables)
     clearTerminalModes(words)

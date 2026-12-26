@@ -55,9 +55,12 @@ function taskFlags(stat: string): number {
  * A process whose main thread exited while another thread runs is not in exit.
  */
 export function inExit(status: string, threads: readonly (string | undefined)[]): boolean {
-  if (CORE_DUMPING.test(status)) return true
+  if (writesDump(status)) return true
   return threads.every((stat) => stat === undefined || (taskFlags(stat) & LEAVING) !== 0)
 }
+
+/** Whether Linux writes down the memory of this process, which has crashed, from its `status`. Nobody hears of its end before that. */
+export const writesDump = (status: string): boolean => CORE_DUMPING.test(status)
 
 /** Settles as undefined when the process or thread is gone. Any other failure rejects. */
 function unlessGone<T>(read: Promise<T>): Promise<T | undefined> {

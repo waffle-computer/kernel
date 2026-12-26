@@ -1159,6 +1159,9 @@ jobs:
         uses: ./.github/actions/playwright-browsers
         with:
           browsers: ${{ matrix.engine }}
+      - uses: ./.github/actions/keep-dumps
+        id: dumps
+        if: needs.artifacts.outputs.browser == 'true'
       # The kernel's programs, threads, terminals, sockets and file store. Linux says what is right.
       # Its scratch stays in /tmp: a browser's own folders below the runner's temp get too long a path.
       - name: Test the kernel in one browser
@@ -1199,6 +1202,9 @@ jobs:
           name: browser-protocol-${{ matrix.engine }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/waffle-browser-parallel-protocol.log
           retention-days: 7
+      - name: Show where browsers crashed
+        if: failure() && steps.dumps.outcome == 'success'
+        run: bun packages/waffle/tests/kernel/crashes.ts "$RUNNER_TEMP/dumps"
       # The kernel records memory faults, traps such as a browser's failed check, and its own OOM kills. An abort leaves nothing here.
       - name: Show kernel crash and out-of-memory records
         if: failure() && needs.artifacts.outputs.browser == 'true'
@@ -1400,6 +1406,9 @@ jobs:
             sudo apt-get install -y --no-install-recommends "${ubuntu[@]}" pkg-config libexpat1-dev
           fi
           bun run test:wayland-sdk
+      - uses: ./.github/actions/keep-dumps
+        id: dumps
+        if: needs.artifacts.outputs.browser == 'true'
       # The kernel's programs, threads, terminals, sockets and file store. Linux says what is right.
       # Its scratch stays in /tmp: a browser's own folders below the runner's temp get too long a path.
       - name: Test one half of the kernel in WebKit and Bun
@@ -1454,6 +1463,9 @@ jobs:
           name: browser-protocol-webkit-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/waffle-browser-webkit-protocol.log
           retention-days: 7
+      - name: Show where browsers crashed
+        if: failure() && steps.dumps.outcome == 'success'
+        run: bun packages/waffle/tests/kernel/crashes.ts "$RUNNER_TEMP/dumps"
       # The kernel records memory faults, traps such as a browser's failed check, and its own OOM kills. An abort leaves nothing here.
       - name: Show kernel crash and out-of-memory records
         if: failure() && needs.artifacts.outputs.browser == 'true'

@@ -4,11 +4,13 @@ import { type Broken, JS_TAG } from "../abi/gate.ts"
 import { WasmWaitImport } from "../../memory/wasm-format.ts"
 import { G } from "../core-ts/combined/kernel/layout.ts"
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
-import { Questions } from "../core-ts/late/questions.ts"
+import { SOURCE_WORDS } from "../core-ts/files/src/store.ts"
+import { type Question, Questions } from "../core-ts/late/questions.ts"
 import { ring } from "../lane/layout.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
-import { AREA } from "./area.ts"
-import { HostCalls, isOutOfStack } from "./host-calls.ts"
+import { NO_PROGRAM } from "../core-ts/combined/unfinished.ts"
+import { AREA, WANTED_NAME } from "./area.ts"
+import { type Contents, HostCalls, isOutOfStack } from "./host-calls.ts"
 import { THROWN } from "../abi/module-shape.ts"
 import { Answer } from "./shared-numbers.ts"
 import { addressesOf, areaOf, HeldPages, type Tables } from "./tables.ts"
@@ -99,6 +101,18 @@ interface AtOnce {
   version(): number
   file_over(caller: number): void
 }
+/** What the core needs of a `SystemImage`. */
+export interface Programs {
+  /** The number of the program for whose bytes this stands, or -1. */
+  find(source: Int32Array): number
+  bytesOf(program: number): Uint8Array
+  sourceOf(program: number): Int32Array
+}
+const NO_PROGRAMS: Programs = {
+  find: () => -1,
+  bytesOf: () => new Uint8Array(),
+  sourceOf: () => new Int32Array(SOURCE_WORDS),
+}
 /** Nobody has asked the lock's next holder for anything. */
 const NO_NOTES = 0
 const ALL_TERMINALS = -1
@@ -113,6 +127,8 @@ export class RustCore extends HostCalls {
   protected readonly words: Int32Array
   /** Where the bytes of a long write go. */
   readonly held: HeldPages
+  /** What the last call has missed, in the places of `WANTED_NAME`. */
+  private readonly wanted: Int32Array
   /** Whether this Worker looks after terminals, and whether there was one more note since it began to. */
   private isServing = false
   private isNoted = false
@@ -134,6 +150,7 @@ export class RustCore extends HostCalls {
     const area = areaOf(modules, at, worker).fill(0)
     this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
     this.held = new HeldPages(area, at)
+    this.wanted = new Int32Array(area.buffer, area.byteOffset + AREA.WANTED, WANTED_NAME.WORDS)
     const host = {
       now: () => this.now(),
       moment: () => this.moment(),
@@ -143,7 +160,21 @@ export class RustCore extends HostCalls {
       notes: () => this.notes(),
       measure: (slot: number) => this.measure(slot),
       ask: (slot: number, ino: number, what: number, hash: number, text: number, length: number) =>
-        this.request(slot, ino, what, hash, this.textAt(text, length)),
+        this.request(slot, ino, what, hash, { name: this.textAt(text, length) }),
+      ask_contents: (slot: number, ino: number, what: number, hash: number, source: number) =>
+        this.request(slot, ino, what, hash, { source: this.sourceAt(source).slice() }),
+      program_of: (source: number) => this.contents.find(this.sourceAt(source)) + 1,
+      show: (program: number, from: number, bytes: number) => {
+        const all = this.contents.bytesOf(program - 1)
+        this.stage.set(all.subarray(from, from + bytes))
+        return all.length
+      },
+      pour: (program: number, from: number, bytes: number, source: number) => {
+        const { bytes: all, source: is } = this.contentsOf(program - 1)
+        this.held.add(all.subarray(from, from + bytes))
+        this.sourceAt(source).set(is)
+        return all.length
+      },
       asked_over: (slot: number) => this.questions.withdraw(slot),
       spend: (calls: number) => this.spend(calls),
       random: (bytes: number) => this.random(bytes),
@@ -211,8 +242,35 @@ export class RustCore extends HostCalls {
     this.questions = questions
   }
   /** 1 when the process has to wait for the answer. */
-  protected request(slot: number, ino: number, what: number, hash: number, name: string): number {
-    return this.questions.request(slot, ino, what, hash, name) ? 1 : 0
+  protected request(
+    slot: number,
+    ino: number,
+    what: number,
+    hash: number,
+    more: Pick<Question, "name" | "source">,
+  ): number {
+    return this.questions.request(slot, ino, what, hash, more) ? 1 : 0
+  }
+  /** The programs of the system. Files of them have their bytes only once somebody changes them. */
+  private contents: Programs = NO_PROGRAMS
+  readFrom(programs: Programs): void {
+    this.contents = programs
+  }
+  private contentsOf(program: number): Contents {
+    if (program < 0) return this.given!
+    return { bytes: this.contents.bytesOf(program), source: this.contents.sourceOf(program) }
+  }
+  /** As `Files.hold`, with a descriptor of this process and one more in the place of the handle. */
+  keepWaiting(slot: number, row: number, source: Int32Array): number {
+    // What an earlier call has found out was about other contents.
+    this.wanted[WANTED_NAME.PROGRAM] = NO_PROGRAM
+    this.wanted.set(source, WANTED_NAME.SOURCE)
+    return this.locked("keep_waiting", this.caller(slot), row)
+  }
+  /** What stands for the contents of a file, at this place in the memory. */
+  private sourceAt(address: number): Int32Array {
+    const at = address / Int32Array.BYTES_PER_ELEMENT
+    return this.words.subarray(at, at + SOURCE_WORDS)
   }
   /** A name as a string with a character per byte. */
   private textAt(from: number, length: number): string {

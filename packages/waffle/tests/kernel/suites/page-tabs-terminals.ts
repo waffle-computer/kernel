@@ -144,6 +144,7 @@ export const TERMINAL_CASES: readonly TabsCase[] = [
   {
     name: "a tab that crashes gives the size back too",
     only: Engine.Chromium,
+    crashes: true,
     async work(bench) {
       const [a, b] = await twoTabs(bench)
       await b.call("resize", 100, 30)

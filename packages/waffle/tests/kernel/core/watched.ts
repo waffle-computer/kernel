@@ -26,6 +26,7 @@ import {
   Bit,
   EVENT_BYTES,
   InotifyState,
+  MAX_FILE_WATCHES,
   MOST_BLOCKS,
 } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
 import { watchPath } from "../../../kernel/core-ts/terminals/watch-calls.ts"
@@ -689,6 +690,23 @@ const cases: Readonly<Record<string, Case>> = {
     readsFile(f, program, file)
     f.equal("a change after that wakes it again", wakes(), before + 2)
     isGood(f, h, "fd_read")
+  },
+  "no room for one more watch"(f) {
+    const [h, program] = programOf()
+    const watchers = Array.from({ length: MAX_INOTIFY }, () => program.inotify()!)
+    const paths = Array.from(
+      { length: MAX_FILE_WATCHES / MAX_INOTIFY },
+      (_, file) => `/open/w${file}`,
+    )
+    for (const path of paths) program.close(h.open(path, { write: true, flags: Open.CREAT }))
+    const watchAll = (path: string): boolean =>
+      watchers.every((fd) => program.observe(fd, path, Change.READ)! > 0)
+    f.isTrue("a watch failed", paths.every(watchAll))
+    f.equal("one more", program.observe(0, "/open", Change.READ), -Errno.NOSPC)
+    f.equal("another mask for one that is there", program.observe(0, "/open/w0", Change.OPENED), 1)
+    f.equal("no longer", program.forget(0, 1), 0)
+    f.equal("so there is room", program.observe(0, "/open", Change.READ), paths.length + 1)
+    isGood(f, h, "inotify_add_watch", "inotify_rm_watch")
   },
   "it closes with its watches"(f) {
     const [h, program] = programOf()

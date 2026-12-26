@@ -5,6 +5,7 @@ import { joinWorkspace } from "../../../../../kernel/page/api/tabs.ts"
 import type { RuntimeStartupStage } from "../../../../../vfs/shared/startup-stage.ts"
 import type { Runtime } from "../../../../../runtime.ts"
 import type { PageCase } from "../case.ts"
+import { describeLastDisk } from "../last-disk.ts"
 import { codeOf, ownVolume, sh, volumeLock } from "./in-page.ts"
 import {
   encoder,
@@ -170,6 +171,28 @@ export const leftCases: readonly PageCase[] = [
         await printed(volume, "cat /work/late || echo lost"),
       ]
       return [isFree, why, ...found]
+    },
+  },
+  {
+    name: "what the runner hears of a case that hangs names the volume of its own runtime, and what its disk Worker does",
+    right: ["volume life-described: file CLOSED, hold HEARD, DISK_GONE 0", true],
+    async got(place) {
+      await place.runtime.dispose()
+      const volume = "life-described"
+      const eyes = new Eyes()
+      return withRuntime(
+        inVolume(volume),
+        async ({ filesystem }) => {
+          await filesystem.ready()
+          eyes.see(Sight.Hidden)
+          const ofVolume = (): string => describeLastDisk()[0]!
+          await until(() => ofVolume().includes("CLOSED"))
+          const ofDisk = describeLastDisk().at(-1)!
+          return [ofVolume().split(", ", 3).join(", "), ofDisk.startsWith("disk Worker: doing ")]
+        },
+        undefined,
+        eyes,
+      )
     },
   },
   {

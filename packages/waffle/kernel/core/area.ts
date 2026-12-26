@@ -1,5 +1,6 @@
 /** What each instance of the Rust module has to itself in the shared memory, in bytes. No program can reach it. */
 import { MASK_WORDS } from "../core-ts/combined/kernel/layout.ts"
+import { SOURCE_WORDS } from "../core-ts/files/src/store.ts"
 import { MAX_INOTIFY } from "../core-ts/terminals/kernel/rows.ts"
 
 const ALIGNED = 64
@@ -144,8 +145,23 @@ const EPOLLS_WITH_NEWS = EPOLLS_ASKED + 8
 /** The thread whose question to the page counts for the call that is being made, and the name that a call has missed, see `asks.rs`. */
 const ASKER = EPOLLS_WITH_NEWS + 8
 const WANTED = ASKER + 4
-/** Its directory, the number of that file, the hash of the name, and where its bytes are and how many. A word each. */
-export const WANTED_NAME = { DIRECTORY: 0, FILE: 1, HASH: 2, TEXT: 3, LENGTH: 4, WORDS: 5 } as const
+/**
+ * What a call needs from the page, a word each. For a name: its directory, the number of that file, the hash of the name, and where its
+ * bytes are and how many. For the contents of a file: its row, its number, and all that stands for them, whose first word is the hash.
+ */
+export const WANTED_NAME = {
+  DIRECTORY: 0,
+  FILE: 1,
+  HASH: 2,
+  TEXT: 3,
+  LENGTH: 4,
+  /** One of `Wants`. */
+  WHAT: 5,
+  /** The program of the system image that has these contents, counted from 1, or 0. */
+  PROGRAM: 6,
+  SOURCE: 7,
+  WORDS: 7 + SOURCE_WORDS,
+} as const
 /** The second text of a call that has two, while the first path is followed. */
 const ASIDE = Math.ceil((WANTED + WANTED_NAME.WORDS * 4) / ALIGNED) * ALIGNED
 /** Hints: under which name a directory was found the last time. */
