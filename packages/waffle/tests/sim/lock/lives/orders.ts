@@ -4,15 +4,16 @@ import { FROM_STOPPED } from "../properties.ts"
 import { searchOf } from "../scripted.ts"
 import {
   bothPlan,
+  EndsAfterStop,
   FreesAfterStop,
   seeksAfterStop,
   stopPlan,
   TidiesAfterLastWin,
 } from "./after-the-end.ts"
 import { DeadOwner, ownerDies } from "./dead-owner.ts"
-import { LastWins, plan } from "./last-wins.ts"
+import { LastWins, LeavesForGood, plan } from "./last-wins.ts"
 import { type LivesPlan, PAGE } from "./plan.ts"
-import { BROKEN_AFTER_STOP, LivesMoment } from "./rules.ts"
+import { BROKEN_AFTER_STOP, LEFT_FOR_GOOD, LEFT_TO_PAGE, LivesMoment } from "./rules.ts"
 import { lockLives } from "./suite.ts"
 
 type Runner = ThreadRunner<LivesPlan>
@@ -24,9 +25,10 @@ const plans: readonly LivesPlan[] = [bothPlan, stopPlan].flatMap((whole) =>
 const tidyPlans = plans.concat(plans.map((whole) => ({ ...whole, asks: true })))
 /** Whichever core the suite has. */
 export const livesSearchesOf = (suite: ThreadSuite<LivesPlan>) => ({
-  "last-win": searchOf(suite, [FROM_STOPPED, LivesMoment.HEARD], (runner) =>
-    new LastWins(runner, suite, plan, PAGE).all(),
-  ),
+  "last-win": searchOf(suite, [FROM_STOPPED, LivesMoment.HEARD, LEFT_FOR_GOOD], function* (runner) {
+    yield* new LeavesForGood(runner, suite, plan, PAGE).all()
+    yield* new LastWins(runner, suite, plan, PAGE).all()
+  }),
   "owner-of-the-lock-dies": searchOf(suite, [LivesMoment.UNDONE], (runner) =>
     new DeadOwner(runner, suite, ownerDies, PAGE).all(),
   ),
@@ -47,5 +49,12 @@ export const livesSearchesOf = (suite: ThreadSuite<LivesPlan>) => ({
     [LivesMoment.HEARD],
     ...plans.map((whole) => (runner: Runner) => seeksAfterStop(runner, suite, whole)),
   ),
+})
+/** With the core in TypeScript, what brings a program takes the lock only after the change does, so nothing hears it before that one. */
+export const livesSearchesOfRust = (suite: ThreadSuite<LivesPlan>) => ({
+  "ends-after-stop": searchOf(suite, [LEFT_TO_PAGE, FROM_STOPPED], function* (runner) {
+    for (const asks of [false, true])
+      yield* new EndsAfterStop(runner, suite, { ...plan, asks }).all()
+  }),
 })
 export const livesSearches = livesSearchesOf(lockLives)

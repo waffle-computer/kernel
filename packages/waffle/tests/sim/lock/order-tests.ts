@@ -21,7 +21,7 @@ export function testOrders(name: string, search: Search, every = 1): void {
     HANG_MS,
   )
 }
-/** Faults that hardly any seed comes to, and which list finds each. */
+/** Faults that are looked for in a list, most of them because hardly any seed comes to them, and which list finds each. */
 type OnlyInOrders<Name extends string> = Readonly<Record<string, Name>>
 /** Some order of that list finds it, with the check that is meant for it. */
 export function testFaultsInOrders<Name extends string>(

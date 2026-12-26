@@ -17,6 +17,9 @@ const LATE_MS = 1000
 /** A clear can take seconds. If nothing is known by then, databases are what fails. */
 const CLEAR_MOST_MS = 20_000
 
+/** What a page is told, also by itself when its disk Worker can't say it any more. */
+export const SITE_CLEARED = "the site's data was cleared, so this page has to be loaded again"
+
 /** What tells this site's data from that after a clear. */
 export interface Sign {
   /** Random. */
