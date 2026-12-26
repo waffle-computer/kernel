@@ -17,11 +17,16 @@ const phone = (...steps: readonly Step[]): TabsInput => ({
 
 /** How each of the known faults comes about. */
 export const knownCases: Readonly<Record<Known, TabsInput>> = {
-  // The first tab is hidden while it starts, and stopped. It is seen again just as the browser ends its disk Worker.
+  // The first tab is hidden while it starts, and the browser takes long to end its disk Worker. That ends just as the page takes the lock.
   [Known.TAKES_FROM_THE_NEXT]: {
     engine: Engine.WebKit,
     tabs: [PHONE, PHONE],
-    steps: [step(Act.PUBLISH, 1, 20), step(Act.SUSPEND, 0, 2000), step(Act.SHOW, 0, REST_MS)],
+    steps: [
+      step(Act.PUBLISH, 1, 25),
+      step(Act.HIDE, 0, 900),
+      step(Act.SUSPEND, 0, 3000),
+      step(Act.SHOW, 0, REST_MS),
+    ],
   },
   // The first tab is hidden while it starts, and the browser takes long to end its disk Worker. It stops the page a second later.
   [Known.STOPPED_TAKING]: {
