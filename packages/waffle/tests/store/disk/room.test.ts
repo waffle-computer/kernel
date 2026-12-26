@@ -51,11 +51,11 @@ function crowded(pages = PAGES): {
   const { store, disk } = mounted(new MemoryFile(), sizes)
   const loads: number[] = []
   store.loader = {
+    ...disk.loader,
     load: (ino, first, count) => {
       if (loads.push(ino) > 1000) throw new Error(`still fetching page ${first}`)
       return disk.load(ino, first, count)
     },
-    names: disk.loader.names,
   }
   const write = (path: string, pages: number, value: number): number => {
     const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ, 0o644)
