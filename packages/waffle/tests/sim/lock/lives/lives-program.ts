@@ -214,6 +214,27 @@ function inTypeScript(kernel: Kernel, { memories, atRisk }: Context<LivesPlan>):
   files.lock.chaos = atRisk
   return new FilesInTypeScript(files)
 }
+/** Says when a call hears that this Worker has to stop. `heed` only asks that, and what tidies up after a call may still have the lock. */
+function listen(kernel: Kernel, files: Files | undefined, note: Context<LivesPlan>["note"]): void {
+  let isAsking = false
+  const heed = kernel.heed.bind(kernel)
+  kernel.heed = () => {
+    isAsking = true
+    try {
+      heed()
+    } finally {
+      isAsking = false
+    }
+  }
+  for (const lock of [kernel.mutex, files?.lock]) {
+    if (!lock) continue
+    const asBefore = lock.onRetired
+    lock.onRetired = () => {
+      if (!isAsking) note(N.HEARS)
+      return asBefore()
+    }
+  }
+}
 async function work(context: Context<LivesPlan>): Promise<void> {
   const { me, plan, note, receive, atRisk, memories, wasm } = context
   const { number, birth } = await new Promise<Letter>((resolve) =>
@@ -226,6 +247,7 @@ async function work(context: Context<LivesPlan>): Promise<void> {
   if (!kernel.isAllowed(birth)) return note(N.REFUSED)
   const rust = wasm && inRust(kernel, wasm)
   const files = wasm ? undefined : inTypeScript(kernel, context)
+  listen(kernel, files?.files, note)
   kernel.begin()
   // Both at once, so that somebody waits for either when it fails. Bun's test runner ends a thread for an error that nobody hears.
   await Promise.all([

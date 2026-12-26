@@ -2,7 +2,16 @@
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
-import { Access, Errno, type Kernel, nextTurn, Unfinished } from "../../kernel/core.ts"
+import {
+  Access,
+  Errno,
+  HandleField as H,
+  type Kernel,
+  MAX_FILES,
+  nextTurn,
+  Unfinished,
+} from "../../kernel/core.ts"
+import { AT } from "../lock/tables.ts"
 import { CONTENTS, MISSING, NAMELESS, PROGRAM, type WorkerFiles } from "../lock/lives/files.ts"
 import type { WasmContext } from "../threads.ts"
 import { offeredBy } from "./core.ts"
@@ -41,8 +50,8 @@ export class FilesInRust implements WorkerFiles {
   private readonly removes: Removes
   private host: Host | undefined
   /**
-   * What it still has to close, as far as it knows. A call that breaks down after its change doesn't say what it has opened. Nor does
-   * it say what it has closed, and somebody else may have that number by then. So nothing is closed twice.
+   * What it still has to close, as far as it knows: a call that breaks down after its change doesn't say what it has opened. Each stays
+   * here until the call that closes it is over. If that one breaks down, `closeKept` finds out whether it was closed.
    */
   private readonly nameless = new Set<number>()
   private readonly descriptors = new Set<number>()
@@ -62,12 +71,28 @@ export class FilesInRust implements WorkerFiles {
     return this.host
   }
   private forget(handle: number): void {
-    this.nameless.delete(handle)
     mustWork(this.core.forgetProgram(this.own.slot, handle))
+    this.nameless.delete(handle)
   }
   private close(fd: number): void {
-    this.descriptors.delete(fd)
     mustWork(this.core.close(this.own.slot, fd))
+    this.descriptors.delete(fd)
+  }
+  /** Somebody else may have this number by now. Whoever opens a handle notes that in several steps, so only the lock tells. */
+  private hasOpen(handle: number): boolean {
+    const { kernel } = this
+    const row = AT.base + AT.handle + handle * H.WORDS
+    // The number of a row and one more. The rows of Workers come after those of open files.
+    const owner = MAX_FILES + kernel.worker + 1
+    return kernel.update(
+      () => kernel.words[row + H.INODE] !== 0 && kernel.words[row + H.OWNER] === owner,
+    )
+  }
+  /** After a call that broke down while it closed this. */
+  private closeAgain(fd: number): void {
+    const answer = this.core.close(this.own.slot, fd)
+    if (answer !== -Errno.BADF) mustWork(answer)
+    this.descriptors.delete(fd)
   }
   private remove(path: string): void {
     const { core, kernel, removes } = this
@@ -107,14 +132,16 @@ export class FilesInRust implements WorkerFiles {
   }
   /** `change` closes what `openNameless` has opened. What nobody has open any more is freed in steps after it. */
   closeIn(change: () => void): void {
-    this.nameless.clear()
     change()
+    this.nameless.clear()
     while (this.core.reapStep()) {}
   }
   async openAndClose(): Promise<void> {
     const { program } = this.own
     const handle = program.openProgram(PROGRAM)
     if (isFull(handle)) return
+    // A call that broke down may have closed one with this number, and `closeKept` hasn't looked since. This one is still in use.
+    this.nameless.delete(handle)
     if (program.openedProgram(handle) !== handle) throw new Error("an open program is not there")
     await nextTurn()
     this.forget(handle)
@@ -128,7 +155,10 @@ export class FilesInRust implements WorkerFiles {
     const { core, host, nameless, descriptors } = this
     if (!host) return
     if (!core.releaseFiles(host.slot)) throw new Error("the files of a call stay open")
-    for (const handle of Array.from(nameless)) this.forget(handle)
-    for (const fd of Array.from(descriptors)) this.close(fd)
+    for (const handle of Array.from(nameless)) {
+      if (this.hasOpen(handle)) this.forget(handle)
+      nameless.delete(handle)
+    }
+    for (const fd of Array.from(descriptors)) this.closeAgain(fd)
   }
 }

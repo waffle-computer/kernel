@@ -43,8 +43,9 @@ const freesTheLockAndTellsNobody = fault(
 )
 /**
  * `find` is a `let`, or other whole statements, or an expression that can stand in parentheses, and `replace` is what stands
- * there instead. One module has all of them, and is told with its start which one counts. The same fault in the TypeScript core
- * has the same name. There are more of those, and each of the others has its reason. None is missing because nothing found it.
+ * there instead. One module has all of them, and is told with its start which one counts. Only `keepsWhatItWaitedFor` isn't in it.
+ * The same fault in the TypeScript core has the same name. There are more of those, and each of the others has its reason. None is
+ * missing because nothing found it.
  *
  * With both cores the same code in TypeScript waits for the lock, steps aside, asks whether a Worker has to stop, gives up a system,
  * and sees to what the disk Worker has left. That is most of `lock/turns/faults.ts`, and in `lock/lives/faults.ts`:
@@ -246,8 +247,8 @@ const lives = [
 ]
 /**
  * This one is in the TypeScript that waits for the lock with both cores, so it is not in the module. A Worker gives the lock back in
- * Rust, wins it again while it waits, hears that it has to stop, and keeps it. It stands beside the exception for one that the
- * browser ends there, and `ends-after-stop-in-rust` finds it.
+ * Rust, wins it again while it waits, hears that it has to stop, and keeps it. In the orders of `ends-after-stop-in-rust` a Worker may
+ * leave its lock to the page, and there too this one has to be found.
  */
 export const keepsWhatItWaitedFor = fault(
   "told-to-stop-and-keeps-the-lock-it-waited-for",

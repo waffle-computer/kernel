@@ -262,8 +262,8 @@ bun run sim:long --only in-rust --jobs 4    # many more seeds, and all lists
 
 In `lock-lives-in-rust` Workers use files in another way. They open and free them with the calls of a process,
 which take more accesses, so its plans cut such a call off later. A call that breaks down after its change
-doesn't say there what it has opened. Such a handle may stay open until its Worker ends, and the rules allow
-that. Two planted faults of `lock-lives` have no counterpart, `kept-handle-stays-open` and
+doesn't say there which handle it has opened. That one may stay open until its Worker ends. Once the Worker
+has tidied up, the rules allow that for no other handle. Two planted faults of `lock-lives` have no counterpart, `kept-handle-stays-open` and
 `kept-handle-closed-without-the-lock`, because no call in Rust makes a handle that only it knows of. What a
 call keeps meanwhile is a file, and `kept-file-stays-open` is the fault for that. Most of the others that are
 missing change code in TypeScript that runs with both cores, such as waiting for the lock and asking whether to
@@ -271,8 +271,8 @@ stop. `rust/planted.ts` names each of them with its reason.
 
 One more list is only there, `ends-after-stop-in-rust`. A call of a Worker hears that it has to stop and gives
 the lock back, another one wins it again, and the browser ends the Worker at that point. A Worker that asks
-first leaves that lock to the page, and the rules allow that. In the same orders they have to find a Worker
-that goes on and keeps the lock.
+first leaves that lock to the page. So the rules look whether the lock is free when a call hears that it has to
+stop, not when the Worker says so later. In the same orders they have to find a Worker that keeps the lock.
 
 `crates/kernel/pauses` puts a call before each access in the finished module, and `threads/wasm.ts` in the
 simulator makes a step of it. The planted faults are in `tests/sim/rust/`, in `planted.ts` and the files that
@@ -288,8 +288,8 @@ A run that finds nothing says less there than the words "the core passes" would:
 
 - Nobody comes in between in the middle of `memory.copy` or `memory.fill`, and whoever ends there has done
   all of it or nothing.
-- In the suites of the lock a Worker changes two words, and in `lock-lives-in-rust` the same change is refused
-  before that. Some of these changes also close files there. Functions that are there for tests make them.
+- In the suites of the lock a Worker changes two words. In `lock-lives-in-rust` some of these changes also close
+  files, and before each of the others the same change is refused once. Functions that are there for tests make them.
   Besides that Workers open, write, empty and free files, and the page tells Workers to stop, clears away what
   they leave, and gives up the system. How the undo log keeps readers of files out isn't tested.
 - A call that breaks down may leave a turn that is still to be counted. Nothing checks what becomes of it.
@@ -311,8 +311,9 @@ A run that finds nothing says less there than the words "the core passes" would:
   looks before each try whether a signal has stopped or ended it. The only time limit is that of a `read` at a
   terminal, no handler cuts another call short, all bytes come from one place, and the range of a lock counts
   from the start of the file. A fault in the real part would not show.
-- Some of it is still TypeScript: the changes of the disk Worker, waiting for the lock, and writers that step
-  aside.
+- Some of it is still TypeScript: the changes of the disk Worker, and what the page repairs when that one is
+  lost, waiting for the lock, and writers that step aside. The page also takes the lock from a Worker that it
+  has told to stop, and once it gives up the system it may still make a Worker's number free.
 
 ### Run the simulator for hours
 

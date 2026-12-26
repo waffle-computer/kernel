@@ -46,7 +46,7 @@ export const LivesMoment = {
  * of orders has to.
  */
 export const BROKEN_AFTER_STOP = "lives.broken-after-stop"
-/** A Worker said that it was told to stop while it had a lock that it leaves to the page. Hardly any seed comes to that either. */
+/** A Worker said that it was told to stop, and had a lock that it leaves to the page. Hardly any seed comes to that either. */
 export const LEFT_TO_PAGE = "lives.left-to-page"
 
 /** A handle that a call has made only for itself, and the number of its Worker. */
@@ -63,7 +63,7 @@ export interface Left {
   readonly names: number
   /** Those that are still open. */
   kept(): readonly Kept[]
-  /** A call that breaks down after its change doesn't say what it has opened, and only the end of its Worker closes that. */
+  /** A call that breaks down after its change doesn't say which handle it has opened, and only the end of its Worker closes that one. */
   readonly losesHandles: boolean
   audit(): readonly string[]
 }
@@ -79,20 +79,16 @@ class Story {
   private readonly brokenAgain = new Set<number>()
   /** Whose code was cut off by its end, and only tidies up. */
   private readonly tidying = new Set<number>()
-  /**
-   * Who won the lock after it was told to stop, and broke down with it or was ended there. When it asks first, it leaves that lock to
-   * the page, and may say only after that what another of its calls had heard before. `EndsAfterStop` has the orders that need this.
-   * One that goes on has to give the lock back, and `told-to-stop-and-keeps-the-lock-it-waited-for` is found there.
-   */
-  private readonly leftToPage = new Set<number>()
   /** Who has asked whether it was told to stop, and was. */
   private readonly askedInVain = new Set<number>()
   /** Whose call broke down, and what tidies up after it has not come to its end since. */
   readonly untidy = new Set<number>()
-  /** Whose call broke down at any time. */
-  readonly broke = new Set<number>()
   /** Who has opened each handle last. */
   readonly openers = new Map<number, number>()
+  /** Which one each Worker has opened last. */
+  private readonly lastOpened = new Map<number, number>()
+  /** Those that a call may have opened that broke down before it could say so. */
+  readonly lost = new Set<number>()
   /** Whose last change has closed files. */
   private readonly freeing = new Set<number>()
   changes = 0
@@ -111,7 +107,6 @@ class Story {
   constructor(
     private readonly rules: Rules,
     private readonly disk: number,
-    private readonly asks: boolean,
   ) {
     this.lock = new LockRules(rules, PAGE)
   }
@@ -125,7 +120,8 @@ class Story {
   add(note: Note): void {
     const { kind, a, b, d } = note
     if (kind === N.STOPPED) this.lock.leaves(note)
-    else this.lock.add(note)
+    // It does nothing with the lock. If it was woken for it, nobody else has heard yet that this is free.
+    else if (kind !== N.HEARS) this.lock.add(note)
     switch (kind) {
       case Happened.DIED:
         return void (this.inside === note.actor && this.half.add(note.actor))
@@ -145,7 +141,7 @@ class Story {
         return this.tidyUp(note)
       // The page opens none.
       case N.OPENS:
-        return void (note.actor !== PAGE && this.openers.set(a, note.actor))
+        return void (note.actor !== PAGE && this.open(note.actor, a))
       case N.ENTER:
         this.freeing.delete(note.actor)
         return this.enter(note)
@@ -153,6 +149,8 @@ class Story {
         return void this.freeing.add(note.actor)
       case N.DONE:
         return this.leave(note)
+      case N.HEARS:
+        return this.hear(note)
       case N.STOPPED:
       case N.REFUSED:
         return this.stop(note)
@@ -163,7 +161,8 @@ class Story {
         if (d > 0 && this.half.has(a)) this.rules.sometimes(LivesMoment.UNDONE)
         this.ending.delete(b + 1)
         this.untidy.delete(a)
-        this.broke.delete(a)
+        // The page has closed whatever that Worker had open.
+        for (const handle of this.lost) if (this.openers.get(handle) === a) this.lost.delete(handle)
         return this.lock.sleepers.forget(a)
       case N.DISK_LOST:
         return this.lock.sleepers.forget(a)
@@ -190,6 +189,11 @@ class Story {
       `actor ${actor} at step ${step}`,
     )
   }
+  private open(actor: number, handle: number): void {
+    this.openers.set(handle, actor)
+    this.lastOpened.set(actor, handle)
+    this.lost.delete(handle)
+  }
   private standStill({ actor, a: microseconds }: Note): void {
     const isWaitedFor = this.givesUp && !this.isGivenUp && this.lock.owners.holder === actor
     if (isWaitedFor) this.stoodStill += microseconds
@@ -197,13 +201,12 @@ class Story {
   /** A call was cut off, or `a` is 1 and its Worker was ended. */
   private breakDown({ actor, a }: Note): void {
     this.untidy.add(actor)
-    this.broke.add(actor)
+    const handle = this.lastOpened.get(actor)
+    if (handle !== undefined && this.openers.get(handle) === actor) this.lost.add(handle)
     const isEnded = a === 1
     if (isEnded) this.tidying.add(actor)
     const { holder, isStopped } = this.lock.owners
-    const isLate = holder === actor && isStopped
-    if (isLate && !isEnded) this.rules.sometimes(BROKEN_AFTER_STOP)
-    if (isLate && this.asks) this.leftToPage.add(actor)
+    if (holder === actor && isStopped && !isEnded) this.rules.sometimes(BROKEN_AFTER_STOP)
     if (this.broken.has(actor)) this.brokenAgain.add(actor)
     if (this.inside === actor) this.broken.add(actor)
   }
@@ -284,6 +287,18 @@ class Story {
       `number ${number} in the lock at step ${step}`,
     )
   }
+  /**
+   * It has given the lock back by then. This can't wait until the Worker says so itself: another of its calls may win the lock in
+   * between and be cut off there, and leave it to the page.
+   */
+  private hear({ actor, step }: Note): void {
+    this.rules.always(
+      LockProperty.FREE,
+      this.lock.owners.holder !== actor,
+      "a call heard that its Worker has to stop, and still has the lock",
+      `actor ${actor} at step ${step}`,
+    )
+  }
   private stop({ actor, kind, step }: Note): void {
     const { rules, lock } = this
     rules.sometimes(kind === N.STOPPED ? LivesMoment.HEARD : LivesMoment.REFUSED)
@@ -294,23 +309,15 @@ class Story {
       "a Worker was turned away that nobody had ended",
       `actor ${actor} at step ${step}`,
     )
-    const hasLock = lock.owners.holder === actor
-    const isLeft = hasLock && this.leftToPage.has(actor)
-    if (isLeft) rules.sometimes(LEFT_TO_PAGE)
-    rules.always(
-      LockProperty.FREE,
-      !hasLock || isLeft,
-      "somebody was told to stop and has the lock",
-      `actor ${actor} at step ${step}`,
-    )
+    if (lock.owners.holder === actor) rules.sometimes(LEFT_TO_PAGE)
   }
 }
 
 export function check(rules: Rules, notes: readonly Note[], left: Left): void {
   const { plan, pair, noted, names, kept, losesHandles, audit } = left
-  const story = new Story(rules, plan.disk ? diskActor(plan) : NOBODY, plan.asks === true)
+  const story = new Story(rules, plan.disk ? diskActor(plan) : NOBODY)
   for (const note of notes) story.add(note)
-  const { changes, givesUp, isGivenUp, told, untidy, broke, openers, lock } = story
+  const { changes, givesUp, isGivenUp, told, untidy, lost, openers, lock } = story
   const [first, second] = pair
   // The page has ended everybody wherever they were, and nobody looks at these tables again.
   if (givesUp && !isGivenUp && story.isPageKeptOut) return
@@ -342,8 +349,9 @@ export function check(rules: Rules, notes: readonly Note[], left: Left): void {
   )
   // The next broken call of the same Worker would close it, or the page once the Worker is gone. That excuses nobody who had its
   // number before.
-  const excused = losesHandles ? broke : untidy
-  const open = kept().filter(({ handle }) => !excused.has(openers.get(handle)!))
+  const isExcused = (handle: number): boolean =>
+    untidy.has(openers.get(handle)!) || (losesHandles && lost.has(handle))
+  const open = kept().filter(({ handle }) => !isExcused(handle))
   rules.always(
     LivesProperty.CLEARED,
     open.length === 0,

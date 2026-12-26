@@ -139,7 +139,8 @@ pub unsafe extern "C" fn change_pair_and_close(
     })
     .into()
 }
-/// As the kernel does it for a program that a Worker has started, but nobody who watches the file hears of it.
+/// As the kernel does it for a program that a Worker has started. But nobody who watches the file hears of it, and a file is only
+/// freed when it was unlinked, not when its names have left memory.
 fn close(me: Locked, handle: Option<HandleId>) {
     let Some(handle) = handle else { return };
     let row = handle.row();

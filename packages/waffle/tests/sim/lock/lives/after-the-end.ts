@@ -148,8 +148,8 @@ const wantsItTwice: Partial<Life> = { times: 1, restMs: 0, loads: 1 }
 /**
  * The page tells the victim to stop before that one has the lock for the first time. What brings its program hears that and gives
  * the lock back. Its change wins the lock again, and the browser ends it at one step after the other. When it asks first, it leaves
- * that lock to the page, and only then it says what the first call has heard. This is what went wrong with seed 1465 of
- * `lock-lives-in-rust`, where the rule took that lock for one that the Worker keeps.
+ * that lock to the page, and only then it says what the first call has heard. So whether it has given the lock back can only be seen
+ * when the call hears it. Seed 1465 of `lock-lives-in-rust` came to that.
  */
 export class EndsAfterStop extends GoesOn {
   constructor(runner: ThreadRunner<LivesPlan>, suite: ThreadSuite<LivesPlan>, whole: LivesPlan) {

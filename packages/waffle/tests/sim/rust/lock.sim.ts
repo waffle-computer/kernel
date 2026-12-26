@@ -5,7 +5,7 @@ import { lockLivesInRust, lockSearchesInRust, lockTurnsInRust } from "./suites.t
 /** As for the core in TypeScript. */
 const [TURNS, LIVES, FAULT_SEEDS] = [1_000, 500, 5_000] as const
 const suites = [lockTurnsInRust, lockLivesInRust]
-/** The first two need the same lists there. Seeds find the last one too, but only its list shows that it is beside an exception. */
+/** The first two need the same lists there. Seeds find the last one too, but in its list others may keep the lock. */
 const ONLY_IN_ORDERS = {
   "looked-at-then-taken-over": "last-win-in-rust",
   "told-to-stop-and-tidies-up-under-the-lock": "tidies-after-last-win-in-rust",

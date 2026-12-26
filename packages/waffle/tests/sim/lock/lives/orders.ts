@@ -45,7 +45,7 @@ export const livesSearchesOf = (suite: ThreadSuite<LivesPlan>) => ({
     ...plans.map((whole) => (runner: Runner) => seeksAfterStop(runner, suite, whole)),
   ),
 })
-/** With the core in TypeScript, what brings a program takes the lock one turn later, so there no order of this list needs the excuse. */
+/** With the core in TypeScript, what brings a program takes the lock only after the change does, so nothing hears it before that one. */
 export const livesSearchesOfRust = (suite: ThreadSuite<LivesPlan>) => ({
   "ends-after-stop": searchOf(suite, [LEFT_TO_PAGE, FROM_STOPPED], function* (runner) {
     for (const asks of [false, true])
