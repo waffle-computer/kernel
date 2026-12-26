@@ -4,7 +4,9 @@ import { eraseVolume } from "../../../../kernel/page/disk-erase.ts"
 import { openThere } from "../../../../kernel/page/disk-open.ts"
 import { DiskRefusal, troubleOf } from "../../../../kernel/page/disk-trouble.ts"
 import { SiteCleared } from "../../../../store/disk/disk-file.ts"
+import { SiteSign } from "../../../../store/disk/site-sign.ts"
 import { Errno } from "../../../../vfs/errno.ts"
+import { PlayedDatabases } from "../../../store/disk/played-databases.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import {
   blocksInUse,
@@ -138,6 +140,24 @@ test("when the site is cleared before the volume is deleted, what the next tab h
   expect(Array.from(site.files.keys())).toEqual(["one.5678"])
   expect(site.calls).not.toContain("remove")
   expect(troubleOf(new SiteCleared())).toMatchObject({ code: "OWNER_LOST" })
+})
+
+test("when the site is cleared while a damaged volume is read, its file is neither closed nor deleted", async () => {
+  const databases = new PlayedDatabases()
+  const site = new Site(damagedAt(USED, VITAL[0]!))
+  const handle = site.handle.bind(site)
+  let closes = 0
+  site.handle = (name) => {
+    const file = handle(name)
+    const read = (...given: Parameters<typeof file.read>): number => {
+      databases.clears()
+      return file.read(...given)
+    }
+    return { ...file, read, close: () => void closes++ }
+  }
+  expect(await site.erase(IMAGE, { sign: SiteSign.find(databases) })).toBe("OWNER_LOST")
+  expect([closes, site.files.size]).toEqual([0, 1])
+  expect(site.calls).not.toContain("remove")
 })
 
 test("a volume that somebody has is busy, and is not opened", async () => {

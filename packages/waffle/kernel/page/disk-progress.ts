@@ -65,6 +65,9 @@ export class ToldFile implements OpenFile {
   isSiteKept(): Promise<boolean> {
     return this.file.isSiteKept()
   }
+  async isSiteCleared(): Promise<boolean> {
+    return this.file.isSiteCleared?.() ?? false
+  }
   isCurrent(): Promise<boolean> {
     return this.file.isCurrent()
   }

@@ -68,6 +68,8 @@ export interface OpenFile extends DiskFile {
   readonly looking?: Promise<void> | undefined
   /** Whether the site's data is still there. May be asked at any time, also while the file is closed. */
   isSiteKept(): Promise<boolean>
+  /** Whether it is certain, right before the file is closed, that the site's data was cleared. Takes no longer than a page has that is left. */
+  isSiteCleared?(): Promise<boolean>
   isCurrent(): Promise<boolean>
   /** The signal ends the wait for a browser that doesn't give the file yet. */
   reopen(signal?: AbortSignal): Promise<boolean>
@@ -431,6 +433,8 @@ class DiskLoop {
     if (file.isLost || !isHeard(w)) return
     // WebKit closes it only when the page has time, and a page that is left has none before it knows this.
     setFileState(w, FileState.CLOSING)
+    // From here on no page waits for this Worker.
+    if (await file.isSiteCleared?.()) throw new MountOver(FileState.CLEARED, CLEARED)
     // Said first, looked second. A page that wants the file back asks for it first and looks second. So either it sees that it has
     // to wait, or this Worker sees that the file has to stay.
     if (!isHeard(w)) return setFileState(w, FileState.OPEN)
