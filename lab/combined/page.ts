@@ -5,24 +5,27 @@ import { System, type SystemOptions } from "../../packages/waffle/kernel/page/sy
 import { LANES, P } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import type { SlotCounts } from "../../packages/waffle/kernel/worker/instances/slots.ts"
 import { GUEST_NAMES } from "../../packages/waffle/tests/kernel/guest-names.ts"
+import { type BehindLanes, putBehindLanes } from "../../packages/waffle/tests/kernel/hosts/lanes.ts"
 import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
 import { type StormPlan, storm } from "./storm.ts"
 import { SuspendableLocks } from "./suspendable-locks.ts"
 
 export * from "../../packages/waffle/kernel/page/system.ts"
 
+type BootOptions = Omit<SystemOptions, "host"> & { readonly host?: SystemOptions["host"] & BehindLanes }
 let system: System | undefined
 let locks: SuspendableLocks | undefined
 let printed = ""
 /** The system that runs now. */
 export const current = (): System => system!
 export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
-  async boot(options: SystemOptions = {}) {
+  async boot({ host: { lanes, adapters, ...host } = {}, ...options }: BootOptions = {}) {
     await system?.stop()
     system = undefined
     const started = performance.now()
     locks = new SuspendableLocks()
-    system = await System.boot({ guests: GUEST_NAMES, locks, onNeedsReload: ({ message }) => console.error(message), ...pageCore, ...options })
+    system = await System.boot({ guests: GUEST_NAMES, locks, onNeedsReload: ({ message }) => console.error(message), ...pageCore, ...options, host })
+    await putBehindLanes(system, { lanes, adapters })
     return performance.now() - started
   },
   async disk() {

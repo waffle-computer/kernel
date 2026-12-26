@@ -22,6 +22,7 @@ const REWRITTEN_FILES: ReadonlySet<string> = new Set([
   "runtime.ts",
   "support.ts",
   "workspaces.ts",
+  "adapter.ts",
 ])
 /** Generated from the shipped source after it is rewritten, so never an input. */
 const GENERATED = "dist"
