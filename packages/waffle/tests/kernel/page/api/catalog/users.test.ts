@@ -2,7 +2,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { type UserTables, Users } from "../../../../../kernel/page/api/catalog/users.ts"
 import { P, ProcState, ROOT_INO } from "../../../core.ts"
-import { endWorlds, settle, World } from "./world.ts"
+import { afterNextLook, changeNames, endWorlds, settle, World } from "./world.ts"
 
 afterEach(endWorlds)
 
@@ -50,8 +50,9 @@ interface Seen {
 /** `/bin/sh` is a link to the program that runs scripts. */
 async function linkedShell() {
   const { runtime, files } = new World()
+  const { filesystem } = runtime
   for (const path of [PATH, "/usr/bin/shell", "/usr/bin/reader"])
-    await runtime.filesystem.writeFile(path, "")
+    await filesystem.writeFile(path, "")
   await files.patient(() => {
     files.actFor(0, 0)
     return files.symlink("/usr/bin/shell", ROOT_INO, "/bin/sh")
@@ -65,7 +66,7 @@ async function linkedShell() {
     },
     files,
   })
-  return { users, seen }
+  return { users, seen, files, filesystem }
 }
 /** The core in TypeScript notes the path as the script says it, and the one in Rust that of the file. */
 for (const path of ["/bin/sh", "/usr/bin/shell"])
@@ -90,4 +91,17 @@ test("a program that only gets the path of a script is no user of it", async () 
   const interpreters = await users.namesOf(["/bin/sh"])
   await users.areGone({ paths: [PATH], interpreters })
   expect(interpreters).toEqual(["/bin/sh", "/usr/bin/shell"])
+})
+test("names are found while a Worker is in the middle of a change of names", async () => {
+  const { users, files } = await linkedShell()
+  afterNextLook(files, () => changeNames(files))
+  expect(await users.namesOf(["/bin/sh", PATH])).toEqual(["/bin/sh", PATH, "/usr/bin/shell"])
+})
+test("a file that goes between two looks keeps its name, also when another one gets its row", async () => {
+  const { users, files, filesystem } = await linkedShell()
+  afterNextLook(files, async () => {
+    await filesystem.remove("/usr/bin/shell")
+    for (const name of ["a", "b", "c", "d"]) await filesystem.writeFile(`/usr/bin/${name}`, "")
+  })
+  expect(await users.namesOf(["/bin/sh", PATH])).toEqual(["/bin/sh", PATH, "/usr/bin/shell"])
 })

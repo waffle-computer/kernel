@@ -18,6 +18,12 @@ interface Running {
   readonly path: string
   readonly args: readonly string[]
 }
+/** The file to which a path leads. */
+interface Goal {
+  readonly identity: number
+  /** One of its own names, not that of a link. */
+  readonly path: string | undefined
+}
 const FIRST_LOOK_MS = 4
 const LAST_LOOK_MS = 250
 /** So many looks in a row have to find nobody. A program that opened its file just before that went is seen only some moments later. */
@@ -36,17 +42,14 @@ export class Users {
    * and the one in TypeScript what was asked for, which can be any link to it. Asked while the files are still there.
    */
   async namesOf(paths: readonly string[]): Promise<readonly string[]> {
-    const { files } = this.started
-    const rows = (await this.rowsAt(paths)).filter((row) => row !== undefined)
-    const own = new Set(rows.map((row) => files.identityOf(row)))
-    const straight = rows
-      .map((row) => files.pathNow(row))
-      .filter((path) => typeof path === "string")
+    const goals = (await this.goalsAt(paths)).filter((goal) => goal !== undefined)
+    const own = new Set(goals.map(({ identity }) => identity))
+    const straight = goals.map(({ path }) => path).filter((path) => path !== undefined)
     const started = Array.from(new Set(this.running().map(({ path }) => path)))
-    const found = await this.rowsAt(started)
+    const found = await this.goalsAt(started)
     const linked = started.filter((_, at) => {
-      const row = found[at]
-      return row !== undefined && own.has(files.identityOf(row))
+      const goal = found[at]
+      return goal !== undefined && own.has(goal.identity)
     })
     return Array.from(new Set(paths.concat(straight, linked)))
   }
@@ -84,17 +87,29 @@ export class Users {
     }
     return all
   }
-  /** The rows of the files to which these paths lead. */
-  private rowsAt(paths: readonly string[]): Promise<readonly (number | undefined)[]> {
+  /**
+   * The files to which these paths lead. All about one is found out in a single go of `patient`: a moment later its row can belong
+   * to another file, and only there the page waits for a Worker that is changing names.
+   */
+  private goalsAt(paths: readonly string[]): Promise<readonly (Goal | undefined)[]> {
     const { files } = this.started
-    const rowAt = async (path: string): Promise<number | undefined> => {
+    const goalAt = async (path: string): Promise<Goal | undefined> => {
       const stat = newStat()
-      const errno = await files.patient(() => {
+      let goal: Goal | undefined
+      await files.patient(() => {
+        goal = undefined
         files.actFor(0, 0)
-        return files.stat(ROOT_INO, path, true, stat)
+        const errno = files.stat(ROOT_INO, path, true, stat)
+        if (errno < 0) return errno
+        const name = files.pathNow(stat.row)
+        goal = {
+          identity: files.identityOf(stat.row),
+          path: typeof name === "string" ? name : undefined,
+        }
+        return errno
       })
-      return errno < 0 ? undefined : stat.row
+      return goal
     }
-    return Promise.all(paths.map(rowAt))
+    return Promise.all(paths.map(goalAt))
   }
 }

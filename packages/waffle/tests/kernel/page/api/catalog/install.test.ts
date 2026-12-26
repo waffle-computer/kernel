@@ -12,8 +12,10 @@ import {
 import { core, coreMember, library, member } from "../../../linking/members.ts"
 import { around } from "../files/around.ts"
 import {
-  endWorlds,
+  afterNextLook,
   bytesOf,
+  changeNames,
+  endWorlds,
   failureOf,
   one,
   settle,
@@ -233,6 +235,13 @@ test("a removal that can't ask for the files is told, and does the rest", async 
   expect(await world.isRunnable("/usr/bin/tool")).toBe(false)
   await installPrograms(world.runtime, [next.pkg])
   expect(await world.print("/bin/tool")).toBe("/bin/tool")
+})
+test("a removal goes well while a Worker is in the middle of a change of names", async () => {
+  const world = new World()
+  const installed = await installPrograms(world.runtime, [new Tool().pkg])
+  afterNextLook(world.files, () => changeNames(world.files))
+  expect(await failureOf(installed.dispose())).toBeUndefined()
+  expect(await world.isRunnable("/usr/bin/tool")).toBe(false)
 })
 test("a second installation of the same path is refused, and harms nothing", async () => {
   const world = new World(toolBehaviours(tell))
