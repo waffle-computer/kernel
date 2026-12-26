@@ -99,7 +99,6 @@ export class Tabs {
     return page
   }
   ready = (page: Page): Promise<void> => this.tab.whenReady(page)
-  storageProcesses = (): Promise<number[]> => this.tab.storageProcesses()
   /** A tab that has no workspace yet. */
   async bare(): Promise<Tab> {
     const page = await this.visit()

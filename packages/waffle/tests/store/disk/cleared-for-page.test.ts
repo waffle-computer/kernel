@@ -1,4 +1,4 @@
-/** When a page may say by itself that the site was cleared, and end its disk Worker. A volume that is well is never ended. */
+/** When a page may say by itself that the site was cleared, and end its disk Worker: only when that Worker would end the mount too. */
 import { expect, test } from "bun:test"
 import { watchSign } from "../../../store/disk/disk-watch.ts"
 import type { Sign } from "../../../store/disk/site-sign.ts"

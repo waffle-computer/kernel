@@ -1,4 +1,4 @@
-import { Condemned, type Files, type Kernel, Waiter } from "../../kernel/core.ts"
+import { Condemned, type Kernel } from "../../kernel/core.ts"
 import type { Context } from "../threads.ts"
 
 export interface Tidies {
@@ -8,17 +8,20 @@ export interface Tidies {
    */
   readonly asks?: boolean | undefined
 }
+/** Closes what a call had open for itself. */
+export interface Closes {
+  closeKept(): void
+}
 /** What is done after a call that broke down. False when that has broken down too, or has said that this Worker has to stop. */
 export function tidy(
   kernel: Kernel,
   { plan, wasCutOff }: Pick<Context<Tidies>, "plan" | "wasCutOff">,
-  files?: Files,
+  files?: Closes,
   /** Called once the core in Rust has tidied up, before the one in TypeScript would put right what is left. */
   afterRust?: () => void,
 ): boolean {
   try {
     if (plan.asks) kernel.heed()
-    if (files) files.waiter = Waiter.NOBODY
     if (kernel.core) {
       kernel.core.abandon()
       afterRust?.()

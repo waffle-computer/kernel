@@ -150,7 +150,8 @@ export class OwnDisk {
   }
   /**
    * The site's data was cleared, and that long ago the Worker would have said so. Chromium can keep it for good inside the call that
-   * closes a file from before a clear. Nothing that it still does would stay, so nothing is lost with it.
+   * closes a file from before a clear. By itself the Worker would end the mount too. Whatever it still does, the page has said last what
+   * became of the file, see `setFileState`.
    */
   endCleared(w: Int32Array): void {
     if (this.trouble || this.ending) return

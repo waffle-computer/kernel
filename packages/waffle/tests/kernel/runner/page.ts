@@ -70,11 +70,6 @@ const PAGE_PROCESS: Readonly<Record<PlaywrightEngine, RegExp>> = {
   [Engine.WebKit]: /WebProcess/,
 }
 const NETWORK_PROCESS = /NetworkProcess/
-/** The one that has the site's databases. When it ends, so do all connections to them, and the browser starts another one. */
-const STORAGE_PROCESS: Partial<Readonly<Record<Engine, RegExp>>> = {
-  [Engine.Chromium]: /--utility-sub-type=storage\.mojom\.StorageService/,
-  [Engine.WebKit]: NETWORK_PROCESS,
-}
 const MESA = "/usr/share/glvnd/egl_vendor.d/50_mesa.json"
 /** WebKit crashes in NVIDIA's driver when several of its browsers are open. These pages draw nothing. */
 const DRAWN_BY_MESA = { __EGL_VENDOR_LIBRARY_FILENAMES: MESA, LIBGL_ALWAYS_SOFTWARE: "1" }
@@ -195,11 +190,6 @@ export class TestPage {
   pageProcesses = async (): Promise<number[]> =>
     isPlaywright(this.engine) ? this.processes(PAGE_PROCESS[this.engine]) : []
   networkProcesses = (): Promise<number[]> => this.processes(NETWORK_PROCESS)
-  /** None in Firefox, which has no process of its own for that. */
-  async storageProcesses(): Promise<number[]> {
-    const name = STORAGE_PROCESS[this.engine]
-    return name ? this.processes(name) : []
-  }
   private async processes(name: RegExp): Promise<number[]> {
     const pids = await processesOf(this.profile)
     const command = ["ps", "-ww", "-o", "pid=,args=", "-p", pids.join(",")]

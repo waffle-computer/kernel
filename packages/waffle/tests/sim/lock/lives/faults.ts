@@ -8,6 +8,24 @@ const { CLEARED, GIVEN_UP, STOPPED, TABLES } = LivesProperty
 const { PROGRESS } = ThreadProperty
 const { BURIAL, DISK_STATE, KERNEL, LAYOUT, LIVES, LOCK, STORE } = Source
 
+/**
+ * The lock is free when the call hears that its Worker has to stop, and taken when the Worker says so. The core in Rust waits for the
+ * lock with the same code.
+ */
+export const winsTheLockAgain = fault(
+  "told-to-stop-and-wins-the-lock-again",
+  FREE,
+  LOCK,
+  "    this.releaseFor(this.owner)\n    this.onRetired()\n",
+  `    this.releaseFor(this.owner)
+    try {
+      this.onRetired()
+    } finally {
+      Atomics.compareExchange(this.words, Head.LOCK, 0, this.mine)
+    }
+`,
+)
+
 export const faults = [
   // As the lock was before the change "Never let two Workers have the kernel's lock when one of them is ended".
   fault(
@@ -132,7 +150,7 @@ export const faults = [
     "    if (this.mutex.held() && this.mutex.take()) {\n",
     "    if (this.mutex.held()) {\n",
   ),
-  // Beside the exception for one that breaks down with a lock that it won after it was told to stop.
+  // Both are beside the exception for one that breaks down with a lock that it won after it was told to stop.
   fault(
     "told-to-stop-and-keeps-the-lock",
     FREE,
@@ -140,6 +158,7 @@ export const faults = [
     "    this.releaseFor(this.owner)\n    this.onRetired()\n",
     "    this.onRetired()\n",
   ),
+  winsTheLockAgain,
   fault(
     "told-to-stop-and-keeps-what-it-had-left",
     ALONE,

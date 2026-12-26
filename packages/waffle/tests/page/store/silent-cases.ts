@@ -2,6 +2,7 @@
  * The site's data are cleared while a disk Worker is about to close its file. Chromium can stay in that call for good, and the Worker then
  * says nothing any more. The page notices the clear itself and ends the Worker.
  */
+import { OwnerLossReason } from "../../../vfs/runtime-error.ts"
 import { Engine } from "../../kernel/runner/names.ts"
 import type { Tabs } from "../../kernel/runner/tabs.ts"
 import { clear, clearWhileStill, expectUsable, LOST, startedOrCleared } from "./clear-cases.ts"
@@ -23,6 +24,10 @@ async function clearWhileClosing(t: Tabs, old: StorePage): Promise<void> {
 }
 /** Firefox has no such fault. It finishes the clear only once the disk Worker has closed the file, and tells the page nothing before. */
 const FAULTY: readonly Engine[] = [Engine.Chromium, Engine.WebKit]
+async function hearsOfClear(t: Tabs, old: StorePage): Promise<void> {
+  const reason = await old.call("hearsOfLoss")
+  t.check("it hears that the site was cleared", reason === OwnerLossReason.StorageLost, reason)
+}
 const inClose: readonly PageCase[] = [
   {
     name: "a hidden page whose site is cleared during its last save hears that its volume is gone once it is shown",
@@ -35,7 +40,7 @@ const inClose: readonly PageCase[] = [
       // One that wants its file back before that keeps it open, and notices the clear by itself.
       await old.call("givesFileUp")
       await old.call("show")
-      t.check("it hears of it", await old.call("hearsOfLoss"), "nothing in all that time")
+      await hearsOfClear(t, old)
       await stopped(old)
       await old.close()
       await expectUsable(t, await startedOrCleared(t, await openPage(t), volume), volume)
@@ -51,7 +56,26 @@ const inClose: readonly PageCase[] = [
       await old.call("writeAndHide", FILE, "kept")
       await clearWhileClosing(t, old)
       await old.call("show")
-      t.check("it hears of it", await old.call("hearsOfLoss"), "nothing in all that time")
+      await hearsOfClear(t, old)
+      await stopped(old)
+      await old.close()
+      await expectUsable(t, await startedOrCleared(t, await openPage(t), volume), volume)
+    },
+  },
+  {
+    name: "a page hears that its site was cleared, also when its slow disk Worker goes on after the page has ended it",
+    engines: FAULTY,
+    async work(t, volume) {
+      const old = await openPage(t)
+      const failed = await old.call("start", volume, Trouble.PAUSE_SAVE)
+      t.check("the start is well", failed === null, failed)
+      await old.call("writeAndHide", FILE, LAST_WORDS)
+      await old.call("reached")
+      await clear(t)
+      // Chromium lets it go on for up to two seconds from then on, and next it would say that its last save is done.
+      await old.call("endsForClear")
+      await old.call("go")
+      await hearsOfClear(t, old)
       await stopped(old)
       await old.close()
       await expectUsable(t, await startedOrCleared(t, await openPage(t), volume), volume)
@@ -89,16 +113,20 @@ const inClose: readonly PageCase[] = [
 
 /** Longer than a page waits before it says by itself that the site was cleared. */
 const NOTHING_MS = 3000
-/** Nothing is cleared, but all connections to the site's databases end, and its sign is only seconds old. */
+/**
+ * Nothing is cleared, but all connections to the site's databases end, and its sign is only seconds old. In Chromium they outlive the
+ * end of its process for storage, and Firefox has no such process.
+ */
 const notCleared: PageCase = {
   name: "a volume stays when the browser's process for storage starts anew",
-  engines: FAULTY,
+  engines: [Engine.WebKit],
   async work(t, volume) {
     const page = await openPage(t)
     const failed = await page.call("start", volume)
     t.check("the start is well", failed === null, failed)
     await page.call("write", FILE, "kept")
-    const [pid] = await t.storageProcesses()
+    // WebKit has the site's databases in there too.
+    const [pid] = await t.networkProcesses()
     if (pid === undefined) throw new Error("the browser has no process for storage")
     process.kill(pid, "SIGKILL")
     await Bun.sleep(NOTHING_MS)

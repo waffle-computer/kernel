@@ -1,7 +1,6 @@
 /** The next program begins with the signal mask of the thread that called exec, whatever the other threads and their Workers do meanwhile. */
 import { afterAll, expect, test } from "bun:test"
-import { SLOW } from "../../../kernel/abi/gate.ts"
-import { Files, MaskChange, Signal, makeFast } from "../core.ts"
+import { Condemned, MaskChange, Signal } from "../core.ts"
 import { chooseForFile, testSteps } from "../scene.ts"
 import {
   FIRST,
@@ -15,6 +14,7 @@ import {
   WORKERS,
   Who,
   bits,
+  changeMask,
   ended,
   endedAt,
   exec,
@@ -24,6 +24,8 @@ import {
   runs,
   scene,
   type Scene,
+  send,
+  sendFromPage,
 } from "./exec-scene.ts"
 
 await chooseForFile(afterAll)
@@ -46,7 +48,8 @@ const CHANGES: Readonly<Record<string, (first: Thread) => void>> = {
     kernel.suspend(slot, 0)
     kernel.endSuspend(slot)
   },
-  "ends by itself": ({ kernel, slot }) => kernel.hideThread(slot),
+  "puts its signals off, because it ends by itself": ({ kernel, slot }) =>
+    void kernel.critical(slot, 1),
 }
 /** `change` comes before the exec, or as the last thing that the first thread does. */
 function maskAfter(
@@ -58,7 +61,7 @@ function maskAfter(
   if (isBefore) change(all.first)
   exec(all.second)
   // It waits for the next program, whatever the first thread lets in.
-  all.starter.kill(all.pid, USR2)
+  send(all, USR2)
   for (const who of order) {
     if (who === Who.First && !isBefore) change(all.first)
     leave(all[who])
@@ -74,29 +77,16 @@ for (const [name, change] of Object.entries(CHANGES))
     expect(seen).toEqual(seen.map(() => runs(bits(USR2), bits(USR2))))
   })
 
-/** Where the program of the first thread has a mask, and how much memory it has. */
-const [SET_AT, GUEST_BYTES] = [8, 64] as const
-/** The first thread changes its mask as programs do, and `happens` comes at the given step of that. False when there are fewer. */
-function changeWithout(
-  all: Scene,
-  how: MaskChange,
-  step: number,
-  happens: () => void,
-  isStopped = false,
-): boolean {
-  const { page, slot, first } = all
-  let left = step
-  const files = new Files(page.memory, page.at, FIRST + 1)
-  const fast = makeFast(first.kernel, files, {} as never, () => {
-    if (--left === 0) happens()
-  })
-  const view = new DataView(new ArrayBuffer(GUEST_BYTES))
-  // A program's masks begin with signal 1.
-  view.setInt32(SET_AT, bits(INT) >>> 1, true)
-  const quick = fast.quickMask(slot, slot, view, GUEST_BYTES, how, SET_AT, 0)
-  // One that was told to stop gets the lock no more.
-  if (quick === SLOW && !isStopped) fast.mask(slot, view, GUEST_BYTES, how, SET_AT, 0)
-  return left <= 0
+/** The first thread changes its mask, and `happens` comes at the given step of that. False when there are fewer. */
+const changeWithout = (all: Scene, how: MaskChange, step: number, happens: () => void): boolean =>
+  changeMask(all, all.first, how, bits(INT), { step, happens, withLock: true }).isInside
+/** One that was told to stop gets the lock no more, so a change that needs it is over there. */
+function untilStopped(change: () => void): void {
+  try {
+    change()
+  } catch (error) {
+    if (!(error instanceof Condemned)) throw error
+  }
 }
 /** A process whose first thread is about to make that change. */
 function before(how: MaskChange): Scene {
@@ -106,42 +96,53 @@ function before(how: MaskChange): Scene {
   return all
 }
 for (const how of [MaskChange.Block, MaskChange.Unblock]) {
-  test(`it has that mask also when the exec comes in the middle of a change without the lock: ${MaskChange[how]}`, () => {
-    let step = 1
-    for (let isInside = true; isInside; step++) {
-      const all = before(how)
-      isInside = changeWithout(all, how, step, () => exec(all.second))
-      if (!isInside) exec(all.second)
-      for (const thread of [all.second, all.third, all.first]) leave(thread)
-      expect(outcome(all)).toBe(runs(0, bits(USR2)))
-    }
-    expect(step).toBeGreaterThan(2)
-  })
-  test(`and when the page also stops the Worker of the first thread in the middle of that change: ${MaskChange[how]}`, async () => {
-    let step = 1
-    for (let isInside = true; isInside; step++) {
-      const all = before(how)
-      const { page, second, third } = all
-      const stop = (): void => {
-        exec(second)
-        leave(second)
-        leave(third)
-        page.condemn(FIRST)
+  testSteps(
+    `it has that mask also when the exec comes in the middle of a change without the lock: ${MaskChange[how]}`,
+    () => {
+      let step = 1
+      for (let isInside = true; isInside; step++) {
+        const all = before(how)
+        isInside = changeWithout(all, how, step, () => exec(all.second))
+        if (!isInside) exec(all.second)
+        for (const thread of [all.second, all.third, all.first]) leave(thread)
+        expect(outcome(all)).toBe(runs(0, bits(USR2)))
       }
-      isInside = changeWithout(all, how, step, stop, true)
-      if (!isInside) stop()
-      await page.recover(FIRST)
-      expect(outcome(all)).toBe(runs(0, bits(USR2)))
-    }
-    expect(step).toBeGreaterThan(2)
-  })
+      expect(step).toBeGreaterThan(2)
+    },
+  )
+  testSteps(
+    `and when the page also stops the Worker of the first thread in the middle of that change: ${MaskChange[how]}`,
+    async () => {
+      let step = 1
+      for (let isInside = true; isInside; step++) {
+        const all = before(how)
+        const { page, second, third } = all
+        const stop = (): void => {
+          exec(second)
+          leave(second)
+          leave(third)
+          page.condemn(FIRST)
+        }
+        isInside = false
+        const stopInside = (): void => {
+          isInside = true
+          stop()
+        }
+        untilStopped(() => changeWithout(all, how, step, stopInside))
+        if (!isInside) stop()
+        await page.recover(FIRST)
+        expect(outcome(all)).toBe(runs(0, bits(USR2)))
+      }
+      expect(step).toBeGreaterThan(2)
+    },
+  )
 }
 
 /** All threads leave in `order`, and the Worker of `gone` is ended at a step of that. */
 async function endedLeaving(order: readonly Who[], gone: Who, step: number, signal: number) {
   const all = masked()
   exec(all.second)
-  all.page.kill(all.pid, signal)
+  sendFromPage(all, signal)
   let isInside = true
   for (const who of order) {
     if (who !== gone) {
