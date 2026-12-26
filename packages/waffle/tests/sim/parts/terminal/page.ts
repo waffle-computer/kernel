@@ -6,7 +6,7 @@ import { Typed as Keys } from "../../../../kernel/terminals/typed.ts"
 import { KernelRows, P, ProcState } from "../../../kernel/core.ts"
 import { terminalsOfPage, useRustInPage } from "../../rust/core.ts"
 import type { Context } from "../../threads.ts"
-import { PAGES_WORKER } from "../tables.ts"
+import { PAGES_WORKER, processWord } from "../tables.ts"
 import { keysOf } from "./letters.ts"
 import { actorFor, type Ended, N, numberOf, sizeOf, type TerminalPlan, workersOf } from "./plan.ts"
 import { tell } from "./programs.ts"
@@ -190,7 +190,7 @@ export class Page {
     const { kernel } = this.tables
     const slots = this.context.plan.groups.map((_, program) => slotOf(program)).concat(LEADER)
     const isOver = (slot: number): boolean =>
-      kernel.proc(slot, P.State) !== (ProcState.Running as number)
+      processWord(kernel, slot, P.State) !== (ProcState.Running as number)
     let passed = 0
     for (let ms = 1; passed < GIVES_UP_MS; ms = Math.min(LONGEST_LOOK_MS, ms * 2)) {
       if (slots.every(isOver)) return true

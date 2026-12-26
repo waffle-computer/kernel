@@ -1,7 +1,7 @@
 /** What a program does with its signals, whichever core the kernel has. */
 import { type Kernel, type MaskChange, P } from "../../../kernel/core.ts"
 import { ProgramInRust } from "../../rust/program.ts"
-import { fastCallsOf, type Tables, untilWoken } from "../tables.ts"
+import { fastCallsOf, processWord, type Tables, untilWoken } from "../tables.ts"
 
 /** A program has signal 1 at bit 0 of its mask, and the tables have it at bit 1. */
 const SET_AT = 8
@@ -38,7 +38,7 @@ class InTypeScript implements SignalCalls {
     this.kernel = tables.kernel
   }
   isOver(): boolean {
-    return this.kernel.proc(this.slot, P.Kill) !== 0
+    return processWord(this.kernel, this.slot, P.Kill) !== 0
   }
   /** As the import does it. */
   change(how: MaskChange, signals: number, isDone: () => boolean): boolean {
@@ -75,7 +75,7 @@ class InRust implements SignalCalls {
   }
   /** Once the tables say so, the core has to say it too. A real program learns it from there and nowhere else. */
   isOver(): boolean {
-    if (this.kernel.proc(this.slot, P.Kill) === 0) return false
+    if (processWord(this.kernel, this.slot, P.Kill) === 0) return false
     if (!this.program.isCalled())
       throw new Error("the core in Rust does not tell a program that a signal has ended it")
     return true

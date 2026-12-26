@@ -1,5 +1,5 @@
 /** The kernel's core in Rust, as the page and the Workers of a simulation have it. This is bundled with their program. */
-import { type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
+import { type Around, type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
 import { answerOf } from "../../../kernel/core/reply.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import type { Waited } from "../../../kernel/core/host-calls.ts"
@@ -9,19 +9,27 @@ import { addressesOf, type Tables } from "../../../kernel/core/tables.ts"
 import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
 import { Errno, type Kernel, type Terminals } from "../../kernel/core.ts"
 import { AREAS } from "../../kernel/core/builds.ts"
-import type { WasmContext } from "../threads.ts"
+import type { WasmAlone, WasmContext } from "../threads.ts"
 
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
 /** The part beside programs. Nobody has a program here, so it is a module without anything in it. */
 const nothing = (): WebAssembly.Module =>
   new WebAssembly.Module(Uint8Array.of(0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00))
-/** Every Worker that makes calls has a number below that of `AREAS`. */
-const tablesIn = ({ memory }: WasmContext): Tables => ({ tables: memory, workers: AREAS.workers })
+/** Every Worker that makes calls has a number below that of `AREAS`. The page and `PAGES_WORKER` have areas beside these. */
+const tablesIn = ({ memory }: Pick<WasmContext, "memory">): Tables => ({
+  tables: memory,
+  workers: AREAS.workers,
+})
 /** The module is also told which of its planted faults counts. */
-const told = (wasm: WasmContext, { at, worker }: Kernel): Record<string, number> => ({
+const told = (
+  wasm: Pick<WasmContext, "memory" | "numbers">,
+  { at, worker }: Pick<Around, "at" | "worker">,
+): Record<string, number> => ({
   ...addressesOf(tablesIn(wasm), at, worker),
   ...wasm.numbers,
 })
+/** None of them, for what is made before a run and asked after it. */
+const NO_FAULT = { planted: 0 } as const
 /**
  * In the system the core in Rust may leave any call to TypeScript, and nobody notices, because both cores keep the same rules. Here
  * each such call fails the run, so a suite that passes has looked at Rust. These may answer so, for these reasons:
@@ -65,20 +73,28 @@ const watched = (offered: WebAssembly.Exports, heed: () => void): WebAssembly.Ex
   )
 class OnlyRust extends RustCore {
   declare readonly kernel: WebAssembly.Exports
-  constructor(modules: CoreModules, kernel: Kernel, sim: Imports) {
-    super(modules, kernel, sim)
-    this.kernel = watched(this.kernel, () => kernel.heed())
+  constructor(modules: CoreModules, around: Around, sim: Imports, heed: () => void) {
+    super(modules, around, sim)
+    this.kernel = watched(this.kernel, heed)
   }
   /** Its answer is in the tables, and not what the module gives back. */
   override wait(...given: Parameters<RustCore["wait"]>): Waited {
     return super.wait(...given) ?? leave("wait_into")
   }
 }
+function modulesWith(kernel: WebAssembly.Module, wasm: Pick<WasmContext, "memory">): CoreModules {
+  const bridge = nothing()
+  return { kernel, bridge, sharedBridge: bridge, ...tablesIn(wasm) }
+}
 function newCore(kernel: Kernel, wasm: WasmContext): RustCore {
   const { module, sim } = wasm.codes.core!
-  const bridge = nothing()
-  const modules = { kernel: module, bridge, sharedBridge: bridge, ...tablesIn(wasm) }
-  return new OnlyRust(modules, kernel, { sim, at: told(wasm, kernel) })
+  const imports = { sim, at: told(wasm, kernel) }
+  return new OnlyRust(modulesWith(module, wasm), kernel, imports, () => kernel.heed())
+}
+/** For whoever has the tables alone. Nobody is told to stop then. */
+export function coreAlone(around: Around, { memory, modules }: WasmAlone): RustCore {
+  const at = told({ memory, numbers: NO_FAULT }, around)
+  return new OnlyRust(modulesWith(modules.core!, { memory }), around, { at }, () => {})
 }
 /** As a Worker for programs has it. */
 export function useRust(kernel: Kernel, wasm: WasmContext): void {
