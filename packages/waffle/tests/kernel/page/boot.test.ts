@@ -10,6 +10,8 @@ import {
   ROOT_INO,
   SharedStore,
 } from "../core.ts"
+import { makeBell } from "../../../kernel/lane/layout.ts"
+import { makeAdapted } from "../../../kernel/late/adapted.ts"
 import { makeVouched } from "../../../kernel/late/vouched.ts"
 import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
@@ -140,7 +142,8 @@ const until = async (isTrue: () => boolean): Promise<void> => {
 }
 /** Memory for the tables, and `more` bytes for the programs. */
 function memoryFor(more: number) {
-  const tables = newMemory(kernelLayout()).byteLength + makeVouched().byteLength
+  const shared = [newMemory(kernelLayout()), makeVouched(), makeAdapted(), makeBell()]
+  const tables = shared.reduce((sum, { byteLength }) => sum + byteLength, 0)
   const platform = declareSharedMemoryPlatform({
     kind: "bounded",
     budgetBytes: bytes(tables + more),

@@ -103,7 +103,7 @@ function runtimeOf(
   return joined(
     api,
     programsOf(page, openStreams, openGateway, windows.programs),
-    catalogOf(page),
+    catalogOf(page, view !== undefined),
     terminalsOf(page),
     bootOf(page),
     mountsOf(page),

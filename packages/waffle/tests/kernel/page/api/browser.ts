@@ -3,6 +3,8 @@ import { startCases } from "../../../page/page-life/cases.ts"
 import { runtimeAvailability } from "../../../../kernel/page/api/start.ts"
 import { lateProgramCases } from "../../../page/page-life/late-cases.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "./case.ts"
+import { adapterCases } from "./adapters/cases.ts"
+import { portCases } from "./adapters/port-cases.ts"
 import { siteDisk } from "./site-disk.ts"
 import { bootCases } from "./boot/cases.ts"
 import { bootEndCases } from "./boot/end-cases.ts"
@@ -36,6 +38,7 @@ import "./tabs/in-page.ts"
 import "../../../page/page-life/cleared-end.ts"
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
+  adapters: adapterCases.concat(portCases),
   boot: bootCases.concat(bootEndCases),
   catalog: catalogCases.concat(partsCases, copiesCases),
   commands: commandCases,

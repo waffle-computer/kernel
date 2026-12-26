@@ -53,7 +53,7 @@ const runtime = createRuntime({ files: "./runtime/" });
 | `disk-worker.js` | `kernel/page/disk-worker.ts` | At a start with saved files, or when files in memory need more room |
 | `admission-worker.js` | `kernel/worker/admission/worker.ts` | For the first large program that no build has prepared |
 | `lane-worker.js` | `kernel/lane/worker.ts` | For the first program that runs JavaScript in its Worker |
-| `runner.js` | `kernel/lane/runner.ts` | For each such program |
+| `runner.js` | `kernel/lane/runner.ts` | For each such program. Your server has to send [a header](program-adapters.md#send-this-header-with-the-runner) with it. |
 | `display-worker.js` | `browser/display/worker-entry.ts` | For the first picture on a canvas, or the first program that uses the graphics card |
 | `wafflify.wasm` | `interrupt/wafflify.wasm`, unchanged | For the first `fork` of a program without its [copies for `fork`](../contributor/program-builds.md#make-the-copies-for-fork-in-the-build) |
 | `programs/manifest.json` | Yours | At every start. It lists the programs that the system begins with. |
@@ -100,7 +100,7 @@ If the program Worker's or the disk Worker's file is missing, the start fails: `
 
 The dev server gives plain files such as `wafflify.wasm` only from folders that it knows. `waffle()` adds the runtime's own folder, so a linked package works, and one in a store that several apps share.
 
-`waffle()` also builds each Worker, including your app's own, as one ES module file. The runtime starts Workers again and again, and a split one would load its chunks in stages each time. The display service that the runtime starts is the exception: it starts once per page and keeps its chunks, so WebGPU replay loads only when a guest opens the GPU. `@waffle-os/runtime/workers/display` builds as one file, so you can also inline it with `?worker&inline`.
+`waffle()` also builds each Worker, including your app's own, as one ES module file. What such a file exports stays, so an app can name a program's [adapter](program-adapters.md) with `./adapter.ts?worker&url`. The runtime starts Workers again and again, and a split one would load its chunks in stages each time. The display service that the runtime starts is the exception: it starts once per page and keeps its chunks, so WebGPU replay loads only when a guest opens the GPU. `@waffle-os/runtime/workers/display` builds as one file, so you can also inline it with `?worker&inline`.
 
 Serve the content-hashed Worker files with `Cache-Control: public, max-age=31536000, immutable`. Browsers then reuse them, and a repeated command makes no network requests. Under `no-store` every new Worker downloads its file again.
 
