@@ -1,5 +1,5 @@
 /** What the name server on port 53 makes of long answers, bad questions and many streams, and which names it keeps. */
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test"
 import { DNS_PORT } from "../../../browser/net/net-constants.ts"
 import {
   NetConnectError,
@@ -9,7 +9,8 @@ import {
 import { Outside } from "../../../kernel/sockets/outside.ts"
 import { query, Rcode, responseWith, RrType, truncated, type Rr } from "../../dns-lab.ts"
 import { inet, inet6 } from "../core/socket-steps.ts"
-import { Domain, Errno, kernelLayout, NetErrno, SocketType } from "../core.ts"
+import { Domain, Errno, kernelLayout, NetErrno, nextTurn, SocketType } from "../core.ts"
+import { PlayedClock } from "../page/played.ts"
 import type { Beside } from "../page/beside.ts"
 import { Client, here, type Line, newPage } from "./clients.ts"
 import { chooseForFile } from "../scene.ts"
@@ -25,30 +26,27 @@ const RCODE = 15
 const MOST_STREAMS = 16
 /** After so long the server closes a stream on which nothing comes. */
 const IDLE_MS = 10_000
-/** What the server may take longer for one stream than for another. */
-const GIVEN_UP_MS = 1000
 const SLOW_MS = 40_000
 const LONG_LIFE = 300
 const ADDRESS = [203, 0, 113, 9]
 
 let outside: Outside
 let beside: Beside
-beforeAll(async () => {
+beforeEach(async () => {
   const made = newPage(kernelLayout({ pages: 256 }))
   beside = made.beside
   outside = await Outside.start(made.page, { core: made.core })
 })
-afterAll(() => outside.stop())
+afterEach(async () => {
+  jest.useRealTimers()
+  await outside.stop()
+})
 
 const u16 = (bytes: Uint8Array, at: number): number => (bytes[at]! << 8) | bytes[at + 1]!
 const code = (message: Uint8Array): number => u16(message, 2) & RCODE
 const isCut = (message: Uint8Array): boolean => (u16(message, 2) & TRUNCATED) !== 0
 async function until(isSo: () => boolean): Promise<void> {
-  const end = performance.now() + SLOW_MS / 2
-  while (!isSo()) {
-    if (performance.now() > end) throw new Error("it never came")
-    await Bun.sleep(2)
-  }
+  while (!isSo()) await nextTurn()
 }
 
 function joined(first: Uint8Array, second: Uint8Array): Uint8Array<ArrayBuffer> {
@@ -254,18 +252,20 @@ test(
       brief: (asked) => responseWith(asked, [address("brief", 2)]),
       large: (asked) => responseWith(asked, many),
     })
-    await ask("one")
-    await ask("two")
-    // Its sender had cut it, so it may lack some addresses.
-    expect(isCut(await ask("three"))).toBe(true)
-    expect(await names(ADDRESS)).toEqual(["two", "one"])
-    await ask("brief")
-    const brief = performance.now()
-    // The newest two.
-    const soon = await names(ADDRESS)
-    if (performance.now() - brief < 2000) expect(soon).toEqual(["brief", "two"])
-    await Bun.sleep(2100)
-    expect(await names(ADDRESS)).toEqual(["two"])
+    const clock = new PlayedClock()
+    try {
+      await ask("one")
+      await ask("two")
+      // Its sender had cut it, so it may lack some addresses.
+      expect(isCut(await ask("three"))).toBe(true)
+      expect(await names(ADDRESS)).toEqual(["two", "one"])
+      await ask("brief")
+      expect(await names(ADDRESS)).toEqual(["brief", "two"])
+      clock.now += 2100
+      expect(await names(ADDRESS)).toEqual(["two"])
+    } finally {
+      clock.end()
+    }
     // This one was whole, and the name server itself cut it for the program.
     expect(isCut(await ask("large"))).toBe(true)
     expect(await names([203, 0, 113, 40])).toEqual(["large"])
@@ -318,16 +318,18 @@ test(
 test(
   "streams whose programs leave while the server writes to them make room at once",
   async () => {
+    jest.useFakeTimers()
     const gateway = await outside.gateway({ resolve: textWay(60_000) })
     const question = framed(query("text.test", TXT))
     const stalled = Array.from({ length: MOST_STREAMS }, () =>
       new Program(gateway, SocketType.STREAM).call(),
     )
+    const writes = spyOn(outside, "write")
     // Forty answers are more than a stream holds, and nobody reads them.
     for (const program of stalled) for (let i = 0; i < 40; i++) program.write(question)
-    await Bun.sleep(200)
+    await until(() => new Set(writes.mock.calls.map(([stream]) => stream)).size === MOST_STREAMS)
+    writes.mockRestore()
     for (const program of stalled) program.end()
-    const began = performance.now()
     let fresh = new Program(gateway, SocketType.STREAM).call()
     fresh.write(question)
     await until(() => {
@@ -337,8 +339,7 @@ test(
       }
       return fresh.heard.length > 60_000
     })
-    // Sooner than the server gives up an idle stream.
-    expect(performance.now() - began).toBeLessThan(IDLE_MS - 1000)
+    // No idle timer has run. The ended streams themselves made room.
     fresh.end()
   },
   SLOW_MS,
@@ -347,21 +348,20 @@ test(
 test(
   "a stream ends when nothing comes, when nobody reads, and when a question is too long",
   async () => {
+    jest.useFakeTimers()
     const gateway = await outside.gateway({ resolve: textWay(60_000) })
     const stream = (): Program => new Program(gateway, SocketType.STREAM).call()
     const [idle, deaf, wrong] = [stream(), stream(), stream()]
-    const began = performance.now()
     const question = framed(query("text.test", TXT))
     for (let i = 0; i < 40; i++) deaf.write(question)
     // It says that more than 4096 bytes follow.
     wrong.write(Uint8Array.of(0x20, 0))
     await until(() => wrong.isOver())
-    expect(performance.now() - began).toBeLessThan(IDLE_MS - 1000)
+    jest.advanceTimersByTime(IDLE_MS - 1)
+    await nextTurn()
     expect(idle.isOver()).toBe(false)
+    jest.advanceTimersByTime(1)
     await until(() => idle.isOver())
-    expect(performance.now() - began).toBeGreaterThan(IDLE_MS - 100)
-    // The server gave this one up a moment later. Whoever reads before that gets the next answer.
-    await Bun.sleep(GIVEN_UP_MS)
     // What it was sent before is still there, and then the end.
     await until(() => deaf.isOver())
     expect(deaf.heard.length).toBeLessThan(40 * 60_000)

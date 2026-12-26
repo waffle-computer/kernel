@@ -1,5 +1,5 @@
 /** The name server on port 53, asked as programs ask it, with other computers that a test plays. */
-import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, jest, test } from "bun:test"
 import {
   DnsRcode,
   DnsType,
@@ -14,7 +14,7 @@ import {
 } from "../../../browser/net/outbound.ts"
 import { answer, type Table } from "../../../../waffle-relay/conformance/lab/dns.ts"
 import { inet } from "../core/socket-steps.ts"
-import { Domain, Errno, kernelLayout, NetErrno, SocketType } from "../core.ts"
+import { Domain, Errno, kernelLayout, NetErrno, nextTurn, SocketType } from "../core.ts"
 import { DNS_PORT } from "../../../browser/net/net-constants.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 import type { Beside } from "../page/beside.ts"
@@ -31,8 +31,8 @@ const TABLE: Table = {
 }
 const TRUNCATED = 0x0200
 const MOST_QUESTIONS = 64
-const LIMIT_MS = 10_000
-const tick = (): Promise<void> => Bun.sleep(1)
+const LIMIT_MS = 30_000
+const QUESTION_MS = 2000
 const u16 = (bytes: Uint8Array, at: number): number => (bytes[at]! << 8) | bytes[at + 1]!
 const fromTable: NetResolve = async (query) =>
   new Uint8Array(answer(TABLE, Buffer.from(query))!.message)
@@ -44,7 +44,10 @@ beforeEach(async () => {
   beside = made.beside
   outside = await Outside.start(made.page, { core: made.core })
 })
-afterEach(() => outside.stop())
+afterEach(async () => {
+  jest.useRealTimers()
+  await outside.stop()
+})
 
 /** A program with a socket. */
 class Program {
@@ -72,7 +75,7 @@ class Program {
       const heard = this.look()
       if (typeof heard !== "number") return heard
       if (heard !== -Errno.AGAIN) throw new Error(`nothing comes any more: ${heard}`)
-      await tick()
+      await nextTurn()
     }
   }
   private look(): Uint8Array | number {
@@ -122,7 +125,7 @@ test("a program hears the answer under its own number, and its connection carrie
   for (const last of [20, 21]) {
     const program = new Program(gateway, SocketType.STREAM)
     expect(program.line.connect(inet(80, [11, 250, 1, last]))).toBe(-NetErrno.INPROGRESS)
-    while (targets.length < last - 19) await tick()
+    while (targets.length < last - 19) await nextTurn()
     program.end()
   }
   expect(targets).toEqual([
@@ -167,7 +170,7 @@ test("an answer that is too long for a datagram comes over a stream", async () =
   // Two questions, the first with the beginning of the second behind it, and then the end of what it sends.
   for (const piece of [Uint8Array.of(...framed, ...framed.subarray(0, 1)), framed.subarray(1)]) {
     expect(program.line.write(piece)).toBe(piece.length)
-    await tick()
+    await nextTurn()
   }
   program.line.finish()
   let whole = new Uint8Array(0)
@@ -200,7 +203,7 @@ test("what is no answer to the question is none, and nothing is learned from it"
     const before = targets.length
     const program = new Program(gateway, SocketType.STREAM)
     program.line.connect(inet(80, [11, 250, 1, 20]))
-    while (targets.length === before) await tick()
+    while (targets.length === before) await nextTurn()
     program.end()
   }
   expect(targets.every(({ names }) => names === undefined)).toBe(true)
@@ -219,7 +222,7 @@ test(
         new Promise(() => signal.addEventListener("abort", () => aborted.push(true))),
     })
     const program = new Program(gateway, SocketType.DGRAM)
-    const began = performance.now()
+    jest.useFakeTimers()
     for (let id = 0; id <= MOST_QUESTIONS; id++) program.ask(question("one.test", id))
     const first = await program.hear()
     expect([u16(first, 0), responseRcode(first), aborted.length]).toEqual([
@@ -227,9 +230,11 @@ test(
       DnsRcode.ServFail,
       0,
     ])
+    jest.advanceTimersByTime(QUESTION_MS - 1)
+    expect(aborted).toHaveLength(0)
+    jest.advanceTimersByTime(1)
     for (let left = MOST_QUESTIONS; left > 0; left--)
       expect(responseRcode(await program.hear())).toBe(DnsRcode.ServFail)
-    expect(performance.now() - began).toBeGreaterThan(1900)
     expect(aborted.length).toBe(MOST_QUESTIONS)
     program.end()
     // And then there is room again.
@@ -245,7 +250,7 @@ class Silent extends Names {
     super(Object.fromEntries(names.map((name) => [name, { isSilent: true }])))
   }
   async heard(name: string): Promise<void> {
-    while (this.about(name).length === 0) await tick()
+    while (this.about(name).length === 0) await nextTurn()
   }
   isOver(name: string): boolean {
     return this.about(name).every(({ signal }) => signal.aborted)
@@ -279,16 +284,20 @@ for (const [how, leave] of Object.entries(LEAVES))
         await silent.heard(name)
         return program
       }
-      const why = async (name: string): Promise<string> => {
-        while (!silent.isOver(name)) await tick()
-        return silent.why(name)
-      }
+      jest.useFakeTimers()
       for (const [type, name, other] of KINDS) {
         await ask(type, other)
         leave(await ask(type, name))
       }
-      const reasons = KINDS.map(([, name, other]) => Promise.all([name, other].map(why)))
-      expect(await Promise.all(reasons)).toEqual(KINDS.map(() => ["AbortError", "TimeoutError"]))
+      // Give the server one look for departed senders while all questions are still in time.
+      jest.advanceTimersByTime(QUESTION_MS / 2)
+      while (!KINDS.every(([, name]) => silent.isOver(name))) await nextTurn()
+      for (const [, name, other] of KINDS) {
+        expect(silent.why(name)).toBe("AbortError")
+        expect(silent.isOver(other)).toBe(false)
+      }
+      jest.advanceTimersByTime(QUESTION_MS / 2)
+      for (const [, , other] of KINDS) expect(silent.why(other)).toBe("TimeoutError")
     },
     LIMIT_MS,
   )
@@ -307,7 +316,7 @@ test("a program that only ends what it says still gets the answer", async () => 
   program.say(question("one.test", 3))
   await asked.promise
   program.line.finish()
-  for (let turn = 0; turn < 20; turn++) await tick()
+  for (let turn = 0; turn < 20; turn++) await nextTurn()
   go.resolve()
   expect(responseRcode((await program.hear()).subarray(2))).toBe(DnsRcode.NoError)
 })
