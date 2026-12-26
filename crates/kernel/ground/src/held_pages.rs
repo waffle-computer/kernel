@@ -96,6 +96,8 @@ pub struct Wanted {
     pub may_be_on_list: bool,
     /// So many free ones have to stay.
     pub left: u32,
+    /// So many of those it takes too, when there are fewer than `least` without them.
+    pub may_take: u32,
 }
 /// What [`hold`] has taken.
 #[derive(Clone, Copy)]
@@ -114,8 +116,11 @@ pub fn hold(locked: Locked, wanted: Wanted) -> Option<Held> {
         chain.take_again(locked, wanted.count);
     }
     let pages_left = head().pages_left();
-    let free = pages_left.get().saturating_sub(wanted.left as i32).max(0) as u32;
-    let fresh = free.min(wanted.count - chain.count);
+    let free = |left: u32| pages_left.get().saturating_sub(left as i32).max(0) as u32;
+    let least = wanted.least.saturating_sub(chain.count);
+    let fresh = free(wanted.left)
+        .max(least.min(free(wanted.left - wanted.may_take)))
+        .min(wanted.count - chain.count);
     let count = chain.count + fresh;
     if count < wanted.least {
         return None;

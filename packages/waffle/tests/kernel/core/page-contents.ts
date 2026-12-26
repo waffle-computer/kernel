@@ -8,7 +8,16 @@ import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
 import { FIRST_VOLUME } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
-import { Errno, FileType, Head, newStat, OpenFlag, ROOT_INO, type StoreStat } from "../core.ts"
+import {
+  DIRECT_PAGES,
+  Errno,
+  FileType,
+  Head,
+  newStat,
+  OpenFlag,
+  ROOT_INO,
+  type StoreStat,
+} from "../core.ts"
 import { answering, makeWorld, newWorker, OTHER, type World } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { answerAll, type Cases, ColdFile, type Findings, runCases } from "./findings.ts"
@@ -278,13 +287,40 @@ const cases: Cases = {
     let filled = 0
     while (files.write(filler, bytesOf(1, PAGE), filled) === PAGE) filled += PAGE
     f.equal("a few pages come free", files.truncate(filler, filled - FEW * PAGE), 0)
+    // A part leaves some for the map of the file, but one page goes in any case.
     const first = file.page.rust.write(file.handle, bytesOf(NEW, 20_000), 0)
-    f.equal("the first part", first, FEW * PAGE)
+    f.equal("the first part", first, PAGE)
     file.write(bytesOf(NEW, 20_000), 0)
     f.isTrue("the new bytes", isSame(file.contents(), bytesOf(NEW, 20_000)))
+    while (files.write(filler, bytesOf(1, PAGE), filled) === PAGE) filled += PAGE
     const more = file.page.rust.write(file.handle, bytesOf(NEW, 20_000), 100_000)
     f.equal("a write that needs more", more, -Errno.NOSPC)
     f.equal("the size after it", file.size, 20_000)
+    f.equal("the last close", files.close(filler), 0)
+    f.isWhole(h)
+  },
+  "the last free pages go to the map of a file too"(f) {
+    const h = worldWith(256)
+    const file = new OpenFile(f, h.world)
+    file.write(bytesOf(OLD, DIRECT_PAGES * PAGE), 0)
+    const { files, rust } = file.page
+    files.actFor(0, 0)
+    const filler = files.open(ROOT_INO, "/open/filler", RW, 0o644)
+    let filled = 0
+    while (files.write(filler, bytesOf(1, PAGE), filled) === PAGE) filled += PAGE
+    f.equal("a few pages come free", files.truncate(filler, filled - FEW * PAGE), 0)
+    const free = h.head(Head.PAGES_LEFT)
+    const bytes = bytesOf(NEW, 20_000)
+    let done = 0
+    let count = 0
+    do {
+      done += count
+      count = rust.write(file.handle, bytes.subarray(done), DIRECT_PAGES * PAGE + done)
+    } while (count > 0)
+    f.equal("the end of it", count, -Errno.NOSPC)
+    f.equal("all but the page of the map", done, (free - 1) * PAGE)
+    f.equal("the size", file.size, DIRECT_PAGES * PAGE + done)
+    f.equal("pages that are still free", h.head(Head.PAGES_LEFT), 0)
     f.equal("the last close", files.close(filler), 0)
     f.isWhole(h)
   },

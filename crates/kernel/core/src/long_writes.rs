@@ -15,7 +15,8 @@ use crate::loads::stop_of;
 use crate::notices::tell_open;
 use crate::pages::{
     Halt, MAPS_OF_A_STEP, Spared, after_a_save, count_pages, is_memory_spent, kept_pages,
-    lose_place, made_run, may_have_more, page_index, page_offset, pages_left, small_step,
+    lose_place, made_run, may_have_more, page_index, page_offset, pages_left, pages_of_step,
+    small_step,
 };
 use crate::reads::NO_FILE;
 use crate::writes::{
@@ -75,17 +76,19 @@ fn take(
         let is_shared = me.has_threads() || !file.row().refs().is(1);
         let can_move = is_appending(handle.row()) || spot.is_position() && is_shared;
         let spare = if can_move { MOVES } else { 0 };
-        let pages = (from + bytes).div_ceil(PAGE_BYTES);
-        let count = pages + spare;
-        let least = pages.min(least_pages()) + spare;
-        let left = pages_to_leave(edit, volume, count);
+        let count = (from + bytes).div_ceil(PAGE_BYTES) + spare;
+        // Without a page for the map of the file the bytes would be copied in vain, so it asks for that room first. But it need not miss
+        // one, and goes on when there is no more. The page makes its call from the start again, and doesn't say so.
+        let may_ask = has_disk_worker() && !step.is_again() && me.worker != Owner::PAGE;
         let wanted = Wanted {
             count,
-            least,
+            least: count.min(least_pages().max(spare + 1)),
             may_be_on_list: is_kept(volume),
-            left,
+            left: pages_to_leave(edit, volume, count),
+            may_take: if may_ask { 0 } else { MAPS_OF_A_STEP },
         };
-        let held = hold(*edit, wanted).ok_or_else(|| no_room(edit, volume, left + least))?;
+        let held =
+            hold(*edit, wanted).ok_or_else(|| no_room(edit, volume, pages_of_step(volume)))?;
         let bytes = bytes.min((held.count - spare) * PAGE_BYTES - from);
         let area = me.area();
         area.taken().put(area.taken().get() + held.fresh);
@@ -117,8 +120,8 @@ fn after(first: HeldPage, count: u32) -> Result<HeldPage, Refusal> {
     }
     Ok(page)
 }
-/// With so many pages a step is worth its while, and up to that a write is one change. Without a disk nobody could make room, so
-/// each page helps.
+/// With so many pages a step is worth its while, and up to that a write is one change. More would never come together when the disk
+/// Worker makes just as much room as this asks for. Without a disk nobody could make any, so each page helps.
 #[inline(always)]
 fn least_pages() -> u32 {
     if has_disk_worker() { small_step() } else { 1 }
@@ -127,11 +130,12 @@ fn least_pages() -> u32 {
 #[inline(always)]
 fn pages_to_leave(edit: Edit, volume: i32, count: u32) -> u32 {
     let spared = Spared::by(edit, count);
-    if has_disk_worker() {
-        kept_pages(volume, spared) + MAPS_OF_A_STEP
+    let for_others = if has_disk_worker() {
+        kept_pages(volume, spared)
     } else {
         0
-    }
+    };
+    for_others + MAPS_OF_A_STEP
 }
 
 /// Puts the pages into the file, with as many bytes as JavaScript has copied. The arguments are those of [`take_pages`], and the
