@@ -871,14 +871,18 @@ export class SuspendHost extends Host {
     this.suspended()
     return undefined
   }
-  /** The child of `lender` has left `image`. A shell that had to leave the first Worker returns there when that is idle. */
+  /**
+   * The child of `lender` has left `image`. A shell that had to leave the first Worker returns there when that is idle, unless
+   * there may be no memory for it.
+   */
   private goOn(image: Image, lender: Snapshot): Image | undefined {
     const { program, lenders, number } = image
     const isAway =
       this.kernel.worker !== HOME &&
       number === NONE &&
       lenders.length === 0 &&
-      this.kernel.isIdle(HOME, program.id, resumeJob(program))
+      this.kernel.isIdle(HOME, program.id, resumeJob(program)) &&
+      !this.instances.mayRefuse(lender.pages)
     if (!isAway) return this.back(image, lender)
     const moving = lender.shared ? this.detached(image, lender) : lender
     if (!this.sendCaptured(program, moving, false)) return this.back(image, moving)
@@ -969,9 +973,10 @@ export class SuspendHost extends Host {
     const lender = this.nextLender(lenders)
     if (!lender) return
     this.counters.splits++
-    // The child keeps computing: the parent does not have to share a Worker with it.
-    if (childGoesOn && lenders.length === 0 && this.sendCaptured(image.program, lender, false))
-      return
+    // The child keeps computing: the parent does not have to share a Worker with it. One that has reserved an instance here stays,
+    // because there may be none for it elsewhere.
+    const mayLeave = childGoesOn && lenders.length === 0 && !this.room.has(lender.proc)
+    if (mayLeave && this.sendCaptured(image.program, lender, false)) return
     queueMicrotask(() => this.moveIn(image.program, lenders.concat(lender)))
   }
   /** The last of `lenders` that lives gets an instance, and the others wait behind it. One for which there is none ends. */
