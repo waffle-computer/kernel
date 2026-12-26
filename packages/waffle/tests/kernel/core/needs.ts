@@ -496,6 +496,48 @@ function crowded(f: Findings, count: number, left: number, isInMemory = false) {
   return { cold, program, fd, waits }
 }
 
+/** What a read finds of a file with a few pages. */
+interface Damaged {
+  /** So many pages are in memory, and the disk cannot bring the next one. */
+  readonly there: number
+  /** So many pages the read wants. */
+  readonly wanted: number
+  /** Another process has the same open file, and makes the next read. */
+  readonly isShared: boolean
+  /** The disk is gone, and not only a place of it. */
+  readonly isGone: boolean
+}
+function readsWhatIsThere(f: Findings, { there, wanted, isShared, isGone }: Damaged): void {
+  const PAGES = 6
+  const [bytes, part] = [wanted * PAGE_BYTES, there * PAGE_BYTES]
+  const what = `${wanted} pages with ${there} in memory${isShared ? ", of two processes" : ""}${isGone ? ", without a disk" : ""}`
+  const cold = new Cold(f)
+  const { h, file } = cold
+  const { seat } = h.world
+  const fd = cold.try(() => make(h, "/open/long"))
+  f.equal(`${what}: write`, fill(h, fd, PAGES * PAGE_BYTES), 0)
+  f.equal(`${what}: back to the start`, seek(h, fd, 0), 0)
+  const next = isShared ? childOf(h, h.task) : h.task
+  cold.cold(`${what}: the first pages`, () => readAt(h, fd, 0, part), 0)
+  if (isGone) cold.lose()
+  else file.isBad = true
+  cold.gives(`${what}: at a place`, () => readAt(h, fd, 0, bytes), 0)
+  f.equal(`${what}: what that brings`, moved(h), part)
+  f.equal(`${what}: the position after it`, positionOf(h, fd), 0)
+  cold.gives(what, () => read(h, fd, bytes), 0)
+  f.equal(`${what}: what it brings`, moved(h), part)
+  f.equal(`${what}: the position`, positionOf(h, fd), part)
+  seat.proc = next
+  cold.gives(`${what}: the next read`, () => read(h, fd, bytes), Errno.IO)
+  f.equal(`${what}: the position after the error`, positionOf(h, fd), part)
+  if (!isGone) {
+    file.isBad = false
+    cold.gives(`${what}: a read of the rest`, () => read(h, fd, PAGES * PAGE_BYTES), 0)
+    f.equal(`${what}: the rest`, moved(h), (PAGES - there) * PAGE_BYTES)
+  }
+  f.isWhole(h)
+}
+
 /** What another thread does while a call waits. */
 interface Away {
   /** At which wait of the call another thread changes both ways to the directory, or 0. */
@@ -843,6 +885,16 @@ const cases: Cases = {
     file.isBad = false
     cold.cold("resize, once it can", getsLonger, 0)
     f.isWhole(h)
+  },
+  "a read gets what comes before a page that the disk cannot bring"(f) {
+    // One step brings two pages. So the first step comes to the page, or the second one at its start or later.
+    const reads = [1, 2, 3].flatMap((there) => [
+      { there, wanted: there + 1 },
+      { there, wanted: 6 },
+    ])
+    for (const isGone of [false, true])
+      for (const isShared of [false, true])
+        for (const each of reads) readsWhatIsThere(f, { ...each, isShared, isGone })
   },
   "the disk cannot read a page of a file that is read or written"(f) {
     const PAGES = 6
