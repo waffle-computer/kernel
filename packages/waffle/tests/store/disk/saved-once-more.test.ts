@@ -1,9 +1,9 @@
 /** What a program changes while its tab saves for the last time and gives its file away. The page says nothing more meanwhile. */
-import { expect, spyOn, test } from "bun:test"
+import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import { isDirty } from "../../../kernel/core.ts"
 import { isAllSaved } from "../../../kernel/page/own-disk.ts"
 import { SharedDisk } from "../../../store/disk/disk.ts"
-import { fileState, letGo } from "../../../store/disk/disk-hold.ts"
+import { fileState, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
 import { hasUnsaved, type StoreWords } from "../../../store/disk/unsaved.ts"
 import { FileState, Head, layoutOf, type SharedStore } from "../../kernel/core.ts"
 import {
@@ -24,6 +24,7 @@ const MOST_MS = 10_000
 /** The disk Worker has answered that ticket. */
 const isAnswered = ({ w }: Day, ticket: number): boolean =>
   Atomics.load(w, Head.SYNC_DONE) - ticket >= 0
+afterEach(() => mock.restore())
 const pathOf = (change: number): string => `/change${change}`
 
 const full = (): never => {
@@ -83,11 +84,14 @@ interface Closed {
   readonly isSaved: boolean
   /** How long the page had no file for others. */
   readonly tookMs: number
+  /** How often the disk Worker was at a last save, also when that had nothing to write. */
+  readonly lastSaves: number
 }
 const isThere = (store: SharedStore, change: number): boolean =>
   valueOf(store, pathOf(change)) === VALUE
 
 async function lastSave(course: Course): Promise<Closed> {
+  const saves = spyOn(SharedDisk.prototype, "save")
   const file = new ChangingFile()
   let closed: Closed | undefined
   await liveDay(file, function* (day) {
@@ -105,6 +109,7 @@ async function lastSave(course: Course): Promise<Closed> {
       file,
       isSaved: isAllSaved(words),
       tookMs: now() - began,
+      lastSaves: saves.mock.calls.filter(([, isLast]) => isLast).length,
     }
     expect(fileState(w)).toBe(FileState.CLOSED)
     // The page is never told that all is saved when it isn't.
@@ -118,18 +123,56 @@ test("what a program changes during the last save is saved too", async () => {
   expect([isThere(found, 0), isThere(found, 1), isSaved]).toEqual([true, true, true])
 })
 test("a last save during which nothing changes is not done again", async () => {
-  const { file, isSaved } = await lastSave({ changes: 0 })
-  expect([file.flushes, isSaved]).toEqual([1, true])
+  const { file, lastSaves, isSaved } = await lastSave({ changes: 0 })
+  expect([file.flushes, lastSaves, isSaved]).toEqual([1, 1, true])
 })
 test("a program that never stops writing doesn't keep the file from others, and the page says that not all is saved", async () => {
-  const { found, isSaved } = await lastSave({ changes: Infinity })
+  const { found, lastSaves, isSaved } = await lastSave({ changes: Infinity })
   expect([isThere(found, 0), isThere(found, 1), isThere(found, 2)]).toEqual([true, true, false])
-  expect(isSaved).toBe(false)
+  expect([lastSaves, isSaved]).toEqual([2, false])
 })
 test("a last save that took long is not done again, because a page that is left doesn't wait for it", async () => {
   const { found, isSaved, tookMs } = await lastSave({ changes: 1, saveMs: 200 })
   expect([isThere(found, 0), isThere(found, 1), isSaved]).toEqual([true, false, false])
   expect(tookMs).toBeLessThan(250)
+})
+test.each([
+  { saveMs: 124, isOnceMore: true },
+  { saveMs: 125, isOnceMore: false },
+])(
+  "a last save that took $saveMs ms is done once more: $isOnceMore",
+  async ({ saveMs, isOnceMore }) => {
+    const { found, isSaved, lastSaves } = await lastSave({ changes: 1, saveMs })
+    expect([isThere(found, 0), isThere(found, 1), isSaved]).toEqual([true, isOnceMore, isOnceMore])
+    expect(lastSaves).toBe(isOnceMore ? 2 : 1)
+  },
+)
+test("a page that somebody looks at again during the second save keeps its file, and has saved both changes", async () => {
+  const file = new ChangingFile()
+  let isSeen = false
+  await liveDay(file, function* (day) {
+    const { store, w, locks } = day
+    put(store, "/before", 1)
+    expect(yield* synced(day)).toBe(0)
+    put(store, pathOf(0), VALUE)
+    file.begin(day, {
+      changes: 1,
+      duringFlush: () => {
+        isSeen = true
+        takeBack(w)
+      },
+    })
+    letGo(w)
+    yield MOST_MS
+    expect(isSeen).toBe(true)
+    expect([fileState(w), file.isLost, locks]).toEqual([FileState.OPEN, false, []])
+    const found = afterPowerCut(file)
+    expect([isThere(found, 0), isThere(found, 1)]).toEqual([true, true])
+    // Its programs are served as before.
+    put(store, "/after", VALUE)
+    expect(yield* synced(day)).toBe(0)
+    expect(valueOf(afterPowerCut(file), "/after")).toBe(VALUE)
+  })
 })
 
 const broken = (): never => {
@@ -156,10 +199,7 @@ test.each<{ how: string; course: Omit<Course, "changes"> }>([
   },
 )
 test("a disk that refuses the last save is not asked once more", async () => {
-  const saves = spyOn(SharedDisk.prototype, "save")
-  const { file, isSaved } = await lastSave({ changes: 0, isFull: true })
-  const lastSaves = saves.mock.calls.filter(([, isLast]) => isLast).length
-  saves.mockRestore()
+  const { file, lastSaves, isSaved } = await lastSave({ changes: 0, isFull: true })
   // One save can try more than once.
   expect(file.refusals).toBeGreaterThan(0)
   expect([lastSaves, isSaved]).toEqual([1, false])

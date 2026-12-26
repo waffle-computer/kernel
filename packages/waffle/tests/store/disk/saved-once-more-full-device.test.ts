@@ -1,5 +1,5 @@
 /** The same as `saved-once-more.test.ts` on a device that is full. The second save needs the room that was set aside before. */
-import { expect, spyOn, test } from "bun:test"
+import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import { isDirty } from "../../../kernel/core.ts"
 import { isAllSaved } from "../../../kernel/page/own-disk.ts"
 import { SharedDisk } from "../../../store/disk/disk.ts"
@@ -16,6 +16,7 @@ import {
 import { afterPowerCut, type Day, liveDay, put, SIZES, synced, valueOf } from "../disk-day.ts"
 import { SparseFile } from "../full-device.ts"
 
+afterEach(() => mock.restore())
 const VALUE = 3
 /** Long enough for all that the disk Worker does while nobody saves anything. */
 const CALM_MS = 10_000
@@ -42,6 +43,14 @@ class LateFile extends SparseFile {
   }
 }
 
+/** What becomes of contents that a program writes during the last save. */
+const LateWrite = {
+  SAVED: "it is saved",
+  UNSAVED: "the page says that not all is saved",
+  REFUSED: "the program hears that there is no room",
+} as const
+type LateWrite = (typeof LateWrite)[keyof typeof LateWrite]
+
 interface Device {
   readonly how: string
   /** Room that the device still has when the tab begins to set some aside, in blocks. */
@@ -53,6 +62,8 @@ interface Device {
   /** What a program does before the last save, and what is there after that. */
   readonly early: (store: SharedStore) => void
   readonly files: readonly string[]
+  /** For contents of one page, and of two. */
+  readonly lateWrites: readonly LateWrite[]
 }
 const writeEarly = (store: SharedStore): void => {
   expect(put(store, "/early", VALUE)).toBe(PAGE)
@@ -68,6 +79,7 @@ const DEVICES: readonly Device[] = [
     isFound: false,
     early: writeEarly,
     files: ["/first", "/second", "/early"],
+    lateWrites: [LateWrite.SAVED, LateWrite.SAVED],
   },
   {
     how: "that only the last save finds full",
@@ -76,8 +88,10 @@ const DEVICES: readonly Device[] = [
     isFound: true,
     early: writeEarly,
     files: ["/first", "/second", "/early"],
+    lateWrites: [LateWrite.SAVED, LateWrite.SAVED],
   },
-  // Enough for the rest of the log's own segments, and not for the others. So a deletion can be saved, and no contents.
+  // Enough for the rest of the log's own segments, and not for the others. So a deletion can be saved, and contents only
+  // in the place of the one page that was deleted.
   {
     how: "that had not enough room to set all aside",
     room: (3 * SEGMENT) / PAGE,
@@ -85,6 +99,7 @@ const DEVICES: readonly Device[] = [
     isFound: false,
     early: deleteSecond,
     files: ["/first"],
+    lateWrites: [LateWrite.SAVED, LateWrite.UNSAVED],
   },
   // Programs may add nothing there, but what they delete can be saved.
   {
@@ -94,6 +109,7 @@ const DEVICES: readonly Device[] = [
     isFound: false,
     early: deleteSecond,
     files: ["/first"],
+    lateWrites: [LateWrite.REFUSED, LateWrite.REFUSED],
   },
 ]
 
@@ -144,7 +160,6 @@ async function lastSaveOn(
       lastSaves: saves.mock.calls.filter(([, isLast]) => isLast).length,
     }
   })
-  saves.mockRestore()
   return closed!
 }
 const PATHS = ["/first", "/second", "/early", "/late"] as const
@@ -162,14 +177,20 @@ test.each(DEVICES)(
     expect(refusals > 0).toBe(device.isFound)
   },
 )
-test.each(DEVICES)(
-  "what a program writes during the last save is saved, or the program or the page hears of it, on a device $how",
-  async (device) => {
-    let wrote = 0
+test.each(
+  DEVICES.flatMap((device) =>
+    device.lateWrites.map((outcome, i) => ({ ...device, outcome, pages: i + 1 })),
+  ),
+)(
+  "a program writes contents of $pages pages during the last save, on a device $how: $outcome",
+  async ({ outcome, pages, ...device }) => {
+    const wrote: number[] = []
     const { found, isSaved } = await lastSaveOn(device, (store) => {
-      wrote = put(store, "/late", VALUE)
+      wrote.push(put(store, "/late", VALUE, pages))
     })
-    const late = wrote > 0 && isSaved ? ["/late"] : []
+    expect(wrote).toEqual([outcome === LateWrite.REFUSED ? -Errno.NOSPC : pages * PAGE])
+    expect(isSaved).toBe(outcome !== LateWrite.UNSAVED)
+    const late = outcome === LateWrite.SAVED ? ["/late"] : []
     expect(filesIn(found)).toEqual(device.files.concat(late))
   },
 )

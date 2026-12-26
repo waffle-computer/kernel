@@ -145,7 +145,7 @@ export const leftCases: readonly PageCase[] = [
   },
   {
     name: "what is written while a hidden page saves for the last time is saved too, before others get its volume",
-    right: [undefined, MARK, "late"],
+    right: [true, undefined, MARK, "late"],
     async got(place) {
       await place.runtime.dispose()
       const volume = "life-saved-once-more"
@@ -162,14 +162,14 @@ export const leftCases: readonly PageCase[] = [
       eyes.see(Sight.Hidden)
       await saving
       await filesystem.writeFile("/work/late", encoder.encode("late"))
-      await until(() => isVolumeFree(volume))
+      const isFree = await until(() => isVolumeFree(volume))
       // It would say so if something was lost.
       const why = await codeOf(runtime.dispose())
       const found = [
         await printed(volume, "cat /work/marked"),
         await printed(volume, "cat /work/late || echo lost"),
       ]
-      return [why, ...found]
+      return [isFree, why, ...found]
     },
   },
   {
