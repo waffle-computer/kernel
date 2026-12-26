@@ -1,0 +1,121 @@
+import { BLOCK } from "../../../kernel/abi/calls.ts"
+import {
+  DiskState,
+  Head,
+  isDirty,
+  type KernelLayout,
+  LoadField,
+  LoadState,
+  stepPages,
+  StoreErrno as Errno,
+} from "../../kernel/core.ts"
+import { Ended, type Tables } from "../disk/calls.ts"
+
+/** What a core that answers beside the disk Worker has to do besides what the volume shows. */
+export const RustCheck = {
+  /** It makes every call by itself. In a system TypeScript would make one that it leaves. */
+  MAKES: "disk.makes-its-calls",
+  /** It wakes the disk Worker when there is something to do. Here that one is called, but in a page it would sleep on. */
+  WAKES: "disk.is-woken",
+} as const
+export type Check = (property: string, holds: boolean, cause: string, detail: string) => void
+
+/** Only the disk Worker's side here puts a call off. The core says what the call waits for. */
+const PUT_OFF: ReadonlySet<unknown> = new Set([-Errno.AGAIN, BigInt(-Errno.AGAIN)])
+
+/** A step of a write has so many pages more, for the map of its file. */
+const MAPS_OF_STEP = 3
+/**
+ * With fewer free pages than these, the core may leave a long write: it keeps some for what comes from the disk, for programs that
+ * need few, and for a step of a write into memory, and has to have a step of its own beside them.
+ */
+const pagesForLongWrite = (at: KernelLayout): number =>
+  Math.max(4, at.pages >> 6) + (at.pages >> 4) + 2 * (stepPages(at) + MAPS_OF_STEP)
+
+/** What the tables say that a call can change. */
+interface Seen {
+  readonly wakes: number
+  readonly saves: number
+  readonly isAsked: boolean
+  readonly isDirty: boolean
+  readonly isIdle: boolean
+}
+
+/** Looks at each call that the core in Rust makes. */
+export class CallWatch {
+  private readonly words: Int32Array
+  private readonly pagesForLongWrite: number
+  /** The last save that a call has asked for. */
+  private ticket: number | undefined
+  constructor(
+    { memory, at }: Tables,
+    /** The row in which the calls ask for a page or a name. */
+    private readonly question: number,
+    private readonly check: Check,
+  ) {
+    this.words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+    this.pagesForLongWrite = pagesForLongWrite(at)
+  }
+
+  /** Whether a call has asked for a page or a name, and has no answer yet. */
+  get isAsked(): boolean {
+    return Atomics.load(this.words, this.question + LoadField.STATE) === LoadState.ASKED
+  }
+  /** Makes a call. An error is noted here, because the disk Worker can take it for one of its file, which a fault of the disk excuses. */
+  made<T>(name: string, call: () => T): T {
+    const before = this.look()
+    const answer = this.whole(name, call)
+    this.isWoken(name, before)
+    if (answer === BLOCK && !this.isAsked) this.waitsForSave(name)
+    return answer
+  }
+  /** It waits until the disk Worker has saved everything. */
+  waitsForSave(name: string): void {
+    const { words, ticket } = this
+    const isComing = ticket !== undefined && Atomics.load(words, Head.SYNC_DONE) - ticket < 0
+    this.check(RustCheck.WAKES, isComing, "a call waits for a save that nobody makes", name)
+  }
+  /** The core has not made a long write. It says the same without a reason as when there is no room for one. */
+  leftLongWrite(): void {
+    const { words } = this
+    const free = Atomics.load(words, Head.PAGES_LEFT)
+    const hasRoom = free >= this.pagesForLongWrite && Atomics.load(words, Head.FULL) === 0
+    const cause = "the core in Rust leaves a long write for which there is room"
+    this.check(RustCheck.MAKES, !hasRoom, cause, `${free} pages are free`)
+  }
+
+  private whole<T>(name: string, call: () => T): T {
+    try {
+      const answer = call()
+      const cause = "the core in Rust puts a call off and asks for nothing"
+      this.check(RustCheck.MAKES, !PUT_OFF.has(answer), cause, name)
+      return answer
+    } catch (error) {
+      if (error instanceof Ended) throw error
+      const cause = "the core in Rust doesn't make a call of a program"
+      this.check(RustCheck.MAKES, false, cause, `${name}: ${String(error)}`)
+      throw error
+    }
+  }
+  private look(): Seen {
+    const { words } = this
+    return {
+      wakes: Atomics.load(words, Head.DISK_WAKE),
+      saves: Atomics.load(words, Head.SYNC_WANT),
+      isAsked: this.isAsked,
+      isDirty: isDirty(words),
+      isIdle: Atomics.load(words, Head.DISK_IDLE) === DiskState.IDLE,
+    }
+  }
+  /** With one thread there is no other time at which it could be woken. */
+  private isWoken(name: string, before: Seen): void {
+    const now = this.look()
+    const wantsSave = now.saves !== before.saves
+    if (wantsSave) this.ticket = now.saves
+    const hasAsked = now.isAsked && !before.isAsked
+    const hasChanged = before.isIdle && now.isDirty && !before.isDirty
+    if (!wantsSave && !hasAsked && !hasChanged) return
+    const isWoken = now.wakes !== before.wakes
+    this.check(RustCheck.WAKES, isWoken, "the disk Worker isn't woken for what a call needs", name)
+  }
+}
