@@ -1,0 +1,61 @@
+/** The suites and lists of orders that also run on the kernel's core in Rust. */
+import type { AnySuite, SuiteMutant, ThreadSuite } from "../engine.ts"
+import { livesSearchesOf } from "../lock/lives/orders.ts"
+import { lockLives } from "../lock/lives/suite.ts"
+import type { Search } from "../lock/scripted.ts"
+import { turnSearchesOf } from "../lock/turns/orders.ts"
+import { lockTurns } from "../lock/turns/suite.ts"
+import { fileLockSearchesOf } from "../parts/file-locks/orders.ts"
+import { fileLocks } from "../parts/file-locks/suite.ts"
+import { pipeSearchesOf } from "../parts/pipe/orders.ts"
+import { BEGAN_ANEW } from "../parts/pipe/rules.ts"
+import { pipe } from "../parts/pipe/suite.ts"
+import { kernelInRust } from "./build.ts"
+import { RUST_CHANGES, RustFaults } from "./planted.ts"
+
+const SUFFIX = "-in-rust"
+/** With the same plans, rules and program. Only the core is another one, and the faults are planted there. */
+const inRust = <Plan>(
+  suite: ThreadSuite<Plan>,
+  mutants: readonly SuiteMutant[],
+): ThreadSuite<Plan> => ({
+  ...suite,
+  name: suite.name + SUFFIX,
+  mutants,
+  changes: suite.changes.concat(RUST_CHANGES),
+  wasm: kernelInRust,
+})
+
+export const lockLivesInRust = inRust(lockLives, RustFaults.LIVES)
+/** Writers have the core in TypeScript, because only that one steps aside. Those who wait for them have the one in Rust. */
+export const lockTurnsInRust = inRust(lockTurns, RustFaults.TURNS)
+export const pipeInRust: typeof pipe = {
+  ...inRust(pipe, RustFaults.PIPE),
+  sometimes: pipe.sometimes.concat(BEGAN_ANEW),
+}
+export const fileLocksInRust = inRust(fileLocks, RustFaults.FILE_LOCKS)
+/** They need Rust's compiler, so they only run when somebody asks for them by name. */
+export const rustSuites: readonly AnySuite[] = [
+  lockTurnsInRust,
+  lockLivesInRust,
+  pipeInRust,
+  fileLocksInRust,
+]
+
+const named = <Name extends string>(searches: Readonly<Record<Name, Search>>) =>
+  Object.fromEntries(
+    Object.entries(searches).map(([name, search]) => [name + SUFFIX, search]),
+  ) as Readonly<Record<`${Name}${typeof SUFFIX}`, Search>>
+
+export const lockSearchesInRust = named({
+  ...turnSearchesOf(lockTurnsInRust),
+  ...livesSearchesOf(lockLivesInRust),
+})
+export const partSearchesInRust = named({
+  ...pipeSearchesOf(pipeInRust),
+  ...fileLockSearchesOf(fileLocksInRust),
+})
+export const rustSearches: Readonly<Record<string, Search>> = {
+  ...lockSearchesInRust,
+  ...partSearchesInRust,
+}

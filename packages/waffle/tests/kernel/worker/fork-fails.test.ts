@@ -1,7 +1,9 @@
 /** A fork that fails halfway ends only the program that asked for it: the others in its Worker go on, and so does the Worker. */
-import { afterEach, expect } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { ContinuationAbi } from "../../../interrupt/continuation-abi.ts"
+import { EIO, ENOMEM } from "../../../kernel/abi/wire.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
+import { forkErrno } from "../../../kernel/worker/fork-errno.ts"
 import { type HostOptions, Spread } from "../../../kernel/worker/options.ts"
 import { engine, type Image, type Program, type Snapshot } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
@@ -18,16 +20,20 @@ const QUEUED = `while :; do :; done & i=0; while [ $i -lt ${CHILDREN} ]; do (exi
 /** One of the children has ended with `status`, and all others as they wanted. */
 const oneEnded = (status: number): string[] =>
   [String(status)].concat(Array.from({ length: CHILDREN - 1 }, () => "3"))
+/** The child has the instance of its parent for as long as that lives. */
+const UNTIL_ALONE = "(while kill -0 $$ 2>/dev/null; do :; done)"
+/** What a shell ends with that can't fork. */
+const CANNOT_FORK = 2
 const linesOf = (out: string): string[] => out.trim().split("\n").toSorted()
 
 const { doing } = engine
 afterEach(() => void (engine.doing = doing))
-/** The engine has no room for the copies of a program's functions once, as soon as `when` says so. */
-function refuseCopies(when: () => boolean): { readonly refused: () => number } {
+/** The engine has no room for the copies of a program's functions `most` times, as soon as `when` says so. */
+function refuseCopies(when: () => boolean, most = 1): { readonly refused: () => number } {
   const real = engine.doing
   let refused = 0
   engine.doing = (what) => {
-    if (what !== Doing.NewCompanion || refused > 0 || !when()) return real(what)
+    if (what !== Doing.NewCompanion || refused >= most || !when()) return real(what)
     refused++
     throw new RangeError("Out of memory")
   }
@@ -47,6 +53,13 @@ async function goesOn(host: SuspendHost): Promise<void> {
   expect(host.kernel.memoryHeld()).toBe(host.slots.held)
 }
 
+test("each engine says in its own way that it has no memory for a fork", () => {
+  const isTooLarge = Object.assign(new Error("allocation size overflow"), { name: "InternalError" })
+  // Firefox also throws nothing but this text.
+  for (const error of [new RangeError("Out of memory"), isTooLarge, "out of memory"])
+    expect(forkErrno(error)).toBe(ENOMEM)
+  expect(forkErrno(new Error("something else"))).toBe(EIO)
+})
 testReleased("without room for its own copies a program hears that it can't fork", async () => {
   const host = await bootOne()
   const { refused } = refuseCopies(() => true)
@@ -55,29 +68,73 @@ testReleased("without room for its own copies a program hears that it can't fork
   expect(err).toContain("Cannot fork")
   await goesOn(host)
 })
-testReleased("a parent that finds no room for an instance of its own ends", async () => {
+testReleased("a parent that finds no room for an instance of its own waits for one", async () => {
   // If a turn ended before `sleep` begins, the child would ask for an instance first, and be refused in place of the parent.
   const host = await bootOne({ sliceMs: Infinity })
   let copies = 0
   // The first ones are for its first instance, which its child keeps.
   const { refused } = refuseCopies(() => ++copies > 1)
-  const { status } = await sh(host, "(sleep 0.05; echo child); echo parent $?")
-  expect({ status, refused: refused() }).toEqual({ status: KILLED, refused: 1 })
+  const { out, status } = await sh(host, "(sleep 0.05; echo child); echo parent $?")
+  expect({ out, status, refused: refused() }).toEqual({
+    out: "child\nparent 0\n",
+    status: 0,
+    refused: 1,
+  })
   await goesOn(host)
 })
-testReleased(
-  "a child from the queue that finds no room ends, and its parent hears of it",
-  async () => {
-    const host = await bootOne({ spread: Spread.CROWDED })
-    const { refused } = refuseCopies(() => host.counters.taken > 0)
-    const { out } = await sh(host, QUEUED)
-    expect({ lines: linesOf(out), refused: refused() }).toEqual({
-      lines: oneEnded(KILLED),
-      refused: 1,
-    })
-    await goesOn(host)
-  },
-)
+testReleased("a parent for which there is never room ends after a while", async () => {
+  const host = await bootOne()
+  let copies = 0
+  const { refused } = refuseCopies(() => ++copies > 1, Infinity)
+  const { status } = await sh(host, `${UNTIL_ALONE}; echo parent $?`)
+  expect(status).toBe(KILLED)
+  expect(refused()).toBeGreaterThan(1)
+  // From then on whoever wants to fork is told before.
+  const next = await sh(host, `${UNTIL_ALONE}; echo parent $?`)
+  expect([next.out, next.status]).toEqual(["", CANNOT_FORK])
+  expect(next.err).toContain("Cannot fork")
+  engine.doing = doing
+  await goesOn(host)
+})
+testReleased("an instance that was only kept doesn't mean that there is memory again", async () => {
+  const host = await bootOne()
+  // This leaves two of the shell, with their copies. The third one is refused.
+  await sh(host, "(sleep 0.05; :); :")
+  const { refused } = refuseCopies(() => true, Infinity)
+  const twice = `${UNTIL_ALONE} & ${UNTIL_ALONE} & echo parent`
+  expect((await sh(host, twice)).status).toBe(KILLED)
+  expect(refused()).toBeGreaterThan(1)
+  const next = await sh(host, twice)
+  expect([next.out, next.status]).toEqual(["", CANNOT_FORK])
+  engine.doing = doing
+  await goesOn(host)
+})
+testReleased("a child from the queue that finds no room waits for some", async () => {
+  const host = await bootOne({ spread: Spread.CROWDED })
+  const { refused } = refuseCopies(() => host.counters.taken > 0)
+  const { out } = await sh(host, QUEUED)
+  expect({ lines: linesOf(out), refused: refused() }).toEqual({
+    lines: Array.from({ length: CHILDREN }, () => "3"),
+    refused: 1,
+  })
+  await goesOn(host)
+})
+class GivingUp extends SuspendHost {
+  hasGivenUp = false
+  protected override bury(...given: Parameters<SuspendHost["bury"]>): void {
+    this.hasGivenUp = true
+    super.bury(...given)
+  }
+}
+testReleased("one for which there is never room ends, and its parent hears of it", async () => {
+  const host = (await bootOne({ spread: Spread.CROWDED, Host: GivingUp })) as GivingUp
+  // Nobody else is taken from the queue while the first one waits.
+  const { refused } = refuseCopies(() => host.counters.taken === 1 && !host.hasGivenUp, Infinity)
+  const { out } = await sh(host, QUEUED)
+  expect(linesOf(out)).toEqual(oneEnded(KILLED))
+  expect(refused()).toBeGreaterThan(1)
+  await goesOn(host)
+})
 
 /** What the first child has saved is broken when it leaves for the queue. Its parent still has the right one. */
 class Breaking extends SuspendHost {

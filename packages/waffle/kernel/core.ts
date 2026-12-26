@@ -96,7 +96,13 @@ export {
   setPathTimes,
   truncatePath,
 } from "./core-ts/combined/more-calls.ts"
-export { type Preparing, Task, type ThreadEntry } from "./core-ts/combined/task.ts"
+export {
+  ForRoom,
+  type Preparing,
+  type Rounds,
+  Task,
+  type ThreadEntry,
+} from "./core-ts/combined/task.ts"
 export {
   keyOf,
   type ProgramFacts,

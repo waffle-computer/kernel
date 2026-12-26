@@ -327,12 +327,12 @@ pub fn set_name(me: Locked, row: &Socket, name: &Bytes) {
 pub fn staged(worker: Owner, from: u32, bytes: u32) -> &'static Bytes {
     worker.area().stage().part(from, bytes)
 }
-/// The address on the stage becomes the one of the socket.
+/// The address on the stage becomes the one of the socket. If it is a relative path, that starts at `start`.
 #[unsafe(no_mangle)]
-pub extern "C" fn bind(caller: u32, fd: i32, bytes: u32) -> Answer {
+pub extern "C" fn bind(caller: u32, fd: i32, bytes: u32, start: i32) -> Answer {
     let (me, mut outside) = begin(caller);
     if is_path(me.worker, bytes) {
-        return bind_to_path(&mut outside, me, fd, bytes).into();
+        return bind_to_path(&mut outside, me, fd, start, bytes).into();
     }
     with_socket(caller, fd, |me, caller, socket| {
         let address = parse(me.worker(), bytes).unpack()?;
