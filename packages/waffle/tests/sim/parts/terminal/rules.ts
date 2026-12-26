@@ -2,7 +2,7 @@
  * What happened at the terminal, by its own row. The simulator sees each change of it, and at which position it puts or takes
  * bytes. From that follows which bytes the page and the reader have to get.
  */
-import { IS_RETIRED } from "../../../kernel/core.ts"
+import { IS_RETIRED, Master } from "../../../kernel/core.ts"
 import { NOBODY } from "../../lock/owners.ts"
 import { Seen } from "../../lock/watch.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
@@ -31,6 +31,7 @@ import {
 } from "./plan.ts"
 import {
   DROPPED_IN_READ,
+  DROPPED_WHEN_SHUT,
   SEEN_FIRST,
   SHOWN_LATE,
   TerminalMoment,
@@ -60,6 +61,7 @@ const MOVES: ReadonlySet<number> = new Set([
   Saw.FLOW,
   Saw.FLAGS,
   Saw.FRONT,
+  Saw.MASTER,
 ])
 
 class Story {
@@ -253,6 +255,7 @@ class Story {
     const call = this.calls.get(change.actor)
     const { kind, a } = call?.note ?? {}
     if (change.isUndone) return this.rules.sometimes(TerminalMoment.UNDONE)
+    if (change.now(Saw.MASTER) === (Master.NOBODY as number)) return this.hangsUp(change)
     if (change.by(Saw.OUT) !== 0) this.printer = change.actor
     const isNew = call?.isNew === true
     if (call) call.isNew = false
@@ -263,10 +266,17 @@ class Story {
     }
     if (kind === N.READS && isNew && change.by(Saw.READ) !== 0) {
       this.isInFront(change, false, this.reader.since)
-      if (this.input.isWhole) this.reader.takesLine(!this.isInRust)
+      this.reader.takes(this.input.isWhole, !this.isInRust)
       return this.owes(change.actor, this.input.read(change, a!))
     }
     this.looks(change, call)
+  }
+  /** Some time after the page has shut the terminal, somebody sees to that. Until then all goes on as before. */
+  private hangsUp(change: Changed): void {
+    this.looksSince = undefined
+    this.settings(change, undefined)
+    this.input.hangsUp(change)
+    this.output.hangsUp(change)
   }
   /** Each part of a `write` asks who is in front, and a `read` only when it begins. */
   private isInFront(change: Changed, isForAll: boolean, since: number): void {
@@ -313,24 +323,22 @@ class Story {
     if (change.now(Saw.RAW) !== undefined) this.looksSince = undefined
     const { isShown } = input
     const isAsked = call !== undefined && this.mayDrop(call)
-    const { keys, isUnsure } = input.look(change, {
-      isShut: ends.isShut,
+    const keys = input.look(change, {
       isAsked,
       hasRoomFor: (some) => output.hasRoomFor(some, isShown),
     })
-    if (change.by(Saw.EDIT) > 0) this.reader.comes(change.at)
+    if (change.by(Saw.EDIT) > 0) this.reader.comes()
     if (change.now(Saw.READ) !== undefined) this.reader.drops()
     // What a key that interrupts throws away is not yet what the shell has asked for.
     if (isAsked && change.now(Saw.READ) !== undefined && !input.isInterruptNext)
       call.hasDropped = true
-    if (ends.isShut) output.abandon()
     const view = { isShown, isInterrupted: input.isInterruptNext }
-    const wrong = output.isAbandoned ? undefined : output.shows(change, keys, view)
+    const wrong = output.shows(change, keys, view)
     rules.always(ECHO, wrong?.property !== ECHO, wrong?.cause ?? "", change.where)
     rules.always(STOPS, wrong?.property !== STOPS, wrong?.cause ?? "", change.where)
     if (wrong !== undefined || !keys.includes(Key.INTERRUPT)) return
     if (isAsked) rules.sometimes(SEEN_FIRST)
-    ends.interrupt(since, change.step, isUnsure)
+    ends.interrupt(since, change.step)
     input.interrupted(change)
   }
   private mayDrop({ note: { kind, a, b }, hasDropped }: Call): boolean {
@@ -346,6 +354,7 @@ class Story {
     if (isShown) return this.owes(actor, runs)
     const call = this.calls.get(actor)?.note
     this.rules.sometimes(TerminalMoment.FLUSHED)
+    if (this.ends.isShut) this.rules.sometimes(DROPPED_WHEN_SHUT)
     this.rules.always(
       SCREEN,
       (call?.kind === N.ASKS && dropsOutput(call.b, call.a)) || this.hasNoRoomToInterrupt(),

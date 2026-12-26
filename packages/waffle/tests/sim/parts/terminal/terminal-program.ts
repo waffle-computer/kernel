@@ -6,6 +6,7 @@ import {
   LineWord as L,
   P,
   PAGE_OWNER,
+  TerminalRow,
   TermiosWord,
 } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
@@ -31,6 +32,7 @@ const FIELDS: ReadonlyMap<number, Saw> = new Map([
   [T.Rules + L.Flow, Saw.FLOW],
   [T.Termios + TermiosWord.LFLAG, Saw.FLAGS],
   [T.Foreground, Saw.FRONT],
+  [TerminalRow.Master, Saw.MASTER],
 ])
 class TerminalWatch extends CallWatch {
   /** Something here has changed, and may still be undone. */

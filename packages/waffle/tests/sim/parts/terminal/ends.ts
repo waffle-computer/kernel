@@ -33,8 +33,6 @@ interface Front extends AtStep {
 interface Interrupt extends Front {
   /** A program looks for signals without the lock, so it may hear of one while the change that sends it is still under way. */
   readonly since: number
-  /** The shell may have thrown the key away in the same moment. */
-  readonly isUnsure: boolean
 }
 interface Stop extends AtStep {
   readonly program: number
@@ -116,8 +114,8 @@ export class Ends {
     return this.stopOf(program) !== undefined
   }
   /** The terminal has looked at the key that ends every program in front. */
-  interrupt(since: number, step: number, isUnsure: boolean): void {
-    this.interrupts.push({ pid: this.front, since, step, isUnsure })
+  interrupt(since: number, step: number): void {
+    this.interrupts.push({ pid: this.front, since, step })
   }
   get front(): number {
     return this.fronts.at(-1)!.pid
@@ -216,7 +214,7 @@ export class Ends {
   }
   private isInterrupted(program: number): void {
     const group = this.groupOf(program)
-    const at = this.interrupts.find(({ pid, isUnsure }) => pid === group && !isUnsure)?.step
+    const at = this.interrupts.find(({ pid }) => pid === group)?.step
     if (group === undefined || at === undefined) return
     this.goesOnAfter(
       program,

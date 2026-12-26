@@ -201,4 +201,6 @@ export enum Saw {
   TYPED = FIRST_OF_PART + 11,
   /** Up to where the page may type over keys. */
   TAKEN = FIRST_OF_PART + 12,
+  /** Who types and looks, a `Master`. */
+  MASTER = FIRST_OF_PART + 13,
 }

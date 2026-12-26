@@ -13,20 +13,11 @@ const isInput = (key: number): boolean => isTypedLetter(key) || key === NEW_LINE
 
 /** What may become of input besides that somebody reads it. */
 export interface Fate {
-  /** The page shuts the terminal, and typed keys go too that the terminal has not looked at. */
-  readonly isShut: boolean
   /** The shell has asked to throw away what the terminal has looked at. */
   readonly isAsked: boolean
   /** The terminal has room to show these keys. It leaves out those that it can't show when a key behind them interrupts. */
   hasRoomFor(keys: readonly number[]): boolean
 }
-export interface Looked {
-  /** Keys that the terminal has looked at. */
-  readonly keys: readonly number[]
-  /** Nothing can tell whether it has looked at these, or whether they went with the terminal. */
-  readonly isUnsure: boolean
-}
-
 export class Input {
   /** Everything in the order in which it is typed. A position in the terminal's ring for typed keys counts these. */
   private readonly keys: readonly number[]
@@ -95,25 +86,38 @@ export class Input {
     return runsIn(Uint8Array.from(bytes))
   }
 
-  /** The terminal has looked at typed keys, or somebody has thrown some away. */
-  look(change: Changed, fate: Fate): Looked {
-    const { isShut } = fate
+  /** The terminal has looked at typed keys, or somebody has thrown some away. Answers with those keys. */
+  look(change: Changed, fate: Fate): readonly number[] {
     const keys = this.keys.slice(this.looked, this.looked + change.by(Saw.RAW))
     this.looked += keys.length
     const letters = keys.filter(isInput)
     const added = change.by(Saw.EDIT)
     this.rules.always(
       INPUT,
-      added === letters.length || isShut || this.isLeftOut(keys, added, fate),
+      added === letters.length || this.isLeftOut(keys, added, fate),
       "typed letters are lost, or there are more than were typed",
       `${letters.length} letters and ${added} more to read, ${change.where}`,
     )
     this.add(letters.slice(0, Math.max(0, added)))
     if (added < 0) this.held.length = Math.max(0, this.held.length + added)
-    if (change.now(Saw.READ) !== undefined) this.drop(change, isShut || fate.isAsked)
+    if (change.now(Saw.READ) !== undefined) this.drop(change, fate.isAsked)
     this.fit(change)
-    const isUnseen = isShut && letters.length > 0 && added <= 0
-    return { keys: isUnseen ? [] : keys, isUnsure: isShut && letters.length === 0 }
+    return keys
+  }
+  /** Keys that the terminal has not looked at go with it, and so does a line that has no end yet. */
+  hangsUp(change: Changed): void {
+    const [from, by] = [
+      this.isWhole ? (this.ends.at(-1) ?? this.from) : this.end,
+      change.by(Saw.EDIT),
+    ]
+    this.rules.always(
+      INPUT,
+      this.end + by === from && change.now(Saw.READ) === undefined,
+      "the end of the terminal has thrown away more or less than the line that is being typed",
+      change.where,
+    )
+    this.looked += change.by(Saw.RAW)
+    this.held.length = Math.max(0, this.held.length + by)
   }
   /** Some of these letters are typed for nobody, because the next key throws all of them away. */
   private isLeftOut(keys: readonly number[], added: number, { hasRoomFor }: Fate): boolean {

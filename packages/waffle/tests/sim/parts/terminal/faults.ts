@@ -194,6 +194,22 @@ const ofInput = [
     "    if (isFull && words[row + L.RawTail] !== tail) this.showPage(terminal)\n",
     "",
   ),
+  // The keys that nobody has looked at go with the terminal. Here the others show too much.
+  fault(
+    "more-shown-than-typed-once-the-terminal-is-shut",
+    ECHO,
+    LINE,
+    "    this.draining = true\n",
+    "    this.draining = true\n    if (Atomics.load(words, this.row + L.WORDS + 10)) this.echo(97, false)\n",
+  ),
+  // Beside what the last keys before the one that stops the output have shown. This is also what the page may see.
+  fault(
+    "all-output-dropped-when-a-stopped-terminal-is-shut",
+    SCREEN,
+    LINE,
+    "    if (this.isStopped) s[L.OutHead] = s[L.StopAt]!\n",
+    "    if (this.isStopped) s[L.OutHead] = this.tail\n",
+  ),
   // Beside what the key that interrupts may throw away for want of room.
   fault(
     "keys-before-an-interrupt-always-left-out",
@@ -223,13 +239,23 @@ const ofInput = [
     "    if (tenthsOf(read) > 0) this.setLimit(line, state, tenthsOf(read))\n",
     "",
   ),
-  // These two stand beside the known fault. Here the time is not over yet.
+  fault("read-gives-up-too-early", LINES, TTY, "const TENTH_MS = 100\n", "const TENTH_MS = 60\n"),
+  // These three stand beside the known fault. Here the time is not over yet.
   fault(
     "read-ends-as-soon-as-its-input-is-gone",
     ENDS,
     TTY,
     "    if (isOver) return 0\n",
     "    if (isOver || (begun !== 0 && state.until !== Infinity && line.readable === 0)) return 0\n",
+  ),
+  // Here there is something that it could take. A seed finds this too, when nobody throws anything away. In the list somebody does each
+  // time.
+  fault(
+    "read-ends-with-nothing-although-keys-are-left",
+    ENDS,
+    TTY,
+    "nonblocking || isOver ? 1 : leastOf(read)",
+    "nonblocking ? 1 : leastOf(read)",
   ),
   // And here nobody has thrown anything away.
   fault(
