@@ -72,7 +72,8 @@ export class SceneInRust implements Scene {
     const { core } = this
     core.addProgram(program, Job.Exec)
     this.works(core.spawnThread(slot, program, 0, NO_VERSION))
-    const thread = core.nextJob(false)
+    // A Worker gives no thread to itself, so this one waits in the queue.
+    const thread = core.nextJob(true)
     if (thread === NONE) throw new Error("nobody begins the second thread")
     core.finishJob(thread)
   }
