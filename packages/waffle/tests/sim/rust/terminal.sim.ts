@@ -6,7 +6,7 @@ import { partSearchesInRust, terminalInRust } from "./suites.ts"
 
 /** As for the core in TypeScript. */
 const SEEDS = 500
-/** In TypeScript they need the same lists. The last one is only planted here. */
+/** In TypeScript they need the same lists. The last two are only planted here. */
 const ONLY_IN_ORDERS = {
   "every-group-without-a-shell-is-hung-up": "every-end-of-a-shell-in-rust",
   "notes-of-the-page-forgotten-when-a-worker-ends": "a-writer-that-sees-to-the-page-in-rust",
@@ -18,6 +18,7 @@ const ONLY_IN_ORDERS = {
   "keys-said-to-be-taken-before-it-counts": "a-paste-longer-than-its-ring-in-rust",
   "page-not-told-of-room-for-the-rest-of-a-paste": "a-paste-longer-than-its-ring-in-rust",
   "page-not-told-again-when-a-worker-ends": "a-paste-longer-than-its-ring-in-rust",
+  "line-ends-a-read-that-asks-for-more": "a-line-during-a-read-in-rust",
 } as const
 /** Those that take less than a minute. */
 const SHORT_LISTS = [
@@ -28,6 +29,7 @@ const SHORT_LISTS = [
   "keys-while-the-settings-change-in-rust",
   "keys-while-the-input-is-thrown-away-in-rust",
   "input-thrown-away-during-a-read-in-rust",
+  "a-line-during-a-read-in-rust",
   "every-end-of-a-shell-in-rust",
 ] as const
 const LONG_LIST = "every-stop-of-a-writer-without-room-in-rust"
