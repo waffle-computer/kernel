@@ -245,6 +245,31 @@ testInRust("a saved program without room begins in no empty memory", async () =>
   expect(kernel.memoryHeld()).toBe(slots.held)
   expect(kernel.audit()).toEqual([])
 })
+for (const over of [0, 1])
+  testInRust(
+    `a saved program that needs ${over} pages too many, and another one's memory`,
+    async () => {
+      const memory = { ...MEMORY, pages: 1000, spare: 0 }
+      const host = await boot({ memory, ...keeping(0) })
+      const { instances, kernel, slots } = host
+      expect((await sh(host, "", { argv: ["/usr/bin/clear"] })).status).toBe(0)
+      expect(kernel.memoriesHeld()).toBe(1)
+      const program = await host.programFor("bash")
+      // The memory of `clear` counts already, and its table goes.
+      const pages = memory.pages - program.tables
+      const get = () => instances.get(program, new Task(0, 1), pages + over)
+      if (over > 0) expect(get).toThrow(NoRoom)
+      else {
+        const image = get()
+        expect([kernel.memoriesHeld(), kernel.memoryHeld()]).toEqual([1, memory.pages])
+        // Nobody keeps one that large.
+        instances.give(image)
+      }
+      expect(slots.counts).toMatchObject({ made: 2 - over, passedOn: 1 })
+      expect([kernel.memoriesHeld(), kernel.memoryHeld(), slots.held]).toEqual([0, 0, 0])
+      expect(kernel.audit()).toEqual([])
+    },
+  )
 test("a memory in which no program has begun is collected when somebody needs the room", () => {
   let attempts = 0
   const empty = () => new WebAssembly.Memory({ initial: 1, maximum: 64 })
