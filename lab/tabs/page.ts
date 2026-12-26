@@ -2,13 +2,12 @@
 import { GUEST_NAMES } from "../combined/guest-names.ts"
 import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
 import { playDisk } from "../faults/hold-disk.ts"
-import { MAX_WORKERS } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import { Head, MAX_WORKERS } from "../../packages/waffle/kernel/core.ts"
 import {
   failForGood,
   isDirty,
   isSaved,
 } from "../../packages/waffle/kernel/core-ts/files/src/shared/disk-state.ts"
-import { Head } from "../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
 import { watchDevice } from "./device.ts"
 import { Tab, type TabOptions, TabState } from "./tab.ts"
 

@@ -1,13 +1,12 @@
 /** Terminals for tests. What programs print is handed over as it comes, so nobody has to ask for it. */
-import type { Terminals } from "../../packages/waffle/kernel/core-ts/terminals/kernel/tty.ts"
 import { Notices } from "../../packages/waffle/kernel/page/own/notices.ts"
-import { type Screen, Screens as Pulled } from "../../packages/waffle/kernel/terminals/screen.ts"
+import { type Screen, Screens as Pulled, type Tables } from "../../packages/waffle/kernel/terminals/screen.ts"
 import { Typed } from "../../packages/waffle/kernel/terminals/typed.ts"
 import type { Glass } from "./talk.ts"
 
 export class Screens {
   private readonly pulled: Pulled
-  constructor(terminals: Terminals) {
+  constructor(terminals: Tables) {
     this.pulled = new Pulled(terminals, new Notices(terminals.kernel.words))
   }
   attach(terminal: number, onOutput: (bytes: Uint8Array) => void): Glass {

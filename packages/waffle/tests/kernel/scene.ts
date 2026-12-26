@@ -46,14 +46,23 @@ export function sceneOf(host: Hosted): Promise<World> {
   scenes.set(host.kernel, made)
   return made
 }
-async function newScene({ kernel: { memory, at }, core }: Hosted): Promise<World> {
+async function newScene(host: Hosted): Promise<World> {
+  const scene = await besideHost(host)
+  beginRoot(scene)
+  return scene
+}
+/** The Worker without its process. A host whose programs count all processes needs that, see `beginRoot`. */
+export async function besideHost({ kernel: { memory, at }, core }: Hosted): Promise<World> {
   if (core) memories.set(memory, core.modules.tables)
   await chooseCore(process.env.LAB_CORE, coreFile)
-  const tasks: Task[] = []
-  const scene = newWorker(memory, at, WORKER, tasks)
+  const scene = newWorker(memory, at, WORKER, [])
   // This Worker keeps its own, and the next test file may need the usual one.
   if (!isChosen) forgetCore()
-  const { kernel } = scene
+  return scene
+}
+/** Its process of root. Whoever needs it only for a moment ends it with `endRoot`, and may begin another one. */
+export function beginRoot(scene: World): void {
+  const { kernel, tasks } = scene
   const slot = kernel.createHost(WORKER)
   if (slot < 0) throw new Error(`no process: ${slot}`)
   // It stands for a program, which gets no more than one.
@@ -62,7 +71,9 @@ async function newScene({ kernel: { memory, at }, core }: Hosted): Promise<World
   tasks.push(root)
   scene.seat.proc = root
   if (scene.by.chdir(root, "/") !== 0) throw new Error("no directory to work in")
-  return scene
+}
+export function endRoot({ kernel, tasks }: World): void {
+  for (const { slot } of tasks.splice(0)) kernel.end(slot, 0)
 }
 
 /** Gives a file so many bytes. What is new in it takes no room. */
