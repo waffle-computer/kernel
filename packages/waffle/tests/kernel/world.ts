@@ -698,8 +698,12 @@ export function clearOpenedNames({ at, store, kernel: words }: Tables): void {
     if (ino < COMPUTED && !isDirectoryIn(store, at, ino)) store[row + H.DIR_AT] = 0
   }
 }
-/** The modes of terminals. Only Rust has them, see `core/terminal-names.ts`. TypeScript goes before it would need them. */
-export function clearTerminalModes(words: Int32Array): void {
+/**
+ * What only Rust notes: the modes of terminals, see `core/terminal-names.ts`, and from which row on there has never been a `signalfd`.
+ * TypeScript goes before it would need them.
+ */
+export function clearNotesOfRust(words: Int32Array): void {
+  words[G.SignalFileHigh] = 0
   for (let terminal = 0; terminal < MAX_TERMINALS; terminal++)
     words[TERMINAL_BASE + terminal * T.WORDS + TerminalRow.Mode] = 0
 }

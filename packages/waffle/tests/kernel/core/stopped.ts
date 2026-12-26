@@ -30,7 +30,7 @@ import {
   PAGE_WORDS,
   STEP_LOOKS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
@@ -158,6 +158,7 @@ import {
   SOCKETS_KEEP_FIRST,
   SOCKETS_ONLY_IN_RUST,
 } from "./stopped-sockets.ts"
+import { EDGE, EventProgram, setOf } from "./eventful-program.ts"
 import { GATEWAY_STOPS } from "./stopped-gateways.ts"
 import { Timing } from "./timers.ts"
 import { WATCH_ENDS, watchStops } from "./watch-stops.ts"
@@ -1623,6 +1624,20 @@ function hasAnother(h: Hand): void {
   takesPages(theirs, GONE, 3)
   going(h, () => waits(() => read(h, 0, 100)), h.task)
 }
+/** Somebody else makes a `signalfd`, and an `epoll` that hears only of changes tells of the next signal for it. */
+function hearsOfSignals(h: Hand): readonly string[] {
+  const { kernel } = h.world
+  // In TypeScript it has something to tell each time that somebody looks.
+  if (!kernel.core) return []
+  const program = new EventProgram(h)
+  kernel.changeMask(h.task.slot, MaskChange.Block, 1 << Signal.INT)
+  const [signals, epoll] = [program.signalfd(-1, setOf(Signal.INT))!, program.epoll()!]
+  const told = (): string => (program.wait(epoll, 0) === 0 ? program.told : "no answer")
+  if (program.watch(epoll, signals, Ready.In | EDGE) !== 0) return ["nobody can watch the next one"]
+  if (told() !== "") return ["the next one has a signal already"]
+  if (kill(h, h.task.pid, Signal.INT) !== 0) return ["nobody can send a signal"]
+  return told() === `${signals} in` ? [] : ["the next one doesn't hear of a signal"]
+}
 const ends: Readonly<Record<string, End>> = {
   ...SOCKET_ENDS,
   ...WATCH_ENDS,
@@ -1703,6 +1718,11 @@ const ends: Readonly<Record<string, End>> = {
       h.unlink("/open/a")
     },
     call: (h) => h.world.five.close(0),
+  },
+  // Nobody looks for such a file behind a mark, which has to go back together with it or not at all.
+  "make a signalfd, and be lost": {
+    call: (h) => new EventProgram(h).signalfd(-1, setOf(Signal.INT)),
+    afterwards: hearsOfSignals,
   },
   "exit of one that descriptors stand for": {
     prepare: (h) => {

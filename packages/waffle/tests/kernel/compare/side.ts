@@ -36,7 +36,7 @@ import {
   clearFreeFiles,
   clearFreeHandles,
   clearOpenedNames,
-  clearTerminalModes,
+  clearNotesOfRust,
   clearOldLinks,
   clock,
   copyInto,
@@ -111,7 +111,7 @@ export function comparable(live: Tables, into?: Tables): Tables {
   clearFreeFiles(tables)
   clearFreeHandles(tables)
   clearOpenedNames(tables)
-  clearTerminalModes(words)
+  clearNotesOfRust(words)
   clearOldLinks(tables)
   tables.store[Head.CHANGES] = 0
   joinWaiting(tables)

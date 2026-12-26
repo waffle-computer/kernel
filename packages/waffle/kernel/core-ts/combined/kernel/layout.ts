@@ -115,8 +115,10 @@ export enum G {
   Marks = 67,
   /** How often a Worker found that all programs have what they may, and asked the others for what they only keep. */
   Starving = 68,
-  /** The same when its engine had no memory. The next word is free. */
+  /** The same when its engine had no memory. */
   Exhausted = 69,
+  /** From this row on, there has never been a `signalfd`. Only Rust writes and reads it. */
+  SignalFileHigh = 70,
   /** The longest idle time that `/proc` has told anybody, in ticks. */
   Idle = 71,
   /** Who waits for the disk Worker. */
