@@ -188,15 +188,18 @@ testReleased(
   async () => {
     let isStopped = false
     let stopped = NONE
+    /** Who has started it. */
+    let shell = NONE
     let count = 0
     const { host, other, canWait, least } = await withSender((slot) => {
       if (!isStopped) return
       stopped = other.proc(slot, P.Pid)
-      other.kill(stopped, Signal.STOP)
+      shell = other.proc(slot, P.Parent)
+      other.kill(stopped, Signal.STOP, shell)
     })
     host.stands = () => {
       count++
-      setTimeout(() => other.kill(stopped, Signal.CONT), STOPPED_MS)
+      setTimeout(() => other.kill(stopped, Signal.CONT, shell), STOPPED_MS)
       // This Worker has something to look at when that begins to wait.
       other.starve(false)
     }
