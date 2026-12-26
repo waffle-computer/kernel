@@ -141,6 +141,15 @@ test("a Worker that was told to stop looks no more", async () => {
   wake(host, FAULT)
   expect(looks.length).toBe(0)
 })
+test("a call that wants the lock after its Worker was told to stop changes nothing, and gives the lock back", async () => {
+  const host = await emptyHost(SuspendHost)
+  const { kernel } = host
+  await tellToStop(host)
+  const before = kernel.procHigh
+  expect(kernel.mutex.holder).toBe(0)
+  expect(() => kernel.createHost(kernel.worker)).toThrow(Condemned)
+  expect([kernel.procHigh, kernel.mutex.holder]).toEqual([before, 0])
+})
 
 /** Tells the host that a program has left its instance. */
 class Told extends SuspendHost {
