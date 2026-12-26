@@ -886,6 +886,29 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "fd_write")
   },
+  "a write with O_SYNC waits on for its own bytes after a handler has written something else"(f) {
+    const h = new Hand(true)
+    const [program, other] = [new Program(h), new Program(h)]
+    const [fd, plain] = [opensSaving(h, FdFlag.SYNC), h.open("/open/a", { write: true })]
+    const handled = handles(h, program, RAN, () => {
+      other.list([BUFFER, 3 * LITTLE])
+      f.equal("the write of the handler", other.write(plain), 0)
+      f.equal("the write of the handler, the count", other.moved, 3 * LITTLE)
+    })
+    let waits = 0
+    program.onPark = () => {
+      if (++waits === 1) return send(h)
+      answersSaves(f, h)
+    }
+    program.list([BUFFER, LITTLE])
+    f.equal("the write", program.write(fd), 0)
+    f.equal("the write, the count", program.moved, LITTLE)
+    f.equal("the write, the waits", waits, 2)
+    f.equal("handlers that ran", handled(), 1)
+    f.equal("its size", h.look(SAVED).size, LITTLE)
+    f.isWhole(h)
+    isInRust(f, h, "fd_write")
+  },
   "a write with O_SYNC of nothing does not wait"(f) {
     const h = new Hand(true)
     // A write that waits has no answer here.

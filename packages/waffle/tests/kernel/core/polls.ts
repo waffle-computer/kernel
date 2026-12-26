@@ -2,6 +2,8 @@
  * What `poll` answers about each kind of open file, and what ends its wait.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/polls.ts [CASE...]`.
  */
+// First, before anybody keeps the clock.
+import { everyLook } from "./moving-clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Clock, FdFlag } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
@@ -375,6 +377,28 @@ const cases: Readonly<Record<string, Case>> = {
     timing.set(later, 2 * LONG_MS)
     sleeps(f, h, program, LONG_MS, toRead(sooner), toRead(later))
     sleeps(f, h, program, LONG_MS, toRead(later), toRead(sooner))
+    f.isWhole(h)
+    isInRust(f, h, "poll_oneoff")
+  },
+  "a timer comes due for all of one poll or for none of it"(f) {
+    const h = new Hand(false)
+    const [program, watching, timing] = [new Program(h), new Watching(h), new Timing(h)]
+    const [timer, inner] = [timing.create(), watching.create()]
+    watching.control(inner, Ctl.ADD, timer, Ready.In)
+    const asked = [timer, inner, timer, inner, timer, inner].map(toRead)
+    const all = asked.map((_, index) => `${index + 1} in`).join(", ")
+    const heard = new Set<string>()
+    // The clock goes on with each look at it, so the timer comes due between two looks, sooner or later in a poll.
+    everyLook(STEP_MS, () => {
+      for (let looks = 0; looks < 3 * asked.length; looks++) {
+        timing.set(timer, (looks + 0.5) * STEP_MS)
+        for (let polls = 0; polls <= looks + 1; polls++) {
+          f.equal("a poll", program.poll(...asked, inTime(Clock.MONOTONIC, 0)), 0)
+          heard.add(program.heard.replace(/(, )?\d+ time$/, ""))
+        }
+      }
+    })
+    f.equal("what the polls heard", Array.from(heard).toSorted().join(" | "), ` | ${all}`)
     f.isWhole(h)
     isInRust(f, h, "poll_oneoff")
   },

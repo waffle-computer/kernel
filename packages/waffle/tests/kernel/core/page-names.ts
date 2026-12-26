@@ -34,7 +34,7 @@ import { chooseCore } from "./version.ts"
 const FOLDER = "/open/net"
 const NAME = "brought"
 const PATH = `${FOLDER}/${NAME}`
-const { NOENT, IO, INTR } = Errno
+const { NOENT, IO, INTR, BADF } = Errno
 /** Another directory whose names the page brings, in a volume of its own. */
 const VOLUME = "/open/volume"
 /** Where a program goes while its call waits. Its names are all here. */
@@ -393,6 +393,35 @@ const cases: Record<string, Case> = {
       page.hasAsked(f, NAME)
     }
   },
+  "a program that was stopped while it waits hears its signal by the same rule"(f) {
+    for (const [signal, flags, answer] of [
+      [Signal.INT, RAN, INTR],
+      [Signal.INT, RAN_AND_RESTARTS, 0],
+      [Signal.CHLD, RAN, 0],
+    ] as const) {
+      const page = new Page()
+      const { kernel } = page.h.world
+      const { pid, slot } = page.h.task
+      const what = `signal ${signal}, flags ${flags}`
+      let handled = 0
+      const brings = (question: Question): void => {
+        page.put()
+        page.answer(question)
+      }
+      page.interrupt(() => void handled++, brings, signal, flags)
+      const { act } = page
+      page.act = (question) => {
+        if (page.waits > 1) return act(question)
+        kernel.kill(pid, Signal.STOP)
+        f.isTrue(`${what}: it isn't stopped`, kernel.isStopped(slot))
+        act(question)
+        kernel.kill(pid, Signal.CONT)
+      }
+      f.equal(what, page.program.stat(PATH), answer)
+      f.equal(`${what}: handlers`, handled, 1)
+      page.hasAsked(f, NAME)
+    }
+  },
   "a signal handler wants another name, and the question of the call that waits stays"(f) {
     const page = new Page()
     const { program } = page
@@ -484,6 +513,18 @@ const cases: Record<string, Case> = {
     f.equal("waits for the page", page.waits, 1)
     page.keepsNothing(f)
     page.hasAsked(f, NAME)
+  },
+  "the number that stands for the working directory is no descriptor"(f) {
+    for (const isThreaded of [false, true]) {
+      const page = new Page()
+      if (isThreaded) page.leftBy(Way.LEAVES)
+      else page.goTo(FOLDER)
+      const what = isThreaded ? "with threads" : "with one thread"
+      f.equal(`fstat, ${what}`, page.program.fstat(AT_CWD), BADF)
+      f.equal(`its names, ${what}`, page.program.names(AT_CWD), BADF)
+      page.keepsNothing(f)
+      page.hasAsked(f)
+    }
   },
   "a call whose directory was left has it no longer after that"(f) {
     const page = new Page()
