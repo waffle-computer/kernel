@@ -140,7 +140,8 @@ test("nobody hears of a doubt when the file ends before that flush returns, and 
   file.bad = blocks[MIDDLE]!
   file.failure = new HandleLost("ended")
   disk.save()
-  expect([file.failure, disk.isStillMine()]).toEqual([undefined, true])
+  expect(file.failure).toBeUndefined()
+  expect(disk.isStillMine()).toBe(true)
   file.bad = -1
   expect(store.sync()).toBe(0)
   expect([doubts, lostSince(store.w)]).toEqual([[], undefined])
