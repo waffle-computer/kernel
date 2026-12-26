@@ -26,8 +26,9 @@ export interface WriterReport {
   misread(what: string): void
   /** A number or a time that the volume gave a file breaks a promise. */
   misgiven(what: string): void
-  /** An `fsync` answered 0. */
-  saved(): void
+  /** An `fsync` that was asked in this state answered 0. Or one answered an error. */
+  saved(version: number): void
+  notSaved(result: number): void
 }
 
 const NOTHING_CHANGED = 0
@@ -409,13 +410,14 @@ export class Writer {
       if (this.report.isOver()) return
       if (result < 0) {
         this.refused("sync", result, since)
+        this.report.notSaved(result)
         return
       }
       this.report.note(`sync of state ${latest} answers 0`)
       this.past.confirm(latest, { flush: this.report.flushes(), group: this.volume.group })
       this.past.stateAt(latest).keepNumbers(this.past.stateAt(this.past.latest))
       this.saved = Math.max(this.saved, done)
-      this.report.saved()
+      this.report.saved(latest)
     })
   }
 }

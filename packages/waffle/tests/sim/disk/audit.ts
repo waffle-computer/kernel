@@ -2,6 +2,7 @@ import { DiskCheck } from "./checks.ts"
 import { Outcome } from "./history.ts"
 import type { Past, VolumeProgram } from "./tab.ts"
 import type { Medium } from "./medium.ts"
+import type { Lacking } from "./model.ts"
 import { canonicalEntry, EntryType, pictureOf } from "./picture.ts"
 import { plainFile } from "./plain-file.ts"
 import { type World } from "../engine.ts"
@@ -20,6 +21,13 @@ const CAUSES: Readonly<Record<Outcome, string>> = {
   [Outcome.DIFFERENT]: "a file has another number or time after a mount",
 }
 
+/** What a mount shows, when that is allowed. */
+export interface Shown {
+  readonly version: number
+  /** Since when it says that saved changes are missing. */
+  readonly lostSince: number | undefined
+}
+
 /**
  * Mount a copy without any fault, read everything, and hold it against what may be there. Returns
  * the version that it shows, or nothing when it shows none that it may.
@@ -29,24 +37,42 @@ export function audit(
   program: VolumeProgram,
   medium: Medium,
   options: AuditOptions,
-): number | undefined {
+): Shown | undefined {
   const { past, pages, clock } = options
   const file = plainFile(medium.copy())
-  const found = everything(program, { pages, checkpointAt: Infinity, file, clock })
-  const isOpen = typeof found !== "string"
-  world.always(DiskCheck.OPENS, isOpen, "a volume does not open", isOpen ? "" : found)
-  if (!isOpen) return undefined
-  const unread = found.filter(({ errno }) => errno !== 0)
-  const which = unread.map(({ path, errno }) => `${path}: errno ${errno}`).join(", ")
-  world.always(DiskCheck.STATE, unread.length === 0, "contents are gone", which)
-  if (unread.length > 0) return undefined
+  const mounted = everything(program, { pages, checkpointAt: Infinity, file, clock })
+  if (typeof mounted === "string") {
+    world.always(DiskCheck.OPENS, false, "a volume does not open", mounted)
+    return undefined
+  }
+  const { found, lostSince } = mounted
   const facts = new Map(found.map((entry) => [entry.path, entry.facts] as const))
-  const { outcome, version, detail } = past.judge(pictureOf(linesOf(program, found)), (state) =>
-    state.misses(facts),
+  const lacking = lackingIn(found)
+  const { outcome, version, detail } = past.judge(
+    pictureOf(linesOf(program, found)),
+    (state) => state.misses(facts),
+    lacking.size === 0 ? undefined : ({ state }) => state.pictureWithout(lacking, medium),
   )
-  world.always(DiskCheck.STATE, outcome === Outcome.ALLOWED, CAUSES[outcome], detail)
-  return outcome === Outcome.ALLOWED ? version : undefined
+  const isAllowed = outcome === Outcome.ALLOWED
+  // Every flush that returned has reached this disk. So only what the page has heard of before can be missing.
+  const isKnown =
+    lostSince === undefined ||
+    lostSince === past.lostSince ||
+    (isAllowed && past.stateAt(version).lacksSome(medium))
+  const why = isKnown ? "" : "it says that saved changes are missing"
+  world.always(DiskCheck.OPENS, isKnown, "a volume does not open", why)
+  if (!isKnown) return undefined
+  const isRead = isAllowed || lacking.size === 0
+  const which = found.filter(({ errno }) => errno !== 0)
+  const unread = isRead ? "" : which.map(({ path, errno }) => `${path}: errno ${errno}`).join(", ")
+  world.always(DiskCheck.STATE, isRead, "contents are gone", unread)
+  if (!isRead) return undefined
+  world.always(DiskCheck.STATE, isAllowed, CAUSES[outcome], detail)
+  return isAllowed ? { version, lostSince } : undefined
 }
+
+const lackingIn = (found: readonly FoundEntry[]): Lacking =>
+  new Map(found.flatMap(({ path, lacks }) => (lacks ? [[path, lacks] as const] : [])))
 
 export function linesOf(program: VolumeProgram, found: readonly FoundEntry[]): string[] {
   const types = new Map<number, EntryType>([
@@ -57,12 +83,17 @@ export function linesOf(program: VolumeProgram, found: readonly FoundEntry[]): s
   return found.map((entry) => canonicalEntry({ ...entry, type: types.get(entry.type)! }))
 }
 
-function everything(program: VolumeProgram, options: MountOptions): FoundEntry[] | string {
+interface Mounted {
+  readonly found: readonly FoundEntry[]
+  readonly lostSince: number | undefined
+}
+function everything(program: VolumeProgram, options: MountOptions): Mounted | string {
   try {
     const volume = program.mount(options)
-    // Every flush that returned has reached this disk.
-    if (volume.lostSince !== undefined) return "it says that saved changes are missing"
-    return volume.everything()
+    const { lostSince } = volume
+    const all = volume.everything()
+    const found = all.map((entry) => (entry.errno === 0 ? entry : volume.readable(entry)))
+    return { found, lostSince }
   } catch (error) {
     return String(error)
   }

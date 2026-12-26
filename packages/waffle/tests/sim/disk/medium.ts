@@ -5,8 +5,15 @@ import { recordIn, ROOT_BYTES, WholeRoots } from "./whole-roots.ts"
 export const SECTOR = 512
 /** The operating system keeps, writes and forgets whole pages of a file. */
 const PAGE_SECTORS = 8
+const BLOCK = PAGE_SECTORS * SECTOR
 /** Where the two root records begin. */
 const ROOT_SECTORS = [0, PAGE_SECTORS] as const
+
+/** A block of the file that a failed flush has lost, and what reads still showed of it. */
+export interface LostBlock {
+  readonly block: number
+  readonly bytes: Uint8Array
+}
 
 /** Contents by sector number. A sector that is missing holds zeros. Sectors are never changed in place. */
 type Sectors = Map<number, Uint8Array>
@@ -53,6 +60,8 @@ export interface Survivors {
   /** How many of the newest changes of the file's length are lost. */
   readonly lengthsLost: number
 }
+
+export const NOTHING_SURVIVES: Survivors = { kind: Survival.NONE, at: 0, lengthsLost: 0 }
 
 /** What becomes of the writes that a failed flush did not save. */
 export const AfterFailure = {
@@ -117,6 +126,37 @@ export class Medium {
   /** Whether a power cut now could take anything away. */
   get isSaved(): boolean {
     return this.unsaved.length === 0 && this.forgotten.size === 0
+  }
+
+  /**
+   * Blocks that a failed flush has lost, all or in part, and that nobody has written again. Reads still show them. One that a
+   * flush had covered before is on the disk with the same bytes, and not lost.
+   */
+  get lost(): readonly LostBlock[] {
+    const sectors = Array.from(this.forgotten).filter((sector) => this.lacks(sector))
+    const blocks = new Set(sectors.map((sector) => Math.floor(sector / PAGE_SECTORS)))
+    return Array.from(blocks, (block) => ({ block, bytes: this.blockAt(block) }))
+  }
+  /** Whether a program still finds that there. */
+  shows({ block, bytes }: LostBlock): boolean {
+    return Buffer.compare(this.blockAt(block), bytes) === 0
+  }
+  /** What a block holds that would be the same after any power cut. */
+  kept(block: number): LostBlock | undefined {
+    const isThere = Array.from({ length: PAGE_SECTORS }, (_, i) => block * PAGE_SECTORS + i).every(
+      (sector) => !this.lacks(sector),
+    )
+    return isThere ? { block, bytes: this.blockAt(block) } : undefined
+  }
+  /** Whether the disk has something else there than a read shows. */
+  private lacks(sector: number): boolean {
+    const [shown, there] = [this.cached, this.saved].map((from) => from.get(sector) ?? EMPTY_SECTOR)
+    return Buffer.compare(shown!, there!) !== 0
+  }
+  private blockAt(block: number): Uint8Array {
+    const bytes = new Uint8Array(BLOCK)
+    this.read(bytes, block * BLOCK)
+    return bytes
   }
 
   copy(): Medium {

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { prepareSubject, Verdict } from "../engine.ts"
 import { caseNames, cases } from "./cases.ts"
+import { heard, heardIn } from "./heard.ts"
 import { mutants } from "./mutants.ts"
 import { HANG_MS, testSeeds } from "../seed-tests.ts"
 import { diskSuite } from "./suite.ts"
@@ -19,6 +20,8 @@ for (const name of caseNames) {
       expect(report.verdict).toBe(Verdict.PASSED)
       // A stop or a fault that no longer comes would leave a case that tries nothing. Whether it changes anything, this can't say.
       expect(turnsOf(report).filter(({ missed }) => missed > 0)).toEqual([])
+      const known = heard[name]
+      if (known) expect(heardIn(report)).toEqual(known)
     },
     HANG_MS,
   )

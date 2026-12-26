@@ -66,6 +66,8 @@ export interface FoundEntry {
   readonly facts: Facts
   /** Its contents are not in the volume. */
   readonly elsewhere?: Elsewhere
+  /** The pages that cannot be read, when somebody has asked for the rest. See `readable`. */
+  readonly lacks?: readonly number[]
 }
 /** Eight words that stand for contents, like their SHA-256. Some are 0, also the last one. */
 function hashWords(stamp: number): Int32Array {
@@ -282,6 +284,20 @@ export class Volume extends DiskSide {
       got += more
     }
     return bytes.subarray(0, got)
+  }
+
+  /** The same entry with all that can be read of it, page by page. */
+  readable(entry: FoundEntry): FoundEntry {
+    const handle = entry.type === FileType.FILE ? this.calls.open(entry.path, OpenFlag.READ, 0) : -1
+    if (handle < 0) return { ...entry, lacks: [] }
+    const bytes = new Uint8Array(this.rows.sizeOf(handle))
+    const lacks: number[] = []
+    for (let page = 0; page * PAGE < bytes.length; page++) {
+      const into = bytes.subarray(page * PAGE, (page + 1) * PAGE)
+      if (this.calls.read(handle, into, page * PAGE) !== into.length) lacks.push(page)
+    }
+    this.calls.close(handle)
+    return { ...entry, bytes, lacks }
   }
 
   // ---- What the volume shows ----

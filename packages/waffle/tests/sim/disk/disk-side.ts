@@ -94,6 +94,10 @@ function open({ memory, at }: Tables, { file, isRescue, isLater }: MountOptions)
 
 export class DiskSide implements Answering {
   readonly saysAllIsThere: boolean
+  /** Since when saved changes are missing or may be, as the page has heard with the mount or later. */
+  lostSince: number | undefined
+  /** It hears that later. */
+  onDoubt = (): void => {}
   /** True while the disk Worker is at work, so that a call cannot wait for it. */
   private isBusy = false
   protected readonly disk: SharedDisk
@@ -114,6 +118,11 @@ export class DiskSide implements Answering {
     this.saysAllIsThere = saysAllIsThere
     this.w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
     disk.checkpointAt = checkpointAt
+    this.lostSince = lostSince(this.w)
+    disk.onDoubt = () => {
+      this.lostSince = lostSince(this.w)
+      this.onDoubt()
+    }
   }
 
   /** Closed for another tab. */
@@ -150,10 +159,6 @@ export class DiskSide implements Answering {
     return this.disk.checkpoints
   }
 
-  /** The page hears that saved changes are missing, and since when. */
-  get lostSince(): number | undefined {
-    return lostSince(this.w)
-  }
   /** Commits after a gap that can still be read, by their numbers. */
   get later(): readonly number[] {
     return this.disk.loss?.later.groups.map(({ number }) => number) ?? []

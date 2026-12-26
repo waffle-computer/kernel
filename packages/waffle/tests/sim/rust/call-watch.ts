@@ -25,12 +25,15 @@ const PUT_OFF: ReadonlySet<unknown> = new Set([-Errno.AGAIN, BigInt(-Errno.AGAIN
 
 /** A step of a write has so many pages more, for the map of its file. */
 const MAPS_OF_STEP = 3
+/** A write that comes into another part of the map asks for so many of them at once, and stops when one is missing. */
+const MAPS_AT_ONCE = 2
 /**
  * With fewer free pages than these, the core may leave a long write: it keeps some for what comes from the disk, for programs that
- * need few, and for a step of a write into memory, and has to have a step of its own beside them.
+ * need few, and for a step of a write into memory, and has to have a step of its own beside them. `pages_of_step` in the core has
+ * the same sum, but for the last part.
  */
 const pagesForLongWrite = (at: KernelLayout): number =>
-  Math.max(4, at.pages >> 6) + (at.pages >> 4) + 2 * (stepPages(at) + MAPS_OF_STEP)
+  Math.max(4, at.pages >> 6) + (at.pages >> 4) + 2 * (stepPages(at) + MAPS_OF_STEP) + MAPS_AT_ONCE
 
 /** What the tables say that a call can change. */
 interface Seen {

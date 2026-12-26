@@ -1,9 +1,9 @@
 import { Aim, type Target } from "./aims.ts"
 import { Engine, FaultKind, IoCall, type CallPoint, type Fault } from "./device.ts"
 import { APART } from "../../../store/disk/flushes.ts"
-import { AfterFailure, Survival, type Survivors } from "./medium.ts"
+import { AfterFailure, NOTHING_SURVIVES, Survival, type Survivors } from "./medium.ts"
 import { KEPT, OpKind, type Op } from "./model.ts"
-import { FILLED, NOTHING_SURVIVES, op, turn, type DiskInput } from "./scenario.ts"
+import { FILLED, op, turn, type DiskInput } from "./scenario.ts"
 import { End, type Turn } from "./tab.ts"
 
 const BLOCK = 4096
@@ -99,8 +99,13 @@ const [WITH_NUMBER, WITH_FIRST_OF_MARK] = [36, 40] as const
 const cannotRead = (what: Aim, times = 1): Partial<Turn> => ({
   faults: [faultAt(at(IoCall.READ, what), { times })],
 })
-/** Where the first contents of a new volume go. */
-const FIRST_CONTENTS = 2
+/** Where the first contents of a new volume go, and the next ones. */
+const [FIRST_CONTENTS, NEXT_CONTENTS] = [2, 3] as const
+/** From this call on the device does not give the block any more. */
+const givesNoMore = (point: Target, block: number): Fault =>
+  faultAt(point, { times: FOREVER, block })
+/** So many reads in a row. Two attempts to write contents again need fewer, three need more. */
+const SOME = 8
 
 /** A trace has room for each object only once, so requests that are used twice become two. */
 function scenario(engine: Engine, ...turns: readonly Turn[]): DiskInput {
@@ -498,6 +503,68 @@ export const cases = {
     FIREFOX,
     turn([write, sync, write, sync], { faults: [flushFails(Aim.LOG, 1)] }),
     turn([sync], { ...powerCut(), faults: [faultAt(whenWrittenAgain(IoCall.READ, Aim.CONTENTS))] }),
+  ),
+  /** It never gives them again. The page has to hear that before the `fsync` answers, and only this block may be missing. */
+  "commit-written-again-stays-unreadable": scenario(
+    FIREFOX,
+    turn([write, sync, write, sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    turn([sync, mkdir, sync], {
+      ...powerCut(),
+      faults: [givesNoMore(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), NEXT_CONTENTS)],
+    }),
+  ),
+  /** The file ends, and when it is opened again, it does not give what an `fsync` has saved. That is on the disk, so nobody hears of it. */
+  "saved-block-stays-unreadable": scenario(
+    FIREFOX,
+    turn([write, sync, mkdir, sync, chmod, sync], {
+      ...powerCut(),
+      faults: [
+        faultAt(at(IoCall.WRITE, Aim.LOG, 1), { kind: FaultKind.ENDED }),
+        givesNoMore(at(IoCall.READ, Aim.CONTENTS), FIRST_CONTENTS),
+      ],
+    }),
+  ),
+  /**
+   * The same with contents that no flush has covered and no commit names yet. As long as they are missing, no `fsync` of this tab
+   * can answer 0. The next tab does not know them.
+   */
+  "own-block-stays-unreadable": scenario(
+    WEBKIT,
+    turn([write, sync, other, sync, mkdir, sync], {
+      faults: [
+        faultAt(at(IoCall.WRITE, Aim.LOG, 1), { kind: FaultKind.ENDED_FORGETTING }),
+        givesNoMore(at(IoCall.READ, Aim.CONTENTS), NEXT_CONTENTS),
+      ],
+    }),
+    turn([mkdir, sync], powerCut()),
+  ),
+  /** With its commit, whose flush did not return. The next tab finds that commit, and so its page hears of the block. */
+  "own-commit-stays-unreadable": scenario(
+    WEBKIT,
+    turn([write, sync, other, sync, mkdir, sync], {
+      faults: [
+        faultAt(at(IoCall.FLUSH, Aim.LOG, 1), { kind: FaultKind.ENDED_FORGETTING }),
+        givesNoMore(at(IoCall.READ, Aim.CONTENTS), NEXT_CONTENTS),
+      ],
+    }),
+    turn([sync], {
+      ...powerCut(),
+      // One for the mount, and one from there on.
+      faults: [at(IoCall.READ, Aim.CONTENTS), whenWrittenAgain(IoCall.READ, Aim.CONTENTS)].map(
+        (point) => givesNoMore(point, NEXT_CONTENTS),
+      ),
+    }),
+  ),
+  /** The device gives it after a while. The store has tried by itself, and an `fsync` answers 0 again. */
+  "own-block-comes-back": scenario(
+    WEBKIT,
+    turn([write, sync, other, sync, rest, rest, rest, mkdir, sync], {
+      ...powerCut(),
+      faults: [
+        faultAt(at(IoCall.WRITE, Aim.LOG, 1), { kind: FaultKind.ENDED_FORGETTING }),
+        faultAt(at(IoCall.READ, Aim.CONTENTS), { times: SOME, block: NEXT_CONTENTS }),
+      ],
+    }),
   ),
   /** The same, counted for a code whose first commit is also its first flush. */
   "sync-after-failed-second-flush": scenario(

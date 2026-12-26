@@ -1,7 +1,7 @@
 import type { Past } from "./tab.ts"
 
 const NS_PER_MS = 1_000_000n
-const msOf = (ns: bigint): number => Number(ns / NS_PER_MS)
+export const msOf = (ns: bigint): number => Number(ns / NS_PER_MS)
 
 /** One state that the volume once had. */
 export interface State {

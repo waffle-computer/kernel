@@ -86,7 +86,8 @@ const words = (from: number, to: number): readonly number[] =>
   Array.from({ length: to - from }, (_, index) => from + index)
 const MARK_WORDS = words(R.OWNER, R.LOG_BLOCK)
 const TREE_WORDS = words(R.TREE, R.NEXT_FILE)
-const LOSS_WORDS = words(R.LOST_BLOCK, R.LOST_SINCE + 1)
+/** The time is two words. */
+const LOSS_WORDS = words(R.LOST_BLOCK, R.LOST_SINCE + 2)
 const VOLUME_WORDS = words(R.VOLUME, R.VOLUME + 4)
 /** These change with every record, and say nothing of its kind. */
 const PLAIN_WORDS = words(R.LOG_BLOCK, R.TREE).concat(

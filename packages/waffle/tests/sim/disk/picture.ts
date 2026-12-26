@@ -12,6 +12,8 @@ export interface Entry {
   readonly target: string
   /** Of a file whose contents are not in the volume: what they are, and how long. */
   readonly elsewhere?: Elsewhere | undefined
+  /** Pages that cannot be read. `bytes` has zeros there. */
+  readonly lacks?: readonly number[] | undefined
 }
 export interface Elsewhere {
   readonly hash: string
@@ -37,13 +39,15 @@ export function canonicalEntry({
   bytes,
   target,
   elsewhere,
+  lacks,
 }: Entry): string {
   const head = `${path} ${type} ${mode.toString(8)}`
   if (type === EntryType.DIR) return head
   if (type === EntryType.LINK) return `${head} to ${target}`
   if (elsewhere)
     return `${head} with ${links} names, ${elsewhere.size} bytes elsewhere, ${elsewhere.hash}`
-  return `${head} with ${links} names, ${bytes.length} bytes ${digestOf(bytes)}`
+  const contents = `${head} with ${links} names, ${bytes.length} bytes ${digestOf(bytes)}`
+  return lacks ? `${contents} without pages ${lacks.join(", ")}` : contents
 }
 
 export function pictureOf(lines: readonly string[]): string {

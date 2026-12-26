@@ -9,8 +9,9 @@ import {
   type Fault,
   type IoPoint,
 } from "./device.ts"
+import { answered, type Called } from "./doubt.ts"
 import type { History } from "./history.ts"
-import { Survival, type Medium, type Pick, type Survivors } from "./medium.ts"
+import { NOTHING_SURVIVES, Survival, type Medium, type Pick, type Survivors } from "./medium.ts"
 import type { Model, Op } from "./model.ts"
 import { liveOn } from "./order.ts"
 import { Reach } from "./reach.ts"
@@ -82,6 +83,8 @@ export interface Session {
   changes: number
   /** So often a write by any tab has changed a root record in the file. */
   roots: number
+  /** What an `fsync` has called saved although a failed flush had lost it. */
+  readonly called: Called
   /** Files that were in the folder that each mount empties. */
   readonly old: number
   /** Only for an input that says what it wants to hit. */
@@ -93,6 +96,8 @@ const IDLE_SLEEPS = 4
 /** So often a disk Worker may let others go on in one turn before it counts as never coming to rest. */
 const PAUSES_MOST = 50_000
 const PROBED = Object.values(Survival).filter((kind) => kind !== Survival.ALL)
+/** So often a block has to be asked for before it counts as gone. */
+const LOOKS_LEAST = 2
 /** How far from the newest write a probe looks. */
 const PROBE_DEPTH = 8
 
@@ -101,6 +106,10 @@ export class Tab {
   private readonly device: Device
   private readonly reach: Reach
   private readonly past: Past
+  /** The state that its mount has found. */
+  private readonly found: number
+  /** The last state that this mount has called saved. */
+  private vouched: Model | undefined
   private readonly pick: Pick
   private turn: Turn
   private requests: readonly Op[] = []
@@ -134,6 +143,7 @@ export class Tab {
     const { world, medium, engine, past } = session
     this.turn = turn
     this.past = past
+    this.found = past.latest
     this.pick = (stream, options) => world.pick(stream, options)
     this.device = new Device(
       medium,
@@ -214,6 +224,7 @@ export class Tab {
       if (this.volume.goesOnFreeing) world.sometimes(DiskWitness.FREED_SOME)
       this.writer = this.newWriter(this.volume)
       this.volume.onPage = () => this.goOn()
+      this.listen(this.volume)
       await this.volume.run({
         sleep: (_, limitMs) => this.sleep(limitMs),
         // With its file closed the disk Worker is not at work. It is somebody else's mount that gave a lock back.
@@ -287,7 +298,7 @@ export class Tab {
   }
 
   private newWriter(volume: Volume): Writer {
-    const { device, session, reach } = this
+    const { device, session, reach, program } = this
     const { world, medium } = session
     return new Writer(volume, this.past, {
       isOver: () => device.isOver,
@@ -313,13 +324,89 @@ export class Tab {
           what,
         )
       },
-      saved: () => {
+      notSaved: (result) => {
+        if (result === -program.Errno.IO) this.answersError()
+      },
+      saved: (version) => {
         reach.saved()
+        this.answersZero(volume, version)
         if (device.faults > 0) world.sometimes(DiskWitness.RECOVERED)
         if (device.endings > 0) world.sometimes(DiskWitness.REOPENED)
         if (device.hasReturned) world.sometimes(DiskWitness.TAKEN_BACK)
       },
     })
+  }
+
+  private listen(volume: Volume): void {
+    volume.onDoubt = () => this.hearsOfDoubt(volume)
+    if (volume.lostSince !== undefined) this.hearsOfLoss(volume)
+  }
+  /** The page hears that saved changes are missing, or may be. */
+  private hearsOfLoss(volume: Volume): void {
+    const { past, session } = this
+    const since = `since ${volume.lostSince}`
+    session.world.note(`the page hears that changes ${since} may be missing`)
+    if (volume.lostSince !== past.lostSince)
+      this.expectFault("the page hears of a loss that no fault explains", since, 0)
+  }
+  /**
+   * The mount has told nothing, and then the device does not give all of the commit that it has found. The first flush settles
+   * that: from then on whatever is not saved is this mount's own, and an `fsync` for that has to fail.
+   */
+  private hearsOfDoubt(volume: Volume): void {
+    this.hearsOfLoss(volume)
+    const { flushed } = this.device
+    const cause = "the page hears of a loss, and only this mount can have written that"
+    this.session.world.always(DiskCheck.REPLIES, flushed === 1, cause, `${flushed} flushes`)
+    // A mount may say so from now on, also when no `fsync` has answered by then.
+    this.past.lostSince = volume.lostSince
+    this.settle(volume, this.found)
+  }
+  /** Lost blocks that this state has: from now on they may be missing if the page knows, and must not if it doesn't. */
+  private settle(volume: Volume, version: number): void {
+    const { past, found, session, device } = this
+    const { world, medium, called } = session
+    const told = volume.lostSince
+    for (const { block, isKnown } of answered({ past, medium, called, found, version, told })) {
+      const what = isKnown ? "knows" : "has not heard"
+      world.note(`block ${block} may be missing, and the page ${what}`)
+      // A device can hesitate and give it a moment later.
+      const hasLooked = !isKnown || (device.unread.get(block) ?? 0) >= LOOKS_LEAST
+      const cause = "the page hears of a loss, and nobody has looked at the block again"
+      world.always(DiskCheck.REPLIES, hasLooked, cause, `block ${block}`)
+    }
+  }
+  /** A program hears that all of this state is saved. */
+  private answersZero(volume: Volume, version: number): void {
+    const { past, session } = this
+    const { world, medium, pages, clock, loose } = session
+    const asked = past.stateAt(version)
+    this.vouched = asked
+    this.settle(volume, version)
+    if (loose > 0 || !medium.lost.some((lost) => asked.uses(lost))) return
+    // A power cut right here may take no more than what the page knows. Later somebody could have written the block again.
+    const copy = medium.copy()
+    copy.cutPower(NOTHING_SURVIVES, this.pick)
+    this.isProbing = true
+    audit(world, this.program, copy, { past, pages, clock })
+    this.isProbing = false
+  }
+
+  /** A program hears that something is not saved, because of the disk. */
+  private answersError(): void {
+    const { device, session, vouched } = this
+    const { medium, world } = session
+    const { unread, faults, failedReads } = device
+    if (!vouched || unread.size === 0 || faults > failedReads || this.turn.refusals > 0) return
+    // Its flush can have saved more than that, or another tab's, but then this mount need not know.
+    const isSaved = (block: number): boolean => {
+      const kept = medium.kept(block)
+      return kept !== undefined && vouched.uses(kept)
+    }
+    // Whoever reads there gets an error. The next save has nothing to do with it.
+    const isWrong = Array.from(unread.keys()).every(isSaved)
+    const which = `block ${Array.from(unread.keys()).join(", ")}`
+    world.always(DiskCheck.REPLIES, !isWrong, "an fsync fails for contents that are saved", which)
   }
 
   /** Something failed. It began after so many faults, or since the disk Worker has slept. */
@@ -511,6 +598,8 @@ export class Tab {
   /** The same with a disk that does not keep the order of flushes. */
   private probeLoosely(): void {
     const { world, medium, past, pages, clock } = this.session
+    // Nobody can tell what such a disk loses beside that.
+    if (past.stateAt(past.latest).isInDoubt) return
     this.isProbing = true
     try {
       for (let left = this.turn.probes; left > 0; left--) {

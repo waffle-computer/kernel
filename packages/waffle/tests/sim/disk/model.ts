@@ -1,3 +1,4 @@
+import type { LostBlock } from "./medium.ts"
 import { canonicalEntry, EntryType, pictureOf, type Entry } from "./picture.ts"
 import type { Facts } from "./volume-program.ts"
 
@@ -84,7 +85,17 @@ interface Node {
   readonly areFactsNew?: boolean
   /** A program can't see the last change but by the times. */
   readonly hasNewTimes?: boolean
+  /** Pages that need not last, see `doubt`. */
+  readonly inDoubt?: ReadonlyMap<number, LostBlock> | undefined
+  /** Some of them are gone, so a call that needs its contents has no plain answer any more. */
+  readonly isHurt?: boolean | undefined
 }
+/** Whether a block that is in doubt is still there. */
+interface There {
+  shows(lost: LostBlock): boolean
+}
+/** Pages that a mount cannot read, by the paths of their files. */
+export type Lacking = ReadonlyMap<string, readonly number[]>
 /** What all states of one volume share, also those that a crash took away. */
 interface Known {
   lastNode: number
@@ -92,7 +103,9 @@ interface Known {
   readonly numbers: Map<number, number>
 }
 
+const BLOCK = 4096
 const NO_BYTES = new Uint8Array(0)
+const NOTHING_LACKS: Lacking = new Map()
 export const FILE_MODE = 0o644
 export const DIR_MODE = 0o755
 const PROGRAM_MODE = 0o755
@@ -105,9 +118,31 @@ function parentOf(path: string): string {
   return path.slice(0, path.lastIndexOf("/"))
 }
 
+/** The pages of a file that are the same as this block, as far as the file goes. */
+function pagesLike(bytes: Uint8Array, { bytes: block }: LostBlock): readonly number[] {
+  const pages: number[] = []
+  for (let at = 0; at < bytes.length; at += BLOCK) {
+    // Mostly this is enough, and a search asks often.
+    if (bytes[at] !== block[0]) continue
+    const page = bytes.subarray(at, at + BLOCK)
+    if (Buffer.compare(page, block.subarray(0, page.length)) === 0) pages.push(at / BLOCK)
+  }
+  return pages
+}
+/** The pages in doubt that are not there any more. */
+const goneOf = ({ inDoubt }: Node, there: There): readonly number[] =>
+  Array.from(inDoubt ?? [])
+    .filter(([, lost]) => !there.shows(lost))
+    .map(([page]) => page)
+function withoutPages(bytes: Uint8Array, pages: readonly number[]): Uint8Array {
+  const left = bytes.slice()
+  for (const page of pages) left.fill(0, page * BLOCK, (page + 1) * BLOCK)
+  return left
+}
+
 /**
- * The tree that a program expects, from its own requests alone. It knows nothing of blocks, pages or
- * logs, and never asks the volume.
+ * The tree that a program expects, from its own requests alone. It knows nothing of pages or logs, and of blocks only
+ * those that `doubt` names. It never asks the volume.
  */
 export class Model {
   /** Nodes by number, so that two names can share one. */
@@ -129,16 +164,17 @@ export class Model {
   }
 
   /** Whether the request has one plain answer: success. The writer asks for nothing else. */
-  allows({ kind, path, to }: Op): boolean {
+  allows({ kind, path, to, length }: Op): boolean {
     switch (kind) {
       case OpKind.SYNC:
       case OpKind.REST:
         return true
       case OpKind.WRITE:
-        return this.typeOf(path) === EntryType.FILE || this.isFree(path)
+        return this.isWhole(path) || this.isFree(path)
       case OpKind.TRUNCATE:
+        return this.isWhole(path) || (this.typeOf(path) === EntryType.FILE && length === 0)
       case OpKind.READ:
-        return this.typeOf(path) === EntryType.FILE
+        return this.isWhole(path)
       case OpKind.BRING:
       case OpKind.ARRIVE:
         return this.isElsewhere(path)
@@ -193,6 +229,11 @@ export class Model {
   private typeOf(path: string): EntryType | undefined {
     return this.nodes.get(this.numberOf(path))?.type
   }
+  /** A file with all of its contents. */
+  private isWhole(path: string): boolean {
+    const node = this.nodes.get(this.numberOf(path))
+    return node?.type === EntryType.FILE && !node.isHurt
+  }
 
   /** The contents of a file are not in the volume. */
   isElsewhere(path: string): boolean {
@@ -234,13 +275,17 @@ export class Model {
     const next = new Uint8Array(Math.max(old.length, at + bytes.length))
     next.set(old)
     next.set(bytes, at)
-    this.change(path, { bytes: next, mode: this.ownMode(path) })
+    const [first, end] = [Math.floor(at / BLOCK), (at + bytes.length) / BLOCK]
+    const inDoubt = this.doubtsIn(path, (page) => page < first || page >= end)
+    this.change(path, { bytes: next, mode: this.ownMode(path), inDoubt })
   }
 
   resized(path: string, length: number): void {
     const next = new Uint8Array(length)
     next.set(this.bytesOf(path).subarray(0, length))
-    this.change(path, { bytes: next, hash: undefined, mode: this.ownMode(path) })
+    const inDoubt = this.doubtsIn(path, (page) => page * BLOCK < length)
+    const isHurt = length > 0 && this.nodes.get(this.numberOf(path))!.isHurt
+    this.change(path, { bytes: next, hash: undefined, mode: this.ownMode(path), inDoubt, isHurt })
   }
   /** It was empty and is, but somebody has emptied it, which gives it new times. */
   renewed(path: string): void {
@@ -292,7 +337,9 @@ export class Model {
 
   private change(path: string, part: Partial<Node>): void {
     const number = this.numberOf(path)
-    this.nodes.set(number, { ...this.nodes.get(number)!, areFactsNew: false, ...part })
+    // New contents are in other blocks than those that were in doubt.
+    const fresh = part.bytes ? { inDoubt: undefined, isHurt: undefined } : {}
+    this.nodes.set(number, { ...this.nodes.get(number)!, areFactsNew: false, ...fresh, ...part })
   }
 
   keptOpen(path: string): void {
@@ -413,14 +460,66 @@ export class Model {
     return undefined
   }
 
+  // ---- What the page has heard may be missing ----
+
+  /** Whether a file has a page that is the same as this block. */
+  uses(lost: LostBlock): boolean {
+    return Array.from(this.nodes.values()).some(({ bytes }) => pagesLike(bytes, lost).length > 0)
+  }
+  /** From now on the files that have this block may lack it, and nothing else. */
+  doubt(lost: LostBlock): void {
+    for (const [number, node] of Array.from(this.nodes)) {
+      const pages = pagesLike(node.bytes, lost)
+      if (pages.length === 0) continue
+      const inDoubt = new Map(node.inDoubt)
+      for (const page of pages) inDoubt.set(page, lost)
+      this.nodes.set(number, { ...node, inDoubt })
+    }
+  }
+  private doubtsIn(path: string, isLeft: (page: number) => boolean): Node["inDoubt"] {
+    const { inDoubt } = this.nodes.get(this.numberOf(path))!
+    return inDoubt && new Map(Array.from(inDoubt).filter(([page]) => isLeft(page)))
+  }
+
+  /** What some program can still get at. */
+  private reachable(): readonly (readonly [number, Node])[] {
+    const numbers = new Set(this.names.values())
+    if (this.kept !== 0) numbers.add(this.kept)
+    return Array.from(numbers, (number) => [number, this.nodes.get(number)!] as const)
+  }
+  get isInDoubt(): boolean {
+    return this.reachable().some(([, { inDoubt }]) => inDoubt !== undefined && inDoubt.size > 0)
+  }
+  /** Something that was in doubt is gone. */
+  lacksSome(there: There): boolean {
+    return this.reachable().some(([, node]) => goneOf(node, there).length > 0)
+  }
+  /** Nobody asks for the contents of such a file any more. */
+  giveUp(there: There): void {
+    for (const [number, node] of this.reachable())
+      if (goneOf(node, there).length > 0) this.nodes.set(number, { ...node, isHurt: true })
+  }
+
+  /** What a mount shows that lacks this, or nothing when some of it has to be there. */
+  pictureWithout(lacking: Lacking, there: There): string | undefined {
+    const mayLack = Array.from(lacking).every(([path, pages]) => {
+      const node = this.nodes.get(this.numberOf(path))
+      const gone = node ? goneOf(node, there) : []
+      return pages.length > 0 && pages.every((page) => gone.includes(page))
+    })
+    return mayLack ? this.picture(lacking) : undefined
+  }
+
   /** Everything a program can see, in one text. */
-  picture(): string {
+  picture(lacking = NOTHING_LACKS): string {
     const links = new Map<number, number>()
     for (const number of this.names.values()) links.set(number, (links.get(number) ?? 0) + 1)
     const entries = Array.from(this.names, ([path, number]): Entry => {
-      const { type, mode, bytes, target, hash } = this.nodes.get(number)!
-      const elsewhere = hash === undefined ? undefined : { hash, size: bytes.length }
-      return { path, type, mode, bytes, target, elsewhere, links: links.get(number)! }
+      const { type, mode, bytes: all, target, hash } = this.nodes.get(number)!
+      const elsewhere = hash === undefined ? undefined : { hash, size: all.length }
+      const lacks = lacking.get(path)
+      const bytes = lacks ? withoutPages(all, lacks) : all
+      return { path, type, mode, bytes, target, elsewhere, lacks, links: links.get(number)! }
     })
     return pictureOf(entries.map(canonicalEntry))
   }

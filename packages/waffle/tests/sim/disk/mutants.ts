@@ -94,6 +94,10 @@ export const lastCommitMutants: readonly SuiteMutant[] = [
   },
 ]
 const RECORD_WRITTEN = "this.file, bytes, place * PAGE"
+const TELLS_DOUBT = "    if (this.isProven && isInDoubt) this.tellDoubt()\n"
+const LAST_IS_SAVED = "    const isLastSaved = this.log.group <= this.savedGroup\n"
+const OWN_BLOCK_FAILS =
+  '    if (isInDoubt && this.flushes > 0) throw new NotWritten(Errno.IO, "a block cannot be read")\n'
 /** What an owner writes again before its first commit. */
 const [UNLOGGED_AGAIN, LAST_AGAIN] = [
   "writeAgain(file, contentsLeft(unlogged))",
@@ -222,13 +226,83 @@ export const mutants: readonly DiskDefect[] = [
     foundIn: "sync-after-failed-flush",
   },
   {
-    // A block that the device does not give at the first look is left out, and the sync says that all is saved.
+    // A block that the device does not give at the first look is left out, and the page hears of a loss that is none.
     name: "last-commit-read-only-once",
     file: VOLUME,
     find: "contentsAt(file, run, LOOKS_MOST)",
     replace: "contentsAt(file, run)",
-    caughtBy: DiskCheck.OPENS,
+    caughtBy: DiskCheck.REPLIES,
     foundIn: "commit-written-again-reads-twice",
+  },
+  {
+    name: "unreadable-block-left-out-in-silence",
+    file: DISK,
+    find: TELLS_DOUBT,
+    replace: "",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "commit-written-again-stays-unreadable",
+    alsoIn: ["own-commit-stays-unreadable"],
+  },
+  {
+    name: "doubt-told-after-the-answer",
+    file: DISK,
+    find: TELLS_DOUBT,
+    // Just before the second answer.
+    replace: `    if (this.isProven && isInDoubt) {
+      const { answer } = this
+      let answers = 0
+      this.answer = (want) => {
+        if (++answers === 2) this.tellDoubt()
+        return answer.call(this, want)
+      }
+    }
+`,
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "commit-written-again-stays-unreadable",
+  },
+  {
+    name: "doubt-told-of-an-older-commit",
+    file: DISK,
+    find: "    this.doubt = this.index.latest.slice()\n",
+    replace: "    this.doubt = new Int32Array(this.index.latest.length)\n",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "commit-written-again-stays-unreadable",
+  },
+  {
+    name: "last-commit-counts-as-saved",
+    file: DISK,
+    find: LAST_IS_SAVED,
+    replace: "    const isLastSaved = true\n",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "commit-written-again-stays-unreadable",
+  },
+  {
+    // A sync fails although a flush has covered all that it asks for.
+    name: "saved-commit-counts-as-unsaved",
+    file: DISK,
+    find: LAST_IS_SAVED,
+    replace: "    const isLastSaved = false\n",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "saved-block-stays-unreadable",
+  },
+  {
+    // The page hears of changes that may be missing, and the program that made them hears that they are saved.
+    name: "own-block-only-told",
+    file: DISK,
+    find: OWN_BLOCK_FAILS,
+    replace: "",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "own-block-stays-unreadable",
+    alsoIn: ["own-commit-stays-unreadable"],
+  },
+  {
+    name: "own-block-left-out-in-silence",
+    file: DISK,
+    find: OWN_BLOCK_FAILS,
+    replace: "    if (isInDoubt && this.flushes > 0) return (this.isProven = this.flush())\n",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "own-block-stays-unreadable",
+    alsoIn: ["own-commit-stays-unreadable"],
   },
   {
     // Those of a commit that was cut short, when the file is opened again.

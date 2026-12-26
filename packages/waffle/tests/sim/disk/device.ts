@@ -244,6 +244,12 @@ export class Device {
   refusedWrites = 0
   /** A flush has failed, or a read. After that a volume may have to stop writing for good. */
   isHurt = false
+  /** So many flushes have returned, and whoever asked knows it. */
+  flushed = 0
+  /** So many of the faults were reads. */
+  failedReads = 0
+  /** So often has a read of this block failed. */
+  readonly unread = new Map<number, number>()
   /** So often has an open file ended. */
   endings = 0
   /** The tab was hidden and has the file again. */
@@ -513,6 +519,7 @@ export class Device {
       this.medium.flush()
       this.report.note("flush")
       if (fault) this.end()
+      this.flushed += 1
       return
     }
     const { survivors, after } = this.fault!
@@ -571,7 +578,7 @@ export class Device {
     if (!this.fault) return undefined
     const kind = kindFor(call, this.fault.kind)
     if (ENDINGS.includes(kind)) this.endings += 1
-    else this.failed(call)
+    else this.failed(call, range)
     this.report.note(`${call} ${moment.nth} is ${kind}`)
     return kind
   }
@@ -580,10 +587,17 @@ export class Device {
     if (point === null) return false
     return "what" in point ? this.aimed.isAt(point) : isAt(point, moment)
   }
-  private failed(call: IoCall): void {
+  private failed(call: IoCall, { at, length }: Range): void {
     this.faults += 1
+    if (call === IoCall.READ) this.noteUnread(at / BLOCK, (at + length) / BLOCK)
     if (call === IoCall.FLUSH || call === IoCall.READ) this.isHurt = true
     else this.refusedWrites += 1
+  }
+
+  private noteUnread(from: number, end: number): void {
+    this.failedReads += 1
+    for (let block = Math.floor(from); block < end; block++)
+      this.unread.set(block, (this.unread.get(block) ?? 0) + 1)
   }
 
   /** Whether a fault hits this call too. It counts calls as its point does. */
