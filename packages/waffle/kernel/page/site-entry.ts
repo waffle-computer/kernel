@@ -3,7 +3,8 @@
  * file, and waits about 50 ms for the disk. So the page has it do that while the files of the start are on their way.
  *
  * The page doesn't ask for its lock so early: whoever has asked for one before the site's data is cleared has other locks than those
- * who ask first after it. The page and its Workers would then need a reload. So this asks for something that the runtime never uses.
+ * who ask first after it. The page and its Workers would then need a reload. So this asks for a cache that
+ * nobody has, which takes no lock and writes nothing that a page can see.
  */
 const NEVER_THERE = "waffle-never-there"
 
