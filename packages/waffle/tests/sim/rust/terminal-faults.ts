@@ -254,6 +254,13 @@ const ofInput = [
     "wait_if_it_may(locked, me, file, row.read_wait())?",
     "if until.is_some() { wait_alone(me.slot) } else { wait_if_it_may(locked, me, file, row.read_wait())? }",
   ),
+  fault(
+    "reader-off-its-list-and-not-told",
+    GOES_ON,
+    SESSIONS,
+    "    // Somebody may have waited for a line that is theirs only now, or no longer.\n    wake_waiters(locked, row.read_wait());\n",
+    "    locked.set(&row.read_wait().waiting[0], 0);\n",
+  ),
   // As in TypeScript, where it is a known fault.
   fault(
     "line-ends-a-read-that-asks-for-more",

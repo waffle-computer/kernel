@@ -68,6 +68,8 @@ export const LINE_IN_READ = "terminal.line-during-a-read"
 export const OUT_OF_TIME = "terminal.read-out-of-time"
 /** More keys came for a `read` that waited and had some already, and it heard of them. */
 export const TOLD_OF_KEYS = "terminal.reader-told-of-more-keys"
+/** Keys came for a `read` when somebody else had already begun to wake it, for these keys or for something else. */
+export const BEING_TOLD = "terminal.keys-for-a-reader-that-is-being-told"
 /** A Worker had ended between a change that prints and the word that tells the page, and somebody else told it. */
 export const TOLD_LATER = "terminal.output-told-by-another-one"
 /** The page typed the rest of a long paste because somebody had told it of room. */
