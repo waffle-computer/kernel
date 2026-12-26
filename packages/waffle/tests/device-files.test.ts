@@ -22,7 +22,6 @@ import {
   OpenStatus,
   READER_CONTROL_BYTES,
   RECORD_RING_HEADER_BYTES,
-  type GraphicsOpen,
 } from "../browser/display/protocol.js"
 import { MediaArena } from "../browser/media/arena.js"
 import {
@@ -43,7 +42,6 @@ const BUILD_TIMEOUT_MS = 60_000
 const RING_BYTES = 4096
 
 interface Devices {
-  readonly gpu: typeof import("../browser/gpu/gpu-guest.js")
   readonly audio: typeof import("../browser/audio/audio-guest.js")
   readonly media: typeof import("../browser/media/media-guest.js")
 }
@@ -61,7 +59,7 @@ beforeAll(async () => {
     await writeFile(path, files[device])
     return (await import(pathToFileURL(path).href)) as never
   }
-  devices = { gpu: await load("gpu"), audio: await load("audio"), media: await load("media") }
+  devices = { audio: await load("audio"), media: await load("media") }
 }, BUILD_TIMEOUT_MS)
 
 afterAll(() => rm(root, { recursive: true, force: true }))
@@ -93,29 +91,6 @@ function opener(imports: WebAssembly.Imports, namespace: string): () => number {
   const open = imports[namespace]?.open
   if (typeof open !== "function") throw new Error(`Missing ${namespace}.open`)
   return () => open(0, 64)
-}
-
-function gpuRig({ memory, live }: RigHooks): OpenRig {
-  let pending: GraphicsOpen | undefined
-  const guest = devices.gpu.createGraphicsGuest(
-    {
-      port: guestPort((message) => (pending ??= message as GraphicsOpen)),
-      gpu: true,
-      revocation: new SharedArrayBuffer(64),
-      surfaces: [],
-      commandBytes: RING_BYTES,
-      completionBytes: RING_BYTES,
-    },
-    memory,
-    live,
-  )
-  return {
-    open: opener(guest.imports, WasmImportModule.RuntimeGpu),
-    answer() {
-      if (!pending) throw new Error("The guest asked for no connection")
-      Atomics.store(new Int32Array(pending.control), OpenControl.status, OpenStatus.open)
-    },
-  }
 }
 
 function audioRig({ memory, live }: RigHooks): OpenRig {
@@ -181,7 +156,6 @@ function mediaRig({ memory, live }: RigHooks): OpenRig {
 }
 
 const rigs: Record<Device, (hooks: RigHooks) => OpenRig> = {
-  gpu: gpuRig,
   audio: audioRig,
   media: mediaRig,
 }

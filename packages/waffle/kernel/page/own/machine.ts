@@ -64,6 +64,8 @@ export async function startSystem(
     image: new SystemImage(system.image),
     watches: () => addedTo(kernel).watches,
     bring: (...file) => system.pending.bringContents(...file),
+    serveGraphics: (desk) => void (system.desk = desk),
+    dropGraphics: (worker, gone) => system.dropGraphics(worker, gone),
     openLanes: () => system.openLanes(),
     compileAhead: (path) => system.compileAhead(path),
     placeCopies: (...given) => system.forkFiles.place(...given),
