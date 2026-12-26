@@ -10,6 +10,7 @@ import {
 } from "../../packages/waffle/kernel/core-ts/files/src/shared/disk-state.ts"
 import { Head } from "../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
 import { watchDevice } from "./device.ts"
+import { loseCommit } from "./lose-commit.ts"
 import { Tab, type TabOptions, TabState } from "./tab.ts"
 
 /** The number in the lock of a Worker that no tab ever starts, so nobody takes it for its own. */
@@ -19,6 +20,11 @@ const ANSWER_MS = 1000
 const noAnswer = (): Promise<string> =>
   new Promise((resolve) => void setTimeout(resolve, ANSWER_MS, "no answer"))
 let tab: Tab | undefined
+const errors: string[] = []
+function onError(error: unknown): void {
+  errors.push(String(error))
+  console.error(error)
+}
 const began: Promise<string>[] = []
 const openedAt = Date.now()
 let holdDisk: (() => void) | undefined
@@ -40,7 +46,7 @@ async function leaveBusy(busyMs: number) {
 const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   /** Returns once this tab leads and has started, or sees another one that does. */
   async open(volume: string, options: TabOptions = {}) {
-    const opened = await Tab.open(volume, { guests: GUEST_NAMES, ...pageCore, ...options })
+    const opened = await Tab.open(volume, { guests: GUEST_NAMES, ...pageCore, onError, ...options })
     tab = opened
     void tellSteps(opened)
     // `followPage` does this for a page of a product. Here the script says when somebody looks.
@@ -56,6 +62,11 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     tab.setHidden(true)
     return tab.state
   },
+  /** What `onError` was called with. */
+  async errors() {
+    return errors
+  },
+  loseCommit,
   async until(...states: TabState[]) {
     return tab!.until(...states)
   },

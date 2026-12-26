@@ -27,6 +27,13 @@ export const DiskNews = {
   FAILED: "failed",
 } as const
 export type DiskNews = (typeof DiskNews)[keyof typeof DiskNews]
+/** Saved changes that are missing. */
+export interface Lost {
+  /** All that was saved until then is there, in ms since 1970. 0 when nothing at all is left. */
+  readonly since: number
+  /** They may be there, but the device can't read the place that would tell. */
+  readonly isInDoubt: boolean
+}
 export interface FromDisk {
   readonly news: DiskNews
   readonly error?: string
@@ -37,4 +44,6 @@ export interface FromDisk {
   readonly openAt?: number
   /** How long the mount itself took. */
   readonly mountMs?: number
+  /** What the mount did not find any more. */
+  readonly lost?: Lost | undefined
 }

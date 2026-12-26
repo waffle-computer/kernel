@@ -3,11 +3,13 @@
  * one shows the leader's terminals over the same channel. Nothing said here decides who leads.
  */
 import { BroadcastChannelConstructor } from "../../proc/intrinsics/channels.ts"
+import type { Lost } from "./news.ts"
 
 const Kind = { WHO: "who", LEADING: "leading", RUN: "run", RESULT: "result" } as const
 type Message =
   | { readonly kind: typeof Kind.WHO }
-  | { readonly kind: typeof Kind.LEADING; readonly tab: string }
+  /** `lost`: what the leader's volume has lost. Its app can only tell the person who looks at that tab. */
+  | { readonly kind: typeof Kind.LEADING; readonly tab: string; readonly lost?: Lost | undefined }
   | { readonly kind: typeof Kind.RUN; readonly id: string; readonly script: string }
   | {
       readonly kind: typeof Kind.RESULT
@@ -27,10 +29,16 @@ export class View {
   /** The tab that last said it leads. */
   leader: string | undefined
   private readonly tellLeader = new Set<() => void>()
+  /** What the volume had lost when this tab mounted it. */
+  private lost: Lost | undefined
+  /** What `onLost` was called with last. Whoever leads next finds the same. */
+  private told: Lost | undefined
 
   constructor(
     volume: string,
     private readonly tab: string,
+    /** Hears of each loss once, whichever tab has found it. */
+    private readonly onLost: (lost: Lost) => void,
   ) {
     this.channel = new BroadcastChannelConstructor(`view:${volume}`)
     this.channel.onmessage = ({ data }: MessageEvent<Message>) => this.receive(data)
@@ -44,9 +52,10 @@ export class View {
     if (message.kind === Kind.LEADING) {
       if (this.leader !== message.tab) this.giveUpWaiting()
       this.follow(message.tab)
+      this.tellLost(message.lost)
     } else if (message.kind === Kind.RESULT) this.settle(message.id, message.value, message.error)
     else if (!this.runs) return
-    else if (message.kind === Kind.WHO) this.post({ kind: Kind.LEADING, tab: this.tab })
+    else if (message.kind === Kind.WHO) this.sayLeading()
     else void this.answer(message.id, message.script, this.runs)
   }
   private async answer(
@@ -87,7 +96,21 @@ export class View {
     }
     this.follow(this.tab)
     this.giveUpWaiting()
-    this.post({ kind: Kind.LEADING, tab: this.tab })
+    this.sayLeading()
+  }
+  /** This tab has mounted the volume. The others hear of it when it leads, and those that come later when they ask. */
+  hasFound(lost: Lost | undefined): void {
+    this.lost = lost
+    this.tellLost(lost)
+  }
+  private sayLeading(): void {
+    this.post({ kind: Kind.LEADING, tab: this.tab, lost: this.lost })
+  }
+  private tellLost(lost: Lost | undefined): void {
+    const { told } = this
+    if (!lost || (lost.since === told?.since && lost.isInDoubt === told.isInDoubt)) return
+    this.told = lost
+    this.onLost(lost)
   }
   private follow(leader: string): void {
     this.leader = leader

@@ -10,6 +10,7 @@ import { Kernel, DISK_OWNER } from "../core.ts"
 import { OtherBuild } from "../page/needs-reload.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { SiteCleared, type VolumeFile } from "../../store/disk/disk-file.ts"
+import { lostSince } from "../../store/disk/disk-hold.ts"
 import { MountOver, runDisk } from "../../store/disk/disk-loop.ts"
 import { holdLife } from "../../store/disk/disk-watch.ts"
 import { openVolume } from "../../store/disk/volume.ts"
@@ -55,7 +56,10 @@ async function mount(setup: DiskSetup): Promise<void> {
   if (setup.checkpointAt) disk.checkpointAt = setup.checkpointAt
   disk.onAnswered = () => kernel.wakeDiskWaiters()
   disk.lock.onDropped = kernel.mutex.onDropped
-  tell(DiskNews.MOUNTED, { mountMs: performance.now() - started })
+  const mountMs = performance.now() - started
+  const since = lostSince(w)
+  const lost = since === undefined ? undefined : { since, isInDoubt: disk.loss === undefined }
+  tell(DiskNews.MOUNTED, { mountMs, lost })
   try {
     await runDisk({
       w,
