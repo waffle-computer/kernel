@@ -152,24 +152,48 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   In others the page is one of the readers. With the core in Rust it copies long pieces from the ring by
   itself, without the lock, and then asks whether they were still there.
 - `epoll` has a program that adds, changes or drops one watch of an epoll, or reads the bytes that all
-  watches wait for, and ends in the middle. Its parent has to hear of what there was before, or of what
-  there is after that. `epoll/orders.ts` ends the program before each access of every change.
+  watches wait for. Its parent has to hear of what there was before, or of what there is after that. One of
+  the two may end in the middle. `epoll/orders.ts` ends the program before each access of every change, and
+  in one list the parent before each access while it waits for news.
 - `file-locks` has programs that lock files and bytes of them, wait for each other, and end with what they
   have. They also close a second descriptor of a file, which costs a process its own locks there. In some
   runs three or four of them wait for each other in a circle, and one has to be refused. In
   `file-locks/orders.ts` two of them want each other's bytes, or one ends before each access of its calls
   while another one waits.
+- `terminal` has programs that print and one that reads, a shell that changes the settings, somebody who
+  types, and signals. Its checks work out from the terminal's row what the page has to show and what the
+  reader has to get. `terminal/orders.ts` ends a writer before each access of its calls, also while it does
+  the page's work, or ends the shell. In other lists somebody stands still with the lock while the page
+  types, so that a key stops the output while it has no room, or comes just before the shell throws the
+  input away. In one list the shell does that while a program waits for the rest of its keys, and in another
+  it asks for whole lines then, and a short line comes.
 
 Some things do not happen in these suites yet:
 
-- `mask`: a signal that comes just before the call that holds it back has to be handled first, and nobody
-  checks that.
+- `mask`: only one signal comes, so nobody checks in which order two of them are handled.
 - `fast-calls`: a copy never takes the place of an open descriptor, and none is marked to close with the next
   `exec`. Nobody closes the last descriptor of a file.
 - `pipe`: at most one process ends in the middle of a call, and none both reads and writes.
 - `epoll`: no watched file is closed or replaced, nobody hears of a hangup, and all watches wait for bytes
-  in a pipe. The parent always asks for more events than there are, and never ends in the middle of its call.
+  in a pipe. A parent that ends in the middle of its call has asked for only one event.
 - `file-locks`: no program opens a file twice, and none closes its last descriptor of one before it ends.
+- `terminal`: one program reads at most, and it always waits for what is typed. Nobody types more than the
+  terminal has room for. No program has a handler for the signal of a new size, so nobody checks that it
+  comes. Nobody checks either whether the group in front is told when the shell ends after the page has shut
+  the terminal. Of the time limit of a `read` the checks see that the call does not come back before half of
+  it is over, and that it does come back, but not how late. When a Worker hears that it has to stop, nothing
+  tidies up after the call that was cut short.
+
+Two faults are known here, and only the core in TypeScript has them. Both are about a `read` with a least
+count and a time limit, and `parts/terminal/known.ts` names them:
+
+- The shell throws the input away while the call waits for more keys. When the time is over, the call answers
+  0, which means the end of the input. While the terminal is open, the checks let a 0 pass only when input was
+  thrown away during the call, the call has lasted at least as long as its time limit, and there was nothing
+  that it could take.
+- The shell asks for whole lines while the call waits. Then one line ends the call, although it is shorter
+  than the least count. The checks let a line do that on this core only. Any other short answer needs a reason
+  on both cores: no key came for half of the time limit, the program was stopped, or the terminal is shut.
 
 They all use the kernel's lock too, and its checks hold there as well. In the end the rules in
 `lab/isolation/rules.ts` look at all tables. `test:sim` goes through the short lists, and
@@ -209,8 +233,8 @@ to reach shared memory go past the scheduler unnoticed. These are known, and the
 ### Simulate threads with the core in Rust
 
 Each of these suites is there once more, with the same plans and the same rules: `lock-lives-in-rust`,
-`lock-turns-in-rust`, `mask-in-rust`, `fast-calls-in-rust`, `pipe-in-rust`, `epoll-in-rust` and
-`file-locks-in-rust`. There the Workers make their changes with the
+`lock-turns-in-rust`, `mask-in-rust`, `fast-calls-in-rust`, `pipe-in-rust`, `epoll-in-rust`,
+`file-locks-in-rust` and `terminal-in-rust`. There the Workers make their changes with the
 [core in Rust](adr/014-rust-for-the-kernel-core.md), and so does the page as long as it does not have the lock
 itself. In `lock-turns-in-rust` only those Workers do that wait for the lock. The ones
 that take it again and again step aside after each change, and that is TypeScript, as is all that the page
@@ -230,8 +254,9 @@ it imports. One build has all of them, and is told with its start which one coun
 
 In a system the core in Rust may leave any call to the one in TypeScript, and no program notices, because
 both keep the same rules. Here that fails the run, whichever call it is, so these suites can't pass by
-looking at the other core. `tests/sim/rust/core.ts` lists the calls for which the same number means something
-else.
+looking at the other core. A Worker that was told to stop is the exception: its program may be gone with all
+its open files, so its call only says that it has to stop. `tests/sim/rust/core.ts` lists the calls for which
+the same number means something else.
 
 A run that finds nothing says less there than the words "the core passes" would:
 
@@ -244,16 +269,21 @@ A run that finds nothing says less there than the words "the core passes" would:
 - A call that breaks down may leave a turn that is still to be counted. Nothing checks what becomes of it.
 - Of all that programs can ask for, the other suites have only `read` and `write` at a pipe, `epoll_ctl` and
   `epoll_pwait` for one end of a pipe, file locks, `dup`, `close`, the end of a process, and one signal that is
-  sent with `kill`, held back and handled. They also take blocks and give them back, and the page clears away
-  one program or gives up the system. The rest of the kernel has no suite on this core.
+  sent with `kill`, held back and handled. At a terminal they have `read`, `write`, `poll` for room, and the
+  `ioctl` calls that put a group in front, change the settings and throw input or output away. They also take
+  blocks and give them back, and the page clears away one program or gives up the system. The rest of the
+  kernel has no suite on this core.
+- A terminal and the processes that use it are made in TypeScript before anybody runs. No program has the
+  other side of one, and none makes a session or a group.
 - An epoll is made in TypeScript before anybody runs, and after the run TypeScript asks it what it has to tell.
-- At a pipe only the read beside an epoll never waits. A program has one thread, except that in some runs of
-  `mask-in-rust` there is a second one, which holds all signals back.
+- At a pipe only the read beside an epoll never waits, and at a terminal only a `write`. A program has one
+  thread, except that in some runs of `mask-in-rust` there is a second one, which holds all signals back.
 - Nobody has a program, so the part of the core that stands beside programs is not there. `rust/program.ts`
   does for these calls what that part does: it moves the bytes, waits, makes a call again, and asks after a
-  change of the mask whether a handler has to run. It has no time limits, no signal cuts another call short, it
-  moves all bytes from one place, and gives the range of a lock from the start of the file. A fault in the real
-  part would not show.
+  change of the mask whether a handler has to run. `rust/at-terminal.ts` does it for a terminal, where a program
+  looks before each try whether a signal has stopped or ended it. The only time limit is that of a `read` at a
+  terminal, no handler cuts another call short, all bytes come from one place, and the range of a lock counts
+  from the start of the file. A fault in the real part would not show.
 - Some of it is still TypeScript: the change that frees files, those of the disk Worker, those that the page
   makes with the lock in hand, waiting for the lock, and writers that step aside.
 

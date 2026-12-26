@@ -155,6 +155,13 @@ export const faults = [
     "(Atomics.load(this.words, at) | IS_RETIRED) + 2)",
   ),
   fault(
+    "page-leaves-handles-of-an-ended-worker-open",
+    CLEARED,
+    BURIAL,
+    "await kernel.whenTaken(() => files.close(handle), LOCK_LIMIT_MS)",
+    "await kernel.whenTaken(() => 0 * handle, LOCK_LIMIT_MS)",
+  ),
+  fault(
     "undone-before-its-end",
     ALONE,
     BURIAL,

@@ -1,6 +1,6 @@
 import { faultsForSeeds, testFaultsInOrders, testOrders } from "../lock/order-tests.ts"
 import { testFaults, testSeeds } from "../seed-tests.ts"
-import { partSearchesInRust, partSuitesInRust } from "./suites.ts"
+import { partSearchesInRust, partSuitesInRust, terminalInRust } from "./suites.ts"
 
 /** As for the core in TypeScript. */
 const SEEDS = 500
@@ -20,6 +20,8 @@ const ONLY_IN_ORDERS = {
   "wait-remembered-after-it-is-over": "every-turn-of-two-file-locks-in-rust",
   "nobody-looks-again-after-a-death": "every-end-of-a-lock-change-in-rust",
   "added-watch-counted-without-a-note": "every-end-of-one-epoll-change-in-rust",
+  "dropped-watch-without-a-note": "every-end-of-a-dropped-watch-in-rust",
+  "one-shot-used-up-without-a-note": "every-end-of-a-wait-for-news-in-rust",
   "block-taken-without-a-note": "every-end-of-a-write-in-rust",
   "more-room-without-a-note": "every-end-of-a-write-in-rust",
   "begins-anew-without-a-note": "every-end-of-a-new-beginning-in-rust",
@@ -40,11 +42,15 @@ const SHORT_LISTS = [
   "every-end-of-a-new-beginning-in-rust",
   "every-stop-of-a-read-in-place-in-rust",
   "every-end-of-one-epoll-change-in-rust",
+  "every-end-of-a-dropped-watch-in-rust",
+  "every-end-of-a-wait-for-news-in-rust",
 ] as const
 
-for (const suite of partSuitesInRust) {
+/** The terminal has a file of its own. */
+const suites = partSuitesInRust.filter((suite) => suite !== terminalInRust)
+for (const suite of suites) {
   testSeeds(suite, SEEDS)
   testFaults(suite, faultsForSeeds(suite, ONLY_IN_ORDERS))
 }
-testFaultsInOrders(ONLY_IN_ORDERS, partSearchesInRust, partSuitesInRust)
+testFaultsInOrders(ONLY_IN_ORDERS, partSearchesInRust, suites)
 for (const name of SHORT_LISTS) testOrders(name, partSearchesInRust[name])
