@@ -280,6 +280,11 @@ pub trait Rule: Copy {
     fn enter(self, child: InodeId) -> Result<(), Errno>;
     /// Who goes on behind a link in the directory `from`.
     fn behind(self, who: Who, from: InodeId, link: InodeId) -> Result<Who, Errno>;
+    /// Whether the walk may go through this link of `/proc`.
+    #[inline(always)]
+    fn through(self, _: ProcId) -> Result<(), Errno> {
+        Ok(())
+    }
     /// Why this name is missing in `directory`.
     #[inline(always)]
     fn missing(self, area: &Area, directory: InodeId, name: Name) -> Refusal {
@@ -558,6 +563,7 @@ impl<'held, R: Rule> Walk<'held, R> {
             }
             Node::Computed(link) => {
                 let Looks { quiet, process } = self.looks.ok_or(Miss::UnderLock)?;
+                self.rule.through(link)?;
                 let lead = proc::lead(quiet, self.area, self.who, process, link);
                 if let Lead::To(node) = lead.unpack()? {
                     self.name = proc::opened_by(quiet, link);
