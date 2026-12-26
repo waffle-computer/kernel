@@ -11,12 +11,14 @@
  * `settled` after collection so a `WeakRef.deref()` never runs right before `Bun.gc(true)` in
  * the same turn.
  *
- * Neither reaches the frames that call this function after each `await`, where a promise's reactions
- * run. What waited there before can leave a word that stays for good. A Wasm program that waited
- * always does: its saved stack is then alive in every pass, with the program's instance and its
- * memory. So every other pass collects from a timer's callback, which has other frames below it.
- * Without that, only a collection of Bun's own found such a program, which comes every second, or
- * every 30 seconds once the heap has stopped growing.
+ * Neither reaches the frames below the collector, which belong to the event loop. A word that an
+ * earlier turn left there can stay for good, and lead to a program that has ended, with its instance
+ * and its memory. What comes after an `await` has other frames below it than a callback. But a timer
+ * ends `Bun.sleep`, so both of these run while Bun goes through its timers, and may share such a
+ * word. So passes also collect from where the loop runs immediates and where it runs messages. An
+ * object that is really held stays, wherever the collection starts. With fewer places, only a
+ * collection of Bun's own found some programs, which comes every second, or every 30 seconds once
+ * the heap has stopped growing.
  *
  * JSC's optimizing compilers hold what they compile against: a plan keeps the values of the
  * frame it will enter, such as `this`, and the closures it inlined, from when it is queued until
@@ -33,8 +35,9 @@ export async function collectGarbage(
   await Bun.sleep(5)
   for (let pass = 0; ; pass++) {
     installReadyJitPlans()
-    if (pass % 2 === 0) collectOnce(pass)
-    else await inTimer(() => collectOnce(pass))
+    // Each place goes through all depths.
+    const collect = (): void => collectOnce(Math.floor(pass / PLACES.length))
+    await PLACES[pass % PLACES.length]!(collect)
     await Bun.sleep(5)
     if (pass < 4) continue
     if (settled()) return true
@@ -44,13 +47,39 @@ export async function collectGarbage(
   }
 }
 
+/**
+ * For the message of a test that failed: one more collection from an immediate. If it frees what
+ * `collectGarbage` didn't, a word on the stack had hidden that, and nothing held it.
+ */
+export async function collectInImmediate(): Promise<void> {
+  await inImmediate(() => collectOnce(0))
+  await Bun.sleep(5)
+}
+
 function collectOnce(pass: number): void {
   scrubStack(64, pass)
   collectFromDepth(pass % 16)
 }
 
+type Place = (work: () => void) => void | Promise<void>
+/** From where the passes collect, by turns. */
+const PLACES: readonly Place[] = [(work) => work(), inTimer, inImmediate, inMessage]
+
 function inTimer(work: () => void): Promise<void> {
   return new Promise((resolve) => void setTimeout(() => resolve(work())))
+}
+function inImmediate(work: () => void): Promise<void> {
+  return new Promise((resolve) => void setImmediate(() => resolve(work())))
+}
+function inMessage(work: () => void): Promise<void> {
+  const { port1, port2 } = new MessageChannel()
+  return new Promise((resolve) => {
+    port1.onmessage = () => {
+      port1.close()
+      resolve(work())
+    }
+    port2.postMessage(0)
+  })
 }
 
 /**
