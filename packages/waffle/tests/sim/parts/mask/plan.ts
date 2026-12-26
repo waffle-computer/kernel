@@ -6,6 +6,8 @@ export interface MaskPlan extends Checked {
   /** How often the thread holds the signal back and lets it in again, and how often it looks for one meanwhile. */
   readonly rounds: number
   readonly looks: number
+  /** Steps before each time that it holds the signal back. It doesn't look for one then. */
+  readonly rests: number
   /** Another thread is the first one of the process. It holds everything back and does nothing. */
   readonly isSecond: boolean
   /** The signal has a handler. Otherwise it ends the process. */
