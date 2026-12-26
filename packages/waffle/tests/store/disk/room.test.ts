@@ -51,7 +51,7 @@ function crowded(pages = PAGES): {
   const { store, disk } = mounted(new MemoryFile(), sizes)
   const loads: number[] = []
   store.loader = {
-    ...disk.loader,
+    names: disk.loader.names,
     load: (ino, first, count) => {
       if (loads.push(ino) > 1000) throw new Error(`still fetching page ${first}`)
       return disk.load(ino, first, count)
@@ -59,7 +59,15 @@ function crowded(pages = PAGES): {
   }
   const write = (path: string, pages: number, value: number): number => {
     const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ, 0o644)
-    expect(store.write(h, new Uint8Array(pages * PAGE).fill(value), 0)).toBe(pages * PAGE)
+    // A program filling the volume can get a short write when the next page needs room.
+    const bytes = new Uint8Array(pages * PAGE).fill(value)
+    let at = 0
+    while (at < bytes.length) {
+      const count = store.write(h, bytes.subarray(at), at)
+      expect(count).toBeGreaterThan(0)
+      at += count
+    }
+    expect(at).toBe(bytes.length)
     return h
   }
   return {
@@ -148,8 +156,6 @@ test.each([
         expect(other.write(small, new Uint8Array(100), i * PAGE)).toBe(100)
       return disk.commit()
     }
-    // Here the disk makes room by committing, so the small writer gets its turn first.
-    store.loader = { ...store.loader!, room: store.onSync }
     const bytes = new Uint8Array(pages * PAGE).fill(5)
     for (let at = 0; at < STREAMED; at += pages)
       expect(store.write(stream, bytes, at * PAGE)).toBe(bytes.length)
