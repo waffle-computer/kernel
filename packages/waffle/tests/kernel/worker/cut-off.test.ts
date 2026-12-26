@@ -88,10 +88,16 @@ async function put(host: SuspendHost, round: Round): Promise<void> {
   await host.files.put(QUIET, quiet(), 0o755)
 }
 const ENTER = new Uint8Array([13])
+type OnReady = (terminal: Terminal) => void | Promise<void>
+/** Lets the program's first round begin, after `onReady`. */
+async function begin(terminal: Terminal, onReady: OnReady): Promise<void> {
+  await onReady(terminal)
+  terminal.type(ENTER)
+}
 /** Runs the program, or a `script` with it, and calls `onReady` while it waits before its first round. That begins after it. */
 function runIt(
   host: SuspendHost,
-  onReady: (terminal: Terminal) => void | Promise<void>,
+  onReady: OnReady,
   script = `exec ${PROGRAM}`,
 ): ReturnType<typeof run> {
   let waiting: Terminal | undefined
@@ -100,13 +106,12 @@ function runIt(
     env: ENV,
     cwd: "/work",
     terminal: { rows: 24, columns: 80, onReady: (terminal) => void (waiting = terminal) },
-    stdout: async () => {
+    stdout: () => {
       const terminal = waiting
       // The terminal shows what is typed too.
       if (!terminal) return
       waiting = undefined
-      await onReady(terminal)
-      terminal.type(ENTER)
+      void begin(terminal, onReady)
     },
     stderr: () => {},
   })
@@ -221,6 +226,9 @@ const known = ({ kernel: { words, worker } }: SuspendHost): number =>
   words[WORKER_BASE + worker * W.WORDS + W.Load]!
 /** Ctrl-C. */
 const INTERRUPT = new Uint8Array([3])
+/** When it was the child that was cut off, the program would go on for ever. */
+const interruptSoon = (terminal: Terminal): void =>
+  void setImmediate(() => terminal.type(INTERRUPT))
 /** More steps than there are from when a Worker knows a child to its start. */
 const STARTING = 128
 testInRust(
@@ -236,8 +244,7 @@ testInRust(
         const others = known(host)
         const cut = afterSteps(step, Mishap.ERROR, kernel.words, kernel.worker, () => {
           whenStepped(undefined)
-          // When it was the child that was cut off, the program would go on for ever.
-          setImmediate(() => terminal.type(INTERRUPT))
+          interruptSoon(terminal)
         })
         // Before its Worker knows the child, nobody could take that along.
         whenStepped(() => void (known(host) > others && cut()))

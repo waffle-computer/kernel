@@ -8,6 +8,7 @@ import {
   MAX_WORKERS,
   P,
   PAGE_OWNER,
+  sleep,
   WOULD_BLOCK,
 } from "../../kernel/core.ts"
 
@@ -53,7 +54,8 @@ export function untilWoken(kernel: Kernel, slot: number): void {
   for (;;) {
     const wake = kernel.workerWake
     if (kernel.proc(slot, P.Wake) !== seen) return
-    kernel.sleep(wake)
+    kernel.helpStarving()
+    sleep(kernel.words, kernel.workerWakeAt, wake)
   }
 }
 /** Makes a call again whenever something has happened, until there is an answer. */
