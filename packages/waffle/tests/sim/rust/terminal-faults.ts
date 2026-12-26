@@ -57,7 +57,7 @@ const ofOutput = [
     "        want(locked, row, WRITER_ROOM.min(from.len() * 2));\n",
   ),
   fault(
-    "write-says-that-all-went-in",
+    "print-says-that-all-went-in",
     ANSWERS,
     SLAVE,
     "        show(locked, terminal);\n        return Ok(count);\n",

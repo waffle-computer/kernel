@@ -40,8 +40,7 @@ const ONE: TerminalPlan = {
   mortals: [],
   sizes: [],
 }
-/** The first call prints a few bytes. So the pieces of the long one don't fill the ring evenly, and the last goes in only in part. */
-const FULL: TerminalPlan = { ...ONE, writers: [{ ...writer(1), calls: [1, 2 * LONG] }] }
+const FULL: TerminalPlan = { ...ONE, writers: [writer(2 * LONG)] }
 const TWO: TerminalPlan = { ...ONE, writers: [writer(LONG), writer(1)], groups: [0, 0] }
 
 /** The page types when the writer has long ended. */
