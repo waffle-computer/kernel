@@ -47,6 +47,7 @@ const earlyMemories: KnownMemory[] = []
 async function start(setup: WorkerSetup): Promise<boolean> {
   const { image, options, known, knownFiles, memories } = setup
   const joined = await join(setup)
+  if (joined === Refusal.OtherBuild) post({ otherBuild: true })
   if (joined === Refusal.OtherLocks) post({ otherLocks: true })
   if (typeof joined === "string") return false
   ;({ kernel, files } = joined)

@@ -13,6 +13,8 @@ export interface RunnerInit extends CallerOptions {
 }
 /** To the Worker for one program. */
 export interface RunnerSetup extends RunnerInit {
+  /** The page's `TABLES_VERSION`. */
+  readonly version: number
   /** Its Web Lock, by which the page sees that it lives. */
   readonly lockName: string
   /** One that the page has. */
@@ -27,9 +29,12 @@ export interface LookAgain {
 export type ToRunner = RunnerSetup | Connection | LookAgain
 /**
  * What that Worker says before its program begins, apart from its questions about the clock: it has its lock and sees the page's, or it
- * doesn't see that one, and waits for `LookAgain`.
+ * doesn't see that one, and waits for `LookAgain`, or its script is from another build than the page.
  */
-export type RunnerLives = { readonly lives: true } | { readonly otherLocks: true }
+export type RunnerLives =
+  | { readonly lives: true }
+  | { readonly otherLocks: true }
+  | { readonly otherBuild: true }
 /**
  * About the Workers for one program: the page is to make or to end one, to give its program a port, or to tell why it can't run that.
  * The last answers `unused`: nothing more comes about this adapter.

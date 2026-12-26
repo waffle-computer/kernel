@@ -29,6 +29,8 @@ unsafe extern "C" {
     safe fn host_asked_over(slot: u32);
     #[link_name = "spend"]
     safe fn host_spend(calls: u32);
+    #[link_name = "random"]
+    safe fn host_random(bytes: u32);
 }
 /// Milliseconds since the epoch, for the times of files.
 #[inline(always)]
@@ -81,4 +83,9 @@ pub(crate) fn notes() {
 #[inline(never)]
 pub fn spend(_: &Outside, calls: u32) {
     host_spend(calls);
+}
+/// Puts so many random bytes on the stage of this Worker, which has room for them.
+#[inline(always)]
+pub fn random(_: &Outside, bytes: u32) {
+    host_random(bytes);
 }

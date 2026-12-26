@@ -60,8 +60,9 @@ import { PageFiles } from "./page-files.ts"
 import { besides, programRows } from "./program-rows.ts"
 import { fetchBytes, type Load, loading, loadScript } from "./runtime-files.ts"
 import { startOwnDisk } from "./start-own.ts"
-import { excuse, NeedsReload } from "./needs-reload.ts"
+import { excuse, NeedsReload, OtherBuild } from "./needs-reload.ts"
 import { type StartLimit, TookTooLong, within, withSecond } from "./start-limit.ts"
+import { TABLES_VERSION } from "../tables-version.ts"
 import { WorkerStarts } from "../worker-starts.ts"
 import type { SentOptions } from "../worker/options.ts"
 import { tellClock } from "../worker/page-clock.ts"
@@ -182,6 +183,9 @@ const REST_MS = 10_000
 /** More have not made anything faster: programs then share the caches and the memory of the computer. */
 const MOST_WORKERS = 8
 export const mostWorkers = (): number => Math.min(MOST_WORKERS, navigator.hardwareConcurrency || 1)
+const limitOf = ({ workers = mostWorkers() }: SystemOptions): number => workers
+/** The first Worker. */
+const FEWEST = 1
 const GIVEN_UP = "this system was given up"
 /** For a page without storage, whose files were with the Worker. */
 const FILES_LOST: DiskTrouble = {
@@ -236,6 +240,8 @@ export class System {
   /** Workers that the queue asked for and that are starting. */
   private starting = 0
   private readonly starts = new WorkerStarts()
+  /** Why no Worker can be started any more. */
+  private needsReload: NeedsReload | undefined
   /** Of the Worker that keeps files in memory. */
   private readonly keeperStarts = new WorkerStarts()
   /** Those that somebody has to start again, because no other one can stand in for them: the first Worker, and that for lanes. */
@@ -333,12 +339,15 @@ export class System {
     const { firstPrograms } = options
     signal?.throwIfAborted()
     const at = kernelLayout(options)
+    // Asked once, because developer tools can change what the browser says. A Worker above that number would have no area.
+    const workers = limitOf(options)
+    const areas = { workers: Math.max(workers, options.warm ?? FEWEST) }
     // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
     const [{ rows, image }, core] = await loading(
       (load) =>
         Promise.all([
           firstPrograms?.() ?? loadPrograms(load, options.sources, guests),
-          source?.loadModules((file) => load(source.bytesOf, file), at),
+          source?.loadModules((file) => load(source.bytesOf, file), at, areas),
         ]),
       options,
     )
@@ -359,7 +368,8 @@ export class System {
       if (core) counted?.add(memory.byteLength)
       await unlessAborted(pageLock.held, signal)
       const { own, brought } = await openFiles(memory, at, image, options, pageLock, bell)
-      const chosen = core ? { ...options, host: { ...options.host, core } } : options
+      const host = core ? { ...options.host, core } : options.host
+      const chosen = { ...options, workers, ...(host && { host }) }
       system = new System(memory, at, image, chosen, pageLock, own, brought, bell)
       for (const [program, { copies }] of rows.entries())
         if (copies) system.forkFiles.place(program, copies)
@@ -393,7 +403,7 @@ export class System {
     }
   }
   private async open(): Promise<void> {
-    const { volume, warm = 1, tellStage, startLimit } = this.options
+    const { volume, warm = FEWEST, tellStage, startLimit } = this.options
     if (volume) {
       this.diskGone = this.whenGone(this.own)
       this.diskLost = this.diskGone.then(() => this.tellDiskLost())
@@ -419,7 +429,7 @@ export class System {
     return { ...host, mostPages: host?.mostPages ?? MOST_PAGES }
   }
   private get limit(): number {
-    return this.options.workers ?? mostWorkers()
+    return limitOf(this.options)
   }
   /** Tell the Workers whether it makes sense to wait for another one. */
   private sayRoom(): void {
@@ -472,7 +482,15 @@ export class System {
     const { memory, at, options, pageLock, bell } = this
     const { name: life } = pageLock
     const places = memoryLimit(options)
-    const setup: MemorySetup = { memory, at, life, pageLock: life, places, bell }
+    const setup: MemorySetup = {
+      version: TABLES_VERSION,
+      memory,
+      at,
+      life,
+      pageLock: life,
+      places,
+      bell,
+    }
     let hasBegun = false
     const onGoAhead = (): void => void (hasBegun = true)
     try {
@@ -481,7 +499,7 @@ export class System {
       return await startOwnDisk(setup, pageLock, quiet)
     } catch (error) {
       if (hasBegun || this.stopped) throw error
-      const news = this.keeperStarts.failed(error)
+      const news = error instanceof NeedsReload ? error : this.keeperStarts.failed(error)
       if (news !== undefined) this.tellFailure(news)
       return undefined
     }
@@ -550,6 +568,7 @@ export class System {
       if ("ready" in data) settle(true)
       else if (isRunnerNews(data)) this.hearAboutRunner(remote, data)
       else if ("otherLocks" in data) settle(false)
+      else if ("otherBuild" in data) giveUp(new OtherBuild(`Worker ${number}`))
       else if ("compiled" in data) this.share(data.compiled, number)
       else if ("compiledFile" in data) this.shareFile(data.compiledFile, number)
       else if ("asked" in data) this.pending.ask(data.asked)
@@ -561,6 +580,7 @@ export class System {
     }
     this.kernel.allow(number, birth)
     const setup = {
+      version: TABLES_VERSION,
       memory: this.memory,
       at: this.at,
       image: this.image,
@@ -799,7 +819,7 @@ export class System {
     return this.opening
   }
   private async startLanes(): Promise<Lanes> {
-    if (this.starts.isOver) throw new NeedsReload()
+    if (this.needsReload) throw this.needsReload
     this.lanes ??= await this.loadLanes()
     try {
       await this.startNeeded(LANES)
@@ -878,7 +898,8 @@ export class System {
     const { onNeedsReload, onError = console.error } = this.options
     if (!(error instanceof NeedsReload)) return onError(error)
     // Each Worker that starts now finds that out.
-    if (this.starts.isOver) return
+    if (this.needsReload) return
+    this.needsReload = error
     this.starts.giveUp()
     this.keeperStarts.giveUp()
     this.sayRoom()
@@ -1107,6 +1128,7 @@ async function openFiles(
     return {}
   }
   const setup: DiskSetup = {
+    version: TABLES_VERSION,
     memory,
     at,
     name: volume,

@@ -5,6 +5,7 @@ import { errorOf, SavesLost } from "../../../../kernel/page/disk-errors.ts"
 import { progressTeller, ToldFile } from "../../../../kernel/page/disk-progress.ts"
 import { DiskRefusal, troubleOf } from "../../../../kernel/page/disk-trouble.ts"
 import { lossOf } from "../../../../kernel/page/loss.ts"
+import { OtherBuild } from "../../../../kernel/page/needs-reload.ts"
 import { OTHER_LOCKS } from "../../../../kernel/page/own-disk.ts"
 import type { StuckVolume } from "../../../../kernel/page/stuck-volume.ts"
 import { Trouble, VolumeError } from "../../../../store/disk/damage.ts"
@@ -111,6 +112,8 @@ test("a start that fails ends its Worker, whatever was wrong", async () => {
   const trouble = { code: "WORKSPACE_BUSY", message: "taken" } as const
   expect(await failed((worker) => worker.say({ trouble }))).toMatchObject(trouble)
   expect(await failed((worker) => worker.say({ otherLocks: true }))).toBe(OTHER_LOCKS)
+  const old = await failed((worker) => worker.say({ otherBuild: true }))
+  expect(old).toEqual(new OtherBuild("the disk Worker"))
   const broken = await failed((worker) => worker.onerror!({ message: "no script" }))
   expect(String(broken)).toBe("Error: disk Worker: no script")
 })
@@ -127,6 +130,13 @@ test("whoever stops waiting ends the Worker, and leaves nothing at the signal", 
   expect(await reasonOf(startQuiet(never, { signal: stop.signal }))).toBe(reason)
   expect(never.told).toEqual([])
 })
+test("a start says whether changes are missing for sure", () => {
+  const since = Date.UTC(2026, 0, 2)
+  expect(new SavesLost(since).message).toContain("has lost changes")
+  expect(new SavesLost(since, true).message).toContain("may have lost changes")
+  expect(new SavesLost(0, true).message).toContain("may have lost everything")
+})
+
 test("the stages of the Worker and what the disk has lost are told, and the start goes on", async () => {
   const stages: unknown[] = []
   const errors: Error[] = []
