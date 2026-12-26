@@ -6,7 +6,7 @@
 //! What the new module imports, all from `sim`. An address is where the access is about to happen.
 //! - `pause(site, address)` before a store, an atomic access and a fence, and with `loads` before a plain load.
 //! - `copy(site, to, from, bytes)` and `fill(site, to, value, bytes)` *instead of* the instructions, so that others can go on, or
-//!   the Worker can end, when a part of the bytes is there.
+//!   the Worker can end, when a part of the bytes is there. They know only the first memory, so a copy to another one is refused.
 //! - `notify(site, address, count) -> woken` and `wait(site, address, expected, nanoseconds) -> result` *instead of* the
 //!   instructions too, because the simulator keeps its own list of who sleeps. `wait64` has an `i64` for `expected`.
 mod lines;
@@ -61,8 +61,8 @@ macro_rules! accesses {
             Operator::MemoryAtomicWait32 { memarg } => Some(Access { kind: ATOMIC, at: Some(*memarg), operands: &[I32, I64], instead: Some(Import::Wait) }),
             Operator::MemoryAtomicWait64 { memarg } => Some(Access { kind: ATOMIC, at: Some(*memarg), operands: &[I64, I64], instead: Some(Import::Wait64) }),
             Operator::AtomicFence { .. } => Some(Access { kind: ATOMIC, at: None, operands: &[], instead: None }),
-            Operator::MemoryCopy { .. } => Some(Access { kind: BULK, at: None, operands: &[], instead: Some(Import::Copy) }),
-            Operator::MemoryFill { .. } => Some(Access { kind: BULK, at: None, operands: &[], instead: Some(Import::Fill) }),
+            Operator::MemoryCopy { dst_mem: 0, src_mem: 0 } => Some(Access { kind: BULK, at: None, operands: &[], instead: Some(Import::Copy) }),
+            Operator::MemoryFill { mem: 0 } => Some(Access { kind: BULK, at: None, operands: &[], instead: Some(Import::Fill) }),
             _ => None,
         }
     };
