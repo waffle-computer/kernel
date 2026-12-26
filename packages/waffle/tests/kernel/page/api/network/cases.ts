@@ -187,9 +187,12 @@ export const networkCases: readonly PageCase[] = [
         const { stdout, exit } = await place.runtime.run(DIALS, ["ask", PATH, "x"], { env: ENV })
         return [textOf(stdout.bytes), exit]
       }
-      const answers = [await ask(), await ask()]
+      const first = await ask()
+      // That program ends with its connection, and the listener takes its file away only after that.
+      await listener.close()
+      const next = await ask()
       await end(listener)
-      return answers
+      return [first, next]
     },
   },
   {
