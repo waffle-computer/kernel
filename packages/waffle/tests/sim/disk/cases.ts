@@ -693,11 +693,12 @@ export const cases = {
    * The same with a file that is saved again after the first nodes of the tree. The disk refuses the commit after that, so
    * the disk Worker flushes until nothing is held back. Now the old block is free, and the tree still needs one for its map.
    * That is finished before the next commit. The next tab makes no tree of its own, which would take the place of this one,
-   * and after a few commits it hands the old block out.
+   * and after a few commits it hands the old block out. The first tab ends before it has set room aside, or the tree would find
+   * a block there and wait for none.
    */
   "tree-takes-a-block-held-back-before": packed(
     FIREFOX,
-    turn([twoBlocks, sync]),
+    turn([twoBlocks, sync], killedAtFlush(2)),
     turn([chmod, sync, later(write, 11), meanwhile(sync), later(chmod, 6), meanwhile(sync)], {
       ...ONE_NEW_TREE,
       faults: [commitFault({ call: IoCall.WRITE, nth: 4, kind: FaultKind.FULL })],
