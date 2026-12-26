@@ -23,7 +23,7 @@ import {
 import { newWorker, tablesFor, type World } from "../world.ts"
 import "../../../kernel/core-install.ts"
 import { SLOW } from "../../../kernel/abi/gate.ts"
-import { SignalMode } from "../../../kernel/abi/wire.ts"
+import type { SignalMode } from "../../../kernel/abi/wire.ts"
 import type { Given } from "../compare/program.ts"
 
 /** Numbers of Workers. The last one starts the next program. */
