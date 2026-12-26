@@ -9,12 +9,13 @@ import { stopByForce } from "../../../kernel/page/over.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { chooseForFile } from "../scene.ts"
-import { newTask } from "../world.ts"
+import { newTask, USERS } from "../world.ts"
 import { workerOn } from "./beside.ts"
 import { pageStore } from "./page-store.ts"
 
 await chooseForFile(afterAll)
 
+const ROOT = USERS[0]!
 const [EAGER, DEAD] = [2, 3] as const
 /** So long the eager Worker is in the middle of its change. */
 const HELD_MS = 1
@@ -29,7 +30,7 @@ function scene() {
   const undertaker = new Undertaker(page, files)
   const dead = workerOn(page.memory, page.at, DEAD, [])
   dead.kernel.begin()
-  const task = newTask(dead)
+  const task = newTask(dead, ROOT)
   dead.by.pipe(task)
   const { slot } = task
   const eager = new LockKeeper(page, EAGER)
