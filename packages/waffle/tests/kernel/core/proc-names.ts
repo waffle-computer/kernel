@@ -252,6 +252,8 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
     paths[0]!.includes("exe") &&
     (/ \(d?e?l?e?t?e?d?\)?"$/.test(want) || isCut(want, Number(args[4]))) &&
     errnoOf(got) === 0,
+  "no room for what a link says": ({ name, args }, { got }) =>
+    name === "path_readlink" && args[4] === 0 && errnoOf(got) === Errno.INVAL,
   "a text that has no end": ({ name, args }, { got, want }) =>
     name === "fd_seek" &&
     args[2] === Whence.END &&

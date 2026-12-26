@@ -817,7 +817,8 @@ terminal subsystem (`proc/tty/`):
 - `runtime_proc.tty_open_peer(master_fd: i32, flags: i32, out_fd: i32) -> i32`:
   Opens the slave peer of `master_fd`, writing the new descriptor number at `out_fd` (`u32 LE`)
   and returning `0` or `-errno`. Fails with `-EIO` (`-29`) while the pair is locked (`TIOCSPTLCK`),
-  `-ENOTTY` when `master_fd` is not a TTY master, `-EBADF` for a closed descriptor, or `-EINVAL`
+  `-ENOTTY` when `master_fd` is no terminal, `-EIO` when it is one but no master (`-ENOTTY` in the
+  core in TypeScript), `-EBADF` for a closed descriptor, or `-EINVAL`
   for unknown `flags`, which are those of `tty_openpt`. Unless `O_NOCTTY` (bit `4`) or `O_WRONLY`
   is set, a session leader without a controlling terminal acquires the pair as its controlling
   terminal. On a descriptor that can only write, `TIOCSCTTY` returns `-EPERM` to everybody but root.
@@ -1170,7 +1171,8 @@ if the guest later closes or renumbers the `/` preopen.
   followed by then, so the loader hears of the place that they lead to, one name after another.
   [Files awaiting content](vfs.md#files-awaiting-content) says which paths it is asked for.
 
-- `path_readlink` returns the target exactly as written.
+- `path_readlink` returns the target exactly as written, or as much of it as there is room for. The
+  core in Rust fails with `EINVAL` when `buf_len` is 0, as Linux does.
 - Calls that do not follow the last component leave a final link alone: `path_filestat_get` and
   `path_open` without the follow flag (`path_open` then returns `ENOTDIR`, 54, with
   `O_DIRECTORY`, as Linux's `do_open` does, and `ELOOP` otherwise), unlink, rmdir and rename. A

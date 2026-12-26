@@ -1,6 +1,8 @@
 /** The cases of `repaired.ts` for small calls that ask about the system, a file or the alarm. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import { CWD } from "../compare/case.ts"
 import { Program } from "../compare/program.ts"
 import { clock } from "../world.ts"
 import { Errno, W, WORKER_BASE } from "../core.ts"
@@ -30,6 +32,39 @@ const setting = (left: readonly bigint[], every: readonly bigint[] = NO_TIME): U
   new Uint8Array(BigInt64Array.from(every.concat(left)).buffer)
 
 export const smallCases: Cases = {
+  "`readlink` without any room is a mistake, and nobody looks for the link"(f) {
+    const h = new Hand(false)
+    const program = new Program(h.world, false)
+    const reads = (path: string, room: number): unknown =>
+      program.call("path_readlink", CWD, path, room)
+    f.equal("room for its start", reads("/l1", 1), 0)
+    f.equal("room for more than it says", reads("/l1", 100), 0)
+    for (const path of ["/l1", "/open/a", "/open/none"])
+      f.equal(`no room for ${path}`, reads(path, 0), Errno.INVAL)
+    f.isWhole(h)
+  },
+  "only a master has another side, and a terminal that is none says so"(f) {
+    const h = new Hand(false)
+    const program = new Program(h.world, false)
+    const [master, other, file] = [0, 1, 2]
+    const opens = (fd: number): readonly unknown[] => [
+      program.call("tty_open_peer", fd, PtyFlag.NOCTTY),
+      program.call("tty_ioctl", fd, Ioctl.TIOCGPTPEER, PtyFlag.NOCTTY),
+    ]
+    const says = (what: string, fd: number, errno: number): void =>
+      f.equal(what, String(opens(fd)), `${-errno},${-errno}`)
+    f.equal("a terminal", program.call("tty_openpt", 0), 0)
+    const unlocked = new Uint8Array(Int32Array.BYTES_PER_ELEMENT)
+    f.equal("unlock", program.call("tty_ioctl", master, Ioctl.TIOCSPTLCK, unlocked), 0)
+    f.equal("its other side", program.call("tty_open_peer", master, PtyFlag.NOCTTY), 0)
+    h.open("/open/a")
+    says("the other side", other, Errno.IO)
+    says("a file", file, Errno.NOTTY)
+    says("what is not open", file + 1, Errno.BADF)
+    f.equal("close the master", program.call("fd_close", master), 0)
+    says("the other side without its master", other, Errno.IO)
+    f.isWhole(h)
+  },
   "`sysinfo` tells how busy the system is, and that memory is free"(f) {
     const { now } = still
     still.now = () => clock.now

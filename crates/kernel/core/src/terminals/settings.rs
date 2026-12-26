@@ -2,7 +2,7 @@
 use super::can_signal;
 use super::line;
 use super::notes::go_on;
-use super::open::open_other_side;
+use super::open::{NO_MASTER, open_other_side};
 use super::screen::visible;
 use super::sessions::{
     self, NOBODY, Size, WhenDeaf, in_foreground, may_set_foreground, own, resize, set_foreground,
@@ -147,6 +147,7 @@ impl Control<'_> {
             return Err(Errno::ENOTTY.into());
         }
         match self.asked {
+            request::TIOCGPTPEER => Err(NO_MASTER.into()),
             request::TIOCGPGRP => self.tells(self.row.foreground().get().0 as u32),
             request::TIOCGSID => self.tells(self.row.session().get().0 as u32),
             request::TIOCSPGRP => {

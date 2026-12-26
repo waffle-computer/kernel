@@ -293,9 +293,9 @@ const OPENING: Cases = {
     },
     call: (p) => openPeer(p, MASTER),
   },
-  "open the other side of what is no master": {
-    prepare: terminal,
-    call: (p) => openPeer(p, SLAVE),
+  "open the other side of a file": {
+    prepare: (p) => open(p, "/open/a"),
+    call: (p) => openPeer(p, 0),
   },
   "open the other side of nothing": { call: (p) => openPeer(p, 7) },
   "open /dev/tty": { prepare: terminal, call: (p) => open(p, "/dev/tty") },
