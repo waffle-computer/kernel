@@ -52,6 +52,7 @@ import {
   mkdir,
   pipe,
   rename,
+  Rights,
   rmdir,
   setLimits,
   setpgid,
@@ -717,6 +718,16 @@ const cases: Cases = {
     n.has("a new file", n.open("/open/fresh", create), "/open/fresh")
     n.has("a copy", dupTo(h, two, 20, 0), SECOND_NAME)
     f.isWhole(h)
+  },
+  // TypeScript goes on with the program, so an updated file would never show its new bytes to somebody who has it open.
+  "an open program of the image reads what somebody has written to its file since"(f) {
+    const program = new Program(new Hand(false))
+    f.equal("open", program.open("/bin/tool"), 0)
+    const reader = program.opened!
+    f.equal("open to write", program.open("/bin/tool", Rights.BOTH), 0)
+    f.equal("write", program.writeText(program.opened!, "new"), 0)
+    f.equal("read", program.readText(reader, 3), "new")
+    f.isWhole(program.h)
   },
   "the program that a start keeps has the name that it was found by, also after a move"(f) {
     const n = new Named(f, false)

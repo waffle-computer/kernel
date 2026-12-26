@@ -2,6 +2,7 @@
 import { type Around, type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
 import type { KernelExports, WithoutLock } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
+import type { Question } from "../../../kernel/core-ts/late/questions.ts"
 import { stepped } from "../../../kernel/worker/stepped.ts"
 import { ownWork } from "../../../../../lab/combined/core/mishap.ts"
 import { type Sim, transparent } from "./sim.ts"
@@ -177,7 +178,25 @@ export class Tally {
   }
 }
 
-export class CheckedCore extends RustCore {
+/** A change that needs a timestamp reads it just before taking the lock, even in the plain build. */
+export class TimedCore extends RustCore {
+  beforeTime: (() => void) | undefined
+  /** Run once before the second step of a change. */
+  afterFirstStep(act: () => void): void {
+    this.beforeTime = () => {
+      this.beforeTime = () => {
+        this.beforeTime = undefined
+        act()
+      }
+    }
+  }
+  protected override now(): number {
+    this.beforeTime?.()
+    return super.now()
+  }
+}
+
+export class CheckedCore extends TimedCore {
   readonly tally = new Tally()
   /** JavaScript itself has taken the lock, and makes a call that needs none. */
   private isOurs = false
@@ -236,10 +255,10 @@ export class CheckedCore extends RustCore {
     ino: number,
     what: number,
     hash: number,
-    name: string,
+    more: Pick<Question, "name" | "source">,
   ): number {
     this.mustBeFree("request")
-    return super.request(slot, ino, what, hash, name)
+    return super.request(slot, ino, what, hash, more)
   }
   /** For what the host asks for by itself. No call that a program makes in Wasm comes here. */
   private byHost<T>(work: () => T): T {

@@ -2,32 +2,31 @@
 //! meanwhile sees all of them or none, and somebody who is cut short leaves the file as it was. Only when its pages push each other
 //! out of memory there are several changes, see [`ends_before`]. A longer write is in `long_writes`, unless there are too few pages
 //! for it.
-use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, Given, begin, with_paths};
-use crate::files::find_node;
+use crate::asks::source_of;
+use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, begin};
+use crate::entries::free_pieces;
 use crate::held::{Step, keep, opened};
 use crate::inodes::{Times, is_kept, lacks_room, no_room, touch_file};
 use crate::loads::{ends_before, stop_of};
-use crate::needs::Need;
-use crate::notices::{tell_found, tell_open};
+use crate::notices::tell_open;
 use crate::pages::{
     Extent, Halt, LARGEST, Spared, cut_pages, free_page, page_index, page_offset, page_to_write,
     pages_of, place_of,
 };
 use crate::rights::expect_open;
-use crate::stat::Head64;
 use crate::{events, pipes, proc, sockets, terminals};
-use abi::layout::{Device, Errno, FileKind, FileType, may, open_flag, store, told};
-use abi::{Answer, Numbered, Refusal, Reply, Stop, TO_SAVE};
-use core::arch::wasm32::v128;
+use abi::layout::{Device, Errno, FileKind, FileType, open_flag, told};
+use abi::{Numbered, Refusal, Reply, Stop, TO_SAVE};
 use ground::bytes::Bytes;
 use ground::edit::{Edit, edit, edit_hot};
 use ground::host;
-use ground::ids::{FileId, HandleId, InodeId, Node, PageId};
+use ground::ids::{EntryId, FileId, HandleId, InodeId, Node, PageId};
 use ground::lock::Outside;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::File;
 use ground::tables::processes::Process;
 use ground::tables::store::{Handle, PAGE_BYTES, Place};
+use ground::word::Named;
 
 /// The first `bytes` of the stage go out, or as many as there is room for. More than the stage holds means that it is full, and
 /// that the program has so many in all. They go to `place`, as `pwrite` wants it, or where the position of the open file is when
@@ -293,6 +292,10 @@ fn write_from(
     if lacks_room(volume) {
         return Err(no_room(edit, volume, 0).into());
     }
+    // The page has replaced the file since it was opened. What is written now would be lost once the new contents come.
+    if !row.aux().is(0) {
+        return Err(Errno::EIO.into());
+    }
     let size = row.size().get();
     let start = start_of(handle, inode, spot);
     let count = fitting(start, from.len());
@@ -511,87 +514,31 @@ fn can_resize(row: &File) -> Result<(), Refusal> {
         Err(Errno::EINVAL.into())
     }
 }
-/// `truncate`. The answer is 1 when it takes several steps. Then it has changed nothing yet, because the path could lead to another
-/// file by the next one, and the file has to be opened for the time of the call.
-#[unsafe(no_mangle)]
-pub extern "C" fn truncate_at(
-    caller: u32,
-    directory: i32,
-    size: i64,
-    bytes: u32,
-    a: v128,
-    b: v128,
-    c: v128,
-    d: v128,
-) -> Answer {
-    // Whether there is such a file counts only after this.
-    if size < 0 {
-        return Refusal::from(Errno::EINVAL).into();
-    }
-    let given = Given::new(directory, true, bytes, Head64(a, b, c, d));
-    with_paths(caller, |outside, me| {
-        let ms = host::now(outside);
-        edit(outside, me.worker, |edit| {
-            is_size(size)?;
-            let question = given.by(edit.quiet(), me)?;
-            let inode = match find_node(edit.quiet(), question)? {
-                Node::Stored(inode) => inode,
-                // It leads to a pipe, or to something else without a size.
-                Node::Computed(link) if proc::is_link(link) => return Err(Errno::EINVAL.into()),
-                Node::Computed(file) => {
-                    proc::may_open(edit.quiet(), question.who.uid, file, open_flag::WRITE)?;
-                    size_of_file(size)?;
-                    return Ok(false);
-                }
-            };
-            let row = inode.row();
-            let mode = row.mode().get();
-            if mode.is(FileType::Dir) {
-                return Err(Errno::EISDIR.into());
-            }
-            // Before its mode counts, as on Linux.
-            if !mode.is(FileType::File) {
-                return Err(Errno::EINVAL.into());
-            }
-            if !question.who.may(row, mode, may::WRITE) {
-                return Err(Errno::EACCES.into());
-            }
-            let size = size_of_file(size)?;
-            if is_long(row.size().get() - size) {
-                return Ok(true);
-            }
-            resize(edit, me.process, inode, size, ms).map_err(|halt| match halt {
-                Halt::Refused(refusal) => refusal,
-                Halt::Cold(page) => Need::Page(inode, page).note(me.area()),
-                // Nobody changes a file while this has the lock.
-                Halt::Torn => ground::trap(),
-            })?;
-            tell_found(*edit, told::WRITTEN, inode, question);
-            Ok(false)
-        })
-    })
-}
 /// No file has such a size, whatever a call says of the file. Linux tells that first.
 #[inline(always)]
-fn is_size(size: i64) -> Result<(), Errno> {
+pub fn is_size(size: i64) -> Result<(), Errno> {
     if size < 0 { Err(Errno::EINVAL) } else { Ok(()) }
 }
 /// The size that a program asks for, if a file can be so long.
 #[inline(always)]
-fn size_of_file(size: i64) -> Result<f64, Errno> {
+pub fn size_of_file(size: i64) -> Result<f64, Errno> {
     let size = size as f64;
     if size > LARGEST {
         return Err(Errno::EFBIG);
     }
     Ok(size)
 }
-/// Gives a file another size. Of a long one it only cuts off a part, which leaves it whole, and answers that there is more.
+/// Gives a file another size. Of a long one it only cuts off a part, which leaves it whole, and answers that there is more. Contents that are
+/// elsewhere have to be there before that, unless none of them stay. Only a file that was replaced while somebody had it open comes here
+/// without them.
 #[inline(always)]
-fn resize(edit: Edit, by: &Process, inode: InodeId, size: f64, ms: f64) -> Result<bool, Halt> {
+pub fn resize(edit: Edit, by: &Process, inode: InodeId, size: f64, ms: f64) -> Result<bool, Halt> {
     let row = inode.row();
-    // Its bytes are elsewhere, so somebody has to bring what stays.
+    if size == 0.0 {
+        return Ok(empty(edit, inode, ms, Some(by)) > 0);
+    }
     if !row.aux().is(0) {
-        return Err(Refusal::NotHere.into());
+        return Err(Errno::EIO.into());
     }
     let old = row.size().get();
     let volume = row.volume().get();
@@ -616,17 +563,32 @@ fn resize(edit: Edit, by: &Process, inode: InodeId, size: f64, ms: f64) -> Resul
     touch_file(edit, inode, size, Times::take(edit.quiet(), ms), Some(by));
     Ok(is_more_left)
 }
-/// Whether one change could not free all pages of a file with so many bytes.
-#[inline(always)]
-pub fn is_long(size: f64) -> bool {
-    size > (store::STEP_PAGES * store::PAGE_BYTES) as f64
-}
-/// Takes a file's bytes away, or of a long one as many as one change can. Answers how many pages are left.
+/// Takes a file's bytes away, or of a long one as many as one change can. Answers how many pages are left. Contents that are elsewhere are
+/// gone with the first step: what is left of the file is as good as any other then.
 #[inline(always)]
 pub fn empty(edit: Edit, inode: InodeId, ms: f64, by: Option<&Process>) -> u32 {
     edit.open(inode);
+    if source_of(inode).is_some() {
+        forget_source(edit, inode);
+    }
+    clear_pages(edit, inode, ms, by)
+}
+/// Discard old pages while keeping the source installed by an image update.
+#[inline(always)]
+pub fn clear_pages(edit: Edit, inode: InodeId, ms: f64, by: Option<&Process>) -> u32 {
     let left = cut_pages(edit, inode, pages_of(inode.row().size().get()), 0);
     let size = left as f64 * PAGE_BYTES as f64;
     touch_file(edit, inode, size, Times::take(edit.quiet(), ms), by);
     left
+}
+/// Nothing stands for its contents any more.
+#[inline(never)]
+pub fn forget_source(edit: Edit, inode: InodeId) {
+    let row = inode.row();
+    free_pieces(
+        edit,
+        row.volume().get(),
+        EntryId::from_word(row.aux().get()),
+    );
+    edit.set(row.aux(), 0);
 }

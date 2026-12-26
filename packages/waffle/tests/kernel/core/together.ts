@@ -67,7 +67,6 @@ import {
   AT_CWD,
   broken,
   clearBehindEnds,
-  clearFreeFiles,
   clearFreeHandles,
   clearOpenedNames,
   clearTerminalModes,
@@ -799,7 +798,6 @@ export class Side {
     countTimers(words)
     for (const page of unusedPages(tables)) tables.store.fill(0, page, page + PAGE_WORDS)
     clearBehindEnds(tables)
-    clearFreeFiles(tables)
     clearFreeHandles(tables)
     clearOpenedNames(tables)
     clearTerminalModes(words)

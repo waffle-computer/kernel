@@ -273,6 +273,12 @@ export function two(lanes = new Lanes()): {
 }
 /** Each step of this call finds that somebody else has the lock, and is made again when that is over. */
 export function busyAt(lanes: Lanes, call: string): void {
+  const disturb = busyEveryOtherTry(lanes)
+  lanes.onCall = (name) => {
+    if (name === call) disturb()
+  }
+}
+export function busyEveryOtherTry(lanes: Lanes): () => void {
   const { kernel, words, at } = lanes.h.world
   const lock = at.base + Head.LOCK
   const update = kernel.update.bind(kernel)
@@ -282,8 +288,8 @@ export function busyAt(lanes: Lanes, call: string): void {
     return update(change)
   }
   let tries = 0
-  lanes.onCall = (name) => {
-    if (name === call && tries++ % 2 === 0) words[lock] = OTHER + 1
+  return () => {
+    if (tries++ % 2 === 0) words[lock] = OTHER + 1
   }
 }
 export const areOf = (bytes: Uint8Array, byte: number): boolean =>

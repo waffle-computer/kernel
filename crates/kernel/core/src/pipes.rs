@@ -86,9 +86,9 @@ fn end_of(row: &File, end: FileKind, is_open: bool) -> Result<PipeId, Refusal> {
     if row.kind().is(FileKind::Fifo) {
         return Ok(fifos::pipe_behind(row));
     }
-    // These have no Rust reader or writer here. A different kind means the descriptor changed before we took the lock.
+    // This one has no Rust reader or writer here. A different kind means the descriptor changed before we took the lock.
     match row.kind().get() {
-        Some(FileKind::Image | FileKind::Terminal) => Err(Refusal::NotHere),
+        Some(FileKind::Terminal) => Err(Refusal::NotHere),
         _ => Err(ANOTHER_BY_NOW),
     }
 }

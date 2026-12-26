@@ -1,13 +1,13 @@
 //! What one Worker has to itself in the shared memory: paths and bytes on their way in, results and bytes on their way out, and
 //! the paths it remembers. No other Worker reads or writes it, and no program can reach it. A call uses it from its start to its
 //! end and leaves nothing in it that a later one relies on, but for the paths, which say themselves how old they are.
-use crate::abi::layout::{ActsAs, Errno, area, asked, facts, kept, kernel, program, wanted};
+use crate::abi::layout::{ActsAs, Errno, Wants, area, asked, facts, kept, kernel, program, wanted};
 use crate::abi::stored::Stored;
 use crate::abi::times::{Milliseconds, Moment};
 use crate::abi::{Answer, Numbered, REGISTERS, Refusal};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{EntryId, HandleId, InodeId, InotifyId, Node, Owner, PageId, Slot};
+use crate::ids::{EntryId, HandleId, InodeId, InotifyId, Node, Owner, PageId, ProgramId, Slot};
 use crate::rows::{piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
 use crate::tables::store::OpenedBy;
@@ -261,15 +261,27 @@ row! {
 }
 
 row! {
-    /// A name that is missing where the page may bring it.
+    /// What a call needs that only the page or the system image has: a name that is missing in a directory, or the contents of a file.
     Wanted at wanted, wanted::WORDS, aligned 4 {
-        directory: Own<OrZero<InodeId>> = DIRECTORY;
-        /// The number of that file, which no other one ever has.
+        what: Own<Wants> = WHAT;
+        /// The directory, or the file whose contents they are.
+        of: Own<OrZero<InodeId>> = DIRECTORY;
+        /// The number of that one, which no other ever has.
         file: Own<i32> = FILE;
+        /// Of the name, or the first word of what stands for the contents.
         hash: Own<u32> = HASH;
-        /// Where its bytes are in the memory. They stay there until the next call of this Worker.
+        /// Where the bytes of the name are in the memory. They stay there until the next call of this Worker.
         text: Own<u32> = TEXT;
         length: Own<u32> = LENGTH;
+        /// The program that has these contents, once somebody has looked for it.
+        program: Own<OrZero<ProgramId>> = PROGRAM;
+    }
+}
+impl Wanted {
+    /// All that stands for the contents.
+    #[inline(always)]
+    pub fn source(&self) -> &Bytes {
+        piece(self, wanted::SOURCE, wanted::WORDS - wanted::SOURCE)
     }
 }
 

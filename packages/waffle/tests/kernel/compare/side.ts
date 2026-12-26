@@ -33,7 +33,6 @@ import {
   type Answering,
   answering,
   broken,
-  clearFreeFiles,
   clearFreeHandles,
   clearOpenedNames,
   clearTerminalModes,
@@ -108,7 +107,6 @@ export function comparable(live: Tables, into?: Tables): Tables {
   words.fill(0, QUEUE_BASE, QUEUE_BASE + at.processes)
   for (const word of COUNTERS) words[word] = 0
   clearNotAsked(tables)
-  clearFreeFiles(tables)
   clearFreeHandles(tables)
   clearOpenedNames(tables)
   clearTerminalModes(words)

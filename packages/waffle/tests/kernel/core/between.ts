@@ -35,6 +35,7 @@ import { makeFifo } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
 import { telling } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
+import { Image, programOf } from "./image.ts"
 import { hasDeleted } from "./last-close.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
 import {
@@ -334,30 +335,58 @@ const uses: Readonly<Record<string, Use>> = {
     return isTheirs ? undefined : "the file has what was sent"
   },
 }
-/** From some step on the number stands for a file. The call is for what was there or for the file, and Rust answers both. */
-function useWhileReplaced(use: string, first: string, bad: string[]): string {
+/** One whose bytes are in the image, and that is only open for reading. */
+const PROGRAM = "a program of the image"
+const NEWS = new Uint8Array(SHORT).fill(Kind.New)
+function openProgram({ h }: Program): number {
+  new Image([NEWS]).install(h.world, PATH, 0)
+  return h.open(PATH)
+}
+/** What a descriptor stands for afterwards, with `SHORT` other bytes to read. */
+const seconds = {
+  "a file": ({ h }) => {
+    fill(h, PATH, NEWS)
+    h.chmod(PATH, 0o666)
+    return h.open(PATH, { write: true })
+  },
+  [PROGRAM]: openProgram,
+  // It has no position, and nothing of the store behind it.
+  "a pipe": (program) => {
+    program.fill(Kind.New)
+    return firsts["a pipe"]!(program, true)
+  },
+} as const satisfies Readonly<Record<string, (program: Program) => number>>
+/** From some step on the number stands for something else. The call is for one of the two, and Rust answers both. */
+function useWhileReplaced(
+  use: string,
+  first: string,
+  bad: string[],
+  second: keyof typeof seconds = "a file",
+): string {
   const h = new Hand(false)
-  fill(h, PATH, new Uint8Array(SHORT).fill(Kind.New))
-  h.chmod(PATH, 0o666)
-  const theirs = h.open(PATH, { write: true })
+  const image = new Image([NEWS])
+  image.giveTo(h.world)
   const newProgram = (): Program => {
     const program = new Program(h, SOCKET_PAGES)
     program.fill(Kind.Old)
     program.list([BUFFER, SHORT])
     return program
   }
-  const own = firsts[first]!(newProgram(), use !== "write")
+  const theirs = seconds[second](newProgram())
+  const opens = first === PROGRAM ? openProgram : firsts[first]!
+  const own = opens(newProgram(), use !== "write")
   const helper = secondThread(h)
   const act = (other: Hand): void => {
     if (other.world.calls.dup(helper, theirs, own, true, false) !== own) throw new Error("it stays")
   }
-  const name = `${use} of ${first} while another thread puts a file there`
+  const name = `${use} of ${first} while another thread puts ${second} there`
   const isMissed = (): boolean => {
     const { core } = h.world.kernel
     if (!(core instanceof CheckedCore)) throw new Error("this needs the build with pauses")
     return core.tally.calls[use in SOCKET_IMPORTS ? use : `fd_${use}`]!.missed !== 0
   }
   return atEachStep(name, h, OWN, act, (step) => {
+    image.giveTo(h.world)
     const wrong = uses[use]!(newProgram(), own, theirs)
     if (wrong !== undefined) bad.push(`${name}, at step ${step}: ${wrong}`)
     if (isMissed()) bad.push(`${name}, at step ${step}: it goes on to TypeScript`)
@@ -419,13 +448,19 @@ function isRandom(got: Uint8Array): boolean {
   return true
 }
 const LONG_TEXT = text(Kind.New, LONG)
+const LONG_PROGRAM = programOf(LONG, 0)
 /** What a long read may be of, and whether it has all of that and nothing else. The one without a device is a file. */
 interface Source {
   readonly device?: Device
+  readonly isOfImage?: boolean
   isAll(got: Uint8Array, wanted: number): boolean
 }
 const sources = {
   "a file": { isAll: (got, wanted) => has(got, LONG_TEXT.subarray(0, wanted)) },
+  [PROGRAM]: {
+    isOfImage: true,
+    isAll: (got, wanted) => has(got, LONG_PROGRAM.subarray(0, wanted)),
+  },
   nothing: { device: Device.NULL, isAll: (got) => got.length === 0 },
   zeros: {
     device: Device.ZERO,
@@ -460,12 +495,19 @@ const swaps: readonly Swap[] = [
   { first: "random bytes", second: "nothing", after: After.Ends },
   { first: "zeros", second: "a file", after: After.Reused },
   { first: "zeros", second: "a file", after: After.Reused, wanted: SHORT },
+  { first: PROGRAM, second: "a file" },
+  { first: PROGRAM, second: "a file", wanted: SHORT },
+  { first: PROGRAM, second: "a file", after: After.Ends },
+  { first: PROGRAM, second: "a file", after: After.Reused },
+  { first: PROGRAM, second: "zeros" },
+  { first: "a file", second: PROGRAM },
+  { first: "zeros", second: PROGRAM },
 ]
 const reads = {
   read: (program: Program, fd: number) => program.read(fd),
   pread: (program: Program, fd: number) => program.readAt(fd, 0),
 } as const
-/** From some step on the number of a device stands for something else. The read is all of one of the two. */
+/** From some step on the number of a device or a file stands for something else. The read is all of one of the two. */
 function readWhileReplaced(
   how: keyof typeof reads,
   { first, second, after, wanted = LONG }: Swap,
@@ -476,7 +518,13 @@ function readWhileReplaced(
   const h = new Hand(false)
   fill(h, PATH, LONG_TEXT)
   h.chmod(PATH, 0o666)
-  const opens = (path: string, { device }: Source): number => {
+  const image = new Image([LONG_PROGRAM])
+  image.giveTo(h.world)
+  const opens = (path: string, { device, isOfImage }: Source): number => {
+    if (isOfImage) {
+      image.install(h.world, path, 0)
+      return h.open(path)
+    }
     if (device === undefined) return h.open(PATH)
     if (h.world.files.device(path, device) !== 0) throw new Error(`${name}: there is no device`)
     return h.open(path)
@@ -492,6 +540,7 @@ function readWhileReplaced(
   }
   return atEachStep(name, h, OWN, act, (step) => {
     const wrong = (what: string): void => void bad.push(`${name}, at step ${step}: ${what}`)
+    image.giveTo(h.world)
     const program = new Program(h, SOCKET_PAGES)
     program.list([BUFFER, wanted])
     const errno = reads[how](program, own)
@@ -500,9 +549,9 @@ function readWhileReplaced(
     if (errno !== 0 || !(isOfSecond || sources[first].isAll(got, wanted)))
       wrong(`errno ${errno}, ${got.length} bytes that are not all of one`)
     if (tallies.at(-1)?.calls[`fd_${how}`]?.missed !== 0) wrong("it goes on to TypeScript")
-    if (second !== "a file") return
+    if ("device" in sources[second]) return
     const at = h.world.calls.seek(h.task, theirs, 0, Whence.CUR)
-    if (at !== (isOfSecond && how === "read" ? wanted : 0)) wrong(`the file is at ${at}`)
+    if (at !== (isOfSecond && how === "read" ? wanted : 0)) wrong(`the second one is at ${at}`)
   })
 }
 
@@ -611,6 +660,8 @@ function lookWhileClosed(bad: string[]): string {
       bad.push(`fstat at step ${step} of a file that is closed: errno ${errno}, ${blocks} blocks`)
   })
 }
+const programs = new Image([LONG_PROGRAM])
+const putProgram = (other: Hand): void => programs.install(other.world, PATH, 0)
 /** What takes the name of a long file while a call cuts it. Nothing of it has a size, and nobody waits for it. */
 const inItsPlace: Readonly<Record<string, (other: Hand) => void>> = {
   "a FIFO": (other) => makeFifo(other.world, PATH),
@@ -618,7 +669,12 @@ const inItsPlace: Readonly<Record<string, (other: Hand) => void>> = {
   "a file of /proc": (other) => void symlink(other, "/proc/self/comm", PATH),
   "a terminal": (other) => void other.world.files.device(PATH, Device.TTY),
 }
-function cutWhileReplaced(name: string, put: (other: Hand) => void, bad: string[]): string {
+function cutWhileReplaced(
+  name: string,
+  put: (other: Hand) => void,
+  bad: string[],
+  size = 0,
+): string {
   const h = new Hand(false)
   h.addProc()
   if (new EventProgram(h).pipe() !== 0) bad.push("there is no pipe")
@@ -628,9 +684,13 @@ function cutWhileReplaced(name: string, put: (other: Hand) => void, bad: string[
     if (unlink(other, PATH) !== 0) throw new Error("it keeps its name")
     put(other)
   }
-  return atEachStep(`cut a file while ${name} takes its name`, h, OWN, act, (step) => {
-    const errno = truncate(h, PATH, 0)
-    if (errno !== 0 && errno !== Errno.INVAL) bad.push(`cut, ${name}, at step ${step}: ${errno}`)
+  const what = `cut a file to ${size} bytes while ${name} takes its name`
+  return atEachStep(what, h, OWN, act, (step) => {
+    programs.giveTo(h.world)
+    const errno = truncate(h, PATH, size)
+    if (errno !== 0 && errno !== Errno.INVAL) bad.push(`${what}, at step ${step}: ${errno}`)
+    if (tallies.at(-1)?.calls.path_truncate?.missed !== 0)
+      bad.push(`${what}, at step ${step}: it goes on to TypeScript`)
   })
 }
 /** Two processes move one position, and no move is lost. */
@@ -669,6 +729,11 @@ export function between(): PartResult {
   for (const first of Object.keys(firsts))
     said.push(useWhileReplaced("read", first, bad), useWhileReplaced("write", first, bad))
   for (const use of ["recv", "send"]) said.push(useWhileReplaced(use, "a connection", bad))
+  for (const first of Object.keys(firsts)) said.push(useWhileReplaced("read", first, bad, PROGRAM))
+  said.push(useWhileReplaced("recv", "a connection", bad, PROGRAM))
+  said.push(useWhileReplaced("read", PROGRAM, bad, "a pipe"))
   for (const [name, put] of Object.entries(inItsPlace)) said.push(cutWhileReplaced(name, put, bad))
+  // To make it shorter somebody has to bring its contents first.
+  for (const size of [0, SHORT]) said.push(cutWhileReplaced(PROGRAM, putProgram, bad, size))
   return { text: said.join("\n"), bad }
 }

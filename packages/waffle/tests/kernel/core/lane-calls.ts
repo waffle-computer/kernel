@@ -53,6 +53,7 @@ import {
 } from "../core.ts"
 import { AT_CWD } from "../world.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
+import { TimedCore } from "./checked.ts"
 import { AREAS } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import {
@@ -99,6 +100,7 @@ import {
   two,
   areOf,
   busyAt,
+  busyEveryOtherTry,
   isSame,
 } from "./behind-lanes.ts"
 
@@ -1204,11 +1206,21 @@ const cases: Cases = {
         first.call(FS, "path_truncate", AT_CWD, ...first.text(PATH, LONG), BigInt(PAGE)),
       fd_filestat_set_size: () => first.call(WASI, "fd_filestat_set_size", first.out, BigInt(PAGE)),
     }
-    busyAt(lanes, "truncate")
+    // Both cuts get the time before each try. JavaScript cannot wrap truncate_at, which takes vectors.
+    const { core } = lanes.h.world.kernel
+    if (!(core instanceof TimedCore)) throw new Error("no clock for the cut")
+    const disturb = busyEveryOtherTry(lanes)
     for (const [name, cut] of Object.entries(calls)) {
       makeFarApart(lanes.h, LONG)
       f.equal("open", await first.open(LONG, RIGHT_WRITE), 0)
+      let tries = 0
+      core.beforeTime = () => {
+        tries++
+        disturb()
+      }
       f.equal(name, await lanes.through(cut()), 0)
+      core.beforeTime = undefined
+      f.isTrue(`${name} did not retry both steps`, tries >= 4)
       f.equal(`${name}: the size`, lanes.h.look(LONG).size, PAGE)
     }
     f.equal("calls in TypeScript", lanes.missed.join(), "")

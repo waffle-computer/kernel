@@ -10,6 +10,7 @@ import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { FdFlag } from "../../../kernel/abi/wire.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
+import { truncatePath } from "../../../kernel/core-ts/combined/more-calls.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Disposition, Errno, Head, Master, P, ProcState, Signal, THREAD_OVER } from "../core.ts"
 import { answering, AT_CWD, keepProgram, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
@@ -30,8 +31,6 @@ const ROOM = 9000
 /** Fits into one step of the module, but goes out in parts when the pipe has only `LITTLE` room. */
 const PARTED = 6000
 const LITTLE = 3000
-/** Only TypeScript cuts a program of the image. */
-const TOOL = "/bin/tool"
 const [OWN, THIRD] = [0x41, 0x7a]
 const chosen = coreNamed(process.env.LAB_CORE)
 
@@ -230,15 +229,16 @@ const BROKEN: Readonly<Record<string, Broken>> = {
   },
   "a call of TypeScript": {
     needsRust: false,
-    // Rust begins with it. The file is cut and closed again when it breaks down.
-    call: ({ world: { files } }, program) => {
+    // Rust answers this one to programs, so it is called itself. The file is cut and closed again when it breaks down.
+    call: ({ world: { calls, files } }, { by }) => {
       const { waited } = files
       files.waited = (...asked) => {
         files.waited = waited
-        waited.apply(files, asked)
+        const errno = waited.apply(files, asked)
+        if (errno !== 0) return errno
         throw new RangeError("Maximum call stack size exceeded.")
       }
-      program.truncate(TOOL, 0)
+      truncatePath(calls, by!, AT_CWD, "/open/b", 0)
     },
   },
 }
