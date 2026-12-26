@@ -293,12 +293,20 @@ A run that finds nothing says less there than the words "the core passes" would:
 
 Most suites of the disk are there once more too: `disk-in-rust`, `disk-prompt-in-rust`, `disk-order-in-rust`,
 `disk-torn-in-rust` and `disk-torn-order-in-rust`. They have the same requests, faults and rules. The programs
-make their calls with the core in Rust, in the module that a page loads, with the part beside programs in it.
-The disk Worker is the one in TypeScript, as in a page, and so are most of the planted faults.
+make their calls with the core in Rust, in a module that is built as the one for a page, with the part beside
+programs in it. Only the number of looks at a lock that is taken is smaller, as in all suites on that core. The
+disk Worker is the one in TypeScript, as in a page, and so are most of the planted faults.
 
 `tests/sim/disk/calls.ts` lists what a program can ask of either core. In `calls-in-typescript.ts` and
 `rust/volume-calls.ts` are the two that answer. A call in Rust goes through `PageCore`, because the disk Worker
 has the same thread here, and nobody could sleep until it answers.
+
+The volume does not show all that this core has to do, so `rust/call-watch.ts` looks at each call too:
+
+- The core makes the call by itself. A call that it leaves to TypeScript fails the run, and so does an error in
+  the module, also when the disk Worker takes it for one of its file and goes on.
+- It wakes the disk Worker when it asks for a page, a name or a save, and with the first change after a rest.
+  Here the disk Worker is called and does not sleep, so nothing else would show that.
 
 What these suites do not see:
 
@@ -306,16 +314,14 @@ What these suites do not see:
   Nobody comes in between inside a call in Rust, also where that gives the lock back.
 - A program can be ended between two steps only as it empties or cuts a long file.
 - Files whose contents are not in the volume yet are left out, with all cases that have some, until the core in
-  Rust makes such files.
-
-A call that the core in Rust leaves to TypeScript fails the run.
+  Rust makes such files. A test fails when it opens one and they are still left out.
 
 ### Run the simulator for hours
 
 `bun run sim:long` is for a new version of the volume, of its lock, of the kernel's lock or of a part of the
 kernel that has a suite. It runs many more seeds than `test:sim`, all lists of orders, pairs of torn root
 records, and the fixed cases of the disk again with one more crash or failure at each of the first 100
-steps. `--list` prints the parts. That is about seven hours of work for one process. It stops at the first
+steps. `--list` prints the parts. That is about ten hours of work for one process. It stops at the first
 failure and prints the seed or the case, and the command that repeats it.
 
 The seeds begin at a number from the hash of the commit, so a new commit gets new ones and a repeated

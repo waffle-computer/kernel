@@ -16,7 +16,6 @@ import {
   Head,
   Kernel,
   LoadField,
-  LoadState,
   Locks,
   P,
   PAGE_OWNER,
@@ -35,6 +34,7 @@ import {
 } from "../disk/calls.ts"
 import { FileRows } from "../disk/file-rows.ts"
 import { HANDLES, joinedLayout } from "../disk/sizes.ts"
+import { CallWatch, type Check } from "./call-watch.ts"
 
 /** The compiled core, and the number of the planted fault that counts in it, or 0. */
 export interface BuiltCore {
@@ -51,7 +51,7 @@ const ASKS_MOST = 10_000
 /** How many bits of a `LongAnswer` in `crates/kernel/abi` a ticket has. */
 const TICKET_BITS = 32
 
-/** In the system TypeScript would make the call then, and nobody would notice. A suite that passes has looked at Rust. */
+/** In the system TypeScript would make the call then. `CallWatch` notes the error, so that a suite that passes has looked at Rust. */
 function leave(name: string): never {
   throw new Error(`the core in Rust left ${name} to TypeScript`)
 }
@@ -98,9 +98,7 @@ class CallsInRust implements Calls {
   private readonly rows: FileRows
   /** The process that makes the calls. */
   private readonly slot: number
-  private readonly words: Int32Array
-  /** Where that one asks the disk Worker. */
-  private readonly asked: number
+  private readonly watch: CallWatch
   private readonly opened = new Set<number>()
 
   constructor(
@@ -108,6 +106,7 @@ class CallsInRust implements Calls {
     modules: CoreModules,
     planted: number,
     private readonly disk: Answering,
+    check: Check,
   ) {
     const { memory, at } = tables
     const kernel = new Kernel(memory, at, PAGE_OWNER)
@@ -124,9 +123,8 @@ class CallsInRust implements Calls {
     this.page = new PageAlone(kernel, modules, fail, () => this.core)
     this.files = new FilesInRust(this.page, this.slot)
     this.rows = new FileRows(tables)
-    this.words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-    const row = Head.LOADS + (FIRST_PROCESS_LOAD + this.slot) * LoadField.WORDS
-    this.asked = row + LoadField.STATE
+    const question = Head.LOADS + (FIRST_PROCESS_LOAD + this.slot) * LoadField.WORDS
+    this.watch = new CallWatch(tables, question, check)
   }
   get endsAfterStep(): boolean {
     return this.core.endsAfterStep
@@ -140,22 +138,20 @@ class CallsInRust implements Calls {
   /** Makes a call until the disk Worker has brought all that it needs. */
   private made<T>(name: string, call: () => T | undefined): T | number {
     for (let asks = 0; asks < ASKS_MOST; asks++) {
-      const answer = call()
-      if (answer === undefined) return leave(name)
+      const answer = this.watch.made(name, () => call() ?? leave(name))
       if (answer !== BLOCK) {
         this.over()
         return answer
       }
       if (!this.bring()) return -Errno.AGAIN
     }
-    throw new Error(`${name} asks the disk Worker without end`)
-  }
-  private get isAsked(): boolean {
-    return Atomics.load(this.words, this.asked) === LoadState.ASKED
+    return this.watch.made(name, () => {
+      throw new Error("it asks the disk Worker without end")
+    })
   }
   /** What the last call needs. False when that comes later. */
   private bring(): boolean {
-    if (!this.isAsked) return this.makeRoom()
+    if (!this.watch.isAsked) return this.makeRoom()
     // There is one place to ask in, and another program waits there.
     if (this.isWaiting) return false
     this.isWaiting = !this.disk.serve()
@@ -176,7 +172,7 @@ class CallsInRust implements Calls {
     const { memory, at } = this.tables
     this.onDisk ??= new Kernel(memory, at, DISK_OWNER)
     this.onDisk.wakeDiskWaiters()
-    if (!this.isWaiting || this.isAsked) return
+    if (!this.isWaiting || this.watch.isAsked) return
     this.isWaiting = false
     this.isGoingOn = true
     goOn()
@@ -186,24 +182,25 @@ class CallsInRust implements Calls {
 
   save(): Save {
     const answer = this.ask("save_all", (saves, caller) => saves.save_all(caller))
-    const ticket = Number(BigInt.asIntN(TICKET_BITS, answer))
-    if (answer > 0n) return { ticket, result: 0 }
-    return { ticket: undefined, result: this.errnoOf("save_all", Number(answer)) }
+    if (answer <= 0n) return { ticket: undefined, result: Number(answer) }
+    this.watch.waitsForSave("save_all")
+    return { ticket: Number(BigInt.asIntN(TICKET_BITS, answer)), result: 0 }
   }
   saved(ticket: number): number {
-    const reply = this.ask("saved", (saves, caller) => saves.saved(caller, ticket))
-    return this.errnoOf("saved", answerOf(reply))
-  }
-  private ask(name: string, call: (saves: Saves, caller: number) => bigint): bigint {
-    const answer = this.page.ask((core) =>
-      core.whole(() => call(core.kernel as unknown as Saves, core.caller(this.slot))),
+    return Number(
+      this.ask("saved", (saves, caller) => BigInt(answerOf(saves.saved(caller, ticket)))),
     )
-    return answer ?? leave(name)
   }
-  /** 0 or -errno. Below those are the numbers of `Answer`, and none of them may come here. */
-  private errnoOf(name: string, answer: number): number {
-    if (answer <= 0 && answer > Answer.NOT_YET) return answer
-    throw new Error(`the core in Rust answers ${answer} to ${name}`)
+  /** What it answers, or -errno. Below those are the numbers of `Answer`, and none of them may come here. */
+  private ask(name: string, call: (saves: Saves, caller: number) => bigint): bigint {
+    return this.watch.made(name, () => {
+      const answer = this.page.ask((core) =>
+        core.whole(() => call(core.kernel as unknown as Saves, core.caller(this.slot))),
+      )
+      if (answer === undefined) return leave(name)
+      if (answer <= Answer.NOT_YET) throw new Error(`it answers ${answer}`)
+      return answer
+    })
   }
 
   // ---- Files and names ----
@@ -250,7 +247,7 @@ class CallsInRust implements Calls {
   }
   stat(path: string, into: Stat): number {
     const result = this.made("stat", () => this.files.stat(path, false, into))
-    if (result === 0) this.rows.complete(into)
+    if (result === 0) this.watch.made("stat", () => this.rows.complete(into))
     return result
   }
   readlink(path: string): string | number {
@@ -279,13 +276,13 @@ class CallsInRust implements Calls {
   }
 }
 
-/** All tables of a kernel are there, and the one process that makes the calls. */
+/** All tables of a kernel are there, and the one process that makes the calls. `check` hears what is wrong with a call. */
 export const coreInRust =
-  ({ modules, planted }: BuiltCore): ProgramCore =>
+  ({ modules, planted }: BuiltCore, check: Check): ProgramCore =>
   (pages): CoreTables => {
     const at = joinedLayout(pages)
     const core = newTables(at, NO_WORKERS)
     const tables = { memory: core.tables.buffer as unknown as SharedArrayBuffer, at }
     const all = { ...modules, ...core }
-    return { ...tables, callsWith: (disk) => new CallsInRust(tables, all, planted, disk) }
+    return { ...tables, callsWith: (disk) => new CallsInRust(tables, all, planted, disk, check) }
   }

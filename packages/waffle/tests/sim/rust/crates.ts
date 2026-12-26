@@ -6,6 +6,7 @@ export const CRATES = join(import.meta.dir, "../../../../../crates/kernel")
 export const Crate = {
   LOCK: join(CRATES, "ground/src/lock.rs"),
   UNDO: join(CRATES, "ground/src/undo.rs"),
+  EDIT: join(CRATES, "ground/src/edit.rs"),
   ATTRIBUTES: join(CRATES, "core/src/attributes.rs"),
   BURIAL: join(CRATES, "core/src/burial.rs"),
   CALLS: join(CRATES, "core/src/calls.rs"),
@@ -13,6 +14,7 @@ export const Crate = {
   EPOLL: join(CRATES, "core/src/epoll.rs"),
   FILES: join(CRATES, "core/src/files.rs"),
   MASKS: join(CRATES, "core/src/masks.rs"),
+  NEEDS: join(CRATES, "core/src/needs.rs"),
   SIGNALS: join(CRATES, "core/src/signals.rs"),
   PIPES: join(CRATES, "core/src/pipes.rs"),
   READS: join(CRATES, "core/src/reads.rs"),

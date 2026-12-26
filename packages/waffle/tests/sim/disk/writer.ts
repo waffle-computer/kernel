@@ -329,7 +329,7 @@ export class Writer {
   }
 
   private empty(op: Op): void {
-    const { past, volume } = this
+    const { volume } = this
     const { path } = op
     const handle = this.mayEnd(op, 0, () => volume.openEmptied(path, FILE_MODE))
     if (handle === undefined) return
@@ -337,12 +337,17 @@ export class Writer {
       this.refused(`empty ${path}`, handle)
       return
     }
+    this.emptied(path)
+    volume.close(handle)
+  }
+  private emptied(path: string): void {
+    const { past, volume } = this
     const model = past.stateAt(past.latest)
     if (!model.has(path)) this.add((next) => next.created(path), path)
-    // One that was empty has new times now, or stays as it was.
-    else if (model.bytesOf(path).length > 0 || model.isElsewhere(path) || volume.renewsEmpty)
+    else if (model.bytesOf(path).length > 0 || model.isElsewhere(path))
       this.add((next) => next.resized(path, 0), path)
-    volume.close(handle)
+    // The other core leaves an empty one as it was.
+    else if (volume.renewsEmpty) this.add((next) => next.renewed(path), path)
   }
 
   private keep(path: string): void {

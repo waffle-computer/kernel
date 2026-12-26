@@ -10,6 +10,7 @@ import {
   type PreparedSuite,
   type Program,
   type Suite,
+  type World,
 } from "../engine.ts"
 import { diskFile, tableFile } from "./sources.ts"
 
@@ -72,7 +73,7 @@ export const buildVariants = <Exports extends VolumeProgram>(
 /** `begin` comes before each task of a program. */
 export const preparedWith = <Exports extends VolumeProgram>(
   programs: readonly Program<Exports>[],
-  begin: (program: Exports) => void = () => {},
+  begin: (program: Exports, world: World) => void = () => {},
 ): PreparedSuite<DiskInput> => ({
   fingerprint: programs.map(({ fingerprint }) => fingerprint).join(" "),
   run: (world, input) =>
@@ -84,7 +85,7 @@ export const preparedWith = <Exports extends VolumeProgram>(
         return {
           call: (label, task) =>
             world.call(worker, label, (exports) => {
-              begin(exports)
+              begin(exports, world)
               return task(exports)
             }),
           end: () => world.kill(worker),

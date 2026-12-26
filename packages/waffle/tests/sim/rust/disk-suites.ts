@@ -16,6 +16,7 @@ import {
 } from "../disk/suite.ts"
 import type { Mutant, SuiteMutant } from "../engine.ts"
 import { coreOfPage, isInRust } from "./build.ts"
+import { RustCheck } from "./call-watch.ts"
 import { RUST_CHANGES, RustFaults } from "./planted.ts"
 import { SUFFIX } from "./suffix.ts"
 import type * as volumeProgram from "./volume-program.ts"
@@ -36,6 +37,7 @@ const isForRust = (mutant: SuiteMutant): boolean => !CALLS.has(mutant.file)
 const inRust = (suite: DiskSuite): DiskSuite => ({
   ...suite,
   name: suite.name + SUFFIX,
+  always: suite.always.concat(Object.values(RustCheck)),
   mutants: suite.mutants.filter(isForRust),
   prepare: (mutant) => prepare(suite, mutant),
 })
@@ -45,7 +47,9 @@ async function prepare({ changes }: DiskSuite, mutant?: Mutant) {
     buildVariants<typeof volumeProgram>(PROGRAM, changes, isInCore ? undefined : mutant),
     coreOfPage(isInCore ? RUST_CHANGES.concat(mutant) : RUST_CHANGES),
   ])
-  const { fingerprint, run } = preparedWith(programs, ({ useRust }) => useRust(core))
+  const { fingerprint, run } = preparedWith(programs, ({ useRust }, world) =>
+    useRust(core, (...found) => world.always(...found)),
+  )
   return { fingerprint: `${fingerprint} ${core.fingerprint}`, run }
 }
 
