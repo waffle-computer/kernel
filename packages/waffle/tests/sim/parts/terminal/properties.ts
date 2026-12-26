@@ -3,7 +3,7 @@ export const TerminalProperty = {
   SCREEN: "terminal.screen",
   /** The terminal shows every key that it looks at, or nothing when the settings say so. */
   ECHO: "terminal.echo",
-  /** What one call of `write` prints stays together, whoever else writes. */
+  /** What one call of `write` prints stays together, whoever else writes or asks for settings that wait for the output. */
   TURNS: "terminal.turns",
   /** After the key that stops the output nothing is printed or shown until another key starts it again. */
   STOPS: "terminal.stops",
@@ -13,8 +13,13 @@ export const TerminalProperty = {
   LINES: "terminal.lines",
   /** `read` and `write` answer how many bytes they have moved. */
   ANSWERS: "terminal.answers",
-  /** A signal, an errno and a stop have a cause, and the key that interrupts ends every program in front. */
+  /**
+   * A signal, an errno and a stop have a cause. The key that interrupts ends every program in front, and so does the end of the shell.
+   * The shell ends when the page shuts the terminal.
+   */
   ENDS: "terminal.ends",
+  /** Who isn't in front can't begin to read, and can't print when the settings say so. */
+  FRONT: "terminal.front",
   /** Nobody waits for something that is there. */
   GOES_ON: "terminal.goes-on",
   /** The terminal's row changes only with the lock. */

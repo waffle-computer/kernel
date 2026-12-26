@@ -15,6 +15,8 @@ const PATIENCE = TENTHS * TENTH_MS * MICROSECONDS
 const NEARLY = PATIENCE / 2
 
 interface Call {
+  /** When it was first tried. */
+  readonly step: number
   /** The modes in which it may have begun. It keeps to that one until it is over. */
   modes: readonly number[]
   /** It has waited, so it has begun. One that was stopped begins anew. */
@@ -35,9 +37,10 @@ export class Reader {
   private call: Call | undefined
   constructor(private readonly rules: Rules) {}
   /** Each try says so. `isReady` when keys have come before. */
-  tries({ at }: Note, modes: readonly number[], isReady: boolean): void {
+  tries({ step, at }: Note, modes: readonly number[], isReady: boolean): void {
     this.settings(modes)
     this.call ??= {
+      step,
       modes,
       hasWaited: false,
       keyAt: at,
@@ -73,6 +76,9 @@ export class Reader {
     if (call === undefined) return
     call.isOver = true
     call.hasWaited = false
+  }
+  get since(): number {
+    return this.call!.step
   }
   /** It has seen some keys and is not over. */
   get wantsMore(): boolean {

@@ -13,6 +13,8 @@ const { ANSWERS, ECHO, SCREEN, STOPS, TURNS } = TerminalProperty
 interface Piece extends Run {
   /** It shows a typed key. */
   readonly isEcho: boolean
+  /** When it was put there. */
+  readonly step: number
 }
 interface Flow {
   /** A key has stopped the output, and it ends at this position until another key starts it again. */
@@ -89,9 +91,13 @@ export class Output {
   get isStopped(): boolean {
     return this.flow.stopsAt !== undefined
   }
-  /** Whether something is printed that the page has not got, and nothing keeps it. */
-  get isLeft(): boolean {
-    return !this.isStopped && this.held.some(({ isEcho }) => !isEcho)
+  /** The page has not got everything, and nothing keeps it from that. */
+  get isWaiting(): boolean {
+    return !this.isStopped && this.held.held > 0
+  }
+  /** The same, but a key that was typed after this step may show or not. */
+  isLeftSince(step: number): boolean {
+    return !this.isStopped && this.held.some((piece) => !piece.isEcho || piece.step < step)
   }
   private get tail(): number {
     return this.end - this.held.held
@@ -134,7 +140,7 @@ export class Output {
       change.where,
     )
     const runs = text.take(length)
-    this.put(runs, false)
+    this.put(runs, false, change.step)
     this.moved.set(writer, (this.moved.get(writer) ?? 0) + bytesIn(runs))
     this.turn = text.isInCall ? writer : NOBODY
   }
@@ -155,8 +161,8 @@ export class Output {
   get writes(): number {
     return this.turn
   }
-  private put(runs: readonly Run[], isEcho: boolean): void {
-    this.held.put(runs.map((run) => ({ ...run, isEcho })))
+  private put(runs: readonly Run[], isEcho: boolean, step: number): void {
+    this.held.put(runs.map((run) => ({ ...run, isEcho, step })))
     this.end += lengthOf(runs)
   }
 
@@ -183,7 +189,7 @@ export class Output {
     const flow = goesOn ? RUNNING : echo.flow
     if (!this.isIn(change, flow))
       return { property: STOPS, cause: "another key than planned stops the output or starts it" }
-    this.put(echo.runs, true)
+    this.put(echo.runs, true, change.step)
     this.flow = flow
     this.takeBack(echo.length - length, change)
     if (this.flow.isMuted) this.rules.sometimes(MUTED)

@@ -4,8 +4,21 @@ import { PartProperty } from "../rules.ts"
 import { TerminalProperty } from "./properties.ts"
 
 const { JOBS, KERNEL, LINE, PAGE_SCREEN, TTY } = Source
-const { ANSWERS, ECHO, ENDS, GOES_ON, INPUT, LEFT, LINES, ROW, SCREEN, SETTINGS, STOPS, TURNS } =
-  TerminalProperty
+const {
+  ANSWERS,
+  ECHO,
+  ENDS,
+  FRONT,
+  GOES_ON,
+  INPUT,
+  LEFT,
+  LINES,
+  ROW,
+  SCREEN,
+  SETTINGS,
+  STOPS,
+  TURNS,
+} = TerminalProperty
 
 /** Who may print, and what of it the page gets. */
 const ofOutput = [
@@ -22,6 +35,13 @@ const ofOutput = [
     TTY,
     "      if (count === from.length && !goesOn) this.giveTurn(slot, terminal)\n",
     "      if (count === from.length) this.giveTurn(slot, terminal)\n",
+  ),
+  fault(
+    "new-settings-that-do-not-wait-for-a-writer",
+    TURNS,
+    TTY,
+    "request === Ioctl.TCSETS ? 0 : this.afterWriter(slot, terminal)",
+    "0",
   ),
   fault(
     "turn-kept-by-a-writer-that-is-gone",
@@ -102,6 +122,14 @@ const ofInput = [
     LINE,
     "    if (!this.isStopped) this.mark()\n    this.draining = true\n",
     "    this.draining = true\n",
+  ),
+  // Of what programs print it still hears.
+  fault(
+    "page-not-told-of-an-echo",
+    SCREEN,
+    TTY,
+    "    const { arrived } = line\n    if (!this.takesKeys(terminal, line)) this.note(terminal)\n    if (line.arrived !== arrived || line.hasInput) this.kernel.wakeWaiters(rowOf(terminal) + Y.ReadWait)\n    if (this.get(terminal, Y.Master) === Master.PROGRAM) this.kernel.wakeWaiters(rowOf(terminal) + Y.MasterWait)\n    this.show(terminal)\n",
+    "    const { arrived } = line\n    const isEcho = line.isEmpty && !line.isStopped\n    if (!this.takesKeys(terminal, line)) this.note(terminal)\n    if (line.arrived !== arrived || line.hasInput) this.kernel.wakeWaiters(rowOf(terminal) + Y.ReadWait)\n    if (!isEcho) this.show(terminal)\n",
   ),
   fault(
     "nothing-shown-while-the-output-is-stopped",
@@ -219,6 +247,34 @@ const ofPrograms = [
     TTY,
     "      if (kernel.words[row + T.Termios + TermiosWord.LFLAG]! & Lflag.TOSTOP) {\n",
     "      {\n",
+  ),
+  fault(
+    "reader-behind-reads",
+    FRONT,
+    TTY,
+    "begun === 0 ? this.background(slot, terminal, Signal.TTIN, -Errno.IO) : 0",
+    "0",
+  ),
+  fault(
+    "writer-behind-prints",
+    FRONT,
+    TTY,
+    "      if (kernel.words[row + T.Termios + TermiosWord.LFLAG]! & Lflag.TOSTOP) {\n",
+    "      if (slot < 0) {\n",
+  ),
+  fault(
+    "end-of-the-shell-tells-nobody",
+    ENDS,
+    TTY,
+    "    this.release(terminal)\n    if (group > 0) signalGroup(this.kernel, group, Signal.HUP, slot)\n",
+    "    this.release(terminal)\n",
+  ),
+  fault(
+    "hang-up-tells-nobody",
+    ENDS,
+    TTY,
+    "    kernel.sendLocked(leader, Signal.HUP)\n    kernel.sendLocked(leader, Signal.CONT)\n",
+    "",
   ),
   fault(
     "reader-behind-gets-an-error",

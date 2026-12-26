@@ -10,7 +10,7 @@ import { Called } from "../calls.ts"
 import { PartRules } from "../rules.ts"
 import { joined, type Run, textOf } from "../runs.ts"
 import { Changed, type Move } from "./changed.ts"
-import { Ends } from "./ends.ts"
+import { CALLS, Ends } from "./ends.ts"
 import { Input } from "./input.ts"
 import { TerminalKnown } from "./known.ts"
 import { Output } from "./output.ts"
@@ -40,7 +40,8 @@ import {
 import { Reader } from "./reader.ts"
 import { FIRST_SIZE } from "./tables.ts"
 
-const { ANSWERS, ECHO, GOES_ON, INPUT, LEFT, ROW, SCREEN, SETTINGS, STOPS } = TerminalProperty
+const { ANSWERS, ECHO, FRONT, GOES_ON, INPUT, LEFT, ROW, SCREEN, SETTINGS, STOPS, TURNS } =
+  TerminalProperty
 
 /** What an actor has asked the terminal for, until it gives the lock back. */
 interface Call {
@@ -50,7 +51,6 @@ interface Call {
   /** It has thrown the input away that it was asked to. */
   hasDropped: boolean
 }
-const CALLS: ReadonlySet<number> = new Set([N.WRITES, N.READS, N.ASKS])
 const MOVES: ReadonlySet<number> = new Set([
   Saw.RAW,
   Saw.OUT,
@@ -250,11 +250,24 @@ class Story {
     const isNew = call?.isNew === true
     if (call) call.isNew = false
     this.settings(change, call?.note)
-    if (kind === N.WRITES && change.by(Saw.OUT) !== 0)
+    if (kind === N.WRITES && change.by(Saw.OUT) !== 0) {
+      this.isInFront(change, !this.plan.holdsBack, change.step)
       return this.output.prints(change.actor - FIRST_PROGRAM, change)
-    if (kind === N.READS && isNew && change.by(Saw.READ) !== 0)
+    }
+    if (kind === N.READS && isNew && change.by(Saw.READ) !== 0) {
+      this.isInFront(change, false, this.reader.since)
       return this.owes(change.actor, this.input.read(change, a!))
+    }
     this.looks(change, call)
+  }
+  /** Each part of a `write` asks who is in front, and a `read` only when it begins. */
+  private isInFront(change: Changed, isForAll: boolean, since: number): void {
+    this.rules.always(
+      FRONT,
+      isForAll || this.ends.wasInFront(change.actor - FIRST_PROGRAM, since),
+      "a program reads or prints, and it is not in front",
+      change.where,
+    )
   }
   private settings(change: Changed, call: Note | undefined): void {
     const [flags, front] = [change.now(Saw.FLAGS), change.now(Saw.FRONT)]
@@ -264,6 +277,12 @@ class Story {
         SETTINGS,
         what !== undefined && setsMode(what),
         "the settings changed, and nobody has asked for that",
+        change.where,
+      )
+      this.rules.always(
+        TURNS,
+        what !== Asks.FRESH || this.output.writes === NOBODY,
+        "settings that wait for the output have come in the middle of a call",
         change.where,
       )
       this.input.settings(flags)
@@ -352,6 +371,7 @@ class Story {
 
   /** Long after everything that was planned, somebody still runs. */
   private givesUp(): void {
+    this.rules.always(SCREEN, !this.output.isWaiting, "the page never heard of what there is")
     const programs = Array.from({ length: programsOf(this.plan) }, (_, program) => program)
     const left = programs.filter((program) => !this.ends.isOver(program))
     const wrong = left.find((program) => this.whyNot(program) !== undefined)
@@ -380,9 +400,10 @@ class Story {
   }
   /** Everybody has left the terminal, and nobody has shut it before. */
   private isComplete(): void {
-    const { rules, plan, input, output } = this
+    const { rules, plan, ends, input, output } = this
     // The page looks until the last program has left. What is typed after that may show or not.
-    rules.always(SCREEN, !output.isLeft, "the page never got all that was printed")
+    const isLeft = output.isLeftSince(ends.usedUntil)
+    rules.always(SCREEN, !isLeft, "the page never got all that was printed or typed")
     rules.always(GOES_ON, input.unseen === 0, "typed keys were never looked at", `${input.unseen}`)
     const [size, mode, front] = [N.SIZE, N.MODE, N.FRONT].map((kind) => this.last.get(kind)!)
     const asked = plan.sizes.length === 0 ? FIRST_SIZE : sizeOf(plan.sizes.length - 1)

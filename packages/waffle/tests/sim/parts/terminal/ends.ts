@@ -16,6 +16,8 @@ import { programIn } from "./tables.ts"
 
 const { ENDS } = TerminalProperty
 const OVER: ReadonlySet<number> = new Set([N.DONE, N.FAILED, N.KILLED, N.ENDS])
+/** Each try of a call at the terminal says so. */
+export const CALLS: ReadonlySet<number> = new Set([N.WRITES, N.READS, N.ASKS])
 const NEVER = Infinity
 /** Signals that end nobody. */
 const GOES_ON_AFTER: ReadonlySet<number> = new Set([Signal.STOP, Signal.CONT])
@@ -51,6 +53,10 @@ export class Ends {
   private readonly excused = new Set<number>()
   private shutAt = NEVER
   private shellGoneAt = NEVER
+  /** From then on the signals of its end are sent. */
+  private shellBuriedAt = NEVER
+  /** The terminal was taken from the shell, because the page has shut it. */
+  private hungUpAt = NEVER
 
   constructor(
     private readonly rules: Rules,
@@ -63,6 +69,7 @@ export class Ends {
     const { actor, kind, a, step } = note
     if (kind === N.SHUTS) this.shutAt = step
     if (kind === N.ENDS && a === shellOf(this.plan)) this.shellGoneAt = step
+    if (kind === N.BURIED && a === shellOf(this.plan)) this.shellBuriedAt = step
     const isAbout = kind === N.SENDS || kind === N.ENDS
     if (actor === PAGE && !isAbout) return
     const program = isAbout ? a : actor - FIRST_PROGRAM
@@ -75,6 +82,21 @@ export class Ends {
   }
   comesToFront(pid: number, step: number): void {
     this.fronts.push({ pid, step })
+    if (pid === 0 && this.isShut) this.hungUpAt = Math.min(this.hungUpAt, step)
+  }
+  /** Whether its group was in front at this step or later, or nobody was. */
+  wasInFront(program: number, since: number): boolean {
+    const group = this.groupOf(program)
+    return this.frontsFrom(since).some((pid) => pid === 0 || pid === group)
+  }
+  /** Until then somebody had the terminal open: the last that a program or the shell says while the page has not ended it. */
+  get usedUntil(): number {
+    const lasts = Array.from(this.notes.values(), (notes) => {
+      const end = notes.findIndex(({ kind }) => kind === N.ENDS)
+      const own = end < 0 ? notes : notes.slice(0, end)
+      return own.findLast(({ kind }) => N[kind] !== undefined && kind !== N.SENDS)?.step ?? 0
+    })
+    return Math.max(0, ...lasts)
   }
   /** The process in this row was stopped, or goes on. */
   stop(slot: number, signal: number, step: number): number {
@@ -145,8 +167,14 @@ export class Ends {
     for (const program of programs) {
       for (const note of this.of(program)) this.check(program, note)
       this.isInterrupted(program)
+      this.outlivesTheShell(program)
     }
     for (const note of this.of(shellOf(this.plan))) this.checkShell(note)
+    this.goesOnAfter(
+      shellOf(this.plan),
+      this.hungUpAt,
+      "the page has shut the terminal, and the shell goes on",
+    )
     for (const stop of this.stops) this.checkStop(stop)
   }
   private check(program: number, { kind, a, step }: Note): void {
@@ -187,16 +215,30 @@ export class Ends {
     return wasStopped || this.frontsFrom(goneAt).includes(group!)
   }
   private isInterrupted(program: number): void {
-    const [group, notes] = [this.groupOf(program), this.of(program)]
+    const group = this.groupOf(program)
     const at = this.interrupts.find(({ pid, isUnsure }) => pid === group && !isUnsure)?.step
     if (group === undefined || at === undefined) return
-    const later = notes.filter(
-      ({ kind, step }) => step > at && (kind === N.WRITES || kind === N.READS),
+    this.goesOnAfter(
+      program,
+      at,
+      "the key that interrupts was typed, and a program in front goes on",
     )
+  }
+  /** The end of the shell ends whoever is in front. When the page has shut the terminal before, nobody is. */
+  private outlivesTheShell(program: number): void {
+    const at = this.shellBuriedAt
+    if (at === NEVER || this.shutAt < at) return
+    const front = this.fronts.findLast(({ pid, step }) => pid !== 0 && step < at)!.pid
+    if (this.groupOf(program) === front)
+      this.goesOnAfter(program, at, "the shell has ended, and a program in front goes on")
+  }
+  /** A signal has to end it by then. */
+  private goesOnAfter(program: number, at: number, cause: string): void {
+    const later = this.of(program).filter(({ kind, step }) => step > at && CALLS.has(kind))
     this.rules.always(
       ENDS,
       later.length <= CALLS_AFTER,
-      "the key that interrupts was typed, and a program in front goes on",
+      cause,
       `program ${program} after step ${at}`,
     )
   }
