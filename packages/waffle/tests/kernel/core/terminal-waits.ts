@@ -12,6 +12,7 @@ import {
   Lflag,
   PtyFlag,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import { L } from "../../../kernel/core-ts/terminals/kernel/line.ts"
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { ENXIO, Open } from "../../../kernel/core-ts/abi/wire.ts"
 import {
@@ -28,7 +29,9 @@ import {
   ProcState,
   PTMX,
   PTY_MAJOR,
+  T,
   type Task,
+  TERMINAL_BASE,
   THREAD_OVER,
 } from "../core.ts"
 import { jumpOut } from "../still-waits.ts"
@@ -916,6 +919,33 @@ const cases: Readonly<Record<string, Case>> = {
       f.isWhole(h)
       isInRust(f, h)
     }
+  },
+  "a page hears of room whose maker was lost before saying so"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const { words } = kernel
+    const program = new Program(h)
+    const page = pageSide(kernel)
+    const fd = pageTerminal(h, false)
+    program.ioctl(fd, Ioctl.TCSETS, raw(1, 0))
+    const keys = new Uint8Array(KEY_RING).fill(0x61)
+    while (page.type(FIRST, keys) > 0) continue
+    const taken = TERMINAL_BASE + FIRST * T.WORDS + T.Rules + L.Taken
+    const before = words[taken]!
+    program.list([BUFFER, KEY_RING])
+    f.equal("the read", program.read(fd), 0)
+    f.isTrue("the read takes no keys", words[taken] !== before)
+    words[taken] = before
+    words[G.Screens] = 0
+    const wakes = words[G.ScreenWake]!
+    f.equal("what the page can type before anybody has looked", page.type(FIRST, keys), 0)
+    terminalsOf(kernel).note(FIRST)
+    page.serveNotes()
+    f.equal("the terminal that the page looks at", words[G.Screens], 1 << FIRST)
+    f.equal("wakes of the page", words[G.ScreenWake]! - wakes, 1)
+    f.isTrue("the page can't type on", page.type(FIRST, keys) > 0)
+    f.isWhole(h)
+    isInRust(f, h)
   },
   "the page makes room while somebody waits to print"(f) {
     const h = new Hand(false)

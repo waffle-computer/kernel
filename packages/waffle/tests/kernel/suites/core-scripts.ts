@@ -91,6 +91,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["times", Core.RUST],
   ["readers", Core.CHECKED],
   ["mid-look", Core.LOADS],
+  // Only this build stops at each store.
+  ["typed-over", Core.CHECKED],
   ["thrown", Core.CHECKED],
   ["thrown", Core.RUST],
   ["proc-linux", Core.CHECKED],
