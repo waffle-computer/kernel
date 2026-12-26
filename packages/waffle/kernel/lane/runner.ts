@@ -9,7 +9,7 @@ import { takePageClock } from "../worker/page-clock.ts"
 import { wantedBy } from "../abi/wanted.ts"
 import { type Adapter, makerAt, textOf } from "./adapters.ts"
 import { Caller } from "./caller.ts"
-import type { RunnerStart } from "./lane-host.ts"
+import type { RunnerStart, ToWaiting } from "./lane-host.ts"
 import { FAULT, Handled } from "./layout.ts"
 import type { Connection, RunnerLives, RunnerSetup, ToRunner } from "./messages.ts"
 import { closeRealm, report } from "./realm.ts"
@@ -145,9 +145,11 @@ function begin(setup: RunnerSetup): void {
   takePageClock((question) => postMessage(question))
   const guest = new Guest()
   const caller = new Caller(lane, guest, { spins })
-  port.onmessage = async ({ data }: MessageEvent<RunnerStart>) => {
+  port.onmessage = async ({ data }: MessageEvent<ToWaiting>) => {
     await lives
-    await run(caller, guest, data)
+    if (!("ahead" in data)) return run(caller, guest, data)
+    // The start asks for it again, and tells when that fails too.
+    await makerAt(data.ahead).catch(() => {})
   }
 }
 onmessage = ({ data }: MessageEvent<ToRunner>) => {
