@@ -7,9 +7,13 @@ import type { SentOptions } from "./options.ts"
 import type { Compiled, CompiledFile } from "./program.ts"
 import type { ImageData } from "../late/system-image.ts"
 import { addFeatures } from "../features.ts"
+import { page } from "../graphics/questions.ts"
+import { TABLES_VERSION } from "../tables-version.ts"
 import { takePageClock } from "./page-clock.ts"
 
 export interface WorkerSetup {
+  /** The page's `TABLES_VERSION`. */
+  readonly version: number
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
   readonly image: ImageData
@@ -32,12 +36,15 @@ export interface Joined {
   readonly files: Files
 }
 export enum Refusal {
+  /** Its script has other tables than the page, and would write into the wrong words. */
+  OtherBuild = "other build",
   /** It has other Web Locks than the page, so the page could not see that it lives. */
   OtherLocks = "other locks",
   /** It was ended while it started, and its number may belong to another one. */
   Ended = "ended",
 }
 export async function join({
+  version,
   memory,
   at,
   number,
@@ -46,12 +53,14 @@ export async function join({
   pageLock,
   bell,
 }: WorkerSetup): Promise<Joined | Refusal> {
+  if (version !== TABLES_VERSION) return Refusal.OtherBuild
   // Held for as long as this Worker lives, so that whoever ends it can tell when it is gone.
   const locks = Promise.all([
     isTaken(navigator.locks, pageLock),
     holdLock(navigator.locks, lockName),
   ])
   takePageClock((question) => postMessage(question))
+  page.postWith((message) => postMessage(message))
   const [seesPage] = await locks
   if (!seesPage) return Refusal.OtherLocks
   addFeatures()

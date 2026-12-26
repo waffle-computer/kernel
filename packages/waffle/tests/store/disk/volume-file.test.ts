@@ -248,6 +248,18 @@ test("a file that never opens again after a clear is not tried for long", async 
   const root = await VolumeFile.root(storage)
   await expect(VolumeFile.open("main", root, storage, sign)).rejects.toThrow(SiteCleared)
 })
+test("nobody asks for a file that is held once more when the site is cleared between two tries", async () => {
+  const storage = new FakeStorage()
+  const { file, clears } = await openWithSign(storage)
+  let tries = 0
+  spyOn(storage, "handle").mockImplementation(() => {
+    tries++
+    // Later than the answer about this try, and sooner than the next one.
+    setTimeout(clears, 1)
+    throw new DOMException("somebody has it open", "NoModificationAllowedError")
+  })
+  expect([await file.reopen(), tries]).toEqual([false, 1])
+})
 test("a sign that was made just now is not enough: the site's folder has to say too that nothing was cleared", async () => {
   const { file, asked } = await openWithSign(new FakeStorage(), Date.now())
   for (const count of [1, 2]) expect([await file.isCurrent(), asked()]).toEqual([true, count])

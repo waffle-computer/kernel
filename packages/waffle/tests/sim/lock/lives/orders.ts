@@ -2,7 +2,13 @@
 import type { ThreadRunner, ThreadSuite } from "../../engine.ts"
 import { FROM_STOPPED } from "../properties.ts"
 import { searchOf } from "../scripted.ts"
-import { bothPlan, FreesAfterStop, stopPlan, TidiesAfterLastWin } from "./after-the-end.ts"
+import {
+  bothPlan,
+  FreesAfterStop,
+  seeksAfterStop,
+  stopPlan,
+  TidiesAfterLastWin,
+} from "./after-the-end.ts"
 import { LastWins, plan } from "./last-wins.ts"
 import { type LivesPlan, PAGE } from "./plan.ts"
 import { BROKEN_AFTER_STOP, LivesMoment } from "./rules.ts"
@@ -31,6 +37,11 @@ export const livesSearchesOf = (suite: ThreadSuite<LivesPlan>) => ({
     suite,
     [LivesMoment.HEARD_FREEING],
     ...plans.map((whole) => (runner: Runner) => new FreesAfterStop(runner, suite, whole).all()),
+  ),
+  "seeks-after-stop": searchOf(
+    suite,
+    [LivesMoment.HEARD],
+    ...plans.map((whole) => (runner: Runner) => seeksAfterStop(runner, suite, whole)),
   ),
 })
 export const livesSearches = livesSearchesOf(lockLives)

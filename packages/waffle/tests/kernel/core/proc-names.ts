@@ -274,6 +274,11 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
       (name === "chdir" && IS_OPEN_FILE.test(path))) &&
     errnoOf(got) === Errno.NOTDIR &&
     errnoOf(want) === Errno.ACCES,
+  // Linux finds both directories first, and says when they are on two volumes. Then it looks at the last names.
+  "a last name that is too long, in a `rename` that can't be": ({ name }, { got, want }) =>
+    name === "path_rename" &&
+    errnoOf(want) === FileErrno.NAMETOOLONG &&
+    (errnoOf(got) === FileErrno.XDEV || errnoOf(got) === FileErrno.NOENT),
   "a link that nobody follows is no directory": ({ name }, { got, want }) =>
     name === "path_open_mode" && errnoOf(got) === Errno.NOTDIR && errnoOf(want) === Errno.LOOP,
   "the mode of a link itself": ({ name, args }, { got }) =>
@@ -546,6 +551,11 @@ class Names extends Scene {
   /** Makes a call in both, each on the same tables, and compares what they have changed. */
   private act(attempt: Attempt): void {
     const { h } = this
+    if (this.opensPipe(attempt)) {
+      this.inRust(attempt, "of a pipe")
+      repaired++
+      return
+    }
     const live = tablesOf(h.world)
     const before = copyOf(live)
     const want = this.typescript.call(h.task, attempt)
@@ -558,6 +568,16 @@ class Names extends Scene {
     const changes = differences(after, now, true).filter((text) => !isOfHandles(attempt, text))
     if (changes.length > 0)
       wrong.push(`${show(attempt)} for ${h.task.pid}: ${changes.slice(0, 5).join()}`)
+  }
+  /** TypeScript gives the same open file again then. What Rust does is in `proc-itself.ts`. */
+  private opensPipe({ name, paths: [path = ""] = [], args }: Attempt): boolean {
+    if (name !== "path_open_mode" || args[1] !== FOLLOW) return false
+    const told = this.rust.call(this.h.task, {
+      name: "path_filestat_ext",
+      paths: [path],
+      args: [AT_CWD, FOLLOW, ...at(path), OUT_AT, STAT_BYTES],
+    })
+    return bytesOfStat(told).charCodeAt(0) === FileSystem.PIPES
   }
   private listSome(): void {
     const { dice, h } = this

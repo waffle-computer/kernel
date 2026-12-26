@@ -28,7 +28,10 @@
     "tooling/host-interface.ts",
     "tooling/program",
     "tooling/program-tools-package.ts",
+    "tooling/built-wasm.ts",
     "!**/*.test.ts",
+    "!kernel/core/kernel*",
+    "!dist/kernel/core/kernel*",
     "!browser/gpu/upstream/webgpu.yml",
     "!browser/gpu/method-coverage.json",
     "index.ts",
@@ -41,6 +44,7 @@
     "LICENSES",
     "preview",
     "workspaces.ts",
+    "adapter.ts",
     "vite.ts",
     "support.ts"
   ],
@@ -110,6 +114,9 @@
       "node": "./dist/programs/index.js",
       "browser": "./programs/index.ts",
       "default": "./programs/index.ts"
+    },
+    "./adapter": {
+      "types": "./adapter.ts"
     },
     "./preview": {
       "types": "./preview/index.ts",

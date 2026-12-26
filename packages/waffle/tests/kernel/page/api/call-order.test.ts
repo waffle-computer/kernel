@@ -11,6 +11,7 @@ import { programsOf } from "../../../../kernel/page/api/programs.ts"
 import { rootedOf } from "../../../../kernel/page/api/rooted.ts"
 import { openStreams } from "../../../../kernel/page/api/streams.ts"
 import { terminalsOf } from "../../../../kernel/page/api/terminals.ts"
+import { windowsOf } from "../../../../kernel/page/api/windows.ts"
 import type { CommandOptions } from "../../../../kernel/page/types/commands.ts"
 import { ProgramConflictError } from "../../../../kernel/page/types/programs.ts"
 import { newStat, ROOT_INO } from "../../core.ts"
@@ -32,7 +33,7 @@ const LARGE = 1024 * 1024
 type Made = ReturnType<typeof begin>
 const noNetwork = (): Promise<never> => Promise.reject(offline)
 const spawn = (page: Page, options?: Omit<CommandOptions, "filesystem">): Promise<unknown> =>
-  programsOf(page, openStreams, noNetwork).spawn(TOOL, [], options).result
+  programsOf(page, openStreams, noNetwork, windowsOf(page).programs).spawn(TOOL, [], options).result
 
 /** Runs `start`. Answers whether its program was there when the kernel was asked for it. No program runs. */
 async function finds({ page }: Made, start: () => Promise<unknown>): Promise<boolean> {

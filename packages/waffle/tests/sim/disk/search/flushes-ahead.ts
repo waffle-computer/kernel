@@ -92,17 +92,24 @@ function tornIn(file: Recorder, told: Told, end: number, { at, bytes }: Write, n
   told.judge(opened(left, SIZES, when).store, sure, when)
 }
 
-/** As long as the volume was before most of it was removed. Then the file could be much shorter. */
-const LARGE = { FILES: 50, PAGES: 120 } as const
+/**
+ * As long as the volume was before most of it was removed. Then the file could be much shorter, also with what is set aside in it.
+ * With more than 64 MiB, the tab that removes them would flush until they are free, and leave nothing to the next one.
+ */
+const LARGE = { FILES: 40, PIECES: 3, PAGES: 120 } as const
 function afterLargeDeletion(): Recorder {
   const file = new Recorder()
   const { store } = tabOn(file, SIZES)
   const paths = Array.from({ length: LARGE.FILES }, (_, i) => `/large${i}`)
   for (const path of paths) {
     const handle = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
-    store.write(handle, new Uint8Array(LARGE.PAGES * PAGE).fill(1), 0)
+    for (let i = 0; i < LARGE.PIECES; i++) {
+      const piece = new Uint8Array(LARGE.PAGES * PAGE).fill(1)
+      store.write(handle, piece, i * piece.length)
+      // Memory has room for one of them.
+      if (store.sync() !== 0) throw new Error(`${path} is not saved`)
+    }
     store.close(handle)
-    if (store.sync() !== 0) throw new Error(`${path} is not saved`)
   }
   for (const path of paths) store.unlink(ROOT_INO, path)
   if (store.sync() !== 0) throw new Error("the deletion is not saved")

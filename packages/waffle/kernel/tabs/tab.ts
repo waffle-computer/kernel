@@ -20,6 +20,8 @@ import { isOver, Losses, type NoteStore } from "./unsaved.ts"
 import { View } from "./view.ts"
 import { changeOrLook, lookLater } from "../events/page-waits.ts"
 
+/** The file is on its way out, or back. */
+const ON_ITS_WAY: readonly FileState[] = [FileState.CLOSING, FileState.LEAVING, FileState.RETURNING]
 export const TabState = {
   /** Another tab leads, or is just ending. */
   FOLLOWING: "following",
@@ -238,8 +240,7 @@ export class Tab<S extends TabSystem = System> {
       const now = fileState(w)
       if (now === seen || this.system !== system) continue
       seen = now
-      // On its way out, or back.
-      if (now === FileState.CLOSING || now === FileState.RETURNING) continue
+      if (ON_ITS_WAY.includes(now)) continue
       if (now === FileState.CLOSED) this.isAway()
       else if (now === FileState.OPEN) this.resume()
       else if (now === FileState.CHANGED) void this.startOver()

@@ -5,8 +5,12 @@ import { LivesProperty } from "../lock/lives/rules.ts"
 import { LockProperty } from "../lock/properties.ts"
 import { TurnProperty } from "../lock/turns/properties.ts"
 import { Crate } from "./crates.ts"
+import { epollFaults } from "./epoll-faults.ts"
+import { fastFaults } from "./fast-faults.ts"
 import { fileLockFaults } from "./file-lock-faults.ts"
+import { maskFaults } from "./mask-faults.ts"
 import { pipeFaults } from "./pipe-faults.ts"
+import { terminalFaults } from "./terminal-faults.ts"
 
 const { BURIAL, LOCK, UNDO } = Crate
 const { NO_ERROR, PROGRESS } = ThreadProperty
@@ -22,6 +26,21 @@ export const RUST_CHANGES: readonly Mutant[] = [
     replace: "const SPINS: u32 = 3;\n",
   },
 ]
+/** Every change takes the lock in the same place and gives it back in the same place, so two suites have to find these. */
+const takesTheLockWithItsMark = fault(
+  "told-to-stop-and-takes-the-lock",
+  ALONE,
+  LOCK,
+  "    if life(worker) & store::IS_RETIRED != 0 {\n        release_for(mine);\n        return false;\n    }\n",
+  "",
+)
+const freesTheLockAndTellsNobody = fault(
+  "freed-and-nobody-told",
+  WOKEN,
+  LOCK,
+  "    if lock.swap(0) & store::LOCK_WAITERS != 0 {\n        lock.notify(1);\n    }\n",
+  "    lock.store(0);\n",
+)
 /**
  * `find` is a `let`, or other whole statements, or an expression that can stand in parentheses, and `replace` is what stands
  * there instead. One module has all of them, and is told with its start which one counts. The same fault in the TypeScript core
@@ -41,13 +60,7 @@ export const RUST_CHANGES: readonly Mutant[] = [
  *   has to stop, it gives the lock back and wakes the next one.
  */
 const lives = [
-  fault(
-    "told-to-stop-and-takes-the-lock",
-    ALONE,
-    LOCK,
-    "    if life(worker) & store::IS_RETIRED != 0 {\n        release_for(mine);\n        return false;\n    }\n",
-    "",
-  ),
+  takesTheLockWithItsMark,
   fault(
     "told-to-stop-and-tidies-up-under-the-lock",
     ALONE,
@@ -131,13 +144,7 @@ const lives = [
     "        let mut notes = Notes::so_far(self.quiet);\n        let word = notes.note_hot(word);\n        notes.mark_alone().put(word, value);\n",
     "        let mut notes = Notes::so_far(self.quiet);\n        notes.note_hot(word);\n        word.put(value);\n        notes.mark_alone();\n",
   ),
-  fault(
-    "freed-and-nobody-told",
-    WOKEN,
-    LOCK,
-    "    if lock.swap(0) & store::LOCK_WAITERS != 0 {\n        lock.notify(1);\n    }\n",
-    "    lock.store(0);\n",
-  ),
+  freesTheLockAndTellsNobody,
   fault(
     "number-free-with-its-mark",
     LivesProperty.STOPPED,
@@ -194,15 +201,15 @@ const lives = [
     "stop-left-to-typescript",
     NO_ERROR,
     BURIAL,
-    "        if !can_end_programs(locked.quiet(), gone) {\n            return Err(Refusal::NotHere);\n        }\n",
+    "        locked.retire(gone);\n",
     "        return Err(Refusal::NotHere);\n",
   ),
   fault(
     "burial-left-to-typescript",
     NO_ERROR,
     BURIAL,
-    "!can_end_programs(locked.quiet(), gone) || !can_release(locked.quiet(), gone)",
-    "true",
+    "        close_orphans(locked);\n",
+    "        return Err(Refusal::NotHere);\n",
   ),
   fault(
     "given-up-and-some-not-told",
@@ -266,6 +273,13 @@ export const RustFaults = {
   LIVES: lives,
   TURNS: turns,
   PIPE: pipeFaults,
+  EPOLL: epollFaults,
   FILE_LOCKS: fileLockFaults,
+  TERMINAL: terminalFaults,
+  MASK: maskFaults,
+  FAST: fastFaults.concat(takesTheLockWithItsMark, freesTheLockAndTellsNobody),
 } as const
-export const RUST_FAULTS: readonly SuiteMutant[] = Object.values(RustFaults).flat()
+/** Each of them once. */
+export const RUST_FAULTS: readonly SuiteMutant[] = Array.from(
+  new Set<SuiteMutant>(Object.values(RustFaults).flat()),
+)

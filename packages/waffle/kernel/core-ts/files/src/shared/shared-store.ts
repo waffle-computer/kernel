@@ -1309,11 +1309,6 @@ export class SharedStore implements Store {
   async reapLater(): Promise<void> {
     while (this.mayReap) await this.lock.whenTaken(() => this.reapLocked())
   }
-  /** The same once a Worker is lost. It may have removed the last name or handle of a file and not got to the file itself. */
-  async reapLeft(): Promise<void> {
-    if (load(this.w, Head.DYING) !== 0) this.mayReap = true
-    await this.reapLater()
-  }
   /** One step of it by a caller that has the lock already, and gives it back. */
   private reapLocked(): void {
     this.reapStep()

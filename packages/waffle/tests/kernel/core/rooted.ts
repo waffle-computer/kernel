@@ -86,7 +86,7 @@ class Both extends OwnPage {
   constructor(h: Hand, step?: () => void) {
     super(h.world, step)
     const { modules } = h.world.kernel.core as RustCore
-    const area = areaOf(modules.tables, h.world.at, PAGE_OWNER)
+    const area = areaOf(modules, h.world.at, PAGE_OWNER)
     this.words = new Int32Array(area.buffer, area.byteOffset, area.length / 4)
   }
   /** Follows the path in TypeScript, and then does something in the same hold. */

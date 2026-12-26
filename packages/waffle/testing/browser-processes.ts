@@ -7,12 +7,17 @@ import { exitingAmong } from "./process-exit.js"
 
 const TAG = "WAFFLE_BROWSER_PROCESS"
 const SWITCH = "--waffle-browser-process"
-/** How long `describeProcesses` waits for `ps` before abandoning it. */
+/** How long a listing waits for `ps` before abandoning it. */
 const DESCRIBE_MS = 2000
 
 /** The launch options the tag goes into. */
 type Taggable = { env?: Record<string, string | undefined>; args?: string[] }
 type Engine = "chromium" | "firefox" | "webkit"
+
+interface Described {
+  /** Also the threads, in Firefox, whose main thread can wait for another one while it closes. */
+  readonly threads?: boolean
+}
 
 /** Processes that were sent a signal, held until `release()`. */
 export interface Signalled {
@@ -42,7 +47,7 @@ export interface BrowserProcessTree {
    */
   kill(deadline?: number): Promise<Signalled>
   /** A process listing for a teardown diagnostic. */
-  describe(pids: readonly number[]): Promise<string>
+  describe(pids: readonly number[], more?: Described): Promise<string>
   /** Those of `pids` already in exit (see `inExit`), which end without a signal. */
   exiting(pids: readonly number[]): Promise<number[]>
   /** Watches the browser's groups for their last process to exit, without signalling any. */
@@ -399,6 +404,7 @@ function joined(rounds: readonly Signalled[]): Signalled {
 export class LaunchedBrowserProcesses implements BrowserProcessTree {
   readonly tag = crypto.randomUUID()
   #leaders: BrowserLeader[] = []
+  #engine: Engine | undefined
   recordError: unknown
   get recorded(): boolean {
     return this.#leaders.length > 0
@@ -408,6 +414,7 @@ export class LaunchedBrowserProcesses implements BrowserProcessTree {
    * also cut off from the host's session bus.
    */
   options<O extends object>(engine: Engine, options: O & Taggable): O & Taggable {
+    this.#engine = engine
     const env = {
       ...(options.env ?? process.env),
       [TAG]: this.tag,
@@ -443,8 +450,11 @@ export class LaunchedBrowserProcesses implements BrowserProcessTree {
     }
     return joined(rounds)
   }
-  describe(pids: readonly number[]): Promise<string> {
-    return describeProcesses(pids)
+  async describe(pids: readonly number[], { threads = false }: Described = {}): Promise<string> {
+    // The main thread of a Firefox that closes can wait for another one. Only a list of the
+    // threads says which, and what that one waits for.
+    if (!threads || this.#engine !== "firefox") return describeProcesses(pids)
+    return (await Promise.all([describeProcesses(pids), describeThreads(pids)])).join("\n")
   }
   exiting(pids: readonly number[]): Promise<number[]> {
     return exitingAmong(pids)
@@ -480,17 +490,30 @@ interface DescribeOptions {
   spawned?: (pid: number) => void
 }
 
+/** `ps --forest` with each process's kernel wait channel. */
+export function describeProcesses(
+  pids: readonly number[],
+  options?: DescribeOptions,
+): Promise<string> {
+  return listed(["--forest", "-o", "pid,ppid,pgid,stat,wchan:32,etimes,args"], pids, options)
+}
+
+/** Each thread's name, state and kernel wait channel. */
+function describeThreads(pids: readonly number[]): Promise<string> {
+  return listed(["-L", "-o", "pid,lwp,stat,wchan:32,comm"], pids)
+}
+
 /**
- * `ps --forest` with each process's kernel wait channel. `ps` reads every listed process's
- * memory and can block on a stuck one, so it runs asynchronously; past `deadlineMs` it is killed
- * and abandoned, and the listing says so.
+ * `ps` reads every listed process's memory and can block on a stuck one, so it runs
+ * asynchronously; past `deadlineMs` it is killed and abandoned, and the listing says so.
  */
-export async function describeProcesses(
+async function listed(
+  format: readonly string[],
   pids: readonly number[],
   { deadlineMs = DESCRIBE_MS, command = ["ps"], spawned }: DescribeOptions = {},
 ): Promise<string> {
   if (!pids.length) return "(no live processes)"
-  const args = ["--forest", "-o", "pid,ppid,pgid,stat,wchan:32,etimes,args", "-p", pids.join(",")]
+  const args = format.concat("-p", pids.join(","))
   let child: ReturnType<typeof Bun.spawn>
   try {
     child = Bun.spawn(command.concat(args), { stdout: "pipe", stderr: "ignore" })

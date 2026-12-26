@@ -19,6 +19,7 @@ export const forms: readonly ((words: Int32Array, holder: Holder) => unknown)[] 
     const { write = () => void (words[TOUCHED] = 2) } = holder
     write()
   },
+  (words) => words.subarray(TOUCHED, TOUCHED + 1).join(),
 ]
 export function past(words: Int32Array): readonly (() => unknown)[] {
   const shared = words.buffer

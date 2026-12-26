@@ -13,7 +13,7 @@ import { FIFO, makeFifo } from "./added.ts"
 import { coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
-import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
+import { type Case, type Findings, holdsTime, isInRust, onWaits, runCases } from "./findings.ts"
 import { type Asked, atMoment, forEnd, forErrors, inTime, toRead, toWrite } from "./polling.ts"
 import { Asleep, BUFFER, Program } from "./program.ts"
 import { openAs, Rights, socketPair } from "./programs.ts"
@@ -62,17 +62,6 @@ function eventWith(h: Hand, low: number, high = 0): number {
 }
 const signalFile = (h: Hand, signal: Signal): number =>
   eventsOf(h.world).signals.create(h.task.slot, 1 << signal, false, false)
-/** Time stands still here but for what `act` adds to it, so it doesn't matter how busy the computer is. */
-function holdsTime(act: (time: { at: number }) => void): void {
-  const now = performance.now.bind(performance)
-  const time = { at: now() }
-  performance.now = () => time.at
-  try {
-    act(time)
-  } finally {
-    performance.now = now
-  }
-}
 /** That this poll has to wait, and after how many milliseconds it would look again. */
 function sleeps(f: Findings, h: Hand, program: Program, wanted: number, ...asked: Asked[]): void {
   let sleeps = 0

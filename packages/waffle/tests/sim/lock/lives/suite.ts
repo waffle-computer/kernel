@@ -13,8 +13,16 @@ const RESTS_MS = [0, 0, 0.2, 2] as const
 
 /** A change takes about so many accesses at the most. */
 const CHANGE_STEPS = 40
-function cutOf(dice: Dice, times: number): Cut {
-  const cut = { change: dice.below(times), steps: dice.below(CHANGE_STEPS) }
+/** One that frees files opens them first, and takes the lock after so many accesses. All of it takes so many. */
+const [OPENING_STEPS, FREEING_STEPS] = [1300, 1700] as const
+function stepsOf(dice: Dice, frees: boolean): number {
+  if (!frees) return dice.below(CHANGE_STEPS)
+  const from = dice.chance(0.5) ? OPENING_STEPS : 0
+  return from + dice.below(FREEING_STEPS - from)
+}
+function cutOf(dice: Dice, { times, frees }: Life): Cut {
+  const steps = stepsOf(dice, frees === true)
+  const cut = { change: dice.below(times), steps }
   return dice.chance(0.3) ? { ...cut, again: dice.below(12) } : cut
 }
 /** Accesses for what tidies up in a Worker that was ended. It may be gone in the middle of that. */
@@ -23,7 +31,7 @@ const goesOnOf = (dice: Dice): number | undefined =>
 /** Some of their calls break down. */
 function withCuts(dice: Dice, lives: LivesPlan["lives"]): LivesPlan["lives"] {
   return lives.map((own) =>
-    own.map((life) => (dice.chance(0.4) ? { ...life, cut: cutOf(dice, life.times) } : life)),
+    own.map((life) => (dice.chance(0.4) ? { ...life, cut: cutOf(dice, life) } : life)),
   )
 }
 /** Each change that lets go of files makes hundreds of accesses. */

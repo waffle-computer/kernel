@@ -11,7 +11,7 @@ import { refuse } from "../not-built.ts"
 import { pathsOf } from "./definition.ts"
 import type { Owners } from "./owners.ts"
 
-/** Programs with a Worker of their own need lanes, and `argv0` a word of the kernel's. */
+/** A `launch` answers a Worker, and the kernel starts its own. `argv0` needs a word of the kernel's. */
 const LATER_IN_PROGRAM = ["launch", "argv0"] as const
 const LATER_IN_OPTIONS = ["launcher", "launchInterpreter"] as const
 

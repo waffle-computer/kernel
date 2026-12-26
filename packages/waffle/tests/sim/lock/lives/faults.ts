@@ -6,7 +6,7 @@ import { LivesProperty } from "./rules.ts"
 const { ALONE, FREE, WHOLE, WOKEN } = LockProperty
 const { CLEARED, GIVEN_UP, STOPPED, TABLES } = LivesProperty
 const { PROGRESS } = ThreadProperty
-const { BURIAL, DISK_STATE, KERNEL, LAYOUT, LIVES, LOCK } = Source
+const { BURIAL, DISK_STATE, KERNEL, LAYOUT, LIVES, LOCK, STORE } = Source
 
 export const faults = [
   // As the lock was before the change "Never let two Workers have the kernel's lock when one of them is ended".
@@ -155,6 +155,13 @@ export const faults = [
     "(Atomics.load(this.words, at) | IS_RETIRED) + 2)",
   ),
   fault(
+    "page-leaves-handles-of-an-ended-worker-open",
+    CLEARED,
+    KERNEL,
+    "await this.whenTaken(() => handles.close(handle), Infinity, isPointless)",
+    "await this.whenTaken(() => 0 * handle, Infinity, isPointless)",
+  ),
+  fault(
     "undone-before-its-end",
     ALONE,
     BURIAL,
@@ -175,5 +182,26 @@ export const faults = [
     KERNEL,
     "    this.retag(QUARANTINE_TAG + worker, 0)\n",
     "    this.retag(0, QUARANTINE_TAG + worker)\n",
+  ),
+  fault(
+    "asks-and-goes-on",
+    STOPPED,
+    KERNEL,
+    "  heed(): void {\n    if (this.mutex.isRetired) this.mutex.onRetired()\n",
+    "  heed(): void {\n    if (this.mutex.isRetired) return\n",
+  ),
+  fault(
+    "kept-handle-stays-open",
+    CLEARED,
+    STORE,
+    "  closeKept(): void {\n    if (this.kept === 0) return\n",
+    "  closeKept(): void {\n    if (this.kept >= 0) return\n",
+  ),
+  fault(
+    "kept-handle-closed-without-the-lock",
+    ALONE,
+    STORE,
+    "    if (this.kept === 0) return\n    this.begin()\n",
+    "    if (this.kept === 0) return\n",
   ),
 ]

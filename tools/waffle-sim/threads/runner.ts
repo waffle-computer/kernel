@@ -23,7 +23,7 @@ export const ThreadProperty = {
 
 /** The checks of a run that is over. */
 function judge<Plan>(
-  { subject }: Lab<Plan>,
+  { subject, alone }: Lab<Plan>,
   outcome: Outcome<Plan>,
 ): Pick<RunReport, "violation" | "coverage"> {
   const { end, message } = outcome
@@ -35,7 +35,7 @@ function judge<Plan>(
     const why = end === End.STUCK ? "nobody can go on" : "it goes on for ever"
     rules.always(ThreadProperty.PROGRESS, end === End.FINISHED, why, message)
   }
-  if (end === End.FINISHED) subject.check(rules, outcome)
+  if (end === End.FINISHED) subject.check(rules, outcome, alone)
   return { violation: rules.violation, coverage: rules.coverage() }
 }
 

@@ -2,9 +2,9 @@
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 import {
   fileState,
-  isAway,
   isClosed,
   isComingBack,
+  isVolumeFree,
   letGo,
   letGoOnceSaved,
 } from "../../store/disk/disk-hold.ts"
@@ -26,6 +26,7 @@ import {
   TELL_EVERY_MS,
   type TellStage,
 } from "./disk-messages.ts"
+import { OtherBuild } from "./needs-reload.ts"
 import { type StartLimit, within } from "./start-limit.ts"
 import { answerOr, NEVER_STUCK, type StuckVolume, stuckVolume } from "./stuck-volume.ts"
 
@@ -61,10 +62,10 @@ export class OwnDisk {
   trouble: DiskTrouble | undefined
   /** When the device has last finished something. */
   private movedAt = -Infinity
-  /** It has given its file and its lock back, and won't take them again. */
-  private hasLetGo = false
   /** The browser has ended it, and nothing else says so. */
   private isGone = false
+  /** It has given the volume to others, and the page doesn't want it back any more. */
+  private hasLetGo = false
   private ending: Promise<void> | undefined
   private readonly here = Promise.withResolvers<void>()
   private readonly opened = Promise.withResolvers<void>()
@@ -121,13 +122,14 @@ export class OwnDisk {
     if ("here" in data) this.here.resolve()
     else if ("stage" in data) this.hooks.tellStage(data.stage, data.detail)
     else if ("moved" in data) this.movedAt = performance.now()
+    else if ("otherBuild" in data) this.opened.reject(new OtherBuild("the disk Worker"))
     else if ("otherLocks" in data) this.opened.reject(OTHER_LOCKS)
     else if ("trouble" in data) this.fail(data.trouble)
     else if ("erased" in data) this.opened.resolve()
-    else this.open(data.lostSince)
+    else this.open(data.lostSince, data.isInDoubt)
   }
-  private open(lostSince: number | undefined): void {
-    if (lostSince !== undefined) this.hooks.onError(new SavesLost(lostSince))
+  private open(lostSince: number | undefined, isInDoubt?: boolean): void {
+    if (lostSince !== undefined) this.hooks.onError(new SavesLost(lostSince, isInDoubt))
     this.opened.resolve()
   }
   /**
@@ -149,6 +151,7 @@ export class OwnDisk {
   }
   private async leave(): Promise<void> {
     this.worker.terminate()
+    // It sleeps when it has let go, and Chromium needs two seconds to end one that sleeps.
     if (!this.hasLetGo) await this.stuck.free()
   }
 
@@ -161,8 +164,7 @@ export class OwnDisk {
   async close(store: StoreWords, limitMs: number, gone?: Promise<void>): Promise<boolean> {
     void gone?.then(() => (this.isGone = true))
     const isKept = await this.saveLast(store, limitMs)
-    // The Worker calls its file closed as soon as it leaves the line for the volume, and may have just got the lock or get it yet.
-    this.hasLetGo = isAway(store.w) && !(await this.stuck.isHeld())
+    this.hasLetGo = isVolumeFree(store.w)
     return isKept
   }
   private async saveLast(store: StoreWords, limitMs: number): Promise<boolean> {

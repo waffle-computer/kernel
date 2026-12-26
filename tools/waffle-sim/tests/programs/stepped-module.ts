@@ -31,7 +31,7 @@ enum Call {
   WAIT = 4,
 }
 
-const [I32, FUNCTION, END] = [0x7f, 0x60, 0x0b] as const
+const [I32, FUNCTION, END, CALL] = [0x7f, 0x60, 0x0b, 0x10] as const
 const [MEMORY, SHARED_WITH_MAXIMUM] = [2, 3] as const
 /** The version of the format. */
 const HEAD = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00] as const
@@ -62,7 +62,7 @@ const get = (local: number): readonly number[] => [0x20, local]
 const set = (local: number): readonly number[] => [0x21, local]
 const number = (value: number): readonly number[] => [0x41, value]
 const call = (what: Call, ...values: readonly (readonly number[])[]): readonly number[] =>
-  values.flat().concat(0x10, what)
+  values.flat().concat(CALL, what)
 /** Before the access itself. */
 const pause = (site: At): readonly number[] => call(Call.PAUSE, number(site), get(0))
 interface Offered {
@@ -141,34 +141,46 @@ export interface Stepped {
   wait(address: number, value: number): number
 }
 
-const IMPORTS = [
+interface Imported {
+  readonly name: string
+  readonly from: number
+  readonly to: number
+}
+const IMPORTS: readonly Imported[] = [
   { name: "pause", from: 2, to: 0 },
   { name: "copy", from: 4, to: 0 },
   { name: "fill", from: 4, to: 0 },
   { name: "notify", from: 3, to: 1 },
   { name: "wait", from: 3, to: 1 },
-] as const
-function moduleBytes(): Uint8Array<ArrayBuffer> {
+]
+/** As the compiler leaves it, before a tool puts the steps in. Here it lacks those that only call the simulator. */
+const plain: readonly Offered[] = offered
+  .map((one) => ({ ...one, body: one.body.filter((part) => part.at(-2) !== CALL) }))
+  .filter(({ body }) => body.length > 0)
+function moduleBytes(
+  imported: readonly Imported[],
+  offered: readonly Offered[],
+): Uint8Array<ArrayBuffer> {
   const memory = [text("kernel"), text("memory"), [MEMORY, SHARED_WITH_MAXIMUM, 1, 1]].flat()
-  const functions = IMPORTS.map(({ name }, i) => [text("sim"), text(name), [0, i]].flat())
+  const functions = imported.map(({ name }, i) => [text("sim"), text(name), [0, i]].flat())
   const codes = offered.map(({ locals = 0, body }) => {
     const code = list(locals > 0 ? [[locals, I32]] : []).concat(body.flat(), END)
     return [code.length].concat(code)
   })
-  const types = IMPORTS.map(({ from, to }) => type(from, to)).concat(
-    offered.map(({ from, to }) => type(from, to)),
-  )
+  const types = imported
+    .map(({ from, to }) => type(from, to))
+    .concat(offered.map(({ from, to }) => type(from, to)))
   return Uint8Array.from(
     Array.from<number>(HEAD).concat(
       section(Section.TYPES, types),
       section(Section.IMPORTS, [memory].concat(functions)),
       section(
         Section.FUNCTIONS,
-        offered.map((_, i) => [IMPORTS.length + i]),
+        offered.map((_, i) => [imported.length + i]),
       ),
       section(
         Section.EXPORTS,
-        offered.map(({ name }, i) => text(name).concat(0, IMPORTS.length + i)),
+        offered.map(({ name }, i) => text(name).concat(0, imported.length + i)),
       ),
       section(Section.CODE, codes),
     ),
@@ -177,7 +189,11 @@ function moduleBytes(): Uint8Array<ArrayBuffer> {
 export const stepped = async (): Promise<WasmParts> => ({
   bytes: 1,
   codes: {
-    stepped: { module: await WebAssembly.compile(moduleBytes()), accesses: accessesOf(SITES) },
+    stepped: {
+      module: await WebAssembly.compile(moduleBytes(IMPORTS, offered)),
+      accesses: accessesOf(SITES),
+      plain: await WebAssembly.compile(moduleBytes([], plain)),
+    },
   },
   numbers: { answer: 42 },
   fingerprint: "stepped",

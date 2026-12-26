@@ -71,18 +71,25 @@ function linksOf(volume: string): ViewLinks {
     whenGone: (viewer, signal) => whenReleased(locks, viewName(volume, viewer), signal),
   }
 }
+/** With `locks` a test puts its own in their place. */
+export function volumeLockOf(
+  volume: string,
+  locks: Pick<LockManager, "query" | "request">,
+): VolumeLock {
+  const line = new VolumeLine(volume, locks)
+  return {
+    isTaken: () => hasVolumeOwner(volume, locks),
+    isWith: (life) => isVolumeWith(volume, life, locks),
+    whenLeft: (life, signal) => line.whenLeft(life, signal),
+  }
+}
 const newId = (): string => crypto.randomUUID()
 
 export function surroundingsOf(volume: string): Surroundings {
   if (!navigator.locks)
     throw new StorageUnavailableError("Web Locks API is required for workspace presence")
-  const line = new VolumeLine(volume)
   return {
-    lock: {
-      isTaken: () => hasVolumeOwner(volume),
-      isWith: (life) => isVolumeWith(volume, life),
-      whenLeft: (life, signal) => line.whenLeft(life, signal),
-    },
+    lock: volumeLockOf(volume, navigator.locks),
     view: pageView(),
     links: linksOf(volume),
     openChannel: (hear) => open(channelName(volume), hear),

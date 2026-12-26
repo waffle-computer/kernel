@@ -54,13 +54,14 @@ const nothing = (): void => {}
 function instanceOf(
   { kernel: { memory }, at }: World,
   code: WebAssembly.Module,
+  worker: number,
   before = nothing,
   look = (_site: number, _address: number): void => {},
 ): Checks {
   const tables = memories.get(memory)!
   const { exports } = new WebAssembly.Instance(code, {
-    kernel: { memory: tables },
-    at: addressesOf(tables, at),
+    kernel: { memory: tables.tables },
+    at: addressesOf(tables, at, worker),
     host: {
       now: () => Date.now(),
       moment: sharedNow,
@@ -71,7 +72,7 @@ function instanceOf(
       spend: nothing,
     },
     sim: {
-      ...transparent(tables, before),
+      ...transparent(tables.tables, before),
       pause: (site: number, address: number) => {
         look(site, address)
         before()
@@ -80,13 +81,14 @@ function instanceOf(
   })
   return exports as unknown as Checks
 }
-const known = new WeakMap<SharedArrayBuffer, Checks>()
-function checksOf(world: World): Checks {
+/** The instances of each Worker on the same tables, by its number. */
+const known = new WeakMap<SharedArrayBuffer, Map<number, Checks>>()
+function checksOf(world: World, worker = WORKER): Checks {
   const { memory } = world.kernel
-  const made = known.get(memory)
-  if (made) return made
-  const checks = instanceOf(world, module)
-  known.set(memory, checks)
+  const all = known.get(memory) ?? new Map<number, Checks>()
+  known.set(memory, all)
+  const checks = all.get(worker) ?? instanceOf(world, module, worker)
+  all.set(worker, checks)
   return checks
 }
 
@@ -102,7 +104,7 @@ let [undone, finished] = [0, 0]
 repair.with = (judge, gone) => {
   const { words } = judge
   const before = COUNTS.map((count) => words[count]!)
-  const count = checksOf(judge).take_over(OTHER, gone)
+  const count = checksOf(judge, OTHER).take_over(OTHER, gone)
   const settled = Math.max(0, count)
   const counted = COUNTS.map((each, i) => words[each]! - before[i]!)
   equal("what it counts", counted.join(), [1, Math.min(1, settled), settled].join())
@@ -126,7 +128,7 @@ if (undone === 0 || finished === 0)
   const before = words[G.Demand]
   let hasTrapped = false
   try {
-    checksOf(h.world).stop_half_way(OTHER, 77)
+    checksOf(h.world, OTHER).stop_half_way(OTHER, 77)
   } catch (error) {
     hasTrapped = error instanceof WebAssembly.RuntimeError
   }
@@ -208,7 +210,7 @@ function meetEverywhere(name: string, { leave, meet, after }: Meeting): number {
     leave(h)
     let left = at
     let hasMet = false
-    const { take_over } = instanceOf(h.world, paused, () => {
+    const { take_over } = instanceOf(h.world, paused, TAKER, () => {
       if (left-- !== 0 || mutex.holder !== WORKER + 1) return
       meet(h)
       hasMet = true
@@ -246,7 +248,7 @@ for (const times of met) equal("they were in time", times, 2)
     isOver = !throws(() => (doomed.kernel.core as RustCore).abandon())
     const what = `it ends at step ${steps} of tidying up`
     if (isOver) equal(`${what}: the lock before anybody else came`, kernel.mutex.holder, 0)
-    checksOf(h.world).take_over(TAKER, WORKER)
+    checksOf(h.world, TAKER).take_over(TAKER, WORKER)
     equal(`${what}: the lock`, kernel.mutex.holder, 0)
     equal(`${what}: the word`, demandOf(h), before)
     const judge = newWorker(kernel.memory, at, OTHER, tasks)
@@ -279,7 +281,7 @@ wrong.push(
     Atomics.compareExchange(words, lock, seen, OTHER + 1) === seen,
     false,
   )
-  equal("words put back", checksOf(h.world).take_over(TAKER, WORKER), 1)
+  equal("words put back", checksOf(h.world, TAKER).take_over(TAKER, WORKER), 1)
   equal("the word", demandOf(h), before)
   equal("the lock", words[lock], 0)
   words[retired] = life | IS_RETIRED
@@ -311,7 +313,7 @@ wrong.push(
     }
     equal(say("it stopped"), hasTrapped, how === Ending.GONE)
     if (hasTrapped)
-      equal(say("it left something"), checksOf(h.world).take_over(TAKER, WORKER) > 0, true)
+      equal(say("it left something"), checksOf(h.world, TAKER).take_over(TAKER, WORKER) > 0, true)
     equal(say("the lock is with"), head(Head.LOCK), 0)
     // Two for the first step, and two more for the second, however it ended.
     equal(say("the names"), head(Head.NAMES), names + 4)
@@ -327,12 +329,18 @@ wrong.push(
   const h = new Hand(false)
   const { kernel, words, at } = h.world
   const sites = await readSites("checks")
-  const list = addressesOf(memories.get(kernel.memory)!, at).undo! >> 2
+  const list = addressesOf(memories.get(kernel.memory)!, at, WORKER).undo! >> 2
   let found = 0
-  const { two_steps, step_while_open } = instanceOf(h.world, paused, nothing, (index, address) => {
-    const isCount = address >> 2 === at.base + Head.UNDO
-    if (isCount && forgetsReaders(words, at, list, sites[index]!)) found++
-  })
+  const { two_steps, step_while_open } = instanceOf(
+    h.world,
+    paused,
+    WORKER,
+    nothing,
+    (index, address) => {
+      const isCount = address >> 2 === at.base + Head.UNDO
+      if (isCount && forgetsReaders(words, at, list, sites[index]!)) found++
+    },
+  )
   two_steps(WORKER, 0o755, 0o711, Ending.WHOLE)
   equal("steps that let the readers in", found, 0)
   step_while_open(WORKER, 0o755)

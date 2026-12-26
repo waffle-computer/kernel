@@ -41,6 +41,9 @@ export enum N {
   BURIED = 4,
   /** The page has told every Worker to stop, and given the lock back. */
   GIVEN_UP = 5,
+  /** It asks whether it was told to stop, before it tidies up after a broken call. */
+  ASKS = 6,
+  TIDIED = 7,
 }
 /** What the simulator saw. */
 export enum Saw {

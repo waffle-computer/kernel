@@ -66,14 +66,14 @@ impl HeldPage {
 fn first_of(worker: Owner) -> &'static Word<OrZero<PageId>> {
     head().held().at(worker.index())
 }
-/// Whether this Worker has any. No other one changes that.
+/// Whether this Worker has any. No other one changes that as long as it lives.
 #[inline(always)]
 pub fn has_held(worker: Owner) -> bool {
     first_of(worker).get().is_some()
 }
 #[inline(always)]
-pub fn first_held(locked: Locked) -> Option<HeldPage> {
-    first_of(locked.worker()).get().map(HeldPage)
+pub fn first_held(_: Locked, worker: Owner) -> Option<HeldPage> {
+    first_of(worker).get().map(HeldPage)
 }
 /// The same without the lock. No other Worker changes this as long as this one lives.
 #[inline(always)]
@@ -82,8 +82,8 @@ pub fn my_first(_: &mut Outside, worker: Owner) -> Option<HeldPage> {
 }
 /// All of them have gone to a file or were given back.
 #[inline(always)]
-pub fn hold_none(locked: Locked) {
-    locked.set(first_of(locked.worker()), None);
+pub fn hold_none(locked: Locked, worker: Owner) {
+    locked.set(first_of(worker), None);
 }
 
 /// Which pages to take.

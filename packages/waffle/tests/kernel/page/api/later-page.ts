@@ -42,7 +42,7 @@ export function begin(
   })
   ends.push(api.dispose)
   // `installPrograms` finds the runtime by its programs.
-  const catalog = Object.assign(catalogOf(page), { disposed: false }) as unknown as Catalog
+  const catalog = Object.assign(catalogOf(page, true), { disposed: false }) as unknown as Catalog
   return { page, download, end: api.dispose, files: filesOf(page), catalog }
 }
 type Catalog = ReturnType<typeof catalogOf> & Runtime

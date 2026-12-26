@@ -5,6 +5,7 @@
 import { copyMany, type Part } from "./bulk.ts"
 import { C } from "./control.ts"
 import { Op, type Realm } from "./realm.ts"
+import type { WasmAlone } from "./subject.ts"
 
 /** An instruction that touches the memory, as the list beside a module has it. A call from the module names it by its place there. */
 export interface Site {
@@ -16,6 +17,8 @@ export interface WasmCode {
   readonly module: WebAssembly.Module
   /** For each site what it does, see `accessOf`. */
   readonly accesses: Uint16Array
+  /** The same code as it was built, whose accesses are no steps. It is for whoever has the memory alone. */
+  readonly plain: WebAssembly.Module
 }
 /** The first memory under test is one of WebAssembly then, with so many bytes. */
 export interface WasmParts {
@@ -136,7 +139,8 @@ class Steps {
     const words = count === 0 ? 0 : wordAt(address + count - 1) - first + 1
     const byteOf = (word: number): number =>
       Math.min(Math.max((first + word) * WORD_BYTES - address, 0), count)
-    copyMany(op, this.id, first, words, (from, to) => part(byteOf(from), byteOf(to)))
+    const placeOf = (word: number): number => first + word
+    copyMany(op, this.id, placeOf, words, (from, to) => part(byteOf(from), byteOf(to)))
   }
   /** Instead of the instruction. */
   readonly copy = (_site: number, to: number, from: number, bytes: number): void => {
@@ -179,7 +183,10 @@ export function stepsFor(
   return { pause, copy, fill, notify, wait, wait64: wait } as unknown as StepImports
 }
 const PAGE_BYTES = 65_536
-export const memoryOf = ({ bytes }: WasmParts): WebAssembly.Memory => {
+export function aloneOf({ bytes, codes }: WasmParts): WasmAlone {
   const pages = Math.ceil(bytes / PAGE_BYTES)
-  return new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
+  return {
+    memory: new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true }),
+    modules: Object.fromEntries(Object.entries(codes).map(([name, { plain }]) => [name, plain])),
+  }
 }

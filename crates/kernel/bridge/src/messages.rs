@@ -292,7 +292,10 @@ fn write_from(fd: i32, pieces: u32, count: u32) -> Here<u32> {
     if socket_type(fd)?.ok()? != SocketType::Dgram as u32 {
         return None;
     }
-    let (list, total) = Pieces::of(pieces, count)?;
+    let (list, total) = match Pieces::of(pieces, count) {
+        Ok(list) => list,
+        Err(errno) => return Some(Err(errno.into())),
+    };
     Some(send_one(fd, list, total, TO_PEER)?.map(|()| total))
 }
 #[inline(always)]
@@ -563,6 +566,9 @@ fn read_to(fd: i32, pieces: u32, count: u32) -> Here<u32> {
     if socket_type(fd)?.ok()? != SocketType::Dgram as u32 {
         return None;
     }
-    let (list, total) = Pieces::of(pieces, count)?;
+    let (list, total) = match Pieces::of(pieces, count) {
+        Ok(list) => list,
+        Err(errno) => return Some(Err(errno.into())),
+    };
     Some(receive_one(fd, list, total, 0)?.map(|came| came.length.min(total)))
 }

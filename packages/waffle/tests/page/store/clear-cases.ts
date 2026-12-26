@@ -218,6 +218,57 @@ const during = PLACES.map((place): PageCase => ({
   work: (t, volume) => clearedDuring(t, volume, Trouble.PAUSE_NAMES, 2),
 })
 
+/** `old` has opened nothing, because the site was cleared before. A new tab can save its files all the same. */
+async function expectNoHarm(
+  t: Tabs,
+  volume: string,
+  old: StorePage,
+  opening: Promise<Told | null>,
+  holder: StorePage,
+): Promise<void> {
+  const failed = await opening
+  t.check("it says that the site was cleared", failed?.code === LOST, failed)
+  await holder.close()
+  await old.close()
+  const next = await openPage(t)
+  const again = await next.call("start", volume)
+  t.check("a new tab starts", again === null, again)
+  await expectUsable(t, next, volume)
+}
+/** Somebody has the volume's file, so whoever opens it tries again and again. The file is closed and the site cleared between two tries. */
+const betweenTries = (["start", "erase"] as const).map((op): PageCase => ({
+  name: `a clear between two tries of "${op}" to open a file doesn't break the site's files`,
+  async work(t, volume) {
+    const holder = await withVolume(t, volume)
+    await holder.call("order", Deed.HOLD, volume)
+    const old = await openPage(t)
+    const opening = old.call(op, volume, Trouble.PAUSE_HELD)
+    await old.call("reached")
+    await holder.call("order", Deed.RELEASE, volume)
+    await clear(t)
+    await old.call("go")
+    await expectNoHarm(t, volume, old, opening, holder)
+  },
+}))
+/** Its owner gives the lock back after the clear, and still has the file open then. The browser does that when it ends a tab. */
+const inLine: PageCase = {
+  name: "a clear while a start waits for the volume's lock doesn't break the site's files",
+  async work(t, volume) {
+    const holder = await withVolume(t, volume)
+    await holder.call("order", Deed.HOLD, volume)
+    await holder.call("order", Deed.LOCK, volume)
+    const old = await openPage(t)
+    const opening = old.call("start", volume)
+    await overOrWaiting(old, volume, opening)
+    const clearing = clear(t)
+    // Firefox doesn't finish a clear while a file is open.
+    if (t.engine === Engine.Firefox) await holder.call("order", Deed.RELEASE, volume)
+    await clearing
+    await holder.call("order", Deed.UNLOCK, volume)
+    await expectNoHarm(t, volume, old, opening, holder)
+  },
+}
+
 /** The page answers late, in tasks that are long one by one. */
 const keepBusy = ({ page }: Tab): Promise<void> =>
   page.evaluate(
@@ -264,4 +315,10 @@ const busy: PageCase = {
     t.check("what was written after the clear stays", kept.out === "new\nnew\n", kept)
   },
 }
-export const CLEAR_CASES: readonly PageCase[] = during.concat(broken, live, busy)
+export const CLEAR_CASES: readonly PageCase[] = during.concat(
+  broken,
+  live,
+  betweenTries,
+  inLine,
+  busy,
+)
