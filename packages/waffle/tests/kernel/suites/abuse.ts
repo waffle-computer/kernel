@@ -30,6 +30,8 @@ const INTERRUPTED = 130
 /** What runs beside a shell that starts one short command after the other. */
 const NEIGHBOURS = ["none", "spin", "calls", "stats", "reads"]
 const RUNS = 30
+/** Whoever has grown by so many pages keeps no instance for the next one, so each needs new memory. */
+const NEVER_KEPT = 40
 /** Room for one program of so many pages, but not for two, and some for small ones. */
 const LITTLE = { pages: 4096, spare: 512, small: 256 }
 const HALF = 2000
@@ -143,11 +145,11 @@ async function repeats(page: KernelPage, way: string, how: string): Promise<stri
   await bootLittle(page, way)
   await page.sh(TOO_LARGE)
   const asking = page.sh(`echo $$ >pid; exec memory repeat 1 ./x ${how} >said`)
-  const { out } = await page.sh("until [ -s said ]; do clear; done >/dev/null; cat said")
+  const { out, err } = await page.sh("until [ -s said ]; do clear; done >/dev/null; cat said")
   const failed: Ended[] = []
   for (let run = 0; run < RUNS; run++) {
-    const ended = await page.sh("clear >/dev/null; echo $(echo ran)")
-    if (ended.out !== "ran\n") failed.push(ended)
+    const ended = await page.sh(`echo $(memory grow ${NEVER_KEPT})`)
+    if (ended.out !== "zeros\n") failed.push(ended)
   }
   // Without a program that has to begin, so that the loop ends also when others get no memory.
   await page.sh("read pid <pid; kill -9 $pid")
@@ -157,7 +159,7 @@ async function repeats(page: KernelPage, way: string, how: string): Promise<stri
   await page.boot(WAYS[way])
   const isRight = out === "Out of memory\n" && status === KILLED && told === 1
   if (isRight && failed.length === 0 && wrong.length === 0) return undefined
-  return JSON.stringify({ out, status, told, failed, wrong })
+  return JSON.stringify({ out, err, status, told, failed, wrong })
 }
 /** Jobs in the background begin in Workers of their own, also right after somebody was refused. */
 async function spreads(page: KernelPage, way: string): Promise<string | undefined> {
