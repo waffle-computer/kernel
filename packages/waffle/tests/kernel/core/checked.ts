@@ -178,7 +178,25 @@ export class Tally {
   }
 }
 
-export class CheckedCore extends RustCore {
+/** A change that needs a timestamp reads it just before taking the lock, even in the plain build. */
+export class TimedCore extends RustCore {
+  beforeTime: (() => void) | undefined
+  /** Run once before the second step of a change. */
+  afterFirstStep(act: () => void): void {
+    this.beforeTime = () => {
+      this.beforeTime = () => {
+        this.beforeTime = undefined
+        act()
+      }
+    }
+  }
+  protected override now(): number {
+    this.beforeTime?.()
+    return super.now()
+  }
+}
+
+export class CheckedCore extends TimedCore {
   readonly tally = new Tally()
   /** JavaScript itself has taken the lock, and makes a call that needs none. */
   private isOurs = false

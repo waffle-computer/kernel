@@ -15,6 +15,7 @@ mod burial;
 mod calls;
 mod commands;
 mod create;
+mod cuts;
 mod descriptors;
 mod ends;
 mod entries;

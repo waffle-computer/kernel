@@ -2,25 +2,21 @@
 //! meanwhile sees all of them or none, and somebody who is cut short leaves the file as it was. Only when its pages push each other
 //! out of memory there are several changes, see [`ends_before`]. A longer write is in `long_writes`, unless there are too few pages
 //! for it.
-use crate::asks::{self, source_of};
-use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, Given, begin, with_paths};
+use crate::asks::source_of;
+use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, begin};
 use crate::entries::free_pieces;
-use crate::files::find_node;
 use crate::held::{Step, keep, opened};
 use crate::inodes::{Times, is_kept, lacks_room, no_room, touch_file};
 use crate::loads::{ends_before, stop_of};
-use crate::needs::Need;
-use crate::notices::{tell_found, tell_open};
+use crate::notices::tell_open;
 use crate::pages::{
     Extent, Halt, LARGEST, Spared, cut_pages, free_page, page_index, page_offset, page_to_write,
     pages_of, place_of,
 };
 use crate::rights::expect_open;
-use crate::stat::Head64;
 use crate::{events, pipes, proc, sockets, terminals};
-use abi::layout::{Device, Errno, FileKind, FileType, Wants, may, open_flag, store, told};
-use abi::{Answer, Numbered, Refusal, Reply, Stop, TO_SAVE};
-use core::arch::wasm32::v128;
+use abi::layout::{Device, Errno, FileKind, FileType, open_flag, told};
+use abi::{Numbered, Refusal, Reply, Stop, TO_SAVE};
 use ground::bytes::Bytes;
 use ground::edit::{Edit, edit, edit_hot};
 use ground::host;
@@ -518,79 +514,14 @@ fn can_resize(row: &File) -> Result<(), Refusal> {
         Err(Errno::EINVAL.into())
     }
 }
-/// `truncate`. The answer is 1 when it takes several steps. Then it has changed nothing yet, because the path could lead to another
-/// file by the next one, and the file has to be opened for the time of the call.
-#[unsafe(no_mangle)]
-pub extern "C" fn truncate_at(
-    caller: u32,
-    directory: i32,
-    size: i64,
-    bytes: u32,
-    a: v128,
-    b: v128,
-    c: v128,
-    d: v128,
-) -> Answer {
-    // Whether there is such a file counts only after this.
-    if size < 0 {
-        return Refusal::from(Errno::EINVAL).into();
-    }
-    let given = Given::new(directory, true, bytes, Head64(a, b, c, d));
-    with_paths(caller, |outside, me| {
-        let ms = host::now(outside);
-        edit(outside, me.worker, |edit| {
-            is_size(size)?;
-            let question = given.by(edit.quiet(), me)?;
-            let inode = match find_node(edit.quiet(), question)? {
-                Node::Stored(inode) => inode,
-                // It leads to a pipe, or to something else without a size.
-                Node::Computed(link) if proc::is_link(link) => return Err(Errno::EINVAL.into()),
-                Node::Computed(file) => {
-                    proc::may_open(edit.quiet(), question.who.uid, file, open_flag::WRITE)?;
-                    size_of_file(size)?;
-                    return Ok(false);
-                }
-            };
-            let row = inode.row();
-            let mode = row.mode().get();
-            if mode.is(FileType::Dir) {
-                return Err(Errno::EISDIR.into());
-            }
-            // Before its mode counts, as on Linux.
-            if !mode.is(FileType::File) {
-                return Err(Errno::EINVAL.into());
-            }
-            if !question.who.may(row, mode, may::WRITE) {
-                return Err(Errno::EACCES.into());
-            }
-            let size = size_of_file(size)?;
-            // Before the file is opened for a call of several steps, because that has no path to wait with.
-            if size > 0.0 && !row.aux().is(0) {
-                let found = asks::contents(me.area(), inode, Wants::ToChange);
-                return Err(found.unpack().err().unwrap_or(Refusal::NotHere));
-            }
-            if is_long(row.size().get() - size) {
-                return Ok(true);
-            }
-            resize(edit, me.process, inode, size, ms).map_err(|halt| match halt {
-                Halt::Refused(refusal) => refusal,
-                Halt::Cold(page) => Need::Page(inode, page).note(me.area()),
-                // Nobody changes a file while this has the lock.
-                Halt::Torn => Refusal::NotHere,
-            })?;
-            tell_found(*edit, told::WRITTEN, inode, question);
-            Ok(false)
-        })
-    })
-}
 /// No file has such a size, whatever a call says of the file. Linux tells that first.
 #[inline(always)]
-fn is_size(size: i64) -> Result<(), Errno> {
+pub fn is_size(size: i64) -> Result<(), Errno> {
     if size < 0 { Err(Errno::EINVAL) } else { Ok(()) }
 }
 /// The size that a program asks for, if a file can be so long.
 #[inline(always)]
-fn size_of_file(size: i64) -> Result<f64, Errno> {
+pub fn size_of_file(size: i64) -> Result<f64, Errno> {
     let size = size as f64;
     if size > LARGEST {
         return Err(Errno::EFBIG);
@@ -601,7 +532,7 @@ fn size_of_file(size: i64) -> Result<f64, Errno> {
 /// elsewhere have to be there before that, unless none of them stay. Only a file that was replaced while somebody had it open comes here
 /// without them.
 #[inline(always)]
-fn resize(edit: Edit, by: &Process, inode: InodeId, size: f64, ms: f64) -> Result<bool, Halt> {
+pub fn resize(edit: Edit, by: &Process, inode: InodeId, size: f64, ms: f64) -> Result<bool, Halt> {
     let row = inode.row();
     if size == 0.0 {
         return Ok(empty(edit, inode, ms, Some(by)) > 0);
@@ -631,11 +562,6 @@ fn resize(edit: Edit, by: &Process, inode: InodeId, size: f64, ms: f64) -> Resul
     };
     touch_file(edit, inode, size, Times::take(edit.quiet(), ms), Some(by));
     Ok(is_more_left)
-}
-/// Whether one change could not free all pages of a file with so many bytes.
-#[inline(always)]
-pub fn is_long(size: f64) -> bool {
-    size > (store::STEP_PAGES * store::PAGE_BYTES) as f64
 }
 /// Takes a file's bytes away, or of a long one as many as one change can. Answers how many pages are left. Contents that are elsewhere are
 /// gone with the first step: what is left of the file is as good as any other then.

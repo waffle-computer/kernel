@@ -45,8 +45,6 @@ pub struct Wanted {
     /// Of the bits in `layout::fd_flag`.
     pub fd_flags: i32,
     pub mode: u32,
-    /// The thread keeps the file for a call of several steps, and the program gets no descriptor.
-    pub is_for_call: bool,
 }
 impl Wanted {
     /// `O_PATH` opens a name: it makes, empties and reads nothing, whatever else is asked, as on Linux.
@@ -100,8 +98,6 @@ impl Wanted {
             | only_if(self.writes(), flag::WRITE)
             | only_if(self.fd_flags & fd_flag::APPEND != 0, flag::APPEND)
             | only_if(!follow, flag::NOFOLLOW)
-            // Nobody hears that a call opens a file for itself, as with a mere name.
-            | only_if(self.is_for_call, flag::PATH)
     }
 }
 
@@ -143,13 +139,10 @@ pub fn open(
     charge_links(outside, me.area());
     opened
 }
-/// `truncate` opens a long file for itself, to cut it in several steps. Somebody may have put something else in its place by then.
-const HAS_NO_SIZE: Errno = Errno::EINVAL;
 /// What an `open` takes.
 #[derive(Clone, Copy)]
 struct Opening {
-    /// None when the thread keeps the file for a call of its own.
-    fd: Option<Fd>,
+    fd: Fd,
     file: Fresh<FileId>,
     handle: Free<HandleId>,
     target: Target,
@@ -194,11 +187,7 @@ impl Opening {
     ) -> Result<Opening, Refusal> {
         let quiet = edit.quiet();
         // A full table is told before a wrong path.
-        let fd = if wanted.is_for_call {
-            None
-        } else {
-            Some(free_descriptor(quiet, me, 0).ok_or(Errno::EMFILE)?)
-        };
+        let fd = free_descriptor(quiet, me, 0).ok_or(Errno::EMFILE)?;
         let file = free_file(quiet, me).ok_or(Errno::ENFILE)?;
         let handle = Free::find(quiet).ok_or(Errno::ENFILE)?;
         let target = if wanted.has(flag::CREAT) {
@@ -208,7 +197,6 @@ impl Opening {
         };
         let way = match target {
             Target::There(inode, _) => way_into(me, question.who, inode, wanted)?,
-            Target::Computed(_) if wanted.is_for_call => return Err(HAS_NO_SIZE.into()),
             Target::Computed(link) if question.follow && proc::is_link(link) => {
                 if wanted.has(flag::DIRECTORY) {
                     return Err(Errno::ENOTDIR.into());
@@ -274,7 +262,6 @@ impl Opening {
                 (made.id(), new.name().into())
             }
             Target::Computed(node) => {
-                let fd = fd.ok_or(HAS_NO_SIZE)?;
                 let flags = FileFlags::new(wanted.fd_flags, wanted.access, wanted.has(flag::PATH));
                 let closes = wanted.has(open::CLOEXEC);
                 let kept = wanted.for_store(question.follow);
@@ -301,13 +288,8 @@ impl Opening {
         let opened = notes.note_hot(behind.node());
         let opens = notes.note_hot(row.opens());
         let file_kind = notes.note_hot(to.row().kind());
-        let placed = fd.map(|fd| {
-            (
-                fd,
-                notes.note_hot(me.place(fd)),
-                notes.note_hot(me.process.fd_high()),
-            )
-        });
+        let descriptor = notes.note_hot(me.place(fd));
+        let high = notes.note_hot(me.process.fd_high());
         let marked = notes.mark();
         taking.take(marked);
         let flags = FileFlags::new(wanted.fd_flags, wanted.access, wanted.has(flag::PATH));
@@ -325,12 +307,6 @@ impl Opening {
         marked.put(file_kind, kind);
         // That a long one is empty is told with the last step.
         tell_opened(*edit, handle.id, inode, is_emptied && left == 0);
-        let Some((fd, descriptor, high)) = placed else {
-            marked.fill(global::file_hint(), to.next());
-            make_way(*edit, me);
-            edit.set(me.thread.uses(), Some(to));
-            return Ok(Opened::At(0));
-        };
         if fd.index() >= high.get() {
             marked.put(high, fd.index() + 1);
         }
@@ -472,9 +448,6 @@ fn way_into(me: Caller, who: Who, inode: InodeId, wanted: Wanted) -> Result<Way,
     if is_directory && changes {
         return Err(Errno::EISDIR.into());
     }
-    if wanted.is_for_call && kind != Some(FileType::File) {
-        return Err(HAS_NO_SIZE.into());
-    }
     if !only_name && !who.may(row, mode, wanted.permission()) {
         return Err(Errno::EACCES.into());
     }
@@ -486,10 +459,7 @@ fn way_into(me: Caller, who: Who, inode: InodeId, wanted: Wanted) -> Result<Way,
         Some(FileType::Dir) => Some(Way::Whole),
         Some(FileType::Char) => way_to_device(who, row, wanted)?,
         Some(FileType::File) if row.aux().is(0) => Some(Way::Whole),
-        // A call that opens it for itself looks then what it needs.
-        Some(FileType::File) if only_name || wanted.has(flag::TRUNC) || wanted.is_for_call => {
-            Some(Way::Whole)
-        }
+        Some(FileType::File) if only_name || wanted.has(flag::TRUNC) => Some(Way::Whole),
         Some(FileType::File) => Some(way_to_contents(me, inode, wanted)?),
         Some(FileType::Fifo) => Some(if only_name { Way::Whole } else { Way::Half }),
         Some(FileType::Link | FileType::Socket | FileType::Unknown) | None => None,

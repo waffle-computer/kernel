@@ -2,7 +2,7 @@
 import { wrapped } from "../../../kernel/abi/gate.ts"
 import { causeOf, ENDLESS, type Seat } from "../../../kernel/abi/placement.ts"
 import type { Guest } from "../../../kernel/abi/wire.ts"
-import { type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
+import { type CoreModules, type Imports } from "../../../kernel/core/core.ts"
 import type { BytesOf } from "../../../kernel/core/source.ts"
 import { compileCore } from "../../../kernel/core/load.ts"
 import { newTables, type Tables } from "../../../kernel/core/tables.ts"
@@ -19,7 +19,7 @@ import {
 } from "../core.ts"
 import { answering, SteppedFiles } from "../world.ts"
 import { AREAS, buildOf, Core, coreNamed } from "./builds.ts"
-import { CheckedCore, type Tally } from "./checked.ts"
+import { CheckedCore, type Tally, TimedCore } from "./checked.ts"
 import { type Sim, transparent } from "./sim.ts"
 
 /** The imports that a program would have, by the names of the contract. */
@@ -146,7 +146,7 @@ function besideWorld(
   const { kernel } = calls
   const core = isChecked
     ? new CheckedCore(modules, kernel, step, stoppable(modules, calls, step))
-    : new RustCore(modules, kernel)
+    : new TimedCore(modules, kernel)
   if (core instanceof CheckedCore) tallies.push(core.tally)
   kernel.core = core
   // The page's core keeps its own, and asks nobody.

@@ -35,7 +35,9 @@ export class Image implements Programs {
   install({ kernel }: World, path: string, program: number): void {
     const size = this.programs[program]!.length
     const source = this.sourceOf(program)
-    const [part] = partsOf([{ kind: Making.LATER, path, mode: 0o755, size, source, isOfImage: true }])
+    const [part] = partsOf([
+      { kind: Making.LATER, path, mode: 0o755, size, source, isOfImage: true },
+    ])
     const { answer } = makePart(kernel.core as RustCore, part!)
     if (answer !== 0) throw new Error(`no program: ${answer}`)
   }

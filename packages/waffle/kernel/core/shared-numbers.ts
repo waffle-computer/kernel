@@ -82,8 +82,6 @@ export const Wants = {
 export const OpenHow = {
   ACCESS: 3,
   FOLLOW: 4,
-  /** The thread keeps the file for the time of a call, and the program gets no descriptor. */
-  FOR_CALL: 8,
   FD_FLAGS_SHIFT: 8,
 } as const
 
