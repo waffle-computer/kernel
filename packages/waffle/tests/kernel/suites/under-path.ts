@@ -26,6 +26,7 @@ const CLASSIC_SITE = "classic-page"
 const FILES = "./runtime/"
 const TOOLS = "./tools/"
 const RUNTIME = FILES.slice(2)
+const MODULE = `${RUNTIME}${CORE_PLACE.slice(1)}/${CORE_FILE}`
 const PLACES_OF_PROGRAMS = [`${RUNTIME}programs/`, TOOLS.slice(2)]
 const PLAIN = "/usr/bin/plain"
 const PLAIN_FILE = `${TOOLS}plain.wasm`
@@ -171,7 +172,7 @@ async function underPath(run: TestRun): Promise<void> {
       const why = await ask(page, "start", { ...options, files: FILES })
       if (why !== undefined) return why
       const got = await work(page, run)
-      const needed = isInRust() ? loads.concat(`${RUNTIME}${CORE_PLACE.slice(1)}/${CORE_FILE}`) : loads
+      const needed = isInRust() ? loads.concat(MODULE) : loads
       const missing = needed.filter((file) => !asked.here.has(file))
       return unlike([got.out, got.err, missing, asked.elsewhere], [out, "", [], []])
     }

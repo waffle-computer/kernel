@@ -4,6 +4,7 @@ import { chooseForFile } from "../../kernel/scene.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { beside, inMemory, mounted } from "../mounted.ts"
+import { put } from "../one-value.ts"
 import type { Programs } from "../programs.ts"
 
 await chooseForFile(afterAll)
@@ -40,7 +41,7 @@ const PAGES = 64
  */
 const LEFT_BY_BUSY = 15
 /** A volume with so few pages that files push each other out. A call that fetches without end fails. */
-function crowded(pages = PAGES): {
+function crowded(pages = PAGES, file = new MemoryFile()): {
   store: Programs
   disk: SharedDisk
   commits: () => number
@@ -48,26 +49,18 @@ function crowded(pages = PAGES): {
   write: (path: string, pages: number, value: number) => number
 } {
   const sizes = { inodes: 64, pages }
-  const { store, disk } = mounted(new MemoryFile(), sizes)
+  const { store, disk } = mounted(file, sizes)
   const loads: number[] = []
   store.loader = {
-    names: disk.loader.names,
     load: (ino, first, count) => {
       if (loads.push(ino) > 1000) throw new Error(`still fetching page ${first}`)
       return disk.load(ino, first, count)
     },
+    names: disk.loader.names,
   }
   const write = (path: string, pages: number, value: number): number => {
     const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ, 0o644)
-    // A program filling the volume can get a short write when the next page needs room.
-    const bytes = new Uint8Array(pages * PAGE).fill(value)
-    let at = 0
-    while (at < bytes.length) {
-      const count = store.write(h, bytes.subarray(at), at)
-      expect(count).toBeGreaterThan(0)
-      at += count
-    }
-    expect(at).toBe(bytes.length)
+    expect(store.write(h, new Uint8Array(pages * PAGE).fill(value), 0)).toBe(pages * PAGE)
     return h
   }
   return {
@@ -80,15 +73,20 @@ function crowded(pages = PAGES): {
 }
 
 test("a read ends when unsaved pages leave too little room for all of it", () => {
-  const { store, commits, write } = crowded()
-  const big = write("/big", 40, 1)
-  store.sync()
-  write("/other", 20, 2)
-  store.sync()
+  // Reopen with the file entirely on disk, independent of which pages the first mount evicted.
+  const file = new MemoryFile()
+  const first = mounted(file, { inodes: 64, pages: 2 * PAGES }).store
+  expect(put(first, "/big", 1, 40)).toBe(40 * PAGE)
+  expect(put(first, "/other", 2, 20)).toBe(20 * PAGE)
+  expect(first.sync()).toBe(0)
+  const { store, commits, loads, write } = crowded(PAGES, file)
+  const big = store.open("/big", OpenFlag.READ, 0)
+  expect(big).toBeGreaterThan(0)
   write("/unsaved", 28, 3)
   const before = commits()
   const into = new Uint8Array(40 * PAGE + 1)
   expect(store.read(big, into, 0)).toBe(40 * PAGE)
+  expect(loads()).toBeGreaterThan(0)
   expect(into.subarray(0, 40 * PAGE).every((b) => b === 1)).toBe(true)
   // It did not need a commit: the pages came one after another.
   expect(commits()).toBe(before)
