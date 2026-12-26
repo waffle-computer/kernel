@@ -1,5 +1,5 @@
 /** A call that needs more memory than there is waits while all Workers give up what they only keep, for as long as that helps. */
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { EIO, ENOEXEC, ENOMEM } from "../../../kernel/abi/wire.ts"
 import {
@@ -140,6 +140,16 @@ test("what is larger than all together may have is refused at once", () => {
   expect(budget.room(p, p, () => budget.refusal(ALL + 1))).toBe(-ENOMEM)
   expect(budget.hold(p, at, (ALL + 1) * PAGE)).toBe(-ENOMEM)
   expect(mine.asked).toBe(0)
+})
+test("what doesn't fit is never counted, not even for a moment, so others get what is there", () => {
+  const { mine, budget, p } = scene()
+  const counts = spyOn(mine.kernel, "reserveMemory")
+  const hold = (pages: number): unknown => budget.hold(p, { rounds: undefined }, pages * PAGE)
+  expect([hold(ALL + 1), hold(ALL - LARGE + 1)]).toEqual([-ENOMEM, BLOCK])
+  expect(budget.holdNow((ALL - LARGE + 1) * PAGE)).toBeUndefined()
+  expect(counts).not.toHaveBeenCalled()
+  expect(hold(ALL - LARGE)).toBeObject()
+  expect(counts).toHaveBeenCalledTimes(1)
 })
 test("the bytes of a program wait for room like a fork, and count once there is some", async () => {
   const { mine, other, budget, p } = scene()
