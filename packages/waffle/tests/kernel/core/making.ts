@@ -21,6 +21,7 @@ import { DEVICE_LINKS, installNow, SystemImage } from "../../../kernel/late/syst
 import { OPEN_DIRS, TEMPORARY } from "../../../kernel/late/start-names.ts"
 import {
   Device,
+  Head,
   isDirty,
   MAX_TERMINALS,
   newStat,
@@ -509,6 +510,24 @@ function withoutStop(durable: boolean): Unstopped {
 }
 
 const LEAST_WAITS = 5
+/** Makes the order as a page does that has a disk, and answers how often it has waited for that. */
+function makeBeside({ disk }: NearDisk, world: World, order: Order): number {
+  const core = coreOf(world)
+  const { ask_disk: ask } = core.kernel as unknown as AsksDisk
+  const { w } = world.files
+  for (let waits = 0; ; waits++) {
+    const { answer } = makePart(core, partsOf([order])[0]!)
+    if (answer === 0) return waits
+    // The core says when it has asked often enough.
+    const errno = answer === Answer.NEEDS ? Number(ask(core.caller(HOME), waits)) : answer
+    if (errno < 0) {
+      wrong.push(`${told(order)} with a disk: ${errno}`)
+      return waits
+    }
+    disk.serveLoads()
+    if (w[Head.SYNC_WANT] !== w[Head.SYNC_DONE]) disk.commit()
+  }
+}
 /** The disk has to bring names and bytes for many orders, and the same list again finds everything as it is. */
 function cold(): void {
   const disks: NearDisk[] = []
@@ -532,17 +551,7 @@ function cold(): void {
   let waits = 0
   const make = (order: Order): void => {
     near.forget()
-    const core = coreOf(world)
-    const { ask_disk: ask } = core.kernel as unknown as AsksDisk
-    for (let tries = 0; ; tries++) {
-      const { answer } = makePart(core, partsOf([order])[0]!)
-      if (answer === 0) return
-      if (answer !== Answer.NEEDS || tries > orders.length)
-        return void wrong.push(`${told(order)} with a disk: ${answer}`)
-      ask(core.caller(HOME), tries)
-      disk.serveLoads()
-      waits++
-    }
+    waits += makeBeside(near, world, order)
   }
   for (const what of ["with a disk", "with a disk, again"]) {
     waits = 0
@@ -563,6 +572,35 @@ function cold(): void {
 }
 interface AsksDisk {
   ask_disk(caller: number, asked: number): bigint
+}
+
+/** More files than there are rows in memory. A list waits until the disk has taken some of them, and none is missing then. */
+function fullTables(): void {
+  const [ROWS, PAGES, TOGETHER] = [256, 128, 32]
+  // All names of a directory leave memory together, so there have to be several.
+  const paths = Array.from({ length: 2 * ROWS }, (_, i) => `/many/${Math.floor(i / TOGETHER)}/${i}`)
+  const lists: Readonly<Record<string, readonly Order[]>> = {
+    directories: paths.map((path) => ({ kind: Making.DIRECTORY, path })),
+    links: paths.map((path) => ({ kind: Making.LINK, path: `${path}.link`, target: path })),
+  }
+  const disks: NearDisk[] = []
+  const world = worldOn(
+    (memory, at) => void disks.push(new NearDisk(memory, at, false, new MemoryFile())),
+    { rows: ROWS, pages: PAGES },
+  )
+  const near = disks[0]!
+  for (const [what, orders] of Object.entries(lists)) {
+    let waits = 0
+    for (const order of orders) waits += makeBeside(near, world, order)
+    if (waits < LEAST_WAITS) wrong.push(`more ${what} than rows: it waited only ${waits} times`)
+  }
+  near.disk.commit()
+  for (const order of Object.values(lists).flat()) {
+    makeBeside(near, world, order)
+    if (isDirty(world.files.w)) wrong.push(`${told(order)} was not there any more`)
+  }
+  wrong.push(...broken(world).map((text) => `more files than rows: ${text}`))
+  near.end()
 }
 
 const LARGE_PAGES = STEP_PAGES + 44
@@ -654,6 +692,7 @@ const begun = performance.now()
 for (const durable of [false, true]) starts(durable)
 cold()
 wrong.push(...whenFull())
+fullTables()
 brokenLists()
 brokenLink()
 for (const size of [9, (LARGE_PAGES - STEP_PAGES) * PAGE]) largeProgram(size)
