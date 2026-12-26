@@ -133,7 +133,8 @@ const inMany = (command: string): string =>
 export class Watch {
   /** What each Worker was made from. */
   readonly urls: string[] = []
-  readonly workers = new Set<Worker>()
+  /** Those that nobody has ended, with the same. */
+  readonly workers = new Map<Worker, string>()
   readonly timers = new Set<unknown>()
   private readonly before = { Worker, setTimeout, clearTimeout, setInterval, clearInterval }
 
@@ -144,7 +145,7 @@ export class Watch {
     class Counted extends this.before.Worker {
       constructor(...given: ConstructorParameters<typeof Worker>) {
         super(...given)
-        workers.add(this)
+        workers.set(this, String(given[0]))
         urls.push(String(given[0]))
       }
       override terminate(): void {
