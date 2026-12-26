@@ -73,6 +73,8 @@ interface Offered {
   readonly isLong: (args: Args) => boolean
   /** Without a time limit it remembers nothing of a wait, so it can as well begin anew. */
   readonly beginsAnew: boolean
+  /** It asks which files are ready. Some get ready at a time, and nobody wakes the program then. */
+  readonly asksFiles: boolean
   readonly plain: LaneImport
   /** The same on a stack that can wait. Firefox takes a quarter of a millisecond to make one, so that is done when it is needed. */
   waiting: WaitingImport | undefined
@@ -116,14 +118,22 @@ const WAITS: ReadonlySet<string> = new Set([
   "path_truncate",
   "sync",
 ])
-/** `path_open_mode` has so many. */
-const MOST_ARGS = 10
-const ANEW: ReadonlySet<string> = new Set(["fd_read", "fd_write"])
+/** `recvmsg` has so many. */
+const MOST_ARGS = 11
+const ANEW: ReadonlySet<string> = new Set([
+  "accept4",
+  "fd_read",
+  "fd_write",
+  "recv",
+  "recvfrom",
+  "recvmsg",
+])
+const ASKS: ReadonlySet<string> = new Set(["poll_oneoff", "ppoll"])
 const interrupted = (): number => EINTR
 const as = (call: unknown): WebAssembly.ImportValue => call as WebAssembly.ImportValue
 /** The engine takes longer to pass a list on than numbers. A function in Wasm does not look at those that it has no name for. */
 const passed = (call: LaneImport, a: Args): number =>
-  call(a[0]!, a[1]!, a[2]!, a[3]!, a[4]!, a[5]!, a[6]!, a[7]!, a[8]!, a[9]!)
+  call(a[0]!, a[1]!, a[2]!, a[3]!, a[4]!, a[5]!, a[6]!, a[7]!, a[8]!, a[9]!, a[10]!)
 const newCall = (lane: Lane, made: Offered, args: Args, left = { isLeft: false }): Call => ({
   lane,
   made,
@@ -143,6 +153,8 @@ export class LaneCore {
   private readonly offered: ReadonlyMap<string, Offered>
   private readonly current: WebAssembly.Global<"i32">
   private readonly apart: WebAssembly.Global<"i32">
+  /** When something that the last `poll` of a caller asked about may be ready by itself, on the shared clock. */
+  private readonly soonest: LaneImport
   /** What these two have. Setting them leaves the engine's fast path. */
   private caller = 0
   private isApart = false
@@ -164,6 +176,7 @@ export class LaneCore {
     this.room = bytesOf(tables.buffer, start)
     this.room.bytes.fill(0)
     this.view = new DataView(tables.buffer, start, WINDOW_BYTES)
+    this.soonest = core.kernel.look_at as LaneImport
     const offered = offeredBy(module)
     const { exports } = new WebAssembly.Instance(module, {
       program: { memory: tables },
@@ -182,10 +195,15 @@ export class LaneCore {
         if (!shape) return []
         const plain = exports[whole] as LaneImport
         if (plain.length > MOST_ARGS) throw new Error(`${whole} has too many arguments`)
-        const [isLong, beginsAnew] = [this.isLong(name), ANEW.has(name)]
-        return [
-          [whole, { copies: copiesOf(name, shape), isLong, beginsAnew, plain, waiting: undefined }],
-        ]
+        const made: Offered = {
+          copies: copiesOf(whole, shape),
+          isLong: this.isLong(name),
+          beginsAnew: ANEW.has(name),
+          asksFiles: ASKS.has(name),
+          plain,
+          waiting: undefined,
+        }
+        return [[whole, made]]
       }),
     )
   }
@@ -237,6 +255,8 @@ export class LaneCore {
     if (made.isLong(args)) return this.makeWaiting(call, slow)
     const result = passed(made.plain, args)
     this.over(result)
+    // Whoever serves the lane rings for the program then.
+    if (made.asksFiles) this.calls.kernel.soonest = this.soonest(this.caller)
     if (!call.hasToWait) return this.end(call, slow, result)
     return call.first ? this.makeAnew(call, call.first, slow) : this.makeWaiting(call, slow)
   }
