@@ -6,7 +6,7 @@
  * time that the same program, or another thread of it, runs there.
  */
 import { type Kernel, NONE } from "../core.ts"
-import type { MemoryBudget } from "./memory-budget.ts"
+import type { MemoryBudget } from "./instances/memory-budget.ts"
 import { type Image, PAGE, type Program, type SharedMemory } from "./program.ts"
 import { onSharedMemory, reservedFor } from "./settled.ts"
 
@@ -77,6 +77,17 @@ export class SharedImages {
   }
   get(number: number): SharedMemory {
     return this.memories.get(number)!
+  }
+  /**
+   * How many pages lack for a program that begins with so many, when it may take a memory that nobody has or the one with the
+   * number `leaving`. Another Worker may know more of them.
+   */
+  missingFor(pages: number, leaving: number): number {
+    let most = 0
+    for (const { number, memory } of this.memories.values())
+      if (number === leaving || this.kernel.isFreeMemory(number))
+        most = Math.max(most, pagesIn(memory))
+    return Math.max(0, pages - most)
   }
   /** The memory of the process `home`, which gets one if it has none. What was in it is still there. */
   memoryFor(program: Program, home: number): SharedMemory {

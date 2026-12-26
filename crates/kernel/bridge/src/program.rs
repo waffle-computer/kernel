@@ -442,13 +442,16 @@ pub struct Pieces {
 }
 impl Pieces {
     /// The list, and how many bytes all pieces have together, cut to what one call moves. As on Linux, nothing is moved when any
-    /// piece is outside the memory, also when those before it are right.
+    /// piece is outside the memory, also when those before it are right, and a list of no pieces may have any address.
     #[inline(always)]
     pub fn of(at: u32, count: u32) -> Result<(Pieces, u32), Errno> {
         if count > wire::MOST_PIECES as u32 {
             return Err(Errno::EINVAL);
         }
-        let list = Span::of(at, count * PIECE_BYTES).ok_or(Errno::EFAULT)?;
+        let list = match count {
+            0 => Span::NONE,
+            _ => Span::of(at, count * PIECE_BYTES).ok_or(Errno::EFAULT)?,
+        };
         let mut left = list;
         let mut total = 0;
         while !left.is_empty() {
