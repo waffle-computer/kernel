@@ -1625,10 +1625,11 @@ function hasAnother(h: Hand): void {
   going(h, () => waits(() => read(h, 0, 100)), h.task)
 }
 /**
- * Somebody who still lives makes a `signalfd`, and an `epoll` that hears only of changes tells of the next signal for it.
+ * Somebody else makes a `signalfd`, and an `epoll` that hears only of changes tells of the next signal for it. That is the second
+ * process, because the first one has got the number 1 and `task.pid` doesn't know it.
  */
 function hearsOfSignals(h: Hand): readonly string[] {
-  const { kernel } = h.as(0).world
+  const { kernel } = h.as(1).world
   // In TypeScript it has something to tell each time that somebody looks.
   if (!kernel.core) return []
   const program = new EventProgram(h)
