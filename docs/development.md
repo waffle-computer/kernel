@@ -69,7 +69,15 @@ The suites in `packages/waffle/tests/sim/disk/` have the file store's volume, wh
 - `disk-fixed` and `disk-left-out` are short histories, most of them with every power cut that matters.
   Some have a full volume, and one a page that has no time to answer the disk Worker.
 
-`known.ts` lists what is wrong in the volume and not repaired yet. A test fails as soon as one of those
+The suite `tabs` in `packages/waffle/tests/sim/tabs/` has up to four tabs that share a workspace. They are
+hidden, stopped, kept for the way back, closed and ended, and the site's data is cleared. Each page has the
+kernel's own presence, start, parking and end, and each disk Worker its own locks, files and loop. The tables
+and the programs are missing, and what is saved is one record. The rules in `rules.ts` ask the browser's lock
+who has the volume, and never the page. Two things that Chromium before 161 does aren't there: it deletes new
+files when a page from before a clear closes its old ones, and it refuses all files when somebody asks for the
+site's folder while such an old file is still open.
+
+`disk/known.ts` lists what is wrong in the volume and not repaired yet. A test fails as soon as one of those
 is gone, so that the repair takes it off the list.
 
 ```sh
@@ -157,7 +165,9 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   reader has to get. `terminal/orders.ts` ends a writer before each access of its calls, also while it does
   the page's work, or ends the shell. In other lists somebody stands still with the lock while the page
   types, so that a key stops the output while it has no room, or comes just before the shell throws the
-  input away.
+  input away. In one list the shell does that while a program waits for the rest of its keys. In another the
+  page types more than the terminal has room for, and the reader ends while it makes room for the rest. The
+  page looks by itself only every two seconds here, so the rules notice when nobody tells it of the room.
 
 Some things do not happen in these suites yet:
 
@@ -168,8 +178,13 @@ Some things do not happen in these suites yet:
 - `epoll`: no watched file is closed or replaced, nobody hears of a hangup, and all watches wait for bytes
   in a pipe. A parent that ends in the middle of its call has asked for only one event.
 - `file-locks`: no program opens a file twice, and none closes its last descriptor of one before it ends.
-- `terminal`: one program reads at most, and it always waits for what is typed. When a Worker hears that it
-  has to stop, nothing tidies up after the call that was cut short.
+- `terminal`: one program reads at most, and it always waits for what is typed. Only one list of orders
+  types more than the terminal has room for, and no random plan does. No program has a handler for the signal of a new size, so nobody checks that it
+  comes. When a Worker hears that it has to stop, nothing tidies up after the call that was cut short.
+
+One fault is known here, and only the core in TypeScript has it. A `read` with a least count and a time limit
+answers 0, which means the end of the input, when the shell throws the input away and no other key comes until
+the time is over. The checks let that pass and nothing else, and `parts/terminal/known.ts` names it.
 
 They all use the kernel's lock too, and its checks hold there as well. In the end the rules in
 `lab/isolation/rules.ts` look at all tables. `test:sim` goes through the short lists, and

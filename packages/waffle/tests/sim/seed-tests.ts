@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { isKnown } from "./disk/known.ts"
+import { isKnown } from "./known.ts"
 import { type AnySuite, openRunner, type RunReport, Verdict } from "./engine.ts"
 
 /** Only for a run that hangs. */

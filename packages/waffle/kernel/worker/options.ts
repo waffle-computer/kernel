@@ -59,10 +59,6 @@ export interface HostOptions {
   readonly diagnostic?: (text: string) => void
   /** Tell the page's owner of something that only they can put right. */
   readonly complain?: (problem: string) => void
-  /** Programs that run JavaScript in their Worker, see `kernel/lane`. */
-  readonly lanes?: readonly string[]
-  /** For those with JavaScript of their own: a module with a `MakeAdapter` as its default export, by the program's name. */
-  readonly adapters?: Readonly<Record<string, string>>
   /** Print every call that comes over a lane. */
   readonly traceLanes?: boolean
   /** Tell the other Workers about a program that this one compiled. */

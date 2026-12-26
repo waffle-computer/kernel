@@ -63,6 +63,8 @@ interface OrdersReport {
 interface OrdersOptions {
   readonly mutant?: string | undefined
   readonly seconds?: number
+  /** With 7 it runs the first order, the eighth, and so on. */
+  readonly every?: number
 }
 export interface Search {
   /** The name of the suite whose cases these are. */
@@ -81,26 +83,30 @@ export const searchOf = <Plan>(
   ...parts: readonly CasesOf<Plan>[]
 ): Search => ({
   suite: suite.name,
-  async tryAll({ mutant, seconds = Infinity } = {}) {
+  async tryAll({ mutant, seconds = Infinity, every = 1 } = {}) {
     const until = performance.now() + seconds * 1000
     const runner = await ThreadRunner.open(suite, mutant)
     try {
-      return tryParts(runner, parts, reaches, until)
+      return tryParts(runner, parts, { reaches, until, every })
     } finally {
       runner.close()
     }
   },
 })
+interface Tries {
+  readonly reaches: Reaches
+  readonly until: number
+  readonly every: number
+}
 function tryParts<Plan>(
   runner: ThreadRunner<Plan>,
   parts: readonly CasesOf<Plan>[],
-  reaches: Reaches,
-  until: number,
+  tries: Tries,
 ): OrdersReport {
   const missing: string[] = []
   let runs = 0
   for (const [i, casesOf] of parts.entries()) {
-    const report = tryCases(runner, casesOf(runner), reaches, until, runs)
+    const report = tryCases(runner, casesOf(runner), tries, runs)
     runs = report.runs
     missing.push(...report.missing.map((state) => `${state} in part ${i + 1}`))
     if (!report.isWhole) return { ...report, missing }
@@ -111,14 +117,15 @@ function tryParts<Plan>(
 function tryCases<Plan>(
   runner: ThreadRunner<Plan>,
   cases: Iterable<Case<Plan>>,
-  reaches: Reaches,
-  until: number,
+  { reaches, until, every }: Tries,
   before: number,
 ): OrdersReport {
   const reached = new Set<string>()
   const missing = () => reaches.filter((state) => !reached.has(state))
   let runs = before
+  let next = 0
   for (const one of cases) {
+    if (next++ % every !== 0) continue
     if (performance.now() >= until)
       return { runs, isWhole: false, failure: undefined, missing: missing() }
     const report = runner.runCase(BigInt(++runs), one)

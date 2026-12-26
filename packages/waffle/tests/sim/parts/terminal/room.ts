@@ -29,15 +29,15 @@ export class Room {
   /** Until then the page stands still, counted in the same way. */
   private heldUntil = 0
   /** With the core in TypeScript nobody tells the page of room that an ended Worker has made. It looks by itself then. */
-  private tellsForEnded = false
+  private isInRust = false
 
   constructor(private readonly rules: Rules) {}
   add(note: Note): void {
     const { actor, kind, a, b } = note
     this.goesOn(note)
     switch (kind) {
-      case N.TELLS_FOR_ENDED:
-        this.tellsForEnded = true
+      case N.IN_RUST:
+        this.isInRust = true
         return
       case N.TYPES:
         this.left += a
@@ -55,7 +55,7 @@ export class Room {
       case Saw.TAKEN: {
         const wasFull = !this.hasRoom
         this.taken = b
-        if (wasFull && (this.tellsForEnded || actor === this.taker)) this.makes(actor, note)
+        if (wasFull && (this.isInRust || actor === this.taker)) this.makes(actor, note)
         return
       }
       case N.BURIED:
@@ -82,7 +82,7 @@ export class Room {
     if (!this.makers.has(actor)) return
     if (kind === Happened.DIED || kind === N.TOLD) {
       this.makers.delete(actor)
-      if (this.tellsForEnded) this.ended.add(actor)
+      if (this.isInRust) this.ended.add(actor)
       return
     }
     if (kind !== Called.SLEEPS && N[kind] === undefined) return

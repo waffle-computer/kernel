@@ -1,21 +1,18 @@
 import {
   createDisplayOwner,
-  type DisplayGraphicsGrant,
+  type GraphicsGrant,
   type DisplaySinkRebindResult,
   type DisplaySurface,
 } from "../browser/display/owner.js"
 import {
   DisplayPixelFormat,
-  GraphicsMessage,
   OpenControl,
   OpenStatus,
   type GraphicsOpen,
 } from "../browser/display/protocol.js"
-import { readSurfaceInfo } from "../browser/display/surface-info.js"
 import { gpuPayloadLayout } from "../browser/display/generated/graphics-layout.js"
 import { RecordRing } from "../browser/gpu/ring.js"
 import { WireReader } from "../browser/gpu/codec.js"
-import { enrollGraphics } from "./fixtures/gpu/service-access.js"
 import type { DisplayGpuBinding } from "../browser/display/gpu-bindings.js"
 
 const CANVAS_SIZE = 64
@@ -96,18 +93,6 @@ function readCanvasPixel(canvas: HTMLCanvasElement, x: number, y: number): numbe
   return Array.from(ctx.getImageData(x, y, 1, 1).data)
 }
 
-function readInfoCells(info: SharedArrayBuffer) {
-  const output = new ArrayBuffer(16)
-  const view = new DataView(output)
-  if (readSurfaceInfo(new Int32Array(info), view) !== 0) throw new Error("SurfaceInfo read failed")
-  return {
-    width: view.getUint32(0, true),
-    height: view.getUint32(4, true),
-    scale: view.getUint32(8, true),
-    flags: view.getUint32(12, true),
-  }
-}
-
 function assertRebindResult(
   result: DisplaySinkRebindResult,
   expected: DisplaySinkRebindResult,
@@ -152,8 +137,6 @@ function encodeCommandBlob(encoderId: number, records: readonly Uint8Array[]): U
 interface ShmSessionState {
   readonly owner: ReturnType<typeof createDisplayOwner>
   readonly surface: DisplaySurface
-  readonly grant: DisplayGraphicsGrant
-  readonly info: SharedArrayBuffer
   canvas: HTMLCanvasElement
   popup: Window | null
 }
@@ -197,13 +180,9 @@ export async function shmStart(workerUrl: string): Promise<void> {
   if (shmState) await shmState.owner.dispose()
   const owner = createDisplayOwner(() => {}, {
     worker: workerUrl,
-    commandBytes: RING_CAPACITY,
-    completionBytes: RING_CAPACITY,
   })
   const canvas = createMountedCanvas(document, CANVAS_SIZE, CANVAS_SIZE)
   const surface = owner.display.createSurface(canvas)
-  const grant = owner.display.grant({ surfaces: [surface], gpu: false })
-  const info = grant.connection.surfaces[0]!.info
   await surface.presentShm({
     width: CANVAS_SIZE,
     height: CANVAS_SIZE,
@@ -211,14 +190,11 @@ export async function shmStart(workerUrl: string): Promise<void> {
     pixels: fillBgra(CANVAS_SIZE, CANVAS_SIZE, COLOR_RGBA.green),
   })
   await nextFrame()
-  shmState = { owner, surface, grant, info, canvas, popup: null }
+  shmState = { owner, surface, canvas, popup: null }
 }
 
 /** @browserEntry */
-export async function shmRebindToPopupZeroCommit(): Promise<{
-  readonly result: DisplaySinkRebindResult
-  readonly info: ReturnType<typeof readInfoCells>
-}> {
+export async function shmRebindToPopupZeroCommit(): Promise<DisplaySinkRebindResult> {
   if (!shmState) throw new Error("SHM session not started")
   const popup = requirePopup()
   await waitForPopupReady(popup)
@@ -229,7 +205,7 @@ export async function shmRebindToPopupZeroCommit(): Promise<{
   shmState.canvas.remove()
   shmState.canvas = freshB
   await nextFrame()
-  return { result, info: readInfoCells(shmState.info) }
+  return result
 }
 
 /** @browserEntry */
@@ -301,23 +277,19 @@ function waitForPopupPageHide(popup: Window): Promise<void> {
 }
 
 /** @browserEntry */
-export async function shmRecoverAfterAbruptPopupClose(): Promise<{
-  readonly result: DisplaySinkRebindResult
-  readonly infoAfterClose: ReturnType<typeof readInfoCells>
-}> {
+export async function shmRecoverAfterAbruptPopupClose(): Promise<DisplaySinkRebindResult> {
   if (!shmState || !shmState.popup) throw new Error("SHM popup session missing")
   const popup = shmState.popup
   const pageHidden = waitForPopupPageHide(popup)
   popup.close()
   await Promise.all([waitForPopupClosed(popup), pageHidden])
-  const infoAfterClose = readInfoCells(shmState.info)
   const freshA = createMountedCanvas(document, CANVAS_SIZE, CANVAS_SIZE)
   const result = await shmState.surface.rebindSink(freshA)
   assertRebindResult(result, { republished: true, retainedLost: false }, "shm-after-B-close")
   shmState.canvas = freshA
   shmState.popup = null
   await nextFrame()
-  return { result, infoAfterClose }
+  return result
 }
 
 /** @browserEntry */
@@ -339,7 +311,6 @@ export async function shmVerifyShutdownClearAndCleanup(workerUrl: string): Promi
 }> {
   if (!shmState) throw new Error("SHM session not started")
   const mountedCanvas = shmState.canvas
-  shmState.grant.dispose()
   await shmState.owner.dispose()
   const clearedPixel = readCanvasPixel(mountedCanvas, 32, 32)
   mountedCanvas.remove()
@@ -351,7 +322,6 @@ export async function shmVerifyShutdownClearAndCleanup(workerUrl: string): Promi
   const owner2 = createDisplayOwner(() => {}, { worker: workerUrl })
   const cA = createMountedCanvas(document, CANVAS_SIZE, CANVAS_SIZE)
   const s2 = owner2.display.createSurface(cA)
-  const g2 = owner2.display.grant({ surfaces: [s2], gpu: false })
   await s2.presentShm({
     width: CANVAS_SIZE,
     height: CANVAS_SIZE,
@@ -369,7 +339,6 @@ export async function shmVerifyShutdownClearAndCleanup(workerUrl: string): Promi
   await waitForPopupClosed(popup)
   await disposePromise
   const detachedClearMs = Math.round(performance.now() - start)
-  g2.dispose()
   return { clearedPixel, detachedClearMs }
 }
 
@@ -386,7 +355,7 @@ interface GpuWireClient {
 interface GpuSessionState {
   readonly owner: ReturnType<typeof createDisplayOwner>
   readonly surface: DisplaySurface
-  readonly grant: DisplayGraphicsGrant
+  readonly grant: GraphicsGrant
   readonly client: GpuWireClient
   readonly format: number
   readonly adapterInfo: Record<string, unknown>
@@ -448,7 +417,7 @@ async function waitForCompletion(
   )
 }
 
-async function openGpuWireSession(grant: DisplayGraphicsGrant): Promise<{
+async function openGpuWireSession(grant: GraphicsGrant): Promise<{
   readonly client: GpuWireClient
   readonly hasAdapter: boolean
   readonly adapterInfo: Record<string, unknown>
@@ -458,18 +427,17 @@ async function openGpuWireSession(grant: DisplayGraphicsGrant): Promise<{
     import("../tooling/gpu-stream-layout.js"),
   ])
   const control = new SharedArrayBuffer(RING_HEADER_BYTES)
-  const commandsBuffer = new SharedArrayBuffer(RING_HEADER_BYTES + grant.connection.commandBytes)
-  const repliesBuffer = new SharedArrayBuffer(RING_HEADER_BYTES + grant.connection.completionBytes)
+  const commandsBuffer = new SharedArrayBuffer(RING_HEADER_BYTES + RING_CAPACITY)
+  const repliesBuffer = new SharedArrayBuffer(RING_HEADER_BYTES + RING_CAPACITY)
   const arena = new SharedArrayBuffer(gpuPayloadLayout.byteLength)
   const open: GraphicsOpen = {
-    type: GraphicsMessage.OPEN,
     id: 1,
     control,
     commands: commandsBuffer,
     replies: repliesBuffer,
     arena,
   }
-  grant.connection.port.postMessage(open)
+  grant.open(open)
   const controlCells = new Int32Array(control)
   const deadline = performance.now() + WAIT_DEADLINE_MS
   while (Atomics.load(controlCells, OpenControl.status) === OpenStatus.pending) {
@@ -700,13 +668,10 @@ export async function gpuStart(workerUrl: string): Promise<{
   }
   const owner = createDisplayOwner(() => {}, {
     worker: workerUrl,
-    commandBytes: RING_CAPACITY,
-    completionBytes: RING_CAPACITY,
   })
   const canvas = createMountedCanvas(document, CANVAS_SIZE, CANVAS_SIZE)
   const surface = owner.display.createSurface(canvas)
-  const grant = owner.display.grant({ surfaces: [], gpu: true })
-  enrollGraphics(grant)
+  const grant = owner.grant()
   const { client, hasAdapter, adapterInfo } = await openGpuWireSession(grant)
   if (!hasAdapter) {
     grant.dispose()

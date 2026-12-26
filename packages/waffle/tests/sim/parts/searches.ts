@@ -42,6 +42,7 @@ export const SHORT_LISTS: readonly Name[] = [
   "keys-after-the-output-is-stopped",
   "keys-while-the-settings-change",
   "keys-while-the-input-is-thrown-away",
+  "input-thrown-away-during-a-read",
   "every-end-of-a-shell",
 ]
 export const ONLY_IN_ORDERS = {

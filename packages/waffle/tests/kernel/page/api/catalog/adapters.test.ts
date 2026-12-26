@@ -1,0 +1,275 @@
+/** Programs that bring JavaScript along: which files get their adapter, and when. A Worker would ask the table in `image`. */
+import { afterEach, expect, test } from "bun:test"
+import { NO_ADAPTER } from "../../../../../kernel/late/adapted.ts"
+import { sourceOf } from "../../../../../kernel/late/source.ts"
+import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
+import {
+  type ConnectedProgram,
+  ProgramConflictError,
+  type ProgramDefinition,
+} from "../../../../../kernel/page/types/programs.ts"
+import { newStat, ROOT_INO, versionOf } from "../../../core.ts"
+import { bytesOf, endWorlds, one, tell, TOOL_PATHS, until, WASM, wasmOf, World } from "./world.ts"
+
+afterEach(endWorlds)
+
+type WithBytes = Exclude<ProgramDefinition, { script: object }>
+const [URL_OF_BUN, URL_OF_BASH] = ["https://site.example/bun.js", "https://site.example/bash.js"]
+const TOOL = "/bin/tool"
+const [FIRST, SECOND, THIRD] = [1, 2, 3]
+/** Longer than a message needs. */
+const SETTLE_MS = 5
+const REFUSED = { kind: "start-failed", error: "EIO" }
+
+/** A page with two adapters. */
+function open(...paths: string[]): World {
+  const programs = Object.fromEntries(paths.concat(TOOL_PATHS).map((path) => [path, tell]))
+  const world = new World(programs)
+  world.runtime.registerAdapter("bun", URL_OF_BUN)
+  world.runtime.registerAdapter("bash", new URL(URL_OF_BASH))
+  return world
+}
+const register = (world: World, more: Partial<WithBytes> = {}): (() => void) =>
+  world.runtime.registerProgram(TOOL, { adapter: "bun", source: WASM, ...more })
+/** The path is free a moment after its last program is released. */
+async function registerAgain(world: World, more: Partial<WithBytes> = {}): Promise<() => void> {
+  let release: (() => void) | undefined
+  await until(() => {
+    try {
+      release = register(world, more)
+      return true
+    } catch (error) {
+      if (error instanceof ProgramConflictError) return false
+      throw error
+    }
+  })
+  return release!
+}
+/** The number of the adapter of what a path leads to. */
+function adapterOf({ files, image }: World, path: string): number {
+  files.actFor(0, 0)
+  const stat = newStat()
+  if (files.stat(ROOT_INO, path, true, stat) < 0) throw new Error(`${path} is not there`)
+  return image.adapted.of({ ...stat, version: versionOf(stat) })
+}
+
+test("a name is for one adapter until it is released, and its release harms no other one", () => {
+  const { runtime } = new World()
+  const release = runtime.registerAdapter("bun", URL_OF_BUN)
+  expect(() => runtime.registerAdapter("bun", URL_OF_BASH)).toThrow("already registered: bun")
+  release()
+  runtime.registerAdapter("bun", URL_OF_BASH)
+  release()
+  expect(() => runtime.registerAdapter("bun", URL_OF_BUN)).toThrow("already registered: bun")
+})
+test("an adapter needs a name and an address, and a program one that is there", async () => {
+  const world = new World()
+  const { runtime } = world
+  expect(() => runtime.registerAdapter("", URL_OF_BUN)).toThrow(TypeError)
+  expect(() => runtime.registerAdapter("bun", "no address")).toThrow(TypeError)
+  expect(() => register(world)).toThrow("Unknown adapter: bun")
+  // So the name is free.
+  expect(await world.mode(TOOL)).toBeUndefined()
+  runtime.registerAdapter("bun", URL_OF_BUN)
+  register(world)
+  await runtime.dispose()
+  expect(() => runtime.registerAdapter("bash", URL_OF_BASH)).toThrow()
+})
+test("a program's file has its adapter before it has its contents", async () => {
+  const world = open()
+  register(world)
+  const seen: number[] = []
+  const { fillContents } = world.files
+  world.files.fillContents = (...file) => {
+    seen.push(adapterOf(world, TOOL))
+    return fillContents.apply(world.files, file)
+  }
+  expect(await world.print(TOOL)).toBe(TOOL)
+  // The page and the Worker may both bring them.
+  expect(new Set(seen)).toEqual(new Set([FIRST]))
+  expect(adapterOf(world, TOOL)).toBe(FIRST)
+  expect(world.lanes.adapters).toEqual([{ name: "bun", url: URL_OF_BUN }])
+})
+test("nobody could know the program by what its file awaits", async () => {
+  const world = open()
+  const { imageFile } = world.files
+  const awaited: Int32Array[] = []
+  world.files.imageFile = (path, source, size) => {
+    awaited.push(source.slice())
+    return imageFile.call(world.files, path, source, size)
+  }
+  register(world)
+  await world.exit(TOOL)
+  const hash = await sourceOf(WASM)
+  expect(awaited.length).toBeGreaterThan(1)
+  for (const source of awaited) expect(source).not.toEqual(hash)
+})
+test("two programs with the same bytes each have their own adapter", async () => {
+  const world = open("/bin/other")
+  register(world)
+  world.runtime.registerProgram("/bin/other", { adapter: "bash", source: WASM })
+  world.runtime.registerProgram("/bin/plain", { source: WASM })
+  for (const path of [TOOL, "/bin/other"]) await world.exit(path)
+  expect([TOOL, "/bin/other", "/bin/plain"].map((path) => adapterOf(world, path))).toEqual([
+    FIRST,
+    SECOND,
+    NO_ADAPTER,
+  ])
+})
+test("links lead to the adapter, and a copy or new contents have none", async () => {
+  const world = open()
+  const { files, runtime } = world
+  register(world)
+  await world.exit(TOOL)
+  files.symlink(TOOL, ROOT_INO, "/tmp/symbolic")
+  files.link(ROOT_INO, TOOL, ROOT_INO, "/tmp/hard")
+  await runtime.filesystem.writeFile("/tmp/copy", wasmOf(20), { mode: 0o755 })
+  const paths = ["/tmp/symbolic", "/tmp/hard", "/tmp/copy"]
+  expect(paths.map((path) => adapterOf(world, path))).toEqual([FIRST, FIRST, NO_ADAPTER])
+  // The same bytes, but no longer those that the page put there.
+  await runtime.filesystem.writeFile("/tmp/hard", WASM)
+  const all = paths.concat(TOOL)
+  expect(all.map((path) => adapterOf(world, path))).toEqual(all.map(() => NO_ADAPTER))
+})
+test("a file that takes the program's name gets no adapter, and the program keeps its own elsewhere", async () => {
+  const world = open()
+  const { files, runtime } = world
+  register(world)
+  await world.exit(TOOL)
+  await runtime.filesystem.writeFile("/tmp/other", WASM, { mode: 0o755 })
+  files.actFor(0, 0)
+  files.rename(ROOT_INO, TOOL, ROOT_INO, "/tmp/moved")
+  files.rename(ROOT_INO, "/tmp/other", ROOT_INO, TOOL)
+  expect([TOOL, "/tmp/moved"].map((path) => adapterOf(world, path))).toEqual([NO_ADAPTER, FIRST])
+})
+test("the release of a program takes its adapter back, also under another name", async () => {
+  const world = open()
+  const release = register(world)
+  await world.exit(TOOL)
+  world.files.link(ROOT_INO, TOOL, ROOT_INO, "/tmp/hard")
+  release()
+  await until(async () => (await world.mode(TOOL)) === undefined)
+  await until(() => adapterOf(world, "/tmp/hard") === NO_ADAPTER)
+  // And it can be registered again, with another one.
+  await registerAgain(world, { adapter: "bash" })
+  expect(await world.print(TOOL)).toBe(TOOL)
+  expect([TOOL, "/tmp/hard"].map((path) => adapterOf(world, path))).toEqual([SECOND, NO_ADAPTER])
+})
+test("a program whose file was written to gets its adapter back when the page deletes the file and registers it again", async () => {
+  const world = open()
+  const { filesystem } = world.runtime
+  const release = register(world)
+  await world.exit(TOOL)
+  await filesystem.writeFile(TOOL, bytesOf("#!/bin/sh\n"))
+  release()
+  // The file is not the page's any more, so it stays where it is.
+  const heard: unknown[] = []
+  const onLoad: ProgramDefinition["onLoad"] = (state) =>
+    state.kind === "error" && heard.push(state.error)
+  const releaseAgain = await registerAgain(world, { onLoad })
+  await until(() => heard.length > 0)
+  expect(heard[0]).toBeInstanceOf(ProgramConflictError)
+  expect(adapterOf(world, TOOL)).toBe(NO_ADAPTER)
+  releaseAgain()
+  await filesystem.remove(TOOL)
+  await registerAgain(world)
+  expect(await world.print(TOOL)).toBe(TOOL)
+  expect(adapterOf(world, TOOL)).toBe(FIRST)
+})
+test("the release of an adapter leaves the programs that have it as they are", async () => {
+  const world = new World({ [TOOL]: tell })
+  const release = world.runtime.registerAdapter("bun", URL_OF_BUN)
+  register(world)
+  release()
+  expect(await world.print(TOOL)).toBe(TOOL)
+  expect(world.lanes.adapters).toEqual([{ name: "bun", url: URL_OF_BUN }])
+})
+test("a load that fails after its file had the adapter leaves one that counts", async () => {
+  const world = open()
+  const { files } = world
+  const { fillContents } = files
+  const stats: ReturnType<typeof newStat>[] = []
+  const EIO = -29
+  files.fillContents = (...file) => {
+    const stat = newStat()
+    files.stat(ROOT_INO, TOOL, true, stat)
+    stats.push(stat)
+    return stats.length === 1 ? EIO : fillContents.apply(files, file)
+  }
+  register(world)
+  expect(await world.exit(TOOL)).toMatchObject({ kind: "start-failed" })
+  expect(await world.print(TOOL)).toBe(TOOL)
+  expect(adapterOf(world, TOOL)).toBe(FIRST)
+})
+test("without the Worker that starts them, such a program can't be loaded, and the next start tries again", async () => {
+  const world = open()
+  const kinds: string[] = []
+  world.lanes.failure = new Error("the browser gives no Worker")
+  register(world, { onLoad: ({ kind }) => void kinds.push(kind) })
+  expect(await world.exit(TOOL)).toMatchObject({ kind: "start-failed" })
+  expect(adapterOf(world, TOOL)).toBe(NO_ADAPTER)
+  world.lanes.failure = undefined
+  expect(await world.print(TOOL)).toBe(TOOL)
+  expect(kinds).toEqual(["preparing", "error", "preparing", "loaded"])
+})
+test("a program without an adapter asks for no such Worker", async () => {
+  const world = open("/bin/plain")
+  await installPrograms(world.runtime, [one("plain")])
+  register(world, { adapter: undefined })
+  await world.exit(TOOL)
+  await world.exit("/bin/plain")
+  expect(world.lanes.asked).toBe(0)
+})
+test("a script can't have one, and a program can't when there is no room for it", async () => {
+  const world = open()
+  const heard: unknown[] = []
+  const onLoad: ProgramDefinition["onLoad"] = (state) =>
+    state.kind === "error" && heard.push(String(state.error))
+  const script = { interpreter: TOOL, prepare: async () => {} }
+  // @ts-expect-error it has the one of its interpreter
+  expect(() => world.runtime.registerProgram("/bin/script", { adapter: "bun", script })).toThrow()
+  const release = register(world, { source: bytesOf("#!/bin/sh\n"), onLoad })
+  expect(await world.exit(TOOL)).toMatchObject(REFUSED)
+  release()
+  const { times } = newStat()
+  for (let ino = 1; world.image.adapted.add({ volume: 9, ino, times }, FIRST); ino++);
+  await registerAgain(world, { onLoad })
+  expect(await world.exit(TOOL)).toMatchObject(REFUSED)
+  expect(heard.map((text) => /script|one more/.exec(String(text))?.[0])).toEqual([
+    "script",
+    "one more",
+  ])
+})
+/** A program that has started with an adapter, and the end of the port that it has. */
+function connected(pid: number) {
+  const { port1: port, port2: its } = new MessageChannel()
+  const ending = new AbortController()
+  const names = { pid, parentPid: 1, process: Symbol("its"), parent: Symbol("the page's") }
+  const program: ConnectedProgram = { ...names, port, ended: ending.signal, kill() {} }
+  return { program, its, end: () => ending.abort() }
+}
+test("a page hears of its programs, and what they send, until it disposes the runtime", async () => {
+  const { runtime, lanes } = new World({ [TOOL]: tell })
+  const heard: unknown[] = []
+  const connect = ({ pid, port }: ConnectedProgram): void => {
+    heard.push(pid)
+    port.onmessage = ({ data }) => heard.push(data)
+  }
+  runtime.registerAdapter("bun", URL_OF_BUN, { connect })
+  runtime.registerProgram(TOOL, { adapter: "bun", source: WASM })
+  await runtime.run(TOOL)
+  const tellOf = (program: ConnectedProgram): void => lanes.adapters[0]!.connect!(program)
+  const [over, running, late] = [connected(FIRST), connected(SECOND), connected(THIRD)]
+  tellOf(over.program)
+  tellOf(running.program)
+  over.end()
+  over.its.postMessage("sent before its end")
+  running.its.postMessage("sent before the page's end")
+  const isOver = runtime.dispose()
+  tellOf(late.program)
+  await isOver
+  await Bun.sleep(SETTLE_MS)
+  expect(heard).toEqual([FIRST, SECOND, "sent before its end"])
+  over.program.port.close()
+  late.program.port.close()
+})

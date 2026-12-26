@@ -1,0 +1,40 @@
+import { faultsForSeeds, testFaultsInOrders, testOrders } from "../lock/order-tests.ts"
+import { testFaults, testSeeds } from "../seed-tests.ts"
+import { partSearchesInRust, terminalInRust } from "./suites.ts"
+
+// A file of its own, because it takes about as long as the other parts together, and the files run side by side.
+
+/** As for the core in TypeScript. */
+const SEEDS = 500
+/** In TypeScript a seed finds the last of these. The others need the same list there. */
+const ONLY_IN_ORDERS = {
+  "every-group-without-a-shell-is-hung-up": "every-end-of-a-shell-in-rust",
+  "notes-of-the-page-forgotten-when-a-worker-ends": "a-writer-that-sees-to-the-page-in-rust",
+  "newer-size-forgotten": "a-writer-that-sees-to-the-page-in-rust",
+  "no-second-look-at-the-room": "every-stop-of-a-writer-without-room-in-rust",
+  "output-of-an-ended-writer-never-told": "every-end-of-a-writer-in-rust",
+  "keys-dropped-that-nobody-has-looked-at": "keys-while-the-input-is-thrown-away-in-rust",
+  "typed-over-keys-that-may-come-back": "a-paste-longer-than-its-ring-in-rust",
+  "keys-said-to-be-taken-before-it-counts": "a-paste-longer-than-its-ring-in-rust",
+  "page-not-told-of-room-for-the-rest-of-a-paste": "a-paste-longer-than-its-ring-in-rust",
+  "page-not-told-again-when-a-worker-ends": "a-paste-longer-than-its-ring-in-rust",
+} as const
+/** Those that take less than a minute. */
+const SHORT_LISTS = [
+  "a-writer-that-sees-to-the-page-in-rust",
+  "every-stop-of-the-page-in-its-first-look-in-rust",
+  "a-paste-longer-than-its-ring-in-rust",
+  "keys-after-the-output-is-stopped-in-rust",
+  "keys-while-the-settings-change-in-rust",
+  "keys-while-the-input-is-thrown-away-in-rust",
+  "input-thrown-away-during-a-read-in-rust",
+  "every-end-of-a-shell-in-rust",
+] as const
+const LONG_LIST = "every-stop-of-a-writer-without-room-in-rust"
+
+testSeeds(terminalInRust, SEEDS)
+testFaults(terminalInRust, faultsForSeeds(terminalInRust, ONLY_IN_ORDERS))
+testFaultsInOrders(ONLY_IN_ORDERS, partSearchesInRust, [terminalInRust])
+for (const name of SHORT_LISTS) testOrders(name, partSearchesInRust[name])
+// All of these orders take more than a minute.
+testOrders(LONG_LIST, partSearchesInRust[LONG_LIST], 7)

@@ -123,10 +123,28 @@ browser refuses one. These rules replace those below about the liveness lock, th
   that ask at the same moment may both start. One of them gets the workspace and leads, and the other follows
   it. `navigator.locks.query()` would tell the same, but it makes Chromium drop every page of the site that
   holds a lock from its back/forward cache, and the programs of those pages with them.
-- Followers wait for the `turn:` lock, in shared mode, and look again once they have it. When they have it
-  doesn't matter to anybody else, because its name is never used again. A follower waits only while it is
-  visible. One that is seen again waits for the same name, and asks nothing before that. When the wait is
-  over it asks `query()` only if somebody has the workspace.
+- Followers wait for the `turn:` lock and for the lock that the disk Worker holds as long as it lives, both in
+  shared mode, and look again once they have one of them. When they have it doesn't matter to anybody else,
+  because neither name is ever used again. A follower waits only while it is visible. One that is seen again
+  waits for the same names, and asks nothing before that. When the wait is over it asks `query()` only if
+  somebody has the workspace.
+- A page takes the workspace lock away from its own disk Worker when that one doesn't end. The browser can
+  still end the Worker between the page's look and that request, and then the request hits the next owner.
+  So a page holds `taking:` and the workspace's name while it looks and takes. A disk Worker that has just got
+  the workspace waits for that lock, for a second at most, before it opens a file. If its lock was taken by
+  then, it gets in line again.
+- A disk Worker calls its file closed only when others can have the workspace lock, and a page doesn't wait for
+  the end of such a Worker. For any other it waits until that Worker's own lock is free, and asks `query()` only
+  if the browser hasn't ended the Worker after a second.
+- Whoever only waits for somebody's end asks for that one's lock in shared mode. A page that the browser stops
+  as it gets such a lock then keeps nobody else waiting. So a shared lock says nothing about who somebody is.
+- Chromium can stop the page just as it has taken the workspace lock, and then the page keeps that lock. So the
+  page leaves `owner:` with its disk Worker. The next disk Worker gets `owner:` when the old one is gone. If it
+  still has no workspace half a second later, it asks `query()` who has. A holder without a disk Worker's own
+  lock is such a page, and the workspace is taken away from it. If that page's disk Worker never ends either,
+  the others wait until somebody looks at the page or closes it. Chromium before version 161 can do that after a
+  clear. A start that waits for less than that half second, as with the default `onBusy: "error"`, doesn't look,
+  and still fails with `WORKSPACE_BUSY`.
 - A page no longer listens for 1 second before the first start, nor waits for a page from before a
   clear. Each volume made after a clear has a new file name, which an old page doesn't know, and a
   leader ends its disk Worker as soon as it notices the clear. The leader and that Worker keep a small

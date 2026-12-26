@@ -204,7 +204,9 @@ export class ProgramInRust {
     return this.onceFree(() => this.calls.close(this.caller, fd))
   }
 
-  /** The handlers that are due come before `set_mask`. `isDone` runs them. When it ends the program, nothing changes and this is true. */
+  /**
+   * The handlers that are due come before `set_mask`. `isDone` runs them. When it ends the program, nothing changes and this is true.
+   */
   changeMask(how: MaskChange, signals: number, isDone: () => boolean): boolean {
     const { core, calls, caller, slot } = this
     const answer = answerOf(calls.mask(caller, how, signals))

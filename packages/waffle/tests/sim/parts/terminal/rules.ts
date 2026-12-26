@@ -10,8 +10,9 @@ import { Called } from "../calls.ts"
 import { PartRules } from "../rules.ts"
 import { joined, type Run, textOf } from "../runs.ts"
 import { Changed, type Move } from "./changed.ts"
-import { Ends } from "./ends.ts"
+import { CALLS, Ends } from "./ends.ts"
 import { Input } from "./input.ts"
+import { TerminalKnown } from "./known.ts"
 import { Output } from "./output.ts"
 import {
   actorFor,
@@ -29,16 +30,19 @@ import {
   type TerminalPlan,
 } from "./plan.ts"
 import {
+  DROPPED_IN_READ,
   SEEN_FIRST,
   SHOWN_LATE,
   TerminalMoment,
   TerminalProperty,
   TOLD_LATER,
 } from "./properties.ts"
+import { Reader } from "./reader.ts"
 import { Room } from "./room.ts"
 import { FIRST_SIZE } from "./tables.ts"
 
-const { ANSWERS, ECHO, GOES_ON, INPUT, LEFT, ROW, SCREEN, SETTINGS, STOPS } = TerminalProperty
+const { ANSWERS, ECHO, FRONT, GOES_ON, INPUT, LEFT, ROW, SCREEN, SETTINGS, STOPS, TURNS } =
+  TerminalProperty
 
 /** What an actor has asked the terminal for, until it gives the lock back. */
 interface Call {
@@ -48,7 +52,6 @@ interface Call {
   /** It has thrown the input away that it was asked to. */
   hasDropped: boolean
 }
-const CALLS: ReadonlySet<number> = new Set([N.WRITES, N.READS, N.ASKS])
 const MOVES: ReadonlySet<number> = new Set([
   Saw.RAW,
   Saw.OUT,
@@ -64,6 +67,7 @@ class Story {
   private readonly input: Input
   private readonly output: Output
   private readonly ends: Ends
+  private readonly reader: Reader
   private readonly room: Room
   private readonly calls = new Map<number, Call>()
   /** The last call of each actor, also when it has given the lock back since. */
@@ -83,6 +87,7 @@ class Story {
   /** What stands in the row in the end, by what the page has read there. */
   private readonly last = new Map<number, Note>()
 
+  private isInRust = false
   /** The settings that there may be. While the shell asks for new ones, it is either. */
   private modes: readonly number[]
 
@@ -96,6 +101,7 @@ class Story {
     this.input = new Input(rules, plan)
     this.output = new Output(rules, plan)
     this.ends = new Ends(rules, plan, front)
+    this.reader = new Reader(rules)
     this.room = new Room(rules)
   }
   add(note: Note): void {
@@ -119,6 +125,7 @@ class Story {
   private begins(note: Note): void {
     this.begun.set(note.actor, note)
     this.calls.set(note.actor, { note, isNew: true, hasDropped: false })
+    if (note.kind === N.READS) this.reader.tries(note, this.modes, this.input.isReady)
   }
   private tells({ actor, kind }: Note): void {
     if (kind === Saw.SHOWN && this.isUntold) {
@@ -140,6 +147,11 @@ class Story {
         return this.output.answers(actor - FIRST_PROGRAM, a, step)
       case N.LEAVES:
         return this.output.passesOn(actor - FIRST_PROGRAM)
+      case N.IN_RUST:
+        this.isInRust = true
+        return
+      case N.FAILED:
+        return this.fails(note)
       case Happened.DIED:
         return this.passesOn(actor - FIRST_PROGRAM)
       case Seen.MARK:
@@ -151,7 +163,10 @@ class Story {
         if (this.ends.hasLeft) this.rules.sometimes(SHOWN_LATE)
         return void this.got.set(actor, [])
       case N.GOT:
+        this.reader.gets(note, this.ends.isShut)
         return void this.got.set(actor, [])
+      case N.READ_ENDS:
+        return this.reader.gets(note, this.ends.isShut)
       case N.ASKS:
       case N.HAS:
         return this.sets(note)
@@ -169,6 +184,8 @@ class Story {
         return this.sleeps(actor - FIRST_PROGRAM)
       case Saw.STOPPED:
         return void this.stops.push(note)
+      case Saw.TYPED:
+        return this.input.types(b)
       case Saw.TAIL:
         return this.takes(note)
       case Saw.WHOLE:
@@ -176,16 +193,26 @@ class Story {
     }
   }
   private sets({ kind, a: mode, b: what }: Note): void {
+    if (kind === N.HAS && dropsInput(what, mode) && this.reader.wantsMore)
+      this.rules.sometimes(DROPPED_IN_READ)
     if (!setsMode(what)) return
     this.modes = kind === N.HAS ? [mode] : this.modes.concat(mode)
+    this.reader.settings(this.modes)
+  }
+  /** Only a reader is told 0. */
+  private fails({ a: answer, step, at }: Note): void {
+    if (this.isInRust || answer !== 0 || this.ends.isShut || !this.reader.isRobbed(at)) return
+    this.rules.sometimes(TerminalKnown.END_OF_DROPPED_INPUT)
+    this.ends.excuse(step)
   }
   private passesOn(writer: number): void {
     if (this.output.writes === writer) this.rules.sometimes(TerminalMoment.BROKEN)
     this.output.passesOn(writer)
   }
-  private sleeps(writer: number): void {
-    if (writer < 0 || this.output.writes === NOBODY || writer >= this.plan.writers.length) return
-    const isOwn = this.output.writes === writer
+  private sleeps(program: number): void {
+    if (this.isReader(program) && !this.ends.isStopped(program)) this.reader.waits()
+    if (program < 0 || this.output.writes === NOBODY || program >= this.plan.writers.length) return
+    const isOwn = this.output.writes === program
     this.rules.sometimes(isOwn ? TerminalMoment.FULL : TerminalMoment.WAITED)
   }
 
@@ -204,9 +231,9 @@ class Story {
     if (what === Saw.RAW) this.looksSince ??= step
   }
   /** All that was changed since the last time counts from here on. */
-  private whole({ actor, step }: Note): void {
+  private whole({ actor, step, at }: Note): void {
     const { moves, stops } = this
-    const change = new Changed(actor, step, moves)
+    const change = new Changed(actor, step, at, moves)
     this.moves = new Map()
     this.stops = []
     if (moves.size > 0) this.changes(change)
@@ -217,7 +244,9 @@ class Story {
   }
   private stop(slot: number, signal: number, step: number): void {
     const program = this.ends.stop(slot, signal, step)
-    if (signal !== 0) this.passesOn(program)
+    if (signal === 0) return
+    this.passesOn(program)
+    if (this.isReader(program)) this.reader.stops()
   }
   private changes(change: Changed): void {
     const call = this.calls.get(change.actor)
@@ -227,11 +256,25 @@ class Story {
     const isNew = call?.isNew === true
     if (call) call.isNew = false
     this.settings(change, call?.note)
-    if (kind === N.WRITES && change.by(Saw.OUT) !== 0)
+    if (kind === N.WRITES && change.by(Saw.OUT) !== 0) {
+      this.isInFront(change, !this.plan.holdsBack, change.step)
       return this.output.prints(change.actor - FIRST_PROGRAM, change)
-    if (kind === N.READS && isNew && change.by(Saw.READ) !== 0)
+    }
+    if (kind === N.READS && isNew && change.by(Saw.READ) !== 0) {
+      this.isInFront(change, false, this.reader.since)
+      this.reader.takes(this.input.isWhole)
       return this.owes(change.actor, this.input.read(change, a!))
+    }
     this.looks(change, call)
+  }
+  /** Each part of a `write` asks who is in front, and a `read` only when it begins. */
+  private isInFront(change: Changed, isForAll: boolean, since: number): void {
+    this.rules.always(
+      FRONT,
+      isForAll || this.ends.wasInFront(change.actor - FIRST_PROGRAM, since),
+      "a program reads or prints, and it is not in front",
+      change.where,
+    )
   }
   private settings(change: Changed, call: Note | undefined): void {
     const [flags, front] = [change.now(Saw.FLAGS), change.now(Saw.FRONT)]
@@ -241,6 +284,12 @@ class Story {
         SETTINGS,
         what !== undefined && setsMode(what),
         "the settings changed, and nobody has asked for that",
+        change.where,
+      )
+      this.rules.always(
+        TURNS,
+        what !== Asks.FRESH || this.output.writes === NOBODY,
+        "settings that wait for the output have come in the middle of a call",
         change.where,
       )
       this.input.settings(flags)
@@ -268,7 +317,11 @@ class Story {
       isAsked,
       hasRoomFor: (some) => output.hasRoomFor(some, isShown),
     })
-    if (isAsked && change.now(Saw.READ) !== undefined) call.hasDropped = true
+    if (change.by(Saw.EDIT) > 0) this.reader.comes(change.at)
+    if (change.now(Saw.READ) !== undefined) this.reader.drops()
+    // What a key that interrupts throws away is not yet what the shell has asked for.
+    if (isAsked && change.now(Saw.READ) !== undefined && !input.isInterruptNext)
+      call.hasDropped = true
     if (ends.isShut) output.abandon()
     const view = { isShown, isInterrupted: input.isInterruptNext }
     const wrong = output.isAbandoned ? undefined : output.shows(change, keys, view)
@@ -325,6 +378,7 @@ class Story {
 
   /** Long after everything that was planned, somebody still runs. */
   private givesUp(): void {
+    this.rules.always(SCREEN, !this.output.isWaiting, "the page never heard of what there is")
     const programs = Array.from({ length: programsOf(this.plan) }, (_, program) => program)
     const left = programs.filter((program) => !this.ends.isOver(program))
     const wrong = left.find((program) => this.whyNot(program) !== undefined)
@@ -337,22 +391,26 @@ class Story {
   }
   /** Why it should have gone on. */
   private whyNot(program: number): string | undefined {
-    const { plan, ends, output } = this
+    const { ends, output } = this
     if (ends.isStopped(program)) return "it is stopped"
-    if (program === plan.writers.length) return this.whyNotRead()
+    if (this.isReader(program)) return this.whyNotRead()
     return output.isStopped ? undefined : `it still has ${output.unprinted(program)} bytes`
+  }
+  private isReader(program: number): boolean {
+    return this.plan.reads && program === this.plan.writers.length
   }
   private whyNotRead(): string | undefined {
     const { input } = this
     if (input.isReady) return "there is something to read"
-    if (input.unseen === 0) return undefined
-    return `the terminal has not looked at ${input.unseen} keys`
+    if (input.unseen > 0) return `the terminal has not looked at ${input.unseen} keys`
+    return this.reader.keeps ? "its call has got keys, and its time is over" : undefined
   }
   /** Everybody has left the terminal, and nobody has shut it before. */
   private isComplete(): void {
-    const { rules, plan, input, output } = this
+    const { rules, plan, ends, input, output } = this
     // The page looks until the last program has left. What is typed after that may show or not.
-    rules.always(SCREEN, !output.isLeft, "the page never got all that was printed")
+    const isLeft = output.isLeftSince(ends.usedUntil)
+    rules.always(SCREEN, !isLeft, "the page never got all that was printed or typed")
     rules.always(GOES_ON, input.unseen === 0, "typed keys were never looked at", `${input.unseen}`)
     const [size, mode, front] = [N.SIZE, N.MODE, N.FRONT].map((kind) => this.last.get(kind)!)
     const asked = plan.sizes.length === 0 ? FIRST_SIZE : sizeOf(plan.sizes.length - 1)

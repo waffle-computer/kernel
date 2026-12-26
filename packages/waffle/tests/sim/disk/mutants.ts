@@ -4,6 +4,8 @@ import { type SuiteMutant } from "../engine.ts"
 import { coreFile, diskFile, tableFile } from "./sources.ts"
 
 const DISK = diskFile("disk.ts")
+const ASIDE = diskFile("aside.ts")
+const LOG = diskFile("segment-log.ts")
 const TREES = diskFile("trees.ts")
 const FILES = coreFile("combined", "files.ts")
 const VOLUME = diskFile("volume.ts")
@@ -23,6 +25,14 @@ export const cutNameRefused: SuiteMutant = {
   find: "  return isCut && record.subarray(1).every((word) => word === 0)\n",
   replace: "  return isCut && false\n",
   caughtBy: DiskCheck.OPENS,
+}
+/** The disk has lost its length with its records, so it ends with a write that did arrive. */
+export const shortVolumeRefused: SuiteMutant = {
+  name: "new-volume-without-its-length-refused",
+  file: ROOT,
+  find: "file.getSize() % Int32Array.BYTES_PER_ELEMENT === 0\n",
+  replace: "file.getSize() % SEGMENT === 0\n",
+  caughtBy: OrderCheck.OPENS,
 }
 const LAST_IS_WHOLE =
   "    contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)\n"
@@ -83,8 +93,7 @@ export const lastCommitMutants: readonly SuiteMutant[] = [
     caughtBy: OrderCheck.TELLS,
   },
 ]
-const RECORD_WRITTEN =
-  "this.file, new Uint8Array(record.buffer), placeOf(record[R.GENERATION]!) * PAGE"
+const RECORD_WRITTEN = "this.file, bytes, place * PAGE"
 /** What an owner writes again before its first commit. */
 const REPEATED = "contentsLeft(unlogged).concat(last ? contentsLeft([last]) : [])"
 
@@ -115,7 +124,7 @@ export const FOLDER_FIRST: DiskDefect = {
 }
 const GAP_NOT_TOLD: SuiteMutant = {
   name: "gap-not-told",
-  file: diskFile("segment-log.ts"),
+  file: LOG,
   find: "    reader.hasGap = saved > group || reader.later.seen > group + 1\n",
   replace: "    reader.hasGap = saved > group\n",
   caughtBy: OrderCheck.TELLS,
@@ -132,7 +141,7 @@ export interface DiskDefect extends SuiteMutant {
 export const mutants: readonly DiskDefect[] = [
   {
     name: "last-commit-unchecked",
-    file: diskFile("segment-log.ts"),
+    file: LOG,
     find: "    const isHurt = !isWhole(last)\n",
     replace: "    const isHurt = !isWhole(last) && false\n",
     caughtBy: DiskCheck.STATE,
@@ -318,7 +327,7 @@ export const mutants: readonly DiskDefect[] = [
   },
   {
     name: "harmed-commit-ends-the-log",
-    file: diskFile("segment-log.ts"),
+    file: LOG,
     find: "    reader.hasGap = saved > group || reader.later.seen > group + 1\n",
     replace: "    reader.hasGap = saved > group\n",
     caughtBy: DiskCheck.HARM,
@@ -451,14 +460,8 @@ export const mutants: readonly DiskDefect[] = [
     // Without a record, a file of whole segments counts as a volume that has lost its first commits.
     name: "record-that-cannot-be-read-counts-as-none",
     file: ROOT,
-    find: "    file.read(new Uint8Array(words.buffer), { at })\n    return words\n",
-    replace: `    try {
-      file.read(new Uint8Array(words.buffer), { at })
-    } catch {
-      words.fill(0)
-    }
-    return words
-`,
+    find: "state: Slot.UNREAD, unread: error }",
+    replace: "state: Slot.BLANK }",
     caughtBy: DiskCheck.GIVES,
     foundIn: "no-root-record-can-be-read",
   },
@@ -519,6 +522,41 @@ export const mutants: readonly DiskDefect[] = [
     caughtBy: DiskCheck.REPLIES,
     foundIn: "refused-commit-leaves-one-file",
   },
+  // What is set aside for a full device goes over blocks that something still needs.
+  {
+    name: "zeros-over-the-last-commit",
+    file: ASIDE,
+    find: "    let to = from\n",
+    replace: "    from = Math.max(first, from - 1)\n    let to = from + 1\n",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "first-record-alone",
+  },
+  {
+    name: "zeros-in-all-of-the-log",
+    file: LOG,
+    find: "    return next === 0 ? [segment] : [segment, next]\n",
+    replace: "    return next === 0 ? [segment] : [segment, next].concat(this.segments)\n",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "log-goes-on-before-room-is-set-aside",
+  },
+  {
+    // What is known of room decides nothing here, so a mistake in that alone does no harm.
+    name: "zeros-from-the-start-of-the-log",
+    file: ASIDE,
+    find: "    let from = first + this.savedIn(segment)\n    while (space.written.has(from)) from++\n    let to = from\n    while (to < Math.min(from + PIECE, first + SEGMENT_BLOCKS) && !space.written.has(to)) to++\n",
+    replace: "    const from = first\n    const to = first + SEGMENT_BLOCKS\n",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "old-tree-is-still-named",
+  },
+  {
+    name: "mark-in-contents",
+    file: ASIDE,
+    find: "      if (!this.isEmpty(segment) || space.marked.has(segment)) continue\n",
+    replace:
+      "      if (space.useOf(segment) === SegmentUse.LOG || space.marked.has(segment)) continue\n",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "ends-between-contents-and-log",
+  },
 ]
 
 /** The same for a disk that does not keep the order of its last flushes. Many seeds show each of them. */
@@ -544,8 +582,8 @@ export const orderMutants: readonly SuiteMutant[] = [
   {
     name: "newest-tree-taken-for-whole",
     file: VOLUME,
-    find: "  if (!older || leadsToSame(newest!, older)) return",
-    replace: "  if (newest) return",
+    find: "  if (!older || leadsToSame(newest!, older))\n    return",
+    replace: "  if (newest)\n    return",
     caughtBy: OrderCheck.OPENS,
   },
   {
@@ -574,7 +612,7 @@ export const orderMutants: readonly SuiteMutant[] = [
   {
     // It was on the disk for certain, and nothing is wrong with it.
     name: "last-commit-before-a-gap-left-out",
-    file: diskFile("segment-log.ts"),
+    file: LOG,
     find: "    const wasFlushed = saved >= group || reader.later.seen > group\n",
     replace: `    const wasFlushed = saved >= group || reader.later.seen > group
     if (reader.hasGap && before) {
@@ -587,7 +625,7 @@ export const orderMutants: readonly SuiteMutant[] = [
   {
     // Its flush has never returned, so nobody misses it.
     name: "commit-on-its-way-counts-as-a-gap",
-    file: diskFile("segment-log.ts"),
+    file: LOG,
     find: "    reader.stepBack()\n    if (!before || isWhole(before)) return reader\n",
     replace:
       "    reader.stepBack()\n    reader.hasGap = true\n    if (!before || isWhole(before)) return reader\n",
@@ -608,14 +646,6 @@ export const orderMutants: readonly SuiteMutant[] = [
     find: "  const loss = hasRemains(file) ? lostAll(place) : undefined\n",
     replace: "  const loss = lostAll(place)\n",
     caughtBy: DiskCheck.OPENS,
-  },
-  {
-    // The disk has lost its length with its records, so it ends with a write that did arrive.
-    name: "new-volume-without-its-length-refused",
-    file: ROOT,
-    find: "file.getSize() % Int32Array.BYTES_PER_ELEMENT === 0\n",
-    replace: "file.getSize() % SEGMENT === 0\n",
-    caughtBy: OrderCheck.OPENS,
   },
   {
     name: "loss-of-both-records-not-told",

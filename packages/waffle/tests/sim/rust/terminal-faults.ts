@@ -24,8 +24,21 @@ const {
   TERMINAL_PAGE,
   TERMINALS,
 } = Crate
-const { ANSWERS, ECHO, ENDS, GOES_ON, INPUT, LEFT, LINES, ROW, SCREEN, SETTINGS, STOPS, TURNS } =
-  TerminalProperty
+const {
+  ANSWERS,
+  ECHO,
+  ENDS,
+  FRONT,
+  GOES_ON,
+  INPUT,
+  LEFT,
+  LINES,
+  ROW,
+  SCREEN,
+  SETTINGS,
+  STOPS,
+  TURNS,
+} = TerminalProperty
 
 const ofOutput = [
   fault(
@@ -41,6 +54,13 @@ const ofOutput = [
     SLAVE,
     "    if count == bytes {\n        pass_on(locked, row);\n        forget(locked, me.thread);\n    } else if !is_mine && (count > 0 || waits) {\n        let_nobody_print(locked, me, row);\n    }\n",
     "    if count > 0 {\n        pass_on(locked, row);\n        forget(locked, me.thread);\n    } else if !is_mine && waits {\n        let_nobody_print(locked, me, row);\n    }\n",
+  ),
+  fault(
+    "new-settings-that-do-not-wait-for-a-writer",
+    TURNS,
+    SETTINGS_CALLS,
+    "                if self.asked != request::TCSETS {\n                    self.after_writer()?;\n                }\n",
+    "",
   ),
   fault(
     "turn-kept-by-a-writer-that-is-gone",
@@ -113,6 +133,14 @@ const ofInput = [
     LINE,
     "    if !is_stopped(terminal) {\n        mark(editing.line());\n    }\n",
     "",
+  ),
+  // Of what programs print it still hears.
+  fault(
+    "page-not-told-of-an-echo",
+    SCREEN,
+    NOTES,
+    "    let arrived = row.line().arrived().get();\n    if !is_through(locked, terminal) {\n        terminal.note(locked);\n    }\n    if !row.line().arrived().is(arrived) || has_input(row) {\n        wake_waiters(locked, row.read_wait());\n    }\n    if row.master().is(Master::Program) {\n        wake_waiters(locked, row.master_wait());\n    }\n    show(locked, terminal);\n",
+    "    let arrived = row.line().arrived().get();\n    let is_echo = visible(row) == 0 && !is_stopped(row);\n    if !is_through(locked, terminal) {\n        terminal.note(locked);\n    }\n    if !row.line().arrived().is(arrived) || has_input(row) {\n        wake_waiters(locked, row.read_wait());\n    }\n    if row.master().is(Master::Program) {\n        wake_waiters(locked, row.master_wait());\n    }\n    if !is_echo {\n        show(locked, terminal);\n    }\n",
   ),
   fault(
     "nothing-shown-while-the-output-is-stopped",
@@ -201,6 +229,21 @@ const ofInput = [
     "end.wrapping_sub(line.read_tail().get()) + 1",
     "readable(line) + 1",
   ),
+  fault("read-ignores-the-least-count", LINES, SLAVE, "count >= needs.least as u32", "true"),
+  fault(
+    "read-without-its-time-limit",
+    GOES_ON,
+    SLAVE,
+    "        remember(locked, me, row, left, until);\n        hold(locked, me, file);\n",
+    "        remember(locked, me, row, left, None);\n        let _ = until;\n        hold(locked, me, file);\n",
+  ),
+  fault(
+    "read-gives-up-before-the-first-key",
+    ENDS,
+    SLAVE,
+    "    let runs_from_start = !is_line_mode(settings) && settings.key(key::MIN) == 0;\n",
+    "    let runs_from_start = !is_line_mode(settings);\n",
+  ),
   fault(
     "reader-not-told-of-new-settings",
     GOES_ON,
@@ -231,6 +274,34 @@ const ofPrograms = [
     SLAVE,
     "has(row.settings().local().get(), local_flag::TOSTOP)",
     "true",
+  ),
+  fault(
+    "reader-behind-reads",
+    FRONT,
+    SLAVE,
+    "in_foreground(locked, me, file, Signal::TTIN, WhenDeaf::Fails)",
+    "Ok(())",
+  ),
+  fault(
+    "writer-behind-prints",
+    FRONT,
+    SLAVE,
+    "        in_foreground(locked, me, file, Signal::TTOU, WhenDeaf::GoesOn)?;\n",
+    "",
+  ),
+  fault(
+    "end-of-the-shell-tells-nobody",
+    ENDS,
+    SESSIONS,
+    "    let group = row.foreground().get();\n    release(locked, terminal);\n    if group != NOBODY {\n        signal_group(locked, group, Signal::HUP, None);\n    }\n",
+    "    release(locked, terminal);\n",
+  ),
+  fault(
+    "hang-up-tells-nobody",
+    ENDS,
+    SESSIONS,
+    "    send(locked, leader, Signal::HUP);\n    send(locked, leader, Signal::CONT);\n",
+    "",
   ),
   fault(
     "reader-behind-gets-an-error",

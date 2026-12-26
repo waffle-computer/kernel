@@ -4,7 +4,9 @@ import type { ExecRequest, StringBlock } from "../../../../kernel/abi/calls.ts"
 import { HEAD_BYTES, interpreterOf } from "../../../../kernel/abi/exec-request.ts"
 import { addedTo } from "../../../../kernel/core-install.ts"
 import { CannotBring, Pending } from "../../../../kernel/late/pending.ts"
+import type { PageAdapter } from "../../../../kernel/lane/adapters.ts"
 import { SystemImage } from "../../../../kernel/late/system-image.ts"
+import type { PageView } from "../../../../kernel/page/api/life/parking.ts"
 import type { Machine } from "../../../../kernel/page/api/page.ts"
 import { PageFiles } from "../../../../kernel/page/page-files.ts"
 import { packedProblem } from "../../../../kernel/worker/packed.ts"
@@ -262,10 +264,36 @@ export interface Made {
   readonly placed: readonly (readonly [number, readonly string[]])[]
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
+  readonly lanes: FakeLanes
   /** For a test that keeps the lock for good. A real Worker would sleep then, and this one is on the thread of the test. */
   stopWorker(): void
   /** As when the storage of the workspace is gone. */
   loseWorkspace(): void
+}
+/** Where the page says which files have an adapter. No program starts with one here. */
+export class FakeLanes {
+  /** The adapters, by number from 1. */
+  readonly adapters: PageAdapter[] = []
+  /** Why the Worker that answers can't start. */
+  failure: Error | undefined
+  /** So often the page has asked for that Worker. */
+  asked = 0
+  constructor(private readonly image: SystemImage) {}
+  readonly open: Machine["openLanes"] = async () => {
+    this.asked++
+    if (this.failure) throw this.failure
+    return { adapt: (file, adapter) => this.image.adapted.add(file, this.numberOf(adapter)) }
+  }
+  private numberOf(adapter: PageAdapter): number {
+    if (!this.adapters.includes(adapter)) this.adapters.push(adapter)
+    return this.adapters.indexOf(adapter) + 1
+  }
+}
+/** Somebody looks at this page all the time. */
+const SEEN: PageView = {
+  isHidden: () => false,
+  isStoppedWhenHidden: () => false,
+  listen: () => () => {},
 }
 /** `beside` is there before the page makes its first call. The page itself installs the programs in `later`. */
 export function makeRuntime(
@@ -278,7 +306,7 @@ export function makeRuntime(
   const { memory, core: modules } = memoryFor(at)
   SharedStore.format(memory, at, false)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
-  const { runtime, life, lastCalls, supplies, resolve, reject } = startLater(options)
+  const { runtime, life, lastCalls, supplies, resolve, reject } = startLater(options, SEEN)
   const core = pageCore(kernel, modules)
   const files = new PageFiles(memory, at, lastCalls, core?.files)
   for (const path of ["/bin", "/dev", "/etc", "/tmp"]) files.makeDirs(path)
@@ -304,6 +332,7 @@ export function makeRuntime(
   )
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring
+  const lanes = new FakeLanes(image)
   const compiled: string[] = []
   const placed: (readonly [number, readonly string[]])[] = []
   const machine: Machine = {
@@ -313,6 +342,9 @@ export function makeRuntime(
     image,
     watches: () => addedTo(kernel).watches,
     bring,
+    serveGraphics: () => {},
+    dropGraphics: () => {},
+    openLanes: lanes.open,
     async compileAhead(path) {
       compiled.push(path)
       await Bun.sleep(1)
@@ -336,6 +368,7 @@ export function makeRuntime(
     pending,
     placed,
     started: worker.started,
+    lanes,
     stopWorker: () => worker.stop(),
     loseWorkspace: () =>
       life?.ownership.lose({ reason: OwnerLossReason.StorageLost, message: "The storage is gone" }),

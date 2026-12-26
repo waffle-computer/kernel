@@ -66,7 +66,8 @@ export const epollFaults = [
     "news_of(me, thread, now, watch)?.is_any()",
     "false",
   ),
-  // A write has a call of its own here. So the last byte wakes the parent after all, and by then there is other news than the change.
+  // Only a new watch goes without its call here. So the last byte wakes the parent after all, and by then there is other news than
+  // the change. The next one takes the call away for both.
   fault(
     "news-without-a-call",
     TELLS,
@@ -106,8 +107,8 @@ export const epollFaults = [
     "changed-watch-twice-on-its-list",
     TABLES,
     WATCHES,
-    "    leave_files(me, watch);\n    ask(me, thread, now, watch, asked)\n",
-    "    ask(me, thread, now, watch, asked)\n",
+    "leave_files(me, watch);\n    ask(me, thread, now, watch, asked)",
+    "ask(me, thread, now, watch, asked)",
   ),
   fault("told-and-still-the-last", TABLES, WATCHES, "    me.set(to_after, before);\n", ""),
 ]

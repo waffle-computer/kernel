@@ -79,9 +79,10 @@ The JavaScript that calls the modules is about 10 KB for the page and 6 KB for e
 core gets none of it, because its first prompt would come later. So a caller brings that along too, in `SystemOptions.core` for the
 page, and its Workers are built with another `kernel/core/core-from.ts`.
 
-Programs in a Worker of their own need a second file, `kernel-lanes.wasm`, and only a system with such programs loads it. It
-is a third build of `bridge`. One Worker answers the calls of all these programs, and it can't use their shared buffers as a
-WebAssembly memory. So this build works in 128 KiB behind the tables, where JavaScript copies what a call names.
+Programs in a Worker of their own need a second file, `kernel-lanes.wasm`. A page loads it with the first such program. It is a
+third build of `bridge`. One Worker answers the calls of all these programs, and it can't use their shared buffers as a
+WebAssembly memory. So this build works in 128 KiB behind the tables, where JavaScript copies what a call names. Every page
+with the Rust core has these 128 KiB from its start, because its Workers already have the memory when such a program comes.
 
 ### What a consumer's install never has
 

@@ -45,7 +45,7 @@ const pipeInRust: typeof pipe = {
 }
 const epollInRust = inRust(epoll, RustFaults.EPOLL)
 const fileLocksInRust = inRust(fileLocks, RustFaults.FILE_LOCKS)
-const terminalInRust = inRust(terminal, RustFaults.TERMINAL)
+export const terminalInRust = inRust(terminal, RustFaults.TERMINAL)
 export const partSuitesInRust: readonly AnySuite[] = [
   maskInRust,
   fastCallsInRust,

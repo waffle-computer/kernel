@@ -27,15 +27,13 @@ export async function compileCore(bytesOf: BytesOf): Promise<Compiled> {
   const [bridge, sharedBridge] = await bridgesIn(kernel)
   return { kernel, bridge: bridge!, sharedBridge: sharedBridge! }
 }
-/** Without lanes nothing of what they need is loaded or has room. */
 export async function loadModules(
   bytesOf: BytesOf,
   at: KernelLayout,
   areas: Areas,
 ): Promise<CoreModules> {
-  const [compiled, lanes] = await Promise.all([
-    compileCore(bytesOf),
-    areas.hasLanes ? compileFile(bytesOf, LANES_FILE) : undefined,
-  ])
-  return { ...compiled, lanes, ...newTables(at, areas) }
+  return { ...(await compileCore(bytesOf)), ...newTables(at, areas) }
 }
+/** The small module for the calls of programs behind lanes. No start loads it: a page needs it with its first such program. */
+export const compileForLanes = (bytesOf: BytesOf): Promise<WebAssembly.Module> =>
+  compileFile(bytesOf, LANES_FILE)

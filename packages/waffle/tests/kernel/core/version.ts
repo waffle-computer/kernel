@@ -47,12 +47,8 @@ export const memories = new WeakMap<SharedArrayBuffer, Tables>()
 /** What the calls needed, in the build for tests. */
 export const tallies: Tally[] = []
 const typescript = { ...answering }
-/** From now on this core answers. With lanes, the tables have the room for their calls too. */
-export async function chooseCore(
-  chosen: string | undefined,
-  bytesOf: BytesOf,
-  hasLanes = false,
-): Promise<void> {
+/** From now on this core answers. */
+export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): Promise<void> {
   const core = coreNamed(chosen)
   if (core === Core.TYPESCRIPT) return void Object.assign(answering, typescript)
   const modules = await compileCore(buildOf(core, bytesOf))
@@ -60,7 +56,7 @@ export async function chooseCore(
   answering.isStepped = isStepped
   answering.isRepaired = true
   answering.tables = (at) => {
-    const tables = newTables(at, { ...AREAS, hasLanes })
+    const tables = newTables(at, AREAS)
     const words = tables.tables.buffer as unknown as SharedArrayBuffer
     memories.set(words, tables)
     return words
@@ -178,7 +174,8 @@ function besideWorld(
     pause: pause as WebAssembly.ImportValue,
     wait_for_lock: (() => core.around.awaitLock()) as WebAssembly.ImportValue,
   }
-  const beside = core.beside(guest.memory, imports, budget, waits, seat.broken)
+  const pages = (): number => guest.pages()
+  const beside = core.beside(guest.memory, pages, imports, budget, waits, seat.broken)
   const through = (name: Name): Call => {
     const call = imports[IMPORTS[name][0]]![IMPORTS[name][1]] as unknown as Call
     return (...args) => {

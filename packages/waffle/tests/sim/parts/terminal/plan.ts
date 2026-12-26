@@ -130,7 +130,10 @@ export enum N {
   WROTE = 3,
   /** It is about to say that its call ends here. */
   LEAVES = 4,
-  /** A program is about to read, and `read` has answered `a`. After that come the `RUN`s that make up what it got. */
+  /**
+   * A program is about to read, and `read` has answered `a`. When `b` is 1, the call keeps that and goes on. After that come the `RUN`s
+   * that make up what it got.
+   */
   READS = 5,
   GOT = 6,
   /** Letters that count on, from writer `a`, beginning with the letter `b`, and `d` of them. */
@@ -143,7 +146,9 @@ export enum N {
   SHOWS = 11,
   /** The signal `b` is about to go to program `a`. */
   SENDS = 12,
-  /** The page is about to end the process of Worker `a`, or has heard that the Worker is gone. Later it has undone what that one left. */
+  /**
+   * The page is about to end the process of Worker `a`, or has heard that the Worker is gone. Later it has undone what that one left.
+   */
   ENDS = 13,
   BURIED = 14,
   /** The shell is about to ask for `b`, an `Asks` with the value `a`. It has it, or was refused with an errno. */
@@ -163,10 +168,12 @@ export enum N {
   LOOKED = 24,
   /** This program has waited for the lock, so it makes the same call once more. Nothing has come of it before. */
   AGAIN = 25,
+  /** The page says at first that the kernel has the core in Rust. */
+  IN_RUST = 26,
+  /** A `read` that has kept some keys is over, and its last step has brought no more. */
+  READ_ENDS = 27,
   /** Somebody types `a` keys on the page. */
-  TYPES = 26,
-  /** The core is one that also tells the page of room when whoever made it has ended before they could say so. */
-  TELLS_FOR_ENDED = 27,
+  TYPES = 28,
 }
 /** What the simulator saw of the tables. Each word was `a` and is `b`. */
 export enum Saw {

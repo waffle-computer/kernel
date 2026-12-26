@@ -14,7 +14,6 @@ import { disposalRetirementReady } from "./fixtures/gpu/disposal-retirement.js"
 const task = () => new Promise<void>((resolve) => setImmediate(resolve))
 function open(): GraphicsOpen {
   return {
-    type: "open",
     id: 1,
     control: new SharedArrayBuffer(64),
     commands: new SharedArrayBuffer(4160),

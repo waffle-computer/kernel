@@ -2,7 +2,7 @@
 import type { KeptLock } from "../../store/disk/web-locks.ts"
 
 /** No Worker that this page starts can work with it any more. */
-export class NeedsReload extends Error {}
+export abstract class NeedsReload extends Error {}
 /**
  * In Chromium, Workers that a page starts after the site's data was cleared have other Web Locks than the page. It
  * could not tell whether they live, and take the number and the memory of a running one.

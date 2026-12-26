@@ -8,6 +8,7 @@ export const BUNDLED: Sources = {
   lanes: at("/lane-worker.js"),
   runner: at("/runner.js"),
   disk: at("/disk-worker.js"),
+  display: at("/display-worker.js"),
   admission: at("/admission-worker.js"),
   forkTool: () => at("/wafflify.wasm"),
   manifest: at("/programs/manifest.json"),

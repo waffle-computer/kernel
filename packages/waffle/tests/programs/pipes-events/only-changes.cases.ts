@@ -66,7 +66,6 @@ const cases: readonly Case[] = [
     name: "a timer counts further than 32 bits",
     script: "only-changes many-times",
     out: lines("a read alone: 1", "after a poll: 1"),
-    fails: { typescript: "its count has 32 bits" },
   },
   {
     name: "an eventfd tells also a 0 to whoever wants to hear only of changes",
