@@ -75,7 +75,7 @@ function world(file = new FileInMemory(), limit = LIMIT, sizes = SIZES) {
   /** Which row of the questions waits for an answer, or -1. */
   const question = (): number => {
     // The undo log is right behind the questions.
-    for (let row = Head.LOADS; row < at.undo - at.base; row += LoadField.WORDS)
+    for (let row = Head.LOADS; row < at.undo; row += LoadField.WORDS)
       if (w[row + LoadField.STATE] === LoadState.ASKED) return row
     return -1
   }
