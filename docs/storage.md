@@ -65,7 +65,7 @@ the catalog store and the volume lease provider, plus an optional removal backen
 | Method                     | What it does                                                                                      |
 | -------------------------- | ------------------------------------------------------------------------------------------------- |
 | `create({ name })`         | Records a new workspace in the catalog.                                                           |
-| `list()`, `inspect(id)`    | Read the catalog only. With `{ liveness: true }` they also report `openElsewhere`.                |
+| `list()`, `inspect(id)`    | Read the catalog only.                                                                            |
 | `setMetadata(id, data)`    | Replaces the app's metadata on the catalog row, without opening the workspace.                    |
 | `open(id, options)`        | Takes the exclusive lease and returns a session with a `RootedFilesystem`. Honors `onBusy`.       |
 | `remove(id)`               | Takes exclusive authority, marks the volume deleting, removes its data, then updates the catalog. |
@@ -704,18 +704,6 @@ Chromium also splits Web Locks when it clears every storage type: code that ran 
 and Workers started after it see different locks. A runtime the same page creates after such a
 clear cannot see its own Workers' lifetime locks and fails at startup as if its kernel Worker had
 exited. Reload the page instead; a reloaded page sees one set of locks.
-
-## Open elsewhere
-
-`list({ liveness: true })` and `inspect(id, { liveness: true })` add `openElsewhere` to each entry:
-whether another owner holds the workspace's lock right now, such as a runtime in another tab or this
-page's own runtime. Sessions and exports the same workspaces API object holds do not count. Waffle
-reads this with `navigator.locks.query()`, and in Chromium a query evicts every page of the origin
-that holds a Web Lock from the back/forward cache. That is why a plain `list()` or `inspect()` never
-queries them, and an empty catalog or a missing id never queries even when asked. A plain read takes
-the catalog's own lock only when the catalog looks damaged, to read it once more. A denied query
-fails with `EACCES`, any other failure with `EIO`. The answer is a snapshot for display: the owner
-may let go a moment later, and `open()` with its `EBUSY` decides who owns the workspace.
 
 ## App metadata
 
