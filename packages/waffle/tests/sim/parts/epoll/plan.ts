@@ -34,6 +34,8 @@ export const WATCHES = 3
 /** Whoever hears of a watch learns this number from it. One that was set anew has another one than before. */
 export const oldNumber = (which: number): number => which
 export const newNumber = (which: number): number => 10 + which
+/** A program gives 64 bits. These are the upper half, which never is 0, and never the same as the lower one. */
+export const upperHalfOf = (number: number): number => 100 + number
 
 /** Who takes part. */
 export const [PROGRAM, PARENT, PAGE] = [0, 1, 2] as const
@@ -42,7 +44,7 @@ export const ACTORS = 3
 export enum N {
   /** The change has answered `a`, or 0 when it was to read and got what there was. */
   CHANGED = 1,
-  /** The parent hears from the watch with the number `a` that the events `b` are there. */
+  /** The parent hears from the watch with the number `a` that the events `b` are there. The upper half of its number is `d`. */
   TOLD = 2,
   /** `epoll_wait` has answered `a`. */
   HEARD = 3,
