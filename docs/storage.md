@@ -672,11 +672,16 @@ no longer has this fault.
 
 Chromium has another fault that 161 still shows. When the site is cleared while a sync handle is open, the
 call that closes that handle may never return, and its Worker hears nothing any more. The look before the
-close avoids that, except when the clear comes between the two. A hidden page that is shown again then gets
-no answer to any call that needs the disk and no `onOwnershipLost`, its `dispose()` takes about 20 seconds,
-and `eraseCorrupt` never settles. Reload such a page. The look itself holds up nobody: it takes 5 milliseconds
-at most as long as the connection to `site-sign` is open, because WebKit doesn't answer a page that is being
-left, and at most half a second once the browser has ended that connection.
+close avoids that, except when the clear comes between the two. Then the page ends the Worker itself. It has
+its own connection to `site-sign`. When the browser has ended that connection, and the database is gone or
+has another text in it, the page gives the Worker a second to say so and looks once more. If that is still
+so, it calls `onOwnershipLost` with `"storage-lost"`, and `eraseCorrupt` fails with `OWNER_LOST`. A database
+that gives no answer, or still has the same text, never ends a Worker. So in Chromium without a working
+IndexedDB, a page whose Worker is caught in that call hears nothing, and has to be reloaded.
+
+The look before the close holds up nobody: it takes 5 milliseconds at most as long as the connection to
+`site-sign` is open, because WebKit doesn't answer a page that is being left, and at most half a second once
+the browser has ended that connection.
 
 When the initial root listing fails with `InvalidStateError`, Waffle compares root handles without
 listing again. If they match, the open reports `STORAGE_RESTART_REQUIRED`, including through the

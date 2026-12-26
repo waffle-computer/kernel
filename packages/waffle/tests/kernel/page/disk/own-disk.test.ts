@@ -356,6 +356,44 @@ test("a disk that fails at the end is not waited for", async () => {
   worker.say({ trouble: DEVICE })
   expect(await closing).toBe(false)
 })
+/**
+ * After a clear Chromium can keep a disk Worker for good inside the call that closes its file. What a page had given away before its end
+ * was saved then, as when the Worker says so itself.
+ */
+test.each([
+  { first: FileState.OPEN, last: FileState.OPEN, isSaved: false },
+  { first: FileState.OPEN, last: FileState.CLOSING, isSaved: false },
+  { first: FileState.CLOSING, last: FileState.CLOSING, isSaved: true },
+  { first: FileState.RETURNING, last: FileState.RETURNING, isSaved: true },
+])(
+  "a page that knows of a clear ends its silent disk Worker, and its end waits no longer: %p",
+  async ({ first, last, isSaved }) => {
+    const w = words()
+    const worker = new QuietWorker()
+    const disk = await mountedDisk(worker)
+    setFileState(w, first)
+    const closing = disk.close({ w, at }, NEVER)
+    await Bun.sleep(QUIET_MS)
+    setFileState(w, last)
+    disk.endCleared(w)
+    expect(await closing).toBe(isSaved)
+    await disk.whenLost
+    expect(worker.isEnded).toBe(true)
+    expect(Atomics.load(w, Head.FILE_STATE)).toBe(FileState.CLEARED)
+    expect(disk.trouble).toEqual(troubleOf(new SiteCleared()))
+  },
+)
+test("what the disk Worker has said by itself stays, and one that was ended is told nothing", async () => {
+  const w = words()
+  const worker = new QuietWorker()
+  const [told, ended] = [await mountedDisk(worker), await mountedDisk()]
+  worker.say({ trouble: DEVICE })
+  told.endCleared(w)
+  await ended.end()
+  ended.endCleared(w)
+  expect([told.trouble, ended.trouble]).toEqual([DEVICE, undefined])
+  expect(Atomics.load(w, Head.FILE_STATE)).toBe(FileState.OPEN)
+})
 /** Not told by itself: the browser has ended it. */
 test.each([
   { what: "saves", first: FileState.OPEN, last: FileState.OPEN, isSaved: false },

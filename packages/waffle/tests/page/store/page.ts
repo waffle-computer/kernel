@@ -5,7 +5,7 @@ import type { StartMachine } from "../../../kernel/page/api/page.ts"
 import { createRuntime } from "../../../kernel/page/api/start.ts"
 import { startMachine } from "../../../kernel/page/own/machine.ts"
 import type { Runtime } from "../../../runtime.ts"
-import { letGo } from "../../../store/disk/disk-hold.ts"
+import { letGo, takeBack } from "../../../store/disk/disk-hold.ts"
 import { Errno } from "../../../vfs/errno.ts"
 import { type Files, FIRST_VOLUME, ROOT_INO, type Room, RoomKind } from "../../kernel/core.ts"
 import { type Deed, type Gate, type Order, PLACES, type Told, Trouble } from "./trouble.ts"
@@ -17,6 +17,7 @@ const PAUSES = new Set<Trouble>(PLACES)
   .add(Trouble.PAUSE_HELD)
   .add(Trouble.PAUSE_READ)
   .add(Trouble.PAUSE_SAVE)
+  .add(Trouble.PAUSE_CLOSE)
 let trouble: Trouble | undefined
 /** The names go into the tree on the disk soon after every commit, so that the next start has to read them there. */
 let areTreesWritten = false
@@ -60,6 +61,8 @@ const READS_MOST_MS = 20_000
 const LOOK_EVERY_MS = 50
 /** Far longer than a page needs to hear of a clear. */
 const LOSS_MOST_MS = 15_000
+/** Longer than a case may take. */
+const NEVER_MS = 600_000
 /** Together they take less than a case may. */
 const COMMITS_MOST = 300
 const COMMIT_EVERY_MS = 100
@@ -126,7 +129,9 @@ const ops = {
     atGate = Promise.withResolvers()
     // Tabs share these volumes, and each waits until the one before it has ended.
     const saved = { storage: "opfs", onBusy: "wait" } as const
-    const filesystem = volume === undefined ? {} : { ...saved, name: volume }
+    // A runtime gives up a disk that doesn't answer once this is over, and says the same then as after a clear.
+    const patience = wrong === Trouble.PAUSE_CLOSE ? { shutdownTimeoutMs: NEVER_MS } : {}
+    const filesystem = volume === undefined ? {} : { ...saved, ...patience, name: volume }
     const started = createRuntime({ files: FILES, filesystem }, start)
     runtime = started
     return told(() => started.filesystem.ready())
@@ -148,6 +153,10 @@ const ops = {
     await runtime!.filesystem.writeFile(path, text)
     letGo(store!.w)
   },
+  /** The page is shown again, and its programs want the disk. */
+  async show(): Promise<void> {
+    takeBack(store!.w)
+  },
   /** Whether the page hears that its volume is gone. */
   async hearsOfLoss(): Promise<boolean> {
     const { filesystem } = runtime!
@@ -155,6 +164,7 @@ const ops = {
     while (!filesystem.ownershipLost && performance.now() < end) await sleep(LOOK_EVERY_MS)
     return filesystem.ownershipLost
   },
+  isLost: async (): Promise<boolean> => runtime!.filesystem.ownershipLost,
   async install(name: string, path: string): Promise<void> {
     const bytes = await (await fetch(`/${name}.wasm`)).bytes()
     await runtime!.filesystem.writeFile(path, bytes)

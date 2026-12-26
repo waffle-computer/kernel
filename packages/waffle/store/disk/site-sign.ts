@@ -21,6 +21,9 @@ const GLANCE_MS = 5
 /** So long whoever is about to close a file waits for an answer once the connection has ended. */
 const ENDED_MS = 500
 
+/** What a page is told, also by itself when its disk Worker can't say it any more. */
+export const SITE_CLEARED = "the site's data was cleared, so this page has to be loaded again"
+
 /** What tells this site's data from that after a clear. */
 export interface Sign {
   /** Random. */

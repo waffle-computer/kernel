@@ -7,6 +7,7 @@ import {
   isVolumeFree,
   letGo,
   letGoOnceSaved,
+  setFileState,
 } from "../../store/disk/disk-hold.ts"
 import { NO_ERROR } from "../../store/disk/head-values.ts"
 import { hasUnsaved, isAllKept, type StoreWords } from "../../store/disk/unsaved.ts"
@@ -23,6 +24,7 @@ import {
   type GoAhead,
   type MemorySetup,
   type OwnDiskSetup,
+  siteCleared,
   TELL_EVERY_MS,
   type TellStage,
 } from "./disk-messages.ts"
@@ -144,6 +146,15 @@ export class OwnDisk {
     this.trouble = trouble
     this.opened.reject(errorOf(trouble))
     void this.end().then(this.lost.resolve)
+  }
+  /**
+   * The site's data was cleared, and that long ago the Worker would have said so. Chromium can keep it for good inside the call that
+   * closes a file from before a clear. Nothing that it still does would stay, so nothing is lost with it.
+   */
+  endCleared(w: Int32Array): void {
+    if (this.trouble || this.ending) return
+    this.fail(siteCleared())
+    setFileState(w, FileState.CLEARED)
   }
   /** Ends the Worker at once. Resolves when others can have the volume, and never rejects. */
   end(): Promise<void> {

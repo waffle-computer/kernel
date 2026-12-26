@@ -1,5 +1,5 @@
 import { Damaged } from "./damage.ts"
-import type { SiteSign } from "./site-sign.ts"
+import { SITE_CLEARED, type SiteSign } from "./site-sign.ts"
 
 /**
  * The only way to a volume's bytes. A `FileSystemSyncAccessHandle` fits as it is, and a test can put its own in place.
@@ -135,7 +135,7 @@ const isSameRoot = async (storage: SiteStorage, root: Directory): Promise<boolea
 /** The site's files were deleted while this was waiting or at work. Only a new page can start again. */
 export class SiteCleared extends Error {
   constructor() {
-    super("the site's data was cleared, so this page has to be loaded again")
+    super(SITE_CLEARED)
   }
 }
 /**

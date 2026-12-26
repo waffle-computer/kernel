@@ -1,11 +1,13 @@
 /** Erases a volume that nobody can open any more, in a disk Worker that does nothing else. */
 import type { RuntimeOptions } from "../../../../runtime.ts"
+import { watchSign } from "../../../../store/disk/disk-watch.ts"
 import { KeptLock } from "../../../../store/disk/web-locks.ts"
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { OPFS_VFS, VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.ts"
 import { fileNameOf, HANDOFF_MS } from "../../api/life/options.ts"
 import { oneInEach, pathsOf } from "../../../late/start-names.ts"
-import type { EraseSetup } from "../../disk-messages.ts"
+import { errorOf } from "../../disk-errors.ts"
+import { type EraseSetup, siteCleared } from "../../disk-messages.ts"
 import { OtherLocks } from "../../needs-reload.ts"
 import { programRows } from "../../program-rows.ts"
 import { loading } from "../../runtime-files.ts"
@@ -31,14 +33,20 @@ export async function eraseCorrupt(
     handoffTimeoutMs: HANDOFF_MS,
     programs: oneInEach(rows.flatMap(pathsOf)),
   }
+  const isOver = new AbortController()
+  const cleared = new AbortController()
+  const onCleared = (): void => cleared.abort(errorOf(siteCleared()))
   try {
+    // Without databases there is no such sign, and the disk Worker goes on without it too.
+    void watchSign({ doubt: () => {}, onCleared }, isOver.signal).catch(() => {})
     await pageLock.held
-    const disk = await startOwnDisk(setup, pageLock, { source })
+    const disk = await startOwnDisk(setup, pageLock, { source, signal: cleared.signal })
     await disk.end()
   } catch (error) {
     if (!(error instanceof OtherLocks)) throw error
     throw new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, error.message)
   } finally {
+    isOver.abort()
     pageLock.release()
   }
 }

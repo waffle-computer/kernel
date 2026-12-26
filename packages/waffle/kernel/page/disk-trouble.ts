@@ -6,7 +6,7 @@ import { Errno } from "../../vfs/errno.ts"
 import type { StorageErrorDetail } from "../../vfs/runtime-error.ts"
 import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
 import { FileState } from "../core.ts"
-import type { DiskTrouble } from "./disk-messages.ts"
+import { type DiskTrouble, siteCleared } from "./disk-messages.ts"
 
 /** This Worker knows what is wrong, and says so in the page's words. */
 export class DiskRefusal extends Error {
@@ -28,7 +28,7 @@ const isCleared = (error: unknown): boolean =>
 /** `volume`: which one it was, when that is not clear from the page's call. */
 export function troubleOf(error: unknown, volume?: string): DiskTrouble {
   if (error instanceof DiskRefusal) return error.trouble
-  if (isCleared(error)) return { code: Code.OwnerLost, message: new SiteCleared().message }
+  if (isCleared(error)) return siteCleared()
   if (error instanceof VolumeError) return { code: CODES[error.trouble], message: error.message }
   const name = nameOf(error)
   if (DENIED.includes(name)) return notAllowed(error, volume)
