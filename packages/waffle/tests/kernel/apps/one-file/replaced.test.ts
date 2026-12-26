@@ -4,7 +4,8 @@ import { ETXTBSY } from "../../../../kernel/abi/wire.ts"
 import { Pending } from "../../../../kernel/late/pending.ts"
 import { isSameSource, sourceOf } from "../../../../kernel/late/source.ts"
 import { Errno, Files, NONE, PAGE_OWNER, Signal } from "../../core.ts"
-import { clear, put } from "./changes.ts"
+import { sceneOf } from "../../scene.ts"
+import { clear, later, put } from "./changes.ts"
 import { patient } from "./other-process.ts"
 import { LOOKED_AT, ONE, OTHER, TWO } from "./programs.ts"
 import { EXECS, HANG_MS, NOTHING, world } from "./world.ts"
@@ -16,6 +17,7 @@ test(
     const [first, second] = [await sourceOf(ONE), await sourceOf(TWO)]
     const { host, run, other, isClean } = await world({ isApart: true })
     const { files, kernel } = host
+    const scene = await sceneOf(host)
     const page = new Files(kernel.memory, kernel.at, PAGE_OWNER + 1)
     const contents = async (source: Int32Array) => (isSameSource(source, first) ? ONE : TWO)
     const pending = new Pending(kernel, page, { contents }, (ino, source, bytes) =>
@@ -29,9 +31,9 @@ test(
       const one = `${dir}/one`
       await put(other, dir)
       await patient(() => other.unlink(one))
-      expect(await page.patient(() => page.imageFile(one, first, ONE.length))).toBe(0)
+      scene.make([later(one, first, ONE.length)])
       expect(await run(dir, PATH, NOTHING, 0)).toBe(LOOKED_AT)
-      end = await run(dir, PATH, () => page.imageFile(one, second, TWO.length), step)
+      end = await run(dir, PATH, () => scene.tryMaking(later(one, second, TWO.length)), step)
       if (end !== NONE) {
         ends.add(end)
         expect(await run(dir, PATH, NOTHING, 0)).toBe(OTHER)
