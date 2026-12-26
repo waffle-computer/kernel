@@ -7,6 +7,7 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { fillWaiting } from "../../../kernel/late/filled.ts"
 import {
   Errno,
+  FIRST_PROCESS_LOAD,
   Head,
   LoadField,
   LoadState,
@@ -107,16 +108,16 @@ class Waiting {
     f.isWhole(this.h)
     this.near?.end()
   }
-  /** Until the Worker has a question for the disk. */
-  async asked(): Promise<void> {
+  /** Until somebody has a question for the disk, and whose row it is in. Those of the Workers are in front. */
+  async asked(): Promise<number> {
     const { w, at } = this.other
     const until = performance.now() + PATIENCE_MS
-    const isAsked = (): boolean => {
-      for (let row = Head.LOADS; row < at.undo; row += LoadField.WORDS)
-        if (w[row + LoadField.STATE] === LoadState.ASKED) return true
-      return false
-    }
-    while (!isAsked()) {
+    const rows = Array.from({ length: (at.undo - Head.LOADS) / LoadField.WORDS }, (_, i) => i)
+    for (;;) {
+      const asked = rows.find(
+        (row) => w[Head.LOADS + row * LoadField.WORDS + LoadField.STATE] === LoadState.ASKED,
+      )
+      if (asked !== undefined) return asked
       if (performance.now() > until) throw new Error("the Worker never asks the disk")
       await new Promise((resolve) => setTimeout(resolve, 1))
     }
@@ -226,7 +227,8 @@ const cases: Record<string, Case> = {
     const it = new Waiting(LONGER_THAN_MEMORY, Kept.ON_DISK)
     it.near!.end()
     const filling = it.filled()
-    await it.asked()
+    const asked = await it.asked()
+    f.isTrue(`it asks in the row of a process: ${asked}`, asked < FIRST_PROCESS_LOAD)
     answerAll(it.h, -Errno.IO)
     f.equal("the fill", await filling, -Errno.IO)
     f.equal("it waits", it.isWaiting, true)
