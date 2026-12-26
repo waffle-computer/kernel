@@ -16,6 +16,8 @@ import { stepsFor, type WasmParts } from "./wasm.ts"
 
 export interface ActorSetup {
   readonly me: number
+  /** The run that was the last one when this thread started. */
+  readonly after: number
   readonly control: ControlMemory
   readonly memories: readonly SharedArrayBuffer[]
   readonly code: string
@@ -132,13 +134,27 @@ function tell(words: Int32Array, at: C): void {
 
 async function serve(actor: Actor): Promise<never> {
   const words = new Int32Array(actor.control.words)
-  for (let number = 1; ; number++) {
+  for (let number = actor.after + 1; ; number++) {
     while (Atomics.load(words, C.RUN) < number) rest(words, C.RUN, number - 1)
     if (words[ACTORS_AT + actor.me * A.WORDS + A.STATUS] !== Status.ABSENT) await run(actor)
+    running = undefined
     tell(words, C.PARKED)
   }
 }
 let running: Realm | undefined
+const LEFT_REJECTED =
+  "a promise was rejected, and nobody handled that. `bun test` does not say with which error, `bun run sim` does"
+/**
+ * Under `bun test`, Bun ends a thread at the first rejection that nobody handles, and the handler below hears nothing of it. That may
+ * be an error of the program, or `Over` in a promise that nobody waits for. The thread can still say that it is gone.
+ */
+function tellOfItsEnd({ control, me }: ActorSetup): void {
+  if (!running) return
+  fail(running.baton, new Error(LEFT_REJECTED))
+  const words = new Int32Array(control.words)
+  words[ACTORS_AT + me * A.WORDS + A.LOST] = 1
+  tell(words, C.PARKED)
+}
 // Promises that a run left behind are rejected with its end. Any other failure that nobody handles ends the run.
 process.on("unhandledRejection", (error) => {
   if (!(error instanceof Over)) running?.fail(error)
@@ -146,6 +162,7 @@ process.on("unhandledRejection", (error) => {
 self.onmessage = async ({ data }: MessageEvent<ActorSetup>) => {
   watchCopies()
   guardNatives()
+  process.on("exit", () => tellOfItsEnd(data))
   const { code, added, ...rest } = data
   const { memories, wasm } = rest
   // The buffer that came by itself is another object for the same bytes, and the code under test takes this one.
