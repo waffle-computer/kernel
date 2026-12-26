@@ -77,14 +77,9 @@ export class Undertaker {
   }
 
   private async bury(number: number, started: number, overMs: number | undefined): Promise<Burial> {
-    const { kernel, files } = this
+    const { kernel } = this
     const { heldLock, undone } = await kernel.recover(number, this.isPointless)
     if (this.isOver) return unburied(overMs)
-    for (const handle of files.orphansOf(number)) {
-      const errno = await kernel.whenTaken(() => files.close(handle), LOCK_LIMIT_MS)
-      if (errno === undefined) throw new Error("the lock stays taken")
-    }
-    while (await kernel.whenTaken(() => files.freeHeld(number), Infinity, this.isPointless)) {}
     const over = overMs ?? performance.now() - started
     await kernel.revive(number, this.isPointless)
     return { held: heldLock, undone, overMs: over, goneMs: performance.now() - started }
