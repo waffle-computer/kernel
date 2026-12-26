@@ -38,7 +38,7 @@ const ofOutput = [
     "    this.want(terminal, room)\n    return 0\n",
   ),
   fault(
-    "write-says-that-all-went-in",
+    "print-says-that-all-went-in",
     ANSWERS,
     TTY,
     "      if (count > 0) {\n        this.show(terminal)\n        return count\n",
