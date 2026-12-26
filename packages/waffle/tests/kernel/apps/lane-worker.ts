@@ -63,6 +63,7 @@ function start({ memory, at, bell, image, adapters, spins, isStuck }: LaneStart)
       companion: () => Promise.reject(new Error("no program forks here")),
       share: (compiled) => post({ compiled }),
       onWanted: (wanted, init) => post({ wanted, init }, [init.port]),
+      onStarting: (starting) => post({ starting }),
       onSpent: (spent) => post({ spent }),
       onRefused: (refused) => post({ refused }),
       diagnostic: (text) => console.error(text),

@@ -36,6 +36,10 @@ const SAVED = { filesystem: { storage: "opfs", name: "life" } } as const
 const IMPATIENT = { filesystem: { ...SAVED.filesystem, shutdownTimeoutMs: 2000 } }
 const RESTART = "STORAGE_RESTART_REQUIRED"
 const JAVASCRIPT = "text/javascript"
+/** EAGAIN, as Linux counts. */
+const NOT_NOW = "start-failed 11"
+const NEEDS_RELOAD =
+  "Error: The site's data was cleared, so this page needs a reload before it can start anything."
 /** With nothing, the page gets the file. */
 type Answer = () => Response | Promise<Response | undefined>
 interface InPage {
@@ -128,6 +132,8 @@ const leave = (what: Over): Promise<void> => (globalThis as unknown as InPage).l
 const isGone = (): boolean => (globalThis as unknown as InPage).life.isGone()
 const clearWithLateFile = (path: string): Promise<void> =>
   (globalThis as unknown as InPage).life.clearWithLateFile(path)
+const connectAfterClear = (path: string): ReturnType<LifeOfPage["connectAfterClear"]> =>
+  (globalThis as unknown as InPage).life.connectAfterClear(path)
 const lateFileBesideOther = ([path, options]: readonly [
   string,
   Parameters<LifeOfPage["begin"]>[0],
@@ -507,6 +513,13 @@ async function lateFileOfOldPage({ run, tab }: Bench): Promise<string | undefine
     return unlike([started, ended, again], [undefined, "OWNER_LOST", undefined])
   return unlike([started, ended, again, found], [undefined, undefined, undefined, "new\n"])
 }
+/** Chromium gives the Workers of this page other Web Locks after a clear, so the page could not tell when such a program is gone. */
+async function portsAfterClear({ run, tab }: Bench): Promise<string | undefined> {
+  const { before, last, heard } = await tab.evaluate(connectAfterClear, `/${CLEAR}`)
+  const isRefused = run.plan.engine === Engine.Chromium
+  const right = ["exited 0", isRefused ? NOT_NOW : "exited 0", isRefused ? [NEEDS_RELOAD] : []]
+  return unlike([before, last, heard], right)
+}
 /** The page that ends has to give its file back at once. Else Chromium before 161 deletes what others have saved since the clear. */
 async function clearWhileEnding({ tab }: Bench): Promise<string | undefined> {
   const seen = await tab.evaluate(clearedEnd, `/${CLEAR}`)
@@ -700,6 +713,10 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     {
       name: "a page from before a clear uses its old folder beside a new one",
       work: lateFileOfOldPage,
+    },
+    {
+      name: "a program with a port to the page starts after a clear only when the page can tell its end",
+      work: portsAfterClear,
     },
     ...stepCases,
     ...KINDS.map((kind) => ({

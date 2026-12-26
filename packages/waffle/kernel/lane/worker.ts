@@ -40,6 +40,7 @@ async function start(
     diagnostic: (text) => console.error(text),
     complain: (problem) => post({ problem }),
     onWanted: (wanted, init) => post({ wanted, init }, [init.port]),
+    onStarting: (starting) => post({ starting }),
     onSpent: (spent) => post({ spent }),
     onRefused: (refused) => post({ refused }),
   })
