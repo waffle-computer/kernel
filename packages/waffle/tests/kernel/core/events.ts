@@ -326,6 +326,27 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, ...CALLS)
   },
+  "a timer that has come more often than there is room for"(f) {
+    const [h, program] = programOf()
+    const fd = program.timerfd(Clock.REALTIME, Flag.NONBLOCK)!
+    const epoll = program.epoll()!
+    f.equal("watch", program.watch(epoll, fd), 0)
+    const asks: Readonly<Record<string, () => unknown>> = {
+      nobody: () => 0,
+      "an epoll": () => program.wait(epoll, 0),
+      "gettime, twice": () => program.look(fd) || program.look(fd),
+    }
+    const first = BigInt(Math.floor(wallNow() / 1000) - 10) * 10n ** 9n
+    for (const [who, ask] of Object.entries(asks)) {
+      f.equal("set", program.setTime(fd, { first, period: 1n }, TimerFlag.ABSTIME), 0)
+      f.equal(`${who} asks`, ask(), 0)
+      f.equal("wait", program.wait(epoll, 0), 0)
+      f.equal(`after ${who}: it can be read`, program.told, `${fd} in`)
+      f.isTrue(`after ${who}: some are lost`, (program.take(fd) as bigint) > 2n ** 32n)
+    }
+    f.isWhole(h)
+    isInRust(f, h, ...CALLS)
+  },
   "a timer is set, and tells what it was set to"(f) {
     const [h, program] = programOf()
     const fd = program.timerfd(Clock.MONOTONIC)!

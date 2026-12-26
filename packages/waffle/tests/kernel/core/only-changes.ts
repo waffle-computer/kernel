@@ -27,7 +27,6 @@ const LONG_MS = 100_000
 const NO_SUCH_FD = 40
 /** Its time comes with each look at the clock. */
 const ALWAYS = { first: 1n, period: 1n }
-const MOST_COUNTED = 2n ** 30n - 1n
 
 function programOf(): readonly [h: Hand, program: EventProgram, other: EventProgram] {
   const h = new Hand(false)
@@ -164,23 +163,46 @@ const cases: Readonly<Record<string, Case>> = {
     f.isTrue("it is not due there", isDue())
     f.equal("it counts it too", program.take(timer), 1n)
     f.isTrue("it is due after a read", !isDue())
+    // When there is no room for the count it leaves everything as it is, whether Rust has told somebody or not.
+    const epoll = hearsChanges(f, program, timer)
+    for (const isTold of [false, true]) {
+      const often = { first: BigInt(LONG_MS) * 10n ** 6n, period: 1n }
+      f.equal("set", program.setTime(timer, often), 0)
+      comesDue(h, timer)
+      if (isTold) tells(f, program, epoll, "it came very often", "0 in")
+      f.isTrue("it is not due there", isDue())
+      f.isTrue("it lost some", (program.take(timer) as bigint) > 2n ** 32n)
+    }
     isGood(f, h)
   },
   "how far a timer counts"(f) {
     const [h, program] = programOf()
     const timer = program.timerfd(Clock.REALTIME)!
     const second = 10n ** 9n
-    const since = { first: BigInt(Math.floor(wallNow() / 1000) - 10) * second, period: 1n }
-    const sets = (): unknown => f.equal("set", program.setTime(timer, since, TimerFlag.ABSTIME), 0)
-    sets()
-    f.isTrue("more than 32 bits hold", (program.take(timer) as bigint) > 2n ** 32n)
-    sets()
-    f.equal("an epoll asks", program.wait(hearsChanges(f, program, timer), 0), 0)
-    f.isTrue("after that too", (program.take(timer) as bigint) > 2n ** 32n)
-    sets()
-    f.equal("look", program.look(timer), 0)
-    const counted = program.take(timer) as bigint
-    f.isTrue(`after a look ${counted}`, counted >= MOST_COUNTED && counted < 2n ** 32n)
+    const sets = (ago: number): void => {
+      const first = BigInt(Math.floor(wallNow() / 1000) - ago) * second
+      f.equal("set", program.setTime(timer, { first, period: 1n }, TimerFlag.ABSTIME), 0)
+    }
+    const countsAll = (when: string): void =>
+      f.isTrue(`more than 32 bits hold ${when}`, (program.take(timer) as bigint) > 2n ** 32n)
+    sets(10)
+    countsAll("at once")
+    const epoll = hearsChanges(f, program, timer)
+    sets(10)
+    tells(f, program, epoll, "an epoll asks", "0 in")
+    countsAll("after that")
+    sets(10)
+    tells(f, program, epoll, "before a look", "0 in")
+    for (const when of ["look", "look again"]) f.equal(when, program.look(timer), 0)
+    tells(f, program, epoll, "after two looks", "0 in")
+    countsAll("after them")
+    tells(f, program, epoll, "after the read", "0 in")
+    // The first look can note what has come by then, and the second one can't.
+    sets(0)
+    f.equal("look early", program.look(timer), 0)
+    comesDue(h, timer)
+    f.equal("look late", program.look(timer), 0)
+    countsAll("after an early look and a late one")
     isGood(f, h)
   },
   [REFUSALS](f) {

@@ -82,6 +82,7 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["masked", Core.RUST],
   ["events", Core.CHECKED],
   ["events", Core.RUST],
+  ["events", Core.TYPESCRIPT],
   ["process-files", Core.CHECKED],
   ["process-files", Core.RUST],
   ["terminal-waits", Core.CHECKED],
