@@ -108,7 +108,6 @@ fn write_elsewhere(
         Behind::Timer | Behind::Signals | Behind::Epoll | Behind::Process => {
             Err(Errno::EINVAL.into())
         }
-        Behind::Elsewhere => Err(ANOTHER_BY_NOW.into()),
         _ => pipes::write(outside, me, fd, staged, step),
     }
 }

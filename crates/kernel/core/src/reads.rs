@@ -79,7 +79,6 @@ fn read_elsewhere(
         Behind::Socket => sockets::read(outside, me.number(), fd, bytes, step, 0).unpack(),
         Behind::Watching => notices::read(outside, me.number(), fd, bytes, step).unpack(),
         Behind::Epoll | Behind::Process => Err(Errno::EINVAL.into()),
-        Behind::Elsewhere => Err(ANOTHER_BY_NOW.into()),
         _ => pipes::read(outside, me, fd, bytes, step),
     }
 }
