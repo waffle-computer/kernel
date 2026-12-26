@@ -1104,6 +1104,23 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "signal_mask")
   },
+  // The C library holds signals back for a moment of its own, and no handler may run in there.
+  "a quiet mask holds back a signal that has come, and its handler runs afterwards"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const INT = bitOf(Signal.INT)
+    const handled = handles(h, program, RAN)
+    send(h)
+    f.equal("a quiet mask", program.mask(MaskChange.Block | NO_DISPATCH, INT), 0)
+    f.equal("the one before that", program.oldMask, 0n)
+    f.equal("handlers that ran", handled(), 0)
+    f.equal("the mask", maskOf(h), INT)
+    f.equal("signals that wait", program.pending(), INT)
+    f.equal("a mask that lets it in", program.mask(MaskChange.Unblock, INT), 0)
+    f.equal("handlers that ran afterwards", handled(), 1)
+    f.isWhole(h)
+    isInRust(f, h, "signal_mask")
+  },
   "a program that leaves a signal for later gets its mask"(f) {
     const h = new Hand(false)
     const program = new Program(h)

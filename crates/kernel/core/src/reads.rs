@@ -21,6 +21,7 @@ use abi::{Answer, LongAnswer, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
 use ground::ids::{FileId, HandleId, InodeId, Node, PageId};
 use ground::lock::{self, Locked, Outside};
+use ground::packed::Packed;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::store::{Inode, PAGE_BYTES, Place};
 use ground::word::Word;
@@ -55,7 +56,7 @@ pub extern "C" fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
         return terminals::read(caller, fd, bytes, step);
     }
     if kind == Some(FileKind::Directory) {
-        return read_at_no_place(me, file, bytes).into();
+        return read_at_no_place(&mut outside, me, file, fd, bytes, step).into();
     }
     read_elsewhere(&mut outside, me, kind, fd, bytes, step).into()
 }
@@ -120,7 +121,7 @@ fn read_stored(
         return Err(Errno::EBADF.into());
     }
     if row.kind().is(FileKind::Device) {
-        return Ok(step_of_device(outside, me, file, fd, bytes, step)?);
+        return step_of_device(outside, me, file, fd, bytes, step);
     }
     read_file(outside, me, fd, bytes, step)
 }
@@ -152,7 +153,7 @@ fn read_at_no_place(
     fd: i32,
     bytes: u32,
     step: Step,
-) -> Result<u32, Refusal> {
+) -> Result<u32, Stop> {
     let row = file.row();
     if !row.flags().get().may_read() {
         return Err(Errno::EBADF.into());
@@ -162,7 +163,7 @@ fn read_at_no_place(
         Some(FileKind::Directory) => Err(Errno::EISDIR.into()),
         kind => {
             Behind::of(kind).stored_or(Errno::ESPIPE)?;
-            Err(Refusal::NotHere)
+            Err(Refusal::NotHere.into())
         }
     }
 }
@@ -250,21 +251,33 @@ fn step_of_device(
     fd: i32,
     bytes: u32,
     step: Step,
-) -> Result<u32, Refusal> {
+) -> Result<u32, Stop> {
     let count = read_device(me, file.row().aux().get(), bytes)?;
     let is_last = count == 0 || !step.has_more();
     if is_last || !me.has_threads() || !me.thread.uses().is(None) {
         return Ok(count);
     }
-    lock::with(outside, me.worker, |locked| {
+    keep_device(outside, me.number(), fd, step, count).unpack()
+}
+/// A function of its own: inside of `read` it would need a stack in memory. Answers `count`, what the step has brought.
+#[inline(never)]
+fn keep_device(
+    outside: &mut Outside,
+    caller: u32,
+    fd: i32,
+    step: Step,
+    count: u32,
+) -> Packed<Result<u32, Stop>> {
+    let me = Caller::of(caller);
+    Packed::new(lock::with(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let row = file.row();
         if !row.kind().is(FileKind::Device) || !row.flags().get().may_read() {
-            return Err(ANOTHER_BY_NOW);
+            return Err(ANOTHER_BY_NOW.into());
         }
         keep(locked, me, file, step);
         Ok(count)
-    })
+    }))
 }
 /// One that has nothing, or only zeros. JavaScript has the random ones.
 #[inline(always)]

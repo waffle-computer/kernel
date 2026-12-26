@@ -4,7 +4,7 @@
  * thread gives to a second file always stands for one of the two. It takes the build that pauses before loads too. The TypeScript has
  * no such pauses.
  */
-import { Open, Whence } from "../../../kernel/abi/wire.ts"
+import { ENOTSOCK, Open, Whence } from "../../../kernel/abi/wire.ts"
 import { Device } from "../../../kernel/core-ts/combined/devices.ts"
 import { HandleField, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
@@ -12,7 +12,7 @@ import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/soc
 import { PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
-import { Errno, F, Head, P, Task } from "../core.ts"
+import { F, Head, P, Task } from "../core.ts"
 import {
   copyOf,
   newProgramMemory,
@@ -23,11 +23,11 @@ import {
   tablesOf,
   WORKER,
 } from "../world.ts"
+import { CheckedCore } from "./checked.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
 import { bytesOf, fstat, read, seek, setTimes, toldOf, truncate, write } from "./programs.ts"
 import { RESULT } from "./socket-steps.ts"
 import { secondThread } from "./talker.ts"
-import { tallies } from "./version.ts"
 import "./with-terminals.ts"
 
 const PATH = "/open/read"
@@ -238,8 +238,10 @@ const firsts: Readonly<Record<string, (program: Program, isRead: boolean) => num
   },
   "a connection": (program) => {
     program.net("socketpair", Domain.UNIX, SocketType.STREAM, 0, RESULT)
-    program.write(program.view.getUint32(RESULT + WORD, true))
-    return program.view.getUint32(RESULT, true)
+    const { view } = program
+    const [own, peer] = [view.getUint32(RESULT, true), view.getUint32(RESULT + WORD, true)]
+    program.write(peer)
+    return own
   },
   "a terminal": (program, isRead) => {
     const [master, slave] = program.terminal(PtyFlag.NOCTTY)
@@ -266,7 +268,7 @@ const uses: Readonly<Record<string, (program: Program, fd: number) => string | u
   },
   recv: (program, fd) => {
     const errno = program.net("recv", fd, BUFFER, SHORT, Message.PEEK, RESULT)
-    return errno === 0 || errno === Errno.NOTSOCK ? undefined : `errno ${errno}`
+    return errno === 0 || errno === ENOTSOCK ? undefined : `errno ${errno}`
   },
 }
 /** From some step on the number stands for a file. The call is for what was there or for the file, and Rust answers both. */
@@ -287,8 +289,11 @@ function useWhileReplaced(use: string, first: string, bad: string[]): string {
     if (other.world.calls.dup(helper, theirs, own, true, false) !== own) throw new Error("it stays")
   }
   const name = `${use} of ${first} while another thread puts a file there`
-  const isMissed = (): boolean =>
-    tallies.at(-1)?.calls[use === "recv" ? use : `fd_${use}`]?.missed !== 0
+  const isMissed = (): boolean => {
+    const { core } = h.world.kernel
+    if (!(core instanceof CheckedCore)) throw new Error("this needs the build with pauses")
+    return core.tally.calls[use === "recv" ? use : `fd_${use}`]!.missed !== 0
+  }
   return atEachStep(name, h, OWN, act, (step) => {
     const wrong = uses[use]!(newProgram(), own)
     if (wrong !== undefined) bad.push(`${name}, at step ${step}: ${wrong}`)
