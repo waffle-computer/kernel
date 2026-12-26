@@ -29,6 +29,7 @@ import {
 import { type EpollCalls, epollCallsFor, pipeBehind } from "./calls.ts"
 import {
   type EpollPlan,
+  halfOf,
   N,
   newNumber,
   oldNumber,
@@ -69,7 +70,9 @@ const write = (kernel: Kernel): number =>
   kernel.writePipe(PARENT_SLOT, pipeBehind(kernel, PARENT_SLOT, TO), false, byte)
 function heardNow(epolls: Epolls): readonly number[] {
   const heard: number[] = []
-  epolls.wait(PARENT_SLOT, EPOLL, MOST, true, (_index, _events, number) => void heard.push(number))
+  epolls.wait(PARENT_SLOT, EPOLL, MOST, true, (_index, _events, number) => {
+    heard.push(halfOf(number))
+  })
   return heard
 }
 

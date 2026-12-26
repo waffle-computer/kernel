@@ -31,11 +31,15 @@ export interface EpollPlan extends Checked {
   readonly ends: boolean
 }
 export const WATCHES = 3
+/** Both halves of a number have it, so that it shows when one of them is made longer with its sign. */
+const TOP_BIT = 2 ** 31
 /** Whoever hears of a watch learns this number from it. One that was set anew has another one than before. */
-export const oldNumber = (which: number): number => which
-export const newNumber = (which: number): number => 10 + which
-/** A program gives 64 bits. These are the upper half, which never is 0, and never the same as the lower one. */
+export const oldNumber = (which: number): number => TOP_BIT + which
+export const newNumber = (which: number): number => TOP_BIT + 10 + which
+/** A program gives 64 bits. These are the upper half, which is never the same as the lower one. */
 export const upperHalfOf = (number: number): number => 100 + number
+/** Half a number without a sign. Words of shared memory and notes have one. */
+export const halfOf = (word: number): number => word >>> 0
 
 /** Who takes part. */
 export const [PROGRAM, PARENT, PAGE] = [0, 1, 2] as const

@@ -14,6 +14,13 @@ const { PROGRESS } = ThreadProperty
 const { TABLES } = PartProperty
 
 export const epollFaults = [
+  fault(
+    "lower-half-of-a-number-made-longer-with-its-sign",
+    ANSWERS,
+    EPOLL,
+    "row.data_low().get() as u64",
+    "row.data_low().get() as i32 as u64",
+  ),
   fault("upper-half-of-a-number-lost", ANSWERS, WATCHES, "(asked.data >> u32::BITS) as u32", "0"),
   fault(
     "told-again-although-nothing-changed",
