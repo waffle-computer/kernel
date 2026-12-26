@@ -370,7 +370,7 @@ test("pages that the Worker is just taking over still count, for `df` and for wh
   const { pages } = fill("/a", SMALL_LIMIT - 10)
   const other = store.open("/b", MAKE, 0o644)
   const waits = new Error("it waits for the Worker")
-  const { onLoad } = store
+  const { onLoad, onSync } = store
   const seen: unknown[] = []
   meanwhile = () => {
     const { free, available } = room("/")
@@ -378,11 +378,13 @@ test("pages that the Worker is just taking over still count, for `df` and for wh
     const wait = (): never => {
       throw waits
     }
-    store.onLoad = wait
+    // The core in Rust waits for a save here, and the one in TypeScript for room.
+    store.onLoad = store.onSync = wait
     expect(() => {
       for (let at = 0; at < SMALL_LIMIT; at++) store.write(other, new Uint8Array(PAGE), at * PAGE)
     }).toThrow(waits)
     store.onLoad = onLoad
+    store.onSync = onSync
     seen.push(room("/").free)
   }
   keeper().commit()
@@ -552,7 +554,7 @@ test("a small limit needs the Worker as soon as it is reached, because something
   const waitForEver = (): never => {
     throw waits
   }
-  store.onLoad = waitForEver
+  store.onLoad = store.onSync = waitForEver
   const starting = needed(w, at)
   expect(() => fill("/a")).toThrow(waits)
   await starting
