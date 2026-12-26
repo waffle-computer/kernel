@@ -21,6 +21,7 @@ const ONLY_IN_ORDERS = {
   "nobody-looks-again-after-a-death": "every-end-of-a-lock-change-in-rust",
   "added-watch-counted-without-a-note": "every-end-of-one-epoll-change-in-rust",
   "block-taken-without-a-note": "every-end-of-a-write-in-rust",
+  "more-room-without-a-note": "every-end-of-a-write-in-rust",
   "begins-anew-without-a-note": "every-end-of-a-new-beginning-in-rust",
   "long-read-that-does-not-look-again": "every-stop-of-a-read-in-place-in-rust",
   "given-up-and-counted-in-two-changes": "every-end-of-a-lock-change-in-rust",

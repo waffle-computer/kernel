@@ -41,6 +41,7 @@ export const ONLY_IN_ORDERS = {
   "goes-on-after-its-mark": "taken-over-in-a-fast-call",
   "counts-one-more-before-it-is-noted": "every-end-of-a-fast-call",
   "moved-to-a-block-only-up-to-the-end-of-the-ring": "a-pipe-that-grows",
+  "more-room-without-a-note": "every-end-of-a-write",
   "added-watch-counted-without-a-note": "every-end-of-one-epoll-change",
   "wait-remembered-after-it-is-over": "every-turn-of-two-file-locks",
   "nobody-looks-again-after-a-death": "every-end-of-a-lock-change",

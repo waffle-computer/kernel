@@ -6,7 +6,7 @@ import { PartProperty } from "../parts/rules.ts"
 import { Crate } from "./crates.ts"
 
 const { CALLS, ENDS, LOCK, PIPES, READS, WRITES } = Crate
-const { ANSWERS, BLOCKS, END, LEFT, ORDER, UNREAD, WAITS, WHOLE } = PipeProperty
+const { ANSWERS, BLOCKS, END, LEFT, ORDER, ROOM, UNREAD, WAITS, WHOLE } = PipeProperty
 
 export const pipeFaults = [
   fault(
@@ -25,10 +25,17 @@ export const pipeFaults = [
   ),
   fault(
     "block-taken-without-a-note",
-    PartProperty.TABLES,
+    ROOM,
     PIPES,
     "    me.set(row.block(), Some(block));\n",
     "    row.block().without_lock().put(Some(block));\n",
+  ),
+  fault(
+    "more-room-without-a-note",
+    ROOM,
+    PIPES,
+    "    me.set(row.bytes(), BlockId::BYTES);\n",
+    "    row.bytes().without_lock().put(BlockId::BYTES);\n",
   ),
   fault(
     "block-given-back-and-still-used",
