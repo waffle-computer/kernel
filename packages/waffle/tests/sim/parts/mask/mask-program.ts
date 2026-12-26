@@ -66,13 +66,14 @@ function hold(context: Context<MaskPlan>): void {
     claim()
     return true
   }
+  const isDone = (): boolean => calls.isOver() || handle()
   for (let round = 0; round < plan.rounds; round++) {
-    calls.change(MaskChange.Block, maskOf(SIGNAL))
+    note(N.BLOCKS, round)
+    if (calls.change(MaskChange.Block, maskOf(SIGNAL), isDone)) return
     note(N.HOLDS, round)
-    for (let look = 0; look < plan.looks; look++) if (calls.isOver() || handle()) return
+    for (let look = 0; look < plan.looks; look++) if (isDone()) return
     note(N.LETS_IN, round)
-    calls.change(MaskChange.Unblock, maskOf(SIGNAL))
-    if (calls.isOver() || handle()) return
+    if (calls.change(MaskChange.Unblock, maskOf(SIGNAL), isDone) || isDone()) return
   }
   if (!plan.isCaught) return
   while (!handle()) calls.sleep()
@@ -101,7 +102,7 @@ class MaskWatch extends CallWatch {
     if (slot < 0 || slot >= AT.processes) return
     const field: P = address - rowOf(slot)
     if (field === P.Kill) this.watching.note(Saw.ENDS, slot, now)
-    if (field === P.Pending || field === P.Shared) this.watching.note(Saw.WAITS, slot, now)
+    if (field === P.Pending || field === P.Shared) this.watching.note(Saw.WAITS, slot, now, field)
     if (field === P.Blocked) this.watching.note(Saw.MASKS, slot, now)
   }
 }

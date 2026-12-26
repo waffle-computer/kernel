@@ -204,11 +204,15 @@ export class ProgramInRust {
     return this.onceFree(() => this.calls.close(this.caller, fd))
   }
 
-  changeMask(how: MaskChange, signals: number): void {
+  /** The handlers that are due come before `set_mask`. `isDone` runs them. When it ends the program, nothing changes and this is true. */
+  changeMask(how: MaskChange, signals: number, isDone: () => boolean): boolean {
     const { core, calls, caller, slot } = this
     const answer = answerOf(calls.mask(caller, how, signals))
-    if (answer === Answer.NOT_HERE) core.changeMask(slot, how, signals)
-    else if (answer !== Answer.DONE) throw new Error(`the core in Rust answers ${answer} to a mask`)
+    if (answer === Answer.DONE) return false
+    if (answer !== Answer.NOT_HERE) throw new Error(`the core in Rust answers ${answer} to a mask`)
+    if (isDone()) return true
+    core.changeMask(slot, how, signals)
+    return false
   }
   /** Every call of a program asks this at its end. When it is so, the program runs a handler, stops or leaves. */
   isCalled(): boolean {

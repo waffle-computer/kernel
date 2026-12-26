@@ -8,9 +8,10 @@ import { MaskProperty } from "../parts/mask/rules.ts"
 import { Crate } from "./crates.ts"
 
 const { CALLS, LOCK, MASKS, SIGNALS } = Crate
-const { ARRIVES, HELD } = MaskProperty
+const { ARRIVES, FIRST, HELD } = MaskProperty
 
 export const maskFaults = [
+  fault("held-back-although-it-came-before", FIRST, MASKS, "old.within(next)", "next"),
   fault(
     "only-the-first-thread-looks-at-a-signal-for-all",
     ARRIVES,
