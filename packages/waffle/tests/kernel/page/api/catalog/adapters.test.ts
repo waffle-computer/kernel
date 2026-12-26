@@ -4,6 +4,7 @@ import { NO_ADAPTER } from "../../../../../kernel/late/adapted.ts"
 import { sourceOf } from "../../../../../kernel/late/source.ts"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import {
+  type ConnectedProgram,
   ProgramConflictError,
   type ProgramDefinition,
 } from "../../../../../kernel/page/types/programs.ts"
@@ -15,7 +16,9 @@ afterEach(endWorlds)
 type WithBytes = Exclude<ProgramDefinition, { script: object }>
 const [URL_OF_BUN, URL_OF_BASH] = ["https://site.example/bun.js", "https://site.example/bash.js"]
 const TOOL = "/bin/tool"
-const [FIRST, SECOND] = [1, 2]
+const [FIRST, SECOND, THIRD] = [1, 2, 3]
+/** Longer than a message needs. */
+const SETTLE_MS = 5
 const REFUSED = { kind: "start-failed", error: "EIO" }
 
 /** A page with two adapters. */
@@ -236,4 +239,37 @@ test("a script can't have one, and a program can't when there is no room for it"
     "script",
     "one more",
   ])
+})
+/** A program that has started with an adapter, and the end of the port that it has. */
+function connected(pid: number) {
+  const { port1: port, port2: its } = new MessageChannel()
+  const ending = new AbortController()
+  const names = { pid, parentPid: 1, process: Symbol("its"), parent: Symbol("the page's") }
+  const program: ConnectedProgram = { ...names, port, ended: ending.signal, kill() {} }
+  return { program, its, end: () => ending.abort() }
+}
+test("a page hears of its programs, and what they send, until it disposes the runtime", async () => {
+  const { runtime, lanes } = new World({ [TOOL]: tell })
+  const heard: unknown[] = []
+  const connect = ({ pid, port }: ConnectedProgram): void => {
+    heard.push(pid)
+    port.onmessage = ({ data }) => heard.push(data)
+  }
+  runtime.registerAdapter("bun", URL_OF_BUN, { connect })
+  runtime.registerProgram(TOOL, { adapter: "bun", source: WASM })
+  await runtime.run(TOOL)
+  const tellOf = (program: ConnectedProgram): void => lanes.adapters[0]!.connect!(program)
+  const [over, running, late] = [connected(FIRST), connected(SECOND), connected(THIRD)]
+  tellOf(over.program)
+  tellOf(running.program)
+  over.end()
+  over.its.postMessage("sent before its end")
+  running.its.postMessage("sent before the page's end")
+  const isOver = runtime.dispose()
+  tellOf(late.program)
+  await isOver
+  await Bun.sleep(SETTLE_MS)
+  expect(heard).toEqual([FIRST, SECOND, "sent before its end"])
+  over.program.port.close()
+  late.program.port.close()
 })
