@@ -1,7 +1,7 @@
 //! What one Worker has to itself in the shared memory: paths and bytes on their way in, results and bytes on their way out, and
 //! the paths it remembers. No other Worker reads or writes it, and no program can reach it. A call uses it from its start to its
 //! end and leaves nothing in it that a later one relies on, but for the paths, which say themselves how old they are.
-use crate::abi::layout::{ActsAs, Errno, area, asked, kept, kernel, program, wanted};
+use crate::abi::layout::{ActsAs, Errno, area, asked, facts, kept, kernel, program, wanted};
 use crate::abi::stored::Stored;
 use crate::abi::times::{Milliseconds, Moment};
 use crate::abi::{Answer, Numbered, REGISTERS, Refusal};
@@ -59,6 +59,8 @@ row! {
         has_made: Own<bool> = HAS_MADE;
         /// What a start has asked about the file of a program.
         program: Program = STAGE;
+        /// What the page has asked about a file.
+        facts: Facts = ASIDE;
         /// How long the text on the stage is.
         text_end: Own<u32> = TEXT_END;
         /// How much text of links this Worker has read that no program has paid for yet.
@@ -209,6 +211,38 @@ impl From<Result<&'static Program, Refusal>> for Loaded {
             Ok(program) => Loaded(core::ptr::from_ref(program) as i32),
             Err(refusal) => Loaded(Answer::from(refusal).number()),
         }
+    }
+}
+
+row! {
+    /// What the page learns about a file in one look. See `kernel/core/facts.ts` for what each of these says.
+    Facts at facts, facts::WORDS, aligned 8 {
+        found: Found = FOUND;
+        contents: Own<i64> = CONTENTS;
+        volume: Own<i32> = VOLUME;
+        inode: Own<OrZero<InodeId>> = ROW;
+        have: Own<u32> = HAVE;
+        directory: Own<OrZero<InodeId>> = DIRECTORY;
+        parent: Own<i32> = PARENT;
+        user: Own<Uid> = USER;
+        owner: Own<Uid> = OWNER;
+        kept_by: Own<i32> = KEPT_BY;
+        moved: Own<i32> = MOVED;
+        name_bytes: Own<u32> = NAME_BYTES;
+        name_at: Own<u32> = NAME_AT;
+        text_bytes: Own<u32> = TEXT_BYTES;
+    }
+}
+const _: () = assert!(facts::FOUND + found::BYTES <= facts::CONTENTS && facts::WORDS <= PATH_ROOM);
+impl Facts {
+    /// What stands for the bytes while they are elsewhere.
+    #[inline(always)]
+    pub fn source(&self) -> &Bytes {
+        piece(self, facts::SOURCE, facts::NAME - facts::SOURCE)
+    }
+    #[inline(always)]
+    pub fn name(&self) -> &Bytes {
+        piece(self, facts::NAME, facts::WORDS - facts::NAME)
     }
 }
 

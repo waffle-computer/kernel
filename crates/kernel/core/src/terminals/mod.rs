@@ -20,6 +20,7 @@ mod slave;
 pub use master::{has_output, is_left, takes_keys};
 pub use names::{
     TerminalName, behind, may_use, say_name, set_mode, set_open_mode, tell_named, tell_open,
+    tell_rights,
 };
 pub use notes::note_all;
 pub use open::{close_slave, open_named};
