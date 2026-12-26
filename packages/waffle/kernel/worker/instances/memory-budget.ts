@@ -254,7 +254,8 @@ export class MemoryBudget {
   }
   /**
    * It looks first, because `reserveMemory` counts the pages before it knows whether they fit. Beside a program that keeps asking
-   * for too much, others would be refused what is there.
+   * for too much, others would be refused what is there. Two that fit alone but not together may still both be refused when they
+   * ask at the same moment.
    */
   private reserveIn(own: number, pages: number): boolean {
     const { kernel } = this
