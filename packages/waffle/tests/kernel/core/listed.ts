@@ -91,6 +91,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   ],
   receive: ["receive a datagram", "receive a large datagram", "receive when nothing comes"],
   peek: ["look into a socket in a thread that has to wait"],
+  push: ["send on a connected stream"],
   dup: [
     "dup",
     "dup over the last descriptor of a file with locks",
