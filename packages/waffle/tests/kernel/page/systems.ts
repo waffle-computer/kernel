@@ -1,13 +1,14 @@
 /** Systems as the page starts them, with the core that `LAB_CORE` chooses, and the Workers and programs that a test plays in them. */
 import { wordsOf } from "../../../kernel/core/source.ts"
 import type { SystemOptions } from "../../../kernel/page/system.ts"
+import { buildOf, Core } from "../core/builds.ts"
 import { coreFile, isInRust } from "../core/files.ts"
 import { sourceOf } from "../core/source.ts"
 import { memories } from "../core/version.ts"
 import type { Kernel, KernelLayout } from "../core.ts"
 import { Beside, workerOn } from "./beside.ts"
 
-const inRust = sourceOf(coreFile)
+const inRust = sourceOf(buildOf(Core.RUST, coreFile))
 /** For `System.boot`. Whoever plays a Worker of such a system works on the same tables, also while it starts. */
 export const chosenCore: Pick<SystemOptions, "core"> = isInRust()
   ? {
