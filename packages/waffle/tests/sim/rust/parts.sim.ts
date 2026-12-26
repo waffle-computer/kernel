@@ -29,6 +29,7 @@ const ONLY_IN_ORDERS = {
   "newer-size-forgotten": "a-writer-that-sees-to-the-page-in-rust",
   "no-second-look-at-the-room": "every-stop-of-a-writer-without-room-in-rust",
   "output-of-an-ended-writer-never-told": "every-end-of-a-writer-in-rust",
+  "keys-dropped-that-nobody-has-looked-at": "keys-while-the-input-is-thrown-away-in-rust",
   "typed-over-keys-that-may-come-back": "a-paste-longer-than-its-ring-in-rust",
   "keys-said-to-be-taken-before-it-counts": "a-paste-longer-than-its-ring-in-rust",
   "page-not-told-of-room-for-the-rest-of-a-paste": "a-paste-longer-than-its-ring-in-rust",
