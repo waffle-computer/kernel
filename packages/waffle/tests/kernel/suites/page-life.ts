@@ -30,6 +30,7 @@ const SAVED = { filesystem: { storage: "opfs", name: "life" } } as const
 /** The disk gets less time at the end. */
 const IMPATIENT = { filesystem: { ...SAVED.filesystem, shutdownTimeoutMs: 2000 } }
 const RESTART = "STORAGE_RESTART_REQUIRED"
+const HIDDEN = "The page was hidden while its persistent filesystem was opening"
 /** With nothing, the page gets the file. */
 type Answer = () => Response | Promise<Response | undefined>
 interface InPage {
@@ -95,6 +96,10 @@ const hideAtTurn = (
 ): Promise<readonly string[]> => (globalThis as unknown as InPage).life.hideAtTurn(...given)
 const beginBeside = (options: Parameters<LifeOfPage["begin"]>[0]): Promise<string | undefined> =>
   (globalThis as unknown as InPage).life.beginBeside(options)
+const beginHidden = (
+  options: Parameters<LifeOfPage["begin"]>[0],
+): ReturnType<LifeOfPage["beginHidden"]> =>
+  (globalThis as unknown as InPage).life.beginHidden(options)
 const isLost = (): boolean => (globalThis as unknown as InPage).life.isLost()
 const say = (script: string): Promise<string> => (globalThis as unknown as InPage).life.sh(script)
 const end = (): Promise<string | undefined> => (globalThis as unknown as InPage).life.end()
@@ -209,6 +214,39 @@ const startIsHeld =
     await noWorkerIsLeft(tab)
     return wrong
   }
+const WAITING = { ...SAVED, workspaceOwnership: { onBusy: "wait" } } as const
+/** Its own lock is all that a page has by then, so any other page gets the volume, and gives it back. */
+const otherStartsFirst =
+  (options: typeof SAVED | typeof WAITING) =>
+  async ({ tab, server }: Bench): Promise<string | undefined> => {
+    const coming = Promise.withResolvers<undefined>()
+    server.answer(MANIFEST, (asked) => (asked === 1 ? coming.promise : undefined))
+    const starting = tab.evaluate(begin, options)
+    await server.whenAsked(MANIFEST, 1)
+    await untilObserved(
+      async () => (await tab.evaluate(locks, undefined)).some((name) => name.startsWith("page-")),
+      "the page's own lock",
+    )
+    const other = await tab.evaluate(beginBeside, options)
+    coming.resolve(undefined)
+    const started = await starting
+    const said = await tab.evaluate(say, "echo hi")
+    return unlike(
+      [other, started, said, await tab.evaluate(end, undefined)],
+      [undefined, undefined, "hi\n", undefined],
+    )
+  }
+/** As on a phone. The start is given up, and another page can have the volume. */
+async function hiddenWhileLoading({ tab, server }: Bench): Promise<string | undefined> {
+  const coming = Promise.withResolvers<undefined>()
+  server.answer(MANIFEST, (asked) => (asked === 1 ? coming.promise : undefined))
+  const hiding = tab.evaluate(beginHidden, SAVED)
+  await server.whenAsked(MANIFEST, 1)
+  const [why, left] = await hiding
+  const other = await tab.evaluate(beginBeside, SAVED)
+  coming.resolve(undefined)
+  return unlike([why, left, other], [HIDDEN, [], undefined])
+}
 /** The start says so at once, and keeps nothing for it. */
 async function volumeIsTaken({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(takeVolume, SAVED.filesystem.name)
@@ -579,6 +617,15 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       work: startIsHeld(MACHINE),
     },
     { name: "a start that is refused because another page has the volume", work: volumeIsTaken },
+    {
+      name: "a page that still loads keeps no other one from the volume",
+      work: otherStartsFirst(SAVED),
+    },
+    {
+      name: "a page that still loads, and would wait for the volume, keeps no other one from it",
+      work: otherStartsFirst(WAITING),
+    },
+    { name: "a page that is hidden while it loads has no lock any more", work: hiddenWhileLoading },
     { name: "a program is killed while the second Worker doesn't come", work: secondIsHeld },
     { name: "a second Worker that fails once is asked for again", work: secondFailsOnce },
     { name: "a first Worker for programs that stays silent", work: firstIsSilent(PROGRAMS) },

@@ -216,8 +216,14 @@ test.each(STEPS.map(([name], at) => [name, at] as const))(
 
 const LEFT = "The page was hidden while its persistent filesystem was opening"
 const neverLoaded = startWith(() => new Promise<Loaded>(() => {}))
+/** The page has its own lock by then, and nothing else. */
+const slowServer = async (): Promise<void> => {
+  await until(() => locks.held.size > 0)
+  expect(from(DISK)[0]!.told).toEqual([])
+}
 test.each([
   ["while it loads what starts the Workers", neverLoaded, () => Bun.sleep(1)],
+  ["while the server sends no programs", early, slowServer],
   ["while the disk Worker waits for the volume", early, async () => (await told(DISK)).lives()],
 ] as const)(
   "a page that is left %s ends its program Worker in the same turn, because the browser may stop it then",
@@ -228,6 +234,8 @@ test.each([
       isStoppedWhenHidden: () => true,
       listen: (listener) => ((see = listener), () => {}),
     }
+    const sending = Promise.withResolvers<Response>()
+    if (step === slowServer) serve(() => sending.promise)
     const { word } = begin(SAVED, start, view)
     await step()
     expect(endedOf(PROGRAM)).toEqual([false])
@@ -235,6 +243,7 @@ test.each([
     expect(endedOf(PROGRAM)).toEqual([true])
     expect(await word).toBe(LEFT)
     expect([endedOf(DISK), endedOf(PROGRAM)]).toEqual([[true], [true]])
+    expect(Array.from(locks.held)).toEqual([])
   },
 )
 test("an app's function that answers no Worker ends the start, and no Worker stays behind", async () => {

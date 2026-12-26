@@ -329,10 +329,27 @@ export class System {
     }
   }
   private static async begin(options: FullOptions): Promise<System> {
+    options.signal?.throwIfAborted()
+    const at = kernelLayout(options)
+    const { name = `page-${Math.random()}`, locks = navigator.locks } = options
+    // Before anything is loaded: for the first lock of a site, Chromium writes to its disk, and that can take longer than the loading.
+    const pageLock = new KeptLock(locks, name)
+    // A browser that refuses it is heard once somebody waits for it.
+    pageLock.held.catch(() => {})
+    try {
+      return await System.beginWith(options, at, pageLock)
+    } catch (error) {
+      pageLock.release()
+      throw error
+    }
+  }
+  private static async beginWith(
+    options: FullOptions,
+    at: KernelLayout,
+    pageLock: KeptLock,
+  ): Promise<System> {
     const { signal, counted, core: source, guests = [], onError = console.error } = options
     const { firstPrograms } = options
-    signal?.throwIfAborted()
-    const at = kernelLayout(options)
     const hasLanes = Boolean(options.host?.lanes?.length)
     // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
     const [{ rows, image }, core] = await loading(
@@ -344,8 +361,6 @@ export class System {
       options,
     )
     const memory = core ? wordsOf(core) : (counted?.makeTables(at) ?? newMemory(at))
-    const { name = `page-${Math.random()}` } = options
-    const pageLock = new KeptLock(options.locks ?? navigator.locks, name)
     let system: System | undefined
     try {
       counted?.add(image.bytes.byteLength + (image.vouched?.byteLength ?? 0))
@@ -362,7 +377,6 @@ export class System {
       // What goes wrong there doesn't hide why the start failed.
       if (system) await system.stop().catch(onError)
       else void endMemory(options, [lifeLock(pageLock.name)])
-      pageLock.release()
       throw error
     }
     void system.watch()

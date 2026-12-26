@@ -251,6 +251,16 @@ const inPage = {
     await sleep(2 * NO_TIME_MS)
     return (await heldLocks()).filter((name) => name === lock)
   },
+  /** The page is hidden as soon as it has its own lock. Tells why the start has failed, and which locks are left then. */
+  async beginHidden(options: RuntimeOptions): Promise<readonly [string | undefined, string[]]> {
+    const { ready, see } = createHiding(options)
+    const failure = codeOf(ready)
+    while (!(await heldLocks()).some((name) => name.startsWith("page-"))) await sleep(LOOK_MS)
+    see(Sight.Hidden)
+    const why = await failure
+    // A disk Worker that has begun already keeps no lock before it hears of its volume.
+    return [why, await heldLocks()]
+  },
   /** Another page starts with the same volume and ends again. Tells how it started. */
   async beginBeside(options: RuntimeOptions): Promise<string | undefined> {
     const { life, close } = await openBeside()
