@@ -71,14 +71,18 @@ try {
 }
 ```
 
-The first program of a process has generation 1, and each exec adds one. A forked child
-has 0 until it execs. A [local listener](../unix-sockets.md) reports the same numbers, so
-you can tell which client on a socket belongs to which windows.
+The first program of a process has generation 1, and each exec adds one. A
+[local listener](../unix-sockets.md) reports the same numbers, so you can tell which client on
+a socket belongs to which windows. A forked child that hasn't called exec has 0 here, and the
+listener leaves `generation` out for it.
 
 The program opens a connection on first use, and all its threads share it. What it
 starts can open connections too, so a shell can pass the session to a child without
 opening one itself. Exec ends the previous program's connection. Revoking the session
 ends all of its connections and aborts each client's `signal`.
+
+A program that brings [JavaScript of its own](program-adapters.md) can't open a connection
+itself, and `open` answers `ENODEV` there. The programs that it starts can.
 
 A program can use its connection before the page has heard of it. If it ends or execs before
 that, the callback isn't called for this connection.

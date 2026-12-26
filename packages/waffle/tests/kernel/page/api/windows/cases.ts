@@ -13,7 +13,7 @@ import { settled } from "../files/cases.ts"
 import { count, type Counting } from "../files/leftovers.ts"
 import { Service } from "../network/service.ts"
 
-const CARD = "/usr/bin/card"
+export const CARD = "/usr/bin/card"
 /** The same with a second thread, see card-threads.c. */
 const THREADS = "/usr/bin/card-threads"
 /** What signal handlers do meanwhile, see card-signals.c. */
@@ -28,9 +28,9 @@ const RED = [255, 0, 0, 255]
 const LOOKS = 250
 const LOOK_MS = 20
 /** It stands beside the page. */
-const CARD_DISPLAY = { workers: { display: "card-worker.js" } }
+export const CARD_DISPLAY = { workers: { display: "card-worker.js" } }
 
-function newCanvas(): HTMLCanvasElement {
+export function newCanvas(): HTMLCanvasElement {
   const canvas = Object.assign(document.createElement("canvas"), { width: SIDE, height: SIDE })
   document.body.append(canvas)
   return canvas
@@ -41,7 +41,7 @@ function redPixels(): ArrayBuffer {
   for (let at = 2; at < pixels.length; at += PIXEL_BYTES) pixels[at] = 255
   return pixels.buffer
 }
-const showRed = (display: RuntimeDisplay, canvas: HTMLCanvasElement): Promise<void> =>
+export const showRed = (display: RuntimeDisplay, canvas: HTMLCanvasElement): Promise<void> =>
   display.createSurface(canvas).presentShm({
     width: SIDE,
     height: SIDE,
@@ -54,23 +54,23 @@ function seen(canvas: HTMLCanvasElement): number[] {
   copy.drawImage(canvas, SIDE / 2, SIDE / 2, 1, 1, 0, 0, 1, 1)
   return Array.from(copy.getImageData(0, 0, 1, 1).data)
 }
-async function until(isSo: () => boolean): Promise<boolean> {
+export async function until(isSo: () => boolean): Promise<boolean> {
   for (let look = 0; look < LOOKS && !isSo(); look++) await sleep(LOOK_MS)
   return isSo()
 }
-const isRed = (canvas: HTMLCanvasElement) => () => String(seen(canvas)) === String(RED)
-const isClear = (canvas: HTMLCanvasElement) => () => seen(canvas).every((part) => part === 0)
+export const isRed = (canvas: HTMLCanvasElement) => () => String(seen(canvas)) === String(RED)
+export const isClear = (canvas: HTMLCanvasElement) => () => seen(canvas).every((part) => part === 0)
 
 /** A connection has more shared memory than this, and the rest that a page makes meanwhile has less. */
 const CONNECTION_BYTES = 4 * 1024 * 1024
 /** Shared memory that the page counts, in bytes. */
-function counted(): number {
+export function counted(): number {
   const platform = defaultSharedMemoryPlatform
   return pageSharedMemoryLedger(platform).snapshot().reservedBytes
 }
 
 /** True once no more than `before` is there again, or how many bytes more. What is less than a connection may wait for the collector. */
-async function freedTo(before: number): Promise<true | number> {
+export async function freedTo(before: number): Promise<true | number> {
   await until(() => counted() - before < CONNECTION_BYTES)
   const more = counted() - before
   return more < CONNECTION_BYTES || more
@@ -94,7 +94,10 @@ interface Desk {
 }
 const resultOf = ({ stdout, exit }: CommandResult) =>
   [textOf(stdout.bytes).trim().split("\n"), exit?.status] as const
-async function withCard<T>({ runtime }: Place, work: (desk: Desk) => Promise<T>): Promise<T> {
+export async function withCard<T>(
+  { runtime }: Place,
+  work: (desk: Desk) => Promise<T>,
+): Promise<T> {
   await runtime.dispose()
   const place = new Place(CARD_DISPLAY)
   try {
@@ -147,7 +150,7 @@ async function peersOf({ runtime }: Place, work: () => Promise<unknown>): Promis
   }
 }
 /** Counts Workers and timers around a runtime of its own. */
-async function counting<T>(work: (counts: Counting) => Promise<T>): Promise<T> {
+export async function counting<T>(work: (counts: Counting) => Promise<T>): Promise<T> {
   const counts = count()
   try {
     return await work(counts)
@@ -155,7 +158,7 @@ async function counting<T>(work: (counts: Counting) => Promise<T>): Promise<T> {
     counts.stop()
   }
 }
-const NOTHING = { workers: 0, timers: 0 }
+export const NOTHING = { workers: 0, timers: 0 }
 
 const LEFT = "a page that is left takes its picture, its Workers and the program on the card along"
 const HIDDEN = "a page that gets no frames cleans up as well"

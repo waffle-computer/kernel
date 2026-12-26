@@ -1,5 +1,5 @@
 /* Does with the graphics card what its arguments say, one after the other, and prints what came of each. "child" begins one that
-   computes until this process is gone. */
+   computes until this process is gone, and "to" goes on with the program that the rest names. */
 #include "card-steps.h"
 #include <sys/wait.h>
 
@@ -14,6 +14,10 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[i], "exec")) {
       argv[i] = argv[0];
       execv("/usr/bin/card", argv + i);
+      return 1;
+    }
+    if (!strcmp(argv[i], "to")) {
+      execv(argv[i + 1], argv + i + 1);
       return 1;
     }
     if (!strcmp(argv[i], "fork")) {
