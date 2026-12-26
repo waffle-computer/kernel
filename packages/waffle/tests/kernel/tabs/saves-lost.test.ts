@@ -26,9 +26,10 @@ class OneTab {
     })
     return this.tab
   }
-  leads(): Promise<void> {
+  async leads(): Promise<Tab<PlayedSystem>> {
     this.browser.disk.isFirst()
-    return this.isLeading()
+    await this.isLeading()
+    return this.tab!
   }
   isLeading = (): Promise<void> => this.until((tab) => tab.state === TabState.LEADING)
   follows = (other: OneTab): Promise<void> =>
@@ -119,7 +120,7 @@ test("when the first save shows that something may be missing, all tabs hear it 
   await c.follows(a)
   expect([a.errors, b.errors, c.errors]).toEqual([told, told, told])
 })
-test("a doubt that shows before the start is over is told when that tab leads", async () => {
+test("a doubt that shows before the start is over is told at once, and not again when that tab leads", async () => {
   const doubt = { since: 0, isInDoubt: true }
   const [a, b] = [await open(), await open()]
   const start = Promise.withResolvers<void>()
@@ -128,13 +129,52 @@ test("a doubt that shows before the start is over is told when that tab leads", 
   await a.hasMounted()
   a.browser.disk.says(DiskNews.IN_DOUBT, { lost: doubt })
   const told = [new SavesLost(0, true)]
-  await a.hears(told.length)
-  expect([b.errors, b.leader]).toEqual([[], undefined])
+  await b.hears(told.length)
+  expect([a.errors, b.leader]).toEqual([told, undefined])
   start.resolve()
   await a.isLeading()
   await b.follows(a)
   expect([a.errors, b.errors]).toEqual([told, told])
 })
+test("a tab that ends between its mount and its lead has told the others what is missing", async () => {
+  const [a, b] = [await open({ ...LOST, isInDoubt: true }), await open()]
+  const start = Promise.withResolvers<void>()
+  a.browser.afterMount = start.promise
+  a.browser.disk.isFirst()
+  await a.hasMounted()
+  const told = [new SavesLost(LOST.since, true)]
+  await b.hears(told.length)
+  const closed = a.browser.close()
+  start.resolve()
+  await closed
+  // Meanwhile that place was written again, so the next one finds nothing.
+  await b.leads()
+  expect([a.errors, b.errors]).toEqual([told, told])
+})
+test.each([
+  ["hidden", (tab: Tab<PlayedSystem>): void => tab.setHidden(true)],
+  ["closed", (tab: Tab<PlayedSystem>): void => void tab.close()],
+] as const)(
+  "when only the last save of a leader that is %s shows that something may be missing, the others hear it once too, and don't take it for the leader",
+  async (_, goes) => {
+    const doubt = { since: LOST.since, isInDoubt: true }
+    const [a, b] = [await open(), await open()]
+    const tab = await a.leads()
+    await b.follows(a)
+    goes(tab)
+    const c = await open()
+    a.browser.disk.says(DiskNews.IN_DOUBT, { lost: doubt })
+    await a.browser.system.is(FileState.CLOSED)
+    const told = [new SavesLost(doubt.since, true)]
+    await b.hears(told.length)
+    await c.hears(told.length)
+    expect(c.leader).toBeUndefined()
+    // The save has written that place again, so the next one finds nothing.
+    await b.leads()
+    await c.follows(b)
+    expect([a.errors, b.errors, c.errors]).toEqual([told, told, told])
+  },
+)
 test("tabs of a volume that lacks nothing hear nothing", async () => {
   const [a, b] = [await open(), await open()]
   await a.leads()
