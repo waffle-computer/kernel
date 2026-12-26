@@ -122,6 +122,14 @@ export const FOLDER_FIRST: DiskDefect = {
   caughtBy: DiskCheck.STATE,
   foundIn: "an-old-folder-is-freed-between-power-cuts",
 }
+/** After a save that was cut off, the tree still has the old places of what the save has written. */
+export const OLD_TREE_READ: SuiteMutant = {
+  name: "reads-from-a-tree-that-lacks-changes",
+  file: diskFile("disk-loads.ts"),
+  find: "    if (!source.updateTree(ino)) return -Errno.IO\n",
+  replace: "",
+  caughtBy: DiskCheck.CONTENTS,
+}
 const GAP_NOT_TOLD: SuiteMutant = {
   name: "gap-not-told",
   file: LOG,
@@ -246,6 +254,14 @@ export const mutants: readonly DiskDefect[] = [
     replace: "",
     caughtBy: DiskCheck.STATE,
     foundIn: "owner-returns-to-an-old-mark",
+  },
+  {
+    name: "unread-record-counts-as-blank",
+    file: ROOT,
+    find: "(unread ? recordAt(place) : words)",
+    replace: "words",
+    caughtBy: DiskCheck.GOES_ON,
+    foundIn: "root-record-cannot-be-read-again",
   },
   {
     name: "contents-before-the-mark",
@@ -524,9 +540,9 @@ export const mutants: readonly DiskDefect[] = [
     // An old piece in one of the two places is nobody's sign.
     name: "old-piece-counts-as-a-strange-record",
     file: ROOT,
-    find: "    if (!now.every((words, place) => isSame(words, known[place]!))) return false\n",
+    find: "    if (!now.every((words, place) => this.isExpected(words, known[place]))) return false\n",
     replace: `    if (now.some((words) => judge(words) === Slot.TORN)) return false
-    if (!now.every((words, place) => isSame(words, known[place]!))) return false
+    if (!now.every((words, place) => this.isExpected(words, known[place]))) return false
 `,
     caughtBy: DiskCheck.GOES_ON,
     foundIn: "old-piece-of-a-root-record",
@@ -744,16 +760,17 @@ export const tornMutants: readonly SuiteMutant[] = [
   {
     name: "goes-on-with-a-torn-record",
     file: ROOT,
-    find: "if (!now.every((words, place) => isSame(words, known[place]!))) return false\n",
+    find: "if (!now.every((words, place) => this.isExpected(words, known[place]))) return false\n",
     replace:
-      "if (!now.every((words, place) => judge(words) !== Slot.WHOLE || isSame(words, known[place]!))) return false\n",
+      "if (!now.every((words, place) => judge(words) !== Slot.WHOLE || this.isExpected(words, known[place]))) return false\n",
     caughtBy: DiskCheck.OPENS,
   },
   {
     name: "strange-record-in-the-older-place-unnoticed",
     file: ROOT,
-    find: "if (!now.every((words, place) => isSame(words, known[place]!))) return false\n",
-    replace: "if (!hasLanded && !isSame(now[this.place]!, known[this.place]!)) return false\n",
+    find: "if (!now.every((words, place) => this.isExpected(words, known[place]))) return false\n",
+    replace:
+      "if (!hasLanded && !this.isExpected(now[this.place]!, known[this.place])) return false\n",
     caughtBy: DiskCheck.STATE,
   },
   {

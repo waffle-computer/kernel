@@ -159,6 +159,7 @@ const FILLS_BYTES: Reasons = {
   "terminals::master::write": "room for typed bytes that the row does not count yet",
   "pages::made_within": "a page that no file names yet",
   "pages::find_page_to_write": "the same",
+  "making::fill": "the same",
   "writes::copy_in":
     "a page that no file named before, or the only one of a write, which may be cut short",
   "writes::clear_past_end": "bytes past the end of a file, which mean nothing",

@@ -60,6 +60,8 @@ row! {
         /// When its bytes last changed.
         contents: Word<i64> = CONTENTS;
         aux: Word<i32> = AUX;
+        /// What stands for the bytes of a file while they are elsewhere, as a long name has its own.
+        source: Word<OrZero<EntryId>> = AUX;
         /// How many of its names are in memory.
         named: Word<u32> = NAMED;
         /// The first pages, then a page of more, and a page of such pages.
