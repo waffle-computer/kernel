@@ -10,7 +10,7 @@ import {
   TermiosWord,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
-import { Disposition, P, Task } from "../core.ts"
+import { Disposition, F, P, Task } from "../core.ts"
 import { OTHER } from "../world.ts"
 import { StillWaits } from "../still-waits.ts"
 import {
@@ -82,8 +82,9 @@ const takesRest = ({ task, world: { kernel } }: Hand): void =>
 /** The page takes all that it can see, and then `writer` fills the whole ring. It has no reason to wait. */
 function hasAllRoom(h: Hand, writer: Task): readonly string[] {
   const { kernel, seat } = h.world
-  pageSide(kernel).look(FIRST, new Uint8Array(OUT_RING))
   seat.proc = writer
+  // The page leaves the console free after startup. Follow the descriptor that the child inherited.
+  pageSide(kernel).look(h.row(0, F.Target), new Uint8Array(OUT_RING))
   try {
     const errno = write(h, 0, OUT_RING)
     const count = moved(h)
