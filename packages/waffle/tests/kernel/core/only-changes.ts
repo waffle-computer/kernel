@@ -163,6 +163,16 @@ const cases: Readonly<Record<string, Case>> = {
     f.isTrue("it is not due there", isDue())
     f.equal("it counts it too", program.take(timer), 1n)
     f.isTrue("it is due after a read", !isDue())
+    // When there is no room for the count it leaves everything as it is, whether Rust has told somebody or not.
+    const epoll = hearsChanges(f, program, timer)
+    for (const isTold of [false, true]) {
+      const often = { first: BigInt(LONG_MS) * 10n ** 6n, period: 1n }
+      f.equal("set", program.setTime(timer, often), 0)
+      comesDue(h, timer)
+      if (isTold) tells(f, program, epoll, "it came very often", "0 in")
+      f.isTrue("it is not due there", isDue())
+      f.isTrue("it lost some", (program.take(timer) as bigint) > 2n ** 32n)
+    }
     isGood(f, h)
   },
   "how far a timer counts"(f) {
