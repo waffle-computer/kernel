@@ -52,22 +52,26 @@ const eitherOf = (own: AbortSignal, given: AbortSignal | undefined): AbortSignal
  *
  * So each time a disk Worker takes the volume, it has two locks beside it. Pages look at one, and wait for the other, whose name nobody
  * has had before.
+ *
+ * `unwanted` ends every wait. `late` ends only the one for somebody else who has the volume.
  */
 export async function holdVolume(
   volume: string,
-  signal?: AbortSignal,
+  unwanted?: AbortSignal,
   locks: AllLocks = navigator.locks,
+  late?: AbortSignal,
 ): Promise<GiveBack> {
   for (;;) {
-    const giveBack = await holdUnlessTaken(volume, signal, locks)
+    const giveBack = await holdUnlessTaken(volume, unwanted, locks, late)
     if (giveBack) return giveBack
   }
 }
 /** Undefined when a page has taken the volume away again. It meant its own disk Worker, which had the volume before. */
 async function holdUnlessTaken(
   volume: string,
-  signal: AbortSignal | undefined,
+  unwanted: AbortSignal | undefined,
   locks: AllLocks,
+  late = new AbortController().signal,
 ): Promise<GiveBack | undefined> {
   // Asked for first, so they are there before anybody sees who has the volume. The turn goes last, because pages look when it is over.
   const over = new AbortController()
@@ -82,7 +86,9 @@ async function holdUnlessTaken(
   const waiting = new AbortController()
   // The last owner is gone when this one comes.
   void beside[0]!
-    .then((isGiven) => isGiven && freeFromStopped(volume, eitherOf(waiting.signal, signal), locks))
+    .then(
+      (isGiven) => isGiven && freeFromStopped(volume, eitherOf(waiting.signal, unwanted), locks),
+    )
     .catch(() => undefined)
   let isMine = true
   const lose = (): void => void (isMine = false)
@@ -92,10 +98,11 @@ async function holdUnlessTaken(
     await endBeside()
   }
   try {
-    endVolume = await holdLock(locks, volumeLock(volume), signal, lose).finally(() =>
-      waiting.abort(),
+    endVolume = await holdLock(locks, volumeLock(volume), eitherOf(late, unwanted), lose).finally(
+      () => waiting.abort(),
     )
-    await whenNobodyTakes(volume, signal, locks)
+    // Nobody else has the volume now, so it is never too late for this.
+    await whenNobodyTakes(volume, unwanted, locks)
   } catch (error) {
     await giveBack()
     throw error
@@ -107,12 +114,12 @@ async function holdUnlessTaken(
 /** Resolves when no page takes the volume away. If one has, this disk Worker has heard of it by then. */
 async function whenNobodyTakes(
   volume: string,
-  signal: AbortSignal | undefined,
+  unwanted: AbortSignal | undefined,
   locks: AllLocks,
 ): Promise<void> {
   const late = new AbortController()
   const timer = setTimeout(() => late.abort(), TAKING_MS)
-  const over = eitherOf(late.signal, signal)
+  const over = eitherOf(late.signal, unwanted)
   try {
     await whenReleased(locks, takingLock(volume), over)
   } catch (error) {

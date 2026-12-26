@@ -113,9 +113,10 @@ class Tab {
     return resolve
   }
   private readonly lock: VolumeLock = {
-    take: async (signal) => {
+    take: async (late, unwanted = late) => {
+      const over = AbortSignal.any([late, unwanted])
       try {
-        const giveBack = await holdLock(this.locks.manager(MINE), LOCK, signal)
+        const giveBack = await holdLock(this.locks.manager(MINE), LOCK, over)
         this.onLock()
         return giveBack
       } catch (error) {
