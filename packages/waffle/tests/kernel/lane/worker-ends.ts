@@ -179,13 +179,28 @@ async function wrongAfter(page: KernelPage, [script, out]: Script): Promise<stri
   ])
   return tables.concat(added).join("\n") || undefined
 }
+/**
+ * The storm has two shells that may run one script at the same time, and a killed one leaves its files. So each run has a folder of
+ * its own. Otherwise one takes away a name that a program of the other waits for.
+ */
+const inOwnFolder = ([script, ...right]: Script): Script => [
+  `mkdir run$$ && cd run$$ || exit; ${script}`,
+  ...right,
+]
 async function storm(
   run: TestRun,
   page: KernelPage,
   mark: number,
   work: readonly Script[],
 ): Promise<string | undefined> {
-  const plan = { seconds: STORM_SECONDS, mark, restMs: STORM_REST_MS, side: 2, inside: 0, work }
+  const plan = {
+    seconds: STORM_SECONDS,
+    mark,
+    restMs: STORM_REST_MS,
+    side: 2,
+    inside: 0,
+    work: work.map(inOwnFolder),
+  }
   const result = await page.call<Storm>("storm", plan)
   run.log(JSON.stringify(result))
   if (result.failures.length > 0) return result.failures.join("\n")
