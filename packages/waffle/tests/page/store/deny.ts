@@ -51,6 +51,19 @@ function pauseAt<Name extends string>(owner: Record<Name, Later>, method: Name):
     return usual.apply(this, args)
   }
 }
+/** What the browser says of the first file that it refuses comes late. */
+function pauseAtRefusal(): void {
+  const { prototype } = FileSystemFileHandle
+  const { createSyncAccessHandle } = prototype
+  prototype.createSyncAccessHandle = async function () {
+    try {
+      return await createSyncAccessHandle.call(this)
+    } catch (error) {
+      await pause()
+      throw error
+    }
+  }
+}
 /** The names of the files come one by one, and the first one waits. */
 function pauseAtNames(): void {
   const { prototype } = FileSystemDirectoryHandle as unknown as {
@@ -155,6 +168,7 @@ const troubles: Readonly<Record<Trouble, () => void>> = {
   [Trouble.PAUSE_NAMES]: pauseAtNames,
   [Trouble.PAUSE_FILE]: () => pauseAt(directories, "getFileHandle"),
   [Trouble.PAUSE_OPEN]: () => pauseAt(FileSystemFileHandle.prototype, "createSyncAccessHandle"),
+  [Trouble.PAUSE_HELD]: pauseAtRefusal,
 }
 // Before the Worker's own listener, which takes every message for its setup.
 addEventListener("message", (event: MessageEvent<Partial<Gate>>) => {
