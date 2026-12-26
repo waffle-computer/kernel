@@ -20,6 +20,13 @@ export class PageFiles extends Files {
     const { inRust } = this
     return super.patient(inRust ? this.stepOf(inRust, step) : step)
   }
+  /** One that Rust keeps is a file of the page's own process, so Rust has to close it. */
+  override hold(ino: number, source: Int32Array): number {
+    return this.inRust?.hold(ino, source) ?? super.hold(ino, source)
+  }
+  override close(handle: number): number {
+    return this.inRust?.close(handle) ?? super.close(handle)
+  }
   /** The calls in Rust that a step makes hear when it is over, and `patient` when one of them has asked the disk for something new. */
   private stepOf(rust: FilesInRust, step: () => number): () => number {
     let asked = 0

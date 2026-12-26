@@ -51,6 +51,7 @@ import {
   mkdir,
   pipe,
   rename,
+  Rights,
   rmdir,
   setLimits,
   setpgid,
@@ -63,6 +64,7 @@ import {
 import { Asleep, BUFFER, OUT, Program } from "./program.ts"
 import { childOf, NEXT, secondThread, START, thread } from "./relatives.ts"
 import { smallCases } from "./repaired-calls.ts"
+import { fileCases } from "./repaired-files.ts"
 import { socketCases } from "./repaired-sockets.ts"
 import "./timers.ts"
 import "./with-terminals.ts"
@@ -716,6 +718,16 @@ const cases: Cases = {
     n.has("a copy", dupTo(h, two, 20, 0), SECOND_NAME)
     f.isWhole(h)
   },
+  // TypeScript goes on with the program, so an updated file would never show its new bytes to somebody who has it open.
+  "an open program of the image reads what somebody has written to its file since"(f) {
+    const program = new Program(new Hand(false))
+    f.equal("open", program.open("/bin/tool"), 0)
+    const reader = program.opened!
+    f.equal("open to write", program.open("/bin/tool", Rights.BOTH), 0)
+    f.equal("write", program.writeText(program.opened!, "new"), 0)
+    f.equal("read", program.readText(reader, 3), "new")
+    f.isWhole(program.h)
+  },
   "the program that a start keeps has the name that it was found by, also after a move"(f) {
     const n = new Named(f, false)
     const { h } = n
@@ -799,7 +811,7 @@ const cases: Cases = {
 const chosen = coreNamed(process.env.LAB_CORE)
 stopClock()
 await chooseCore(chosen, coreFile)
-const all = { ...cases, ...smallCases, ...socketCases }
+const all = { ...cases, ...smallCases, ...fileCases, ...socketCases }
 await runCases(chosen === Core.TYPESCRIPT ? turned(all) : all, () => false)
 
 /** The same cases, each of which has to fail. */

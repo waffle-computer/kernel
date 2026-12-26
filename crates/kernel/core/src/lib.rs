@@ -15,6 +15,7 @@ mod burial;
 mod calls;
 mod commands;
 mod create;
+mod cuts;
 mod descriptors;
 mod ends;
 mod entries;
@@ -24,6 +25,8 @@ mod exec;
 mod facts;
 mod fifos;
 mod files;
+mod filled;
+mod fills;
 mod first;
 mod folder;
 mod futexes;
@@ -31,6 +34,7 @@ mod groups;
 mod handlers;
 mod held;
 mod inodes;
+mod ioctl;
 mod jobs;
 mod kill;
 mod leaf;
@@ -89,7 +93,8 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 }
 
 // Rust has no way to return more than one value, so two small functions load what `stat_into` and `fstat_into` found: inode, mode,
-// user, group, links and device in three pairs, then the size and the three times in nanoseconds. After an error they mean nothing.
+// user, group, links and the device or the pages in three pairs, then the size and the three times in nanoseconds. After an error
+// they mean nothing.
 
 /// From the result on the operand stack to all of that. `$local` is an i32 to keep the place in.
 macro_rules! load_found {

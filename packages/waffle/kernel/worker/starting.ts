@@ -207,7 +207,7 @@ export class ProgramFinder {
       return start.finds(
         start.hasAdapter ? new Program(contents.key, NONE) : this.programs.of(known),
       )
-    if (now.source) return this.whole(p, now.row)
+    if (now.source) return this.files.bring(now.handle, start.by) ?? this.whole(p, now.row)
     return start.opens(this.stored(p, now, start.by))
   }
   private stored({ slot }: Task, facts: ProgramFacts, by: Unfinished): ProgramFile {

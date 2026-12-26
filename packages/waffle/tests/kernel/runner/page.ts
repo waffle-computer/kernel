@@ -13,7 +13,7 @@ import { type Plan, planned } from "./plan.ts"
 import { programFile } from "./programs.ts"
 import type { Site } from "./sites.ts"
 import { answerOf, type TestRun } from "./test-run.ts"
-import { describeThreads } from "./threads.ts"
+import { describeThreads, isCrashed } from "./threads.ts"
 
 const ISOLATED = {
   "Cross-Origin-Opener-Policy": "same-origin",
@@ -101,7 +101,7 @@ export class TestPage {
       options,
     )
     await opened.launch()
-    if (isPlaywright(engine) && !options.beside) run.browsers.push(() => opened.threads())
+    if (isPlaywright(engine) && !options.beside) run.browsers.push(opened)
     run.version = opened.context.browser()?.version() ?? ""
     return opened
   }
@@ -186,6 +186,14 @@ export class TestPage {
     const pages = await this.pageProcesses()
     const threads = await describeThreads(pages.concat(await this.networkProcesses()))
     return pages.length > 0 ? threads : `No process of a page is left.\n${threads}`
+  }
+  /** WebKit also ends the process of a page that was left so, when it doesn't end by itself. Then the open pages still answer. */
+  async hasCrashed(): Promise<boolean> {
+    const crashed = await Promise.all((await this.pageProcesses()).map((pid) => isCrashed(pid)))
+    if (!crashed.includes(true)) return false
+    const pages = this.context.pages()
+    const answers = await Promise.all(pages.map((page) => answerOf(page.evaluate(() => true))))
+    return answers.includes(undefined)
   }
   pageProcesses = async (): Promise<number[]> =>
     isPlaywright(this.engine) ? this.processes(PAGE_PROCESS[this.engine]) : []

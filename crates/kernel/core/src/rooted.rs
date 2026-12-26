@@ -282,8 +282,7 @@ impl Path {
                             is_short: true,
                         });
                     }
-                    // Nobody changes anything now, so the tables are wrong. TypeScript says what it finds.
-                    Err(Miss::Torn) => return Err(Refusal::NotHere),
+                    Err(Miss::Torn) => ground::trap(),
                     // No page works in `/proc` this way.
                     Err(Miss::UnderLock) => return Err(Errno::EXDEV.into()),
                 };
@@ -310,7 +309,7 @@ impl Path {
             let found = match Last::of(name) {
                 Last::Nothing | Last::Here => return Ok(itself(directory)),
                 Last::Above => {
-                    let above = rule.above(directory).map_err(|_| Refusal::NotHere)?;
+                    let above = rule.above(directory).map_err(Miss::when_quiet)?;
                     return Ok(itself(above));
                 }
                 Last::Name(name) => child_by(rule, area, directory, name)?,
@@ -329,7 +328,7 @@ impl Path {
             }
             count_link(area)?;
             who = rule.behind(who, directory, child)?;
-            bytes = size_of_link(child).ok_or(Refusal::NotHere)?;
+            bytes = size_of_link(child).ok_or(Errno::ENOENT)?;
             lay_out_link(area, Side::First, child, bytes);
             is_own_name = false;
             start = if path.byte(0) == SLASH {

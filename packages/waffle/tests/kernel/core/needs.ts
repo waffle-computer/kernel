@@ -39,9 +39,9 @@ import {
 import { NearDisk } from "../late/near-disk.ts"
 import { AT_CWD, newWorker, stopClock, WORKER, worldOn } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
-import { CheckedCore } from "./checked.ts"
+import { CheckedCore, TimedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, type Findings, hearOf, isInRust, runCases } from "./findings.ts"
+import { type Cases, fileRow, type Findings, hearOf, isInRust, runCases } from "./findings.ts"
 import {
   access,
   bytesOf,
@@ -52,6 +52,7 @@ import {
   fillAt,
   link,
   list,
+  makeFarApart,
   mkdir,
   mkfifo,
   moved,
@@ -618,6 +619,23 @@ const cases: Cases = {
       f.isTrue("the bytes up to the cut, and zeros after it", isRight)
       f.isWhole(h)
     }
+  },
+  // Its path brings it back, and it can have another row by then.
+  "a file that leaves memory while it is cut by its name is cut to its end"(f) {
+    const [SIZE, own] = [3, "/open/own"]
+    const cold = new Cold(f)
+    const { h } = cold
+    const { core } = h.world.kernel
+    if (!(core instanceof TimedCore)) throw new Error("no clock for the cut")
+    makeFarApart(h, own)
+    const before = fileRow(h, own)
+    core.afterFirstStep(() => cold.near.forget())
+    cold.gives("cut", () => truncate(h, own, SIZE), 0)
+    f.isTrue("the disk was never asked to bring the file back", cold.parks > 0)
+    f.equal("its size", cold.look(own).size, SIZE)
+    f.isTrue(`it has row ${before} again`, fileRow(h, own) !== before)
+    cold.near.end()
+    f.isWhole(h)
   },
   "another thread puts another file in the place of the one that a call waits for"(f) {
     const [first, second] = ["/open/first", "/open/second"] as const
@@ -1558,6 +1576,8 @@ const cases: Cases = {
 }
 /** What TypeScript gets wrong. That core is a copy that goes when the last call is in Rust, so it stays as it is. */
 const ONLY_IN_RUST: ReadonlySet<string> = new Set([
+  // TypeScript holds an open handle, so the file cannot leave memory.
+  "a file that leaves memory while it is cut by its name is cut to its end",
   // The one in TypeScript ends with a part after so many waits.
   "one write and one read of more than memory holds go on until all is done",
   "a long read asks the disk no more often than it has to",
