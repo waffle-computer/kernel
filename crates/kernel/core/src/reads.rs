@@ -79,6 +79,7 @@ fn read_elsewhere(
         Behind::Socket => sockets::read(outside, me.number(), fd, bytes, step, 0).unpack(),
         Behind::Watching => notices::read(outside, me.number(), fd, bytes, step).unpack(),
         Behind::Epoll | Behind::Process => Err(Errno::EINVAL.into()),
+        Behind::Elsewhere => Err(ANOTHER_BY_NOW.into()),
         _ => pipes::read(outside, me, fd, bytes, step),
     }
 }
@@ -165,7 +166,11 @@ fn read_at_no_place(
         Some(FileKind::Directory) => Err(Errno::EISDIR.into()),
         kind => {
             Behind::of(kind).stored_or(Errno::ESPIPE)?;
-            Err(Refusal::NotHere.into())
+            if kind == Some(FileKind::Image) {
+                return Err(Refusal::NotHere.into());
+            }
+            // Another thread has put it there just now.
+            Err(ANOTHER_BY_NOW.into())
         }
     }
 }
@@ -249,15 +254,20 @@ fn step_of_device(
     step: Step,
 ) -> Result<u32, Stop> {
     let number = file.row().aux().get();
-    let count = read_device(outside, me, number, bytes)?;
+    let brought = read_device(outside, me, number, bytes);
     // Without other threads too: the one that has put something else there may have ended since.
-    if count > 0 && step.has_more() && me.thread.uses().is(None) {
+    if let Ok(count) = brought
+        && count > 0
+        && step.has_more()
+        && me.thread.uses().is(None)
+    {
         return keep_device(outside, me.number(), fd, step, number, count).unpack();
     }
     if !is_device(opened(me, fd, step)?, number) {
         return Err(ANOTHER_BY_NOW.into());
     }
-    Ok(count)
+    // A file that is closed meanwhile has any number, so this counts only now.
+    Ok(brought?)
 }
 /// A function of its own: inside of `read` it would need a stack in memory. Answers `count`, what the step has brought.
 #[inline(never)]

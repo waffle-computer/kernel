@@ -2,7 +2,7 @@
 //! meanwhile sees all of them or none, and somebody who is cut short leaves the file as it was. Only when its pages push each other
 //! out of memory there are several changes, see [`ends_before`]. A longer write is in `long_writes`, unless there are too few pages
 //! for it.
-use crate::calls::{Behind, Caller, Given, begin, with_paths};
+use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, Given, begin, with_paths};
 use crate::files::find_node;
 use crate::held::{Step, keep, opened};
 use crate::inodes::{Times, is_kept, lacks_room, no_room, touch_file};
@@ -108,6 +108,7 @@ fn write_elsewhere(
         Behind::Timer | Behind::Signals | Behind::Epoll | Behind::Process => {
             Err(Errno::EINVAL.into())
         }
+        Behind::Elsewhere => Err(ANOTHER_BY_NOW.into()),
         _ => pipes::write(outside, me, fd, staged, step),
     }
 }
@@ -149,7 +150,8 @@ pub extern "C" fn write_nothing(
         | Behind::Epoll
         | Behind::Watching
         | Behind::Process => Err::<u32, Refusal>(Errno::EINVAL.into()).into(),
-        Behind::Terminal | Behind::Elsewhere => Err::<u32, Refusal>(Refusal::NotHere).into(),
+        Behind::Terminal => Err::<u32, Refusal>(Refusal::NotHere).into(),
+        Behind::Elsewhere => Err::<u32, Refusal>(ANOTHER_BY_NOW).into(),
     }
 }
 /// The open file, if a program may write there.
