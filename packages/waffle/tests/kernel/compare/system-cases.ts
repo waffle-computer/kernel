@@ -11,7 +11,6 @@ import {
   hasBegun,
   Job,
   MaskChange,
-  Master,
   MAX_TERMINALS,
   NONE,
   P,
@@ -24,7 +23,7 @@ import {
   WORKER_BASE,
   WorkerState,
 } from "../core.ts"
-import { terminalsOf } from "../core/with-terminals.ts"
+import { makeTerminal } from "../core/page-terminals.ts"
 import { newWorker, OTHER, WORKER } from "../world.ts"
 import { as, type Cases, childOf, mask, open, pipe } from "./case.ts"
 import type { Answer, Program } from "./program.ts"
@@ -193,7 +192,7 @@ function page(p: Program): void {
 /** The page has a terminal too, which belongs to no session yet. */
 function withTerminal(p: Program): void {
   page(p)
-  p.kernel.update(() => terminalsOf(p.kernel).create(Master.PAGE, 24, 80))
+  makeTerminal(p.kernel)
 }
 const REQUEST: StartRequest = {
   path: "bin/é",

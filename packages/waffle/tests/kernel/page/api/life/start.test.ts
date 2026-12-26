@@ -1,5 +1,5 @@
 /** How a runtime starts: its stages, who waits for it, and what ends it before it is there. */
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import type { Machine } from "../../../../../kernel/page/api/page.ts"
 import type { PageView } from "../../../../../kernel/page/api/life/parking.ts"
@@ -22,6 +22,9 @@ import { startLater as begunLater } from "../start-later.ts"
 import { PAGE_OWNER } from "../../../core.ts"
 import { PlayedWorker } from "../../played.ts"
 import { machineOf } from "./machine.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const NO_PROCESS = "no room for the page's process"
 

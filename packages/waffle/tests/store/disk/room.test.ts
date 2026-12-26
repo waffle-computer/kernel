@@ -1,30 +1,26 @@
-import { expect, test } from "bun:test"
-import {
-  check,
-  Head,
-  layoutOf,
-  PAGE,
-  SharedStore,
-  newStat,
-  OpenFlag,
-  ROOT_INO,
-} from "../../kernel/core.ts"
+import { afterAll, expect, test } from "bun:test"
+import { check, Head, PAGE, newStat, OpenFlag } from "../../kernel/core.ts"
+import { Core } from "../../kernel/core/builds.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { beside, inMemory, mounted } from "../mounted.ts"
+import { put } from "../one-value.ts"
+import type { Programs } from "../programs.ts"
+
+const core = await chooseForFile(afterAll)
+
+const FEW = { inodes: 32, pages: 64 }
 
 test("creating and replacing files goes on when freed inodes and names wait for a commit", () => {
-  const at = layoutOf({ inodes: 32, dentries: 64, handles: 16, pages: 64 })
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, new MemoryFile())
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
+  const { store, disk } = mounted(new MemoryFile(), FEW)
+  store.loader = undefined
   for (let i = 0; i < 2000; i++) {
-    const h = store.open(ROOT_INO, "/new", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+    const h = store.open("/new", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
     expect(h).toBeGreaterThan(0)
     expect(store.write(h, new Uint8Array(100).fill(i), 0)).toBe(100)
     expect(store.close(h)).toBe(0)
-    expect(store.rename(ROOT_INO, "/new", ROOT_INO, `/kept-${i % 3}`)).toBe(0)
+    expect(store.rename("/new", `/kept-${i % 3}`)).toBe(0)
   }
   expect(check(store)).toEqual([])
   // Without a commit the table really is too small for this.
@@ -32,12 +28,9 @@ test("creating and replacing files goes on when freed inodes and names wait for 
 })
 
 test("a full inode table is still an error when nothing waits for a commit", () => {
-  const at = layoutOf({ inodes: 32, dentries: 64, handles: 16, pages: 64 })
-  const memory = new SharedArrayBuffer(at.bytes)
-  SharedStore.format(memory, at, false)
-  const store = new SharedStore(memory, at, 1)
+  const store = inMemory(FEW)
   let made = 0
-  while (store.mkdir(ROOT_INO, `/d${made}`, 0o755) === 0) made++
+  while (store.mkdir(`/d${made}`, 0o755) === 0) made++
   expect(made).toBe(30)
   expect(check(store)).toEqual([])
 })
@@ -49,18 +42,18 @@ const PAGES = 64
  */
 const LEFT_BY_BUSY = 15
 /** A volume with so few pages that files push each other out. A call that fetches without end fails. */
-function crowded(pages = PAGES): {
-  store: SharedStore
+function crowded(
+  pages = PAGES,
+  file = new MemoryFile(),
+): {
+  store: Programs
   disk: SharedDisk
   commits: () => number
   loads: (ino?: number) => number
   write: (path: string, pages: number, value: number) => number
 } {
-  const at = layoutOf({ inodes: 64, dentries: 64, handles: 16, pages })
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, new MemoryFile())
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
+  const sizes = { inodes: 64, pages }
+  const { store, disk } = mounted(file, sizes)
   const loads: number[] = []
   store.loader = {
     load: (ino, first, count) => {
@@ -70,7 +63,7 @@ function crowded(pages = PAGES): {
     names: disk.loader.names,
   }
   const write = (path: string, pages: number, value: number): number => {
-    const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ, 0o644)
+    const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ, 0o644)
     expect(store.write(h, new Uint8Array(pages * PAGE).fill(value), 0)).toBe(pages * PAGE)
     return h
   }
@@ -83,16 +76,50 @@ function crowded(pages = PAGES): {
   }
 }
 
+// Filling the same mount makes the last write reach the pages reserved for loads.
+test.skipIf(core !== Core.TYPESCRIPT)(
+  "a read gets the whole file when unsaved writes reach the reserve for loads",
+  () => {
+    const { store, commits, write } = crowded()
+    const big = write("/big", 40, 1)
+    expect(store.sync()).toBe(0)
+    write("/other", 20, 2)
+    expect(store.sync()).toBe(0)
+    write("/unsaved", 28, 3)
+    const before = commits()
+    const into = new Uint8Array(40 * PAGE + 1)
+    expect(store.read(big, into, 0)).toBe(40 * PAGE)
+    expect(into.subarray(0, 40 * PAGE).every((b) => b === 1)).toBe(true)
+    expect(commits()).toBe(before)
+    expect(check(store)).toEqual([])
+  },
+)
+
 test("a read ends when unsaved pages leave too little room for all of it", () => {
-  const { store, commits, write } = crowded()
-  const big = write("/big", 40, 1)
-  store.sync()
-  write("/other", 20, 2)
-  store.sync()
+  // Reopen with the file entirely on disk, independent of which pages the first mount evicted.
+  const file = new MemoryFile()
+  const first = mounted(file, { inodes: 64, pages: 2 * PAGES }).store
+  expect(put(first, "/big", 1, 40)).toBe(40 * PAGE)
+  expect(put(first, "/other", 2, 20)).toBe(20 * PAGE)
+  expect(first.sync()).toBe(0)
+  const { store, commits, loads, write } = crowded(PAGES, file)
+  const big = store.open("/big", OpenFlag.READ, 0)
+  expect(big).toBeGreaterThan(0)
   write("/unsaved", 28, 3)
   const before = commits()
   const into = new Uint8Array(40 * PAGE + 1)
-  expect(store.read(big, into, 0)).toBe(40 * PAGE)
+  // TypeScript returns a prefix after READ_TRIES disk waits. Rust completes the read in one call.
+  let read = store.read(big, into, 0)
+  if (core !== Core.TYPESCRIPT) expect(read).toBe(40 * PAGE)
+  expect(read).toBeGreaterThan(0)
+  while (read < 40 * PAGE) {
+    const more = store.read(big, into.subarray(read), read)
+    expect(more).toBeGreaterThan(0)
+    read += more
+  }
+  expect(read).toBe(40 * PAGE)
+  expect(store.read(big, into.subarray(read), read)).toBe(0)
+  expect(loads()).toBeGreaterThan(0)
   expect(into.subarray(0, 40 * PAGE).every((b) => b === 1)).toBe(true)
   // It did not need a commit: the pages came one after another.
   expect(commits()).toBe(before)
@@ -131,7 +158,7 @@ test("pages in use stay in memory while a program streams far more than fits", (
   }
   expect(disk.evicted).toBeGreaterThan(5000)
   const stat = newStat()
-  expect(store.stat(ROOT_INO, "/used", true, stat)).toBe(0)
+  expect(store.stat("/used", true, stat)).toBe(0)
   expect(loads(stat.row)).toBe(0)
   // The other files are written over. For that it is enough to look up once where their pages are.
   expect(loads()).toBeLessThanOrEqual(60)
@@ -145,11 +172,12 @@ test.each([
   "a program that streams with %s writes leaves room for the small changes of others",
   (_, pages) => {
     const { store, disk, write } = crowded(1024)
-    const other = new SharedStore(store.w.buffer as SharedArrayBuffer, store.at, 2)
+    const other = beside(store)
     other.onSync = () => {
       throw new Error("a small change had to wait")
     }
-    const small = write("/small", 1, 1)
+    write("/small", 1, 1)
+    const small = other.open("/small", OpenFlag.WRITE, 0)
     const stream = write("/stream", 1, 1)
     let waits = 0
     store.onSync = () => {
@@ -169,7 +197,7 @@ test.each([
 
 const NEEDS_DISK = "needs the disk"
 /** Do `work` until this store would have to wait for a commit. False when it had to. */
-function untilStuck(store: SharedStore, work: () => void): boolean {
+function untilStuck(store: Programs, work: () => void): boolean {
   store.onSync = () => {
     throw new Error(NEEDS_DISK)
   }
@@ -183,18 +211,18 @@ function untilStuck(store: SharedStore, work: () => void): boolean {
 }
 
 test("small changes go on during a long flush while another program writes thousands of small files", () => {
-  const at = layoutOf({ inodes: 65_536, dentries: 65_536, handles: 64, pages: 4096 })
-  const memory = new SharedArrayBuffer(at.bytes)
   const file = new MemoryFile()
-  const disk = openVolume(memory, at, 9, file)
-  const [busy, small] = [new SharedStore(memory, at, 1), new SharedStore(memory, at, 2)]
+  const sizes = { inodes: 65_536, pages: 4096 }
+  const { store: busy, disk } = mounted(file, sizes)
+  busy.loader = undefined
+  const small = beside(busy)
   const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
-  const pulse = small.open(ROOT_INO, "/pulse", NEW, 0o644)
+  const pulse = small.open("/pulse", NEW, 0o644)
   let [made, changes] = [0, 0]
   const writeFiles = (): void => {
     for (let i = 0; i < 6000; i++) {
-      if (made % 500 === 0) busy.mkdir(ROOT_INO, `/d${made / 500}`, 0o755)
-      const h = busy.open(ROOT_INO, `/d${Math.floor(made / 500)}/f${made}`, NEW, 0o644)
+      if (made % 500 === 0) busy.mkdir(`/d${made / 500}`, 0o755)
+      const h = busy.open(`/d${Math.floor(made / 500)}/f${made}`, NEW, 0o644)
       if (busy.write(h, new Uint8Array(2048).fill(made), 0) !== 2048) throw new Error("short write")
       busy.close(h)
       made++
@@ -203,8 +231,8 @@ test("small changes go on during a long flush while another program writes thous
   const changeLittle = (): void => {
     for (let i = 0; i < 2000; i++, changes++) {
       small.write(pulse, new Uint8Array(100), (changes * 400) % 40_000)
-      small.close(small.open(ROOT_INO, "/pulse-new", NEW, 0o644))
-      small.unlink(ROOT_INO, "/pulse-new")
+      small.close(small.open("/pulse-new", NEW, 0o644))
+      small.unlink("/pulse-new")
     }
   }
   const stuck: object[] = []

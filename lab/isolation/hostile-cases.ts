@@ -2,8 +2,8 @@
 import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
 import { build, call, constant, DROP, type Func, global, type Import, type Shape } from "./module.ts"
 import { I32, Kind, Misc, Op, VOID } from "../combined/wasm-code.ts"
-import { EINVAL, SignalMode } from "../../packages/waffle/kernel/core-ts/abi/wire.ts"
-import { nsOf } from "../../packages/waffle/kernel/core-ts/files/src/time.ts"
+import { EINVAL, SignalMode } from "../../packages/waffle/kernel/abi/wire.ts"
+import { nsOf } from "../../packages/waffle/store/time.ts"
 import type { Neighbourhood } from "./neighbour.ts"
 import type { Case } from "./apart.ts"
 import { CLAIM, PIPE, TIMER } from "./threaded-calls.ts"
@@ -120,9 +120,8 @@ export const HOSTILE: readonly Hostile[] = [
     name: "a new program with the number and the time of an old one", should: "the new one runs", programs: [prints("first "), prints("second ")],
     prepare: (n) => times(n, 1000), script: "/work/h0",
     look: async (n) => {
-      n.host.files.actFor(0, 0)
-      n.host.files.unlink(1, "/work/h0")
-      await n.host.files.put("/work/h0", prints("second "), 0o755)
+      n.root.unlink("/work/h0")
+      n.root.put("/work/h0", prints("second "), 0o755)
       times(n, 1000)
       const { result } = await n.beside("/work/h0")
       return result?.out === "second " ? undefined : `prints ${JSON.stringify(result?.out)}`
@@ -168,13 +167,8 @@ function polluted(): string | undefined {
 function invalid(_: Neighbourhood, out: string): string | undefined {
   return out === `${EINVAL}\n` ? undefined : `answers ${out.trim()}`
 }
-function times({ host: { files } }: Neighbourhood, ms: number): void {
-  files.actFor(0, 0)
-  for (const i of [0, 1]) {
-    const handle = files.open(1, `/work/h${i}`, 1024, 0)
-    files.utimes(handle, nsOf(ms), nsOf(ms))
-    files.close(handle)
-  }
+function times({ root }: Neighbourhood, ms: number): void {
+  for (const i of [0, 1]) root.setTimes(`/work/h${i}`, nsOf(ms))
 }
 /** `dash` reads a file that is no program as a script, as in Linux. It does not get far, and that is status 2. */
 const REFUSED = ["2", "126"]

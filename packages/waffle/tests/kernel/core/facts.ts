@@ -22,7 +22,6 @@ import { NearDisk } from "../late/near-disk.ts"
 import {
   Errno,
   FileType,
-  type Files,
   Head,
   InodeField,
   newStat,
@@ -33,7 +32,8 @@ import {
   USER,
   Waiter,
 } from "../core.ts"
-import { copyOf, differences, LONG, newWorker, OTHER, tablesOf, WORKER, worldOn } from "../world.ts"
+import { copyOf, differences, tablesOf } from "../compared-tables.ts"
+import { AT_CWD, LONG, newWorker, OTHER, WORKER, type World, worldOn } from "../world.ts"
 import { Dice } from "./dice.ts"
 import { Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -53,6 +53,8 @@ const GROWTHS: readonly Growth[] = [
   { hasClosed: false, hasDots: true },
 ]
 const [TREES, PATHS] = [40, 300] as const
+/** Its place among `USERS`. */
+const ROOT = 0
 const MODE = 0o755
 const TEXT = Uint8Array.of(1, 2, 3)
 const MOST_TRIES = 20
@@ -221,10 +223,6 @@ class Looks extends OwnPage {
     const { at, w } = this.files
     return (w[at.inode + row * InodeField.WORDS + InodeField.MODE]! & flag) !== 0
   }
-  setFlag(row: number, flag: ModeFlag): void {
-    const { at, w } = this.files
-    w[at.inode + row * InodeField.WORDS + InodeField.MODE]! |= flag
-  }
   /** What stands for the contents is only right when they are elsewhere. */
   plain(stat: StoreStat): StoreStat {
     const isElsewhere = stat.type === FileType.FILE && stat.aux !== 0
@@ -346,9 +344,9 @@ const cases: Cases = {
       const h = new Hand(false)
       const looks = new Looks(h.world)
       const growth = GROWTHS[i % GROWTHS.length]!
-      grow(looks.files, dice, growth)
-      mountIn(looks.files, dice)
-      plantIn(looks.files, dice)
+      grow(h.world, dice, growth)
+      mountIn(h.world, dice)
+      plantIn(h.world, dice)
       // The first look makes the process that stands for the page.
       looks.inRust(looks.everywhere("/"))
       const before = copyOf(tablesOf(h.world))
@@ -367,8 +365,7 @@ const cases: Cases = {
   "every kind of file is told"(f) {
     const h = new Hand(false)
     const looks = new Looks(h.world)
-    const { files } = looks
-    files.link(ROOT_INO, "/etc/passwd", ROOT_INO, "/open/planted")
+    h.world.root.link("/etc/passwd", "/open/planted")
     for (const path of [
       "/",
       "",
@@ -499,24 +496,28 @@ const cases: Cases = {
   "a link's text and a path may be as long as they can be"(f) {
     const h = new Hand(false)
     const looks = new Looks(h.world)
-    const { files } = looks
+    const { by } = h.world
+    const { task } = h.as(ROOT)
     const long = `${"y".repeat(200)}/`.repeat(21).slice(0, AREA.LONGEST_PATH)
-    f.equal("the link", files.symlink(long, ROOT_INO, "/long"), 0)
+    f.equal("the link", by.symlink(task, long, AT_CWD, "/long"), 0)
     const told = same(f, looks, "the longest link", looks.everywhere("/long", End.ITSELF))
     f.equal("its text", typeof told === "object" && told.text, long)
     same(f, looks, "where it leads", looks.everywhere("/long"))
     const dots = "./".repeat(AREA.LONGEST_PATH / 2)
     same(f, looks, "the longest path", looks.everywhere(`${dots}l`))
     // Deeper than any path can name it at once.
-    files.actFor(0, 0)
-    let row = ROOT_INO
+    let above = h.open("/")
     const name = "z".repeat(255)
     for (let depth = 0; depth < 34; depth++) {
-      f.equal("a directory", files.mkdir(row, name, MODE), 0)
-      const found = newStat()
-      files.stat(row, name, false, found)
-      ;({ row } = found)
+      f.equal("a directory", by.mkdir(task, above, name, MODE), 0)
+      const fd = h.open(name, { dir: above })
+      by.close(task, above)
+      above = fd
     }
+    const deepest = by.fstat(task, above)
+    if (typeof deepest === "number") throw new Error(`the deepest directory: ${deepest}`)
+    const row = h.world.rowOf(deepest)
+    by.close(task, above)
     const deep = { row, ino: 0, links: Links.FOLLOWED, user: 0 }
     const asking = { start: deep, path: "", end: End.FILE, wants: FactsText.PATH }
     f.equal("a path that is too long", looks.inRust(asking), -StoreErrno.NAMETOOLONG)
@@ -530,7 +531,7 @@ const cases: Cases = {
     h.addProc()
     const looks = new Looks(h.world)
     const { slot } = h.task
-    const { calls } = h.world
+    const { by } = h.world
     for (const path of ["/etc/passwd", "/etc", "/bin/tool", "/dev/null", "/home/u/file"]) {
       const fd = h.open(path)
       const stat = newStat()
@@ -560,13 +561,13 @@ const cases: Cases = {
       const other = { ...unchanged, unchanged: { ...stat, size: stat.size + 1, times: stat.times } }
       const since = stat.type === FileType.DIR ? "object" : "number"
       f.equal(`${path} as never`, typeof looks.open(slot, fd, FactsText.LINK, other), since)
-      calls.close(h.task, fd)
+      by.close(h.task, fd)
     }
     f.equal("nothing open", looks.open(slot, 99, FactsText.LINK), -Errno.BADF)
     const computed = h.open("/proc/uptime")
     f.equal("a file of /proc", looks.open(slot, computed, FactsText.LINK), -StoreErrno.XDEV)
-    calls.close(h.task, computed)
-    calls.pipe(h.task, 0)
+    by.close(h.task, computed)
+    by.pipe(h.task, 0)
     f.equal("a pipe", looks.open(slot, 0, FactsText.LINK), -StoreErrno.XDEV)
     f.isWhole(h)
   },
@@ -594,39 +595,36 @@ const cases: Cases = {
           !path.endsWith("/"),
         )
     f.equal("a file in it", looks.inRust(looks.everywhere("/proc/uptime")), -StoreErrno.XDEV)
-    const { files } = looks
-    files.actFor(0, 0)
-    files.mkdir(ROOT_INO, "/gone", MODE)
+    const { root } = h.world
+    root.mkdir("/gone")
     const fd = h.open("/gone")
     const { ino, row, volume } = looks.stat("/gone")
-    files.rmdir(ROOT_INO, "/gone")
+    root.rmdir("/gone")
     const start = { row, ino, volume, links: Links.FOLLOWED, user: 0 }
     const asking = { start, path: "", end: End.FILE, wants: FactsText.PATH }
     f.equal("its path", looks.inRust(asking), -Errno.NOENT)
     for (const path of ["", "x", "x/y"])
       for (const wants of [FactsText.LINK, FactsText.PATH])
         same(f, looks, `"${path}" in it, ${wants}`, { ...asking, path, wants })
-    h.world.calls.close(h.task, fd)
+    h.world.by.close(h.task, fd)
     f.isWhole(h)
   },
   "the page hears when it is another file, or somewhere else"(f) {
     const h = new Hand(false)
     const looks = new Looks(h.world)
-    const { files } = looks
-    files.actFor(0, 0)
-    for (const path of [TOP, "/elsewhere"]) files.mkdir(ROOT_INO, path, MODE)
-    files.putNow(`${TOP}/file`, TEXT, MODE)
+    const { root, store } = h.world
+    for (const path of [TOP, "/elsewhere"]) root.mkdir(path)
+    root.put(`${TOP}/file`, TEXT, MODE)
     const start = { ...startAt(looks.stat(TOP)), keepsName: true }
     const asking = { start, path: "file", end: End.FILE, wants: FactsText.LINK }
     const seen = looks.stat(`${TOP}/file`)
     const how = howOf(start, End.FILE) | PathHow.KEEPS_NAME
-    const moved = files.w[Head.MOVED]!
+    const moved = store[Head.MOVED]!
     const asked = { expected: seen, unchanged: seen, rooted: { how, parent: 0, moved } }
     f.equal("as before", typeof looks.inRust(asking, asked), "object")
     const other = { ...asked, expected: { ...seen, ino: seen.ino + 1 } }
     f.equal("another file", looks.inRust(asking, other), -Errno.NOENT)
-    files.actFor(0, 0)
-    files.rename(ROOT_INO, "/elsewhere", ROOT_INO, "/there")
+    root.rename("/elsewhere", "/there")
     f.equal("something has moved", looks.inRust(asking, asked), -Errno.AGAIN)
     f.equal("since a new look", typeof looks.inRust(asking), "object")
     f.isWhole(h)
@@ -634,8 +632,7 @@ const cases: Cases = {
   "a name that the page can bring is missing, and nobody is asked for it"(f) {
     const h = new Hand(false)
     const looks = new Looks(h.world)
-    const { row } = looks.stat("/open")
-    looks.setFlag(row, ModeFlag.NAMES_COME)
+    h.world.root.awaitNames("/open")
     for (const path of ["/open/later", "/open/later/x", "/open/a"]) {
       const told = looks.inRust(looks.everywhere(path))
       f.isTrue(`${path}: it can come`, typeof told === "object" && told.canComeLater)
@@ -687,10 +684,10 @@ const cases: Cases = {
     for (let at = 0; ; at++) {
       const h = new Hand(false)
       const { world } = h
-      const others = newWorker(world.kernel.memory, world.at, OTHER, world.tasks).files
+      const others = newWorker(world.kernel.memory, world.at, OTHER, world.tasks)
       let left = Infinity
       const looks = new Looks(world, () => {
-        if (left === Infinity || left < 0 || others.lock.holder !== 0 || left-- > 0) return
+        if (left === Infinity || left < 0 || others.lockHolder !== 0 || left-- > 0) return
         replace(others)
       })
       prepare(others)
@@ -718,22 +715,18 @@ function withTerminals(f: Findings, h: Hand): Program {
   return program
 }
 /** As a program does that puts a file of the system where the page looks for one of its own. */
-function plantIn(files: Files, dice: Dice): void {
-  files.actFor(0, 0)
-  for (let i = 0; i < 5; i++)
-    files.link(ROOT_INO, "/etc/passwd", ROOT_INO, `${TOP}/${pathBy(dice, 2)}`)
+function plantIn({ root }: World, dice: Dice): void {
+  for (let i = 0; i < 5; i++) root.link("/etc/passwd", `${TOP}/${pathBy(dice, 2)}`)
 }
 /** The page makes such a file, and somebody replaces it with one of which nothing is the same. */
-function prepare(files: Files): void {
-  files.actFor(0, 0)
-  files.mkdir(ROOT_INO, "/turn", MODE)
-  files.putNow("/turn/it", TEXT, MODE)
-  files.symlink("/where/it/leads", ROOT_INO, "/turn/next")
+function prepare({ root }: World): void {
+  root.mkdir("/turn")
+  root.put("/turn/it", TEXT, MODE)
+  root.symlink("/where/it/leads", "/turn/next")
 }
-function replace(files: Files): void {
-  files.actFor(0, 0)
-  files.rename(ROOT_INO, "/turn/next", ROOT_INO, "/turn/it")
-  files.chmod(ROOT_INO, "/turn", 0o777)
+function replace({ root }: World): void {
+  root.rename("/turn/next", "/turn/it")
+  root.chmod("/turn", 0o777)
 }
 function askDisk({ core }: Looks, asked: number): void {
   core.make(PAGE_ITSELF, (_, rust, process) => {
