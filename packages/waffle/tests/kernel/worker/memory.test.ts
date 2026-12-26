@@ -10,6 +10,7 @@ import { brokenRules, Kernel, P, Task } from "../core.ts"
 import { sizeOf, spareMemory } from "../../../kernel/worker/program.ts"
 import { EMPTY_TABLE, MOST_ENTRIES } from "../../../kernel/worker/long-work.ts"
 import type { MemoryLimits } from "../../../kernel/worker/instances/memory-budget.ts"
+import { NoRoom } from "../../../kernel/worker/instances/refusal.ts"
 import { Room } from "../../../kernel/worker/instances/room.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { I32, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
@@ -349,6 +350,29 @@ testReleased("a program that has grown gets no instance from before that", async
   host.instances.give(image)
   isRight(host)
 })
+
+testReleased(
+  "a saved program without room makes no instance, and may have what is spare",
+  async () => {
+    const host = await withPrograms({})
+    await sh(host, "(:); :")
+    const { instances, kernel, slots } = host
+    slots.makeRoom()
+    const program = await host.programFor("dash")
+    const p = new Task(0, 1)
+    const [left, fits] = [400, 300]
+    const taken = LIMITS.pages - kernel.memoryHeld() - left
+    kernel.countMemory(taken)
+    const { made } = slots.counts
+    expect(() => instances.get(program, p, left + 1)).toThrow(NoRoom)
+    expect(slots.counts.made).toBe(made)
+    const image = instances.get(program, p, fits)
+    expect(sizeOf(image)).toBe(fits)
+    instances.give(image)
+    kernel.countMemory(-taken)
+    isRight(host)
+  },
+)
 
 testReleased("an instance whose first bytes find no room gives its memory back", async () => {
   let refusals = Infinity

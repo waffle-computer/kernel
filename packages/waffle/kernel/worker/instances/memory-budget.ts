@@ -189,7 +189,13 @@ export class MemoryBudget {
    * then.
    */
   refusal(pages: number, leaving = 0, all = pages): NoRoom | undefined {
-    const most = this.mostFor(all)
+    return this.refusalWithin(this.mostFor(all), pages, leaving)
+  }
+  /** The same for the `pages` of a new instance that a saved program goes on in, see `fit`. */
+  refusalToFit(pages: number): NoRoom | undefined {
+    return this.refusalWithin(this.limits.pages, pages)
+  }
+  private refusalWithin(most: number, pages: number, leaving = 0): NoRoom | undefined {
     const fits = (): boolean => this.kernel.memoryHeld() + this.shared() + pages - leaving <= most
     return fits() || (dropLarge() && fits()) ? undefined : this.tooMuch(pages, most)
   }

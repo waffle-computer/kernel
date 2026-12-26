@@ -183,6 +183,7 @@ const producerInputs = [
   "crates/Cargo.toml",
   "crates/Cargo.lock",
   artifactScript,
+  "packages/waffle/tooling/built-wasm.ts",
   "packages/waffle/tooling/program-tools-package.ts",
   pageSource,
   "packages/waffle/memory/wafflify-limits.ts",
