@@ -14,6 +14,8 @@
 enum { PAGE = 65536, DIRT = 0xa5, NEAR = 4096, TOO_MANY = 60000, WORDS = 1024, LINES = 100 };
 /* A parent without room waits three seconds before it ends, and its child can only fork again after that. */
 enum { FORKS = 3 };
+/* In seconds. A test that goes on asks for two or three. */
+enum { LONGEST_S = 30 };
 enum { ENTER_VFORK = 0x406, EXIT_VFORK = 7 };
 extern unsigned char __stack_high, __data_end;
 _Noreturn void leave(int) __attribute__((import_module("wasi_snapshot_preview1"), import_name("proc_exit")));
@@ -104,9 +106,13 @@ static int insist(char *file, int borrows) {
     fflush(stdout);
   }
 }
-/* Asks for the program in `file` without a rest, until somebody ends it. Says only the first time why it gets none. */
+/*
+ * Asks for the program in `file` without a rest, until somebody ends it. Says only the first time why it gets none. When nobody
+ * ends it, an alarm does.
+ */
 static int repeat(char *file, int spawns) {
   char *none[] = {file, NULL};
+  alarm(LONGEST_S);
   for (int said = 0;; said = 1) {
     pid_t child;
     int error = spawns ? posix_spawn(&child, file, NULL, NULL, none, none + 1) : (execv(file, none), errno);
