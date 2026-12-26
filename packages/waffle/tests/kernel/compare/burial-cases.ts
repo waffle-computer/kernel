@@ -17,7 +17,18 @@ import {
   type Task,
 } from "../core.ts"
 import { GONE, newWorker, opensProgram, takesPages, WORKER, type World } from "../world.ts"
-import { type Cases, childOf, close, CREATE, lockAll, open, pipe, thread, unlink } from "./case.ts"
+import {
+  type Cases,
+  childOf,
+  close,
+  CREATE,
+  lockAll,
+  open,
+  pipe,
+  READ_WRITE,
+  thread,
+  unlink,
+} from "./case.ts"
 import type { Program } from "./program.ts"
 
 const [SOME_PAGES, SOME_PROCESSES] = [100, 3] as const
@@ -41,7 +52,7 @@ function lives(p: Program): void {
   const [lost, theirs] = childIn(p)
   thread(theirs)
   childOf(theirs)
-  open(theirs, "/open/b")
+  open(theirs, "/open/b", { rights: READ_WRITE })
   // The locks go at once, and the files only when the Worker has stopped. The first of these is somebody else's too.
   lockAll(p, lost, FILE, LockKind.FLOCK)
   for (const kind of [LockKind.PROCESS, LockKind.FLOCK]) lockAll(p, lost, OWN_FILE, kind)
