@@ -35,7 +35,7 @@ export class Room {
 
   /** Whether there is room for a program of which nobody knows yet how large it is. Hardly any begins with more. */
   get isAmple(): boolean {
-    return this.instances.refused === Infinity && !this.budget.refusal(MOST_PAGES)
+    return !this.instances.mayRefuse(MOST_PAGES) && !this.budget.refusal(MOST_PAGES)
   }
 
   // Instances
@@ -189,9 +189,9 @@ export class Room {
   toFork(p: Task, image: Image, isApart: boolean): number {
     const { program, number } = image
     const pages = pagesOf(image)
-    // A process has one shared memory, so the child has to be there before it can get its own. When the engine has refused as much
-    // before, only an instance that is there tells whether the parent can go on.
-    const reserves = number === NONE && (isApart || pages >= this.instances.refused)
+    // A process has one shared memory, so the child has to be there before it can get its own. When the engine may have none,
+    // only an instance that is there tells whether the parent can go on.
+    const reserves = number === NONE && (isApart || this.instances.mayRefuse(pages))
     const attempt = this.noted(() =>
       reserves
         ? this.reserveForFork(p, image, isApart)
