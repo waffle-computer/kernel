@@ -136,6 +136,10 @@ So a power cut never leaves a new site that can't start, and a volume that was s
 is never begun anew. When only its records are gone, the contents of its files are still in there, but a
 rescue needs a whole record too, so there is no call yet that gets them out.
 
+When saved changes are missing, the runtime that opens the workspace tells its page through `onError`. The
+message begins with "the disk has lost" or "the disk may have lost". In a
+[joined workspace](#workspace-presence) that is the leader's runtime, and the followers hear nothing.
+
 ## Erase a corrupt named root
 
 A named root (`filesystem: { storage: "opfs", name }`) lives outside the catalog, so `remove` cannot
@@ -293,8 +297,9 @@ wrote is lost then. It stays in memory, and the runtime tries again:
 - `dispose()` goes on trying until shortly before `filesystem.shutdownTimeoutMs` is over, or until the page is
   hidden or left and gives the volume to others. The last second of that time, or the last quarter of a
   limit below four seconds, is for closing the volume. It also stops as soon as it hears that the site's
-  data was cleared. Then it reports that it could not save everything. What is left is gone, as it is when
-  the tab closes first. After that, [the next page is told](#when-a-page-is-closed-before-everything-is-saved).
+  data was cleared. Then it reports that it could not save everything. What is left is gone, and the next
+  page isn't told of it. When the tab closes before `dispose()` is done, the rest is gone too, but then
+  [the next page is told](#when-a-page-is-closed-before-everything-is-saved).
 
 A page finds out by calling `runtime.filesystem.sync()` after work that must not get lost. When that
 fails, keep the page open, and tell the person that their last changes are only in this tab until there
