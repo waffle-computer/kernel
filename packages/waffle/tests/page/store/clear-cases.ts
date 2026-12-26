@@ -16,7 +16,10 @@ import {
 } from "./store-page.ts"
 import { Deed, PLACES, type Told, Trouble } from "./trouble.ts"
 
-/** Where a start stops after its last look whether the site was cleared, so that it does not notice that any more. */
+/**
+ * Where a start stops between a look whether the site was cleared and its next file call. That call still goes into the folder from before
+ * the clear, and can delete what a new tab has saved.
+ */
 const TOO_LATE: ReadonlySet<Trouble> = new Set([
   Trouble.PAUSE_NAMES,
   Trouble.PAUSE_FILE,

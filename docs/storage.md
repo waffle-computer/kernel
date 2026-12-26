@@ -655,13 +655,15 @@ ask for nothing more and fail with `OWNER_LOST`. Without IndexedDB, or while tha
 answer, they go on as if nothing was cleared. In two short moments a clear can still delete what a new
 tab has saved, or leave the site without any working file call, in every tab:
 
-- **Between two file calls of a page that is starting.** The next call is on its way by then, with a handle
-  from before the clear.
+- **Between two file calls of a page that is starting or runs `eraseCorrupt`.** The next call is on its way
+  by then, with a handle from before the clear. If that call is the one with which `eraseCorrupt` removes the
+  damaged file, it deletes the new tab's files and still reports success.
 - **While the Worker compares the folder because `site-sign` can't tell yet.** That is so in the first 20
   seconds of a new site, because a clear can delete the databases before the files. It is also so while
   the browser hasn't answered the first look at that database, which mostly takes milliseconds. A start
   waits half a second for this answer and then goes on without it. If it had to wait for the workspace or
-  for the file, or if an error came, it waits up to a second longer.
+  for the file, or if an error came, it waits up to a second longer. If the database gives its first answer
+  and is silent after that, a start waits for it once, for up to 20 seconds, and then goes on.
 
 A restart of the browser or a second clear brings the file calls back, but no deleted file. Chromium 161
 no longer has this fault.
