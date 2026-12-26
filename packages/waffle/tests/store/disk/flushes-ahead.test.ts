@@ -90,7 +90,8 @@ test("a save that comes in the middle of them only makes the rest", async () => 
       ticket = day.store.askSync()
     }
     tellSeen(day.w)
-    yield MINUTE_MS
+    // Count only through the save. Later idle time also flushes space set aside for deletions.
+    for (let ms = 0; ticket === undefined && ms < MINUTE_MS; ms++) yield 1
     expect(ticket).toBeDefined()
     expect(yield* synced(day, ticket)).toBe(0)
     expect(file.flushes - flushes).toBe(ALL)

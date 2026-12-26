@@ -15,7 +15,10 @@ let shared: Neighbourhood | undefined
 const said: string[] = []
 /** One system for all, so that what one attempt leaves behind can harm the next ones. */
 async function open(): Promise<Neighbourhood> {
-  shared ??= await Neighbourhood.open({ diagnostic: (line) => said.push(line) })
+  if (shared) return shared
+  const system = await Neighbourhood.open({ diagnostic: (line) => said.push(line) })
+  system.root.mkdir(FOLDER)
+  shared = system
   return shared
 }
 async function run(attempt: Attempt): Promise<string[]> {
