@@ -460,7 +460,7 @@ const TOO_OFTEN = 400
 function positionOf({ task, world: { files, kernel } }: Hand, fd: number): number {
   const handle = kernel.handleOf(kernel.file(task.slot, fd))
   const at = files.at.handle + handle * HandleField.WORDS + HandleField.POSITION
-  return files.f[at >> 1]!
+  return new Float64Array(files.w.buffer, files.w.byteOffset)[at >> 1]!
 }
 /** Each page of a file has bytes of its own. */
 const markOf = (page: number): number => 1 + (page % 250)
