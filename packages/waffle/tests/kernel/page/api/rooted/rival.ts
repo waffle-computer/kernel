@@ -1,6 +1,7 @@
 /** A program that changes the tree while the page works in it. It runs in the page's own thread, so nothing is left to chance. */
 import { expect } from "bun:test"
-import { type Files, ROOT_INO, StoreErrno, USER } from "../../../core.ts"
+import { type Files, StoreErrno } from "../../../core.ts"
+import type { Someone } from "../../beside.ts"
 
 /** Calls `act` whenever the lock is free for others: before every step of the page, and each time that a step takes it. */
 export function betweenHolds(files: Files, act: (gap: number) => void): () => void {
@@ -30,7 +31,7 @@ export function betweenHolds(files: Files, act: (gap: number) => void): () => vo
 export class Swapped {
   isLink = false
   constructor(
-    private readonly others: Files,
+    private readonly program: Someone,
     private readonly path: string,
     private readonly target: string,
   ) {}
@@ -38,11 +39,10 @@ export class Swapped {
     return `${this.path}.aside`
   }
   swap(): void {
-    const { aside, isLink, others, path, target } = this
-    others.actFor(USER, USER)
+    const { aside, isLink, program, path, target } = this
     const steps = isLink
-      ? [others.unlink(ROOT_INO, path), others.rename(ROOT_INO, aside, ROOT_INO, path)]
-      : [others.rename(ROOT_INO, path, ROOT_INO, aside), others.symlink(target, ROOT_INO, path)]
+      ? [program.unlink(path), program.rename(aside, path)]
+      : [program.rename(path, aside), program.symlink(target, path)]
     // The page may have removed what had the name.
     for (const errno of steps) expect([0, -StoreErrno.NOENT]).toContain(errno)
     this.isLink = !isLink

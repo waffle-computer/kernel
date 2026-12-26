@@ -7,7 +7,7 @@ import type { BytesOf } from "../../../kernel/core/source.ts"
 import { makePart } from "../../../kernel/core/making-in-rust.ts"
 import { type Order, partsOf } from "../../../kernel/core/making.ts"
 import { compileCore } from "../../../kernel/core/load.ts"
-import { newTables } from "../../../kernel/core/tables.ts"
+import { newTables, type Tables } from "../../../kernel/core/tables.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
 import {
   type CombinedCalls,
@@ -21,7 +21,7 @@ import {
   type Task,
 } from "../core.ts"
 import { answering, SteppedFiles } from "../world.ts"
-import { buildOf, Core, coreNamed } from "./builds.ts"
+import { AREAS, buildOf, Core, coreNamed } from "./builds.ts"
 import { CheckedCore, type Tally } from "./checked.ts"
 import { type Sim, transparent } from "./sim.ts"
 
@@ -46,7 +46,7 @@ function asProgram(signature: string, args: readonly number[]): readonly unknown
   })
 }
 /** The Wasm memory of each set of tables. A Worker that gets both from another one adds them. */
-export const memories = new WeakMap<SharedArrayBuffer, WebAssembly.Memory>()
+export const memories = new WeakMap<SharedArrayBuffer, Tables>()
 /** What the calls needed, in the build for tests. */
 export const tallies: Tally[] = []
 const unchosen = { ...answering }
@@ -54,12 +54,8 @@ const unchosen = { ...answering }
 export const forgetCore = (): void => void Object.assign(answering, unchosen)
 /** How often a lost Worker had the lock, and what was undone then. They are for the reports, and no part of what a call has left. */
 export const COUNTS = [G.LocksRecovered, G.UpdatesUndone, G.WordsUndone] as const
-/** From now on this core answers. With lanes, the tables have the room for their calls too. */
-export async function chooseCore(
-  chosen: string | undefined,
-  bytesOf: BytesOf,
-  hasLanes = false,
-): Promise<void> {
+/** From now on this core answers. */
+export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): Promise<void> {
   const core = coreNamed(chosen)
   if (core === Core.TYPESCRIPT) return void Object.assign(answering, unchosen, { isChosen: true })
   const modules = await compileCore(buildOf(core, bytesOf))
@@ -68,8 +64,8 @@ export async function chooseCore(
   answering.isRepaired = true
   answering.isChosen = true
   answering.tables = (at) => {
-    const tables = newTables(at, hasLanes)
-    const words = tables.buffer as unknown as SharedArrayBuffer
+    const tables = newTables(at, AREAS)
+    const words = tables.tables.buffer as unknown as SharedArrayBuffer
     memories.set(words, tables)
     return words
   }
@@ -84,7 +80,7 @@ export async function chooseCore(
   }
   answering.five = (calls, seat, guest, step) =>
     besideWorld(
-      { ...modules, tables: memories.get(calls.kernel.memory)! },
+      { ...modules, ...memories.get(calls.kernel.memory)! },
       isStepped,
       calls,
       seat,
@@ -99,11 +95,11 @@ export function madeInRust(core: RustCore, order: Order): number {
   }
   return 0
 }
-/** The five calls never wait in Rust, and there is no program here whose signal handlers could run. Each world adds its pause. */
+/** The five calls wait for nothing but the lock in Rust, and there is no program here whose signal handlers could run. Each world adds the lock and its pause. */
 const never = (): never => {
   throw new Error("nothing here waits")
 }
-const NO_WAITS: Omit<Waits, "pause"> = {
+const NO_WAITS: Omit<Waits, "pause" | "may_sleep"> = {
   wait: never,
   wait_once: never,
   wait_on: never,
@@ -111,19 +107,19 @@ const NO_WAITS: Omit<Waits, "pause"> = {
   now: never,
   of_shared: never,
   of_wall: never,
-  may_sleep: never,
   wait_for_lock: never,
   let_go: never,
   handles: (() => {}) as WebAssembly.ImportValue,
   broken_pipe: never,
   progress: never,
   go_on_from: never,
+  alarm_is_set: never,
 }
 
 /** A test may look at every pause, see `store-check.ts`. */
 export const watch: {
   stores?:
-    | ((tables: WebAssembly.Memory, calls: InWorker) => (site: number, address: number) => void)
+    | ((tables: Tables, calls: InWorker) => (site: number, address: number) => void)
     | undefined
 } = {}
 /** Which Worker makes the calls, and how large its tables are. */
@@ -131,9 +127,10 @@ export interface InWorker {
   readonly kernel: { readonly at: KernelLayout; readonly worker: number }
 }
 /** Runs `step` at every pause, and `beforeLock` when the module is about to take the lock. */
-function stoppable({ tables }: CoreModules, calls: CombinedCalls, step: () => void): Sim {
+function stoppable(all: CoreModules, calls: CombinedCalls, step: () => void): Sim {
+  const { tables } = all
   const { files, kernel } = calls
-  const look = watch.stores?.(tables, calls)
+  const look = watch.stores?.(all, calls)
   const lock = kernel.at.base + Head.LOCK
   const words = new Int32Array(tables.buffer)
   const pause = (site: number, address: number): void => {
@@ -198,9 +195,11 @@ function besideWorld(
   const waits = {
     ...NO_WAITS,
     pause: pause as WebAssembly.ImportValue,
+    may_sleep: (() => Number(core.around.mutex.mayPark)) as WebAssembly.ImportValue,
     wait_for_lock: (() => core.around.awaitLock()) as WebAssembly.ImportValue,
   }
-  const beside = core.beside(guest.memory, imports, budget, waits, seat.broken)
+  const pages = (): number => guest.pages()
+  const beside = core.beside(guest.memory, pages, imports, budget, waits, seat.broken)
   const through = (name: Name): Call => {
     const call = imports[IMPORTS[name][0]]![IMPORTS[name][1]] as unknown as Call
     return (...args) => {

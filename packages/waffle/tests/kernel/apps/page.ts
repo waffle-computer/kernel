@@ -2,7 +2,7 @@
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
 import { type Kernel, NONE, P, PAGE_OWNER, startFor, Task, WaitFor } from "../core.ts"
-import { sceneOf, workerBeside } from "../scene.ts"
+import { besideHost, sceneOf } from "../scene.ts"
 
 const USER = 1000
 
@@ -17,7 +17,7 @@ export interface Page {
 }
 
 export async function pageOn(host: SuspendHost): Promise<Page> {
-  const { kernel } = await workerBeside(host, PAGE_OWNER)
+  const { kernel } = await besideHost(host, PAGE_OWNER)
   const self = kernel.createHost(PAGE_OWNER)
   const { by } = await sceneOf(host)
   by.chdir(new Task(self, kernel.proc(self, P.Pid)), "/")

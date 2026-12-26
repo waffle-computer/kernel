@@ -6,7 +6,7 @@ import { LivesProperty } from "./rules.ts"
 const { ALONE, FREE, WHOLE, WOKEN } = LockProperty
 const { CLEARED, GIVEN_UP, STOPPED, TABLES } = LivesProperty
 const { PROGRESS } = ThreadProperty
-const { BURIAL, DISK_STATE, KERNEL, LAYOUT, LIVES, LOCK } = Source
+const { BURIAL, DISK_STATE, KERNEL, LAYOUT, LIVES, LOCK, STORE } = Source
 
 export const faults = [
   // As the lock was before the change "Never let two Workers have the kernel's lock when one of them is ended".
@@ -62,8 +62,8 @@ export const faults = [
     "page-gives-up-and-keeps-the-lock",
     FREE,
     LIVES,
-    "    await kernel.whenFree(dismiss, LAST_LOCK_MS)\n",
-    "    await kernel.whenFree(dismiss, LAST_LOCK_MS)\n    kernel.mutex.tryTake()\n",
+    "    if (isWhole) await this.closeVolume()\n",
+    "    if (isWhole) await this.closeVolume()\n    kernel.mutex.tryTake()\n",
   ),
   fault(
     "half-a-change-left",
@@ -117,12 +117,49 @@ export const faults = [
     "  if (seen !== 0) Atomics.notify(w, Head.LOCK, 1)\n",
     "",
   ),
+  // One that was told to stop looks at its mark wherever it gets the lock: in a promise, after a broken call, and when it still has it.
+  fault(
+    "told-to-stop-and-takes-the-lock-to-free-files",
+    ALONE,
+    LOCK,
+    "    if (this.words[Head.RETIRED + this.owner] !== this.alive) this.leave()\n    // After an earlier",
+    "    // After an earlier",
+  ),
+  fault(
+    "told-to-stop-and-tidies-up-under-the-lock",
+    ALONE,
+    KERNEL,
+    "    if (this.mutex.held() && this.mutex.take()) {\n",
+    "    if (this.mutex.held()) {\n",
+  ),
+  // Beside the exception for one that breaks down with a lock that it won after it was told to stop.
+  fault(
+    "told-to-stop-and-keeps-the-lock",
+    FREE,
+    LOCK,
+    "    this.releaseFor(this.owner)\n    this.onRetired()\n",
+    "    this.onRetired()\n",
+  ),
+  fault(
+    "told-to-stop-and-keeps-what-it-had-left",
+    ALONE,
+    LOCK,
+    "    if (this.words[Head.RETIRED + this.owner] !== this.alive) this.leave()\n    // It may have been cut short",
+    "    if (!isLeft && this.words[Head.RETIRED + this.owner] !== this.alive) this.leave()\n    // It may have been cut short",
+  ),
   fault(
     "number-free-with-its-mark",
     STOPPED,
     LOCK,
     "(Atomics.load(this.words, at) | IS_RETIRED) + 1)",
     "(Atomics.load(this.words, at) | IS_RETIRED) + 2)",
+  ),
+  fault(
+    "page-leaves-handles-of-an-ended-worker-open",
+    CLEARED,
+    KERNEL,
+    "await this.whenTaken(() => handles.close(handle), Infinity, isPointless)",
+    "await this.whenTaken(() => 0 * handle, Infinity, isPointless)",
   ),
   fault(
     "undone-before-its-end",
@@ -145,5 +182,26 @@ export const faults = [
     KERNEL,
     "    this.retag(QUARANTINE_TAG + worker, 0)\n",
     "    this.retag(0, QUARANTINE_TAG + worker)\n",
+  ),
+  fault(
+    "asks-and-goes-on",
+    STOPPED,
+    KERNEL,
+    "  heed(): void {\n    if (this.mutex.isRetired) this.mutex.onRetired()\n",
+    "  heed(): void {\n    if (this.mutex.isRetired) return\n",
+  ),
+  fault(
+    "kept-handle-stays-open",
+    CLEARED,
+    STORE,
+    "  closeKept(): void {\n    if (this.kept === 0) return\n",
+    "  closeKept(): void {\n    if (this.kept >= 0) return\n",
+  ),
+  fault(
+    "kept-handle-closed-without-the-lock",
+    ALONE,
+    STORE,
+    "    if (this.kept === 0) return\n    this.begin()\n",
+    "    if (this.kept === 0) return\n",
   ),
 ]

@@ -46,23 +46,26 @@ export function sceneOf(host: Hosted): Promise<World> {
   scenes.set(host.kernel, made)
   return made
 }
-/** Another Worker in the system of a host, or its page, with the core that the host has. */
-export async function workerBeside(
+async function newScene(host: Hosted): Promise<World> {
+  const scene = await besideHost(host)
+  beginRoot(scene)
+  return scene
+}
+/** The Worker without its process. A host whose programs count all processes needs that, see `beginRoot`. */
+export async function besideHost(
   { kernel: { memory, at }, core }: Hosted,
-  worker: number,
-  tasks: Task[] = [],
+  worker = WORKER,
 ): Promise<World> {
-  if (core) memories.set(memory, core.modules.tables)
+  if (core) memories.set(memory, core.modules)
   await chooseCore(process.env.LAB_CORE, coreFile)
-  const made = newWorker(memory, at, worker, tasks)
+  const scene = newWorker(memory, at, worker, [])
   // This Worker keeps its own, and the next test file may need the usual one.
   if (!isChosen) forgetCore()
-  return made
+  return scene
 }
-async function newScene(host: Hosted): Promise<World> {
-  const tasks: Task[] = []
-  const scene = await workerBeside(host, WORKER, tasks)
-  const { kernel } = scene
+/** Its process of root. Whoever needs it only for a moment ends it with `endRoot`, and may begin another one. */
+export function beginRoot(scene: World): void {
+  const { kernel, tasks } = scene
   const slot = kernel.createHost(WORKER)
   if (slot < 0) throw new Error(`no process: ${slot}`)
   // It stands for a program, which gets no more than one.
@@ -71,7 +74,9 @@ async function newScene(host: Hosted): Promise<World> {
   tasks.push(root)
   scene.seat.proc = root
   if (scene.by.chdir(root, "/") !== 0) throw new Error("no directory to work in")
-  return scene
+}
+export function endRoot({ kernel, tasks }: World): void {
+  for (const { slot } of tasks.splice(0)) kernel.end(slot, 0)
 }
 
 /** Gives a file so many bytes. What is new in it takes no room. */

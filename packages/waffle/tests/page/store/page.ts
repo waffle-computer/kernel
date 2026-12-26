@@ -6,13 +6,13 @@ import { createRuntime } from "../../../kernel/page/api/start.ts"
 import { startMachine } from "../../../kernel/page/own/machine.ts"
 import type { Runtime } from "../../../runtime.ts"
 import { Errno } from "../../../vfs/errno.ts"
-import { type Files, FIRST_VOLUME, ROOT_INO, type Room, RoomKind } from "../../kernel/core.ts"
-import { type Deed, type Gate, type Order, PLACES, type Told, type Trouble } from "./trouble.ts"
+import { type Files, Head } from "../../kernel/core.ts"
+import { type Deed, type Gate, type Order, PLACES, type Told, Trouble } from "./trouble.ts"
 
 /** The runtime's files are at the root of this site. */
 const FILES = "/"
 const DISK_WORKER = new URL("/disk-worker.js", location.href).href
-const PAUSES = new Set<Trouble>(PLACES)
+const PAUSES = new Set<Trouble>(PLACES).add(Trouble.PAUSE_HELD)
 let trouble: Trouble | undefined
 /** The names go into the tree on the disk soon after every commit, so that the next start has to read them there. */
 let areTreesWritten = false
@@ -85,20 +85,16 @@ async function told(work: () => Promise<unknown>): Promise<Told | null> {
     return { name: String(name), code, errno, message: String(message) }
   }
 }
+/** What a page finds in a file. */
+export type Seen = { readonly text: string | null } | { readonly failed: Told }
 let runtime: Runtime | undefined
-/** The runtime's own store. The page's calls cannot set the mode of a file yet. */
-let store: Files | undefined
+/** The words of the runtime's store. */
+let words: Files["w"] | undefined
 function usedBlocks(): number {
-  const room: Room = {
-    kind: RoomKind.DISK,
-    blocks: 0,
-    free: 0,
-    available: 0,
-    files: 0,
-    freeFiles: 0,
-  }
-  store!.room(FIRST_VOLUME, room)
-  return room.blocks - room.free
+  const [all, free, unsaved] = [Head.DISK_BLOCKS, Head.DISK_FREE, Head.DIRTY_PAGE_COUNT].map(
+    (count) => Atomics.load(words!, count),
+  )
+  return all! - free! + unsaved!
 }
 /** Some change, and time for what the disk Worker does when nobody waits. */
 async function commit(i: number): Promise<void> {
@@ -107,7 +103,7 @@ async function commit(i: number): Promise<void> {
 }
 const start: StartMachine = async (...given) => {
   const machine = await startMachine(...given)
-  store = machine.files
+  words = machine.files.w
   return machine
 }
 const ops = {
@@ -138,10 +134,7 @@ const ops = {
   async install(name: string, path: string): Promise<void> {
     const bytes = await (await fetch(`/${name}.wasm`)).bytes()
     await runtime!.filesystem.writeFile(path, bytes)
-    await store!.patient(() => {
-      store!.actFor(0, 0)
-      return store!.chmod(ROOT_INO, path, 0o755)
-    })
+    await runtime!.filesystem.chmod(path, 0o755)
   },
   /** What the program writes to its standard output. */
   async run(path: string, ...args: string[]): Promise<string> {
@@ -180,6 +173,12 @@ const ops = {
   /** Null when there is no such file. */
   async read(path: string): Promise<string | null> {
     return (await runtime!.filesystem.readText(path)) ?? null
+  },
+  /** The same, or why nobody can say that any more. */
+  async look(path: string): Promise<Seen> {
+    let text: string | null = null
+    const failed = await told(async () => void (text = await ops.read(path)))
+    return failed ? { failed } : { text }
   },
   /**
    * The page has no time for anything: for `ms`, and then until programs have read from the disk `more` times again. Says how

@@ -33,6 +33,8 @@ export const FileLocksMoment = {
   WAITED: "file-locks.waited",
   /** Programs would have waited for each other for ever, and one of them was refused. */
   CIRCLE: "file-locks.circle",
+  /** A process closed a second descriptor of a file, and lost what it had there. */
+  CLOSED: "file-locks.given-up-by-a-close",
   /** Somebody waited for a lock of a program that ended without giving it back, and got it. */
   FREED: "file-locks.freed-by-a-death",
 } as const
@@ -88,9 +90,9 @@ class Story {
     notes: readonly Note[],
   ) {
     this.parts = new PartRules(rules, plan.ends ? pageOf(plan) : NOBODY)
-    this.programs = plan.programs.map(() => ({
+    this.programs = plan.programs.map(({ kind }) => ({
       owners: [],
-      held: new Held(plan.kind),
+      held: new Held(kind),
       asking: undefined,
       isEnding: false,
       isBusy: false,
@@ -108,14 +110,17 @@ class Story {
     if (program) this.hears(program, note)
     if (kind === Called.CHANGED) this.calls(a)
     if (kind === Saw.ROW) this.rows.add(note)
-    if (kind === N.OWNS) program!.owners[a] = { number: note.b, inode: note.d }
+    if (kind === (Seen.LOCK as number) && note.b === 0) this.rows.settle()
+    if (kind === N.OWNS)
+      program!.owners[a] = { kind: program!.held.kind, number: note.b, inode: note.d }
     // From here on the page does what is left of its call.
     if (kind === N.BURIES) this.ends(this.programs[VICTIM]!)
     if (kind === N.BURIED) {
       this.parts.buried(VICTIM)
       this.leaves(this.programs[VICTIM]!)
     }
-    if (kind === N.ASKS) this.asks(program!, this.plan.programs[actor]![a]!, `${actor} ${a}`)
+    if (kind === N.ASKS)
+      this.asks(program!, this.plan.programs[actor]!.requests[a]!, `${actor} ${a}`)
     this.lookAround(note)
   }
   private calls(word: number): void {
@@ -175,7 +180,7 @@ class Story {
   }
   private leaves(program: Program): void {
     this.isThrough(program)
-    program.held = new Held(this.plan.kind)
+    program.held = new Held(program.held.kind)
     program.asking = undefined
     program.isDead = false
   }
@@ -199,7 +204,9 @@ class Story {
   private gets(program: Program, asking: Asking, note: Note): void {
     const { actor, a, step } = note
     const { request, hasSlept, isOrphans } = asking
-    const other = this.othersOf(program).find((one) => this.surelyHeldBy(one)?.excludes(request))
+    const other = this.othersOf(program).find((one) =>
+      this.surelyHeldBy(one)?.excludes(program.held, request),
+    )
     this.rules.always(
       FileLocksProperty.ALONE,
       other === undefined,
@@ -207,16 +214,19 @@ class Story {
       `program ${actor} with request ${a} at step ${step}, beside program ${this.programs.indexOf(other!)}`,
     )
     this.isThrough(program)
-    program.held = program.held.after(request)
+    const { held } = program
+    program.held = held.after(request)
     program.asking = undefined
     this.compare(program, note)
+    if (request.closes && held.hasOn(request.file) && !program.held.hasOn(request.file))
+      this.rules.sometimes(FileLocksMoment.CLOSED)
     if (hasSlept) this.rules.sometimes(FileLocksMoment.WAITED)
     if (hasSlept && isOrphans) this.rules.sometimes(FileLocksMoment.FREED)
   }
   private isRefused(program: Program, asking: Asking, note: Note): void {
     const { actor, a, b, step } = note
     const { request, isBlocked, isInCircle } = asking
-    const isOfProcess = this.plan.kind === LockKind.PROCESS
+    const isOfProcess = program.held.kind === LockKind.PROCESS
     // A program that may not wait is told so. One that may is refused only when nobody could ever go on.
     const isRight = program.held.mayWait(request)
       ? isOfProcess && b === LockErrno.DEADLK && isInCircle
@@ -249,10 +259,14 @@ class Story {
       const { asking } = program
       if (!asking) continue
       const others = this.othersOf(program)
-      const isBlocked = others.some((one) => this.perhapsHeldBy(one).excludes(asking.request))
+      const isBlocked = others.some((one) =>
+        this.perhapsHeldBy(one).excludes(program.held, asking.request),
+      )
       asking.isBlocked ||= isBlocked
       asking.isInCircle ||= this.isInCircle(program)
-      asking.isOrphans ||= others.some((one) => one.isDead && one.held.excludes(asking.request))
+      asking.isOrphans ||= others.some(
+        (one) => one.isDead && one.held.excludes(program.held, asking.request),
+      )
       asking.callers = isBlocked ? undefined : (asking.callers ?? busyOf(others))
       if (!asking.isAsleep || asking.isCalled) continue
       // Whoever gives something up, or finds this one on the list, calls it before its own call is over.
@@ -264,14 +278,15 @@ class Story {
       )
     }
   }
-  /** Whether it waits for others who wait for it. While somebody waits it has what it had before. */
+  /** Whether it waits for others who wait for it, all with locks of their processes. While somebody waits it has what it had before. */
   private isInCircle(program: Program): boolean {
     const found = new Set<Program>()
     const next = [program]
     for (let one = next.pop(); one; one = next.pop()) {
       const { request } = one.asking!
       const blockers = this.othersOf(one).filter(
-        ({ held, asking }) => asking && held.excludes(request),
+        ({ held, asking }) =>
+          asking && held.kind === LockKind.PROCESS && held.excludes(one.held, request),
       )
       if (blockers.includes(program)) return true
       next.push(...blockers.filter((blocker) => !found.has(blocker)))

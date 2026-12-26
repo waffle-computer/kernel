@@ -1,5 +1,5 @@
 /** The servers of programs, as `network()` shows them: a list that says whose they are, news of it, and a way to each. */
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import type {
   RuntimeNetwork,
   RuntimeNetworkListener,
@@ -13,21 +13,23 @@ import {
   Domain,
   Kernel,
   MAX_SOCKETS,
-  newAddress,
   P,
   Socket,
   SocketState,
-  SocketType,
 } from "../../../core.ts"
 import { bytesOf, Process, textOf, until } from "../../../preview/place.ts"
+import { inet, inet6, unix } from "../../../core/socket-steps.ts"
 import type { FileRuntime } from "../files/file-runtime.ts"
 import { endAll, start } from "../rooted/product.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 
 const PORT = 3000
 /** `::ffff:127.0.0.1` */
-const IPV4_IN_IPV6 = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1)
+const IPV4_IN_IPV6 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1]
 /** So long the page may take to see something that no word of the tables tells it. */
 const MOMENT_MS = 30
 
@@ -40,17 +42,13 @@ interface World extends FileRuntime {
 }
 async function world(): Promise<World> {
   const all = await start()
-  const worker = new Kernel(all.memory, all.at, 0)
+  const { kernel: worker } = all.beside.world
   const network = await all.runtime.network()
   return {
     ...all,
     network,
     worker,
-    program() {
-      const slot = worker.createHost(0)
-      worker.setProc(slot, P.IsPage, 0)
-      return new Process(worker, slot)
-    },
+    program: () => new Process(all.beside),
     ports: () => network.getListenerSnapshot().map(portOf),
   }
 }
@@ -67,7 +65,7 @@ test("the list says which program has a port and which command that belongs to",
   const server = program()
   const app = 3
   worker.setProc(server.slot, P.App, app + 1)
-  worker.update(() => worker.set(APP_BASE + app * App.WORDS + App.First, 77))
+  worker.words[APP_BASE + app * App.WORDS + App.First] = 77
   const { listener } = server.listen(PORT)
   expect(network.getListenerSnapshot()).toEqual([
     {
@@ -95,9 +93,9 @@ test("the list is the same one until something changes, and nobody can change it
 })
 test("a child that keeps the port of a server is the owner after the server's end", async () => {
   const { network, program, ports } = await world()
-  const [server, child] = [program(), program()]
-  child.kernel.setProc(child.slot, P.Parent, server.slot)
-  child.share(server.listen(PORT))
+  const server = program()
+  server.listen(PORT)
+  const child = server.fork()
   const [before] = network.getListenerSnapshot()
   expect(ports()).toEqual([[PORT, server.pid]])
   server.end()
@@ -107,25 +105,25 @@ test("a child that keeps the port of a server is the owner after the server's en
 })
 test("a server that changes hands during a look stays in the list", async () => {
   const { network, program, ports } = await world()
-  // The look comes to the child first.
-  const [child, server] = [program(), program()]
-  const listener = server.listen(PORT)
+  const [gone, server] = [program(), program()]
+  server.listen(PORT)
+  // The look comes to its row first, which the child gets then.
+  gone.end()
   const before = network.getListenerSnapshot()
   const { fdHigh } = Kernel.prototype
-  let isHandedOn = false
+  let child: Process | undefined
   const spy = spyOn(Kernel.prototype, "fdHigh").mockImplementation(function (this: Kernel, slot) {
-    if (slot === server.slot && !isHandedOn) {
-      isHandedOn = true
-      child.share(listener)
+    if (slot === server.slot && !child) {
+      child = server.fork()
       server.end()
     }
     return fdHigh.call(this, slot)
   })
   const during = network.getListenerSnapshot()
   spy.mockRestore()
-  expect(isHandedOn).toBe(true)
+  expect(child!.slot).toBeLessThan(server.slot)
   expect(during).toBe(before)
-  expect(ports()).toEqual([[PORT, child.pid]])
+  expect(ports()).toEqual([[PORT, child!.pid]])
 })
 test("a look never gives one server the port of another one that had its row", async () => {
   const { worker, program } = await world()
@@ -256,25 +254,26 @@ test("the end of the runtime ends the list and every way at once, and says so", 
 test("a listener has the address and the family that reach it, and one without a port isn't there", async () => {
   const { network, worker, program } = await world()
   const { sockets } = addedTo(worker)
-  const { slot } = program()
-  const files = new Map<number, number>()
-  const listen = (port: number, bind: Partial<ReturnType<typeof newAddress>>): void => {
-    const { domain = Domain.INET4 } = bind
-    const fd = sockets.open(slot, domain, SocketType.STREAM, true, true)
-    const file = worker.file(slot, fd)
-    expect(sockets.bind(file, { ...newAddress(), port, ...bind })).toBe(0)
-    expect(sockets.listen(file, 1)).toBe(0)
-    files.set(port, file)
+  const { sockets: own } = program()
+  const servers = new Map<number, number>()
+  const bind = (domain: Domain, address: Uint8Array): number => {
+    const fd = own.open(domain)
+    expect(own.bind(fd, address)).toBe(0)
+    return fd
   }
-  listen(1, {})
-  listen(2, { isAny: true })
-  listen(3, { domain: Domain.INET6 })
-  listen(4, { domain: Domain.INET6, isAny: true })
-  listen(6, { domain: Domain.INET6, host: IPV4_IN_IPV6 })
-  listen(0, { domain: Domain.UNIX, name: bytesOf("\0name") })
+  const listen = (port: number, domain: Domain, address: Uint8Array): void => {
+    const fd = bind(domain, address)
+    expect(own.listen(fd, 1)).toBe(0)
+    servers.set(port, fd)
+  }
+  listen(1, Domain.INET4, inet(1))
+  listen(2, Domain.INET4, inet(2, [0, 0, 0, 0]))
+  listen(3, Domain.INET6, inet6(3))
+  listen(4, Domain.INET6, inet6(4, [0]))
+  listen(6, Domain.INET6, inet6(6, IPV4_IN_IPV6))
+  listen(0, Domain.UNIX, unix("\0name"))
   // It has a port, but nobody can connect to it.
-  const file = worker.file(slot, sockets.open(slot, Domain.INET4, SocketType.STREAM, true, true))
-  sockets.bind(file, { ...newAddress(), port: 5 })
+  bind(Domain.INET4, inet(5))
   expect(listeningIn(sockets).map(({ port, family, address }) => [port, family, address])).toEqual([
     [1, "IPv4", "127.0.0.1"],
     [2, "IPv4", "0.0.0.0"],
@@ -287,8 +286,7 @@ test("a listener has the address and the family that reach it, and one without a
   // The page reaches each of them, whatever its family.
   for (const { route } of all) {
     network.resolveListener(route)!.connect(sink, {})
-    const file = files.get(route.port)!
-    await until(() => sockets.accept(slot, file, false, true, true) >= 0)
+    await until(() => own.accept(servers.get(route.port)!) >= 0)
   }
   // And in its own family: of two connections with IPv6, both ends have it. The server at port 6 has a socket for IPv6 too.
   const withIpv6 = Array.from({ length: MAX_SOCKETS }, (_, socket) => socket).filter(

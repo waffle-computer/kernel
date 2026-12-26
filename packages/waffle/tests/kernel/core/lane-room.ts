@@ -37,10 +37,11 @@ import { AREA } from "../../../kernel/core/area.ts"
 import { type Imports, offeredBy, type RustCore } from "../../../kernel/core/core.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
+import { copiesOf, unsigned } from "../../../kernel/lane/room.ts"
 import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { buildPauses, watchLanes } from "../../../scripts/build-kernel.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Change, Errno, MaskChange, Ready, Signal } from "../core.ts"
+import { Change, Errno, FD_PREOPEN, MaskChange, P, PROC_BASE, Ready, Signal } from "../core.ts"
 import { AT_CWD } from "../world.ts"
 import { Command } from "./added.ts"
 import { coreFile } from "./files.ts"
@@ -85,6 +86,8 @@ const END_BYTES = 1024
 /** How the bytes of a path go to the kernel: 64 in registers each time. */
 const REGISTERS = 64
 const PIECE_BYTES = 8
+/** `struct statfs`, `struct sysinfo`, and the first clock of `setitimer`. */
+const [STATFS_BYTES, SYSINFO_BYTES, REAL_TIMER] = [88, 64, 0]
 const BYTES_OF_COUNT = 4
 const PIECE_LENGTH = 4
 const [BYTES, MODE] = [100, 0o666]
@@ -182,6 +185,18 @@ function countsAt(at: number, unit: number): readonly number[] {
   )
 }
 
+/** Some bytes of the window, up to `end` and without it. */
+interface Stretch {
+  readonly from: number
+  readonly end: number
+}
+/** What the lane copies from the room into the window after this call. */
+const copiedAfter = (call: string, args: Args): readonly Stretch[] =>
+  copiesOf(call, SHAPES.get(call)!).tells.map(({ kind, at, bytes, count }) => {
+    const from = unsigned(args, at)
+    return { from, end: from + (kind === Kind.Output ? unsigned(args, count) * bytes : bytes) }
+  })
+
 /** How a call is made when nothing is wrong with it. */
 interface Right {
   readonly args: Args
@@ -246,6 +261,10 @@ class Room {
   private readonly reached = new Set<number>()
   private readonly strays = new Map<string, string>()
   private readonly errors: string[] = []
+  /** See `copiedAfter`. Only while a call is made as it is right, because the others may name a place twice. */
+  private copied: readonly Stretch[] = []
+  /** The calls whose answer goes into the window, and then the lane copies what was there before over it. */
+  private readonly undone = new Set<string>()
   private now = ""
   private way = SHORT_WAY
   /** What a long write into a file has left after its first step. */
@@ -261,6 +280,7 @@ class Room {
   private readonly file = this.openLong()
   private readonly free = this.h.open("/open/a", { write: true })
   private readonly directory = this.h.open("/open", { flags: Open.DIRECTORY })
+  private readonly root = this.openRoot()
   private readonly child = childOf(this.h, this.h.task)
   private readonly events: Events
   private readonly sockets: Sockets
@@ -295,12 +315,19 @@ class Room {
     this.apart = exports.apart as WebAssembly.Global<"i32">
     this.events = this.newEvents()
     this.sockets = this.newSockets()
-    const all = [this.file, this.free, this.directory]
+    const all = [this.file, this.free, this.directory, this.root]
     this.next = 1 + Math.max(...all, ...Object.values(this.events), ...Object.values(this.sockets))
     this.rights = this.allRights()
     this.prepare()
   }
 
+  /** As the host opens it for a program. */
+  private openRoot(): number {
+    const fd = this.h.open("/")
+    const { words } = this.h.world
+    words[PROC_BASE + this.h.task.slot * P.WORDS + P.Fds + fd]! |= FD_PREOPEN
+    return fd
+  }
   private newEvents(): Events {
     this.enter(this.h.task.slot)
     const { exports } = this
@@ -427,6 +454,9 @@ class Room {
       stage.set(named(from, bytes), offset)
     const empty = (offset: number, to: number, bytes: number): void => {
       const place = named(to, bytes)
+      const at = to >>> 0
+      if (this.copied.some(({ from, end }) => at < end && at + place.length > from))
+        this.undone.add(this.now)
       place.set(stage.subarray(offset, offset + place.length))
     }
     const pour = (from: number, bytes: number): void => void named(from, bytes)
@@ -448,6 +478,7 @@ class Room {
           "handles",
           "hands_on",
           "go_on_from",
+          "alarm_is_set",
         ].map((name) => [name, () => 0]),
       ),
       done_before: () => {
@@ -469,7 +500,7 @@ class Room {
     return [at, new TextEncoder().encodeInto(text, this.bytes.subarray(START + at)).written]
   }
   private allRights(): Rights {
-    const { file, directory } = this
+    const { file, directory, root } = this
     const { event, epoll, timer, watcher } = this.events
     const known = this.path(FIRST, "/open/a")
     const from = [AT_CWD, FOLLOW] as const
@@ -506,6 +537,8 @@ class Room {
     const wasi: Rights = {
       fd_fdstat_get: { args: [file, OUT] },
       fd_filestat_get: { args: [file, OUT] },
+      fd_prestat_dir_name: { args: [root, BUFFER, 1] },
+      fd_prestat_get: { args: [root, OUT] },
       fd_read: [
         { args: [file, LIST, 2, OUT], before: rewind },
         { args: [datagrams, LIST, 2, OUT], before: hearDatagram, looks: 2 },
@@ -538,6 +571,7 @@ class Room {
         args: [file, Command.GET, LockMode.WRITE, Whence.SET, 0n, 0n, OUT],
         other: [this.free, Command.GET, LockMode.WRITE, Whence.SET, 0n, 0n, OUT],
       },
+      fd_statfs: { args: [file, OUT, STATFS_BYTES] },
       // As long as the answer, so that the last byte of the room is used. The same for the one event of `epoll_pwait`.
       getcwd: { args: [BUFFER, folder[1], OUT], before: enterFolder },
       inotify_add_watch: { args: [watcher, ...known, Change.GONE] },
@@ -552,14 +586,19 @@ class Room {
         other: [AT_CWD, ...this.path(THIRD, FAR_APART), 0n],
         before: () => void this.path(THIRD, FAR_APART),
       },
+      path_statfs: { args: [...from, ...known, OUT, STATFS_BYTES] },
+      sysinfo: { args: [OUT, SYSINFO_BYTES] },
       umask: { args: [0, OUT] },
     }
     const { EXITED, NOHANG, NOWAIT, WUSAGE } = WaitOption
     const proc: Rights = {
+      children_cpu_time: { args: [OUT] },
       claim_signal: { args: [OUT], before: send(Signal.INT) },
       clock_nanosleep: { args: [Clock.MONOTONIC, 0, NUMBERS, OUT] },
       epoll_ctl: { args: change },
       epoll_pwait: { args: [epoll, BUFFER, 1, 0n, NUMBERS + 8, OUT], before: hear },
+      itimer_get: { args: [REAL_TIMER, OUT] },
+      itimer_set: { args: [REAL_TIMER, NUMBERS, OUT] },
       pipe2: { args: [OUT, 0] },
       ppoll: [
         { args: [...poll, NUMBERS + 8] },
@@ -769,10 +808,12 @@ class Room {
   /** The call as it is right, and with each of its addresses changed. Answers what these are. */
   private *all(call: string, right: Right): Generator<string> {
     this.now = call
+    this.copied = copiedAfter(call, right.args)
     // The first one may remove what it names, and those after it find nothing.
     this.make(call, right)
     if (right.other) this.make(call, right, right.other)
     const answer = this.make(call, right)
+    this.copied = []
     if (answer === Answer.NOT_HERE) this.errors.push(`${call} is not made in Rust`)
     for (const part of SHAPES.get(call)!.parts.flatMap(withLength)) {
       if (part.kind === Kind.I32 || part.kind === Kind.I64) continue
@@ -872,6 +913,7 @@ class Room {
     for (const call of MESSAGES) this.inParts(call)
     addresses.add(this.cutShort(LIST_NAMES))
     addresses.add(this.emptied(READ))
+    for (const call of this.undone) this.errors.push(`${call}: its answer is copied over`)
     const { bytes, sites, strays, errors, reached } = this
     const isAround = (_: number, at: number): boolean => at < START || at >= START + WINDOW_BYTES
     if (strays.size === 0 && bytes.some((byte, at) => isAround(byte, at) && byte !== AROUND))

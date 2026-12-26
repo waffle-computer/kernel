@@ -315,6 +315,17 @@ export function readInode(tree: Tree, file: number): Int32Array | undefined {
 
 export const firstPageOf = (stretch: number): number => stretch * STRETCH
 
+/** One of these records changes this file, or a name in this folder. */
+export function isAbout(file: number, groups: readonly Int32Array[]): boolean {
+  let isFound = false
+  const look = (changed: number): void => {
+    isFound ||= changed === file
+  }
+  const all = { drop: look, unname: look, inode: look, name: look, text: look, placed: look }
+  for (const words of groups) eachRecord(words, all)
+  return isFound
+}
+
 /** Contents in blocks that follow each other, with the checksum of each. */
 export interface Run {
   readonly block: number

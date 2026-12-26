@@ -8,6 +8,7 @@ const publicExports = [
   ".",
   "./workspaces",
   "./programs",
+  "./adapter",
   "./preview",
   "./vite",
   "./workers/display",

@@ -2,6 +2,8 @@
  * What `poll` answers about each kind of open file, and what ends its wait.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/polls.ts [CASE...]`.
  */
+// First, before anybody keeps the clock.
+import { everyLook } from "./moving-clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Clock, FdFlag } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
@@ -12,8 +14,9 @@ import { stopClock, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
+import { EventProgram, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
-import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
+import { type Case, type Findings, holdsTime, isInRust, onWaits, runCases } from "./findings.ts"
 import { type Asked, atMoment, forEnd, forErrors, inTime, toRead, toWrite } from "./polling.ts"
 import { Asleep, BUFFER, Program } from "./program.ts"
 import { openAs, Rights, socketPair } from "./programs.ts"
@@ -53,26 +56,13 @@ function reads(f: Findings, program: Program, fd: number, bytes = PIPE_BYTES): v
 }
 /** An `eventfd` with this number in it. */
 function eventWith(h: Hand, low: number, high = 0): number {
-  const { events } = eventsOf(h.world)
-  const fd = events.create(h.task.slot, low, false, false, false)
-  if (high === 0) return fd
-  const bytes = new Uint8Array(new Uint32Array([0, high]).buffer)
-  events.write(h.task.slot, h.world.kernel.file(h.task.home, fd), true, bytes)
+  const program = new EventProgram(h)
+  const fd = program.eventfd(low)!
+  if (high > 0) program.add(fd, BigInt(high) << 32n)
   return fd
 }
 const signalFile = (h: Hand, signal: Signal): number =>
-  eventsOf(h.world).signals.create(h.task.slot, 1 << signal, false, false)
-/** Time stands still here but for what `act` adds to it, so it doesn't matter how busy the computer is. */
-function holdsTime(act: (time: { at: number }) => void): void {
-  const now = performance.now.bind(performance)
-  const time = { at: now() }
-  performance.now = () => time.at
-  try {
-    act(time)
-  } finally {
-    performance.now = now
-  }
-}
+  new EventProgram(h).signalfd(-1, setOf(signal))!
 /** That this poll has to wait, and after how many milliseconds it would look again. */
 function sleeps(f: Findings, h: Hand, program: Program, wanted: number, ...asked: Asked[]): void {
   let sleeps = 0
@@ -241,7 +231,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { kernel } = h.world
     const [program, writer, timing] = [new Program(h), new Program(h), new Timing(h)]
     const watching = new Watching(h)
-    const { events } = eventsOf(h.world)
+    const counter = new EventProgram(h)
     program.pipe()
     program.pipe()
     writes(f, program, 3, PIPE_BYTES)
@@ -256,27 +246,12 @@ const cases: Readonly<Record<string, Case>> = {
     const all = [toRead(0), toWrite(3), toRead(empty), toWrite(full)].concat(
       [timer, signals, epoll].map(toRead),
     )
-    const one = new Uint8Array(new BigUint64Array([1n]).buffer)
-    const eight = new Uint8Array(8)
-    const file = (fd: number): number => kernel.file(h.task.home, fd)
+    const isFull = (BigInt(HIGHEST) << 32n) | BigInt(HIGHEST - 1)
     const acts: Readonly<Record<string, readonly [act: () => void, undo: () => void]>> = {
       "1 in": [() => writes(f, writer, 1), () => reads(f, writer, 0)],
       "2 out": [() => reads(f, writer, 2, 4096), () => writes(f, writer, 3, 4096)],
-      "3 in": [
-        () => void events.write(h.task.slot, file(empty), true, one),
-        () => void events.read(h.task.slot, file(empty), true, eight),
-      ],
-      "4 out": [
-        () => void events.read(h.task.slot, file(full), true, eight),
-        () => {
-          events.write(
-            h.task.slot,
-            file(full),
-            true,
-            new Uint8Array(8).fill(HIGHEST).fill(HIGHEST - 1, 0, 1),
-          )
-        },
-      ],
+      "3 in": [() => void counter.add(empty, 1n), () => void counter.take(empty)],
+      "4 out": [() => void counter.take(full), () => void counter.add(full, isFull)],
       "5 in": [() => timing.set(timer, -1), () => timing.set(timer, undefined)],
       "6 in": [
         () => void kernel.kill(h.task.pid, Signal.INT),
@@ -375,6 +350,28 @@ const cases: Readonly<Record<string, Case>> = {
     timing.set(later, 2 * LONG_MS)
     sleeps(f, h, program, LONG_MS, toRead(sooner), toRead(later))
     sleeps(f, h, program, LONG_MS, toRead(later), toRead(sooner))
+    f.isWhole(h)
+    isInRust(f, h, "poll_oneoff")
+  },
+  "a timer comes due for all of one poll or for none of it"(f) {
+    const h = new Hand(false)
+    const [program, watching, timing] = [new Program(h), new Watching(h), new Timing(h)]
+    const [timer, inner] = [timing.create(), watching.create()]
+    watching.control(inner, Ctl.ADD, timer, Ready.In)
+    const asked = [timer, inner, timer, inner, timer, inner].map(toRead)
+    const all = asked.map((_, index) => `${index + 1} in`).join(", ")
+    const heard = new Set<string>()
+    // The clock goes on with each look at it, so the timer comes due between two looks, sooner or later in a poll.
+    everyLook(STEP_MS, () => {
+      for (let looks = 0; looks < 3 * asked.length; looks++) {
+        timing.set(timer, (looks + 0.5) * STEP_MS)
+        for (let polls = 0; polls <= looks + 1; polls++) {
+          f.equal("a poll", program.poll(...asked, inTime(Clock.MONOTONIC, 0)), 0)
+          heard.add(program.heard.replace(/(, )?\d+ time$/, ""))
+        }
+      }
+    })
+    f.equal("what the polls heard", Array.from(heard).toSorted().join(" | "), ` | ${all}`)
     f.isWhole(h)
     isInRust(f, h, "poll_oneoff")
   },

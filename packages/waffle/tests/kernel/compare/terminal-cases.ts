@@ -3,7 +3,6 @@ import { SignalMode } from "../../../kernel/abi/wire.ts"
 import {
   Cc,
   CC_BYTE,
-  FILE_ACCESS,
   FlowCall,
   Flush,
   G,
@@ -12,19 +11,17 @@ import {
   Job,
   Lflag,
   LineWord as L,
-  Master,
   Oflag,
   P,
   PTY_MAJOR,
   PtyFlag,
   Signal,
   T,
-  TERMINAL_BASE,
   TerminalRow as Y,
   TermiosWord,
   THREAD_OVER,
 } from "../core.ts"
-import { terminalsOf } from "../core/with-terminals.ts"
+import * as page from "../core/page-terminals.ts"
 import { GONE } from "../world.ts"
 import { as, type Cases, close, neverWaits, open, pipe, thread, unlink } from "./case.ts"
 import type { Answer, At, Given, Program } from "./program.ts"
@@ -43,7 +40,6 @@ const READABLE = 12_288
 const OUTSIDE: At = { at: -8 }
 const number = (value: number): At => ({ at: value })
 const wordOf = (value: number): Uint8Array => new Uint8Array(Int32Array.of(value).buffer)
-const READ_WRITE = 3 << FILE_ACCESS
 
 const ioctl = (p: Program, fd: number, request: Ioctl, arg?: Given): Answer =>
   p.call("tty_ioctl", fd, request, arg)
@@ -138,27 +134,18 @@ const isOwn = (p: Program, signal: number, mode: SignalMode): unknown =>
 const end = (p: Program): void => p.kernel.end(p.task.slot, STATUS)
 /** The caller gets a terminal of the page as descriptor 0. */
 function ofPage(p: Program): void {
-  const terminals = terminalsOf(p.kernel)
   p.call("setsid")
-  p.kernel.update(() => {
-    terminals.create(Master.PAGE, 24, 80)
-    terminals.open(p.task.slot, FIRST, READ_WRITE, 0, true)
-  })
+  page.makeForPage(p.kernel, p.task.slot)
 }
 /** What the page does while somebody else has the lock: it changes a word, or types, and leaves a note. */
-function pageAsks(p: Program, word: number, value: number): void {
-  Atomics.store(p.world.words, TERMINAL_BASE + FIRST * T.WORDS + word, value)
-  terminalsOf(p.kernel).note(FIRST)
-}
+const pageAsks = (p: Program, word: number, value: number): void =>
+  page.pageAsks(p.kernel, FIRST, word, value)
 function pageTypes(p: Program, keys: string): void {
-  const terminals = terminalsOf(p.kernel)
-  terminals.line(FIRST).type(new TextEncoder().encode(keys))
-  terminals.note(FIRST)
+  page.typesUnseen(p.kernel, FIRST, new TextEncoder().encode(keys))
+  page.leaveNote(p.kernel, FIRST)
 }
 
-/** Nobody types any more. A starter that collects what a program prints says so. */
-const endInput = (p: Program): void =>
-  p.kernel.update(() => terminalsOf(p.kernel).put(FIRST, Y.InputOver, 1))
+const endInput = (p: Program): void => page.endInput(p.kernel, FIRST)
 
 type Child = ReturnType<typeof child>
 /** A child waits for a line, and now there is one. It hasn't looked yet. */
@@ -612,7 +599,7 @@ const TYPING: Cases = {
     },
     call: (p) => type(p, "kept\r"),
   },
-  "type nothing": { prepare: terminal, call: (p) => p.write(MASTER, 0), notInRust: true },
+  "type nothing": { prepare: terminal, call: (p) => p.write(MASTER, 0) },
 }
 
 const READING: Cases = {
@@ -740,7 +727,6 @@ const READING: Cases = {
       type(p, "a\r")
     },
     call: (p) => p.read(SLAVE, 0),
-    notInRust: true,
   },
   "read in raw mode": {
     prepare: (p) => {
@@ -813,7 +799,6 @@ const READING: Cases = {
       open(p, "/dev/tty", { rights: 0x40 })
     },
     call: (p) => p.read(2, 100),
-    notInRust: true,
   },
   "read the master": {
     prepare: (p) => {
@@ -856,7 +841,7 @@ const READING: Cases = {
 const PRINTING: Cases = {
   "print a word": { prepare: terminal, call: (p) => print(p, "word") },
   "print lines and tabs": { prepare: terminal, call: (p) => print(p, "a\tb\nc\r\x1b[1mé\b\n") },
-  "print nothing": { prepare: terminal, call: (p) => p.write(SLAVE, 0), notInRust: true },
+  "print nothing": { prepare: terminal, call: (p) => p.write(SLAVE, 0) },
   "print for somebody who looks": {
     prepare: (p) => {
       terminal(p)
@@ -1500,8 +1485,8 @@ const PAGE: Cases = {
   },
 }
 
-/** The caller leads a session with a terminal, and only TypeScript can end it: it has a file open that has no name any more. */
-function endsInTypeScript(p: Program, leader: Child): void {
+/** A signal ends this child of the caller at once, and it has a file open that has no name any more. */
+function endsWithDeleted(p: Program, leader: Child): void {
   as(p, leader, () => {
     open(p, "/open/a")
     unlink(p, "/open/a")
@@ -1608,21 +1593,33 @@ const ENDS: Cases = {
     prepare: (p) => ledByChild(p, leavesOne),
     call: (p) => type(p, "a\x03b"),
   },
-  "type what ends somebody whose file is for TypeScript": {
-    prepare: (p) => ledByChild(p, endsInTypeScript),
+  // The file is freed after the call, by whoever looks after the terminal.
+  "type what ends somebody with the last use of a deleted file": {
+    isInPieces: true,
+    prepare: (p) => ledByChild(p, endsWithDeleted),
     call: (p) => type(p, "a\x03b"),
-    notInRust: true,
   },
-  "keys of the page that end somebody whose file is for TypeScript": {
+  "keys of the page that end somebody with the last use of a deleted file": {
     isInPieces: true,
     prepare: (p) => {
       const leader = child(p)
       as(p, leader, () => ofPage(p))
-      endsInTypeScript(p, leader)
+      endsWithDeleted(p, leader)
       pipe(p)
       pageTypes(p, "a\x03b")
     },
     call: (p) => p.write(1, 1),
+  },
+  "give up the terminal, which ends somebody with the last use of a deleted file": {
+    isInPieces: true,
+    prepare: (p) => {
+      isOwn(p, Signal.HUP, SignalMode.IGNORE)
+      terminal(p)
+      const other = child(p)
+      as(p, other, () => isOwn(p, Signal.HUP, SignalMode.DEFAULT))
+      endsWithDeleted(p, other)
+    },
+    call: (p) => ioctl(p, SLAVE, Ioctl.TIOCNOTTY, number(0)),
   },
   "hang-up of the page that ends the leader at once": {
     isInPieces: true,

@@ -30,7 +30,7 @@ import {
   PAGE_WORDS,
   STEP_LOOKS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
@@ -81,11 +81,14 @@ import {
   GONE,
   LONG,
   newWorker,
+  opensProgram,
   OTHER,
   runsFile,
+  takesPages,
   WORKER,
   type World,
 } from "../world.ts"
+import { lockFifoInTypeScript } from "../in-typescript.ts"
 import { toRead, toWrite } from "./polling.ts"
 import { auditAdded, Command, dropOldNotes, FIFO, Flock, makeFifo } from "./added.ts"
 import {
@@ -148,7 +151,8 @@ import {
 } from "./programs.ts"
 import { dropNotedEnds, withOwnEnd } from "../how-it-ends.ts"
 import { eventStops, followed, watchAll } from "./event-stops.ts"
-import { TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
+import { MASTER, terminal, TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
+import { hasDeleted, hasLongDeleted, LAST_CLOSES } from "./last-close.ts"
 import { HOST_STOPS, setAlarmOf } from "./stopped-hosts.ts"
 import { eventsOf } from "./eventful.ts"
 import {
@@ -157,10 +161,12 @@ import {
   SOCKETS_KEEP_FIRST,
   SOCKETS_ONLY_IN_RUST,
 } from "./stopped-sockets.ts"
+import { EDGE, EventProgram, setOf } from "./eventful-program.ts"
 import { GATEWAY_STOPS } from "./stopped-gateways.ts"
 import { Timing } from "./timers.ts"
 import { WATCH_ENDS, watchStops } from "./watch-stops.ts"
 import { Watching } from "./watching.ts"
+import { WatchProgram } from "./watching-program.ts"
 
 class Stopped extends Error {}
 
@@ -347,6 +353,7 @@ function aChild(h: Hand): void {
 const single: Readonly<Record<string, Stop>> = {
   ...SOCKET_STOPS,
   ...GATEWAY_STOPS,
+  ...LAST_CLOSES,
   fork: { call: (h) => h.world.kernel.fork(h.task.slot) },
   "fork with open files": {
     prepare: (h) => {
@@ -520,10 +527,9 @@ const single: Readonly<Record<string, Stop>> = {
       pipe(h)
       pipe(h)
       write(h, 3, BLOCK_BYTES)
-      const { events, signals } = eventsOf(h.world)
-      const { slot } = h.task
-      events.create(slot, 0, false, false, false)
-      signals.create(slot, 1 << Signal.INT, false, false)
+      const program = new EventProgram(h)
+      program.eventfd(0)
+      program.signalfd(-1, setOf(Signal.INT))
       const [timing, watching] = [new Timing(h), new Watching(h)]
       timing.set(timing.create(), LONG_MS)
       watching.control(watching.create(), Ctl.ADD, 0)
@@ -553,7 +559,7 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: (h) => {
       const { slot, pid } = h.task
       const { kernel } = h.world
-      const fd = eventsOf(h.world).signals.create(slot, 1 << Signal.INT, false, false)
+      const fd = new EventProgram(h).signalfd(-1, setOf(Signal.INT))!
       const watching = new Watching(h)
       watching.control(watching.create(), Ctl.ADD, fd)
       kernel.changeMask(slot, 0, 1 << Signal.INT)
@@ -1004,6 +1010,14 @@ const single: Readonly<Record<string, Stop>> = {
       h.open("/proc/self/comm", { write: true })
     },
     call: (h) => write(h, 0, 5),
+  },
+  "take the name of a process away": {
+    prepare: (h) => {
+      h.addProc()
+      h.world.kernel.commands.rename(h.task.slot, "its-old-name")
+      h.open("/proc/self/comm", { write: true })
+    },
+    call: (h) => write(h, 0, 0),
   },
   mkdir: { call: (h) => mkdir(h, "/open/more") },
   "mkdir with a long name, where others were": {
@@ -1541,7 +1555,7 @@ const single: Readonly<Record<string, Stop>> = {
 
 /** The end of the calling process, which is alone in the lost Worker. Its parent, its children and everybody else live in the other one. */
 interface End {
-  prepare?(h: Hand): void
+  prepare?(h: Hand): void | Promise<void>
   /** The Worker is lost in this call, and not in the one that ends the process. */
   call?(h: Hand): unknown
   /** Somebody else buries this Worker too, after the lost one, and its number goes to a new one. */
@@ -1553,6 +1567,13 @@ interface End {
   afterwards?(h: Hand): readonly string[]
 }
 const STATUS = 5 << 8
+function watchesFour(h: Hand): void {
+  eventsOf(h.world)
+  const program = new WatchProgram(h)
+  if (program.inotify() !== 0) throw new Error("inotify")
+  for (const path of ["/open", "/etc", "/open/b", "/home/u/file"])
+    if (program.observe(0, path, 1)! < 0) throw new Error(path)
+}
 /** Of a child that has `signal` still to take, in a group of its own. */
 function grandchild(h: Hand, signal: Signal, hasThreads = false): number {
   const { kernel } = h.world
@@ -1575,9 +1596,12 @@ function goesOn(h: Hand, task: Task): void {
   kernel.replace(left, START, NEXT)
   kernel.end(left, 0)
 }
-/** It has a program with two threads and a memory, for whose bytes the caller waits. */
+/**
+ * It has a program with two threads, a memory and the last use of a deleted file. The caller waits for its bytes. The Worker is about
+ * to start another program, whose file is deleted too, and is in the middle of a long write.
+ */
 function hasAnother(h: Hand): void {
-  const { kernel } = h.world
+  const { kernel, at, tasks } = h.world
   pipe(h)
   h.open("/open/a")
   const lost = child(h, GONE)
@@ -1585,9 +1609,10 @@ function hasAnother(h: Hand): void {
     h,
     () => {
       kernel.close(lost.slot, 0)
-      h.open("/open/b")
+      h.open("/open/b", { write: true })
       locksAll(h, 0)
       h.world.five.dup(2, 9, 0)
+      hasDeleted(h, "/home/u/file")
       thread(h, true)
       kernel.addMemory(lost.slot, 100)
       child(h)
@@ -1595,7 +1620,28 @@ function hasAnother(h: Hand): void {
     lost,
   )
   kernel.close(h.task.slot, 1)
+  const theirs = newWorker(kernel.memory, at, GONE, tasks)
+  opensProgram(theirs, "/bin/tool")
+  h.unlink("/bin/tool")
+  takesPages(theirs, GONE, 3)
   going(h, () => waits(() => read(h, 0, 100)), h.task)
+}
+/**
+ * Somebody else makes a `signalfd`, and an `epoll` that hears only of changes tells of the next signal for it. That is the second
+ * process, because the first one has got the number 1 and `task.pid` doesn't know it.
+ */
+function hearsOfSignals(h: Hand): readonly string[] {
+  const { kernel } = h.as(1).world
+  // In TypeScript it has something to tell each time that somebody looks.
+  if (!kernel.core) return []
+  const program = new EventProgram(h)
+  kernel.changeMask(h.task.slot, MaskChange.Block, 1 << Signal.INT)
+  const [signals, epoll] = [program.signalfd(-1, setOf(Signal.INT))!, program.epoll()!]
+  const told = (): string => (program.wait(epoll, 0) === 0 ? program.told : "no answer")
+  if (program.watch(epoll, signals, Ready.In | EDGE) !== 0) return ["nobody can watch the next one"]
+  if (told() !== "") return ["the next one has a signal already"]
+  if (kill(h, h.task.pid, Signal.INT) !== 0) return ["nobody can send a signal"]
+  return told() === `${signals} in` ? [] : ["the next one doesn't hear of a signal"]
 }
 const ends: Readonly<Record<string, End>> = {
   ...SOCKET_ENDS,
@@ -1620,9 +1666,9 @@ const ends: Readonly<Record<string, End>> = {
     gone: GONE,
   },
   "give the number of a Worker to a new one, and be lost": {
-    prepare(h) {
+    async prepare(h) {
       hasAnother(h)
-      void h.world.kernel.recover(GONE)
+      await h.world.kernel.recover(GONE)
     },
     call: (h) => h.world.kernel.revive(GONE),
   },
@@ -1650,7 +1696,9 @@ const ends: Readonly<Record<string, End>> = {
       makeFifo(h.world)
       h.open(FIFO, { write: true })
       h.open("/etc")
-      locksAll(h, 0)
+      const { kernel } = h.world
+      if (kernel.core) locksAll(h, 0)
+      else lockFifoInTypeScript(h.world, addedTo(kernel).locks, 0)
       const watching = new Watching(h)
       watching.control(watching.create(), Ctl.ADD, 0)
       // It keeps the epoll, and not the file that is watched.
@@ -1665,6 +1713,23 @@ const ends: Readonly<Record<string, End>> = {
       pipe(h)
       write(h, 3, 60_000)
     },
+  },
+  "close an inotify, and be lost": {
+    prepare: (h) => watchesFour(h),
+    call: (h) => h.world.five.close(0),
+  },
+  "close an inotify beside a file without a name, and be lost": {
+    prepare: (h) => {
+      watchesFour(h)
+      h.open("/open/a")
+      h.unlink("/open/a")
+    },
+    call: (h) => h.world.five.close(0),
+  },
+  // Nobody looks for such a file behind a mark, which has to go back together with it or not at all.
+  "make a signalfd, and be lost": {
+    call: (h) => new EventProgram(h).signalfd(-1, setOf(Signal.INT)),
+    afterwards: hearsOfSignals,
   },
   "exit of one that descriptors stand for": {
     prepare: (h) => {
@@ -1681,6 +1746,7 @@ const ends: Readonly<Record<string, End>> = {
       h.world.five.dup(2, 9, 0)
     },
   },
+  "exit with the last use of a deleted file that takes several steps": { prepare: hasLongDeleted },
   "exit with pipes": {
     prepare: (h) => {
       pipe(h)
@@ -1717,6 +1783,20 @@ const ends: Readonly<Record<string, End>> = {
       openAs(h, "/open/b", Rights.BOTH)
       lock(h, 1, Command.SET_FILE, LockMode.WRITE, [0, 0])
       waitsForAll(h, other)
+    },
+  },
+  // Such a watch keeps no row of a file in memory.
+  "exit with a watch on a file of /proc, and with a deleted file": {
+    prepare: (h) => {
+      h.addProc()
+      h.open("/open/a")
+      h.unlink("/open/a")
+      eventsOf(h.world)
+      const program = new WatchProgram(h)
+      if (program.inotify() !== 1) throw new Error("inotify")
+      // In TypeScript nobody can watch it.
+      const isRust = h.world.kernel.core !== undefined
+      if (isRust && program.observe(1, "/proc/self/status", 1) !== 1) throw new Error("no watch")
     },
   },
   "exit with a lock that a child has too": {
@@ -1889,6 +1969,22 @@ const ends: Readonly<Record<string, End>> = {
       goesOn(h, h.task)
     },
   },
+  "leave for a program that doesn't get an open file": {
+    prepare: (h) => {
+      closeAtExec(h, h.open("/open/a"))
+      goesOn(h, h.task)
+    },
+  },
+  // It leads a session and blocks SIGHUP, so that signal waits for the program that it goes on with.
+  "leave for a program that doesn't get the master of its terminal": {
+    prepare: (h) => {
+      h.world.kernel.setProc(h.task.slot, P.Blocked, 1 << Signal.HUP)
+      setsid(h)
+      terminal(h, 0)
+      closeAtExec(h, MASTER)
+      goesOn(h, h.task)
+    },
+  },
   ...TERMINAL_ENDS,
 }
 
@@ -1948,7 +2044,7 @@ async function tryEnd(
   const me = child(hand, WORKER)
   tasks.push(me)
   hand.world.seat.proc = me
-  prepare?.(hand)
+  await prepare?.(hand)
   const leaving = slot(hand)
   if (leaving === NONE) throw new Error(`${name}: nobody is there to leave`)
   const pid = kernel.proc(kernel.proc(leaving, P.Home), P.Pid)
@@ -2107,8 +2203,11 @@ const READS_PROC = [
   "read it for the page",
 ]
 const IN_NO_STEP = new Set(READS_PROC.concat("list", SOCKETS_ONLY_IN_RUST))
-/** In TypeScript the page makes several calls for it. */
-const ONLY_IN_RUST = new Set(["the page's process begins in the root directory"])
+/** In TypeScript the page makes several calls for the first one, and half of the old name is there when the second one stops. */
+const ONLY_IN_RUST = new Set([
+  "the page's process begins in the root directory",
+  "take the name of a process away",
+])
 
 /** What the kernel does after a Worker that is lost, and has no name for outside of it. */
 interface Finishing {

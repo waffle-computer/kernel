@@ -14,7 +14,7 @@ import {
   stoppedBy,
 } from "../core.ts"
 import { testReleased } from "../program-tests.ts"
-import { chooseForFile, sceneOf, workerBeside } from "../scene.ts"
+import { chooseForFile, besideHost, sceneOf } from "../scene.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import { I32, Op } from "../../../kernel/worker/wasm-code.ts"
@@ -141,7 +141,7 @@ test("a thread that forks sleeps until the others stand still", async () => {
   const { host, kernel, p, inside } = await bareHost()
   kernel.addMemory(p.slot, SOME_PAGES)
   // The second thread runs in another Worker.
-  const { kernel: other } = await workerBeside(host, 1)
+  const other = (await besideHost(host, 1)).kernel
   other.begin()
   other.addModule(PROGRAM, Job.Thread)
   other.learnMemory(kernel.memoryOf(p.slot))
@@ -162,7 +162,7 @@ test("a thread that forks sleeps until the others stand still", async () => {
   await Promise.race([isHeld, Bun.sleep(1)])
   expect(looks).toBeGreaterThan(0)
   other.setRunning(thread, false)
-  other.tellHolder(thread)
+  other.stoodStill(thread)
   await isHeld
   expect(kernel.areHeld(p.slot)).toBe(true)
 })

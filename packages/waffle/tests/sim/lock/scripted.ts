@@ -41,7 +41,13 @@ export class Scripted<Plan> {
     return this.runner.lab.run(one, true)
   }
   protected accesses(): Iterable<Access> {
-    return this.runner.lab.accesses()
+    const { lab } = this.runner
+    // A list made from the rest would leave orders out, and nobody would see it.
+    if (lab.forgotten > 0)
+      throw new Error(
+        `the run is too long to make orders from, its first ${lab.forgotten} accesses are lost`,
+      )
+    return lab.accesses()
   }
 }
 
@@ -57,6 +63,8 @@ interface OrdersReport {
 interface OrdersOptions {
   readonly mutant?: string | undefined
   readonly seconds?: number
+  /** With 7 it runs the first order, the eighth, and so on. */
+  readonly every?: number
 }
 export interface Search {
   /** The name of the suite whose cases these are. */
@@ -67,32 +75,57 @@ export interface Search {
 
 /** What at least one run must have come to. A list that comes to nothing has tested nothing, so each names something. */
 export type Reaches = readonly [string, ...string[]]
+type CasesOf<Plan> = (runner: ThreadRunner<Plan>) => Iterable<Case<Plan>>
+/** The list may have several parts, such as one for each plan. Then each of them has to come to all of `reaches`. */
 export const searchOf = <Plan>(
   suite: ThreadSuite<Plan>,
   reaches: Reaches,
-  casesOf: (runner: ThreadRunner<Plan>) => Iterable<Case<Plan>>,
+  ...parts: readonly CasesOf<Plan>[]
 ): Search => ({
   suite: suite.name,
-  async tryAll({ mutant, seconds = Infinity } = {}) {
+  async tryAll({ mutant, seconds = Infinity, every = 1 } = {}) {
     const until = performance.now() + seconds * 1000
     const runner = await ThreadRunner.open(suite, mutant)
     try {
-      return tryCases(runner, casesOf(runner), reaches, until)
+      return tryParts(runner, parts, { reaches, until, every })
     } finally {
       runner.close()
     }
   },
 })
+interface Tries {
+  readonly reaches: Reaches
+  readonly until: number
+  readonly every: number
+}
+function tryParts<Plan>(
+  runner: ThreadRunner<Plan>,
+  parts: readonly CasesOf<Plan>[],
+  tries: Tries,
+): OrdersReport {
+  const missing: string[] = []
+  let runs = 0
+  for (const [i, casesOf] of parts.entries()) {
+    const report = tryCases(runner, casesOf(runner), tries, runs)
+    runs = report.runs
+    missing.push(...report.missing.map((state) => `${state} in part ${i + 1}`))
+    if (!report.isWhole) return { ...report, missing }
+  }
+  return { runs, isWhole: true, failure: undefined, missing }
+}
+/** `before` orders have run already. */
 function tryCases<Plan>(
   runner: ThreadRunner<Plan>,
   cases: Iterable<Case<Plan>>,
-  reaches: readonly string[],
-  until: number,
+  { reaches, until, every }: Tries,
+  before: number,
 ): OrdersReport {
   const reached = new Set<string>()
   const missing = () => reaches.filter((state) => !reached.has(state))
-  let runs = 0
+  let runs = before
+  let next = 0
   for (const one of cases) {
+    if (next++ % every !== 0) continue
     if (performance.now() >= until)
       return { runs, isWhole: false, failure: undefined, missing: missing() }
     const report = runner.runCase(BigInt(++runs), one)

@@ -18,6 +18,7 @@ export {
   STAT_BYTES,
 } from "../../kernel/core-ts/combined/core/five.ts"
 export {
+  asleepAt,
   BLOCK_BASE,
   BLOCK_BYTES,
   COMMAND_BASE,
@@ -64,6 +65,7 @@ export {
   ModeFlag,
   ONE_TURN,
   ON_DISK,
+  OverflowField,
   PAGE_WAITS,
   PAGE_WORDS,
   PLACES_LOST_LEAST,
@@ -79,7 +81,8 @@ export {
   stayWord,
   NAME_REMOVED,
 } from "../../kernel/core-ts/files/src/shared/layout.ts"
-export { freePage } from "../../kernel/core-ts/files/src/shared/changes.ts"
+export { freePage, freeSlot } from "../../kernel/core-ts/files/src/shared/changes.ts"
+export { bucketOf } from "../../kernel/core-ts/files/src/shared/name-hash.ts"
 export { leftInMemory } from "../../kernel/core-ts/files/src/shared/disk-state.ts"
 export { LOCK_MISUSED, LockMisused, LockTaken } from "../../kernel/core-ts/files/src/shared/lock.ts"
 export { MORE, stepPages } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
@@ -87,7 +90,15 @@ export { after as afterSteps, Mishap } from "../../../../lab/combined/core/misha
 export { brokenRules, brokenRulesLocked } from "../../../../lab/isolation/rules.ts"
 export { Disposition } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export { Waiter } from "../../kernel/core-ts/late/askings.ts"
+export { Questions } from "../../kernel/core-ts/late/questions.ts"
 export { STARTED_FIELDS } from "../../kernel/core-ts/late/commands.ts"
+export {
+  EVENT_BYTES,
+  EVENT_BYTES as EPOLL_EVENT_BYTES,
+  TimerFlag,
+} from "../../kernel/core-ts/terminals/event-calls.ts"
+/** How `eventfd`, `timerfd_create`, `signalfd` and the like make a descriptor. */
+export { Flag } from "../../kernel/core-ts/terminals/event-calls.ts"
 export { takeSignal, TimerClock } from "../../kernel/core-ts/terminals/kernel/events.ts"
 export { Kind } from "../../kernel/core-ts/terminals/kernel/kinds.ts"
 export { Epolls } from "../../kernel/core-ts/terminals/kernel/epoll.ts"
@@ -103,6 +114,7 @@ export { type Address, SocketState } from "../../kernel/core-ts/terminals/kernel
 export * as KernelRows from "../../kernel/core-ts/combined/kernel/layout.ts"
 export * as ModuleRows from "../../kernel/core-ts/terminals/kernel/rows.ts"
 export {
+  newRead,
   PTY_MAJOR,
   Terminals,
   Y as TerminalRow,
@@ -110,6 +122,7 @@ export {
 export {
   Cc,
   CC_BYTE,
+  defaultTermios,
   FlowCall,
   Flush,
   Iflag,

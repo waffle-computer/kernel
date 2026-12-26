@@ -1,5 +1,6 @@
 /** What a program for several threads looks like. It is bundled with the code under test and runs in the thread of every actor. */
 import type { PropertyLedger } from "../properties.ts"
+import type { StepImports } from "./wasm.ts"
 
 /** The kinds of notes that the scheduler makes by itself. A program has others, from 0 on. */
 export enum Happened {
@@ -12,7 +13,7 @@ export enum Happened {
   MISSED = -2,
   /** The system took the processor away from `actor` for `a` microseconds, or it did something else, see `Context.busy`. */
   HELD = -3,
-  /** The code of `actor` was cut off by an error, see `Context.cutOff`. The actor goes on. */
+  /** The code of `actor` was cut off by an error, see `Context.cutOff`. The actor goes on, but only to tidy up when `a` is 1: it was ended. */
   CUT_OFF = -4,
 }
 /** Something that the scheduler, a program or a `Watch` has written down. */
@@ -28,10 +29,21 @@ export interface Note {
   readonly at: number
 }
 
+/** Code in WebAssembly that the suite brings along, and the first memory under test, which it shares. */
+export interface WasmContext {
+  readonly memory: WebAssembly.Memory
+  /** `sim` is what the module imports under that name, so that its accesses are steps. */
+  readonly codes: Readonly<
+    Record<string, { readonly module: WebAssembly.Module; readonly sim: StepImports }>
+  >
+  readonly numbers: Readonly<Record<string, number>>
+}
 export interface Context<Plan> {
   readonly me: number
   readonly plan: Plan
   readonly memories: readonly SharedArrayBuffer[]
+  /** Only in a suite that has such code. */
+  readonly wasm?: WasmContext | undefined
   note(kind: number, a?: number, b?: number, d?: number): void
   /** Sends a message to another actor's event loop, and says what to do with those that come. */
   post(to: number, data: unknown): void
@@ -42,8 +54,11 @@ export interface Context<Plan> {
   busy(ms: number): void
   /** This actor is a page, so `Atomics.wait` throws from now on. */
   beMainThread(): void
-  /** `terminate()` on another actor, and when it is proven gone. */
-  terminate(actor: number): void
+  /**
+   * `terminate()` on another actor, and when it is proven gone. Its code stops at one of its next accesses. With `goesOn` that access
+   * throws, the code can catch it, and is gone only after so many accesses more or once it is done with its present event.
+   */
+  terminate(actor: number, goesOn?: number): void
   gone(actor: number): Promise<void>
   isGone(actor: number): boolean
   /** Another actor ends by itself after so many more accesses, and nobody is told but whoever waits for its end. */
@@ -53,8 +68,10 @@ export interface Context<Plan> {
    * catch that. `Infinity` takes it back.
    */
   cutOff(steps: number): void
-  /** Whether that has thrown this. */
+  /** Whether that has thrown this, or the end of this actor. */
   wasCutOff(error: unknown): boolean
+  /** Only the latter. */
+  wasEnded(error: unknown): boolean
   /** The code has looked at something and acts on it with its next access. A good moment to put this actor aside. */
   atRisk(): void
 }
@@ -89,7 +106,7 @@ export interface Subject<Plan> {
 export interface Watch {
   /** After an atomic access that changed a word. */
   changed(address: number, old: number, now: number): void
-  /** After a plain store that changed a word, also when `fill` or a copy did it. Those of single bytes are not told. */
+  /** After a plain store that changed a word, also when `fill` or a copy did it. Those of one, two or eight bytes are not told. */
   stored?(address: number, old: number, now: number): void
   /** After `Atomics.load`. */
   loaded?(address: number, value: number): void
@@ -103,4 +120,7 @@ export interface Watch {
 export interface Watching {
   /** As in `Context`, for what no program can say of itself. */
   note(kind: number, a?: number, b?: number, d?: number): void
+  atRisk(): void
+  /** What a word says, which is no step. */
+  peek(address: number): number
 }

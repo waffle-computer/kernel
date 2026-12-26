@@ -1,6 +1,6 @@
 /** Two programs that want each other's bytes. One goes on in the middle of the other one's calls, or that one ends there. */
 import { LockKind, LockMode } from "../../../kernel/core.ts"
-import type { Case } from "../../engine.ts"
+import type { Case, ThreadRunner, ThreadSuite } from "../../engine.ts"
 import { LockOrders, type Script } from "../../lock/lock-orders.ts"
 import { searchOf } from "../../lock/scripted.ts"
 import { everyTurnOf } from "../every-turn.ts"
@@ -24,18 +24,14 @@ const CUTS = [
 ]
 const planFor = (kind: LockKind): FileLocksPlan => ({
   isChecked: false,
-  kind,
-  programs: [CUTS, [request(LockMode.WRITE, 0, 0)]],
+  programs: [CUTS, [request(LockMode.WRITE, 0, 0)]].map((requests) => ({ kind, requests })),
   ends: true,
 })
 const plans = [LockKind.PROCESS, LockKind.FILE, LockKind.FLOCK].map(planFor)
 
 class EveryEnd extends LockOrders<FileLocksPlan> {
-  *all(): Generator<Case<FileLocksPlan>> {
-    for (const plan of plans) yield* this.endsOf(plan)
-  }
   /** The other one asks as soon as the first one has locked everything. When that one has ended before, it asks later. */
-  private *endsOf(plan: FileLocksPlan): Generator<Case<FileLocksPlan>> {
+  *endsOf(plan: FileLocksPlan): Generator<Case<FileLocksPlan>> {
     this.look([], { plan })
     const got = this.noted(VICTIM, N.GOT)!
     const script: Script = [[VICTIM, this.accessesOf(VICTIM, got.step)[0]!.own, WAITER]]
@@ -48,24 +44,28 @@ class EveryEnd extends LockOrders<FileLocksPlan> {
 /** Each has one byte and wants the other one. The first program gives its own up before it asks, or does not. */
 const turnsFor = (gives: readonly Request[]): FileLocksPlan => ({
   isChecked: false,
-  kind: LockKind.PROCESS,
   programs: [
     [request(LockMode.WRITE, 0, 0)].concat(gives, request(LockMode.WRITE, 1, 1)),
     [request(LockMode.WRITE, 1, 1), request(LockMode.WRITE, 0, 0)],
-  ],
+  ].map((requests) => ({ kind: LockKind.PROCESS, requests })),
   ends: false,
 })
 
-export const fileLockSearches = {
-  "every-turn-of-two-file-locks": everyTurnOf(fileLocks, {
+/** Whichever core the suite has. */
+export const fileLockSearchesOf = (suite: ThreadSuite<FileLocksPlan>) => ({
+  "every-turn-of-two-file-locks": everyTurnOf(suite, {
     plans: [turnsFor([request(LockMode.NONE, 0, 0)]), turnsFor([])],
     first: VICTIM,
     other: WAITER,
     reaches: [FileLocksMoment.WAITED, FileLocksMoment.CIRCLE],
   }),
   "every-end-of-a-lock-change": searchOf(
-    fileLocks,
+    suite,
     [FileLocksMoment.WAITED, FileLocksMoment.FREED],
-    (runner) => new EveryEnd(runner, fileLocks, plans[0]!, VICTIM).all(),
+    ...plans.map(
+      (plan) => (runner: ThreadRunner<FileLocksPlan>) =>
+        new EveryEnd(runner, suite, plan, VICTIM).endsOf(plan),
+    ),
   ),
-}
+})
+export const fileLockSearches = fileLockSearchesOf(fileLocks)

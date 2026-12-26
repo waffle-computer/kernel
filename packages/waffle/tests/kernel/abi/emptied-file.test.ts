@@ -95,11 +95,19 @@ const asProgram =
     const errno = five.open(AT_CWD, FOLLOW, PATH_AT, length, flags, rights, 0, MODE, OUT_AT)
     return errno === 0 ? view.getInt32(OUT_AT, true) : -errno
   }
-/** What `posix_spawn` opens for a child gets a certain descriptor. This one is free. */
+/** The descriptor that the next `open` gets. */
+function nextFdOf({ kernel, seat: { proc } }: World): number {
+  let fd = 0
+  while (kernel.file(proc.slot, fd) >= 0) fd++
+  return fd
+}
+/** What `posix_spawn` opens for a child gets a certain descriptor. This is the one that it would get anyway. */
 const asAction =
   (oflags: number): Opens =>
-  ({ calls, kernel, seat: { proc } }) => {
-    const fd = kernel.proc(proc.slot, P.FdHigh)
+  (world) => {
+    const { calls, seat } = world
+    const { proc } = seat
+    const fd = nextFdOf(world)
     const action = { kind: FileActionKind.OPEN, fd, path: LOG, oflags, mode: MODE } as const
     return calls.act(proc, action, new Unfinished(proc.slot))
   }
@@ -256,10 +264,10 @@ function sizeAfterwards(judge: World, openBefore: number, nextFd: number): numbe
 /** The Worker ends once at every step. All lengths that the file has afterwards. */
 function sizesAtEveryStep(call: Call): Set<number> {
   const { world, other } = newScene()
-  const { files, kernel, seat } = world
+  const { files } = world
   prepare(files).forEach(({ handle }) => files.close(handle))
   const openBefore = files.handles().length
-  const nextFd = kernel.proc(seat.proc.slot, P.FdHigh)
+  const nextFd = nextFdOf(world)
   const before = copyOf(tablesOf(world))
   const sizes = new Set<number>()
   for (let steps = 0; ; steps++) {

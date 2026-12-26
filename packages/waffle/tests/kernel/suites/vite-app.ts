@@ -2,13 +2,11 @@
  * An app that installs the package and lets Vite serve or build it, as docs/getting-started.md says: no option names a file of the
  * runtime, and nothing is copied. In the built one, each file must also come only when it is needed.
  */
-import type { PreparedReceipt } from "../../../core/wasi/prepared-receipt.ts"
 import { navigateTestPage } from "../../../testing/browser-navigation.ts"
-import { RECEIPTS } from "../hosts/programs.ts"
 import { guestsApart } from "../runner/kernel-guests.ts"
 import { Engine, When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
-import { programFile } from "../runner/programs.ts"
+import { programFile, receiptOf } from "../runner/programs.ts"
 import { Site } from "../runner/sites.ts"
 import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
@@ -20,6 +18,8 @@ const LOOPBACK = "127.0.0.1"
 const LIMIT_MS = 60_000
 const PLAIN = "plain"
 const FORKER = "forker"
+/** Runs JavaScript in its Worker. */
+const LANE_GUEST = "jsguest"
 /** The same as `plain`, with a section without a meaning behind it. That makes it one for the Worker that checks large programs. */
 const LARGE = "large"
 const LARGE_BYTES = 1 << 18
@@ -30,6 +30,10 @@ const PROGRAM_WORKER = "worker.js"
 /** The admission Worker is called like the one for programs. Only what Vite puts behind the name tells them apart. */
 const ADMISSION_WORKER = "worker.js"
 const DISK_WORKER = "disk-worker.js"
+/** The display's. */
+const SERVICE_WORKER = "service-worker.js"
+/** The one that answers programs with JavaScript of their own is called like the one for programs too. */
+const LANE_WORKERS = ["runner.js", "worker.js"]
 const FORK_TOOL = "wafflify.wasm"
 const OF_RUNTIME = /(?:worker|runner|wafflify)-[\w-]{8}\.\w+$/
 /** Vite answers it with the app's page. */
@@ -90,14 +94,6 @@ function listenIn({ closers }: TestRun, server: string, front: Front): string {
   closers.push(() => listening.stop(true))
   return listening.url.href
 }
-async function receiptOf(name: string, { plan }: TestRun): Promise<PreparedReceipt | undefined> {
-  const [bytes, receipts] = await Promise.all([
-    programFile(plan, `${name}.wasm`).then((path) => Bun.file(path).bytes()),
-    programFile(plan, RECEIPTS).then((path) => Bun.file(path).json()),
-  ])
-  const sha256 = new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
-  return (receipts as PreparedReceipt[]).find(({ output }) => output.sha256 === sha256)
-}
 
 type Op = keyof App
 type Ask = <Name extends Op>(
@@ -116,6 +112,27 @@ interface Case {
   readonly says: string | RegExp
   work(ask: Ask, run: TestRun, reload: () => Promise<void>): Promise<string | undefined>
 }
+/** What becomes of a program with JavaScript of its own, what the app hears, and what becomes of another program after it. */
+async function runBoth(ask: Ask, { plan }: TestRun): Promise<string> {
+  await ask("adapt", LANE_GUEST, await receiptOf(LANE_GUEST, plan))
+  await ask("install", PLAIN)
+  const said = await ask("run", LANE_GUEST, "-e", "here")
+  const heard = await ask("heard")
+  return [said, ...heard, await ask("run", PLAIN, "too")].join("\n")
+}
+/** The server has lost this file. The app hears the address, and other programs run. */
+const without = (what: string, file: string, wanted: string): Case => ({
+  name: `a program with JavaScript of its own can't start when ${what} is missing, and others run`,
+  missing: new RegExp(`/${file}-`),
+  loads: LANE_WORKERS.concat(PROGRAM_WORKER),
+  says: new RegExp(
+    `^ended with start-failed\n(Error: ${wanted}\n)+plain too\nended with 0$`.replace(
+      "ADDRESS",
+      `http://127\\.0\\.0\\.1:\\d+/assets/${file}-[\\w-]{8}\\.js`,
+    ),
+  ),
+  work: runBoth,
+})
 const CASES: readonly Case[] = [
   {
     name: "a program runs",
@@ -131,8 +148,8 @@ const CASES: readonly Case[] = [
     isForLinked: true,
     loads: [FORK_TOOL, PROGRAM_WORKER],
     says: "child\nparent of 3\nended with 0",
-    async work(ask, run) {
-      await ask("install", FORKER, await receiptOf(FORKER, run))
+    async work(ask, { plan }) {
+      await ask("install", FORKER, await receiptOf(FORKER, plan))
       return ask("run", FORKER)
     },
   },
@@ -145,6 +162,31 @@ const CASES: readonly Case[] = [
       return ask("run", LARGE, "too")
     },
   },
+  {
+    name: "a canvas shows a picture",
+    loads: [SERVICE_WORKER, PROGRAM_WORKER],
+    says: "255,0,0,255",
+    async work(ask) {
+      await ask("start")
+      return ask("show")
+    },
+  },
+  {
+    name: "a program with JavaScript of its own",
+    loads: LANE_WORKERS.concat(PROGRAM_WORKER),
+    says: "adapter: here\nended with 0\nplain too\nended with 0",
+    work: runBoth,
+  },
+  without(
+    "that JavaScript",
+    "adapter",
+    `/usr/bin/${LANE_GUEST} can't run, because its adapter ${LANE_GUEST} \\(ADDRESS\\) failed: .+`,
+  ),
+  without(
+    "the file of its Worker",
+    "runner",
+    "the Worker for a program with an adapter: cannot load ADDRESS\\. .+",
+  ),
   {
     name: "files are there again in the next page",
     volume: "app",
@@ -228,8 +270,9 @@ const suite: Suite = {
   when: When.Change,
   // Each browser needs the app built once more, which takes longer than the cases.
   onChange: { [Engine.Chromium]: [Served.Dev, Served.Linked], [Engine.WebKit]: [Served.Preview] },
+  usesPackage: true,
   site: () => Site.Package,
-  guests: () => guestsApart(PLAIN, FORKER),
+  guests: () => guestsApart(PLAIN, FORKER, LANE_GUEST),
   build: buildViteApp,
   run: viteApp,
 }

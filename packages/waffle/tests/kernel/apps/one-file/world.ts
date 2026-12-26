@@ -12,14 +12,13 @@ import {
   Files,
   Kernel,
   NONE,
-  RustCore,
+  type RustCore,
   Signal,
   signaled,
   startErrnoOf,
 } from "../../core.ts"
-import { Core, coreNamed } from "../../core/builds.ts"
-import { CheckedCore } from "../../core/checked.ts"
 import { openFiles, sceneOf } from "../../scene.ts"
+import { type AnyRustCore, type OwnCore, ownCore } from "../own-core.ts"
 import { type Page, pageOn } from "../page.ts"
 import { type Change, clear, put, RUNNABLE } from "./changes.ts"
 import { type Done, OtherProcess, patient, WAITS, whole } from "./other-process.ts"
@@ -64,7 +63,6 @@ class WatchedFiles extends Files {
     return super.close(handle)
   }
 }
-type AnyRustCore = new (...given: Parameters<NonNullable<Options["coreOf"]>>) => RustCore
 /** Its steps are the calls for a start. What one of them does in Rust is a change of its own, or only a look. */
 const watched = (OfBuild: AnyRustCore): AnyRustCore =>
   class extends OfBuild {
@@ -99,12 +97,6 @@ const watched = (OfBuild: AnyRustCore): AnyRustCore =>
       return super.forgetProgram(...given)
     }
   }
-function watchedCore(): Pick<Options, "coreOf"> {
-  const core = coreNamed(process.env.LAB_CORE)
-  if (core === Core.TYPESCRIPT) return {}
-  const Watched = watched(core === Core.CHECKED ? CheckedCore : RustCore)
-  return { coreOf: (modules, around) => new Watched(modules, around) }
-}
 /** Lets another Worker start every program, and starts what others give it. */
 export class ApartHost extends SuspendHost {
   protected override mustLeave(): boolean {
@@ -114,10 +106,7 @@ export class ApartHost extends SuspendHost {
 /** A second Worker beside that of `host`, with the same core. It starts whatever that one doesn't. */
 export function beside(
   { files, kernel: { memory, at }, image, core }: SuspendHost,
-  {
-    coreOf = usualCore,
-    ...options
-  }: Pick<HostOptions, "compile" | "checked"> & Pick<Options, "coreOf">,
+  { coreOf = usualCore, ...options }: Pick<HostOptions, "compile" | "checked" | "memory"> & OwnCore,
   Host = SuspendHost,
   OwnFiles = Files,
 ): SuspendHost {
@@ -171,7 +160,7 @@ export interface World extends Page {
 }
 export async function world({ isApart = false, ...options }: Options = {}): Promise<World> {
   const Host = isApart ? ApartHost : SuspendHost
-  const own = { compile: compileChecked, ...watchedCore() }
+  const own = { compile: compileChecked, ...ownCore(watched) }
   const host = await boot({
     Files: WatchedFiles,
     Host,

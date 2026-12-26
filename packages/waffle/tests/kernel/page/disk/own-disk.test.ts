@@ -5,6 +5,7 @@ import { errorOf, SavesLost } from "../../../../kernel/page/disk-errors.ts"
 import { progressTeller, ToldFile } from "../../../../kernel/page/disk-progress.ts"
 import { DiskRefusal, troubleOf } from "../../../../kernel/page/disk-trouble.ts"
 import { lossOf } from "../../../../kernel/page/loss.ts"
+import { OtherBuild } from "../../../../kernel/page/needs-reload.ts"
 import { OTHER_LOCKS } from "../../../../kernel/page/own-disk.ts"
 import type { StuckVolume } from "../../../../kernel/page/stuck-volume.ts"
 import { Trouble, VolumeError } from "../../../../store/disk/damage.ts"
@@ -19,12 +20,10 @@ import {
 } from "../../../../vfs/runtime-error.ts"
 import {
   DiskHold,
-  Files,
   FileState,
   Head,
   kernelLayout,
   newMemory,
-  PAGE_OWNER,
   SharedStore,
   StoreErrno as Errno,
 } from "../../core.ts"
@@ -40,7 +39,6 @@ const DEVICE = { errno: PageErrno.EIO, message: "device" } as const
 /** The browser lets others have the volume at once. */
 const FREE: StuckVolume = {
   isThere: async () => true,
-  isHeld: async () => false,
   free: async () => {},
 }
 const reasonOf = (work: Promise<unknown>): Promise<unknown> =>
@@ -52,7 +50,7 @@ const at = kernelLayout()
 function words(): Int32Array {
   const memory = newMemory(at)
   SharedStore.format(memory, at, false)
-  return new Files(memory, at, PAGE_OWNER + 1).w
+  return new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
 }
 
 test("why a volume can't be had reaches the page as today's errors", () => {
@@ -112,6 +110,8 @@ test("a start that fails ends its Worker, whatever was wrong", async () => {
   const trouble = { code: "WORKSPACE_BUSY", message: "taken" } as const
   expect(await failed((worker) => worker.say({ trouble }))).toMatchObject(trouble)
   expect(await failed((worker) => worker.say({ otherLocks: true }))).toBe(OTHER_LOCKS)
+  const old = await failed((worker) => worker.say({ otherBuild: true }))
+  expect(old).toEqual(new OtherBuild("the disk Worker"))
   const broken = await failed((worker) => worker.onerror!({ message: "no script" }))
   expect(String(broken)).toBe("Error: disk Worker: no script")
 })
@@ -128,6 +128,13 @@ test("whoever stops waiting ends the Worker, and leaves nothing at the signal", 
   expect(await reasonOf(startQuiet(never, { signal: stop.signal }))).toBe(reason)
   expect(never.told).toEqual([])
 })
+test("a start says whether changes are missing for sure", () => {
+  const since = Date.UTC(2026, 0, 2)
+  expect(new SavesLost(since).message).toContain("has lost changes")
+  expect(new SavesLost(since, true).message).toContain("may have lost changes")
+  expect(new SavesLost(0, true).message).toContain("may have lost everything")
+})
+
 test("the stages of the Worker and what the disk has lost are told, and the start goes on", async () => {
   const stages: unknown[] = []
   const errors: Error[] = []
@@ -145,6 +152,15 @@ test("the stages of the Worker and what the disk has lost are told, and the star
   expect(errors).toEqual([new SavesLost(Date.UTC(2026, 0, 2))])
   expect(errors[0]!.message).toContain("2026-01-02")
   expect(getEventListeners(signal, "abort")).toHaveLength(0)
+})
+
+test("a doubt that shows only after the start is told as well", async () => {
+  const errors: Error[] = []
+  const worker = new QuietWorker()
+  await startMounted({ onError: (error) => errors.push(error) }, worker)
+  worker.say({ inDoubtSince: Date.UTC(2026, 0, 2) })
+  expect(errors).toEqual([new SavesLost(Date.UTC(2026, 0, 2), true)])
+  expect(errors[0]!.message).toContain("may have lost changes")
 })
 
 test("once the volume is open, the start doesn't wait for the end of its Worker any more", async () => {
@@ -189,29 +205,24 @@ test.each([
   expect(await disk.close({ w, at }, 20)).toBe(false)
 })
 /** Notes each time that a page wants to let others have the volume whether its Worker was told to end by then. */
-function noteFree(worker: QuietWorker, isHeld = false) {
+function noteFree(worker: QuietWorker) {
   const seen: boolean[] = []
   const free = async (): Promise<void> => void seen.push(worker.isEnded)
-  return { seen, stuck: { ...FREE, isHeld: async () => isHeld, free } }
+  return { seen, stuck: { ...FREE, free } }
 }
 test.each([
   { how: "hangs", last: FileState.OPEN, waits: true },
   { how: "never finishes closing", last: FileState.CLOSING, waits: true },
   { how: "was lost", last: FileState.CLEARED, waits: true },
   { how: "was on its way back until now", last: FileState.RETURNING, waits: true },
-  { how: "has let go of its volume", last: FileState.CLOSED, waits: false },
-  {
-    how: "is closed before it is out of the line",
-    last: FileState.CLOSED,
-    isHeld: true,
-    waits: true,
-  },
+  { how: "is closed before it is out of the line", last: FileState.LEAVING, waits: true },
+  { how: "was given to others", last: FileState.CLOSED, waits: false },
 ])(
   "the end of a Worker whose file $how waits only if others can't have the volume yet",
-  async ({ last, isHeld, waits }) => {
+  async ({ last, waits }) => {
     const w = words()
     const worker = new QuietWorker()
-    const { seen, stuck } = noteFree(worker, isHeld)
+    const { seen, stuck } = noteFree(worker)
     const disk = await startMounted({ stuck }, worker)
     letGo(w)
     setFileState(w, last)

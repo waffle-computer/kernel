@@ -22,7 +22,7 @@ import {
 import { coreNamed, modulesFor } from "../core/builds.ts"
 import { coreFile } from "../core/files.ts"
 import { testReleased } from "../program-tests.ts"
-import { workerBeside } from "../scene.ts"
+import { besideHost } from "../scene.ts"
 
 const FAULT = "says the test"
 const FAILURES = 5
@@ -132,7 +132,7 @@ test("a look that fails is followed by the next one", async () => {
 })
 /** As the page does it. */
 async function tellToStop(host: SuspendHost): Promise<void> {
-  const page = await workerBeside(host, PAGE_OWNER)
+  const page = await besideHost(host, PAGE_OWNER)
   page.kernel.condemn(host.kernel.worker)
 }
 test("a Worker that was told to stop looks no more", async () => {

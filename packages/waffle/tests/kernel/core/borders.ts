@@ -45,6 +45,7 @@ import {
   I as Pipe,
   IS_RETIRED,
   Job,
+  LEAVING,
   LibcOpen,
   MaskChange,
   NONE,
@@ -56,6 +57,7 @@ import {
   readAlarm,
   setAlarm,
   Signal,
+  signaled,
   Task,
   THREAD_OVER,
   Unfinished,
@@ -63,12 +65,12 @@ import {
   WOULD_BLOCK,
 } from "../core.ts"
 import { copyInto, copyOf, type Tables, tablesOf } from "../compared-tables.ts"
-import { answering, idle, makeWorld, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
+import { answering, GONE, idle, makeWorld, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import { eventsOf } from "./eventful.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
+import { LAST_CLOSE_CASES } from "./last-close.ts"
 import { childOf, NEXT, START, thread } from "./relatives.ts"
 import { Asleep, BUFFER, isLeft, JUMP, type Piece, Program, threadsMemory } from "./program.ts"
 import {
@@ -466,6 +468,7 @@ function movedMeanwhile(f: Findings, when: number, size: number, cut: Cut): void
 }
 
 const cases: Readonly<Record<string, Case>> = {
+  ...LAST_CLOSE_CASES,
   "a length of 2 GiB and more"(f) {
     const lengths = [2 * GIB, 2 * GIB + 1, 4 * GIB - Errno.PIPE, 4 * GIB + WOULD_BLOCK]
     for (const bytes of lengths) {
@@ -795,17 +798,15 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("ftruncate", resize(h, fd, 0), Errno.INVAL)
     f.isWhole(h)
   },
-  // An `epoll` is still made in TypeScript, and the limit may have been set in Rust.
   "a limit of descriptors holds for every call that opens something"(f) {
     const h = new Hand(false)
-    const { slot } = h.task
-    const { epolls } = eventsOf(h.world)
+    const epoll = (): number => h.world.by.call(h.task, "epoll_create1", 0)
     f.equal("the limit", setLimits(h, Resource.DESCRIPTORS, [2n, 4n]), 0)
-    f.equal("the first one", epolls.create(slot, false), 0)
-    f.equal("the last one", epolls.create(slot, false), 1)
-    f.equal("one too many", epolls.create(slot, false), -Errno.MFILE)
+    f.equal("the first one", epoll(), 0)
+    f.equal("the last one", epoll(), 1)
+    f.equal("one too many", epoll(), -Errno.MFILE)
     f.equal("a higher limit", setLimits(h, Resource.DESCRIPTORS, [3n, 4n]), 0)
-    f.equal("one more", epolls.create(slot, false), 2)
+    f.equal("one more", epoll(), 2)
     f.isWhole(h)
   },
   "the thread that sees to the alarm leaves"(f) {
@@ -897,6 +898,29 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("when that has ended", heardOf(), child.pid)
     f.equal("once more", heardOf(), 0)
     f.isWhole(h)
+  },
+  "a Worker is lost after its thread stood still, and before it says so"(f) {
+    for (const what of ["the program was told to stop", "another thread holds the others"]) {
+      const h = new Hand(false)
+      const { kernel } = h.world
+      const [parent, child] = [new Program(h), childOf(h, h.task)]
+      const second = thread(h, child, true)
+      kernel.setProc(second, P.Worker, GONE)
+      kernel.setRunning(second, true)
+      const isHolding = what !== "the program was told to stop"
+      if (isHolding) f.isTrue(`${what}: it is the only one`, kernel.holdThreads(child.slot))
+      else kernel.kill(child.pid, Signal.STOP)
+      kernel.setRunning(second, false)
+      const before = kernel.proc(child.slot, P.Wake)
+      kernel.condemn(GONE)
+      f.isTrue(`${what}: the first thread wakes`, kernel.proc(child.slot, P.Wake) !== before)
+      f.equal(`${what}: and has to leave`, kernel.proc(child.slot, P.Kill), LEAVING)
+      f.equal(`${what}: how all end`, kernel.exitOf(child.slot), signaled(Signal.KILL))
+      kernel.end(child.slot, kernel.exitOf(child.slot))
+      f.equal(`${what}: waitid`, parent.waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
+      f.equal(`${what}: who has ended`, parent.moved, child.pid)
+      f.isWhole(h)
+    }
   },
   "a thread that is missing in the list of its process ends"(f) {
     const h = new Hand(false)
@@ -1655,6 +1679,7 @@ const NEEDS_RUST: ReadonlySet<string> = new Set([
   "a file gets other contents from the page while it is cut in several steps",
   LOST_AT_END,
   "a signal has told a program to end, and then nothing stops it",
+  ...Object.keys(LAST_CLOSE_CASES),
 ])
 
 stopClock()

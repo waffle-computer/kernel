@@ -3,6 +3,8 @@
  * keeps its faults. With `LAB_CORE=typescript` each case has to fail, and that shows that it sees the fault.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/repaired.ts [CASE...]`.
  */
+// First, because it takes the place of the browser's clock.
+import "./still-clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
@@ -60,6 +62,7 @@ import {
 } from "./programs.ts"
 import { Asleep, BUFFER, OUT, Program } from "./program.ts"
 import { childOf, NEXT, secondThread, START, thread } from "./relatives.ts"
+import { smallCases } from "./repaired-calls.ts"
 import { socketCases } from "./repaired-sockets.ts"
 import "./timers.ts"
 import "./with-terminals.ts"
@@ -157,6 +160,7 @@ const waitsFor = (h: Hand, { slot }: Task): number => {
 const FROM_BACKGROUND = {
   read: [Rare.TTIN, (program: Program, fd: number) => program.readText(fd)],
   write: [Signal.TTOU, (program: Program, fd: number) => program.writeText(fd, "x")],
+  "write nothing": [Signal.TTOU, (program: Program, fd: number) => program.writeText(fd, "")],
   change: [
     Signal.TTOU,
     (program: Program, fd: number) => program.ioctl(fd, Ioctl.TCSETS, toStop()),
@@ -291,8 +295,8 @@ const cases: Cases = {
     const child = childOf(h, h.task)
     setpgid(h, child.pid, child.pid)
     const second = thread(h, child, true)
-    kernel.setTime(child.slot, 300)
-    kernel.setTime(second, 20)
+    kernel.ran(child.slot, 300)
+    kernel.ran(second, 20)
     kernel.setProc(child.slot, P.CpuChildren, 1)
     const tells = (what: string, event: WaitOption): void => {
       const options = event | WaitOption.NOHANG | WaitOption.WUSAGE
@@ -317,11 +321,11 @@ const cases: Cases = {
     const { task, world } = h
     const { kernel } = world
     const second = thread(h, task, true)
-    kernel.setTime(task.slot, 600)
-    kernel.setTime(second, 100)
+    kernel.ran(task.slot, 600)
+    kernel.ran(second, 100)
     kernel.replace(second, START, NEXT)
     // What follows until it has left is no longer its program's.
-    kernel.setTime(second, 101)
+    kernel.ran(second, 101)
     for (const slot of [task.slot, second]) kernel.end(slot, kernel.exitOf(slot))
     f.equal("the time of the next program's thread", kernel.timeOf(task.slot, false), 100)
     f.equal("the time of the process", kernel.timeOf(task.slot, true), 701)
@@ -333,13 +337,13 @@ const cases: Cases = {
     const program = new Program(h)
     const child = childOf(h, h.task)
     const below = childOf(h, child)
-    kernel.setTime(below.slot, 50 * HOUR + 1)
+    kernel.ran(below.slot, 50 * HOUR + 1)
     kernel.end(below.slot, 0)
     f.equal("its own child", kernel.wait(child.slot, WaitFor.Any, 0, false, new Int32Array(2)), 0)
     f.equal("the time of that one", kernel.childrenTime(child.slot), 50 * HOUR + 1)
     const second = thread(h, child, true)
-    kernel.setTime(child.slot, 20 * HOUR + 2)
-    kernel.setTime(second, 30 * HOUR + 3)
+    kernel.ran(child.slot, 20 * HOUR + 2)
+    kernel.ran(second, 30 * HOUR + 3)
     kernel.replace(second, START, NEXT)
     for (const slot of [child.slot, second]) kernel.end(slot, kernel.exitOf(slot))
     f.equal("the thread that goes on", kernel.timeOf(child.slot, false), 30 * HOUR + 3)
@@ -444,8 +448,7 @@ const cases: Cases = {
     f.equal("nobody watches a itself", program.forget(there, 2), 0)
     program.news(there)
     f.equal("close", program.close(a), 0)
-    // On Linux `all` hears "1:8 a". Here TypeScript closes a file that has no name, and it knows no last names.
-    told("closed", nothing, nothing)
+    told("closed", "1:8 a", nothing)
     f.equal("the tree", program.observe(all, "/", ALL_CHANGES | Bit.RECURSIVE), 2)
     f.equal("only the tree", program.forget(all, 1), 0)
     program.news(all)
@@ -796,7 +799,7 @@ const cases: Cases = {
 const chosen = coreNamed(process.env.LAB_CORE)
 stopClock()
 await chooseCore(chosen, coreFile)
-const all = { ...cases, ...socketCases }
+const all = { ...cases, ...smallCases, ...socketCases }
 await runCases(chosen === Core.TYPESCRIPT ? turned(all) : all, () => false)
 
 /** The same cases, each of which has to fail. */

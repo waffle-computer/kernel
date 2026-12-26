@@ -11,6 +11,7 @@ import { BYTES_PER_CALL, type Note, type Seat } from "../abi/placement.ts"
 import {
   Access, CHANGEABLE_FLAGS, EACCES, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EISDIR, ENFILE, ENOENT, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, EPERM, EPIPE, ESPIPE, ESRCH, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, SAVING_FLAGS, Signal, SignalMode, WaitId, WaitOption, Whence,
 } from "../abi/wire.ts"
+import { handles, handling, isAskedToEnd } from "../../core/handling.ts"
 import { type DirSink, Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
 import { blocksOf, COMPUTED, LONGEST_PATH } from "../files/src/shared/layout.ts"
 import { type Room, RoomKind } from "../files/src/shared/disk-state.ts"
@@ -28,7 +29,7 @@ import { modules } from "./modules.ts"
 import { fchdir } from "./more-calls.ts"
 import { host } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
-import type { Task } from "./task.ts"
+import { ForRoom, type Task } from "./task.ts"
 import type { Unfinished } from "./unfinished.ts"
 
 /** What `kill` calls all processes but the caller and number 1. */
@@ -145,8 +146,6 @@ const CANCEL_BIT = 1n << BigInt(LIBC_CANCEL - 1)
 /** The tables have signals 1 to 31, each at the bit of its number, and that one at bit 0. A guest's mask starts at bit 0. */
 const toBits = (set: bigint): number => (Number(set & 0x7fffffffn) << 1) | (set & CANCEL_BIT ? 1 : 0)
 const fromBits = (bits: number): bigint => BigInt(bits >>> 1) | (bits & 1 ? CANCEL_BIT : 0n)
-/** The signals that ask a program to end, one bit each. */
-const ENDING = [Signal.HUP, Signal.INT, Signal.QUIT, Signal.TERM].reduce((bits, signal) => bits | (1 << signal), 0)
 const toTables = (signal: number): number => (signal === LIBC_CANCEL ? Sig.CANCEL : signal)
 const fromTables = (signal: number): number => (signal === (Sig.CANCEL as number) ? LIBC_CANCEL : signal)
 
@@ -239,11 +238,14 @@ export class CombinedCalls implements Calls<Task>, Beside {
       proc.ticket = 0
       proc.saves = false
       proc.deadline = Infinity
+      proc.callers = undefined
+      proc.rounds = undefined
+      proc.needsRoom = ForRoom.NO
     }
     return {
       putAside: () => {
         const { proc } = seat
-        const { ticket, saves, slot } = proc
+        const { ticket, saves, slot, callers, rounds } = proc
         const wasWoken = this.kernel.endWaitAt(slot)
         const { questions } = this.files
         questions.putAside(slot)
@@ -256,6 +258,8 @@ export class CombinedCalls implements Calls<Task>, Beside {
           proc.starting = proc.startsAside.pop()
           proc.ticket = ticket
           proc.saves = saves
+          proc.callers = callers
+          proc.rounds = rounds
           if (wasWoken) this.kernel.wakeAgain(slot)
         }
       },
@@ -1180,13 +1184,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     return this.gone(p) ? GONE : -EINTR
   }
   handling(p: Task): () => boolean {
-    const outer = p.handled
-    p.handled = 0
-    return () => {
-      const signal = p.handled
-      p.handled = outer
-      return (ENDING >> signal & 1) !== 0
-    }
+    return handling(p)
   }
   takeAskedPage({ slot }: Task): boolean {
     return this.files.questions.takeAsker(slot)
@@ -1194,16 +1192,12 @@ export class CombinedCalls implements Calls<Task>, Beside {
   leaveSpawn(p: Task): void {
     this.lifecycle.leaveSpawn(p)
   }
-  /** The program has taken this one. When a handler's call takes several, the first counts. */
-  handles(p: Task, signal: number): void {
-    p.handled ||= signal
-  }
   isAskedToEnd(p: Task): boolean {
-    return this.kernel.isDue(p.slot, ENDING)
+    return isAskedToEnd(this.kernel, p)
   }
   private take(p: Task): number {
     const signal = this.kernel.claimSignal(p.slot)
-    this.handles(p, signal)
+    handles(p, signal)
     return signal
   }
   claim(p: Task, out: SignalInfo): number {

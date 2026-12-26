@@ -224,8 +224,8 @@ for (const isSpent of [false, true])
     expect(signal.handled).toBe(1)
   })
 
-/** From the wait `from` on, a signal is due that nobody takes. `dispatch` is the program's dispatcher. */
-function untaken(dispatch?: () => number, from = 0) {
+/** From the wait `from` on, a signal is due that nobody takes. `dispatch` is the program's dispatcher. After `most` waits the program is gone. In the first `stopped` waits somebody stops it. */
+function untaken(dispatch?: () => number, from = 0, most = Infinity, stopped = 0) {
   const did = { asked: 0, waits: 0, ticks: 0 }
   const seat = newSeat<Proc>({ name: "a" })
   if (dispatch)
@@ -236,6 +236,8 @@ function untaken(dispatch?: () => number, from = 0) {
   const calls = {
     ...quiet,
     deliverable: () => did.waits >= from,
+    gone: () => did.waits >= most,
+    stops: () => Math.min(did.waits, stopped),
     tick() {
       did.ticks++
       return 0
@@ -298,6 +300,27 @@ const begins = {
   placement: run,
   parked: (call: WebAssembly.ImportValue) => call as unknown as (...args: unknown[]) => unknown,
 }
+describe.each(["placement", "parked"] as const)("a quiet call that waits, %s", (kind) => {
+  const isQuiet = (): boolean => true
+  test("runs no handler, also when one is due", async () => {
+    const { did, seat, placements } = untaken(leaves)
+    const spec = twice({ isQuiet })
+    expect(await begins[kind](placements[kind].blocking(seat, spec))(0, 0)).toBe(5)
+    expect(did).toEqual({ asked: 0, waits: 2, ticks: 0 })
+  })
+  test("looks for what it waits for as soon as its program goes on after a stop", async () => {
+    const { did, seat, placements } = untaken(leaves, 0, Infinity, 1)
+    const spec = twice({ isQuiet })
+    expect(await begins[kind](placements[kind].blocking(seat, spec))(0, 0)).toBe(5)
+    expect(did).toEqual({ asked: 0, waits: 2, ticks: 0 })
+  })
+  test("ends with its program", async () => {
+    const { did, seat, placements } = untaken(leaves, 0, 1)
+    const call = begins[kind](placements[kind].blocking(seat, twice({ isQuiet })))
+    await expect((async () => call(0, 0))()).rejects.toBe(LEAVE)
+    expect(did).toEqual({ asked: 0, waits: 1, ticks: 0 })
+  })
+})
 describe.each(["placement", "parked"] as const)("a signal that nobody takes, %s", (kind) => {
   test.each([Restart.SYS, Restart.NOHAND])(
     "ends a wait without a dispatcher, %p",

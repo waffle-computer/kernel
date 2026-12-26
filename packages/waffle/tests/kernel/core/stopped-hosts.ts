@@ -4,7 +4,6 @@ import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { Access, FdFlag } from "../../../kernel/abi/wire.ts"
 import type { ChildStart } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { Master } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { startFirst } from "../../../kernel/page/own/first.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -32,9 +31,9 @@ import {
 } from "../core.ts"
 import { AT_CWD, newWorker, OTHER, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
+import { makeTerminal } from "./page-terminals.ts"
 import { joinApp, pipe, takeSignal } from "./programs.ts"
 import { childOf } from "./relatives.ts"
-import { terminalsOf } from "./with-terminals.ts"
 
 /** A Worker that nobody plays. */
 const RESTING = 20
@@ -272,9 +271,8 @@ const PAGES: Readonly<Record<string, Stop>> = {
   },
   "start a program of the page with a terminal": {
     prepare: (h) => {
-      const { kernel } = h.world
       pipe(h)
-      kernel.update(() => terminalsOf(kernel).create(Master.PAGE, 24, 80))
+      makeTerminal(h.world.kernel)
     },
     call: (h) => startFor(h.world.kernel, h.task.slot, WITH_TERMINAL),
     several: true,

@@ -9,8 +9,10 @@ import { guestsApart, kernelGuests } from "../runner/kernel-guests.ts"
 import { When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
 import { planned } from "../runner/plan.ts"
-import { programFile } from "../runner/programs.ts"
-import { Site } from "../runner/sites.ts"
+import { programFile, receiptOf } from "../runner/programs.ts"
+import { CORE_PLACE, coreOfSite, Site, WITH_RUST } from "../runner/sites.ts"
+import { isInRust } from "../core/files.ts"
+import { CORE_FILE } from "../../../kernel/core/source.ts"
 import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
@@ -24,9 +26,13 @@ const CLASSIC_SITE = "classic-page"
 const FILES = "./runtime/"
 const TOOLS = "./tools/"
 const RUNTIME = FILES.slice(2)
+const MODULE = `${RUNTIME}${CORE_PLACE.slice(1)}/${CORE_FILE}`
 const PLACES_OF_PROGRAMS = [`${RUNTIME}programs/`, TOOLS.slice(2)]
 const PLAIN = "/usr/bin/plain"
 const PLAIN_FILE = `${TOOLS}plain.wasm`
+const PRINTER = "/usr/bin/printer"
+/** The app's own, beside its page. */
+const ADAPTER = "adapter.js"
 const HTML: Readonly<Record<Form, string>> = {
   [Form.Module]:
     "<!doctype html><link rel=icon href=data:,><script type=module src=./page.js></script>",
@@ -62,6 +68,7 @@ async function fileAt(name: string, { plan }: TestRun): Promise<string | undefin
   const programs = PLACES_OF_PROGRAMS.find((folder) => name.startsWith(folder))
   if (programs) return programFile(plan, name.slice(programs.length))
   const site = planned.site(plan.folder, Site.Package)
+  if (name === ADAPTER) return join(site, name)
   if (name === SCRIPT)
     return join(plan.part === Form.Classic ? join(plan.folder, CLASSIC_SITE) : site, name)
   return name.startsWith(RUNTIME) ? join(site, name.slice(RUNTIME.length)) : undefined
@@ -104,7 +111,7 @@ interface Case {
   /** What the runtime has to load for it, beside what every start needs. */
   readonly loads: readonly string[]
   readonly out: string
-  work(page: TestPage): Promise<{ readonly out: string; readonly err: string }>
+  work(page: TestPage, run: TestRun): Promise<{ readonly out: string; readonly err: string }>
 }
 const CASES: readonly Case[] = [
   {
@@ -132,6 +139,17 @@ const CASES: readonly Case[] = [
     },
   },
   {
+    name: "a program with JavaScript of its own",
+    loads: ["runtime/lane-worker.js", "runtime/runner.js", "tools/jsguest.wasm", ADAPTER],
+    out: "adapter: here\n",
+    async work(page, { plan }) {
+      const prepared = await receiptOf("jsguest", plan)
+      const files = { adapter: `./${ADAPTER}`, file: `${TOOLS}jsguest.wasm` }
+      await ask(page, "adapt", PRINTER, { ...files, prepared })
+      return ask(page, "run", PRINTER, "-e", "here")
+    },
+  },
+  {
     name: "files that are kept",
     options: SAVED,
     loads: ["runtime/disk-worker.js"],
@@ -153,8 +171,9 @@ async function underPath(run: TestRun): Promise<void> {
       asked.clear()
       const why = await ask(page, "start", { ...options, files: FILES })
       if (why !== undefined) return why
-      const got = await work(page)
-      const missing = loads.filter((file) => !asked.here.has(file))
+      const got = await work(page, run)
+      const needed = isInRust() ? loads.concat(MODULE) : loads
+      const missing = needed.filter((file) => !asked.here.has(file))
       return unlike([got.out, got.err, missing, asked.elsewhere], [out, "", [], []])
     }
     await run.test(name, startAndWork, { limitMs: LIMIT_MS, recover: () => page.reload() })
@@ -166,7 +185,8 @@ async function buildClassic(folder: string): Promise<void> {
     entrypoints: [join(import.meta.dir, "../hosts/package-page.ts")],
     target: "browser",
     format: "iife",
-    define: AS_IN_CLASSIC,
+    define: { ...AS_IN_CLASSIC, ...(isInRust() && WITH_RUST) },
+    plugins: isInRust() ? [coreOfSite] : [],
   })
   await Bun.write(join(folder, CLASSIC_SITE, SCRIPT), outputs[0]!)
 }
@@ -178,7 +198,7 @@ const suite: Suite = {
   limitMs: 4 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Package,
-  guests: () => kernelGuests("forker").concat(guestsApart("plain")),
+  guests: () => kernelGuests("forker").concat(guestsApart("plain", "jsguest")),
   build: buildClassic,
   run: underPath,
 }

@@ -1,4 +1,5 @@
 import { History } from "./history.ts"
+import { Aims } from "./aims.ts"
 import { audit } from "./audit.ts"
 import { DiskCheck, DiskWitness } from "./checks.ts"
 import { harmEach } from "./harm.ts"
@@ -200,6 +201,16 @@ async function freeOld(worker: TabWorker, session: Session): Promise<void> {
   worker.end()
 }
 
+/** Does it say what it wants to hit? Then every write has to be of a kind that is known. */
+function isAimed({ stop, hideAt, faults, hits = [], survivors }: Turn): boolean {
+  const points = [stop, hideAt].concat(faults.map(({ point }) => point))
+  return (
+    hits.length > 0 ||
+    survivors.what !== undefined ||
+    points.some((point) => point !== null && "what" in point)
+  )
+}
+
 export async function runScenario(
   world: World,
   start: (name: string) => TabWorker,
@@ -210,9 +221,11 @@ export async function runScenario(
   // Whatever happens to its contents, all that a program sees of it is an empty folder.
   if (input.old > 0) model.madeDirectory(OLD)
   const past = new History(model.picture(), model)
+  const medium = new Medium(input.loose)
   const session: Session = {
     world,
-    medium: new Medium(input.loose),
+    medium,
+    ...(input.turns.some(isAimed) ? { aims: new Aims(medium) } : {}),
     loose: input.loose,
     pages,
     engine,

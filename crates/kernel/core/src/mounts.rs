@@ -254,7 +254,7 @@ fn end(edit: Edit, volume: VolumeId) {
         edit.open(root);
         edit.set(root.row().links(), 0);
         dirty_inode(edit, root);
-        let_die(edit, root);
+        let_die(*edit, root);
         return;
     }
     edit.set(row.limit(), 0);

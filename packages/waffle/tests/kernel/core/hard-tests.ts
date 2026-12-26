@@ -6,6 +6,7 @@
 import { stopClock } from "../world.ts"
 import { BESIDE_DISK, done } from "./beside-disk.ts"
 import { between } from "./between.ts"
+import { Core } from "./builds.ts"
 import { elsewhere } from "./elsewhere.ts"
 import { coreFile } from "./files.ts"
 import { noted } from "./noted.ts"
@@ -23,7 +24,9 @@ const [a, b, c] = rest.map(Number)
 const choose = (): Promise<void> => chooseCore(process.env.LAB_CORE, coreFile)
 stopClock()
 const RANDOM = ["together", "shared", "files", "disk", "terminals"]
-if (!RANDOM.includes(kind)) await choose()
+// Those have TypeScript beside the other core, which `together` chooses itself.
+if (RANDOM.includes(kind)) await chooseCore(Core.TYPESCRIPT, coreFile)
+else await choose()
 const onLoads = ["between", "elsewhere", "walks"]
 if (!onLoads.includes(kind)) await checkStores(process.env.LAB_CORE)
 const run = {

@@ -1,39 +1,54 @@
 /** A fork that fails halfway ends only the program that asked for it: the others in its Worker go on, and so does the Worker. */
-import { afterEach, expect } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { ContinuationAbi } from "../../../interrupt/continuation-abi.ts"
+import { EIO, ENOMEM } from "../../../kernel/abi/wire.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
+import { forkErrno } from "../../../kernel/worker/fork-errno.ts"
 import { type HostOptions, Spread } from "../../../kernel/worker/options.ts"
 import { engine, type Image, type Program, type Snapshot } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
-import { Doing } from "../core.ts"
+import { Doing, Job } from "../core.ts"
 import { testReleased } from "../program-tests.ts"
+import { besideHost } from "../scene.ts"
 
 const KILLED = 137
 /** The status of a program that a fault of its own has ended. */
 const FAULT = 1
 const CHILDREN = 6
 /** Something computes, so each child waits in the queue, and the only Worker takes it from there. Nothing else forks, so all are heard of. */
-const QUEUED = `while :; do :; done & i=0; while [ $i -lt ${CHILDREN} ]; do (exit 3); echo $?; i=$((i+1)); done; kill $!; wait`
+const queued = (children: number): string =>
+  `while :; do :; done & i=0; while [ $i -lt ${children} ]; do (exit 3); echo $?; i=$((i+1)); done; kill $!; wait`
+const QUEUED = queued(CHILDREN)
 /** One of the children has ended with `status`, and all others as they wanted. */
 const oneEnded = (status: number): string[] =>
   [String(status)].concat(Array.from({ length: CHILDREN - 1 }, () => "3"))
+/** The child has the instance of its parent for as long as that lives. */
+const UNTIL_ALONE = "(while kill -0 $$ 2>/dev/null; do :; done)"
+/** What a shell ends with that can't fork. */
+const CANNOT_FORK = 2
 const linesOf = (out: string): string[] => out.trim().split("\n").toSorted()
 
 const { doing } = engine
 afterEach(() => void (engine.doing = doing))
-/** The engine has no room for the copies of a program's functions once, as soon as `when` says so. */
-function refuseCopies(when: () => boolean): { readonly refused: () => number } {
+/** The engine has no room for the copies of a program's functions, or for another `step`, `most` times, as soon as `when` says so. */
+function refuseCopies(
+  when: () => boolean,
+  most = 1,
+  step = Doing.NewCompanion,
+): { readonly refused: () => number } {
   const real = engine.doing
   let refused = 0
   engine.doing = (what) => {
-    if (what !== Doing.NewCompanion || refused > 0 || !when()) return real(what)
+    if (what !== step || refused >= most || !when()) return real(what)
     refused++
     throw new RangeError("Out of memory")
   }
   return { refused: () => refused }
 }
-async function bootOne(options: Partial<HostOptions> & { Host?: typeof SuspendHost } = {}) {
+async function bootOne(
+  options: Partial<HostOptions> & { Host?: typeof SuspendHost; worker?: number } = {},
+) {
   const host = await bootReleased({ diagnostic: () => {}, ...options })
   // Without it nobody waits in the queue.
   if (options.spread === Spread.CROWDED) host.kernel.room = 1
@@ -47,6 +62,13 @@ async function goesOn(host: SuspendHost): Promise<void> {
   expect(host.kernel.memoryHeld()).toBe(host.slots.held)
 }
 
+test("each engine says in its own way that it has no memory for a fork", () => {
+  const isTooLarge = Object.assign(new Error("allocation size overflow"), { name: "InternalError" })
+  // Firefox also throws nothing but this text.
+  for (const error of [new RangeError("Out of memory"), isTooLarge, "out of memory"])
+    expect(forkErrno(error)).toBe(ENOMEM)
+  expect(forkErrno(new Error("something else"))).toBe(EIO)
+})
 testReleased("without room for its own copies a program hears that it can't fork", async () => {
   const host = await bootOne()
   const { refused } = refuseCopies(() => true)
@@ -55,29 +77,227 @@ testReleased("without room for its own copies a program hears that it can't fork
   expect(err).toContain("Cannot fork")
   await goesOn(host)
 })
-testReleased("a parent that finds no room for an instance of its own ends", async () => {
+testReleased("a parent that finds no room for an instance of its own waits for one", async () => {
   // If a turn ended before `sleep` begins, the child would ask for an instance first, and be refused in place of the parent.
   const host = await bootOne({ sliceMs: Infinity })
   let copies = 0
   // The first ones are for its first instance, which its child keeps.
   const { refused } = refuseCopies(() => ++copies > 1)
-  const { status } = await sh(host, "(sleep 0.05; echo child); echo parent $?")
-  expect({ status, refused: refused() }).toEqual({ status: KILLED, refused: 1 })
+  const { out, status } = await sh(host, "(sleep 0.05; echo child); echo parent $?")
+  expect({ out, status, refused: refused() }).toEqual({
+    out: "child\nparent 0\n",
+    status: 0,
+    refused: 1,
+  })
   await goesOn(host)
 })
+testReleased("a parent for which there is never room ends after a while", async () => {
+  const host = await bootOne()
+  let copies = 0
+  const { refused } = refuseCopies(() => ++copies > 1, Infinity)
+  const { status } = await sh(host, `${UNTIL_ALONE}; echo parent $?`)
+  expect(status).toBe(KILLED)
+  expect(refused()).toBeGreaterThan(1)
+  // From then on whoever wants to fork is told before.
+  const next = await sh(host, `${UNTIL_ALONE}; echo parent $?`)
+  expect([next.out, next.status]).toEqual(["", CANNOT_FORK])
+  expect(next.err).toContain("Cannot fork")
+  engine.doing = doing
+  await goesOn(host)
+})
+testReleased("an instance that was only kept doesn't mean that there is memory again", async () => {
+  // On a busy computer the script below can need three shells. Those of the last two that end are kept, with their copies.
+  const host = await bootOne({ kept: { slots: 2, pages: 480, grown: 32 } })
+  await sh(host, "(sleep 0.05; :); :")
+  // The shell begins in one of them and gets the other after its first fork. After the second one there is none.
+  const { refused } = refuseCopies(() => true, Infinity)
+  const twice = `${UNTIL_ALONE} & ${UNTIL_ALONE} & echo parent`
+  expect((await sh(host, twice)).status).toBe(KILLED)
+  expect(refused()).toBeGreaterThan(1)
+  const next = await sh(host, twice)
+  expect([next.out, next.status]).toEqual(["", CANNOT_FORK])
+  engine.doing = doing
+  await goesOn(host)
+})
+/** The engine has room for one more from now on, which a fork needs for the child. Nothing is kept that could be used instead. */
+function takeAllButOne({ slots }: SuspendHost): void {
+  slots.makeRoom()
+  let copies = 0
+  refuseCopies(() => ++copies > 1, Infinity)
+}
+const STAYS = `${UNTIL_ALONE} & echo parent; kill $!`
+/** What a shell answers that was told in time that there is no memory for its child. */
+const isTold = { out: "", status: CANNOT_FORK, err: expect.stringContaining("Cannot fork") }
+/** Counts who is to go on in another Worker, where nobody has time. */
+class Counting extends SuspendHost {
+  sentAway = 0
+  protected override sendCaptured(): boolean {
+    this.sentAway++
+    return false
+  }
+}
+/** Another Worker has found the engine out of memory. */
+async function exhausted(host: SuspendHost, worker: number): Promise<void> {
+  const { kernel } = await besideHost(host, worker)
+  kernel.starve(true)
+}
+/** The first Worker has nothing to do, and can go on with a saved shell. */
+async function homeIsIdle(host: SuspendHost): Promise<void> {
+  const { id } = await host.programFor("dash")
+  const home = (await besideHost(host, 0)).kernel
+  for (const kind of [Job.Resume, Job.ResumeWhole]) home.addModule(id, kind)
+  home.begin()
+}
+/** It computes for more than one slice. */
+const COMPUTES = "(i=0; while [ $i -lt 30000 ]; do i=$((i+1)); done); echo parent"
+testReleased("an engine that has given a memory again may have none the next time", async () => {
+  const host = await bootOne()
+  takeAllButOne(host)
+  // Nobody knew before.
+  expect((await sh(host, STAYS)).status).toBe(KILLED)
+  engine.doing = doing
+  host.slots.makeRoom()
+  const { made } = host.slots.counts
+  expect((await sh(host, STAYS)).out).toBe("parent\n")
+  expect(host.slots.counts.made).toBeGreaterThan(made)
+  takeAllButOne(host)
+  expect(await sh(host, STAYS)).toMatchObject(isTold)
+  engine.doing = doing
+  await goesOn(host)
+})
+testReleased("a fork is told in time when another Worker had no memory before", async () => {
+  const host = await bootOne()
+  await exhausted(host, 1)
+  takeAllButOne(host)
+  expect(await sh(host, STAYS)).toMatchObject(isTold)
+  engine.doing = doing
+  await goesOn(host)
+})
+testReleased.each([
+  ["whose child computes", COMPUTES, 0],
+  ["whose child has ended in another Worker than the first", "(:); echo parent", 1],
+] as const)(
+  "a parent %s stays where it has an instance when there may be no other",
+  async (_, script, worker) => {
+    const isSent = async (wasExhausted: boolean): Promise<boolean> => {
+      const host = (await bootOne({ Host: Counting, worker, sliceMs: 1 })) as Counting
+      if (worker !== 0) await homeIsIdle(host)
+      if (wasExhausted) await exhausted(host, 2)
+      expect((await sh(host, script)).out).toBe("parent\n")
+      return host.sentAway > 0
+    }
+    expect([await isSent(false), await isSent(true)]).toEqual([true, false])
+  },
+)
+const FORKS = "(:); (:); (:)"
+/** 4 MiB of text, so the shell is larger from then on. */
+const GROWS = `y=0123456789abcdef; ${"y=$y$y$y$y; ".repeat(9)}`
+/**
+ * Another Worker had no memory. No instance is kept, so each place for a parent is a new one. With the core in Rust an idle Worker
+ * has empty memories for them.
+ */
+async function bootRefused(options: Partial<HostOptions> = {}): Promise<SuspendHost> {
+  const host = await bootOne({
+    kept: { slots: 0, pages: 0, grown: 0 },
+    sliceMs: Infinity,
+    ...options,
+  })
+  await exhausted(host, 1)
+  // It hears of that at its first fork.
+  await sh(host, "(:)")
+  return host
+}
+/** How many instances `script` has needed besides that of the shell. */
+async function placesFor(host: SuspendHost, script: string): Promise<number> {
+  const { slots } = host
+  // As a Worker does itself that has nothing else to do. With the core in Rust it can make empty memories then.
+  slots.tidy()
+  const { made } = slots.counts
+  expect((await sh(host, `${script}; echo parent`)).out).toBe("parent\n")
+  return slots.counts.made - made - 1
+}
 testReleased(
-  "a child from the queue that finds no room ends, and its parent hears of it",
+  "after a while without a refusal, a memory from the engine is enough again for forks up to its size",
   async () => {
-    const host = await bootOne({ spread: Spread.CROWDED })
-    const { refused } = refuseCopies(() => host.counters.taken > 0)
-    const { out } = await sh(host, QUEUED)
-    expect({ lines: linesOf(out), refused: refused() }).toEqual({
-      lines: oneEnded(KILLED),
-      refused: 1,
-    })
+    expect(await placesFor(await bootRefused({ calmMs: Infinity }), FORKS)).toBe(3)
+    const host = await bootRefused({ calmMs: 0 })
+    // The shell itself got one after that while.
+    expect(await placesFor(host, FORKS)).toBe(0)
+    expect(await placesFor(host, `${GROWS}${FORKS}`)).toBe(1)
+    expect(await placesFor(host, `${GROWS}${FORKS}`)).toBe(0)
+  },
+)
+testReleased(
+  "an engine that still has no memory after that while is asked again only a while later",
+  async () => {
+    const host = await bootRefused()
+    const now = performance.now.bind(performance)
+    const clock = spyOn(performance, "now")
+    const wait = (minutes: number): void =>
+      void clock.mockImplementation(() => now() + minutes * 60_000)
+    try {
+      wait(1)
+      // The start of the shell asks. It gets an instance all the same, and nothing counts twice.
+      const { refused } = refuseCopies(() => true, 1, Doing.NewInstance)
+      expect(await placesFor(host, FORKS)).toBe(3)
+      expect(refused()).toBe(1)
+      wait(2)
+      expect(await placesFor(host, FORKS)).toBe(0)
+      await goesOn(host)
+    } finally {
+      clock.mockRestore()
+    }
+  },
+)
+testReleased("a child from the queue that finds no room waits for some", async () => {
+  const host = await bootOne({ spread: Spread.CROWDED })
+  const { refused } = refuseCopies(() => host.counters.taken > 0)
+  const { out } = await sh(host, QUEUED)
+  expect({ lines: linesOf(out), refused: refused() }).toEqual({
+    lines: Array.from({ length: CHILDREN }, () => "3"),
+    refused: 1,
+  })
+  await goesOn(host)
+})
+class GivingUp extends SuspendHost {
+  hasGivenUp = false
+  protected override bury(...given: Parameters<SuspendHost["bury"]>): void {
+    this.hasGivenUp = true
+    super.bury(...given)
+  }
+}
+testReleased("one for which there is never room ends, and its parent hears of it", async () => {
+  const host = (await bootOne({ spread: Spread.CROWDED, Host: GivingUp })) as GivingUp
+  // Nobody else is taken from the queue while the first one waits.
+  const { refused } = refuseCopies(() => host.counters.taken === 1 && !host.hasGivenUp, Infinity)
+  const { out } = await sh(host, QUEUED)
+  expect(linesOf(out)).toEqual(oneEnded(KILLED))
+  expect(refused()).toBeGreaterThan(1)
+  await goesOn(host)
+})
+/** Whoever needs an instance has to ask the engine for it. */
+const NONE_KEPT = { slots: 0, pages: 0, grown: 0, ahead: 0 }
+testReleased(
+  "a child stays where its parent has an instance when there may be no other",
+  async () => {
+    const host = await bootOne({ spread: Spread.CROWDED, kept: NONE_KEPT })
+    await exhausted(host, 1)
+    refuseCopies(() => host.counters.taken > 0, Infinity)
+    const { out } = await sh(host, queued(1))
+    expect({ out, taken: host.counters.taken }).toEqual({ out: "3\n", taken: 0 })
     await goesOn(host)
   },
 )
+/** Something computes, so `cat` would start in another Worker, which could do so at once because it is compiled. */
+const LEAVES = `echo a >x; cat x; (while :; do :; done) & job=$!; cat x & wait $!; echo $?; kill $job; wait $job || :`
+testReleased("a program starts where it has an instance when there may be no other", async () => {
+  const host = await bootOne({ spread: Spread.CROWDED, kept: NONE_KEPT })
+  await exhausted(host, 1)
+  refuseCopies(() => host.counters.taken > 0, Infinity, Doing.NewInstance)
+  const { out } = await sh(host, LEAVES)
+  expect({ out, taken: host.counters.taken }).toEqual({ out: "a\na\n0\n", taken: 0 })
+  await goesOn(host)
+})
 
 /** What the first child has saved is broken when it leaves for the queue. Its parent still has the right one. */
 class Breaking extends SuspendHost {

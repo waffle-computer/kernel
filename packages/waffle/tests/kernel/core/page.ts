@@ -33,7 +33,7 @@ import { FileSystem } from "../../../kernel/core-ts/combined/devices.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { FD_CLOEXEC, Kept } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
-import { Master } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
+import { PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { COLD_MAP } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { INOTIFY_BASE, Inotify } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
@@ -76,7 +76,6 @@ import {
   T,
   Task,
   TERMINAL_BASE,
-  THREAD_OVER,
 } from "../core.ts"
 import { clearTerminalModes, copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
 import type { Seen } from "../callers.ts"
@@ -102,8 +101,9 @@ import { PAGE_SOCKET_CASES, PAGE_SOCKET_STOPS } from "./page-sockets.ts"
 import { coreOf, fail, pageBeside, pageProcess } from "./page-world.ts"
 import { asText } from "./proc-scene.ts"
 import { mkdir, rename as renames, unlink, wait, write as writes } from "./programs.ts"
-import { childOf, thread } from "./relatives.ts"
+import { childOf } from "./relatives.ts"
 import { chooseCore, memories } from "./version.ts"
+import { isOpen, terminalWord } from "./page-terminals.ts"
 import { terminalsOf } from "./with-terminals.ts"
 
 /** More calls of a program that the page can make. */
@@ -293,8 +293,6 @@ const BROUGHT = "/open/net"
 const FEW_QUESTIONS = 5
 const LONGEST = `/${"d/".repeat(2047)}`
 const TOO_LONG = `${LONGEST.slice(0, 4095)}d`
-/** What Rust leaves to TypeScript. */
-const FOR_TYPESCRIPT: readonly string[] = [TOO_LONG]
 const PATHS: readonly string[] = [
   "/",
   "//etc/./passwd",
@@ -421,18 +419,6 @@ const ofSockets = Object.entries(PAGE_SOCKET_STOPS).map(
     return [name, stop] as const
   },
 )
-/** A process with a file that only TypeScript can close, and it ends where somebody sends it a signal: its first thread has left. */
-function leavesFirst(h: Hand): void {
-  const { kernel, seat } = h.world
-  const child = childOf(h, h.task)
-  const { proc } = seat
-  seat.proc = child
-  h.open("/open/a")
-  seat.proc = proc
-  h.unlink("/open/a")
-  thread(h, child, false)
-  kernel.end(child.slot, THREAD_OVER)
-}
 /** The page has one, and a descriptor for the side of programs. */
 function withTerminal(page: Page): void {
   page.makeTerminal()
@@ -831,9 +817,10 @@ const WATCHED: readonly (readonly [path: string, mask: number])[] = [
 /** How many bytes of all Workers still say whom to wake. There are none once the lock is free. */
 function wakesLeft({ kernel, at }: World): number {
   const tables = memories.get(kernel.memory)!
-  const marksOf = (_: unknown, worker: number): Uint8Array =>
+  const marksOf = (worker: number): Uint8Array =>
     areaOf(tables, at, worker).subarray(AREA.WAKES, AREA.POSITION)
-  const marks = Array.from({ length: AREA.COUNT }, marksOf)
+  const workers = Array.from({ length: tables.workers }, (_, worker) => worker)
+  const marks = workers.concat(PAGE_OWNER).map(marksOf)
   return marks.flatMap((bytes) => Array.from(bytes)).filter((byte) => byte !== 0).length
 }
 /** A watcher of the page and one of a program, on the same tables. */
@@ -956,7 +943,7 @@ const cases: Readonly<Record<string, Case>> = {
         typeof seen === "number" ? [got, seen] : [got || ownFacts(stat), theirFacts(seen)]
       f.equal(`${path.slice(0, 40)} for ${who}`, mine, theirs)
     }
-    f.equal("paths for TypeScript", Array.from(elsewhere).join(), FOR_TYPESCRIPT.join())
+    f.equal("paths for TypeScript", Array.from(elsewhere).join(), "")
   },
   async "while the page has the lock, nobody comes between its look and its change"(f) {
     const inTypeScript = (_: Page, files: PageFiles): number =>
@@ -1596,13 +1583,13 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the rest", page.look(), "a")
     f.equal("nothing more", page.look(), "")
     terminals.askSize(FIRST, 50, 132)
-    const size = [T.Rows, T.Columns].map((word) => terminalsOf(h.world.kernel).get(FIRST, word))
+    const size = [T.Rows, T.Columns].map((word) => terminalWord(h.world.kernel, FIRST, word))
     f.equal("the size", size.join(), "50,132")
     terminals.askEnd(FIRST)
     f.equal("a read at the end", page.read(0), 0)
     f.equal("a write at the end", page.write(0, 1), -Errno.IO)
     f.equal("the last side", page.close(0), 0)
-    f.isTrue("somebody has it still", !terminalsOf(h.world.kernel).isOpen(FIRST))
+    f.isTrue("somebody has it still", !isOpen(h.world.kernel, FIRST))
     f.isWhole(h)
   },
   "keys that are typed while somebody has the lock are not typed twice"(f) {
@@ -1617,35 +1604,6 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the echo afterwards", page.look(), "x\r\n")
     f.equal("the line", page.read(0), 2)
     f.equal("the next one", page.read(0), BLOCK)
-    f.isWhole(h)
-  },
-  "keys that TypeScript has to look after are not typed twice either"(f) {
-    const h = new Hand(false)
-    const page = pageOf(h.world, pageProcess(h.world))
-    withTerminal(page)
-    leavesFirst(h)
-    const { mutex } = h.other.kernel
-    const core = page.core.ready!
-    const { around } = core
-    // Somebody takes the lock right after Rust has said that this is for TypeScript.
-    const taking =
-      (act: () => void): (() => void) =>
-      () => {
-        mutex.take()
-        act()
-      }
-    core.around = {
-      at: around.at,
-      worker: around.worker,
-      mutex: { onDropped: taking(() => around.mutex.onDropped?.()) },
-      parkedAt: around.parkedAt,
-      awaitLock: taking(() => around.awaitLock()),
-    }
-    f.equal("typed", page.type("x\r"), 2)
-    f.equal("who has the lock", mutex.holder, OTHER + 1)
-    core.around = around
-    mutex.drop()
-    f.equal("the echo", page.look(), "x\r\n")
     f.isWhole(h)
   },
   "what is typed and printed goes on at the beginning of its ring"(f) {
@@ -1672,11 +1630,9 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "the page gets a terminal when programs can have no more"(f) {
     const h = new Hand(false)
-    const { kernel } = h.world
     const page = pageOf(h.world, pageProcess(h.world))
-    const terminals = terminalsOf(kernel)
     const ofPrograms = Array.from({ length: MAX_TERMINALS }, () =>
-      kernel.update(() => terminals.create(Master.PROGRAM, ROWS, COLUMNS)),
+      h.world.by.call(h.task, "tty_openpt", PtyFlag.NOCTTY),
     )
     const refused = ofPrograms.indexOf(-Errno.NOSPC)
     f.equal("how many programs can have", refused, MAX_TERMINALS - Kept.Terminals)

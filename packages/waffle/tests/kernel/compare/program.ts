@@ -40,7 +40,7 @@ const PIECE_BYTES = 8
 /** What nobody has written yet. */
 const UNTOUCHED = 0xee
 const PROC = "runtime_proc"
-const SPACES = ["wasi_snapshot_preview1", "runtime_fs", PROC] as const
+const SPACES = ["wasi_snapshot_preview1", "runtime_fs", "runtime_net", PROC] as const
 const WAIT = "__waffle_wait32"
 const LAST_CALL = "thread_exit"
 /** With this import a program can have threads, and its calls keep the files that they use. */
@@ -274,9 +274,9 @@ export class Program<In extends InWorld = World> {
   private passed({ kind, bytes }: Part, given: Given): readonly (number | bigint)[] {
     if (kind === Kind.I32) return [given as number]
     if (kind === Kind.I64) return [BigInt(given as number | bigint)]
-    if (kind === Kind.Sized) throw new Error("no case has passed a length by its address yet")
     const hasLength = kind !== Kind.Fixed
     if (given === null) return hasLength ? [0, 0] : [0]
+    if (kind === Kind.Sized) return this.sized(given)
     if (isPointer(given)) return hasLength ? [given.at, given.length!] : [given.at]
     if (kind === Kind.Input) {
       const text = typeof given === "string" ? encoder.encode(given) : given
@@ -289,6 +289,14 @@ export class Program<In extends InWorld = World> {
     const at = this.room(count * bytes)
     this.outs = this.outs.concat(at)
     return hasLength ? [at, count] : [at]
+  }
+  /** Room for so many bytes, and a word with that number. After the call it says how long the value is. */
+  private sized(room: Given): readonly number[] {
+    if (typeof room !== "number") throw new Error("the most that finds room is wanted")
+    const at = this.room(room)
+    const length = this.put(new Uint8Array(Uint32Array.of(room).buffer))
+    this.outs = this.outs.concat(at, length)
+    return [at, length]
   }
   private placeOf(module: string, name: string): Place {
     const { pid, slot, threaded } = this.task

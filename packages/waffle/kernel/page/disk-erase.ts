@@ -6,7 +6,7 @@ import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
 import { kernelLayout, newMemory } from "../core.ts"
 import { Busy } from "./disk-messages.ts"
 import { mountVolume } from "./disk-mount.ts"
-import { openThere } from "./disk-open.ts"
+import type { openThere } from "./disk-open.ts"
 import { ToldFile } from "./disk-progress.ts"
 import { DiskRefusal } from "./disk-trouble.ts"
 
@@ -57,12 +57,11 @@ export async function insistOnDamage(file: OpenFile, programs: readonly string[]
   })
 }
 
-/** `open`: a test plays the browser. */
 export async function eraseVolume(
   name: string,
   programs: readonly string[],
   handoffTimeoutMs: number,
-  open: typeof openThere = openThere,
+  open: ReturnType<typeof openThere>,
 ): Promise<void> {
   const patience = { onBusy: Busy.Error, reloadGraceMs: 0, handoffTimeoutMs }
   const { file, giveBack } = await open(name, patience, () => {}).catch(sayBusy)

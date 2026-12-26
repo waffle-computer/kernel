@@ -8,10 +8,11 @@ import { ACTORS, type MaskPlan } from "./plan.ts"
 import { MaskMoment, MaskProperty } from "./rules.ts"
 
 function* smaller(plan: MaskPlan): Generator<MaskPlan> {
-  const { rounds, looks, isSecond, isCaught, after } = plan
+  const { rounds, looks, rests, isSecond, isCaught, after } = plan
   if (isSecond) yield { ...plan, isSecond: false }
   if (isCaught) yield { ...plan, isCaught: false }
   if (after > 0) yield { ...plan, after: after >> 1 }
+  if (rests > 0) yield { ...plan, rests: rests >> 1 }
   if (rounds > 1) yield { ...plan, rounds: rounds - 1 }
   if (looks > 1) yield { ...plan, looks: looks - 1 }
 }
@@ -35,6 +36,7 @@ export const mask: ThreadSuite<MaskPlan> = {
     isChecked: dice.chance(0.5),
     rounds: dice.between(1, 4),
     looks: dice.between(1, 8),
+    rests: dice.pick([0, 0, 10, 40]),
     isSecond: dice.chance(0.5),
     isCaught: dice.chance(0.5),
     after: dice.below(150),

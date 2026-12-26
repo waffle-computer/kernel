@@ -5,7 +5,7 @@
 //! thread gets it with [`keep_program`] only when another Worker shall read it.
 use crate::calls::{AT_CWD, Caller, Given, begin, staged_path};
 use crate::ends::release_handle;
-use crate::files::{fill_handle, find_goal, is_leaving};
+use crate::files::{fill_handle, find_goal};
 use crate::folder::open_again;
 use crate::path::{Who, charge_links};
 use crate::reads::read_behind;
@@ -166,11 +166,7 @@ pub extern "C" fn keep_program(caller: u32, handle: i32) -> Answer {
 pub extern "C" fn forget_program(caller: u32, handle: i32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        let (handle, inode) = opened(handle)?;
-        // One that nobody else has or names has pages to free, or goes back to the disk Worker.
-        if inode.row().opens().is(1) && is_leaving(inode.row()) {
-            return Err(Refusal::NotHere);
-        }
+        let (handle, _) = opened(handle)?;
         release_handle(locked, Some(handle));
         Ok(())
     })

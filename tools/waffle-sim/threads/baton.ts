@@ -72,6 +72,8 @@ export interface Timing {
 export class Over extends Error {}
 /** What an access throws where the actor's code is cut off. */
 export class CutOff extends Error {}
+/** The same when the actor is ended there. Its code can still tidy up, and does nothing else any more. */
+export class Ended extends CutOff {}
 
 export class Baton {
   readonly c: Int32Array
@@ -134,20 +136,32 @@ export class Baton {
     throw new CutOff("cut off")
   }
   /** Set by code that has looked at something and acts on it with its next access. */
-  isAtRisk = false
+  private isAtRisk = false
+  /** See `Context.atRisk`. */
+  readonly atRisk = (): void => void (this.isAtRisk = true)
   /** Before an access. Somebody else may go on first, and this actor may die here. `isTold` when the access tells others something. */
   step(odds: C.PLAIN_ODDS | C.ATOMIC_ODDS, isTold = false): void {
     const { c, t, row } = this
     const step = this.count()
     t[T.CLOCK]! += this.stepMs
     if (c[C.DYING]! > 0) this.endSleepers()
-    if (step >= c[row + A.DIES_AT]!) this.die()
-    if (step > this.cutAt) this.cut()
+    if (c[row + A.INSIDE] === 0) this.endOrCut(step)
     const pause = this.pauses.get(step) ?? this.aside(isTold)
     this.isAtRisk = false
     if (pause !== undefined) return this.stopFor(pause, step)
     if (this.isOutOfPatience) this.hurry()
     this.giveTo(this.choose(step, odds), step)
+  }
+  /** The same in the middle of a call of the browser itself: this actor neither ends there nor is its code cut off. */
+  stepInside(odds: C.PLAIN_ODDS | C.ATOMIC_ODDS): void {
+    const { c, row } = this
+    c[row + A.INSIDE] = 1
+    this.step(odds)
+    c[row + A.INSIDE] = 0
+  }
+  private endOrCut(step: number): void {
+    if (step >= this.c[this.row + A.DIES_AT]!) this.endHere(step)
+    if (step > this.cutAt) this.cut()
   }
   /**
    * Whether the system takes the processor away just before an atomic store or swap. What a thread has looked at is old when
@@ -196,12 +210,23 @@ export class Baton {
   private count(): number {
     const { c, row } = this
     if (this.over) throw this.over
+    this.settle()
     c[C.STEPS]!++
     if (this.isSpinning) c[C.SPINS]!++
     const isEndless =
       c[C.STEPS]! - c[C.SPINS]! > c[C.LIMIT]! || c[C.SPINS]! > c[C.LIMIT]! * SPINS_PER_STEP
     if (isEndless || this.clock > MOST_MS) this.finish(End.ENDLESS)
     return ++c[row + A.STEPS]!
+  }
+  /**
+   * Tells what the last access of code in WebAssembly has done. Such code asks before it, and nothing comes back afterwards, so this
+   * runs before anything else happens.
+   */
+  pending: (() => void) | undefined
+  settle(): void {
+    const { pending } = this
+    this.pending = undefined
+    pending?.()
   }
   /** What an access found or left. */
   saw(address: number, value: number): void {
@@ -306,7 +331,7 @@ export class Baton {
       const status = this.statusOf(actor)
       if (status === Status.PAUSED) isPaused = true
       if (isWaiting(status)) at = Math.min(at, t[T.DEADLINE + actor]!)
-      if (c[ACTORS_AT + actor * A.WORDS + A.DYING]) at = Math.min(at, t[T.DIES_BY + actor]!)
+      if (this.mayEnd(actor)) at = Math.min(at, t[T.DIES_BY + actor]!)
     }
     if (at === Infinity) return false
     t[T.CLOCK] = Math.max(at, this.clock)
@@ -388,7 +413,9 @@ export class Baton {
   /** `Atomics.wait` once the word was found to be as expected. */
   sleep(memory: number, address: number, ms: number): Result {
     this.enqueue(WaiterState.SYNC, memory, address)
-    return this.rest(Status.ASLEEP, this.clock + ms)
+    const result = this.rest(Status.ASLEEP, this.clock + ms)
+    if (this.isLast && this.c[this.row + A.GOES_ON] !== 0) this.endHere(this.steps)
+    return result
   }
   /** The event loop has nothing to do until then, or until something happens. */
   idle(until: number): void {
@@ -470,8 +497,8 @@ export class Baton {
 
   // Ends
 
-  /** `terminate()`. The browser stops the Worker some time later. */
-  terminate(actor: number): void {
+  /** `terminate()`. The browser stops the Worker some time later, and then its code may go on for so many accesses to tidy up. */
+  terminate(actor: number, goesOn = 0): void {
     const { c, t } = this
     const row = ACTORS_AT + actor * A.WORDS
     if (this.statusOf(actor) === Status.DEAD || c[row + A.DYING]) return
@@ -482,6 +509,7 @@ export class Baton {
     )
     t[T.DIES_BY + actor] =
       this.clock + below(c, C.FAULTS, LAST_SLEEP_MS[below(c, C.FAULTS, LAST_SLEEP_MS.length)]!)
+    if (goesOn > 0) c[row + A.GOES_ON] = goesOn
     c[row + A.DYING] = 1
     c[C.DYING]!++
   }
@@ -491,14 +519,29 @@ export class Baton {
     const row = ACTORS_AT + actor * A.WORDS
     c[row + A.DIES_AT] = Math.min(c[row + A.DIES_AT]!, c[row + A.STEPS]! + 1 + steps)
   }
+  /** Whether it was told to stop and is not in the middle of a call of the browser itself, which it finishes first. */
+  private mayEnd(actor: number): boolean {
+    const row = ACTORS_AT + actor * A.WORDS
+    return this.c[row + A.DYING] !== 0 && this.c[row + A.INSIDE] === 0
+  }
   private endSleepers(): void {
     const { c, t } = this
     for (let actor = 0; actor < this.actors; actor++) {
       const row = ACTORS_AT + actor * A.WORDS
       const status = this.statusOf(actor)
       const sleeps = isWaiting(status) || status === Status.DONE
-      if (c[row + A.DYING] && sleeps && t[T.DIES_BY + actor]! <= this.clock) this.bury(actor)
+      if (!this.mayEnd(actor) || !sleeps || t[T.DIES_BY + actor]! > this.clock) continue
+      if (status === Status.ASLEEP && c[row + A.GOES_ON] !== 0) this.wakeToEnd(actor)
+      else this.bury(actor)
     }
+  }
+  /** Its wait throws, and if it sleeps while it tidies up, it is gone after this time. */
+  private wakeToEnd(actor: number): void {
+    const { c, t } = this
+    const row = ACTORS_AT + actor * A.WORDS
+    this.wakeLate(actor)
+    c[row + A.DIES_AT] = c[row + A.STEPS]! + 1
+    t[T.DIES_BY + actor] = this.clock + LAST_SLEEP_MS[1]
   }
   /** It is gone: it waits for nothing any more, and whoever waits for its end learns of it. */
   private bury(actor: number): void {
@@ -515,13 +558,37 @@ export class Baton {
         c[WAITERS_AT + i * Q.WORDS + Q.STATE] = WaiterState.FREE
     for (let other = 0; other < this.actors; other++) this.poke(other)
   }
-  private die(): never {
+  /** Set once this actor was ended and may still tidy up. */
+  isEnded = false
+  /** This actor ends before the access `step`. */
+  private endHere(step: number): never {
+    const { c, row } = this
+    const more = c[row + A.GOES_ON]!
+    if (more === 0 || this.isEnded) this.die()
+    c[row + A.GOES_ON] = 0
+    c[row + A.DIES_AT] = step + more + 1
+    this.isEnded = true
+    this.endLater()
+    this.note(this.me, Happened.CUT_OFF, 1)
+    throw new Ended("ended by the browser")
+  }
+  /** If it sleeps while it tidies up, it is gone after a while. After `terminate` that is settled already. */
+  private endLater(): void {
+    const { c, t, row, me } = this
+    if (c[row + A.DYING]) return
+    t[T.DIES_BY + me] = this.clock + LAST_SLEEP_MS[1]
+    c[row + A.DYING] = 1
+    c[C.DYING]!++
+  }
+  die(): never {
+    this.settle()
     this.bury(this.me)
     this.pass("ended by the browser")
     throw this.over!
   }
   /** The actor's program has returned. */
   end(): void {
+    this.settle()
     const { c, row } = this
     c[row + A.STATUS] = Status.DONE
     if (c[row + A.UNFINISHED]) c[C.UNFINISHED]!--

@@ -120,6 +120,22 @@ file:
 | No record, and only the first four saves of a volume   | Begins anew, and tells the page that all that was saved is gone |
 | No record, and any save after the first four           | Fails with `CORRUPT_DISK`, and changes nothing                  |
 | A damaged record, and no whole one                     | Fails with `CORRUPT_DISK`, and changes nothing                  |
+| A record that the device can't read, and no whole one  | Fails with `EIO`, and changes nothing                           |
+
+When one record is whole, the start goes on with it. Whatever the device can't read, a record or anything
+else, may be there the next time, so it never counts as damage. The start goes on without it when the rest
+leads to a whole volume, and otherwise fails with `EIO`.
+
+After a power cut, only a later save or the newer record can tell that a save is missing. When the device
+can't read a place where that could be, the start looks a few more times. Then it goes on, and tells the
+page that changes may be missing. Later starts say nothing once that place is written over: a place in the
+log as soon as the disk has nothing else to do, a record with the next save. So a page that only reads can
+hear of a record at each start.
+
+A start can't always tell whether the last save ever reached the disk, so it writes that one again before
+`fsync` confirms anything. When the device doesn't give a part of its contents in three looks, the rest is
+saved, reading that part fails with `EIO`, and the page is told, if it wasn't at the start, that changes
+may be missing.
 
 So a power cut never leaves a new site that can't start, and a volume that was saved more often than that
 is never begun anew. When only its records are gone, the contents of its files are still in there, but a
@@ -287,13 +303,28 @@ wrote is lost then. It stays in memory, and the runtime tries again:
 
 A page finds out by calling `runtime.filesystem.sync()` after work that must not get lost. When that
 fails, keep the page open, and tell the person that their last changes are only in this tab until there
-is room. When the quota is used up, they can delete files of the site. When the device is full, that is
-not enough, and they have to make room on the device. When a later `sync()` returns, everything is saved.
+is room. They can delete files of the site, or make room on the device. When a later `sync()` returns,
+everything is saved.
 
 A volume keeps a few MiB of its file back, so that a deletion can be saved when the quota has nothing
-left. A browser gives a file its place on the device only when something is written there. So on a full
-device these MiB may not be there, and then a deletion is saved only after there is room again. The
-blocks of a deleted file are free after the save and four more flushes. Until then a power cut could
+left. That isn't enough on a device that is full itself. A browser lets a file get longer there, but gives
+it a place on the device only when something is written, and the few blocks that a deletion needs would
+be refused. So every volume that programs write to takes about 20 MiB more on the device: 16 MiB, and the
+few that were only kept back before. The runtime writes zeros there, once and in short pieces. It begins
+after a program's first save, goes on only while nothing has been saved for a second, and stops while the
+page is hidden. No save waits for all of it, and a volume that is only read writes nothing. 16 MiB is as
+much as the runtime usually keeps in memory of its files, so a deletion can be saved also when all of that
+has changed and waits.
+
+What an earlier page left in `/tmp` makes room on a full device too, already for the first save of a page.
+Only a write shows whether the device has room. So while such files are left, and fewer blocks are known to
+be there than that save needs, it writes zeros to the missing ones before anything else.
+
+When the tab closes before all of it is written, the next one goes on after its own first save. Until it
+is complete, and also when the quota or the device has no room for it, the volume works without it: on a
+full device a deletion may then be saved only once there is room again.
+
+The blocks of a deleted file are free after the save and four more flushes. Until then a power cut could
 bring the file back. When programs need these blocks, they wait for the flushes. When more blocks wait
 than are free, the runtime makes those flushes as soon as no program is waiting for the disk.
 
@@ -365,9 +396,15 @@ storage failed stops the park for all of them, including a detached one still in
 handles takes tens of milliseconds each in Firefox, so a workspace with many open files parks more
 slowly there.
 
+What a program changes during the park's last save goes into a second one, if the first succeeded and
+took less than 125 ms. That time only decides whether the second save starts. The second has no limit of
+its own, and another owner waits until it is done. There is never a third. A `sync` that a program asks
+for during the first save is answered when the second one succeeds, but does not start one by itself.
+Without a second save it waits until the page has its storage back.
+
 A full disk does not stop a park. The page tries to save once more and then gives its storage up, so
-that another owner never waits for room. What could not be saved stays in the page's memory, and so does
-what a program changes once the park's last save has begun. It is saved when the page has its storage
+that another owner never waits for room. What could not be saved stays in the page's memory, and so can
+what a program changes once the last of these saves has begun. It is saved when the page has its storage
 back. It is lost when another owner has written to the workspace by then, or when the page ends first.
 `dispose()` and `presence.leave()` say so. A page that is simply closed or loaded again can't, and
 nothing tells the next page yet.
@@ -613,17 +650,28 @@ in progress. Close the site's tabs before clearing data. A page that loses its f
 close its volume either. Its `dispose()` waits for `shutdownTimeoutMs`, rejects with `OWNER_LOST`
 and lets the next page have the volume.
 
-The disk Worker therefore looks at `site-sign` before it asks for the site's folder. In two short moments
-a clear can still leave the site without any working file call, in every tab:
+The disk Worker therefore looks at `site-sign`. At its start it does so while it asks for the site's
+folder, before its first lock. With the workspace's lock it compares that folder with the site's, looks
+at `site-sign` again, lists the folder, and looks once more before it asks for the volume's file. A start
+that has waited for the workspace, with `onBusy: "wait"` or a reload grace, also looks before it compares
+the folder. When another tab still has the file open, a start and `eraseCorrupt` look right before each
+new try. Later checks look there before they compare the folder again. If `site-sign` shows a clear, they
+ask for nothing more and fail with `OWNER_LOST`. Without IndexedDB, or while that database gives no
+answer, they go on as if nothing was cleared. In two short moments a clear can still delete what a new
+tab has saved, or leave the site without any working file call, in every tab:
 
-- **Between two file calls of a page that is starting.** The next call is on its way by then, with a handle
-  from before the clear.
+- **Between two file calls of a page that is starting or runs `eraseCorrupt`.** The next call is on its way
+  by then, with a handle from before the clear. If that call is the one with which `eraseCorrupt` removes the
+  damaged file, it deletes the new tab's files and still reports success.
 - **While the Worker compares the folder because `site-sign` can't tell yet.** That is so in the first 20
   seconds of a new site, because a clear can delete the databases before the files. It is also so while
   the browser hasn't answered the first look at that database, which mostly takes milliseconds. A start
-  waits half a second for this answer and then goes on without it.
+  waits half a second for this answer and then goes on without it. If it had to wait for the workspace or
+  for the file, or if an error came, it waits up to a second longer. If the database gives its first answer
+  and is silent after that, a start waits for it once, for up to 20 seconds, and then goes on.
 
-A restart of the browser or a second clear repairs that. Chromium 161 no longer has this fault.
+A restart of the browser or a second clear brings the file calls back, but no deleted file. Chromium 161
+no longer has this fault.
 
 When the initial root listing fails with `InvalidStateError`, Waffle compares root handles without
 listing again. If they match, the open reports `STORAGE_RESTART_REQUIRED`, including through the

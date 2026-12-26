@@ -13,7 +13,10 @@ interface Looker {
 }
 /** All of it is of one moment. */
 export interface Facts {
-  /** Nothing when nothing has the name. `row` is the one of this file only while somebody has it open. */
+  /**
+   * Nothing when nothing has the name. `row` is the one of this file only while somebody has it open. A terminal says whose it is, but
+   * has the number of its node here, which is another one than programs see.
+   */
   readonly stat: Stat | undefined
   /** The file is a program of the system, and nobody has written to it. */
   readonly isOfImage: boolean
@@ -52,7 +55,7 @@ class Look {
   private readonly words: Int32Array
   private readonly view: DataView
   constructor(core: RustCore) {
-    this.area = areaOf(core.modules.tables, core.around.at, core.worker)
+    this.area = areaOf(core.modules, core.around.at, core.worker)
     const { buffer, byteOffset } = this.area
     this.words = new Int32Array(buffer, byteOffset + AREA.ASIDE, FACTS.WORDS)
     this.view = new DataView(buffer, byteOffset + AREA.ASIDE, FACTS.WORDS * WORD_BYTES)

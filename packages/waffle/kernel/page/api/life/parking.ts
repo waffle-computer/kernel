@@ -11,6 +11,7 @@ import {
   isComingBack,
   letGo,
   takeBack,
+  tellHidden,
   tellSeen,
 } from "../../../../store/disk/disk-hold.ts"
 import { FileState, Head } from "../../../core.ts"
@@ -72,6 +73,7 @@ export class Parking {
   /** The page has the volume, and `w` are the words of its files. */
   opened(w: Int32Array): void {
     this.w = w
+    tellHidden(w, this.view.isHidden())
     if (!this.view.isHidden()) tellSeen(w)
   }
   /**
@@ -92,6 +94,7 @@ export class Parking {
   }
 
   private see(sight: Sight): void {
+    if (this.w) tellHidden(this.w, this.view.isHidden())
     if (sight === Sight.Left) return this.leave()
     if (sight === Sight.Hidden) return this.hide()
     if (this.isEnding) return

@@ -12,7 +12,7 @@ use crate::path::{Who, charge_links, count_links_anew, lay_out_link, size_of_lin
 use crate::rights::{expect, expect_open};
 use crate::rooted::{End, Path};
 use crate::stat::read_row;
-use crate::terminals::TerminalName;
+use crate::terminals::{self, TerminalName};
 use crate::whole_path::{TextBytes, say_path};
 use abi::layout::{Errno, FactsText, FileType, facts_have, mode_flag, store};
 use abi::{Answer, Numbered, Refusal};
@@ -181,9 +181,15 @@ fn tell(
 fn tell_file(area: &Area, inode: InodeId) -> Result<(), Refusal> {
     let (row, facts) = (inode.row(), area.facts());
     // Nobody changes it now, so it can always be read.
-    let is_terminal = TerminalName::at(row).is_some();
-    if is_terminal || !read_row(area, facts.found(), inode, row.seq().get()) {
+    if !read_row(area, facts.found(), inode, row.seq().get()) {
         return Err(Refusal::NotHere);
+    }
+    if let Some(name) = TerminalName::at(row) {
+        if !name.is_there() {
+            return Err(Errno::ENOENT.into());
+        }
+        // The number stays that of the node, by which the page asks for the same file again.
+        terminals::tell_rights(facts.found(), name);
     }
     let mode = row.mode().get();
     let is_directory = mode.is(FileType::Dir);

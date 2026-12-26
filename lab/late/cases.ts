@@ -1,10 +1,9 @@
 /** Files and names that come late: what a page brings, when, and what programs see of it. Run in browsers. */
 import type { Result } from "../combined/driver.ts"
-import { Errno } from "../../packages/waffle/kernel/core-ts/files/src/store.ts"
+import { type MountOptions, StoreErrno as Errno } from "../../packages/waffle/kernel/core.ts"
 import { ending } from "../../packages/waffle/tests/kernel/apps/one-file/programs.ts"
 import { CannotBring, type Supplier } from "./pending.ts"
 import { hexOf, sourceOf } from "./source.ts"
-import type { MountOptions } from "../../packages/waffle/kernel/core-ts/late/volumes.ts"
 
 const encoder = new TextEncoder()
 export const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))

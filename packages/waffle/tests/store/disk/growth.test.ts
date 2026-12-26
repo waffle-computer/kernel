@@ -3,7 +3,7 @@ import { Head, OpenFlag, PAGE, ROOT_INO, type SharedStore, StoreErrno } from "..
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { mounted } from "../mounted.ts"
+import { mounted } from "../in-typescript.ts"
 
 /** Contents of four segments fit into memory, so one save can take much more than what is always kept free beside them. */
 const SIZES = { inodes: 256, dentries: 512, handles: 32, pages: 1024 }
@@ -238,7 +238,7 @@ test("a volume with very many names keeps room for its next tree when its file g
   expect(disk.volume.index.tree.nodes).toBeGreaterThan(6 * SEGMENT_BLOCKS)
   const h = store.open(ROOT_INO, "/large", create, 0o644)
   const piece = new Uint8Array(100 * PAGE).fill(1)
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 200; i++) {
     expect(store.write(h, piece, i * piece.length)).toBe(piece.length)
     save()
   }

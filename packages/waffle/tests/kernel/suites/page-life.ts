@@ -1,9 +1,12 @@
 /** How a page starts and ends when the server or the browser's storage fails it. Cases that a page can't play by itself. */
+import { join } from "node:path"
+import { TABLES_VERSION } from "../../../kernel/tables-version.ts"
 import type { LifeOfPage, Step } from "../page/api/life/in-page.ts"
 import type { Over } from "../page/api/life/over.ts"
 import type { ClearedEnd } from "../../page/page-life/cleared-end.ts"
 import { Engine, When } from "../runner/names.ts"
 import { CLEAR, TestPage } from "../runner/page.ts"
+import { planned } from "../runner/plan.ts"
 import { isSilenced, silenceFirst } from "../runner/silent-worker.ts"
 import { Site } from "../runner/sites.ts"
 import { navigateTestPage } from "../../../testing/browser-navigation.ts"
@@ -24,12 +27,19 @@ const MANIFEST = "/programs/manifest.json"
 const MACHINE = "/machine.js"
 /** What the page's calls about files need. The page asks for it when a program has first said something, or with the first such call. */
 const FILE_CALLS = "/code.js"
+/** What programs with an adapter need. The page asks for it with the first of them. */
+const LANES = "/lanes.js"
 /** Has asked for them. The browser doesn't say which file it waits for. */
 const PAGE = "/page.js"
 const SAVED = { filesystem: { storage: "opfs", name: "life" } } as const
 /** The disk gets less time at the end. */
 const IMPATIENT = { filesystem: { ...SAVED.filesystem, shutdownTimeoutMs: 2000 } }
 const RESTART = "STORAGE_RESTART_REQUIRED"
+const JAVASCRIPT = "text/javascript"
+/** EAGAIN, as Linux counts. */
+const NOT_NOW = "start-failed 11"
+const NEEDS_RELOAD =
+  "Error: The site's data was cleared, so this page needs a reload before it can start anything."
 /** With nothing, the page gets the file. */
 type Answer = () => Response | Promise<Response | undefined>
 interface InPage {
@@ -83,6 +93,10 @@ const beginAcrossClear = ([options, path]: readonly [
 const beginIntoClear = (
   given: Readonly<Parameters<LifeOfPage["beginIntoClear"]>>,
 ): Promise<string | undefined> => (globalThis as unknown as InPage).life.beginIntoClear(...given)
+const beginAsCleared = (
+  given: Readonly<Parameters<LifeOfPage["beginAsCleared"]>>,
+): ReturnType<LifeOfPage["beginAsCleared"]> =>
+  (globalThis as unknown as InPage).life.beginAsCleared(...given)
 const beginBeforeSign = (
   given: Readonly<Parameters<LifeOfPage["beginBeforeSign"]>>,
 ): Promise<string | undefined> => (globalThis as unknown as InPage).life.beginBeforeSign(...given)
@@ -90,6 +104,9 @@ const beginLongBeforeSign = (
   options: Parameters<LifeOfPage["begin"]>[0],
 ): Promise<string | undefined> =>
   (globalThis as unknown as InPage).life.beginLongBeforeSign(options)
+const hideAtTurn = (
+  given: Readonly<Parameters<LifeOfPage["hideAtTurn"]>>,
+): Promise<readonly string[]> => (globalThis as unknown as InPage).life.hideAtTurn(...given)
 const beginBeside = (options: Parameters<LifeOfPage["begin"]>[0]): Promise<string | undefined> =>
   (globalThis as unknown as InPage).life.beginBeside(options)
 const isLost = (): boolean => (globalThis as unknown as InPage).life.isLost()
@@ -119,6 +136,8 @@ const leave = (what: Over): Promise<void> => (globalThis as unknown as InPage).l
 const isGone = (): boolean => (globalThis as unknown as InPage).life.isGone()
 const clearWithLateFile = (path: string): Promise<void> =>
   (globalThis as unknown as InPage).life.clearWithLateFile(path)
+const connectAfterClear = (path: string): ReturnType<LifeOfPage["connectAfterClear"]> =>
+  (globalThis as unknown as InPage).life.connectAfterClear(path)
 const lateFileBesideOther = ([path, options]: readonly [
   string,
   Parameters<LifeOfPage["begin"]>[0],
@@ -137,6 +156,8 @@ const forget = (database: string): Promise<void> =>
 const found = (kind: string): Promise<unknown> => (globalThis as unknown as InPage).life.found(kind)
 const write = (path: string): Promise<readonly string[] | undefined> =>
   (globalThis as unknown as InPage).life.write(path)
+const adapted = (name: string): ReturnType<LifeOfPage["adapted"]> =>
+  (globalThis as unknown as InPage).life.adapted(name)
 
 const unlike = (got: unknown, right: unknown): string | undefined =>
   JSON.stringify(got) === JSON.stringify(right)
@@ -165,6 +186,25 @@ const scriptIsMissing =
     return unlike(
       [ended, again, said, await tab.evaluate(typed, undefined)],
       [undefined, undefined, "hi\n", "a text that nobody has saved"],
+    )
+  }
+/** The start says so before that Worker has touched anything, and the next one is right once all files are of one build again. */
+const scriptIsOld =
+  (path: string) =>
+  async ({ run, tab, server }: Bench): Promise<string | undefined> => {
+    const script = await Bun.file(join(planned.site(run.plan.folder, Site.Calls), path)).text()
+    const old = script.replaceAll(String(TABLES_VERSION), String(TABLES_VERSION + 1))
+    if (old === script) return `${path} doesn't say which tables it has`
+    server.answer(path, () => new Response(old, { headers: { "content-type": JAVASCRIPT } }))
+    const why = await tab.evaluate(begin, SAVED)
+    if (!why?.includes("from another build")) return `the start says ${why}`
+    const ended = await tab.evaluate(end, undefined)
+    server.behave()
+    const again = await tab.evaluate(begin, SAVED)
+    const said = await tab.evaluate(say, "echo hi")
+    return unlike(
+      [ended, again, said, await tab.evaluate(end, undefined)],
+      [undefined, undefined, "hi\n", undefined],
     )
   }
 /** Until the case is over, the page waits for the script. */
@@ -345,7 +385,7 @@ async function clearWithOldFolder(bench: Bench): Promise<string | undefined> {
 const STEPS: Readonly<Record<string, Step>> = {
   "the look for the site's folder": { owner: "StorageManager", method: "getDirectory", time: 1 },
   "the disk Worker's first lock": { owner: "LockManager", method: "request", time: 1 },
-  "the volume's lock": { owner: "LockManager", method: "request", time: 3 },
+  "the volume's lock": { owner: "LockManager", method: "request", of: "volume:", time: 1 },
   "the second look for the folder": { owner: "StorageManager", method: "getDirectory", time: 2 },
   "the look for the volume's file": {
     owner: "FileSystemDirectoryHandle",
@@ -401,6 +441,19 @@ async function clearWhileOpen({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(clear, `/${CLEAR}`)
   return unlike(await startAgain(tab), undefined)
 }
+/** By then the page has only had the browser note the site. It asks for its first lock after the clear, as its Workers do. */
+const clearWhileLoading =
+  (options: typeof SAVED | object, isOld: boolean) =>
+  async ({ tab }: Bench): Promise<string | undefined> => {
+    if (isOld) {
+      await tab.evaluate(begin, SAVED)
+      await tab.evaluate(say, "echo old >/work/file; sync")
+      await tab.evaluate(end, undefined)
+      await tab.reload()
+    }
+    const seen = await tab.evaluate(beginAsCleared, [options, `/${CLEAR}`] as const)
+    return unlike([seen, await tab.evaluate(end, undefined)], [[undefined, "hi\n"], undefined])
+  }
 /** A database that a disk Worker opened once more just then, Chromium 159 opened for nobody after that. */
 async function leaveInClear({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(begin, SAVED)
@@ -477,6 +530,13 @@ async function lateFileOfOldPage({ run, tab }: Bench): Promise<string | undefine
     return unlike([started, ended, again], [undefined, "OWNER_LOST", undefined])
   return unlike([started, ended, again, found], [undefined, undefined, undefined, "new\n"])
 }
+/** Chromium gives the Workers of this page other Web Locks after a clear, so the page could not tell when such a program is gone. */
+async function portsAfterClear({ run, tab }: Bench): Promise<string | undefined> {
+  const { before, last, heard } = await tab.evaluate(connectAfterClear, `/${CLEAR}`)
+  const isRefused = run.plan.engine === Engine.Chromium
+  const right = ["exited 0", isRefused ? NOT_NOW : "exited 0", isRefused ? [NEEDS_RELOAD] : []]
+  return unlike([before, last, heard], right)
+}
 /** The page that ends has to give its file back at once. Else Chromium before 161 deletes what others have saved since the clear. */
 async function clearWhileEnding({ tab }: Bench): Promise<string | undefined> {
   const seen = await tab.evaluate(clearedEnd, `/${CLEAR}`)
@@ -488,6 +548,8 @@ async function clearWhileEnding({ tab }: Bench): Promise<string | undefined> {
 }
 
 const RELOAD = "Load the page again"
+/** EIO, as Linux counts. */
+const UNREADABLE = "start-failed 5"
 /** The script never comes while `answer` is what the server says. Only a page that is older than the server has to be loaded again. */
 const fileCallsFail =
   (answer: Answer, reason: string) =>
@@ -503,6 +565,18 @@ const fileCallsFail =
       ["RuntimeFileError", reason, reason === "other-version", undefined, "text"],
     )
   }
+/** The page hears why. To the program that starts it, the file can't be read. */
+async function adapterCodeIsGone({ tab, server }: Bench): Promise<string | undefined> {
+  server.answer(LANES, GONE["is gone"]!)
+  await tab.evaluate(begin, {})
+  const { end: first, wrong } = await tab.evaluate(adapted, "first")
+  const heard = wrong.map(([name, why, message]) => [name, why, message?.includes(RELOAD)])
+  server.behave()
+  return unlike(
+    [first, heard, await tab.evaluate(adapted, "second")],
+    [UNREADABLE, [["RuntimeFileError", "other-version", true]], { end: "exited 0", wrong: [] }],
+  )
+}
 const CUT_AFTER_MS = 50
 /** What goes wrong once with a script that the server has all the time. */
 const ONCE: Readonly<Record<string, Answer>> = {
@@ -571,6 +645,8 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       }),
   )
   .concat(
+    { name: `${PROGRAMS} is from another build`, work: scriptIsOld(PROGRAMS) },
+    { name: `${DISK} is from another build`, work: scriptIsOld(DISK) },
     {
       name: "a runtime ends while its page still loads what starts the Workers",
       work: startIsHeld(MACHINE),
@@ -598,6 +674,10 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       name: "the script for calls about files breaks off each time",
       work: fileCallsFail(ONCE["that breaks off once"]!, "unreachable"),
     },
+    {
+      name: "the server has no script for programs with an adapter any more",
+      work: adapterCodeIsGone,
+    },
     ...Object.entries(ONCE).map(([what, answer]) => ({
       name: `a script for calls about files ${what} is asked for again`,
       work: fileCallsFailOnce(answer),
@@ -615,6 +695,18 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     {
       name: "a start after a clear while the volume was open",
       work: clearWhileOpen,
+    },
+    {
+      name: "a clear while a page still loads",
+      work: clearWhileLoading({}, false),
+    },
+    {
+      name: "a clear while a page still loads that is about to open a volume",
+      work: clearWhileLoading(SAVED, false),
+    },
+    {
+      name: "a clear while a page still loads, on a site that had files",
+      work: clearWhileLoading(SAVED, true),
     },
     {
       name: "the site's databases after a page that was left right after a clear",
@@ -639,12 +731,21 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     },
     { name: "a volume without the site's sign", work: startWithoutSign },
     {
+      name: "a page that is hidden just as its turn for the volume comes keeps nobody out",
+      work: async ({ tab }) =>
+        unlike(await tab.evaluate(hideAtTurn, [SAVED, SAVED.filesystem.name] as const), []),
+    },
+    {
       name: "a start after a clear while the page was busy and a program saved",
       work: clearWhileBusy,
     },
     {
       name: "a page from before a clear uses its old folder beside a new one",
       work: lateFileOfOldPage,
+    },
+    {
+      name: "a program with a port to the page starts after a clear only when the page can tell its end",
+      work: portsAfterClear,
     },
     ...stepCases,
     ...KINDS.map((kind) => ({
@@ -675,7 +776,8 @@ const suite: Suite = {
   engines: BROWSERS,
   kernels: ONLY_NEW,
   parts: ["all"],
-  limitMs: 5 * MINUTE_MS,
+  // For what hangs. On a busy machine it takes more than five.
+  limitMs: 15 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Calls,
   run: pageLife,

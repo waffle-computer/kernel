@@ -1,4 +1,5 @@
-import { ROOT_BYTES, WholeRoots } from "./whole-roots.ts"
+import type { Aim } from "./aims.ts"
+import { recordIn, ROOT_BYTES, WholeRoots } from "./whole-roots.ts"
 
 /** What a disk writes whole or not at all. */
 export const SECTOR = 512
@@ -18,6 +19,10 @@ interface UnsavedWrite {
   readonly sectors: Sectors
   /** The file's length then. */
   readonly size: number
+  /** What it is about, when a case wants to pick it by that. */
+  readonly kinds: readonly Aim[]
+  /** Only zeros where nothing ever was. */
+  readonly isIdle: boolean
 }
 interface UnsavedResize {
   readonly kind: typeof EventKind.RESIZE
@@ -43,6 +48,8 @@ export type Survival = (typeof Survival)[keyof typeof Survival]
 export interface Survivors {
   readonly kind: Survival
   readonly at: number
+  /** For one that is lost or arrives alone: `at` counts only the writes about this, from the newest one back. */
+  readonly what?: Aim
   /** How many of the newest changes of the file's length are lost. */
   readonly lengthsLost: number
 }
@@ -68,9 +75,11 @@ const EMPTY_SECTOR = new Uint8Array(SECTOR)
 
 /** As much as a mount reads at once. Most of that was never written, and goes to new memory. */
 const ZEROS = new Uint8Array(1 << 20)
+const isEmpty = (bytes: Uint8Array): boolean =>
+  Buffer.compare(bytes, ZEROS.subarray(0, bytes.length)) === 0
 /** New memory is only looked at. The system would have to find real pages for zeros written there, which took half of all time. */
 function clear(bytes: Uint8Array): void {
-  if (bytes.length === ZEROS.length && Buffer.compare(bytes, ZEROS) === 0) return
+  if (bytes.length === ZEROS.length && isEmpty(bytes)) return
   bytes.fill(0)
 }
 
@@ -93,6 +102,8 @@ export class Medium {
   private settled: Sectors = new Map()
   private settledSize = 0
   private wholeRoots = new WholeRoots()
+  /** Sectors that some write has brought, here or in a copy, whatever became of it. */
+  private touched = new Set<number>()
   /** A whole root record has been on this disk for certain once: no power cut could take it any more, or one had left it. */
   private hadRoot = false
 
@@ -121,6 +132,7 @@ export class Medium {
     other.settled = new Map(this.settled)
     other.settledSize = this.settledSize
     other.wholeRoots = this.wholeRoots
+    other.touched = this.touched
     other.hadRoot = this.hadRoot
     return other
   }
@@ -139,11 +151,12 @@ export class Medium {
     return length
   }
 
-  write(from: Uint8Array, at: number): void {
+  write(from: Uint8Array, at: number, kinds: readonly Aim[] = []): void {
     if (from.length === 0) return
     if (at + from.length > this.cachedSize) this.resize(at + from.length)
     const sectors: Sectors = new Map()
-    for (let done = 0; done < from.length;) {
+    const needless = this.needless(from, at)
+    for (let done = needless; done < from.length;) {
       const number = Math.floor((at + done) / SECTOR)
       const within = (at + done) % SECTOR
       const count = Math.min(SECTOR - within, from.length - done)
@@ -152,11 +165,31 @@ export class Medium {
       sectors.set(number, sector)
       done += count
     }
-    if (from.length === ROOT_BYTES && ROOT_SECTORS.some((root) => root * SECTOR === at))
-      this.wantRoot(from)
+    const record = recordIn(from, at)
+    if (record) this.wantRoot(record)
     this.takeForgotten(sectors)
-    for (const [number, sector] of sectors) this.cached.set(number, sector)
-    this.unsaved.push({ kind: EventKind.WRITE, sectors, size: this.cachedSize })
+    for (const [number, sector] of sectors) {
+      this.cached.set(number, sector)
+      this.touched.add(number)
+    }
+    const isIdle = needless > 0
+    this.unsaved.push({ kind: EventKind.WRITE, sectors, size: this.cachedSize, kinds, isIdle })
+  }
+  /** No program could tell whether what no flush has covered yet arrives, or only by the file's length. */
+  get isIdle(): boolean {
+    const isSo = (event: Unsaved): boolean => event.kind === EventKind.WRITE && event.isIdle
+    return this.unsaved.length > 0 && this.unsaved.every(isSo)
+  }
+  /**
+   * So many bytes of a write change nothing, whether they arrive or not: zeros where nothing ever was. The store sets room aside
+   * with many of them. The last sector stays, because it can make the file longer.
+   */
+  private needless(from: Uint8Array, at: number): number {
+    if (at % SECTOR !== 0 || from.length % SECTOR !== 0) return 0
+    const first = at / SECTOR
+    const count = from.length / SECTOR
+    for (let index = 0; index < count; index++) if (this.touched.has(first + index)) return 0
+    return isEmpty(from) ? from.length - SECTOR : 0
   }
 
   /** The system writes whole pages, so a write next to a forgotten sector saves that one too. */
@@ -199,6 +232,13 @@ export class Medium {
   /** Somebody begins to write this record. It can arrive in several parts, or not all of it. */
   wantRoot(record: Uint8Array): void {
     this.wholeRoots.want(record)
+  }
+  /** The whole ones that a program finds. */
+  wholeRecords(): readonly Uint8Array[] {
+    const found = ROOT_SECTORS.map((root) => this.cached.get(root) ?? EMPTY_SECTOR)
+    return found
+      .filter((sector) => this.wholeRoots.isWhole(sector))
+      .map((sector) => sector.subarray(0, ROOT_BYTES))
   }
   /** A program finds a whole root record there, or the disk has had one for certain. */
   get mustHaveRoot(): boolean {
@@ -278,9 +318,9 @@ export class Medium {
   }
 
   /** Is the one write there that is to be lost, or that is to be the only one? If not, another one takes its place. */
-  has({ kind, at }: Survivors): boolean {
+  has({ kind, at, what }: Survivors): boolean {
     const isOne = kind === Survival.ONLY || kind === Survival.EXCEPT
-    return !isOne || at < this.writes().length
+    return !isOne || at < about(this.writes(), what).length
   }
 
   /** The machine stops. What a program finds afterwards is what the disk has. */
@@ -296,11 +336,15 @@ export class Medium {
 
   /** What is unsaved, with only the surviving part of each write. */
   private keep(survivors: Survivors, pick: Pick): Unsaved[] {
-    const { length } = this.writes()
+    const { kind, at, what } = survivors
+    const writes = this.writes()
+    const named = what === undefined ? undefined : about(writes, what).at(-1 - at)
     let index = 0
     return this.unsaved.map((event) => {
       if (event.kind === EventKind.RESIZE) return event
-      return partOf(event, fateOf(survivors, index++, length, pick), pick)
+      if (!named) return partOf(event, fateOf(survivors, index++, writes.length, pick), pick)
+      const isKept = (event === named) === (kind === Survival.ONLY)
+      return partOf(event, isKept ? Fate.KEPT : Fate.LOST, pick)
     })
   }
 
@@ -329,6 +373,10 @@ function bring(events: readonly Unsaved[], resizes: number, disk: Sectors, lengt
     size = event.size
   }
   return size
+}
+
+function about(writes: readonly UnsavedWrite[], what?: Aim): readonly UnsavedWrite[] {
+  return what === undefined ? writes : writes.filter(({ kinds }) => kinds.includes(what))
 }
 
 function dropPast(sectors: Sectors, size: number): void {
