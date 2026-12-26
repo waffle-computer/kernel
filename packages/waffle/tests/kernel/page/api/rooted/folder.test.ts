@@ -1,8 +1,11 @@
 /** What a product does with a folder of the system: files, links and directories in it. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../../../vfs/errno.ts"
 import type { RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { errnoOf, fileRuntime, type FileRuntime } from "../files/file-runtime.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const bytesOf = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text)
 const textOf = (bytes: Uint8Array): string => new TextDecoder().decode(bytes)

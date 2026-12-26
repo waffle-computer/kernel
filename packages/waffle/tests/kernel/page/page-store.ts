@@ -1,10 +1,15 @@
-/** A store without a disk, what a page has of it, and a Worker. */
-import { Files, Kernel, PAGE_OWNER, SharedStore, kernelLayout } from "../core.ts"
+/** A store without a disk, what a page has of it, programs beside it, and somebody who can keep the lock. */
+import { Kernel, PAGE_OWNER, SharedStore, kernelLayout } from "../core.ts"
 import { watchesFor } from "../../../kernel/core-install.ts"
 import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { PageWatches } from "../../../kernel/page/page-watch.ts"
+import { LockKeeper } from "../lock-keeper.ts"
 import { memoryFor, pageCore } from "./api/memory.ts"
 import { NO_END } from "./api/start-later.ts"
+import { Beside } from "./beside.ts"
+
+/** No program runs in it. */
+const KEEPER = 0
 
 export function pageStore() {
   const at = kernelLayout({ pages: 512, processes: 64 })
@@ -16,12 +21,11 @@ export function pageStore() {
   page.mutex.mayPark = false
   page.handles = files
   const words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-  const worker = new Kernel(memory, at, 0)
-  const theirs = new Files(memory, at, worker.worker + 1)
-  worker.handles = theirs
+  const lock = new LockKeeper(page, KEEPER)
+  const beside = new Beside(memory, at)
   const inRust = core?.watches
   const tables = watchesFor(page, files)
   const watches = new PageWatches(page, files, tables, inRust)
-  return { page, files, words, worker, theirs, tables, inRust, watches }
+  return { page, files, words, lock, beside, tables, inRust, watches }
 }
 export type PageStore = ReturnType<typeof pageStore>

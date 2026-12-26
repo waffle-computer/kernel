@@ -1,5 +1,5 @@
 /** What a page does with its volume while nobody looks at it. A person's eyes and the disk Worker are played here. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { Life, Machine } from "../../../../../kernel/page/api/page.ts"
 import { type PageView, Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import { Fate, hearOfVolume } from "../../../../../kernel/page/api/life/volume-news.ts"
@@ -10,6 +10,9 @@ import { OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
 import { DiskHold, FileState, Head } from "../../../core.ts"
 import { quiet, until } from "../tabs/played-site.ts"
 import { machineOf } from "./machine.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 /** Only a page that hears nothing from its disk waits so long. */
 const PATIENT_MS = 20_000

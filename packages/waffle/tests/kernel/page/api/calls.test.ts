@@ -3,6 +3,9 @@ import { afterAll, expect, test } from "bun:test"
 import type { RuntimeOptions } from "../../../../runtime.ts"
 import * as entry from "../../../../kernel/page/api/index.ts"
 import { makeRuntime } from "./fake-worker.ts"
+import { chooseForFile } from "../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const { NotBuiltYet } = entry
 const { runtime } = makeRuntime({})

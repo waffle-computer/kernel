@@ -1,5 +1,5 @@
 /** Files of a page without a volume, with the Worker that keeps them played in the same thread. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { askLoad, runDisk } from "../../../store/disk/disk-loop.ts"
 import { FileInMemory } from "../../../store/disk/memory-file.ts"
 import { openInMemory } from "../../../store/disk/volume.ts"
@@ -9,36 +9,43 @@ import {
   type Starter,
   startWhenNeeded,
 } from "../../../kernel/page/memory-files.ts"
+import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { WorkerStarts } from "../../../kernel/worker-starts.ts"
+import { Making } from "../../../kernel/core/making.ts"
+import { Programs } from "../../store/programs.ts"
 import {
   check,
-  Files,
-  FIRST_VOLUME,
+  DISK_OWNER,
   Head,
+  Kernel,
   kernelLayout,
   type Layout,
-  LOAD_NAMES,
   LOAD_ROOM,
   LoadField,
   LoadState,
-  layoutOf,
-  newMemory,
   newStat,
   OpenFlag,
   PAGE,
-  type Room,
-  RoomKind,
-  ROOT_INO,
-  SharedStore,
+  PAGE_OWNER,
   StoreErrno as Errno,
-  Volumes,
 } from "../core.ts"
+import { AT_CWD, WORKER } from "../world.ts"
+import { memoryFor, pageCore } from "./api/memory.ts"
+import { NO_END } from "./api/start-later.ts"
+import { Beside, workerOn } from "./beside.ts"
+import { PlayedClock } from "./played.ts"
+import { ProgramCalls } from "./program-calls.ts"
+import { chooseForFile } from "../scene.ts"
 
-const PROGRAMS = 1
-const KEEPER = 9
-const SIZES = { inodes: 64, dentries: 128, handles: 16, pages: 128 }
+await chooseForFile(afterAll)
+
+/** A Worker that asks without a program. */
+const ASKER = 1
+const KEEPER = DISK_OWNER + 1
+const FEW = { processes: 32, pipes: 16, blocks: 32 }
+const SIZES = { ...FEW, rows: 64, pages: 128 }
 /** For many files at once. */
-const MORE = { inodes: 1024, dentries: 4096, handles: 16, pages: 1024 }
+const MORE = { ...FEW, rows: 1024, pages: 1024 }
 /** The shared pages have room for less than a third of this. */
 const LIMIT = 400
 /** 16 MiB, which is several parts of the file. */
@@ -47,43 +54,48 @@ const LARGE_LIMIT = 4096
 const MOST_WHEN_EMPTY = 5 << 20
 /** What the lists of the volume may take of the limit, and what programs may have written since the last look. */
 const LEEWAY = 40
-const newRoom = (): Room => ({
-  kind: RoomKind.OTHER,
-  blocks: 0,
-  free: 0,
-  available: 0,
-  files: 0,
-  freeFiles: 0,
-})
 const MAKE = OpenFlag.CREAT | OpenFlag.READ | OpenFlag.WRITE
+/** What `statfs` says of files in memory, and how much of its answer is looked at. */
+const TMPFS = 0x01021994
+const STATFS_BYTES = 88
+const Statfs = { TYPE: 0, BLOCKS: 8, FREE: 16, AVAILABLE: 24 } as const
 
 /** The Worker comes with the first question, and finds what was made before that. */
 function world(file = new FileInMemory(), limit = LIMIT, sizes = SIZES) {
-  const at = layoutOf(sizes)
-  const memory = new SharedArrayBuffer(at.bytes)
+  const at = kernelLayout(sizes)
+  const { memory, core } = memoryFor(at)
   formatInMemory(memory, at, limit)
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-  const store = new SharedStore(memory, at, PROGRAMS)
   let disk: ReturnType<typeof openInMemory> | undefined
   const keeper = () => (disk ??= openInMemory(memory, at, KEEPER, file, limit))
   let asked = 0
-  const ask = (ino: number, first: number, count: number): number => {
+  const answer = (): void => {
     asked++
-    return askLoad(w, PROGRAMS, ino, first, count, () => void keeper().serveLoads())
+    keeper().serveLoads()
   }
-  store.loader = {
-    load: ask,
-    names: (directory) => ask(directory, LOAD_NAMES, 0),
-    room: (pages) => ask(0, LOAD_ROOM, pages),
+  /** Which row of the questions waits for an answer, or -1. */
+  const question = (): number => {
+    // The undo log is right behind the questions.
+    for (let row = Head.LOADS; row < at.undo; row += LoadField.WORDS)
+      if (w[row + LoadField.STATE] === LoadState.ASKED) return row
+    return -1
+  }
+  /** The program has asked, and hears what the Worker says to that. */
+  const answered = (): number => {
+    const row = question()
+    answer()
+    return w[row + LoadField.ERRNO]!
   }
   let syncs = 0
-  store.onSync = () => {
+  const commit = (): number => {
     syncs++
     return keeper().commit()
   }
+  const loader = { load: answered, names: answered, room: answered }
+  const store = new Programs(workerOn(memory, at, WORKER, []), { commit, loader })
   /** Adds pages until there is no room, or there are `most`. Each says which one it is. */
   const fill = (path: string, most = Infinity): { pages: number; answer: number } => {
-    const handle = store.open(ROOT_INO, path, MAKE, 0o644)
+    const handle = store.open(path, MAKE, 0o644)
     let pages = 0
     let answer = handle < 0 ? handle : PAGE
     while (pages < most && answer === PAGE) {
@@ -94,7 +106,7 @@ function world(file = new FileInMemory(), limit = LIMIT, sizes = SIZES) {
     return { pages, answer }
   }
   const wrongPages = (path: string, pages: number): number => {
-    const handle = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+    const handle = store.open(path, OpenFlag.READ, 0)
     const page = new Uint8Array(PAGE)
     let wrong = 0
     for (let index = 0; index < pages; index++) {
@@ -104,8 +116,43 @@ function world(file = new FileInMemory(), limit = LIMIT, sizes = SIZES) {
     store.close(handle)
     return wrong
   }
+  const beside = new Beside(memory, at)
+  let looker: ProgramCalls | undefined
+  /** What `statfs` says of the volume in which this is. */
+  const room = (path: string) => {
+    looker ??= new ProgramCalls(beside.world, beside.newProcess())
+    const errno = looker.call("path_statfs", AT_CWD, 1, path, STATFS_BYTES)
+    if (errno < 0) throw new Error(`no room is known for ${path}: ${errno}`)
+    const view = new DataView(looker.result(STATFS_BYTES).buffer)
+    const [blocks, free, available] = [Statfs.BLOCKS, Statfs.FREE, Statfs.AVAILABLE].map((field) =>
+      Number(view.getBigUint64(field, true)),
+    ) as [number, number, number]
+    return { type: view.getUint32(Statfs.TYPE, true), blocks, free, available }
+  }
+  const mount = (path: string, pages: number): void =>
+    expect(
+      store.make(
+        { kind: Making.DIRECTORY, path },
+        { kind: Making.MOUNT, path, mode: 0o755, pages },
+      ),
+    ).toBe(0)
   const counts = () => ({ asked, syncs })
-  return { w, at, memory, keeper, store, file, counts, fill, wrongPages }
+  return {
+    w,
+    at,
+    memory,
+    core,
+    keeper,
+    store,
+    file,
+    answer,
+    question,
+    counts,
+    fill,
+    wrongPages,
+    room,
+    mount,
+  }
 }
 
 test("files have the limit again and again, and keep what is in them", () => {
@@ -116,7 +163,7 @@ test("files have the limit again and again, and keep what is in them", () => {
     expect(Math.abs(pages - LIMIT)).toBeLessThan(LEEWAY)
     expect(wrongPages("/a", pages)).toBe(0)
     expect(check(store)).toEqual([])
-    expect(store.unlink(ROOT_INO, "/a")).toBe(0)
+    expect(store.unlink("/a")).toBe(0)
   }
 })
 
@@ -124,7 +171,7 @@ test("the Worker gives its memory back when files go", () => {
   const { store, keeper, file, fill } = world(new FileInMemory(), LARGE_LIMIT)
   fill("/a", LARGE_LIMIT / 2)
   expect(file.used).toBeGreaterThan((LARGE_LIMIT / 4) * PAGE)
-  store.unlink(ROOT_INO, "/a")
+  store.unlink("/a")
   // One save is enough. When nobody changes anything after that, there is no other.
   keeper().commit()
   expect(file.used).toBeLessThanOrEqual(MOST_WHEN_EMPTY)
@@ -152,18 +199,19 @@ test.each([1, 7])(
     let kept = 0
     for (let round = 0; kept < wanted; round++) {
       const [stays, goes] = [`/s${round}`, `/g${round}`].map((path) =>
-        store.open(ROOT_INO, path, MAKE, 0o644),
+        store.open(path, MAKE, 0o644),
       ) as [number, number]
+      let [staying, leaving] = [0, 0]
       for (let i = 0; i < pagesOfRound; i++) {
-        if (i % (going + 1) === 0) {
-          expect(store.write(stays, page, -1)).toBe(PAGE)
-          kept++
-        } else expect(store.write(goes, page, -1)).toBe(PAGE)
+        const isKept = i % (going + 1) === 0
+        const place = isKept ? staying++ : leaving++
+        expect(store.write(isKept ? stays : goes, page, place * PAGE)).toBe(PAGE)
       }
+      kept += staying
       store.close(stays)
       store.close(goes)
       keeper().commit()
-      expect(store.unlink(ROOT_INO, `/g${round}`)).toBe(0)
+      expect(store.unlink(`/g${round}`)).toBe(0)
       expect(file.used).toBeLessThan(kept * PAGE + MOST_BESIDE)
     }
   },
@@ -173,18 +221,18 @@ test("a file whose pages are far apart comes back whole, with few questions", ()
   const files = 3200
   const pathOf = (i: number): string => `/d${i >> 6}/f${i}`
   for (let i = 0; i < files; i++) {
-    if (i % 64 === 0) expect(store.mkdir(ROOT_INO, `/d${i >> 6}`, 0o755)).toBe(0)
+    if (i % 64 === 0) expect(store.mkdir(`/d${i >> 6}`, 0o755)).toBe(0)
     expect(fill(pathOf(i), 1).pages).toBe(1)
   }
   keeper().commit()
-  for (let i = 0; i < files; i += 2) expect(store.unlink(ROOT_INO, pathOf(i))).toBe(0)
+  for (let i = 0; i < files; i += 2) expect(store.unlink(pathOf(i))).toBe(0)
   keeper().commit()
   const pages = files / 4
   expect(fill("/a", pages).pages).toBe(pages)
   // Pushes it out of shared memory.
   fill("/b", MORE.pages)
   const before = counts().asked
-  const handle = store.open(ROOT_INO, "/a", OpenFlag.READ, 0)
+  const handle = store.open("/a", OpenFlag.READ, 0)
   const step = 16
   const into = new Uint8Array(step * PAGE)
   for (let first = 0; first < pages; first += step) {
@@ -201,13 +249,13 @@ test("files that come and go at random never take much more memory than they may
   let peak = 0
   for (let made = 0; made < 12_000; made++) {
     const path = `/d${made >> 6}/f${made}`
-    if (made % 64 === 0) expect(store.mkdir(ROOT_INO, `/d${made >> 6}`, 0o755)).toBe(0)
+    if (made % 64 === 0) expect(store.mkdir(`/d${made >> 6}`, 0o755)).toBe(0)
     expect(fill(path, 1).pages).toBe(1)
     there.push(path)
     if (there.length < 0.8 * LARGE_LIMIT) continue
     for (let gone = there.length >> 1; gone > 0; gone--) {
       const [one] = there.splice(below(there.length), 1)
-      expect(store.unlink(ROOT_INO, one!)).toBe(0)
+      expect(store.unlink(one!)).toBe(0)
     }
     keeper().commit()
     peak = Math.max(peak, file.used)
@@ -217,33 +265,32 @@ test("files that come and go at random never take much more memory than they may
 })
 
 test("one question brings more pages back than a disk would be asked for at once", () => {
-  const { store, keeper, fill, counts } = world()
+  const { w, store, keeper, fill, answer, counts } = world()
   const pages = SIZES.pages / 2
   fill("/a", pages)
   fill("/b", SIZES.pages * 2)
   const stat = newStat()
-  expect(store.stat(ROOT_INO, "/a", true, stat)).toBe(0)
+  expect(store.stat("/a", true, stat)).toBe(0)
   const before = { ...counts(), loaded: keeper().loaded }
-  expect(store.loader!.load(stat.row, 0, pages)).toBe(0)
+  expect(askLoad(w, ASKER, stat.row, 0, pages, answer)).toBe(0)
   expect(counts().asked - before.asked).toBe(1)
   expect(keeper().loaded - before.loaded).toBe(pages)
 })
 
 test("a volume that is mounted has as much room as the page allows", () => {
-  const { store, fill, wrongPages } = world()
-  expect(store.mkdir(ROOT_INO, "/m", 0o755)).toBe(0)
-  expect(new Volumes(store).mount("/m")).toBeGreaterThan(0)
+  const { fill, wrongPages, mount } = world()
   const pages = SIZES.pages * 2
+  mount("/m", LIMIT)
   expect(fill("/m/a", pages).pages).toBe(pages)
   expect(wrongPages("/m/a", pages)).toBe(0)
 })
 
 test("there can be more files, and files with a map of their pages, than shared memory has room for", () => {
   const { store, fill, wrongPages } = world()
-  const many = SIZES.inodes * 4
+  const many = SIZES.rows * 4
   // Whoever leaves memory does so with its directory.
   for (let i = 0; i < many; i++) {
-    if (i % 16 === 0) expect(store.mkdir(ROOT_INO, `/d${i / 16}`, 0o755)).toBe(0)
+    if (i % 16 === 0) expect(store.mkdir(`/d${i / 16}`, 0o755)).toBe(0)
     expect(fill(`/d${i >> 4}/f${i}`, 1).pages).toBe(1)
   }
   for (let i = 0; i < many; i++) expect(wrongPages(`/d${i >> 4}/f${i}`, 1)).toBe(0)
@@ -268,21 +315,16 @@ test.each(REFUSALS)("a browser without memory is a full disk, and loses nothing:
   expect(keeper().refusal).toBe(Errno.NOSPC)
   expect(wrongPages("/a", SIZES.pages) + wrongPages("/b", pages)).toBe(0)
   isEmpty = false
-  expect(store.unlink(ROOT_INO, "/a")).toBe(0)
+  expect(store.unlink("/a")).toBe(0)
   expect(check(store)).toEqual([])
 })
 
 test("programs hear about the same room before the Worker is there and after", () => {
-  const { store, keeper, fill, counts } = world(new FileInMemory(), LARGE_LIMIT)
-  const room = newRoom()
+  const { keeper, fill, counts, room } = world(new FileInMemory(), LARGE_LIMIT)
   const taken = (): number => {
-    store.room(FIRST_VOLUME, room)
-    expect([room.kind, room.blocks, room.available]).toEqual([
-      RoomKind.MEMORY,
-      LARGE_LIMIT,
-      room.free,
-    ])
-    return LARGE_LIMIT - room.free
+    const { free, ...seen } = room("/")
+    expect(seen).toEqual({ type: TMPFS, blocks: LARGE_LIMIT, available: free })
+    return LARGE_LIMIT - free
   }
   expect(taken()).toBe(0)
   fill("/a", 32)
@@ -293,8 +335,7 @@ test("programs hear about the same room before the Worker is there and after", (
   expect(Math.abs(taken() - 1032)).toBeLessThan(LEEWAY)
   expect(fill("/c").answer).toBe(-Errno.NOSPC)
   keeper().commit()
-  taken()
-  expect(room.free).toBeLessThan(LEEWAY)
+  expect(LARGE_LIMIT - taken()).toBeLessThan(LEEWAY)
 })
 
 /** Fewer pages than the Worker would be needed for. */
@@ -305,27 +346,25 @@ test.each([
   ["/a", "/run/b"],
   ["/run/b", "/a"],
 ])("a small limit is for all files together: %s and then %s", (first, second) => {
-  const { store, fill, wrongPages } = world(new FileInMemory(), SMALL_LIMIT)
-  store.mkdir(ROOT_INO, "/run", 0o755)
-  expect(new Volumes(store).mount("/run", { pages: SMALL_LIMIT })).toBeGreaterThan(0)
+  const { store, fill, wrongPages, room, mount } = world(new FileInMemory(), SMALL_LIMIT)
+  mount("/run", SMALL_LIMIT)
   expect(fill(first, 10)).toEqual({ pages: 10, answer: PAGE })
   for (let round = 0; round < 3; round++) {
     const { pages, answer } = fill(second)
     expect(answer).toBe(-Errno.NOSPC)
     expect(pages).toBeLessThanOrEqual(SMALL_LIMIT - 10)
     expect(pages).toBeGreaterThanOrEqual(SMALL_LIMIT - 10 - MAPS)
-    const room = newRoom()
-    for (const volume of [FIRST_VOLUME, 1]) {
-      store.room(volume, room)
-      expect([room.blocks, room.available <= MAPS]).toEqual([SMALL_LIMIT, true])
+    for (const volume of ["/", "/run"]) {
+      const { blocks, available } = room(volume)
+      expect([blocks, available <= MAPS]).toEqual([SMALL_LIMIT, true])
     }
     expect(wrongPages(first, 10) + wrongPages(second, pages)).toBe(0)
-    expect(store.unlink(ROOT_INO, second)).toBe(0)
+    expect(store.unlink(second)).toBe(0)
   }
   // What one has given back is there for the other.
   fill(second)
-  expect(store.unlink(ROOT_INO, second)).toBe(0)
-  expect(store.unlink(ROOT_INO, first)).toBe(0)
+  expect(store.unlink(second)).toBe(0)
+  expect(store.unlink(first)).toBe(0)
   expect(fill(second).pages).toBeGreaterThanOrEqual(SMALL_LIMIT - MAPS)
   expect(check(store)).toEqual([])
 })
@@ -339,17 +378,16 @@ test("pages that the Worker is just taking over still count, for `df` and for wh
       return super.write(...given)
     }
   }
-  const { store, fill, keeper } = world(new Watched(), SMALL_LIMIT)
+  const { store, fill, keeper, room } = world(new Watched(), SMALL_LIMIT)
   keeper().commit()
   const { pages } = fill("/a", SMALL_LIMIT - 10)
-  const other = store.open(ROOT_INO, "/b", MAKE, 0o644)
+  const other = store.open("/b", MAKE, 0o644)
   const waits = new Error("it waits for the Worker")
   const { loader } = store
   const seen: unknown[] = []
   meanwhile = () => {
-    const room = newRoom()
-    store.room(FIRST_VOLUME, room)
-    seen.push(room.free <= SMALL_LIMIT - pages, room.available <= SMALL_LIMIT - pages)
+    const { free, available } = room("/")
+    seen.push(free <= SMALL_LIMIT - pages, available <= SMALL_LIMIT - pages)
     const wait = (): never => {
       throw waits
     }
@@ -358,15 +396,14 @@ test("pages that the Worker is just taking over still count, for `df` and for wh
       for (let at = 0; at < SMALL_LIMIT; at++) store.write(other, new Uint8Array(PAGE), at * PAGE)
     }).toThrow(waits)
     store.loader = loader
-    store.room(FIRST_VOLUME, room)
-    seen.push(room.free)
+    seen.push(room("/").free)
   }
   keeper().commit()
   expect(seen).toEqual([true, true, 0])
   // Nothing was counted twice for good.
   store.close(other)
   keeper().commit()
-  expect(store.unlink(ROOT_INO, "/b")).toBe(0)
+  expect(store.unlink("/b")).toBe(0)
   expect(fill("/b").pages).toBeGreaterThanOrEqual(SMALL_LIMIT - pages - MAPS)
   expect(check(store)).toEqual([])
 })
@@ -374,7 +411,7 @@ test("a file at the limit can still be changed and made shorter", () => {
   const { store, fill, keeper, counts } = world(new FileInMemory(), SMALL_LIMIT)
   const { pages } = fill("/a")
   keeper().commit()
-  const handle = store.open(ROOT_INO, "/a", OpenFlag.WRITE, 0)
+  const handle = store.open("/a", OpenFlag.WRITE, 0)
   // Nothing can make room for one more, so nobody has to look.
   const { asked, syncs } = counts()
   expect(store.write(handle, new Uint8Array(PAGE), SMALL_LIMIT * PAGE)).toBe(-Errno.NOSPC)
@@ -388,18 +425,16 @@ test("a file at the limit can still be changed and made shorter", () => {
 })
 test("a limit that no word of the tables can hold is none", () => {
   const limit = memoryLimit({ memoryPlaces: 2 ** 41 })
-  const { store, fill, keeper } = world(new FileInMemory(), limit)
-  store.mkdir(ROOT_INO, "/run", 0o755)
-  expect(new Volumes(store).mount("/run", { pages: limit })).toBeGreaterThan(0)
+  const { fill, keeper, room, mount } = world(new FileInMemory(), limit)
+  mount("/run", limit)
   const look = (): void => {
-    const room = newRoom()
-    for (const volume of [FIRST_VOLUME, 1]) {
-      store.room(volume, room)
-      expect(room.blocks).toBe(limit)
+    for (const volume of ["/", "/run"]) {
+      const { blocks, free, available } = room(volume)
+      expect(blocks).toBe(limit)
       // The Worker keeps something back for its own lists.
-      expect(room.free).toBeGreaterThan(limit * 0.99)
-      expect(room.available).toBeGreaterThan(limit * 0.99)
-      expect(room.free).toBeLessThanOrEqual(limit)
+      expect(free).toBeGreaterThan(limit * 0.99)
+      expect(available).toBeGreaterThan(limit * 0.99)
+      expect(free).toBeLessThanOrEqual(limit)
     }
   }
   look()
@@ -410,15 +445,19 @@ test("a limit that no word of the tables can hold is none", () => {
 })
 
 test("nothing waits for a save, and nothing is called saved", () => {
-  const { store, counts, fill } = world()
+  const all = world()
+  const { store, counts, fill } = all
   fill("/a", 3)
   expect(store.sync()).toBe(0)
   expect(counts()).toEqual({ asked: 0, syncs: 0 })
-  const at = kernelLayout()
-  const memory = newMemory(at)
-  formatInMemory(memory, at, LIMIT)
-  expect(new Files(memory, at, PROGRAMS).isDurable).toBe(false)
+  expect(filesOf(all).isDurable).toBe(false)
 })
+/** What the page has of the same files. */
+function filesOf({ memory, at, core }: ReturnType<typeof world>): PageFiles {
+  const page = new Kernel(memory, at, PAGE_OWNER)
+  page.mutex.mayPark = false
+  return new PageFiles(memory, at, NO_END, pageCore(page, core)?.files)
+}
 
 /** Resolves when the page would start its Worker. */
 const needed = (w: Int32Array, at: Layout, signal = new AbortController().signal): Promise<true> =>
@@ -429,13 +468,12 @@ const needed = (w: Int32Array, at: Layout, signal = new AbortController().signal
   })
 
 test("the Worker is needed before the last page is gone, and not for a few", async () => {
-  const { w, at, store, fill } = world()
+  const all = world()
+  const { w, at, fill } = all
   let isNeeded = false
   const starting = needed(w, at).then(() => (isNeeded = true))
-  // The page makes its own changes like this.
-  store.lock.mayPark = false
-  await store.whenTaken(() => store.mkdir(ROOT_INO, "/made", 0o755))
-  store.lock.mayPark = true
+  const files = filesOf(all)
+  expect(await files.patient(() => files.makeDirs("/made"))).toBe(0)
   fill("/small", SIZES.pages / 8)
   expect(w[Head.DISK_WAKE]).toBe(0)
   await Bun.sleep(1)
@@ -446,27 +484,31 @@ test("the Worker is needed before the last page is gone, and not for a few", asy
 })
 
 test("a full table of files needs the Worker too, also while there are pages enough", async () => {
-  const { w, at, store } = world()
+  const { w, at, store, question } = world()
   const waits = new Error("it waits")
+  let [asked, first] = [0, 0]
   const waitForEver = (): never => {
+    asked = question()
+    first = w[asked + LoadField.FIRST]!
     throw waits
   }
-  const askRoom = (pages: number): number => askLoad(w, PROGRAMS, 0, LOAD_ROOM, pages, waitForEver)
-  store.loader = { load: waitForEver, names: waitForEver, room: askRoom }
+  store.loader = { load: waitForEver, names: waitForEver, room: waitForEver }
   const starting = needed(w, at)
   const fillTable = (): void => {
-    for (let made = 0; store.mkdir(ROOT_INO, `/d${made}`, 0o755) === 0; made++);
+    for (let made = 0; store.mkdir(`/d${made}`, 0o755) === 0; made++);
   }
   expect(fillTable).toThrow(waits)
   expect(w[Head.PAGES_LEFT]).toBeGreaterThan(SIZES.pages / 2)
-  expect(w[Head.LOADS + PROGRAMS * LoadField.WORDS + LoadField.STATE]).toBe(LoadState.ASKED)
+  expect(first).toBe(LOAD_ROOM)
+  // The call was cut off here, and has taken its question back. A program in a Worker would still wait.
+  Atomics.store(w, asked + LoadField.STATE, LoadState.ASKED)
   await starting
 })
 
 /** A page whose Worker can't begin `failures` times, and a program that asks for room again as soon as it hears that there is none. */
 async function failingStarts(failures: number, isOver = false) {
   const { w, at } = world()
-  const state = Head.LOADS + PROGRAMS * LoadField.WORDS + LoadField.STATE
+  const state = Head.LOADS + ASKER * LoadField.WORDS + LoadField.STATE
   const ask = (): void => {
     Atomics.store(w, state, LoadState.ASKED)
     Atomics.add(w, Head.DISK_WAKE, 1)
@@ -475,6 +517,8 @@ async function failingStarts(failures: number, isOver = false) {
   const answers: number[] = []
   let starts = 0
   const pauses = new WorkerStarts()
+  const clock = new PlayedClock()
+  const ending = new AbortController()
   if (isOver) pauses.giveUp()
   const starter: Starter<true> = {
     async start() {
@@ -486,31 +530,33 @@ async function failingStarts(failures: number, isOver = false) {
     async wake() {
       expect(Atomics.load(w, state)).toBe(LoadState.DONE)
       answers.push(w[state - LoadField.STATE + LoadField.ERRNO]!)
-      // It writes less for a while, and then more again.
-      setTimeout(ask, 50)
+      // The next request comes 50 ms later on the page's clock.
+      clock.now += 50
+      if (isOver && answers.length === 8) return ending.abort("the end")
+      if (answers.length > 15) throw new Error("the Worker was never retried")
+      ask()
     },
   }
-  const ending = new AbortController()
-  const starting = startWhenNeeded(w, at, ending.signal, starter)
-  ask()
-  return { starting, answers, starts: () => starts, end: () => ending.abort("the end") }
+  try {
+    const starting = startWhenNeeded(w, at, ending.signal, starter)
+    ask()
+    if (isOver) await expect(starting).rejects.toBe("the end")
+    else expect(await starting).toBe(true)
+    return { starts, answers }
+  } finally {
+    clock.end()
+  }
 }
 test("while no Worker can begin, whoever asks hears that there is no room, and another one is tried later", async () => {
-  const started = performance.now()
-  const { starting, answers, starts } = await failingStarts(2)
-  expect(await starting).toBe(true)
-  expect(starts()).toBe(3)
-  // Each pause is as long as it takes for several answers.
-  expect(answers.length).toBeGreaterThan(2)
-  expect(new Set(answers)).toEqual(new Set([-Errno.NOSPC]))
-  expect(performance.now() - started).toBeGreaterThan(700)
+  const { answers, starts } = await failingStarts(2)
+  expect(starts).toBe(3)
+  // Five requests during the first pause of 250 ms and ten during the second.
+  expect(answers).toEqual(Array<number>(15).fill(-Errno.NOSPC))
 })
 test("when no Worker can be started any more, none is tried, and everybody still gets an answer", async () => {
-  const { starting, answers, starts, end } = await failingStarts(Infinity, true)
-  while (answers.length < 8) await Bun.sleep(10)
-  expect(starts()).toBe(1)
-  end()
-  expect(await starting.catch(String)).toBe("the end")
+  const { answers, starts } = await failingStarts(Infinity, true)
+  expect(starts).toBe(1)
+  expect(answers).toEqual(Array<number>(8).fill(-Errno.NOSPC))
 })
 
 test("a small limit needs the Worker as soon as it is reached, because something may have been deleted", async () => {
@@ -519,8 +565,7 @@ test("a small limit needs the Worker as soon as it is reached, because something
   const waitForEver = (): never => {
     throw waits
   }
-  const askRoom = (pages: number): number => askLoad(w, PROGRAMS, 0, LOAD_ROOM, pages, waitForEver)
-  store.loader = { load: waitForEver, names: waitForEver, room: askRoom }
+  store.loader = { load: waitForEver, names: waitForEver, room: waitForEver }
   const starting = needed(w, at)
   expect(() => fill("/a")).toThrow(waits)
   await starting

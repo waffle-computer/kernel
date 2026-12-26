@@ -1,9 +1,12 @@
 /** Programs that come from a URL, from a server that answers as badly as servers do. */
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import { downloadOf } from "../../../../../kernel/page/api/catalog/download.ts"
 import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
 import { endWorlds, failureOf, one, settle, tell, until, WASM, World } from "./world.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const URL_OF_TOOL = new URL("http://programs.test/tool.wasm")
 const MIB = 1024 * 1024

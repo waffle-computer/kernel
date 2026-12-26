@@ -1,10 +1,11 @@
 /**
- * The memory of a runtime in a test. With `LAB_CORE=rust` the page asks the core in Rust, as far as it can. The programs of
- * these tests ask TypeScript either way.
+ * The memory of a runtime in a test. With `LAB_CORE=rust` the page asks the core in Rust, as far as it can. So do the programs of
+ * `../beside.ts`.
  */
 import { newTables } from "../../../../kernel/core/tables.ts"
 import { AREAS, coreNamed, modulesFor } from "../../core/builds.ts"
 import { coreFile } from "../../core/files.ts"
+import { memories } from "../../core/version.ts"
 import {
   type CoreModules,
   type Kernel,
@@ -25,7 +26,10 @@ export interface TestMemory {
 export function memoryFor(at: KernelLayout): TestMemory {
   if (!compiled) return { memory: newMemory(at), core: undefined }
   const core = { ...compiled, ...newTables(at, AREAS) }
-  return { memory: wordsOf(core), core }
+  const memory = wordsOf(core)
+  // Whoever plays a program on it needs the same tables.
+  memories.set(memory, core)
+  return { memory, core }
 }
 const fail = (error: unknown): never => {
   throw error

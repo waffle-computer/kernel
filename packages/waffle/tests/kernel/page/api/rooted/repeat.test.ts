@@ -1,5 +1,5 @@
 /** A request that is made again is done once and answered the same way. One that differs is refused. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import {
   Durability,
   type EntryVersion,
@@ -23,6 +23,9 @@ import {
   waiting,
   write,
 } from "./product.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 

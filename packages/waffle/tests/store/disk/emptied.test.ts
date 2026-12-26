@@ -616,6 +616,8 @@ function damagedAt(from: MemoryFile, block: number): MemoryFile {
   file.write(wrong, { at: block * PAGE })
   return file
 }
+/** Each damaged block needs fresh tables, a Worker and a program to open the volume. */
+const DAMAGE_HANG_MS = 120_000
 test.each([
   ["damaged", damagedAt],
   ["one that the device cannot read", badAt],
@@ -631,6 +633,7 @@ test.each([
     expect(outcomes.right).toBeGreaterThan(outcomes.closed)
     expect(outcomes.readOnly).toBe(0)
   },
+  DAMAGE_HANG_MS,
 )
 function outcomeOf(file: MemoryFile): "closed" | "right" | "readOnly" {
   let system: System

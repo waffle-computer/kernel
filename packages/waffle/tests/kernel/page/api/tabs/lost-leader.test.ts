@@ -1,5 +1,5 @@
 /** A tab that leads a shared workspace and loses it, with an app that then ends its runtime, as the docs tell it to. */
-import { expect, onTestFinished, test } from "bun:test"
+import { afterAll, expect, onTestFinished, test } from "bun:test"
 import type { PageView } from "../../../../../kernel/page/api/life/parking.ts"
 import { runtimeAvailability } from "../../../../../kernel/page/api/life/page-owner.ts"
 import { hearOfVolume } from "../../../../../kernel/page/api/life/volume-news.ts"
@@ -9,6 +9,9 @@ import { type OwnerLoss, OwnerLossReason } from "../../../../../vfs/runtime-erro
 import { machineOf } from "../life/machine.ts"
 import { startLater } from "../start-later.ts"
 import { until } from "./played-site.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const view: PageView = {
   isHidden: () => false,
