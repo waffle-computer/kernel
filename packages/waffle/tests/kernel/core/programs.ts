@@ -139,7 +139,7 @@ function memoryFor({ isForOneCall }: World): WebAssembly.Memory {
   new Uint8Array(forOneCall.buffer).fill(0)
   return forOneCall
 }
-function placeOf(world: World): Place {
+export function placeOf(world: World): Place {
   const known = places.get(world)
   if (known) return known
   const memory = memoryFor(world)

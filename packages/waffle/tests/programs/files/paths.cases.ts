@@ -615,7 +615,7 @@ const cases: readonly ScriptCase[] = [
       'write(again, "abc", 3): 3',
       "read(ends[0], text, sizeof text): 3",
     ),
-    fails: { new: "the name of a descriptor opens a pipe only as it is open" },
+    fails: { typescript: "the name of a descriptor opens a pipe only as it is open" },
   },
   {
     name: "devices open for writing, to be made and to be emptied",

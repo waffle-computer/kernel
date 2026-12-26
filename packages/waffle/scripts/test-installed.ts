@@ -62,7 +62,7 @@ process.once("SIGINT", stop)
 process.once("SIGTERM", stop)
 const scratch = await mkdtemp(join(tmpdir(), "waffle-installed-"))
 try {
-  const archive = await runtimeArchive(join(scratch, "archive"), stopped.signal)
+  const archive = await runtimeArchive(join(scratch, "archive"), { signal: stopped.signal })
   const cwd = await installArchive(archive, join(scratch, "copy"), stopped.signal)
   await runOwned(command, {
     cwd,

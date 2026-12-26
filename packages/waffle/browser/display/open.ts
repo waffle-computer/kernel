@@ -1,7 +1,6 @@
 import {
   GPU_ERRNO,
   GPU_TERMINAL,
-  GraphicsMessage,
   OPEN_CONTROL_BYTES,
   OpenControl,
   OpenStatus,
@@ -33,8 +32,7 @@ export function validGraphicsOpen(
   commandBytes: number,
   completionBytes: number,
 ): data is GraphicsOpen {
-  if (!data || typeof data !== "object" || !("type" in data) || data.type !== GraphicsMessage.OPEN)
-    return false
+  if (!data || typeof data !== "object") return false
   if (!("id" in data) || !Number.isSafeInteger(data.id) || Number(data.id) <= 0) return false
   if (!("control" in data) || !fixedBuffer(data.control, OPEN_CONTROL_BYTES)) return false
   const commandRingBytes = commandBytes + RECORD_RING_HEADER_BYTES

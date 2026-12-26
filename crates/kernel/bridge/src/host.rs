@@ -30,6 +30,8 @@ unsafe extern "C" {
     pub safe fn pause(bytes: u32) -> i32;
     /// The kernel's module cannot let go of the open file that this call kept.
     pub safe fn let_go();
+    /// The caller has set the alarm of its process, or stopped it.
+    pub safe fn alarm_is_set();
     /// The program has taken this signal, and runs its handler next.
     pub safe fn handles(signal: i32);
     #[link_name = "broken_pipe"]
@@ -79,7 +81,8 @@ fn errno_of_wait(
     }
 }
 /// Runs the signal handlers that are due. A program that is stopped goes on after this when it is continued, and one that has ended
-/// does not. Only `returns` in `turns.rs` calls it, at the end of every call.
+/// does not. `returns` in `turns.rs` calls it at the end of every call, and besides that only [`Masked`](crate::signals::Masked)
+/// before a wait.
 #[inline(always)]
 pub fn run_handlers() {
     // It never waits for anything that a handler could cut short, so there is no errno.

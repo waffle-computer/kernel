@@ -1,6 +1,6 @@
 import { checksum, PAGE } from "../../kernel/core.ts"
 import { Damaged, Trouble, VolumeError } from "./damage.ts"
-import type { DiskFile } from "./disk-file.ts"
+import { type DiskFile, readAt, Unreadable } from "./disk-file.ts"
 import { APART, isRecordThereFrom, isThereFrom } from "./flushes.ts"
 import { hasGroupAbove } from "./segment-log.ts"
 import { SEGMENT, writeAll } from "./space.ts"
@@ -83,6 +83,8 @@ const Slot = {
   TORN: "torn",
   FOREIGN: "foreign",
   NEWER: "newer",
+  /** Nobody can tell which of these it is. */
+  UNREAD: "unread",
 } as const
 type Slot = (typeof Slot)[keyof typeof Slot]
 
@@ -96,37 +98,68 @@ function judge(words: Int32Array): Slot {
     : Slot.NEWER
 }
 
+const PLACES = [0, PAGE] as const
+function wordsAt(file: DiskFile, at: number): Int32Array {
+  const words = new Int32Array(ROOT_WORDS)
+  readAt(file, new Uint8Array(words.buffer), at)
+  return words
+}
 /** What the two places have, whole or not. */
-const wordsOf = (file: DiskFile): Int32Array[] =>
-  [0, PAGE].map((at) => {
-    const words = new Int32Array(ROOT_WORDS)
-    file.read(new Uint8Array(words.buffer), { at })
-    return words
-  })
+const wordsOf = (file: DiskFile): Int32Array[] => PLACES.map((at) => wordsAt(file, at))
+
+interface Place {
+  readonly words: Int32Array
+  readonly state: Slot
+  readonly unread?: Unreadable
+}
+/** The same for a file in which the device cannot read one of them, or both. */
+const placesOf = (file: DiskFile): Place[] => PLACES.map((at) => placeAt(file, at))
+function placeAt(file: DiskFile, at: number): Place {
+  try {
+    const words = wordsAt(file, at)
+    return { words, state: judge(words) }
+  } catch (error) {
+    if (!(error instanceof Unreadable)) throw error
+    return { words: new Int32Array(ROOT_WORDS), state: Slot.UNREAD, unread: error }
+  }
+}
 
 /** The newest whole record, or undefined for a file that nothing was ever saved in. Anything else throws `VolumeError`. */
 export const readRoot = (file: DiskFile): Int32Array | undefined => readRoots(file)[0]
 
 /** The same with the record before it, if that one is whole too. */
-export function readRoots(file: DiskFile): readonly Int32Array[] {
-  const slots = wordsOf(file).map((words) => ({ words, state: judge(words) }))
-  const has = (state: Slot): boolean => slots.some((slot) => slot.state === state)
+export const readRoots = (file: DiskFile): readonly Int32Array[] => findRoots(file).whole
+
+export interface Roots {
+  /** Newest first. None in a file that nothing was ever saved in. */
+  readonly whole: readonly Int32Array[]
+  /** Why there may be another one. */
+  readonly unread?: Unreadable
+}
+/** The same, and whether the device could read both places. */
+export function findRoots(file: DiskFile): Roots {
+  const places = placesOf(file)
+  const has = (state: Slot): boolean => places.some((place) => place.state === state)
   if (has(Slot.NEWER))
     throw new VolumeError(Trouble.UNKNOWN_VERSION, "this volume was written by another version")
-  const whole = slots.filter((slot) => slot.state === Slot.WHOLE).map((slot) => slot.words)
-  if (whole.length > 0) return whole.toSorted((a, b) => b[R.GENERATION]! - a[R.GENERATION]!)
+  const whole = places.filter(({ state }) => state === Slot.WHOLE).map(({ words }) => words)
+  const unread = places.find((place) => place.unread)?.unread
+  if (whole.length > 0)
+    return { whole: whole.toSorted((a, b) => b[R.GENERATION]! - a[R.GENERATION]!), unread }
+  // Before anything is said of a file that may have a record: a new volume would go over it.
+  if (unread) throw unread
   // The second record is written with the first commit. Without a trace of it, the first one never got as far as being saved.
-  const isNew = slots[0]!.state === Slot.BLANK && isBlank(file, 0)
+  const isNew = places[0]!.state === Slot.BLANK && isBlank(file, 0)
   // Without any record, those of the first commits are missing, although others came. The file's new length can be missing with them.
   // Then it ends where a write of ours ends, and we write only whole words.
   const hasLostBoth =
-    slots.every(({ state }) => state === Slot.BLANK) &&
+    places.every(({ state }) => state === Slot.BLANK) &&
     file.getSize() % Int32Array.BYTES_PER_ELEMENT === 0
   if (isNew || hasLostBoth) {
     // The first flush brings a record, and each group begins only after one more flush. A power cut undoes no more than the last
     // few of them, so with a later group in the file, a record was there for good. What took it away is not known.
     if (hasGroupAbove(file, APART)) throw new Damaged("both root records are gone")
-    return []
+    return { whole: [] }
   }
   if (has(Slot.TORN)) throw new Damaged("both root records")
   throw new VolumeError(Trouble.FOREIGN, "this file is not a volume")
@@ -145,7 +178,7 @@ export function hasRemains(file: DiskFile): boolean {
 
 /** Nothing in this segment, except perhaps part of the first record. Files of other kinds may begin with zeros too. */
 function isBlank(file: DiskFile, segment: number, words = new Int32Array(SEGMENT / 4)): boolean {
-  file.read(new Uint8Array(words.buffer), { at: segment * SEGMENT })
+  readAt(file, new Uint8Array(words.buffer), segment * SEGMENT)
   const record = words.subarray(PAGE / 4, PAGE / 4 + ROOT_WORDS)
   if (segment === 0 && isBegun(record)) record.fill(0)
   return words.every((word) => word === 0)
@@ -186,8 +219,10 @@ export class Root {
   private record: Int32Array | undefined
   /** One that did not get there for sure: writing it threw. */
   private attempt: Int32Array | undefined
-  /** What we know in the two places, whole or not. */
-  private there: Int32Array[]
+  /** What is in the two places, whole or not. Undefined for one that nobody has been able to read yet. */
+  private there: (Int32Array | undefined)[]
+  /** Places that the device cannot read. */
+  private readonly unread: Set<number>
   private flushes = 0
   /** From how many flushes on each place can be left as the only one. */
   private readonly safeFrom = [NEVER, NEVER]
@@ -202,10 +237,14 @@ export class Root {
     older?: Int32Array,
   ) {
     this.record = newest?.slice()
-    this.there = wordsOf(file)
+    const places = placesOf(file)
+    // The mount has read each record that it brings here. A copy, because `words` can be one of them, and changes.
+    const recordAt = (place: number): Int32Array | undefined =>
+      [newest, older].find((record) => record && placeOf(record[R.GENERATION]!) === place)?.slice()
+    this.there = places.map(({ words, unread }, place) => (unread ? recordAt(place) : words))
+    this.unread = new Set(places.flatMap(({ unread }, place) => (unread ? [place] : [])))
     // The next flush can be the first one that has the newest record. The file doesn't say what that one went over: nothing, or
-    // a record whose tree is missing. So nobody counts on that. A first save without a gap never waits for this number, because its
-    // own record goes over the newest one at once.
+    // a record whose tree is missing. So nobody counts on that.
     const isThere = isThereFrom(1)
     // When this goes on with the older one, commits soon take the blocks of the tree that the newest one leads to.
     if (newest)
@@ -226,6 +265,25 @@ export class Root {
   /** The newest record has been on the disk for long enough, and what it went over does not come back any more. */
   get isNewestSafe(): boolean {
     return !this.isWritten && this.isSafe(this.place)
+  }
+  /**
+   * Both records lead to what this goes by, or there has only ever been one. So whatever a power cut takes back, a mount finds the
+   * same, and flushes with the records as they are bring them to the disk for good.
+   */
+  get isAgreed(): boolean {
+    if (this.left > 0 || this.attempt || !this.isNewestInUse) return false
+    return this.isOtherBlank || this.safeFrom[otherThan(this.place)] !== NEVER
+  }
+  /** That is done, so the next record can go to either place. */
+  get isSettled(): boolean {
+    return (
+      this.isAgreed &&
+      this.isNewestSafe &&
+      (this.isOtherBlank || this.isSafe(otherThan(this.place)))
+    )
+  }
+  private get isOtherBlank(): boolean {
+    return this.there[otherThan(this.place)]?.every((word) => word === 0) ?? false
   }
   /** It leads to what this goes by, so once it is old enough it can be left as the only one. */
   get isNewestInUse(): boolean {
@@ -286,8 +344,13 @@ export class Root {
     this.words.set(record)
     this.isWritten = true
   }
+  /** To write a part of a block a system first reads all of it. So one that cannot be read is written whole. */
   private put(record: Int32Array): void {
-    writeAll(this.file, new Uint8Array(record.buffer), placeOf(record[R.GENERATION]!) * PAGE)
+    const place = placeOf(record[R.GENERATION]!)
+    const bytes = new Uint8Array(this.unread.has(place) ? PAGE : record.byteLength)
+    bytes.set(new Uint8Array(record.buffer))
+    writeAll(this.file, bytes, place * PAGE)
+    this.unread.delete(place)
   }
 
   /** Write the newest record once more, in its place and as it was: changes since then may lead to what is not saved yet. */
@@ -322,7 +385,8 @@ export class Root {
   /**
    * The file is open again. Whoever opens the volume writes a new random mark before anything else, so nobody has changed
    * it if each place has all the bytes that we know there, or all of what we last tried to write there. Anything else, also
-   * what a write of ours has left in part, ends this mount. What it has saved is in the file, and one whole record too.
+   * what a write of ours has left in part, ends this mount. So does a place that the device cannot read now, as it could have
+   * somebody's mark. What this mount has saved is in the file, and one whole record too.
    */
   isStill(): boolean {
     // The file may end once more here. Then all of this is asked again, so nothing is changed before.
@@ -331,10 +395,21 @@ export class Root {
     const tried = attempt && placeOf(attempt[R.GENERATION]!)
     const hasLanded = tried !== undefined && isSame(now[tried]!, attempt!)
     const known = hasLanded ? this.there.with(tried, attempt!) : this.there
-    if (!now.every((words, place) => isSame(words, known[place]!))) return false
+    if (!now.every((words, place) => this.isExpected(words, known[place]))) return false
+    this.there = now
     this.attempt = undefined
     if (hasLanded) this.landed(attempt!)
     return true
+  }
+  /**
+   * In a place that the mount could not read, only what can be from before it. Each new owner numbers its record higher than the
+   * newest one it finds. When it cannot read that one, it writes over it, in the place that we know.
+   */
+  private isExpected(words: Int32Array, known: Int32Array | undefined): boolean {
+    if (known) return isSame(words, known)
+    const slot = judge(words)
+    if (slot === Slot.BLANK) return true
+    return slot === Slot.WHOLE && words[R.GENERATION]! < (this.record?.[R.GENERATION] ?? 0)
   }
 }
 

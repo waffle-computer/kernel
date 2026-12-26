@@ -56,6 +56,9 @@ threads load their files from the installed package.
 | `workers` | Fails with a `TypeError`. The runtime starts its own threads. |
 | `files` | Fails with a `TypeError`. The runtime takes its files from the installed package. |
 
+`runtime.display()` fails with a `TypeError` too: only a page has a display. A program that asks for the
+graphics card gets `ENODEV`.
+
 Release 0.0.212 needs `nodeWorkers()` instead. Its
 [own version of this page](https://github.com/waffle-computer/kernel/blob/%40waffle-os/runtime%400.0.212/docs/guides/node-host.md)
 shows how. `nodeWorkers()` and `waitStatus` are gone from this checkout: `dispose()` waits for the
@@ -79,9 +82,26 @@ Each collection of a large heap then takes longer. Node and browsers don't have 
 
 ## Read a Linux directory
 
-Release 0.0.212 can do what the rest of this page shows. This checkout can't yet:
-`mounts.mount()` [isn't built there](../status.md#this-checkout-is-between-two-kernels). Until then,
-copy the files in with `runtime.filesystem.writeFile()`.
+Release 0.0.212 can do what the rest of this page shows. In
+[this checkout](../status.md#this-checkout-is-between-two-kernels), only programs can read the
+directory, with `readOnly: true`. They can also run what is in it, unless you set `noexec`.
+Without `readOnly`, `mounts.mount()` fails with `ENOTSUP`, and so do calls of `runtime.filesystem`
+for a path in the directory. To use the same files in your own code, read them with `node:fs`.
+Programs can't lock files there yet: `flock` and `fcntl` answer `EINVAL`. Making a FIFO or a Unix
+socket there, or connecting to one, answers `ENOTSUP`.
+
+A path never leads a program out of the directory. A link in it names a path of the programs'
+system, not of the computer. Know this before you choose one:
+
+- A file that is also linked from the directory can be read, wherever its other names are.
+- When another process moves a directory away while a program has it open, the program can still
+  read it, and what is put into it later.
+- Programs see the inode and device numbers of the computer, and how large and how full its disk is.
+- Without `crossMounts`, other file systems that are mounted in the directory look empty. `stat`
+  and `statvfs` still tell the owner, mode, dates, size, inode and number of links of their top
+  directory, and how full they are. A single file that something is mounted on can't be opened or
+  looked at with `stat` (`EACCES`).
+- Directories in which upper and lower case are the same have not been tested.
 
 Choose a directory whose contents the guest may read. The next example exposes
 the current working directory at `/work`. Put it inside a `try` that disposes the runtime.

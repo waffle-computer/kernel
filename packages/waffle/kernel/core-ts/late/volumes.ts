@@ -3,6 +3,7 @@
  * the name of the directory that it hides, so a lookup never asks whether something is mounted.
  */
 import { COMPUTED, DentryField as D, FIRST_VOLUME, HandleField as H, Head, InodeField as I, MAX_VOLUMES, ModeFlag, MountField as M, MountState } from "../files/src/shared/layout.ts"
+import { OUTSIDE } from "../files/src/shared/lookup.ts"
 import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
 import type { SharedStore } from "../files/src/shared/shared-store.ts"
 import { Errno, FileType, ROOT_INO } from "../files/src/store.ts"
@@ -15,6 +16,8 @@ export interface MountOptions {
   readonly mode?: number
   /** Names in it are computed: `/proc`. */
   readonly computed?: boolean
+  /** Files in it are not in the store: a path that leads there gets the answer `OUTSIDE`. */
+  readonly outside?: boolean
 }
 const DIRECTORY_MODE = 0o755
 /** Only one volume can be computed, and nothing can be mounted in it. */
@@ -53,10 +56,10 @@ export class Volumes {
   }
 
   /** Mount a new, empty volume on a directory. Its number, or -errno. */
-  mount(path: string, { pages, hasOwnRoom = false, mode = DIRECTORY_MODE, computed = false }: MountOptions = {}): number {
+  mount(path: string, { pages, hasOwnRoom = false, mode = DIRECTORY_MODE, computed = false, outside = false }: MountOptions = {}): number {
     this.sweep()
-    const limit = computed ? 0 : (pages ?? this.store.w[mountRow(FIRST_VOLUME) + M.LIMIT]!)
-    const all = mode | (computed ? ModeFlag.NAMES_COMPUTED : 0)
+    const limit = computed || outside ? 0 : (pages ?? this.store.w[mountRow(FIRST_VOLUME) + M.LIMIT]!)
+    const all = mode | (computed ? ModeFlag.NAMES_COMPUTED : 0) | (outside ? ModeFlag.OUTSIDE : 0)
     const here = (): number => this.mountStep(path, all, limit, hasOwnRoom)
     return this.core?.mount(path, all, limit, hasOwnRoom) ?? this.store.withRoom(0, here, undefined)
   }
@@ -122,9 +125,15 @@ export class Volumes {
   private directory(path: string): number {
     const { inside, store } = this
     const ino = store.find(ROOT_INO, path, true)
+    if (ino === OUTSIDE) return this.outsideAt()
     if (ino < 0) return ino
     if (ino >= COMPUTED) return NOT_POSSIBLE
     return store.w[inside.inode(ino) + I.MODE]! >>> 16 === FileType.DIR ? ino : -Errno.NOTDIR
+  }
+  /** The directory itself is in the tables, and nothing can be mounted in it. */
+  private outsideAt(): number {
+    const { directory, rest } = this.store.paths.outside
+    return /^\/*$/.test(rest) ? directory : NOT_POSSIBLE
   }
   private isMounted(root: number): boolean {
     const volume = this.store.volumeOf(root)

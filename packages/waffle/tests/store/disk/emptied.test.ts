@@ -20,12 +20,13 @@ import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
 import { nsAt } from "../../../store/time.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { rescueVolume } from "../../../store/disk/rescue.ts"
+import { badAt } from "../bad-file.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { isLog, Recorder } from "../recorder.ts"
 
 const SIZES = { inodes: 512, dentries: 1024, handles: 32, pages: 512 }
 const AT = layoutOf(SIZES)
-const [PROGRAMS, DISK] = [1, 9]
+const [PROGRAMS, NEIGHBOUR, DISK] = [1, 2, 9]
 const MODE = 0o1777
 const EMPTIED = { name: "tmp", mode: MODE, owner: USER }
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE
@@ -583,23 +584,54 @@ test.each([false, true])(
   },
 )
 
+test("whoever writes while the room of the old files is on its way waits for it, and is not refused", () => {
+  const file = fullAtStart(false)
+  const system = open(file)
+  // As in a page where nobody has written for a while: from then on nothing is on its way.
+  while (system.disk.step());
+  const other = new SharedStore(system.head.buffer as SharedArrayBuffer, AT, NEIGHBOUR)
+  // It would have to wait for the disk Worker.
+  const waits = -StoreErrno.AGAIN
+  other.onSync = () => waits
+  other.loader = system.disk.loader
+  const answers: number[] = []
+  const { flush } = MemoryFile.prototype
+  file.flush = () => {
+    flush.call(file)
+    answers.push(other.mkdir(ROOT_INO, `/other${answers.length}`, 0o755))
+  }
+  put(system.store, "/new")
+  expect(answers).toContain(waits)
+  expect(answers.filter((answer) => answer !== waits && answer !== 0)).toEqual([])
+  expect(system.head[Head.FULL]).toBe(0)
+  rest(system)
+  isRight(system)
+})
+
 // ---- Damage ----
 
-test("damage anywhere in the old folder stops neither the start nor a commit", () => {
-  const whole = many()
-  const outcomes = { closed: 0, right: 0, readOnly: 0 }
-  for (let at = 0; at < whole.getSize(); at += PAGE) {
-    if (whole.bytesAt(at, PAGE).every((byte) => byte === 0)) continue
-    const file = new MemoryFile(whole)
-    file.write(
-      whole.bytesAt(at, PAGE).map((byte) => byte ^ 0x55),
-      { at },
-    )
-    outcomes[outcomeOf(file)]++
-  }
-  expect(outcomes.right).toBeGreaterThan(outcomes.closed)
-  expect(outcomes.readOnly).toBe(0)
-})
+function damagedAt(from: MemoryFile, block: number): MemoryFile {
+  const file = new MemoryFile(from)
+  const wrong = from.bytesAt(block * PAGE, PAGE).map((byte) => byte ^ 0x55)
+  file.write(wrong, { at: block * PAGE })
+  return file
+}
+test.each([
+  ["damaged", damagedAt],
+  ["one that the device cannot read", badAt],
+] as const)(
+  "whichever block is %s, the old folder stops neither the start nor a commit",
+  (_, hurt) => {
+    const whole = many()
+    const outcomes = { closed: 0, right: 0, readOnly: 0 }
+    for (let block = 0; block * PAGE < whole.getSize(); block++) {
+      if (whole.bytesAt(block * PAGE, PAGE).every((byte) => byte === 0)) continue
+      outcomes[outcomeOf(hurt(whole, block))]++
+    }
+    expect(outcomes.right).toBeGreaterThan(outcomes.closed)
+    expect(outcomes.readOnly).toBe(0)
+  },
+)
 function outcomeOf(file: MemoryFile): "closed" | "right" | "readOnly" {
   let system: System
   try {

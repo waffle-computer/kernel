@@ -50,7 +50,7 @@ export const Step = {
   PEEK: 64,
   /** The call waits until it has everything, also when it has moved some already. */
   ALL: 128,
-  /** The eight bytes that a program writes are in several pieces. An `eventfd` takes each piece alone. */
+  /** The first piece that a program writes isn't eight bytes long, so it is no number for an `eventfd`, which takes each piece alone. */
   SPLIT: 256,
   /** Of a long read it hears where the bytes are, as `Shown` says, and copies them itself. They are read once `finish_read` says so. No program can say this. */
   IN_PLACE: 512,
@@ -179,6 +179,8 @@ export const PathHow = {
   KEEPS_NAME: 64,
   /** Nothing may have the last name. */
   IS_NEW: 128,
+  /** The name is given to something else or goes away. One where another volume begins is busy. */
+  TAKES_NAME: 256,
 } as const
 
 /** What it hears when it isn't root there. Nothing has changed, and it can do the same as the programs' user. */

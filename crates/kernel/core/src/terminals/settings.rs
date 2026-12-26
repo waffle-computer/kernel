@@ -1,5 +1,4 @@
 //! `ioctl` on a terminal.
-use super::can_signal;
 use super::line;
 use super::notes::go_on;
 use super::open::open_other_side;
@@ -36,7 +35,6 @@ pub extern "C" fn set_terminal(caller: u32, fd: i32, asked: u32, arg: i32, how: 
             Some(FileKind::Tty) => false,
             kind => return Err(of_no_terminal(kind, asked)),
         };
-        can_signal(locked, file, asked == request::TIOCNOTTY)?;
         let terminal = file.row().terminal().get();
         let control = Control {
             locked,

@@ -1,5 +1,5 @@
 //! `prlimit`, which is `getrlimit` and `setrlimit` in one.
-use crate::program::Span;
+use crate::program::{Span, bad_address};
 use crate::turns::{Call, Done, elsewhere, finish, turns};
 use crate::{Here, once_free, or_negative, registers};
 
@@ -28,8 +28,9 @@ fn exchange(pid: i32, resource: i32, next: u32, old: u32) -> Here<u32> {
     /// `struct rlimit`: the soft limit and the hard one, 64 bits each.
     const BYTES: u32 = 16;
     turns(0);
-    let asked = Span::of(next, BYTES)?;
-    let out = Span::of(old, BYTES)?;
+    let (Some(asked), Some(out)) = (Span::of(next, BYTES), Span::of(old, BYTES)) else {
+        return bad_address();
+    };
     let to = (next != 0).then(|| (asked.long::<0>(), asked.long::<8>()));
     let (mut soft, mut hard) = (0, 0);
     let done = once_free(|| {

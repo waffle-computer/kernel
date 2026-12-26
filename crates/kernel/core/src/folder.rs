@@ -1,6 +1,6 @@
 //! Where a process works: `chdir` and `fchdir`. It has that directory open, so nobody gets the row while it works there.
 use crate::calls::{AT_CWD, Caller, Given, begin, node_of, staged_path, with_paths};
-use crate::ends::{can_drop_alone, drop_file};
+use crate::ends::drop_file;
 use crate::files::{fill, find_node, free_file};
 use crate::path::Who;
 use crate::proc;
@@ -87,9 +87,6 @@ fn work_in(edit: Edit, me: Caller, node: Node) -> Result<(), Refusal> {
     can_work_in(quiet, me, node)?;
     let cwd = me.process.cwd();
     let old = cwd.get();
-    if !old.is_none_or(|old| can_drop_alone(quiet, old)) {
-        return Err(Refusal::NotHere);
-    }
     let flags = open_flag::DIRECTORY | open_flag::PATH;
     let name = OpenedBy::UNKNOWN;
     let file = open_again(edit, me, node, name, flags, FileKind::Directory, READABLE)?;

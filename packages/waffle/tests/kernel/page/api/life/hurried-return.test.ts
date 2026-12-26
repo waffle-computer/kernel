@@ -7,7 +7,7 @@ import { FakeLocks } from "../../../../../../../tools/waffle-sim/origin/locks.ts
 import { type PageView, Parking, Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import { Fate, hearOfVolume } from "../../../../../kernel/page/api/life/volume-news.ts"
 import { takeAgain, type VolumeLock } from "../../../../../kernel/page/disk-open.ts"
-import { fileState, letGo } from "../../../../../store/disk/disk-hold.ts"
+import { fileState, isAway, isClosed, letGo } from "../../../../../store/disk/disk-hold.ts"
 import { isAllSaved } from "../../../../../kernel/page/own-disk.ts"
 import { type OpenFile, runDisk } from "../../../../../store/disk/disk-loop.ts"
 import { openVolume } from "../../../../../store/disk/volume.ts"
@@ -87,6 +87,7 @@ class Tab {
         this.onClose()
       },
       isCurrent: async () => true,
+      isSiteKept: async () => true,
       reopen: async (signal) => {
         await this.onReopen(signal)
         this.story.push("file open")
@@ -112,9 +113,10 @@ class Tab {
     return resolve
   }
   private readonly lock: VolumeLock = {
-    take: async (signal) => {
+    take: async (late, unwanted = late) => {
+      const over = AbortSignal.any([late, unwanted])
       try {
-        const giveBack = await holdLock(this.locks.manager(MINE), LOCK, signal)
+        const giveBack = await holdLock(this.locks.manager(MINE), LOCK, over)
         this.onLock()
         return giveBack
       } catch (error) {
@@ -239,24 +241,63 @@ test("a page that is left hears at once that its disk Worker has left the line, 
   const tab = new Tab()
   const page = Promise.withResolvers<void>()
   tab.pageHasTime = page.promise
-  let isBusy = true
-  const goOn = (): void => {
-    isBusy = false
+  let hasAnswered = false
+  const heard: object[] = []
+  const hear = (): void => {
+    const { state, w } = tab
+    heard.push({ state, hasAnswered, isClosed: isClosed(w), isAway: isAway(w) })
+  }
+  const goOn = async (): Promise<void> => {
+    hear()
+    whenSaying(FileState.CLOSED, "after", hear)
+    // Longer than the Worker needs for the rest.
+    await Bun.sleep(20)
+    hasAnswered = true
     page.resolve()
+  }
+  const leaveTheLine = (): void => {
+    tab.eyes.see(Sight.Hidden)
+    whenSaying(FileState.LEAVING, "after", () => void goOn())
   }
   const course = (function* () {
     tab.eyes.see(Sight.Hidden)
     yield
     tab.takenByAnother()
-    void tab.locks.whenQueued(LOCK).then(() => {
-      tab.eyes.see(Sight.Hidden)
-      whenSaying(FileState.CLOSED, "after", goOn)
-    })
+    void tab.locks.whenQueued(LOCK).then(leaveTheLine)
     tab.eyes.see(Sight.Visible)
     yield
-    expect([tab.state, isBusy]).toEqual(["CLOSED", false])
+    // Others can have the volume only when the browser has answered. For programs and the app that is no difference.
+    const forAll = { isClosed: true, isAway: true }
+    expect(heard).toEqual([
+      { state: "LEAVING", hasAnswered: false, ...forAll },
+      { state: "CLOSED", hasAnswered: true, ...forAll },
+    ])
   })()
   await tab.live(course)
+})
+test("a disk Worker whose file opens just as it leaves the line calls it closed only when others can have the volume", async () => {
+  const tab = new Tab()
+  const holders: (string | undefined)[] = []
+  const left = Promise.withResolvers<void>()
+  const openTheFile = (): void => {
+    whenSaying(FileState.CLOSED, "before", () => holders.push(tab.holder))
+    left.resolve()
+  }
+  await tab.live(
+    (function* () {
+      tab.eyes.see(Sight.Hidden)
+      yield
+      tab.onReopen = () => {
+        whenSaying(FileState.LEAVING, "after", openTheFile)
+        tab.eyes.see(Sight.Hidden)
+        return left.promise
+      }
+      tab.eyes.see(Sight.Visible)
+      yield
+      expect([tab.state, tab.holder]).toEqual(["CLOSED", undefined])
+    })(),
+  )
+  expect(holders).toEqual([undefined])
 })
 test("a tab that is hidden once more before its disk Worker gets in line does not get in line at all", async () => {
   const tab = new Tab()

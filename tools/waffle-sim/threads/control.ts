@@ -50,6 +50,8 @@ export enum C {
   WAITING = 27,
   /** Times that somebody was put aside. */
   PAUSES = 28,
+  /** 1 once an actor had an error that nobody handles. `MESSAGE` belongs to the first one. */
+  REPORTED = 29,
   WORDS = 32,
 }
 export enum A {
@@ -64,6 +66,10 @@ export enum A {
   UNFINISHED = 6,
   /** Set while it sleeps and has been told to stop. */
   DYING = 7,
+  /** So many accesses its code may make once it was cut off by its end. With 0 it is gone at once. */
+  GOES_ON = 8,
+  /** Set in the middle of a call of the browser itself, where it does not end. */
+  INSIDE = 9,
   WORDS = 16,
 }
 /** What stands in `A.TURN`. */
@@ -146,7 +152,7 @@ export const MAX_SWITCHES = 1 << 16
 export const PAUSE_WORDS = 3
 export const MAX_PAUSES = 1 << 10
 export const NOTE_WORDS = 7
-export const MAX_NOTES = 1 << 14
+export const MAX_NOTES = 1 << 15
 export const TRACE_WORDS = 5
 /** The last ones of a run, because it ends with what is wrong. */
 export const MAX_TRACED = 1 << 18

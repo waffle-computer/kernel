@@ -1,5 +1,6 @@
 /* What wakes a poll of a terminal. */
 #include "common.h"
+#include <sys/epoll.h>
 
 static pid_t copy(void) { return fork(); }
 
@@ -61,6 +62,35 @@ static void room_for(int events) {
 }
 static void room(void) { room_for(POLLOUT); }
 static void room_or_input(void) { room_for(POLLIN | POLLOUT); }
+
+static int as_poll(uint32_t events) {
+  return (events & EPOLLIN ? POLLIN : 0) | (events & EPOLLOUT ? POLLOUT : 0) |
+         (events & EPOLLERR ? POLLERR : 0) | (events & EPOLLHUP ? POLLHUP : 0);
+}
+/* A watch for changes tells of each change once, also while there is still room. Else a program that prints would never sleep. */
+static void told_once(int epoll, const char *change) {
+  struct epoll_event event;
+  int count = epoll_wait(epoll, &event, 1, PATIENCE_MS);
+  printf("%s: %s", change, count == 1 ? names_of_events(as_poll(event.events)) : "nothing");
+  printf(", again %d\n", epoll_wait(epoll, &event, 1, QUIET_MS));
+}
+static void changes(void) {
+  open_pair();
+  make_raw(slave, 1, 0);
+  int epoll = epoll_create1(0);
+  struct epoll_event event = {.events = EPOLLIN | EPOLLOUT | EPOLLET};
+  if (epoll_ctl(epoll, EPOLL_CTL_ADD, slave, &event) != 0) give_up("epoll_ctl");
+  told_once(epoll, "new");
+  put(slave, "x");
+  told_once(epoll, "output");
+  exactly(master, 1);
+  told_once(epoll, "read");
+  put(master, "k");
+  told_once(epoll, "a key");
+  close(master);
+  master = -1;
+  told_once(epoll, "hung up");
+}
 
 /* Several terminals at once: it sleeps until one of them has something, and names that one. */
 enum { MANY = 3 };
@@ -153,7 +183,8 @@ static void hung_up(void) {
 int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"whole-line", whole_line}, {"nothing-there", nothing_there}, {"room", room},       {"room-or-input", room_or_input},
-      {"many", many},             {"master", master_side},          {"hung-up", hung_up}, {"master-waits", master_waits}, {0},
+      {"many", many},             {"master", master_side},          {"hung-up", hung_up}, {"master-waits", master_waits},
+      {"changes", changes},       {0},
   };
   return play(count, args, scenes);
 }

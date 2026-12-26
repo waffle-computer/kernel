@@ -369,7 +369,7 @@ fn left_of(volume: i32) -> i32 {
 /// How many pages all files in memory may still get together. Where nothing is saved, those of the first volume are among them:
 /// what the disk Worker had after the last time, and what has changed since.
 #[inline(always)]
-fn left_in_memory() -> i32 {
+pub fn left_in_memory() -> i32 {
     let left = left_of(store::FIRST_VOLUME);
     let head = head();
     if !head.durable().is(Durable::Worker) {
@@ -435,13 +435,13 @@ pub fn kept_pages(volume: i32, spared: Spared) -> u32 {
 }
 /// The most that one step of a write in TypeScript takes, with pages of the map.
 #[inline(always)]
-fn one_step() -> u32 {
+pub fn one_step() -> u32 {
     const MAPS_OF_A_STEP: u32 = 3;
     (page_count() >> 4).min(store::WRITE_PAGES as u32) + MAPS_OF_A_STEP
 }
 /// So many have to be free for one such step, whoever makes it.
 #[inline(always)]
-fn pages_of_step(volume: i32) -> u32 {
+pub fn pages_of_step(volume: i32) -> u32 {
     kept_pages(volume, Spared(page_count() >> 4)) + one_step()
 }
 

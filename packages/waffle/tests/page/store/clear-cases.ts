@@ -8,7 +8,6 @@ import type { Tab, Tabs } from "../../kernel/runner/tabs.ts"
 import {
   expectFree,
   FILE,
-  isKept,
   openPage,
   type PageCase,
   stopped,
@@ -29,6 +28,8 @@ const LOOK_MS = 20
 const BUSY_MS = 4000
 const TASK_MS = 300
 const NEW = "from after the clear"
+/** What a page says of a volume that it doesn't have any more. */
+const LOST = "OWNER_LOST"
 
 async function clear(t: Tabs): Promise<void> {
   const page = await t.visit(CLEAR)
@@ -84,6 +85,18 @@ async function expectNew(t: Tabs, volume: string): Promise<void> {
   t.check("what was written after the clear stays", kept === NEW, kept)
 }
 
+/**
+ * The start of `old` went well, so its volume is empty. Its disk Worker can notice the clear at any moment after that, as in a tab that
+ * has been open for long. Then the volume is lost, and the next call says so: the read or, when that one was quicker, only the end.
+ */
+async function endsEmptyOrLost(t: Tabs, old: StorePage): Promise<void> {
+  const seen = await old.call("look", FILE)
+  const isEmpty = "failed" in seen ? seen.failed.code === LOST : seen.text !== "kept"
+  t.check("it shows no old files, and only the clear takes its volume away", isEmpty, seen)
+  const unsaved = await old.call("stop")
+  const isRight = unsaved === null || unsaved.code === LOST
+  t.check("the old one ends well too, or says that its volume is lost", isRight, { seen, unsaved })
+}
 /** A tab from before the clear breaks Chromium's storage, and another one starts. */
 async function startInBrokenSite(t: Tabs, volume: string): Promise<[Told | null, boolean]> {
   const old = await withVolume(t, volume)
@@ -169,9 +182,8 @@ async function clearedDuring(
   const early = await overOrWaiting(old, volume, starting)
   const lost = isFirst ? await next.call("stop") : null
   const failed = early ? early.value : await starting
-  if (failed === null) t.check("it shows no old files", !(await isKept(old)), "kept")
-  const unsaved = await old.call("stop")
-  t.check("the old one ends well too", unsaved === null, { failed, unsaved, isFirst })
+  if (failed === null) await endsEmptyOrLost(t, old)
+  else await stopped(old)
   await old.close()
   if (lost) {
     t.check("a start that can notice the clear costs no files", COMPARED.has(place), lost)
@@ -205,6 +217,57 @@ const during = PLACES.map((place): PageCase => ({
   name: "two clears during one start end it or give it an empty volume, and no file of a new tab is lost in silence",
   work: (t, volume) => clearedDuring(t, volume, Trouble.PAUSE_NAMES, 2),
 })
+
+/** `old` has opened nothing, because the site was cleared before. A new tab can save its files all the same. */
+async function expectNoHarm(
+  t: Tabs,
+  volume: string,
+  old: StorePage,
+  opening: Promise<Told | null>,
+  holder: StorePage,
+): Promise<void> {
+  const failed = await opening
+  t.check("it says that the site was cleared", failed?.code === LOST, failed)
+  await holder.close()
+  await old.close()
+  const next = await openPage(t)
+  const again = await next.call("start", volume)
+  t.check("a new tab starts", again === null, again)
+  await expectUsable(t, next, volume)
+}
+/** Somebody has the volume's file, so whoever opens it tries again and again. The file is closed and the site cleared between two tries. */
+const betweenTries = (["start", "erase"] as const).map((op): PageCase => ({
+  name: `a clear between two tries of "${op}" to open a file doesn't break the site's files`,
+  async work(t, volume) {
+    const holder = await withVolume(t, volume)
+    await holder.call("order", Deed.HOLD, volume)
+    const old = await openPage(t)
+    const opening = old.call(op, volume, Trouble.PAUSE_HELD)
+    await old.call("reached")
+    await holder.call("order", Deed.RELEASE, volume)
+    await clear(t)
+    await old.call("go")
+    await expectNoHarm(t, volume, old, opening, holder)
+  },
+}))
+/** Its owner gives the lock back after the clear, and still has the file open then. The browser does that when it ends a tab. */
+const inLine: PageCase = {
+  name: "a clear while a start waits for the volume's lock doesn't break the site's files",
+  async work(t, volume) {
+    const holder = await withVolume(t, volume)
+    await holder.call("order", Deed.HOLD, volume)
+    await holder.call("order", Deed.LOCK, volume)
+    const old = await openPage(t)
+    const opening = old.call("start", volume)
+    await overOrWaiting(old, volume, opening)
+    const clearing = clear(t)
+    // Firefox doesn't finish a clear while a file is open.
+    if (t.engine === Engine.Firefox) await holder.call("order", Deed.RELEASE, volume)
+    await clearing
+    await holder.call("order", Deed.UNLOCK, volume)
+    await expectNoHarm(t, volume, old, opening, holder)
+  },
+}
 
 /** The page answers late, in tasks that are long one by one. */
 const keepBusy = ({ page }: Tab): Promise<void> =>
@@ -252,4 +315,10 @@ const busy: PageCase = {
     t.check("what was written after the clear stays", kept.out === "new\nnew\n", kept)
   },
 }
-export const CLEAR_CASES: readonly PageCase[] = during.concat(broken, live, busy)
+export const CLEAR_CASES: readonly PageCase[] = during.concat(
+  broken,
+  live,
+  betweenTries,
+  inLine,
+  busy,
+)

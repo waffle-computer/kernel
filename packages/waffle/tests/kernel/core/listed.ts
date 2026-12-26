@@ -263,6 +263,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   read_at: ["pread", "pread of several steps in a thread"],
   take_pages: ["long write", "long write in a thread"],
   write_pages: ["long write", "long write in a thread", "long write at the end of a full file"],
+  write_nothing: ["take the name of a process away"],
   give_pages_back: ["what an exception has left of a long write"],
   truncate: [
     "ftruncate to less",
@@ -357,7 +358,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   set_suspended: ["put a wait aside for a handler"],
   critical: ["begin a part that no signal cuts short", "end a part that no signal cuts short"],
   claim_signal: ["a signal to handle"],
-  alarm_into: ["set an alarm", "stop the alarm"],
+  exchange_alarm: ["set an alarm", "stop the alarm"],
   ring_alarm: ["the alarm rings", "the alarm rings, and will again"],
   take_signal: ["take a signal that waits"],
   take_signal_into: ["take a signal that waits"],
@@ -410,10 +411,13 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
 /** Another script stops in the middle of these. */
 const STOPPED_BY: Readonly<Record<string, string>> = {
   abandon: "second-module.ts, because a call that was cut off comes before it",
+  make_all: "making.ts, with a list that has every kind of order",
 }
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   getcwd: "it only looks",
+  facts_of: "it only looks",
+  facts_of_open: "it only looks",
   version: "a number of the build",
   staged: "an address",
   put: "bytes for the stage, which is the Worker's own",
@@ -447,6 +451,13 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   app_count: "it only reads",
   closes_with_exec: "it only reads",
   fdstat: "it only reads",
+  statfs: "it only reads",
+  fstatfs: "it only reads",
+  is_of_host: "it only reads",
+  advise: "it only looks at the open file",
+  run_time: "it only reads",
+  children_time: "it only reads",
+  sysinfo: "the three numbers of `/proc/loadavg`, which mean nothing to anybody else",
   thread_id: "it only reads",
   has_left: "it only reads",
   type_keys: "one word that only the page changes, when the bytes are there",
@@ -455,11 +466,11 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   ask_end: "the same",
   dismiss_all: "it only tells all Workers to stop, and nobody uses the tables after that",
   count_memory: "one word of the Worker's own, which is cleared when somebody buries it",
-  reserve_memory: "the same word",
+  count_memories: "another word of the same kind",
+  reserve_memory: "the same word as `count_memory`",
   set_memory_pages: "one word, which only the programs in the memory use",
   grow_memory: "the same word",
-  begin_starving: "a bit of the Worker's own, which is cleared when somebody buries it",
-  end_starving: "the same bit",
+  starve: "a number that is counted once too often makes everybody look once more",
   be_ready: "one word of the Worker's own",
   set_idle:
     "two words of the Worker's own, and the one that is first says nothing without the other",
@@ -467,6 +478,11 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   set_active: "one word of the Worker's own",
   set_spare: "one word of the Worker's own",
   set_running: "one word of the thread's own",
+  ran: "words of the Worker's own and of a thread that it runs, each of them right without the others",
+  falls_asleep: "one word of the thread's own",
+  wakes_up: "the same word",
+  wake_thread: "it only wakes a thread of this Worker, or one that the page has asked for",
+  take_woken: "a mark for a program of this Worker, which ends with it",
   demand_worker: "the page looks once more",
   set_room: "one word of the page's own",
   allow: "one word of the page's own",
@@ -474,10 +490,7 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
 }
 
 /** Functions of the source with a line that no test comes to, and why that is so. */
-const NOT_REACHED: Readonly<Record<string, string>> = {
-  "terminals::slave::wait_to_print":
-    "the page makes room between the look of a poll and its wish for room",
-}
+const NOT_REACHED: Readonly<Record<string, string>> = {}
 /** The lines that no test came to, by their functions. The compiler copies lines, and one of the copies is enough. */
 async function missedLines(directory: string): Promise<ReadonlyMap<string, readonly string[]>> {
   const sites = await readSites()

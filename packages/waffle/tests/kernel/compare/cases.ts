@@ -10,6 +10,7 @@ import { BURIAL_CASES } from "./burial-cases.ts"
 import type { Case } from "./case.ts"
 import { ATTRIBUTE_CASES } from "./attribute-cases.ts"
 import { DESCRIPTOR_CASES } from "./descriptor-cases.ts"
+import { ELSEWHERE_CASES } from "./elsewhere-cases.ts"
 import { FILE_CASES } from "./file-cases.ts"
 import { FOLDER_CASES } from "./folder-cases.ts"
 import { JOB_CASES } from "./job-cases.ts"
@@ -22,12 +23,14 @@ import { SIGNAL_CASES } from "./signal-cases.ts"
 import { START_CASES } from "./start-cases.ts"
 import { SYSTEM_CASES } from "./system-cases.ts"
 import { TERMINAL_CASES } from "./terminal-cases.ts"
+import { VOLUME_CASES } from "./volume-cases.ts"
 
 export const CASES: ReadonlyMap<string, Case> = new Map(
   [
     ATTRIBUTE_CASES,
     BURIAL_CASES,
     DESCRIPTOR_CASES,
+    ELSEWHERE_CASES,
     FILE_CASES,
     FOLDER_CASES,
     JOB_CASES,
@@ -40,5 +43,6 @@ export const CASES: ReadonlyMap<string, Case> = new Map(
     START_CASES,
     SYSTEM_CASES,
     TERMINAL_CASES,
+    VOLUME_CASES,
   ].flatMap((cases) => Object.entries(cases)),
 )

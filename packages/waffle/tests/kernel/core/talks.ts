@@ -23,7 +23,7 @@ import {
   SocketType,
 } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Errno, F, P, Signal, Task } from "../core.ts"
-import { answering, newWorker, OTHER, USERS } from "../world.ts"
+import { answering, AT_CWD, newWorker, OTHER, USERS } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
@@ -81,10 +81,11 @@ function beforeStep({ world: { files } }: Hand, step: number, act: () => void): 
 }
 
 /** A listener whose queue has no more room. */
-function fullListener(talker: Talker): number {
-  const listener = talker.listener(inet(PORT))
+function fullListener(talker: Talker, address = inet(PORT)): number {
+  const listener = talker.listener(address)
+  const quick = SocketType.STREAM | TypeFlag.NONBLOCK
   const connects = (): number | undefined =>
-    talker.connect(talker.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK), inet(PORT))
+    talker.connect(talker.socket(address[0], quick), address)
   while (connects() === 0);
   return listener
 }
@@ -229,6 +230,7 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a path that can't be the name of a socket, or isn't one"(f) {
     const h = new Hand(false)
+    h.addProc()
     const talker = new Talker(f, h)
     const { files } = h.world
     files.putNow("/open/file", new Uint8Array(1), 0o666)
@@ -246,6 +248,7 @@ const cases: Readonly<Record<string, Case>> = {
       ["/open/name/below", Errno.NOTDIR, Errno.NOTDIR],
       // A link to nothing: a socket doesn't make its file through one.
       ["/open/new", NetErrno.ADDRINUSE, Errno.NOENT],
+      ["/proc/self/status", NetErrno.ADDRINUSE, NetErrno.CONNREFUSED],
     ] as const) {
       f.equal(`bind to ${path}`, bind(path), named)
       f.equal(`connect to ${path}`, talker.connect(talker.socket(Domain.UNIX), unix(path)), reached)
@@ -343,6 +346,29 @@ const cases: Readonly<Record<string, Case>> = {
     const listener = fullListener(server)
     onWakes(client, () => f.equal("close", server.program.close(listener), 0))
     f.equal("connect", client.connect(client.socket(), inet(PORT)), NetErrno.CONNREFUSED)
+    f.isWhole(h)
+  },
+  // Its path leads into /proc by then, and such a connect is for TypeScript.
+  "a connect that goes on in TypeScript has the socket that it began with"(f) {
+    const [h, client, server] = two(f)
+    h.addProc()
+    const { calls } = h.world
+    const [way, file] = ["/open/way", "/proc/uptime"]
+    const leadsTo = (target: string): number => calls.symlink(h.task, target, AT_CWD, way)
+    const listener = fullListener(server, unix("/open/name"))
+    f.equal("symlink", leadsTo("/open/name"), 0)
+    const [fd, plain] = [client.socket(Domain.UNIX), h.open("/open/a")]
+    const waits = onWakes(client, () => {
+      f.equal("unlink", calls.unlink(h.task, AT_CWD, way), 0)
+      f.equal("symlink to another place", leadsTo(file), 0)
+      f.equal("dup by the other thread", calls.dup(h.task, plain, fd, true, false), fd)
+      f.equal("accept", server.accept(listener), 0)
+    })
+    const answer = client.connect(fd, unix(way))
+    f.equal("waits", waits(), 1)
+    f.equal("connect", answer, client.connect(client.socket(Domain.UNIX), unix(file)))
+    f.isTrue(`it is a socket: ${answer}`, answer !== NetErrno.NOTSOCK)
+    f.equal("a kept file", kept(h), 0)
     f.isWhole(h)
   },
   "nobody listens there"(f) {

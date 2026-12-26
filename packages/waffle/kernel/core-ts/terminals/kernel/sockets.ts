@@ -105,7 +105,7 @@ const OF_LISTENER = Option.ANY | Option.GATEWAY | Option.HEARS_LOCAL
 const READ_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
 const RECORD_BYTES = Datagram.WORDS * 4
 const EVEN = 3
-const LONGEST_NAME = 108
+export const LONGEST_NAME = 108
 
 const rowOf = (socket: number): number => SOCKET_BASE + socket * K.WORDS
 const isInternet = (domain: number): boolean => domain !== (Domain.UNIX as number)

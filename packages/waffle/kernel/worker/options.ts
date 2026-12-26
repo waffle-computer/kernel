@@ -1,10 +1,11 @@
 /** What the page tells a Worker about running programs, and what the Worker counts while it does. */
-import type { Around, CoreModules, Question, RustCore } from "../core.ts"
+import type { Around, CombinedCalls, CoreModules, Question, RustCore } from "../core.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { Admit } from "./admission/admitted.ts"
-import type { MemoryLimits } from "./memory-budget.ts"
+import type { MemoryLimits } from "./instances/memory-budget.ts"
 import type { Compiled, CompiledFile } from "./program.ts"
-import type { SlotLimits } from "./slots.ts"
+import type { ProgramsElsewhere } from "./program-file.ts"
+import type { SlotLimits } from "./instances/slots.ts"
 
 /** When a program goes to another Worker instead of the one its parent is in. */
 export enum Spread {
@@ -49,6 +50,8 @@ export interface HostOptions {
   /** Which instances of ended programs a Worker keeps. */
   readonly kept?: SlotLimits
   readonly memory?: MemoryLimits
+  /** After so long without a refusal, an engine that gives a memory has some again. */
+  readonly calmMs?: number
   /** Compare every kept instance with one that never ran. For tests. */
   readonly checked?: boolean
   /** Let a test stop this Worker at any store of the calls in `core/`. */
@@ -59,10 +62,6 @@ export interface HostOptions {
   readonly diagnostic?: (text: string) => void
   /** Tell the page's owner of something that only they can put right. */
   readonly complain?: (problem: string) => void
-  /** Programs that run JavaScript in their Worker, see `kernel/lane`. */
-  readonly lanes?: readonly string[]
-  /** For those with JavaScript of their own: a module with a `MakeAdapter` as its default export, by the program's name. */
-  readonly adapters?: Readonly<Record<string, string>>
   /** Print every call that comes over a lane. */
   readonly traceLanes?: boolean
   /** Tell the other Workers about a program that this one compiled. */
@@ -84,6 +83,8 @@ export interface HostOptions {
     checked: boolean | undefined,
     signal: AbortSignal,
   ) => Promise<Compiled>
+  /** Finds programs whose files are not in the store. Without it there are none. */
+  readonly elsewhere?: (calls: CombinedCalls) => ProgramsElsewhere
   /** Makes programs from files ready in a Worker that cannot wait for it. */
   readonly admit?: Admit
   /** Get the module that its forked processes go on in. Asked for when it first forks, and again for the second `file`. */
