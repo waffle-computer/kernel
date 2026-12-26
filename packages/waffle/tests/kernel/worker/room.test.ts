@@ -151,6 +151,16 @@ test("what doesn't fit is never counted, not even for a moment, so others get wh
   expect(hold(ALL - LARGE)).toBeObject()
   expect(counts).toHaveBeenCalledTimes(1)
 })
+test("an empty memory for later without room is never counted either", () => {
+  const { mine, other, budget } = scene()
+  other.kernel.countMemory(ALL - LARGE)
+  const counts = spyOn(mine.kernel, "reserveMemory")
+  expect(budget.empty(undefined, 1)).toBeUndefined()
+  expect(counts).not.toHaveBeenCalled()
+  other.kernel.countMemory(-1)
+  expect(budget.empty(undefined, 1)).toBeInstanceOf(WebAssembly.Memory)
+  expect(mine.kernel.memoryHeld()).toBe(ALL)
+})
 test("the bytes of a program wait for room like a fork, and count once there is some", async () => {
   const { mine, other, budget, p } = scene()
   const at = { rounds: undefined }

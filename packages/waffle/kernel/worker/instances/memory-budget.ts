@@ -81,9 +81,8 @@ export class MemoryBudget {
    * have `most` memories or more, or no room.
    */
   empty(maximum: number | undefined, most: number): WebAssembly.Memory | undefined {
-    const isRoom =
-      this.memories < most && this.kernel.reserveMemory(1, this.mostFor(1) - this.shared())
-    if (!isRoom) return undefined
+    const own = this.mostFor(1) - this.shared()
+    if (this.memories >= most || !this.reserveIn(own, 1)) return undefined
     try {
       const limits = maximum === undefined ? { initial: 1 } : { initial: 1, maximum }
       const memory = new WebAssembly.Memory(limits)
