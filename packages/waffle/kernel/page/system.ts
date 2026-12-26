@@ -232,6 +232,8 @@ export class System {
   /** Workers that the queue asked for and that are starting. */
   private starting = 0
   private readonly starts = new WorkerStarts()
+  /** Why no Worker can be started any more. */
+  private needsReload: NeedsReload | undefined
   /** Of the Worker that keeps files in memory. */
   private readonly keeperStarts = new WorkerStarts()
   /** Those that somebody has to start again, because no other one can stand in for them: the first Worker, and that for lanes. */
@@ -796,7 +798,7 @@ export class System {
     return this.opening
   }
   private async startLanes(): Promise<Lanes> {
-    if (this.starts.isOver) throw new NeedsReload()
+    if (this.needsReload) throw this.needsReload
     this.lanes ??= await this.loadLanes()
     try {
       await this.startNeeded(LANES)
@@ -875,7 +877,8 @@ export class System {
     const { onNeedsReload, onError = console.error } = this.options
     if (!(error instanceof NeedsReload)) return onError(error)
     // Each Worker that starts now finds that out.
-    if (this.starts.isOver) return
+    if (this.needsReload) return
+    this.needsReload = error
     this.starts.giveUp()
     this.keeperStarts.giveUp()
     this.sayRoom()

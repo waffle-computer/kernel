@@ -153,7 +153,9 @@ test("a Worker of another build asks for a reload, and then the page starts none
   workers[2]!.onmessage!({ data: { otherBuild: true } })
   await until(() => reloads.length > 0)
   await Bun.sleep(QUIET_MS)
-  expect(reloads).toEqual([new OtherBuild("Worker 0").message])
+  const why = new OtherBuild("Worker 0").message
+  expect(reloads).toEqual([why])
+  await expect(system.openLanes()).rejects.toThrow(why)
   expect({ count: workers.length, isEnded: workers[2]!.isEnded }).toEqual({
     count: 3,
     isEnded: true,
