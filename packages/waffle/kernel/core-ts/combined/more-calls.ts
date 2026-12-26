@@ -5,19 +5,25 @@ import type { CombinedCalls } from "./calls.ts"
 import { F, FILE_ACCESS, FILE_PATH_ONLY, FileKind, isStored, P } from "./kernel/layout.ts"
 import type { Task } from "./task.ts"
 
-/** The row of an open file of the store that can be used with `access`, or a negative errno. */
-function stored(calls: CombinedCalls, p: Task, fd: number, access: number): number {
-  const { kernel } = calls
+/** The row of an open file that can be used with `access`, or `EBADF`. */
+function openFor(calls: CombinedCalls, p: Task, fd: number, access: number): number {
   const file = calls.fileOf(p, fd)
   if (file < 0) return -EBADF
-  const flags = kernel.fileWord(file, F.Flags)
-  if (flags & FILE_PATH_ONLY || ((flags >> FILE_ACCESS) & access) !== access) return -EBADF
-  return isStored(kernel.fileWord(file, F.Kind)) ? file : -ESPIPE
+  const flags = calls.kernel.fileWord(file, F.Flags)
+  return flags & FILE_PATH_ONLY || ((flags >> FILE_ACCESS) & access) !== access ? -EBADF : file
+}
+/** The same for a file of the store. All others answer `ESPIPE`. */
+function stored(calls: CombinedCalls, p: Task, fd: number, access: number): number {
+  const file = openFor(calls, p, fd, access)
+  return file < 0 || isStored(calls.kernel.fileWord(file, F.Kind)) ? file : -ESPIPE
 }
 /** Read at `position` and leave the descriptor where it is. */
 export function pread(calls: CombinedCalls, p: Task, fd: number, into: Uint8Array, position: number): number {
-  const file = stored(calls, p, fd, Access.READ)
-  return file < 0 ? file : readAt(calls, p, fd, file, into, position)
+  const file = openFor(calls, p, fd, Access.READ)
+  if (file < 0) return file
+  const kind = calls.kernel.fileWord(file, F.Kind)
+  if (!isStored(kind)) return calls.added[kind]?.readAt?.(p, file, into, position) ?? -ESPIPE
+  return readAt(calls, p, fd, file, into, position)
 }
 function readAt(calls: CombinedCalls, p: Task, fd: number, file: number, into: Uint8Array, position: number): number {
   const { kernel, files, image } = calls

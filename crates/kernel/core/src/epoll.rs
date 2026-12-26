@@ -11,7 +11,7 @@ use crate::watches::{
 };
 use abi::layout::{EpollControl, Errno, FileKind, feature, kernel, record, store};
 use abi::questions::{Ready, Want};
-use abi::{Answer, Numbered, Reply, Stop};
+use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use ground::free::Fresh;
 use ground::ids::{EpollId, Slot, WatchId};
 use ground::lock::{Locked, Outside};
@@ -82,6 +82,9 @@ fn control(
     let behind = Behind::of(file.row().kind().get());
     if matches!(behind, Behind::Store | Behind::Terminal) {
         return Err(Errno::EPERM.into());
+    }
+    if matches!(behind, Behind::Folder) {
+        return Err(Refusal::NotHere.into());
     }
     if !own.row().kind().is(FileKind::Epoll) || own == file {
         return Err(Errno::EINVAL.into());
