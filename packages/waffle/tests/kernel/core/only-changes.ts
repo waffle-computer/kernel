@@ -155,8 +155,11 @@ const cases: Readonly<Record<string, Case>> = {
     const [h, program] = programOf()
     const timer = program.timerfd(Clock.MONOTONIC)!
     const file = h.world.kernel.file(h.task.home, timer)
-    const isDue = (): boolean =>
-      eventsOf(h.world).timers.readiness(file, Access.Read) === (Ready.In as number)
+    const isDue = (): boolean => {
+      // It looks at the clock once for each time that somebody asks.
+      h.world.kernel.asking++
+      return eventsOf(h.world).timers.readiness(file, Access.Read) === (Ready.In as number)
+    }
     f.equal("set", program.setTime(timer, inMs(LONG_MS, LONG_MS)), 0)
     comesDue(h, timer, sharedNow())
     tells(f, program, hearsChanges(f, program, timer), "the first time", "0 in")
