@@ -566,12 +566,15 @@ export class SuspendHost extends Host {
   /** What `p` has become runs here. Undefined while that is still compiled. */
   private launchNext(p: Task, program: Program): Image | undefined {
     if (program.module) return this.launch(p)
-    this.resumed()
     const bring = (): number => {
-      this.load(program, this.image.bytesOf(program.id))
+      if (!program.work) this.load(program, this.image.bytesOf(program.id))
       return this.waitFor(p, program)
     }
-    void this.launchLater(p, program, bring, (errno) => this.startCompiled(p, program, errno))
+    // At once, because who goes on here next may compute for a while, or end `p`.
+    if (!program.toRun.module && !program.failure) bring()
+    this.apart(() =>
+      this.launchLater(p, program, bring, (errno) => this.startCompiled(p, program, errno)),
+    )
     return undefined
   }
   protected compileFor(
@@ -580,8 +583,15 @@ export class SuspendHost extends Host {
     file: ProgramFile,
     start: (errno: number) => Image | undefined,
   ): undefined {
+    this.apart(() => this.startLater(p, program, file, start))
+  }
+  /**
+   * Begins the wait of a program that does not run yet. This stack may be that of another one, which has filled it, and
+   * nobody hears what fails in `work`. So that gets a stack of its own.
+   */
+  private apart(work: () => Promise<void>): void {
     this.resumed()
-    void this.startLater(p, program, file, start)
+    queueMicrotask(() => void work())
   }
   private async startLater(
     p: Task,
@@ -614,16 +624,14 @@ export class SuspendHost extends Host {
     else this.suspended()
   }
   protected launchWithRoom(p: Task, program: Program, at: Waiting): undefined {
-    void this.withRoom(p, program, at, undefined, (errno) => {
+    const start = (errno: number): void => {
       const image = this.startCompiled(p, program, -errno)
       if (image) this.enter(image)
       else this.suspended()
-    })
+    }
+    this.apart(() => this.withRoom(p, program, at, undefined, start))
   }
-  /**
-   * `goOn` with what `Room.toGoOn` answers once `p` need not wait any more, or with 0 when somebody has ended it. It has just
-   * answered `BLOCK`.
-   */
+  /** `goOn` with what `Room.toGoOn` answers once `p` need not wait any more, or with 0 when somebody has ended it. */
   private async withRoom(
     p: Task,
     program: Program,
@@ -631,8 +639,6 @@ export class SuspendHost extends Host {
     pages: number | undefined,
     goOn: (errno: number) => void,
   ): Promise<void> {
-    this.resumed()
-    await this.pause(p)
     const result = await this.repeat(p, () => this.room.toGoOn(p, program, at, pages))
     goOn(result === BLOCK ? 0 : result)
   }
@@ -979,13 +985,14 @@ export class SuspendHost extends Host {
     first: Snapshot,
     at: Waiting,
   ): void {
-    void this.withRoom(first.proc, program, at, first.pages, () => {
+    const goOn = (): void => {
       const home = this.room.take(first.proc, program)
       if (home) return this.goHome(home, lenders, first)
       this.suspended()
       this.bury(first, lenders)
       this.moveIn(program, lenders)
-    })
+    }
+    this.apart(() => this.withRoom(first.proc, program, at, first.pages, goOn))
   }
   private goHome(home: Image, lenders: Snapshot[], first: Snapshot): void {
     home.lenders = lenders

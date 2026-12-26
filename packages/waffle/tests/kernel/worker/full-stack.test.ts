@@ -1,0 +1,159 @@
+/**
+ * What another Worker sends begins on the stack of a program that is about to wait here, and that can be nearly full. If the
+ * new one has to wait itself before it runs, nobody would hear what fails in there.
+ */
+import { expect } from "bun:test"
+import { sh } from "../../../kernel/worker/driver.ts"
+import { Spread } from "../../../kernel/worker/options.ts"
+import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+import { bootReleased } from "../check.ts"
+import { Job, Kernel, type Task } from "../core.ts"
+import { testReleased } from "../program-tests.ts"
+
+/** In bytes. Without a stack of its own, a new program was lost from the least one on that a shell needs to wait, and for 1,800 more. */
+const MORE = [256, 768, 1280, 1792]
+const AMPLE_STACK = 1 << 16
+const STEP = 128
+/** Too large to be compiled at once, and one for each of these. */
+const LARGE = ["bash", "cat", "cp", "cut"]
+/** In pages: room for everything, and what the other Worker keeps until somebody needs it. */
+const AMPLE = 1 << 17
+const KEPT = 2000
+const TIMEOUT_MS = 60_000
+
+const ARGUMENT_BYTES = 8
+const ARGUMENTS = Array.from({ length: 50_000 }, () => undefined)
+/** Calls `work` below so many arguments. They lie on the stack, and take the same there however far the call is compiled. */
+function padded<Answer>(count: number, work: () => Answer): Answer {
+  // JavaScriptCore drops a frame before a call that is only returned, so this one has something left to do.
+  const held = (): { readonly answer: Answer } => ({ answer: work() })
+  return Reflect.apply(held, undefined, ARGUMENTS.slice(0, count)).answer
+}
+function fits(count: number): boolean {
+  try {
+    padded(count, () => {})
+    return true
+  } catch {
+    return false
+  }
+}
+/** Does `work` where the stack has room for only about `left` more bytes. */
+function withLeft<Answer>(left: number, work: () => Answer): Answer {
+  const { length } = ARGUMENTS
+  if (fits(length)) return padded(length, () => withLeft(left, work))
+  let most = 0
+  for (let step = length >> 1; step > 0; step >>= 1) if (fits(most + step)) most += step
+  return padded(Math.max(0, most - left / ARGUMENT_BYTES), work)
+}
+
+class Narrow extends SuspendHost {
+  /** Happens just before the next program waits, which has room for `bytesLeft` then. */
+  comes: (() => void) | undefined
+  bytesLeft = 0
+  /** Happens when a program is about to be compiled that takes long. */
+  compiles = (): void => {}
+
+  override wait(p: Task): Promise<void> {
+    const { comes } = this
+    if (!comes || p.outside) return super.wait(p)
+    this.comes = undefined
+    comes()
+    return withLeft(this.bytesLeft, () => super.wait(p))
+  }
+  protected override compilesLater(bytes: Uint8Array): boolean {
+    const takesLong = super.compilesLater(bytes)
+    if (takesLong) this.compiles()
+    return takesLong
+  }
+}
+
+/** With another Worker, which takes each shell in the background and sends it back once somebody waits for that. */
+async function withSender(arrives = (): void => {}) {
+  const memory = { pages: AMPLE, spare: 0, small: 256, shared: 1024 }
+  const spread = Spread.BUSY
+  const given = { Host: Narrow, memory, spread, diagnostic: () => {} }
+  const host = (await bootReleased(given)) as Narrow
+  const { kernel, image } = host
+  const other = new Kernel(kernel.memory, kernel.at, kernel.worker + 1)
+  other.begin()
+  const dash = image.entries.findIndex(({ name }) => name === "dash")
+  other.addModule(dash, Job.Exec)
+  const { dispatchJob } = kernel
+  kernel.dispatchJob = (slot, job, queue) => {
+    if (!dispatchJob.call(kernel, slot, job, queue)) return false
+    host.comes = () => {
+      other.giveJob(slot, kernel.worker, job)
+      other.setIdle(true)
+      arrives()
+    }
+    return true
+  }
+  /** Whether a shell can wait for another one that runs `script`. It ends when its stack is full. */
+  const canWait = async (script: string, bytesLeft: number): Promise<boolean> => {
+    host.bytesLeft = bytesLeft
+    const { status } = await sh(host, `dash -c '${script}' & wait; :`)
+    expect(kernel.isIdle(kernel.worker, dash, Job.Exec)).toBe(true)
+    expect(kernel.audit()).toEqual([])
+    return status === 0
+  }
+  /** The least that it needs. That gets less when the engine has compiled what runs often. */
+  const least = async (): Promise<number> => {
+    let low = 0
+    let high = AMPLE_STACK
+    while (high - low > STEP) {
+      const middle = (low + high) >> 1
+      if (await canWait(":", middle)) high = middle
+      else low = middle
+    }
+    return high
+  }
+  return { host, other, memory, canWait, least }
+}
+
+testReleased(
+  "a program that waits for memory is not lost when it begins on a stack that is nearly full",
+  async () => {
+    let kept = 0
+    let isShort = false
+    const { host, other, memory, canWait, least } = await withSender(() => {
+      if (!isShort) return
+      kept = KEPT
+      other.countMemory(KEPT)
+      // Shells that have ended leave theirs for the next ones.
+      host.slots.makeRoom()
+      memory.pages = host.kernel.memoryHeld()
+    })
+    other.onStarving = () => {
+      other.countMemory(-kept)
+      kept = 0
+    }
+    const looks = setInterval(() => other.helpStarving(), 1)
+    for (const more of MORE) {
+      const left = (await least()) + more
+      isShort = true
+      expect(await canWait(":", left)).toBe(true)
+      // It has waited until it got them.
+      expect(kept).toBe(0)
+      isShort = false
+      memory.pages = AMPLE
+    }
+    clearInterval(looks)
+  },
+  TIMEOUT_MS,
+)
+testReleased(
+  "nor is one that waits for the compiler",
+  async () => {
+    const { host, other, canWait, least } = await withSender()
+    let count = 0
+    host.compiles = () => {
+      count++
+      // This Worker has something to look at when that begins to wait.
+      other.starve(false)
+    }
+    for (const [i, more] of MORE.entries())
+      expect(await canWait(`${LARGE[i]} --version; :`, (await least()) + more)).toBe(true)
+    expect(count).toBe(MORE.length)
+  },
+  TIMEOUT_MS,
+)
