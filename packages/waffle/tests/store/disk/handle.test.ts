@@ -33,9 +33,9 @@ import {
 import { type DiskJob, type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import { readRoot } from "../../../store/disk/root.ts"
 import { SiteSign } from "../../../store/disk/site-sign.ts"
+import { SEGMENT } from "../../../store/disk/space.ts"
 import { isAllKept } from "../../../store/disk/unsaved.ts"
 import { openVolume, openWithRetries } from "../../../store/disk/volume.ts"
-import { SEGMENT } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"
 
@@ -439,6 +439,22 @@ test("a handle that ends again and again does not stop the volume", async () => 
   const first = await firstCall()
   for (const every of [23, 29, 31]) {
     const file = new EndingFile(new MemoryFile(), (call) => call >= first && call % every === 0)
+    expect(await run(file, busy(file), 1 << 14)).toBe(FINISHED)
+    expect(file.reopened).toBeGreaterThan(1)
+  }
+})
+test("nor one whose owner looks into each segment before its first save, and never comes to the last with one handle", async () => {
+  const before = new EndingFile(new MemoryFile())
+  await run(before, busy(before), 1 << 14)
+  const segments = 40
+  const used = (): MemoryFile => {
+    const file = before.memory.crashed(() => true)
+    file.truncate(segments * SEGMENT)
+    return file
+  }
+  const first = await firstCall(used())
+  for (const every of [segments + 1, segments + 3, segments + 7]) {
+    const file = new EndingFile(used(), (call) => call >= first && call % every === 0)
     expect(await run(file, busy(file), 1 << 14)).toBe(FINISHED)
     expect(file.reopened).toBeGreaterThan(1)
   }
@@ -1206,9 +1222,7 @@ test("a file that was given up while the page had no time comes back, and nothin
   expect(file.reopened).toBe(1)
 })
 
-/** So many pages that a volume from `endLost` has no room for all of them, and has for one. */
-const SIZES_AFTER_LOSS: Sizes = { ...SIZES, pages: 640 }
-/** A volume whose file lost its end in a crash, and with it only zeros. The first save makes it whole. `gone` large files are deleted. */
+/** A volume whose file lost its end in a crash, and with it only zeros. `gone` large files are deleted. */
 function endLost(gone: number): MemoryFile {
   const file = new MemoryFile()
   const { store, disk } = mounted(file, { ...SIZES, pages: 1024 })
@@ -1229,27 +1243,30 @@ function endLost(gone: number): MemoryFile {
   left.flush()
   return left
 }
-/** With one page changed the file has to grow before the next save. That page fits into it as it is, but not what may come later. */
-function tightAfterLoss(): MemoryFile {
-  for (let gone = 3; gone < 14; gone++) {
-    const memory = endLost(gone)
-    const size = memory.getSize()
-    const { store, disk } = mounted(new MemoryFile(memory), SIZES_AFTER_LOSS)
-    if (size % SEGMENT === 0 || disk.isTight) continue
-    put(store, "/new", 2, 1)
-    if (disk.isTight && disk.space.isEnough(0, 1)) return memory
+const MANY_PAGES: Sizes = { ...SIZES, pages: 8192 }
+/**
+ * How many pages have to change right after opening until the file has to grow before they are saved. They fit into it as it is,
+ * but not what may come later. That depends on where the store puts its blocks.
+ */
+function tightAfter(memory: MemoryFile): number {
+  const { store, disk } = mounted(new MemoryFile(memory), MANY_PAGES)
+  for (let pages = 128; pages < MANY_PAGES.pages >> 2; pages += 256) {
+    put(store, "/new", 2, pages)
+    if (disk.isTight && disk.space.isEnough(0, pages)) return pages
   }
-  throw new Error("no such volume")
+  throw new Error("this volume has too much room")
 }
 
 test("the first save after opening waits until the page has time, because it can make the file longer", async () => {
-  const file = new AskingFile(tightAfterLoss())
-  const size = file.memory.getSize()
+  const memory = endLost(8)
+  const pages = tightAfter(memory)
+  const file = new AskingFile(memory)
+  let size = 0
   const program: Program = function* (system) {
     const { disk, w } = system
     while (!file.isBusy) yield
     expect(disk.isTight).toBe(true)
-    expect(disk.space.isEnough(0, 1)).toBe(true)
+    expect(disk.space.isEnough(0, pages)).toBe(true)
     for (let i = 0; i < 100; i++) yield
     expect(Atomics.load(w, Head.SYNC_DONE)).not.toBe(Atomics.load(w, Head.SYNC_WANT))
     expect({ isBusy: file.isBusy, size: file.memory.getSize() }).toEqual({ isBusy: true, size })
@@ -1258,13 +1275,52 @@ test("the first save after opening waits until the page has time, because it can
     expect(file.memory.getSize()).toBeGreaterThan(size)
   }
   const before = (store: SharedStore): void => {
+    // Opening it made it longer already.
+    size = file.memory.getSize()
     file.onAsked = () => void setTimeout(() => (file.isBusy = false), BUSY_MS)
     file.answers = 0
-    put(store, "/new", 2, 1)
+    put(store, "/new", 2, pages)
     store.askSync()
   }
-  const how = await run(file, program, undefined, { sizes: SIZES_AFTER_LOSS, before })
+  const how = await run(file, program, undefined, { sizes: MANY_PAGES, before })
   expect(how).toBe(FINISHED)
+  expect({ stuck: file.stuck, late: file.late }).toEqual({ stuck: 0, late: 0 })
+})
+
+test("room for deletions is set aside a second after the last sync, and the file grows for it only after an answer", async () => {
+  const file = new AskingFile(new MemoryFile())
+  let waited = 0
+  const how = await run(file, function* (system) {
+    const { store, disk } = system
+    put(store, "/a", 1)
+    yield* sync(system)
+    const from = performance.now()
+    const works = [spyOn(disk, "setAside"), spyOn(disk, "growForAside")]
+    // Whoever syncs again and again never meets it.
+    for (let next = from; next < from + 1500; next += 50) {
+      while (performance.now() < next) yield
+      put(store, "/a", 2)
+      yield* sync(system)
+    }
+    for (const work of works) expect(work).not.toHaveBeenCalled()
+    const last = performance.now()
+    file.isBusy = true
+    let isAsked = false
+    file.onAsked = () => (isAsked = true)
+    while (!isAsked) yield
+    waited = performance.now() - last
+    const size = file.memory.getSize()
+    for (let i = 0; i < 100; i++) yield
+    expect(file.memory.getSize()).toBe(size)
+    file.isBusy = false
+    while (disk.lacksAside) yield
+    expect(file.memory.getSize()).toBeGreaterThan(size)
+    put(store, "/a", 7)
+    yield* sync(system)
+    expect(valueOf(afterCrash(file.memory), "/a")).toBe(7)
+  })
+  expect(how).toBe(FINISHED)
+  expect(waited).toBeGreaterThan(900)
   expect({ stuck: file.stuck, late: file.late }).toEqual({ stuck: 0, late: 0 })
 })
 
@@ -1997,7 +2053,11 @@ test("many changed pages are written without a flush. When the disk does not tak
 test("a clear that nobody noticed is found out a second later", async () => {
   const file = new EndingFile(new MemoryFile())
   const how = await run(file, function* (system) {
-    const { store, w } = system
+    const { store, w, disk } = system
+    // Else the file is asked about for that.
+    while (disk.lacksAside)
+      if (disk.needsRoomAside) disk.growForAside()
+      else disk.setAside()
     file.isCleared = true
     const until = performance.now() + 1100
     while (performance.now() < until) yield

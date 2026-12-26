@@ -41,10 +41,10 @@ const KINDS: readonly Survival[] = [
 const DEPTH = 6
 
 /** For a case that somebody writes: what happens to each flush, one after the other and then from the start again. All the rest goes the plain way. */
-export function fates(...flushes: readonly (readonly [Survival, number])[]): {
+export function fates(...flushes: readonly (readonly [Survival, number, lengthsLost?: number])[]): {
   readonly pick: Pick
 } {
-  const answers = flushes.flatMap(([kind, at]) => [KINDS.indexOf(kind), at, 0])
+  const answers = flushes.flatMap(([kind, at, lost = 0]) => [KINDS.indexOf(kind), at, lost])
   let asked = 0
   return { pick: (stream) => (stream === "fate" ? answers[asked++ % answers.length]! : 0) }
 }
