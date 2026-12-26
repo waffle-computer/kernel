@@ -2,7 +2,8 @@
 import { join } from "node:path"
 import { type Dice, ThreadProperty, type ThreadSuite } from "../../engine.ts"
 import { Flush, Signal } from "../../../kernel/core.ts"
-import { CHANGES, checks } from "../../lock/changes.ts"
+import { change, CHANGES, checks } from "../../lock/changes.ts"
+import { Source } from "../changes.ts"
 import { PartProperty } from "../rules.ts"
 import { faults } from "./faults.ts"
 import { MOST_WRITERS } from "./letters.ts"
@@ -157,6 +158,17 @@ function* smaller(plan: TerminalPlan): Generator<TerminalPlan> {
   for (const fewer of smallerWriters(writers)) yield { ...plan, writers: fewer }
 }
 
+/**
+ * The page also looks at its terminals by itself, at last four times in a second. That would hide that nobody has told it of something,
+ * because looking at a full ring of typed keys takes as long here.
+ */
+const LOOKS_RARELY = change(
+  "page-looks-rarely",
+  Source.PAGE_LOOKS,
+  "const LAST_LOOK_MS = 250\n",
+  "const LAST_LOOK_MS = 2000\n",
+)
+
 export const terminal: ThreadSuite<TerminalPlan> = {
   name: "terminal",
   program: join(import.meta.dir, "terminal-program.ts"),
@@ -166,7 +178,7 @@ export const terminal: ThreadSuite<TerminalPlan> = {
   ),
   sometimes: Object.values(TerminalMoment),
   mutants: faults,
-  changes: CHANGES,
+  changes: CHANGES.concat(LOOKS_RARELY),
   globals: checks,
   actors: MOST_ACTORS,
   length: 4000,

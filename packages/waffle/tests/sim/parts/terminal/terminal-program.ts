@@ -6,6 +6,7 @@ import {
   LineWord as L,
   P,
   PAGE_OWNER,
+  TerminalRow,
   TermiosWord,
 } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
@@ -31,6 +32,7 @@ const FIELDS: ReadonlyMap<number, Saw> = new Map([
   [T.Rules + L.Flow, Saw.FLOW],
   [T.Termios + TermiosWord.LFLAG, Saw.FLAGS],
   [T.Foreground, Saw.FRONT],
+  [TerminalRow.Master, Saw.MASTER],
 ])
 class TerminalWatch extends CallWatch {
   /** Something here has changed, and may still be undone. */
@@ -38,13 +40,15 @@ class TerminalWatch extends CallWatch {
   override changed(address: number, old: number, now: number): void {
     super.changed(address, old, now)
     if (address === ROW + T.Rules + L.OutTail) return this.watching.note(Saw.TAIL, old, now)
-    if (address === ROW + T.Rules + L.Shown) this.watching.note(Saw.SHOWN, old, now)
+    if (address === ROW + T.Rules + L.Shown) return this.watching.note(Saw.SHOWN, old, now)
+    if (address === ROW + T.Rules + L.Taken) this.watching.note(Saw.TAKEN, old, now)
   }
   /** Also from `changed`. */
   override stored(address: number, old: number, now: number): void {
     super.stored(address, old, now)
     if (address === NOTED) return this.closes(now)
     if (address === ROW + T.Rules + L.RawHead) return this.watching.note(Saw.TYPED, old, now)
+    if (address === ROW + TerminalRow.ReadWait) return this.watching.note(Saw.WAITING, old, now)
     const what = FIELDS.get(address - ROW)
     if (what !== undefined) return this.opens(what, old, now)
     const inRow = address - rowOf(0)

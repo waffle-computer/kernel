@@ -146,6 +146,13 @@ const ofInput = [
     "    this.restart()\n    const byte = this.mapped(input)\n",
   ),
   fault(
+    "output-still-stopped-after-an-interrupt",
+    STOPS,
+    LINE,
+    "    this.restart()\n    const shows = ",
+    "    const shows = ",
+  ),
+  fault(
     "input-kept-although-it-is-interrupted",
     INPUT,
     LINE,
@@ -172,6 +179,43 @@ const ofInput = [
     TTY,
     "    if (what !== Flush.OUTPUT) this.takesKeys(terminal, this.line(terminal))\n",
     "    if (what !== Flush.OUTPUT) this.put(terminal, T.Rules + L.RawTail, Atomics.load(this.kernel.words, rowOf(terminal) + T.Rules + L.RawHead))\n",
+  ),
+  fault(
+    "typed-over-keys-that-may-come-back",
+    INPUT,
+    LINE,
+    "size - ((head - Atomics.load(words, this.row + L.Taken)) | 0)",
+    "size - ((head - Atomics.load(words, this.row + L.RawTail)) | 0)",
+  ),
+  fault(
+    "keys-said-to-be-taken-before-it-counts",
+    INPUT,
+    LINE,
+    "    this.putState()\n    store.savepoint()\n",
+    "    this.putState()\n    Atomics.store(words, row + L.Taken, this.s[L.RawTail]!)\n    store.savepoint()\n",
+  ),
+  fault(
+    "page-not-told-of-room-for-the-rest-of-a-paste",
+    GOES_ON,
+    TTY,
+    "    if (isFull && words[row + L.RawTail] !== tail) this.showPage(terminal)\n",
+    "",
+  ),
+  // The keys that nobody has looked at go with the terminal. Here the others show too much.
+  fault(
+    "more-shown-than-typed-once-the-terminal-is-shut",
+    ECHO,
+    LINE,
+    "    this.draining = true\n",
+    "    this.draining = true\n    if (Atomics.load(words, this.row + L.WORDS + 10)) this.echo(97, false)\n",
+  ),
+  // Beside what the last keys before the one that stops the output have shown. This is also what the page may see.
+  fault(
+    "all-output-dropped-when-a-stopped-terminal-is-shut",
+    SCREEN,
+    LINE,
+    "    if (this.isStopped) s[L.OutHead] = s[L.StopAt]!\n",
+    "    if (this.isStopped) s[L.OutHead] = this.tail\n",
   ),
   // Beside what the key that interrupts may throw away for want of room.
   fault(
@@ -202,13 +246,47 @@ const ofInput = [
     "    if (tenthsOf(read) > 0) this.setLimit(line, state, tenthsOf(read))\n",
     "",
   ),
-  // These two stand beside the known fault. Here the time is not over yet.
+  fault("read-gives-up-too-early", LINES, TTY, "const TENTH_MS = 100\n", "const TENTH_MS = 60\n"),
+  // It goes on when its time is over, and not when more keys come.
+  fault(
+    "reader-with-some-keys-not-told-of-more",
+    GOES_ON,
+    TTY,
+    "      return this.kernel.waitOn(slot, rowOf(terminal) + Y.ReadWait)\n",
+    "      if (state.until < Infinity) return this.kernel.block(slot)\n      return this.kernel.waitOn(slot, rowOf(terminal) + Y.ReadWait)\n",
+  ),
+  // Whoever comes with keys after that finds nobody whom it could tell.
+  fault(
+    "reader-off-its-list-and-not-told",
+    GOES_ON,
+    TTY,
+    "    // Somebody may have been waiting for a line that is theirs only now, or no longer.\n    this.kernel.wakeWaiters(rowOf(terminal) + Y.ReadWait)\n",
+    "    this.kernel.set(rowOf(terminal) + Y.ReadWait, 0)\n",
+  ),
+  // Somebody had taken the reader off the list and ended before it woke it.
+  fault(
+    "reader-not-told-at-a-burial",
+    GOES_ON,
+    KERNEL,
+    "    this.wakeEveryone()\n    if (this.handles) await this.freeOwn(this.handles, worker, isPointless)\n",
+    "    if (this.handles) await this.freeOwn(this.handles, worker, isPointless)\n",
+  ),
+  // These three stand beside the known fault. Here the time is not over yet.
   fault(
     "read-ends-as-soon-as-its-input-is-gone",
     ENDS,
     TTY,
     "    if (isOver) return 0\n",
     "    if (isOver || (begun !== 0 && state.until !== Infinity && line.readable === 0)) return 0\n",
+  ),
+  // Here there is something that it could take. A seed finds this too, when nobody throws anything away. In the list somebody does each
+  // time.
+  fault(
+    "read-ends-with-nothing-although-keys-are-left",
+    ENDS,
+    TTY,
+    "nonblocking || isOver ? 1 : leastOf(read)",
+    "nonblocking ? 1 : leastOf(read)",
   ),
   // And here nobody has thrown anything away.
   fault(
