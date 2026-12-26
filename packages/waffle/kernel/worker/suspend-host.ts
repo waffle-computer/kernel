@@ -586,17 +586,21 @@ export class SuspendHost extends Host {
     this.apart(() => this.startLater(p, program, file, start))
   }
   /**
-   * Begins the wait of a program that does not run yet. This stack may be that of another one, which has filled it, and
-   * nobody hears what fails in `work`. So that gets a stack of its own, and still knows what was to be waited for.
+   * Begins what waits before a program runs. This stack may be that of another one, which has filled it, and nobody hears
+   * what fails in `work`. So that gets a stack of its own, and still knows what was to be waited for.
    */
-  private apart(work: () => Promise<void>): void {
+  private onOwnStack(work: () => Promise<void>): void {
     const { kernel } = this
     const { parkedAt } = kernel
-    this.resumed()
     queueMicrotask(() => {
       kernel.parkedAt = parkedAt
       void work()
     })
+  }
+  /** The same for one that counts as running here from now on. */
+  private apart(work: () => Promise<void>): void {
+    this.resumed()
+    this.onOwnStack(work)
   }
   private async startLater(
     p: Task,
@@ -638,7 +642,7 @@ export class SuspendHost extends Host {
   }
   /**
    * `goOn` with what `Room.toGoOn` answers once `p` need not wait any more, or with 0 when somebody has ended it. It has just
-   * answered `BLOCK`, and only a pause takes away the deadline that `p` has by that.
+   * answered `BLOCK`, and only a pause takes away the `deadline` and the `needsRoom` that `p` has by that.
    */
   private async withRoom(
     p: Task,
@@ -805,7 +809,7 @@ export class SuspendHost extends Host {
   private runOne(image: Image): Image | undefined {
     const p = image.place.seat.proc
     if (!this.mayRun(p)) {
-      void this.stand(p).then(() => this.enter(image))
+      this.onOwnStack(() => this.stand(p).then(() => this.enter(image)))
       return undefined
     }
     this.startClock(p)

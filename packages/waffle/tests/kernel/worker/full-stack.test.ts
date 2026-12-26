@@ -8,7 +8,7 @@ import { Spread } from "../../../kernel/worker/options.ts"
 import type { Image } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
-import { Job, Kernel, type Task } from "../core.ts"
+import { Job, Kernel, NONE, P, Signal, type Task } from "../core.ts"
 import { testReleased } from "../program-tests.ts"
 
 /** In bytes. Without a stack of its own, a new program was lost from the least one on that a shell needs to wait, and for 1,800 more. */
@@ -20,6 +20,7 @@ const LARGE = ["bash", "cat", "cp", "cut"]
 /** In pages: room for everything, and what the other Worker keeps until somebody needs it. */
 const AMPLE = 1 << 17
 const KEPT = 2000
+const STOPPED_MS = 20
 const TIMEOUT_MS = 60_000
 
 const ARGUMENT_BYTES = 8
@@ -53,12 +54,15 @@ class Narrow extends SuspendHost {
   bytesLeft = 0
   /** Happens when a program is about to be compiled that takes long. */
   compiles = (): void => {}
+  /** Happens when a program has to stand still before it runs. */
+  stands = (): void => {}
   /** When each program had to look again as it began. */
   readonly deadlines: number[] = []
 
   override wait(p: Task): Promise<void> {
     const { comes } = this
-    if (!comes || p.outside) return super.wait(p)
+    // On a slow machine it may give way to others first, which is no wait.
+    if (!comes || p.outside || p.yielding) return super.wait(p)
     this.comes = undefined
     comes()
     return withLeft(this.bytesLeft, () => super.wait(p))
@@ -66,6 +70,11 @@ class Narrow extends SuspendHost {
   protected override enter(first: Image): void {
     this.deadlines.push(first.place.seat.proc.deadline)
     super.enter(first)
+  }
+  protected override mayRun(p: Task): boolean {
+    const may = super.mayRun(p)
+    if (!may) this.stands()
+    return may
   }
   protected override compilesLater(bytes: Uint8Array): boolean {
     const takesLong = super.compilesLater(bytes)
@@ -75,7 +84,7 @@ class Narrow extends SuspendHost {
 }
 
 /** With another Worker, which takes each shell in the background and sends it back once somebody waits for that. */
-async function withSender(arrives = (): void => {}) {
+async function withSender(arrives = (_slot: number): void => {}) {
   const memory = { pages: AMPLE, spare: 0, small: 256, shared: 1024 }
   const spread = Spread.BUSY
   const given = { Host: Narrow, memory, spread, diagnostic: () => {} }
@@ -91,7 +100,7 @@ async function withSender(arrives = (): void => {}) {
     host.comes = () => {
       other.giveJob(slot, kernel.worker, job)
       other.setIdle(true)
-      arrives()
+      arrives(slot)
     }
     return true
   }
@@ -161,6 +170,33 @@ testReleased(
     for (const [i, more] of MORE.entries())
       expect(await canWait(`${LARGE[i]} --version; :`, (await least()) + more)).toBe(true)
     expect(count).toBe(MORE.length)
+  },
+  TIMEOUT_MS,
+)
+testReleased(
+  "nor is one that is stopped before it begins",
+  async () => {
+    let isStopped = false
+    let stopped = NONE
+    let count = 0
+    const { host, other, canWait, least } = await withSender((slot) => {
+      if (!isStopped) return
+      stopped = other.proc(slot, P.Pid)
+      other.kill(stopped, Signal.STOP)
+    })
+    host.stands = () => {
+      count++
+      setTimeout(() => other.kill(stopped, Signal.CONT), STOPPED_MS)
+      // This Worker has something to look at when that begins to wait.
+      other.starve(false)
+    }
+    for (const more of MORE) {
+      const left = (await least()) + more
+      isStopped = true
+      expect(await canWait(":", left)).toBe(true)
+      isStopped = false
+    }
+    expect(count).toBeGreaterThanOrEqual(MORE.length)
   },
   TIMEOUT_MS,
 )
