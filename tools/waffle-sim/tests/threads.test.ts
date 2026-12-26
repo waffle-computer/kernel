@@ -350,6 +350,36 @@ test("an error that somebody has reported ends the run, although that one is end
     })
 })
 
+// Bun ends the thread of whoever leaves such a promise behind, and each of these runs needs the one that comes in its place.
+test("a promise that is rejected and that nobody handles ends the run", () => {
+  for (const seed of seeds) {
+    const { end, message } = play(Scene.LOST_PROMISE, seed)
+    expect(end).toBe(End.THREW)
+    expect(message).toContain("a promise was rejected, and nobody handled that")
+  }
+})
+
+test("the error of one actor ends the run also when nobody waits for what another one does", () => {
+  for (const seed of seeds)
+    expect(play(Scene.OTHER_FAILS, seed)).toMatchObject({
+      end: End.THREW,
+      message: "Error: the second one fails",
+    })
+})
+
+test("the others go on when an actor is ended whose work nobody waits for", () => {
+  for (const seed of seeds)
+    expect(play(Scene.ENDS_UNHEARD, seed)).toMatchObject({ end: End.FINISHED, kinds: [1] })
+})
+
+test("a run in new threads is the same as in the old ones", () => {
+  const { hash } = play(Scene.OTHER_FAILS)
+  const before = play(Scene.QUEUES)
+  play(Scene.ENDS_UNHEARD)
+  expect(play(Scene.QUEUES)).toEqual(before)
+  expect(play(Scene.OTHER_FAILS).hash).toBe(hash)
+})
+
 test("code is cut off once, before the access that was asked for, and goes on after that", () => {
   const { end, notes } = play(Scene.CUT_OFF)
   expect(end).toBe(End.FINISHED)

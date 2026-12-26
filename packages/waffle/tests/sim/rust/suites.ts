@@ -19,9 +19,10 @@ import { pipe } from "../parts/pipe/suite.ts"
 import { terminalSearchesOf } from "../parts/terminal/orders.ts"
 import { terminal } from "../parts/terminal/suite.ts"
 import { kernelInRust } from "./build.ts"
+import { diskSuitesInRust } from "./disk-suites.ts"
 import { RUST_CHANGES, RustFaults } from "./planted.ts"
+import { SUFFIX } from "./suffix.ts"
 
-const SUFFIX = "-in-rust"
 /** With the same plans, rules and program. Only the core is another one, and the faults are planted there. */
 const inRust = <Plan>(
   suite: ThreadSuite<Plan>,
@@ -56,7 +57,7 @@ export const partSuitesInRust: readonly AnySuite[] = [
 ]
 const lockSuitesInRust: readonly AnySuite[] = [lockTurnsInRust, lockLivesInRust]
 /** They need Rust's compiler, so they only run when somebody asks for them by name. */
-export const rustSuites = lockSuitesInRust.concat(partSuitesInRust)
+export const rustSuites = lockSuitesInRust.concat(partSuitesInRust, diskSuitesInRust)
 
 const named = <Name extends string>(searches: Readonly<Record<Name, Search>>) =>
   Object.fromEntries(

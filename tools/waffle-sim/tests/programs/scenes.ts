@@ -37,6 +37,9 @@ export const Scene = {
   ENDS_IN_A_TIMER: "ends in a timer",
   ENDS_IN_A_PROMISE: "ends in a promise",
   SLEEPS_AT_ITS_END: "sleeps at its end",
+  LOST_PROMISE: "lost promise",
+  OTHER_FAILS: "the other one fails",
+  ENDS_UNHEARD: "ends unheard",
 } as const
 /** Tasks of one kind come in the order in which they were asked for, or in that of their times. */
 export const Queue = { SAME_DELAY: 0, LATE: 1, CHANNEL: 2, WORD: 3 } as const
@@ -53,8 +56,8 @@ export const Heard = {
 } as const
 export type Scene = (typeof Scene)[keyof typeof Scene]
 /**
- * Where an error can come up that nobody waits for. For one that rejects a promise there is a planted defect of `gate`, because
- * under `bun test`, Bun ends a thread at the first of those.
+ * Where an error can come up that nobody waits for. For one that rejects a promise there are `LOST_PROMISE` and a planted defect of
+ * `gate`, because under `bun test`, Bun ends a thread at the first of those.
  */
 export const Place = {
   TIMER: "a timer",
@@ -99,6 +102,14 @@ function isRefused(use: () => unknown): boolean {
     return false
   } catch {
     return true
+  }
+}
+
+/** Nobody waits for this promise, so nobody handles the error that ends it. */
+async function addUnheard(words: Int32Array): Promise<void> {
+  for (;;) {
+    Atomics.add(words, 0, 1)
+    await Promise.resolve()
   }
 }
 
@@ -333,6 +344,16 @@ const first: Readonly<Record<Scene, Play>> = {
     note(Atomics.load(words, 0))
   },
   [Scene.SLEEPS_AT_ITS_END]: ({ gone, note }) => gone(1).then(() => note(2, performance.now())),
+  async [Scene.LOST_PROMISE]() {
+    void Promise.reject(new Error("lost in a promise"))
+    await later(LONG_MS)
+  },
+  [Scene.OTHER_FAILS]: (_context, words) => void addUnheard(words),
+  async [Scene.ENDS_UNHEARD]({ note, terminate, gone }) {
+    terminate(1)
+    await gone(1)
+    note(1)
+  },
   [Scene.TIDIES_UP]: endsSecond,
   [Scene.TIDIES_NOTHING]: endsSecond,
   [Scene.ENDS_IN_A_TIMER]: endsSecond,
@@ -394,6 +415,11 @@ const second: Partial<Record<Scene, Play>> = {
     for (const data of [1, 2, 3]) post(0, data)
   },
   [Scene.LOST_ERROR]: ({ post }) => post(0, 1),
+  [Scene.OTHER_FAILS](_context, words) {
+    for (let i = 0; i < TIMES; i++) Atomics.load(words, 0)
+    throw new Error("the second one fails")
+  },
+  [Scene.ENDS_UNHEARD]: (_context, words) => void addUnheard(words),
   // Its event loop never has a turn.
   [Scene.GONE_WITH_AN_ERROR](_context, words) {
     reportError(new Error("reported before the end"))
