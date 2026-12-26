@@ -1,7 +1,8 @@
-import { expect, jest, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { Head, layoutOf } from "../../kernel/core.ts"
 import { freeVolume, isVolumeWith, watchSite } from "../../../store/disk/disk-watch.ts"
 import { oldSign, PlayedDatabases } from "./played-databases.ts"
+import { playTime } from "./played-time.ts"
 
 const tables = (): Int32Array =>
   new Int32Array(
@@ -10,8 +11,6 @@ const tables = (): Int32Array =>
 
 /** Shorter than any pause between two looks that follow each other for long. */
 const LOOK_MS = 100
-/** More than an answer of the played databases needs. */
-const ANSWER_TURNS = 50
 /** So often the page has told the disk Worker to look whether the file is still the site's. */
 const doubts = (w: Int32Array): number => w[Head.FILE_DOUBTS]!
 
@@ -161,29 +160,19 @@ test("a page goes on looking for its database for as long as a clear or other tr
   const page = new AbortController()
   const w = tables()
   await watchSite(w, page.signal, databases)
-  jest.useFakeTimers()
-  try {
-    const pass = async (ms: number): Promise<void> => {
-      for (let at = 0; at < ms; at += LOOK_MS) {
-        jest.advanceTimersByTime(LOOK_MS)
-        for (let i = 0; i < ANSWER_TURNS; i++) await Promise.resolve()
-      }
-    }
-    databases.failures = Infinity
-    databases.ends()
-    await pass(60_000)
-    expect(databases.connected).toBe(0)
-    databases.failures = 0
-    const before = doubts(w)
-    await pass(1000)
-    expect([databases.connected, doubts(w) - before]).toEqual([1, 0])
-    // It hears of the next clear too.
-    databases.ends()
-    expect(doubts(w) - before).toBe(1)
-  } finally {
-    page.abort()
-    jest.useRealTimers()
-  }
+  using time = playTime()
+  databases.failures = Infinity
+  databases.ends()
+  await time.pass(60_000)
+  expect(databases.connected).toBe(0)
+  databases.failures = 0
+  const before = doubts(w)
+  await time.pass(1000)
+  expect([databases.connected, doubts(w) - before]).toEqual([1, 0])
+  // It hears of the next clear too.
+  databases.ends()
+  expect(doubts(w) - before).toBe(1)
+  page.abort()
 })
 
 test("where a page has no databases there is no such sign, and whoever starts it hears that like any other failure", async () => {
