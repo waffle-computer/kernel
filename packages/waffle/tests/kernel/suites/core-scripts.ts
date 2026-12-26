@@ -60,6 +60,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["wrong-calls", Core.CHECKED],
   ["wrong-calls", Core.RUST],
   ["wrong-calls", Core.TYPESCRIPT],
+  ["ioctls", Core.CHECKED],
+  ["ioctls", Core.RUST],
   ["second-names", Core.CHECKED],
   ["second-names", Core.RUST],
   ["second-names", Core.TYPESCRIPT],
@@ -96,6 +98,7 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["times", Core.RUST],
   ["readers", Core.CHECKED],
   ["mid-look", Core.LOADS],
+  ["unsettled", Core.CHECKED],
   // Only this build stops at each store.
   ["typed-over", Core.CHECKED],
   ["thrown", Core.CHECKED],

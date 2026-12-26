@@ -23,11 +23,7 @@ import {
   Whence,
 } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
-import {
-  DentryField as D,
-  HandleField,
-  LOAD_ROOM,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { HandleField, LOAD_ROOM } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
@@ -159,7 +155,7 @@ const COPIED: ReadonlySet<Kind> = new Set([
   Kind.Partial,
   Kind.Sized,
 ])
-const MAKE_DIRECTORY = `${WASI}.path_create_directory`
+const OPEN = `${FS}.path_open_mode`
 const bit = (signal: Signal): bigint => 1n << BigInt(signal - 1)
 const isNumber = (kind: Kind): boolean => kind === Kind.I32 || kind === Kind.I64
 /** Arguments for a call: `first` when it begins with a number, places in the window, and `length` where it wants one. */
@@ -245,14 +241,13 @@ function takeKind({ task, world: { files, kernel } }: Hand, fd: number): () => v
   w[mode] = 0
   return () => void (w[mode] = before)
 }
-/** This name leads to no file, as in tables that are wrong. TypeScript says what it finds. Answers what puts the file back. */
-function takeFile(h: Hand, path: string): () => void {
-  const { w, at } = h.world.files
-  const { ino } = h.look(path)
-  let child = at.dentry + D.CHILD
-  while (w[child] !== ino) child += D.WORDS
-  w[child] = 0
-  return () => void (w[child] = ino)
+/** A file whose bytes are still with the page, so TypeScript opens it. Answers what gives it back. */
+function putElsewhere(h: Hand, path: string): () => void {
+  const { files } = h.world
+  files.putNow(path, counted(1), 0o666)
+  const source = files.at.inode + h.look(path).ino * InodeField.WORDS + InodeField.AUX
+  files.w[source] = 1
+  return () => void (files.w[source] = 0)
 }
 /** A program with a handler for HUP that makes calls itself, while a `read` waits. */
 async function readWithHandler(
@@ -1082,20 +1077,20 @@ const cases: Cases = {
       const isThere = forgetNames(h, "/open/cold")
       const { ino } = h.look("/open")
       f.equal(`${what}: chdir`, world.calls.chdir(task, "/open"), 0)
-      const making = first.makeDirectory("cold/new")
-      f.isTrue(`${what}: it waits for the names`, typeof making !== "number")
+      const opening = first.open("cold/new", RIGHT_READ, Open.CREAT)
+      f.isTrue(`${what}: it waits for the names`, typeof opening !== "number")
       await lanes.settle()
       f.equal(`${what}: chdir of the other thread`, world.calls.chdir(other, "/"), 0)
-      const putBack = goesOn ? takeFile(h, "/open/cold") : undefined
       isThere()
+      const giveBack = goesOn ? putElsewhere(h, "/open/cold/new") : undefined
       answerAll(h)
-      f.equal(`${what}: what it answers`, await lanes.through(making), goesOn ? ENOSYS : 0)
-      putBack?.()
-      f.equal(`${what}: calls there`, lanes.missed.join(), goesOn ? MAKE_DIRECTORY : "")
+      f.equal(`${what}: what it answers`, await lanes.through(opening), goesOn ? ENOSYS : 0)
+      giveBack?.()
+      f.equal(`${what}: calls there`, lanes.missed.join(), goesOn ? OPEN : "")
       if (goesOn) f.equal("where TypeScript begins", world.calls.cwd(task), ino)
       world.calls.letGo(task, 0)
       f.equal(`${what}: a kept file`, world.kernel.proc(task.slot, P.Uses), 0)
-      f.equal(`${what}: the new one`, h.stat("/open/cold/new"), goesOn ? -Errno.NOENT : 0)
+      f.equal(`${what}: the file`, h.stat("/open/cold/new"), 0)
       f.isWhole(h)
     }
   },

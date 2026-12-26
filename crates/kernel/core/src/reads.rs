@@ -1,5 +1,6 @@
 //! `read`, and the reading of files. As in TypeScript, a reader takes no lock: it looks at the file's sequence word, copies to
-//! the stage, and looks again. So what comes to the program is of this file, and one step shows one state of it. A long read
+//! the stage, and looks again. So what comes to the program is of this file, and one step shows one state of it. A file that
+//! somebody changes all the time may be another one after each look, so after some of them a reader takes the lock. A long read
 //! has several steps, and another process may write between two of them, as on Linux, which copies page by page.
 //!
 //! The position moves with the first step, over all that the read wants, as if it were over then. So nobody else's read gets a part
@@ -222,24 +223,32 @@ fn read_at_place(
 /// this says [`Refusal::Needs`].
 #[inline(always)]
 pub fn read_behind(
+    outside: &mut Outside,
     me: Caller,
     handle: HandleId,
     position: f64,
     bytes: u32,
 ) -> Result<u32, Refusal> {
     let reader = Reader::behind(handle)?;
-    for _ in 0..TRIES {
-        match reader.look_at(me, position, bytes) {
+    let mut tries = 0;
+    loop {
+        let copied = if tries < TRIES {
+            reader.look_at(me, position, bytes)
+        } else {
+            lock::with(outside, me.worker, |_| {
+                reader.copy_file(me.area().stage(), position, bytes)
+            })
+        };
+        match copied {
             Ok(count) => return Ok(count),
             Err(Halt::Refused(refusal)) => return Err(refusal),
-            Err(Halt::Torn) => {}
+            Err(Halt::Torn) => tries += 1,
             Err(Halt::Cold(page)) => {
                 let count = pages_from(page, position, bytes);
                 return Err(Need::Pages(reader.inode, page, count).note(me.area()));
             }
         }
     }
-    Err(Refusal::NotHere)
 }
 /// A device doesn't change, so nobody needs the lock to read it. But another thread may put something else at the descriptor
 /// meanwhile, and then the read begins anew. The first of several steps keeps the device for the others.

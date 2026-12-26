@@ -1573,25 +1573,13 @@ const cases: Readonly<Record<string, Case>> = {
       f.isWhole(h)
     }
   },
-  "a program blocks a signal that has come already"(f) {
-    const h = new Hand(false)
-    const { kernel } = h.world
-    const { slot, pid } = h.task
-    kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
-    kernel.kill(pid, Signal.INT)
-    f.equal("before its handler", blockAtOnce(h, Signal.INT), SLOW)
-    f.equal("the mask", kernel.proc(slot, P.Blocked), 0)
-    f.equal("the signal", kernel.claimSignal(slot), Signal.INT)
-    f.equal("after its handler", blockAtOnce(h, Signal.INT), 0)
-    f.equal("the mask then", kernel.proc(slot, P.Blocked), 1 << Signal.INT)
-    f.isWhole(h)
-  },
   "somebody has chosen a thread for a signal, and it blocks that"(f) {
     const h = new Hand(false)
     const { kernel, tasks, words, at } = h.world
     const { slot } = h.task
     const lock = at.base + Head.LOCK
     const row = PROC_BASE + slot * P.WORDS
+    const other = thread(h, h.task, true)
     kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
     // The other one has the lock from step `from` on, when it has seen the old mask. At step `to` it writes the signal down.
     let [step, from, to, isChosen] = [0, 0, 0, false]
@@ -1616,10 +1604,13 @@ const cases: Readonly<Record<string, Case>> = {
     let tries = 0
     for (let begin = 1; begin <= steps; begin++)
       for (let end = begin; end <= steps + 1; end++) {
+        const before = kernel.proc(other, P.Wake)
         const answer = blockWith(begin, end)
         if (!isChosen) continue
         tries++
-        f.equal(`chosen at step ${begin}, sent at step ${end}`, answer, SLOW)
+        // With the lock the signal is found, and then it is for the other thread. TypeScript only says that it needs the lock.
+        const isHeard = answer === SLOW || kernel.proc(other, P.Wake) !== before
+        f.isTrue(`nobody hears of it: chosen at step ${begin}, sent at step ${end}`, isHeard)
       }
     f.isTrue(`only ${tries} tries at ${steps} steps`, tries > steps)
   },

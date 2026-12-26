@@ -86,16 +86,10 @@ fn end_of(row: &File, end: FileKind, is_open: bool) -> Result<PipeId, Refusal> {
     if row.kind().is(FileKind::Fifo) {
         return Ok(fifos::pipe_behind(row));
     }
-    Err(Refusal::NotHere)
-}
-/// The same for a `read` or `write` that has just looked what the file is. TypeScript has the terminals without a side and the files of
-/// the system image. When it is anything else, another thread has put it there since, and the call begins anew.
-#[inline(always)]
-fn end_by_now(row: &File, end: FileKind, is_open: bool) -> Result<PipeId, Refusal> {
-    let is_theirs = || row.kind().is(FileKind::Terminal) || row.kind().is(FileKind::Image);
-    match end_of(row, end, is_open) {
-        Err(Refusal::NotHere) if !is_theirs() => Err(ANOTHER_BY_NOW),
-        found => found,
+    // These have no Rust reader or writer here. A different kind means the descriptor changed before we took the lock.
+    match row.kind().get() {
+        Some(FileKind::Image | FileKind::Terminal) => Err(Refusal::NotHere),
+        _ => Err(ANOTHER_BY_NOW),
     }
 }
 /// A part of the ring from a position of the stream on, and what goes around its end.
@@ -121,7 +115,7 @@ pub fn read(
     lock::with_hot(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let flags = file.row().flags().get();
-        let pipe = end_by_now(file.row(), FileKind::PipeRead, flags.may_read())?;
+        let pipe = end_of(file.row(), FileKind::PipeRead, flags.may_read())?;
         let row = pipe.row();
         let there = held(row);
         if there == 0 {
@@ -182,13 +176,17 @@ fn show(me: Locked, pipe: PipeId, count: u32) -> u32 {
     count
 }
 /// The caller has copied `count` bytes that a read has shown to it, from `tail` on, and they go out of the pipe. Answers 0 when
-/// somebody else has read from there meanwhile. What the caller has can be anything then, and it may not use it.
+/// somebody else has read from there meanwhile, or when the descriptor stands for something else by now. What the caller has can be
+/// anything then, and it may not use it.
 #[unsafe(no_mangle)]
 pub extern "C" fn finish_read(caller: u32, fd: i32, tail: u32, count: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
         let file = opened(me, fd, Step(0))?;
-        let row = pipe_to_read(file)?.row();
+        let Some(pipe) = pipe_to_read(file) else {
+            return Ok(false);
+        };
+        let row = pipe.row();
         let there = held(row);
         let is_theirs = row.tail().is(tail) && count <= there;
         if is_theirs {
@@ -200,18 +198,12 @@ pub extern "C" fn finish_read(caller: u32, fd: i32, tail: u32, count: u32) -> An
 }
 /// The pipe that a read of this file takes its bytes from.
 #[inline(always)]
-fn pipe_to_read(file: FileId) -> Result<PipeId, Refusal> {
+fn pipe_to_read(file: FileId) -> Option<PipeId> {
     let row = file.row();
     if row.kind().is(FileKind::Socket) {
-        return row
-            .socket()
-            .get()
-            .row()
-            .incoming()
-            .get()
-            .ok_or(Refusal::NotHere);
+        return row.socket().get().row().incoming().get();
     }
-    end_of(row, FileKind::PipeRead, row.flags().get().may_read())
+    end_of(row, FileKind::PipeRead, row.flags().get().may_read()).ok()
 }
 
 /// The first `bytes` of the stage go into the pipe, or as many as there is room for. `WHOLE` says that it has to be all or none.
@@ -226,7 +218,7 @@ pub fn write(
     lock::with_hot(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let flags = file.row().flags().get();
-        let pipe = end_by_now(file.row(), FileKind::PipeWrite, flags.may_write())?;
+        let pipe = end_of(file.row(), FileKind::PipeWrite, flags.may_write())?;
         let row = pipe.row();
         if row.readers().is(0) {
             return Err(Errno::EPIPE.into());

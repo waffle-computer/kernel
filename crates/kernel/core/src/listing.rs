@@ -92,10 +92,7 @@ fn list_from(locked: Locked, me: Caller, fd: i32, cookie: i64, room: u32) -> Res
         return Ok(list.bytes as u64);
     }
     if cookie <= ABOVE {
-        let above = above(directory, row).map_err(|miss| match miss {
-            Miss::Refused(refusal) => refusal,
-            Miss::Torn | Miss::UnderLock => Refusal::NotHere,
-        })?;
+        let above = above(directory, row).map_err(Miss::when_quiet)?;
         if !list.add_dots(b"..", above, OTHERS) {
             return Ok(list.bytes as u64);
         }

@@ -1,11 +1,11 @@
 /**
  * Somebody else changes a file, or reads on in it, at every step of a read, and reads it at every step of a write. The bytes must
- * come from one state of the file, and of two processes with one position no two may get the same bytes. The number of a socket
- * that another thread gives to a second one always stands for a socket, and a long read of a device that becomes something else is
- * of one of the two, as is a write of two numbers to an `eventfd`. It takes the build that pauses before loads too. The TypeScript
- * has no such pauses.
+ * come from one state of the file, and of two processes with one position no two may get the same bytes. A number that another
+ * thread gives to a second file always stands for one of the two. It takes the build that pauses before loads too. The TypeScript has
+ * no such pauses.
  */
-import { Open, Whence } from "../../../kernel/abi/wire.ts"
+import { Message } from "../../../kernel/abi/socket-wire.ts"
+import { ENOTSOCK, Open, Whence } from "../../../kernel/abi/wire.ts"
 import { Device } from "../../../kernel/core-ts/combined/devices.ts"
 import {
   HandleField,
@@ -16,6 +16,7 @@ import {
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { THREAD_OVER } from "../../../kernel/core-ts/combined/kernel/layout.ts"
@@ -31,10 +32,11 @@ import {
   WORKER,
 } from "../world.ts"
 import { makeFifo } from "./added.ts"
+import { CheckedCore } from "./checked.ts"
 import { telling } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { hasDeleted } from "./last-close.ts"
-import { BUFFER, Program } from "./program.ts"
+import { BUFFER, OUT, Program } from "./program.ts"
 import {
   besideBlocks,
   blocksOf,
@@ -44,6 +46,7 @@ import {
   fillAt,
   fstat,
   read,
+  readAt,
   seek,
   setTimes,
   symlink,
@@ -51,9 +54,10 @@ import {
   unlink,
   write,
 } from "./programs.ts"
-import { RESULT } from "./socket-steps.ts"
+import { RESULT, SOCKET_IMPORTS } from "./socket-steps.ts"
 import { secondThread } from "./talker.ts"
 import { tallies } from "./version.ts"
+import "./with-terminals.ts"
 
 const [PATH, THIRD] = ["/open/read", "/open/third"]
 const [OWN, SPARE] = [0, 1] as const
@@ -65,6 +69,7 @@ const STEP = 8192
 const SHORT = 100
 /** So many values a byte can have. Of `STEP` random ones, each comes about 32 times, and never this often. */
 const [BYTES, MOST_OF_ONE] = [256, 120]
+const WORD = Uint32Array.BYTES_PER_ELEMENT
 const THEIRS = 3000
 const MOST_STEPS = 100_000
 /** The memory of a program that has a place for each answer about a socket. */
@@ -255,22 +260,105 @@ function readWhileWritten(bad: string[]): string {
 }
 
 /** From some step on the number of a socket stands for another one. Each is a socket, so nobody may hear that there is none. */
-function sendWhileReplaced(bad: string[]): string {
+function talkWhileReplaced(use: "send" | "recv", bad: string[]): string {
   const h = new Hand(false)
   const program = new Program(h, SOCKET_PAGES)
-  const pair = (): number => {
-    const errno = program.net("socketpair", Domain.UNIX, SocketType.STREAM, 0, RESULT)
-    if (errno !== 0) bad.push(`socketpair: errno ${errno}`)
-    return program.view.getUint32(RESULT, true)
-  }
-  const [own, next] = [pair(), pair()]
+  program.list([BUFFER, SHORT])
+  const [own, next] = [pairWithBytes(program), pairWithBytes(program)]
   const helper = secondThread(h)
   const act = (other: Hand): void => {
     if (other.world.calls.dup(helper, next, own, true, false) !== own) throw new Error("it stays")
   }
-  return atEachStep("send while another thread puts a socket there", h, OWN, act, (step) => {
-    const errno = new Program(h, SOCKET_PAGES).net("send", own, BUFFER, SHORT, 0, RESULT)
-    if (errno !== 0) bad.push(`send, at step ${step}: errno ${errno}`)
+  const flags = use === "recv" ? Message.PEEK : 0
+  return atEachStep(`${use} while another thread puts a socket there`, h, OWN, act, (step) => {
+    const caller = new Program(h, SOCKET_PAGES)
+    const errno = caller.net(use, own, BUFFER, SHORT, flags, RESULT)
+    if (errno !== 0) bad.push(`${use}, at step ${step}: errno ${errno}`)
+  })
+}
+/** One end of a new connection, whose other end has written the list of the program. */
+function pairWithBytes(program: Program): number {
+  const errno = program.net("socketpair", Domain.UNIX, SocketType.STREAM, 0, RESULT)
+  if (errno !== 0) throw new Error(`socketpair: errno ${errno}`)
+  const { view } = program
+  const [own, peer] = [view.getUint32(RESULT, true), view.getUint32(RESULT + WORD, true)]
+  program.write(peer)
+  return own
+}
+
+/** What a descriptor stands for first. Each makes it, with `SHORT` bytes to read, and answers its number. */
+const firsts: Readonly<Record<string, (program: Program, isRead: boolean) => number>> = {
+  "a pipe": (program, isRead) => {
+    program.pipe()
+    const { view } = program
+    const [from, to] = [view.getUint32(OUT, true), view.getUint32(OUT + WORD, true)]
+    program.write(to)
+    return isRead ? from : to
+  },
+  "a connection": pairWithBytes,
+  "a terminal": (program, isRead) => {
+    const [master, slave] = program.terminal(PtyFlag.NOCTTY)
+    program.write(slave)
+    return isRead ? master : slave
+  },
+  "a device": (program) => {
+    program.h.world.files.device("/dev/zero", Device.ZERO)
+    return program.h.open("/dev/zero", { write: true })
+  },
+}
+/** What the program does with the number, and what of it is wrong. */
+type Use = (program: Program, fd: number, theirs: number) => string | undefined
+const uses: Readonly<Record<string, Use>> = {
+  read: (program, fd) => {
+    const errno = program.read(fd)
+    if (errno !== 0) return `errno ${errno}`
+    const got = program.bytes.slice(BUFFER, BUFFER + program.moved!)
+    const isWhole = got.length === SHORT && got.every((byte) => byte === got[0])
+    return isWhole ? undefined : `bytes ${got.join()}`
+  },
+  write: (program, fd) => {
+    const errno = program.write(fd)
+    return errno === 0 && program.moved === SHORT ? undefined : `errno ${errno}`
+  },
+  recv: (program, fd) => {
+    const errno = program.net("recv", fd, BUFFER, SHORT, Message.PEEK, RESULT)
+    return errno === 0 || errno === ENOTSOCK ? undefined : `errno ${errno}`
+  },
+  send: (program, fd, theirs) => {
+    const errno = program.net("send", fd, BUFFER, SHORT, 0, RESULT)
+    if (errno !== 0 && errno !== ENOTSOCK) return `errno ${errno}`
+    readAt(program.h, theirs, 0, SHORT)
+    const isTheirs = bytesOf(program.h).every((byte) => byte === Kind.New)
+    return isTheirs ? undefined : "the file has what was sent"
+  },
+}
+/** From some step on the number stands for a file. The call is for what was there or for the file, and Rust answers both. */
+function useWhileReplaced(use: string, first: string, bad: string[]): string {
+  const h = new Hand(false)
+  fill(h, PATH, new Uint8Array(SHORT).fill(Kind.New))
+  h.chmod(PATH, 0o666)
+  const theirs = h.open(PATH, { write: true })
+  const newProgram = (): Program => {
+    const program = new Program(h, SOCKET_PAGES)
+    program.fill(Kind.Old)
+    program.list([BUFFER, SHORT])
+    return program
+  }
+  const own = firsts[first]!(newProgram(), use !== "write")
+  const helper = secondThread(h)
+  const act = (other: Hand): void => {
+    if (other.world.calls.dup(helper, theirs, own, true, false) !== own) throw new Error("it stays")
+  }
+  const name = `${use} of ${first} while another thread puts a file there`
+  const isMissed = (): boolean => {
+    const { core } = h.world.kernel
+    if (!(core instanceof CheckedCore)) throw new Error("this needs the build with pauses")
+    return core.tally.calls[use in SOCKET_IMPORTS ? use : `fd_${use}`]!.missed !== 0
+  }
+  return atEachStep(name, h, OWN, act, (step) => {
+    const wrong = uses[use]!(newProgram(), own, theirs)
+    if (wrong !== undefined) bad.push(`${name}, at step ${step}: ${wrong}`)
+    if (isMissed()) bad.push(`${name}, at step ${step}: it goes on to TypeScript`)
   })
 }
 
@@ -446,7 +534,9 @@ function addWhileReplaced(bad: string[]): string {
   })
 }
 
-/** All that is told of a file was true at one moment. */
+/** How many blocks of 512 bytes a file of so many bytes takes that has no holes. */
+const blocksIn = (bytes: number): number => Math.ceil(bytes / 4096) * 8
+/** All that is told of a file was true at one moment, but for its blocks. Those are counted last, so they may be from between. */
 function lookWhileChanged(bad: string[]): string {
   const h = new Hand(false)
   fill(h, PATH, text(Kind.Old))
@@ -543,10 +633,15 @@ function seekTogether(bad: string[]): string {
 export function between(): PartResult {
   const bad: string[] = []
   const said = Object.entries(acts).map(([name, act]) => tryAct(name, act, bad))
-  said.push(readWhileAppended(bad), readWhileWritten(bad), sendWhileReplaced(bad))
+  said.push(readWhileAppended(bad), readWhileWritten(bad))
+  said.push(talkWhileReplaced("send", bad), talkWhileReplaced("recv", bad))
   for (const swap of swaps)
     said.push(readWhileReplaced("read", swap, bad), readWhileReplaced("pread", swap, bad))
-  said.push(addWhileReplaced(bad), lookWhileChanged(bad), lookWhileClosed(bad), seekTogether(bad), ...closeTogether(bad))
+  said.push(addWhileReplaced(bad), lookWhileChanged(bad), lookWhileClosed(bad))
+  said.push(seekTogether(bad), ...closeTogether(bad))
+  for (const first of Object.keys(firsts))
+    said.push(useWhileReplaced("read", first, bad), useWhileReplaced("write", first, bad))
+  for (const use of ["recv", "send"]) said.push(useWhileReplaced(use, "a connection", bad))
   for (const [name, put] of Object.entries(inItsPlace)) said.push(cutWhileReplaced(name, put, bad))
   return { text: said.join("\n"), bad }
 }

@@ -34,6 +34,17 @@ pub enum Miss {
     /// It goes through `/proc`, where only somebody with the lock looks.
     UnderLock,
 }
+impl Miss {
+    /// Of somebody who has the lock and looks everywhere. Nobody changes anything meanwhile, so another reason would mean that
+    /// the tables are wrong.
+    #[inline(always)]
+    pub fn when_quiet(self) -> Refusal {
+        match self {
+            Miss::Refused(refusal) => refusal,
+            Miss::Torn | Miss::UnderLock => ground::trap(),
+        }
+    }
+}
 impl From<Refusal> for Miss {
     #[inline(always)]
     fn from(refusal: Refusal) -> Miss {
@@ -633,11 +644,7 @@ pub fn walk_by<R: Rule>(
     });
     let walked = walk.follow(start, bytes, follow);
     let goal = walked.map(|node| Goal::new(node, walk.name));
-    goal.map_err(|miss| match miss {
-        Miss::Refused(refusal) => refusal,
-        // Nobody changes anything now, so the tables are wrong. TypeScript says what it finds.
-        Miss::Torn | Miss::UnderLock => Refusal::NotHere,
-    })
+    goal.map_err(Miss::when_quiet)
 }
 /// Another path begins, which may have as many links as the one before.
 #[inline(always)]

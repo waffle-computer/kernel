@@ -13,7 +13,7 @@ use abi::child::became;
 use abi::layout::{
     Disposition, Errno, MaskChange, claimed, kernel::MAX_SIGNAL, signal, signal_mode, step, wire,
 };
-use abi::{RefusalOf, StopOf};
+use abi::{RefusalOf, Reply, StopOf};
 
 mod kernel {
     use abi::{Answer, Reply};
@@ -21,6 +21,7 @@ mod kernel {
     #[link(wasm_import_module = "kernel")]
     unsafe extern "C" {
         pub safe fn mask(caller: u32, change: i32, bits: u32) -> Reply;
+        pub safe fn set_mask(caller: u32, change: i32, bits: u32) -> Answer;
         pub safe fn held_signals(caller: u32) -> u32;
         pub safe fn holds_back(caller: u32, bits: u32) -> bool;
         pub safe fn suspend(caller: u32, has_mask: i32, bits: u32) -> Answer;
@@ -104,11 +105,15 @@ pub extern "C" fn signal_mask(how: i32, set: u32, old: u32) -> Done {
         returns_quietly(result)
     }
 }
+/// No change: the kernel only tells the mask.
+const READ_ONLY: i32 = -1;
+/// How often the handlers that are due run before a call that would hold their signals back. It ends, because a program can leave
+/// a signal where it is, as the C library does while it has a lock of its own.
+const LOOKS: u32 = 3;
+
 /// `set` and `old` are 0 when the program has none.
 #[inline(always)]
 fn change(how: i32, set: u32, old: u32) -> Here<u32> {
-    /// No change: the kernel only tells the mask.
-    const READ_ONLY: i32 = -1;
     mask_turns();
     let (Some(bits), Some(out)) = (mask_at(set), Span::of(old, MASK_BYTES)) else {
         return bad_address();
@@ -116,17 +121,47 @@ fn change(how: i32, set: u32, old: u32) -> Here<u32> {
     let change = if set == 0 {
         READ_ONLY
     } else {
-        // libc sets that bit when no handler may run. None does here.
         match MaskChange::from_number(how & !wire::NO_DISPATCH) {
             Some(change) => change.number(),
             None => return Some(Err(Errno::EINVAL.into())),
         }
     };
-    let before = kernel::mask(caller(), change, bits).result().ok()?;
+    let mut changed = kernel::mask(caller(), change, bits).result();
+    if changed.is_err() {
+        changed = change_locked(how & wire::NO_DISPATCH == 0, change, set).result();
+    }
+    let before = changed.ok()?;
     if old != 0 {
         out.put_long::<0>(for_program(before));
     }
     Some(Ok(0))
+}
+/// The same with the lock, because something waits. A signal that this thread let through before is not held back now, so its handler
+/// runs first, unless the C library asks for none. It may change the mask, or what is at `set`. What the new mask lets in is handled
+/// when the call is over. Answers the mask before that, as `kernel::mask` does: only this thread changes it.
+#[inline(never)]
+fn change_locked(may_handle: bool, change: i32, set: u32) -> Reply {
+    let mut left = if may_handle { LOOKS } else { 0 };
+    while left > 0 && has_come() {
+        // A lane runs handlers only when a call is over.
+        if cfg!(feature = "lane") {
+            return not_here();
+        }
+        host::run_handlers();
+        left -= 1;
+    }
+    let Some(bits) = mask_at(set) else {
+        return not_here();
+    };
+    let before = kernel::mask(caller(), READ_ONLY, 0);
+    match once_free(|| kernel::set_mask(caller(), change, bits)) {
+        Some(Ok(_)) => before,
+        _ => not_here(),
+    }
+}
+#[inline(always)]
+fn not_here() -> Reply {
+    Reply::with(RefusalOf::NotHere.into(), 0)
 }
 
 /// A thread has another mask until this goes. A call keeps one of these and needs no closure, which would lie on a stack in memory.
@@ -143,11 +178,9 @@ impl Masked {
         Masked { has_mask: true }
     }
     /// With the mask at this address of the program. When it would hold back a signal that has come already, the handler of that runs
-    /// before the call, and may change the mask. This looks again after a stop too, but not for ever: a program can leave a signal
-    /// where it is, as the C library does while it has a lock of its own.
+    /// before the call, and may change the mask. This looks again after a stop too.
     #[inline(always)]
     fn read_from(address: u32) -> Here<Masked> {
-        const LOOKS: u32 = 3;
         let mut left = LOOKS;
         loop {
             let Some(mask) = mask_at(address) else {

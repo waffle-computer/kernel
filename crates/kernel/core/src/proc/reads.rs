@@ -200,8 +200,9 @@ fn new_text(locked: Locked, file: ProcId, now: Moment) -> Result<TextBytes, Refu
         }
     }
     let size = text.bytes();
+    // The longest ones have a line for each processor, and no page tells of more than 16.
     if size > STAGE_BYTES {
-        return Err(Refusal::NotHere);
+        ground::trap();
     }
     Ok(TextBytes(size))
 }

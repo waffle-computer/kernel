@@ -520,6 +520,11 @@ class Room {
     }
     const send = (signal: Signal) => (): void =>
       void this.exports[`${PROC}.kill`]!(this.h.task.pid, signal)
+    // This signal waits, and the call lets it in.
+    const holdBack = (): void => {
+      this.mask(Signal.INT)
+      send(Signal.INT)()
+    }
     const link = (): void => void this.path(FIRST, "/l1")
     const change = [epoll, Ctl.MOD, event, EVENT] as const
     // A call with another address has asked for something else.
@@ -606,7 +611,10 @@ class Room {
         { args: [...waits, NUMBERS + 8], wakes: 1 },
       ],
       prlimit: { args: [0, Resource.PROCESSES, NEXT, OUT] },
-      signal_mask: { args: [MaskChange.Block, NUMBERS + 8, OUT] },
+      signal_mask: [
+        { args: [MaskChange.Block, NUMBERS + 8, OUT] },
+        { args: [MaskChange.Set, NUMBERS + 8, OUT], before: holdBack },
+      ],
       signal_pending: { args: [OUT] },
       signalfd: { args: [-1, NUMBERS + 8, 0] },
       sigsuspend: { args: [NUMBERS + 8, 8] },
@@ -738,7 +746,7 @@ class Room {
     this.path(FIRST, "/open/a")
     this.path(SECOND, "/open/b")
     this.numbers()
-    this.exports[`${PROC}.signal_mask`]!(MaskChange.Set, INFO, 0)
+    this.mask(Signal.HUP)
     before?.()
     this.done = this.behind
     this.wakes = wakes
@@ -756,7 +764,13 @@ class Room {
   private forget(): void {
     const { five } = this.h.world
     for (const more of [0, 1]) five.close(this.next + more)
+    this.mask(Signal.HUP)
     this.exports[`${PROC}.claim_signal`]!(OUT)
+  }
+  /** The program holds back this signal and no other one. */
+  private mask(signal: Signal): void {
+    this.view.setBigUint64(INFO, 1n << BigInt(signal - 1), true)
+    this.exports[`${PROC}.signal_mask`]!(MaskChange.Set, INFO, 0)
   }
   private *changed(
     { args, told = INET4_BYTES }: Right,
