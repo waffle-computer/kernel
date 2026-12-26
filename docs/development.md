@@ -165,10 +165,18 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
 - `terminal` has programs that print and one that reads, a shell that changes the settings, somebody who
   types, and signals. Its checks work out from the terminal's row what the page has to show and what the
   reader has to get. `terminal/orders.ts` ends a writer before each access of its calls, also while it does
-  the page's work, or ends the shell. In other lists somebody stands still with the lock while the page
-  types, so that a key stops the output while it has no room, or comes just before the shell throws the
-  input away. In one list the shell does that while a program waits for the rest of its keys, and in another
-  it asks for whole lines then, and a short line comes.
+  the page's work, or ends the shell. In other lists somebody stands still with the lock while the page types,
+  so that a key stops the output while it has no room, also with the key that interrupts right behind it, or
+  that one comes just before the shell throws the input away. In one list the shell does that while a program waits for
+  the rest of its keys, and in another it asks for whole lines then, and a short line comes. In one more the
+  page types more than the terminal has room for, and the reader ends while it makes room for the rest, or the
+  shell throws away what is there. The page looks by itself only every two seconds here, so the rules notice
+  when nobody tells it of the room, apart from the known fault below. Another list lets the time of a `read`
+  run out, also while keys come one by one, or are not for it yet, or when it finds them only as it goes on.
+  There somebody also stands still while they wake the reader for another reason, so whoever has the next key
+  finds nobody waiting. Or they end before they have woken it, and the page has to do that. In the last one
+  the page shuts the terminal while the shell has the lock and is about to throw something away, also when the
+  last key stops the output.
 
 Some things do not happen in these suites yet:
 
@@ -179,15 +187,17 @@ Some things do not happen in these suites yet:
 - `epoll`: no watched file is closed or replaced, nobody hears of a hangup, and all watches wait for bytes
   in a pipe. A parent that ends in the middle of its call has asked for only one event.
 - `file-locks`: no program opens a file twice, and none closes its last descriptor of one before it ends.
-- `terminal`: one program reads at most, and it always waits for what is typed. Nobody types more than the
-  terminal has room for. No program has a handler for the signal of a new size, so nobody checks that it
-  comes. Nobody checks either whether the group in front is told when the shell ends after the page has shut
-  the terminal. Of the time limit of a `read` the checks see that the call does not come back before half of
-  it is over, and that it does come back, but not how late. When a Worker hears that it has to stop, nothing
+- `terminal`: one program reads at most, and it always waits for what is typed. Only one list of orders types
+  more than the terminal has room for, and no random plan does. No program has a handler for the signal of a
+  new size, so nobody checks that it comes. Nobody checks either whether the group in front is told when the
+  shell ends after the page has shut the terminal. Of the time limit of a `read` the checks see that the call
+  does not come back too early, and that it does come back, but not how late. A `read` that waits has to hear
+  at once of more keys. When the Worker that should tell it has ended, that counts only from when the page has
+  buried that one, and nobody checks how soon the page does. When a Worker hears that it has to stop, nothing
   tidies up after the call that was cut short.
 
-Two faults are known here, and only the core in TypeScript has them. Both are about a `read` with a least
-count and a time limit, and `parts/terminal/known.ts` names them:
+Three faults are known here, and only the core in TypeScript has them. `parts/terminal/known.ts` names them.
+The first two are about a `read` with a least count and a time limit:
 
 - The shell throws the input away while the call waits for more keys. When the time is over, the call answers
   0, which means the end of the input. While the terminal is open, the checks let a 0 pass only when input was
@@ -195,7 +205,11 @@ count and a time limit, and `parts/terminal/known.ts` names them:
   that it could take.
 - The shell asks for whole lines while the call waits. Then one line ends the call, although it is shorter
   than the least count. The checks let a line do that on this core only. Any other short answer needs a reason
-  on both cores: no key came for half of the time limit, the program was stopped, or the terminal is shut.
+  on both cores: the time limit is over since the program last got keys or saw new ones, the program was
+  stopped, or the terminal is shut.
+- A Worker makes room for the rest of a long paste, and ends before it has told the page. Nobody else tells
+  it then, so the paste goes on only when the page looks by itself. The checks let the page type late after
+  such an end on this core only.
 
 They all use the kernel's lock too, and its checks hold there as well. In the end the rules in
 `lab/isolation/rules.ts` look at all tables. `test:sim` goes through the short lists, and
@@ -273,8 +287,8 @@ A run that finds nothing says less there than the words "the core passes" would:
   `epoll_pwait` for one end of a pipe, file locks, `dup`, `close`, the end of a process, and one signal that is
   sent with `kill`, held back and handled. At a terminal they have `read`, `write`, `poll` for room, and the
   `ioctl` calls that put a group in front, change the settings and throw input or output away. They also take
-  blocks and give them back, and the page clears away one program or gives up the system. The rest of the
-  kernel has no suite on this core.
+  blocks and give them back, and the page clears away one program or gives up the system. The files of a
+  volume have suites of their own, see below. The rest of the kernel has no suite on this core.
 - A terminal and the processes that use it are made in TypeScript before anybody runs. No program has the
   other side of one, and none makes a session or a group.
 - An epoll is made in TypeScript before anybody runs, and after the run TypeScript asks it what it has to tell.
@@ -289,12 +303,42 @@ A run that finds nothing says less there than the words "the core passes" would:
 - Some of it is still TypeScript: the change that frees files, those of the disk Worker, those that the page
   makes with the lock in hand, waiting for the lock, and writers that step aside.
 
+### Simulate a volume with the core in Rust
+
+Most suites of the disk are there once more too: `disk-in-rust`, `disk-prompt-in-rust`, `disk-order-in-rust`,
+`disk-torn-in-rust` and `disk-torn-order-in-rust`. They have the same requests, faults and rules. The programs
+make their calls with the core in Rust, in a module that is built as the one for a page, with the part beside
+programs in it. Only the number of looks at a lock that is taken is smaller, as in all suites on that core. The
+disk Worker is the one in TypeScript, as in a page, and so are most of the planted faults.
+
+`tests/sim/disk/calls.ts` lists what a program can ask of either core. In `calls-in-typescript.ts` and
+`rust/volume-calls.ts` are the two that answer. A call in Rust goes through `PageCore`, because the disk Worker
+has the same thread here, and nobody could sleep until it answers.
+
+The volume does not show all that this core has to do, so `rust/call-watch.ts` looks at each call too:
+
+- The core makes the call by itself. A call that it leaves to TypeScript fails the run, and so does an error in
+  the module, also when the disk Worker takes it for one of its file and goes on. It may leave a write of more
+  than 8 KiB, which then becomes a short one, but only when few pages are free or the disk is full. And it never
+  answers `EAGAIN`, but asks for what the call needs.
+- It wakes the disk Worker when it asks for a page, a name or a save, and with the first change after a rest.
+  Here the disk Worker is called and does not sleep, so nothing else would show that.
+
+What these suites do not see:
+
+- The disk Worker and programs take turns only between two calls, or where the disk Worker gives the lock back.
+  Nobody comes in between inside a call in Rust, also where that gives the lock back.
+- A program can be ended between two steps only as it empties or cuts a long file.
+- Whether the disk Worker would really hear that it is woken: only the word that it waits on is looked at.
+- Files whose contents are not in the volume yet are left out, with all cases that have some, until the core in
+  Rust makes such files. A test fails when it opens one and they are still left out.
+
 ### Run the simulator for hours
 
 `bun run sim:long` is for a new version of the volume, of its lock, of the kernel's lock or of a part of the
 kernel that has a suite. It runs many more seeds than `test:sim`, all lists of orders, pairs of torn root
 records, and the fixed cases of the disk again with one more crash or failure at each of the first 100
-steps. `--list` prints the parts. That is about seven hours of work for one process. It stops at the first
+steps. `--list` prints the parts. That is about ten hours of work for one process. It stops at the first
 failure and prints the seed or the case, and the command that repeats it.
 
 The seeds begin at a number from the hash of the commit, so a new commit gets new ones and a repeated

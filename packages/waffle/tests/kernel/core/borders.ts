@@ -64,24 +64,11 @@ import {
   WaitResult,
   WOULD_BLOCK,
 } from "../core.ts"
-import {
-  answering,
-  copyInto,
-  GONE,
-  copyOf,
-  idle,
-  makeWorld,
-  newWorker,
-  OTHER,
-  stopClock,
-  type Tables,
-  tablesOf,
-  WORKER,
-} from "../world.ts"
+import { copyInto, copyOf, type Tables, tablesOf } from "../compared-tables.ts"
+import { answering, GONE, idle, makeWorld, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import { eventsOf } from "./eventful.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
 import { LAST_CLOSE_CASES } from "./last-close.ts"
 import { childOf, NEXT, START, thread } from "./relatives.ts"
@@ -318,7 +305,7 @@ function changeBeforeEachLock(f: Findings, bytes: number, room: number): void {
   // Until a round in which the write was over before its lock number `k`.
   for (let k = 1, locks = k; locks >= k - 1 && k < 40; k++) {
     const h = new Hand(false)
-    const { files, kernel } = h.world
+    const { kernel } = h.world
     const [writer, reader] = [new Program(h), new Program(h)]
     writer.pipe()
     writer.pipe()
@@ -340,13 +327,13 @@ function changeBeforeEachLock(f: Findings, bytes: number, room: number): void {
       isIn = false
     }
     const come = (): void => {
-      files.meanwhile = come
-      outside(() => void (++locks === k && h.other.dup(another, 3, 1, true, false)))
+      h.world.meanwhile = come
+      outside(() => void (++locks === k && h.other.by.dup(another, 3, 1, true, false)))
     }
-    files.meanwhile = come
+    h.world.meanwhile = come
     const take = kernel.mutex.take.bind(kernel.mutex)
     kernel.mutex.take = () => {
-      outside(() => void (++locks === k && h.other.dup(another, 3, 1, true, false)))
+      outside(() => void (++locks === k && h.other.by.dup(another, 3, 1, true, false)))
       return take()
     }
     let drained = 0
@@ -356,7 +343,7 @@ function changeBeforeEachLock(f: Findings, bytes: number, room: number): void {
     }
     writer.onPark = () => outside(() => void (drained += drain(0)))
     f.equal(`${bytes} bytes, lock ${k}: write`, writer.write(1), 0)
-    files.meanwhile = undefined
+    h.world.meanwhile = undefined
     kernel.mutex.take = take
     const first = drained + drain(0) - there
     const second = drain(2)
@@ -408,15 +395,14 @@ function swappedAfterOneStep(
   h: Hand,
   call: () => number | undefined,
 ): number | undefined {
-  const { files } = h.world
   let locks = 0
   const swap = (): void => {
-    files.meanwhile = ++locks < 2 ? swap : undefined
-    if (locks === 2) h.other.dup(h.task, 1, 0, true, false)
+    h.world.meanwhile = ++locks < 2 ? swap : undefined
+    if (locks === 2) h.other.by.dup(h.task, 1, 0, true, false)
   }
-  files.meanwhile = swap
+  h.world.meanwhile = swap
   const answer = call()
-  files.meanwhile = undefined
+  h.world.meanwhile = undefined
   f.equal("the descriptor changed", locks, 2)
   return answer
 }
@@ -424,7 +410,7 @@ function swappedAfterOneStep(
 function longFile(f: Findings, h: Hand, path: string): number {
   const fd = h.open(path, { flags: Open.CREAT, write: true })
   for (let at = 0; at <= STEP_LOOKS + PAGE_WORDS; at += PAGE_WORDS) {
-    h.world.calls.seek(h.task, fd, at * PAGE, Whence.SET)
+    h.world.by.seek(h.task, fd, at * PAGE, Whence.SET)
     f.equal("write", fill(h, fd, 1), 0)
   }
   return fd
@@ -438,22 +424,22 @@ const truncateTo =
 const emptied: Cut = (h, path) => h.open(path, { flags: Open.TRUNC, write: true })
 
 /** Runs `act` when a call takes the lock for the time `when`. Afterwards this ends the watch and says whether it ran. */
-function atLock({ world: { files } }: Hand, when: number, act: () => void): () => boolean {
+function atLock({ world }: Hand, when: number, act: () => void): () => boolean {
   let locks = 0
   const come = (): void => {
-    files.meanwhile = come
+    world.meanwhile = come
     if (++locks === when) act()
   }
-  files.meanwhile = come
+  world.meanwhile = come
   return () => {
-    files.meanwhile = undefined
+    world.meanwhile = undefined
     return locks >= when
   }
 }
 /** `cut` leaves `size` bytes, and when it takes the lock for the time `when` another file gets the name. Only one is cut. */
 function renamedMeanwhile(f: Findings, when: number, size: number, cut: Cut): void {
   const h = new Hand(false)
-  const { calls } = h.world
+  const { by } = h.world
   const [own, other] = ["/open/own", "/open/other"]
   const kept = longFile(f, h, own)
   const long = h.look(own).size
@@ -461,7 +447,7 @@ function renamedMeanwhile(f: Findings, when: number, size: number, cut: Cut): vo
   const isRenamed = atLock(h, when, () => h.rename(other, own))
   f.isTrue(`it works, renamed at lock ${when}`, cut(h, own) >= 0)
   if (!isRenamed()) h.rename(other, own)
-  const sizes = `${calls.seek(h.task, kept, 0, Whence.END)} and ${h.look(own).size}`
+  const sizes = `${by.seek(h.task, kept, 0, Whence.END)} and ${h.look(own).size}`
   const isOneCut = sizes === `${long} and ${size}` || sizes === `${size} and ${LONG}`
   f.isTrue(`one of the two is cut, not ${sizes}`, isOneCut)
   f.equal("a file that the thread still keeps", h.world.kernel.proc(h.task.slot, P.Uses), 0)
@@ -812,17 +798,15 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("ftruncate", resize(h, fd, 0), Errno.INVAL)
     f.isWhole(h)
   },
-  // An `epoll` is still made in TypeScript, and the limit may have been set in Rust.
   "a limit of descriptors holds for every call that opens something"(f) {
     const h = new Hand(false)
-    const { slot } = h.task
-    const { epolls } = eventsOf(h.world)
+    const epoll = (): number => h.world.by.call(h.task, "epoll_create1", 0)
     f.equal("the limit", setLimits(h, Resource.DESCRIPTORS, [2n, 4n]), 0)
-    f.equal("the first one", epolls.create(slot, false), 0)
-    f.equal("the last one", epolls.create(slot, false), 1)
-    f.equal("one too many", epolls.create(slot, false), -Errno.MFILE)
+    f.equal("the first one", epoll(), 0)
+    f.equal("the last one", epoll(), 1)
+    f.equal("one too many", epoll(), -Errno.MFILE)
     f.equal("a higher limit", setLimits(h, Resource.DESCRIPTORS, [3n, 4n]), 0)
-    f.equal("one more", epolls.create(slot, false), 2)
+    f.equal("one more", epoll(), 2)
     f.isWhole(h)
   },
   "the thread that sees to the alarm leaves"(f) {
@@ -996,7 +980,7 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const program = new Program(h)
     program.pipe()
-    f.equal("non-blocking", h.world.calls.setFlags(h.task, 1, FdFlag.NONBLOCK), 0)
+    f.equal("non-blocking", h.world.by.setFlags(h.task, 1, FdFlag.NONBLOCK), 0)
     program.list([BUFFER, PIPE_BYTES])
     f.equal("the pipe gets full", program.write(1) === 0 ? program.moved : 0, PIPE_BYTES)
     const room = 65
@@ -1107,7 +1091,7 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "somebody has the lock when a long read goes on"(f) {
     const h = new Hand(false)
-    const { files, kernel, words, at } = h.world
+    const { kernel, words, at } = h.world
     const [writer, reader] = [new Program(h), new Program(h)]
     writer.pipe()
     writer.list([BUFFER, LONG])
@@ -1115,10 +1099,10 @@ const cases: Readonly<Record<string, Case>> = {
     const lock = at.base + Head.LOCK
     let locks = 0
     const come = (): void => {
-      files.meanwhile = ++locks < 2 ? come : undefined
+      h.world.meanwhile = ++locks < 2 ? come : undefined
       if (locks === 2) words[lock] = OTHER + 1
     }
-    files.meanwhile = come
+    h.world.meanwhile = come
     const update = kernel.update.bind(kernel)
     let waits = 0
     kernel.update = (change) => {
@@ -1141,7 +1125,7 @@ const cases: Readonly<Record<string, Case>> = {
   "a SIGPIPE handler of a process with threads writes much to another pipe"(f) {
     for (const jumps of [false, true]) {
       const h = new Hand(false)
-      const { files, kernel } = h.world
+      const { kernel } = h.world
       const [writer, reader] = [new Program(h), new Program(h)]
       writer.pipe()
       writer.pipe()
@@ -1152,10 +1136,10 @@ const cases: Readonly<Record<string, Case>> = {
       writer.list([BUFFER, LONG])
       let locks = 0
       const come = (): void => {
-        files.meanwhile = ++locks < 2 ? come : undefined
-        if (locks === 2) h.other.close(h.task, 0)
+        h.world.meanwhile = ++locks < 2 ? come : undefined
+        if (locks === 2) h.other.by.close(h.task, 0)
       }
-      files.meanwhile = come
+      h.world.meanwhile = come
       let handled = 0
       const writeMuch = (): void => {
         writer.list([BUFFER, LONG])
@@ -1176,7 +1160,7 @@ const cases: Readonly<Record<string, Case>> = {
         isLeft(() => writer.write(1)),
         jumps,
       )
-      files.meanwhile = undefined
+      h.world.meanwhile = undefined
       if (jumps) writeMuch()
       f.equal("handlers that ran", handled, 1)
       reader.list([BUFFER, PIPE_BYTES])
@@ -1186,7 +1170,6 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "another thread changes the descriptor between two steps"(f) {
     const h = new Hand(false)
-    const { files } = h.world
     const [writer, reader] = [new Program(h), new Program(h)]
     writer.pipe()
     writer.pipe()
@@ -1194,12 +1177,12 @@ const cases: Readonly<Record<string, Case>> = {
     writer.list([BUFFER, 5000], [BUFFER, 5000])
     let locks = 0
     const count = (): void => {
-      files.meanwhile = ++locks < 2 ? count : undefined
-      if (locks === 2) h.other.dup(h.task, 3, 1, true, false)
+      h.world.meanwhile = ++locks < 2 ? count : undefined
+      if (locks === 2) h.other.by.dup(h.task, 3, 1, true, false)
     }
-    files.meanwhile = count
+    h.world.meanwhile = count
     f.equal("write", writer.write(1), 0)
-    files.meanwhile = undefined
+    h.world.meanwhile = undefined
     f.equal("the descriptor changed", locks, 2)
     reader.list([BUFFER, PIPE_BYTES])
     f.equal("the pipe behind 0", reader.read(0) === 0 ? reader.moved : 0, 10_000)
@@ -1208,7 +1191,7 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "another thread takes the last descriptor before an open of a FIFO gets it"(f) {
     const h = new Hand(false)
-    const { files, kernel } = h.world
+    const { kernel } = h.world
     makeFifo(h.world)
     const [program, other] = [new Program(h), new Program(h)]
     const { slot } = (other.by = childOf(h, h.task, WORKER))
@@ -1217,16 +1200,16 @@ const cases: Readonly<Record<string, Case>> = {
     kernel.setProc(h.task.slot, P.FileLimit, 2)
     let locks = 0
     const take = (): void => {
-      files.meanwhile = ++locks < 2 ? take : undefined
-      if (locks === 2) f.equal("the last one", h.other.dup(h.task, 0, 1, true, false), 1)
+      h.world.meanwhile = ++locks < 2 ? take : undefined
+      if (locks === 2) f.equal("the last one", h.other.by.dup(h.task, 0, 1, true, false), 1)
     }
     let waits = 0
     other.onPark = () => {
       if (++waits > 1) throw new Asleep("it waits again")
       const wakes = kernel.proc(slot, P.Wake)
-      files.meanwhile = take
+      h.world.meanwhile = take
       f.equal("open", program.open(FIFO, Rights.READ), Errno.MFILE)
-      files.meanwhile = undefined
+      h.world.meanwhile = undefined
       f.isTrue("that wakes the other end", kernel.proc(slot, P.Wake) !== wakes)
     }
     // There was a reader for a moment. Linux looks for a descriptor first, so there this open doesn't fail.
@@ -1319,7 +1302,7 @@ const cases: Readonly<Record<string, Case>> = {
     const sizeOf = (path: string): number => h.look(path).size
     h.world.five.close(longFile(f, h, "/open/own"))
     const foreign = longFile(f, h, "/open/foreign")
-    f.equal("dup", h.world.calls.dup(h.task, foreign, 1, false, false), 1)
+    f.equal("dup", h.world.by.dup(h.task, foreign, 1, false, false), 1)
     h.world.five.close(foreign)
     const size = sizeOf("/open/foreign")
     thread(h, h.task, true)
@@ -1366,7 +1349,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { w } = files
     w[sequence]!++
     let locks = 0
-    files.meanwhile = () => {
+    h.world.meanwhile = () => {
       locks++
       w[sequence]!++
     }
@@ -1465,10 +1448,10 @@ const cases: Readonly<Record<string, Case>> = {
   "a write wakes every epoll for everything that it watches"(f) {
     const h = new Hand(false).with(makeWorld(false, CACHE_PAGES, MOST_PROCESSES))
     const [program, watching] = [new Program(h), new Watching(h)]
-    const { calls, kernel, words } = h.world
+    const { by, kernel, words } = h.world
     program.pipe()
     const copies = Array.from({ length: MAX_WATCHES / MAX_EPOLLS }, (_, i) =>
-      calls.dup(h.task, 0, FIRST_COPY + i, false, false),
+      by.dup(h.task, 0, FIRST_COPY + i, false, false),
     )
     for (let i = 0; i < MAX_EPOLLS; i++) {
       const epoll = watching.create()

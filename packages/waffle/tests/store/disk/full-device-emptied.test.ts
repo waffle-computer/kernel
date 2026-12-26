@@ -1,6 +1,6 @@
 /** On a device that is full, what was in `/tmp` makes room also for the very first save of the next tab. */
-import { expect, spyOn, test } from "bun:test"
-import { check, checkDisk, PAGE, ROOT_INO, StoreErrno, USER } from "../../kernel/core.ts"
+import { afterAll, expect, spyOn, test } from "bun:test"
+import { check, checkDisk, PAGE, StoreErrno, USER } from "../../kernel/core.ts"
 import { LOG_FIRST } from "../../../store/disk/disk.ts"
 import { ROOT_BLOCKS, SEGMENT_BLOCKS, Space } from "../../../store/disk/space.ts"
 import {
@@ -16,6 +16,9 @@ import {
 } from "../full-device.ts"
 import type { MemoryFile } from "../memory-file.ts"
 import { type Mounted, mounted } from "../mounted.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 const EMPTIED = { name: "tmp", mode: 0o1777, owner: USER }
 /** More than the reserve of a volume. */
@@ -31,7 +34,7 @@ const open = (file: MemoryFile): Mounted => mounted(file, SIZES, EMPTIED)
 function withOld(file: SparseFile, count = OLD): Mounted {
   const mount = open(file)
   const { store, disk } = mount
-  expect(store.mkdir(ROOT_INO, "/tmp", 0o777)).toBe(0)
+  expect(store.mkdir("/tmp", 0o777)).toBe(0)
   expect(put(store, "/kept", 3, PIECE)).toBe(0)
   for (let i = 0; i < count; i++)
     expect(put(store, `/tmp/old${i}`, 1, PIECE) || store.sync()).toBe(0)
@@ -73,15 +76,15 @@ test.each(Object.keys(VOLUMES))("the first save of a tab gets room from them whe
 test("a save that does not fit even then ends, also when one of them waits for another name of it", () => {
   const file = new SparseFile()
   const first = withOld(file, 1)
-  expect(first.store.link(ROOT_INO, "/tmp/old0", ROOT_INO, "/linked")).toBe(0)
+  expect(first.store.link("/tmp/old0", "/linked")).toBe(0)
   expect(first.store.sync()).toBe(0)
   file.room = FOR_LOG
   const { store, disk } = open(file)
-  expect(store.unlink(ROOT_INO, "/linked")).toBe(0)
+  expect(store.unlink("/linked")).toBe(0)
   expect(put(store, "/large", 5, LARGE)).toBe(0)
   expect(store.sync()).toBe(-StoreErrno.NOSPC)
   expect(pagesOf(afterCut(file), "/linked", 1)).toBe(PIECE)
-  expect(store.unlink(ROOT_INO, "/large") || store.sync()).toBe(0)
+  expect(store.unlink("/large") || store.sync()).toBe(0)
   expect(check(store).concat(checkDisk(store, disk))).toEqual([])
   const after = afterCut(file)
   expect([pagesOf(after, "/linked", 1), pagesOf(after, "/kept", 3)]).toEqual([-1, PIECE])

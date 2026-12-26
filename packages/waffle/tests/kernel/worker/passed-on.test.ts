@@ -13,6 +13,7 @@ import { bootReleased, bootWith, releasedPrograms } from "../check.ts"
 import { Kernel, Task } from "../core.ts"
 import { RELEASE } from "../places.ts"
 import { testInRust, testInTypeScript, testReleased } from "../program-tests.ts"
+import { sceneOf } from "../scene.ts"
 import { build, call, constant, DROP } from "./module.ts"
 
 /** A child has its parent's memory for as long as it likes. After a time the parent would get another one, and that would be counted. */
@@ -165,7 +166,8 @@ testReleased("they go before the file of a program is too large to read", async 
     functions: [{ code: constant(7).concat(call(0)), export: "_start" }],
     customs: [["filler", new Uint8Array(1 << 22)]],
   })
-  await host.files.put("/tmp/program", program, 0o755)
+  const { root } = await sceneOf(host)
+  root.put("/tmp/program", program, 0o755)
   expect(await sh(host, "exec /tmp/program")).toMatchObject({ status: 7, err: "" })
   isRight(host)
 })

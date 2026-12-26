@@ -87,9 +87,10 @@ export interface Volume {
   readonly highest: number
   /**
    * Write the root record and the last commit again, as they are in the file, and wipe the place of the next one. Then
-   * write the contents again that these records name, which are not in the log yet.
+   * write the contents again that these records name, which are not in the log yet. False when the device doesn't give all of
+   * the contents, so that nobody can say whether the rest was ever saved. `isLastSaved`: a flush has returned for the last commit.
    */
-  repeat(unlogged: readonly Int32Array[]): void
+  repeat(unlogged: readonly Int32Array[], isLastSaved: boolean): boolean
 }
 
 /**
@@ -187,6 +188,15 @@ export class SharedDisk {
     const since = this.loss?.since ?? this.doubt
     this.w.set(since ?? [0, 0], Head.LOSS_SINCE)
     Atomics.store(this.w, Head.LOSS, since ? LossState.FOUND : LossState.NONE)
+  }
+  /** Called when that shows only after the mount. */
+  onDoubt: () => void = () => {}
+  /** The device does not give a part of the last commit that the mount has found, and that may never have got to the disk. */
+  private tellDoubt(): void {
+    if (this.loss || this.doubt) return
+    this.doubt = this.index.latest.slice()
+    this.tellLoss()
+    this.onDoubt()
   }
 
   /**
@@ -814,14 +824,20 @@ export class SharedDisk {
   /**
    * Whoever had this volume before may have written its last commit without flushing it, or its flush may have failed.
    * Everything from now on builds on that commit, so it is written again and flushed first. A commit that the mount left
-   * out is wiped with the same flush.
+   * out is wiped with the same flush. When the device doesn't give a block that somebody else wrote, that is no reason to save
+   * nothing any more: the page hears of it, and whoever reads there gets an error.
    */
   private prove(): boolean {
     if (this.isProven) return true
     this.space.coverFile()
-    if (this.root.isBlank) this.root.write(0)
-    else this.volume.repeat(this.unlogged)
+    const { isBlank } = this.root
+    if (isBlank) this.root.write(0)
+    const isLastSaved = this.log.group <= this.savedGroup
+    const isInDoubt = !isBlank && !this.volume.repeat(this.unlogged, isLastSaved)
+    // After its first flush, whatever none has covered is this mount's own. A sync that waits for that must not say that it is saved.
+    if (isInDoubt && this.flushes > 0) throw new NotWritten(Errno.IO, "a block cannot be read")
     this.isProven = this.flush()
+    if (this.isProven && isInDoubt) this.tellDoubt()
     return this.isProven
   }
 

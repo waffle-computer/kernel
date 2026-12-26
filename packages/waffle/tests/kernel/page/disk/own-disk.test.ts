@@ -20,12 +20,10 @@ import {
 } from "../../../../vfs/runtime-error.ts"
 import {
   DiskHold,
-  Files,
   FileState,
   Head,
   kernelLayout,
   newMemory,
-  PAGE_OWNER,
   SharedStore,
   StoreErrno as Errno,
 } from "../../core.ts"
@@ -52,7 +50,7 @@ const at = kernelLayout()
 function words(): Int32Array {
   const memory = newMemory(at)
   SharedStore.format(memory, at, false)
-  return new Files(memory, at, PAGE_OWNER + 1).w
+  return new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
 }
 
 test("why a volume can't be had reaches the page as today's errors", () => {
@@ -154,6 +152,15 @@ test("the stages of the Worker and what the disk has lost are told, and the star
   expect(errors).toEqual([new SavesLost(Date.UTC(2026, 0, 2))])
   expect(errors[0]!.message).toContain("2026-01-02")
   expect(getEventListeners(signal, "abort")).toHaveLength(0)
+})
+
+test("a doubt that shows only after the start is told as well", async () => {
+  const errors: Error[] = []
+  const worker = new QuietWorker()
+  await startMounted({ onError: (error) => errors.push(error) }, worker)
+  worker.say({ inDoubtSince: Date.UTC(2026, 0, 2) })
+  expect(errors).toEqual([new SavesLost(Date.UTC(2026, 0, 2), true)])
+  expect(errors[0]!.message).toContain("may have lost changes")
 })
 
 test("once the volume is open, the start doesn't wait for the end of its Worker any more", async () => {

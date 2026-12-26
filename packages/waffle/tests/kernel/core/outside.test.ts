@@ -1,11 +1,13 @@
 /** A directory whose files are not in the tables: what the walk says of it, and what all calls do that nobody has told of it. */
-import { beforeEach, expect, test } from "bun:test"
+import { afterAll, beforeEach, expect, test } from "bun:test"
 import { EBADF, EINVAL, ESPIPE } from "../../../core/control/errno.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
+import { copyOf, differences, tablesOf } from "../compared-tables.ts"
 import { pipe } from "../compare/case.ts"
 import { Program } from "../compare/program.ts"
 import {
   Access,
+  FOLLOW,
   FROM_ELSEWHERE,
   Kind,
   OUTSIDE,
@@ -15,12 +17,14 @@ import {
   type Task,
   Volumes,
 } from "../core.ts"
-import { AT_CWD, copyOf, differences, makeWorld, tablesOf, type World } from "../world.ts"
+import { chooseForFile } from "../scene.ts"
+import { AT_CWD, makeWorld, type World } from "../world.ts"
 import {
   addKind,
   FOLDER,
   LINKS,
   mountOutside,
+  mountProc,
   openInFolder,
   PARENTS,
   type PathCase,
@@ -28,6 +32,7 @@ import {
   Start,
 } from "./outside.ts"
 
+await chooseForFile(afterAll)
 const FD = 3
 let world: World
 let folder: number
@@ -35,11 +40,10 @@ let places: Readonly<Record<NonNullable<PathCase["from"]>, number>>
 
 beforeEach(() => {
   world = makeWorld()
-  const { files, kernel, seat } = world
+  const { files, kernel, root, seat } = world
   addKind(kernel)
-  for (const [path, target] of Object.entries(LINKS)) files.symlink(target, ROOT_INO, path)
-  expect(files.makeDirs("/proc")).toBe(0)
-  expect(new Volumes(files).mount("/proc", { computed: true })).toBeGreaterThan(0)
+  for (const [path, target] of Object.entries(LINKS)) root.symlink(target, path)
+  mountProc(root)
   folder = mountOutside(files)
   places = { start: 77, cwd: openInFolder(world, folder), fd: openInFolder(world, folder, FD) }
   files.actFor(0, 0, seat.proc.slot)
@@ -92,24 +96,24 @@ test("whoever looks for a directory with another user's rights gets there too", 
 
 /** Each call with a path, in the folder and from an open file in it. */
 function callsOn(path: string, dirfd: number): Readonly<Record<string, number>> {
-  const { calls, seat } = world
+  const { by, seat } = world
   const p: Task = seat.proc
-  const link = calls.readlink(p, dirfd, path)
+  const link = by.readlink(p, dirfd, path)
   return {
-    access: calls.access(p, dirfd, path, 0, true),
-    chmod: calls.chmod(p, dirfd, path, true, 0o700),
-    create: calls.open(p, dirfd, path, true, Open.CREAT, Access.Read | Access.Write, 0, 0o600),
-    empty: calls.open(p, dirfd, path, true, Open.TRUNC, Access.Write, 0, 0),
-    linkFrom: calls.link(p, dirfd, path, false, AT_CWD, "/open/hard"),
-    linkTo: calls.link(p, AT_CWD, "/open/a", false, dirfd, path),
-    mkdir: calls.mkdir(p, dirfd, path, 0o700),
-    open: calls.open(p, dirfd, path, true, 0, Access.Read, 0, 0),
+    access: by.call(p, "path_access", dirfd, path, 0, FOLLOW),
+    chmod: by.chmod(p, dirfd, path, 0o700),
+    create: by.open(p, dirfd, path, true, Open.CREAT, Access.Read | Access.Write, 0, 0o600),
+    empty: by.open(p, dirfd, path, true, Open.TRUNC, Access.Write, 0, 0),
+    linkFrom: by.link(p, dirfd, path, false, AT_CWD, "/open/hard"),
+    linkTo: by.link(p, AT_CWD, "/open/a", false, dirfd, path),
+    mkdir: by.mkdir(p, dirfd, path, 0o700),
+    open: by.open(p, dirfd, path, true, 0, Access.Read, 0, 0),
     readlink: typeof link === "number" ? link : 0,
-    renameFrom: calls.rename(p, dirfd, path, AT_CWD, "/open/moved"),
-    renameTo: calls.rename(p, AT_CWD, "/open/a", dirfd, path),
-    rmdir: calls.rmdir(p, dirfd, path),
-    symlink: calls.symlink(p, "a", dirfd, path),
-    unlink: calls.unlink(p, dirfd, path),
+    renameFrom: by.rename(p, dirfd, path, AT_CWD, "/open/moved"),
+    renameTo: by.rename(p, AT_CWD, "/open/a", dirfd, path),
+    rmdir: by.rmdir(p, dirfd, path),
+    symlink: by.symlink(p, "a", dirfd, path),
+    unlink: by.unlink(p, dirfd, path),
   }
 }
 test("a call that nobody has told of the folder refuses, and changes nothing", () => {
@@ -158,17 +162,17 @@ test("a read at a place asks the kind of the file, once nothing else is wrong", 
   expect(Array.from(program.moved())).toEqual([9, 9])
 })
 test("what is open in the folder keeps it, and without that it goes", () => {
-  const { files, kernel, seat, calls } = world
+  const { files, kernel, seat, by } = world
   const volumes = new Volumes(files)
   files.actFor(0, 0)
   expect(volumes.mount(FOLDER, { outside: true })).toBe(-StoreErrno.BUSY)
   expect(volumes.mount(`${FOLDER}/a`)).toBe(-StoreErrno.NOTSUP)
   expect(volumes.unmount(`${FOLDER}/a`)).toBe(-StoreErrno.NOTSUP)
   expect(volumes.unmount(FOLDER)).toBe(-StoreErrno.BUSY)
-  expect(kernel.close(seat.proc.home, FD)).toBe(0)
+  expect(by.close(seat.proc, FD)).toBe(0)
   expect(volumes.unmount(FOLDER)).toBe(-StoreErrno.BUSY)
   expect(kernel.proc(seat.proc.home, P.Cwd)).toBe(places.cwd + 1)
-  expect(calls.chdir(seat.proc, "/")).toBe(0)
+  expect(by.chdir(seat.proc, "/")).toBe(0)
   files.actFor(0, 0)
   expect(volumes.unmount(`${FOLDER}/`)).toBe(0)
   expect(files.find(ROOT_INO, `${FOLDER}/a`, true)).toBe(-StoreErrno.NOENT)

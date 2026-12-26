@@ -15,8 +15,10 @@ import {
   HANG_MS,
 } from "../../../../apps/one-file/world.ts"
 import { type Page, pageOn } from "../../../../apps/page.ts"
+import type { Root } from "../../../../callers.ts"
 import { FOLDER, mountOutside } from "../../../../core/outside.ts"
 import { endApp, Kernel, Signal, startErrnoOf } from "../../../../core.ts"
+import { sceneOf } from "../../../../scene.ts"
 import { until } from "../../life/tools.ts"
 import { programsOf } from "./in-world.ts"
 import { openIn, Tree } from "./tree.ts"
@@ -38,6 +40,7 @@ afterEach(() => tree.remove())
 interface Scene {
   readonly page: Page
   readonly hosts: readonly SuspendHost[]
+  readonly root: Root
   /** What the programs of another Worker have. */
   readonly others: Kernel
 }
@@ -48,11 +51,13 @@ async function scene(next: Uint8Array, isApart = false): Promise<Scene> {
   const elsewhere = programsOf(tree)
   const options = { memory: LIMITS, compile: compileChecked, checked: true, elsewhere }
   const host = await boot({ Host, ...options })
-  await host.files.patient(() => host.files.makeDirs(FOLDER))
+  const { root } = await sceneOf(host)
+  root.mkdir(FOLDER)
   mountOutside(host.files)
   const { memory, at } = host.kernel
   return {
-    page: pageOn(host),
+    page: await pageOn(host),
+    root,
     hosts: isApart ? [host, beside(host, options, ApartHost)] : [host],
     others: new Kernel(memory, at, 1),
   }
@@ -137,9 +142,8 @@ test.each([
   async (_what, tooMuch, end) => {
     const [own, free] = [200, 20]
     const all = await scene(ending(LOOKED_AT, KIB, { pages: own + free + tooMuch }))
-    const { files } = all.hosts[0]!
-    await files.patient(() => files.makeDirs("/work"))
-    await files.put(FIRST, execs(PROGRAM, { pages: own }), RUNNABLE)
+    all.root.mkdir("/work")
+    all.root.put(FIRST, execs(PROGRAM, { pages: own }), RUNNABLE)
     all.others.countMemory(LIMITS.pages - own - free)
     const before = openIn(tree)
     all.page.start(FIRST)

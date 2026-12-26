@@ -417,8 +417,8 @@ const cases: Cases = {
       const h = new Hand(false)
       const both = new Both(h)
       const growth = GROWTHS[i % GROWTHS.length]!
-      grow(both.files, dice, growth)
-      mountIn(both.files, dice)
+      grow(h.world, dice, growth)
+      mountIn(h.world, dice)
       compare(f, both, dice, growth, said)
       f.isWhole(h)
     }
