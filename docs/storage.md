@@ -120,6 +120,17 @@ file:
 | No record, and only the first four saves of a volume   | Begins anew, and tells the page that all that was saved is gone |
 | No record, and any save after the first four           | Fails with `CORRUPT_DISK`, and changes nothing                  |
 | A damaged record, and no whole one                     | Fails with `CORRUPT_DISK`, and changes nothing                  |
+| A record that the device can't read, and no whole one  | Fails with `EIO`, and changes nothing                           |
+
+When one record is whole, the start goes on with it. Whatever the device can't read, a record or anything
+else, may be there the next time, so it never counts as damage. The start goes on without it when the rest
+leads to a whole volume, and otherwise fails with `EIO`.
+
+After a power cut, only a later save or the newer record can tell that a save is missing. When the device
+can't read a place where that could be, the start looks a few more times. Then it goes on, and tells the
+page that changes may be missing. Later starts say nothing once that place is written over: a place in the
+log as soon as the disk has nothing else to do, a record with the next save. So a page that only reads can
+hear of a record at each start.
 
 So a power cut never leaves a new site that can't start, and a volume that was saved more often than that
 is never begun anew. When only its records are gone, the contents of its files are still in there, but a
@@ -380,9 +391,15 @@ storage failed stops the park for all of them, including a detached one still in
 handles takes tens of milliseconds each in Firefox, so a workspace with many open files parks more
 slowly there.
 
+What a program changes during the park's last save goes into a second one, if the first succeeded and
+took less than 125 ms. That time only decides whether the second save starts. The second has no limit of
+its own, and another owner waits until it is done. There is never a third. A `sync` that a program asks
+for during the first save is answered when the second one succeeds, but does not start one by itself.
+Without a second save it waits until the page has its storage back.
+
 A full disk does not stop a park. The page tries to save once more and then gives its storage up, so
-that another owner never waits for room. What could not be saved stays in the page's memory, and so does
-what a program changes once the park's last save has begun. It is saved when the page has its storage
+that another owner never waits for room. What could not be saved stays in the page's memory, and so can
+what a program changes once the last of these saves has begun. It is saved when the page has its storage
 back. It is lost when another owner has written to the workspace by then, or when the page ends first.
 `dispose()` and `presence.leave()` say so. A page that is simply closed or loaded again can't, and
 nothing tells the next page yet.

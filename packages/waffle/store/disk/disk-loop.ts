@@ -31,6 +31,8 @@ import { hasUnsaved, isAllKept } from "./unsaved.ts"
 
 /** Commit once programs have been quiet this long, as today. */
 const QUIET_MS = 40
+/** Half of what a page that is left waits. A last save that took longer is not done once more. */
+const SAVE_AGAIN_WITHIN_MS = 125
 /** And at the latest this long after the first change, as today. */
 const LATEST_MS = 5000
 /** Room for deletions is set aside when nothing was saved for this long. */
@@ -396,6 +398,11 @@ class DiskLoop {
     const { w } = this.job
     return isOnceSaved(w) && Atomics.load(w, Head.FAILED) === Flag.DOWN
   }
+  /** Something was changed during the last save, and the disk took that one quickly. */
+  private isWorthAnother(began: number): boolean {
+    const isQuick = performance.now() - began < SAVE_AGAIN_WITHIN_MS
+    return isQuick && !this.job.disk.isRefused && hasUnsaved(this.job)
+  }
   /**
    * Save, close the file, and wait until somebody wants it back. Then go on, but only if it is as it was. The file goes also when
    * the disk did not take the last save: another tab may be the one in which somebody makes room.
@@ -403,6 +410,7 @@ class DiskLoop {
   private async letGo(wake: number): Promise<void> {
     const { w, disk, file, giveLockBack } = this.job
     hearLetGo(w)
+    const began = performance.now()
     await this.commit(true)
     if (file.isLost) return
     if (this.hasTime && (isInDoubt(w) || hasUnsaved(this.job))) {
@@ -417,6 +425,10 @@ class DiskLoop {
     }
     // A page that is left lets go once more for that.
     if (!isHeard(w)) return
+    // One that says nothing more gets one more save, and never a third one: a program may go on writing for ever, and others wait for
+    // the file.
+    if (this.isWorthAnother(began)) await this.commit(true)
+    if (file.isLost || !isHeard(w)) return
     // WebKit closes it only when the page has time, and a page that is left has none before it knows this.
     setFileState(w, FileState.CLOSING)
     // Said first, looked second. A page that wants the file back asks for it first and looks second. So either it sees that it has

@@ -126,10 +126,10 @@ export class OwnDisk {
     else if ("otherLocks" in data) this.opened.reject(OTHER_LOCKS)
     else if ("trouble" in data) this.fail(data.trouble)
     else if ("erased" in data) this.opened.resolve()
-    else this.open(data.lostSince)
+    else this.open(data.lostSince, data.isInDoubt)
   }
-  private open(lostSince: number | undefined): void {
-    if (lostSince !== undefined) this.hooks.onError(new SavesLost(lostSince))
+  private open(lostSince: number | undefined, isInDoubt?: boolean): void {
+    if (lostSince !== undefined) this.hooks.onError(new SavesLost(lostSince, isInDoubt))
     this.opened.resolve()
   }
   /**
