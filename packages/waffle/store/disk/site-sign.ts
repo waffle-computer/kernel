@@ -16,10 +16,6 @@ const FIRST_LOOK_MS = 500
 const LATE_MS = 1000
 /** A clear can take seconds. If nothing is known by then, databases are what fails. */
 const CLEAR_MOST_MS = 20_000
-/** An open connection answers in far less. WebKit doesn't answer a Worker whose page is being left. */
-const GLANCE_MS = 5
-/** So long whoever is about to close a file waits for an answer once the connection has ended. */
-const ENDED_MS = 500
 
 /** What a page is told, also by itself when its disk Worker can't say it any more. */
 export const SITE_CLEARED = "the site's data was cleared, so this page has to be loaded again"
@@ -146,7 +142,12 @@ export class SiteSign {
   /** Nothing was cleared and nothing has started again, as of some moment after the call. False if that can't be said. */
   async isUnbroken(): Promise<boolean> {
     if (!this.known || this.isBlind) return false
-    const isSame = await within(this.mostMs, isSameIn(this.known))
+    const { book, sign } = this.known
+    const reading = book.read().then(
+      (now) => now?.text === sign.text,
+      () => false,
+    )
+    const isSame = await within(this.mostMs, reading)
     this.isBlind ||= isSame === undefined
     return isSame ?? false
   }
@@ -158,16 +159,6 @@ export class SiteSign {
     this.listensUntil = performance.now() + this.mostMs
     this.looking ??= this.listen()
     return true
-  }
-  /**
-   * Whether a clear is certain. For whoever can't wait: as long as the connection is open, this takes a moment, and no answer speaks for
-   * no clear. Only a connection that has ended is a reason to wait longer. An answer that is late makes nobody blind: this Worker may
-   * go to sleep right after this, and would hear it only when it wakes up.
-   */
-  async isCleared(): Promise<boolean> {
-    if (!this.known || this.isBlind) return false
-    if ((await within(GLANCE_MS, isSameIn(this.known))) !== false) return false
-    return (await within(ENDED_MS, this.isKept())) === false
   }
   /** Nothing if that can't be said. */
   private async ask(): Promise<boolean | undefined> {
@@ -187,12 +178,6 @@ export class SiteSign {
     return found.sign?.text === sign.text
   }
 }
-/** False also when the browser has ended the connection. */
-const isSameIn = ({ book, sign }: KnownSign): Promise<boolean> =>
-  book.read().then(
-    (now) => now?.text === sign.text,
-    () => false,
-  )
 interface Found {
   readonly book?: SignBook
   readonly sign?: Sign | undefined

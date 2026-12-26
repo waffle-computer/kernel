@@ -215,6 +215,14 @@ export const repairedCases: Readonly<Record<string, TabsInput>> = {
       step(Act.CLEAR, 0, REST_MS),
     ],
   },
+  // The third tab's disk Worker has asked whether its folder is still the site's when the site is cleared. It hears that it is, because
+  // both folders are from before the clear. The first tab has only asked for the new folder by then. If the old Worker lists its own now,
+  // the browser refuses the site's files to everybody. The crash comes before any disk Worker has spoken, so only the wait after it counts.
+  "a clear just before a disk Worker lists the folder that it has compared": {
+    engine: Engine.Chromium,
+    tabs: [PHONE, DESKTOP, DESKTOP],
+    steps: [step(Act.CRASH_DISK, 2, 30), step(Act.OPEN, 1, 0, 1), step(Act.CLEAR, 1, REST_MS, 5)],
+  },
   // The second tab has the volume. The first one wants it back, is refused after a second, and leaves just then.
   "a tab that is refused its volume and leaves just then": {
     engine: Engine.WebKit,
@@ -498,6 +506,7 @@ export const FIRST_DRAW: Readonly<Record<string, number>> = {
   "leaves-the-volume-with-a-stopped-page": 58,
   "does-not-notice-that-its-volume-was-taken": 292,
   "tries-on-after-a-clear": 806,
+  "a clear just before a disk Worker lists the folder that it has compared": 54,
   "a tab that is stopped when its disk Worker is just done with a save": 366,
   "a second clear before a tab can say that the first one has broken the files": 9009105,
   "a question from before a clear that is answered only after a new tab has made its file": 6000958,

@@ -213,10 +213,16 @@ impl Process {
     pub(crate) fn before_wake(&self) -> &Bytes {
         piece(self, WORD, proc::WAKE - WORD)
     }
-    /// Whether it waits, and nobody has woken it yet. While it waits for its turn it doesn't. TypeScript has this as `asleepAt`.
+    /// Whether it waits, and nobody has woken it yet. While it waits for its turn it doesn't.
     #[inline(always)]
     pub fn sleeps(&self) -> bool {
-        self.asleep().is(self.wake().get() << 1 | 1)
+        self.asleep().is(Process::asleep_at(self.wake().get()))
+    }
+    /// What `asleep` says when it went to sleep at this wake word. Whoever wakes it changes that word, and then this is wrong.
+    /// TypeScript has it under the same name.
+    #[inline(always)]
+    pub fn asleep_at(wake: i32) -> i32 {
+        wake << 1 | 1
     }
     #[inline(always)]
     pub(crate) fn after_wake(&self, fds: u32) -> &Bytes {

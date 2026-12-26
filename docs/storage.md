@@ -650,12 +650,11 @@ folder, before its first lock. With the workspace's lock it compares that folder
 at `site-sign` again, lists the folder, and looks once more before it asks for the volume's file. A start
 that has waited for the workspace, with `onBusy: "wait"` or a reload grace, also looks before it compares
 the folder. When another tab still has the file open, a start and `eraseCorrupt` look right before each
-new try. Later checks look there before they compare the folder again. A Worker that gives its file up,
-because its page is hidden, left or ends, looks once more before it closes the file. `eraseCorrupt` does so
-before it closes the damaged file and again before it removes it. If `site-sign` shows a clear, they ask for
-nothing more and fail with `OWNER_LOST`. Without IndexedDB, or while that database gives no answer, they go
-on as if nothing was cleared. In two short moments a clear can still delete what a new tab has saved, or
-leave the site without any working file call, in every tab:
+new try. `eraseCorrupt` also looks before it closes the damaged file, and again before it removes it. Later
+checks look there before they compare the folder again. If `site-sign` shows a clear, they ask for nothing
+more and fail with `OWNER_LOST`. Without IndexedDB, or while that database gives no answer, they go on as if
+nothing was cleared. In two short moments a clear can still delete what a new tab has saved, or leave the
+site without any working file call, in every tab:
 
 - **Between two file calls of a page that is starting or runs `eraseCorrupt`.** The next call is on its way
   by then, with a handle from before the clear. If that call is the one with which `eraseCorrupt` removes the
@@ -671,17 +670,18 @@ A restart of the browser or a second clear brings the file calls back, but no de
 no longer has this fault.
 
 Chromium has another fault that 161 still shows. When the site is cleared while a sync handle is open, the
-call that closes that handle may never return, and its Worker hears nothing any more. The look before the
-close avoids that, except when the clear comes between the two. Then the page ends the Worker itself. It has
-its own connection to `site-sign`. When the browser has ended that connection, and the database is gone or
-has another text in it, the page gives the Worker a second to say so and looks once more. If that is still
-so, it calls `onOwnershipLost` with `"storage-lost"`, and `eraseCorrupt` fails with `OWNER_LOST`. A database
-that gives no answer, or still has the same text, never ends a Worker. So in Chromium without a working
-IndexedDB, a page whose Worker is caught in that call hears nothing, and has to be reloaded.
+call that closes that handle may never return, and its Worker hears nothing any more. `eraseCorrupt` looks at
+`site-sign` before it closes the file, which leaves only a clear between the two. A Worker that gives its file
+up, because its page is hidden or left, closes it right after the last save and doesn't look. WebKit stops the
+Workers of a page that is left within milliseconds and can keep that page for half an hour. If the file is
+still open by then, no other page can open the workspace for that long.
 
-The look before the close holds up nobody: it takes 5 milliseconds at most as long as the connection to
-`site-sign` is open, because WebKit doesn't answer a page that is being left, and at most half a second once
-the browser has ended that connection.
+So the page ends a silent Worker itself. It has its own connection to `site-sign`. When the browser has ended
+that connection, and the database is gone or has another text in it, the page gives the Worker a second to say
+so and looks once more. If that is still so, it ends the Worker. `onOwnershipLost` hears `"storage-lost"`, and
+`eraseCorrupt` fails with `OWNER_LOST`. A database that gives no answer, or still has the same text, never ends
+a Worker. So in Chromium without a working IndexedDB, a page whose Worker is caught in that call hears nothing,
+and has to be reloaded.
 
 When the initial root listing fails with `InvalidStateError`, Waffle compares root handles without
 listing again. If they match, the open reports `STORAGE_RESTART_REQUIRED`, including through the

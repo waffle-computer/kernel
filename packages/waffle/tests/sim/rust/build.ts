@@ -1,20 +1,23 @@
 /**
- * Builds the kernel's core in Rust for the simulator, with a step before each access. There are two builds: the core as it is,
- * apart from `RUST_CHANGES`, and one in which every planted fault stands beside the right code. A number that the module gets with
- * its start says which of them counts. A build for each fault would take many times as long.
+ * Builds the kernel's core in Rust for the simulator: with a step before each access, and as a page loads it. There are two
+ * builds: the core as it is, apart from `RUST_CHANGES`, and one in which every planted fault stands beside the right code. A
+ * number that the module gets with its start says which of them counts. A build for each fault would take many times as long.
  */
 import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join, relative, sep } from "node:path"
+import { compileCore } from "../../../kernel/core/load.ts"
+import { CORE_FILE } from "../../../kernel/core/source.ts"
 import { newTables } from "../../../kernel/core/tables.ts"
-import { buildPauses, compile, KERNEL } from "../../../scripts/build-kernel.ts"
+import { buildPauses, compile, coreForPage, KERNEL } from "../../../scripts/build-kernel.ts"
 import { finishModule } from "../../../scripts/kernel-module.ts"
 import { AREAS } from "../../kernel/core/builds.ts"
 import type { Mutant } from "../engine.ts"
 import { AT } from "../lock/tables.ts"
 import { CRATES } from "./crates.ts"
-import { RUST_FAULTS } from "./planted.ts"
+import { RUST_CHANGES, RUST_FAULTS } from "./planted.ts"
 import { accessesOf, type Site, type WasmCode, type WasmParts } from "./steps.ts"
+import type { BuiltCore } from "./volume-calls.ts"
 
 const REPOSITORY = join(CRATES, "../..")
 const MADE = join(REPOSITORY, ".build/sim-rust")
@@ -30,6 +33,7 @@ const BUILT_WITH = [
   "rust-toolchain.toml",
   "packages/waffle/scripts/build-kernel.ts",
   "packages/waffle/scripts/kernel-module.ts",
+  "packages/waffle/kernel/abi/module-shape.ts",
 ] as const
 const builtWith = BUILT_WITH.map((path) => readFileSync(join(REPOSITORY, path), "utf8")).join("\0")
 
@@ -88,17 +92,19 @@ function hashOf(all: Sources): string {
   for (const [path, text] of all) hasher.update(`${path}\0${text.length}\0${text}`)
   return hasher.digest("hex")
 }
-/** Puts the pauses in, and leaves a module and its list of sites in `folder`. */
+/** Leaves in `folder` what a page loads, and each module with its pauses and the list of its sites. */
 function build(all: Sources, folder: string): void {
   for (const [path, text] of all) {
     const file = join(folder, "crates/kernel", path)
     mkdirSync(dirname(file), { recursive: true })
     writeFileSync(file, text)
   }
+  const target = join(folder, "target")
+  writeFileSync(join(folder, CORE_FILE), coreForPage(folder, target))
   const tool = buildPauses(REPOSITORY)
   for (const name of NAMES) {
     const plain = join(folder, `plain-${name}.wasm`)
-    const compiled = compile(folder, name, [], join(folder, "target"))
+    const compiled = compile(folder, name, [], target)
     // Only for what it refuses: a planted fault can make a function use a stack, and there is none.
     finishModule(name, compiled, KERNEL)
     writeFileSync(plain, compiled)
@@ -130,6 +136,8 @@ async function codeIn(folder: string, name: string): Promise<WasmCode> {
 }
 const numberOf = ({ name }: Mutant): number =>
   RUST_FAULTS.findIndex((fault) => fault.name === name) + 1
+/** Whether it is planted in the core, and not in the TypeScript around it. */
+export const isInRust = (change: Mutant): boolean => numberOf(change) > 0
 /** The crates with these changes, and which planted fault counts, from 1. Without one, none is in the text. */
 function changed(changes: readonly Mutant[]): readonly [all: Sources, planted: number] {
   const all = sources()
@@ -152,4 +160,20 @@ export async function kernelInRust(changes: readonly Mutant[]): Promise<WasmPart
     numbers: { planted },
     fingerprint: `${hashOf(all)} ${planted}`,
   }
+}
+/** The same core as a page has it, without steps. The programs of a volume and its disk Worker take turns only between calls. */
+export async function coreOfPage(
+  changes: readonly Mutant[],
+): Promise<BuiltCore & Pick<WasmParts, "fingerprint">> {
+  const [all, planted] = changed(changes)
+  const folder = builtFrom(all)
+  const modules = await compileCore((file) => Bun.file(join(folder, file)).bytes())
+  return { modules, planted, fingerprint: `${hashOf(all)} ${planted}` }
+}
+
+/** Before the tests: each of their files needs both builds, and all of them would begin to make them at the same time. */
+if (import.meta.main) {
+  const [anyFault] = RUST_FAULTS
+  const builds = [RUST_CHANGES, RUST_CHANGES.concat(anyFault!)]
+  for (const changes of builds) builtFrom(changed(changes)[0])
 }

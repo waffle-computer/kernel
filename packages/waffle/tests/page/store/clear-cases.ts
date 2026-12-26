@@ -8,14 +8,13 @@ import type { Tab, Tabs } from "../../kernel/runner/tabs.ts"
 import {
   expectFree,
   FILE,
-  isKept,
   openPage,
   type PageCase,
   stopped,
   type StorePage,
   withVolume,
 } from "./store-page.ts"
-import { Deed, LAST_WORDS, PLACES, type Told, Trouble } from "./trouble.ts"
+import { Deed, PLACES, type Told, Trouble } from "./trouble.ts"
 
 /**
  * Where a start stops between a look whether the site was cleared and its next file call. That call still goes into the folder from before
@@ -32,9 +31,9 @@ const BUSY_MS = 4000
 const TASK_MS = 300
 const NEW = "from after the clear"
 /** What a page says of a volume that it doesn't have any more. */
-const LOST = "OWNER_LOST"
+export const LOST = "OWNER_LOST"
 
-async function clear(t: Tabs): Promise<void> {
+export async function clear(t: Tabs): Promise<void> {
   const page = await t.visit(CLEAR)
   await page.close()
 }
@@ -53,7 +52,7 @@ async function overOrWaiting<T>(
 }
 
 /** A tab that has the volume. An older Chromium may need a second clear, see `Deed.BREAK`. */
-async function startedOrCleared(
+export async function startedOrCleared(
   t: Tabs,
   page: StorePage,
   volume: string,
@@ -73,7 +72,7 @@ async function startedOrCleared(
 const namesOf = async ({ call }: StorePage, volume: string): Promise<readonly string[]> =>
   (await call("order", Deed.NAMES, volume)) as readonly string[]
 /** The volume is empty, and what is written now is there the next time. */
-async function expectUsable(t: Tabs, page: StorePage, volume: string): Promise<void> {
+export async function expectUsable(t: Tabs, page: StorePage, volume: string): Promise<void> {
   const { call } = page
   const old = await call("read", FILE)
   t.check("the old files are gone", old === null, old)
@@ -272,126 +271,30 @@ const inLine: PageCase = {
   },
 }
 
-/** Firefox finishes a clear only once the disk Worker hears of it. The others need far less. */
-const CLEAR_MS = 1000
-/** The disk Worker of `old` stands in a call for its file, and goes on only after the clear. */
-async function clearWhileStill(t: Tabs, old: StorePage): Promise<void> {
+/**
+ * The disk Worker of `old` stands in a call for its file, and goes on only after the clear. Firefox doesn't finish that before the Worker
+ * hears of it. There the Worker goes on once the clear has reached the page.
+ */
+export async function clearWhileStill(t: Tabs, old: StorePage): Promise<void> {
   await old.call("reached")
+  await old.call("listen")
   const clearing = clear(t)
-  await Promise.race([clearing, Bun.sleep(CLEAR_MS)])
+  await (t.engine === Engine.Firefox ? old.call("hearsClear") : clearing)
   await old.call("go")
   await clearing
 }
-/** Chromium can stay inside the call that closes a file from before a clear, and its Worker then says nothing more. */
-const beforeClose: readonly PageCase[] = [
-  {
-    name: "a hidden page whose site is cleared during its last save hears that its volume is gone",
-    async work(t, volume) {
-      const old = await openPage(t)
-      const failed = await old.call("start", volume, Trouble.PAUSE_SAVE)
-      t.check("the start is well", failed === null, failed)
-      await old.call("writeAndHide", FILE, LAST_WORDS)
-      await clearWhileStill(t, old)
-      t.check("it hears of it", await old.call("hearsOfLoss"), "nothing in all that time")
-      await stopped(old)
-      await old.close()
-      await expectUsable(t, await startedOrCleared(t, await openPage(t), volume), volume)
-    },
-  },
-  {
-    name: "eraseCorrupt ends when the site is cleared while it reads the volume, and removes nothing",
-    async work(t, volume) {
-      const old = await withVolume(t, volume)
-      await old.call("order", Deed.TEAR, volume)
-      const erasing = old.call("erase", volume, Trouble.PAUSE_READ)
-      await clearWhileStill(t, old)
-      const failed = await erasing
-      t.check("it says that the site was cleared", failed?.code === LOST, failed)
-      await old.close()
-      await expectUsable(t, await startedOrCleared(t, await openPage(t), volume), volume)
-    },
-  },
-]
-
-/** A tab whose disk Worker stands in the call that closes the file, for good, while the site is cleared. */
-async function clearWhileClosing(t: Tabs, old: StorePage): Promise<void> {
-  await old.call("reached")
-  await clear(t)
-}
-/** Firefox has no such fault. It finishes the clear only once the disk Worker has closed the file, and tells the page nothing before. */
-const FAULTY: readonly Engine[] = [Engine.Chromium, Engine.WebKit]
-/** The look before the close can't help when the clear comes between the two. Then the page ends the silent Worker. */
-const inClose: readonly PageCase[] = [
-  {
-    name: "a hidden page whose disk Worker never comes back from closing its file hears of the clear, also once it is shown",
-    engines: FAULTY,
-    async work(t, volume) {
-      const old = await openPage(t)
-      const failed = await old.call("start", volume, Trouble.PAUSE_CLOSE)
-      t.check("the start is well", failed === null, failed)
-      await old.call("writeAndHide", FILE, "kept")
-      await clearWhileClosing(t, old)
-      await old.call("show")
-      t.check("it hears of it", await old.call("hearsOfLoss"), "nothing in all that time")
-      await stopped(old)
-      await old.close()
-      await expectUsable(t, await startedOrCleared(t, await openPage(t), volume), volume)
-    },
-  },
-  {
-    name: "a runtime that is being ended doesn't wait for a disk Worker that never comes back from a clear",
-    engines: FAULTY,
-    async work(t, volume) {
-      const old = await openPage(t)
-      const failed = await old.call("start", volume, Trouble.PAUSE_CLOSE)
-      t.check("the start is well", failed === null, failed)
-      const ending = old.call("stop")
-      await clearWhileClosing(t, old)
-      t.check("it says that the site was cleared", (await ending)?.code === LOST, await ending)
-      await old.close()
-      await expectUsable(t, await startedOrCleared(t, await openPage(t), volume), volume)
-    },
-  },
-  {
-    name: "eraseCorrupt ends although its Worker never comes back from closing the damaged file after a clear",
-    engines: FAULTY,
-    async work(t, volume) {
-      const old = await withVolume(t, volume)
-      await old.call("order", Deed.TEAR, volume)
-      const erasing = old.call("erase", volume, Trouble.PAUSE_CLOSE)
-      await clearWhileClosing(t, old)
-      const failed = await erasing
-      t.check("it says that the site was cleared", failed?.code === LOST, failed)
-      await old.close()
-      await expectUsable(t, await startedOrCleared(t, await openPage(t), volume), volume)
-    },
-  },
-]
-
-/** Longer than a page waits before it says by itself that the site was cleared. */
-const NOTHING_MS = 3000
-/** Nothing is cleared, but all connections to the site's databases end, and its sign is only seconds old. */
-const notCleared: PageCase = {
-  name: "a volume stays when the browser's process for storage starts anew",
-  engines: FAULTY,
+/** Chromium can stay for good inside the call that closes a file from before a clear. */
+const inErasure: PageCase = {
+  name: "eraseCorrupt ends when the site is cleared while it reads the volume, and removes nothing",
   async work(t, volume) {
-    const page = await openPage(t)
-    const failed = await page.call("start", volume)
-    t.check("the start is well", failed === null, failed)
-    await page.call("write", FILE, "kept")
-    const [pid] = await t.storageProcesses()
-    if (pid === undefined) throw new Error("the browser has no process for storage")
-    process.kill(pid, "SIGKILL")
-    await Bun.sleep(NOTHING_MS)
-    t.check("the page still has its volume", !(await page.call("isLost")), "it was told of a loss")
-    t.check("the file is there", await isKept(page), await page.call("look", FILE))
-    await stopped(page)
-    const next = await openPage(t)
-    const again = await next.call("start", volume)
-    t.check("another page opens the volume", again === null, again)
-    t.check("and finds the file", await isKept(next), await next.call("look", FILE))
-    await stopped(next)
-    await Promise.all([page.close(), next.close()])
+    const old = await withVolume(t, volume)
+    await old.call("order", Deed.TEAR, volume)
+    const erasing = old.call("erase", volume, Trouble.PAUSE_READ)
+    await clearWhileStill(t, old)
+    const failed = await erasing
+    t.check("it says that the site was cleared", failed?.code === LOST, failed)
+    await old.close()
+    await expectUsable(t, await startedOrCleared(t, await openPage(t), volume), volume)
   },
 }
 
@@ -446,8 +349,6 @@ export const CLEAR_CASES: readonly PageCase[] = during.concat(
   live,
   betweenTries,
   inLine,
-  beforeClose,
-  inClose,
-  notCleared,
+  inErasure,
   busy,
 )

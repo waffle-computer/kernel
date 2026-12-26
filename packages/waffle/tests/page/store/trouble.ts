@@ -31,7 +31,7 @@ export const Trouble = {
   PAUSE_OPEN: "pause when the file is opened",
   /** It stops once the browser has refused the file, because somebody else has it open. */
   PAUSE_HELD: "pause when the file is held",
-  /** It stands still in a call for the file, where it hears nothing: the first read, or the save of `LAST_WORDS`. */
+  /** It stands still in a call for the file, where it hears nothing. */
   PAUSE_READ: "pause in the first read",
   PAUSE_SAVE: "pause in the last save",
   /** The call that closes the file, which Chromium may never finish after a clear. */

@@ -68,7 +68,8 @@ export async function eraseVolume(
   const { file, giveBack } = await open(name, patience, () => {}).catch(sayBusy)
   if (file) {
     await insistOnDamage(file, programs)
-    if (await file.isSiteCleared()) throw new SiteCleared()
+    // Chromium (159 and 161 at least) can stay for good inside the call that closes a file from before a clear.
+    if (!(await file.isSiteKept())) throw new SiteCleared()
     file.close()
     await file.remove()
   }

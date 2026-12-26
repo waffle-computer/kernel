@@ -6,6 +6,7 @@ import { createRuntime } from "../../../kernel/page/api/start.ts"
 import { startMachine } from "../../../kernel/page/own/machine.ts"
 import type { Runtime } from "../../../runtime.ts"
 import { letGo, takeBack } from "../../../store/disk/disk-hold.ts"
+import { openSign } from "../../../store/disk/site-sign.ts"
 import { Errno } from "../../../vfs/errno.ts"
 import { type Files, FIRST_VOLUME, ROOT_INO, type Room, RoomKind } from "../../kernel/core.ts"
 import { type Deed, type Gate, type Order, PLACES, type Told, Trouble } from "./trouble.ts"
@@ -24,6 +25,9 @@ let areTreesWritten = false
 /** To the disk Worker that was started last, see `Gate`. */
 let gate: Gate | undefined
 let atGate = Promise.withResolvers<void>()
+/** This page's own connection to the site's sign, once it listens for a clear. */
+let sign: IDBDatabase | undefined
+const signEnded = Promise.withResolvers<void>()
 const newCounter = (): Int32Array =>
   new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
 /** The runtime names its disk Worker by its address. Here it gets one of this test, because the page has another beside it. */
@@ -142,6 +146,13 @@ const ops = {
     Atomics.store(gate!.room, 0, 1)
     gate!.gate.postMessage(undefined)
   },
+  /** From now on `hearsClear` can tell. */
+  async listen(): Promise<void> {
+    sign = await openSign(indexedDB)
+    sign.onclose = () => signEnded.resolve()
+  },
+  /** Once the browser has ended this page's connection to the site's sign, as it does in a clear. */
+  hearsClear: (): Promise<void> => signEnded.promise,
   async stop(): Promise<Told | null> {
     return told(() => runtime!.dispose())
   },
