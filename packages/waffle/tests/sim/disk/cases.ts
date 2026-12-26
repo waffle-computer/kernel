@@ -194,8 +194,9 @@ const writeKept = op(OpKind.WRITE, { path: KEPT, length: 2 * BLOCK })
 const readKept = op(OpKind.READ, { path: KEPT })
 const cutOther = op(OpKind.TRUNCATE, { path: "/b", length: BLOCK + 100 })
 /**
- * The disk has the contents of the first commit, but does not take its chunk. Nor does it take the block with which the same save
- * asks whether there is room by now, or that would save the commit after all.
+ * The disk has the contents of the first commit, but does not take its chunk. Nor does it take what the same save writes next, or
+ * that would save the commit after all. Mostly that is the same chunk again. When something else has changed by then, as in
+ * `refused-commit-is-written-over`, it is a block that asks whether there is room by now.
  */
 const refusedOnce: Partial<Turn> = {
   faults: [refusesLog(0, 2)],

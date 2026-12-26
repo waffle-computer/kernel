@@ -45,6 +45,9 @@ export function needsKept({ kind, path }: Op): boolean {
   return path === KEPT && BY_HANDLE.includes(kind)
 }
 
+/** Whether it makes a file whose contents are not in the volume. */
+export const makesLate = ({ kind }: Op): boolean => kind === OpKind.INSTALL || kind === OpKind.PEND
+
 /** One request of the program that uses the volume. What a kind does not need is ignored. */
 export interface Op {
   readonly kind: OpKind

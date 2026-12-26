@@ -1,5 +1,14 @@
 import type { Past, Volume } from "./tab.ts"
-import { DIR_MODE, FILE_MODE, KEPT, needsKept, OpKind, type Model, type Op } from "./model.ts"
+import {
+  DIR_MODE,
+  FILE_MODE,
+  KEPT,
+  makesLate,
+  type Model,
+  needsKept,
+  type Op,
+  OpKind,
+} from "./model.ts"
 
 export interface WriterReport {
   /** Nothing that happens now reaches a program any more. */
@@ -115,7 +124,7 @@ export class Writer {
   private request(op: Op): number {
     const { past } = this
     const model = past.stateAt(past.latest)
-    if (!model.allows(op) || (needsKept(op) && this.kept === undefined)) return NOTHING_CHANGED
+    if (!model.allows(op) || !this.canMake(op)) return NOTHING_CHANGED
     if (op.kind === OpKind.REST) return op.ms
     this.report.note(describe(op))
     this.underway = { ...this.underway, since: this.since }
@@ -126,6 +135,11 @@ export class Writer {
       this.isCalling = false
     }
     return 1
+  }
+
+  private canMake(op: Op): boolean {
+    if (needsKept(op)) return this.kept !== undefined
+    return !makesLate(op) || this.volume.hasLate
   }
 
   private get since(): number {
@@ -325,8 +339,8 @@ export class Writer {
     }
     const model = past.stateAt(past.latest)
     if (!model.has(path)) this.add((next) => next.created(path), path)
-    // One that was empty stays as it was.
-    else if (model.bytesOf(path).length > 0 || model.isElsewhere(path))
+    // One that was empty has new times now, or stays as it was.
+    else if (model.bytesOf(path).length > 0 || model.isElsewhere(path) || volume.renewsEmpty)
       this.add((next) => next.resized(path, 0), path)
     volume.close(handle)
   }

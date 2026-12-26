@@ -273,8 +273,8 @@ A run that finds nothing says less there than the words "the core passes" would:
   `epoll_pwait` for one end of a pipe, file locks, `dup`, `close`, the end of a process, and one signal that is
   sent with `kill`, held back and handled. At a terminal they have `read`, `write`, `poll` for room, and the
   `ioctl` calls that put a group in front, change the settings and throw input or output away. They also take
-  blocks and give them back, and the page clears away one program or gives up the system. The rest of the
-  kernel has no suite on this core.
+  blocks and give them back, and the page clears away one program or gives up the system. The files of a
+  volume have suites of their own, see below. The rest of the kernel has no suite on this core.
 - A terminal and the processes that use it are made in TypeScript before anybody runs. No program has the
   other side of one, and none makes a session or a group.
 - An epoll is made in TypeScript before anybody runs, and after the run TypeScript asks it what it has to tell.
@@ -288,6 +288,27 @@ A run that finds nothing says less there than the words "the core passes" would:
   from the start of the file. A fault in the real part would not show.
 - Some of it is still TypeScript: the change that frees files, those of the disk Worker, those that the page
   makes with the lock in hand, waiting for the lock, and writers that step aside.
+
+### Simulate a volume with the core in Rust
+
+Most suites of the disk are there once more too: `disk-in-rust`, `disk-prompt-in-rust`, `disk-order-in-rust`,
+`disk-torn-in-rust` and `disk-torn-order-in-rust`. They have the same requests, faults and rules. The programs
+make their calls with the core in Rust, in the module that a page loads, with the part beside programs in it.
+The disk Worker is the one in TypeScript, as in a page, and so are most of the planted faults.
+
+`tests/sim/disk/calls.ts` lists what a program can ask of either core. In `calls-in-typescript.ts` and
+`rust/volume-calls.ts` are the two that answer. A call in Rust goes through `PageCore`, because the disk Worker
+has the same thread here, and nobody could sleep until it answers.
+
+What these suites do not see:
+
+- The disk Worker and programs take turns only between two calls, or where the disk Worker gives the lock back.
+  Nobody comes in between inside a call in Rust, also where that gives the lock back.
+- A program can be ended between two steps only as it empties or cuts a long file.
+- Files whose contents are not in the volume yet are left out, with all cases that have some, until the core in
+  Rust makes such files.
+- The core in Rust leaves the last `close` of a file to TypeScript when the file goes then, because it has no
+  name any more or none in memory. Any other call that it leaves fails the run.
 
 ### Run the simulator for hours
 

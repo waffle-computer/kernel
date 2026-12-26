@@ -4,7 +4,13 @@ import type { VolumeProgram } from "./tab.ts"
 import { mutants, orderMutants, tornMutants } from "./mutants.ts"
 import { diskInput, orderInput, TORN_LOOSE_MOST, tornInput } from "./inputs.ts"
 import { runScenario, type DiskInput } from "./scenario.ts"
-import { buildProgram, type Mutant, type Suite } from "../engine.ts"
+import {
+  buildProgram,
+  type Mutant,
+  type PreparedSuite,
+  type Program,
+  type Suite,
+} from "../engine.ts"
 import { diskFile, tableFile } from "./sources.ts"
 
 const PROGRAM = join(import.meta.dir, "volume-program.ts")
@@ -51,42 +57,59 @@ export const LOCK_CHECKS: Mutant = {
   replace: "const isChecked = true\n",
 }
 
-/** The volume of the shared storage under one writer, with crashes and a failing disk. */
-export function diskSuiteWith(name: string, ...changes: readonly Mutant[]): Suite<DiskInput> {
-  return {
-    name,
-    input: diskInput,
-    always: Object.values(DiskCheck),
-    sometimes: Object.values(DiskWitness),
-    delays: [0],
-    mutants,
-    async prepare(mutant) {
-      const variants = [[], [FIRST_FIT], FORGETFUL, [FIRST_FIT].concat(FORGETFUL)]
-      const programs = await Promise.all(
-        variants.map((variant) =>
-          buildProgram<VolumeProgram>(PROGRAM, LOCK_CHECKS, ...changes, ...variant, mutant),
-        ),
-      )
-      return {
-        fingerprint: programs.map(({ fingerprint }) => fingerprint).join(" "),
-        run: (world, input) =>
-          runScenario(
-            world,
-            (name) => {
-              const program = programs[(input.isPacked ? 1 : 0) + (input.isForgetful ? 2 : 0)]!
-              const worker = world.spawn(name, program)
-              return {
-                call: (label, task) => world.call(worker, label, task),
-                end: () => world.kill(worker),
-              }
-            },
-            input,
-          ),
-      }
-    },
-  }
-}
+const VARIANTS = [[], [FIRST_FIT], FORGETFUL, [FIRST_FIT].concat(FORGETFUL)] as const
+/** The program in `entry` with these changes, in each of the variants that an input can ask for. */
+export const buildVariants = <Exports extends VolumeProgram>(
+  entry: string,
+  changes: readonly Mutant[],
+  mutant?: Mutant,
+): Promise<readonly Program<Exports>[]> =>
+  Promise.all(
+    VARIANTS.map((variant) =>
+      buildProgram<Exports>(entry, LOCK_CHECKS, ...changes, ...variant, mutant),
+    ),
+  )
+/** `begin` comes before each task of a program. */
+export const preparedWith = <Exports extends VolumeProgram>(
+  programs: readonly Program<Exports>[],
+  begin: (program: Exports) => void = () => {},
+): PreparedSuite<DiskInput> => ({
+  fingerprint: programs.map(({ fingerprint }) => fingerprint).join(" "),
+  run: (world, input) =>
+    runScenario(
+      world,
+      (name) => {
+        const program = programs[(input.isPacked ? 1 : 0) + (input.isForgetful ? 2 : 0)]!
+        const worker = world.spawn(name, program)
+        return {
+          call: (label, task) =>
+            world.call(worker, label, (exports) => {
+              begin(exports)
+              return task(exports)
+            }),
+          end: () => world.kill(worker),
+        }
+      },
+      input,
+    ),
+})
 
+export interface DiskSuite extends Suite<DiskInput> {
+  /** What is different in the code of all its programs. */
+  readonly changes: readonly Mutant[]
+}
+/** The volume of the shared storage under one writer, with crashes and a failing disk. */
+export const diskSuiteWith = (name: string, ...changes: readonly Mutant[]): DiskSuite => ({
+  name,
+  input: diskInput,
+  always: Object.values(DiskCheck),
+  sometimes: Object.values(DiskWitness),
+  delays: [0],
+  mutants,
+  changes,
+  prepare: async (mutant) =>
+    preparedWith(await buildVariants<VolumeProgram>(PROGRAM, changes, mutant)),
+})
 export const diskSuite = diskSuiteWith("disk")
 /** The same with every step of a new root record in the next commit. Few seeds live long enough for more than the first one otherwise. */
 export const promptSuite = diskSuiteWith("disk-prompt", {
@@ -97,7 +120,7 @@ export const promptSuite = diskSuiteWith("disk-prompt", {
 })
 
 /** The same volume on a disk that promises nothing about the order of its last flushes. */
-const orderSuiteWith = (name: string, looseMost?: number): Suite<DiskInput> => ({
+const orderSuiteWith = (name: string, looseMost?: number): DiskSuite => ({
   ...diskSuiteWith(name),
   input: orderInput(looseMost),
   always: Object.values(OrderCheck),
@@ -111,7 +134,7 @@ export const looseSuites: readonly Suite<DiskInput>[] = [8, 16].map((most) =>
 )
 
 /** Root records arrive in part, while two or three tabs hand the volume over. */
-const tornSuiteWith = (name: string, looseMost: number): Suite<DiskInput> => ({
+const tornSuiteWith = (name: string, looseMost: number): DiskSuite => ({
   ...diskSuiteWith(name),
   input: tornInput(looseMost),
   sometimes: Object.values(TornWitness),
