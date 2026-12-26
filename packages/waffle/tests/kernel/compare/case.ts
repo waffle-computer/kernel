@@ -1,12 +1,5 @@
 /** What a case is, and the calls that many of them make. */
-import {
-  FdFlag,
-  Open,
-  type SignalMode,
-  WaitId,
-  WaitOption,
-  Whence,
-} from "../../../kernel/abi/wire.ts"
+import { FdFlag, Open, type SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import {
   DupFlag,
   END,
@@ -24,10 +17,9 @@ import {
   STEP_LOOKS,
   type Task,
   LockKind,
-  LockMode,
 } from "../core.ts"
-import { Command, Flock } from "../core/added.ts"
 import { observe as observeFor } from "../core/eventful.ts"
+import { lockAll as lockFor } from "../core/programs.ts"
 import { allWritten, AT_CWD } from "../world.ts"
 import type { Answer, Program } from "./program.ts"
 
@@ -160,13 +152,7 @@ export function allSaved(p: Pick<Program, "world">): void {
   p.world.store[Head.MARKED] = 1
 }
 /** Locks all of an open file, for the process or for whoever has that file. */
-export function lockAll(p: Program, owner: Task, fd: number, kind: LockKind): void {
-  const { by } = p.world
-  const errno =
-    kind === LockKind.FLOCK
-      ? by.call(owner, "fd_flock", fd, Flock.EXCLUSIVE)
-      : by.call(owner, "fd_lock", fd, Command.SET, LockMode.WRITE, Whence.SET, 0n, 0n, null)
-  if (errno !== 0) throw new Error(`no lock: ${errno}`)
-}
+export const lockAll = (p: Program, owner: Task, fd: number, kind: LockKind): void =>
+  lockFor(p.world, owner, fd, kind)
 /** The caller hears of all that happens to a file, or in a directory, with a new descriptor. */
 export const observe = (p: Program, path: string): void => observeFor(p.world, p.task, path)
