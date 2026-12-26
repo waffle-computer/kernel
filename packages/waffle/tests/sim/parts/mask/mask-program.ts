@@ -40,8 +40,6 @@ function holderOf(kernel: Kernel): number {
 interface Program {
   readonly kernel: Kernel
   readonly calls: SignalCalls
-  /** Its row. */
-  readonly slot: number
 }
 function programOf(
   { me, memories: [memory], wasm }: Context<MaskPlan>,
@@ -52,7 +50,7 @@ function programOf(
   const slot = slotIn(kernel)
   if (wasm) useRust(kernel, wasm)
   const calls = signalCallsFor(tables, slot, kernel.proc(slot, P.Home), wasm !== undefined)
-  return { kernel, calls, slot }
+  return { kernel, calls }
 }
 function hold(context: Context<MaskPlan>): void {
   const { plan, note } = context
