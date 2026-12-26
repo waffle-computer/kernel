@@ -130,6 +130,13 @@ test("whoever stops waiting ends the Worker, and leaves nothing at the signal", 
   expect(await reasonOf(startQuiet(never, { signal: stop.signal }))).toBe(reason)
   expect(never.told).toEqual([])
 })
+test("a start says whether changes are missing for sure", () => {
+  const since = Date.UTC(2026, 0, 2)
+  expect(new SavesLost(since).message).toContain("has lost changes")
+  expect(new SavesLost(since, true).message).toContain("may have lost changes")
+  expect(new SavesLost(0, true).message).toContain("may have lost everything")
+})
+
 test("the stages of the Worker and what the disk has lost are told, and the start goes on", async () => {
   const stages: unknown[] = []
   const errors: Error[] = []
