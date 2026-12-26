@@ -261,6 +261,9 @@ test("with enough free blocks nobody flushes for those of a deleted file", async
     const { store } = day
     put(store, "/old", 1, 20)
     expect(yield* synced(day)).toBe(0)
+    // Until room for deletions is set aside, which takes flushes too.
+    yield 5 * SECOND_MS
+    expect(file.flushedAt.length).toBeGreaterThan(1)
     expect(store.unlink(ROOT_INO, "/old")).toBe(0)
     expect(yield* synced(day)).toBe(0)
     file.flushedAt.length = 0
@@ -353,7 +356,7 @@ test("programs hear of all that a flush ahead has freed", () => {
     while (disk.step());
     for (let i = 0; i < 5; i++) {
       const before = Atomics.load(w, Head.DISK_FREE)
-      disk.freeSome()
+      disk.flushAhead()
       const free = Atomics.load(w, Head.DISK_FREE)
       expect(free).toBe(disk.space.unused + disk.volume.held.count)
       if (free > before) freed++

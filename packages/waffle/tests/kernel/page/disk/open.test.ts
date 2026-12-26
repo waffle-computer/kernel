@@ -1,22 +1,34 @@
 /** How a disk Worker comes by a volume that somebody else may still have. */
 import { expect, test } from "bun:test"
+import { FakeLocks } from "../../../../../../tools/waffle-sim/origin/locks.ts"
 import {
   HandoffStorage,
+  lockOf,
+  lookFirst,
   openOwn,
   takeAgain,
   takeVolume,
   type VolumeLock,
 } from "../../../../kernel/page/disk-open.ts"
+import { Busy } from "../../../../kernel/page/disk-messages.ts"
 import { ToldFile } from "../../../../kernel/page/disk-progress.ts"
 import { DiskRefusal } from "../../../../kernel/page/disk-trouble.ts"
 import { Errno } from "../../../../vfs/errno.ts"
-import type { DiskFile, Directory, SiteStorage } from "../../../../store/disk/disk-file.ts"
+import {
+  type DiskFile,
+  type Directory,
+  SiteCleared,
+  type SiteStorage,
+} from "../../../../store/disk/disk-file.ts"
 import { MountOver } from "../../../../store/disk/disk-loop.ts"
+import { type Sign, type SignBook, SiteSign } from "../../../../store/disk/site-sign.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { FileState } from "../../core.ts"
 
 const NEVER = 60_000
 const SOON = 5
+const VOLUME = "one"
+const LOCK = `volume:${VOLUME}`
 const [QUOTA, USED] = [1000, 300]
 const giveBack = (): Promise<void> => Promise.resolve()
 const reasonOf = (work: Promise<unknown>): Promise<unknown> =>
@@ -36,8 +48,9 @@ function lockThatIsTaken(isTaken = true): VolumeLock & { release(): void } {
   const free = Promise.withResolvers<() => Promise<void>>()
   if (!isTaken) free.resolve(giveBack)
   return {
-    take(signal) {
-      signal.addEventListener("abort", () => free.reject(signal.reason))
+    take(late, unwanted) {
+      const over = unwanted ? AbortSignal.any([late, unwanted]) : late
+      over.addEventListener("abort", () => free.reject(over.reason))
       return free.promise
     },
     isTaken: () => Promise.resolve(isTaken),
@@ -50,6 +63,22 @@ function toldStages(): { readonly told: string[]; readonly tell: (stage: string)
   return { told, tell: (stage) => told.push(stage) }
 }
 
+test("the browser's locks say at once that a volume is free, or that somebody has it", async () => {
+  // A browser gives each answer in a task of its own.
+  const locks = new FakeLocks({ post: (_client, answer) => void setTimeout(answer) })
+  const { told, tell } = toldStages()
+  const taking = (page: string, onBusy: Busy) =>
+    takeVolume(lockOf(VOLUME, locks.manager(page)), { onBusy, reloadGraceMs: 0 }, tell)
+  const first = await taking("first", Busy.Wait)
+  expect(told).toEqual([])
+  expect(await codeOf(taking("second", Busy.Error))).toBe("WORKSPACE_BUSY")
+  const second = taking("second", Busy.Wait)
+  await first()
+  await (
+    await second
+  )()
+  expect([told, locks.heldNames()]).toEqual([["lock-waiting"], []])
+})
 test("a free volume is taken, and nobody is told of a wait", async () => {
   const { told, tell } = toldStages()
   const patience = { onBusy: "error", reloadGraceMs: NEVER } as const
@@ -84,7 +113,7 @@ test("a volume that became free while the page stood still is not refused", asyn
   const free = lockThatIsTaken(false)
   let asked = 0
   const lock: VolumeLock = {
-    take: (signal) => (asked++ === 0 ? taken : free).take(signal),
+    take: (...ends) => (asked++ === 0 ? taken : free).take(...ends),
     isTaken: () => Promise.resolve(false),
     answered: taken.answered,
   }
@@ -109,10 +138,10 @@ test("that is so also when it waits once more, because the volume was free as it
   const again = Promise.withResolvers<void>()
   let asked = 0
   const lock: VolumeLock = {
-    take: (signal) => {
-      if (asked++ === 0) return first.take(signal)
+    take: (...ends) => {
+      if (asked++ === 0) return first.take(...ends)
       again.resolve()
-      return second.take(signal)
+      return second.take(...ends)
     },
     isTaken: () => Promise.resolve(false),
     answered: first.answered,
@@ -122,6 +151,42 @@ test("that is so also when it waits once more, because the volume was free as it
   await again.promise
   over.abort("given up")
   expect(await taking).toBe("given up")
+})
+/** A page looks who has the volume, to take it from its own disk Worker. It has no time until `goOn`. */
+async function siteWithLookingPage() {
+  const locks = new FakeLocks()
+  const page = locks.manager("page")
+  const looks = Promise.withResolvers<void>()
+  const time = Promise.withResolvers<() => unknown>()
+  void page.request(`taking:${VOLUME}`, async () => {
+    looks.resolve()
+    return (await time.promise)()
+  })
+  await looks.promise
+  return { locks, page, goOn: time.resolve }
+}
+const HURRIED = [
+  { onBusy: "error", reloadGraceMs: 0 },
+  { onBusy: "error", reloadGraceMs: SOON },
+] as const
+test.each(HURRIED)(
+  "%p gets a volume that nobody has, although a page that may take it away stands still",
+  async (patience) => {
+    const { locks } = await siteWithLookingPage()
+    await takeVolume(lockOf(VOLUME, locks.manager("disk")), patience, () => {})
+    expect(locks.holder(LOCK)).toBe("disk")
+  },
+)
+test.each(HURRIED)("%p gets a volume that such a page has just taken from it", async (patience) => {
+  const { locks, page, goOn } = await siteWithLookingPage()
+  const taking = takeVolume(lockOf(VOLUME, locks.manager("disk")), patience, () => {})
+  // Long after its time is over.
+  await Bun.sleep(10 * SOON)
+  goOn(() => page.request(LOCK, { steal: true }, () => undefined))
+  const giveVolumeBack = await taking
+  expect(locks.holder(LOCK)).toBe("disk")
+  await giveVolumeBack()
+  expect(locks.heldNames()).toEqual([])
 })
 test("whoever wants a volume back does not get it from another owner, unless that one goes at once", async () => {
   const { signal } = new AbortController()
@@ -182,8 +247,9 @@ const HELD = "NoModificationAllowedError"
 const LOST = "InvalidStateError"
 const patient = (handoffTimeoutMs: number) =>
   ({ onBusy: "error", reloadGraceMs: 0, handoffTimeoutMs }) as const
+const NO_SIGN = Promise.resolve(undefined)
 const openIn = (site: SiteStorage, handoffMs: number, tell: (stage: string) => void) =>
-  openOwn("one", patient(handoffMs), tell, lockThatIsTaken(false), site)
+  openOwn({ sign: NO_SIGN })("one", patient(handoffMs), tell, lockThatIsTaken(false), site)
 
 /** The volume was there before. */
 function siteWithFile(refusals: string[]): Site {
@@ -199,6 +265,85 @@ test("a file that its last owner has for a moment longer is waited for, and that
   expect(told).toEqual(["lock-acquired", "storage-handoff"])
   expect(site.opened).toBe(1)
   expect(file.getSize()).toBe(0)
+})
+test("the file is opened only once the browser has answered about the site's sign", async () => {
+  const site = new Site()
+  const finding = Promise.withResolvers<undefined>()
+  const own = openOwn({ sign: finding.promise })
+  const opening = own("one", patient(0), () => {}, lockThatIsTaken(false), site)
+  await Bun.sleep(1)
+  expect(site.opened).toBe(0)
+  finding.resolve(undefined)
+  await opening
+  expect(site.opened).toBe(1)
+})
+test("a volume is opened only in the site's folder from before the first lock", async () => {
+  const site = siteWithFile([])
+  const own = openOwn({ root: Promise.resolve(new Site()), sign: NO_SIGN })
+  const opening = own("one", patient(0), () => {}, lockThatIsTaken(false), site)
+  await expect(opening).rejects.toBeInstanceOf(SiteCleared)
+  expect(site.opened).toBe(0)
+})
+test("a clear that comes just before the file is made is told as one, also without a sign", async () => {
+  const site = new Site()
+  const root = await site.getDirectory()
+  site.getFileHandle = () => {
+    site.getDirectory = () => Promise.resolve(new Site())
+    return Promise.reject(new Named("NotFoundError"))
+  }
+  const own = openOwn({ root: Promise.resolve(root), sign: NO_SIGN })
+  const opening = own("one", patient(0), () => {}, lockThatIsTaken(false), site)
+  await expect(opening).rejects.toBeInstanceOf(SiteCleared)
+})
+test("the first look is over when the site's folder is there, or when it failed", async () => {
+  const site = new Site()
+  const folder = Promise.withResolvers<Directory>()
+  site.getDirectory = () => folder.promise
+  let isOver = false
+  const looking = lookFirst(site).then((look) => {
+    isOver = true
+    return look.root
+  })
+  await Bun.sleep(1)
+  expect(isOver).toBe(false)
+  folder.resolve(site)
+  expect(await looking).toBe(site)
+  const { root } = await lookFirst(noRoot(new Named("SecurityError")))
+  await expect(root).rejects.toBeInstanceOf(DiskRefusal)
+})
+const signOf = (text: string): Sign => ({ text, madeAt: 0 })
+const book = (read: () => Promise<Sign>): SignBook => ({ read, close: () => {} })
+const ended = async (): Promise<never> => Promise.reject(new Named(LOST))
+/** The site's sign after the browser has ended the connection to it, with this text in the database now. */
+const signWith = (text: string): Promise<SiteSign> =>
+  Promise.resolve(
+    new SiteSign(async () => book(async () => signOf(text)), {
+      book: book(ended),
+      sign: signOf("first"),
+    }),
+  )
+test.each([
+  { step: "the site's folder", site: noRoot(new Named("NotFoundError")) },
+  { step: "the file", site: new Site([LOST, LOST]) },
+])("when $step fails, the site's sign says whether everything was cleared", async ({ site }) => {
+  const opening = async (text: string): Promise<unknown> => {
+    const own = openOwn({ sign: signWith(text) })
+    return own("one", patient(0), () => {}, lockThatIsTaken(false), site)
+  }
+  await expect(opening("second")).rejects.toBeInstanceOf(SiteCleared)
+  await expect(opening("first")).rejects.not.toBeInstanceOf(SiteCleared)
+})
+test("a clear that breaks off the look for the site's folder doesn't end the start", async () => {
+  const site = new Site()
+  const folder = site.getDirectory()
+  let isBrokenOff = false
+  site.getDirectory = () => {
+    if (isBrokenOff) return folder
+    isBrokenOff = true
+    return Promise.reject(new Named("AbortError"))
+  }
+  await openIn(site, 0, () => {})
+  expect(site.opened).toBe(1)
 })
 test("how much more the site may store reaches whoever saves the volume", async () => {
   const { file } = await openIn(new Site(), 0, () => {})

@@ -2,7 +2,7 @@ import { checksum, PAGE, PAGE_WORDS } from "../../kernel/core.ts"
 import { Damaged } from "./damage.ts"
 import { type DiskFile, readAt, Unreadable } from "./disk-file.ts"
 import { isThereFrom } from "./flushes.ts"
-import { SEGMENT, SEGMENT_BLOCKS, type Space, writeAll } from "./space.ts"
+import { SEGMENT, SEGMENT_BLOCKS, type Space } from "./space.ts"
 
 /**
  * The log is a chain of 1 MiB segments anywhere in the volume's file. It holds groups of chunks. One group is one
@@ -100,7 +100,15 @@ export class SegmentLog {
     this.here = found?.here ?? { ...place, ...UNWRITTEN }
     this.segments = found?.segments ?? [place.segment]
     this.before = found?.before ?? place
-    for (const segment of this.segments) space.markLog(segment)
+    for (const segment of this.segments) {
+      space.markLog(segment)
+      space.wrote(segment * SEGMENT_BLOCKS, this.writtenIn(segment))
+    }
+  }
+  /** So many blocks from its start on: the log goes through a segment from end to end, and leaves it only when it is full. */
+  private writtenIn(segment: number): number {
+    if (segment === this.here.segment) return this.here.at / PAGE
+    return segment === this.here.next ? 0 : SEGMENT_BLOCKS
   }
 
   /** Bytes in this log so far, since it was opened. */
@@ -133,6 +141,12 @@ export class SegmentLog {
   get place(): LogPlace {
     const { segment, at, group, sum } = this.here
     return { segment, at, group, sum }
+  }
+
+  /** The segments that the next groups go to. Behind the last one, they hold nothing that anybody needs. */
+  get ahead(): readonly number[] {
+    const { segment, next } = this.here
+    return next === 0 ? [segment] : [segment, next]
   }
 
   /** No mount reads what is before this place any more. Some segments may be `kept` for another reason. */
@@ -206,7 +220,7 @@ export class SegmentLog {
     const w = this.words
     w.set([0, CHUNK_MAGIC, this.id[0], group, piece, (used - Chunk.WORDS) * 4, flags, next, sum])
     w[Chunk.SUM] = checksum(w, Chunk.MAGIC, used, this.id[1])
-    writeAll(this.space.file, this.chunk.subarray(0, used * 4), segment * SEGMENT + at)
+    this.space.writeAt(this.chunk.subarray(0, used * 4), segment * SEGMENT + at)
     this.here = after(this.here, used * 4, group, w[Chunk.SUM]!)
   }
 
@@ -216,8 +230,18 @@ export class SegmentLog {
     const reader = new Reader(this.space.file, this.id, this.before)
     const words = reader.group()
     if (!words) throw new Damaged("the last commit")
-    for (const { at, bytes } of reader.chunks) writeAll(this.space.file, bytes, at)
+    for (const { at, bytes } of reader.chunks) this.space.writeAt(bytes, at)
     return words
+  }
+
+  /** The next `count` blocks have a place on the device for certain, as far as the segment goes. Throws `NotWritten`. */
+  secure(count: number): void {
+    const { segment, at } = this.here
+    const next = segment * SEGMENT_BLOCKS + at / PAGE
+    const end = Math.min(next + count, (segment + 1) * SEGMENT_BLOCKS)
+    let from = next
+    while (from < end && this.space.written.has(from)) from++
+    if (from < end) this.space.write(new Uint8Array((end - from) * PAGE), from)
   }
 
   /**
@@ -228,7 +252,7 @@ export class SegmentLog {
    */
   clearNext(): void {
     const { segment, at } = this.here
-    writeAll(this.space.file, new Uint8Array(PAGE), segment * SEGMENT + at)
+    this.space.writeAt(new Uint8Array(PAGE), segment * SEGMENT + at)
   }
 
   /**

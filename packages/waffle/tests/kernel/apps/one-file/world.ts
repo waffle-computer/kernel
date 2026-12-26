@@ -1,7 +1,6 @@
 /** Starts of programs, with somebody else who does something at one of their steps. */
 import { expect } from "bun:test"
 import { BLOCK } from "../../../../kernel/abi/calls.ts"
-import { RustCore } from "../../../../kernel/core/core.ts"
 import { admit } from "../../../../kernel/worker/admission/admit.ts"
 import { compile } from "../../../../kernel/worker/compile.ts"
 import { type HostOptions, Spread } from "../../../../kernel/worker/options.ts"
@@ -15,12 +14,12 @@ import {
   Head,
   Kernel,
   NONE,
+  type RustCore,
   Signal,
   signaled,
   startErrnoOf,
 } from "../../core.ts"
-import { Core, coreNamed } from "../../core/builds.ts"
-import { CheckedCore } from "../../core/checked.ts"
+import { type AnyRustCore, ownCore } from "../own-core.ts"
 import { type Page, pageOn } from "../page.ts"
 import { type Change, clear, put, RUNNABLE } from "./changes.ts"
 import { ending, execs, LARGE, LOOKED_AT, ONE, OTHER, spawns, SYSTEM, TWO } from "./programs.ts"
@@ -66,7 +65,6 @@ class WatchedFiles extends Files {
     return super.close(handle)
   }
 }
-type AnyRustCore = new (...given: Parameters<NonNullable<HostOptions["coreOf"]>>) => RustCore
 /** Its steps are the calls for a start. What one of them does in Rust is a change of its own, or only a look. */
 const watched = (OfBuild: AnyRustCore): AnyRustCore =>
   class extends OfBuild {
@@ -101,12 +99,6 @@ const watched = (OfBuild: AnyRustCore): AnyRustCore =>
       return super.forgetProgram(...given)
     }
   }
-function watchedCore(): Pick<HostOptions, "coreOf"> {
-  const core = coreNamed(process.env.LAB_CORE)
-  if (core === Core.TYPESCRIPT) return {}
-  const Watched = watched(core === Core.CHECKED ? CheckedCore : RustCore)
-  return { coreOf: (modules, around) => new Watched(modules, around) }
-}
 /** Lets another Worker start every program, and starts what others give it. */
 export class ApartHost extends SuspendHost {
   protected override mustLeave(): boolean {
@@ -116,7 +108,7 @@ export class ApartHost extends SuspendHost {
 /** A second Worker beside that of `host`. It starts whatever that one doesn't. */
 export function beside(
   { files, kernel: { memory, at }, image }: SuspendHost,
-  options: Pick<HostOptions, "compile" | "checked">,
+  options: Pick<HostOptions, "compile" | "checked" | "memory">,
   Host = SuspendHost,
   OwnFiles = Files,
 ): SuspendHost {
@@ -181,7 +173,7 @@ export async function world({ isApart = false, ...options }: Options = {}): Prom
     Files: WatchedFiles,
     Host,
     compile: compileChecked,
-    ...watchedCore(),
+    ...ownCore(watched),
     ...options,
   })
   const { files, kernel } = host

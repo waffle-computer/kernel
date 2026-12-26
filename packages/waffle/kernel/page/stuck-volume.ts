@@ -22,8 +22,12 @@ export const stuckVolume = (
   isThere: () => isVolumeThere(name),
   async free() {
     const late = new AbortController()
-    await answerOr(whenReleased(locks, lifeLock(life), late.signal), undefined)
+    const ending = whenReleased(locks, lifeLock(life), late.signal).then(() => true)
+    const isGone = await answerOr(ending, false)
     late.abort()
+    // All its locks went with it, so nobody has to ask who has which. At that question Chromium ends every page of the site that it
+    // keeps for going back and that has a lock.
+    if (isGone) return
     // One that is still there has the only open file, so whoever gets the lock now waits for that file.
     await answerOr(freeVolume(name, life, locks), undefined)
   },

@@ -1,22 +1,25 @@
 //! What an open file is, and what a program changes of a file besides its names and bytes: the mode and the times.
 use crate::calls::{Behind, Caller, Given, begin, with_paths};
-use crate::files::find;
+use crate::files::find_node;
 use crate::inodes::{Times, dirty_inode};
-use crate::names::unwatched;
-use crate::path::Who;
+use crate::notices::{tell_found, tell_open};
+use crate::path::{Rights, Who};
 use crate::pipes::held;
-use crate::stat::{Head64, is_terminal, read_row};
-use abi::layout::{Errno, FileType, file_system, may, mode_bit, set_time, terminal_device};
+use crate::proc;
+use crate::stat::{Head64, read_row};
+use crate::terminals::{self, TerminalName};
+use abi::layout::{Errno, FileType, file_system, may, set_time, store, terminal_device, told};
 use abi::{Answer, Refusal, follow};
 use core::arch::wasm32::v128;
 use ground::edit::{Edit, Names, edit};
 use ground::host;
-use ground::ids::{HandleId, InodeId};
-use ground::lock::{self, Outside};
+use ground::ids::{FileId, HandleId, InodeId, Node, ProcId};
+use ground::lock::{self, Outside, Quiet};
+use ground::packed::Packed;
 use ground::tables::area::{Found, Loaded};
-use ground::tables::files::File;
+use ground::tables::files::{Descriptor, File};
 use ground::tables::processes::{Gid, Uid};
-use ground::tables::store::Inode;
+use ground::tables::store::{Inode, Mode};
 use ground::word::{OrZero, Word};
 
 /// As `stat_into`, for an open file.
@@ -27,35 +30,50 @@ pub extern "C" fn fstat_into(caller: u32, fd: i32) -> Loaded {
 }
 #[inline(always)]
 fn fstat(outside: &mut Outside, me: Caller, fd: i32) -> Result<&'static Found, Refusal> {
+    let open = || me.descriptor(fd).map(Descriptor::file).ok_or(Errno::EBADF);
     // Nobody else can close it then. Only its inode may be changing.
     if me.is_alone()
-        && let Some(told) = tell(me, fd)?
+        && let Some(told) = tell(None, me, open()?)?
     {
         return Ok(told);
     }
-    lock::with_hot(outside, me.worker, |_| {
-        tell(me, fd)?.ok_or(Refusal::NotHere)
+    lock::with_hot(outside, me.worker, |locked| {
+        tell(Some(locked.quiet()), me, open()?)?.ok_or(Refusal::NotHere)
     })
 }
-/// Nothing when somebody was changing the file.
+/// The same for the link of an open file in `/proc` that leads to no other file, such as that of a pipe. It leads to what is open.
+#[inline(never)]
+pub fn tell_linked(quiet: Quiet, caller: u32, link: ProcId) -> Packed<Result<(), Refusal>> {
+    let file = proc::open_file(quiet, link).ok_or(Refusal::NotHere);
+    let told = file.and_then(|file| tell(Some(quiet), Caller::of(caller), file));
+    Packed::new(told.and_then(|told| told.map(|_| ()).ok_or(Refusal::NotHere)))
+}
+/// Nothing when somebody was changing the file, or when it is one of `/proc`, which is looked at with the lock.
 #[inline(always)]
-fn tell(me: Caller, fd: i32) -> Result<Option<&'static Found>, Refusal> {
-    let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file();
+fn tell(quiet: Option<Quiet>, me: Caller, file: FileId) -> Result<Option<&'static Found>, Refusal> {
     let row = file.row();
     let out = me.area().out();
     match Behind::of(row.kind().get()) {
-        Behind::Store => {
-            let inode = inode_behind(row)?;
-            if is_terminal(inode.row()) {
-                return Err(Refusal::NotHere);
+        Behind::Store => match (node_on(row.handle())?, quiet) {
+            (Node::Stored(inode), _) => {
+                let before = inode.row().seq().load();
+                if !read_row(me.area(), out, inode, before) {
+                    return Ok(None);
+                }
+                // `O_PATH` opens the name itself.
+                if let Some(name) = TerminalName::at(inode.row()) {
+                    terminals::tell_named(out, name);
+                }
             }
-            let before = inode.row().seq().load();
-            if !read_row(me.area(), out, inode, before) {
-                return Ok(None);
+            (Node::Computed(file), Some(quiet)) => {
+                proc::stat(quiet, file, me.thread.home().get(), out)?;
             }
-        }
+            (Node::Computed(_), None) => return Ok(None),
+        },
         Behind::Fifo => {
-            let inode = inode_of(row.name())?;
+            let Node::Stored(inode) = node_on(row.name())? else {
+                return Err(Refusal::NotHere);
+            };
             if !read_row(me.area(), out, inode, inode.row().seq().load()) {
                 return Ok(None);
             }
@@ -74,11 +92,30 @@ fn tell(me: Caller, fd: i32) -> Result<Option<&'static Found>, Refusal> {
             let device = terminal_device::PTY_MAJOR + row.terminal().get().index() as i32;
             out.device().put(device as u32);
         }
+        Behind::Event
+        | Behind::Timer
+        | Behind::Signals
+        | Behind::Epoll
+        | Behind::Watching
+        | Behind::Process => {
+            tell_nameless(out, file.index(), file_system::OTHERS, FileType::Unknown);
+        }
+        Behind::Socket => {
+            const FOR_ALL: u32 = 0o777;
+            tell_nameless(out, file.index(), file_system::OTHERS, FileType::Socket);
+            out.mode().put(out.mode().get() | FOR_ALL);
+            out.uid().put(row.uid().get());
+            out.gid().put(row.gid().get());
+        }
+        Behind::Tty | Behind::Master => {
+            tell_nameless(out, 0, file_system::TERMINALS, FileType::Char);
+            terminals::tell_open(out, row);
+        }
         Behind::Elsewhere => return Err(Refusal::NotHere),
     }
     Ok(Some(out))
 }
-/// A file that has no name anywhere. Its number is that of the row at `index`, and it has no times.
+/// A file that has no name anywhere. Its number is that of the row at `index`, it has no times, and it belongs to root.
 #[inline(always)]
 fn tell_nameless(out: &Found, index: u32, system: i32, kind: FileType) {
     const PRIVATE: u32 = 0o600;
@@ -96,18 +133,29 @@ fn tell_nameless(out: &Found, index: u32, system: i32, kind: FileType) {
     out.modified().put(0);
     out.changed().put(0);
 }
-/// The inode of the store that a file is open on. `NotHere` for one of `/proc`.
+/// What a file is open on.
 #[inline(always)]
-pub fn inode_behind(file: &File) -> Result<InodeId, Refusal> {
-    inode_of(file.handle())
+pub fn node_behind(file: &File) -> Result<Node, Refusal> {
+    node_on(file.handle())
+}
+/// The same for whoever changes more than its bytes, with the handle, which knows by which name the file was found.
+#[inline(always)]
+fn opened_inode(file: &File) -> Result<(HandleId, InodeId), Refusal> {
+    let handle = file.handle().get().ok_or(Refusal::NotHere)?;
+    Ok((handle, changeable(node_behind(file)?)?))
 }
 #[inline(always)]
-fn inode_of(handle: &Word<OrZero<HandleId>>) -> Result<InodeId, Refusal> {
+fn node_on(handle: &Word<OrZero<HandleId>>) -> Result<Node, Refusal> {
     let handle = handle.get().ok_or(Refusal::NotHere)?.row();
-    let inode = handle.inode().get();
-    inode
-        .filter(|inode| !inode.is_computed())
-        .ok_or(Refusal::NotHere)
+    handle.node().get().ok_or(Refusal::NotHere)
+}
+/// The inode, for whoever changes more than its bytes. Of `/proc` nobody can.
+#[inline(always)]
+fn changeable(node: Node) -> Result<InodeId, Errno> {
+    match node {
+        Node::Stored(inode) => Ok(inode),
+        Node::Computed(_) => Err(Errno::EPERM),
+    }
 }
 
 // Modes
@@ -131,11 +179,17 @@ pub extern "C" fn chmod(
         let ms = host::now(outside);
         edit(outside, me.worker, |edit| {
             let question = given.by(edit.quiet(), me)?;
-            let inode = find(edit.quiet(), question)?;
+            let inode = changeable(find_node(edit.quiet(), question)?)?;
             if inode.row().mode().get().is(FileType::Link) {
                 return Err(Errno::ENOTSUP.into());
             }
-            set_mode(edit, question.who, inode, mode, ms)
+            if let Some(terminal) = terminals::behind(inode.row())? {
+                terminals::set_mode(*edit, question.who, terminal, mode)?;
+            } else {
+                set_mode(edit, question.who, inode, mode, ms)?;
+            }
+            tell_found(*edit, told::ATTRIBUTES, inode, question);
+            Ok(())
         })
     })
 }
@@ -146,12 +200,16 @@ pub extern "C" fn chmod_open(caller: u32, fd: i32, mode: u32) -> Answer {
     let ms = host::now(&outside);
     edit(&mut outside, me.worker, |edit| {
         let file = me.file(fd)?;
-        match Behind::of(file.kind().get()) {
-            Behind::Store => {}
-            Behind::Pipe(_) | Behind::Fifo | Behind::Terminal => return Err(Errno::ESPIPE.into()),
-            Behind::Elsewhere => return Err(Refusal::NotHere),
+        let who = Who::of(me.process);
+        let behind = Behind::of(file.kind().get());
+        if let Behind::Tty | Behind::Master = behind {
+            return terminals::set_open_mode(*edit, who, file, mode).unpack();
         }
-        set_mode(edit, Who::of(me.process), inode_behind(file)?, mode, ms)
+        behind.stored_or(Errno::ESPIPE)?;
+        let (handle, inode) = opened_inode(file)?;
+        set_mode(edit, who, inode, mode, ms)?;
+        tell_open(*edit, told::ATTRIBUTES, inode, handle);
+        Ok(())
     })
     .into()
 }
@@ -164,16 +222,9 @@ fn set_mode(
     ms: f64,
 ) -> Result<(), Refusal> {
     const SEARCH: u32 = 0o111;
-    unwatched()?;
     let row = inode.row();
-    if !owns(who, row) {
-        return Err(Errno::EPERM.into());
-    }
     let old = row.mode().get();
-    // Nobody runs a file as a group that its owner isn't in.
-    let is_member = who.uid == Uid::ROOT || row.gid().is(who.gid);
-    let refused = if is_member { 0 } else { mode_bit::SET_GROUP };
-    let new = old.permitting(permissions & !refused);
+    let new = Rights::of(row).permitting(who, permissions)?;
     if old.is(FileType::Dir) && (old.bits() ^ new.bits()) & SEARCH != 0 {
         edit.open_names(Names::Stay, inode, inode);
     } else {
@@ -240,6 +291,15 @@ impl NewTimes {
         }
         self.has(set_time::MTIME).then_some(self.modified)
     }
+    /// What it is called on Linux, one of the bits in `layout::told`.
+    #[inline(always)]
+    fn change(self) -> i32 {
+        match (self.has(Self::READ), self.has(Self::WRITTEN)) {
+            (true, true) => told::ATTRIBUTES,
+            (true, false) => told::READ,
+            (false, _) => told::WRITTEN,
+        }
+    }
     /// Whoever may write a file may do that, and everything else is for its owner.
     #[inline(always)]
     fn are_both_now(self) -> bool {
@@ -263,12 +323,11 @@ pub extern "C" fn set_times(
     let ms = host::now(&outside);
     edit(&mut outside, me.worker, |edit| {
         let file = me.file(fd)?;
-        match Behind::of(file.kind().get()) {
-            Behind::Store => {}
-            Behind::Pipe(_) | Behind::Fifo | Behind::Terminal => return Err(Errno::EBADF.into()),
-            Behind::Elsewhere => return Err(Refusal::NotHere),
-        }
-        give_times(edit, Who::of(me.process), inode_behind(file)?, new, ms)
+        Behind::of(file.kind().get()).stored_or(Errno::EBADF)?;
+        let (handle, inode) = opened_inode(file)?;
+        give_times(edit, Who::of(me.process), inode, new, ms)?;
+        tell_open(*edit, new.change(), inode, handle);
+        Ok(())
     })
     .into()
 }
@@ -296,14 +355,15 @@ pub extern "C" fn set_times_at(
         let ms = host::now(outside);
         edit(outside, me.worker, |edit| {
             let question = given.by(edit.quiet(), me)?;
-            let inode = find(edit.quiet(), question)?;
-            give_times(edit, question.who, inode, new, ms)
+            let inode = changeable(find_node(edit.quiet(), question)?)?;
+            give_times(edit, question.who, inode, new, ms)?;
+            tell_found(*edit, new.change(), inode, question);
+            Ok(())
         })
     })
 }
 #[inline(always)]
 fn give_times(edit: Edit, who: Who, inode: InodeId, new: NewTimes, ms: f64) -> Result<(), Refusal> {
-    unwatched()?;
     let row = inode.row();
     if !owns(who, row) {
         if !new.are_both_now() {
@@ -345,20 +405,31 @@ pub extern "C" fn access(
     with_paths(caller, |outside, me| {
         lock::with(outside, me.worker, |locked| {
             let question = given.by(locked.quiet(), me)?;
-            let inode = find(locked.quiet(), question)?;
-            may_use(question.who, inode.row(), wanted)
+            let quiet = locked.quiet();
+            match find_node(quiet, question)? {
+                Node::Stored(inode) if TerminalName::at(inode.row()).is_some() => {
+                    terminals::may_use(question.who, inode.row(), wanted).unpack()
+                }
+                Node::Stored(inode) => Rights::of(inode.row()).let_use(question.who, wanted),
+                // The link of a pipe or a terminal, which leads to that itself.
+                Node::Computed(file) if follows && proc::is_link(file) => {
+                    tell_linked(quiet, caller, file).unpack()?;
+                    told_rights(me.area().out()).let_use(question.who, wanted)
+                }
+                Node::Computed(file) => Ok(proc::may_use(quiet, question.who.uid, file, wanted)?),
+            }
         })
     })
 }
+/// Of an open file that isn't in the store, which `out` tells about. None of them is a directory.
 #[inline(always)]
-fn may_use(who: Who, row: &Inode, wanted: i32) -> Result<(), Refusal> {
-    const ANY_RUN: u32 = 0o111;
-    let mode = row.mode().get();
-    // Root runs a file only when its mode lets somebody run it.
-    let runs = wanted & may::SEARCH != 0 && !mode.is(FileType::Dir);
-    let is_for_nobody = runs && mode.bits() & ANY_RUN == 0;
-    if is_for_nobody || !who.may(row, mode, wanted & (may::READ | may::WRITE | may::SEARCH)) {
-        return Err(Errno::EACCES.into());
+fn told_rights(out: &Found) -> Rights {
+    Rights {
+        uid: out.uid().get(),
+        gid: out.gid().get(),
+        mode: Mode::new(
+            FileType::Unknown,
+            out.mode().get() & store::PERMISSIONS as u32,
+        ),
     }
-    Ok(())
 }

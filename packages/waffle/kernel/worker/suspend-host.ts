@@ -15,7 +15,7 @@ import {
 import {
   alarmOf,
   type Files,
-  Condemned,
+  ForRoom,
   type Kernel,
   HOME,
   Job,
@@ -30,6 +30,7 @@ import {
 import { copyGlobals, endSaving, goOnInHandler, modeOf } from "./handler-fork.ts"
 import { Host, mapOf, resumeJob } from "./host.ts"
 import { host } from "./host-calls.ts"
+import type { Waiting } from "./instances/memory-budget.ts"
 import { type HostOptions, Spread } from "./options.ts"
 import type { ProgramFile } from "./program-file.ts"
 import { arenaOf, type Image, Mode, type Program, rewind, type Snapshot } from "./program.ts"
@@ -55,8 +56,8 @@ const tryStack = (frames: number): number => (frames === 0 ? 0 : tryStack(frames
 /** How many slices one turn of the event loop has room for. After that a program that begins is turned away. */
 const MOST_SLICES = 4
 /**
- * What one that was turned away passes the next time. The call in which it gave way asks once more before the program itself
- * goes on, and others may run in between.
+ * What one that gave way passes the next time. The call in which it did asks once more before the program itself goes on, and
+ * others may run in between.
  */
 const OWED_CHECKPOINTS = 2
 /** How often a program that has unwound already asks for the copies that it needs. It can do nothing but end after that. */
@@ -83,12 +84,12 @@ export class SuspendHost extends Host {
   private readonly waiting = new Map<number, Task>()
   /** Programs that go on after a turn of the event loop. */
   private readonly nextTurn: (() => void)[] = []
-  /** The same for those that have used up a slice, and whether they let the others go first the last time. */
+  /** The same for those that have used up a slice, the one that has waited longest first, and whether they let the others go first the last time. */
   private readonly nextSlice: (() => void)[] = []
   private heldBack = false
-  /** The same for those that found no time left, the one that has waited longest first. */
+  /** The same for those that have waited for something or have just begun, and found no time left. */
   private readonly turnedAway: (() => void)[] = []
-  /** So many slices of this turn are for them. */
+  /** So many slices of this turn are for some who gave way, and have not begun yet. */
   private reserved = 0
   /** A turn for them is on its way. */
   private isTurnComing = false
@@ -158,7 +159,7 @@ export class SuspendHost extends Host {
     try {
       step()
     } catch (error) {
-      if (error instanceof Condemned) this.stop()
+      if (this.kernel.mutex.isRetired) this.stop()
       else if (this.inLine > 0) this.askTurn()
       throw error
     }
@@ -187,16 +188,18 @@ export class SuspendHost extends Host {
     if (this.computing.size > 0) this.sayNeed()
   }
   private goOnAll(): void {
+    const { nextSlice, nextTurn, turnedAway } = this
     // Whoever has used up a slice runs when the others wait or have used up theirs, but steps back only once.
-    this.heldBack = !this.heldBack && this.nextSlice.length > 0 && this.active > this.computing.size
-    this.reserved = Math.min(this.turnedAway.length, MOST_SLICES)
-    const turns = this.nextTurn.length
-    const slices = this.heldBack ? 0 : this.nextSlice.length
-    if (this.heldBack || this.reserved < this.turnedAway.length) this.askTurn()
+    this.heldBack = !this.heldBack && nextSlice.length > 0 && this.active > this.computing.size
+    const slices = this.heldBack ? 0 : Math.min(nextSlice.length, MOST_SLICES)
+    const others = Math.min(turnedAway.length, MOST_SLICES - slices)
+    this.reserved = slices + others
+    const turns = nextTurn.length
+    if (slices < nextSlice.length || others < turnedAway.length) this.askTurn()
     // Each leaves its list just before it goes on. If one fails, the others are still there for the next turn.
-    for (let i = 0; i < this.reserved; i++) this.turnedAway.shift()!()
-    for (let i = 0; i < turns; i++) this.nextTurn.shift()!()
-    for (let i = 0; i < slices; i++) this.nextSlice.shift()!()
+    for (let i = 0; i < others; i++) turnedAway.shift()!()
+    for (let i = 0; i < turns; i++) nextTurn.shift()!()
+    for (let i = 0; i < slices; i++) nextSlice.shift()!()
   }
   /** Their timers come late or, in WebKit, not at all while turns follow each other. */
   private wakeDue(time: number): void {
@@ -293,7 +296,8 @@ export class SuspendHost extends Host {
     if (this.current !== p) {
       // Signal handlers that end at once can let two programs take turns in microtasks, and each would begin a new slice for ever.
       const hasTime = time - this.turnStart < (MOST_SLICES - this.reserved) * this.sliceMs
-      if (!hasTime && p.owed === 0) return this.giveTurn(p, OWED_CHECKPOINTS)
+      if (!hasTime && p.owed === 0) return this.giveTurn(p)
+      if (p.owed === OWED_CHECKPOINTS && this.reserved > 0) this.reserved--
       p.owed = Math.max(0, p.owed - 1)
       this.beginTurn(p, time)
       return 0
@@ -319,9 +323,8 @@ export class SuspendHost extends Host {
     const isAwaited = time >= this.dueAt || this.active > this.computing.size
     return isAwaited && this.computing.has(p) ? this.sharedEnd : this.sliceEnd
   }
-  private giveTurn(p: Task, owed = 0): number {
+  private giveTurn(p: Task): number {
     p.yielding = true
-    p.owed = owed
     return BLOCK
   }
 
@@ -338,22 +341,27 @@ export class SuspendHost extends Host {
   }
   private pause(p: Task): Promise<void> {
     this.counters.suspends++
+    const hadSlice = this.current === p
     this.current = undefined
     const seen = this.kernel.parkedAt
-    const { image, yielding } = p
+    const { image, yielding, needsRoom } = p
+    p.needsRoom = ForRoom.NO
     // While its child waits, the parent can go on. It needs an instance of its own for that.
     const isFirstTurn = yielding && !this.computing.has(p) && this.mayBeThrough(p)
-    if (image && image.lenders.length > 0 && !isFirstTurn) {
+    const waitsAlone = needsRoom === ForRoom.NO || !this.waitTogether(image, needsRoom)
+    if (image && image.lenders.length > 0 && !isFirstTurn && waitsAlone) {
       tryStack(FRAMES_AHEAD)
       this.split(image, yielding)
     }
     return new Promise((resolve) => {
       // One that waits only for its turn still runs, unless it looks before it goes on, as one of several threads does.
       if (!yielding || p.threaded) this.standStill(p)
-      if (yielding) return this.giveWay(p, resolve)
+      if (yielding) return this.giveWay(p, hadSlice, resolve)
+      p.owed = 0
       this.stopsComputing(p)
       p.resume = resolve
       p.seen = seen
+      this.kernel.fallsAsleep(p.slot, seen)
       // The thread that saw to it may have left since.
       if (p.threaded) p.alarm = alarmOf(this.kernel, p.slot)
       if (!p.outside) this.suspended(p)
@@ -372,6 +380,16 @@ export class SuspendHost extends Host {
       this.look()
     })
   }
+  /**
+   * Whether the parents that lent `image` wait as well when its program needs room. They would need room themselves, and end
+   * without it. But nobody may hold them by asking again and again, so they do that for one call only.
+   */
+  private waitTogether(image: Image | undefined, needsRoom: ForRoom): boolean {
+    if (!image) return false
+    const parents = image.lenders.map(({ proc }) => proc)
+    if (needsRoom === ForRoom.BEGINS) for (const parent of parents) parent.waitsBelow++
+    return parents.every(({ waitsBelow }) => waitsBelow <= 1)
+  }
   /** Its stack was full in the middle of `pause`. It ends, so it will not wait any more. */
   private comeBack(p: Task): void {
     this.waiting.delete(p.slot)
@@ -380,13 +398,14 @@ export class SuspendHost extends Host {
     p.resume = undefined
     this.resumed(p)
   }
-  private giveWay(p: Task, resolve: () => void): void {
+  private giveWay(p: Task, hadSlice: boolean, resolve: () => void): void {
     p.yielding = false
+    p.owed = OWED_CHECKPOINTS
     const goOn = (): void => {
       this.startClock(p)
       resolve()
     }
-    if (p.owed > 0) return this.later(goOn, this.turnedAway)
+    if (!hadSlice) return this.later(goOn, this.computing.has(p) ? this.nextSlice : this.turnedAway)
     // It has used up a second one.
     if (this.computing.has(p)) this.letParentGoOn(p)
     this.computing.add(p)
@@ -589,6 +608,29 @@ export class SuspendHost extends Host {
     if (image) this.enter(image)
     else this.suspended()
   }
+  protected launchWithRoom(p: Task, program: Program, at: Waiting): undefined {
+    void this.withRoom(p, program, at, undefined, (errno) => {
+      const image = this.startCompiled(p, program, -errno)
+      if (image) this.enter(image)
+      else this.suspended()
+    })
+  }
+  /**
+   * `goOn` with what `Room.toGoOn` answers once `p` need not wait any more, or with 0 when somebody has ended it. It has just
+   * answered `BLOCK`.
+   */
+  private async withRoom(
+    p: Task,
+    program: Program,
+    at: Waiting,
+    pages: number | undefined,
+    goOn: (errno: number) => void,
+  ): Promise<void> {
+    this.resumed()
+    await this.pause(p)
+    const result = await this.repeat(p, () => this.room.toGoOn(p, program, at, pages))
+    goOn(result === BLOCK ? 0 : result)
+  }
   protected startCommand(p: Task, given: StartedAs): void {
     this.resumed()
     void this.startCommandLater(p, given)
@@ -605,7 +647,6 @@ export class SuspendHost extends Host {
       const errno = await this.repeat(p, () => this.calls.workIn(p, cwd, unfinished))
       return errno < 0 ? errno : await this.repeat(p, () => this.exec(p, request))
     } catch (error) {
-      if (error instanceof Condemned) throw error
       return this.brokenOff(error)
     }
   }
@@ -738,12 +779,8 @@ export class SuspendHost extends Host {
     try {
       return step()
     } catch (error) {
-      return this.broke(image, error)
+      return this.left(image, error)
     }
-  }
-  private broke(image: Image, error: unknown): Image | undefined {
-    if (error instanceof Condemned) throw error
-    return this.left(image, error)
   }
   private runOne(image: Image): Image | undefined {
     const p = image.place.seat.proc
@@ -834,7 +871,7 @@ export class SuspendHost extends Host {
   private inTurns(image: Image, fork: Promise<Image | undefined>): undefined {
     void fork.then(
       (next) => this.go(next),
-      (error: unknown) => this.go(this.broke(image, error)),
+      (error: unknown) => this.go(this.left(image, error)),
     )
   }
   /**
@@ -914,18 +951,40 @@ export class SuspendHost extends Host {
       return
     queueMicrotask(() => this.moveIn(image.program, lenders.concat(lender)))
   }
-  /** The last of `lenders` that lives gets an instance, and the others wait behind it. One for which there is no room ends. */
+  /** The last of `lenders` that lives gets an instance, and the others wait behind it. One for which there is none ends. */
   private moveIn(program: Program, lenders: Snapshot[]): void {
     for (let lender = this.nextLender(lenders); lender; lender = this.nextLender(lenders)) {
-      const home = this.second(program, lender.proc, lender.pages)
-      if (home) return this.goHome(home, lenders, lender)
-      lender.proc.over = signaled(Signal.KILL)
+      const at: Waiting = { rounds: undefined }
+      const errno = this.room.toGoOn(lender.proc, program, at, lender.pages)
+      if (errno === BLOCK) return this.moveInWithRoom(program, lenders, lender, at)
+      const home = this.room.take(lender.proc, program)
+      if (home) {
+        this.resumed()
+        return this.goHome(home, lenders, lender)
+      }
       this.bury(lender, lenders)
     }
   }
+  protected goOnWithRoom(program: Program, saved: Snapshot, at: Waiting): undefined {
+    this.moveInWithRoom(program, [], saved, at)
+  }
+  /** The same once there is room for `first`. */
+  private moveInWithRoom(
+    program: Program,
+    lenders: Snapshot[],
+    first: Snapshot,
+    at: Waiting,
+  ): void {
+    void this.withRoom(first.proc, program, at, first.pages, () => {
+      const home = this.room.take(first.proc, program)
+      if (home) return this.goHome(home, lenders, first)
+      this.suspended()
+      this.bury(first, lenders)
+      this.moveIn(program, lenders)
+    })
+  }
   private goHome(home: Image, lenders: Snapshot[], first: Snapshot): void {
     home.lenders = lenders
-    this.resumed()
     this.go(this.back(home, first))
   }
 }

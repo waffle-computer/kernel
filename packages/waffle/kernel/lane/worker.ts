@@ -1,8 +1,10 @@
 /// <reference lib="webworker" />
 /** The Worker that answers all lanes. */
-import { admission } from "../worker/admission/office.ts"
+import { admissionBy } from "../worker/admission/office.ts"
 import { companion } from "../worker/companion.ts"
 import { compile } from "../worker/compile.ts"
+import { coreFrom, LaneCore } from "../core.ts"
+import { tellFailures } from "../worker/failures.ts"
 import { takeForkFile } from "../worker/fork-files.ts"
 import { join, Refusal, type WorkerSetup } from "../worker/join.ts"
 import { SystemImage } from "../late/system-image.ts"
@@ -14,24 +16,34 @@ const post = (message: FromLaneWorker, moved: Transferable[] = []): void =>
 let host: LaneHost | undefined
 const early: ToLaneWorker[] = []
 
-async function start(setup: WorkerSetup, { spare, spins }: LaneSetup): Promise<void> {
+async function start(
+  setup: WorkerSetup,
+  { spare, spins, adapters, module }: LaneSetup,
+): Promise<void> {
   const joined = await join(setup)
   if (joined === Refusal.OtherLocks) return post({ otherLocks: true })
   if (joined === Refusal.Ended) return
+  const admission = admissionBy(setup.admission)
   host = new LaneHost(joined.kernel, joined.files, new SystemImage(setup.image), {
     ...setup.options,
+    core: coreFrom(setup.options.core),
+    LaneCore,
     spare,
     spins,
+    module,
     compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
     companion,
     share: (compiled) => post({ compiled }),
+    shareFile: (compiledFile) => post({ compiledFile }),
     want: (asked) => post({ asked }),
     diagnostic: (text) => console.error(text),
     complain: (problem) => post({ problem }),
     onWanted: (wanted, init) => post({ wanted, init }, [init.port]),
     onSpent: (spent) => post({ spent }),
+    onRefused: (refused) => post({ refused }),
   })
   for (const compiled of setup.known) host.learn(compiled)
+  for (const adapter of adapters) host.hearOf(adapter)
   for (const file of setup.knownFiles) host.learnFile(file)
   for (const message of early.splice(0)) take(message)
   post({ ready: true })
@@ -41,6 +53,7 @@ function take(message: ToLaneWorker): void {
   if ("compiled" in message) host!.learn(message.compiled)
   if ("compiledFile" in message) host!.learnFile(message.compiledFile)
   if ("lost" in message) host!.lose(message)
+  if ("adapter" in message) host!.hearOf(message.adapter)
 }
 onmessage = ({ data }: MessageEvent<ToLaneWorker>) => {
   if ("setup" in data) return void start(data.setup, data.lanes)
@@ -48,8 +61,4 @@ onmessage = ({ data }: MessageEvent<ToLaneWorker>) => {
   if (host) take(data)
   else early.push(data)
 }
-// The page hears of errors but not of these, and would wait for ever if this Worker failed while it started.
-addEventListener("unhandledrejection", (event) => {
-  event.preventDefault()
-  reportError((event as PromiseRejectionEvent).reason)
-})
+tellFailures()

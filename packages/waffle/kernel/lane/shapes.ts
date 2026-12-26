@@ -6,6 +6,7 @@ import type { GuestImport } from "../abi/imports.ts"
  * - `i` an i32, and `I` an i64.
  * - `*24` a pointer to 24 bytes, or null.
  * - `s` a pointer and the length to read there. `s4`: how many values of 4 bytes.
+ * - `s48#2` only the pointer. Argument 2 says how many values there are.
  * - `b` the same for what the call writes. It is copied back whole, because the window starts as a copy.
  * - `b@6` the same when the call may write less than there is room for. Argument 6 points to how much that was. The call
  *   may be offered less room than the program has, and nothing is copied when it fails.
@@ -21,12 +22,12 @@ const WASI: Readonly<Record<string, string>> = {
   fd_filestat_set_times: "i I I i",
   fd_prestat_dir_name: "i b",
   fd_prestat_get: "i *8",
-  // These five have code of their own at the program's end.
-  fd_pread: "i i i I i",
-  fd_pwrite: "i i i I i",
-  fd_read: "i i i i",
-  fd_write: "i i i i",
-  poll_oneoff: "i i i i",
+  // These five have code of their own at the program's end. What the pieces of a list lead to is not marked.
+  fd_pread: "i s8 I *4",
+  fd_pwrite: "i s8 I *4",
+  fd_read: "i s8 *4",
+  fd_write: "i s8 *4",
+  poll_oneoff: "s48#2 b32 *4",
   fd_readdir: "i b@4 I *4",
   fd_renumber: "i i",
   fd_seek: "i I i *8",
@@ -144,8 +145,9 @@ const PROC: Readonly<Record<string, string>> = {
   epoll_pwait: "i b16@5 I *8 *4",
   eventfd: "i i",
   getsid: "i",
+  pidfd_open: "i i",
   // Like `poll_oneoff`, it has code of its own at the program's end.
-  ppoll: "i i i i i",
+  ppoll: "s48#2 b32 *4 *8",
   reboot: "i",
   signalfd: "i *8 i",
   sigtimedwait: "*8 *4 *24 *16",
@@ -225,6 +227,8 @@ export interface Part {
   /** Its place among the arguments. */
   readonly at: number
   readonly bytes: number
+  /** The argument that says how many values there are, or that points to the length. */
+  readonly count: number
   readonly filled: number
 }
 /** What the lane does for an import. */
@@ -244,10 +248,19 @@ const KINDS: Readonly<Record<string, Kind>> = {
 }
 const PAIRS: ReadonlySet<Kind> = new Set([Kind.Input, Kind.Output, Kind.Partial, Kind.Sized])
 
+/** The size of a value, and another argument that belongs to this one. */
+const MARK = /^(\d*)(?:([@#])(\d+))?$/
+
 function partOf(mark: string, at: number): Part {
-  const [bytes, filled] = mark.slice(1).split("@")
-  const kind = filled === undefined ? KINDS[mark[0]!]! : Kind.Partial
-  return { kind, at, bytes: bytes ? Number(bytes) : 1, filled: Number(filled ?? 0) }
+  const [, bytes, sign, other] = MARK.exec(mark.slice(1))!
+  const isPartial = sign === "@"
+  return {
+    kind: isPartial ? Kind.Partial : KINDS[mark[0]!]!,
+    at,
+    bytes: bytes ? Number(bytes) : 1,
+    count: sign === "#" ? Number(other) : at + 1,
+    filled: isPartial ? Number(other) : 0,
+  }
 }
 function parse(shape: string): Shape {
   const parts: Part[] = []
@@ -256,7 +269,7 @@ function parse(shape: string): Shape {
     const part = partOf(mark, wide.length)
     parts.push(part)
     wide.push(part.kind === Kind.I64)
-    if (PAIRS.has(part.kind)) wide.push(false)
+    if (PAIRS.has(part.kind) && part.count === part.at + 1) wide.push(false)
   }
   // Those that say where their count is come after it, so that they know its place in the window.
   const isLast = ({ kind }: Part): boolean => kind === Kind.Partial

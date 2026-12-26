@@ -9,24 +9,29 @@ import {
   FILE_BASE,
   I as Pipe,
   MAX_FILES,
+  MAX_TERMINALS,
   MOST_PIPES,
   MOST_PROCS,
   P,
   PIPE_BASE,
   PROC_BASE,
+  T,
+  TERMINAL_BASE,
 } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import * as rows from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import {
   InodeField,
   LOCK_NUMBER,
   UNDO_PAIRS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Fifo, FIFO_BASE, MAX_FIFOS } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { addressesOf } from "../../../kernel/core/tables.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
-import { type CombinedCalls, Head, type KernelLayout } from "../core.ts"
+import { ROOM } from "../../../kernel/core/area.ts"
+import { GroupRow, GroupsHead } from "../../../kernel/core/memory-groups.ts"
+import { Head, type KernelLayout } from "../core.ts"
 import { Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import { watch } from "./version.ts"
+import { type InWorker, watch } from "./version.ts"
 
 /** Where the module changes something. */
 export interface Site {
@@ -49,6 +54,7 @@ const WITHOUT_LOCK: Reasons = {
   "saves::ask_for_save": "words that only tell the disk Worker that somebody asks",
   "loads::ask_and_wait": "the word on which the disk Worker sleeps",
   "loads::file_over": "the question for the disk Worker, which is the thread's own",
+  "asks::answer": "the page's answer to a question that is still the same",
   "needs::ask": "the same, and the word on which the disk Worker sleeps",
   "needs::wait_for": "the question for the disk Worker, once it is answered",
   "long_writes::move_to": "pages that no file has yet, and that only this Worker uses",
@@ -56,6 +62,7 @@ const WITHOUT_LOCK: Reasons = {
   "memories::set_memory_pages":
     "only the program that has the memory says how much of it is its own",
   "memories::grow_memory": "the same, and it looks again when another thread was faster",
+  "memories::starve": "it only counts how often somebody has asked",
   "workers::be_ready": "a Worker that begins, which nobody has given anything yet",
   "workers::set_idle": "a hint, and the swap leaves a Worker alone that was told to stop",
   "workers::set_load": "what a Worker says about itself, for whoever looks for one",
@@ -65,27 +72,43 @@ const WITHOUT_LOCK: Reasons = {
   "workers::demand_worker": "a word on which the page sleeps",
   "workers::set_room": "only the page changes it",
   "workers::allow": "the same",
-  "tables::global::starves": "a bit of each Worker, which only that one changes",
   "lock::take": "the lock itself",
   "lock::release": "the lock itself, and what wakes others",
   "lock::release_for": "the lock itself",
   "lock::take_over": "the lock itself",
   "lock::wake_all": "words that only wake others",
+  "lock::wake_beside": "the same",
+  "lock::wake_watchers": "the same",
   "lock::wake_everybody": "the same",
   "edit::wake_disk": "the word on which the disk Worker sleeps",
+  "terminals::page::type_keys": "only the page types on a terminal that it holds",
+  "terminals::page::look_at_terminal":
+    "only the page looks at it, and a swap leaves alone what a program has thrown away",
+  "terminals::page::ask_size": "what the page asks for, which only whoever has the lock takes away",
+  "terminals::page::ask_end": "the same, and it stays",
+  "tables::terminals::note_without_lock":
+    "whoever has the lock next looks at a terminal once more than it must",
 }
 /** Functions of `ground` that work on the list itself, or on words that no undo may put back. */
 const NOT_WRITTEN_DOWN: Reasons = {
   "undo::undo": "puts back what the list says",
+  "undo::settle": "the same for somebody who is gone",
   "undo::undo_with_readers": "the same",
   "lock::abandon": "the word that says who is at work under the lock",
   "lock::take_over": "nobody is at work any more, whether or not the rest is put back",
   "lock::retire": "a Worker that was told to stop is never told to go on",
   "lock::admit": "a number that is counted once too often does no harm",
-  "tables::global::starves": "nobody asks this about a Worker that is gone",
   "edit::let_readers_in": "sequence words, once the change is done",
   "edit::wake_disk": "the word on which the disk Worker sleeps, once the change is done",
   "edit::count_change": "one change too many for the disk does no harm",
+  "tables::terminals::note": "whoever has the lock next looks at a terminal once more than it must",
+  "tables::terminals::noted":
+    "whoever takes the lock from somebody who is gone looks at every terminal",
+  "tables::terminals::show": "the page draws once more than it must",
+  "tables::terminals::save": "what can be seen, once the change is done",
+  "terminals::notes::serve": "the size that the page has asked for, once the terminal has it",
+  "terminals::line::drop_output":
+    "the page may look at the output at any time, and what it has seen is gone",
 }
 /** What goes through these is always written down. */
 const WRITTEN = /^(lock::set|undo::put)$/
@@ -96,6 +119,8 @@ const CONFIRMS = "lock::confirm"
 /** Whoever stores in another way under the lock says here why no undo has to put that back. */
 const FILLS: Reasons = {
   "processes::be_born": "what `/proc` tells about a process that has not begun",
+  "processes::begin_thread": "the same about a thread",
+  "processes::take_name": "the same",
   "exec::name_program":
     "the same about a program, and a sequence word is odd until all of it is there",
   "reads::mark_used": "a hint for the disk Worker",
@@ -109,13 +134,31 @@ const FILLS: Reasons = {
 /** The same for bytes. The words that these change are written down. */
 const FILLS_BYTES: Reasons = {
   "entries::put_words": "a part of a name that is free until its last word",
+  "notices::last_names::first_block": "a block that is nobody's until the tables name it",
+  "notices::last_names::keep":
+    "a name of a file that still has one when this is undone, and then nobody asks for it",
+  "notices::records::make_room":
+    "the head of a block, at which nobody looks while it is the last one",
+  "notices::records::note": "room in a block that its row does not count yet",
+  "notices::records::put_head": "the same",
+  "notices::telling::each_piece": "the same",
+  "notices::telling::put_path": "the same",
   "pipes::grow": "a block that is nobody's until the row names it",
-  "pipes::write": "room in a pipe that its row does not count yet",
+  "proc::reads::keep_text": "the same",
+  "pipes::put_in": "room in a pipe that its row does not count yet",
+  "terminals::screen::push": "room in the output of a terminal that nobody can see yet",
+  "terminals::screen::print": "the same",
+  "terminals::line::append": "room behind the line that is being typed",
+  "terminals::line::finish_line": "where a line ends that nobody knows of yet",
+  "terminals::master::write": "room for typed bytes that the row does not count yet",
   "pages::made_within": "a page that no file names yet",
   "pages::find_page_to_write": "the same",
   "writes::copy_in":
     "a page that no file named before, or the only one of a write, which may be cut short",
   "writes::clear_past_end": "bytes past the end of a file, which mean nothing",
+  "sockets::datagrams::put_down": "the same",
+  "sockets::datagrams::put_word": "the same",
+  "sockets::names::set_name": "the name of a socket that has none until its length says so",
   "long_writes::move_left": "pages that no file has yet",
   "long_writes::keep_old": "the same",
 }
@@ -143,13 +186,67 @@ const ROWS: readonly Rows[] = [
   { first: PROC_BASE, words: P.WORDS, count: MOST_PROCS, state: P.State },
   { first: FILE_BASE, words: F.WORDS, count: MAX_FILES, state: F.Kind },
   { first: PIPE_BASE, words: Pipe.WORDS, count: MOST_PIPES, state: Pipe.State },
-  { first: FIFO_BASE, words: Fifo.WORDS, count: MAX_FIFOS, state: Fifo.Inode },
+  { first: TERMINAL_BASE, words: T.WORDS, count: MAX_TERMINALS, state: T.State },
+  {
+    first: rows.EVENT_BASE,
+    words: rows.Event.WORDS,
+    count: rows.MAX_EVENTS,
+    state: rows.Event.State,
+  },
+  {
+    first: rows.TIMER_BASE,
+    words: rows.Timer.WORDS,
+    count: rows.MAX_TIMERS,
+    state: rows.Timer.State,
+  },
+  {
+    first: rows.SIGNAL_BASE,
+    words: rows.SignalFile.WORDS,
+    count: rows.MAX_SIGNAL_FILES,
+    state: rows.SignalFile.State,
+  },
+  {
+    first: rows.PROCESS_FILE_BASE,
+    words: rows.ProcessFile.WORDS,
+    count: rows.MAX_PROCESS_FILES,
+    state: rows.ProcessFile.Life,
+  },
+  {
+    first: rows.EPOLL_BASE,
+    words: rows.Epoll.WORDS,
+    count: rows.MAX_EPOLLS,
+    state: rows.Epoll.State,
+  },
+  {
+    first: rows.WATCH_BASE,
+    words: rows.Watch.WORDS,
+    count: rows.MAX_WATCHES,
+    state: rows.Watch.Epoll,
+  },
+  {
+    first: rows.INOTIFY_BASE,
+    words: rows.Inotify.WORDS,
+    count: rows.MAX_INOTIFY,
+    state: rows.Inotify.State,
+  },
+  {
+    first: rows.SOCKET_BASE,
+    words: rows.Socket.WORDS,
+    count: rows.MAX_SOCKETS,
+    state: rows.Socket.State,
+  },
+  { first: rows.FIFO_BASE, words: rows.Fifo.WORDS, count: rows.MAX_FIFOS, state: rows.Fifo.Inode },
 ]
+/** The table that a page has only when it asks for it. */
+const groupRowsIn = (words: Int32Array): Rows => ({
+  first: words[GroupsHead.GroupRows]! / Int32Array.BYTES_PER_ELEMENT,
+  words: GroupRow.WORDS,
+  count: words[GroupsHead.GroupRowCount]!,
+  state: GroupRow.UsedFor,
+})
 /** Where the row with this word says whether it is free. */
-function stateOf(word: number): number | undefined {
-  const table = ROWS.find(
-    ({ first, words, count }) => word >= first && word < first + words * count,
-  )
+function stateOf(all: readonly Rows[], word: number): number | undefined {
+  const table = all.find(({ first, words, count }) => word >= first && word < first + words * count)
   if (!table) return undefined
   const { first, words, state } = table
   return first + Math.floor((word - first) / words) * words + state
@@ -199,12 +296,14 @@ export const readSites = async (module = "kernel"): Promise<readonly Site[]> =>
 export async function checkStores(core: string | undefined): Promise<void> {
   if (core !== Core.CHECKED) return
   const sites = await readSites()
-  watch.stores = (tables: WebAssembly.Memory, { kernel }: CombinedCalls) => {
+  watch.stores = (tables: WebAssembly.Memory, { kernel }: InWorker) => {
     const { at } = kernel
     const words = new Int32Array(tables.buffer)
     const [lock, count] = [at.base + Head.LOCK, at.base + Head.UNDO]
     const { areas, undo } = addressesOf(tables, at) as unknown as Record<string, number>
     const list = undo! >> 2
+    const endOfAreas = areas! + ROOM.FROM + ROOM.BYTES
+    const rows = ROWS.concat(groupRowsIn(words))
     const isMine = (): boolean => (words[lock]! & LOCK_NUMBER) === kernel.worker + 1
     /** What a word said when this change began, if that is written down. */
     const before = (word: number): number | undefined => {
@@ -215,7 +314,7 @@ export async function checkStores(core: string | undefined): Promise<void> {
     }
     /** This change has freed the row itself, so an undo has to bring back all of it. */
     const isLost = (word: number, { within }: Site): boolean => {
-      const state = within.includes(CONFIRMS) ? undefined : stateOf(word)
+      const state = within.includes(CONFIRMS) ? undefined : stateOf(rows, word)
       return state !== undefined && (before(state) ?? 0) !== 0
     }
     /** The lock, and the list itself. */
@@ -224,8 +323,8 @@ export async function checkStores(core: string | undefined): Promise<void> {
     return (index, address) => {
       const site = sites[index]!
       reached.add(index)
-      // The Worker's own area lies behind the tables.
-      if (!isStore(site) || address >= areas!) return
+      // The areas of the Workers and the page's room.
+      if (!isStore(site) || (address >= areas! && address < endOfAreas)) return
       const word = address >> 2
       const say = (what: string): void =>
         void strayStores.add(`${site.line} stores ${what}, in ${site.within.join(" < ")}`)

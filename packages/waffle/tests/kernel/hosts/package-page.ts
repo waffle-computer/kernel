@@ -1,8 +1,19 @@
 /** A page that uses the package as an app does. The Workers beside it are those that the package ships. */
 import { playDisk } from "../../../../../lab/faults/hold-disk.ts"
-import { createRuntime, type Runtime, type RuntimeOptions, VfsError } from "../../../index.ts"
-import { runInLane } from "./package-lane.ts"
+import {
+  createRuntime,
+  type PreparedReceipt,
+  type Runtime,
+  type RuntimeOptions,
+  VfsError,
+} from "../../../index.ts"
 
+/** The two files of a program with JavaScript of its own, and what its build says, which one of the system's programs doesn't need. */
+interface Printing {
+  readonly adapter: string
+  readonly file: string
+  readonly prepared?: PreparedReceipt | undefined
+}
 /** What a command has printed, and how it ended. */
 export interface Printed {
   readonly out: string
@@ -10,6 +21,9 @@ export interface Printed {
   readonly status: number | null | undefined
 }
 const LIMIT_BYTES = 1 << 20
+const RUNNER = "/runner.js"
+const PRINTER = "/usr/bin/printer"
+const PRINTING: Printing = { adapter: "/adapter.js", file: "/jsguest.wasm" }
 const decoder = new TextDecoder()
 let runtime: Runtime | undefined
 /** What the runtime has told the app outside of any call. */
@@ -53,10 +67,33 @@ const ops = {
       status: exit?.status,
     }
   },
-  /** Ends the runtime, because a page has one system at a time. */
-  async lane(script: string, isNamed: boolean): ReturnType<typeof runInLane> {
-    await runtime?.dispose()
-    return runInLane(script, isNamed)
+  /** A program of the app, which the runtime loads when somebody wants it. */
+  offer: (path: string, file: string): Promise<void> =>
+    current().programs.onDemand({
+      name: "offered",
+      programs: [{ path, wasm: new URL(file, location.href) }],
+    }),
+  /** A program with JavaScript of its own. The runtime loads both files when somebody runs it. */
+  async adapt(path: string, { adapter, file, prepared }: Printing): Promise<void> {
+    const source = async (): Promise<Uint8Array> =>
+      new Uint8Array(await (await fetch(file)).arrayBuffer())
+    current().registerAdapter(adapter, adapter)
+    current().registerProgram(path, { adapter, source, prepared })
+  },
+  /**
+   * Such a program in a new runtime, whose files are all at the root of the site. Ends with how often the page was asked for the
+   * program's Worker, when it is one that the page names.
+   */
+  async lane(script: string, isNamed: boolean): Promise<Printed & { readonly named: number }> {
+    let named = 0
+    const runner = (): Worker => {
+      named++
+      return new Worker(RUNNER, { type: "module" })
+    }
+    const why = await ops.start({ files: "/", workers: isNamed ? { runner } : {} })
+    if (why !== undefined) throw new Error(why)
+    await ops.adapt(PRINTER, PRINTING)
+    return { ...(await ops.run(PRINTER, "-e", script)), named }
   },
   write: (path: string, text: string): Promise<void> => current().filesystem.writeFile(path, text),
   read: (path: string): Promise<string | undefined> => current().filesystem.readText(path),

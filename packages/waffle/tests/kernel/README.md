@@ -75,6 +75,7 @@ export default cases
 - In Bun the new kernel has one thread. Cases with threads run on it only in browsers. The runner sees that by the headers of the C program that a command starts, also behind `command`, `exec`, `env` and `watch`. For another program, such as Python, or one that a program starts, say `threads: true`.
 - Two threads may share a core for as long as a case lasts, and then they never do anything at once. A case doesn't fail for that. It writes a line to its error output that begins with `not tested: `, and the runner shows it. See `descriptors/helper.h`.
 - One program may check many small things and print a line for each. That is faster than many programs.
+- Say `isLarge: true` for a case that fills a GiB of memory. A run has only one such case at a time, however many parts it runs side by side.
 - All fields are in `tests/programs/case.ts`.
 
 **Then**
@@ -136,9 +137,9 @@ When the TypeScript core goes, `compare/`, `hosts/compare.ts`, `suites/compare.t
 
 ## In CI
 
-- **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 8 to 11 minutes of work, and half as long with two parts at a time. Chromium and Firefox have a job each, WebKit and Bun share a third.
-- **Not in CI yet:** `night`, which is `late`, `takeover`, `contract`, `core-scripts`, `compare`, `forks` and `foreign-long`, and `change` with `--times 3`.
-- **When something of the core changes:** `contract`, `core-scripts` and `compare` in Bun, as many parts at a time as there are processors, and the unit tests with real programs on the Rust core. In Bun a part keeps one processor busy, and no result depends on how fast it is.
+- **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is about half an hour of work. Chromium and Firefox have a job each, where three parts run at a time. WebKit and Bun together take twice as long, so they have two jobs with a half each, `--share 1/2` and `--share 2/2`. There two parts already keep all processors busy. A suite is in one half as a whole. `runner/suite-seconds.ts` says how long each takes, so that both halves end at about the same time, and a new suite needs no line there.
+- **Not in CI yet:** `night` with the core in TypeScript, which is `late`, `takeover`, `contract`, `core-scripts`, `compare`, `forks` and `foreign-long`, and `change` with `--times 3`.
+- **When something of the core changes:** `contract`, `core-scripts` and `compare` in Bun, as many parts at a time as there are processors. Beside that, on a machine of their own, the unit tests with real programs on the Rust core, and `programs`, `threads`, `terminals` and `late` on it in Chromium, `programs` in Bun too. In Bun a part keeps one processor busy, and no result depends on how fast it is.
 - **What no test comes to:** in Bun, `core-scripts` and the parts of `contract` that stop or count look at each store of the Rust core. With `LAB_REACHED` they write down which lines they came to, and `core/listed.ts` then names the lines that change the tables and that nobody came to.
 - **Never on `today`.** Linux says what is right.
 - A runner with four processors runs one part at a time when nothing is said. Give it `--side-by-side 2`.

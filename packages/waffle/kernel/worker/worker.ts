@@ -1,10 +1,10 @@
 /// <reference lib="webworker" />
 /** A Worker that runs programs. */
-import { admission } from "./admission/office.ts"
+import { admissionBy } from "./admission/office.ts"
 import {
   auditFiles,
+  coreFrom,
   type Files,
-  Condemned,
   type Kernel,
   type MountOptions,
   Volumes,
@@ -14,8 +14,10 @@ import type { KnownMemory } from "./shared-images.ts"
 import type { FromWorker, ToWorker } from "./messages.ts"
 import type { HostOptions } from "./options.ts"
 import { join, Refusal, type WorkerSetup } from "./join.ts"
+import { KeptText } from "./kept-text.ts"
 import { companion } from "./companion.ts"
-import { compile } from "./compile.ts"
+import { type Admission, compile } from "./compile.ts"
+import { tellFailures } from "./failures.ts"
 import { takeForkFile } from "./fork-files.ts"
 import type { Compiled, CompiledFile } from "./program.ts"
 import { SuspendHost } from "./suspend-host.ts"
@@ -25,13 +27,13 @@ export type { FromWorker, ToWorker }
 
 /** How this Worker compiles. A test may put something around it before the setup comes. */
 export const own: { compile: HostOptions["compile"] } = {
-  compile: (id, source, checked, signal) =>
-    compile(id, source, { ...admission, outside: host.core !== undefined }, checked, signal),
+  compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
 }
 let host: SuspendHost
+let admission: Admission
 let kernel: Kernel
 let files: Files
-let diagnostics = ""
+const diagnostics = new KeptText()
 const post = (message: FromWorker): void => postMessage(message)
 
 /** Programs that other Workers compiled while this one was starting. */
@@ -45,8 +47,10 @@ async function start(setup: WorkerSetup): Promise<boolean> {
   if (joined === Refusal.OtherLocks) post({ otherLocks: true })
   if (typeof joined === "string") return false
   ;({ kernel, files } = joined)
+  admission = admissionBy(setup.admission)
   const all: HostOptions = {
     ...options,
+    core: coreFrom(options.core),
     ...own,
     companion,
     share: (compiled) => post({ compiled }),
@@ -54,7 +58,7 @@ async function start(setup: WorkerSetup): Promise<boolean> {
     want: (asked) => post({ asked }),
     shareMemory: (shared) => post({ shared }),
     diagnostic: (text) => {
-      diagnostics += text
+      diagnostics.add(text)
       console.error(text)
     },
     complain: (problem) => post({ problem }),
@@ -83,7 +87,7 @@ async function stream(
     stdout: (bytes) => post({ id, text: text.decode(bytes, { stream: true }) }),
     stderr: (bytes) => void (err += new TextDecoder().decode(bytes)),
   })
-  return { status: statusOf(exit), err: err + diagnostics }
+  return { status: statusOf(exit), err: `${err}${diagnostics}` }
 }
 const statusOf = ({ code, signal }: ExitStatus): number => (signal ? 128 + signal : code)
 
@@ -105,14 +109,14 @@ export const ops = {
   awaitNames: (path: string) => files.patient(() => files.awaitNames(path)),
   /** Put an empty volume in memory on a directory, and take it away with all that is in it. */
   mount: (path: string, options?: MountOptions) =>
-    files.patient(() => new Volumes(files).mount(path, options)),
-  unmount: (path: string) => files.patient(() => new Volumes(files).unmount(path)),
+    files.patient(() => new Volumes(files, host.core).mount(path, options)),
+  unmount: (path: string) => files.patient(() => new Volumes(files, host.core).unmount(path)),
   compileAhead: (path: string) => host.compileAhead(path),
   counters: async () => ({ ...host.counters }),
   counts: async () => kernel.counts(),
   audit: async () => kernel.auditNow().concat(auditFiles(kernel, files)),
   describe: async () => `${host.describe()}${diagnostics}`,
-  diagnostics: async () => diagnostics,
+  diagnostics: async () => `${diagnostics}`,
   memories: async () => host.slots.counts,
 }
 export type WorkerOps = typeof ops
@@ -144,12 +148,4 @@ onmessage = async ({ data }: MessageEvent<ToWorker>) => {
   if (host) host.learn(data.compiled)
   else early.push(data.compiled)
 }
-addEventListener("error", (event) => {
-  // The page marked this Worker, so it touches nothing any more. Its end follows.
-  if ((event as ErrorEvent).error instanceof Condemned) event.preventDefault()
-})
-// The page hears of errors but not of these, and would wait for ever for a Worker that failed while it started.
-addEventListener("unhandledrejection", (event) => {
-  event.preventDefault()
-  reportError((event as PromiseRejectionEvent).reason)
-})
+tellFailures()

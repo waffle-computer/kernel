@@ -2,6 +2,9 @@
 //! memory and nothing else: bytes go to the kernel's module in registers, or JavaScript puts them onto the Worker's stage there.
 //! It never learns an address of the kernel.
 //!
+//! With the feature `lane` it is something else: one instance for all programs in Workers of their own, which the kernel's memory
+//! never reaches. What takes the place of a program's memory then is said in `program`.
+//!
 //! Every exported function has the signature of the import it stands in for. What the kernel answers with `NotHere`, and anything
 //! unusual, goes on to the import that was there before, as if this module did not exist.
 //!
@@ -9,14 +12,28 @@
 //! can, have this module's globals, and know what JavaScript offers. In the files of the features only the names and types of
 //! imports and exports are.
 #![no_std]
+#![cfg_attr(
+    feature = "lane",
+    expect(
+        dead_code,
+        reason = "what only the calls have that a lane leaves to TypeScript"
+    )
+)]
 #![feature(asm_experimental_arch)]
 
+mod again;
+mod asks;
 mod attributes;
 mod children;
+mod cwd;
 mod descriptors;
 mod disk;
+mod epoll;
+mod events;
 mod fifos;
 mod folder;
+// Nobody shares the memory of a program behind a lane.
+#[cfg(not(feature = "lane"))]
 mod futexes;
 mod groups;
 mod host;
@@ -24,21 +41,27 @@ mod kill;
 mod limits;
 mod listing;
 mod locks;
+mod messages;
 mod names;
+mod notices;
 mod paths;
+mod polls;
 mod positions;
 mod program;
 mod registers;
 mod saves;
 mod signals;
 mod sleeps;
+mod sockets;
 mod starts;
 mod streams;
+mod terminals;
 mod threads;
 mod turns;
 mod waits;
 
-use abi::{Answer, Failure, LongAnswer, RefusalOf};
+use abi::layout::answer;
+use abi::{Answer, Failure, LongAnswer, RefusalOf, Reply};
 use program::Path;
 use starts::Starts;
 
@@ -67,7 +90,8 @@ fn until_free<T>(mut call: impl FnMut() -> Result<T, RefusalOf<Failure>>) -> Her
         match call() {
             Ok(value) => return Some(Ok(value)),
             Err(RefusalOf::Errno(failure)) => return Some(Err(failure)),
-            Err(RefusalOf::NotHere) => return None,
+            // Calls with a path have `Starts` for that.
+            Err(RefusalOf::NotHere | RefusalOf::FromPage) => return None,
             Err(RefusalOf::Busy) => host::wait_for_lock(),
             Err(RefusalOf::Needs) => {
                 if let Err(failure) = disk::bring(asked) {
@@ -97,6 +121,16 @@ fn with_path(
 #[inline(always)]
 fn errno_of<T>(result: Result<T, Failure>) -> i32 {
     result.map_or_else(Failure::number, |_| abi::layout::wire::SUCCESS)
+}
+/// What the kernel would have answered to a step, when somebody else has found out that it can't be made.
+#[inline(always)]
+fn replied(came: Here<Reply>) -> Reply {
+    let answer = match came {
+        Some(Ok(reply)) => return reply,
+        Some(Err(failure)) => -failure.number(),
+        None => answer::NOT_HERE,
+    };
+    Reply::with(Answer::from_number(answer), 0)
 }
 /// The result, or the errno below zero, as Waffle's own imports return it.
 #[inline(always)]

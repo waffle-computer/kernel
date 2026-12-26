@@ -5,8 +5,8 @@ import type { PageView, Sight } from "../../../../../kernel/page/api/life/parkin
 import type { StartMachine } from "../../../../../kernel/page/api/page.ts"
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
-import { SITE_SIGN } from "../../../../../store/disk/disk-watch.ts"
 import { sleep } from "../case.ts"
+import { Connections } from "./connections.ts"
 import { heldLocks, sh, volumeLock } from "./in-page.ts"
 
 const LOOK_MS = 10
@@ -17,6 +17,10 @@ const TIMER_MS = 50
 export const MARK = "please go wrong here"
 export const TICKS = "/tmp/ticks"
 const SLOW_MS = 300
+/** Longer than a disk Worker needs to see that the page is hidden, and to leave the line for its volume. */
+const OUT_OF_LINE_MS = 200
+/** Chromium lets a Worker go on that is busy when it is ended, for two seconds at most. */
+const BUSY_MS = 1500
 export const encoder = new TextEncoder()
 
 /** Counts the page's timers that are still to come. */
@@ -26,11 +30,15 @@ export class Timers {
   private readonly stop = globalThis.clearTimeout
   constructor() {
     const { running, start, stop } = this
-    const count = (work: () => void, ms?: number): number => {
+    const count = <T extends readonly unknown[]>(
+      work: (...given: T) => void,
+      ms?: number,
+      ...given: T
+    ): number => {
       const timer: number = Number(
         start(() => {
           running.delete(timer)
-          work()
+          work(...given)
         }, ms),
       )
       running.set(timer, ms)
@@ -58,13 +66,6 @@ export class Timers {
 }
 export const reserved = (): number =>
   pageSharedMemoryLedger(defaultSharedMemoryPlatform).snapshot().reservedBytes
-/** No connection is left when somebody can delete it at once. */
-export const isDatabaseFree = (): Promise<boolean> =>
-  new Promise((resolve) => {
-    const deleting = indexedDB.deleteDatabase(SITE_SIGN)
-    deleting.onsuccess = () => resolve(true)
-    deleting.onblocked = deleting.onerror = () => resolve(false)
-  })
 /** Browsers end a Worker a moment after they were told to. */
 export async function until(
   isTrue: () => boolean | Promise<boolean>,
@@ -80,6 +81,7 @@ async function leftInPage(work: () => Promise<unknown>): Promise<Left> {
   // The runtime before this one may still have Workers that end.
   await until(() => reserved() === 0)
   const timers = new Timers()
+  const connections = new Connections()
   try {
     await work()
     const left: Left = {}
@@ -88,9 +90,10 @@ async function leftInPage(work: () => Promise<unknown>): Promise<Left> {
     if (runtimeAvailability().state !== "free") left.page = runtimeAvailability().state
     if (!(await until(async () => (await heldLocks()).length === 0))) left.locks = await heldLocks()
     if (!(await until(() => reserved() === 0))) left.bytes = reserved()
-    if (!(await isDatabaseFree())) left.database = "open"
+    if (!(await until(() => connections.left.length === 0))) left.connections = connections.left
     return left
   } finally {
+    connections.end()
     timers.end()
   }
 }
@@ -148,6 +151,30 @@ export const slowDisk = (): Worker =>
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${SLOW_MS})
       }
       return write.call(this, from, options)
+    }`)
+/**
+ * Once it has the volume's lock back after it wrote the marked text, it says "opens" and waits until the page answers that it is
+ * hidden again. Later it says "busy", and for a while the browser can't end it.
+ */
+export const lateDisk = (): Worker =>
+  changedDisk(`
+    let isMet = false
+    prototype.write = function (from, options) {
+      isMet ||= isMarked(from)
+      return write.call(this, from, options)
+    }
+    const files = FileSystemFileHandle.prototype
+    const { createSyncAccessHandle } = files
+    files.createSyncAccessHandle = async function () {
+      if (!isMet) return createSyncAccessHandle.call(this)
+      const page = new BroadcastChannel(${JSON.stringify(MARK)})
+      const hidden = new Promise((resolve) => page.onmessage = resolve)
+      page.postMessage("opens")
+      await hidden
+      await new Promise((resolve) => setTimeout(resolve, ${OUT_OF_LINE_MS}))
+      page.postMessage("busy")
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${BUSY_MS})
+      return createSyncAccessHandle.call(this)
     }`)
 /** Settled as soon as the next one hangs. */
 export function whenDiskHangs(): Promise<void> {

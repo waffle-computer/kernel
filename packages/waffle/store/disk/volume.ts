@@ -12,7 +12,6 @@ import {
   mountRow,
   NameCache,
   putInode,
-  Record,
   TIME_WORDS,
   Words,
   SharedStore,
@@ -21,6 +20,7 @@ import { Damaged, VolumeError } from "./damage.ts"
 import { SharedDisk, type Volume } from "./disk.ts"
 import { type DiskFile, HandleLost, readAt, SiteCleared, Unreadable } from "./disk-file.ts"
 import { LOSSES_MOST, type OpenFile } from "./disk-loop.ts"
+import { type Emptied, giveAway } from "./emptied.ts"
 import { Held } from "./held.ts"
 import { contentsLeft, Index, type Run } from "./index.ts"
 import { Item } from "./items.ts"
@@ -50,7 +50,8 @@ const MOST_PAGES = 0x7fffffff
  * program needs them. May make the file longer, but writes nothing. When saved commits are missing it goes back to the
  * last one before them, and `loss` tells. Throws a `VolumeError` for a file that is something else, or of a version it
  * does not know, or in which no root record leads to a tree, and `Unreadable` when that may only be because the device
- * failed. For volumes in memory it keeps `places` pages that the cache has no room for.
+ * failed. For volumes in memory it keeps `places` pages that the cache has no room for. `emptied` is a folder that begins
+ * without what was in it.
  */
 export function openVolume(
   memory: SharedArrayBuffer,
@@ -58,21 +59,24 @@ export function openVolume(
   owner: number,
   file: DiskFile,
   places = 0,
+  emptied?: Emptied,
 ): SharedDisk {
   SharedStore.format(memory, at, false)
   const base = at.base * Int32Array.BYTES_PER_ELEMENT
   const w = new Int32Array(memory, base)
   const roots = findRoots(file)
   const found = roots.whole.length > 0 ? open(file, roots) : create(file)
+  const given = emptied ? giveAway(found.index, emptied) : new Int32Array(0)
   const leftovers = new Words()
+  leftovers.push(...given)
   NameCache.mount(found.index, memory, at)
   if (!found.index.tree.find(ROOT_INO, Item.INODE, 0))
     putInode(leftovers, w, new Float64Array(memory, base), at, ROOT_INO, NO_CUT)
-  for (const file of found.index.orphans()) leftovers.push(Record.DROP, file)
   w[Head.DURABLE] = Durable.DISK
   const limit = mountRow(FIRST_VOLUME) + MountField.LIMIT
   w[limit] = Math.min(w[limit]! + places, MOST_PAGES)
-  return new SharedDisk(memory, at, owner, { ...found, leftovers: leftovers.taken() }, places)
+  const volume = { ...found, leftovers: leftovers.taken(), nameless: found.index.orphans() }
+  return new SharedDisk(memory, at, owner, volume, places)
 }
 
 /**
@@ -89,7 +93,8 @@ export function openInMemory(
 ): SharedDisk {
   const space = new Space(file, places)
   const found = { ...create(file, space), held: new Held(space, 0) }
-  return new SharedDisk(memory, at, owner, { ...found, leftovers: new Int32Array(0) }, places)
+  const volume = { ...found, leftovers: new Int32Array(0), nameless: [] }
+  return new SharedDisk(memory, at, owner, volume, places)
 }
 
 /**
@@ -103,10 +108,11 @@ export async function openWithRetries(
   file: OpenFile,
   places = 0,
   check: (disk: SharedDisk) => void = () => {},
+  emptied?: Emptied,
 ): Promise<SharedDisk> {
   for (let losses = 1; ; losses++) {
     try {
-      const disk = openVolume(memory, at, owner, file, places)
+      const disk = openVolume(memory, at, owner, file, places, emptied)
       check(disk)
       return disk
     } catch (error) {
@@ -116,7 +122,7 @@ export async function openWithRetries(
   }
 }
 
-type Found = Omit<Volume, "leftovers">
+type Found = Omit<Volume, "leftovers" | "nameless">
 /** Where a mount begins to read the log. */
 export const logPlace = (root: Int32Array): LogPlace => ({
   segment: Math.floor(root[R.LOG_BLOCK]! / SEGMENT_BLOCKS),
@@ -265,7 +271,7 @@ function mountFrom(
   if (loss) held.takenByLog(loss.later.segments)
   const kept = new Kept(space, loss?.later, log.segments)
   held.fit()
-  space.fit()
+  space.fit(held.blocks.concat(kept.own))
   const { hasGap } = found
   const root = new Root(file, words, newest, older)
   writeLoss(root.words, loss)

@@ -1,14 +1,49 @@
-/** A command whose first program runs behind a lane, and the browser gives no Worker for it. */
+/** A command whose first program has an adapter: which file that is, and what happens when it can't run. */
 import { afterEach, expect, test } from "bun:test"
-import { LANES } from "../../../kernel/core.ts"
-import { appCount, Errno, exited, Job, P, startErrnoOf } from "../core.ts"
+import { NO_STRINGS } from "../../../kernel/abi/exec-request.ts"
+import { LEAVE } from "../../../kernel/abi/trap.ts"
+import { Guest } from "../../../kernel/abi/wire.ts"
+import { Caller } from "../../../kernel/lane/caller.ts"
+import type { RunnerStart } from "../../../kernel/lane/lane-host.ts"
+import { L, REASON_BYTES, ring, Special, Turn } from "../../../kernel/lane/layout.ts"
+import { LANES, type RustCore, wordsOf } from "../../../kernel/core.ts"
+import {
+  appCount,
+  Errno,
+  Files,
+  exited,
+  Job,
+  type Kernel,
+  type KernelLayout,
+  newStat,
+  NONE,
+  OpenFlag,
+  P,
+  ROOT_INO,
+  Signal,
+  signaled,
+  startErrnoOf,
+} from "../core.ts"
 import { build } from "../worker/module.ts"
-import { type Lanes, openLanes, type Plan } from "./lane-page.ts"
-import { execs } from "./one-file/programs.ts"
+import { ADAPTER, type Lanes, type LanesOptions, openLanes, type Plan } from "./lane-page.ts"
+import { ending, execs, OTHER } from "./one-file/programs.ts"
+import { type AnyRustCore, ownCore } from "./own-core.ts"
 
 const HANG_MS = 20_000
 const CANNOT_START = 126
+/** How the played program ends. */
+const SEVEN = 7
+/** Somebody else who has the same files. */
+const OTHER_WORKER = 3
+/** Long enough for a start that should not happen to happen. */
+const SETTLE_MS = 40
+/** Two things that happen at once come in both orders. */
+const ROUNDS = 20
 const LANE = "/usr/bin/lane"
+/** Leads to `LANE`. */
+const LINK = "/link"
+/** A program without an adapter, which ends with `OTHER`. */
+const PLAIN = "/usr/bin/plain"
 const NOTHING = build({ imports: [], functions: [{ code: [], export: "_start" }] })
 
 let lanes: Lanes | undefined
@@ -16,18 +51,249 @@ afterEach(() => lanes?.close())
 
 /** The program is there, and is given to Worker 0. Then another spare one is wanted, and 0 turns out to be lost. */
 const LOST_WITH_PROGRAM: Plan = {
-  compiled: ({ send }, compiled) => send({ compiled }),
   wanted: ({ send }, number) => number === 1 && send({ lost: 0, hasLived: false }),
 }
 /** Nobody has compiled the program yet, and each Worker is lost at once. */
 const LOST_BEFORE_PROGRAM: Plan = { wanted: ({ send }, lost) => send({ lost, hasLived: false }) }
+const NEVER: Plan = { wanted: () => {} }
 
-async function open(plan: Plan, early?: string): Promise<Lanes> {
-  lanes = await openLanes({ lane: NOTHING }, ["lane"], plan, { early })
+async function open(plan: Plan, options?: LanesOptions): Promise<Lanes> {
+  lanes = await openLanes({ lane: NOTHING }, ["lane"], plan, options)
   lanes.host.files.putNow("/goes-on", execs(LANE), 0o755)
+  lanes.host.files.putNow(PLAIN, ending(OTHER), 0o755)
   return lanes
 }
 
+/** The Worker of a program, played by this thread. `says` is its first word, and what it does afterwards. */
+const played = (says: (caller: Caller, start: RunnerStart) => void): Plan => ({
+  wanted: (_, _number, { lane, port }) => {
+    port.onmessage = ({ data }: MessageEvent<RunnerStart>) => {
+      const caller = new Caller(lane, new Guest())
+      caller.imports([], NO_STRINGS, NO_STRINGS)
+      try {
+        says(caller, data)
+      } catch (error) {
+        if (error !== LEAVE) throw error
+      }
+    }
+  },
+})
+function slotOf(kernel: Kernel, pid: number): number {
+  const slots = Array.from({ length: kernel.at.processes }, (_, slot) => slot)
+  return slots.find((each) => kernel.proc(each, P.Pid) === pid)!
+}
+const REASON = "Error: its module is not there"
+const REFUSING = played((caller) => caller.refuse(REASON))
+
+test(
+  "the Worker of a program gets the address of its adapter, and the path that it was started by",
+  async () => {
+    const seen: RunnerStart[] = []
+    const { start, ended, refused, host } = await open(
+      played((caller, given) => {
+        seen.push(given)
+        caller.begins()
+        caller.end(0, SEVEN)
+      }),
+    )
+    host.files.symlink(LANE, ROOT_INO, LINK)
+    const pid = start(LINK)
+    expect(await ended()).toEqual([pid, exited(SEVEN)])
+    expect(seen.map(({ name, adapter }) => [name, adapter])).toEqual([[LINK, ADAPTER.url]])
+    expect(refused).toEqual([])
+  },
+  HANG_MS,
+)
+test(
+  "a command whose adapter fails could not begin, and the page hears why",
+  async () => {
+    const { start, ended, refused, kernel } = await open(REFUSING)
+    const pid = start(LANE)
+    const [who, status] = await ended()
+    expect([who, startErrnoOf(status)]).toEqual([pid, Errno.NOEXEC])
+    expect(refused).toEqual([{ program: LANE, adapter: ADAPTER.number, why: REASON }])
+    expect(kernel.audit()).toEqual([])
+  },
+  HANG_MS,
+)
+test(
+  "the page hears of a program whose adapter fails by the path that it was started by",
+  async () => {
+    const { start, ended, refused, host } = await open(REFUSING)
+    host.files.symlink(LANE, ROOT_INO, LINK)
+    start(LINK)
+    await ended()
+    expect(refused.map(({ program }) => program)).toEqual([LINK])
+  },
+  HANG_MS,
+)
+test(
+  "a command that goes on as a program whose adapter fails had begun",
+  async () => {
+    const { start, ended, refused, kernel } = await open(REFUSING)
+    const pid = start("/goes-on")
+    expect(await ended()).toEqual([pid, exited(CANNOT_START)])
+    expect(refused.map(({ why }) => why)).toEqual([REASON])
+    expect(kernel.audit()).toEqual([])
+  },
+  HANG_MS,
+)
+test(
+  "a program that is killed in the moment in which its adapter fails is reported as killed",
+  async () => {
+    const { start, ended, kernel } = await open({
+      wanted: (_, _number, { lane, port }) => {
+        const words = new Int32Array(lane.control)
+        port.onmessage = () => {
+          kernel.kill(running, Signal.KILL)
+          // Not with `refuse`, which would wait here for ever when the kill is seen first.
+          words[L.Import] = Special.Refuses
+          words[L.Args] = 0
+          Atomics.store(words, L.Turn, Turn.Kernel)
+          ring(new Int32Array(lane.bell))
+        }
+      },
+    })
+    let running = NONE
+    for (let round = 0; round < ROUNDS; round++) {
+      running = start(LANE)
+      expect(await ended()).toEqual([running, signaled(Signal.KILL)])
+    }
+    expect(kernel.audit()).toEqual([])
+  },
+  HANG_MS,
+)
+test(
+  "a program that is killed while its file is read leaves nothing counted",
+  async () => {
+    const { start, ended, kernel, host } = await open(NEVER, { isStuck: true })
+    const { files, image } = host
+    const stat = newStat()
+    files.actFor(0, 0)
+    files.stat(ROOT_INO, PLAIN, true, stat)
+    image.adapted.add(stat, ADAPTER.number)
+    const before = kernel.memoryHeld()
+    const pid = start(PLAIN)
+    while (kernel.memoryHeld() === before) await Bun.sleep(1)
+    kernel.kill(pid, Signal.KILL)
+    expect(await ended()).toEqual([pid, signaled(Signal.KILL)])
+    expect(kernel.memoryHeld()).toBe(before)
+    expect(kernel.audit()).toEqual([])
+  },
+  HANG_MS,
+)
+test(
+  "the reason has a limit, and no program can say one once it has begun",
+  async () => {
+    const said = ["x".repeat(REASON_BYTES * 2), REASON]
+    let starts = 0
+    const { start, ended, refused } = await open(
+      played((caller) => {
+        if (starts++ === 1) caller.begins()
+        caller.refuse(said[starts - 1]!)
+      }),
+    )
+    start(LANE)
+    await ended()
+    expect(refused.map(({ why }) => why)).toEqual(["x".repeat(REASON_BYTES)])
+    start(LANE)
+    await ended()
+    expect(refused.length).toBe(1)
+  },
+  HANG_MS,
+)
+test(
+  "a program waits for the address of its adapter, which can come after it",
+  async () => {
+    const seen: string[] = []
+    const { start, ended, send, kernel } = await open(
+      played((caller, { adapter }) => {
+        seen.push(adapter)
+        caller.begins()
+        caller.end(0, 0)
+      }),
+      { adapters: [] },
+    )
+    const pid = start(LANE)
+    const slot = slotOf(kernel, pid)
+    // The Worker that answers closes the file once the program is compiled.
+    while (kernel.proc(slot, P.Worker) !== LANES || kernel.proc(slot, P.Program) !== 0)
+      await Bun.sleep(1)
+    await Bun.sleep(SETTLE_MS)
+    expect(seen).toEqual([])
+    send({ adapter: ADAPTER })
+    expect(await ended()).toEqual([pid, exited(0)])
+    expect(seen).toEqual([ADAPTER.url])
+  },
+  HANG_MS,
+)
+/** Before the first start opens its file, which it has only looked at by its name, the two programs change places. */
+function swapping(): Pick<LanesOptions, "Files" | "coreOf"> {
+  let isSwapped = false
+  const swap = ({ memory, at }: Pick<Files, "memory" | "at">): void => {
+    if (isSwapped) return
+    isSwapped = true
+    const other = new Files(memory, at as KernelLayout, OTHER_WORKER)
+    const moves = [
+      [LANE, "/aside"],
+      [PLAIN, LANE],
+      ["/aside", PLAIN],
+    ] as const
+    for (const [from, to] of moves) expect(other.rename(ROOT_INO, from, ROOT_INO, to)).toBe(0)
+  }
+  class SwappingFiles extends Files {
+    override open(...given: Parameters<Files["open"]>): number {
+      const [, path, flags] = given
+      // Whoever makes the files opens them too, but not like a start.
+      if (flags === OpenFlag.PATH && [LANE, PLAIN].includes(path)) swap(this)
+      return super.open(...given)
+    }
+  }
+  const swappingCore = (OfBuild: AnyRustCore): AnyRustCore =>
+    class extends OfBuild {
+      override openProgram(
+        ...given: Parameters<RustCore["openProgram"]>
+      ): ReturnType<RustCore["openProgram"]> {
+        swap({ memory: wordsOf(this.modules), at: this.around.at })
+        return super.openProgram(...given)
+      }
+    }
+  return { Files: SwappingFiles, ...ownCore(swappingCore) }
+}
+test.each([
+  ["gets one", PLAIN, SEVEN, [PLAIN]],
+  ["loses it", LANE, OTHER, []],
+])(
+  "a name that %s between the look at it and the start stands for what is opened",
+  async (_, path, status, adapted) => {
+    const seen: string[] = []
+    const { start, ended } = await open(
+      played((caller, { name }) => {
+        seen.push(name)
+        caller.begins()
+        caller.end(0, SEVEN)
+      }),
+      swapping(),
+    )
+    const pid = start(path)
+    expect(await ended()).toEqual([pid, exited(status)])
+    expect(seen).toEqual(adapted)
+  },
+  HANG_MS,
+)
+test(
+  "a program doesn't start when somebody writes to its file on the way to the Worker that would start it",
+  async () => {
+    const { pid, ended, kernel } = await open(NEVER, {
+      early: LANE,
+      between: ({ files }) => void files.putNow(LANE, NOTHING, 0o755),
+    })
+    const [who, status] = await ended()
+    expect([who, startErrnoOf(status)]).toEqual([pid, Errno.NOEXEC])
+    expect(kernel.audit()).toEqual([])
+  },
+  HANG_MS,
+)
 test.each([
   ["it has been given the program", LOST_WITH_PROGRAM],
   ["the program is still being compiled", LOST_BEFORE_PROGRAM],
@@ -59,9 +325,8 @@ test.each([
 test(
   "a program that this Worker was given before it was there is found without another wake",
   async () => {
-    const { pid, kernel } = await open({ wanted: () => {} }, LANE)
-    const slots = Array.from({ length: kernel.at.processes }, (_, slot) => slot)
-    const slot = slots.find((each) => kernel.proc(each, P.Pid) === pid)!
+    const { pid, kernel } = await open(NEVER, { early: LANE })
+    const slot = slotOf(kernel, pid)
     expect(kernel.proc(slot, P.Worker)).toBe(LANES)
     while (kernel.proc(slot, P.Job) !== Job.None) await Bun.sleep(1)
   },

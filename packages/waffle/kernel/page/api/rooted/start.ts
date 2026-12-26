@@ -1,7 +1,6 @@
 /** Everything behind `filesystem.root()`. The page loads it with the first folder that it opens. */
-import { FileType, LocksInRust, NONE, type StoreStat } from "../../../core.ts"
-import { must } from "../../own/files/steps.ts"
-import { contentPending, isPending } from "../../own/late/elsewhere.ts"
+import { FileType, NONE, type StoreStat } from "../../../core.ts"
+import { bringLate, contentPending, isPending } from "../../own/late/elsewhere.ts"
 import { Folder } from "../../own/rooted/folder.ts"
 import { FileLocks } from "../../own/rooted/locks.ts"
 import { Replacing } from "../../own/rooted/replacing.ts"
@@ -21,31 +20,33 @@ export interface Rooted {
   end(): Promise<void>
 }
 
-const NEVER = new AbortController().signal
-
 export function startRooted(
   { bring, core, files, image, kernel, notices, tellWatchers }: Started,
   supplies: Supplies,
+  /** Aborted when the runtime loses its volume. */
+  lost: AbortSignal,
 ): Rooted {
   const session = new Session(files)
-  const locks = new FileLocks(kernel, files, notices, core && new LocksInRust(core))
+  const locks = new FileLocks(kernel, files, notices, core?.locks)
+  // Whoever waits for one hears of the loss then, and not once somebody gives it back.
+  lost.addEventListener("abort", () => locks.interrupt(), { once: true })
   const imageBytes = (source: Int32Array): Uint8Array => {
     const index = image.find(source)
     if (index === NONE) throw contentPending(files.isDurable)
     return image.bytesOf(index)
   }
-  const isLate = (stat: StoreStat): boolean => isPending({ image, supplies }, stat)
-  const bringLate = async (stat: StoreStat): Promise<void> => {
-    const { aux, row, source, type } = stat
-    if (type !== FileType.FILE || aux === 0 || image.find(source) !== NONE) return
-    if (isLate(stat)) throw contentPending(files.isDurable)
-    must(await bring(row, source, NEVER), "")
+  const bringContents = async (stat: StoreStat, name: string): Promise<boolean> => {
+    const { aux, source, type } = stat
+    if (type !== FileType.FILE || aux === 0 || image.find(source) !== NONE) return false
+    await bringLate({ bring, files, supplies, lost }, stat, name)
+    return true
   }
   const { steps, saving } = session
   const replacing = new Replacing(session)
   const folders = new WeakMap<RootedFilesystem, Folder>()
   const stages = new WeakMap<FileStage, Stage>()
-  const parts = { session, locks, steps, saving, imageBytes, bringLate, replacing }
+  const parts = { session, locks, steps, saving, imageBytes, bringContents, replacing }
+  const isLate = (stat: StoreStat): boolean => isPending({ image, supplies }, stat)
   const shared: Shared = { ...parts, bring, folders, isPending: isLate, stages, tellWatchers }
   return {
     root: (path, options = {}) =>
@@ -63,3 +64,6 @@ export function startRooted(
     },
   }
 }
+
+// Its files are there already when this one is loaded, see `machine.ts`.
+export { startMachine } from "../../own/machine.ts"

@@ -1,6 +1,7 @@
 //! The shared memories of programs with threads. An engine may never give one back, so they are used again by programs that come
 //! later. A Worker can use only those that somebody has sent it.
 use crate::calls::{begin, worker_of};
+use crate::memory_groups::{group_of, leave_group};
 use abi::layout::MemoryState;
 use abi::{Answer, Refusal};
 use ground::Cut;
@@ -46,16 +47,19 @@ pub extern "C" fn grow_memory(memory: u32, from: u32, to: u32) -> bool {
         .without_lock()
         .replace(from, to)
 }
-/// All Workers that sleep look whether they can give up memories, and go on doing so until `end_starving`.
+/// Asks all other Workers to give up what they only keep, once for each time that somebody asks. `is_exhausted` when the engine had
+/// no memory. Answers how often that has been asked.
 #[unsafe(no_mangle)]
-pub extern "C" fn begin_starving(caller: u32) {
+pub extern "C" fn starve(caller: u32, is_exhausted: bool) -> i32 {
     let (me, mut outside) = begin(caller);
-    global::starves(me.worker.as_worker(), true);
+    let asked = if is_exhausted {
+        global::exhausted()
+    } else {
+        global::starving()
+    };
+    let count = asked.without_lock().add_one();
     lock::wake_everybody(&mut outside, me.worker);
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn end_starving(caller: u32) {
-    global::starves(worker_of(caller), false);
+    count
 }
 
 /// Whether the bit with this number is set.
@@ -81,8 +85,12 @@ pub fn has_memory(worker: WorkerId, memory: Option<MemoryId>) -> bool {
 pub fn memory_of(thread: &Process) -> &'static Word<OrZero<MemoryId>> {
     thread.home().get().row().memory()
 }
-/// The program of a process no longer runs in its memory.
-pub fn free_memory(me: Locked, process: &Process) {
+/// The program of a process no longer runs in its memory. One that it shares is free when all others have left it too.
+pub fn free_memory(me: Locked, home: Slot) {
+    let process = home.row();
+    if group_of(process).is_some() {
+        return leave_group(me, home);
+    }
     let own = memory_of(process);
     if let Some(memory) = own.get() {
         me.set(memory.row().state(), MemoryState::Free);
@@ -111,7 +119,7 @@ pub fn forget_memories(me: Locked, gone: WorkerId) {
 pub extern "C" fn release_memory(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        free_memory(locked, me.thread);
+        free_memory(locked, me.thread.home().get());
         Ok::<_, Refusal>(())
     })
     .into()

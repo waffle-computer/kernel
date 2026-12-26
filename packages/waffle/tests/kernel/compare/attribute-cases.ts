@@ -1,7 +1,6 @@
 /** Calls that ask what a file is, or change its mode, its times or its size, and those that list and seek. */
 import { FdFlag, Open, SetTime, Whence } from "../../../kernel/abi/wire.ts"
 import {
-  Change,
   FileType,
   FOLLOW,
   Head,
@@ -9,10 +8,10 @@ import {
   ON_DISK,
   PAGE,
   ROOT_INO,
-  SiteState,
   STAT_BYTES,
   STEP_PAGES,
 } from "../core.ts"
+import { telling } from "../core/eventful.ts"
 import { keepInMemory, LONG } from "../world.ts"
 import {
   allSaved,
@@ -25,6 +24,7 @@ import {
   GROUP,
   MEMORY,
   mountMemory,
+  observe,
   open,
   OWNER,
   pipe,
@@ -108,15 +108,6 @@ function fullDirectory(p: Program): void {
     p.call("path_create_directory", CWD, `/open/e/${name}`)
   }
   open(p, "/open/e", { flags: Open.DIRECTORY })
-}
-/** Whoever changes something says that then. */
-function witnessed({ world: { files } }: Program): void {
-  files.witness = {
-    tell: () => {},
-    tellOpen: () => {},
-    tellGone: () => {},
-    spread: () => {},
-  }
 }
 export const ATTRIBUTE_CASES: Cases = {
   // ---- stat ----
@@ -224,12 +215,8 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => chmod(p, `${MEMORY}/file`, 0o600),
   },
   "change a mode that somebody watches": {
-    notInRust: true,
-    prepare: ({ world: { files } }) => void (files.w[Head.WATCHED] = Change.ATTRIBUTES),
-    call: (p) => {
-      witnessed(p)
-      return chmod(p, "/open/a", 0o600)
-    },
+    prepare: (p) => observe(p, "/open/a"),
+    call: (p) => chmod(telling(p), "/open/a", 0o600),
   },
   "change the mode of an open file": {
     prepare: (p) => open(p.as(OWNER), "/home/u/file"),
@@ -272,6 +259,10 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => times(p.as(STRANGER), "/etc/passwd", BOTH_NOW),
   },
   "set the times of nothing": { call: (p) => times(p, "/open/none", BOTH) },
+  "set the times of a file that somebody watches": {
+    prepare: (p) => observe(p, "/open/a"),
+    call: (p) => times(telling(p), "/open/a", BOTH),
+  },
   "set the times of an open file": {
     prepare: (p) => open(p, "/home/u/file"),
     call: (p) => ftimes(p, 0, BOTH),
@@ -480,6 +471,10 @@ export const ATTRIBUTE_CASES: Cases = {
     },
     call: (p) => resize(p, 1),
   },
+  "cut a file by its name that somebody watches": {
+    prepare: (p) => observe(p, "/open/a"),
+    call: (p) => truncate(telling(p), "/open/a", 7),
+  },
   "cut a file by its name": { call: (p) => truncate(p.as(OWNER), "/homel/file", 4097) },
   "make a file longer by its name": { call: (p) => truncate(p, "/open/b", 100_000) },
   "cut a file by a name that is a directory": { call: (p) => truncate(p, "/open/d", 0) },
@@ -604,26 +599,36 @@ export const ATTRIBUTE_CASES: Cases = {
     },
     call: (p) => p.call("fd_sync", 0),
   },
-  "save a file while the page doesn't know whether the site was cleared": {
+  "save a file while nobody knows whether the site was cleared": {
     prepare: (p) => {
       open(p, "/open/a")
       allSaved(p)
-      p.world.files.w[Head.SITE] = SiteState.UNSURE
+      p.world.files.w[Head.FILE_DOUBTS] = 1
     },
-    call: (p) => p.call("fd_sync", 0),
+    call: (p) => [p.call("fd_sync", 0), p.call("fd_datasync", 0)],
   },
-  "save everything while the page doesn't know whether the site was cleared": {
+  "save everything while nobody knows whether the site was cleared": {
     prepare: (p) => {
       allSaved(p)
-      p.world.files.w[Head.SITE] = SiteState.UNSURE
+      p.world.files.w[Head.FILE_DOUBTS] = 1
     },
     call: (p) => p.call("sync"),
   },
-  "save a file when the site was cleared": {
+  "save a file when the disk Worker has looked into an earlier doubt only": {
     prepare: (p) => {
       open(p, "/open/a")
       allSaved(p)
-      p.world.files.w[Head.SITE] = SiteState.CLEARED
+      p.world.files.w[Head.FILE_DOUBTS] = 2
+      p.world.files.w[Head.DOUBTS_SETTLED] = 1
+    },
+    call: (p) => p.call("fd_sync", 0),
+  },
+  "save a file when the disk Worker has looked into every doubt": {
+    prepare: (p) => {
+      open(p, "/open/a")
+      allSaved(p)
+      p.world.files.w[Head.FILE_DOUBTS] = 2
+      p.world.files.w[Head.DOUBTS_SETTLED] = 2
     },
     call: (p) => p.call("fd_sync", 0),
   },

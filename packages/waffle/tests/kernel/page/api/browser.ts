@@ -1,9 +1,9 @@
 /** The page of the suite `page-calls`. Each folder beside this file may have `cases.ts`, and needs a line here. */
 import { startCases } from "../../../page/page-life/cases.ts"
-import "../../../page/page-life/known-cases.ts"
 import { runtimeAvailability } from "../../../../kernel/page/api/start.ts"
 import { lateProgramCases } from "../../../page/page-life/late-cases.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "./case.ts"
+import { adapterCases } from "./adapters/cases.ts"
 import { siteDisk } from "./site-disk.ts"
 import { bootCases } from "./boot/cases.ts"
 import { bootEndCases } from "./boot/end-cases.ts"
@@ -32,8 +32,11 @@ import { streamCases } from "./streams/cases.ts"
 import { programCases } from "../../../page/programs/cases.ts"
 // For the suite `page-tabs`.
 import "./tabs/in-page.ts"
+// For the suite `page-life`.
+import "../../../page/page-life/cleared-end.ts"
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
+  adapters: adapterCases,
   boot: bootCases.concat(bootEndCases),
   catalog: catalogCases.concat(partsCases, copiesCases),
   commands: commandCases,
@@ -80,9 +83,9 @@ async function locks(): Promise<(string | undefined)[]> {
 }
 
 const pageCases = {
-  /** The names, each with the reason why the kernel fails it. */
-  names: (): [name: string, fails: string | undefined][] =>
-    Array.from(all, ([name, { fails }]) => [name, fails]),
+  /** `fails` is the reason why the kernel fails it. */
+  list: () =>
+    Array.from(all, ([name, { fails, isLarge = false }]) => ({ name, known: fails, isLarge })),
   /** Answers what is wrong, or nothing. The volumes that the case has made are gone then. */
   async run(name: string): Promise<string | undefined> {
     const { right, got } = all.get(name)!
@@ -106,7 +109,11 @@ const pageCases = {
   },
   /** No runtime has the page, so the next case can have one. */
   isFree: (): boolean => runtimeAvailability().state === "free",
-  describe: (): string => JSON.stringify(place?.describe()),
+  /** Many cases have runtimes of their own, of which `place` knows nothing. What they hold says how far they came. */
+  async describe(): Promise<string> {
+    const { state } = runtimeAvailability()
+    return JSON.stringify({ tables: place?.describe(), page: state, locks: await locks() })
+  },
 }
 export type PageCases = typeof pageCases
 Object.assign(globalThis, { pageCases })

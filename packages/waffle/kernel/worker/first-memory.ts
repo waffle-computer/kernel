@@ -41,6 +41,14 @@ export enum Ask {
 }
 export const ASK_COUNT = 2
 
+/** The memory that the kernel makes for each instance of a program, in pages. Both numbers are the program's. */
+export interface OutsideMemory {
+  readonly initial: number
+  readonly maximum: number | undefined
+}
+/** The import that gets it. */
+export const MEMORY_IMPORT = ["env", "memory"] as const
+
 /** The memory of an instance that has not run. */
 export interface FirstMemory {
   readonly pages: number
@@ -58,6 +66,8 @@ export interface FirstMemory {
 export interface Prepared {
   readonly bytes: Uint8Array<ArrayBuffer>
   readonly first: FirstMemory
+  /** The memory that each instance gets. Undefined when it is shared. */
+  readonly outside: OutsideMemory | undefined
   /** False when a run changes something that the new functions do not put back, so an instance can run it only once. */
   readonly again: boolean
   /** Its memory is shared, and does not belong to its instance. */

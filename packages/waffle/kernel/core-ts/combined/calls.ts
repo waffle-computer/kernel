@@ -14,7 +14,7 @@ import {
 import { type DirSink, Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
 import { blocksOf, COMPUTED, LONGEST_PATH } from "../files/src/shared/layout.ts"
 import { type Room, RoomKind } from "../files/src/shared/disk-state.ts"
-import { TEXT_LIMIT, Who } from "../files/src/shared/lookup.ts"
+import { May, TEXT_LIMIT, Who } from "../files/src/shared/lookup.ts"
 import { OPEN_FILE, Proc } from "../late/proc.ts"
 import { type Beside, type Fast, makeFast, type NodeCalls, NOT_THERE, type OpenDevice } from "./core/fast.ts"
 import { Device, FileSystem, readDevice } from "./devices.ts"
@@ -28,7 +28,7 @@ import { modules } from "./modules.ts"
 import { fchdir } from "./more-calls.ts"
 import { host } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
-import type { Task } from "./task.ts"
+import { ForRoom, type Task } from "./task.ts"
 import type { Unfinished } from "./unfinished.ts"
 
 /** What `kill` calls all processes but the caller and number 1. */
@@ -38,6 +38,7 @@ const SLASH = 47
 const PATH_PER_CALL = 128
 /** So does asking after this many descriptors. */
 const POLLED_PER_CALL = 8
+const EVERY_RIGHT = May.READ | May.WRITE | May.SEARCH
 const RLIMIT_NPROC = 6
 const RLIMIT_NOFILE = 7
 /** Linux's limits have the numbers from 0 to 15. */
@@ -124,6 +125,8 @@ export interface FileCalls {
 export interface Lifecycle {
   exec(p: Task, request: ExecRequest): number
   spawn(p: Task, request: SpawnRequest): number
+  /** A signal has ended the `spawn` that this process waited in. */
+  leaveSpawn(p: Task): void
   forkReserve(p: Task): number
   /** It controls a terminal, as a shell with a prompt does, so it will fork for the first command. */
   willFork(p: Task): void
@@ -212,6 +215,10 @@ export class CombinedCalls implements Calls<Task>, Beside {
   isStopped(p: Task): boolean {
     return this.kernel.isStopped(p.slot)
   }
+  /** With the TypeScript core a call that was stopped while it slept looks again before any handler runs, as it always did. */
+  stops(p: Task): number {
+    return this.kernel.core ? this.kernel.proc(p.home, P.Stops) : 0
+  }
   /** Moving many bytes costs as much of a program's turn as many calls. */
   moves(bytes: number): void {
     this.credit -= 1 + bytes / BYTES_PER_CALL
@@ -232,11 +239,14 @@ export class CombinedCalls implements Calls<Task>, Beside {
       proc.ticket = 0
       proc.saves = false
       proc.deadline = Infinity
+      proc.callers = undefined
+      proc.rounds = undefined
+      proc.needsRoom = ForRoom.NO
     }
     return {
       putAside: () => {
         const { proc } = seat
-        const { ticket, saves, slot } = proc
+        const { ticket, saves, slot, callers, rounds } = proc
         const wasWoken = this.kernel.endWaitAt(slot)
         const { questions } = this.files
         questions.putAside(slot)
@@ -249,6 +259,8 @@ export class CombinedCalls implements Calls<Task>, Beside {
           proc.starting = proc.startsAside.pop()
           proc.ticket = ticket
           proc.saves = saves
+          proc.callers = callers
+          proc.rounds = rounds
           if (wasWoken) this.kernel.wakeAgain(slot)
         }
       },
@@ -834,12 +846,10 @@ export class CombinedCalls implements Calls<Task>, Beside {
   statTo(p: Task, dirfd: number, path: string, follow: boolean, view: DataView, out: number): number {
     return this.stat(p, dirfd, path, follow, this.stated) || writeStat(view, out, this.stated, true)
   }
+  /** Asks the mode and the owner that `stat` shows, also those of an open pipe or terminal by its name in `/proc`. */
   access(p: Task, dirfd: number, path: string, mode: number, follow: boolean): number {
-    const dir = this.base(p, dirfd, path)
-    const result = dir < 0 ? dir : this.files.stat(dir, path, follow, this.found)
-    const errno = this.files.waited(result)
-    if (errno < 0) return result === OPEN_FILE ? 0 : errno
-    return mode & 1 && this.found.type !== FileType.DIR && !this.files.mayRun(this.found) ? -EACCES : 0
+    const { stated } = this
+    return this.stat(p, dirfd, path, follow, stated) || (this.files.mayUse(stated, mode & EVERY_RIGHT) ? 0 : -EACCES)
   }
   mkdir(p: Task, dirfd: number, path: string, mode: number): number {
     const dir = this.base(p, dirfd, path)
@@ -858,10 +868,12 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const target = source < 0 ? source : this.base(p, toFd, to)
     return this.files.waited(target < 0 ? target : this.files.rename(source, from, target, to))
   }
-  link(p: Task, fromFd: number, from: string, _follow: boolean, toFd: number, to: string): number {
+  link(p: Task, fromFd: number, from: string, follow: boolean, toFd: number, to: string): number {
     const source = this.base(p, fromFd, from)
     const target = source < 0 ? source : this.base(p, toFd, to)
-    return this.files.waited(target < 0 ? target : this.files.link(source, from, target, to))
+    const result = target < 0 ? target : this.files.link(source, from, target, to, follow)
+    // A pipe or terminal is in no folder, so no folder is on the same volume.
+    return this.files.waited(result === OPEN_FILE ? -Errno.XDEV : result)
   }
   symlink(p: Task, target: string, dirfd: number, path: string): number {
     const dir = this.base(p, dirfd, path)
@@ -1180,6 +1192,12 @@ export class CombinedCalls implements Calls<Task>, Beside {
       p.handled = outer
       return (ENDING >> signal & 1) !== 0
     }
+  }
+  takeAskedPage({ slot }: Task): boolean {
+    return this.files.questions.takeAsker(slot)
+  }
+  leaveSpawn(p: Task): void {
+    this.lifecycle.leaveSpawn(p)
   }
   /** The program has taken this one. When a handler's call takes several, the first counts. */
   handles(p: Task, signal: number): void {

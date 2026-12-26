@@ -2,12 +2,16 @@
 import {
   type Directory,
   type DiskFile,
+  type FirstLook,
   type SiteStorage,
   VolumeFile,
+  openUnlessCleared,
 } from "../../store/disk/disk-file.ts"
 import { MountOver } from "../../store/disk/disk-loop.ts"
 import { holdVolume, isVolumeTaken } from "../../store/disk/disk-watch.ts"
-import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
+import { SiteSign } from "../../store/disk/site-sign.ts"
+import { answered, type GiveBack } from "../../store/disk/web-locks.ts"
+import { patiently } from "../../store/patience.ts"
 import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
 import { RuntimeStartupStage as Stage } from "../../vfs/shared/startup-stage.ts"
 import { FileState } from "../core.ts"
@@ -32,18 +36,24 @@ const RESTART_MS = 1000
 
 /** How to ask for the volume's lock. A test plays the browser. */
 export interface VolumeLock {
-  /** Until this Worker has it. The signal ends the wait. */
-  take(signal: AbortSignal): Promise<GiveBack>
+  /** Until this Worker has it. `late` ends the wait for somebody else who has it, and `unwanted` every wait. */
+  take(late: AbortSignal, unwanted?: AbortSignal): Promise<GiveBack>
   /** Whether anybody has it. */
   isTaken(): Promise<boolean>
   /** Something that the browser answers after it has given out what was free. */
   answered(): Promise<unknown>
 }
-/** The browser answers questions about locks in their order. So nobody else has the lock, or this comes first. */
-export const lockOf = (name: string): VolumeLock => ({
-  take: (signal) => holdVolume(name, signal),
-  isTaken: () => isVolumeTaken(name),
-  answered: () => isTaken(navigator.locks, `asked-${crypto.randomUUID()}`),
+/**
+ * The browser answers questions about locks in their order. So nobody else has the lock, or this comes first. It asks twice because
+ * whoever has got the lock asks once more, see `holdVolume`.
+ */
+export const lockOf = (
+  name: string,
+  locks: Pick<LockManager, "query" | "request"> = navigator.locks,
+): VolumeLock => ({
+  take: (late, unwanted) => holdVolume(name, unwanted, locks, late),
+  isTaken: () => isVolumeTaken(name, locks),
+  answered: () => answered(locks).then(() => answered(locks)),
 })
 
 /** Waits for the volume as long as `patience` says, or until nobody wants it any more. */
@@ -55,7 +65,7 @@ export async function takeVolume(
 ): Promise<GiveBack> {
   const { onBusy, reloadGraceMs } = patience
   const late = new AbortController()
-  const taking = lock.take(unwanted ? AbortSignal.any([late.signal, unwanted]) : late.signal)
+  const taking = lock.take(late.signal, unwanted)
   // It counts once it is waited for.
   taking.catch(() => {})
   const isFree = await Promise.race([taking.then(() => true), lock.answered().then(() => false)])
@@ -122,7 +132,11 @@ export class HandoffStorage implements SiteStorage {
     this.refused.catch(() => {})
   }
   async getDirectory(): Promise<HandoffDirectory> {
-    return new HandoffDirectory(await this.storage.getDirectory(), this)
+    return this.within(await this.storage.getDirectory())
+  }
+  /** The same folder, but its files are waited for. */
+  within(root: Directory): HandoffDirectory {
+    return new HandoffDirectory(root, this)
   }
   estimate(): ReturnType<SiteStorage["estimate"]> {
     return this.storage.estimate()
@@ -207,14 +221,38 @@ type OpenVolume<File> = (
   lock?: VolumeLock,
   site?: SiteStorage,
 ) => Promise<OwnVolume<File>>
-/** The volume's lock and its open file. Rejects with a `DiskRefusal` that says who or what is in the way, or with `SiteCleared`. */
-export const openOwn: OpenVolume<VolumeFile> = (...given) => openWith(VolumeFile.open, ...given)
-/** The same, but it never makes a file. */
+/**
+ * For a disk Worker, before anything else. Resolves when the root is there, or has failed. That has to be before this Worker asks for
+ * its first Web Lock. After a clear Chromium gives new pages other locks under the same names, and whoever has used the old ones keeps
+ * them. A volume is opened only in the root from before the locks, so nobody opens a new one with old locks, which would keep nobody
+ * else out.
+ */
+export async function lookFirst(site = siteStorage()): Promise<FirstLook> {
+  const look = { root: rootOf(site), sign: SiteSign.find() }
+  // Whoever opens the volume hears why it failed.
+  await look.root.catch(() => {})
+  return look
+}
+/**
+ * The volume's lock and its open file. Rejects with a `DiskRefusal` that says who or what is in the way, or with `SiteCleared`.
+ * The file is opened only once the sign was found, or a clear in between would never be noticed.
+ */
+export const openOwn =
+  ({ root, sign }: Partial<FirstLook> = {}): OpenVolume<VolumeFile> =>
+  (name, patience, tellStage, lock, site) => {
+    const open: OpenFile<VolumeFile> = async (volume, inside, storage) =>
+      VolumeFile.open(volume, inside, storage, await sign)
+    const work = () => openWith(open, root, name, patience, tellStage, lock, site)
+    return openUnlessCleared(work, { root, sign }, site)
+  }
+/** The same without a sign, and it never makes a file. */
 export const openThere: OpenVolume<VolumeFile | undefined> = (...given) =>
-  openWith(VolumeFile.find, ...given)
+  openWith(VolumeFile.find, undefined, ...given)
 
+type OpenFile<File> = (name: string, root: Directory, storage: SiteStorage) => Promise<File>
 async function openWith<File>(
-  open: (name: string, root: Directory, storage: SiteStorage) => Promise<File>,
+  open: OpenFile<File>,
+  looked: Promise<Directory> | undefined,
   name: string,
   patience: Patience,
   tellStage: TellStage,
@@ -223,7 +261,7 @@ async function openWith<File>(
 ): Promise<OwnVolume<File>> {
   const storage = new HandoffStorage(site, patience.handoffTimeoutMs, tellStage)
   // The root from before the wait for the lock: a clear meanwhile has made it another one.
-  const root = await rootOf(storage)
+  const root = storage.within(await (looked ?? rootOf(site)))
   const giveBack = await takeVolume(lock, patience, tellStage)
   tellStage(Stage.LockAcquired)
   const opening = open(name, root, storage)
@@ -233,12 +271,16 @@ async function openWith<File>(
   storage.started()
   return { file, giveBack }
 }
+/** Firefox breaks this off when a clear begins. Nothing was read yet, so the volume can as well be the one after that. */
+const BROKEN_OFF = "AbortError"
 /** A private window of WebKit has another word for it, and a browser without this storage lacks the function. */
 const NO_ROOT: readonly string[] = ["UnknownError", "TypeError"]
 const isDenied = (error: unknown): boolean => DENIED.includes(nameOf(error))
-async function rootOf(storage: HandoffStorage): Promise<Directory> {
+async function rootOf(site: SiteStorage): Promise<Directory> {
   try {
-    return await VolumeFile.root(storage)
+    return await patiently(() => VolumeFile.root(site), {
+      isAnswer: (error) => nameOf(error) !== BROKEN_OFF,
+    })
   } catch (error) {
     if (!isDenied(error) && !NO_ROOT.includes(nameOf(error))) throw error
     throw new DiskRefusal(notAllowed(error, "/"))

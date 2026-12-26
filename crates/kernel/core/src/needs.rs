@@ -66,10 +66,12 @@ pub extern "C" fn ask_disk(caller: u32, asked: u32) -> LongAnswer {
 fn ask(me: Caller, asked: u32) -> Result<u64, Refusal> {
     /// Each directory of a path may have to be brought. More means that they push each other out of memory.
     const MOST_NAMES: u32 = 4096;
+    let area = me.area();
+    // It may wait now, and what the page has told it is not for others.
+    area.asker().put(None);
     if is_disk_gone() {
         return Err(Errno::EIO.into());
     }
-    let area = me.area();
     let first = area.need_first().get();
     if let Some(what) = unanswered(me, area, first)? {
         return Ok(what);

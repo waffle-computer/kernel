@@ -7,6 +7,7 @@ import type { StartMachine } from "../../../kernel/page/api/page.ts"
 import { createRuntime, startWith } from "../../../kernel/page/api/start.ts"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import { FirstWorkers } from "../../../kernel/page/first-workers.ts"
+import { sourcesOf } from "../../../kernel/page/sources.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { packedProblem } from "../../../kernel/worker/packed.ts"
 import type { RuntimeOptions } from "../../../runtime.ts"
@@ -16,8 +17,10 @@ import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-wor
 import { SharedStore } from "../core.ts"
 import { PlayedLocks, PlayedWorker } from "./played.ts"
 
-const PROGRAM = "/worker.js"
-const DISK = "/disk-worker.js"
+const FILES = "/"
+const { program, disk: diskSource } = sourcesOf(FILES)
+const PROGRAM = String(program)
+const DISK = String(diskSource)
 const SHORT_MS = 20
 const SAVED: RuntimeOptions = {
   filesystem: { storage: "opfs", name: "one", shutdownTimeoutMs: SHORT_MS },
@@ -100,10 +103,10 @@ function serve(answer: () => Promise<Response>): void {
 }
 
 /** As `own/machine.ts`, but with played locks. */
-const startMachine: StartMachine = async ({ workers: sources }, onError, life) => {
+const startMachine: StartMachine = async (_options, onError, life) => {
   const { plan, signal, tellStage, memory, lastCalls, makeWorker } = life
   const system = await System.boot({
-    sources,
+    sources: plan.sources,
     makeWorker,
     volume: plan.volume,
     patience: plan,
@@ -124,6 +127,7 @@ const startMachine: StartMachine = async ({ workers: sources }, onError, life) =
     bring: (...file) => system.pending.bringContents(...file),
     placeCopies: (...given) => system.forkFiles.place(...given),
     compileAhead: (path) => system.compileAhead(path),
+    openLanes: () => system.openLanes(),
     packedProblem,
     stop: () => system.stop(),
   }
@@ -136,7 +140,7 @@ const late: StartMachine = (options, onError, life, supplies) =>
   startMachine(options, onError, life, supplies)
 
 function begin(options: RuntimeOptions = SAVED, start: StartMachine = early, view?: PageView) {
-  const runtime = createRuntime(options, start, view)
+  const runtime = createRuntime({ files: FILES, ...options }, start, view)
   ends.push(() => runtime.dispose())
   const word = runtime.filesystem.ready().then(
     () => "ready",

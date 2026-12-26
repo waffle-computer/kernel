@@ -4,8 +4,9 @@ import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { Access, FdFlag } from "../../../kernel/abi/wire.ts"
 import type { ChildStart } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { Master } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { startFirst } from "../../../kernel/page/own/first.ts"
-import { packStart } from "../../../kernel/worker/start-request.ts"
+import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import {
@@ -33,6 +34,7 @@ import { AT_CWD, newWorker, OTHER, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { joinApp, pipe, takeSignal } from "./programs.ts"
 import { childOf } from "./relatives.ts"
+import { terminalsOf } from "./with-terminals.ts"
 
 /** A Worker that nobody plays. */
 const RESTING = 20
@@ -180,7 +182,7 @@ function theChild({ task, world: { kernel, at } }: Hand): number {
   if (child === undefined) throw new Error("no child")
   return child
 }
-const REQUEST = packStart({
+const TOOL: StartRequest = {
   path: "/bin/tool",
   argv: ["tool"],
   env: {},
@@ -188,7 +190,9 @@ const REQUEST = packStart({
   uid: 1000,
   gid: 100,
   descriptors: [0, NONE, NONE],
-})
+}
+const REQUEST = packStart(TOOL)
+const WITH_TERMINAL = packStart({ ...TOOL, terminal: 0 })
 const system = (h: Hand): void => {
   h.world.kernel.beFirst(h.task.slot)
   childOf(h, h.task, OTHER)
@@ -260,6 +264,15 @@ const PAGES: Readonly<Record<string, Stop>> = {
   "start a program of the page": {
     prepare: (h) => void pipe(h),
     call: (h) => startFor(h.world.kernel, h.task.slot, REQUEST),
+    several: true,
+  },
+  "start a program of the page with a terminal": {
+    prepare: (h) => {
+      const { kernel } = h.world
+      pipe(h)
+      kernel.update(() => terminalsOf(kernel).create(Master.PAGE, 24, 80))
+    },
+    call: (h) => startFor(h.world.kernel, h.task.slot, WITH_TERMINAL),
     several: true,
   },
   "start process number 1 for the page": {

@@ -8,11 +8,11 @@ import {
   copyOf,
   differences,
   nextDifference,
-  restore,
   type Tables,
 } from "../world.ts"
 import type { Case } from "./case.ts"
 import { Ended } from "./program.ts"
+import { withOwnEnd } from "../how-it-ends.ts"
 import { comparable, Side, type Version } from "./side.ts"
 
 /** So much is said about one difference. */
@@ -99,22 +99,34 @@ async function endAt(side: Side, step: number, relic: Tables): Promise<boolean> 
  * go on.
  */
 async function stopEverywhere(side: Side, look: (step: number) => boolean): Promise<number> {
-  const [before, relic] = [copyOf(side.live), copyOf(side.live)]
+  const [putBack, relic] = [side.keep(), copyOf(side.live)]
   await side.mend()
   if (!look(NOT_BEGUN)) return 0
   for (let step = 0; ; step++) {
-    restore(side.live, before)
+    putBack()
     const isOver = !(await endAt(side, step, relic))
     await side.mend()
     if (!look(step) || isOver) return step
   }
 }
-function leftBy({ live }: Side): Tables {
-  const tables = comparable(live)
-  clearListHints(tables)
-  return tables
+/** What a stop has left, once somebody else has looked after it. */
+interface Left {
+  readonly tables: Tables
+  readonly onTerminals: Int32Array
 }
-const isSame = (a: Tables, b: Tables): boolean => differences(a, b, true).length === 0
+/** The tables go to `room`, if there is some. */
+function leftBy(side: Side, room?: Tables): Left {
+  const tables = comparable(side.live, room)
+  clearListHints(tables)
+  return { tables, onTerminals: side.onTerminals() }
+}
+function differencesAfter(a: Left, b: Left): string[] {
+  const inTerminals = firstDifference(a.onTerminals, b.onTerminals)
+  return differences(a.tables, b.tables, true).concat(
+    inTerminals ? [`what is in the terminals ${inTerminals}`] : [],
+  )
+}
+const isSame = (a: Left, b: Left): boolean => differencesAfter(a, b).length === 0
 function brokenAt(side: Side, step: number): string[] {
   return side.broken().map((text) => `${side.version.name} stopped at step ${step}: ${text}`)
 }
@@ -123,23 +135,40 @@ function brokenAt(side: Side, step: number): string[] {
  * Both are stopped at each of their steps. Whatever the second one leaves must be something that the first one can leave
  * too: the tables before the call, those after it, or one of a few between when the call is several changes.
  */
-async function compareStops(sides: readonly [Side, Side], { isInPieces }: Case): Promise<Compared> {
+async function compareStops(
+  sides: readonly [Side, Side],
+  { isInPieces, ends }: Case,
+): Promise<Compared> {
   const [one, two] = sides
+  const { pid } = two.program.task
   const [name, other] = sides.map(({ version }) => version.name)
   const bad: string[] = []
-  const known: Tables[] = []
+  const known: Left[] = []
+  let room: Tables | undefined
   const steps = await stopEverywhere(one, (step) => {
     bad.push(...brokenAt(one, step))
-    const left = leftBy(one)
-    if (!known.some((state) => isSame(left, state))) known.push(left)
+    const left = leftBy(one, room)
+    const isNew = !known.some((state) => isSame(left, state))
+    if (isNew) known.push(left)
+    room = isNew ? undefined : left.tables
     return bad.length === 0
   })
   if (bad.length > 0) return { text: "", bad }
+  const allowed =
+    ends === undefined
+      ? known
+      : known.concat(
+          known.map(({ tables, onTerminals }) => ({
+            tables: withOwnEnd(tables, pid, ends),
+            onTerminals,
+          })),
+        )
   const others = await stopEverywhere(two, (step) => {
     bad.push(...brokenAt(two, step))
-    const left = leftBy(two)
-    if (isInPieces || known.some((state) => isSame(left, state))) return bad.length === 0
-    const all = known.map((state) => differences(left, state, true))
+    const left = leftBy(two, room)
+    room = left.tables
+    if (isInPieces || allowed.some((state) => isSame(left, state))) return bad.length === 0
+    const all = allowed.map((state) => differencesAfter(left, state))
     const nearest = all.reduce((least, some) => (some.length < least.length ? some : least))
     bad.push(`${other} stopped at step ${step} leaves what ${name} never does`)
     bad.push(...nearest.slice(0, MOST_TOLD))

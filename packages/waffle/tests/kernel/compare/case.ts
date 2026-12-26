@@ -24,6 +24,8 @@ import {
   Locks,
   NO_END,
 } from "../core.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
+import { observe as observeFor } from "../core/eventful.ts"
 import { allWritten, AT_CWD } from "../world.ts"
 import type { Answer, Program } from "./program.ts"
 
@@ -50,6 +52,11 @@ export interface Case {
    * what is still to be done, and `ends` in `core/stopped.ts` shows that somebody does it.
    */
   readonly isInPieces?: true
+  /**
+   * The status with which the program ends in this call, for a case that is several changes. When its Worker is lost between them,
+   * everybody hears this in Rust, and in TypeScript that it was killed.
+   */
+  readonly ends?: number
   /** Only a program whose threads share its memory makes this call. */
   readonly needsThreads?: true
 }
@@ -129,13 +136,13 @@ export function thread(p: Program, isBegun = true): number {
 }
 /** Files in this directory are only in memory. */
 export const MEMORY = "/open/d"
-export function mountMemory({ world: { files } }: Program): number {
-  const volume = new Volumes(files).mount(MEMORY)
+export function mountMemory({ world: { files, kernel } }: Program): number {
+  const volume = new Volumes(files, kernel.core as RustCore | undefined).mount(MEMORY)
   if (volume <= FIRST_VOLUME) throw new Error(`no volume: ${volume}`)
   return volume
 }
 /** The disk Worker copies all pages that have changed, so they are off the list and no write may touch them. */
-export function freezePages({ world: { files } }: Program): void {
+export function freezePages({ world: { files } }: Pick<Program, "world">): void {
   const { w, at } = files
   for (let page = w[Head.DIRTY_PAGES]!; page !== END;) {
     const row = at.pageTable + page * PageField.WORDS
@@ -150,7 +157,7 @@ export function freezePages({ world: { files } }: Program): void {
   w[Head.PAGE_AGAIN] = 0
 }
 /** As right after the disk Worker has saved everything. */
-export function allSaved(p: Program): void {
+export function allSaved(p: Pick<Program, "world">): void {
   freezePages(p)
   allWritten(p.world)
   p.world.files.w[Head.MARKED] = 1
@@ -163,3 +170,5 @@ export function lockAll(p: Program, slot: number, fd: number, kind: LockKind): v
   const all = { kind, inode, mode: LockMode.WRITE, start: 0, end: NO_END }
   if (new Locks(kernel).change(slot, file, all, false) !== 0) throw new Error("no lock")
 }
+/** The caller hears of all that happens to a file, or in a directory, with a new descriptor. */
+export const observe = (p: Program, path: string): void => observeFor(p.world, p.task, path)

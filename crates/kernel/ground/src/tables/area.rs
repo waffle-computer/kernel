@@ -1,15 +1,16 @@
 //! What one Worker has to itself in the shared memory: paths and bytes on their way in, results and bytes on their way out, and
 //! the paths it remembers. No other Worker reads or writes it, and no program can reach it. A call uses it from its start to its
 //! end and leaves nothing in it that a later one relies on, but for the paths, which say themselves how old they are.
-use crate::abi::layout::{ActsAs, Errno, area, asked, kept, kernel, program};
+use crate::abi::layout::{ActsAs, Errno, area, asked, kept, kernel, program, wanted};
 use crate::abi::stored::Stored;
 use crate::abi::times::{Milliseconds, Moment};
 use crate::abi::{Answer, Numbered, REGISTERS, Refusal};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{HandleId, InodeId, Owner, PageId};
+use crate::ids::{EntryId, HandleId, InodeId, InotifyId, Node, Owner, PageId, Slot};
 use crate::rows::{piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
+use crate::tables::store::OpenedBy;
 use crate::word::{Named, OrZero, Own};
 
 pub const LONGEST_PATH: u32 = area::LONGEST_PATH;
@@ -78,10 +79,21 @@ row! {
         /// What comes with the answers `LOOK_AT` and `LIMITED`.
         look_at: Own<Moment> = LOOK_AT;
         limit: Own<Milliseconds> = LIMIT;
+        /// Which `epoll`s one change has asked for news so far, and which of them had some, a bit for each.
+        epolls_asked: Own<u64> = EPOLLS_ASKED;
+        epolls_with_news: Own<u64> = EPOLLS_WITH_NEWS;
+        /// The thread whose call has an answer of the page, and is made again now. Nobody while it waits.
+        asker: Own<OrZero<Slot>> = ASKER;
+        /// What comes with the answer `FROM_PAGE`.
+        wanted: Wanted = WANTED;
         /// A bit for each process that has to be woken once the lock is given back, and whether there are any.
         wakes: [Own<u32>; kernel::MASK_WORDS as usize] = WAKES;
-        wakes_system: Own<bool> = WAKES_SYSTEM;
+        /// Who else has to be, in the bits of `lock::beside`, and which watchers of the page.
+        wakes_beside: Own<u32> = WAKES_BESIDE;
+        wakes_watchers: [Own<u32>; InotifyId::WORDS] = WAKES_WATCHERS;
         has_wakes: Own<bool> = ANY_WAKES;
+        /// Hints: under which name a directory was found the last time.
+        named: [Own<OrZero<EntryId>>; area::NAMES_KEPT as usize] = NAMED;
         /// The process that was woken first when several were woken at once the last time.
         first_woken: Own<u32> = FIRST_WOKEN;
         /// A call has found the lock taken. Its turn counts when it has given the lock back.
@@ -150,7 +162,7 @@ row! {
     /// What the page says about a path of its call, or about the open file.
     Asked at asked, area::ASKED_BYTES, aligned 8 {
         /// The directory where it begins, when it has no slash.
-        from: Own<OrZero<InodeId>> = FROM;
+        from: Own<OrZero<Node>> = FROM;
         /// Bits of `path_how`.
         how: Own<u32> = HOW;
         /// The file that has to have the last name, and the directory that it has to be in, or 0.
@@ -208,9 +220,22 @@ row! {
     /// A text that goes on behind a link, which is read first.
     Waiting at waiting, area::TRAIL_BYTES, aligned 4 {
         /// The link whose text it is, or nothing for the path itself.
-        text: Own<OrZero<InodeId>> = TEXT;
+        text: Own<OrZero<Node>> = TEXT;
         /// Where it goes on.
         place: Own<u32> = PLACE;
+    }
+}
+
+row! {
+    /// A name that is missing where the page may bring it.
+    Wanted at wanted, wanted::WORDS, aligned 4 {
+        directory: Own<OrZero<InodeId>> = DIRECTORY;
+        /// The number of that file, which no other one ever has.
+        file: Own<i32> = FILE;
+        hash: Own<u32> = HASH;
+        /// Where its bytes are in the memory. They stay there until the next call of this Worker.
+        text: Own<u32> = TEXT;
+        length: Own<u32> = LENGTH;
     }
 }
 
@@ -218,7 +243,7 @@ row! {
     /// A path that was asked for before, and what came of it.
     Kept at kept, area::KEPT_BYTES, aligned 8 {
         version: Own<i32> = VERSION;
-        start: Own<OrZero<InodeId>> = START;
+        start: Own<OrZero<Node>> = START;
         /// How long the path is, or 0 for nothing here.
         length: Own<u32> = LENGTH;
         /// Whether it holds when links are not followed, and when they are.
@@ -229,6 +254,8 @@ row! {
         /// The sequence word of the inode when `found` was read.
         seq: Own<i32> = SEQ;
         found: Found = FOUND;
+        /// The name that the path ended with. See `Goal` in the core.
+        name: Own<OpenedBy> = NAME;
     }
 }
 impl Kept {
@@ -293,8 +320,7 @@ row! {
         changed: Own<i64> = CHANGED;
     }
 }
-const _: () =
-    assert!(found::BYTES <= area::FENCE && kept::FOUND + found::BYTES <= area::KEPT_BYTES);
+const _: () = assert!(found::BYTES <= area::FENCE && kept::FOUND + found::BYTES <= kept::NAME);
 /// Something that a function in front of a call loads from the Worker's area and returns in registers, see `lib.rs` of the core. A
 /// negative one is an answer instead.
 #[derive(Clone, Copy)]

@@ -17,13 +17,17 @@ export class Supplies implements Supplier {
   names: Names | undefined
   /** Two files can have the same contents, from different places. */
   private readonly known = new Map<string, Set<Bring>>()
+  /** Those of which nobody knows yet how many bytes there are. */
+  private readonly unsized = new Set<string>()
 
-  /** Answers how to take it back. */
-  add(source: Int32Array, bring: Bring): () => void {
+  /** Answers how to take it back. `hasSize` says whether the size of a file that awaits them is right. */
+  add(source: Int32Array, bring: Bring, hasSize = true): () => void {
     const key = hexOf(source)
     const all = this.known.get(key) ?? new Set()
     this.known.set(key, all.add(bring))
+    if (!hasSize) this.unsized.add(key)
     return () => {
+      this.unsized.delete(key)
       all.delete(bring)
       if (all.size === 0 && this.known.get(key) === all) this.known.delete(key)
     }
@@ -32,6 +36,10 @@ export class Supplies implements Supplier {
   bringOf(source: Int32Array): Bring | undefined {
     const [bring] = this.known.get(hexOf(source)) ?? []
     return bring
+  }
+  /** Whether somebody has these contents and has said how many bytes they are. */
+  hasSizeOf(source: Int32Array): boolean {
+    return this.bringOf(source) !== undefined && !this.unsized.has(hexOf(source))
   }
   readonly contents = async (
     source: Int32Array,

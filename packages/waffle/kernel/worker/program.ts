@@ -7,17 +7,23 @@ import {
   type Beside,
   type CombinedCalls,
   Doing,
-  type Limits,
   NONE,
   type RustCore,
   type Task,
   type ThreadEntry,
-  waitsOf,
 } from "../core.ts"
 import { makeGuestImports } from "../calls/imports.ts"
-import { Ask, type FirstMemory, RESET, SIZE_CALLS, SizeCall } from "./first-memory.ts"
+import {
+  Ask,
+  type FirstMemory,
+  type OutsideMemory,
+  RESET,
+  SIZE_CALLS,
+  SizeCall,
+} from "./first-memory.ts"
 import { copiesIn, type ForkMap } from "./fork-stack.ts"
 import { host } from "./host-calls.ts"
+import { wantedBy } from "../abi/wanted.ts"
 
 const COMPANION = ContinuationAbi.companion
 export const Mode = ContinuationAbi.modes
@@ -71,7 +77,7 @@ export interface Place {
   readonly wake: (address: number, count: number, offset: number) => number
   /** Makes the function that asks whether this program's turn is over, see `long-work.ts`. */
   readonly pause: () => WebAssembly.ImportValue
-  /** With a core in Wasm: the memory of the program, and the part of the core beside it. */
+  /** The memory of the program, and with a core in Wasm the part of the core beside it. */
   readonly memory: WebAssembly.Memory | undefined
   readonly beside: Beside | undefined
 }
@@ -90,8 +96,8 @@ export class Program {
   looks = 0
   /** Processes that waited for more copies in vain, and why, as an errno. */
   readonly forkFailures = new WeakMap<Task, number>()
-  /** The memory that it wants from outside. */
-  outside: Limits | undefined
+  /** The memory that each instance gets. Undefined when it is shared. */
+  outside: OutsideMemory | undefined
   first: FirstMemory = { pages: 0, from: 0, bytes: new Uint8Array(0), length: 0 }
   /** Whether an instance can run it more than once. */
   again = false
@@ -191,7 +197,7 @@ export interface Image {
   lenders: Snapshot[]
   /** One for each of the program's `companions` that it has, which gives those copies their first state. */
   readonly resetCopies: (() => void)[]
-  /** Its program was cut off or broke down, so nobody else gets it. */
+  /** Nobody else gets it, because its program was cut off or broke down, or because the next one needs the room. */
   spoiled: boolean
   /** Its program has ended, and what it left is still there. */
   used: boolean
@@ -203,8 +209,6 @@ export const engine: { doing: (what: Doing) => Doing } = { doing: () => Doing.Ot
 /** A compiled program as one Worker sends it to the others. */
 export interface Compiled {
   readonly id: number
-  /** The name of a program without a number: which file it is in, and which contents of it. */
-  readonly key?: string
   readonly module: WebAssembly.Module
   readonly first: FirstMemory
   readonly again: boolean
@@ -212,7 +216,7 @@ export interface Compiled {
   readonly long: boolean
   readonly tables: number
   readonly fork: ForkParts | undefined
-  readonly outside?: Limits | undefined
+  readonly outside: OutsideMemory | undefined
   /** Only once a process of it has forked, and it may come again with more. */
   readonly companions?: readonly WebAssembly.Module[]
   /** See `Program`. The Workers share these. */
@@ -224,8 +228,6 @@ export interface CompiledFile {
   /** Without `source`: whoever hears of a program with a number here has heard of it as `Compiled` before. */
   readonly compiled: Compiled & { readonly source?: undefined }
 }
-export const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
-  WebAssembly.Module.imports(module).map(({ module: space, name }) => ({ module: space, name }))
 
 export function adopt(
   program: Program,
@@ -283,7 +285,13 @@ export function makePlace(
   const memory = given ?? (program.outside && new WebAssembly.Memory(program.outside))
   const beside =
     memory &&
-    core?.beside(memory, imports, placement.budget, waitsOf(seat, calls, placement), seat.broken)
+    core?.beside(
+      memory,
+      imports,
+      placement.budget,
+      core.waitsOf(seat, calls, placement),
+      seat.broken,
+    )
   return { seat, guest, wake, imports, pause: () => placement.pause(seat), memory, beside }
 }
 
@@ -440,14 +448,21 @@ function largeRoom(length: number): Uint8Array {
   const spare = largeSpare
   dropLarge()
   if (spare && spare.length >= length && spare.length <= length + (length >> 2)) return spare
-  return new Uint8Array(Math.ceil(length / PAGE) * PAGE + PAGE)
+  return newRoom(length)
 }
+/** The engine has no room for a copy of a program. */
+class NoCopy extends RangeError {}
 function room(length: number): Uint8Array {
   if (length > MOST_SPARE) return largeRoom(length)
   const spare = spareBytes.pop()
-  return spare && spare.length >= length
-    ? spare
-    : new Uint8Array(Math.ceil(length / PAGE) * PAGE + PAGE)
+  return spare && spare.length >= length ? spare : newRoom(length)
+}
+function newRoom(length: number): Uint8Array {
+  try {
+    return new Uint8Array(Math.ceil(length / PAGE) * PAGE + PAGE)
+  } catch (error) {
+    throw new NoCopy("no room for a copy of a program", { cause: error })
+  }
 }
 export function forget({ bytes }: Snapshot): void {
   if (bytes.length > MOST_SPARE + PAGE) return keepLarge(bytes)
@@ -499,10 +514,16 @@ export const copyMemory = (from: Image, image: Image, pages: number): void =>
 /**
  * Save the memory of a captured program. A `vfork` child may change its parent's memory, so then only
  * the stack is saved: what was captured, which the child uses up, and the frames in linear memory, which
- * its calls overwrite.
+ * its calls overwrite. Undefined when the engine has no room for the copy.
  */
-export const save = (image: Image, proc: Task, stackOnly: boolean): Snapshot =>
-  direct(() => copyOut(image, proc, stackOnly && proc.entry === undefined))
+export function save(image: Image, proc: Task, stackOnly: boolean): Snapshot | undefined {
+  try {
+    return direct(() => copyOut(image, proc, stackOnly && proc.entry === undefined))
+  } catch (error) {
+    if (error instanceof NoCopy) return undefined
+    throw error
+  }
+}
 function copyOut(image: Image, proc: Task, stackOnly: boolean): Snapshot {
   const { exports, place, program } = image
   const memory = place.guest.bytes

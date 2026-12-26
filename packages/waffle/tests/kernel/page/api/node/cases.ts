@@ -151,11 +151,25 @@ export const hostCases: readonly PageCase[] = [
     right: [
       'StorageUnavailableError: Only a page can keep files with storage: "opfs"',
       "TypeError: The option workers is for pages. Node and Bun start their own threads",
+      "TypeError: The option files is for pages. Node and Bun take them from the package",
     ],
     got: async (place) => [
       await refusal(place, { filesystem: { storage: "opfs" } }),
       await refusal(place, { workers: { program: "/worker.js" } }),
+      await refusal(place, { files: "./runtime/" }),
     ],
+  },
+  {
+    name: "an adapter is refused at once, because its programs need a page",
+    right: "Error: Programs with JavaScript of their own need a page. Node and Bun can't run them",
+    async got({ runtime }) {
+      try {
+        runtime.registerAdapter("scripts", "https://example.com/scripts.js")
+      } catch (error) {
+        return String(error)
+      }
+      return "registered"
+    },
   },
   {
     name: "a runtime ends while its programs compute, and while they wait",

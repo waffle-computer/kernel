@@ -2,7 +2,7 @@
 import type { AlarmSetting } from "../core-ts/combined/kernel/alarms.ts"
 import type { ChildStart, JobRequest, Kernel } from "../core-ts/combined/kernel/kernel.ts"
 import { WaitResult } from "../core-ts/combined/kernel/kernel.ts"
-import type { Job } from "../core-ts/combined/kernel/layout.ts"
+import { HOME, type Job } from "../core-ts/combined/kernel/layout.ts"
 import { sharedNow } from "../../store/clock.ts"
 import { nsAt } from "../../store/time.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
@@ -16,6 +16,7 @@ import {
   OpenHas,
   OpenHow,
   PipeEnds,
+  SocketFacts,
   SpawnHow,
   Step,
   TakenOver,
@@ -79,12 +80,44 @@ export interface Waited {
   readonly value: number
   readonly status: number
 }
+/** What the page may know of one of its sockets. */
+export interface SocketLook {
+  /** The number that the file of its name has. */
+  readonly number: number
+  /** The bits of `Shut`. */
+  readonly shut: number
+  /** Nobody can read any more what it sends. */
+  readonly isGone: boolean
+  /**
+   * The process at the other end, or for datagrams the one that has sent the first that waits, or 0. Then its user, its group, and
+   * the number of the gateway that its own connections go through.
+   */
+  readonly pid: number
+  readonly uid: number
+  readonly gid: number
+  readonly gateway: number
+  /** Which program the process at the other end ran when it connected, as `P.Executed` counts them, or 0. */
+  readonly image: number
+  /** Where a connection to another computer goes. */
+  readonly port: number
+  readonly host: Uint8Array
+}
 /** What the module offers to the Worker around it. */
 export interface KernelExports {
   fork(caller: number, now: number): number
   spawn_child(caller: number, now: number, ...start: ChildWords): number
   end(caller: number, status: number, now: number): number
   give_pages_back(caller: number): number
+  look_after(caller: number): number
+  make_terminal(
+    caller: number,
+    rows: number,
+    columns: number,
+    owner: number,
+    unseen: number,
+  ): number
+  open_side(caller: number, terminal: number, flags: number): number
+  take_rest(caller: number, terminal: number): number
   forget_child(caller: number): number
   spawn_thread(
     caller: number,
@@ -149,13 +182,23 @@ export interface KernelExports {
   reboot(caller: number, command: number): number
   force_stop(caller: number): number
   end_everybody(caller: number): number
+  mount(caller: number, mode: number, pages: number, bytes: number): number
+  unmount(caller: number, bytes: number): number
+  sweep(caller: number, from: number): number
+  whole_text(caller: number, handle: number): number
   condemn(caller: number, gone: number, now: number): number
   take_over(caller: number, gone: number): number
   bury(caller: number, gone: number, now: number): number
   revive(caller: number, gone: number): number
   end_disk_waits(caller: number): number
+  watch_for_page(caller: number, fd: number): number
   end_resting(caller: number, worker: number, stamp: number): number
   dismiss_all(caller: number): number
+  dial(caller: number, fd: number, bytes: number, server: number): number
+  open_gateway(caller: number, fd: number): number
+  settle(caller: number, fd: number, errno: number): number
+  bind_to_file(caller: number, fd: number, inode: number, bytes: number): number
+  look_at_socket(caller: number, fd: number): number
 }
 /** These need no lock, so they always do what they are asked for. */
 export interface WithoutLock {
@@ -164,8 +207,7 @@ export interface WithoutLock {
   reserve_memory(caller: number, pages: number, most: number): number
   set_memory_pages(memory: number, pages: number): undefined
   grow_memory(memory: number, from: number, to: number): number
-  begin_starving(caller: number): undefined
-  end_starving(caller: number): undefined
+  starve(caller: number, isExhausted: number): number
   be_ready(caller: number): undefined
   set_idle(caller: number, isIdle: number): undefined
   set_load(caller: number, processes: number): undefined
@@ -175,6 +217,12 @@ export interface WithoutLock {
   demand_worker(): undefined
   set_room(workers: number): undefined
   allow(worker: number, birth: number): undefined
+  answer(caller: number, number: number, errno: number): number
+  type_keys(caller: number, terminal: number, bytes: number): number
+  look_at_terminal(caller: number, terminal: number, bytes: number): number
+  ask_size(terminal: number, rows: number, columns: number): undefined
+  ask_end(terminal: number): undefined
+  has_left(terminal: number): number
 }
 
 /** The number of an open file whose size changes in several steps, what the next step gives it, and the bits of `Step`. */
@@ -191,6 +239,10 @@ interface InSteps {
 /** Nobody waits in the calls here that take no `Unfinished`, so they may not need the disk. */
 const needsDisk = (name: string): Error => new Error(`${name} needs something from the disk`)
 
+/** Also when the page has to bring a name first, because nobody waits for that here. */
+const isForTypescript = (answer: number): boolean =>
+  answer === Answer.NOT_HERE || answer === Answer.FROM_PAGE
+
 /** All of them take the lock by themselves, so nobody calls one who has it already. */
 export abstract class HostCalls {
   abstract readonly kernel: WebAssembly.Exports
@@ -204,6 +256,8 @@ export abstract class HostCalls {
     awaitLock(): void
     /** The wake word of a thread that has to wait, as it was before anybody could wake it. */
     parkedAt: number
+    /** The file store, which notes things about a change that it is making. */
+    readonly handles?: { forgetChange(): void } | undefined
   }
 
   private get calls(): KernelExports {
@@ -222,7 +276,15 @@ export abstract class HostCalls {
   ): number | undefined {
     const answer = this.locked(name, ...given)
     if (answer === Answer.NEEDS) throw needsDisk(name)
-    return answer === Answer.NOT_HERE ? undefined : answer
+    return isForTypescript(answer) ? undefined : answer
+  }
+  /** The same for a call that may need the disk. TypeScript waits for that, and then asks again. */
+  protected orThere<Name extends keyof KernelExports>(
+    name: Name,
+    ...given: Parameters<KernelExports[Name]>
+  ): number | undefined {
+    const answer = this.locked(name, ...given)
+    return isForTypescript(answer) || answer === Answer.NEEDS ? undefined : answer
   }
   /**
    * Makes a call for which the disk Worker may have to bring something first. `BLOCK` when `by.waiter` has to wait for that. The
@@ -233,7 +295,7 @@ export abstract class HostCalls {
       const why = by.what === undefined ? Answer.DONE : this.brought(by, by.what)
       if (why < 0) return why
       const answer = call()
-      if (answer !== Answer.NEEDS) return answer === Answer.NOT_HERE ? undefined : answer
+      if (answer !== Answer.NEEDS) return isForTypescript(answer) ? undefined : answer
       by.what = this.steps.ask_disk(this.caller(by.waiter), by.asked++)
     }
   }
@@ -288,6 +350,8 @@ export abstract class HostCalls {
    * which others may wait. It may run out of stack too. Then the lock stays with this Worker, whose next call repairs it.
    */
   abandon(): void {
+    // Before the lock is given back, because then this Worker does what the page has left for it, and that is a change of its own.
+    this.around.handles?.forgetChange()
     // Whose call it was makes no difference.
     this.withoutLock("abandon", this.caller(0))
   }
@@ -311,6 +375,62 @@ export abstract class HostCalls {
     const answer = this.call("end", this.caller(slot), status, sharedNow())
     return answer === undefined ? undefined : answer !== 0
   }
+  /** Looks after the terminals that somebody left a note about. It doesn't wait for the lock, and answers `BUSY` instead. */
+  protected lookAfterTerminals(): number {
+    return this.whole(() => this.calls.look_after(this.caller(0)))
+  }
+
+  // Terminals that the page holds. Who types, looks or asks for something needs no lock, but has to look after the notes then.
+
+  /** Answers how many of the bytes there was room for. */
+  typeKeys(terminal: number, bytes: Uint8Array): number {
+    const { stage } = this
+    const count = Math.min(bytes.length, stage.length)
+    stage.set(count < bytes.length ? bytes.subarray(0, count) : bytes)
+    return this.withoutLock("type_keys", this.caller(0), terminal, count)!
+  }
+  /** Copies output that nobody has seen yet. Zero says that there is none now. */
+  lookAt(terminal: number, into: Uint8Array): number {
+    let sum = 0
+    while (sum < into.length) {
+      const count = this.withoutLock(
+        "look_at_terminal",
+        this.caller(0),
+        terminal,
+        into.length - sum,
+      )!
+      if (count === 0) break
+      into.set(this.stage.subarray(0, count), sum)
+      sum += count
+    }
+    return sum
+  }
+  askSize(terminal: number, rows: number, columns: number): void {
+    this.withoutLock("ask_size", terminal, rows, columns)
+  }
+  askEnd(terminal: number): void {
+    this.withoutLock("ask_end", terminal)
+  }
+  hasLeft(terminal: number): boolean {
+    return this.withoutLock("has_left", terminal) !== 0
+  }
+  /** Its number or a negative errno. One that is `unseen` shows output as it was written, and its input is over from the start. */
+  makeTerminal(rows: number, columns: number, owner: number, unseen = false): number {
+    return this.ask("make_terminal", this.caller(0), rows, columns, owner, Number(unseen))
+  }
+  /** A descriptor of `slot` for the side that programs have, or a negative errno. `flags` are those of `PtyFlag`. */
+  openSide(slot: number, terminal: number, flags: number): number {
+    return this.ask("open_side", this.caller(slot), terminal, flags)
+  }
+  /**
+   * What was printed and not seen, as much as the stage holds. When it is less than that, the terminal is hung up in the same
+   * change, and otherwise nobody but `slot` prints until the next call. `undefined` when TypeScript has to do it.
+   */
+  takeRest(slot: number, terminal: number): Uint8Array<ArrayBuffer> | undefined {
+    const count = this.call("take_rest", this.caller(slot), terminal)
+    return count === undefined ? undefined : this.stage.slice(0, count)
+  }
+
   /** Tells the Worker `gone` to stop, and ends its programs. `undefined` when TypeScript has to do it. */
   condemn(gone: number): true | undefined {
     return this.call("condemn", this.caller(0), gone, sharedNow()) === undefined ? undefined : true
@@ -501,6 +621,10 @@ export abstract class HostCalls {
     this.ask(name, ...given)
     return true
   }
+  /** News for this descriptor of `inotify` wake the page from now on. Answers which watcher that is, or a negative errno. */
+  watchForPage(slot: number, fd: number): number {
+    return this.ask("watch_for_page", this.caller(slot), fd)
+  }
   forgetChild(slot: number): true {
     return this.do("forget_child", this.caller(slot))
   }
@@ -683,6 +807,82 @@ export abstract class HostCalls {
     return this.call("end_everybody", this.caller(0))
   }
 
+  // Volumes. `undefined` when TypeScript has to do it.
+
+  /**
+   * Mounts an empty volume on a directory: its number or a negative errno. `mode` can have `ModeFlag.NAMES_COMPUTED`, and `pages`
+   * is how many its files may fill.
+   */
+  mount(path: string, mode: number, pages: number): number | undefined {
+    return this.orThere("mount", this.caller(HOME), mode, pages, this.stagePath(path))
+  }
+  /** Takes the volume away that is mounted there: 0 or a negative errno. */
+  unmount(path: string): number | undefined {
+    return this.orThere("unmount", this.caller(HOME), this.stagePath(path))
+  }
+  /** Frees what was in volumes that are gone, one name after the other. */
+  sweep(): number | undefined {
+    let next: number | undefined = 0
+    do next = this.orThere("sweep", this.caller(HOME), next)
+    while (next)
+    return next
+  }
+
+  // What only the page does.
+
+  /** What a file of `/proc` says that the page has open: a copy of all of it, or a negative errno. `handle` is its row in the store. */
+  textOf(handle: number): Uint8Array<ArrayBuffer> | number | undefined {
+    const bytes = this.orThere("whole_text", this.caller(HOME), handle)
+    return bytes === undefined || bytes < 0 ? bytes : this.stage.slice(0, bytes)
+  }
+  /** Answers a thread's question with 0 or a negative errno, and wakes it. False when that question isn't in its row. */
+  answerQuestion(slot: number, number: number, errno: number): boolean {
+    return this.withoutLock("answer", this.caller(slot), number, errno) === 1
+  }
+
+  // Sockets of the page. Each answers a negative errno when it can't.
+
+  /**
+   * Connects to the listener with the number `server`, and to no other that has its port. `WOULD_BLOCK` when too many wait there
+   * already. Then the process is woken, and makes the call again.
+   */
+  dial(slot: number, fd: number, address: Uint8Array, server: number): number | undefined {
+    this.stage.set(address)
+    return this.call("dial", this.caller(slot), fd, address.length, server)
+  }
+  /** `fd` takes the connections to other computers from now on, of every process that has the number which this answers. */
+  openGateway(slot: number, fd: number): number {
+    return this.ask("open_gateway", this.caller(slot), fd)
+  }
+  /** The connection that a gateway has accepted as `fd` is made, or `errno` says why not. */
+  settle(slot: number, fd: number, errno: number): number {
+    return this.ask("settle", this.caller(slot), fd, errno)
+  }
+  /** Gives a Unix socket the name of a file, which has the number of the socket already. */
+  bindToFile(slot: number, fd: number, name: Uint8Array, inode: number): number {
+    this.stage.set(name)
+    return this.ask("bind_to_file", this.caller(slot), fd, inode, name.length)
+  }
+  lookAtSocket(slot: number, fd: number): SocketLook | number {
+    const errno = this.ask("look_at_socket", this.caller(slot), fd)
+    if (errno !== 0) return errno
+    const { stage, words } = this
+    const word = (at: number): number => words[stage.byteOffset / WORD_BYTES + at]!
+    const host = SocketFacts.HOST * WORD_BYTES
+    return {
+      number: word(SocketFacts.NUMBER),
+      shut: word(SocketFacts.SHUT),
+      isGone: word(SocketFacts.IS_GONE) !== 0,
+      pid: word(SocketFacts.PID),
+      uid: word(SocketFacts.UID),
+      gid: word(SocketFacts.GID),
+      gateway: word(SocketFacts.GATEWAY),
+      image: word(SocketFacts.IMAGE),
+      port: word(SocketFacts.PORT),
+      host: stage.slice(host, host + word(SocketFacts.HOST_BYTES)),
+    }
+  }
+
   // What a Worker says about itself, and what the page tells it. None of these takes the lock.
 
   beReady(): true {
@@ -722,7 +922,7 @@ export abstract class HostCalls {
     return true
   }
 
-  // Memories of programs. The first six take no lock.
+  // Memories of programs. The first five take no lock.
 
   countMemory(pages: number): number | undefined {
     return this.withoutLock("count_memory", this.caller(0), pages)
@@ -738,13 +938,9 @@ export abstract class HostCalls {
   growMemory(memory: number, from: number, to: number): boolean {
     return this.withoutLock("grow_memory", memory, from, to) !== 0
   }
-  beginStarving(): true {
-    this.withoutLock("begin_starving", this.caller(0))
-    return true
-  }
-  endStarving(): true {
-    this.withoutLock("end_starving", this.caller(0))
-    return true
+  /** How often that has been asked. */
+  starve(isExhausted: boolean): number | undefined {
+    return this.withoutLock("starve", this.caller(0), Number(isExhausted))
   }
   releaseMemory(slot: number): true {
     return this.do("release_memory", this.caller(slot))

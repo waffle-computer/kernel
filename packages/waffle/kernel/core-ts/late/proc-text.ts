@@ -1,8 +1,8 @@
 /** What the files of `/proc` say, byte by byte as Linux's `fs/proc` prints them. Main has the same formats in `vfs/procfs-files.ts`. */
 import { KERNEL_RELEASE } from "../abi/wire.ts"
 import { parentPid } from "../combined/kernel/first.ts"
-import { ChildNews, MAX_WORKERS, P, T } from "../combined/kernel/layout.ts"
-import { type Entry as Entries, Entry, LAST_PID, type Proc } from "./proc.ts"
+import { ChildNews, G, LAST_PID, MAX_WORKERS, P, T } from "../combined/kernel/layout.ts"
+import { type Entry as Entries, Entry, type Proc } from "./proc.ts"
 import { processors } from "./processors.ts"
 
 const WASM_PAGE = 65536
@@ -86,7 +86,8 @@ function idleOf(proc: Proc): number {
   const ran = ranOnEach(proc)
   return proc.kernel.idleTime(Math.max(0, ticks(proc.upMs * ran.length - sumOf(ran))))
 }
-const lastPid = (proc: Proc): number => Math.max(...proc.slots().map((slot) => proc.kernel.proc(slot, P.Pid)))
+/** The number that was given last, also when its process is gone. They are given one after the other, so it also says how many there were. */
+const lastPid = ({ kernel }: Proc): number => Math.max(0, Atomics.load(kernel.words, G.NextPid) - 1)
 
 function memory(proc: Proc): string {
   const total = proc.memoryBytes

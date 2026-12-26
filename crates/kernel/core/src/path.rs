@@ -1,21 +1,24 @@
 //! From a path to an inode, on the store's tables. The path is in this Worker's area of the shared memory, where the calls put
 //! it from registers. Without the lock another Worker may change names meanwhile, so a caller compares the sequence words after.
+use crate::asks::missed;
 use crate::needs::Need;
+use crate::proc::{self, Lead};
 use abi::Refusal;
-use abi::layout::{Errno, FileType, may, mode_flag, store};
+use abi::layout::{Errno, FileType, may, mode_bit, mode_flag, store};
 use core::arch::wasm32::{i8x16_bitmask, i8x16_eq, u8x16_splat};
 use ground::Cut;
 use ground::bytes::Bytes;
 use ground::host;
-use ground::ids::{EntryId, InodeId};
-use ground::lock::Outside;
+use ground::ids::{EntryId, InodeId, Node, NodeWord, ProcId, Slot};
+use ground::lock::{Outside, Quiet};
+use ground::packed::Packed;
 use ground::tables::area::{Area, PATH_ROOM, Side, TRAIL};
 use ground::tables::processes::{Gid, Process, Uid};
-use ground::tables::store::{Entry, Inode, Mode, NamePiece, bucket, entry_count};
+use ground::tables::store::{Entry, Inode, Mode, NamePiece, OpenedBy, bucket, entry_count};
 
 pub const SLASH: u8 = b'/';
 const DOT: u8 = b'.';
-const LOOP_MAX: u32 = 40;
+pub const LOOP_MAX: u32 = 40;
 const LONGEST_LINK: u32 = store::PAGE_BYTES as u32;
 pub const LONGEST_NAME: u32 = store::LONGEST_NAME as u32;
 const VECTOR: u32 = 16;
@@ -28,6 +31,8 @@ pub enum Miss {
     Refused(Refusal),
     /// What was read cannot be right, because somebody was changing it. Read again.
     Torn,
+    /// It goes through `/proc`, where only somebody with the lock looks.
+    UnderLock,
 }
 impl From<Refusal> for Miss {
     #[inline(always)]
@@ -78,16 +83,68 @@ impl Who {
 }
 #[inline(never)]
 fn is_allowed(uid: Uid, gid: Gid, row: &Inode, mode: Mode, want: u32) -> bool {
-    const OWNER: u32 = 6;
-    const GROUP: u32 = 3;
-    let bits = if row.uid().is(uid) {
-        mode.bits() >> OWNER
-    } else if row.gid().is(gid) {
-        mode.bits() >> GROUP
-    } else {
-        mode.bits()
+    let rights = Rights {
+        mode,
+        ..Rights::of(row)
     };
-    bits & want == want
+    rights.have(Who { uid, gid }, want)
+}
+/// Whom a file belongs to, and what its mode lets them and others do.
+#[derive(Clone, Copy)]
+pub struct Rights {
+    pub uid: Uid,
+    pub gid: Gid,
+    pub mode: Mode,
+}
+impl Rights {
+    #[inline(always)]
+    pub fn of(row: &Inode) -> Rights {
+        Rights {
+            uid: row.uid().get(),
+            gid: row.gid().get(),
+            mode: row.mode().get(),
+        }
+    }
+    /// Whether they have all of `want` for this user. Nobody is root here.
+    #[inline(always)]
+    fn have(self, who: Who, want: u32) -> bool {
+        const OWNER: u32 = 6;
+        const GROUP: u32 = 3;
+        let bits = if self.uid == who.uid {
+            self.mode.bits() >> OWNER
+        } else if self.gid == who.gid {
+            self.mode.bits() >> GROUP
+        } else {
+            self.mode.bits()
+        };
+        bits & want == want
+    }
+    /// The mode with other permissions, which only the owner and root can give a file.
+    #[inline(always)]
+    pub fn permitting(self, who: Who, permissions: u32) -> Result<Mode, Errno> {
+        let is_root = who.uid == Uid::ROOT;
+        if !is_root && self.uid != who.uid {
+            return Err(Errno::EPERM);
+        }
+        // Nobody runs a file as a group that its owner isn't in.
+        let is_member = is_root || self.gid == who.gid;
+        let refused = if is_member { 0 } else { mode_bit::SET_GROUP };
+        Ok(self.mode.permitting(permissions & !refused))
+    }
+    /// What `access` says to this user. `wanted` has bits as `layout::may` has them, and others that don't count here.
+    #[inline(always)]
+    pub fn let_use(self, who: Who, wanted: i32) -> Result<(), Refusal> {
+        const ANY_RUN: u32 = 0o111;
+        const EVERY: i32 = may::READ | may::WRITE | may::SEARCH;
+        // Root runs a file only when its mode lets somebody run it.
+        let runs = wanted & may::SEARCH != 0 && !self.mode.is(FileType::Dir);
+        let is_for_nobody = runs && self.mode.bits() & ANY_RUN == 0;
+        let has_all = who.uid == Uid::ROOT || self.have(who, (wanted & EVERY) as u32);
+        if is_for_nobody || !has_all {
+            return Err(Errno::EACCES.into());
+        }
+        Ok(())
+    }
 }
 
 /// A name in the path, with the hash that the tables use.
@@ -188,19 +245,15 @@ fn same(a: &Bytes, b: &Bytes) -> bool {
     a.long(last) == b.long(last)
 }
 
-/// Whether the names of a directory still come or are computed. TypeScript knows them.
+/// Why a name is missing. The names of the directory may be on disk, or the page brings them.
 #[inline(always)]
-pub fn names_are_elsewhere(mode: Mode) -> bool {
-    mode.has(mode_flag::NAMES_COME | mode_flag::NAMES_COMPUTED)
-}
-/// Why a name is missing. The names of the directory may be on disk.
-#[inline(always)]
-pub fn missing(area: &Area, directory: InodeId, mode: Mode) -> Refusal {
-    if directory.row().is_absent().get() {
-        return Need::Names(directory).note(area);
-    }
-    if names_are_elsewhere(mode) {
-        Refusal::NotHere
+pub fn missing(area: &Area, directory: InodeId, name: Name) -> Refusal {
+    let row = directory.row();
+    let mode = row.mode().get();
+    if row.is_absent().get() {
+        Need::Names(directory).note(area)
+    } else if mode.has(mode_flag::NAMES_COME) {
+        missed(area, directory, name.text, name.hash)
     } else {
         Errno::ENOENT.into()
     }
@@ -239,89 +292,163 @@ impl Rule for Everywhere {
     }
 }
 
+/// Where a path has led, and by which name. A path can end in a directory without one, as with `..`, so there the name says nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Goal {
+    node: NodeWord,
+    pub name: OpenedBy,
+}
+impl Goal {
+    #[inline(always)]
+    pub fn new(node: Node, name: OpenedBy) -> Goal {
+        Goal {
+            node: node.into(),
+            name,
+        }
+    }
+    #[inline(always)]
+    pub fn node(self) -> Node {
+        self.node.node()
+    }
+}
 /// Where one text has led.
 #[derive(Clone, Copy)]
 enum Reached {
-    End(InodeId),
-    /// A name in the directory `from` is a link. `rest` is where the text goes on behind it, if it does.
+    /// Here. `rest` is where the text goes on from there, if it does.
+    At { at: Node, rest: Option<u32> },
+    /// To a link, which is a name in the directory `from`.
     Link {
-        from: InodeId,
-        link: InodeId,
+        from: Node,
+        link: Node,
         rest: Option<u32>,
     },
 }
+/// Somebody who may look into `/proc`: the process that asks, and the proof that nothing changes there meanwhile.
+#[derive(Clone, Copy)]
+struct Looks<'held> {
+    quiet: Quiet<'held>,
+    process: Slot,
+}
 /// Follows a path that is in the first of the two places of the Worker's area. It stays as it is there. What a link on the way
 /// says goes to the second one, and what is left behind that link waits on the trail until the text is read to its end.
-pub struct Walk<R> {
+pub struct Walk<'held, R> {
     area: &'static Area,
     /// Who asks by now.
     pub who: Who,
     rule: R,
+    looks: Option<Looks<'held>>,
     /// The link whose text is being read, or nothing for the path itself.
-    text: Option<InodeId>,
+    text: Option<Node>,
     /// How much waits on the trail.
     waiting: u32,
     /// Whether the last name is a link, so that following links matters.
     pub ends_in_link: bool,
+    /// The last name that it has found, as in [`Goal`].
+    pub name: OpenedBy,
 }
-impl<R: Rule> Walk<R> {
+impl<'held, R: Rule> Walk<'held, R> {
+    /// One that doesn't go into `/proc`.
     #[inline(always)]
-    pub fn new(area: &'static Area, who: Who, rule: R) -> Walk<R> {
+    pub fn new(area: &'static Area, who: Who, rule: R) -> Walk<'held, R> {
         Walk {
             area,
             who,
             rule,
+            looks: None,
             text: None,
             waiting: 0,
             ends_in_link: false,
+            name: OpenedBy::UNKNOWN,
         }
     }
-    /// Follows the first `bytes` bytes from `start`. There is at least one. The byte behind them becomes a slash.
+    /// Follows the first `bytes` bytes from `start`, through the names of the store only.
     #[inline(always)]
-    pub fn follow(&mut self, start: InodeId, bytes: u32, follow: bool) -> Result<InodeId, Miss> {
+    pub fn follow_stored(
+        &mut self,
+        start: Node,
+        bytes: u32,
+        follow: bool,
+    ) -> Result<InodeId, Miss> {
+        match self.follow(start, bytes, follow)? {
+            Node::Stored(inode) => Ok(inode),
+            Node::Computed(_) => Err(Miss::UnderLock),
+        }
+    }
+    /// There is at least one byte. The one behind them becomes a slash. When this ends at the link of an open file though it
+    /// follows links, the path leads to that open file itself, which is a pipe or something else that has no name.
+    #[inline(always)]
+    fn follow(&mut self, start: Node, bytes: u32, follow: bool) -> Result<Node, Miss> {
         self.area.path(Side::First).put_byte(bytes, SLASH);
         let mut at = start;
         let mut place = 0;
         loop {
             let (path, end) = self.reading(bytes)?;
-            // A link that somebody else changes meanwhile may have become shorter.
             if place >= end {
-                return Err(Miss::Torn);
+                return Err(self.ends_early());
             }
             if place == 0 && path.byte(0) == SLASH {
-                at = self.rule.top(self.text.is_some())?;
+                at = Node::Stored(self.rule.top(self.text.is_some())?);
             }
-            match self.go(path, end, place, at)? {
-                Reached::End(found) if self.waiting == 0 => return Ok(found),
-                Reached::End(found) => {
-                    at = found;
-                    place = self.go_back();
-                }
+            let reached = match at {
+                Node::Stored(inode) => self.go(path, end, place, inode)?,
+                Node::Computed(file) => self.step(path, end, place, file)?,
+            };
+            let (found, rest) = match reached {
+                Reached::At { at, rest } => (at, rest),
                 Reached::Link { from, link, rest } => {
-                    if rest.is_none() && self.text.is_none() {
+                    if self.is_last(rest) {
                         self.ends_in_link = true;
                         if !follow {
                             return Ok(link);
                         }
                     }
-                    self.who = self.rule.behind(self.who, from, link)?;
-                    self.go_through(link, rest)?;
-                    at = from;
-                    place = 0;
+                    if let (Node::Stored(from), Node::Stored(link)) = (from, link) {
+                        self.who = self.rule.behind(self.who, from, link)?;
+                    }
+                    self.go_through(from, link, rest)?
                 }
-            }
+            };
+            at = found;
+            place = match rest {
+                Some(rest) => rest,
+                None if self.waiting == 0 => return Ok(found),
+                None => self.go_back(),
+            };
         }
+    }
+    /// Why a text has no more, though it had when the walk began with it. A link that somebody else changes meanwhile may have become
+    /// shorter. A process that has another program by now, or none, no longer has the one that this was about.
+    #[inline(always)]
+    fn ends_early(&self) -> Miss {
+        match self.text {
+            Some(Node::Computed(_)) => Errno::ENOENT.into(),
+            Some(Node::Stored(_)) | None => Miss::Torn,
+        }
+    }
+    /// Whether a link is the last name of the whole path.
+    #[inline(always)]
+    fn is_last(&self, rest: Option<u32>) -> bool {
+        rest.is_none() && self.text.is_none()
     }
     /// Goes on from name to name, to the end of this text or to a link.
     #[inline(always)]
-    fn go(&self, path: &Bytes, end: u32, mut place: u32, mut at: InodeId) -> Result<Reached, Miss> {
+    fn go(
+        &mut self,
+        path: &Bytes,
+        end: u32,
+        mut place: u32,
+        mut at: InodeId,
+    ) -> Result<Reached, Miss> {
         loop {
             let row = at.row();
             let mode = row.mode().get();
             let is_directory = mode.is(FileType::Dir);
             let from = skip_slashes(path, place, end);
             if from == end && (from == place || is_directory) {
-                return Ok(Reached::End(at));
+                return Ok(Reached::At {
+                    at: Node::Stored(at),
+                    rest: None,
+                });
             }
             if !is_directory {
                 return Err(Errno::ENOTDIR.into());
@@ -342,26 +469,85 @@ impl<R: Rule> Walk<R> {
             if name.len() > LONGEST_NAME {
                 return Err(Errno::ENAMETOOLONG.into());
             }
-            let entry = Name::new(name).find(at)?;
-            let entry = entry.ok_or_else(|| missing(self.area, at, mode))?.row();
-            let child = entry.child().get().ok_or(Miss::Torn)?;
+            let name = Name::new(name);
+            let Some(entry) = name.find(at)? else {
+                if !mode.has(mode_flag::NAMES_COMPUTED) {
+                    return Err(missing(self.area, at, name).into());
+                }
+                return Ok(Reached::At {
+                    at: Node::Computed(ProcId::TOP),
+                    rest: Some(from),
+                });
+            };
+            let child = entry.row().child().get().ok_or(Miss::Torn)?;
             self.rule.enter(child)?;
+            self.name = entry.into();
             if child.row().mode().get().is(FileType::Link) {
                 return Ok(Reached::Link {
-                    from: at,
-                    link: child,
+                    from: Node::Stored(at),
+                    link: Node::Stored(child),
                     rest: if place < end { Some(place) } else { None },
                 });
             }
             at = child;
         }
     }
-    /// From here on the text of a link is read. What is left from `rest` on waits, if there is any.
+    /// Goes on by one name in a directory of `/proc`.
     #[inline(always)]
-    fn go_through(&mut self, link: InodeId, rest: Option<u32>) -> Result<(), Errno> {
+    fn step(&self, path: &Bytes, end: u32, place: u32, directory: ProcId) -> Result<Reached, Miss> {
+        let Looks { quiet, .. } = self.looks.ok_or(Miss::UnderLock)?;
+        let here = Node::Computed(directory);
+        let from = skip_slashes(path, place, end);
+        if from == end && proc::is_directory(directory) {
+            return Ok(Reached::At {
+                at: here,
+                rest: None,
+            });
+        }
+        proc::may_search(quiet, self.who.uid, directory)?;
+        let next = next_slash(path, from);
+        let name = path.part(from, next - from);
+        if name.len() > LONGEST_NAME {
+            return Err(Errno::ENAMETOOLONG.into());
+        }
+        let at = match Dots::of(name) {
+            Dots::Here => Some(here),
+            Dots::Above => proc::above(quiet, directory).unpack(),
+            Dots::Neither => proc::child(quiet, directory, name).map(Node::Computed),
+        }
+        .ok_or(Errno::ENOENT)?;
+        let rest = if next < end { Some(next) } else { None };
+        Ok(match at {
+            Node::Computed(file) if proc::is_link(file) => Reached::Link {
+                from: here,
+                link: at,
+                rest,
+            },
+            _ => Reached::At { at, rest },
+        })
+    }
+    /// Goes on at what a link leads to. When that is a text, it is read from here on, and what is left behind the link waits. `from`
+    /// is the directory of the link.
+    #[inline(always)]
+    fn go_through(
+        &mut self,
+        from: Node,
+        link: Node,
+        rest: Option<u32>,
+    ) -> Result<(Node, Option<u32>), Miss> {
         count_link(self.area)?;
-        if size_of_link(link).is_none() {
-            return Err(Errno::ENOENT);
+        match link {
+            Node::Stored(link) => {
+                size_of_link(link).ok_or(Errno::ENOENT)?;
+            }
+            Node::Computed(link) => {
+                let Looks { quiet, process } = self.looks.ok_or(Miss::UnderLock)?;
+                let lead = proc::lead(quiet, self.area, self.who, process, link);
+                if let Lead::To(node) = lead.unpack()? {
+                    self.name = proc::opened_by(quiet, link);
+                    return Ok((node, rest));
+                }
+            }
         }
         if let Some(rest) = rest {
             const { assert!(LOOP_MAX <= TRAIL) };
@@ -371,7 +557,7 @@ impl<R: Rule> Walk<R> {
             self.waiting += 1;
         }
         self.text = Some(link);
-        Ok(())
+        Ok((from, Some(0)))
     }
     /// Goes on with what has waited last, and tells from where.
     #[inline(always)]
@@ -387,10 +573,48 @@ impl<R: Rule> Walk<R> {
         let Some(link) = self.text else {
             return Ok((self.area.path(Side::First), own));
         };
-        let bytes = size_of_link(link).ok_or(Miss::Torn)?;
-        lay_out_link(self.area, Side::Second, link, bytes);
-        Ok((self.area.path(Side::Second), bytes))
+        let to = self.area.path(Side::Second);
+        let bytes = match link {
+            Node::Stored(link) => {
+                let bytes = size_of_link(link).ok_or(Miss::Torn)?;
+                lay_out_link(self.area, Side::Second, link, bytes);
+                bytes
+            }
+            Node::Computed(link) => {
+                let looks = self.looks.ok_or(Miss::UnderLock)?;
+                let bytes = proc::copy_exe(looks.quiet, self.area, link, to);
+                to.put_byte(bytes, SLASH);
+                bytes
+            }
+        };
+        Ok((to, bytes))
     }
+}
+/// Follows a path wherever it goes, also through `/proc`. `looks` is the process that asks.
+#[inline(never)]
+#[expect(clippy::too_many_arguments, reason = "each of them is one register")]
+pub fn walk_all(
+    quiet: Quiet,
+    area: &'static Area,
+    looks: Slot,
+    uid: Uid,
+    gid: Gid,
+    start: Node,
+    bytes: u32,
+    follow: bool,
+) -> Packed<Result<Goal, Refusal>> {
+    let mut walk = Walk::new(area, Who { uid, gid }, Everywhere);
+    walk.looks = Some(Looks {
+        quiet,
+        process: looks,
+    });
+    let walked = walk.follow(start, bytes, follow);
+    let goal = walked.map(|node| Goal::new(node, walk.name));
+    Packed::new(goal.map_err(|miss| match miss {
+        Miss::Refused(refusal) => refusal,
+        // Nobody changes anything now, so the tables are wrong. TypeScript says what it finds.
+        Miss::Torn | Miss::UnderLock => Refusal::NotHere,
+    }))
 }
 /// Another path begins, which may have as many links as the one before.
 #[inline(always)]

@@ -178,6 +178,7 @@ function show(
     root: new Root(file, root, root),
     mapBlocks: [],
     leftovers: new Int32Array(0),
+    nameless: [],
     isNew: false,
     loss: undefined,
     kept: new Kept(space, undefined, []),
@@ -321,7 +322,8 @@ function mend(index: Index, missing: Missing): void {
     named.set(child, directory)
     count(directory, Saved.COUNT)
     if (!isDirectory(child)) return count(child, Saved.NLINK)
-    count(directory, Saved.NLINK)
+    // One without a name was being emptied. It has none for its folders either.
+    if (inodes.get(directory)![Saved.NLINK] !== 0) count(directory, Saved.NLINK)
     inodes.get(child)![Saved.PARENT] = directory
   }
   for (const { directory, cookie, child } of names) {

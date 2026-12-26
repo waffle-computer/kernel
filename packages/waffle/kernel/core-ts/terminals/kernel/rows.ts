@@ -113,8 +113,10 @@ export enum Socket {
   SendLimit = 20,
   /** Which of its programs that process ran then, as its `P.Executed`. It stays, whatever the process does later. */
   PeerImage = 21,
+  /** The seconds of `SO_LINGER` plus one, or 0 when it is off. No close waits here, so it is only told. The core in TypeScript never sets it. */
+  Linger = 22,
   /** Who waits for a connection, or for room among those that wait. */
-  Wait = 22,
+  Wait = 23,
   Name = Wait + LIST_WORDS,
   WORDS = Name + 27,
 }
@@ -125,8 +127,26 @@ export enum Network {
   Number = 0,
   /** Counts up when a server begins or ends to listen, for the page. */
   Listeners = 1,
+  /** Where the next search for a free port begins, or 0 before the first. */
+  NextPort = 2,
+  WORDS = 3,
+}
+/** The ports that a socket gets when it asks for none. */
+export const FIRST_FREE_PORT = 32768
+export const LAST_PORT = 65535
+/** What stands before each datagram where it waits to be read. Its bytes follow, and then as many as a whole word needs. */
+export enum Datagram {
+  /** How many bytes it has, and from this bit on the port that it came from. */
+  Length = 0,
+  /** The domain that it came by, and from this bit on the process that sent it. */
+  Domain = 1,
   WORDS = 2,
 }
+export const DATAGRAM_PORT_BIT = 16
+export const DATAGRAM_PID_BIT = 4
+/** By IPv4, and by IPv6, whose own head doesn't count. */
+export const LONGEST_DATAGRAM = 65507
+export const LONGEST_DATAGRAM6 = 65527
 export enum Lock {
   /** Its `LockKind`, or 0. */
   Kind = 0,
@@ -188,7 +208,7 @@ export enum Inotify {
   Wait = 11,
   WORDS = Wait + LIST_WORDS,
 }
-export const MAX_INOTIFY = 64
+export const MAX_INOTIFY = 256
 /** One watch on one file. These rows are in blocks too, and are named by their number plus one. */
 export enum FileWatch {
   /** Its `Inotify` plus one, or 0 when the row is free. */
@@ -208,8 +228,10 @@ export enum Watching {
   /** Rows from here on were never used. */
   High = 1,
   Count = 2,
+  /** The block with the last names of files that somebody has open, plus one, or 0. Only Rust writes it. */
+  Names = 3,
   /** Blocks with rows, each plus one. */
-  Blocks = 3,
+  Blocks = 4,
   WORDS = Blocks + 8,
 }
 export const MAX_WATCH_BLOCKS = Watching.WORDS - Watching.Blocks
@@ -230,6 +252,24 @@ export enum App {
   WORDS = 16,
 }
 export const MAX_APPS = 256
+/** What somebody who has a descriptor for a process has heard of it. */
+export enum Life {
+  /** The row is free. */
+  None = 0,
+  Runs = 1,
+  /** It has ended, and its parent can still ask how. */
+  Ended = 2,
+  Gone = 3,
+}
+/** An open file that stands for a process, see `process-files.ts`. */
+export enum ProcessFile {
+  /** A `Life`. */
+  Life = 0,
+  Pid = 1,
+  Wait = 2,
+  WORDS = Wait + LIST_WORDS,
+}
+export const MAX_PROCESS_FILES = 64
 
 export const EVENT_BASE = MODULE_BASE
 /** Doubles stand at even words. */
@@ -249,4 +289,7 @@ export const WATCH_LIST_BASE = WATCHING_BASE + Watching.WORDS
 export const NETWORK_BASE = WATCH_LIST_BASE + WATCH_LISTS
 /** Each row has a cache line of its own. */
 export const APP_BASE = (NETWORK_BASE + Network.WORDS + 15) & ~15
-if (APP_BASE + MAX_APPS * App.WORDS > MODULE_BASE + MODULE_WORDS) throw new RangeError("the tables of modules are too small")
+export const PROCESS_FILE_BASE = APP_BASE + MAX_APPS * App.WORDS
+/** How many of them there are, so that a process that ends looks at the rows only then. */
+export const PROCESS_FILES_OPEN = PROCESS_FILE_BASE + MAX_PROCESS_FILES * ProcessFile.WORDS
+if (PROCESS_FILES_OPEN >= MODULE_BASE + MODULE_WORDS) throw new RangeError("the tables of modules are too small")

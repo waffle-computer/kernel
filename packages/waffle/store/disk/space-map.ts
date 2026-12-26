@@ -1,7 +1,7 @@
 import { checksum, PAGE, PAGE_WORDS } from "../../kernel/core.ts"
 import { Damaged } from "./damage.ts"
 import { type DiskFile, readAt } from "./disk-file.ts"
-import { BIT_WORDS, SEGMENT_BLOCKS, type Space, writeAll } from "./space.ts"
+import { BIT_WORDS, SEGMENT_BLOCKS, type Space } from "./space.ts"
 
 /**
  * Which blocks are in use, as it stands on disk: a chain of blocks, each with the bits of 127 segments. The two blocks
@@ -22,7 +22,7 @@ export interface MapPlace {
 }
 
 /** Write the bits of `picture` to these blocks. There are as many as `mapBlocksFor` says. */
-export function writeMap(file: DiskFile, picture: Int32Array, blocks: readonly number[]): MapPlace {
+export function writeMap(space: Space, picture: Int32Array, blocks: readonly number[]): MapPlace {
   const segments = picture.length / BIT_WORDS
   let next: MapPlace = { block: 0, sum: 0 }
   // Each names the one after it, so the last comes first.
@@ -34,7 +34,7 @@ export function writeMap(file: DiskFile, picture: Int32Array, blocks: readonly n
     words.set(picture.subarray(first * BIT_WORDS, (first + count) * BIT_WORDS), M.BITS)
     const block = blocks[i]!
     next = { block, sum: checksum(words, 0, PAGE_WORDS, block) }
-    writeAll(file, new Uint8Array(words.buffer), block * PAGE)
+    space.write(new Uint8Array(words.buffer), block)
   }
   return next
 }

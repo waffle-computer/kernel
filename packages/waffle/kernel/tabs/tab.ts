@@ -7,11 +7,11 @@ import { createModuleWorker } from "../../browser/worker/source.ts"
 import type { DiskSetup } from "../page/disk-messages.ts"
 import { sourcesOf } from "../page/sources.ts"
 import { System, type SystemOptions } from "../page/system.ts"
-import { fileState, letGo, takeBack, tellSite } from "../../store/disk/disk-hold.ts"
-import { lifeLock } from "../../store/disk/disk-watch.ts"
+import { doubtFile, fileState, letGo, takeBack } from "../../store/disk/disk-hold.ts"
+import { doubtUntilOld, lifeLock } from "../../store/disk/disk-watch.ts"
 import type { StoreWords } from "../../store/disk/unsaved.ts"
 import { whenReleased } from "../../store/disk/web-locks.ts"
-import { FileState, Head, SiteState } from "../core.ts"
+import { FileState, Head } from "../core.ts"
 import { DiskLink, type DiskStarter } from "./disk-link.ts"
 import { DiskNews, type FromDisk } from "./news.ts"
 import { patiently } from "../../store/patience.ts"
@@ -20,6 +20,8 @@ import { isOver, Losses, type NoteStore } from "./unsaved.ts"
 import { View } from "./view.ts"
 import { changeOrLook, lookLater } from "../events/page-waits.ts"
 
+/** The file is on its way out, or back. */
+const ON_ITS_WAY: readonly FileState[] = [FileState.CLOSING, FileState.LEAVING, FileState.RETURNING]
 export const TabState = {
   /** Another tab leads, or is just ending. */
   FOLLOWING: "following",
@@ -61,14 +63,17 @@ export interface TabSystem {
 export interface TabBrowser<S extends TabSystem> extends DiskStarter {
   /** `onLost` is called when the browser ends the connection. */
   openRecords(onLost: () => void): Promise<RecordBook>
+  /** Whether there are still any. Asking makes none. */
+  hasRecords(): Promise<boolean>
   root(): Promise<FileSystemDirectoryHandle>
   boot(options: SystemOptions): Promise<S>
   readonly notes: NoteStore
 }
 const browserOfPage = ({ sources }: TabOptions): TabBrowser<System> => ({
   openRecords: (onLost) => Records.open(onLost),
+  hasRecords: Records.areThere,
   root: () => navigator.storage.getDirectory(),
-  startDisk: () => createModuleWorker(sourcesOf(sources).disk),
+  startDisk: () => createModuleWorker(sources?.disk ?? sourcesOf("/").disk),
   whenGone: (life) => whenReleased(navigator.locks, lifeLock(life)),
   boot: (options) => System.boot(options),
   notes: sessionStorage,
@@ -136,8 +141,6 @@ export class Tab<S extends TabSystem = System> {
   private readonly root: FileSystemDirectoryHandle
   /** The number of commits when the file was last looked up. */
   private checkedAt: number | undefined
-  /** So many looks for the record are under way, each after a sign of a clear. */
-  private looks = 0
   /** A look that fails says nothing. */
   private readonly checks = setInterval(
     () => void this.checkFile().catch(() => undefined),
@@ -212,7 +215,7 @@ export class Tab<S extends TabSystem = System> {
   private getInLine(): void {
     this.endDisk()
     this.become(TabState.FOLLOWING)
-    const line = { volume: this.volume, file: this.record.file }
+    const line = { ...this.record, volume: this.volume }
     const disk = new DiskLink(this.browser, line, this.failures, (news) => this.hear(disk, news))
     this.disk = disk
   }
@@ -230,13 +233,14 @@ export class Tab<S extends TabSystem = System> {
   /** What becomes of the file while a system runs, the disk Worker says through one word of the store. */
   private async watchFile(system: S): Promise<void> {
     const { w } = system.files
+    // What happened to the site's data before this, nobody has told its disk Worker.
+    const stopDoubting = doubtUntilOld(w, this.record)
     for (let seen: FileState = FileState.OPEN; this.system === system;) {
       await changeOrLook(w, Head.FILE_STATE, seen, LOOK_MS)
       const now = fileState(w)
       if (now === seen || this.system !== system) continue
       seen = now
-      // On its way out, or back.
-      if (now === FileState.CLOSING || now === FileState.RETURNING) continue
+      if (ON_ITS_WAY.includes(now)) continue
       if (now === FileState.CLOSED) this.isAway()
       else if (now === FileState.OPEN) this.resume()
       else if (now === FileState.CHANGED) void this.startOver()
@@ -246,6 +250,7 @@ export class Tab<S extends TabSystem = System> {
           "the device fails, so this tab can't save any more and its programs have ended",
         )
     }
+    stopDoubting()
   }
 
   // Leading
@@ -261,7 +266,6 @@ export class Tab<S extends TabSystem = System> {
       if (!system) return
       this.system = system
       this.losses.begin(system.files)
-      if (this.isUnsure) this.tellSite()
       void this.watchFile(system)
     } catch (error) {
       if (this.disk === disk) this.startAgain(`the start failed: ${String(error)}`)
@@ -482,38 +486,34 @@ export class Tab<S extends TabSystem = System> {
    * told at once: Firefox does not finish a clear before it has come back from its sleep and heard that its file is closed.
    */
   private async lookAgain(): Promise<void> {
-    this.looks++
-    this.tellSite()
+    if (this.system) doubtFile(this.system.files.w)
     const isFound = await patiently(() => this.findAgain(), { limitMs: Infinity })
-    this.looks--
-    if (!isFound) return this.cleared()
-    this.tellSite()
-  }
-  private tellSite(): void {
-    if (this.system)
-      tellSite(this.system.files.w, this.isUnsure ? SiteState.UNSURE : SiteState.KEPT)
-  }
-  private get isUnsure(): boolean {
-    return this.looks > 0
+    if (!isFound) await this.cleared()
   }
   /** Whether the volume still has this tab's file. Nobody asks any more once the tab is closed. */
   private async findAgain(): Promise<boolean> {
     if (this.isDone) return true
+    if (!(await this.browser.hasRecords())) return false
     const records = await this.browser.openRecords(() => void this.lookAgain())
     this.records.close()
     this.records = records
     // Closing the tab has closed only the ones before.
     if (this.isDone) records.close()
-    return this.isDone || (await records.find(this.volume))?.file === this.record.file
+    return this.isDone || (await this.hasRecord())
+  }
+  /** Fails after a sign of a clear, until `findAgain` has opened the records again. */
+  private async hasRecord(): Promise<boolean> {
+    return (await this.records.find(this.volume))?.file === this.record.file
   }
   /**
    * Chromium's developer tools can delete the files alone. Then no event comes, and the open file goes on taking writes. So
-   * look the file up by its name now and then while something is saved. Only in the same storage as before: after a clear
-   * of everything, some versions of Chromium delete a new tab's files at such a look.
+   * look the file up by its name now and then while something is saved. Only while the record is there, and in the same storage as
+   * before: after a clear of everything, some versions of Chromium delete a new tab's files at such a look, or refuse all of them.
    */
   private async checkFile(): Promise<void> {
     const commits = this.system?.files.w[Head.COMMITS]
-    if (this.state !== TabState.LEADING || this.isUnsure || commits === this.checkedAt) return
+    if (this.state !== TabState.LEADING || commits === this.checkedAt) return
+    if (!(await this.hasRecord())) return
     this.checkedAt = commits
     const root = await this.browser.root()
     if (

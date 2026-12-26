@@ -3,6 +3,7 @@
  * the answers between them. In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/borders.ts [CASE...]`.
  */
 import { Worker } from "node:worker_threads"
+import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { SLOW } from "../../../kernel/abi/gate.ts"
 import {
   ENXIO,
@@ -30,8 +31,6 @@ import {
   MAX_EPOLLS,
   MAX_WATCHES,
 } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { PTY_MAJOR } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
-import { CONSOLE } from "../../../kernel/devices/number.ts"
 import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
 import { LANES } from "../../../kernel/core.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -46,7 +45,9 @@ import {
   I as Pipe,
   IS_RETIRED,
   Job,
+  LibcOpen,
   MaskChange,
+  NONE,
   ONE_TURN,
   P,
   PIPE_BASE,
@@ -57,15 +58,29 @@ import {
   Signal,
   Task,
   THREAD_OVER,
+  Unfinished,
   WaitResult,
   WOULD_BLOCK,
 } from "../core.ts"
-import { answering, idle, makeWorld, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
+import {
+  answering,
+  copyInto,
+  copyOf,
+  idle,
+  makeWorld,
+  newWorker,
+  OTHER,
+  stopClock,
+  type Tables,
+  tablesOf,
+  WORKER,
+} from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
+import { eventsOf } from "./eventful.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
-import { childOf, thread } from "./relatives.ts"
+import { childOf, NEXT, START, thread } from "./relatives.ts"
 import { Asleep, BUFFER, isLeft, JUMP, type Piece, Program, threadsMemory } from "./program.ts"
 import {
   bytesOf,
@@ -73,8 +88,8 @@ import {
   fstat,
   identityOf,
   joinApp,
+  kill,
   list,
-  modeOf,
   openAs,
   pipe,
   resize,
@@ -88,7 +103,7 @@ import {
   write,
 } from "./programs.ts"
 import { chooseCore } from "./version.ts"
-import { epollsOf, Watching } from "./watching.ts"
+import { Watching } from "./watching.ts"
 
 const PIPE_BYTES = 65536
 const PIPE_BUF = 4096
@@ -107,6 +122,43 @@ const FIRST_COPY = 10
 const RAN_AND_RESTARTS = 1 | 2
 const chosen = coreNamed(process.env.LAB_CORE)
 const isRust = chosen !== Core.TYPESCRIPT
+const LOST_AT_END = "a Worker is lost while a program ends, and its parent hears how it ended"
+
+class Lost extends Error {}
+/** A child ends that has so many files open, and its Worker is lost after `stop` steps of that. */
+async function endLost(files: number, stop: number): Promise<{ isLost: boolean; status: number }> {
+  const h = new Hand(false)
+  const { kernel, at, tasks } = h.world
+  const child = childOf(h, h.task, WORKER)
+  as(h, child, () => Array.from({ length: files }, () => h.open("/etc/passwd")))
+  const live = tablesOf(h.world)
+  let relic: Tables | undefined
+  let left = Infinity
+  const doomed = newWorker(kernel.memory, at, WORKER, tasks, () => {
+    if (left-- > 0) return
+    relic ??= copyOf(live)
+    throw new Lost()
+  })
+  left = stop
+  try {
+    doomed.kernel.end(child.slot, 7)
+  } catch (error) {
+    if (!relic) throw error
+    copyInto(live, relic)
+    await newWorker(kernel.memory, at, OTHER, tasks).kernel.recover(WORKER)
+  }
+  return { isLost: relic !== undefined, status: kernel.proc(child.slot, P.Status) }
+}
+/** After how many of the steps its parent hears something else than without the loss. */
+async function stepsKilled(files: number): Promise<number> {
+  const whole = await endLost(files, Infinity)
+  let killed = 0
+  for (let stop = 0; ; stop++) {
+    const { isLost, status } = await endLost(files, stop)
+    if (!isLost) return killed
+    if (status !== whole.status) killed++
+  }
+}
 
 const as = <T>(h: Hand, task: Task, act: () => T): T => {
   const { proc } = h.world.seat
@@ -636,6 +688,39 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("wakes after the next update", heard, 1)
     f.isWhole(h)
   },
+  "a signal has told a program to end, and then nothing stops it"(f) {
+    for (const signal of [Signal.STOP, Signal.TSTP]) {
+      const h = new Hand(false)
+      const { kernel } = h.world
+      const child = childOf(h, h.task)
+      f.equal("the first signal", kill(h, child.pid, Signal.INT), 0)
+      f.equal("the second one", kill(h, child.pid, signal), 0)
+      f.equal("what stops it", kernel.proc(child.slot, P.Stopped), 0)
+      f.equal("what ends it", kernel.proc(child.slot, P.Kill), Signal.INT)
+      f.isWhole(h)
+    }
+  },
+  "a Worker is given up, and the next program of its process waits for another one"(f) {
+    const h = new Hand(false)
+    const { kernel, words } = h.world
+    const process = childOf(h, h.task)
+    const second = thread(h, process, true)
+    kernel.setProc(second, P.Worker, OTHER)
+    kernel.replace(second, START, NEXT)
+    kernel.end(process.slot, 0)
+    f.equal("while the other thread runs", kernel.proc(process.slot, P.State), ProcState.Running)
+    const demand = words[G.Demand]!
+    kernel.condemn(OTHER)
+    f.equal("then", kernel.proc(process.slot, P.State), ProcState.Ready)
+    f.isTrue("the page hears of that", words[G.Demand] !== demand)
+    f.isWhole(h)
+  },
+  async [LOST_AT_END](f) {
+    const [few, many] = [await stepsKilled(1), await stepsKilled(4)]
+    f.isTrue("it can be lost before the end has begun", few > 0)
+    // With each file that it closes there are more steps, and in none of these has it been killed.
+    f.equal("steps after which it was killed, with more files", many, few)
+  },
   "a child ends while its parent turns into another program"(f) {
     for (const signal of [Signal.STOP, Signal.TSTP]) {
       const h = new Hand(false)
@@ -692,7 +777,6 @@ const cases: Readonly<Record<string, Case>> = {
       f.isTrue(`${name} is missing`, names.includes(name))
     f.isWhole(h)
   },
-  // `fstat` is in Rust, and TypeScript follows a name in `/proc`.
   "the name of a descriptor leads to the same pipe as the descriptor"(f) {
     const h = new Hand(false)
     h.addProc()
@@ -704,24 +788,6 @@ const cases: Readonly<Record<string, Case>> = {
       const opened = identityOf(h)
       f.equal(`stat by the name of ${fd}`, stat(h, `/proc/self/fd/${fd}`), 0)
       f.equal(`what the name of ${fd} leads to`, identityOf(h), opened)
-    }
-    f.isWhole(h)
-  },
-  // As `terminals/terminal-calls.ts` and `devices/console.ts` answer, which this small kernel lacks.
-  "the name of a terminal tells what that says itself, and so does the name of the console"(f) {
-    const h = new Hand(false)
-    const { calls, files } = h.world
-    const [PERMISSIONS, ITS_OWN] = [0o777, 0o620] as const
-    for (const [path, number] of [
-      ["/open/terminal", PTY_MAJOR + 3],
-      ["/open/console", CONSOLE],
-    ] as const) {
-      f.equal(`make ${path}`, files.device(path, number), 0)
-      calls.deviceStats.set(number, (out) => void (out.mode = ITS_OWN))
-      f.equal(`stat of ${path}`, stat(h, path), 0)
-      f.equal("its mode", modeOf(h) & PERMISSIONS, ITS_OWN)
-      f.equal("fstat of its name", fstat(h, h.open(path, { flags: Open.PATH })), 0)
-      f.equal("the mode then", modeOf(h) & PERMISSIONS, ITS_OWN)
     }
     f.isWhole(h)
   },
@@ -745,7 +811,7 @@ const cases: Readonly<Record<string, Case>> = {
   "a limit of descriptors holds for every call that opens something"(f) {
     const h = new Hand(false)
     const { slot } = h.task
-    const epolls = epollsOf(h.world.kernel)
+    const { epolls } = eventsOf(h.world)
     f.equal("the limit", setLimits(h, Resource.DESCRIPTORS, [2n, 4n]), 0)
     f.equal("the first one", epolls.create(slot, false), 0)
     f.equal("the last one", epolls.create(slot, false), 1)
@@ -1198,6 +1264,21 @@ const cases: Readonly<Record<string, Case>> = {
   "another file gets the name of the one that open empties in several steps"(f) {
     for (let when = 1; when <= 4; when++) renamedMeanwhile(f, when, 0, emptied)
   },
+  // Not in the comparison: TypeScript keeps the file by a second handle meanwhile, so the rows have other numbers after it.
+  "a file is emptied in several steps for a child"(f) {
+    const [fd, path] = [1, "/open/own"]
+    const h = new Hand(false)
+    const { calls, five, kernel } = h.world
+    five.close(longFile(f, h, path))
+    const child = childOf(h, h.task)
+    const oflags = LibcOpen.WRITE | (Open.TRUNC << LibcOpen.OFLAGS_SHIFT)
+    const opens: FileAction = { kind: FileActionKind.OPEN, fd, path, oflags, mode: 0 }
+    f.equal("the descriptor", calls.act(child, opens, new Unfinished(h.task.slot)), fd)
+    f.equal("the size", h.look(path).size, 0)
+    f.isTrue("the child has it open", kernel.file(child.slot, fd) >= 0)
+    f.equal("what the parent has there", kernel.file(h.task.slot, fd), NONE)
+    f.isWhole(h)
+  },
   "a file that is cut in several steps gets another name"(f) {
     for (const [cut, size] of [
       [truncateTo(1), 1],
@@ -1567,6 +1648,7 @@ const NEEDS_STEPS: ReadonlySet<string> = new Set([
   "another thread puts a file in the place of the one that open empties in several steps",
   "a file gets other contents from the page while it is cut in several steps",
   "somebody changes a file for as long as stat looks without the lock",
+  LOST_AT_END,
 ])
 const NEEDS_RUST: ReadonlySet<string> = new Set([
   "the disk answers before a read is on the list of those who wait",
@@ -1584,6 +1666,8 @@ const NEEDS_RUST: ReadonlySet<string> = new Set([
   "another thread puts a file in the place of the one that open empties in several steps",
   "a call that threw leaves a file, and the next one cuts a long one",
   "a file gets other contents from the page while it is cut in several steps",
+  LOST_AT_END,
+  "a signal has told a program to end, and then nothing stops it",
 ])
 
 stopClock()

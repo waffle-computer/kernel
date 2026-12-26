@@ -90,6 +90,10 @@ export class Undertaker {
     return { held: heldLock, undone, overMs: over, goneMs: performance.now() - started }
   }
 
+  /** Whether this Worker has the lock. Only a hint as long as it lives. */
+  hasLock(owner: number): boolean {
+    return this.kernel.mutex.holder === owner + 1
+  }
   /** Wakes whoever waits for the disk Worker. */
   wakeDiskWaiters(): Promise<void> {
     return this.kernel.endDiskWaits(this.isPointless)

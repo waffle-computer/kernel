@@ -69,6 +69,10 @@ const startIn =
       onStartupStage,
     })
     const made = view ? createRuntime(options, undefined, view) : createRuntime(options)
+    // An app may do so as soon as it hears of a loss. This tab has to follow the next leader all the same, or say that it can't.
+    made.filesystem.onStateChange = ({ status }) => {
+      if (status === "failed") void made.dispose().catch(() => {})
+    }
     try {
       await made.filesystem.ready()
     } catch (error) {
@@ -164,6 +168,13 @@ const inPage = {
   standStill,
   hideAndStandStill(volume: string, limitMs: number): boolean {
     look!.see(Sight.Hidden)
+    return standStill(volume, limitMs)
+  },
+  /** Its first look at who leads is under way when the page has no more time. */
+  async joinAndStandStill(volume: string, limitMs: number): Promise<boolean> {
+    // Chromium sends the first request of a page only when that has time. A page that joins anew has asked before.
+    await navigator.locks.query()
+    inPage.join(volume, false)
     return standStill(volume, limitMs)
   },
   /** Another tab of this volume stands still. */

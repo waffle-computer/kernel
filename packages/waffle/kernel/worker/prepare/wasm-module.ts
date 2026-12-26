@@ -1,11 +1,19 @@
 /** A Wasm module whose sections can get more entries, and what is found in its sections: memories, tables, globals, exports and data. */
-import { CLEAR_BLOCK, type FirstMemory } from "../first-memory.ts"
+import {
+  CLEAR_BLOCK,
+  type FirstMemory,
+  MEMORY_IMPORT,
+  type OutsideMemory,
+} from "../first-memory.ts"
 import { EMPTY_TABLE, ENTRY_BYTES, MOST_ENTRIES } from "../long-work.ts"
 import {
   Cursor,
   fail,
+  HAS_MAXIMUM,
   HEADER_BYTES,
   Kind,
+  limits,
+  name,
   Op,
   type Part,
   Section,
@@ -15,7 +23,6 @@ import {
   walk,
 } from "../wasm-code.ts"
 
-export const HAS_MAXIMUM = 1
 export const SHARED = 2
 export const MUTABLE = 1
 /** Most pages a 32-bit memory can have. */
@@ -156,14 +163,24 @@ export function takeAnyMemory(module: Module, { at, end }: Imported): void {
     module.source.subarray(end, part.end),
   ])
 }
-export function limits(cursor: Cursor): {
-  readonly flags: number
-  readonly initial: number
-  readonly most: number | undefined
-} {
-  const flags = cursor.byte()
-  const initial = cursor.u32()
-  return { flags, initial, most: flags & HAS_MAXIMUM ? cursor.u32() : undefined }
+/** The memory that a program defines. `at` and `end` are where its limits are. */
+export interface Defined extends OutsideMemory {
+  readonly at: number
+  readonly end: number
+}
+/** Lets the kernel make a memory that the program defines. Its number stays 0, and no other one changes. */
+export function importMemory(module: Module, { at, end }: Defined): void {
+  const { source } = module
+  const part = module.part(Section.IMPORT)
+  const cursor = new Cursor(source, part?.from)
+  const count = part ? cursor.u32() : 0
+  const [space, field] = MEMORY_IMPORT
+  module.replace(Section.IMPORT, [
+    new Uint8Array(u32(count + 1).concat(name(space), name(field), Kind.MEMORY)),
+    source.slice(at, end),
+    source.subarray(cursor.at, part?.end ?? cursor.at),
+  ])
+  module.replace(Section.MEMORY, [])
 }
 /** A global that a program can change. */
 export interface Changeable {

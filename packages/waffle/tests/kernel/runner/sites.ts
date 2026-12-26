@@ -2,6 +2,7 @@
 import { cp } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import { type BunPlugin, Glob } from "bun"
+import { ADAPTERS } from "../adapters/folder.ts"
 import { Kernel } from "./names.ts"
 import { copyCore } from "../core/files.ts"
 import { FOLDER_FOR_PAGES } from "../core/builds.ts"
@@ -37,6 +38,12 @@ export const siteOf = (kernel: Kernel): Site => (kernel === Kernel.New ? Site.Ne
 /** File names in the site, with their sources. */
 type Entries = Readonly<Record<string, string>>
 const TERMINALS = join(LAB, "terminals")
+const ADAPTER_FILES: Entries = Object.fromEntries(
+  ["nothing", "scripts"].map((name) => [
+    `${ADAPTERS}/${name}.js`,
+    join(HOSTS, `../adapters/${name}.ts`),
+  ]),
+)
 const newEntries = (more: Entries): Entries => ({
   "page.js": join(HOSTS, "new-page.ts"),
   "worker.js": join(TERMINALS, "worker.ts"),
@@ -44,6 +51,7 @@ const newEntries = (more: Entries): Entries => ({
   "admission-worker.js": join(LAB, "combined/admission-worker.ts"),
   "lane-worker.js": join(LAB, "threads/lane/worker.ts"),
   "runner.js": join(LAB, "threads/lane/runner.ts"),
+  ...ADAPTER_FILES,
   ...more,
 })
 /** A part of the kernel's tests that has its own page and some Workers. */
@@ -57,7 +65,7 @@ const SHIPPED: Entries = {
   "lane-worker.js": join(PACKAGE, "kernel/lane/worker.ts"),
   "runner.js": join(PACKAGE, "kernel/lane/runner.ts"),
   // What a program brings along that runs JavaScript.
-  "adapter.js": join(HOSTS, "adapter.ts"),
+  "adapter.js": join(HOSTS, "../vite-app/adapter.ts"),
   // Only for a case that asks for it.
   "held-disk-worker.js": join(LAB, "faults/shipped-disk-worker.ts"),
 }
@@ -75,6 +83,7 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
   }),
   [Site.Calls]: () => ({
     ...SHIPPED,
+    ...ADAPTER_FILES,
     "page.js": join(HOSTS, "../page/api/browser.ts"),
   }),
   [Site.Preview]: () => ({ ...SHIPPED, "page.js": join(HOSTS, "../preview/page.ts") }),
@@ -82,15 +91,19 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
 }
 
 const MACHINE = join(PACKAGE, "kernel/page/own/machine.ts")
-/** A page of these sites gets this in a file of its own, as from a build that splits an app. */
-const LATER: Partial<Record<Site, string>> = {
-  [Site.Calls]: MACHINE,
+/** A page of these sites gets these in files of their own, as from a build that splits an app. */
+const LATER: Partial<Record<Site, readonly string[]>> = {
+  [Site.Calls]: [
+    MACHINE,
+    join(PACKAGE, "kernel/page/api/later/code.ts"),
+    join(PACKAGE, "kernel/page/lanes.ts"),
+  ],
 }
 
 /** `lock.ts` then looks whether the lock is used rightly. Builds for timings leave it out, as what ships does. */
 const CHECKED = { LOCK_CHECKS: "true" }
 const MODULES = "core"
-/** `hosts/page-core.ts` gets the core from there. */
+/** `hosts/page-core-in-rust.ts` gets the core from there. */
 const CORE_PLACE = `/${MODULES}/${FOLDER_FOR_PAGES}`
 const WITH_RUST = { CORE_PLACE: JSON.stringify(CORE_PLACE) }
 export interface SiteOptions {
@@ -108,9 +121,9 @@ export async function buildSite(
   // This one tries both cores, and its suites bring the modules.
   const getsRust = modules !== undefined && site !== Site.Core
   const define = { ...(isChecked && CHECKED), ...(getsRust && WITH_RUST) }
-  const laterIn = (name: string): string | undefined =>
+  const laterIn = (name: string): readonly string[] | undefined =>
     name === "page.js" ? LATER[site] : undefined
-  const plugins = getsRust ? COMMON.concat(systemOfSite) : COMMON
+  const plugins = getsRust ? COMMON.concat(coreOfSite) : COMMON
   await Promise.all(
     entries.map(([name, source]) =>
       bundle(source, join(out, name), { define, plugins, later: laterIn(name) }),
@@ -144,22 +157,35 @@ const testsInPage: BunPlugin = {
     build.onResolve({ filter: /^bun:test$/ }, () => ({ path }))
   },
 }
-const COMMON: readonly BunPlugin[] = [receipts, testsInPage]
-/** A page that starts as in a product asks for no core, so the site's own is put in where it starts the system. */
-const systemOfSite: BunPlugin = {
+/** The runtime's files are at the root of the site, with the names in `Entries`. */
+const filesAtRoot: BunPlugin = {
+  name: "the runtime's files at the root",
+  setup(build) {
+    const path = join(HOSTS, "bundled.ts")
+    build.onResolve({ filter: /^\.\/bundled\.ts$/ }, () => ({ path }))
+  },
+}
+const COMMON: readonly BunPlugin[] = [receipts, testsInPage, filesAtRoot]
+/** What asks for the core in Rust, in the place of what asks for none. */
+const coreOfSite: BunPlugin = {
   name: "the core of the site",
   setup(build) {
-    const path = join(HOSTS, "system.ts")
+    // Where a page starts the system as in a product.
+    const system = { path: join(HOSTS, "system.ts") }
     build.onResolve({ filter: /^\.\.\/system\.ts$/ }, ({ importer }) =>
-      importer === MACHINE ? { path } : undefined,
+      importer === MACHINE ? system : undefined,
     )
+    const page = { path: join(HOSTS, "page-core-in-rust.ts") }
+    build.onResolve({ filter: /\/page-core\.ts$/ }, () => page)
+    const worker = { path: join(HOSTS, "core-from-in-rust.ts") }
+    build.onResolve({ filter: /\/core-from\.ts$/ }, () => worker)
   },
 }
 interface Bundling {
   readonly define: Readonly<Record<string, string>>
   readonly plugins: readonly BunPlugin[]
-  /** With it there are more files than `to`, beside that. It keeps its name. */
-  readonly later: string | undefined
+  /** With it there are more files than `to`, beside that. Those named here keep their names. */
+  readonly later: readonly string[] | undefined
 }
 async function bundle(
   source: string,
@@ -167,7 +193,7 @@ async function bundle(
   { define, plugins, later }: Bundling,
 ): Promise<void> {
   const built = await Bun.build({
-    entrypoints: later ? [source, later] : [source],
+    entrypoints: [source].concat(later ?? []),
     splitting: later !== undefined,
     naming: { entry: "[name].js" },
     target: "browser",

@@ -1,10 +1,8 @@
-import { expect, setDefaultTimeout, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { resolve } from "node:path"
-import { SUBPROCESS_TEST_MS, testCap } from "./subprocess-caps.ts"
-
-setDefaultTimeout(SUBPROCESS_TEST_MS)
+import { testCap } from "./subprocess-caps.ts"
 
 test(
   "Node resolves every documented Node package entry to prepared JavaScript",
@@ -28,10 +26,10 @@ test(
       "./testing/interrupt",
       "./testing/filesystem",
     ])
-    const browserOnly = entries
-      .filter(([, target]) => target.node === undefined)
-      .map(([key]) => key)
-    expect(browserOnly).toEqual([
+    const notInNode = entries.filter(([, target]) => target.node === undefined).map(([key]) => key)
+    expect(notInNode).toEqual([
+      // Nothing but types.
+      "./adapter",
       "./workers/display",
       "./workers/media",
       "./workers/audio-worklet",
@@ -59,7 +57,7 @@ test(
     expect(() =>
       execFileSync("node", ["--input-type=module", "--eval", script], { cwd: root, stdio: "pipe" }),
     ).not.toThrow()
-    const browserScript = `for (const specifier of ${JSON.stringify(browserOnly.map((key) => `${metadata.name}${key.slice(1)}`))}) { try { await import(specifier); throw new Error(\`Node unexpectedly resolved ${"$"}{specifier}\`); } catch (error) { if (error?.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED") throw error; } }`
+    const browserScript = `for (const specifier of ${JSON.stringify(notInNode.map((key) => `${metadata.name}${key.slice(1)}`))}) { try { await import(specifier); throw new Error(\`Node unexpectedly resolved ${"$"}{specifier}\`); } catch (error) { if (error?.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED") throw error; } }`
     expect(() =>
       execFileSync("node", ["--input-type=module", "--eval", browserScript], {
         cwd: root,
