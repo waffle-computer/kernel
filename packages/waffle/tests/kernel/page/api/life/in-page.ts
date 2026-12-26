@@ -7,6 +7,7 @@ import { lifeLock } from "../../../../../store/disk/disk-watch.ts"
 import { openSign } from "../../../../../store/disk/site-sign.ts"
 import { holdLock } from "../../../../../store/disk/web-locks.ts"
 import { Errno, type ErrnoCode, isVfsErrnoError } from "../../../../../vfs/errno.ts"
+import { ADAPTERS } from "../../../adapters/folder.ts"
 import { DASH, ENV, sleep, textOf } from "../case.ts"
 import { holdSign } from "./held-sign.ts"
 import { OVER, type Over } from "./over.ts"
@@ -134,6 +135,12 @@ const FINDERS: Readonly<Record<string, (runtime: Runtime) => Promise<unknown>>> 
     return installPrograms(runtime, [{ name: "taken", programs: [program] }])
   },
 }
+const CONNECTED = "/usr/bin/connected"
+/** So long after a clear, new Workers have other Web Locks in Chromium. */
+const CLEARED_MS = 1000
+/** One Worker waits from before the clear. */
+const STARTS = 3
+
 /** Doesn't keep it. */
 let left: WeakRef<object> | undefined
 
@@ -365,6 +372,27 @@ const inPage = {
     other.close()
     next.close()
     return { started, ended, again, found, last }
+  },
+  /** Deletes everything that the site has while programs with a port to the page can start. Tells how one before that ended, how the last one after it, and what `onError` heard. */
+  async connectAfterClear(path: string) {
+    const heard: string[] = []
+    const onError = (error: unknown): void => void heard.push(String(error))
+    const own = createRuntime({ onError })
+    own.registerAdapter("nothing", `/${ADAPTERS}/nothing.js`, { connect() {} })
+    const source = async (): Promise<Uint8Array> =>
+      new Uint8Array(await (await fetch("/programs/echo.wasm")).arrayBuffer())
+    own.registerProgram(CONNECTED, { adapter: "nothing", source })
+    const endOfOne = async (): Promise<string> => {
+      const { exit } = await own.run(CONNECTED)
+      return `${exit!.kind} ${exit!.code}`
+    }
+    const before = await endOfOne()
+    await fetch(path)
+    await sleep(CLEARED_MS)
+    const after: string[] = []
+    for (let start = 0; start < STARTS; start++) after.push(await endOfOne())
+    await own.dispose()
+    return { before, last: after.at(-1), heard }
   },
   /** Deletes everything that the site has, and then makes a file in a folder from before, as the Worker of a page that is closing can. */
   async clearWithLateFile(path: string): Promise<void> {

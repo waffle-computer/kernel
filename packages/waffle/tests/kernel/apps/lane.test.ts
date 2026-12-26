@@ -3,6 +3,7 @@ import { afterEach, expect, test } from "bun:test"
 import { NO_STRINGS } from "../../../kernel/abi/exec-request.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Guest } from "../../../kernel/abi/wire.ts"
+import type { NumberedAdapter } from "../../../kernel/lane/adapters.ts"
 import { Caller } from "../../../kernel/lane/caller.ts"
 import type { RunnerStart } from "../../../kernel/lane/lane-host.ts"
 import { L, REASON_BYTES, ring, Special, Turn } from "../../../kernel/lane/layout.ts"
@@ -45,6 +46,7 @@ const LINK = "/link"
 /** A program without an adapter, which ends with `OTHER`. */
 const PLAIN = "/usr/bin/plain"
 const NOTHING = build({ imports: [], functions: [{ code: [], export: "_start" }] })
+const CONNECTED: NumberedAdapter = { ...ADAPTER, connects: true }
 
 let lanes: Lanes | undefined
 afterEach(() => lanes?.close())
@@ -89,7 +91,7 @@ test(
   "the Worker of a program gets the address of its adapter, and the path that it was started by",
   async () => {
     const seen: RunnerStart[] = []
-    const { start, ended, refused, host } = await open(
+    const { start, ended, refused, host, newsUntil } = await open(
       played((caller, given) => {
         seen.push(given)
         caller.begins()
@@ -99,8 +101,10 @@ test(
     host.files.symlink(LANE, ROOT_INO, LINK)
     const pid = start(LINK)
     expect(await ended()).toEqual([pid, exited(SEVEN)])
-    expect(seen.map(({ name, adapter }) => [name, adapter])).toEqual([[LINK, ADAPTER.url]])
+    expect(seen.map(({ name, adapter }) => [name, adapter])).toEqual([[LINK, ADAPTER]])
     expect(refused).toEqual([])
+    // It asks for no port.
+    expect(await newsUntil(0)).toEqual([0])
   },
   HANG_MS,
 )
@@ -208,7 +212,7 @@ test(
     const seen: string[] = []
     const { start, ended, send, kernel } = await open(
       played((caller, { adapter }) => {
-        seen.push(adapter)
+        seen.push(adapter.url)
         caller.begins()
         caller.end(0, 0)
       }),
@@ -319,6 +323,66 @@ test.each([
     const pid = start("/goes-on")
     expect(await ended()).toEqual([pid, exited(CANNOT_START)])
     expect(kernel.audit()).toEqual([])
+  },
+  HANG_MS,
+)
+test(
+  "the page hears which process waits for a port, and of a program that an `exec` starts there too",
+  async () => {
+    const { start, ended, newsUntil, kernel, self } = await open(
+      played((caller) => {
+        caller.begins()
+        caller.end(0, 0)
+      }),
+      { adapters: [CONNECTED] },
+    )
+    for (const [runner, path] of [LANE, "/goes-on"].entries()) {
+      const pid = start(path)
+      await ended()
+      const parentPid = kernel.proc(self, P.Pid)
+      const starting = { runner, adapter: CONNECTED.number, pid, parentPid }
+      expect(await newsUntil(runner)).toEqual([starting, runner])
+    }
+  },
+  HANG_MS,
+)
+test(
+  "a program that is killed while it waits for its port ends at once, and so does its Worker",
+  async () => {
+    const asked = Promise.withResolvers<void>()
+    const { start, ended, newsUntil, kernel } = await open(
+      { ...NEVER, starting: asked.resolve },
+      { adapters: [CONNECTED] },
+    )
+    const pid = start(LANE)
+    await asked.promise
+    kernel.kill(pid, Signal.KILL)
+    expect(await ended()).toEqual([pid, signaled(Signal.KILL)])
+    expect(await newsUntil(0)).toEqual([expect.objectContaining({ pid }), 0])
+    expect(kernel.audit()).toEqual([])
+  },
+  HANG_MS,
+)
+test(
+  "a program that computes ends without a call when it is killed, also after the page has ended its Worker",
+  async () => {
+    const there = Promise.withResolvers<void>()
+    const { start, ended, newsUntil, host } = await open(
+      played((caller) => {
+        caller.begins()
+        there.resolve()
+      }),
+      { adapters: [CONNECTED] },
+    )
+    const pid = start(LANE)
+    await there.promise
+    // The Worker that answers has nothing to do now, and sleeps.
+    await Bun.sleep(SETTLE_MS)
+    // Its own copy of the kernel knows the bell of that Worker.
+    host.kernel.kill(pid, Signal.KILL)
+    expect(await ended()).toEqual([pid, signaled(Signal.KILL)])
+    expect(await newsUntil(0)).toEqual([expect.objectContaining({ pid }), 0])
+    expect(host.kernel.audit()).toEqual([])
   },
   HANG_MS,
 )
