@@ -270,7 +270,8 @@ const hasRoom = ({ runners }: Side, { slot, fd }: Now, place = 0): boolean => {
 }
 /**
  * Where there is no room for all of a write, Rust writes the part that fits, as Linux does, and TypeScript nothing. In TypeScript a page
- * that takes the place of another one also needs room of its own. So one byte is written there. `repaired.ts` has both.
+ * that takes the place of another one also counts beside that one until the write is over, so the new pages of the same write find less
+ * room. So one byte is written there. `repaired.ts` has both.
  */
 const withRoom = (step: Step, one: Step, now: Now, place?: number): Step => ({
   ...step,

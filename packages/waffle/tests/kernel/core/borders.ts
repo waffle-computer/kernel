@@ -1404,6 +1404,9 @@ const cases: Readonly<Record<string, Case>> = {
       const program = new Program(h, FIRST, shared, false, MOST)
       const memory = program.place.memory!
       const kind = shared ? "threads share it" : "it has no threads"
+      // Programs whose threads share it say in a word of their own how large it is.
+      const words = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)).fill(FIRST)
+      if (shared) program.place.guest.bind(shared, { words, at: 0 })
       let byte = 0
       const file = h.open("/open/a", { flags: Open.CREAT, write: true })
       /** Each piece into the file, and back to where it was. Nothing beside them changes. */
@@ -1430,6 +1433,7 @@ const cases: Readonly<Record<string, Case>> = {
       for (let pages = FIRST; pages < MOST; pages++) {
         const end = memory.buffer.byteLength
         memory.grow(1)
+        words[0]!++
         for (const bytes of LENGTHS) {
           move("the same place", [BUFFER + bytes, bytes])
           move("behind the old end", [end + 100, bytes])

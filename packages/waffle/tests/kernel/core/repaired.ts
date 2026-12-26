@@ -843,13 +843,15 @@ const cases: Cases = {
     small.write(3, 4 * PAGE, 1, 0)
     small.has(1, 1, 1, 2)
   },
-  "a page that a write puts into the place of another one takes no more room"(f) {
-    const small = new Small(f, 4)
-    small.write(1, 0, 4 * PAGE)
-    small.write(2, 0, 2 * PAGE)
-    small.has(2, 2, 1, 1)
-    small.write(3, 0, 4 * PAGE)
-    small.has(3, 3, 3, 3)
+  "a write that has room only because it replaces some of its pages goes through"(f) {
+    const short = new Small(f, 4)
+    short.write(1, 0, 3 * PAGE)
+    short.write(2, 2 * PAGE, 2 * PAGE)
+    short.has(1, 1, 2, 2)
+    const long = new Small(f, 6)
+    long.write(1, 0, 4 * PAGE)
+    long.write(2, 2 * PAGE, 4 * PAGE)
+    long.has(1, 1, 2, 2, 2, 2)
   },
 }
 
