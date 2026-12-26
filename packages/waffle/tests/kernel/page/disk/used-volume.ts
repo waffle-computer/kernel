@@ -87,7 +87,7 @@ export class Site extends FakeStorage {
     }
     return said(
       eraseVolume("one", programsOf(image), HANDOFF_MS, (name, patience, tellStage) =>
-        openThere(name, patience, tellStage, lock, this),
+        openThere()(name, patience, tellStage, lock, this),
       ),
     )
   }

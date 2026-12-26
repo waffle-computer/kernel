@@ -1,11 +1,36 @@
 /** How the page ends a Worker. One thread plays all Workers. */
 import { expect, spyOn, test } from "bun:test"
-import { auditFiles, Files, G, Head, Kernel, P, PAGE_OWNER, ProcState } from "../core.ts"
+import {
+  auditFiles,
+  Files,
+  G,
+  Head,
+  Kernel,
+  OpenFlag,
+  P,
+  PAGE_OWNER,
+  ProcState,
+  ROOT_INO,
+} from "../core.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { makeWorld, newWorker, OTHER, takesPages } from "../world.ts"
 
 const UNFINISHED = 77
 const HOUR_MS = 3_600_000
+
+/** As for a script that the Worker is about to start. No process has this file. */
+function opensForItself(files: Files): void {
+  files.actFor(0, 0)
+  expect(files.open(ROOT_INO, "/tool", OpenFlag.CREAT, 0o755)).toBeGreaterThanOrEqual(0)
+}
+
+/** An hour passes while the page waits for the lock, and only then is it free. */
+async function dropsAnHourLater(holder: Kernel, passed: { ms: number }): Promise<void> {
+  await Bun.sleep(5)
+  passed.ms = HOUR_MS
+  await Bun.sleep(5)
+  holder.mutex.drop()
+}
 
 test("a Worker ends by itself in the middle of a change, just before the page wants to end it: the page doesn't wait for its lock", async () => {
   const { kernel, files, at, tasks } = makeWorld()
@@ -43,15 +68,50 @@ test("a burial ends when the system is given up while another Worker keeps the l
   page.mutex.mayPark = false
   const files = new Files(memory, at, PAGE_OWNER + 1)
   const undertaker = new Undertaker(page, files)
-  // Once the tables are whole again, and before the pages of the lost Worker are free.
+  opensForItself(newWorker(memory, at, OTHER, tasks).files)
+  const orphans = files.orphansOf(OTHER)
+  expect(orphans).toHaveLength(1)
+  // Once the tables are whole again, and before the file and the pages of the lost Worker are free.
   const orphansOf = spyOn(files, "orphansOf").mockImplementation(() => {
     expect(holder.mutex.tryTake()).toBe(true)
     setTimeout(() => (undertaker.isOver = true), 5)
-    return []
+    return orphans
   })
   await undertaker.find({ number: OTHER, gone: Promise.resolve() })
   expect(orphansOf).toHaveBeenCalledTimes(1)
   expect(page.mutex.holder).toBe(OTHER + 2)
+})
+
+test("a file that a lost Worker had open for itself is closed, however long another Worker keeps the lock", async () => {
+  const { kernel, at, tasks } = makeWorld()
+  const memory = kernel.words.buffer as SharedArrayBuffer
+  const holder = newWorker(memory, at, OTHER + 1, tasks).kernel
+  holder.begin()
+  opensForItself(newWorker(memory, at, OTHER, tasks).files)
+  const page = new Kernel(memory, at, PAGE_OWNER)
+  page.mutex.mayPark = false
+  const files = new Files(memory, at, PAGE_OWNER + 1)
+  const undertaker = new Undertaker(page, files)
+  const orphans = files.orphansOf(OTHER)
+  expect(orphans).toHaveLength(1)
+  const passed = { ms: 0 }
+  const now = performance.now.bind(performance)
+  const clock = spyOn(performance, "now").mockImplementation(() => now() + passed.ms)
+  const orphansOf = spyOn(files, "orphansOf").mockImplementation(() => {
+    expect(holder.mutex.tryTake()).toBe(true)
+    void dropsAnHourLater(holder, passed)
+    return orphans
+  })
+  try {
+    const { goneMs } = await undertaker.find({ number: OTHER, gone: Promise.resolve() })
+    expect(goneMs).toBeGreaterThan(HOUR_MS)
+    expect(orphansOf).toHaveBeenCalledTimes(1)
+  } finally {
+    clock.mockRestore()
+    orphansOf.mockRestore()
+  }
+  expect(files.orphansOf(OTHER)).toEqual([])
+  expect(page.audit().concat(auditFiles(page, files))).toEqual([])
 })
 
 test("pages that a lost Worker has taken for a long write are free again", async () => {

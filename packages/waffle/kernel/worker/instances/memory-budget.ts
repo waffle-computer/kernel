@@ -250,7 +250,11 @@ export class MemoryBudget {
     // Also what this Worker keeps only since the last round.
     this.giveUp(isExhausted(before))
     const why = attempt()
-    if (why === undefined) return 0
+    if (why === undefined) {
+      // The engine had none, so the next one it refuses may be another Worker.
+      if (isExhausted(before)) kernel.starve(true)
+      return 0
+    }
     const isOver = rounds && (rounds.left === 0 || kernel.memoryHeld() >= rounds.held)
     if (isOver || !mayPass(why)) return -reasonOf(why)
     kernel.starve(isExhausted(why))

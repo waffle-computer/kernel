@@ -21,8 +21,3 @@ export const Known = {
    */
   PAGES_WITHOUT_NAME: "known.pages-without-name",
 } as const
-
-/** In every suite the name of such a fault begins with this. */
-const KNOWN = "known."
-/** A run can meet one of these, or a rare state that only another suite asks for. */
-export const isKnown = (state: string): boolean => state.startsWith(KNOWN)

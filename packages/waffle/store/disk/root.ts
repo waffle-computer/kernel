@@ -219,8 +219,8 @@ export class Root {
   private record: Int32Array | undefined
   /** One that did not get there for sure: writing it threw. */
   private attempt: Int32Array | undefined
-  /** What we know in the two places, whole or not. */
-  private there: Int32Array[]
+  /** What is in the two places, whole or not. Undefined for one that nobody has been able to read yet. */
+  private there: (Int32Array | undefined)[]
   /** Places that the device cannot read. */
   private readonly unread: Set<number>
   private flushes = 0
@@ -238,7 +238,10 @@ export class Root {
   ) {
     this.record = newest?.slice()
     const places = placesOf(file)
-    this.there = places.map(({ words }) => words)
+    // The mount has read each record that it brings here. A copy, because `words` can be one of them, and changes.
+    const recordAt = (place: number): Int32Array | undefined =>
+      [newest, older].find((record) => record && placeOf(record[R.GENERATION]!) === place)?.slice()
+    this.there = places.map(({ words, unread }, place) => (unread ? recordAt(place) : words))
     this.unread = new Set(places.flatMap(({ unread }, place) => (unread ? [place] : [])))
     // The next flush can be the first one that has the newest record. The file doesn't say what that one went over: nothing, or
     // a record whose tree is missing. So nobody counts on that.
@@ -280,7 +283,7 @@ export class Root {
     )
   }
   private get isOtherBlank(): boolean {
-    return this.there[otherThan(this.place)]!.every((word) => word === 0)
+    return this.there[otherThan(this.place)]?.every((word) => word === 0) ?? false
   }
   /** It leads to what this goes by, so once it is old enough it can be left as the only one. */
   get isNewestInUse(): boolean {
@@ -382,7 +385,8 @@ export class Root {
   /**
    * The file is open again. Whoever opens the volume writes a new random mark before anything else, so nobody has changed
    * it if each place has all the bytes that we know there, or all of what we last tried to write there. Anything else, also
-   * what a write of ours has left in part, ends this mount. What it has saved is in the file, and one whole record too.
+   * what a write of ours has left in part, ends this mount. So does a place that the device cannot read now, as it could have
+   * somebody's mark. What this mount has saved is in the file, and one whole record too.
    */
   isStill(): boolean {
     // The file may end once more here. Then all of this is asked again, so nothing is changed before.
@@ -391,10 +395,21 @@ export class Root {
     const tried = attempt && placeOf(attempt[R.GENERATION]!)
     const hasLanded = tried !== undefined && isSame(now[tried]!, attempt!)
     const known = hasLanded ? this.there.with(tried, attempt!) : this.there
-    if (!now.every((words, place) => isSame(words, known[place]!))) return false
+    if (!now.every((words, place) => this.isExpected(words, known[place]))) return false
+    this.there = now
     this.attempt = undefined
     if (hasLanded) this.landed(attempt!)
     return true
+  }
+  /**
+   * In a place that the mount could not read, only what can be from before it. Each new owner numbers its record higher than the
+   * newest one it finds. When it cannot read that one, it writes over it, in the place that we know.
+   */
+  private isExpected(words: Int32Array, known: Int32Array | undefined): boolean {
+    if (known) return isSame(words, known)
+    const slot = judge(words)
+    if (slot === Slot.BLANK) return true
+    return slot === Slot.WHOLE && words[R.GENERATION]! < (this.record?.[R.GENERATION] ?? 0)
   }
 }
 

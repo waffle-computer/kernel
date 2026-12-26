@@ -18,6 +18,7 @@ import {
   PlacedRun,
   Words,
   type PageLoader,
+  fileAt,
 } from "../../kernel/core.ts"
 import { Aside } from "./aside.ts"
 import { Answers } from "./answers.ts"
@@ -26,7 +27,7 @@ import { DiskLoads } from "./disk-loads.ts"
 import { APART } from "./flushes.ts"
 import { Flag } from "./head-values.ts"
 import type { Held } from "./held.ts"
-import type { BlockChanges, Index } from "./index.ts"
+import { type BlockChanges, type Index, isAbout } from "./index.ts"
 import { type Kept, type Loss, writeLoss } from "./loss.ts"
 import { Retries } from "./retries.ts"
 import type { Root } from "./root.ts"
@@ -150,13 +151,7 @@ export class SharedDisk {
     this.doubt = volume.doubt
     if (volume.hasGap) this.savedGroup = volume.highest
     this.leftovers = volume.leftovers
-    this.names = new NameCache(
-      this.w,
-      at,
-      this.locked,
-      this.index,
-      () => this.applied === this.unlogged.length,
-    )
+    this.names = new NameCache(this.w, at, this.locked, this.index, () => this.isTreeCurrent)
     this.sweep = new Sweep(this.index, Array.from(volume.nameless), this.names)
     this.changes = new Changes(this.w, at, this.locked, this.names)
     this.memory = new MemoryPages(this.w, at, this.locked, new MemoryPlaces(places))
@@ -169,6 +164,7 @@ export class SharedDisk {
       cache: this.cache,
       names: this.names,
       load: (ino, first, count) => this.load(ino, first, count),
+      updateTree: (ino) => this.updateTree(ino),
       trim: () => this.index.tree.trim(NODES_KEPT),
       putDown: () => this.putDown(),
       isStuck: () => this.isRefusing || this.w[Head.FAILED] !== 0,
@@ -546,7 +542,6 @@ export class SharedDisk {
   }
   /** Take some names away in folders that nobody can reach. The next commit saves that. */
   private sweepNames(most: number): void {
-    this.applyLeftovers()
     this.apply()
     for (let left = most; left > 0 && this.sweep.isBusy;) {
       const records = this.sweep.step(left)
@@ -577,10 +572,29 @@ export class SharedDisk {
       this.freed.push(block)
     },
   }
+  private get isTreeCurrent(): boolean {
+    return this.applied === this.unlogged.length
+  }
+  /** The browser can end the file in the middle of this. Then the same is done again, by the next save or by whoever reads before that. */
   private apply(): void {
+    this.applyLeftovers()
     for (; this.applied < this.unlogged.length; this.applied++)
       this.index.apply(this.unlogged[this.applied]!, this.freeing)
     this.index.tree.trim(NODES_KEPT)
+  }
+
+  /**
+   * When the disk does not have what this needs, the next save finds that too. Whatever the changes that the tree lacks are not
+   * about can still be read then.
+   */
+  private updateTree(ino: number): boolean {
+    try {
+      if (!this.isTreeCurrent) this.apply()
+      return true
+    } catch (error) {
+      if (!isMissing(error)) throw error
+      return !isAbout(fileAt(this.w, this.at, ino), this.unlogged.slice(this.applied))
+    }
   }
 
   private append(): void {
@@ -708,7 +722,6 @@ export class SharedDisk {
     const pause = this.space.isInMemory ? SERVE_PAGES : 1
     try {
       // Because a program may need a map of its file made from the tree meanwhile. What was cut off must be gone there.
-      this.applyLeftovers()
       this.apply()
       while (done < copies.length) {
         const run = this.space.take(copies.length - done)

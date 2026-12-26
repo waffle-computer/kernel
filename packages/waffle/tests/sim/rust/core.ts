@@ -6,7 +6,8 @@ import type { Waited } from "../../../kernel/core/host-calls.ts"
 import type { PageCore } from "../../../kernel/core/page.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { addressesOf, type Tables } from "../../../kernel/core/tables.ts"
-import { Errno, type Kernel } from "../../kernel/core.ts"
+import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
+import { Errno, type Kernel, type Terminals } from "../../kernel/core.ts"
 import { AREAS } from "../../kernel/core/builds.ts"
 import type { WasmContext } from "../threads.ts"
 
@@ -38,19 +39,27 @@ type Call = (...given: unknown[]) => unknown
 /** After these the host makes the call in TypeScript. The second one says that the page has to bring a name first. */
 const FOR_TYPESCRIPT: ReadonlySet<unknown> = new Set([Answer.NOT_HERE, Answer.FROM_PAGE])
 /** One number, two in one, or a long one, see `Answer`, `Reply` and `LongAnswer` in `crates/kernel/abi`. */
-const isLeft = (answer: unknown): boolean =>
+const isOneOf = (answers: ReadonlySet<unknown>, answer: unknown): boolean =>
   typeof answer === "bigint"
-    ? FOR_TYPESCRIPT.has(answerOf(answer)) || FOR_TYPESCRIPT.has(Number(answer))
-    : FOR_TYPESCRIPT.has(answer)
-/** What the module offers. Every way to it goes through these. */
-const watched = (offered: WebAssembly.Exports): WebAssembly.Exports =>
+    ? answers.has(answerOf(answer)) || answers.has(Number(answer))
+    : answers.has(answer)
+/** Nothing is open under that number. */
+const NOTHING_OPEN: ReadonlySet<unknown> = new Set([-Errno.BADF])
+/**
+ * What the module offers. Every way to it goes through these. When the page ends a program, its Worker may still run for a while, and
+ * has no open files any more. In the system that program hears so, and its next change says that it has to stop. Here `heed` does at
+ * once, or the rules would take it for a call that fails.
+ */
+const watched = (offered: WebAssembly.Exports, heed: () => void): WebAssembly.Exports =>
   Object.fromEntries(
     Object.entries(offered).map(([name, value]) => {
       if (typeof value !== "function" || MAY_ANSWER_SO.has(name)) return [name, value]
       const call: Call = value as Call
       const watchedCall: Call = (...given) => {
         const answer = call(...given)
-        return isLeft(answer) ? leave(name) : answer
+        const isLeft = isOneOf(FOR_TYPESCRIPT, answer)
+        if (isLeft || isOneOf(NOTHING_OPEN, answer)) heed()
+        return isLeft ? leave(name) : answer
       }
       return [name, watchedCall]
     }),
@@ -59,7 +68,7 @@ class OnlyRust extends RustCore {
   declare readonly kernel: WebAssembly.Exports
   constructor(modules: CoreModules, kernel: Kernel, sim: Imports) {
     super(modules, kernel, sim)
-    this.kernel = watched(this.kernel)
+    this.kernel = watched(this.kernel, () => kernel.heed())
   }
   /** Its answer is in the tables, and not what the module gives back. */
   override wait(...given: Parameters<RustCore["wait"]>): Waited {
@@ -101,6 +110,10 @@ export function pipesOfPage(kernel: Kernel, { memory }: WasmContext, slot: numbe
   }
   return new PipesInRust(page as unknown as PageCore, slot)
 }
+
+/** How the page types, looks and asks for things. What the page does while it has the lock is in TypeScript. */
+export const terminalsOfPage = (kernel: Kernel, inTypeScript: Terminals): TerminalsInRust =>
+  new TerminalsInRust(kernel.pageCore as PageCore, inTypeScript)
 
 interface Checks {
   change_pair(worker: number, pair: number, seen: number): number

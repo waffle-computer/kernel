@@ -8,6 +8,8 @@ import { fileLockSearches } from "./file-locks/orders.ts"
 import { maskSearchesOf } from "./mask/orders.ts"
 import { mask } from "./mask/suite.ts"
 import { pipeSearches } from "./pipe/orders.ts"
+import { terminalSearchesOf } from "./terminal/orders.ts"
+import { terminal } from "./terminal/suite.ts"
 
 export const partSearches = {
   ...maskSearchesOf(mask),
@@ -15,10 +17,11 @@ export const partSearches = {
   ...pipeSearches,
   ...epollSearchesOf(epoll),
   ...fileLockSearches,
+  ...terminalSearchesOf(terminal),
 } satisfies Readonly<Record<string, Search>>
 type Name = keyof typeof partSearches
 
-/** Those that take at most ten seconds. Together with the seeds they come to all rare states. */
+/** Those that take about ten seconds at the most. Together with the seeds they come to all rare states. */
 export const SHORT_LISTS: readonly Name[] = [
   "every-turn-of-a-mask-change",
   "sent-while-it-is-held-back",
@@ -29,7 +32,18 @@ export const SHORT_LISTS: readonly Name[] = [
   "every-end-of-a-write",
   "a-pipe-that-grows",
   "every-end-of-one-epoll-change",
+  "every-end-of-a-dropped-watch",
+  "every-end-of-a-wait-for-news",
   "every-turn-of-two-file-locks",
+  "a-writer-that-sees-to-the-page",
+  "every-stop-of-a-writer-without-room",
+  "every-stop-of-the-page-in-its-first-look",
+  "keys-after-the-output-is-stopped",
+  "keys-while-the-settings-change",
+  "keys-while-the-input-is-thrown-away",
+  "input-thrown-away-during-a-read",
+  "a-line-during-a-read",
+  "every-end-of-a-shell",
 ]
 export const ONLY_IN_ORDERS = {
   "only-the-first-thread-looks-at-a-signal-for-all": "every-turn-of-a-mask-change",
@@ -43,8 +57,17 @@ export const ONLY_IN_ORDERS = {
   "moved-to-a-block-only-up-to-the-end-of-the-ring": "a-pipe-that-grows",
   "more-room-without-a-note": "every-end-of-a-write",
   "added-watch-counted-without-a-note": "every-end-of-one-epoll-change",
+  "one-shot-used-up-without-a-note": "every-end-of-a-wait-for-news",
   "wait-remembered-after-it-is-over": "every-turn-of-two-file-locks",
   "nobody-looks-again-after-a-death": "every-end-of-a-lock-change",
   "row-used-again-without-a-note": "every-end-of-a-lock-change",
   "lock-counted-without-a-note": "every-end-of-a-lock-change",
+  "every-group-without-a-shell-is-hung-up": "every-end-of-a-shell",
+  "notes-of-the-page-forgotten-when-a-worker-ends": "a-writer-that-sees-to-the-page",
+  "newer-size-forgotten": "a-writer-that-sees-to-the-page",
+  "no-second-look-at-the-room": "every-stop-of-a-writer-without-room",
+  "page-asks-who-is-left-after-its-last-look": "every-stop-of-the-page-in-its-first-look",
+  "output-of-an-ended-writer-never-told": "every-end-of-a-writer",
+  "keys-dropped-that-nobody-has-looked-at": "keys-while-the-input-is-thrown-away",
+  "read-ends-as-soon-as-its-input-is-gone": "input-thrown-away-during-a-read",
 } satisfies Readonly<Record<string, Name>>
