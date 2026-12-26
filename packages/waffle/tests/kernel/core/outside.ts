@@ -108,7 +108,12 @@ export function mountOutside(files: Files): number {
   return files.paths.outside.directory
 }
 /** Opens something in the folder, as `fd` or as the directory of the caller. Answers its row. */
-export function openInFolder({ kernel, files, seat }: World, folder: number, fd?: number): number {
+export function openInFolder(
+  { kernel, files, seat }: World,
+  folder: number,
+  fd?: number,
+  access: number = Access.Read,
+): number {
   const { slot } = seat.proc
   files.begin()
   const file = kernel.freeFile(slot)
@@ -117,7 +122,7 @@ export function openInFolder({ kernel, files, seat }: World, folder: number, fd?
   if (fd === undefined) {
     kernel.workIn(slot, file, handle)
     kernel.set(FILE_BASE + file * F.WORDS + F.Kind, kind)
-  } else kernel.openAs(slot, fd, file, kind, handle, 0, Access.Read << FILE_ACCESS, 0)
+  } else kernel.openAs(slot, fd, file, kind, handle, 0, access << FILE_ACCESS, 0)
   files.end()
   return file
 }
