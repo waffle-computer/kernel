@@ -14,11 +14,6 @@
 
 __attribute__((import_module("runtime_fs"), import_name("sysinfo"))) int host_sysinfo(uint32_t *out, int bytes);
 
-#ifdef BEHIND_LANE
-/* Only so that the kernel takes it for another program. */
-__attribute__((export_name("behind_lane"))) void behind_lane(void) {}
-#endif
-
 static int64_t ns(clockid_t clock) {
   struct timespec t;
   clock_gettime(clock, &t);

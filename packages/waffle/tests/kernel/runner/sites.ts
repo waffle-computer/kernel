@@ -2,6 +2,7 @@
 import { cp } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import { type BunPlugin, Glob } from "bun"
+import { ADAPTERS } from "../adapters/folder.ts"
 import { Kernel } from "./names.ts"
 import { copyCore } from "../core/files.ts"
 import { FOLDER_FOR_PAGES } from "../core/builds.ts"
@@ -37,6 +38,12 @@ export const siteOf = (kernel: Kernel): Site => (kernel === Kernel.New ? Site.Ne
 /** File names in the site, with their sources. */
 type Entries = Readonly<Record<string, string>>
 const TERMINALS = join(LAB, "terminals")
+const ADAPTER_FILES: Entries = Object.fromEntries(
+  ["nothing", "scripts"].map((name) => [
+    `${ADAPTERS}/${name}.js`,
+    join(HOSTS, `../adapters/${name}.ts`),
+  ]),
+)
 const newEntries = (more: Entries): Entries => ({
   "page.js": join(HOSTS, "new-page.ts"),
   "worker.js": join(TERMINALS, "worker.ts"),
@@ -44,6 +51,7 @@ const newEntries = (more: Entries): Entries => ({
   "admission-worker.js": join(LAB, "combined/admission-worker.ts"),
   "lane-worker.js": join(LAB, "threads/lane/worker.ts"),
   "runner.js": join(LAB, "threads/lane/runner.ts"),
+  ...ADAPTER_FILES,
   ...more,
 })
 /** A part of the kernel's tests that has its own page and some Workers. */
@@ -57,7 +65,7 @@ const SHIPPED: Entries = {
   "lane-worker.js": join(PACKAGE, "kernel/lane/worker.ts"),
   "runner.js": join(PACKAGE, "kernel/lane/runner.ts"),
   // What a program brings along that runs JavaScript.
-  "adapter.js": join(HOSTS, "adapter.ts"),
+  "adapter.js": join(HOSTS, "../vite-app/adapter.ts"),
   // Only for a case that asks for it.
   "held-disk-worker.js": join(LAB, "faults/shipped-disk-worker.ts"),
 }
@@ -75,7 +83,11 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
   }),
   [Site.Calls]: () => ({
     ...SHIPPED,
+    ...ADAPTER_FILES,
     "page.js": join(HOSTS, "../page/api/browser.ts"),
+    "display-worker.js": join(PACKAGE, "browser/display/worker-entry.ts"),
+    // One that has a graphics card in every browser.
+    "card-worker.js": join(HOSTS, "../page/api/windows/display-worker.ts"),
   }),
   [Site.Preview]: () => ({ ...SHIPPED, "page.js": join(HOSTS, "../preview/page.ts") }),
   [Site.Package]: () => SHIPPED,
@@ -84,7 +96,11 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
 const MACHINE = join(PACKAGE, "kernel/page/own/machine.ts")
 /** A page of these sites gets these in files of their own, as from a build that splits an app. */
 const LATER: Partial<Record<Site, readonly string[]>> = {
-  [Site.Calls]: [MACHINE, join(PACKAGE, "kernel/page/api/later/code.ts")],
+  [Site.Calls]: [
+    MACHINE,
+    join(PACKAGE, "kernel/page/api/later/code.ts"),
+    join(PACKAGE, "kernel/page/lanes.ts"),
+  ],
 }
 
 /** `lock.ts` then looks whether the lock is used rightly. Builds for timings leave it out, as what ships does. */

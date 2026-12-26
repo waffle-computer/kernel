@@ -3,7 +3,7 @@ import { join } from "node:path"
 import type { PageCases } from "../page/api/browser.ts"
 import { divided, groupOf } from "../runner/divided.ts"
 import { type Guest, guestOf, pathOf } from "../runner/guests.ts"
-import { kernelGuests } from "../runner/kernel-guests.ts"
+import { guestsApart, kernelGuests } from "../runner/kernel-guests.ts"
 import { type MainProgram, mainPrograms } from "../runner/main-c-programs.ts"
 import { Kernel, When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
@@ -12,6 +12,7 @@ import { ran } from "../runner/ran.ts"
 import { Site } from "../runner/sites.ts"
 import { LARGE, MINUTE_MS, ONLY_NEW, PAGES, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
+import { answerTo } from "./page-answers.ts"
 import { emptyDisk, noteDiskUse } from "./site-disk.ts"
 
 const API = join(import.meta.dir, "../page/api")
@@ -56,6 +57,9 @@ export const OF_CASES: readonly Guest[] = [
   "rooted/rival.c",
   "streams/yes.c",
   "terminals/glass.c",
+  "windows/card.c",
+  "windows/card-signals.c",
+  "windows/card-threads.c",
 ]
   .map((file) => guestOf(join(API, file)))
   .concat(kernelGuests("names"))
@@ -63,7 +67,7 @@ export const OF_CASES: readonly Guest[] = [
 const LATE = ["exec-waits.c", "open-waits.c"].map((file) =>
   guestOf(join(import.meta.dir, "../../page/page-life", file)),
 )
-const GUESTS = BROUGHT.concat(OF_CASES, LATE)
+const GUESTS = BROUGHT.concat(guestsApart("jsguest"), OF_CASES, LATE)
 /** Older C programs that a product's `run` starts here. The suite `c-programs` has all of them, and starts them in its own way. */
 const WITH_RUN = [
   "libc-popen",
@@ -86,6 +90,7 @@ const PARTS = shares(3)
 /** How long each group takes in the browsers, on average. A number that is wrong only makes one part longer than the others. */
 const SECONDS: Readonly<Record<string, number>> = {
   life: 114,
+  windows: 42,
   "late programs": 40,
   "page files": 35,
   terminals: 29,
@@ -128,7 +133,8 @@ function partOf<T extends Case>({ plan }: TestRun, all: readonly T[]): readonly 
   return others.filter(({ name }) => places.get(groupOf(name)) === part)
 }
 async function pageCalls(run: TestRun): Promise<void> {
-  const tab = await TestPage.open(run, Site.Calls, { ready: READY })
+  const respond = (path: string): Promise<Response | undefined> => answerTo(path, () => tab.url)
+  const tab: TestPage = await TestPage.open(run, Site.Calls, { ready: READY, respond })
   const listed = await tab.evaluate(
     () => (globalThis as unknown as InPage).pageCases.list(),
     undefined,

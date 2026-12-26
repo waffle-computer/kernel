@@ -413,7 +413,7 @@ export enum W {
   /** Wasm pages the Worker can still reach, and pages it has let go since it started. */
   Pages = 4,
   Dropped = 5,
-  /** How many memories those are. Chromium allows 125 per page. */
+  /** How many memories those are. A page of Chromium may have 125, and WebKit has few places where one is fast. */
   Memories = 6,
   /** Processes that live there, for the choice of the least loaded one. */
   Load = 7,

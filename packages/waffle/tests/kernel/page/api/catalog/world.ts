@@ -9,7 +9,7 @@ import type { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
-import { type Behaviour, makeRuntime } from "../fake-worker.ts"
+import { type Behaviour, type FakeLanes, makeRuntime } from "../fake-worker.ts"
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -39,17 +39,19 @@ export class World {
   readonly image: SystemImage
   readonly placed: readonly (readonly [number, readonly string[]])[]
   readonly started: readonly string[]
+  readonly lanes: FakeLanes
   readonly compiled: readonly string[]
   readonly sent: readonly number[]
   readonly loseWorkspace: () => void
   constructor(later: Readonly<Record<string, Behaviour>> = {}, options: RuntimeOptions = {}) {
     const made = makeRuntime({}, options, undefined, later)
-    const { runtime, files, image, placed, started, compiled, sent } = made
+    const { runtime, files, image, placed, started, compiled, sent, lanes } = made
     this.runtime = runtime
     this.files = files
     this.image = image
     this.placed = placed
     this.started = started
+    this.lanes = lanes
     this.compiled = compiled
     this.sent = sent
     this.loseWorkspace = made.loseWorkspace

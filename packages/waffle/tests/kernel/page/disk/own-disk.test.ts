@@ -41,7 +41,6 @@ const DEVICE = { errno: PageErrno.EIO, message: "device" } as const
 /** The browser lets others have the volume at once. */
 const FREE: StuckVolume = {
   isThere: async () => true,
-  isHeld: async () => false,
   free: async () => {},
 }
 const reasonOf = (work: Promise<unknown>): Promise<unknown> =>
@@ -192,29 +191,24 @@ test.each([
   expect(await disk.close({ w, at }, 20)).toBe(false)
 })
 /** Notes each time that a page wants to let others have the volume whether its Worker was told to end by then. */
-function noteFree(worker: QuietWorker, isHeld = false) {
+function noteFree(worker: QuietWorker) {
   const seen: boolean[] = []
   const free = async (): Promise<void> => void seen.push(worker.isEnded)
-  return { seen, stuck: { ...FREE, isHeld: async () => isHeld, free } }
+  return { seen, stuck: { ...FREE, free } }
 }
 test.each([
   { how: "hangs", last: FileState.OPEN, waits: true },
   { how: "never finishes closing", last: FileState.CLOSING, waits: true },
   { how: "was lost", last: FileState.CLEARED, waits: true },
   { how: "was on its way back until now", last: FileState.RETURNING, waits: true },
-  { how: "has let go of its volume", last: FileState.CLOSED, waits: false },
-  {
-    how: "is closed before it is out of the line",
-    last: FileState.CLOSED,
-    isHeld: true,
-    waits: true,
-  },
+  { how: "is closed before it is out of the line", last: FileState.LEAVING, waits: true },
+  { how: "was given to others", last: FileState.CLOSED, waits: false },
 ])(
   "the end of a Worker whose file $how waits only if others can't have the volume yet",
-  async ({ last, isHeld, waits }) => {
+  async ({ last, waits }) => {
     const w = words()
     const worker = new QuietWorker()
-    const { seen, stuck } = noteFree(worker, isHeld)
+    const { seen, stuck } = noteFree(worker)
     const disk = await startMounted({ stuck }, worker)
     letGo(w)
     setFileState(w, last)

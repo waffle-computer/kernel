@@ -23,15 +23,15 @@ import { formatGroups, GroupsHead, type GroupTable, groupTableBytes } from "./me
 
 const WORD_BYTES = 4
 const PAGE = 65536
+export const pagesIn = ({ buffer }: WebAssembly.Memory): number => buffer.byteLength / PAGE
 const ALIGNED = 64
 const upTo = (value: number, unit: number): number => Math.ceil(value / unit) * unit
 /** Who gets an area behind the tables. Safari takes the whole memory from its page at once, so there is none that nobody needs. */
 export interface Areas {
   /** Workers for programs that there can be at the same time. Their numbers are below this. */
   readonly workers: number
-  readonly hasLanes?: boolean
 }
-export interface Tables extends Pick<Areas, "workers"> {
+export interface Tables extends Areas {
   readonly tables: WebAssembly.Memory
 }
 /** The page's area comes first behind the tables, then its room, and then the areas of the Workers for programs. */
@@ -39,7 +39,7 @@ const areasOf = (at: KernelLayout): number => upTo(at.base * WORD_BYTES + at.byt
 /** Where the page's room begins. */
 export const roomOf = (at: KernelLayout): number => areasOf(at) + AREA.BYTES
 const workerAreasOf = (at: KernelLayout): number => upTo(roomOf(at) + ROOM.BYTES, ALIGNED)
-/** With lanes, the Worker that answers them has the next area. */
+/** The Worker that answers lanes has the next area. */
 const lanesAreaOf = (at: KernelLayout, workers: number): number =>
   workerAreasOf(at) + workers * AREA.BYTES
 /** And its room for the calls of all lanes, which is as large as the window of one. */
@@ -68,14 +68,13 @@ function reachOf(at: KernelLayout): number {
   const stays = bytesAt(at, stayWord(at, maskOf(at.inodes)) + 1)
   return Math.max(processes, stays, ...ends)
 }
-/** With `groups`, programs can share a memory, and their table is last. */
-export function newTables(
-  at: KernelLayout,
-  { workers, hasLanes = false }: Areas,
-  groups?: GroupTable,
-): Tables {
-  const areas = hasLanes ? laneRoomOf(at, workers) + WINDOW_BYTES : lanesAreaOf(at, workers)
-  const end = upTo(areas, ALIGNED)
+/**
+ * What the lanes need is behind the areas of the Workers. Any page can get a program behind a lane later, and by then all Workers have
+ * this memory. So it is there from the start: Safari takes all that a shared memory may grow to at once, so a later one would save
+ * nothing. With `groups`, programs can share a memory, and their table is last.
+ */
+export function newTables(at: KernelLayout, { workers }: Areas, groups?: GroupTable): Tables {
+  const end = upTo(laneRoomOf(at, workers) + WINDOW_BYTES, ALIGNED)
   const bytes = Math.max(end + (groups ? groupTableBytes(groups) : 0), reachOf(at))
   const pages = Math.ceil(bytes / PAGE)
   const tables = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })

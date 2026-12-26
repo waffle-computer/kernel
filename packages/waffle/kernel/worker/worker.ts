@@ -13,6 +13,8 @@ import { DASH, ENV, type ExitStatus, type Launch, run, sh } from "./driver.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { FromWorker, ToWorker } from "./messages.ts"
 import type { HostOptions } from "./options.ts"
+import { loadGraphicsWith } from "../graphics/imports.ts"
+import { page } from "../graphics/questions.ts"
 import { join, Refusal, type WorkerSetup } from "./join.ts"
 import { KeptText } from "./kept-text.ts"
 import { companion } from "./companion.ts"
@@ -29,6 +31,7 @@ export type { FromWorker, ToWorker }
 export const own: { compile: HostOptions["compile"] } = {
   compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
 }
+loadGraphicsWith(() => import("../graphics/calls.ts"))
 let host: SuspendHost
 let admission: Admission
 let kernel: Kernel
@@ -141,6 +144,7 @@ onmessage = async ({ data }: MessageEvent<ToWorker>) => {
     return
   }
   if ("id" in data) return serve(data.id, data.op, data.args)
+  if ("graphics" in data) return page.hear(data)
   if ("forkFile" in data) return takeForkFile(data)
   if ("shared" in data)
     return void (host ? host.learnMemory(data.shared) : earlyMemories.push(data.shared))

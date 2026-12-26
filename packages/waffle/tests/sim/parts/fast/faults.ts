@@ -4,7 +4,7 @@ import { Source } from "../changes.ts"
 import { TABLES } from "../rules.ts"
 import { FastProperty } from "./rules.ts"
 
-const { FAST } = Source
+const { FAST, KERNEL } = Source
 const { ALONE, WOKEN } = LockProperty
 
 export const faults = [
@@ -44,5 +44,12 @@ export const faults = [
     FAST,
     "      mark(3)\n      w[refs] = w[refs]! + 1\n",
     "      w[refs] = w[refs]! + 1\n      mark(3)\n",
+  ),
+  fault(
+    "asks-and-goes-on",
+    FastProperty.STOPPED,
+    KERNEL,
+    "  heed(): void {\n    if (this.mutex.isRetired) this.mutex.onRetired()\n",
+    "  heed(): void {\n    if (this.mutex.isRetired) return\n",
   ),
 ]

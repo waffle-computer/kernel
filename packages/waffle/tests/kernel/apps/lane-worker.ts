@@ -1,7 +1,14 @@
 /** The Worker that answers all lanes, without the browser's locks. The test plays the page. */
 import "../../../kernel/core-install.ts"
+import { BLOCK } from "../../../kernel/abi/calls.ts"
+import type { NumberedAdapter } from "../../../kernel/lane/adapters.ts"
 import { LaneHost } from "../../../kernel/lane/lane-host.ts"
-import type { FromLaneWorker, RunnerLost, ToLaneWorker } from "../../../kernel/lane/messages.ts"
+import type {
+  FromLaneWorker,
+  RunnerLost,
+  RunnerNews,
+  ToLaneWorker,
+} from "../../../kernel/lane/messages.ts"
 import { LANES } from "../../../kernel/core.ts"
 import { type ImageData, SystemImage } from "../../../kernel/late/system-image.ts"
 import { addFeatures } from "../../../kernel/features.ts"
@@ -13,29 +20,39 @@ export interface LaneStart {
   readonly at: KernelLayout
   readonly bell: BellOf
   readonly image: ImageData
-  /** These programs run behind a lane. */
-  readonly lanes: readonly string[]
-  readonly spins?: number
+  /** What the page had told of before this Worker started. */
+  readonly adapters: readonly NumberedAdapter[]
+  readonly spins?: number | undefined
+  /** No byte of a program's file ever comes from the disk. */
+  readonly isStuck?: boolean | undefined
 }
-export type ToLane = LaneStart | Extract<ToLaneWorker, { compiled: unknown }> | RunnerLost
+export type ToLane =
+  | LaneStart
+  | Extract<ToLaneWorker, { compiled: unknown } | { adapter: unknown }>
+  | RunnerLost
 export interface Failed {
   readonly failed: string
 }
-export type FromLane = Extract<FromLaneWorker, { compiled: unknown } | { wanted: number }> | Failed
+export type FromLane = Failed | RunnerNews | Extract<FromLaneWorker, { compiled: unknown }>
 
 /** Longer than this Worker looks for something to do before it sleeps. Else it would be luck whether it is asleep by then. */
 const COMPILE_MS = 50
 const post = (message: FromLane, moved: Transferable[] = []): void => postMessage(message, moved)
+class StuckFiles extends Files {
+  override waited(): number {
+    return BLOCK
+  }
+}
 let host: LaneHost | undefined
-function start({ memory, at, bell, image, lanes, spins }: LaneStart): void {
+function start({ memory, at, bell, image, adapters, spins, isStuck }: LaneStart): void {
   addFeatures()
+  const OwnFiles = isStuck ? StuckFiles : Files
   host = new LaneHost(
     new Kernel(memory, at, LANES, bell),
-    new Files(memory, at, LANES + 1),
+    new OwnFiles(memory, at, LANES + 1),
     new SystemImage(image),
     {
       spare: 1,
-      lanes,
       spins,
       askTurn: (turn) => void setImmediate(turn),
       compile: async (id, source, checked, signal) => {
@@ -46,9 +63,13 @@ function start({ memory, at, bell, image, lanes, spins }: LaneStart): void {
       companion: () => Promise.reject(new Error("no program forks here")),
       share: (compiled) => post({ compiled }),
       onWanted: (wanted, init) => post({ wanted, init }, [init.port]),
-      onSpent: () => {},
+      onStarting: (starting) => post({ starting }),
+      onSpent: (spent) => post({ spent }),
+      onRefused: (refused) => post({ refused }),
+      diagnostic: (text) => console.error(text),
     },
   )
+  for (const adapter of adapters) host.hearOf(adapter)
   // Bun tells nobody of a rejection here, and the test would wait for ever.
   host.open().catch((error: unknown) => post({ failed: String(error) }))
 }
@@ -57,5 +78,6 @@ const admitter = async () =>
 onmessage = ({ data }: MessageEvent<ToLane>) => {
   if ("lost" in data) host!.lose(data)
   else if ("compiled" in data) host!.learn(data.compiled)
+  else if ("adapter" in data) host!.hearOf(data.adapter)
   else start(data)
 }

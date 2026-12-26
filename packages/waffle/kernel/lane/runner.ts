@@ -8,11 +8,11 @@ import { Ask } from "../worker/first-memory.ts"
 import { takePageClock } from "../worker/page-clock.ts"
 import { wantedBy } from "../abi/wanted.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
-import { type Adapter, adapterOf, textOf } from "./adapters.ts"
+import { type Adapter, makerAt, textOf } from "./adapters.ts"
 import { Caller } from "./caller.ts"
 import type { RunnerStart } from "./lane-host.ts"
 import { FAULT, Handled } from "./layout.ts"
-import type { RunnerLives, RunnerSetup } from "./messages.ts"
+import type { Connection, RunnerLives, RunnerSetup, ToRunner } from "./messages.ts"
 import { closeRealm, report } from "./realm.ts"
 import { ALWAYS } from "./shapes.ts"
 
@@ -25,19 +25,47 @@ interface Exports {
   readonly __waffle_ask: WebAssembly.Table
 }
 
-async function run(
+/** Comes before or after the program that waits for it, and only when that has a `connect`. */
+const connection = Promise.withResolvers<Connection>()
+async function connect(caller: Caller): Promise<void> {
+  const given = await connection.promise
+  if ("failed" in given) return caller.refuse(given.failed)
+  caller.port = given.port
+}
+
+interface Ready {
+  readonly adapter: Adapter
+  readonly imports: WebAssembly.Imports
+  /** The kernel's own, also when the program gets another one from its adapter. */
+  readonly exit: (status: number) => never
+}
+/** What the program needs before its first instruction. Nothing when it can't run or is gone, and the kernel's end knows that. */
+async function prepare(
   caller: Caller,
   guest: Guest,
-  { name, module, outside, adapter: url, argv, environ }: RunnerStart,
-): Promise<void> {
-  const broken = newBroken()
+  { module, adapter: { url, connects }, argv, environ }: RunnerStart,
+): Promise<Ready | undefined> {
   try {
-    const adapter = (await adapterOf(name, url))?.(guest, caller)
-    const imports = joined(
-      caller.imports(wantedBy(module).concat(ALWAYS), argv, environ),
-      adapter?.imports,
-    )
+    const [make] = await Promise.all([makerAt(url), connects ? connect(caller) : undefined])
+    const adapter = make(guest, caller)
+    const own = caller.imports(wantedBy(module).concat(ALWAYS), argv, environ)
+    const exit = own.wasi_snapshot_preview1!.proc_exit as Ready["exit"]
+    const imports = joined(own, adapter.imports)
     closeRealm()
+    caller.begins()
+    return { adapter, imports, exit }
+  } catch (error) {
+    if (error !== LEAVE) leave(() => caller.refuse(textOf(error)))
+    return undefined
+  }
+}
+async function run(caller: Caller, guest: Guest, start: RunnerStart): Promise<void> {
+  const broken = newBroken()
+  const ready = await prepare(caller, guest, start)
+  if (!ready) return
+  const { adapter, imports, exit } = ready
+  const { name, module, outside } = start
+  try {
     const env = outside && { ...imports.env, memory: new WebAssembly.Memory(outside) }
     const instance = new WebAssembly.Instance(module, env ? { ...imports, env } : imports)
     const { memory, _start, __waffle_signal_dispatch, __waffle_ask } =
@@ -56,12 +84,10 @@ async function run(
         broken,
       ),
     )
-    caller.dispatch =
-      adapter?.dispatch ?? __waffle_signal_dispatch ?? ((): number => Handled.NOBODY)
-    adapter?.start?.(instance.exports)
+    caller.dispatch = adapter.dispatch ?? __waffle_signal_dispatch ?? ((): number => Handled.NOBODY)
+    adapter.start?.(instance.exports)
     _start()
-    const exit = imports.wasi_snapshot_preview1!.proc_exit as (status: number) => never
-    exit((await adapter?.after?.(instance)) ?? 0)
+    exit((await adapter.after?.(instance)) ?? 0)
   } catch (thrown) {
     if (thrown === LEAVE) return
     const error: unknown = broken.value ?? thrown
@@ -98,24 +124,37 @@ function leave(end: () => never): void {
     if (error !== LEAVE) throw error
   }
 }
-/** No program begins before the page can see that this Worker lives, for the program could end it. */
-async function begin({ lockName, pageLock }: RunnerSetup): Promise<boolean> {
-  const [seesPage] = await Promise.all([
-    isTaken(navigator.locks, pageLock),
-    holdLock(navigator.locks, lockName),
-  ])
-  postMessage((seesPage ? { lives: true } : { otherLocks: true }) satisfies RunnerLives)
-  return seesPage
+let lookAgain = (): void => {}
+/** Settled when the page has its lock again. When it never lost it, it ends this Worker. */
+function askPage(): Promise<void> {
+  postMessage({ otherLocks: true } satisfies RunnerLives)
+  return new Promise((resolve) => (lookAgain = resolve))
 }
-onmessage = ({ data: setup }: MessageEvent<RunnerSetup>) => {
+/** No program begins before the page can see that this Worker lives, for the program could end it. */
+async function live({ lockName, pageLock }: RunnerSetup): Promise<void> {
+  const { locks } = navigator
+  let [seesPage] = await Promise.all([isTaken(locks, pageLock), holdLock(locks, lockName)])
+  while (!seesPage) {
+    await askPage()
+    seesPage = await isTaken(locks, pageLock)
+  }
+  postMessage({ lives: true } satisfies RunnerLives)
+}
+function begin(setup: RunnerSetup): void {
   const { version, lane, port, spins } = setup
   // It would take the words of its lane for others.
   if (version !== TABLES_VERSION) return postMessage({ otherBuild: true } satisfies RunnerLives)
-  const lives = begin(setup)
+  const lives = live(setup)
   takePageClock((question) => postMessage(question))
   const guest = new Guest()
   const caller = new Caller(lane, guest, { spins })
   port.onmessage = async ({ data }: MessageEvent<RunnerStart>) => {
-    if (await lives) await run(caller, guest, data)
+    await lives
+    await run(caller, guest, data)
   }
+}
+onmessage = ({ data }: MessageEvent<ToRunner>) => {
+  if ("lane" in data) begin(data)
+  else if ("again" in data) lookAgain()
+  else connection.resolve(data)
 }

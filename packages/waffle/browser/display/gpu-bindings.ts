@@ -25,6 +25,7 @@ export interface DisplayGpuBinding {
 
 export interface DisplayGpuClient {
   readonly pid: number
+  /** Which program of its process, as a local socket's peer has it. The first has 1, each `exec` adds one, and a forked child has 0. */
   readonly generation: number
   /**
    * Aborts once this connection ends: guest close, exit or exec, grant or session revocation,

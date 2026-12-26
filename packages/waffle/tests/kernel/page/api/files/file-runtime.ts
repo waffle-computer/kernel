@@ -130,9 +130,12 @@ export async function fileRuntime({
     image,
     watches: () => watches,
     bring: (...file) => pending.bringContents(...file),
+    serveGraphics: () => {},
+    dropGraphics: () => {},
     compileAhead: () => Promise.resolve(),
     placeCopies: () => {},
     packedProblem: () => undefined,
+    openLanes: () => Promise.reject(new Error("no program can start here")),
     // As the disk's Worker, it goes on until everything is saved.
     stop: async () => {
       const isSaved = disk === Disk.NONE || (await saved(files))

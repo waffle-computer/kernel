@@ -33,7 +33,7 @@ import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import { loadModules } from "../../../kernel/core/load.ts"
+import { compileForLanes, loadModules } from "../../../kernel/core/load.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { laneRoomOf } from "../../../kernel/core/tables.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
@@ -284,23 +284,20 @@ async function readWithHandler(
 }
 
 const cases: Cases = {
-  async "only a system with lanes loads this and has room for it"(f) {
+  async "a system loads this only when it needs lanes, and has room for it from the start"(f) {
     const { at } = (new Hand(false).world.kernel.core as unknown as RustCore).around
-    const load = async (hasLanes: boolean): Promise<{ files: string; spare: number }> => {
-      const files: string[] = []
-      const asked = (file: string): Promise<BufferSource> => {
-        files.push(file)
-        return bytesOf(file)
-      }
-      const { tables } = await loadModules(asked, at, { ...AREAS, hasLanes })
-      const spare = tables.buffer.byteLength - (laneRoomOf(at, AREAS.workers) - AREA.BYTES)
-      return { files: files.join(), spare }
+    const files: string[] = []
+    const asked = (file: string): Promise<BufferSource> => {
+      files.push(file)
+      return bytesOf(file)
     }
-    const [without, having] = [await load(false), await load(true)]
-    f.equal("files without lanes", without.files, CORE_FILE)
-    f.isTrue(`${without.spare} bytes are left without lanes`, without.spare < WASM_PAGE)
-    f.equal("files with lanes", having.files, `${CORE_FILE},${LANES_FILE}`)
-    f.isTrue(`${having.spare} bytes are left with lanes`, having.spare >= AREA.BYTES + WINDOW_BYTES)
+    const { tables, workers } = await loadModules(asked, at, AREAS)
+    f.equal("files for a start", files.join(), CORE_FILE)
+    const spare = tables.buffer.byteLength - laneRoomOf(at, workers)
+    f.isTrue(`${spare} bytes are for lanes`, spare >= WINDOW_BYTES)
+    f.isTrue(`${spare} bytes are not one page too many`, spare < WINDOW_BYTES + WASM_PAGE)
+    await compileForLanes(asked)
+    f.equal("files with lanes", files.join(), `${CORE_FILE},${LANES_FILE}`)
   },
   "every call names only what can be copied"(f) {
     const others = NAMES.filter(({ whole }) =>
@@ -1293,5 +1290,5 @@ const cases: Cases = {
     f.isWhole(lanes.h)
   },
 }
-await chooseCore(process.env.LAB_CORE, coreFile, true)
+await chooseCore(process.env.LAB_CORE, coreFile)
 await runCases(cases as Readonly<Record<string, Case>>, () => false)
