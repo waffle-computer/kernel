@@ -297,12 +297,12 @@ const ofTheRow = [
     "            terminal.note(locked);\n            show_page_again(locked, terminal);\n",
     "            show_page_again(locked, terminal);\n",
   ),
-  // No call asks any more whether typed keys could end somebody. So this is a read that always leaves them to TypeScript.
+  // No call asks any more whether typed keys could end somebody. So this is a write that always leaves them to TypeScript.
   fault(
-    "read-of-typed-keys-left-to-typescript",
+    "write-with-typed-keys-left-to-typescript",
     ThreadProperty.NO_ERROR,
     TERMINAL_CALLS,
-    "        if !file.row().flags().get().may_read() {\n            return Err(Errno::EBADF.into());\n        }\n",
+    "        if !file.row().flags().get().may_write() {\n            return Err(Errno::EBADF.into());\n        }\n",
     "        if line::waiting(file.row().terminal().get().row()) > 0 {\n            return Err(Refusal::NotHere.into());\n        }\n",
   ),
   fault(
