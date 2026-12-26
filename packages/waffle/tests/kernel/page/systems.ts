@@ -1,7 +1,7 @@
 /** Systems as the page starts them, with the core that `LAB_CORE` chooses, and the Workers and programs that a test plays in them. */
 import { wordsOf } from "../../../kernel/core/source.ts"
 import type { SystemOptions } from "../../../kernel/page/system.ts"
-import { buildOf, Core } from "../core/builds.ts"
+import { AREAS, buildOf, Core } from "../core/builds.ts"
 import { coreFile, isInRust } from "../core/files.ts"
 import { sourceOf } from "../core/source.ts"
 import { memories } from "../core/version.ts"
@@ -14,8 +14,10 @@ export const chosenCore: Pick<SystemOptions, "core"> = isInRust()
   ? {
       core: {
         ...inRust,
-        async loadModules(...given) {
-          const modules = await inRust.loadModules(...given)
+        async loadModules(bytesOf, at, areas) {
+          // Even a page with one real Worker needs room for the programs beside it.
+          const workers = Math.max(areas.workers, AREAS.workers)
+          const modules = await inRust.loadModules(bytesOf, at, { workers })
           memories.set(wordsOf(modules), modules)
           return modules
         },

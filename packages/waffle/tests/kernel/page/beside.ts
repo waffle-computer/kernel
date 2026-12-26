@@ -24,7 +24,7 @@ export function workerOn(...given: Parameters<typeof newWorker>): World {
 }
 
 /** The page starts its Workers from the lowest number on, and never so many in a test. */
-const WORKER = 40
+const WORKER = 6
 const SYSTEM: User = { uid: 0, gid: 0 }
 const PROGRAM: User = { uid: USER, gid: USER }
 const FILE_MODE = 0o644

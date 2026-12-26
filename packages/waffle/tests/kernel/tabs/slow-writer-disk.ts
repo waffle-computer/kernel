@@ -62,7 +62,7 @@ class LateFile extends MemoryFile implements OpenFile {
   isLost = false
   /** What a program does during the last flush. */
   late = (_flush: number): void => {}
-  private flushes = 0
+  private lastFlushes = 0
   constructor(private readonly w: Int32Array) {
     super()
   }
@@ -71,7 +71,7 @@ class LateFile extends MemoryFile implements OpenFile {
     const { w } = this
     // A save can flush before it takes what has changed.
     const isLast = isLetGo(w) && !isDirty(w)
-    if (isLast) this.late(this.flushes++)
+    if (isLast) this.late(this.lastFlushes++)
   }
   async isSiteKept(): Promise<boolean> {
     return true
