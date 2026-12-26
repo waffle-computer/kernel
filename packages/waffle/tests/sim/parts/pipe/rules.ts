@@ -34,6 +34,8 @@ export const PipeMoment = {
   /** It gave its block to somebody else. */
   LENT: "pipe.gave-its-block-back",
 } as const
+/** An empty pipe went on where its ring begins, for a long write. Only the core in Rust does that. */
+export const BEGAN_ANEW = "pipe.began-anew"
 /** The pipe got a block while a writer slept for room. Only a list of orders has to come to it. */
 export const GROWN = "pipe.grown-while-one-waits"
 
@@ -51,12 +53,16 @@ class Story {
   readonly stream = new Queue()
   /** Bytes that each writer has put in. */
   private readonly sent: number[]
+  /** How many bytes the whole write has that an actor is in. */
+  private readonly whole = new Map<number, number>()
   /** What the call that an actor is in has moved so far. */
   private readonly moved = new Map<number, number>()
   /** What a reader should have got with its last call, and what it says of it. */
   private readonly due = new Map<number, readonly Run[]>()
   private readonly got = new Map<number, Run[]>()
   private readonly closed = new Set<number>()
+  /** By how much a writer has moved the end that is read, until it moves its own by as much. */
+  private ahead = 0
   /** Since somebody asked for blocks, the pipe has had bytes in one. */
   private isNeeded = false
 
@@ -81,6 +87,8 @@ class Story {
     switch (kind) {
       case Called.SLEEPS:
         return this.sleeps(actor)
+      case N.WRITES:
+        return void this.whole.set(actor, b)
       case N.WROTE:
         return this.answers(note, a > 0)
       case N.GOT:
@@ -94,9 +102,9 @@ class Story {
       case N.REFUSED:
         return this.borrows(note)
       case Saw.HEAD:
-        return this.puts(note)
+        return this.ahead === 0 ? this.puts(note) : this.follows(note)
       case Saw.TAIL:
-        return this.takes(note)
+        return this.waits.isWriter(actor) ? this.beginsAnew(note) : this.takes(note)
       case Saw.BLOCK:
         return this.changesBlock(b)
     }
@@ -105,15 +113,22 @@ class Story {
     return this.waits.block !== NONE && this.stream.held > 0
   }
   private sleeps(actor: number): void {
-    if (this.waits.isWriter(actor)) this.rules.sometimes(PipeMoment.FULL)
-    else this.rules.sometimes(PipeMoment.EMPTY)
+    if (this.waits.isWriter(actor)) return this.rules.sometimes(PipeMoment.FULL)
+    this.rules.sometimes(PipeMoment.EMPTY)
+    const moved = this.moved.get(actor) ?? 0
+    this.rules.always(
+      PipeProperty.WAITS,
+      moved === 0,
+      "a reader sleeps although it has bytes for its program",
+      `actor ${actor}, with ${moved} bytes`,
+    )
   }
   private move(actor: number, bytes: number): void {
     this.moved.set(actor, (this.moved.get(actor) ?? 0) + bytes)
     this.isNeeded ||= this.hasFullBlock
   }
   private puts({ actor, a, b, step }: Note): void {
-    const [bytes, wanted] = [b - a, this.waits.wants.get(actor)!]
+    const [bytes, wanted] = [b - a, this.whole.get(actor)!]
     this.stream.put([{ writer: actor, first: this.sent[actor]!, length: bytes }])
     this.sent[actor]! += bytes
     this.move(actor, bytes)
@@ -127,6 +142,26 @@ class Story {
   private takes({ actor, a, b }: Note): void {
     this.due.set(actor, (this.due.get(actor) ?? []).concat(this.stream.take(b - a)))
     this.move(actor, b - a)
+  }
+  /** Both ends of an empty pipe move on together. No byte goes in or out with that. */
+  private beginsAnew({ actor, a, b, step }: Note): void {
+    this.rules.always(
+      PipeProperty.ORDER,
+      this.stream.held === 0,
+      "a writer left out bytes that nobody had read",
+      `actor ${actor} at step ${step}, with ${this.stream.held} bytes in the pipe`,
+    )
+    this.ahead = b - a
+  }
+  private follows({ actor, a, b, step }: Note): void {
+    this.rules.always(
+      PipeProperty.ORDER,
+      b - a === this.ahead,
+      "only one end of an empty pipe moved on",
+      `actor ${actor} moved the other one by ${b - a} of ${this.ahead} bytes at step ${step}`,
+    )
+    this.ahead = 0
+    this.rules.sometimes(BEGAN_ANEW)
   }
   private answers({ actor, a, step }: Note, isAnswer: boolean): void {
     const moved = this.moved.get(actor) ?? 0

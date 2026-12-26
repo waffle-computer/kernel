@@ -36,6 +36,7 @@ import { copyOf, differences, restore, type Tables, tablesOf } from "../compared
 import { AT_CWD, broken, clock, LONG, makeWorld, stopClock, type World, worldOn } from "../world.ts"
 import { Dice } from "./dice.ts"
 import { coreFile } from "./files.ts"
+import { whenFull } from "./full-tables.ts"
 import { InTypeScript } from "./made-in-typescript.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 import { chooseCore } from "./version.ts"
@@ -652,6 +653,7 @@ await checkStores(process.env.LAB_CORE)
 const begun = performance.now()
 for (const durable of [false, true]) starts(durable)
 cold()
+wrong.push(...whenFull())
 brokenLists()
 brokenLink()
 for (const size of [9, (LARGE_PAGES - STEP_PAGES) * PAGE]) largeProgram(size)

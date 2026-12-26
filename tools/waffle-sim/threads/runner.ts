@@ -39,15 +39,28 @@ function judge<Plan>(
   return { violation: rules.violation, coverage: rules.coverage() }
 }
 
+const isRust = (file: string): boolean => file.endsWith(".rs")
 /** Builds the suite, with or without a defect, and starts its threads. */
 export async function openLab<Plan>(
   suite: ThreadSuite<Plan>,
   mutant?: string,
 ): Promise<{ readonly lab: Lab<Plan>; readonly build: string }> {
-  const { program, changes, actors, globals } = suite
+  const { program, actors, globals } = suite
   const added = globals?.names ?? []
-  const code = await buildCode(program, changes.concat(mutantNamed(suite, mutant) ?? []), added)
-  return { lab: await Lab.open<Plan>(code, actors, added), build: code.fingerprint }
+  const changes = suite.changes.concat(mutantNamed(suite, mutant) ?? [])
+  const inRust = changes.filter(({ file }) => isRust(file))
+  if (inRust.length > 0 && !suite.wasm)
+    throw new Error(
+      `Suite ${suite.name} has no code in Rust, and ${inRust[0]!.name} is a change of it`,
+    )
+  const code = await buildCode(
+    program,
+    changes.filter(({ file }) => !isRust(file)),
+    added,
+  )
+  const wasm = await suite.wasm?.(inRust)
+  const build = wasm ? sha256(code.fingerprint + wasm.fingerprint) : code.fingerprint
+  return { lab: await Lab.open<Plan>(code, actors, added, wasm), build }
 }
 
 export class ThreadRunner<Plan> implements Runner {

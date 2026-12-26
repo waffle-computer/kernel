@@ -67,7 +67,6 @@ import { answering, idle, makeWorld, newWorker, OTHER, stopClock, WORKER } from 
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import { eventsOf } from "./eventful.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
 import { childOf, NEXT, START, thread } from "./relatives.ts"
 import { Asleep, BUFFER, isLeft, JUMP, type Piece, Program, threadsMemory } from "./program.ts"
@@ -795,17 +794,15 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("ftruncate", resize(h, fd, 0), Errno.INVAL)
     f.isWhole(h)
   },
-  // An `epoll` is still made in TypeScript, and the limit may have been set in Rust.
   "a limit of descriptors holds for every call that opens something"(f) {
     const h = new Hand(false)
-    const { slot } = h.task
-    const { epolls } = eventsOf(h.world)
+    const epoll = (): number => h.world.by.call(h.task, "epoll_create1", 0)
     f.equal("the limit", setLimits(h, Resource.DESCRIPTORS, [2n, 4n]), 0)
-    f.equal("the first one", epolls.create(slot, false), 0)
-    f.equal("the last one", epolls.create(slot, false), 1)
-    f.equal("one too many", epolls.create(slot, false), -Errno.MFILE)
+    f.equal("the first one", epoll(), 0)
+    f.equal("the last one", epoll(), 1)
+    f.equal("one too many", epoll(), -Errno.MFILE)
     f.equal("a higher limit", setLimits(h, Resource.DESCRIPTORS, [3n, 4n]), 0)
-    f.equal("one more", epolls.create(slot, false), 2)
+    f.equal("one more", epoll(), 2)
     f.isWhole(h)
   },
   "the thread that sees to the alarm leaves"(f) {
