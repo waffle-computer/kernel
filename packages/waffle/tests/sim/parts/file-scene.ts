@@ -19,6 +19,8 @@ import { type Scene, SceneInTypeScript } from "./scene.ts"
 
 const MODE = 0o755
 const BOTH_WAYS = Access.Read | Access.Write
+/** The kernel also notes that the call would have made the file. */
+const OPENED = OpenFlag.CREAT | OpenFlag.READ | OpenFlag.WRITE
 
 export interface FileScene extends Scene {
   /** An open file of its own, with the lowest descriptor that is free. Makes the file when it isn't there. */
@@ -40,7 +42,7 @@ class InTypeScript extends SceneInTypeScript implements FileScene {
     files.close(made)
     return kernel.update(() => {
       const file = kernel.freeFile(slot)
-      const handle = files.newHandle(inode, OpenFlag.READ | OpenFlag.WRITE, file + 1)
+      const handle = files.newHandle(inode, OPENED, file + 1)
       let fd = 0
       while (kernel.file(slot, fd) !== NONE) fd++
       kernel.openAs(slot, fd, file, FileKind.Regular, handle, 0, BOTH_WAYS << FILE_ACCESS, 0)

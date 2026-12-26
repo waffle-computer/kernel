@@ -14,19 +14,13 @@ const LOG = "undo"
 const DIFFERENT: Readonly<Record<string, readonly string[]>> = {
   "lock-turns-in-rust": [],
   // Of a process and an open file that are gone. Whoever takes such a row next writes these words anew.
-  "lock-lives-in-rust": [
-    "handle DIR_AT",
-    "handle FLAGS",
-    "handle upper half of POSITION",
-    "process Exit",
-    LOG,
-  ],
+  "lock-lives-in-rust": ["handle DIR_AT", "handle upper half of POSITION", "process Exit", LOG],
   "mask-in-rust": [LOG],
   "fast-calls-in-rust": [],
   "pipe-in-rust": [],
   "epoll-in-rust": [LOG],
-  // Of files that are open. Only Rust notes by which name, and here also that the call would have made the file.
-  "file-locks-in-rust": ["handle DIR_AT", "handle FLAGS", LOG],
+  // Of files that are open. Only Rust notes by which name.
+  "file-locks-in-rust": ["handle DIR_AT", LOG],
   // Only Rust notes it. Nobody asks for it here.
   "terminal-in-rust": ["terminal Mode", LOG],
 }

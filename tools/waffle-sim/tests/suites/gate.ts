@@ -10,6 +10,7 @@ const ADD = "words[Word.SUM]! += 1"
 const WAKE = "if (Atomics.load(words, Word.SLEEPERS) > 0) Atomics.notify(words, Word.HOLDER, 1)"
 const SIZES = "  sizes: [Word.COUNT * Int32Array.BYTES_PER_ELEMENT],\n"
 const SUM = "    const sum = words[Word.SUM]!\n"
+const NOBODY = "const NOBODY = 0\n"
 const THROUGH = '    if (plan.isMortal && me === plan.adds.length) post(KEEPER, "through")\n'
 
 function defect(name: string, caughtBy: string, find: string, replace: string): SuiteMutant {
@@ -96,4 +97,19 @@ export const gate: ThreadSuite<GatePlan> = {
       .concat(
         adds.flatMap((count, i) => (count > 1 ? { adds: adds.with(i, count - 1), isMortal } : [])),
       ),
+}
+/** Its check throws the first time and never again, as when there is no memory for a moment. */
+export const gateWithOneError: ThreadSuite<GatePlan> = {
+  ...gate,
+  name: "gate-with-one-error",
+  mutants: [],
+  changes: [
+    { name: "count-the-checks", file: PROGRAM, find: NOBODY, replace: `${NOBODY}let checks = 0\n` },
+    {
+      name: "throw-in-the-first-check",
+      file: PROGRAM,
+      find: SUM,
+      replace: `${SUM}    if (++checks === 1) throw new Error("no memory")\n`,
+    },
+  ],
 }

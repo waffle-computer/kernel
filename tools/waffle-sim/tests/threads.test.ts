@@ -18,7 +18,7 @@ import { runInWorker } from "../worker-process.ts"
 import type { GatePlan } from "./programs/gate.ts"
 import { forms, TOUCHED } from "./programs/forms.ts"
 import { Heard, Place, Queue, Scene, type ScenePlan, TIMES } from "./programs/scenes.ts"
-import { gate } from "./suites/gate.ts"
+import { gate, gateWithOneError } from "./suites/gate.ts"
 
 const MAIN = join(import.meta.dir, "suites", "main.ts")
 /** Finds no fault of the run itself: its process has to be stopped. */
@@ -123,6 +123,19 @@ test.each(gate.mutants.filter(({ name }) => name !== STAND_STILL).map(({ name })
   },
   HANG_MS,
 )
+
+test("a check that fails only the first time is no pass, and the seed is named", async () => {
+  const runner = await ThreadRunner.open(gateWithOneError)
+  const run = () => runner.runCase(0n, caseOf(gateWithOneError, 0n))
+  try {
+    expect(run).toThrow(
+      /^a case of seed 0x0{16} did not fail in the same way again: .*"threads\.no-error".*no memory/,
+    )
+    expect(run().violation).toBeUndefined()
+  } finally {
+    runner.close()
+  }
+})
 
 test("a thread that does not give its turn back fails the campaign, and the seed is named", async () => {
   const report = await campaign({ mutant: STAND_STILL, stallMs: 1_500 })
