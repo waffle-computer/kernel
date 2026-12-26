@@ -148,6 +148,8 @@ test.each([
         expect(other.write(small, new Uint8Array(100), i * PAGE)).toBe(100)
       return disk.commit()
     }
+    // Here the disk makes room by committing, so the small writer gets its turn first.
+    store.loader = { ...store.loader!, room: store.onSync }
     const bytes = new Uint8Array(pages * PAGE).fill(5)
     for (let at = 0; at < STREAMED; at += pages)
       expect(store.write(stream, bytes, at * PAGE)).toBe(bytes.length)
