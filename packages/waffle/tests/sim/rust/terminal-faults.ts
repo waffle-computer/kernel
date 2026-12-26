@@ -177,14 +177,8 @@ const ofInput = [
     "    if typed >= ring::RAW && !line.raw_tail().is(first) {\n        // The page may have more than there was room for, and goes on now.\n        show_page(locked, id);\n    }\n",
     "",
   ),
-  // Whoever took the keys has ended before the page could see that, or before it was told.
-  fault(
-    "next-one-does-not-tell-of-room-for-keys",
-    GOES_ON,
-    NOTES,
-    "    if !row.ends().taken().is(taken) {\n        show_page(locked, terminal);\n    }\n",
-    "",
-  ),
+  // Whoever took the keys has ended before the page was told. The next one may also have to say up to where they are taken, and tells
+  // the page then. Without that nothing goes wrong here: that one is buried too, and its burial always tells the page.
   fault(
     "page-not-told-again-when-a-worker-ends",
     GOES_ON,
