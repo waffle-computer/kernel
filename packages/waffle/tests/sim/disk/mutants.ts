@@ -237,6 +237,7 @@ export const mutants: readonly DiskDefect[] = [
 `,
     caughtBy: DiskCheck.OPENS,
     foundIn: "last-commit-names-a-block-in-use-again",
+    alsoIn: ["tree-in-a-block-of-the-last-commit"],
   },
   {
     name: "tree-kept-after-opening",
@@ -482,6 +483,60 @@ export const mutants: readonly DiskDefect[] = [
     foundIn: "no-root-record-can-be-read",
   },
   {
+    // As if nothing had ever been saved here. The next save then begins a new volume in the same file.
+    name: "root-that-cannot-be-read-counts-as-a-new-volume",
+    file: ROOT,
+    find: "  const unread = places.find((place) => place.unread)?.unread\n",
+    replace: `  const unread = places.find((place) => place.unread)?.unread
+  if (unread) return { whole: [] }
+`,
+    caughtBy: DiskCheck.GIVES,
+    foundIn: "newest-root-record-cannot-be-read",
+    alsoIn: ["older-root-record-cannot-be-read"],
+  },
+  {
+    // The tab goes on as if that place were still one that nobody could read.
+    name: "record-written-as-a-block-is-forgotten",
+    file: ROOT,
+    find: "    this.put(next)\n    this.safeFrom[place] = safeFrom\n    this.landed(next)\n",
+    replace: `    const wasUnread = this.unread.has(place)
+    this.put(next)
+    this.safeFrom[place] = safeFrom
+    this.landed(next)
+    if (wasUnread) this.there[place] = new Int32Array(ROOT_WORDS)
+`,
+    caughtBy: DiskCheck.GOES_ON,
+    foundIn: "root-record-is-written-as-a-block",
+  },
+  {
+    // The last commit then counts as one that never arrived, and its place in the log is written over.
+    name: "contents-that-cannot-be-read-count-as-lost",
+    file: VOLUME,
+    find: "    return readRun(file, run)\n  } catch (error) {\n",
+    replace:
+      "    return readRun(file, run)\n  } catch (error) {\n    if (error instanceof Unreadable) return undefined\n",
+    caughtBy: DiskCheck.GIVES,
+    foundIn: "last-contents-cannot-be-read",
+  },
+  {
+    // Nothing is wrong with the volume. But a case that aims at a node would never notice that it hits none any more.
+    name: "nodes-begin-in-another-way",
+    file: diskFile("node.ts"),
+    find: "const NODE_MAGIC = 0x4544_4f4e\n",
+    replace: "const NODE_MAGIC = 0x4544_4f4f\n",
+    caughtBy: DiskCheck.NAMED,
+    foundIn: "ends-while-a-tree-is-written",
+  },
+  {
+    // Then only the clock says how late it is.
+    name: "tree-does-not-say-how-late-it-was",
+    file: VOLUME,
+    find: "  index.startFrom(root[R.NEXT_FILE]!, root.subarray(R.LATEST, R.LATEST + TIME_WORDS))\n",
+    replace: "  index.startFrom(root[R.NEXT_FILE]!, new Int32Array(TIME_WORDS))\n",
+    caughtBy: DiskCheck.GIVES,
+    foundIn: "clock-is-put-back",
+  },
+  {
     // An old piece in one of the two places is nobody's sign.
     name: "old-piece-counts-as-a-strange-record",
     file: ROOT,
@@ -571,7 +626,8 @@ export const mutants: readonly DiskDefect[] = [
     replace:
       "      if (space.useOf(segment) === SegmentUse.LOG || space.marked.has(segment)) continue\n",
     caughtBy: DiskCheck.OPENS,
-    foundIn: "ends-between-contents-and-log",
+    // One that names its target stops at these zeros over the root records already.
+    foundIn: "log-goes-on-before-room-is-set-aside",
   },
 ]
 

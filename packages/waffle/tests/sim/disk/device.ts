@@ -1,8 +1,9 @@
 import { type Directory, type DiskFile, type SiteStorage } from "../../../store/disk/disk-file.ts"
+import { type Aim, AimCounts, type Aims, type Bytes, type Target, touches } from "./aims.ts"
 import { DiskWitness } from "./checks.ts"
 import { AfterFailure, type Medium, type Pick, SECTOR, type Survivors } from "./medium.ts"
 import type { TurnNote } from "./trace.ts"
-import { ROOT_BYTES } from "./whole-roots.ts"
+import { recordIn, ROOT_BYTES } from "./whole-roots.ts"
 
 /** What the storage code asks of its file. */
 export const IoCall = { READ: "read", WRITE: "write", RESIZE: "resize", FLUSH: "flush" } as const
@@ -26,7 +27,7 @@ interface Step {
 interface RootWrite {
   readonly root: number
 }
-export type IoPoint = CallPoint | Step | RootWrite
+export type IoPoint = CallPoint | Step | RootWrite | Target
 
 /** Where a turn is. */
 interface Moment extends Step, RootWrite {
@@ -44,8 +45,7 @@ interface Moment extends Step, RootWrite {
 /** A call that writes no root record. */
 const NO_ROOT = -1
 
-function isAt(point: IoPoint | null, moment: Moment): boolean {
-  if (point === null) return false
+function isAt(point: Exclude<IoPoint, Target>, moment: Moment): boolean {
   if ("step" in point) return point.step === moment.step
   if ("root" in point) return point.root === moment.root
   const { call, nth, flush, since, mounting } = moment
@@ -169,6 +169,8 @@ export interface DevicePlan {
   /** So many tries to open the file fail before one succeeds, each time. */
   readonly refusals: number
   readonly faults: readonly Fault[]
+  /** These calls have to come as well, or the case has missed what it is about. */
+  readonly hits?: readonly Target[]
 }
 
 export interface DeviceReport {
@@ -184,6 +186,8 @@ export interface DeviceReport {
   hidden(): void
   /** It has opened its file over and over, and has not slept in between. */
   restless(): void
+  /** It writes something that this simulator has no name for. */
+  unknown(what: string): void
 }
 
 const BLOCK = 4096
@@ -192,8 +196,9 @@ const RESTLESS = 40
 /** The volume's file, as the site's storage lists it. */
 const FILE_NAME = "volume.simulated"
 
-export function describeSurvivors({ kind, at, lengthsLost }: Survivors): string {
-  return `survivors ${kind} ${at}, ${lengthsLost} lengths lost`
+export function describeSurvivors({ kind, at, lengthsLost, what }: Survivors): string {
+  const which = what === undefined ? "" : ` of ${what}`
+  return `survivors ${kind} ${at}${which}, ${lengthsLost} lengths lost`
 }
 
 function place(at: number, length: number): string {
@@ -207,24 +212,27 @@ interface StorageRoot extends Directory {
   readonly epoch: number
 }
 
-/** Bytes that a call is about. */
-interface Range {
-  readonly at: number
-  readonly length: number
+interface Range extends Bytes {
+  /** What they are, or nothing when no case asks. */
+  readonly kinds: readonly Aim[]
+  /** A write that brings a root record. */
+  readonly isRoot?: boolean
 }
-const NOWHERE: Range = { at: 0, length: 0 }
+const NOWHERE: Range = { at: 0, length: 0, kinds: [] }
 /** The end of the two places that a root record can be written to. */
 const ROOTS_END = 2 * BLOCK
-const isRoot = ({ at, length }: Range): boolean => at < ROOTS_END && length === ROOT_BYTES
-
-function touches({ at, length }: Range, block: number): boolean {
-  return at < (block + 1) * BLOCK && at + length > block * BLOCK
-}
 
 const simulated = (name: string): DOMException => new DOMException("simulated", name)
 
-const pointsOf = ({ stop, hideAt, faults }: DevicePlan): Set<IoPoint | null> =>
-  new Set([stop, hideAt].filter((point) => point !== null).concat(faults.map(({ point }) => point)))
+const pointsOf = ({ stop, hideAt, faults, hits = [] }: DevicePlan): Set<IoPoint | null> => {
+  const points = [stop, hideAt].filter((point) => point !== null)
+  return new Set(
+    points.concat(
+      faults.map(({ point }) => point),
+      hits,
+    ),
+  )
+}
 
 /** The site's storage with the volume's file in it, as one life of the disk Worker finds it. */
 export class Device {
@@ -256,6 +264,7 @@ export class Device {
   private total = 0
   private flushes = 0
   private sinceFlush = 0
+  private aimed = new AimCounts()
   /** Calls so far when each fault first hit. */
   private hitAt = new Map<Fault, Moment>()
   /** The fault that hit the last call. */
@@ -277,6 +286,8 @@ export class Device {
     private plan: DevicePlan,
     private readonly report: DeviceReport,
     private readonly pick: Pick,
+    /** Only for an input that says what it wants to hit. */
+    private readonly aims?: Aims,
   ) {
     this.missing = pointsOf(plan)
   }
@@ -289,6 +300,7 @@ export class Device {
     this.isMounting = true
     this.steps = 0
     this.roots = 0
+    this.aimed = new AimCounts()
     this.countAnew()
   }
 
@@ -410,18 +422,22 @@ export class Device {
   }
 
   private read(into: Uint8Array, at: number): number {
-    const fault = this.fateOf(IoCall.READ, { at, length: into.length })
+    const kinds = this.aims?.ofRead(into.length, at) ?? []
+    const fault = this.fateOf(IoCall.READ, { at, length: into.length, kinds })
     if (fault && ENDINGS.includes(fault)) this.end()
     if (fault) return this.refuse(IoCall.READ, fault)
     return this.medium.read(into, at)
   }
 
   private write(from: Uint8Array, at: number): number {
-    if (isRoot({ at, length: from.length })) this.wantRoot(from, at)
+    const kinds = this.kindsOf(from, at)
+    const record = recordIn(from, at)
+    const range = { at, length: from.length, kinds, isRoot: record !== undefined }
+    if (record) this.wantRoot(record, at)
     this.report.during()
-    const fault = this.fateOf(IoCall.WRITE, { at, length: from.length }, () => {
+    const fault = this.fateOf(IoCall.WRITE, range, () => {
       const got = from.subarray(0, this.plan.sectors * SECTOR)
-      this.put(got, at)
+      this.put(got, at, kinds)
       this.report.note(`stopped in a write of ${place(at, from.length)}, ${got.length} arrived`)
     })
     if (ENDINGS_BEFORE.includes(fault)) this.end()
@@ -429,11 +445,11 @@ export class Device {
       return this.refuse(IoCall.WRITE, fault)
     }
     if (fault === FaultKind.TORN || fault === FaultKind.TORN_ENDED)
-      return this.tear(from, at, fault)
+      return this.tear(from, range, fault)
     const length = fault === FaultKind.SHORT ? from.length >> 1 : from.length
-    this.put(from.subarray(0, length), at)
+    this.put(from.subarray(0, length), at, kinds)
     this.report.note(`write ${place(at, length)}`)
-    if (fault === FaultKind.SHORT && isRoot({ at, length: from.length })) this.report.tore()
+    if (fault === FaultKind.SHORT && record && length < ROOT_BYTES) this.report.tore()
     if (fault === FaultKind.ENDED_AFTER) this.end()
     if (fault === FaultKind.LATE) return this.refuse(IoCall.WRITE, fault)
     return length
@@ -443,9 +459,19 @@ export class Device {
     this.medium.wantRoot(record)
     this.wantedRoots.set(Math.floor(at / BLOCK), record.join(" "))
   }
-  private put(bytes: Uint8Array, at: number): void {
+  /** A case that says what it wants to hit has to know everything that comes, or a miss would look like a hit. */
+  private kindsOf(from: Uint8Array, at: number): readonly Aim[] {
+    if (!this.aims) return []
+    const kinds = this.aims.ofWrite(from, at)
+    if (kinds) return kinds
+    this.isOver = true
+    this.report.unknown(place(at, from.length))
+    throw new Stopped()
+  }
+  private put(bytes: Uint8Array, at: number, kinds: readonly Aim[]): void {
     const before = this.rootAt(at)
-    this.medium.write(bytes, at)
+    this.medium.write(bytes, at, kinds)
+    this.aimed.wrote(kinds)
     const now = this.rootAt(at)
     if (now === before) return
     this.report.changedRoot()
@@ -468,11 +494,12 @@ export class Device {
     return record.join(" ")
   }
 
-  private tear(from: Uint8Array, at: number, fault: FaultKind): number {
+  private tear(from: Uint8Array, range: Range, fault: FaultKind): number {
+    const { at, length, kinds } = range
     const got = from.subarray(0, this.fault!.bytes)
-    this.put(got, at)
-    this.report.note(`write ${place(at, from.length)}, ${got.length} arrive`)
-    if (isRoot({ at, length: from.length })) this.report.tore()
+    this.put(got, at, kinds)
+    this.report.note(`write ${place(at, length)}, ${got.length} arrive`)
+    if (range.isRoot) this.report.tore()
     if (fault === FaultKind.TORN_ENDED) this.end()
     return this.refuse(IoCall.WRITE, FaultKind.FULL)
   }
@@ -480,7 +507,7 @@ export class Device {
   private flush(): void {
     this.report.during()
     this.report.beforeFlush()
-    const fault = this.fateOf(IoCall.FLUSH)
+    const fault = this.fateOf(IoCall.FLUSH, { at: 0, length: 0, kinds: this.aimed.flushed() })
     if (ENDINGS_BEFORE.includes(fault)) this.end()
     if (!fault || fault === FaultKind.ENDED_AFTER) {
       this.medium.flush()
@@ -496,7 +523,7 @@ export class Device {
   }
 
   private truncate(size: number): void {
-    const fault = this.fateOf(IoCall.RESIZE)
+    const fault = this.fateOf(IoCall.RESIZE, NOWHERE)
     if (ENDINGS_BEFORE.includes(fault)) this.end()
     if (fault === FaultKind.RESTARTED) this.cutOff()
     if (this.isCutOff && size > this.medium.size) throw simulated(QUOTA_NAME)
@@ -513,12 +540,15 @@ export class Device {
   /** Count a call, and stop here or answer with the fault that hits it. */
   private fateOf(
     call: IoCall,
-    range = NOWHERE,
+    range: Range,
     stopping: () => void = () => {},
   ): FaultKind | undefined {
-    const moment = this.count(call, isRoot(range) && call === IoCall.WRITE)
-    const { stop, hideAt, faults } = this.plan
-    if (isAt(stop, moment)) {
+    const moment = this.count(call, range)
+    const { stop, hideAt, faults, hits = [] } = this.plan
+    for (const target of hits) {
+      if (this.isAt(target, moment)) this.missing.delete(target)
+    }
+    if (this.isAt(stop, moment)) {
       this.missing.delete(stop)
       stopping()
       this.report.note(`stopped at ${call} ${moment.nth}`)
@@ -526,12 +556,12 @@ export class Device {
       this.isOver = true
       throw new Stopped()
     }
-    if (isAt(hideAt, moment)) {
+    if (this.isAt(hideAt, moment)) {
       this.missing.delete(hideAt)
       this.report.hidden()
     }
     for (const fault of faults) {
-      if (this.hitAt.has(fault) || !isAt(fault.point, moment)) continue
+      if (this.hitAt.has(fault) || !this.isAt(fault.point, moment)) continue
       this.missing.delete(fault.point)
       this.hitAt.set(fault, moment)
     }
@@ -546,6 +576,10 @@ export class Device {
     return kind
   }
 
+  private isAt(point: IoPoint | null, moment: Moment): boolean {
+    if (point === null) return false
+    return "what" in point ? this.aimed.isAt(point) : isAt(point, moment)
+  }
   private failed(call: IoCall): void {
     this.faults += 1
     if (call === IoCall.FLUSH || call === IoCall.READ) this.isHurt = true
@@ -558,14 +592,18 @@ export class Device {
     const first = this.hitAt.get(fault)
     if (!first) return false
     if ("step" in fault.point) return step < first.step + fault.times
-    if ("root" in fault.point) return root !== NO_ROOT && root < first.root + fault.times
-    if (fault.point.inCommits)
+    // The ones after a root record are the next root records, and not what is written between them.
+    const isOfRecord = "root" in fault.point || ("what" in fault.point && first.root !== NO_ROOT)
+    if (isOfRecord) return root !== NO_ROOT && root < first.root + fault.times
+    if (!("what" in fault.point) && fault.point.inCommits)
       return call === first.call && moment.nthInCommits < first.nthInCommits + fault.times
-    if (fault.point.flush === undefined) return call === first.call && nth < first.nth + fault.times
+    if ("what" in fault.point || fault.point.flush === undefined)
+      return call === first.call && nth < first.nth + fault.times
     return call !== IoCall.READ && total < first.total + fault.times
   }
 
-  private count(call: IoCall, isRootWrite: boolean): Moment {
+  private count(call: IoCall, range: Range): Moment {
+    const isRootWrite = range.isRoot === true
     const nth = this.counts.get(call) ?? 0
     this.counts.set(call, nth + 1)
     const { flushes: flush, sinceFlush: since, total, isMounting: mounting } = this
@@ -575,6 +613,7 @@ export class Device {
     const nthInCommits = this.hasCommitted ? (this.inCommits.get(call) ?? 0) : -1
     this.inCommits.set(call, nthInCommits + 1)
     const step = this.steps++
+    this.aimed.count(call, range.kinds, range)
     const moment = { call, nth, nthInCommits, flush, since, total, mounting, root, step }
     if (call === IoCall.READ) return moment
     this.sinceFlush += 1
