@@ -3,18 +3,7 @@
  * several changes in Rust. Whoever finds it cut short buries that Worker again, and `ends` in `core/stopped.ts` shows that nothing
  * is lost by that.
  */
-import {
-  BLOCK_BYTES,
-  F,
-  FILE_BASE,
-  G,
-  Job,
-  LockKind,
-  NONE,
-  P,
-  PROC_BASE,
-  type Task,
-} from "../core.ts"
+import { BLOCK_BYTES, F, FILE_BASE, Job, LockKind, NONE, P, PROC_BASE, type Task } from "../core.ts"
 import { GONE, newWorker, WORKER, type World } from "../world.ts"
 import { type Cases, childOf, lockAll, open, pipe, thread } from "./case.ts"
 import type { Program } from "./program.ts"
@@ -51,8 +40,6 @@ function lives(p: Program): void {
   kernel.setActive(SOME_PROCESSES)
   kernel.needsSpare = true
   kernel.countMemory(SOME_PAGES)
-  // It was waiting for a memory.
-  p.world.words[G.Starving] = 1 << GONE
 }
 /** Its program is to begin another one, whose arguments are in the blocks. The first thread has still to leave. */
 function goesOn(p: Program): void {

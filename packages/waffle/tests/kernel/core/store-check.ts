@@ -62,6 +62,7 @@ const WITHOUT_LOCK: Reasons = {
   "memories::set_memory_pages":
     "only the program that has the memory says how much of it is its own",
   "memories::grow_memory": "the same, and it looks again when another thread was faster",
+  "memories::starve": "it only counts how often somebody has asked",
   "workers::be_ready": "a Worker that begins, which nobody has given anything yet",
   "workers::set_idle": "a hint, and the swap leaves a Worker alone that was told to stop",
   "workers::set_load": "what a Worker says about itself, for whoever looks for one",
@@ -71,7 +72,6 @@ const WITHOUT_LOCK: Reasons = {
   "workers::demand_worker": "a word on which the page sleeps",
   "workers::set_room": "only the page changes it",
   "workers::allow": "the same",
-  "tables::global::starves": "a bit of each Worker, which only that one changes",
   "lock::take": "the lock itself",
   "lock::release": "the lock itself, and what wakes others",
   "lock::release_for": "the lock itself",
@@ -98,7 +98,6 @@ const NOT_WRITTEN_DOWN: Reasons = {
   "lock::take_over": "nobody is at work any more, whether or not the rest is put back",
   "lock::retire": "a Worker that was told to stop is never told to go on",
   "lock::admit": "a number that is counted once too often does no harm",
-  "tables::global::starves": "nobody asks this about a Worker that is gone",
   "edit::let_readers_in": "sequence words, once the change is done",
   "edit::wake_disk": "the word on which the disk Worker sleeps, once the change is done",
   "edit::count_change": "one change too many for the disk does no harm",

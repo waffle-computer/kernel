@@ -13,28 +13,37 @@ import {
 import { type Reaches, Scripted, type Search, searchOf } from "../lock/scripted.ts"
 
 type Script = readonly Switch[]
-const LOOKS: ReadonlySet<number> = new Set([Op.READ, Op.LOAD, Op.WAIT])
-const wordOf = ({ memory, address }: Access): string => `${memory} ${address}`
+const LOOKS: ReadonlySet<number> = new Set([Op.READ, Op.LOAD, Op.WAIT, Op.READ_MANY])
+const COPIES: ReadonlySet<number> = new Set([Op.READ_MANY, Op.WRITE_MANY])
+/** More words than a memory has. */
+const MEMORY = 2 ** 32
+/** All words that it touches. */
+function wordsOf({ op, memory, address, value }: Access): readonly number[] {
+  const first = memory * MEMORY + address
+  return COPIES.has(op) ? Array.from({ length: value }, (_, i) => first + i) : [first]
+}
 
 /** Which actors use each word, and which of them change it. */
 class Words {
-  private readonly users = new Map<string, Set<number>>()
-  private readonly writers = new Map<string, Set<number>>()
+  private readonly users = new Map<number, Set<number>>()
+  private readonly writers = new Map<number, Set<number>>()
   constructor(all: readonly Access[]) {
     for (const one of all) {
       this.add(this.users, one)
       if (!LOOKS.has(one.op)) this.add(this.writers, one)
     }
   }
-  private add(where: Map<string, Set<number>>, one: Access): void {
-    const word = wordOf(one)
-    where.set(word, (where.get(word) ?? new Set<number>()).add(one.actor))
+  private add(where: Map<number, Set<number>>, one: Access): void {
+    for (const word of wordsOf(one))
+      where.set(word, (where.get(word) ?? new Set<number>()).add(one.actor))
   }
   /** Whether it makes a difference if this access comes before or after one of somebody else. */
   isMeeting(one: Access): boolean {
-    const [users, writers] = [this.users, this.writers].map((of) => of.get(wordOf(one)))
-    const others = LOOKS.has(one.op) ? writers : users
-    return others !== undefined && others.size > Number(others.has(one.actor))
+    const others = LOOKS.has(one.op) ? this.writers : this.users
+    return wordsOf(one).some((word) => {
+      const who = others.get(word)
+      return who !== undefined && who.size > Number(who.has(one.actor))
+    })
   }
 }
 

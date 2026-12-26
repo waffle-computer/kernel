@@ -61,13 +61,13 @@ function primed(): void {
 /** The bytes that go into the memory of whoever continues, if there are any. */
 function saved(image: Image, stackOnly: boolean): Uint8Array {
   primed()
-  let snapshot: Snapshot
+  let snapshot: Snapshot | undefined
   try {
     snapshot = save(image, new Task(2, 2), stackOnly)
   } catch (error) {
     expect(error).toBeInstanceOf(RangeError)
-    return new Uint8Array(0)
   }
+  if (!snapshot) return new Uint8Array(0)
   return snapshot.bytes.subarray(
     0,
     snapshot.ranges.reduce((sum, { from, end }) => sum + end - from, 0),
@@ -92,13 +92,12 @@ const LARGE = 256
 const free = (bytes: Uint8Array): void =>
   forget({ proc: new Task(1, 1), bytes, ranges: [], pages: 0, arena: 0, shared: false })
 const saveLarge = (pages: number): Snapshot =>
-  save(imageOf(pages, 4096, ARENA + 64, pages), new Task(2, 2), false)
+  save(imageOf(pages, 4096, ARENA + 64, pages), new Task(2, 2), false)!
 
 test("a small program does not get the buffer of a very large one", () => {
   free(new Uint8Array(LARGE * PAGE))
-  expect(save(imageOf(PAGES, 4096, ARENA + 64), new Task(2, 2), false).bytes.length).toBeLessThan(
-    LARGE * PAGE,
-  )
+  const small = save(imageOf(PAGES, 4096, ARENA + 64), new Task(2, 2), false)!
+  expect(small.bytes.length).toBeLessThan(LARGE * PAGE)
 })
 
 test("a large program that forks again gets its buffer back, which counts while it is kept", () => {
