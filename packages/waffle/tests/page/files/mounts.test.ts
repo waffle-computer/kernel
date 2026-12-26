@@ -2,8 +2,11 @@
  * Several file systems in one tree, as `docs/vfs.md` says. The new kernel's page has no calls for them yet, so each test
  * is marked as failing, and the run says so once one passes.
  */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { codeOf, type Page, start, stopAll } from "./start.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()

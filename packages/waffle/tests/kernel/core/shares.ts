@@ -4,12 +4,10 @@
  */
 import { Open } from "../../../kernel/abi/wire.ts"
 import {
-  FIRST_VOLUME,
   INLINE_NAME_WORDS,
   OVERFLOW_WORDS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { SharedStore } from "../../../kernel/core-ts/files/src/shared/shared-store.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Errno, Head } from "../core.ts"
 import { LONG, stopClock, worldOn } from "../world.ts"
@@ -39,13 +37,12 @@ class Small {
     this.h = new Hand(durable).with(
       worldOn((memory, at) => SharedStore.format(memory, at, durable), { rows: INODES }),
     )
-    const volume = new Volumes(this.h.world.files).mount(MEMORY)
-    f.isTrue("a volume in memory", volume > FIRST_VOLUME)
+    this.h.world.root.mount(MEMORY)
     this.has("at the start", 1, 0)
   }
   /** What is counted. That it is also there, `isWhole` looks. */
   has(what: string, inodes: number, rows: number): void {
-    const { w } = this.h.world.files
+    const { store: w } = this.h.world
     this.f.equal(`inodes in memory, ${what}`, w[Head.MEMORY_INODES], inodes)
     this.f.equal(`rows of names in memory, ${what}`, w[Head.MEMORY_SLOTS], rows)
   }

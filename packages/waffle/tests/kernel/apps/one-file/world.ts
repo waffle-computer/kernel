@@ -1,6 +1,6 @@
 /** Starts of programs, with somebody else who does something at one of their steps. */
 import { expect } from "bun:test"
-import { BLOCK } from "../../../../kernel/abi/calls.ts"
+import { Open } from "../../../../kernel/abi/wire.ts"
 import { admit } from "../../../../kernel/worker/admission/admit.ts"
 import { compile } from "../../../../kernel/worker/compile.ts"
 import { type HostOptions, Spread } from "../../../../kernel/worker/options.ts"
@@ -10,8 +10,6 @@ import {
   appCount,
   auditFiles,
   Files,
-  HandleField,
-  Head,
   Kernel,
   NONE,
   type RustCore,
@@ -19,14 +17,14 @@ import {
   signaled,
   startErrnoOf,
 } from "../../core.ts"
+import { openFiles, sceneOf } from "../../scene.ts"
 import { type AnyRustCore, ownCore } from "../own-core.ts"
 import { type Page, pageOn } from "../page.ts"
 import { type Change, clear, put, RUNNABLE } from "./changes.ts"
+import { type Done, OtherProcess, patient, WAITS, whole } from "./other-process.ts"
 import { ending, execs, LARGE, LOOKED_AT, ONE, OTHER, spawns, SYSTEM, TWO } from "./programs.ts"
 
 export const HANG_MS = 120_000
-/** The Worker of another process, which has the same files. */
-const OTHER_WORKER = 3
 const MOST_LOOKS = 10_000
 
 export const boot = (options: Parameters<typeof bootWith>[3] = {}): Promise<SuspendHost> =>
@@ -130,13 +128,6 @@ export async function countIsRight(hosts: readonly SuspendHost[]): Promise<void>
   for (let i = 0; i < MOST_LOOKS && kernel.memoryHeld() !== kept(); i++) await Bun.sleep(1)
   expect(kernel.memoryHeld()).toBe(kept())
 }
-/** How many files are open, by programs or by the Worker itself. */
-function openFiles({ kernel: { memory, at } }: SuspendHost): number {
-  const all = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-  const isOpen = (_: unknown, handle: number): boolean =>
-    handle > 0 && all[at.handle + handle * HandleField.WORDS + HandleField.INODE] !== 0
-  return Array.from({ length: all[Head.HANDLE_HIGH]! }).filter(isOpen).length
-}
 export interface Options extends NonNullable<Parameters<typeof bootWith>[3]> {
   /** Every program is started by another Worker than the one that was asked to. */
   readonly isApart?: boolean
@@ -153,12 +144,11 @@ export const compileChecked: HostOptions["compile"] = async (id, source, checked
   return compiled
 }
 
-/** Somebody does something in the middle of a start of the program `pid`. `BLOCK` when that has to wait. */
-type Deed = (pid: number) => number
+/** Somebody does something in the middle of a start of the program `pid`. */
+type Deed = (pid: number) => Done
 export const NOTHING: Deed = () => 0
 export interface World extends Page {
-  /** What another process has of the files. */
-  readonly other: Files
+  readonly other: OtherProcess
   /**
    * How the program at `path` ends, when `deed` happens before step `step` of its start. `NONE` when the start has fewer
    * steps.
@@ -176,39 +166,41 @@ export async function world({ isApart = false, ...options }: Options = {}): Prom
     ...ownCore(watched),
     ...options,
   })
-  const { files, kernel } = host
-  const { memory, at } = kernel
+  const { files } = host
   const hosts = [host]
   if (isApart) hosts.push(beside(host, { compile: compileChecked }, Host, WatchedFiles))
-  await files.patient(() => files.makeDirs("/work/x"))
-  for (const [name, bytes] of STARTERS) await files.put(`/work/${name}`, bytes, RUNNABLE)
-  const other = new Files(memory, at, OTHER_WORKER)
-  const page = pageOn(host)
+  const scene = await sceneOf(host)
+  const other = new OtherProcess(scene)
+  // Every system begins with the folder above it.
+  await whole(() => other.mkdir("/work/x"))
+  for (const [name, bytes] of STARTERS)
+    await whole(() => other.write(`/work/${name}`, Open.CREAT, bytes, RUNNABLE))
+  const page = await pageOn(host)
   const run = async (dir: string, path: string, deed: Deed, step: number): Promise<number> => {
-    let [left, result, pid] = [step, BLOCK, NONE]
+    let [left, pid] = [step, NONE]
+    let result: Done = WAITS
     between = () => {
-      if (left-- > 0 || result !== BLOCK) return
-      other.waiter = page.self
-      result = other.waited(deed(pid))
+      if (left-- > 0 || result !== WAITS) return
+      result = deed(pid)
     }
     pid = page.start(path, { cwd: dir })
     const [, status] = await page.ended()
     while (appCount(page.kernel, pid) > 0) await Bun.sleep(1)
     between = () => {}
     if (left >= 0) return NONE
-    if (result === BLOCK) result = await other.patient(() => deed(pid))
+    if (result === WAITS) result = await patient(() => deed(pid))
     expect(result).toBeGreaterThanOrEqual(0)
     return startErrnoOf(status) || (status === signaled(Signal.KILL) ? Signal.KILL : status >> 8)
   }
   // The programs that start others are compiled then, and take no steps for that.
-  await put(files, "/work/before")
+  await put(other, "/work/before")
   for (const [name, , end] of STARTERS)
     expect(await run("/work/before", `/work/${name}`, NOTHING, 0)).toBe(end)
-  const opened = openFiles(host)
+  const opened = openFiles(scene)
   const isClean = async (): Promise<void> => {
     const wrong = auditFiles(host.kernel, files).concat(host.kernel.audit(), page.kernel.audit())
     expect(wrong).toEqual([])
-    expect(openFiles(host)).toBe(opened)
+    expect(openFiles(scene)).toBe(opened)
     await countIsRight(hosts)
   }
   return { ...page, other, run, isClean }
@@ -250,11 +242,11 @@ export async function everyStep(
   path: string,
   change: Change,
 ): Promise<Set<number>> {
-  const { host, other, run, isClean } = await world(options)
+  const { other, run, isClean } = await world(options)
   const ends = new Set<number>()
   for (let step = 0; ; step++) {
     const dir = `/work/${step}`
-    await put(host.files, dir)
+    await put(other, dir)
     const end = await run(dir, path, () => change.does(other, dir), step)
     if (end === NONE) return ends
     ends.add(end)
@@ -262,7 +254,7 @@ export async function everyStep(
     expect(await run(dir, `${dir}/one`, NOTHING, 0)).toBe(change.after)
     expect(await run(dir, `${dir}/two`, NOTHING, 0)).toBe(OTHER)
     expect(await run(dir, "/usr/bin/system", NOTHING, 0)).toBe(SYSTEM)
-    await clear(host.files, dir)
+    await clear(other, dir)
     await isClean()
   }
 }

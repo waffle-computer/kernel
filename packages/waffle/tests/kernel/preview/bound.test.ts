@@ -1,8 +1,7 @@
 /** How much of what a server has not read stays in the page, over the whole way from the host's messages to the socket. */
 import { heapStats } from "bun:jsc"
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { RuntimeNetworkListenerRoute } from "../../../kernel/page/types/network.ts"
-import { addedTo } from "../../../kernel/core-install.ts"
 import { routeTo } from "../../../kernel/preview/route.ts"
 import { PreviewRouter } from "../../../preview/preview.ts"
 import type {
@@ -11,10 +10,14 @@ import type {
   PreviewHostOutput,
   PreviewHostRelay,
 } from "../../../preview/preview-host.ts"
-import { Errno, Kernel, MAX_SOCKETS, NetErrno, P, Socket, SocketState } from "../core.ts"
+import { Errno, MAX_SOCKETS, NetErrno } from "../core.ts"
 import { endAll, start } from "../page/api/rooted/product.ts"
+import { socketsInUse } from "../page/sockets.ts"
 import { type Peer, Place, Process, until } from "./place.ts"
 import { serverOf } from "./product.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const PORT = 3000
 const ORIGIN = "https://preview.example.test"
@@ -186,11 +189,8 @@ async function closed(lines: number): Promise<void> {
 }
 
 test("over the runtime's network the end of a relay also drops what closed connections still send", async () => {
-  const { memory, at, runtime } = await start()
-  const worker = new Kernel(memory, at, 0)
-  const slot = worker.createHost(0)
-  worker.setProc(slot, P.IsPage, 0)
-  const server = new Process(worker, slot).listen(PORT)
+  const { beside, runtime } = await start()
+  const server = new Process(beside).listen(PORT)
   const network = await runtime.network()
   const [listener] = network.getListenerSnapshot()
   const relay = await relayTo(network.resolveListener(listener!.route)!)
@@ -217,7 +217,7 @@ test("many closed connections to a server that doesn't read leave sockets for ot
     // The page gets the lock between two of them.
     if (count % 50 === 0) await Bun.sleep(1)
   }
-  await until(() => used(place) < USED, "a few sockets")
+  await until(() => socketsInUse(place.page) < USED, "a few sockets")
   const sink = {
     data() {},
     end: () => void heard.push("end"),
@@ -231,11 +231,8 @@ test("many closed connections to a server that doesn't read leave sockets for ot
 }, 60_000)
 
 test("they count together, whoever asks for the way to the server again", async () => {
-  const { memory, at, runtime } = await start()
-  const worker = new Kernel(memory, at, 0)
-  const slot = worker.createHost(0)
-  worker.setProc(slot, P.IsPage, 0)
-  const program = new Process(worker, slot)
+  const { beside, runtime } = await start()
+  const program = new Process(beside)
   program.listen(PORT)
   const network = await runtime.network()
   const [listener] = network.getListenerSnapshot()
@@ -257,10 +254,3 @@ test("they count together, whoever asks for the way to the server again", async 
 const MOST_CLOSING = 64
 /** Both ends of those that are closed and still send, and what the servers have. */
 const USED = 200
-function used(place: Place): number {
-  const { sockets } = addedTo(place.page)
-  let count = 0
-  for (let at = 0; at < MAX_SOCKETS; at++)
-    if (sockets.get(at, Socket.State) !== SocketState.FREE) count++
-  return count
-}

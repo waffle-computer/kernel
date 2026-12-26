@@ -16,7 +16,7 @@ import { APART } from "../../../store/disk/flushes.ts"
 import { R, readRoot, readRoots } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { mounted, type Mounted as Opened } from "../mounted.ts"
+import { mounted, type Mounted as Opened } from "../in-typescript.ts"
 import { isContents, isLog, isRoot, Recorder, type Write } from "../recorder.ts"
 
 /** Blocks that a commit gave up are written over only when the commits that name them cannot be the last ones left any more. */
