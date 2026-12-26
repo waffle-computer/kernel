@@ -1,6 +1,5 @@
 /** The Worker that answers all lanes, without the browser's locks. The test plays the page. */
 import "../../../kernel/core-install.ts"
-import { BLOCK } from "../../../kernel/abi/calls.ts"
 import type { NumberedAdapter } from "../../../kernel/lane/adapters.ts"
 import { LaneHost } from "../../../kernel/lane/lane-host.ts"
 import type {
@@ -39,17 +38,24 @@ export type FromLane = Failed | RunnerNews | Extract<FromLaneWorker, { compiled:
 const COMPILE_MS = 50
 const post = (message: FromLane, moved: Transferable[] = []): void => postMessage(message, moved)
 class StuckFiles extends Files {
+  constructor(
+    private readonly kernel: Kernel,
+    at: KernelLayout,
+  ) {
+    super(kernel.memory, at, LANES + 1)
+  }
+  /** It waits as for a real disk. With `BLOCK` alone it would ask again at once and for ever, and no message would get a turn. */
   override waited(): number {
-    return BLOCK
+    return this.kernel.blockUntil(this.waiter)
   }
 }
 let host: LaneHost | undefined
 function start({ memory, at, bell, image, adapters, spins, isStuck }: LaneStart): void {
   addFeatures()
-  const OwnFiles = isStuck ? StuckFiles : Files
+  const kernel = new Kernel(memory, at, LANES, bell)
   host = new LaneHost(
-    new Kernel(memory, at, LANES, bell),
-    new OwnFiles(memory, at, LANES + 1),
+    kernel,
+    isStuck ? new StuckFiles(kernel, at) : new Files(memory, at, LANES + 1),
     new SystemImage(image),
     {
       spare: 1,

@@ -179,6 +179,7 @@ test("an adapter that no file has any more is taken back, and has another number
   expect(first.heard).toEqual([{ adapter: numbered(1) }])
   other()
   await settle()
+  first.say({ unneeded: 1 })
   const again = lanes.adapt(file(3), BUN)!
   expect(first.heard.slice(1)).toEqual([{ unused: 1 }, { adapter: numbered(2) }])
   /** What a Worker in the place of that one is told. */
