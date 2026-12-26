@@ -20,17 +20,9 @@ import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { HeldPages } from "../../../kernel/core/tables.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { DIRECT_PAGES as DIRECT, Errno, F, Head, mountRow, OpenFlag } from "../core.ts"
+import { copyOf, restore, tablesOf } from "../compared-tables.ts"
 import { NearDisk } from "../late/near-disk.ts"
-import {
-  copyOf,
-  newWorker,
-  OTHER,
-  restore,
-  stopClock,
-  tablesOf,
-  WORKER,
-  worldOn,
-} from "../world.ts"
+import { newWorker, OTHER, stopClock, WORKER, worldOn } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"

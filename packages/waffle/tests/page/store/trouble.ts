@@ -26,10 +26,16 @@ export const Trouble = {
   PAUSE_LOCK: "pause at the lock",
   PAUSE_COMPARE: "pause when the root is compared",
   PAUSE_NAMES: "pause at the names of the files",
+  PAUSE_NAMED: "pause after the name of a file",
   PAUSE_FILE: "pause at the file",
   PAUSE_OPEN: "pause when the file is opened",
   /** It stops once the browser has refused the file, because somebody else has it open. */
   PAUSE_HELD: "pause when the file is held",
+  /** It stands still in a call for the file, where it hears nothing. */
+  PAUSE_READ: "pause in the first read",
+  PAUSE_SAVE: "pause in the last save",
+  /** The call that closes the file, which Chromium may never finish after a clear. */
+  PAUSE_CLOSE: "pause when the file is closed",
 } as const
 export type Trouble = (typeof Trouble)[keyof typeof Trouble]
 /** Where a start may be when the site is cleared. */
@@ -38,6 +44,7 @@ export const PLACES = [
   Trouble.PAUSE_LOCK,
   Trouble.PAUSE_COMPARE,
   Trouble.PAUSE_NAMES,
+  Trouble.PAUSE_NAMED,
   Trouble.PAUSE_FILE,
   Trouble.PAUSE_OPEN,
 ] as const

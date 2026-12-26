@@ -1,11 +1,11 @@
 /**
  * Somebody else changes a file, or reads on in it, at every step of a read, and reads it at every step of a write. The bytes must
- * come from one state of the file, and of two processes with one position no two may get the same bytes. The number of a socket
- * that another thread gives to a second one always stands for a socket, and a long read of a device that becomes something else is
- * of one of the two, as is a write of two numbers to an `eventfd`. It takes the build that pauses before loads too. The TypeScript
- * has no such pauses.
+ * come from one state of the file, and of two processes with one position no two may get the same bytes. A number that another
+ * thread gives to a second file always stands for one of the two. It takes the build that pauses before loads too. The TypeScript has
+ * no such pauses.
  */
-import { Open, Whence } from "../../../kernel/abi/wire.ts"
+import { Message } from "../../../kernel/abi/socket-wire.ts"
+import { ENOTSOCK, Open, Whence } from "../../../kernel/abi/wire.ts"
 import { Device } from "../../../kernel/core-ts/combined/devices.ts"
 import {
   HandleField,
@@ -16,43 +16,43 @@ import {
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { THREAD_OVER } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { Errno, F, Head, P, Task } from "../core.ts"
-import {
-  copyOf,
-  newProgramMemory,
-  newWorker,
-  newWorkerWith,
-  OTHER,
-  restore,
-  tablesOf,
-  WORKER,
-} from "../world.ts"
+import { copyOf, restore, tablesOf } from "../compared-tables.ts"
+import { newProgramMemory, newWorker, newWorkerWith, OTHER, WORKER } from "../world.ts"
 import { makeFifo } from "./added.ts"
+import { CheckedCore } from "./checked.ts"
 import { telling } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
+import { Image, programOf } from "./image.ts"
 import { hasDeleted } from "./last-close.ts"
-import { BUFFER, Program } from "./program.ts"
+import { BUFFER, OUT, Program } from "./program.ts"
 import {
+  besideBlocks,
+  blocksOf,
   bytesOf,
   close,
   dupTo,
   fillAt,
   fstat,
+  openAs,
   read,
+  readAt,
+  Rights,
   seek,
   setTimes,
   symlink,
-  toldOf,
   truncate,
   unlink,
   write,
 } from "./programs.ts"
-import { RESULT } from "./socket-steps.ts"
+import { RESULT, SOCKET_IMPORTS } from "./socket-steps.ts"
 import { secondThread } from "./talker.ts"
 import { tallies } from "./version.ts"
+import "./with-terminals.ts"
 
 const [PATH, THIRD] = ["/open/read", "/open/third"]
 const [OWN, SPARE] = [0, 1] as const
@@ -64,6 +64,7 @@ const STEP = 8192
 const SHORT = 100
 /** So many values a byte can have. Of `STEP` random ones, each comes about 32 times, and never this often. */
 const [BYTES, MOST_OF_ONE] = [256, 120]
+const WORD = Uint32Array.BYTES_PER_ELEMENT
 const THEIRS = 3000
 const MOST_STEPS = 100_000
 /** The memory of a program that has a place for each answer about a socket. */
@@ -93,7 +94,7 @@ interface Act {
 }
 function fill(h: Hand, path: string, content: Uint8Array): void {
   const fd = h.open(path, { flags: Open.CREAT | Open.TRUNC, write: true })
-  const written = fd < 0 ? fd : h.world.calls.write(h.task, fd, content)
+  const written = fd < 0 ? fd : h.world.by.write(h.task, fd, content)
   if (written !== content.length) throw new Error(`${path}: ${written}`)
   h.world.five.close(fd)
 }
@@ -111,7 +112,7 @@ function readOn(wanted: number): Act {
     },
     act: (other, child) => {
       const into = new Uint8Array(THEIRS)
-      const count = other.world.calls.read(child!, OWN, into)
+      const count = other.world.by.read(child!, OWN, into)
       return into.subarray(0, count)
     },
     right: (got, theirs = new Uint8Array()) =>
@@ -143,13 +144,16 @@ export function atEachStep(
   hand: Hand,
   user: number,
   act: (other: Hand) => void,
-  call: (step: number) => void,
+  call: (step: number, position: (fd: number) => number) => void,
 ): string {
   const {
     kernel: { memory, words },
     at,
     tasks,
   } = hand.world
+  // Read the position through the original Worker. A stepped seek could run the other program in the middle of the check.
+  const { by } = hand.world
+  const position = (fd: number): number => by.seek(hand.task, fd, 0, Whence.CUR)
   const live = tablesOf(hand.world)
   const before = copyOf(live)
   const lock = at.base + Head.LOCK
@@ -167,7 +171,7 @@ export function atEachStep(
       act(other)
     })
     hand.with(world).as(user)
-    call(step)
+    call(step, position)
     if (left >= 0) return `${name}: ${step} steps, ${done} times in between`
   }
   throw new Error(`${name}: it never ends`)
@@ -204,13 +208,13 @@ function readWhileAppended(bad: string[]): string {
   h.chmod(PATH, 0o666)
   const theirs = h.as(SPARE).open(PATH, { write: true, appends: true })
   if (h.as(OWN).open(PATH) !== OWN) throw new Error("not the first descriptor")
-  const act = ({ task, world: { calls } }: Hand): void => {
-    if (calls.write(task, theirs, whole.subarray(WANTED)) !== SHORT) throw new Error("no room")
+  const act = ({ task, world: { by } }: Hand): void => {
+    if (by.write(task, theirs, whole.subarray(WANTED)) !== SHORT) throw new Error("no room")
   }
-  return atEachStep(name, h, OWN, act, (step) => {
+  return atEachStep(name, h, OWN, act, (step, position) => {
     const errno = read(h, OWN, LONG)
     const got = bytesOf(h)
-    const at = h.world.calls.seek(h.task, OWN, 0, Whence.CUR)
+    const at = position(OWN)
     if (errno !== 0 || at !== got.length || !has(got, whole.subarray(0, at)))
       bad.push(`${name}, at step ${step}: errno ${errno}, ${got.length} bytes, and it is at ${at}`)
   })
@@ -239,7 +243,7 @@ function readWhileWritten(bad: string[]): string {
   const sequence = files.at.inode + h.look(PATH).ino * InodeField.WORDS + InodeField.SEQ
   const seen: string[] = []
   const file = h.open(PATH, { write: true })
-  h.world.calls.seek(h.task, file, SHORT, Whence.SET)
+  h.world.by.seek(h.task, file, SHORT, Whence.SET)
   const old = look()
   const world = newWorker(memory, at, WORKER, tasks, () => {
     if ((files.w[sequence]! & 1) === 0) seen.push(look())
@@ -254,22 +258,133 @@ function readWhileWritten(bad: string[]): string {
 }
 
 /** From some step on the number of a socket stands for another one. Each is a socket, so nobody may hear that there is none. */
-function sendWhileReplaced(bad: string[]): string {
+function talkWhileReplaced(use: "send" | "recv", bad: string[]): string {
   const h = new Hand(false)
   const program = new Program(h, SOCKET_PAGES)
-  const pair = (): number => {
-    const errno = program.net("socketpair", Domain.UNIX, SocketType.STREAM, 0, RESULT)
-    if (errno !== 0) bad.push(`socketpair: errno ${errno}`)
-    return program.view.getUint32(RESULT, true)
-  }
-  const [own, next] = [pair(), pair()]
+  program.list([BUFFER, SHORT])
+  const [own, next] = [pairWithBytes(program), pairWithBytes(program)]
   const helper = secondThread(h)
   const act = (other: Hand): void => {
-    if (other.world.calls.dup(helper, next, own, true, false) !== own) throw new Error("it stays")
+    if (other.world.by.dup(helper, next, own, true, false) !== own) throw new Error("it stays")
   }
-  return atEachStep("send while another thread puts a socket there", h, OWN, act, (step) => {
-    const errno = new Program(h, SOCKET_PAGES).net("send", own, BUFFER, SHORT, 0, RESULT)
-    if (errno !== 0) bad.push(`send, at step ${step}: errno ${errno}`)
+  const flags = use === "recv" ? Message.PEEK : 0
+  return atEachStep(`${use} while another thread puts a socket there`, h, OWN, act, (step) => {
+    const caller = new Program(h, SOCKET_PAGES)
+    const errno = caller.net(use, own, BUFFER, SHORT, flags, RESULT)
+    if (errno !== 0) bad.push(`${use}, at step ${step}: errno ${errno}`)
+  })
+}
+/** One end of a new connection, whose other end has written the list of the program. */
+function pairWithBytes(program: Program): number {
+  const errno = program.net("socketpair", Domain.UNIX, SocketType.STREAM, 0, RESULT)
+  if (errno !== 0) throw new Error(`socketpair: errno ${errno}`)
+  const { view } = program
+  const [own, peer] = [view.getUint32(RESULT, true), view.getUint32(RESULT + WORD, true)]
+  program.write(peer)
+  return own
+}
+
+/** What a descriptor stands for first. Each makes it, with `SHORT` bytes to read, and answers its number. */
+const firsts: Readonly<Record<string, (program: Program, isRead: boolean) => number>> = {
+  "a pipe": (program, isRead) => {
+    program.pipe()
+    const { view } = program
+    const [from, to] = [view.getUint32(OUT, true), view.getUint32(OUT + WORD, true)]
+    program.write(to)
+    return isRead ? from : to
+  },
+  "a connection": pairWithBytes,
+  "a terminal": (program, isRead) => {
+    const [master, slave] = program.terminal(PtyFlag.NOCTTY)
+    program.write(slave)
+    return isRead ? master : slave
+  },
+  "a device": (program) => {
+    program.h.world.root.device("/dev/zero", Device.ZERO)
+    return program.h.open("/dev/zero", { write: true })
+  },
+}
+/** What the program does with the number, and what of it is wrong. */
+type Use = (program: Program, fd: number, theirs: number) => string | undefined
+const uses: Readonly<Record<string, Use>> = {
+  read: (program, fd) => {
+    const errno = program.read(fd)
+    if (errno !== 0) return `errno ${errno}`
+    const got = program.bytes.slice(BUFFER, BUFFER + program.moved!)
+    const isWhole = got.length === SHORT && got.every((byte) => byte === got[0])
+    return isWhole ? undefined : `bytes ${got.join()}`
+  },
+  write: (program, fd) => {
+    const errno = program.write(fd)
+    return errno === 0 && program.moved === SHORT ? undefined : `errno ${errno}`
+  },
+  recv: (program, fd) => {
+    const errno = program.net("recv", fd, BUFFER, SHORT, Message.PEEK, RESULT)
+    return errno === 0 || errno === ENOTSOCK ? undefined : `errno ${errno}`
+  },
+  send: (program, fd, theirs) => {
+    const errno = program.net("send", fd, BUFFER, SHORT, 0, RESULT)
+    if (errno !== 0 && errno !== ENOTSOCK) return `errno ${errno}`
+    readAt(program.h, theirs, 0, SHORT)
+    const isTheirs = bytesOf(program.h).every((byte) => byte === Kind.New)
+    return isTheirs ? undefined : "the file has what was sent"
+  },
+}
+/** One whose bytes are in the image, and that is only open for reading. */
+const PROGRAM = "a program of the image"
+const NEWS = new Uint8Array(SHORT).fill(Kind.New)
+function openProgram({ h }: Program): number {
+  new Image([NEWS]).install(h.world, PATH, 0)
+  return h.open(PATH)
+}
+/** What a descriptor stands for afterwards, with `SHORT` other bytes to read. */
+const seconds = {
+  "a file": ({ h }) => {
+    fill(h, PATH, NEWS)
+    h.chmod(PATH, 0o666)
+    return h.open(PATH, { write: true })
+  },
+  [PROGRAM]: openProgram,
+  // It has no position, and nothing of the store behind it.
+  "a pipe": (program) => {
+    program.fill(Kind.New)
+    return firsts["a pipe"]!(program, true)
+  },
+} as const satisfies Readonly<Record<string, (program: Program) => number>>
+/** From some step on the number stands for something else. The call is for one of the two, and Rust answers both. */
+function useWhileReplaced(
+  use: string,
+  first: string,
+  bad: string[],
+  second: keyof typeof seconds = "a file",
+): string {
+  const h = new Hand(false)
+  const image = new Image([NEWS])
+  image.giveTo(h.world)
+  const newProgram = (): Program => {
+    const program = new Program(h, SOCKET_PAGES)
+    program.fill(Kind.Old)
+    program.list([BUFFER, SHORT])
+    return program
+  }
+  const theirs = seconds[second](newProgram())
+  const opens = first === PROGRAM ? openProgram : firsts[first]!
+  const own = opens(newProgram(), use !== "write")
+  const helper = secondThread(h)
+  const act = (other: Hand): void => {
+    if (other.world.calls.dup(helper, theirs, own, true, false) !== own) throw new Error("it stays")
+  }
+  const name = `${use} of ${first} while another thread puts ${second} there`
+  const isMissed = (): boolean => {
+    const { core } = h.world.kernel
+    if (!(core instanceof CheckedCore)) throw new Error("this needs the build with pauses")
+    return core.tally.calls[use in SOCKET_IMPORTS ? use : `fd_${use}`]!.missed !== 0
+  }
+  return atEachStep(name, h, OWN, act, (step) => {
+    image.giveTo(h.world)
+    const wrong = uses[use]!(newProgram(), own, theirs)
+    if (wrong !== undefined) bad.push(`${name}, at step ${step}: ${wrong}`)
+    if (isMissed()) bad.push(`${name}, at step ${step}: it goes on to TypeScript`)
   })
 }
 
@@ -312,7 +427,7 @@ function closeTogether(bad: string[]): string[] {
     return atEachStep(name, h, OWN, act, (step) => {
       const answer = call(h)
       if (!isRight(answer, theirs)) bad.push(`${name}, at step ${step}: ${answer} and ${theirs}`)
-      if (h.world.files.w[Head.DYING] !== 0) bad.push(`${name}, at step ${step}: the file stays`)
+      if (h.world.store[Head.DYING] !== 0) bad.push(`${name}, at step ${step}: the file stays`)
       theirs = undefined
     })
   })
@@ -328,13 +443,19 @@ function isRandom(got: Uint8Array): boolean {
   return true
 }
 const LONG_TEXT = text(Kind.New, LONG)
+const LONG_PROGRAM = programOf(LONG, 0)
 /** What a long read may be of, and whether it has all of that and nothing else. The one without a device is a file. */
 interface Source {
   readonly device?: Device
+  readonly isOfImage?: boolean
   isAll(got: Uint8Array, wanted: number): boolean
 }
 const sources = {
   "a file": { isAll: (got, wanted) => has(got, LONG_TEXT.subarray(0, wanted)) },
+  [PROGRAM]: {
+    isOfImage: true,
+    isAll: (got, wanted) => has(got, LONG_PROGRAM.subarray(0, wanted)),
+  },
   nothing: { device: Device.NULL, isAll: (got) => got.length === 0 },
   zeros: {
     device: Device.ZERO,
@@ -369,12 +490,19 @@ const swaps: readonly Swap[] = [
   { first: "random bytes", second: "nothing", after: After.Ends },
   { first: "zeros", second: "a file", after: After.Reused },
   { first: "zeros", second: "a file", after: After.Reused, wanted: SHORT },
+  { first: PROGRAM, second: "a file" },
+  { first: PROGRAM, second: "a file", wanted: SHORT },
+  { first: PROGRAM, second: "a file", after: After.Ends },
+  { first: PROGRAM, second: "a file", after: After.Reused },
+  { first: PROGRAM, second: "zeros" },
+  { first: "a file", second: PROGRAM },
+  { first: "zeros", second: PROGRAM },
 ]
 const reads = {
   read: (program: Program, fd: number) => program.read(fd),
   pread: (program: Program, fd: number) => program.readAt(fd, 0),
 } as const
-/** From some step on the number of a device stands for something else. The read is all of one of the two. */
+/** From some step on the number of a device or a file stands for something else. The read is all of one of the two. */
 function readWhileReplaced(
   how: keyof typeof reads,
   { first, second, after, wanted = LONG }: Swap,
@@ -385,22 +513,29 @@ function readWhileReplaced(
   const h = new Hand(false)
   fill(h, PATH, LONG_TEXT)
   h.chmod(PATH, 0o666)
-  const opens = (path: string, { device }: Source): number => {
+  const image = new Image([LONG_PROGRAM])
+  image.giveTo(h.world)
+  const opens = (path: string, { device, isOfImage }: Source): number => {
+    if (isOfImage) {
+      image.install(h.world, path, 0)
+      return h.open(path)
+    }
     if (device === undefined) return h.open(PATH)
-    if (h.world.files.device(path, device) !== 0) throw new Error(`${name}: there is no device`)
+    h.world.root.device(path, device)
     return h.open(path)
   }
   const own = opens("/open/first", sources[first])
   const theirs = opens("/open/second", sources[second])
-  h.world.files.device(THIRD, Device.URANDOM)
+  h.world.root.device(THIRD, Device.URANDOM)
   const helper = secondThread(h)
   const act = (other: Hand): void => {
-    if (other.world.calls.dup(helper, theirs, own, true, false) !== own) throw new Error("it stays")
+    if (other.world.by.dup(helper, theirs, own, true, false) !== own) throw new Error("it stays")
     if (after === After.Ends) other.world.kernel.end(helper.slot, THREAD_OVER)
     if (after === After.Reused && other.open(THIRD) < 0) throw new Error("nobody opens it")
   }
-  return atEachStep(name, h, OWN, act, (step) => {
+  return atEachStep(name, h, OWN, act, (step, position) => {
     const wrong = (what: string): void => void bad.push(`${name}, at step ${step}: ${what}`)
+    image.giveTo(h.world)
     const program = new Program(h, SOCKET_PAGES)
     program.list([BUFFER, wanted])
     const errno = reads[how](program, own)
@@ -409,9 +544,32 @@ function readWhileReplaced(
     if (errno !== 0 || !(isOfSecond || sources[first].isAll(got, wanted)))
       wrong(`errno ${errno}, ${got.length} bytes that are not all of one`)
     if (tallies.at(-1)?.calls[`fd_${how}`]?.missed !== 0) wrong("it goes on to TypeScript")
-    if (second !== "a file") return
-    const at = h.world.calls.seek(h.task, theirs, 0, Whence.CUR)
-    if (at !== (isOfSecond && how === "read" ? wanted : 0)) wrong(`the file is at ${at}`)
+    if ("device" in sources[second]) return
+    const at = position(theirs)
+    if (at !== (isOfSecond && how === "read" ? wanted : 0)) wrong(`the second one is at ${at}`)
+  })
+}
+
+/** A replacement can still be a regular file without giving the reader access to its bytes. */
+function preadWhileRestricted(pathOnly: boolean, wanted: number, bad: string[]): string {
+  const kind = pathOnly ? "a name" : "a write-only file"
+  const name = `pread of ${wanted} bytes while another thread puts ${kind} there`
+  const h = new Hand(false)
+  const original = text(Kind.Old, wanted)
+  fill(h, PATH, original)
+  fill(h, THIRD, text(Kind.Foreign, wanted))
+  const own = h.open(PATH)
+  const theirs = pathOnly ? h.open(THIRD, { flags: Open.PATH }) : openAs(h, THIRD, Rights.WRITE)
+  if (own < 0 || theirs < 0) throw new Error(`${name}: open failed`)
+  const helper = secondThread(h)
+  const replace = (other: Hand): void => {
+    if (other.world.by.dup(helper, theirs, own, true, false) !== own) throw new Error("it stays")
+  }
+  return atEachStep(name, h, OWN, replace, (step) => {
+    const errno = readAt(h, own, 0, wanted)
+    if (errno === Errno.BADF) return
+    if (errno !== 0 || !has(bytesOf(h), original))
+      bad.push(`${name}, at step ${step}: expected the original bytes or EBADF, got errno ${errno}`)
   })
 }
 
@@ -426,9 +584,9 @@ function addWhileReplaced(bad: string[]): string {
   const file = h.open(PATH, { flags: Open.CREAT | Open.TRUNC, write: true })
   const helper = secondThread(h)
   const act = (other: Hand): void => {
-    if (other.world.calls.dup(helper, file, OWN, true, false) !== OWN) throw new Error("it stays")
+    if (other.world.by.dup(helper, file, OWN, true, false) !== OWN) throw new Error("it stays")
   }
-  return atEachStep(name, h, OWN, act, (step) => {
+  return atEachStep(name, h, OWN, act, (step, position) => {
     const program = new EventProgram(telling(h))
     program.view.setBigUint64(BUFFER, 1n, true)
     program.view.setBigUint64(BUFFER + NUMBER_BYTES, 2n, true)
@@ -436,7 +594,7 @@ function addWhileReplaced(bad: string[]): string {
     const answer = `${program.write(OWN)}, ${program.moved} bytes`
     if (tallies.at(-1)?.calls.fd_write?.missed !== 0)
       bad.push(`${name}, at step ${step}: it goes on to TypeScript`)
-    const inFile = h.world.calls.seek(h.task, file, 0, Whence.CUR)
+    const inFile = position(file)
     const got = `${answer}, ${inFile} in the file, counted ${program.take(NEXT)}`
     const isRight =
       got === "0, 16 bytes, 0 in the file, counted 3" ||
@@ -445,7 +603,9 @@ function addWhileReplaced(bad: string[]): string {
   })
 }
 
-/** All that is told of a file was true at one moment. */
+/** How many blocks of 512 bytes a file of so many bytes takes that has no holes. */
+const blocksIn = (bytes: number): number => Math.ceil(bytes / 4096) * 8
+/** All that is told of a file was true at one moment, but for its blocks. Those are counted last, so they may be from between. */
 function lookWhileChanged(bad: string[]): string {
   const h = new Hand(false)
   fill(h, PATH, text(Kind.Old))
@@ -453,9 +613,11 @@ function lookWhileChanged(bad: string[]): string {
   // The cut changes the size and the time.
   setTimes(h, PATH)
   h.open(PATH)
+  let blocks = 0
   const look = (): string => {
     const errno = fstat(h, OWN)
-    return errno === 0 ? toldOf(h) : `errno ${errno}`
+    blocks = blocksOf(h)
+    return errno === 0 ? besideBlocks(h) : `errno ${errno}`
   }
   const old = look()
   const change = (other: Hand): void => {
@@ -469,16 +631,45 @@ function lookWhileChanged(bad: string[]): string {
   return atEachStep("fstat while somebody cuts the file", h, OWN, change, (step) => {
     const told = look()
     if (told !== old && told !== changed) bad.push(`fstat at step ${step} tells of two moments`)
+    if (blocks < blocksIn(SHORT) || blocks > blocksIn(LENGTH))
+      bad.push(`fstat at step ${step} tells of ${blocks} blocks`)
   })
 }
+/** Another thread closes a deleted file meanwhile, and its row goes to one that is as long and has only holes. */
+function lookWhileClosed(bad: string[]): string {
+  const HOLLOW = "/open/hollow"
+  const h = new Hand(false)
+  fill(h, PATH, text(Kind.Old))
+  h.open(PATH)
+  unlink(h, PATH)
+  const helper = secondThread(h)
+  const act = (other: Hand): void => {
+    if (other.world.kernel.close(helper.home, OWN) < 0) throw new Error("it stays open")
+    fill(other, HOLLOW, new Uint8Array())
+    if (truncate(other, HOLLOW, LENGTH) !== 0) throw new Error("it stays empty")
+  }
+  return atEachStep("fstat while another thread closes the file", h, OWN, act, (step) => {
+    const errno = fstat(h, OWN)
+    const blocks = blocksOf(h)
+    if (errno === 0 ? blocks !== blocksIn(LENGTH) : errno !== Errno.BADF)
+      bad.push(`fstat at step ${step} of a file that is closed: errno ${errno}, ${blocks} blocks`)
+  })
+}
+const programs = new Image([LONG_PROGRAM])
+const putProgram = (other: Hand): void => programs.install(other.world, PATH, 0)
 /** What takes the name of a long file while a call cuts it. Nothing of it has a size, and nobody waits for it. */
 const inItsPlace: Readonly<Record<string, (other: Hand) => void>> = {
   "a FIFO": (other) => makeFifo(other.world, PATH),
   "a pipe": (other) => void symlink(other, `/proc/self/fd/${OWN}`, PATH),
   "a file of /proc": (other) => void symlink(other, "/proc/self/comm", PATH),
-  "a terminal": (other) => void other.world.files.device(PATH, Device.TTY),
+  "a terminal": (other) => other.world.root.device(PATH, Device.TTY),
 }
-function cutWhileReplaced(name: string, put: (other: Hand) => void, bad: string[]): string {
+function cutWhileReplaced(
+  name: string,
+  put: (other: Hand) => void,
+  bad: string[],
+  size = 0,
+): string {
   const h = new Hand(false)
   h.addProc()
   if (new EventProgram(h).pipe() !== 0) bad.push("there is no pipe")
@@ -488,9 +679,13 @@ function cutWhileReplaced(name: string, put: (other: Hand) => void, bad: string[
     if (unlink(other, PATH) !== 0) throw new Error("it keeps its name")
     put(other)
   }
-  return atEachStep(`cut a file while ${name} takes its name`, h, OWN, act, (step) => {
-    const errno = truncate(h, PATH, 0)
-    if (errno !== 0 && errno !== Errno.INVAL) bad.push(`cut, ${name}, at step ${step}: ${errno}`)
+  const what = `cut a file to ${size} bytes while ${name} takes its name`
+  return atEachStep(what, h, OWN, act, (step) => {
+    programs.giveTo(h.world)
+    const errno = truncate(h, PATH, size)
+    if (errno !== 0 && errno !== Errno.INVAL) bad.push(`${what}, at step ${step}: ${errno}`)
+    if (tallies.at(-1)?.calls.path_truncate?.missed !== 0)
+      bad.push(`${what}, at step ${step}: it goes on to TypeScript`)
   })
 }
 /** Two processes move one position, and no move is lost. */
@@ -504,11 +699,11 @@ function seekTogether(bad: string[]): string {
   let moves = 0
   const move = (other: Hand): void => {
     moves += THEIR
-    other.world.calls.seek(child, OWN, THEIR, Whence.CUR)
+    other.world.by.seek(child, OWN, THEIR, Whence.CUR)
   }
-  return atEachStep("seek while another process does", h, OWN, move, (step) => {
+  return atEachStep("seek while another process does", h, OWN, move, (step, position) => {
     const errno = seek(h, OWN, MINE, Whence.CUR)
-    const at = h.world.calls.seek(h.task, OWN, 0, Whence.CUR)
+    const at = position(OWN)
     if (errno !== 0 || at !== MINE + moves)
       bad.push(`seek at step ${step}: ${errno}, and it is at ${at}`)
     moves = 0
@@ -518,10 +713,22 @@ function seekTogether(bad: string[]): string {
 export function between(): PartResult {
   const bad: string[] = []
   const said = Object.entries(acts).map(([name, act]) => tryAct(name, act, bad))
-  said.push(readWhileAppended(bad), readWhileWritten(bad), sendWhileReplaced(bad))
+  said.push(readWhileAppended(bad), readWhileWritten(bad))
+  said.push(talkWhileReplaced("send", bad), talkWhileReplaced("recv", bad))
   for (const swap of swaps)
     said.push(readWhileReplaced("read", swap, bad), readWhileReplaced("pread", swap, bad))
-  said.push(addWhileReplaced(bad), lookWhileChanged(bad), seekTogether(bad), ...closeTogether(bad))
+  for (const wanted of [SHORT, LONG])
+    said.push(preadWhileRestricted(false, wanted, bad), preadWhileRestricted(true, wanted, bad))
+  said.push(addWhileReplaced(bad), lookWhileChanged(bad), lookWhileClosed(bad))
+  said.push(seekTogether(bad), ...closeTogether(bad))
+  for (const first of Object.keys(firsts))
+    said.push(useWhileReplaced("read", first, bad), useWhileReplaced("write", first, bad))
+  for (const use of ["recv", "send"]) said.push(useWhileReplaced(use, "a connection", bad))
+  for (const first of Object.keys(firsts)) said.push(useWhileReplaced("read", first, bad, PROGRAM))
+  said.push(useWhileReplaced("recv", "a connection", bad, PROGRAM))
+  said.push(useWhileReplaced("read", PROGRAM, bad, "a pipe"))
   for (const [name, put] of Object.entries(inItsPlace)) said.push(cutWhileReplaced(name, put, bad))
+  // To make it shorter somebody has to bring its contents first.
+  for (const size of [0, SHORT]) said.push(cutWhileReplaced(PROGRAM, putProgram, bad, size))
   return { text: said.join("\n"), bad }
 }

@@ -1,5 +1,5 @@
 /** The kernel's core in Rust, as the page and the Workers of a simulation have it. This is bundled with their program. */
-import { type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
+import { type Around, type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
 import { answerOf } from "../../../kernel/core/reply.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import type { Waited } from "../../../kernel/core/host-calls.ts"
@@ -9,19 +9,27 @@ import { addressesOf, type Tables } from "../../../kernel/core/tables.ts"
 import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
 import { Errno, type Kernel, type Terminals } from "../../kernel/core.ts"
 import { AREAS } from "../../kernel/core/builds.ts"
-import type { WasmContext } from "../threads.ts"
+import type { WasmAlone, WasmContext } from "../threads.ts"
 
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
 /** The part beside programs. Nobody has a program here, so it is a module without anything in it. */
 const nothing = (): WebAssembly.Module =>
   new WebAssembly.Module(Uint8Array.of(0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00))
-/** Every Worker that makes calls has a number below that of `AREAS`. */
-const tablesIn = ({ memory }: WasmContext): Tables => ({ tables: memory, workers: AREAS.workers })
+/** Every Worker that makes calls has a number below that of `AREAS`. The page and `PAGES_WORKER` have areas beside these. */
+const tablesIn = ({ memory }: Pick<WasmContext, "memory">): Tables => ({
+  tables: memory,
+  workers: AREAS.workers,
+})
 /** The module is also told which of its planted faults counts. */
-const told = (wasm: WasmContext, { at, worker }: Kernel): Record<string, number> => ({
+const told = (
+  wasm: Pick<WasmContext, "memory" | "numbers">,
+  { at, worker }: Pick<Around, "at" | "worker">,
+): Record<string, number> => ({
   ...addressesOf(tablesIn(wasm), at, worker),
   ...wasm.numbers,
 })
+/** None of them, for what is made before a run and asked after it. */
+const NO_FAULT = { planted: 0 } as const
 /**
  * In the system the core in Rust may leave any call to TypeScript, and nobody notices, because both cores keep the same rules. Here
  * each such call fails the run, so a suite that passes has looked at Rust. These may answer so, for these reasons:
@@ -29,9 +37,8 @@ const told = (wasm: WasmContext, { at, worker }: Kernel): Record<string, number>
  * - `take_over`: it says so that the Worker didn't have the lock, see `TakenOver`.
  * - `take_pages` and `rest`: only a file has pages and a place where the next step goes on. The part beside a program asks for both
  *   at a pipe too, and hears that it is none. `program.ts` looks at what they answer.
- * - `mask`: it changes the mask without the lock, and leaves to `set_mask` what needs it. The suite of the mask has to come to both.
  */
-const MAY_ANSWER_SO: ReadonlySet<string> = new Set(["take_over", "take_pages", "rest", "mask"])
+const MAY_ANSWER_SO: ReadonlySet<string> = new Set(["take_over", "take_pages", "rest"])
 function leave(name: string): never {
   throw new Error(`the core in Rust left ${name} to TypeScript`)
 }
@@ -66,20 +73,31 @@ const watched = (offered: WebAssembly.Exports, heed: () => void): WebAssembly.Ex
   )
 class OnlyRust extends RustCore {
   declare readonly kernel: WebAssembly.Exports
-  constructor(modules: CoreModules, kernel: Kernel, sim: Imports) {
-    super(modules, kernel, sim)
-    this.kernel = watched(this.kernel, () => kernel.heed())
+  /** The functions of the module itself. Another module can only call these with a vector. */
+  readonly ownExports: WebAssembly.Exports
+  constructor(modules: CoreModules, around: Around, sim: Imports, heed: () => void) {
+    super(modules, around, sim)
+    this.ownExports = this.kernel
+    this.kernel = watched(this.kernel, heed)
   }
   /** Its answer is in the tables, and not what the module gives back. */
   override wait(...given: Parameters<RustCore["wait"]>): Waited {
     return super.wait(...given) ?? leave("wait_into")
   }
 }
+function modulesWith(kernel: WebAssembly.Module, wasm: Pick<WasmContext, "memory">): CoreModules {
+  const bridge = nothing()
+  return { kernel, bridge, sharedBridge: bridge, ...tablesIn(wasm) }
+}
 function newCore(kernel: Kernel, wasm: WasmContext): RustCore {
   const { module, sim } = wasm.codes.core!
-  const bridge = nothing()
-  const modules = { kernel: module, bridge, sharedBridge: bridge, ...tablesIn(wasm) }
-  return new OnlyRust(modules, kernel, { sim, at: told(wasm, kernel) })
+  const imports = { sim, at: told(wasm, kernel) }
+  return new OnlyRust(modulesWith(module, wasm), kernel, imports, () => kernel.heed())
+}
+/** For whoever has the tables alone. Nobody is told to stop then. */
+export function coreAlone(around: Around, { memory, modules }: WasmAlone): RustCore {
+  const at = told({ memory, numbers: NO_FAULT }, around)
+  return new OnlyRust(modulesWith(modules.core!, { memory }), around, { at }, () => {})
 }
 /** As a Worker for programs has it. */
 export function useRust(kernel: Kernel, wasm: WasmContext): void {
@@ -115,8 +133,22 @@ export function pipesOfPage(kernel: Kernel, { memory }: WasmContext, slot: numbe
 export const terminalsOfPage = (kernel: Kernel, inTypeScript: Terminals): TerminalsInRust =>
   new TerminalsInRust(kernel.pageCore as PageCore, inTypeScript)
 
+/** What another module needs to call this core. */
+export function offeredBy({ core }: Kernel): WebAssembly.Exports {
+  if (!(core instanceof OnlyRust)) throw new Error("this needs the core in Rust")
+  return core.ownExports
+}
+
 interface Checks {
   change_pair(worker: number, pair: number, seen: number): number
+  change_pair_and_close(
+    worker: number,
+    pair: number,
+    seen: number,
+    one: number,
+    other: number,
+  ): number
+  break_pair(worker: number, pair: number, seen: number): number
   refuse_pair(worker: number, pair: number): number
 }
 /** Changes two words together, with the lock and the undo log of the core. */
@@ -145,6 +177,27 @@ export class PairInRust {
   change(): void {
     const { kernel, checks, pair, seen } = this
     this.call(Answer.DONE, () => checks.change_pair(kernel.worker, pair, seen))
+  }
+  /** In the same change the Worker closes these files, which it has open for itself. 0 stands for none. */
+  changeAndClose(one: number, other: number): void {
+    const { kernel, checks, pair, seen } = this
+    this.call(Answer.DONE, () =>
+      checks.change_pair_and_close(kernel.worker, pair, seen, one, other),
+    )
+  }
+  /** Stops in the middle of the change and throws, as a call that breaks down. `inside` runs there. Then the core takes it back. */
+  breakOff(inside: () => void): never {
+    const { kernel, checks, pair, seen } = this
+    const half = (): void => {
+      try {
+        this.call(Answer.DONE, () => checks.break_pair(kernel.worker, pair, seen))
+      } catch (error) {
+        if (error instanceof WebAssembly.RuntimeError) inside()
+        throw error
+      }
+    }
+    kernel.core!.whole(half)
+    throw new Error("the change in Rust goes on after its end")
   }
   /** The same change, which the core has to take back by itself. */
   refuse(): void {

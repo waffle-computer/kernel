@@ -8,6 +8,9 @@ const PROGRAM = join(import.meta.dir, "..", "programs", "gate.ts")
 const ENTER = "if (holder === NOBODY) break"
 const ADD = "words[Word.SUM]! += 1"
 const WAKE = "if (Atomics.load(words, Word.SLEEPERS) > 0) Atomics.notify(words, Word.HOLDER, 1)"
+const SIZES = "  sizes: [Word.COUNT * Int32Array.BYTES_PER_ELEMENT],\n"
+const SUM = "    const sum = words[Word.SUM]!\n"
+const NOBODY = "const NOBODY = 0\n"
 const THROUGH = '    if (plan.isMortal && me === plan.adds.length) post(KEEPER, "through")\n'
 
 function defect(name: string, caughtBy: string, find: string, replace: string): SuiteMutant {
@@ -55,6 +58,22 @@ export const gate: ThreadSuite<GatePlan> = {
       THROUGH,
       `    void Promise.reject(new Error("nobody waits for this"))\n${THROUGH}`,
     ),
+    // In these two nobody throws while the actors run, and yet the seed has to be named.
+    defect(
+      "throw-in-the-setup",
+      ThreadProperty.NO_ERROR,
+      SIZES,
+      `${SIZES}  setUp(_memories, { adds }) {
+    if (adds.length > 1) throw new Error(\`no gate for \${adds.length}\`)
+  },
+`,
+    ),
+    defect(
+      "throw-in-a-check",
+      ThreadProperty.NO_ERROR,
+      SUM,
+      `${SUM}    if (entered.length > 1) throw new Error(\`no sum of \${entered.length}\`)\n`,
+    ),
     defect("go-past", ThreadProperty.NO_ERROR, ADD, `${ADD}\n      Array.from(words)`),
     // Takes the thread and never gives it back, so no check of the run itself can name it.
     defect("stand-still", ThreadProperty.PROGRESS, ENTER, `${ENTER}\n    for (;;);`),
@@ -79,3 +98,28 @@ export const gate: ThreadSuite<GatePlan> = {
         adds.flatMap((count, i) => (count > 1 ? { adds: adds.with(i, count - 1), isMortal } : [])),
       ),
 }
+/** `checks` says how many runs were checked, this one included. */
+const withCheck = (name: string, line: string): ThreadSuite<GatePlan> => ({
+  ...gate,
+  name,
+  mutants: [],
+  changes: [
+    { name: "count-the-checks", file: PROGRAM, find: NOBODY, replace: `${NOBODY}let checks = 0\n` },
+    {
+      name: "throw-in-some-checks",
+      file: PROGRAM,
+      find: SUM,
+      replace: `${SUM}    checks++\n    ${line}\n`,
+    },
+  ],
+})
+/** Its check throws the first time and never again, as when there is no memory for a moment. */
+export const gateWithOneError = withCheck(
+  "gate-with-one-error",
+  'if (checks === 1) throw new Error("no memory")',
+)
+/** Its check always throws, and each time there is one more line after the first, as when a stack is deeper. */
+export const gateWithAStack = withCheck(
+  "gate-with-a-stack",
+  'throw new Error("no memory" + "\\n    at the check".repeat(checks))',
+)

@@ -14,18 +14,17 @@ import { letGo, setFileState, takeBack } from "../../../../store/disk/disk-hold.
 import { MountOver, type OpenFile } from "../../../../store/disk/disk-loop.ts"
 import { Errno as PageErrno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import {
+  OwnerLossReason,
   StorageUnavailableError,
   UnsupportedFormatError,
   type VfsError,
 } from "../../../../vfs/runtime-error.ts"
 import {
   DiskHold,
-  Files,
   FileState,
   Head,
   kernelLayout,
   newMemory,
-  PAGE_OWNER,
   SharedStore,
   StoreErrno as Errno,
 } from "../../core.ts"
@@ -52,7 +51,7 @@ const at = kernelLayout()
 function words(): Int32Array {
   const memory = newMemory(at)
   SharedStore.format(memory, at, false)
-  return new Files(memory, at, PAGE_OWNER + 1).w
+  return new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
 }
 
 test("why a volume can't be had reaches the page as today's errors", () => {
@@ -154,6 +153,15 @@ test("the stages of the Worker and what the disk has lost are told, and the star
   expect(errors).toEqual([new SavesLost(Date.UTC(2026, 0, 2))])
   expect(errors[0]!.message).toContain("2026-01-02")
   expect(getEventListeners(signal, "abort")).toHaveLength(0)
+})
+
+test("a doubt that shows only after the start is told as well", async () => {
+  const errors: Error[] = []
+  const worker = new QuietWorker()
+  await startMounted({ onError: (error) => errors.push(error) }, worker)
+  worker.say({ inDoubtSince: Date.UTC(2026, 0, 2) })
+  expect(errors).toEqual([new SavesLost(Date.UTC(2026, 0, 2), true)])
+  expect(errors[0]!.message).toContain("may have lost changes")
 })
 
 test("once the volume is open, the start doesn't wait for the end of its Worker any more", async () => {
@@ -355,6 +363,60 @@ test("a disk that fails at the end is not waited for", async () => {
   const closing = disk.close({ w, at }, NEVER)
   worker.say({ trouble: DEVICE })
   expect(await closing).toBe(false)
+})
+/**
+ * After a clear Chromium can keep a disk Worker for good inside the call that closes its file. What a page had given away before its end
+ * was saved then, as when the Worker says so itself.
+ */
+test.each([
+  { first: FileState.OPEN, last: FileState.OPEN, isSaved: false },
+  { first: FileState.OPEN, last: FileState.CLOSING, isSaved: false },
+  { first: FileState.CLOSING, last: FileState.CLOSING, isSaved: true },
+  { first: FileState.RETURNING, last: FileState.RETURNING, isSaved: true },
+])(
+  "a page that knows of a clear ends its silent disk Worker, and its end waits no longer: %p",
+  async ({ first, last, isSaved }) => {
+    const w = words()
+    const worker = new QuietWorker()
+    const disk = await mountedDisk(worker)
+    setFileState(w, first)
+    const closing = disk.close({ w, at }, NEVER)
+    await Bun.sleep(QUIET_MS)
+    setFileState(w, last)
+    disk.endCleared(w)
+    expect(await closing).toBe(isSaved)
+    await disk.whenLost
+    expect(worker.isEnded).toBe(true)
+    expect(Atomics.load(w, Head.FILE_STATE)).toBe(FileState.CLEARED)
+    expect(disk.trouble).toEqual(troubleOf(new SiteCleared()))
+  },
+)
+/** Chromium lets it go on for up to two seconds. */
+test.each([FileState.CLOSING, FileState.CLOSED, FileState.OPEN, FileState.CHANGED])(
+  "a disk Worker that goes on after a clear has ended it changes nothing about that: %p",
+  async (late) => {
+    const w = words()
+    const disk = await mountedDisk()
+    const closing = disk.close({ w, at }, NEVER)
+    await Bun.sleep(QUIET_MS)
+    disk.endCleared(w)
+    setFileState(w, late)
+    expect(await closing).toBe(false)
+    expect(lossOf(w, disk.trouble).reason).toBe(OwnerLossReason.StorageLost)
+    // A start that fails in the same moment doesn't know what the Worker has said.
+    expect(lossOf(w).reason).toBe(OwnerLossReason.StorageLost)
+  },
+)
+test("what the disk Worker has said by itself stays, and one that was ended is told nothing", async () => {
+  const w = words()
+  const worker = new QuietWorker()
+  const [told, ended] = [await mountedDisk(worker), await mountedDisk()]
+  worker.say({ trouble: DEVICE })
+  told.endCleared(w)
+  await ended.end()
+  ended.endCleared(w)
+  expect([told.trouble, ended.trouble]).toEqual([DEVICE, undefined])
+  expect(Atomics.load(w, Head.FILE_STATE)).toBe(FileState.OPEN)
 })
 /** Not told by itself: the browser has ended it. */
 test.each([

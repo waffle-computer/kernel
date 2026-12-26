@@ -122,4 +122,6 @@ export interface TabsCase {
   /** Firefox may run all tabs of a site in one thread, so when one stands still the others do too. */
   readonly needsThreads?: boolean
   readonly clearsShared?: boolean
+  /** It makes a page crash. */
+  readonly crashes?: boolean
 }

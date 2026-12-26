@@ -9,7 +9,7 @@ import type { Asides } from "../threads/baton.ts"
 import { caseOf, withPlan } from "../threads/cases.ts"
 import { End } from "../threads/control.ts"
 import type { Case, Lab } from "../threads/lab.ts"
-import { openLab, ThreadRunner } from "../threads/runner.ts"
+import { openLab, ThreadProperty, ThreadRunner } from "../threads/runner.ts"
 import { Happened } from "../threads/subject.ts"
 import type { ThreadSuite } from "../threads/suite.ts"
 import { parseTrace, type TraceEnd } from "../trace.ts"
@@ -18,7 +18,7 @@ import { runInWorker } from "../worker-process.ts"
 import type { GatePlan } from "./programs/gate.ts"
 import { forms, TOUCHED } from "./programs/forms.ts"
 import { Heard, Place, Queue, Scene, type ScenePlan, TIMES } from "./programs/scenes.ts"
-import { gate } from "./suites/gate.ts"
+import { gate, gateWithAStack, gateWithOneError } from "./suites/gate.ts"
 
 const MAIN = join(import.meta.dir, "suites", "main.ts")
 /** Finds no fault of the run itself: its process has to be stopped. */
@@ -111,7 +111,8 @@ test.each(gate.mutants.filter(({ name }) => name !== STAND_STILL).map(({ name })
     const hasLess = additions(plan) < additions(found)
     expect(hasLess || failure!.minimizedEvents < failure!.events).toBe(true)
     const changed = join(out, `${mutant}-changed.jsonl`)
-    await Bun.write(changed, text.replace('"what":"', '"what":"NOT_'))
+    // Its first event, or its end when the setup has thrown and there is none.
+    await Bun.write(changed, text.replace(/"(what|accesses)":"/, "$&NOT_"))
     const [same, another] = await Promise.all(
       [failure!.minimized, changed].map((path) =>
         runInWorker(MAIN, { kind: JobKind.REPLAY, path }),
@@ -122,6 +123,33 @@ test.each(gate.mutants.filter(({ name }) => name !== STAND_STILL).map(({ name })
   },
   HANG_MS,
 )
+
+test("a check that fails only the first time is no pass, and the seed is named", async () => {
+  const runner = await ThreadRunner.open(gateWithOneError)
+  const run = () => runner.runCase(0n, caseOf(gateWithOneError, 0n))
+  try {
+    expect(run).toThrow(
+      /^a case of seed 0x0{16} did not fail in the same way again: .*"threads\.no-error".*no memory/,
+    )
+    expect(run().violation).toBeUndefined()
+  } finally {
+    runner.close()
+  }
+})
+
+test("a failure stays the same one when its error has other lines after the first", async () => {
+  const runner = await ThreadRunner.open(gateWithAStack)
+  try {
+    expect(runner.runCase(0n, caseOf(gateWithAStack, 0n)).violation).toEqual({
+      property: ThreadProperty.NO_ERROR,
+      cause: "Error: no memory",
+      // What the second run says, and all of it.
+      detail: "Error: no memory\n    at the check\n    at the check",
+    })
+  } finally {
+    runner.close()
+  }
+})
 
 test("a thread that does not give its turn back fails the campaign, and the seed is named", async () => {
   const report = await campaign({ mutant: STAND_STILL, stallMs: 1_500 })
@@ -348,6 +376,45 @@ test("an error that somebody has reported ends the run, although that one is end
       end: End.THREW,
       message: "Error: reported before the end",
     })
+})
+
+// Bun ends the thread of whoever leaves such a promise behind, and each of these runs needs the one that comes in its place.
+test("a promise that is rejected and that nobody handles ends the run", () => {
+  for (const seed of seeds) {
+    const { end, message } = play(Scene.LOST_PROMISE, seed)
+    expect(end).toBe(End.THREW)
+    expect(message).toContain("a promise was rejected, and nobody handled that")
+  }
+})
+
+test("the error of one actor ends the run also when nobody waits for what another one does", () => {
+  for (const seed of seeds)
+    expect(play(Scene.OTHER_FAILS, seed)).toMatchObject({
+      end: End.THREW,
+      message: "Error: the second one fails",
+    })
+})
+
+test("the others go on when an actor is ended whose work nobody waits for", () => {
+  for (const seed of seeds)
+    expect(play(Scene.ENDS_UNHEARD, seed)).toMatchObject({ end: End.FINISHED, kinds: [1] })
+})
+
+// Without `bun test` this run passes. Here nobody can tell the end from an error that the actor makes while it tidies up.
+test("a promise that ends with an actor that may tidy up fails the run, and the message names that cause", () => {
+  for (const seed of seeds) {
+    const { end, message } = play(Scene.ENDS_UNHEARD, seed, { goesOn: TIMES })
+    expect(end).toBe(End.THREW)
+    expect(message).toContain("If its end is that error, nothing is wrong")
+  }
+})
+
+test("a run in new threads is the same as in the old ones", () => {
+  const { hash } = play(Scene.OTHER_FAILS)
+  const before = play(Scene.QUEUES)
+  play(Scene.ENDS_UNHEARD)
+  expect(play(Scene.QUEUES)).toEqual(before)
+  expect(play(Scene.OTHER_FAILS).hash).toBe(hash)
 })
 
 test("code is cut off once, before the access that was asked for, and goes on after that", () => {

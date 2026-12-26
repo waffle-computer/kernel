@@ -6,7 +6,7 @@ import { partSearchesInRust, terminalInRust } from "./suites.ts"
 
 /** As for the core in TypeScript. */
 const SEEDS = 500
-/** In TypeScript they need the same lists. The last one is only planted here. */
+/** In TypeScript they need the same lists. The last two are only planted here. */
 const ONLY_IN_ORDERS = {
   "every-group-without-a-shell-is-hung-up": "every-end-of-a-shell-in-rust",
   "notes-of-the-page-forgotten-when-a-worker-ends": "a-writer-that-sees-to-the-page-in-rust",
@@ -14,17 +14,31 @@ const ONLY_IN_ORDERS = {
   "no-second-look-at-the-room": "every-stop-of-a-writer-without-room-in-rust",
   "output-of-an-ended-writer-never-told": "every-end-of-a-writer-in-rust",
   "keys-dropped-that-nobody-has-looked-at": "keys-while-the-input-is-thrown-away-in-rust",
+  "output-still-stopped-after-an-interrupt": "keys-after-the-output-is-stopped-in-rust",
+  "typed-over-keys-that-may-come-back": "a-paste-longer-than-its-ring-in-rust",
+  "keys-said-to-be-taken-before-it-counts": "a-paste-longer-than-its-ring-in-rust",
+  "page-not-told-of-room-for-the-rest-of-a-paste": "a-paste-longer-than-its-ring-in-rust",
+  "more-shown-than-typed-once-the-terminal-is-shut": "a-terminal-shut-while-it-is-emptied-in-rust",
+  "all-output-dropped-when-a-stopped-terminal-is-shut":
+    "a-terminal-shut-while-it-is-emptied-in-rust",
+  "reader-with-some-keys-not-told-of-more": "a-read-out-of-time-in-rust",
+  "reader-off-its-list-and-not-told": "a-read-out-of-time-in-rust",
+  "reader-not-told-at-a-burial": "a-read-out-of-time-in-rust",
+  "page-not-told-again-when-a-worker-ends": "a-paste-longer-than-its-ring-in-rust",
   "line-ends-a-read-that-asks-for-more": "a-line-during-a-read-in-rust",
 } as const
 /** Those that take less than a minute. */
 const SHORT_LISTS = [
   "a-writer-that-sees-to-the-page-in-rust",
   "every-stop-of-the-page-in-its-first-look-in-rust",
+  "a-paste-longer-than-its-ring-in-rust",
   "keys-after-the-output-is-stopped-in-rust",
   "keys-while-the-settings-change-in-rust",
   "keys-while-the-input-is-thrown-away-in-rust",
+  "a-terminal-shut-while-it-is-emptied-in-rust",
   "input-thrown-away-during-a-read-in-rust",
   "a-line-during-a-read-in-rust",
+  "a-read-out-of-time-in-rust",
   "every-end-of-a-shell-in-rust",
 ] as const
 const LONG_LIST = "every-stop-of-a-writer-without-room-in-rust"

@@ -1,5 +1,5 @@
 /** The time zones belong to the system. So programs can read them whatever else is in memory, and however little may be. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { readZoneEntryTzif } from "../../../../../core/tz/loader.ts"
 import { listAllTimeZoneIds, lookupZoneEntry } from "../../../../../core/tz/lookup.ts"
 import { AsRoot } from "../../../../../kernel/page/own/as-root.ts"
@@ -7,9 +7,11 @@ import { Supplies } from "../../../../../kernel/page/own/supplies.ts"
 import { ZONES, Zones } from "../../../../../kernel/page/own/zones.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import { FIRST_VOLUME, MountField, mountRow, newStat, PAGE, ROOT_INO } from "../../../core.ts"
+import { chooseForFile } from "../../../scene.ts"
 import { Disk, errnoOf } from "../files/file-runtime.ts"
 import { endAll, start } from "../rooted/product.ts"
 
+await chooseForFile(afterAll)
 afterEach(endAll)
 
 const TOKYO = "Asia/Tokyo"

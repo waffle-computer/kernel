@@ -12,6 +12,7 @@ import { TerminalProperty } from "../parts/terminal/properties.ts"
 import { Crate } from "./crates.ts"
 
 const {
+  BURIAL,
   GROUPS,
   LINE,
   LOCK,
@@ -157,6 +158,13 @@ const ofInput = [
     "    restart(line);\n",
   ),
   fault(
+    "output-still-stopped-after-an-interrupt",
+    STOPS,
+    LINE,
+    "    restart(editing.line());\n",
+    "",
+  ),
+  fault(
     "input-kept-although-it-is-interrupted",
     INPUT,
     LINE,
@@ -184,6 +192,52 @@ const ofInput = [
     "    if what != Flush::Output {\n        is_through(locked, id);\n    }\n",
     "    if what != Flush::Output {\n        let end = id.row().ends().raw_head().load();\n        locked.set(id.row().line().raw_tail(), end);\n    }\n",
   ),
+  fault(
+    "typed-over-keys-that-may-come-back",
+    INPUT,
+    TERMINAL_PAGE,
+    "    let taken = row.ends().taken().load();\n",
+    "    let taken = row.line().raw_tail().load();\n",
+  ),
+  fault(
+    "keys-said-to-be-taken-before-it-counts",
+    INPUT,
+    LINE,
+    "        editing.line().put(Line::raw_tail, raw_tail.wrapping_add(1));\n",
+    "        editing.line().put(Line::raw_tail, raw_tail.wrapping_add(1));\n        terminal.ends().taken().without_lock().put(raw_tail.wrapping_add(1));\n",
+  ),
+  fault(
+    "page-not-told-of-room-for-the-rest-of-a-paste",
+    GOES_ON,
+    LINE,
+    "    if typed >= ring::RAW && !line.raw_tail().is(first) {\n        // The page may have more than there was room for, and goes on now.\n        show_page(locked, id);\n    }\n",
+    "",
+  ),
+  // Whoever took the keys has ended before the page was told. The next one may also have to say up to where they are taken, and tells
+  // the page then. Without that nothing goes wrong here: that one is buried too, and its burial always tells the page.
+  fault(
+    "page-not-told-again-when-a-worker-ends",
+    GOES_ON,
+    NOTES,
+    "    if terminal.row().master().is(Master::Page) {\n        terminal.show(locked);\n        locked.wake_screen();\n    }\n",
+    "",
+  ),
+  // The keys that nobody has looked at go with the terminal. Here the others show too much.
+  fault(
+    "more-shown-than-typed-once-the-terminal-is-shut",
+    ECHO,
+    LINE,
+    "    if !is_stopped(terminal) {\n        mark(editing.line());\n    }\n",
+    "    if !is_stopped(terminal) {\n        mark(editing.line());\n    }\n    if terminal.asked_end().load() {\n        has_echoed(editing.line(), b'a', false, 0);\n    }\n",
+  ),
+  // Beside what the last keys before the one that stops the output have shown. This is also what the page may see.
+  fault(
+    "all-output-dropped-when-a-stopped-terminal-is-shut",
+    SCREEN,
+    LINE,
+    "        edit.put(Line::out_head, terminal.line().stop_at().get());\n",
+    "        edit.put(Line::out_head, terminal.ends().out_tail().load());\n",
+  ),
   // Beside what the key that interrupts may throw away for want of room.
   fault(
     "keys-before-an-interrupt-always-left-out",
@@ -200,6 +254,23 @@ const ofInput = [
     "readable(line) + 1",
   ),
   fault("read-ignores-the-least-count", LINES, SLAVE, "count >= needs.least as u32", "true"),
+  fault("read-gives-up-too-early", LINES, SLAVE, "tenths as f64 * TENTH", "tenths as f64 * 60.0"),
+  fault(
+    "reader-with-some-keys-not-told-of-more",
+    GOES_ON,
+    SLAVE,
+    "wait_if_it_may(locked, me, file, row.read_wait())?",
+    "if until.is_some() { wait_alone(me.slot) } else { wait_if_it_may(locked, me, file, row.read_wait())? }",
+  ),
+  fault(
+    "reader-off-its-list-and-not-told",
+    GOES_ON,
+    SESSIONS,
+    "    // Somebody may have waited for a line that is theirs only now, or no longer.\n    wake_waiters(locked, row.read_wait());\n",
+    "    locked.set(&row.read_wait().waiting[0], 0);\n",
+  ),
+  // Somebody had taken the reader off the list and ended before it woke it.
+  fault("reader-not-told-at-a-burial", GOES_ON, BURIAL, "changed.is_ok()", "false"),
   // As in TypeScript, where it is a known fault.
   fault(
     "line-ends-a-read-that-asks-for-more",

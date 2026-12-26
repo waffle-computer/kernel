@@ -7,7 +7,7 @@ import {
   LoadState,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Head, P } from "../core.ts"
+import { Head, newStat, P, ROOT_INO } from "../core.ts"
 import { broken } from "../world.ts"
 import { auditAdded } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
@@ -32,7 +32,7 @@ export class Findings {
   }
   /** Nobody has the lock, the tables agree with each other, and in Rust no file waits to be freed: whoever has left one does that. */
   isWhole(h: Hand): void {
-    if (h.world.kernel.core) this.equal("files to be freed", h.world.files.w[Head.DYING]!, 0)
+    if (h.world.kernel.core) this.equal("files to be freed", h.world.store[Head.DYING]!, 0)
     this.equal("the lock", h.world.words[h.world.at.base + Head.LOCK], 0)
     const wrong = broken(h.world).concat(auditAdded(h.world.kernel))
     this.equal("the tables", wrong.slice(0, 3).join("; "), "")
@@ -111,6 +111,14 @@ export function isInRust(f: Findings, h: Hand, ...names: readonly string[]): voi
   if (!(core instanceof CheckedCore)) return
   for (const name of names) f.equal(`${name} in TypeScript`, core.tally.calls[name]!.missed, 0)
 }
+/** The slot currently occupied by this file. Its public inode number survives eviction. */
+export function fileRow({ world: { files } }: Hand, path: string): number {
+  const stat = newStat()
+  const errno = files.stat(ROOT_INO, path, true, stat)
+  if (errno !== 0) throw new Error(`stat ${path}: ${errno}`)
+  return stat.row
+}
+
 /** Something that whoever waits may sleep through: it isn't for them, or their time is over by then. */
 export interface Unheard {
   readonly unheard: () => void
@@ -151,7 +159,7 @@ export function holdsTime(act: (time: { at: number }) => void): void {
 
 /** Tells everybody who has asked the disk for something that it is there, or why it isn't: a negative errno. */
 export function answerAll({ world }: Hand, errno = 0): void {
-  const { w, at } = world.files
+  const { store: w, at } = world
   for (let row = Head.LOADS; row < at.undo; row += LoadField.WORDS) {
     if (w[row + LoadField.STATE] !== LoadState.ASKED) continue
     w[row + LoadField.ERRNO] = errno

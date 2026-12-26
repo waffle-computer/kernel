@@ -37,6 +37,7 @@ import { compileForLanes, loadModules } from "../../../kernel/core/load.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { laneRoomOf } from "../../../kernel/core/tables.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
+import type { Args } from "../../../kernel/lane/room.ts"
 import { Kind, SHAPES, type Shape } from "../../../kernel/lane/shapes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
@@ -56,6 +57,7 @@ import {
 } from "../core.ts"
 import { AT_CWD } from "../world.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
+import { TimedCore } from "./checked.ts"
 import { AREAS } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import {
@@ -102,6 +104,7 @@ import {
   two,
   areOf,
   busyAt,
+  busyEveryOtherTry,
   isSame,
 } from "./behind-lanes.ts"
 
@@ -127,6 +130,10 @@ const SIZE_AT = 32
 const NO_FILE = 77
 /** More often than a page that a call needs goes out of memory again before the call sees it. */
 const MANY_LOADS = 100
+/** `struct statfs`, and `struct sysinfo`. */
+const [STATFS_BYTES, SYSINFO_BYTES] = [88, 64]
+/** Times this, a byte is a word that has it four times. */
+const EACH_BYTE = 0x01010101
 const PIPE_BYTES = 65536
 /** So much a terminal keeps that nobody has seen yet. */
 const SCREEN_BYTES = 32_768
@@ -154,7 +161,7 @@ const COPIED: ReadonlySet<Kind> = new Set([
   Kind.Partial,
   Kind.Sized,
 ])
-const MAKE_DIRECTORY = `${WASI}.path_create_directory`
+const OPEN = `${FS}.path_open_mode`
 const bit = (signal: Signal): bigint => 1n << BigInt(signal - 1)
 const isNumber = (kind: Kind): boolean => kind === Kind.I32 || kind === Kind.I64
 /** Arguments for a call: `first` when it begins with a number, places in the window, and `length` where it wants one. */
@@ -216,12 +223,12 @@ const leftOf = (lanes: Lanes, { seat }: Behind): string =>
 /** `/open/long`, whose read takes several steps. */
 function longFile({ h }: Lanes, pages = 5): Uint8Array {
   const all = counted(pages * PAGE)
-  h.world.files.putNow(LONG, all, 0o666)
+  h.world.root.put(LONG, all, 0o666)
   return all
 }
 /** From now on only the disk knows what is in this empty directory. Answers what to do when it has told. */
 function forgetNames(h: Hand, path: string): () => void {
-  const { w, at } = h.world.files
+  const { store: w, at } = h.world
   const row = at.inode + h.look(path).ino * InodeField.WORDS
   const tell = (names: number): void => {
     w[row + InodeField.ABSENT] = names
@@ -240,9 +247,10 @@ function takeKind({ task, world: { files, kernel } }: Hand, fd: number): () => v
   w[mode] = 0
   return () => void (w[mode] = before)
 }
-/** This name leads to no file, as in tables that are wrong. TypeScript says what it finds. Answers what puts the file back. */
-function takeFile(h: Hand, path: string): () => void {
-  const { w, at } = h.world.files
+/** There is a file with this name that nobody finds, as in tables that are wrong. TypeScript opens it. Answers what puts it back. */
+function putLost(h: Hand, path: string): () => void {
+  const { root, store: w, at } = h.world
+  root.put(path, counted(1), 0o666)
   const { ino } = h.look(path)
   let child = at.dentry + D.CHILD
   while (w[child] !== ino) child += D.WORDS
@@ -401,6 +409,31 @@ const cases: Cases = {
     const [at, length] = program.text(STAT, "/open/a")
     const here = program.now(FS, "path_filestat_ext", AT_CWD, FOLLOW, at, length, STAT, STAT_BYTES)
     f.equal("a path in the place of the answer", here, 0)
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
+  },
+  // The answer never is in the room. What the program had there may not be copied over it.
+  "what a volume and the system tell stays in the window"(f) {
+    const lanes = new Lanes()
+    const program = lanes.program()
+    const file = lanes.h.open("/open/a")
+    const path = program.text(PATH, "/open/a")
+    const calls: Readonly<Record<string, Args>> = {
+      fd_statfs: [file, STAT, STATFS_BYTES],
+      path_statfs: [AT_CWD, FOLLOW, ...path, STAT, STATFS_BYTES],
+      sysinfo: [STAT, SYSINFO_BYTES],
+    }
+    for (const [name, args] of Object.entries(calls)) {
+      const bytes = args.at(-1) as number
+      program.bytes.fill(OWN, STAT, STAT + bytes)
+      f.equal(name, program.now(FS, name, ...args), 0)
+      const words = new Uint32Array(program.bytes.slice(STAT, STAT + bytes).buffer)
+      const before = words.findIndex((word) => word === OWN * EACH_BYTE)
+      f.equal(`${name}: the first word that is as it was`, before, -1)
+      f.isTrue(
+        `${name}: tells something`,
+        words.some((word) => word !== 0),
+      )
+    }
     f.equal("calls in TypeScript", lanes.missed.join(), "")
   },
   async "a read that has waited goes by its own list"(f) {
@@ -585,11 +618,10 @@ const cases: Cases = {
       [USR1, 0],
     ] as const) {
       const lanes = new Lanes()
-      const { files, kernel } = lanes.h.world
+      const { files, kernel, root } = lanes.h.world
       const questions: Question[] = []
       const what = `signal ${signal}`
-      files.makeDirs(BROUGHT)
-      files.awaitNames(BROUGHT)
+      root.awaitNames(BROUGHT)
       files.questions.tell = (question) => questions.push(question)
       const [program, other] = [lanes.program(), lanes.child()]
       let handled = 0
@@ -609,7 +641,7 @@ const cases: Cases = {
       void other.kill(program.pid, signal)
       await lanes.settle()
       f.equal(`${what}: handlers`, handled, 1)
-      files.makeDirs(`${BROUGHT}/new`)
+      root.mkdir(`${BROUGHT}/new`)
       if (files.questions.answer(questions[0]!, 0)) kernel.wakeProcess(program.seat.proc.slot)
       f.equal(`${what}: stat`, await lanes.through(looking), answer)
       f.equal(`${what}: questions`, questions.map((question) => question.name).join(), "new")
@@ -1051,21 +1083,21 @@ const cases: Cases = {
       f.equal(`${what}: mkdir`, first.makeDirectory("/open/cold"), 0)
       const isThere = forgetNames(h, "/open/cold")
       const { ino } = h.look("/open")
-      f.equal(`${what}: chdir`, world.calls.chdir(task, "/open"), 0)
-      const making = first.makeDirectory("cold/new")
-      f.isTrue(`${what}: it waits for the names`, typeof making !== "number")
+      f.equal(`${what}: chdir`, world.by.chdir(task, "/open"), 0)
+      const opening = first.open("cold/new", RIGHT_READ, Open.CREAT)
+      f.isTrue(`${what}: it waits for the names`, typeof opening !== "number")
       await lanes.settle()
-      f.equal(`${what}: chdir of the other thread`, world.calls.chdir(other, "/"), 0)
-      const putBack = goesOn ? takeFile(h, "/open/cold") : undefined
+      f.equal(`${what}: chdir of the other thread`, world.by.chdir(other, "/"), 0)
       isThere()
+      const putBack = goesOn ? putLost(h, "/open/cold/new") : undefined
       answerAll(h)
-      f.equal(`${what}: what it answers`, await lanes.through(making), goesOn ? ENOSYS : 0)
+      f.equal(`${what}: what it answers`, await lanes.through(opening), goesOn ? ENOSYS : 0)
       putBack?.()
-      f.equal(`${what}: calls there`, lanes.missed.join(), goesOn ? MAKE_DIRECTORY : "")
+      f.equal(`${what}: calls there`, lanes.missed.join(), goesOn ? OPEN : "")
       if (goesOn) f.equal("where TypeScript begins", world.calls.cwd(task), ino)
       world.calls.letGo(task, 0)
       f.equal(`${what}: a kept file`, world.kernel.proc(task.slot, P.Uses), 0)
-      f.equal(`${what}: the new one`, h.stat("/open/cold/new"), goesOn ? -Errno.NOENT : 0)
+      f.equal(`${what}: the file`, h.stat("/open/cold/new"), 0)
       f.isWhole(h)
     }
   },
@@ -1179,11 +1211,21 @@ const cases: Cases = {
         first.call(FS, "path_truncate", AT_CWD, ...first.text(PATH, LONG), BigInt(PAGE)),
       fd_filestat_set_size: () => first.call(WASI, "fd_filestat_set_size", first.out, BigInt(PAGE)),
     }
-    busyAt(lanes, "truncate")
+    // Both cuts get the time before each try. JavaScript cannot wrap truncate_at, which takes vectors.
+    const { core } = lanes.h.world.kernel
+    if (!(core instanceof TimedCore)) throw new Error("no clock for the cut")
+    const disturb = busyEveryOtherTry(lanes)
     for (const [name, cut] of Object.entries(calls)) {
       makeFarApart(lanes.h, LONG)
       f.equal("open", await first.open(LONG, RIGHT_WRITE), 0)
+      let tries = 0
+      core.beforeTime = () => {
+        tries++
+        disturb()
+      }
       f.equal(name, await lanes.through(cut()), 0)
+      core.beforeTime = undefined
+      f.isTrue(`${name} did not retry both steps`, tries >= 4)
       f.equal(`${name}: the size`, lanes.h.look(LONG).size, PAGE)
     }
     f.equal("calls in TypeScript", lanes.missed.join(), "")

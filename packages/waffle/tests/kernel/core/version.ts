@@ -2,8 +2,10 @@
 import { wrapped } from "../../../kernel/abi/gate.ts"
 import { causeOf, ENDLESS, type Seat } from "../../../kernel/abi/placement.ts"
 import type { Guest } from "../../../kernel/abi/wire.ts"
-import { type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
+import { type CoreModules, type Imports, type RustCore } from "../../../kernel/core/core.ts"
 import type { BytesOf } from "../../../kernel/core/source.ts"
+import { makePart } from "../../../kernel/core/making-in-rust.ts"
+import { type Order, partsOf } from "../../../kernel/core/making.ts"
 import { compileCore } from "../../../kernel/core/load.ts"
 import { newTables, type Tables } from "../../../kernel/core/tables.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
@@ -11,6 +13,7 @@ import {
   type CombinedCalls,
   fiveCalls,
   type FiveCalls,
+  G,
   Head,
   type KernelLayout,
   PAGE_OWNER,
@@ -19,7 +22,7 @@ import {
 } from "../core.ts"
 import { answering, SteppedFiles } from "../world.ts"
 import { AREAS, buildOf, Core, coreNamed } from "./builds.ts"
-import { CheckedCore, type Tally } from "./checked.ts"
+import { CheckedCore, type Tally, TimedCore } from "./checked.ts"
 import { type Sim, transparent } from "./sim.ts"
 
 /** The imports that a program would have, by the names of the contract. */
@@ -46,20 +49,34 @@ function asProgram(signature: string, args: readonly number[]): readonly unknown
 export const memories = new WeakMap<SharedArrayBuffer, Tables>()
 /** What the calls needed, in the build for tests. */
 export const tallies: Tally[] = []
-const typescript = { ...answering }
+const unchosen = { ...answering }
+/** For the next one in this process, who has to choose again. */
+export const forgetCore = (): void => void Object.assign(answering, unchosen)
+/** How often a lost Worker had the lock, and what was undone then. They are for the reports, and no part of what a call has left. */
+export const COUNTS = [G.LocksRecovered, G.UpdatesUndone, G.WordsUndone] as const
 /** From now on this core answers. */
 export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): Promise<void> {
   const core = coreNamed(chosen)
-  if (core === Core.TYPESCRIPT) return void Object.assign(answering, typescript)
+  if (core === Core.TYPESCRIPT) return void Object.assign(answering, unchosen, { isChosen: true })
   const modules = await compileCore(buildOf(core, bytesOf))
   const isStepped = core !== Core.RUST
   answering.isStepped = isStepped
   answering.isRepaired = true
+  answering.isChosen = true
   answering.tables = (at) => {
     const tables = newTables(at, AREAS)
     const words = tables.tables.buffer as unknown as SharedArrayBuffer
     memories.set(words, tables)
     return words
+  }
+  answering.maker =
+    ({ kernel }) =>
+    (order) =>
+      madeInRust(kernel.core as RustCore, order)
+  answering.takeOver = ({ kernel, words }, gone) => {
+    const before = COUNTS.map((count) => words[count]!)
+    ;(kernel.core as RustCore).takeOver(gone)
+    for (const [i, count] of COUNTS.entries()) words[count] = before[i]!
   }
   answering.five = (calls, seat, guest, step) =>
     besideWorld(
@@ -70,6 +87,13 @@ export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): 
       guest,
       step,
     )
+}
+export function madeInRust(core: RustCore, order: Order): number {
+  for (const part of partsOf([order])) {
+    const { answer } = makePart(core, part)
+    if (answer !== 0) return answer
+  }
+  return 0
 }
 /** The five calls wait for nothing but the lock in Rust, and there is no program here whose signal handlers could run. Each world adds the lock and its pause. */
 const never = (): never => {
@@ -146,11 +170,12 @@ function besideWorld(
   const { kernel } = calls
   const core = isChecked
     ? new CheckedCore(modules, kernel, step, stoppable(modules, calls, step))
-    : new RustCore(modules, kernel)
+    : new TimedCore(modules, kernel)
   if (core instanceof CheckedCore) tallies.push(core.tally)
   kernel.core = core
   // The page's core keeps its own, and asks nobody.
   if (kernel.worker !== PAGE_OWNER) core.askThrough(calls.files.questions)
+  core.readFrom(calls.image)
   const others = fiveCalls(calls, seat, guest)
   // As in a program, where the quick way comes first and the other one is behind the same gate.
   const slow: Record<Name, unknown> = { ...others, mask: others.quickMask }

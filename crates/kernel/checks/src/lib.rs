@@ -5,13 +5,13 @@
 use abi::layout::{Errno, FileType, ProcessState, caller};
 use abi::{Answer, Refusal, Reply};
 use ground::edit::{Edit, Names, edit};
-use ground::ids::{InodeId, Owner, Slot};
+use ground::ids::{HandleId, InodeId, Node, Owner, Slot};
 use ground::lock::{self, Locked, Outside};
 use ground::say;
 use ground::tables::global;
-use ground::tables::store::Mode;
+use ground::tables::store::{Mode, head};
 use ground::text::Text;
-use ground::word::{Own, Word};
+use ground::word::{Named, Own, Word};
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -98,12 +98,79 @@ pub unsafe extern "C" fn change_pair(worker: u32, pair: u32, seen: u32) -> Answe
     // SAFETY: by the contract of this function both are there, and any bits are a value of their words.
     let (pair, seen) = unsafe { (&*(pair as *const Pair), &*(seen as *const Seen)) };
     lock::with(&mut outside, worker, move |locked| -> Result<(), Refusal> {
-        let (first, second) = (pair.first.get(), pair.second.get());
-        seen.first.put(first);
-        seen.second.put(second);
-        seen.times.put(seen.times.get().wrapping_add(1));
+        let (first, second) = begins(pair, seen);
         add_one_to_both(locked, pair, first, second);
         Ok(())
+    })
+    .into()
+}
+/// Notes what a change finds, and that there is one more.
+#[inline(always)]
+fn begins(pair: &Pair, seen: &Seen) -> (i32, i32) {
+    let (first, second) = (pair.first.get(), pair.second.get());
+    seen.first.put(first);
+    seen.second.put(second);
+    seen.times.put(seen.times.get().wrapping_add(1));
+    (first, second)
+}
+/// The same change as [`change_pair`], and in it the Worker closes two files that it has open for itself. 0 stands for none. A file
+/// that has no name is left to be freed after it.
+///
+/// # Safety
+///
+/// As for [`change_pair`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn change_pair_and_close(
+    worker: u32,
+    pair: u32,
+    seen: u32,
+    one: i32,
+    other: i32,
+) -> Answer {
+    let (worker, mut outside) = begin(worker);
+    // SAFETY: by the contract of this function both are there, and any bits are a value of their words.
+    let (pair, seen) = unsafe { (&*(pair as *const Pair), &*(seen as *const Seen)) };
+    lock::with(&mut outside, worker, move |locked| -> Result<(), Refusal> {
+        let (first, second) = begins(pair, seen);
+        close(locked, HandleId::from_word(one));
+        add_one_to_both(locked, pair, first, second);
+        close(locked, HandleId::from_word(other));
+        Ok(())
+    })
+    .into()
+}
+/// As the kernel does it for a program that a Worker has started. But nobody who watches the file hears of it, and a file is only
+/// freed when it was unlinked, not when its names have left memory.
+fn close(me: Locked, handle: Option<HandleId>) {
+    let Some(handle) = handle else { return };
+    let row = handle.row();
+    if let Some(Node::Stored(inode)) = row.node().get() {
+        let file = inode.row();
+        me.add(file.opens(), -1);
+        if file.opens().is(0) && file.links().is(0) {
+            me.set(file.next_dying(), head().dying().get());
+            me.set(head().dying(), Some(inode));
+        }
+    }
+    me.set(row.node(), None);
+    me.set(row.next(), head().handle_free().get());
+    me.set(head().handle_free(), Some(handle));
+}
+/// Begins the change of [`change_pair`] and stops in the middle of it, with the lock, as a call that breaks down.
+///
+/// # Safety
+///
+/// As for [`change_pair`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn break_pair(worker: u32, pair: u32, seen: u32) -> Answer {
+    let (worker, mut outside) = begin(worker);
+    // SAFETY: by the contract of this function both are there, and any bits are a value of their words.
+    let (pair, seen) = unsafe { (&*(pair as *const Pair), &*(seen as *const Seen)) };
+    // `move` for the same reason as in [`stop_half_way`].
+    lock::with(&mut outside, worker, move |locked| -> Result<(), Refusal> {
+        let (first, _) = begins(pair, seen);
+        locked.set(&pair.first, first.wrapping_add(1));
+        ground::trap()
     })
     .into()
 }

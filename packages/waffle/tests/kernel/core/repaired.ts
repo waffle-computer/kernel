@@ -22,8 +22,6 @@ import {
   TermiosWord,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { ALL_CHANGES, Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
-import { ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
 import {
   Disposition,
   Errno,
@@ -37,7 +35,7 @@ import {
   THREAD_OVER,
   Unfinished,
 } from "../core.ts"
-import { LONG, stopClock, USERS, WORKER } from "../world.ts"
+import { AT_CWD, LONG, stopClock, USERS, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { EventProgram, setOf } from "./eventful-program.ts"
@@ -54,6 +52,7 @@ import {
   mkdir,
   pipe,
   rename,
+  Rights,
   rmdir,
   setLimits,
   setpgid,
@@ -66,6 +65,7 @@ import {
 import { Asleep, BUFFER, OUT, Program } from "./program.ts"
 import { childOf, NEXT, secondThread, START, thread } from "./relatives.ts"
 import { smallCases } from "./repaired-calls.ts"
+import { fileCases } from "./repaired-files.ts"
 import { socketCases } from "./repaired-sockets.ts"
 import "./timers.ts"
 import "./with-terminals.ts"
@@ -163,7 +163,7 @@ class Small {
     private readonly f: Findings,
     pages: number,
   ) {
-    new Volumes(this.h.world.files).mount("/open", { pages })
+    this.h.world.root.mount("/open", pages, 0o777)
     this.fd = this.h.open("/open/new", { flags: Open.CREAT, write: true })
   }
   /** Writes so many bytes of this kind, of which `count` fit. */
@@ -450,11 +450,11 @@ const cases: Cases = {
       program.observe(fd, "/open/a", Bit.ONLYDIR),
       -Errno.NOTDIR,
     )
-    const { files } = h.world
-    f.equal("a new directory", files.mkdir(ROOT_INO, "/open/new-one", 0o755), 0)
+    const { root } = h.world
+    f.equal("a new directory", h.world.by.mkdir(h.task, AT_CWD, "/open/new-one", 0o755), 0)
     f.equal("a change that nobody asked for", program.news(fd), Errno.AGAIN)
     f.equal("a watch of it", program.observe(fd, "/open/new-one", Bit.ONLYDIR), 2)
-    f.equal("it goes", files.rmdir(ROOT_INO, "/open/new-one"), 0)
+    f.equal("it goes", root.rmdir("/open/new-one"), 0)
     f.equal("the watch goes with it", program.news(fd), `2:${Bit.IGNORED.toString(16)}`)
     f.isWhole(h)
   },
@@ -533,7 +533,7 @@ const cases: Cases = {
       f.equal(what, program.read(fd), want)
     }
     reads("nothing is there", Errno.AGAIN, [BUFFER, 0])
-    f.equal("a new directory", h.world.files.mkdir(ROOT_INO, "/open/new-one", 0o755), 0)
+    f.equal("a new directory", h.world.by.mkdir(h.task, AT_CWD, "/open/new-one", 0o755), 0)
     reads("something is there", Errno.INVAL, [BUFFER, 0])
     reads("two empty pieces", 0, [BUFFER, 0], [BUFFER, 0])
     reads("no piece", 0)
@@ -757,6 +757,16 @@ const cases: Cases = {
     n.has("a copy", dupTo(h, two, 20, 0), SECOND_NAME)
     f.isWhole(h)
   },
+  // TypeScript goes on with the program, so an updated file would never show its new bytes to somebody who has it open.
+  "an open program of the image reads what somebody has written to its file since"(f) {
+    const program = new Program(new Hand(false))
+    f.equal("open", program.open("/bin/tool"), 0)
+    const reader = program.opened!
+    f.equal("open to write", program.open("/bin/tool", Rights.BOTH), 0)
+    f.equal("write", program.writeText(program.opened!, "new"), 0)
+    f.equal("read", program.readText(reader, 3), "new")
+    f.isWhole(program.h)
+  },
   "the program that a start keeps has the name that it was found by, also after a move"(f) {
     const n = new Named(f, false)
     const { h } = n
@@ -858,7 +868,7 @@ const cases: Cases = {
 const chosen = coreNamed(process.env.LAB_CORE)
 stopClock()
 await chooseCore(chosen, coreFile)
-const all = { ...cases, ...smallCases, ...socketCases }
+const all = { ...cases, ...smallCases, ...fileCases, ...socketCases }
 await runCases(chosen === Core.TYPESCRIPT ? turned(all) : all, () => false)
 
 /** The same cases, each of which has to fail. */

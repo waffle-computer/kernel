@@ -3,8 +3,8 @@
  * the end of an open file.
  */
 import { SetTime, Whence } from "../../../kernel/abi/wire.ts"
-import { Ctl, STAT_BYTES, Volumes } from "../core.ts"
-import { FOLDER, mountOutside, openInFolder, withKind } from "../core/outside.ts"
+import { Access, Ctl, Ioctl, STAT_BYTES } from "../core.ts"
+import { FOLDER, mountOutside, mountProc, openInFolder, withKind } from "../core/outside.ts"
 import { type Cases, close, CREATE, CWD, open, stat } from "./case.ts"
 import type { Answer, Program } from "./program.ts"
 
@@ -16,12 +16,14 @@ withKind()
 
 /** The directory of the caller and what is open as 0 are there, and links of `/proc` say so. */
 function amongThem({ world }: Program): void {
-  const { files } = world
-  files.makeDirs("/proc")
-  new Volumes(files).mount("/proc", { computed: true })
-  const folder = mountOutside(files)
+  mountProc(world.root)
+  const folder = mountOutside(world.files)
   openInFolder(world, folder)
   openInFolder(world, folder, 0)
+}
+/** What is open as 0 is there, to read and write. */
+function writable({ world }: Program): void {
+  openInFolder(world, mountOutside(world.files), 0, Access.Read | Access.Write)
 }
 /** An `epoll` is open as well. */
 function watching(p: Program): void {
@@ -81,6 +83,23 @@ const CALLS: Cases = {
   "read at a place in a file that is elsewhere": {
     prepare: amongThem,
     call: (p) => p.readAt(0, 3, 10),
+  },
+  "write a file that is elsewhere": { prepare: writable, call: (p) => p.write(0, 10) },
+  "write at a place in a file that is elsewhere": {
+    prepare: writable,
+    call: (p) => p.writeAt(0, 3, 10),
+  },
+  "make an open file that is elsewhere longer": {
+    prepare: writable,
+    call: (p) => p.call("fd_filestat_set_size", 0, 10),
+  },
+  "make a file that is elsewhere longer": {
+    prepare: mounted,
+    call: (p) => p.call("path_truncate", CWD, `${FOLDER}/a`, 10),
+  },
+  "ask a file that is elsewhere how much there is to read": {
+    prepare: amongThem,
+    call: (p) => p.call("tty_ioctl", 0, Ioctl.FIONREAD, new Uint8Array(4)),
   },
   "move in a file that is elsewhere": {
     prepare: amongThem,

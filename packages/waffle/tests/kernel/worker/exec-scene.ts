@@ -4,22 +4,27 @@
  */
 import { expect } from "bun:test"
 import {
-  type Disposition,
   Job,
   type JobRequest,
-  Kernel,
+  type Kernel,
   LEAVING,
   MaskChange,
   P,
   PAGE_OWNER,
   ProcState,
   SharedStore,
+  THREAD_OVER,
+  Task,
   begin as beginSystem,
   kernelLayout,
-  newMemory,
   signaled,
   valueOf,
 } from "../core.ts"
+import { newWorker, tablesFor, type World } from "../world.ts"
+import "../../../kernel/core-install.ts"
+import { SLOW } from "../../../kernel/abi/gate.ts"
+import type { SignalMode } from "../../../kernel/abi/wire.ts"
+import { type Answer, type Given, Program } from "../compare/program.ts"
 
 /** Numbers of Workers. The last one starts the next program. */
 export const [STARTER, FIRST, SECOND, THIRD, NEXT] = [1, 2, 3, 4, 5] as const
@@ -38,24 +43,40 @@ export interface Thread {
 }
 
 const at = kernelLayout({ pages: 256, processes: 64 })
+interface System {
+  readonly memory: SharedArrayBuffer
+  readonly words: Int32Array
+  /** The tables as an ended Worker left them, see `endedAt`. */
+  readonly wordsThen: Int32Array
+}
 /**
  * Every scene of a file is in this memory, so a new one ends the one before it. It has 14 MB, and a test that ends a Worker at
  * each of its steps makes a scene for every step. A memory for each would be gigabytes of garbage.
  */
-const memory = newMemory(at)
-const allWords = new Int32Array(memory)
-/** The tables as an ended Worker left them, see `endedAt`. */
-const wordsThen = new Int32Array(allWords.length)
+let system: System | undefined
+/** Made with the first scene, because the file chooses its core before that. */
+function systemHere(): System {
+  if (system) return system
+  const memory = tablesFor(at)
+  const words = new Int32Array(memory)
+  system = { memory, words, wordsThen: new Int32Array(words.length) }
+  return system
+}
+/** What happens at each step of a Worker, by its number. */
+const steps = new Map<number, () => void>()
+const newKernel = (worker: number): Kernel =>
+  newWorker(systemHere().memory, at, worker, [], () => steps.get(worker)?.()).kernel
 
 /** A process with three threads, each in a Worker of its own. The scene before it can't be used any more. */
 export function scene() {
-  allWords.fill(0)
+  const { memory, words } = systemHere()
+  words.fill(0)
   beginSystem(memory)
   SharedStore.format(memory, at, false)
-  const page = new Kernel(memory, at, PAGE_OWNER)
+  const page = newKernel(PAGE_OWNER)
   page.mutex.mayPark = false
   const begin = (worker: number, kind: Job): Kernel => {
-    const kernel = new Kernel(memory, at, worker)
+    const kernel = newKernel(worker)
     kernel.begin()
     kernel.addModule(PROGRAM, kind)
     return kernel
@@ -82,8 +103,9 @@ export function scene() {
   const second = addThread(SECOND)
   const third = addThread(THIRD)
   const next = begin(NEXT, Job.Exec)
+  const self = page.createHost(PAGE_OWNER)
   const pid = page.proc(slot, P.Pid)
-  return { page, starter, parent, next, slot, pid, first, second, third }
+  return { page, self, starter, parent, next, slot, pid, first, second, third }
 }
 export type Scene = ReturnType<typeof scene>
 
@@ -96,11 +118,88 @@ export const exec = ({ slot, kernel }: Thread): void =>
     args: new Uint8Array(0),
     name: "next",
   })
+/** The Worker of a thread once more, where the thread makes calls as its program does. */
+export function placeOf({ page: { memory, at } }: Scene, { slot, kernel }: Thread): World {
+  const home = kernel.proc(slot, P.Home)
+  const caller = new Task(slot, kernel.proc(home, P.Pid), home)
+  return newWorker(memory, at, kernel.worker, [caller], () => {})
+}
+/** What the program of a thread calls, by the name of the import. */
+export function callAs(
+  all: Scene,
+  thread: Thread,
+  name: string,
+  ...given: readonly Given[]
+): number {
+  const {
+    by,
+    tasks: [caller],
+  } = placeOf(all, thread)
+  return by.call(caller!, name, ...given)
+}
+/** The last call that the C library makes for a thread. Nobody finds the thread by its number then, and it gets no signals. */
+export const retire = (all: Scene, thread: Thread): Answer =>
+  new Program(placeOf(all, thread), true).leave()
+/** The process that started the program sends it a signal. */
+export const send = ({ starter, parent, pid }: Scene, signal: number): number =>
+  starter.kill(pid, signal, parent)
+/** The same, from the process of the page. */
+export const sendFromPage = ({ page, self, pid }: Scene, signal: number): number =>
+  page.kill(pid, signal, self)
+/** The C library puts the signals of a thread off for good, and then the thread ends. */
+export function endByItself({ slot, kernel }: Thread): void {
+  kernel.critical(slot, 1)
+  kernel.end(slot, THREAD_OVER)
+}
 /** What its Worker does once it sees that the thread has to go. */
 export function leave({ slot, kernel }: Thread): void {
   const why = kernel.proc(slot, P.Kill)
   expect(why).not.toBe(0)
   kernel.end(slot, why === LEAVING ? kernel.exitOf(slot) : signaled(why))
+}
+
+/** Where the program has a mask. */
+const SET_AT = 8
+export interface Changed {
+  /** `SLOW` when it needs the lock for it. */
+  readonly result: number
+  /** False when the change has fewer steps. */
+  readonly isInside: boolean
+}
+/**
+ * A thread changes its mask as programs do: without the lock where that goes, and else `withLock`. `happens` comes at the given
+ * step of that at which nobody has the lock.
+ */
+export function changeMask(
+  { page: { memory, at, mutex }, slot: home, pid }: Scene,
+  { slot, kernel: { worker } }: Thread,
+  how: MaskChange,
+  signals: number,
+  { step, happens, withLock = false, waits }: Interruption,
+): Changed {
+  let left = step
+  const interrupt = (): void => {
+    if (mutex.holder === 0 && --left === 0) happens()
+  }
+  const caller = new Task(slot, pid, home)
+  const { five, guest, kernel } = newWorker(memory, at, worker, [caller], interrupt)
+  const awaitLock = kernel.awaitLock.bind(kernel)
+  kernel.awaitLock = () => {
+    waits?.()
+    awaitLock()
+  }
+  // A program's masks begin with signal 1.
+  guest.view.setBigUint64(SET_AT, BigInt(signals >>> 1), true)
+  const result = five.quickMask(how, SET_AT, 0)
+  if (result === SLOW && withLock) five.mask(how, SET_AT, 0)
+  return { result, isInside: left <= 0 }
+}
+interface Interruption {
+  readonly step: number
+  readonly happens: () => void
+  readonly withLock?: boolean
+  /** Comes before the change waits for somebody who has the lock. Only Rust does that in the quick way. */
+  readonly waits?: () => void
 }
 
 const signalsIn = (mask: number): string =>
@@ -196,26 +295,33 @@ export const maskAll = (threads: readonly Thread[], ...signals: readonly number[
 }
 export const mask = ({ slot, kernel }: Thread, ...signals: readonly number[]): void =>
   kernel.changeMask(slot, MaskChange.Set, bits(...signals))
-export const dispose = ({ slot, first }: Scene, signal: number, how: Disposition): void =>
-  void first.kernel.dispose(slot, signal, how, false)
+export type Disposed = SignalMode.DEFAULT | SignalMode.IGNORE | SignalMode.HANDLE
+export const dispose = (all: Scene, signal: number, how: Disposed): void =>
+  void expect(callAs(all, all.first, "signal", signal, how)).toBe(0)
 
-class Ended extends Error {}
 /** A Worker is ended at one step of what it does. False when it was through before. */
-export function endedAt({ words }: Kernel, worker: Kernel, step: number, act: () => void): boolean {
+export function endedAt(
+  { words }: Kernel,
+  { worker }: Kernel,
+  step: number,
+  act: () => void,
+): boolean {
+  const { wordsThen } = systemHere()
   let left = step
   let isEnded = false
-  worker.chaos = () => {
+  steps.set(worker, () => {
     if (--left !== 0) return
     isEnded = true
     wordsThen.set(words)
-    throw new Ended()
-  }
+    throw new Error("its Worker ends here")
+  })
   try {
     act()
   } catch (error) {
-    if (!(error instanceof Ended)) throw error
+    if (!isEnded) throw error
+  } finally {
+    steps.delete(worker)
   }
-  worker.chaos = undefined
   // It would tidy up after an error. One that is ended doesn't.
   if (isEnded) words.set(wordsThen)
   return isEnded

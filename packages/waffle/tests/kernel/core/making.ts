@@ -2,6 +2,7 @@
  * What a system begins with: the core makes a list of files, and TypeScript does the same with one call after another, each on the
  * same tables. What is there before is random, and so are the lists. Then the same list again changes nothing, and one that is
  * stopped before any store is made again to its end. `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/making.ts [SEEDS]`.
+ * A second number says with which seed it begins.
  */
 import { dirname } from "node:path"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -39,29 +40,19 @@ import {
   StoreErrno,
   USER,
 } from "../core.ts"
-import {
-  AT_CWD,
-  broken,
-  clock,
-  copyOf,
-  differences,
-  LONG,
-  makeWorld,
-  restore,
-  stopClock,
-  type Tables,
-  tablesOf,
-  type World,
-  worldOn,
-} from "../world.ts"
+import { copyOf, differences, restore, type Tables, tablesOf } from "../compared-tables.ts"
+import { AT_CWD, broken, clock, LONG, makeWorld, stopClock, type World, worldOn } from "../world.ts"
+import { areAtOdds } from "./at-odds.ts"
 import { Dice } from "./dice.ts"
 import { coreFile } from "./files.ts"
+import { whenFull } from "./full-tables.ts"
 import { InTypeScript } from "./made-in-typescript.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 import { chooseCore } from "./version.ts"
 import { timesIn, treeOf, unlike } from "./whole-tree.ts"
 
 const SEEDS = Number(process.argv[2] ?? 40)
+const FIRST = Number(process.argv[3] ?? 1)
 const STEPS = 60
 const LATER = 1000
 /** So often a list with a mount is made again until it changes nothing. */
@@ -105,8 +96,9 @@ function isOneChange(order: Order): boolean {
       return !order.isOurs
     case Making.LATER:
       return !order.isOfImage
+    // TypeScript opens the directory to see whether it is empty, which leaves its mark on the open files.
     case Making.MOUNT:
-      return !order.namesCome
+      return !order.namesCome && !order.ifEmpty
     case Making.ATTRIBUTES:
     case Making.TEXT:
       return false
@@ -218,6 +210,19 @@ class Orders {
   }
 }
 
+/**
+ * How the two differ after a list. Rust gives a file a new page for its new bytes, and the old one is not free before the disk Worker
+ * has seen that. So the free pages don't count when some were replaced.
+ */
+function unlikeAfter(
+  orders: readonly Order[],
+  want: readonly string[],
+  got: readonly string[],
+): readonly string[] {
+  const replaces = orders.some((order) => order.kind === Making.TEXT && order.replaces)
+  return unlike(want, got).filter((line) => !(replaces && /: pages left/.test(line)))
+}
+
 /** One system in which lists are made, while programs use it. */
 class Scene {
   private readonly h: Hand
@@ -253,11 +258,9 @@ class Scene {
     count(orders, got)
     if (got.answer !== want.answer || got.at !== want.at)
       say(`${got.answer} at ${got.at} instead of ${want.answer} at ${want.at}`)
-    // Rust gives a file a new page for its new bytes. The old one is not free before the disk Worker has seen that.
-    const replaces = orders.some((order) => order.kind === Making.TEXT && order.replaces)
-    const isPages = (line: string): boolean => /: pages left/.test(line)
-    const other = unlike(wanted, treeOf(world, old)).filter((line) => !(replaces && isPages(line)))
-    for (const text of other.slice(0, 6)) say(text)
+    const parting = orders[Math.min(got.at, want.at)]
+    if (parting && orders.length > 1 && got.at !== want.at) say(`they part at ${told(parting)}`)
+    for (const text of unlikeAfter(orders, wanted, treeOf(world, old)).slice(0, 6)) say(text)
     if (orders.every(isOneChange))
       for (const text of differences(after, made, true).slice(0, 5)) say(text)
     for (const text of broken(world)) say(text)
@@ -265,7 +268,7 @@ class Scene {
   }
   /**
    * Everything is there now. So nothing changes, not even a time. A mount may hide what the orders before it have made. Then that
-   * is made once more in there.
+   * is made once more in there. And a list that contradicts itself goes on changing files, but they always end the same.
    */
   private again(say: (text: string) => void, orders: readonly Order[], first: Made): void {
     const most = orders.some(({ kind }) => kind === Making.MOUNT) ? MOST_AGAIN : 1
@@ -282,24 +285,34 @@ class Scene {
       if (changed.length === 0) return
       last = made
     }
+    if (areAtOdds(this.h.world.files, orders.slice(0, last.at + 1))) changed = this.onceMore(orders)
     for (const text of changed.slice(0, 5)) say(text)
+  }
+  /** How the files differ when the list is made once more, whatever times they have. */
+  private onceMore(orders: readonly Order[]): readonly string[] {
+    const { world } = this.h
+    const now = (): readonly string[] => treeOf(world, timesIn(world))
+    const before = now()
+    clock.now += LATER
+    makeAll(coreOf(world), orders)
+    return unlikeAfter(orders, before, now()).map((text) => `once more, ${text}`)
   }
   /** What programs do meanwhile. */
   private use(): void {
     const { dice, h } = this
-    const { calls } = h.world
+    const { by } = h.world
     const path = `${dice.of(FOLDERS)}/${dice.of(NAMES)}`
     const act = dice.below(8)
-    if (act === 0) return void calls.mkdir(h.task, AT_CWD, path, 0o755)
-    if (act === 1) return void calls.symlink(h.task, dice.of(TARGETS), AT_CWD, path)
-    if (act === 2) return void calls.unlink(h.task, AT_CWD, path)
-    if (act === 3) return void calls.rmdir(h.task, AT_CWD, dice.of(FOLDERS))
-    if (act === 4) return void calls.unlink(h.task, AT_CWD, dice.of(FOLDERS))
+    if (act === 0) return void by.mkdir(h.task, AT_CWD, path, 0o755)
+    if (act === 1) return void by.symlink(h.task, dice.of(TARGETS), AT_CWD, path)
+    if (act === 2) return void by.unlink(h.task, AT_CWD, path)
+    if (act === 3) return void by.rmdir(h.task, AT_CWD, dice.of(FOLDERS))
+    if (act === 4) return void by.unlink(h.task, AT_CWD, dice.of(FOLDERS))
     if (act === 5) return void new Volumes(h.world.files).unmount(dice.of(FOLDERS))
     const fd = h.open(path, { flags: Open.CREAT, write: true })
     if (fd < 0) return
-    calls.write(h.task, fd, new Uint8Array(dice.below(3) * 5000).fill(7))
-    calls.close(h.task, fd)
+    by.write(h.task, fd, new Uint8Array(dice.below(3) * 5000).fill(7))
+    by.close(h.task, fd)
   }
   play(): void {
     const { dice, orders } = this
@@ -323,6 +336,48 @@ function count(orders: readonly Order[], { answer }: Made): void {
 }
 const told = (order: Order): string =>
   JSON.stringify({ ...order, kind: nameOf(order), bytes: undefined }).slice(0, 200)
+
+/** What random lists seldom come to, one after the other in the same system. */
+function seldom(): void {
+  const scene = new Scene(new Dice(1), false)
+  const make = (order: Order): void => scene.both(told(order), [order])
+  // The page is no process.
+  const own = "/proc/self"
+  make({ kind: Making.DIRECTORY, path: "/proc" })
+  make({ kind: Making.MOUNT, path: "/proc", mode: 0o755, pages: 0, isComputed: true })
+  make({ kind: Making.DIRECTORY, path: own })
+  make({ kind: Making.ATTRIBUTES, path: `${own}/fd`, mode: 0o755 })
+  make({ kind: Making.MOUNT, path: `${own}/cwd`, mode: 0o755, pages: 20 })
+  make({ kind: Making.TEXT, path: `${own}/new`, mode: 0o644, bytes: TEXTS[1]! })
+  make({ kind: Making.LINK, path: own, target: "elsewhere" })
+  // A slash at the end asks for a directory.
+  const [source, bytes] = [sourceOf(1), TEXTS[1]!]
+  make({ kind: Making.DIRECTORY, path: "/srv" })
+  make({ kind: Making.DEVICE, path: "/srv/a/", device: 9, mode: 0o666 })
+  make({ kind: Making.LINK, path: "/srv/a/", target: "b" })
+  make({ kind: Making.LATER, path: "/srv/a/", mode: 0o755, size: 1, source, isOfImage: true })
+  make({ kind: Making.TEXT, path: "/srv/a/", mode: 0o644, bytes })
+  make({ kind: Making.DIRECTORY, path: "/srv/a/" })
+  make({ kind: Making.DEVICE, path: "/srv/a/", device: 9, mode: 0o666 })
+  make({ kind: Making.DEVICE, path: "/srv/b", device: 9, mode: 0o666 })
+  make({ kind: Making.TEXT, path: "/srv/b/", mode: 0o644, bytes, replaces: true })
+  // The path leads through the directory that is hidden then.
+  make({ kind: Making.MOUNT, path: "/srv/a/..", mode: 0o755, pages: 20, namesCome: true })
+  make({ kind: Making.MOUNT, path: "/open/d", mode: 0o755, pages: 20, ifEmpty: true })
+  // The page's own link leads elsewhere, and then two orders don't agree about it.
+  const toZone = (zone: string): Order => ({
+    kind: Making.LINK,
+    path: "/etc/localtime",
+    target: `/usr/share/zoneinfo/${zone}`,
+    isOurs: true,
+  })
+  make(toZone("UTC"))
+  make(toZone("Asia/Jerusalem"))
+  scene.both("two texts for a link", [toZone("UTC"), toZone("Asia/Tokyo")])
+  // What is new right below `/` is root's all the same.
+  make({ kind: Making.ATTRIBUTES, path: "/", owner: { uid: USER, gid: USER } })
+  make({ kind: Making.DIRECTORY, path: "/run/inner" })
+}
 
 const PROGRAMS = ["sh", "cat", "ls", "node", LONG]
 const image = (first: number, size: number): SystemImage =>
@@ -638,7 +693,7 @@ function largeProgram(size: number): void {
   })
   const bytes = new Uint8Array(LARGE_PAGES * PAGE).fill(7)
   makeAll(coreOf(world), [program(1, bytes.length)])
-  const filled = files.fillContents(rowOf(world, "/bin/large"), sourceOf(1), bytes)
+  const filled = files.fillContents(world.rowOf("/bin/large"), sourceOf(1), bytes)
   if (filled !== 0) wrong.push(`${what}: ${filled} for its bytes`)
   const live = tablesOf(world)
   const [old, before] = [timesIn(world), copyOf(live)]
@@ -651,23 +706,16 @@ function largeProgram(size: number): void {
   const other = unlike(wanted, treeOf(world, old)).concat(broken(world))
   wrong.push(...other.slice(0, 8).map((text) => `${what}: ${text}`))
 }
-function rowOf({ files }: World, path: string): number {
-  const found = newStat()
-  files.actFor(0, 0)
-  if (files.stat(ROOT_INO, path, false, found) !== 0) throw new Error(`${path} isn't there`)
-  return found.row
-}
 
 /** A text over another one in a volume in memory. The file has one page before and after it. */
 function textOverText(): void {
   const { world } = new Hand(false)
-  const { files } = world
-  const volume = new Volumes(files).mount("/open", { pages: 8 })
+  const volume = new Volumes(world.files).mount("/open", { pages: 8 })
   for (const byte of [1, 2]) {
     const bytes = new Uint8Array(100).fill(byte)
     const order = { kind: Making.TEXT, path: "/open/text", mode: 0o644, bytes, replaces: true }
     const { answer } = makeAll(coreOf(world), [order])
-    const pages = files.w[mountRow(volume) + MountField.PAGES]!
+    const pages = world.store[mountRow(volume) + MountField.PAGES]!
     if (answer !== 0 || pages !== 1) wrong.push(`text ${byte}: ${answer}, and ${pages} pages`)
   }
   wrong.push(...broken(world).map((text) => `a text over a text: ${text}`))
@@ -676,16 +724,15 @@ function textOverText(): void {
 /** A link that says nothing misses no name. The one that the order before it has missed is none of this order. */
 function brokenLink(): void {
   const { world } = new Hand(false)
-  const { files } = world
-  files.actFor(0, 0)
-  files.symlink("/etc", ROOT_INO, "/broken")
+  world.root.symlink("/etc", "/broken")
   // Its size is no number then.
-  files.w[files.at.inode + rowOf(world, "/broken") * InodeField.WORDS + InodeField.SIZE + 1] = -1
+  const row = world.rowOf(world.root.look("/broken", false))
+  world.store[world.at.inode + row * InodeField.WORDS + InodeField.SIZE + 1] = -1
   const { answer, at } = makeAll(coreOf(world), [
     { kind: Making.DIRECTORY, path: "/none/x" },
     { kind: Making.DIRECTORY, path: "/broken/x", isNeeded: true },
   ])
-  const names = String(files.namesIn("/none"))
+  const names = String(world.files.namesIn("/none"))
   if (answer !== -StoreErrno.NOENT || at !== 1 || names !== ".,..,x")
     wrong.push(`behind a broken link: ${answer} at ${at}, and /none has ${names}`)
 }
@@ -733,12 +780,14 @@ await checkStores(process.env.LAB_CORE)
 const begun = performance.now()
 for (const durable of [false, true]) starts(durable)
 cold()
+wrong.push(...whenFull())
 fullTables()
 brokenLists()
 brokenLink()
+seldom()
 textOverText()
 for (const size of [9, (LARGE_PAGES - STEP_PAGES) * PAGE]) largeProgram(size)
-for (let seed = 1; seed <= SEEDS && wrong.length < MOST_WRONG; seed++) {
+for (let seed = FIRST; seed < FIRST + SEEDS && wrong.length < MOST_WRONG; seed++) {
   clock.now += seed
   const before = wrong.length
   new Scene(new Dice(seed), seed % 2 === 0).play()

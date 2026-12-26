@@ -8,7 +8,6 @@ import {
   type Kernel,
   KernelRows as K,
   NONE,
-  P,
   PAGE_OWNER,
   WOULD_BLOCK,
 } from "../../../kernel/core.ts"
@@ -18,6 +17,7 @@ import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
 import { LETTERS } from "../runs.ts"
+import { setWorkerOf, sceneOf } from "../scene.ts"
 import {
   AT,
   formatTables,
@@ -196,20 +196,18 @@ class PipeWatch extends CallWatch {
 export const subject: Subject<PipePlan> = {
   sizes: [TABLES_BYTES],
   /** As a shell does it: a pipe, a child for each end, and then it lets go of both. */
-  setUp([memory], plan) {
+  setUp([memory], plan, alone) {
     formatTables(memory!)
-    const { kernel } = tablesFor(memory!, PAGE_OWNER)
-    const shell = kernel.createHost(PAGES_WORKER)
-    if (plan.free < AT.blocks) kernel.reserve(shell, (AT.blocks - plan.free) * BLOCK_BYTES)
-    kernel.pipe(shell, false)
-    for (let actor = 0; actor < processesOf(plan); actor++)
-      kernel.setProc(
-        kernel.fork(shell),
-        P.Worker,
-        plan.pageReads && actor === pageOf(plan) ? PAGES_WORKER : actor,
-      )
-    kernel.close(shell, READ_FD)
-    kernel.close(shell, WRITE_FD)
+    const scene = sceneOf(memory!, PAGES_WORKER, alone)
+    const shell = scene.host()
+    if (plan.free < AT.blocks) scene.reserve(shell, (AT.blocks - plan.free) * BLOCK_BYTES)
+    scene.pipe(shell)
+    for (let actor = 0; actor < processesOf(plan); actor++) {
+      const isPage = plan.pageReads && actor === pageOf(plan)
+      setWorkerOf(memory!, scene.fork(shell), isPage ? PAGES_WORKER : actor)
+    }
+    scene.close(shell, READ_FD)
+    scene.close(shell, WRITE_FD)
   },
   act(context) {
     const { me, plan, memories, wasm } = context

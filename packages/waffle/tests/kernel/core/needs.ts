@@ -9,8 +9,7 @@ import { Open, Whence } from "../../../kernel/abi/wire.ts"
 import { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
-import { DiskState, FIRST_VOLUME } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+import { DiskState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
@@ -40,9 +39,9 @@ import {
 import { NearDisk } from "../late/near-disk.ts"
 import { AT_CWD, newWorker, stopClock, WORKER, worldOn } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
-import { CheckedCore } from "./checked.ts"
+import { CheckedCore, TimedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, type Findings, hearOf, isInRust, runCases } from "./findings.ts"
+import { type Cases, fileRow, type Findings, hearOf, isInRust, runCases } from "./findings.ts"
 import {
   access,
   bytesOf,
@@ -53,6 +52,7 @@ import {
   fillAt,
   link,
   list,
+  makeFarApart,
   mkdir,
   mkfifo,
   moved,
@@ -137,7 +137,7 @@ class Cold {
     return Head.LOADS + (FIRST_PROCESS_LOAD + this.h.task.slot) * LoadField.WORDS
   }
   get words(): Int32Array {
-    return this.h.world.files.w
+    return this.h.world.store
   }
   /** What the disk does when it is woken. */
   serve(): void {
@@ -286,7 +286,7 @@ const opens =
   (path: string, flags = 0) =>
   (h: Hand): number => {
     const fd = open(h, path, flags)
-    return fd < 0 ? -fd : h.world.calls.close(h.task, fd)
+    return fd < 0 ? -fd : h.world.by.close(h.task, fd)
   }
 
 const ENTRY_BYTES = 24
@@ -432,14 +432,14 @@ function withSocket(h: Hand, call: (fd: number) => number): number {
   if (made !== 0) return made
   const fd = moved(h)
   const errno = call(fd)
-  return h.world.calls.close(h.task, fd) || errno
+  return h.world.by.close(h.task, fd) || errno
 }
 /** From now on somebody listens at the address, as `to`. */
 const listenAt = (h: Hand, address: Uint8Array, to: number): number =>
   withSocket(h, (fd) => {
     const errno = netWith(h, "bind", fd, address) || net(h, "listen", fd, 1)
     if (errno !== 0) return errno
-    return h.world.calls.dup(h.task, fd, to, true, false) === to ? 0 : -1
+    return h.world.by.dup(h.task, fd, to, true, false) === to ? 0 : -1
   })
 /** The address of the other side. */
 function peerOf(h: Hand, fd: number): string {
@@ -471,10 +471,7 @@ const markOf = (page: number): number => 1 + (page % 250)
 function crowded(f: Findings, count: number, left: number, isInMemory = false) {
   const cold = new Cold(f, { pages: SMALL })
   const { h, near, words } = cold
-  if (isInMemory) {
-    const volume = new Volumes(h.world.files).mount("/open/d", { pages: SMALL })
-    f.isTrue("a volume in memory", volume > FIRST_VOLUME)
-  }
+  if (isInMemory) h.world.root.mount("/open/d", SMALL)
   const fd = cold.try(() => make(h, "/open/d/pieces"))
   const other = cold.try(() => make(h, "/open/other"))
   const program = new Program(h, Math.ceil((BUFFER + (count + 1) * PAGE_BYTES) / WASM_PAGE))
@@ -623,6 +620,23 @@ const cases: Cases = {
       f.isWhole(h)
     }
   },
+  // Its path brings it back, and it can have another row by then.
+  "a file that leaves memory while it is cut by its name is cut to its end"(f) {
+    const [SIZE, own] = [3, "/open/own"]
+    const cold = new Cold(f)
+    const { h } = cold
+    const { core } = h.world.kernel
+    if (!(core instanceof TimedCore)) throw new Error("no clock for the cut")
+    makeFarApart(h, own)
+    const before = fileRow(h, own)
+    core.afterFirstStep(() => cold.near.forget())
+    cold.gives("cut", () => truncate(h, own, SIZE), 0)
+    f.isTrue("the disk was never asked to bring the file back", cold.parks > 0)
+    f.equal("its size", cold.look(own).size, SIZE)
+    f.isTrue(`it has row ${before} again`, fileRow(h, own) !== before)
+    cold.near.end()
+    f.isWhole(h)
+  },
   "another thread puts another file in the place of the one that a call waits for"(f) {
     const [first, second] = ["/open/first", "/open/second"] as const
     const BEFORE = 100
@@ -657,7 +671,7 @@ const cases: Cases = {
       cold.gives(what, call, want, () => {
         cold.serve()
         if (cold.parks > 1) return
-        f.equal("dup by the other thread", h.world.calls.dup(h.task, 0, 1, true, false), 1)
+        f.equal("dup by the other thread", h.world.by.dup(h.task, 0, 1, true, false), 1)
         if (isWatched) hearOf(h, Change.READ | Change.WRITTEN)
       })
       f.isTrue(`${what}: it waited for nothing`, cold.parks > 0)
@@ -706,7 +720,7 @@ const cases: Cases = {
       const fd = cold.try(() => open(h, path, Open.CREAT))
       f.equal("write", fillAt(h, fd, 0, 100), 0)
       cold.gives("size", () => resize(h, fd, size), 0)
-      f.equal("close", h.world.calls.close(h.task, fd), 0)
+      f.equal("close", h.world.by.close(h.task, fd), 0)
     }
     /** Makes the call in two new directories below `path`. Then the program is as before. */
     const makeCall = (
@@ -754,7 +768,7 @@ const cases: Cases = {
       const { h } = cold
       const goesTo = anotherThread(f, h)
       const goes = (): void => {
-        f.equal("dup", h.world.calls.dup(h.task, 1, NUMBER, true, false), NUMBER)
+        f.equal("dup", h.world.by.dup(h.task, 1, NUMBER, true, false), NUMBER)
         goesTo(1)
         if (isWatched) hearOf(h, ALL_CHANGES)
       }
@@ -871,7 +885,7 @@ const cases: Cases = {
     const [PAGES, WRITE] = [256, 20]
     const cold = new Cold(f, { pages: PAGES })
     const { h, words } = cold
-    f.isTrue("a volume", new Volumes(h.world.files).mount("/open", { pages: PAGES }) > FIRST_VOLUME)
+    h.world.root.mount("/open", PAGES)
     const fd = cold.try(() => make(h, "/open/long"))
     const areFew = (): boolean => words[Head.PAGES_LEFT]! < PAGES / 4
     let woken = 0
@@ -1235,7 +1249,7 @@ const cases: Cases = {
       const what = `with ${left} pages`
       const fd = cold.try(() => make(h, "/open/long"))
       cold.gives(`${what}: a few bytes`, () => fill(h, fd, FEW_BYTES), 0)
-      f.equal("dup", h.world.calls.dup(h.task, fd, OTHER_FD, true, false), OTHER_FD)
+      f.equal("dup", h.world.by.dup(h.task, fd, OTHER_FD, true, false), OTHER_FD)
       const program = new Program(h, Math.ceil((BUFFER + bytes) / WASM_PAGE))
       const numbers = new Uint32Array(program.bytes.buffer, BUFFER, WORDS)
       for (let i = 0; i < WORDS; i++) numbers[i] = i
@@ -1480,7 +1494,7 @@ const cases: Cases = {
     const by = new Unfinished(task.slot)
     const path = "/home/u/pub/program"
     const content = Uint8Array.from({ length: 40 * PAGE_BYTES - 5 }, (_, i) => i % 251)
-    world.files.putNow(path, content, 0o755)
+    world.root.put(path, content, 0o755)
     let handle = 0
     const finds = (look: () => ProgramFacts | number) => (): number => {
       const facts = untilDone(f, h, look)
@@ -1573,6 +1587,8 @@ const cases: Cases = {
 }
 /** What TypeScript gets wrong. That core is a copy that goes when the last call is in Rust, so it stays as it is. */
 const ONLY_IN_RUST: ReadonlySet<string> = new Set([
+  // TypeScript holds an open handle, so the file cannot leave memory.
+  "a file that leaves memory while it is cut by its name is cut to its end",
   // The one in TypeScript ends with a part after so many waits.
   "one write and one read of more than memory holds go on until all is done",
   "a long read asks the disk no more often than it has to",

@@ -50,7 +50,7 @@ async function meet(page: KernelPage, attempt: Attempt): Promise<string> {
     if (out !== expected)
       wrong.push(`the neighbour says ${when}: ${out.slice(0, 300)} ${err.slice(0, 300)}`)
   }
-  const ran = page.sh(scriptOf(attempt))
+  const ran = page.call<Ended>("shInBytes", scriptOf(attempt))
   // It is looked at below, and until then an error is nobody's.
   ran.catch(() => undefined)
   await listen("beside it")

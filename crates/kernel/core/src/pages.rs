@@ -16,7 +16,7 @@ use ground::packed::Packed;
 use ground::tables::store::{Inode, PAGE_BYTES, PAGE_WORDS, Place, head, mount, page_count};
 use ground::word::{Named, Word};
 
-const DIRECT: u32 = store::DIRECT_PAGES as u32;
+pub const DIRECT: u32 = store::DIRECT_PAGES as u32;
 /// The largest file: as many pages as the map can name.
 pub const LARGEST: f64 = (DIRECT + PAGE_WORDS + PAGE_WORDS * PAGE_WORDS) as f64 * PAGE_BYTES as f64;
 

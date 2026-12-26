@@ -14,21 +14,20 @@ import {
   auditFiles,
   Files,
   Job,
-  Kernel,
+  type Kernel,
   Mishap,
-  newStat,
   NONE,
   P,
   PAGE,
   ProcState,
-  ROOT_INO,
   STEP_PAGES,
   W,
   Waiter,
   WORKER_BASE,
 } from "../core.ts"
 import { Core, coreNamed } from "../core/builds.ts"
-import { testReleased } from "../program-tests.ts"
+import { testReleased as test } from "../program-tests.ts"
+import { besideHost, sceneOf } from "../scene.ts"
 import { broken } from "../world.ts"
 import {
   catching,
@@ -45,36 +44,39 @@ import {
 } from "./catching.ts"
 
 const core = coreNamed(process.env.LAB_CORE)
-/** Not from `testReleased`: without the released programs that is this one already, which has no `skip` of its own. */
+/** Not from `test`: without the released programs that is this one already, which has no `skip` of its own. */
 const { skip } = anyTest
 /** The build that a page gets has no place where it could be cut off. */
-const test = core === Core.RUST ? skip : testReleased
-const testInRust = core === Core.CHECKED ? testReleased : skip
+const testSteps = core === Core.RUST ? skip : test
+const testInRust = core === Core.CHECKED ? test : skip
 /** For what breaks down in a function of the TypeScript core, which a program on another core doesn't come to. */
-const testInTypeScript = core === Core.TYPESCRIPT ? testReleased : skip
+const testInTypeScript = core === Core.TYPESCRIPT ? test : skip
 
-test("a program that traps with the lock has given it back before anything else happens", async () => {
-  /** Who had the lock when the Worker said that a program had failed. */
-  const holders: number[] = []
-  const host = await bootReleased({
-    stepped: true,
-    diagnostic: () => void holders.push(host.kernel.mutex.holder),
-  })
-  const { kernel } = host
-  let traps = 0
-  const trap = afterSteps(0, Mishap.TRAP, kernel.words, kernel.worker, () => {
-    whenStepped(undefined)
-    traps++
-  })
-  whenStepped(() => {
-    if (kernel.mutex.held()) trap()
-  })
-  await sh(host, "cat /dev/null")
-  expect(traps).toBe(1)
-  expect(holders).toEqual([0])
-  expect((await sh(host, "echo went on")).out).toBe("went on\n")
-  expect(kernel.audit()).toEqual([])
-})
+testSteps(
+  "a program that traps with the lock has given it back before anything else happens",
+  async () => {
+    /** Who had the lock when the Worker said that a program had failed. */
+    const holders: number[] = []
+    const host = await bootReleased({
+      stepped: true,
+      diagnostic: () => void holders.push(host.kernel.mutex.holder),
+    })
+    const { kernel } = host
+    let traps = 0
+    const trap = afterSteps(0, Mishap.TRAP, kernel.words, kernel.worker, () => {
+      whenStepped(undefined)
+      traps++
+    })
+    whenStepped(() => {
+      if (kernel.mutex.held()) trap()
+    })
+    await sh(host, "cat /dev/null")
+    expect(traps).toBe(1)
+    expect(holders).toEqual([0])
+    expect((await sh(host, "echo went on")).out).toBe("went on\n")
+    expect(kernel.audit()).toEqual([])
+  },
+)
 
 const PROGRAM = "/work/catching"
 const fault = (): never => {
@@ -87,8 +89,9 @@ const STEPS = Array.from({ length: 24 }, (_, step) => step).concat(
   Array.from({ length: 23 }, (_, i) => 24 + Math.floor(1.6 ** i)),
 )
 async function put(host: SuspendHost, round: Round): Promise<void> {
-  await host.files.put(PROGRAM, catching(round, false), 0o755)
-  await host.files.put(QUIET, quiet(), 0o755)
+  const { root } = await sceneOf(host)
+  root.put(PROGRAM, catching(round, false), 0o755)
+  root.put(QUIET, quiet(), 0o755)
 }
 const ENTER = new Uint8Array([13])
 type OnReady = (terminal: Terminal) => void | Promise<void>
@@ -122,13 +125,9 @@ function runIt(
 
 const STEP_BYTES = STEP_PAGES * PAGE
 /** Puts the file there that a program empties in two steps. */
-const fill = ({ files }: SuspendHost): Promise<unknown> =>
-  files.put(`/${FRESH}`, new Uint8Array(2 * STEP_BYTES), 0o666)
-function sizeOf({ files }: SuspendHost): number {
-  const stat = newStat()
-  files.actFor(0, 0)
-  expect(files.stat(ROOT_INO, `/${FRESH}`, true, stat)).toBe(0)
-  return stat.size
+async function fill(host: SuspendHost): Promise<void> {
+  const { root } = await sceneOf(host)
+  root.put(`/${FRESH}`, new Uint8Array(2 * STEP_BYTES), 0o666)
 }
 const processes = ({ kernel }: SuspendHost): number =>
   Array.from({ length: kernel.procHigh }, (_, slot) => kernel.proc(slot, P.State)).filter(
@@ -144,7 +143,7 @@ async function untilAllWait({ kernel: { words, worker } }: SuspendHost): Promise
 
 interface Around {
   before?(host: SuspendHost): Promise<unknown>
-  after?(host: SuspendHost): void
+  after?(host: SuspendHost): Promise<void>
 }
 /** Cuts a program off at each of the steps, and does something before and after each run. */
 async function cutOff(round: Round, { before, after }: Around = {}): Promise<void> {
@@ -176,7 +175,7 @@ async function cutOff(round: Round, { before, after }: Around = {}): Promise<voi
     expect([step, ended, kernel.mutex.holder]).toEqual([step, BROKEN, 0])
     await untilLeft(host, count)
     expect([step, processes(host)]).toEqual([step, count])
-    after?.(host)
+    await after?.(host)
   }
   expect(held).toBeGreaterThan(0)
   expect(Array.from(holders)).toEqual([0])
@@ -185,14 +184,20 @@ async function cutOff(round: Round, { before, after }: Around = {}): Promise<voi
 }
 const nameOf = (name: string): string =>
   `a program that ${name} ends by an error in a call, and nothing of the call is left`
-for (const [name, round] of Object.entries(ROUNDS)) test(nameOf(name), () => cutOff(round))
+for (const [name, round] of Object.entries(ROUNDS)) testSteps(nameOf(name), () => cutOff(round))
 for (const [name, round] of Object.entries(ROUNDS_IN_RUST))
   testInRust(nameOf(name), () => cutOff(round))
 testInRust(
   "a program that empties a file ends by an error in a call, after a whole step",
   async () => {
     const sizes = new Set<number>()
-    await cutOff(EMPTIES, { before: fill, after: (host) => void sizes.add(sizeOf(host)) })
+    await cutOff(EMPTIES, {
+      before: fill,
+      after: async (host) => {
+        const { root } = await sceneOf(host)
+        sizes.add(root.look(`/${FRESH}`).size)
+      },
+    })
     expect(Array.from(sizes).toSorted((a, b) => a - b)).toEqual([0, STEP_BYTES, 2 * STEP_BYTES])
   },
 )
@@ -267,40 +272,37 @@ testInRust(
   },
 )
 
-testReleased(
-  "a program that breaks down while it starts another one leaves those alone that were just sent here",
-  async () => {
-    const host = await bootReleased({ diagnostic: () => {} })
-    const { calls, kernel } = host
-    await put(host, STARTS)
-    const count = processes(host)
-    const { spawnChild } = calls
-    const { forgetChild } = kernel
-    let [sent, made] = [NONE, NONE]
-    const ended: number[] = []
-    calls.spawnChild = (p, request) => {
-      calls.spawnChild = spawnChild
-      // Another child, which has a job here that this Worker has not taken yet.
-      sent = kernel.fork(p.slot)
-      kernel.setProc(sent, P.Job, Job.Exec)
-      made = spawnChild.call(calls, p, request)
-      return fault()
-    }
-    kernel.forgetChild = (slot) => {
-      kernel.forgetChild = forgetChild
-      ended.push(slot)
-      // There is no program for that job, so nobody may take it.
-      kernel.setProc(sent, P.Job, Job.None)
-      kernel.forgetChild(slot)
-    }
-    expect(await runIt(host, () => {})).toEqual(BROKEN)
-    expect(ended).toEqual([made])
-    kernel.forgetChild(sent)
-    kernel.end(sent, 0)
-    await untilLeft(host, count)
-    expect(kernel.audit()).toEqual([])
-  },
-)
+test("a program that breaks down while it starts another one leaves those alone that were just sent here", async () => {
+  const host = await bootReleased({ diagnostic: () => {} })
+  const { calls, kernel } = host
+  await put(host, STARTS)
+  const count = processes(host)
+  const { spawnChild } = calls
+  const { forgetChild } = kernel
+  let [sent, made] = [NONE, NONE]
+  const ended: number[] = []
+  calls.spawnChild = (p, request) => {
+    calls.spawnChild = spawnChild
+    // Another child, which has a job here that this Worker has not taken yet.
+    sent = kernel.fork(p.slot)
+    kernel.setProc(sent, P.Job, Job.Exec)
+    made = spawnChild.call(calls, p, request)
+    return fault()
+  }
+  kernel.forgetChild = (slot) => {
+    kernel.forgetChild = forgetChild
+    ended.push(slot)
+    // There is no program for that job, so nobody may take it.
+    kernel.setProc(sent, P.Job, Job.None)
+    kernel.forgetChild(slot)
+  }
+  expect(await runIt(host, () => {})).toEqual(BROKEN)
+  expect(ended).toEqual([made])
+  kernel.forgetChild(sent)
+  kernel.end(sent, 0)
+  await untilLeft(host, count)
+  expect(kernel.audit()).toEqual([])
+})
 
 testInTypeScript(
   "what a call that broke down has noted does not count for the next one",
@@ -503,10 +505,11 @@ test("whoever has the row of such a child next does not end with it", async () =
 test("a child that another Worker has already goes on there without its parent", async () => {
   const host = await bootReleased({ spread: Spread.BUSY })
   const { kernel, image } = host
-  await host.files.put(PROGRAM, catching(STARTS, false), 0o755)
+  const { root } = await sceneOf(host)
+  root.put(PROGRAM, catching(STARTS, false), 0o755)
   // Another Worker takes only a program that it has, and those are the image's.
-  expect(host.files.symlink(DASH, ROOT_INO, QUIET)).toBe(0)
-  const other = new Kernel(kernel.memory, kernel.at, kernel.worker + 1)
+  root.symlink(DASH, QUIET)
+  const other = (await besideHost(host, kernel.worker + 1)).kernel
   other.begin()
   const dash = image.entries.findIndex(({ name }) => name === "dash")
   other.addModule(dash, Job.Exec)

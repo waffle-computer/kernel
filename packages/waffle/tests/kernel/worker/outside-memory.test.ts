@@ -1,5 +1,5 @@
 /** Programs that no compiler made: what the page counts for them is what they have, also while they are read and compiled. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { admitted } from "../../../kernel/worker/admission/admitted.ts"
 import { ENOMEM } from "../../../kernel/abi/wire.ts"
@@ -15,8 +15,10 @@ import { type Image, PAGE, Program } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { HEADER_BYTES, I32, Kind, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
-import { Kernel, kernelLayout, newMemory, NONE, OpenFlag, ROOT_INO, Task } from "../core.ts"
+import { type Kernel, NONE, Task } from "../core.ts"
 import { testInRust, testReleased } from "../program-tests.ts"
+import { chooseForFile, resize, sceneOf } from "../scene.ts"
+import { makeWorld } from "../world.ts"
 import {
   build,
   call,
@@ -29,6 +31,8 @@ import {
   withMemory,
 } from "./module.ts"
 import { meeting, threaded } from "./threaded.ts"
+
+await chooseForFile(afterAll)
 
 type Bytes = Uint8Array<ArrayBuffer>
 const MIB = 1 << 20
@@ -161,8 +165,7 @@ test("a program that calls a function it does not have is refused, although the 
 /** `others` says how many pages the shared memories have. */
 const budget = (checked: boolean) => {
   const others = { pages: 0 }
-  const at = kernelLayout({})
-  const kernel = new Kernel(newMemory(at), at, 0)
+  const { kernel } = makeWorld()
   const limited = new MemoryBudget(
     kernel,
     () => others.pages,
@@ -273,9 +276,9 @@ async function withFiles(
   more?: Parameters<typeof bootReleased>[0],
 ): Promise<SuspendHost> {
   const host = await bootReleased({ memory, checked: true, diagnostic: () => {}, ...more })
-  host.files.makeDirs("/work")
-  for (const [name, bytes] of Object.entries(files))
-    await host.files.put(`/work/${name}`, bytes, 0o755)
+  const { root } = await sceneOf(host)
+  root.mkdir("/work")
+  for (const [name, bytes] of Object.entries(files)) root.put(`/work/${name}`, bytes, 0o755)
   return host
 }
 const started = async (host: SuspendHost, name: string): Promise<string> =>
@@ -412,12 +415,6 @@ testInRust(
   },
   60_000,
 )
-/** Make the file of a program as long as this, without anything in it. */
-function lengthen({ files }: SuspendHost, name: string, bytes: number): void {
-  const handle = files.open(ROOT_INO, `/work/${name}`, OpenFlag.WRITE, 0)
-  expect(files.truncate(handle, bytes)).toBe(0)
-  files.close(handle)
-}
 const NO_ROOM = "Out of memory"
 testReleased(
   "a file that is longer than any engine compiles, or than there is room for, is not read",
@@ -428,12 +425,12 @@ testReleased(
       { pages: 1 << 17, spare: 256, small: 256, shared: 1024 },
       { huge: empty },
     )
-    lengthen(large, "huge", 1024 * MIB + 1)
+    resize(await sceneOf(large), "/work/huge", 1024 * MIB + 1)
     expect(await started(large, "huge")).toContain(NO_ROOM)
     isRight(large)
 
     const small = await withFiles(LIMITS, { sparse: empty })
-    lengthen(small, "sparse", 700 * MIB)
+    resize(await sceneOf(small), "/work/sparse", 700 * MIB)
     expect(await started(small, "sparse")).toContain(NO_ROOM)
     isRight(small)
   },

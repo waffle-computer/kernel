@@ -15,8 +15,11 @@ import {
   HANG_MS,
 } from "../../../../apps/one-file/world.ts"
 import { type Page, pageOn } from "../../../../apps/page.ts"
-import { FOLDER, mountOutside } from "../../../../core/outside.ts"
+import type { Root } from "../../../../callers.ts"
+import { coreNamed } from "../../../../core/builds.ts"
+import { FOLDER, mountOutside, saysWhenClosed } from "../../../../core/outside.ts"
 import { endApp, Kernel, Signal, startErrnoOf } from "../../../../core.ts"
+import { sceneOf } from "../../../../scene.ts"
 import { until } from "../../life/tools.ts"
 import { programsOf } from "./in-world.ts"
 import { openIn, Tree } from "./tree.ts"
@@ -38,6 +41,7 @@ afterEach(() => tree.remove())
 interface Scene {
   readonly page: Page
   readonly hosts: readonly SuspendHost[]
+  readonly root: Root
   /** What the programs of another Worker have. */
   readonly others: Kernel
 }
@@ -48,11 +52,13 @@ async function scene(next: Uint8Array, isApart = false): Promise<Scene> {
   const elsewhere = programsOf(tree)
   const options = { memory: LIMITS, compile: compileChecked, checked: true, elsewhere }
   const host = await boot({ Host, ...options })
-  await host.files.patient(() => host.files.makeDirs(FOLDER))
+  const { root } = await sceneOf(host)
+  root.mkdir(FOLDER)
   mountOutside(host.files)
   const { memory, at } = host.kernel
   return {
-    page: pageOn(host),
+    page: await pageOn(host),
+    root,
     hosts: isApart ? [host, beside(host, options, ApartHost)] : [host],
     others: new Kernel(memory, at, 1),
   }
@@ -110,6 +116,9 @@ describe.each([
       const all = await scene(bytes, isApart)
       const { page, hosts, others } = all
       const [before, seen] = [openIn(tree), [] as (readonly string[])[]]
+      const during = before.concat(tree.at("next"))
+      // The Worker that finds the file closes it itself. The other one has it from the kernel, whose core has to say that it is closed.
+      const after = isApart && !saysWhenClosed(coreNamed(process.env.LAB_CORE)) ? during : before
       let pid = 0
       whenWaiting(all, () => {
         seen.push(openIn(tree))
@@ -120,9 +129,9 @@ describe.each([
       expect((await page.ended())[1] & SIGNAL_BITS).toBe(Signal.KILL)
       // Another Worker has read the file and closed it before it asks for the memory.
       const isRead = isApart && what === "memory"
-      expect(seen).toEqual([isRead ? before : before.concat(tree.at("next"))])
-      await until(() => openIn(tree).length === before.length)
-      expect(openIn(tree)).toEqual(before)
+      expect(seen).toEqual([isRead ? after : during])
+      await until(() => openIn(tree).length === after.length)
+      expect(openIn(tree)).toEqual(after)
       others.countMemory(-others.memoryHeld())
       await countIsRight(hosts)
     },
@@ -137,9 +146,8 @@ test.each([
   async (_what, tooMuch, end) => {
     const [own, free] = [200, 20]
     const all = await scene(ending(LOOKED_AT, KIB, { pages: own + free + tooMuch }))
-    const { files } = all.hosts[0]!
-    await files.patient(() => files.makeDirs("/work"))
-    await files.put(FIRST, execs(PROGRAM, { pages: own }), RUNNABLE)
+    all.root.mkdir("/work")
+    all.root.put(FIRST, execs(PROGRAM, { pages: own }), RUNNABLE)
     all.others.countMemory(LIMITS.pages - own - free)
     const before = openIn(tree)
     all.page.start(FIRST)

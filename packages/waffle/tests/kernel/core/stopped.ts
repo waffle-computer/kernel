@@ -68,24 +68,27 @@ import {
   WORKER_BASE,
 } from "../core.ts"
 import {
-  broken,
-  clock,
   copyInto,
   copyOf,
   differences,
+  restore,
+  type Tables,
+  tablesOf,
+} from "../compared-tables.ts"
+import {
+  broken,
+  clock,
   GONE,
   LONG,
   newWorker,
   opensProgram,
   OTHER,
-  restore,
   runsFile,
-  type Tables,
-  tablesOf,
   takesPages,
   WORKER,
   type World,
 } from "../world.ts"
+import { lockFifoInTypeScript } from "../in-typescript.ts"
 import { toRead, toWrite } from "./polling.ts"
 import { auditAdded, Command, dropOldNotes, FIFO, Flock, makeFifo } from "./added.ts"
 import {
@@ -148,6 +151,7 @@ import {
 } from "./programs.ts"
 import { dropNotedEnds, withOwnEnd } from "../how-it-ends.ts"
 import { eventStops, followed, watchAll } from "./event-stops.ts"
+import { Image, programOf, standsFor } from "./image.ts"
 import { MASTER, terminal, TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
 import { hasDeleted, hasLongDeleted, LAST_CLOSES } from "./last-close.ts"
 import { HOST_STOPS, setAlarmOf } from "./stopped-hosts.ts"
@@ -244,7 +248,7 @@ function openEnds(h: Hand): Task {
   // No program here goes on after a wait, so this `open` must not wait.
   going(h, () => openAs(h, FIFO, Rights.READ, FdFlag.NONBLOCK), reader)
   openAs(h, FIFO, Rights.WRITE)
-  h.world.calls.setFlags(reader, 0, 0)
+  h.world.by.setFlags(reader, 0, 0)
   return reader
 }
 /** Another process waits for all bytes of that file. */
@@ -265,19 +269,44 @@ function interrupted(h: Hand): void {
 /** Opens a file for writing, and goes to `place`. */
 function openAt(h: Hand, path: string, place: number, flags = 0): number {
   const fd = h.open(path, { flags, write: true })
-  const at = h.world.calls.seek(h.task, fd, place, Whence.SET)
+  const at = h.world.by.seek(h.task, fd, place, Whence.SET)
   if (at !== place) throw new Error(`${path}: ${at} instead of ${place}`)
   return fd
 }
-/** The two calls of the Rust module that a program doesn't make by itself. */
+/** The calls of the Rust module that a program doesn't make by itself. */
 interface Halves {
   take_pages(caller: number, fd: number, place: number, bytes: number, how: number): number
   give_pages_back(caller: number): number
+  take_to_fill(caller: number, ...filling: Filling): number
+  fill(caller: number, ...filling: Filling): number
 }
+/** A row and the number of its file, a program counted from 1, and a page of it. */
+type Filling = readonly [row: number, file: number, program: number, first: number]
 function inRust({ world, task }: Hand, act: (halves: Halves, caller: number) => number): void {
   const core = world.kernel.core as RustCore | undefined
   if (core) act(core.kernel as unknown as Halves, core.caller(task.slot))
 }
+const TOOL = "/open/tool"
+/** The first one is copied in one step, and the second one takes several. */
+const IMAGE = new Image([programOf(PAGE + 1, 0), programOf(40 * PAGE, 1)])
+const installs =
+  (program: number) =>
+  (h: Hand): void =>
+    IMAGE.install(h.world, TOOL, program)
+/** The Worker that is going to be lost is another one than the one that has made everything ready. */
+function withImage<T>(call: (h: Hand) => T): (h: Hand) => T {
+  return (h) => {
+    IMAGE.giveTo(h.world)
+    return call(h)
+  }
+}
+/** One of the two calls that copy the first program into its file. */
+const copies = (name: "take_to_fill" | "fill"): ((h: Hand) => void) =>
+  withImage((h) => {
+    const row = h.look(TOOL).ino
+    const file = h.world.files.identityOf(row)
+    inRust(h, (core, caller) => core[name](caller, row, file, 1, 0))
+  })
 /** Without a disk there is nothing to save, and so nothing to wait for. */
 const savesOr = (h: Hand, call: () => number): unknown => (h.durable ? waits(call) : call())
 /** One step looks at so many places of the maps of a file, and nearly all of these are holes. */
@@ -299,10 +328,10 @@ function aColdDirectory(h: Hand): void {
 }
 /** The first process waits for a page of its file that only the disk has, and is woken without it. */
 function askDisk(h: Hand): void {
-  const { files, kernel, calls } = h.world
+  const { files, kernel, by } = h.world
   h.open("/open/a", { write: true })
   // It has no page of before, which nobody would free.
-  for (const size of [0, 2 * PAGE]) calls.truncate(h.task, 0, size)
+  for (const size of [0, 2 * PAGE]) by.truncate(h.task, 0, size)
   const row = files.at.inode + h.look("/open/a").ino * InodeField.WORDS
   files.w[row + InodeField.DIRECT] = COLD_MAP
   waits(() => read(h, 0, 100))
@@ -311,7 +340,7 @@ function askDisk(h: Hand): void {
 /** One of its two threads makes the next call, in a directory whose names the page brings. */
 function worksWhereNamesCome(h: Hand): void {
   mkdir(h, NAMES_COME)
-  h.world.files.awaitNames(NAMES_COME)
+  h.world.root.awaitNames(NAMES_COME)
   chdir(h, NAMES_COME)
   thread(h, true)
 }
@@ -524,10 +553,9 @@ const single: Readonly<Record<string, Stop>> = {
       pipe(h)
       pipe(h)
       write(h, 3, BLOCK_BYTES)
-      const { events, signals } = eventsOf(h.world)
-      const { slot } = h.task
-      events.create(slot, 0, false, false, false)
-      signals.create(slot, 1 << Signal.INT, false, false)
+      const program = new EventProgram(h)
+      program.eventfd(0)
+      program.signalfd(-1, setOf(Signal.INT))
       const [timing, watching] = [new Timing(h), new Watching(h)]
       timing.set(timing.create(), LONG_MS)
       watching.control(watching.create(), Ctl.ADD, 0)
@@ -557,7 +585,7 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: (h) => {
       const { slot, pid } = h.task
       const { kernel } = h.world
-      const fd = eventsOf(h.world).signals.create(slot, 1 << Signal.INT, false, false)
+      const fd = new EventProgram(h).signalfd(-1, setOf(Signal.INT))!
       const watching = new Watching(h)
       watching.control(watching.create(), Ctl.ADD, fd)
       kernel.changeMask(slot, 0, 1 << Signal.INT)
@@ -793,7 +821,7 @@ const single: Readonly<Record<string, Stop>> = {
   "read a hole": {
     prepare: (h) => {
       const fd = h.open("/open/a", { write: true })
-      h.world.calls.truncate(h.task, fd, 9000)
+      h.world.by.truncate(h.task, fd, 9000)
     },
     call: (h) => read(h, 0, 9000),
     several: true,
@@ -925,7 +953,7 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "read zeros": {
     prepare: (h) => {
-      h.world.files.device("/dev/zero", Device.ZERO)
+      h.world.root.device("/dev/zero", Device.ZERO)
       h.open("/dev/zero")
     },
     call: (h) => read(h, 0, 5000),
@@ -946,7 +974,7 @@ const single: Readonly<Record<string, Stop>> = {
   "read a piece of it from the start again": {
     prepare: (h) => {
       startedText(h)
-      h.world.calls.seek(h.task, 0, 0, Whence.SET)
+      h.world.by.seek(h.task, 0, 0, Whence.SET)
     },
     call: (h) => read(h, 0, 4),
   },
@@ -961,7 +989,7 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "mount a volume": { call: (h) => volumes(h).mount("/open/d") },
   "mount /proc": {
-    prepare: (h) => h.world.files.makeDirs("/proc"),
+    prepare: (h) => h.world.root.mkdir("/proc"),
     call: (h) => volumes(h).mount("/proc", { computed: true }),
   },
   // Its files go in changes of their own.
@@ -1161,6 +1189,48 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => inRust(h, ({ give_pages_back }, caller) => give_pages_back(caller)),
     quiet: true,
   },
+  "keep a file that waits for the page": {
+    prepare: installs(0),
+    call: (h) => {
+      const core = h.world.kernel.core as RustCore
+      core.keepWaiting(h.task.slot, h.look(TOOL).ino, standsFor(0))
+    },
+  },
+  "take pages for a program that somebody changes": {
+    prepare: installs(0),
+    call: copies("take_to_fill"),
+    several: true,
+  },
+  "copy a program into its file": {
+    prepare: (h) => {
+      installs(0)(h)
+      copies("take_to_fill")(h)
+    },
+    call: copies("fill"),
+  },
+  "open a program of several steps to change it": {
+    prepare: installs(1),
+    call: withImage((h) => h.open(TOOL, { write: true })),
+    several: true,
+  },
+  "read a program where it is": {
+    prepare: (h) => {
+      installs(0)(h)
+      withImage(() => h.open(TOOL))(h)
+    },
+    call: withImage((h) => read(h, 0, 100)),
+  },
+  // Its open file reads the contents of the file from then on.
+  "read a program that somebody has changed": {
+    prepare: (h) => {
+      installs(0)(h)
+      withImage(() => h.open(TOOL))(h)
+      h.open(TOOL, { write: true })
+      fillAt(h, 1, 0, 100)
+    },
+    call: withImage((h) => read(h, 0, 100)),
+    several: true,
+  },
   "ftruncate to less": {
     prepare: (h) => void openAt(h, "/home/u/file", 0),
     call: (h) => resize(h, 0, 5000),
@@ -1331,11 +1401,11 @@ const single: Readonly<Record<string, Stop>> = {
   // One is the last end of a pipe, which has to tell the other end.
   "let go of the two files of a call": {
     prepare: (h) => {
-      const { calls, kernel } = h.world
+      const { by, kernel } = h.world
       pipe(h)
       const files = [0, h.open("/etc/passwd")]
       for (const fd of files) kernel.useFile(h.task.slot, fd)
-      for (const fd of files) calls.close(h.task, fd)
+      for (const fd of files) by.close(h.task, fd)
     },
     call: (h) => h.world.kernel.releaseFiles(h.task.slot),
   },
@@ -1607,7 +1677,7 @@ function hasAnother(h: Hand): void {
     h,
     () => {
       kernel.close(lost.slot, 0)
-      h.open("/open/b")
+      h.open("/open/b", { write: true })
       locksAll(h, 0)
       h.world.five.dup(2, 9, 0)
       hasDeleted(h, "/home/u/file")
@@ -1694,7 +1764,9 @@ const ends: Readonly<Record<string, End>> = {
       makeFifo(h.world)
       h.open(FIFO, { write: true })
       h.open("/etc")
-      locksAll(h, 0)
+      const { kernel } = h.world
+      if (kernel.core) locksAll(h, 0)
+      else lockFifoInTypeScript(h.world, addedTo(kernel).locks, 0)
       const watching = new Watching(h)
       watching.control(watching.create(), Ctl.ADD, 0)
       // It keeps the epoll, and not the file that is watched.
@@ -2199,10 +2271,16 @@ const READS_PROC = [
   "read it for the page",
 ]
 const IN_NO_STEP = new Set(READS_PROC.concat("list", SOCKETS_ONLY_IN_RUST))
-/** In TypeScript the page makes several calls for the first one, and half of the old name is there when the second one stops. */
+/** In TypeScript the page makes several calls for it, or these calls are none of their own. */
 const ONLY_IN_RUST = new Set([
-  "the page's process begins in the root directory",
   "take the name of a process away",
+  "keep a file that waits for the page",
+  "the page's process begins in the root directory",
+  "take pages for a program that somebody changes",
+  "copy a program into its file",
+  "open a program of several steps to change it",
+  "read a program where it is",
+  "read a program that somebody has changed",
 ])
 
 /** What the kernel does after a Worker that is lost, and has no name for outside of it. */

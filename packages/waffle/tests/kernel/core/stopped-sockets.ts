@@ -103,6 +103,10 @@ export const SOCKET_STOPS: Readonly<Record<string, Stop>> = {
   "make a pair of sockets": { call: (h) => socketPair(h) },
   "make a pair that closes with exec and doesn't wait": { call: (h) => socketPair(h, true) },
   "write to a socket": { prepare: (h) => void socketPair(h), call: (h) => write(h, 0, LITTLE) },
+  "send on a connected stream": {
+    prepare: (h) => void socketPair(h),
+    call: (h) => net(h, "send", 0, BUFFER, LITTLE, 0, RESULT),
+  },
   "write to a socket for somebody who waits": {
     prepare: (h) => {
       const child = pairWithChild(h)

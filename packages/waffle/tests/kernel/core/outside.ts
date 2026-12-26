@@ -2,6 +2,7 @@
  * What the walk of the kernel's core has to answer when a path leads into a directory whose files are not in the tables, such as a
  * folder of the computer in Node: where it left the tables, and what is left of the path. Whoever knows those files goes on there.
  */
+import { Making } from "../../../kernel/core/making.ts"
 import {
   Access,
   F,
@@ -15,7 +16,9 @@ import {
   ROOT_INO,
   Volumes,
 } from "../core.ts"
+import type { Root } from "../callers.ts"
 import type { World } from "../world.ts"
+import { Core } from "./builds.ts"
 
 /** Here the files are elsewhere. */
 export const FOLDER = "/open/d"
@@ -92,6 +95,16 @@ export function addKind(kernel: Kernel): void {
 }
 /** For every kernel that is made from now on. */
 export const withKind = (): void => void modules.kernel.push(addKind)
+/**
+ * Whether this core says when it closes a file that is elsewhere for the last time. The one in Rust doesn't yet: the file stays open on
+ * the computer until the runtime ends, and its locks stay too.
+ */
+export const saysWhenClosed = (core: Core): boolean => core === Core.TYPESCRIPT
+/** Its links lead to what a process has open there. */
+export function mountProc(root: Root): void {
+  root.mkdir("/proc")
+  root.make({ kind: Making.MOUNT, path: "/proc", mode: 0o555, pages: 0, isComputed: true })
+}
 /** The inode of the folder. */
 export function mountOutside(files: Files): number {
   files.actFor(0, 0)
@@ -101,7 +114,12 @@ export function mountOutside(files: Files): number {
   return files.paths.outside.directory
 }
 /** Opens something in the folder, as `fd` or as the directory of the caller. Answers its row. */
-export function openInFolder({ kernel, files, seat }: World, folder: number, fd?: number): number {
+export function openInFolder(
+  { kernel, files, seat }: World,
+  folder: number,
+  fd?: number,
+  access: number = Access.Read,
+): number {
   const { slot } = seat.proc
   files.begin()
   const file = kernel.freeFile(slot)
@@ -110,7 +128,7 @@ export function openInFolder({ kernel, files, seat }: World, folder: number, fd?
   if (fd === undefined) {
     kernel.workIn(slot, file, handle)
     kernel.set(FILE_BASE + file * F.WORDS + F.Kind, kind)
-  } else kernel.openAs(slot, fd, file, kind, handle, 0, Access.Read << FILE_ACCESS, 0)
+  } else kernel.openAs(slot, fd, file, kind, handle, 0, access << FILE_ACCESS, 0)
   files.end()
   return file
 }

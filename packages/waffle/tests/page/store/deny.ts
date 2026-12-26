@@ -64,15 +64,54 @@ function pauseAtRefusal(): void {
     }
   }
 }
-/** The names of the files come one by one, and the first one waits. */
-function pauseAtNames(): void {
+/** The names of the files come one by one. The test waits before it asks for the first one, or once it has that. */
+function pauseAtNames(isAsked: boolean): void {
   const { prototype } = FileSystemDirectoryHandle as unknown as {
     prototype: { keys(): AsyncIterableIterator<string> }
   }
   const { keys } = prototype
   prototype.keys = async function* () {
-    await pause()
-    yield* keys.call(this)
+    if (!isAsked) await pause()
+    for await (const name of keys.call(this)) {
+      await pause()
+      yield name
+    }
+  }
+}
+/** How often a Worker that stands still looks whether it may go on. */
+const STILL_MS = 10
+/** Only once, and only when the page has a gate for it. */
+function standStill(): void {
+  if (hasPaused || !given) return
+  hasPaused = true
+  given.gate.postMessage(undefined)
+  while (Atomics.load(given.room, 0) === 0) Atomics.wait(given.room, 0, 0, STILL_MS)
+}
+function pauseInRead(): void {
+  const { read } = FileSystemSyncAccessHandle.prototype
+  FileSystemSyncAccessHandle.prototype.read = function (into, options) {
+    standStill()
+    return read.call(this, into, options)
+  }
+}
+function pauseInSave(): void {
+  const { write, flush } = FileSystemSyncAccessHandle.prototype
+  const words = new TextEncoder().encode(LAST_WORDS)
+  let areWritten = false
+  FileSystemSyncAccessHandle.prototype.write = function (from, options) {
+    areWritten ||= hasPage(from as Uint8Array, words)
+    return write.call(this, from, options)
+  }
+  FileSystemSyncAccessHandle.prototype.flush = function () {
+    flush.call(this)
+    if (areWritten) standStill()
+  }
+}
+function pauseInClose(): void {
+  const { close } = FileSystemSyncAccessHandle.prototype
+  FileSystemSyncAccessHandle.prototype.close = function () {
+    standStill()
+    close.call(this)
   }
 }
 const full = (): Error => new DOMException("the test's disk is full", "QuotaExceededError")
@@ -165,10 +204,14 @@ const troubles: Readonly<Record<Trouble, () => void>> = {
   [Trouble.PAUSE_ROOT]: () => pauseAt(StorageManager.prototype, "getDirectory"),
   [Trouble.PAUSE_LOCK]: () => guardLocks("volume:", pause),
   [Trouble.PAUSE_COMPARE]: () => pauseAt(FileSystemHandle.prototype, "isSameEntry"),
-  [Trouble.PAUSE_NAMES]: pauseAtNames,
+  [Trouble.PAUSE_NAMES]: () => pauseAtNames(false),
+  [Trouble.PAUSE_NAMED]: () => pauseAtNames(true),
   [Trouble.PAUSE_FILE]: () => pauseAt(directories, "getFileHandle"),
   [Trouble.PAUSE_OPEN]: () => pauseAt(FileSystemFileHandle.prototype, "createSyncAccessHandle"),
   [Trouble.PAUSE_HELD]: pauseAtRefusal,
+  [Trouble.PAUSE_READ]: pauseInRead,
+  [Trouble.PAUSE_SAVE]: pauseInSave,
+  [Trouble.PAUSE_CLOSE]: pauseInClose,
 }
 // Before the Worker's own listener, which takes every message for its setup.
 addEventListener("message", (event: MessageEvent<Partial<Gate>>) => {

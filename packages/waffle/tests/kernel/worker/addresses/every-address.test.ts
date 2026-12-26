@@ -13,8 +13,8 @@ import { Kind, SHAPES } from "../../../../kernel/lane/shapes.ts"
 import { sh } from "../../../../kernel/worker/driver.ts"
 import { Misc, Op } from "../../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../../check.ts"
-import { ROOT_INO } from "../../core.ts"
 import { testReleased } from "../../program-tests.ts"
+import { sceneOf } from "../../scene.ts"
 import { build, call, constant, DROP, type Import, type Shape, wide } from "../module.ts"
 import { type Argument, CALLS, Fd, LEFT_OUT, Low, Name, RIGHTS, text } from "./calls.ts"
 
@@ -136,8 +136,8 @@ type Host = Awaited<ReturnType<typeof bootReleased>>
 async function answers(host: Host, name: string): Promise<{ at: string; said: number[] }[]> {
   const moved = CALLS[name]!.flatMap((value, i) => (isPlace(value) ? [i] : []))
   const programs = moved.flatMap((i) => PLACES.map((where) => program(name, i, where)))
-  for (const [i, shape] of programs.entries())
-    await host.files.put(`/work/program${i}`, build(shape), 0o755)
+  const { root } = await sceneOf(host)
+  for (const [i, shape] of programs.entries()) root.put(`/work/program${i}`, build(shape), 0o755)
   const each = programs.map(
     (_, i) => `${AFRESH} work/program${i} < /dev/null > /dev/null 2>&1; echo $?`,
   )
@@ -161,9 +161,9 @@ testReleased(
   "each address may be in the page that the program got last, and none behind it",
   async () => {
     const host = await bootReleased({ checked: true })
-    host.files.makeDirs("/work")
-    host.files.actFor(0, 0)
-    expect(host.files.symlink("file", ROOT_INO, Name.LINK)).toBe(0)
+    const { root } = await sceneOf(host)
+    root.mkdir("/work")
+    root.symlink("file", Name.LINK)
     const all: { at: string; said: number[] }[] = []
     for (const name of Object.keys(CALLS)) all.push(...(await answers(host, name)))
     const wrong = all.filter(({ said: [low, last, behind, far] }) => low !== last || behind !== far)

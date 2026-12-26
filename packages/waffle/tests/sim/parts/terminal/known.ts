@@ -1,6 +1,6 @@
 /**
- * What is known to be wrong at a terminal and not repaired yet. Whoever repairs one of these takes it out. Both are only in the core in
- * TypeScript, and both are about a `read` that begins in the mode `TIMED` and waits for more keys.
+ * What is known to be wrong at a terminal and not repaired yet. Whoever repairs one of these takes it out. All of them are only in the
+ * core in TypeScript. The first two are about a `read` that begins in the mode `TIMED` and waits for more keys.
  */
 export const TerminalKnown = {
   /**
@@ -14,4 +14,9 @@ export const TerminalKnown = {
    * Rust and on Linux the call goes on until it has that many bytes or its time is over.
    */
   LINE_ENDS_A_READ: "known.line-ends-a-read-that-asks-for-more",
+  /**
+   * A Worker makes room for the rest of a long paste, and ends before it has told the page. The core in Rust tells the page when that
+   * Worker is buried. Here nobody does, and the paste goes on when the page looks by itself.
+   */
+  ROOM_OF_AN_ENDED_WORKER: "known.page-not-told-of-room-that-an-ended-worker-has-made",
 } as const

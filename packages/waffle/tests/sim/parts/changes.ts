@@ -15,6 +15,7 @@ export const Source = {
   TTY: kernel("tty.ts"),
   /** The page's side of the terminal. */
   PAGE_SCREEN: kernelFile("terminals", "screen.ts"),
+  PAGE_LOOKS: kernelFile("page", "own", "notices.ts"),
   /** Where the programs here sleep. */
   TABLES: join(import.meta.dir, "tables.ts"),
 } as const

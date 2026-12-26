@@ -1,10 +1,9 @@
 /** When the parent of a stopped program hears of it: once none of its threads runs, so nothing comes from it afterwards. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { bootReleased, bootWith } from "../check.ts"
 import {
   CONTINUED,
   Job,
-  Kernel,
   P,
   Signal,
   THREAD_OVER,
@@ -15,11 +14,14 @@ import {
   stoppedBy,
 } from "../core.ts"
 import { testReleased } from "../program-tests.ts"
+import { chooseForFile, besideHost, sceneOf } from "../scene.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import { I32, Op } from "../../../kernel/worker/wasm-code.ts"
-import { SECOND, scene, type Thread } from "./exec-scene.ts"
+import { SECOND, scene, send, type Thread } from "./exec-scene.ts"
 import { build, call, constant, DROP } from "./module.ts"
+
+await chooseForFile(afterAll)
 
 const PROGRAM = 3
 const SOME_PAGES = 10
@@ -30,14 +32,15 @@ const STOPPED = stoppedBy(Signal.STOP)
 
 /** One thread plays all Workers, so everything has one order. No thread runs yet. */
 function stopScene() {
-  const { page, starter, parent, slot, pid, first, second, third } = scene()
+  const all = scene()
+  const { page, starter, parent, slot, first, second, third } = all
   const out = new Int32Array(2)
   const news = (): number => {
     starter.wait(parent, WaitFor.Any, 0, false, out, false, ANY_NEWS)
     return out[1]!
   }
   const signal = (number: number): void => {
-    expect(starter.kill(pid, number)).toBe(0)
+    expect(send(all, number)).toBe(0)
   }
   const runs = (thread: Thread): void => thread.kernel.setRunning(thread.slot, true)
   const pauses = (thread: Thread): void => {
@@ -109,25 +112,28 @@ async function bareHost() {
   }
   const inside = host as unknown as Inside
   inside.resumed()
-  return { kernel, p, news, inside }
+  const signal = (number: number): void => {
+    expect(kernel.kill(p.pid, number, parent)).toBe(0)
+  }
+  return { host, kernel, p, news, signal, inside }
 }
 test("a program that is stopped before it begins, or gets its turn back, doesn't run", async () => {
-  const { kernel, p, news, inside } = await bareHost()
+  const { kernel, p, news, signal, inside } = await bareHost()
   // Its Worker has just taken it up.
   kernel.setRunning(p.slot, true)
-  kernel.kill(p.pid, Signal.STOP)
+  signal(Signal.STOP)
   expect(news()).toBe(0)
   expect(inside.mayRun(p)).toBe(false)
   expect([news(), news()]).toEqual([STOPPED, 0])
-  kernel.kill(p.pid, Signal.CONT)
+  signal(Signal.CONT)
   expect(inside.mayRun(p)).toBe(true)
 })
 test("a program that waits only for its turn has not stopped yet", async () => {
-  const { kernel, p, news, inside } = await bareHost()
+  const { p, news, signal, inside } = await bareHost()
   expect(inside.mayRun(p)).toBe(true)
   p.yielding = true
   const turn = inside.pause(p)
-  kernel.kill(p.pid, Signal.STOP)
+  signal(Signal.STOP)
   expect(news()).toBe(0)
   await turn
   expect(news()).toBe(0)
@@ -136,10 +142,10 @@ test("a program that waits only for its turn has not stopped yet", async () => {
   expect([news(), news()]).toEqual([STOPPED, 0])
 })
 test("a thread that forks sleeps until the others stand still", async () => {
-  const { kernel, p, inside } = await bareHost()
+  const { host, kernel, p, inside } = await bareHost()
   kernel.addMemory(p.slot, SOME_PAGES)
   // The second thread runs in another Worker.
-  const other = new Kernel(kernel.memory, kernel.at, 1)
+  const other = (await besideHost(host, 1)).kernel
   other.begin()
   other.addModule(PROGRAM, Job.Thread)
   other.learnMemory(kernel.memoryOf(p.slot))
@@ -245,8 +251,9 @@ testReleased(
   "a program writes nothing once its parent has heard that it is stopped",
   async () => {
     const host = await bootReleased({ spread: Spread.NONE })
-    await host.files.put("/usr/bin/writer", writer, 0o755)
-    await host.files.put("/usr/bin/stopper", stopper, 0o755)
+    const { root } = await sceneOf(host)
+    root.put("/usr/bin/writer", writer, 0o755)
+    root.put("/usr/bin/stopper", stopper, 0o755)
     for (let round = 0; round < ROUNDS; round++) {
       const { out } = await sh(host, "(while :; do :; done) & writer & exec stopper")
       expect(out).toMatch(/^v+\|$/)

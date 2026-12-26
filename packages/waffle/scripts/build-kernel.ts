@@ -39,6 +39,10 @@ export const KERNEL: Allowed = {
     "host.notes",
     "host.spend",
     "host.ask",
+    "host.ask_contents",
+    "host.program_of",
+    "host.show",
+    "host.pour",
     "host.asked_over",
     "host.measure",
     "host.random",
@@ -143,15 +147,20 @@ function bridgeOf(
   repository: string,
   features: readonly string[] = [],
   allowed = BRIDGE,
+  target?: string,
 ): Uint8Array {
-  const compiled = compile(repository, "bridge", features)
+  const compiled = compile(repository, "bridge", features, target)
   return withMemoryPlace(withNet(finishModule(BRIDGE_SECTION, compiled, allowed)))
+}
+/** What is in `CORE_FILE`: the core, and the small module beside programs. */
+export function coreForPage(repository: string, target?: string): Uint8Array {
+  const core = finishModule(CORE_FILE, compile(repository, "core", [], target), KERNEL)
+  return withSection(core, BRIDGE_SECTION, bridgeOf(repository, [], BRIDGE, target))
 }
 /** Makes what a page loads, in `out`. */
 export function buildForPage(repository: string, out: string): void {
   mkdirSync(out, { recursive: true })
-  const core = finishModule(CORE_FILE, compile(repository, "core", []), KERNEL)
-  writeFileSync(join(out, CORE_FILE), withSection(core, BRIDGE_SECTION, bridgeOf(repository)))
+  writeFileSync(join(out, CORE_FILE), coreForPage(repository))
   // No program could catch what is thrown here, and the Worker of the lanes needs the exception itself. So it has no net.
   const lanes = finishModule(LANES_FILE, compile(repository, "bridge", FOR_LANES), LANES)
   writeFileSync(join(out, LANES_FILE), lanes)

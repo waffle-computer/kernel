@@ -3,8 +3,10 @@ import { expect, test } from "bun:test"
 import { ETXTBSY } from "../../../../kernel/abi/wire.ts"
 import { Pending } from "../../../../kernel/late/pending.ts"
 import { isSameSource, sourceOf } from "../../../../kernel/late/source.ts"
-import { Errno, Files, NONE, PAGE_OWNER, ROOT_INO, Signal } from "../../core.ts"
-import { clear, put } from "./changes.ts"
+import { Errno, Files, NONE, PAGE_OWNER, Signal } from "../../core.ts"
+import { sceneOf } from "../../scene.ts"
+import { clear, later, put } from "./changes.ts"
+import { patient } from "./other-process.ts"
 import { LOOKED_AT, ONE, OTHER, TWO } from "./programs.ts"
 import { EXECS, HANG_MS, NOTHING, world } from "./world.ts"
 
@@ -15,6 +17,7 @@ test(
     const [first, second] = [await sourceOf(ONE), await sourceOf(TWO)]
     const { host, run, other, isClean } = await world({ isApart: true })
     const { files, kernel } = host
+    const scene = await sceneOf(host)
     const page = new Files(kernel.memory, kernel.at, PAGE_OWNER + 1)
     const contents = async (source: Int32Array) => (isSameSource(source, first) ? ONE : TWO)
     const pending = new Pending(kernel, page, { contents }, (ino, source, bytes) =>
@@ -26,16 +29,16 @@ test(
     for (let step = 0, end = 0; end !== NONE; step++) {
       const dir = `/work/replaced-${step}`
       const one = `${dir}/one`
-      await put(files, dir)
-      await files.patient(() => files.unlink(ROOT_INO, one))
-      expect(await page.patient(() => page.imageFile(one, first, ONE.length))).toBe(0)
+      await put(other, dir)
+      await patient(() => other.unlink(one))
+      scene.make([later(one, first, ONE.length)])
       expect(await run(dir, PATH, NOTHING, 0)).toBe(LOOKED_AT)
-      end = await run(dir, PATH, () => other.imageFile(one, second, TWO.length), step)
+      end = await run(dir, PATH, () => scene.tryMaking(later(one, second, TWO.length)), step)
       if (end !== NONE) {
         ends.add(end)
         expect(await run(dir, PATH, NOTHING, 0)).toBe(OTHER)
       }
-      await clear(files, dir)
+      await clear(other, dir)
       await isClean()
     }
     // Never a mixture of both. In the Worker that gets it, no call is left that could say why it can't run.

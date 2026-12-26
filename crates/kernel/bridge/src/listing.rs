@@ -90,10 +90,14 @@ pub extern "C" fn path_readlink(
         }),
     }
 }
-/// What there is no room for is left out, and the program learns only how much it has.
+/// What there is no room for is left out, and the program learns only how much it has. Linux looks at nothing else when there is no
+/// room at all.
 #[inline(always)]
 fn read_link(directory: i32, path: u32, bytes: u32, to: u32, room: u32, out: u32) -> Here<()> {
     turns(bytes);
+    if room == 0 {
+        return Some(Err(Errno::EINVAL.into()));
+    }
     let Some(path) = Path::of(path, bytes) else {
         return bad_address();
     };

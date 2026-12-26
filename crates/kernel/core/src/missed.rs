@@ -5,7 +5,7 @@
 use crate::needs::Need;
 use crate::path::Name;
 use abi::Refusal;
-use abi::layout::Errno;
+use abi::layout::{Errno, Wants};
 use ground::ids::InodeId;
 use ground::tables::area::{Area, PATH_ROOM, Side};
 
@@ -20,13 +20,13 @@ impl Missed {
     /// Another walk begins.
     #[inline(always)]
     pub fn forget(area: &Area) {
-        area.wanted().directory().put(None);
+        area.wanted().of().put(None);
     }
     /// What the walk since then has noted, if a name was missing.
     #[inline(always)]
     pub fn of(area: &'static Area) -> Option<Missed> {
         let wanted = area.wanted();
-        let directory = wanted.directory().get()?;
+        let directory = wanted.of().get()?;
         let place = wanted.text().get() - area.path(Side::First).place();
         let is_in_link = place >= PATH_ROOM;
         let (side, from) = if is_in_link {
@@ -48,7 +48,8 @@ pub fn missing_here(area: &Area, directory: InodeId, name: Name) -> Refusal {
         return Need::Names(directory).note(area);
     }
     let wanted = area.wanted();
-    wanted.directory().put(Some(directory));
+    wanted.what().put(Wants::Name);
+    wanted.of().put(Some(directory));
     wanted.text().put(name.text.place());
     wanted.length().put(name.text.len());
     Errno::ENOENT.into()

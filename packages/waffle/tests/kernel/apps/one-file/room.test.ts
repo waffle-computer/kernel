@@ -7,8 +7,9 @@ import type { HostOptions } from "../../../../kernel/worker/options.ts"
 import { SuspendHost } from "../../../../kernel/worker/suspend-host.ts"
 import { rewriteInterruptsOwned } from "../../../../interrupt/rewriter-internal.ts"
 import { bootWith } from "../../check.ts"
-import { endApp, Kernel, Signal, startErrnoOf } from "../../core.ts"
+import { endApp, Signal, startErrnoOf } from "../../core.ts"
 import { Op } from "../../../../kernel/worker/wasm-code.ts"
+import { besideHost, sceneOf } from "../../scene.ts"
 import { build, call, constant } from "../../worker/module.ts"
 import { threaded } from "../../worker/threaded.ts"
 import { type Page, pageOn } from "../page.ts"
@@ -20,16 +21,17 @@ const KIB = 1024
 const LIMITS: MemoryLimits = { pages: 1000, spare: 100, small: 256, shared: 300 }
 /** What a program keeps of them after its end. */
 const KEPT = 250
+/** The Worker of other programs, which no host here has. They only take room. */
+const ELSEWHERE = 3
 const ADMISSION = { admitter: async () => rewriteInterruptsOwned }
 
 async function withPrograms(
   host: SuspendHost,
   programs: Readonly<Record<string, Uint8Array<ArrayBuffer>>>,
 ): Promise<Page> {
-  const { files } = host
-  await files.patient(() => files.makeDirs("/work"))
-  for (const [name, bytes] of Object.entries(programs))
-    await files.put(`/work/${name}`, bytes, RUNNABLE)
+  const { root } = await sceneOf(host)
+  root.mkdir("/work")
+  for (const [name, bytes] of Object.entries(programs)) root.put(`/work/${name}`, bytes, RUNNABLE)
   return pageOn(host)
 }
 /** Its status, or the errno of a program that did not start. */
@@ -47,7 +49,7 @@ test.each([
       kept: { slots: 12, pages: 480, grown: 32, ahead: 0 },
       compile: (id, source, checked, signal) => compile(id, source, ADMISSION, checked, signal),
     })
-    const { kernel, slots } = host
+    const { slots } = host
     const page = await withPrograms(host, {
       large: build({ functions: [{ code: [], export: "_start" }], pages: KEPT }),
       small: ending(LOOKED_AT, bytes),
@@ -55,9 +57,8 @@ test.each([
     page.start("/work/large")
     expect(endOf((await page.ended())[1])).toBe(0)
     expect(slots.held).toBe(KEPT)
-    // What the programs of another Worker have.
-    const { memory, at } = kernel
-    new Kernel(memory, at, 1).countMemory(LIMITS.pages - KEPT - free)
+    const { kernel: others } = await besideHost(host, ELSEWHERE)
+    others.countMemory(LIMITS.pages - KEPT - free)
     page.start("/work/small")
     expect(endOf((await page.ended())[1])).toBe(LOOKED_AT)
   },
@@ -114,8 +115,8 @@ describe.each(NEXT)("%s", (_what, next, path) => {
         first: execs(path, { pages: OWN }),
         next: next(pages),
       })
-      const { memory, at } = host.kernel
-      new Kernel(memory, at, 1).countMemory(LIMITS.pages - OWN - FREE)
+      const { kernel: others } = await besideHost(host, ELSEWHERE)
+      others.countMemory(LIMITS.pages - OWN - FREE)
       page.start("/work/first", { cwd: "/work" })
       expect(endOf((await page.ended())[1])).toBe(end)
     },
@@ -132,7 +133,7 @@ test(
       next: alone(OWN + FREE),
     })
     const { kernel } = host
-    const others = new Kernel(kernel.memory, kernel.at, 1)
+    const { kernel: others } = await besideHost(host, ELSEWHERE)
     others.countMemory(LIMITS.pages - OWN - FREE)
     const { starve } = kernel
     // Somebody else waits for nearly as much, and gets it as soon as it is free while this Worker waits.
@@ -170,8 +171,8 @@ describe.each(["next", IN_IMAGE])(
         expect(endOf((await page.ended())[1])).toBe(LOOKED_AT)
         expect(host.shared.held).toBe(had)
         // Beside the first program there would be no room for what the memory lacks, not even for a small one.
-        const { memory, at } = host.kernel
-        new Kernel(memory, at, 1).countMemory(FOR_LARGE - wanted + tooMuch)
+        const { kernel: others } = await besideHost(host, ELSEWHERE)
+        others.countMemory(FOR_LARGE - wanted + tooMuch)
         page.start("/work/first", { cwd: "/work" })
         expect(endOf((await page.ended())[1])).toBe(end)
       },

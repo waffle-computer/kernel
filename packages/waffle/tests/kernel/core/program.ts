@@ -386,10 +386,17 @@ export class Program {
     const size = this.view.getBigInt64(STAT_SIZE, true)
     return size === -1n ? undefined : Number(size)
   }
-  /** Changes the mask, for the signals whose bits `set` has. */
+  /** Changes the mask, for the signals whose bits `set` has. The one before that is in `oldMask` then. */
   mask(how: number, set: bigint): number | undefined {
+    this.maskToCome = set
+    return this.call(PROC, "signal_mask", how, MASK, PENDING)
+  }
+  /** What the call finds where it takes the mask from. */
+  set maskToCome(set: bigint) {
     this.view.setBigUint64(MASK, set, true)
-    return this.call(PROC, "signal_mask", how, MASK, 0)
+  }
+  get oldMask(): bigint {
+    return this.view.getBigUint64(PENDING, true)
   }
   /** Waits for a signal with this mask, or with its own one. */
   suspend(set?: bigint, bytes = set === undefined ? 0 : MASK_BYTES): number | undefined {

@@ -9,8 +9,9 @@ import type { Image } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { pageOn } from "../apps/page.ts"
 import { bootReleased } from "../check.ts"
-import { Job, Kernel, NONE, P, Signal, type Task } from "../core.ts"
+import { Job, NONE, P, Signal, type Task } from "../core.ts"
 import { testReleased } from "../program-tests.ts"
+import { besideHost } from "../scene.ts"
 
 /** In bytes. Without a stack of its own, a new program was lost from the least one on that a shell needs to wait, and for 1,800 more. */
 const MORE = [256, 768, 1280, 1792]
@@ -62,7 +63,6 @@ class Narrow extends SuspendHost {
 
   override wait(p: Task): Promise<void> {
     const { comes } = this
-    // On a slow machine it may give way to others first, which is no wait.
     if (!comes || p.outside || p.yielding) return super.wait(p)
     this.comes = undefined
     comes()
@@ -99,11 +99,21 @@ async function leastFor(canWait: (bytesLeft: number) => Promise<boolean>): Promi
 /** A Worker, and the tables as another one sees them. */
 async function bootNarrow() {
   const memory = { pages: AMPLE, spare: 0, small: 256, shared: 1024 }
-  const spread = Spread.BUSY
-  const given = { Host: Narrow, memory, spread, diagnostic: () => {} }
+  const given = {
+    Host: Narrow,
+    memory,
+    spread: Spread.BUSY,
+    diagnostic: () => {},
+    // Keep the child on its parent's instance until it dispatches the job. If a time slice splits them,
+    // the parent can already be asleep when the sender installs its callback for the next wait.
+    sliceMs: Infinity,
+    lentSliceMs: Infinity,
+    sharedSliceMs: Infinity,
+    wakeSliceMs: Infinity,
+  }
   const host = (await bootReleased(given)) as Narrow
   const { kernel } = host
-  const other = new Kernel(kernel.memory, kernel.at, kernel.worker + 1)
+  const other = (await besideHost(host, kernel.worker + 1)).kernel
   return { host, other, memory }
 }
 /** With another Worker, which takes each shell in the background and sends it back once somebody waits for that. */
@@ -138,31 +148,29 @@ async function withSender(arrives = (_slot: number): void => {}) {
 testReleased(
   "a program that waits for memory is not lost when it begins on a stack that is nearly full",
   async () => {
-    let kept = 0
+    let released = 0
     let isShort = false
     const { host, other, memory, canWait, least } = await withSender(() => {
       if (!isShort) return
-      kept = KEPT
       other.countMemory(KEPT)
       // Shells that have ended leave theirs for the next ones.
       host.slots.makeRoom()
       memory.pages = host.kernel.memoryHeld()
+      // The request must come on the padded stack, before this turn gives way.
+      queueMicrotask(() => other.helpStarving())
     })
     other.onStarving = () => {
-      other.countMemory(-kept)
-      kept = 0
+      other.countMemory(-KEPT)
+      released++
     }
-    const looks = setInterval(() => other.helpStarving(), 1)
-    for (const more of MORE) {
+    for (const [i, more] of MORE.entries()) {
       const left = (await least()) + more
       isShort = true
       expect(await canWait(":", left)).toBe(true)
-      // It has waited until it got them.
-      expect(kept).toBe(0)
+      expect(released).toBe(i + 1)
       isShort = false
       memory.pages = AMPLE
     }
-    clearInterval(looks)
   },
   TIMEOUT_MS,
 )
@@ -187,15 +195,18 @@ testReleased(
   async () => {
     let isStopped = false
     let stopped = NONE
+    /** Who has started it. */
+    let shell = NONE
     let count = 0
     const { host, other, canWait, least } = await withSender((slot) => {
       if (!isStopped) return
       stopped = other.proc(slot, P.Pid)
-      other.kill(stopped, Signal.STOP)
+      shell = other.proc(slot, P.Parent)
+      other.kill(stopped, Signal.STOP, shell)
     })
     host.stands = () => {
       count++
-      setTimeout(() => other.kill(stopped, Signal.CONT), STOPPED_MS)
+      setTimeout(() => other.kill(stopped, Signal.CONT, shell), STOPPED_MS)
       // This Worker has something to look at when that begins to wait.
       other.starve(false)
     }
@@ -214,7 +225,7 @@ testReleased(
   async () => {
     const { host, other } = await bootNarrow()
     const { kernel, calls } = host
-    const page = pageOn(host)
+    const page = await pageOn(host)
     const { workIn } = calls
     let isAway = false
     let count = 0
