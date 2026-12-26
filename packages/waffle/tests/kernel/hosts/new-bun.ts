@@ -17,6 +17,7 @@ import type { World } from "../world.ts"
 import {
   beginWith,
   COLUMNS,
+  DIRECTORY,
   ENV,
   HUNG,
   inTime,
@@ -103,6 +104,8 @@ export class NewInBun implements Machine {
     const { scene } = this
     beginRoot(scene)
     try {
+      const parent = path.replace(DIRECTORY, "")
+      if (parent) scene.root.mkdir(parent)
       scene.root.put(path, bytes, mode)
     } finally {
       endRoot(scene)
