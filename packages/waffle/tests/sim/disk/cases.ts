@@ -2,7 +2,7 @@ import { Engine, FaultKind, IoCall, type CallPoint, type Fault } from "./device.
 import { APART } from "../../../store/disk/flushes.ts"
 import { AfterFailure, Survival, type Survivors } from "./medium.ts"
 import { KEPT, OpKind, type Op } from "./model.ts"
-import { NOTHING_SURVIVES, op, turn, type DiskInput } from "./scenario.ts"
+import { FILLED, NOTHING_SURVIVES, op, turn, type DiskInput } from "./scenario.ts"
 import { End, type Turn } from "./tab.ts"
 
 const BLOCK = 4096
@@ -421,6 +421,39 @@ export const oldFolderWithTornRecord = (loose: number): DiskInput => ({
   ),
   loose,
 })
+
+/** Pages that have one item in the tree together. */
+const STRETCH_BLOCKS = 64
+const FAR = { at: 9 * STRETCH_BLOCKS * BLOCK, length: MAPPED_BLOCKS * BLOCK }
+const readFar = op(OpKind.READ, FAR)
+const readFilled = op(OpKind.READ, { path: FILLED })
+/** One more block in each stretch of a large file lies elsewhere. That makes its items so long that the tree has the last ones in another node than the file. */
+const farApart: readonly Op[] = Array.from({ length: 10 }, (_, stretch) =>
+  op(OpKind.WRITE, { at: (stretch * STRETCH_BLOCKS + 30) * BLOCK, length: BLOCK }),
+)
+/** In so many writes a save puts those contents into the room that is free then. */
+const CONTENTS_RUNS = 2
+/**
+ * A tab writes the end of that file again. The open file ends when the tree needs that node for the new places, and then the disk is full
+ * for a while. All of the file has left memory when the tab reads what it has written.
+ */
+export const treeLacksPlaces: DiskInput = {
+  ...scenario(
+    CHROMIUM,
+    turn(manyBlocks("/a").concat(sync, farApart, sync, settlesTrees), NEW_TREES),
+    turn([op(OpKind.WRITE, FAR), readFilled, sync, readFilled, readFilled, readFar, sync], {
+      ...SECOND,
+      faults: [
+        commitFault({ call: IoCall.READ, kind: FaultKind.ENDED }),
+        commitFault({ call: IoCall.WRITE, nth: CONTENTS_RUNS, times: 6, kind: FaultKind.FULL }),
+      ],
+    }),
+    turn([readFar], { tab: 2 }),
+  ),
+  pages: SMALL_CACHE,
+  filled: 176,
+  isForgetful: true,
+}
 
 /** On a disk that keeps what a flush has saved: of the first root record only two bytes arrive, before anything is saved. */
 export const firstRecordCut = scenario(

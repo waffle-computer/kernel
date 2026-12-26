@@ -122,6 +122,14 @@ export const FOLDER_FIRST: DiskDefect = {
   caughtBy: DiskCheck.STATE,
   foundIn: "an-old-folder-is-freed-between-power-cuts",
 }
+/** After a save that was cut off, the tree still has the old places of what the save has written. */
+export const OLD_TREE_READ: SuiteMutant = {
+  name: "reads-from-a-tree-that-lacks-changes",
+  file: diskFile("disk-loads.ts"),
+  find: "    if (!source.updateTree(ino)) return -Errno.IO\n",
+  replace: "",
+  caughtBy: DiskCheck.CONTENTS,
+}
 const GAP_NOT_TOLD: SuiteMutant = {
   name: "gap-not-told",
   file: LOG,
