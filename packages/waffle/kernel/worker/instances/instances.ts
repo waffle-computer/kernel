@@ -21,6 +21,12 @@ import { Slots } from "./slots.ts"
 /** Makes an instance, in `memory` when there is one already. `given` is as for `instantiate`. */
 type Begin = (program: Program, given: SharedMemory | Grow, memory?: WebAssembly.Memory) => Image
 
+/**
+ * An engine that had no memory may have none again soon after it has given some: a program had perhaps just left that, and whoever
+ * asks first gets the next. After so long without a refusal it counts as one that has memory.
+ */
+const CALM_MS = 60_000
+
 /** How many pages a memory for `program` has at least. A saved one had `pages`. */
 const neededFor = ({ first }: Program, pages: number): number => Math.max(pages, first.pages)
 
@@ -28,11 +34,9 @@ export class Instances {
   readonly budget: MemoryBudget
   readonly slots: Slots
   readonly shared: SharedImages
-  /**
-   * So many pages the engine itself has refused in this Worker, and has given nobody as many since. The budget says nothing about
-   * that.
-   */
-  refused = Infinity
+  /** The engine may have no memory for so many pages or more, because it had none before. The budget says nothing about that. */
+  private refused = Infinity
+  private refusedAt = 0
   /** What every later run of its program must find. This one has not run yet. A test refuses it. */
   firstBytes = ({ program: { first }, place: { guest } }: Image): Uint8Array =>
     guest.bytes.slice(first.from, first.from + first.length)
@@ -65,7 +69,26 @@ export class Instances {
     this.shared = new SharedImages(kernel, mostPages, this.budget, (known) =>
       options.shareMemory?.(known),
     )
-    kernel.onStarving = (isExhausted) => this.slots.makeRoom(isExhausted)
+    kernel.onStarving = (isExhausted) => {
+      // The other Worker doesn't say how much it has asked for.
+      if (isExhausted) this.hasRefused(1)
+      this.slots.makeRoom(isExhausted)
+    }
+  }
+
+  /** Whether the engine may have no memory for `pages`, by what this Worker and all others have found. */
+  mayRefuse(pages: number): boolean {
+    this.kernel.helpStarving()
+    return pages >= this.refused
+  }
+  private hasRefused(pages: number): void {
+    this.refused = Math.min(this.refused, pages)
+    this.refusedAt = performance.now()
+  }
+  private hasGiven(pages: number): void {
+    const { calmMs = CALM_MS } = this.options
+    if (performance.now() - this.refusedAt >= calmMs)
+      this.refused = Math.max(this.refused, pages + 1)
   }
 
   /**
@@ -81,7 +104,7 @@ export class Instances {
       program.runs--
       // It has asked for them, and comes back after each round of those that give up something.
       this.slots.dropEmpty()
-      if (isExhausted(error)) this.refused = Math.min(this.refused, neededFor(program, pages))
+      if (isExhausted(error)) this.hasRefused(neededFor(program, pages))
       throw error
     }
   }
@@ -121,7 +144,7 @@ export class Instances {
     if (pages > 0) this.checkRoomFor(program, pages, memory)
     const image = this.forSaved(this.made(program, memory), pages)
     // What was here before says nothing about what the engine still has.
-    if (!memory && neededFor(program, pages) >= this.refused) this.refused = Infinity
+    if (!memory) this.hasGiven(neededFor(program, pages))
     return image
   }
   /**
