@@ -794,6 +794,29 @@ const cases: Cases = {
     cold.cold("resize, once it can", getsLonger, 0)
     f.isWhole(h)
   },
+  "a read gets what comes before a page that the disk cannot read"(f) {
+    const PAGES = 6
+    const cold = new Cold(f)
+    const { h, file } = cold
+    const fd = cold.try(() => make(h, "/open/long"))
+    f.equal("write", fill(h, fd, PAGES * PAGE_BYTES), 0)
+    // The first one takes one step, and the other several.
+    for (const pages of [2, PAGES]) {
+      const bytes = pages * PAGE_BYTES
+      f.equal("back to the start", seek(h, fd, 0), 0)
+      cold.cold("the first page", () => readAt(h, fd, 0, PAGE_BYTES), 0)
+      file.isBad = true
+      cold.gives(`${pages} pages at a place`, () => readAt(h, fd, 0, bytes), 0)
+      f.equal(`what ${pages} pages at a place bring`, moved(h), PAGE_BYTES)
+      cold.gives(`${pages} pages`, () => read(h, fd, bytes), 0)
+      f.equal(`what ${pages} pages bring`, moved(h), PAGE_BYTES)
+      cold.gives("the next read", () => read(h, fd, bytes), Errno.IO)
+      file.isBad = false
+      cold.gives("the next read, once the disk can", () => read(h, fd, PAGES * PAGE_BYTES), 0)
+      f.equal("the rest", moved(h), (PAGES - 1) * PAGE_BYTES)
+    }
+    f.isWhole(h)
+  },
   "the disk cannot read a page of a file that is read or written"(f) {
     const PAGES = 6
     const cold = new Cold(f)
