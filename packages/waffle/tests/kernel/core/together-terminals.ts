@@ -257,6 +257,8 @@ const stepOf: Choose = (dice, side, slot, index) => {
     case 2:
     case 3: {
       const master = masters.length > 0 && !dice.rarely(20) ? dice.of(masters) : fd
+      // Of a terminal that is no master, only Rust says what Linux says. `repaired.ts` has that.
+      if (!masters.includes(master)) return tell(master, Ioctl.TIOCSPTLCK, wordOf(0))
       const file = kernel.file(slot, master)
       const terminal = kernel.fileWord(file, F.Target)
       const isLocked = terminalsOf(kernel).get(terminal, Y.Locked) !== 0

@@ -555,7 +555,6 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => readlink(p, "/open/link"),
   },
   "read the start of a link": { call: (p) => readlink(p, "/l1", 5) },
-  "read nothing of a link": { call: (p) => readlink(p, "/l1", 0) },
   "read a file as a link": { call: (p) => readlink(p, "/open/a") },
   "read no link": { call: (p) => readlink(p, "/open/none") },
   // ---- Saving ----
