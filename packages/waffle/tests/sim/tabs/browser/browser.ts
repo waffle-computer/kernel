@@ -91,6 +91,8 @@ export interface FileNews {
   closed(client: string): void
   /** It has asked in vain, because the site's files are broken. `isByChance`: no page can help it. */
   refused(client: string, isByChance: boolean): void
+  /** Its question for a file from before a clear has deleted what others made after it. `isInTime`: as for `Reach.breaks`. */
+  deletes(client: string, isInTime: boolean): void
   writes(client: string, bytes: Uint8Array, before: Uint8Array): void
   /** It takes the lock away from whoever has it, before that happens. */
   steals(client: string, lock: string): void
@@ -191,6 +193,7 @@ export class Browser {
         client: files,
         answer: () => new Promise((resolve) => this.post(name, resolve, "file")),
         breaks: (isInTime) => void (this.isBrokenByChance = isInTime),
+        deletes: (isInTime) => this.news.deletes(name, isInTime),
         refused: () => this.news.refused(name, this.isBrokenByChance),
         opened: () => this.news.opened(name),
         closed: () => this.news.closed(name),

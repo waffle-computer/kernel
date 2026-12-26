@@ -73,7 +73,7 @@ const CORE = "kernel/core/"
  * Rust or are only for those that do. A new file is one of them until it is added here.
  */
 const WITHOUT_RUST = new Set(
-  ["area.ts", "core-from.ts", "long-times.ts", "shared-numbers.ts", "source.ts"].map(
+  ["area.ts", "core-from.ts", "handling.ts", "long-times.ts", "shared-numbers.ts", "source.ts"].map(
     (file) => `${CORE}${file}`,
   ),
 )

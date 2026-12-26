@@ -1,7 +1,9 @@
 /** Where rooted paths begin, for the scripts of this folder that compare how both versions follow them. */
 import { PathHow } from "../../../kernel/core/shared-numbers.ts"
 import { End, Links, type Start } from "../../../kernel/page/own/rooted/walk.ts"
-import { type Files, FileType, newStat, ROOT_INO, type StoreStat, USER, Volumes } from "../core.ts"
+import { Making } from "../../../kernel/core/making.ts"
+import { FileType, type StoreStat, USER } from "../core.ts"
+import type { World } from "../world.ts"
 import type { Dice } from "./dice.ts"
 import { pathBy, TOP } from "./grown-tree.ts"
 
@@ -27,13 +29,14 @@ export const startAt = ({ row, ino, volume }: StoreStat, links: Links = Links.FO
 })
 
 /** Somewhere in the tree another volume begins, with a tree of its own. */
-export function mountIn(files: Files, dice: Dice): void {
-  files.actFor(0, 0)
+export function mountIn(world: World, dice: Dice): void {
+  const { root } = world
   const at = `${TOP}/${pathBy(dice, 2)}`
-  const stat = newStat()
-  const isFree = files.stat(ROOT_INO, at, true, stat) === 0 && stat.type === FileType.DIR
-  if (!isFree || files.pathOf(stat.row) === TOP) return
-  if (new Volumes(files).mount(at) < 0) return
-  files.mkdir(ROOT_INO, `${at}/a`, MODE)
-  files.symlink("/b", ROOT_INO, `${at}/b`)
+  const seen = root.stat(at)
+  const isFree = typeof seen !== "number" && seen.type === FileType.DIR
+  if (!isFree || seen.ino === root.look(TOP).ino) return
+  const pages = world.at.pages / 4
+  if (world.tryMaking({ kind: Making.MOUNT, path: at, mode: MODE, pages }) < 0) return
+  root.mkdir(`${at}/a`)
+  root.symlink("/b", `${at}/b`)
 }

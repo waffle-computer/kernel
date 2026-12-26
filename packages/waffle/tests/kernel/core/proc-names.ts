@@ -14,18 +14,8 @@ import { FileSystem } from "../../../kernel/core-ts/combined/devices.ts"
 import { MAX_FDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { ENTRIES, Entry } from "../../../kernel/core-ts/late/proc.ts"
 import { Errno, FOLLOW, Head, P, STAT_BYTES, type Task } from "../core.ts"
-import {
-  AT_CWD,
-  broken,
-  clearOpenedNames,
-  clock,
-  copyOf,
-  differences,
-  restore,
-  stopClock,
-  tablesOf,
-  type World,
-} from "../world.ts"
+import { clearOpenedNames, copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
+import { AT_CWD, broken, clock, stopClock, type World } from "../world.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
 import { Dice } from "./dice.ts"
@@ -380,14 +370,14 @@ class Names extends Scene {
   /** Gives a process a program, a directory to work in and open files. */
   private furnish(task: Scene["tasks"][number]): void {
     const { dice, h } = this
-    const { calls, kernel, seat } = h.world
+    const { by, kernel, seat } = h.world
     const path = dice.of(PROGRAMS)
     kernel.commands.runs(task.slot, { path, args: new Uint8Array(4), name: path })
     if (!this.lives(task)) return
     seat.proc = task
-    calls.chdir(task, dice.of(PLACES))
+    by.chdir(task, dice.of(PLACES))
     for (let count = dice.below(OPEN_FILES); count > 0; count--)
-      if (dice.rarely(4)) calls.pipe(task, 0)
+      if (dice.rarely(4)) by.pipe(task, 0)
       else h.open(dice.of(OPENED), { write: dice.rarely(5) })
   }
   private lives({ slot, pid }: Scene["tasks"][number]): boolean {
@@ -581,12 +571,12 @@ class Names extends Scene {
   }
   private listSome(): void {
     const { dice, h } = this
-    const { calls } = h.world
+    const { by } = h.world
     const path = dice.rarely(3) ? this.path() : dice.of(LISTED)
     const fd = h.open(path, { flags: Open.DIRECTORY })
     if (fd < 0) return
     for (let count = 0; count < 4; count++) this.compare({ ...this.list(fd), opened: path })
-    calls.close(h.task, fd)
+    by.close(h.task, fd)
   }
   private useSome(): void {
     const { dice, h } = this
@@ -597,7 +587,7 @@ class Names extends Scene {
     const isNameOnly = how.flags === Open.PATH
     for (let count = 0; count < 3; count++)
       this.act({ ...this.useOpen(fd), isNameOnly, opened: path })
-    h.world.calls.close(h.task, fd)
+    h.world.by.close(h.task, fd)
   }
   private changeSome(): void {
     const { dice } = this

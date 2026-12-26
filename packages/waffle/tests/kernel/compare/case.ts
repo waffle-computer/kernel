@@ -3,7 +3,6 @@ import { FdFlag, Open, type SignalMode, WaitId, WaitOption } from "../../../kern
 import {
   DupFlag,
   END,
-  FIRST_VOLUME,
   FOLLOW,
   freePage,
   Head,
@@ -17,15 +16,10 @@ import {
   STAT_BYTES,
   STEP_LOOKS,
   type Task,
-  Volumes,
-  F,
   type LockKind,
-  LockMode,
-  Locks,
-  NO_END,
 } from "../core.ts"
-import type { RustCore } from "../../../kernel/core/core.ts"
 import { observe as observeFor } from "../core/eventful.ts"
+import { lockAll as lockFor } from "../core/programs.ts"
 import { allWritten, AT_CWD } from "../world.ts"
 import type { Answer, Program } from "./program.ts"
 
@@ -136,14 +130,9 @@ export function thread(p: Program, isBegun = true): number {
 }
 /** Files in this directory are only in memory. */
 export const MEMORY = "/open/d"
-export function mountMemory({ world: { files, kernel } }: Program): number {
-  const volume = new Volumes(files, kernel.core as RustCore | undefined).mount(MEMORY)
-  if (volume <= FIRST_VOLUME) throw new Error(`no volume: ${volume}`)
-  return volume
-}
+export const mountMemory = ({ world: { root } }: Program): void => root.mount(MEMORY)
 /** The disk Worker copies all pages that have changed, so they are off the list and no write may touch them. */
-export function freezePages({ world: { files } }: Pick<Program, "world">): void {
-  const { w, at } = files
+export function freezePages({ world: { at, store: w } }: Pick<Program, "world">): void {
   for (let page = w[Head.DIRTY_PAGES]!; page !== END;) {
     const row = at.pageTable + page * PageField.WORDS
     const next = w[row + PageField.NEXT]!
@@ -160,15 +149,10 @@ export function freezePages({ world: { files } }: Pick<Program, "world">): void 
 export function allSaved(p: Pick<Program, "world">): void {
   freezePages(p)
   allWritten(p.world)
-  p.world.files.w[Head.MARKED] = 1
+  p.world.store[Head.MARKED] = 1
 }
 /** Locks all of an open file, for the process or for whoever has that file. */
-export function lockAll(p: Program, slot: number, fd: number, kind: LockKind): void {
-  const { files, kernel } = p.world
-  const file = kernel.file(slot, fd)
-  const inode = files.inoOf(kernel.fileWord(file, F.Target))
-  const all = { kind, inode, mode: LockMode.WRITE, start: 0, end: NO_END }
-  if (new Locks(kernel).change(slot, file, all, false) !== 0) throw new Error("no lock")
-}
+export const lockAll = (p: Program, owner: Task, fd: number, kind: LockKind): void =>
+  lockFor(p.world, owner, fd, kind)
 /** The caller hears of all that happens to a file, or in a directory, with a new descriptor. */
 export const observe = (p: Program, path: string): void => observeFor(p.world, p.task, path)

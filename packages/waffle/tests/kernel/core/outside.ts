@@ -2,6 +2,7 @@
  * What the walk of the kernel's core has to answer when a path leads into a directory whose files are not in the tables, such as a
  * folder of the computer in Node: where it left the tables, and what is left of the path. Whoever knows those files goes on there.
  */
+import { Making } from "../../../kernel/core/making.ts"
 import {
   Access,
   F,
@@ -15,6 +16,7 @@ import {
   ROOT_INO,
   Volumes,
 } from "../core.ts"
+import type { Root } from "../callers.ts"
 import type { World } from "../world.ts"
 
 /** Here the files are elsewhere. */
@@ -92,6 +94,11 @@ export function addKind(kernel: Kernel): void {
 }
 /** For every kernel that is made from now on. */
 export const withKind = (): void => void modules.kernel.push(addKind)
+/** Its links lead to what a process has open there. */
+export function mountProc(root: Root): void {
+  root.mkdir("/proc")
+  root.make({ kind: Making.MOUNT, path: "/proc", mode: 0o555, pages: 0, isComputed: true })
+}
 /** The inode of the folder. */
 export function mountOutside(files: Files): number {
   files.actFor(0, 0)

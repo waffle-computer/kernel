@@ -1,7 +1,7 @@
 /** The calls on terminals of a program without code, and what stops in the middle of them. */
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
-import { FILE_ACCESS, Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import { Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import {
   Flush,
   Ioctl,
@@ -9,13 +9,19 @@ import {
   PtyFlag,
   TermiosWord,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
-import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
-import { Disposition, P, T, Task, TERMINAL_BASE } from "../core.ts"
+import { Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
+import { Disposition, P, Task } from "../core.ts"
 import { OTHER } from "../world.ts"
 import { StillWaits } from "../still-waits.ts"
-import { pageSide } from "./page-terminals.ts"
+import {
+  makeForPage,
+  makeTerminal,
+  openSide,
+  pageAsks,
+  pageSide,
+  takeRest,
+} from "./page-terminals.ts"
 import { fillText, made, moved, read, setsid, waits, wordAt, write } from "./programs.ts"
-import { terminalsOf } from "./with-terminals.ts"
 
 const PROC = "runtime_proc"
 /** Where a program has its settings and its answers. */
@@ -23,11 +29,9 @@ const [ANSWER, SETTINGS] = [256, 320] as const
 export const [MASTER, SLAVE] = [0, 1] as const
 /** The number of the first terminal that somebody makes. */
 const FIRST = 0
-const READ_WRITE = 3 << FILE_ACCESS
 const OUT_RING = 32_768
 /** What the page gets of the last output at once. */
 const PIECE_BYTES = 8192
-const [ROWS, COLUMNS] = [24, 80] as const
 
 const ioctl = (h: Hand, fd: number, request: Ioctl, arg: number = ANSWER): number =>
   made(h, PROC, "tty_ioctl", fd, request, arg)
@@ -63,32 +67,18 @@ function inChild(h: Hand, act: () => void): Task {
 }
 /** The caller gets a terminal of the page as its first descriptor. */
 export function ofPage(h: Hand): void {
-  const { kernel } = h.world
-  const terminals = terminalsOf(kernel)
-  kernel.update(() => {
-    terminals.create(Master.PAGE, ROWS, COLUMNS)
-    terminals.open(h.task.slot, FIRST, READ_WRITE, 0, true)
-  })
+  makeForPage(h.world.kernel, h.task.slot)
 }
 /** What the page asks for while somebody else has the lock. */
-function pageAsks(h: Hand, word: Y, value: number): void {
-  Atomics.store(h.world.words, TERMINAL_BASE + FIRST * T.WORDS + word, value)
-  terminalsOf(h.world.kernel).note(FIRST)
-}
+const asks = (h: Hand, word: Y, value: number): void => pageAsks(h.world.kernel, FIRST, word, value)
 /** The caller has printed `text` on a terminal of the page, which is its first descriptor. */
 function printedForPage(h: Hand, text: string): void {
   ofPage(h)
   write(h, 0, fillText(h, text))
 }
 /** Takes one piece of what was printed. The last one comes with the end of the terminal. */
-function takeRest({ task, world: { kernel } }: Hand): void {
-  const terminals = terminalsOf(kernel)
-  if (kernel.core) return void kernel.core.takeRest(task.slot, FIRST)
-  kernel.update(() => {
-    terminals.line(FIRST).takeOutput(new Uint8Array(OUT_RING))
-    terminals.hangUp(FIRST)
-  })
-}
+const takesRest = ({ task, world: { kernel } }: Hand): void =>
+  takeRest(kernel, task.slot, FIRST, OUT_RING)
 /** The page takes all that it can see, and then `writer` fills the whole ring. It has no reason to wait. */
 function hasAllRoom(h: Hand, writer: Task): readonly string[] {
   const { kernel, seat } = h.world
@@ -196,34 +186,27 @@ export const TERMINAL_STOPS: Readonly<Record<string, Stop>> = {
       hears(h, Signal.WINCH)
       hears(h, Signal.HUP)
       ofPage(h)
-      pageAsks(h, Y.AskedSize, (50 << 16) | 133)
-      pageAsks(h, Y.AskedEnd, 1)
+      asks(h, Y.AskedSize, (50 << 16) | 133)
+      asks(h, Y.AskedEnd, 1)
     },
     call: (h) => write(h, 0, 100),
     several: true,
   },
   "the page makes a terminal that nobody sees": {
-    call: ({ world: { kernel } }) => {
-      if (kernel.core) return kernel.core.makeTerminal(ROWS, COLUMNS, 0, true)
-      return kernel.update(() => terminalsOf(kernel).createForPage(ROWS, COLUMNS, 0, true))
-    },
+    call: ({ world: { kernel } }) => makeTerminal(kernel, true),
   },
   "the page opens the side of programs": {
-    prepare: ({ world: { kernel } }) =>
-      void kernel.update(() => terminalsOf(kernel).create(Master.PAGE, ROWS, COLUMNS)),
-    call: ({ task, world: { kernel } }) => {
-      if (kernel.core) return kernel.core.openSide(task.slot, FIRST, PtyFlag.NOCTTY)
-      return kernel.update(() => terminalsOf(kernel).open(task.slot, FIRST, READ_WRITE, 0, false))
-    },
+    prepare: ({ world: { kernel } }) => void makeTerminal(kernel),
+    call: ({ task, world: { kernel } }) => openSide(kernel, task.slot, FIRST, false),
   },
   "the page takes the last output, and hangs up": {
     prepare: (h) => printedForPage(h, "hello\n"),
-    call: takeRest,
+    call: takesRest,
     wakes: true,
   },
   "the page takes a part of the last output": {
     prepare: (h) => printedForPage(h, "x".repeat(PIECE_BYTES + 1)),
-    call: takeRest,
+    call: takesRest,
     wakes: true,
   },
 }

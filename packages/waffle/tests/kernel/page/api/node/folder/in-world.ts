@@ -15,12 +15,19 @@ import { computerWith, type Tree } from "./tree.ts"
 
 const OWNER = { uid: 0, gid: 0 }
 
-/** Mounts it at `FOLDER`. `own` are the calls to the computer that the test answers itself. */
-export function mountIn(world: World, tree: Tree, own: Partial<Computer>): void {
-  mountOutside(world.files)
-  const { tables, calls } = folderOf(tree, own)()
-  tables!(world.kernel)
-  calls!(world.calls)
+/** Mounts it at `FOLDER` for these Workers of one system. `own` are the calls to the computer that the test answers itself. */
+export function mountIn(
+  [first, ...others]: readonly [World, ...World[]],
+  tree: Tree,
+  own: Partial<Computer>,
+): void {
+  mountOutside(first.files)
+  const make = folderOf(tree, own)
+  for (const { kernel, calls } of [first, ...others]) {
+    const feature = make()
+    feature.tables!(kernel)
+    feature.calls!(calls)
+  }
 }
 /** Lets a Worker of a test start the programs in the tree. Several Workers can have it together. `mountOutside` mounts it for all. */
 export function programsOf(tree: Tree): NonNullable<HostOptions["elsewhere"]> {

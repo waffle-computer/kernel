@@ -2,6 +2,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { sourceOf } from "../../../kernel/late/source.ts"
 import { exited } from "../core.ts"
+import { sceneOf } from "../scene.ts"
 import { givesWorkers, type Lanes, openLanes } from "./lane-page.ts"
 import { ending, execs, spawns } from "./one-file/programs.ts"
 
@@ -20,9 +21,11 @@ afterEach(() => {
   for (const worker of workers.splice(0)) worker.terminate()
 })
 
-type Prepare = (lanes: Lanes) => Promise<void> | void
-const put = ({ host }: Lanes, path: string, bytes: Uint8Array): void =>
-  host.files.putNow(path, bytes, 0o755)
+type Prepare = (lanes: Lanes) => Promise<void>
+async function put({ host }: Lanes, path: string, bytes: Uint8Array): Promise<void> {
+  const { root } = await sceneOf(host)
+  root.put(path, bytes, 0o755)
+}
 const script = (names: string): Uint8Array => new TextEncoder().encode(`#!${names}\n`)
 const KINDS: Readonly<Record<string, Prepare>> = {
   "in a file": (page) => put(page, STARTED, ending(STATUS, SMALL)),
@@ -30,11 +33,11 @@ const KINDS: Readonly<Record<string, Prepare>> = {
   "that the page vouches for": async (page) => {
     const bytes = ending(STATUS)
     page.vouched.add(await sourceOf(bytes), bytes.length)
-    put(page, STARTED, bytes)
+    await put(page, STARTED, bytes)
   },
-  "that a script names": (page) => {
-    put(page, "/named", ending(STATUS))
-    put(page, STARTED, script("/named"))
+  "that a script names": async (page) => {
+    await put(page, "/named", ending(STATUS))
+    await put(page, STARTED, script("/named"))
   },
   "of the system": (page) => put(page, STARTED, script("/usr/bin/system")),
 }

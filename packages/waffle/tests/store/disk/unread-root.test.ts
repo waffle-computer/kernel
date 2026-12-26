@@ -1,23 +1,20 @@
-import { expect, test } from "bun:test"
-import {
-  checkDisk,
-  OpenFlag,
-  PAGE,
-  ROOT_INO,
-  type SharedStore,
-  type StoreSizes as Sizes,
-} from "../../kernel/core.ts"
+import { afterAll, expect, test } from "bun:test"
+import { checkDisk, OpenFlag, PAGE } from "../../kernel/core.ts"
 import { HandleLost, Unreadable } from "../../../store/disk/disk-file.ts"
 import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
 import { BadFile } from "../bad-file.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { type Mounted, mounted } from "../mounted.ts"
+import { type Mounted, mounted, type Sizes } from "../mounted.ts"
+import type { Programs } from "../programs.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 /**
  * A mount looks at the two root records twice, and compares them again whenever its file is open again. The device may give one
  * of them in one look and not in the next. That says nothing about whose volume it is.
  */
-const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
+const SIZES: Sizes = { inodes: 256, pages: 256 }
 const ROOT_BYTES = 128
 /** Both leave the volume with a record in each place. */
 const SAVED = 4
@@ -36,17 +33,17 @@ class Blinking extends BadFile {
   }
 }
 
-function put(store: SharedStore, path: string, value: number): void {
-  const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+function put(store: Programs, path: string, value: number): void {
+  const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
   expect(store.write(h, new Uint8Array(PAGE).fill(value), 0)).toBe(PAGE)
   store.close(h)
 }
-function save(store: SharedStore, path: string, value: number): void {
+function save(store: Programs, path: string, value: number): void {
   put(store, path, value)
   expect(store.sync()).toBe(0)
 }
-function valueOf(store: SharedStore, path: string): number {
-  const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+function valueOf(store: Programs, path: string): number {
+  const h = store.open(path, OpenFlag.READ, 0)
   if (h < 0) return h
   const page = new Uint8Array(PAGE)
   const count = store.read(h, page, 0)

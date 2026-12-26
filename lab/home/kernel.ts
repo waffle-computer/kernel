@@ -8,7 +8,7 @@ import {
 } from "../../packages/waffle/kernel/core-ts/abi/calls.ts"
 import { candidates, interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
 import { PollBit } from "../../packages/waffle/kernel/abi/poll-wire.ts"
-import { clearSeat, type Entrance, jspiEntrance, jspiPlacement, type Placement } from "../../packages/waffle/kernel/core-ts/abi/placement.ts"
+import { clearSeat, type Entrance, jspiEntrance, jspiPlacement, type Placement } from "../../packages/waffle/kernel/abi/placement.ts"
 import {
   Access, ChildCode, EACCES, EAGAIN, EBADF, ECHILD, EEXIST, EINTR, EINVAL, EISDIR, ELOOP, ENOENT, ENOEXEC, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, EPERM, EPIPE,
   ESPIPE, ESRCH, FdFlag, FT_CHAR, FT_DIR, FT_FILE, FT_SYMLINK, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
@@ -21,7 +21,7 @@ import {
 } from "./program.ts"
 import { MemoryPool } from "./memories.ts"
 import { Phase, Phases } from "./phases.ts"
-import { nsOf, putNs, TIME_NOW } from "../../packages/waffle/kernel/core-ts/files/src/time.ts"
+import { nsOf, putNs, TIME_NOW } from "../../packages/waffle/store/time.ts"
 import { Inode, Kind, now, Tree } from "./tree.ts"
 
 /** `AT_FDCWD` in Waffle's libc. */

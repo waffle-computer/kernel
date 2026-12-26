@@ -107,8 +107,8 @@ const LATER: Partial<Record<Site, readonly string[]>> = {
 const CHECKED = { LOCK_CHECKS: "true" }
 const MODULES = "core"
 /** `hosts/page-core-in-rust.ts` gets the core from there. */
-const CORE_PLACE = `/${MODULES}/${FOLDER_FOR_PAGES}`
-const WITH_RUST = { CORE_PLACE: JSON.stringify(CORE_PLACE) }
+export const CORE_PLACE = `/${MODULES}/${FOLDER_FOR_PAGES}`
+export const WITH_RUST = { CORE_PLACE: JSON.stringify(CORE_PLACE) }
 export interface SiteOptions {
   readonly isChecked?: boolean
   /** A folder that `scripts/build-kernel.ts` has made. The kernel of the page then has the core in Rust. */
@@ -171,7 +171,7 @@ const filesAtRoot: BunPlugin = {
 }
 const COMMON: readonly BunPlugin[] = [receipts, testsInPage, filesAtRoot]
 /** What asks for the core in Rust, in the place of what asks for none. */
-const coreOfSite: BunPlugin = {
+export const coreOfSite: BunPlugin = {
   name: "the core of the site",
   setup(build) {
     // Where a page starts the system as in a product.

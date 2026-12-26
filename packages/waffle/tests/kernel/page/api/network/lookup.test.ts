@@ -2,7 +2,7 @@
  * `network().lookup` finds the addresses of a name as `getaddrinfo` does in a program: an address as it is, then
  * `/etc/hosts`, then whoever `egress.resolve` asks, in the order of musl.
  */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { AsRoot } from "../../../../../kernel/page/own/as-root.ts"
 import { addNameFiles } from "../../../../../kernel/page/own/name-files.ts"
 import { LookupHint } from "../../../../../kernel/page/own/network/name-lookup.ts"
@@ -19,6 +19,9 @@ import { isInRust } from "../../../core/files.ts"
 import type { FileRuntime } from "../files/file-runtime.ts"
 import { endAll, start } from "../rooted/product.ts"
 import { Names, type Zone } from "./names.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 

@@ -9,6 +9,7 @@ import { rewriteInterruptsOwned } from "../../../../interrupt/rewriter-internal.
 import { bootWith } from "../../check.ts"
 import { endApp, Kernel, Signal, startErrnoOf } from "../../core.ts"
 import { Op } from "../../../../kernel/worker/wasm-code.ts"
+import { sceneOf } from "../../scene.ts"
 import { build, call, constant } from "../../worker/module.ts"
 import { threaded } from "../../worker/threaded.ts"
 import { type Page, pageOn } from "../page.ts"
@@ -26,10 +27,9 @@ async function withPrograms(
   host: SuspendHost,
   programs: Readonly<Record<string, Uint8Array<ArrayBuffer>>>,
 ): Promise<Page> {
-  const { files } = host
-  await files.patient(() => files.makeDirs("/work"))
-  for (const [name, bytes] of Object.entries(programs))
-    await files.put(`/work/${name}`, bytes, RUNNABLE)
+  const { root } = await sceneOf(host)
+  root.mkdir("/work")
+  for (const [name, bytes] of Object.entries(programs)) root.put(`/work/${name}`, bytes, RUNNABLE)
   return pageOn(host)
 }
 /** Its status, or the errno of a program that did not start. */

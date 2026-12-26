@@ -17,7 +17,18 @@ import {
   type Task,
 } from "../core.ts"
 import { GONE, newWorker, opensProgram, takesPages, WORKER, type World } from "../world.ts"
-import { type Cases, childOf, close, CREATE, lockAll, open, pipe, thread, unlink } from "./case.ts"
+import {
+  type Cases,
+  childOf,
+  close,
+  CREATE,
+  lockAll,
+  open,
+  pipe,
+  READ_WRITE,
+  thread,
+  unlink,
+} from "./case.ts"
 import type { Program } from "./program.ts"
 
 const [SOME_PAGES, SOME_PROCESSES] = [100, 3] as const
@@ -41,10 +52,10 @@ function lives(p: Program): void {
   const [lost, theirs] = childIn(p)
   thread(theirs)
   childOf(theirs)
-  open(theirs, "/open/b")
+  open(theirs, "/open/b", { rights: READ_WRITE })
   // The locks go at once, and the files only when the Worker has stopped. The first of these is somebody else's too.
-  lockAll(p, lost.slot, FILE, LockKind.FLOCK)
-  for (const kind of [LockKind.PROCESS, LockKind.FLOCK]) lockAll(p, lost.slot, OWN_FILE, kind)
+  lockAll(p, lost, FILE, LockKind.FLOCK)
+  for (const kind of [LockKind.PROCESS, LockKind.FLOCK]) lockAll(p, lost, OWN_FILE, kind)
   const { kernel } = theirs
   kernel.addMemory(lost.slot, SOME_PAGES)
   if (kernel.reserve(lost.slot, 2 * BLOCK_BYTES) === NONE) throw new Error("no blocks")
@@ -166,7 +177,7 @@ export const BURIAL_CASES: Cases = {
   "bury a Worker that was closing files": {
     isInPieces: true,
     buries: GONE,
-    prepare: (p) => [pipe(p), open(p, "/open/a"), lockAll(p, p.task.slot, FILE, LockKind.FLOCK)],
+    prepare: (p) => [pipe(p), open(p, "/open/a"), lockAll(p, p.task, FILE, LockKind.FLOCK)],
     call: (p) => {
       for (const fd of [WRITES, FILE]) letsGo(p, fd)
       return bury(p)

@@ -1,6 +1,6 @@
 /** Every call reads a program's memory once: another thread may change it between two reads, see `Guest`. */
 import "../../../kernel/core-install.ts"
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { BLOCK, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
 import { ENDLESS, type Placement } from "../../../kernel/abi/placement.ts"
@@ -12,6 +12,11 @@ import { type Kind, type Shape, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { brokenRules, LockTaken, OpenFlag, PAGE, ROOT_INO, type Task } from "../core.ts"
 import { makeWorld, newWorker, OTHER, type World } from "../world.ts"
 import { ChangingGuest } from "./changing.ts"
+import { Core } from "../core/builds.ts"
+import { chooseForFile } from "../scene.ts"
+
+// This tries objects and calls that only the core in TypeScript has. The file goes with that one.
+await chooseForFile(afterAll, Core.TYPESCRIPT)
 
 const PAGES = 2
 const WASI = "wasi_snapshot_preview1"

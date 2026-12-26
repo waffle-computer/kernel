@@ -1,15 +1,17 @@
 /** When a folder of the computer counts as unmounted. Whoever waited for that may take away the disk that it is on. */
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { openSync } from "node:fs"
 import { computer } from "../../../../../../kernel/node/folder/computer.ts"
 import type { Folders } from "../../../../../../kernel/node/folder/folders.ts"
 import type { ForThreads } from "../../../../../../kernel/node/folder/for-threads.ts"
 import { TOP } from "../../../../../../kernel/node/folder/table.ts"
 import { Said, Word } from "../../../../../../kernel/node/folder/turn.ts"
+import { chooseForFile } from "../../../../scene.ts"
 import { sleep } from "../../case.ts"
 import { foldersWith, orderOf } from "./in-world.ts"
 import { openIn, Tree } from "./tree.ts"
 
+await chooseForFile(afterAll)
 const THREAD = 1
 /** Longer than anybody looks away who waits for it. */
 const SOON_MS = 20

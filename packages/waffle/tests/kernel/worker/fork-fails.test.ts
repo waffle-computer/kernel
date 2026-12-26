@@ -8,8 +8,9 @@ import { type HostOptions, Spread } from "../../../kernel/worker/options.ts"
 import { engine, type Image, type Program, type Snapshot } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
-import { Doing, Job, Kernel } from "../core.ts"
+import { Doing, Job } from "../core.ts"
 import { testReleased } from "../program-tests.ts"
+import { besideHost } from "../scene.ts"
 
 const KILLED = 137
 /** The status of a program that a fault of its own has ended. */
@@ -135,10 +136,15 @@ class Counting extends SuspendHost {
     return false
   }
 }
+/** Another Worker has found the engine out of memory. */
+async function exhausted(host: SuspendHost, worker: number): Promise<void> {
+  const { kernel } = await besideHost(host, worker)
+  kernel.starve(true)
+}
 /** The first Worker has nothing to do, and can go on with a saved shell. */
 async function homeIsIdle(host: SuspendHost): Promise<void> {
   const { id } = await host.programFor("dash")
-  const home = new Kernel(host.kernel.memory, host.kernel.at, 0)
+  const home = (await besideHost(host, 0)).kernel
   for (const kind of [Job.Resume, Job.ResumeWhole]) home.addModule(id, kind)
   home.begin()
 }
@@ -161,7 +167,7 @@ testReleased("an engine that has given a memory again may have none the next tim
 })
 testReleased("a fork is told in time when another Worker had no memory before", async () => {
   const host = await bootOne()
-  new Kernel(host.kernel.memory, host.kernel.at, 1).starve(true)
+  await exhausted(host, 1)
   takeAllButOne(host)
   expect(await sh(host, STAYS)).toMatchObject(isTold)
   engine.doing = doing
@@ -176,7 +182,7 @@ testReleased.each([
     const isSent = async (wasExhausted: boolean): Promise<boolean> => {
       const host = (await bootOne({ Host: Counting, worker, sliceMs: 1 })) as Counting
       if (worker !== 0) await homeIsIdle(host)
-      if (wasExhausted) new Kernel(host.kernel.memory, host.kernel.at, 2).starve(true)
+      if (wasExhausted) await exhausted(host, 2)
       expect((await sh(host, script)).out).toBe("parent\n")
       return host.sentAway > 0
     }
@@ -196,7 +202,7 @@ async function bootRefused(options: Partial<HostOptions> = {}): Promise<SuspendH
     sliceMs: Infinity,
     ...options,
   })
-  new Kernel(host.kernel.memory, host.kernel.at, 1).starve(true)
+  await exhausted(host, 1)
   // It hears of that at its first fork.
   await sh(host, "(:)")
   return host
@@ -275,7 +281,7 @@ testReleased(
   "a child stays where its parent has an instance when there may be no other",
   async () => {
     const host = await bootOne({ spread: Spread.CROWDED, kept: NONE_KEPT })
-    new Kernel(host.kernel.memory, host.kernel.at, 1).starve(true)
+    await exhausted(host, 1)
     refuseCopies(() => host.counters.taken > 0, Infinity)
     const { out } = await sh(host, queued(1))
     expect({ out, taken: host.counters.taken }).toEqual({ out: "3\n", taken: 0 })
@@ -286,7 +292,7 @@ testReleased(
 const LEAVES = `echo a >x; cat x; (while :; do :; done) & job=$!; cat x & wait $!; echo $?; kill $job; wait $job || :`
 testReleased("a program starts where it has an instance when there may be no other", async () => {
   const host = await bootOne({ spread: Spread.CROWDED, kept: NONE_KEPT })
-  new Kernel(host.kernel.memory, host.kernel.at, 1).starve(true)
+  await exhausted(host, 1)
   refuseCopies(() => host.counters.taken > 0, Infinity, Doing.NewInstance)
   const { out } = await sh(host, LEAVES)
   expect({ out, taken: host.counters.taken }).toEqual({ out: "a\na\n0\n", taken: 0 })
