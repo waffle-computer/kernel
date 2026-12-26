@@ -59,6 +59,7 @@ const WITHOUT_LOCK: Reasons = {
   "needs::wait_for": "the question for the disk Worker, once it is answered",
   "long_writes::move_to": "pages that no file has yet, and that only this Worker uses",
   "memories::count_memory": "only the Worker itself counts what its programs have",
+  "memories::count_memories": "the same",
   "memories::set_memory_pages":
     "only the program that has the memory says how much of it is its own",
   "memories::grow_memory": "the same, and it looks again when another thread was faster",

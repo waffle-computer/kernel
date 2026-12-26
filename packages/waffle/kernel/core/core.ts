@@ -24,6 +24,7 @@ export interface CoreModules extends Tables {
 type Wake = (address: number, count: number, offset: number) => number
 interface BridgeExports {
   readonly current: WebAssembly.Global<"i32">
+  readonly known: WebAssembly.Global<"i64">
   readonly wake: Wake
 }
 export type Imports = Record<string, Record<string, WebAssembly.ImportValue>>
@@ -32,17 +33,19 @@ export type Imports = Record<string, Record<string, WebAssembly.ImportValue>>
 export class Beside {
   /** Wakes threads of the program that wait for a word of its memory. A Wasm function, for the program's own table. */
   readonly wake: Wake
-  private readonly current: WebAssembly.Global<"i32">
   constructor(
-    exports: BridgeExports,
+    private readonly globals: BridgeExports,
     private readonly core: RustCore,
   ) {
-    this.current = exports.current
-    this.wake = exports.wake
+    this.wake = globals.wake
   }
-  /** From now on this process calls. Nothing that a program can reach sets it. */
+  /**
+   * From now on this process calls. Nothing that a program can reach sets it. Its program may be smaller than the one before it in
+   * this memory, so the module has to ask again how large it is.
+   */
   enter(slot: number): void {
-    this.current.value = this.core.caller(slot)
+    this.globals.current.value = this.core.caller(slot)
+    this.globals.known.value = 0n
   }
 }
 /** A call that the part beside programs offers. It exports it as `MODULE.NAME`, by the names of the import that it stands in for. */
@@ -262,12 +265,13 @@ export class RustCore extends HostCalls {
     return {}
   }
   /**
-   * Put the fast calls into the imports of a program with this memory. The ones that were there take over when a call cannot be
-   * fast, and when `budget` says that it is time to look at the clock. `waits` is how the program waits, and `broken` gets what
-   * went wrong in a call.
+   * Put the fast calls into the imports of a program with this memory, of which it counts so many `pages` as its own. The imports
+   * that were there take over when a call cannot be fast, and when `budget` says that it is time to look at the clock. `waits` is
+   * how the program waits, and `broken` gets what went wrong in a call.
    */
   beside(
     memory: WebAssembly.Memory,
+    pages: () => number,
     imports: WebAssembly.Imports,
     budget: WebAssembly.Global,
     waits: Waits,
@@ -287,7 +291,7 @@ export class RustCore extends HostCalls {
     const { exports } = new WebAssembly.Instance(
       isShared ? this.modules.sharedBridge : this.modules.bridge,
       {
-        program: { memory },
+        program: { memory, pages },
         kernel: this.kernel,
         stage: this.copies(memory),
         host: waits,

@@ -174,7 +174,8 @@ function besideWorld(
     pause: pause as WebAssembly.ImportValue,
     wait_for_lock: (() => core.around.awaitLock()) as WebAssembly.ImportValue,
   }
-  const beside = core.beside(guest.memory, imports, budget, waits, seat.broken)
+  const pages = (): number => guest.pages()
+  const beside = core.beside(guest.memory, pages, imports, budget, waits, seat.broken)
   const through = (name: Name): Call => {
     const call = imports[IMPORTS[name][0]]![IMPORTS[name][1]] as unknown as Call
     return (...args) => {

@@ -22,7 +22,7 @@ import { AREA, ASKED, ROOM } from "./area.ts"
 import { type CoreModules, type Imports, offeredBy, RustCore } from "./core.ts"
 import { answerOf } from "./reply.ts"
 import { ActsAs, Answer, Step } from "./shared-numbers.ts"
-import { areaOf, roomOf } from "./tables.ts"
+import { areaOf, pagesIn, roomOf } from "./tables.ts"
 import type { Waits } from "./waits.ts"
 
 const WORD_BYTES = 4
@@ -291,7 +291,8 @@ export class PageCore {
       (imports[module] ??= {})[name] = notHere
     const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)
     const broken = newBroken()
-    const beside = core.beside(modules.tables, imports, budget, this.waits(core), broken)
+    const pages = (): number => pagesIn(modules.tables)
+    const beside = core.beside(modules.tables, pages, imports, budget, this.waits(core), broken)
     const enter = (slot: number): void => {
       budget.value = ENDLESS
       beside.enter(slot)
