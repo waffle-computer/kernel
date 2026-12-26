@@ -578,9 +578,8 @@ const loadedCases: readonly PageCase[] = [
   {
     name: "a removal waits for a script whose interpreter is a link",
     right: [false, true],
-    async got(place) {
-      const { runtime } = place
-      await place.sh("ln -s /usr/bin/dash /work/shell")
+    async got({ runtime }) {
+      await (await runtime.filesystem.root("/work")).symlink("/usr/bin/dash", "shell")
       const text = "echo up\nwhile sleep 0.05; do :; done\n"
       const installation = await installPrograms(runtime, [
         script("/usr/bin/stays", "/work/shell", text),
