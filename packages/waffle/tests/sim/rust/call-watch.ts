@@ -1,5 +1,14 @@
 import { BLOCK } from "../../../kernel/abi/calls.ts"
-import { DiskState, Head, isDirty, LoadField, LoadState } from "../../kernel/core.ts"
+import {
+  DiskState,
+  Head,
+  isDirty,
+  type KernelLayout,
+  LoadField,
+  LoadState,
+  stepPages,
+  StoreErrno as Errno,
+} from "../../kernel/core.ts"
 import { Ended, type Tables } from "../disk/calls.ts"
 
 /** What a core that answers beside the disk Worker has to do besides what the volume shows. */
@@ -10,6 +19,18 @@ export const RustCheck = {
   WAKES: "disk.is-woken",
 } as const
 export type Check = (property: string, holds: boolean, cause: string, detail: string) => void
+
+/** Only the disk Worker's side here puts a call off. The core says what the call waits for. */
+const PUT_OFF: ReadonlySet<unknown> = new Set([-Errno.AGAIN, BigInt(-Errno.AGAIN)])
+
+/** A step of a write has so many pages more, for the map of its file. */
+const MAPS_OF_STEP = 3
+/**
+ * With fewer free pages than these, the core may leave a long write: it keeps some for what comes from the disk, for programs that
+ * need few, and for a step of a write into memory, and has to have a step of its own beside them.
+ */
+const pagesForLongWrite = (at: KernelLayout): number =>
+  Math.max(4, at.pages >> 6) + (at.pages >> 4) + 2 * (stepPages(at) + MAPS_OF_STEP)
 
 /** What the tables say that a call can change. */
 interface Seen {
@@ -23,6 +44,7 @@ interface Seen {
 /** Looks at each call that the core in Rust makes. */
 export class CallWatch {
   private readonly words: Int32Array
+  private readonly pagesForLongWrite: number
   /** The last save that a call has asked for. */
   private ticket: number | undefined
   constructor(
@@ -32,6 +54,7 @@ export class CallWatch {
     private readonly check: Check,
   ) {
     this.words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+    this.pagesForLongWrite = pagesForLongWrite(at)
   }
 
   /** Whether a call has asked for a page or a name, and has no answer yet. */
@@ -52,11 +75,20 @@ export class CallWatch {
     const isComing = ticket !== undefined && Atomics.load(words, Head.SYNC_DONE) - ticket < 0
     this.check(RustCheck.WAKES, isComing, "a call waits for a save that nobody makes", name)
   }
+  /** The core has not made a long write. It says the same without a reason as when there is no room for one. */
+  leftLongWrite(): void {
+    const { words } = this
+    const free = Atomics.load(words, Head.PAGES_LEFT)
+    const hasRoom = free >= this.pagesForLongWrite && Atomics.load(words, Head.FULL) === 0
+    const cause = "the core in Rust leaves a long write for which there is room"
+    this.check(RustCheck.MAKES, !hasRoom, cause, `${free} pages are free`)
+  }
 
   private whole<T>(name: string, call: () => T): T {
     try {
       const answer = call()
-      this.check(RustCheck.MAKES, true, "", name)
+      const cause = "the core in Rust puts a call off and asks for nothing"
+      this.check(RustCheck.MAKES, !PUT_OFF.has(answer), cause, name)
       return answer
     } catch (error) {
       if (error instanceof Ended) throw error

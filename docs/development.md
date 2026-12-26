@@ -304,7 +304,9 @@ has the same thread here, and nobody could sleep until it answers.
 The volume does not show all that this core has to do, so `rust/call-watch.ts` looks at each call too:
 
 - The core makes the call by itself. A call that it leaves to TypeScript fails the run, and so does an error in
-  the module, also when the disk Worker takes it for one of its file and goes on.
+  the module, also when the disk Worker takes it for one of its file and goes on. It may leave a write of more
+  than 8 KiB, which then becomes a short one, but only when few pages are free or the disk is full. And it never
+  answers `EAGAIN`, but asks for what the call needs.
 - It wakes the disk Worker when it asks for a page, a name or a save, and with the first change after a rest.
   Here the disk Worker is called and does not sleep, so nothing else would show that.
 
@@ -313,6 +315,7 @@ What these suites do not see:
 - The disk Worker and programs take turns only between two calls, or where the disk Worker gives the lock back.
   Nobody comes in between inside a call in Rust, also where that gives the lock back.
 - A program can be ended between two steps only as it empties or cuts a long file.
+- Whether the disk Worker would really hear that it is woken: only the word that it waits on is looked at.
 - Files whose contents are not in the volume yet are left out, with all cases that have some, until the core in
   Rust makes such files. A test fails when it opens one and they are still left out.
 

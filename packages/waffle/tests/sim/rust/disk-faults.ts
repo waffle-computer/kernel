@@ -46,6 +46,34 @@ export const diskFaults: readonly DiskDefect[] = [
       "    let old = if ground::tables::store::head().is_committing().load() { return Err(Refusal::NotHere) } else { row.mode().get() };\n",
   },
   {
+    // The disk Worker's side makes this one too, and takes the trap for a fault of its file.
+    name: "end-of-a-call-traps-after-a-refused-save",
+    caughtBy: RustCheck.MAKES,
+    foundIn: "every-block-is-harmed",
+    file: Crate.LOADS,
+    find: "    area.asked_before().put(0);\n    area.asked_save().put(0);\n",
+    replace:
+      "    if !head().sync_errno().is(0) {\n        core::arch::wasm32::unreachable();\n    }\n    area.asked_before().put(0);\n    area.asked_save().put(0);\n",
+  },
+  {
+    // Short ones come in its place, and a program can't tell.
+    name: "long-write-left-although-there-is-room",
+    caughtBy: RustCheck.MAKES,
+    foundIn: "old-bytes-behind-a-cut",
+    file: Crate.LONG_WRITES,
+    find: "!opened(me, fd, step)?.row().kind().is(FileKind::Regular)",
+    replace: "true",
+  },
+  {
+    // As for a file that nobody may wait for. A program here would only try again.
+    name: "write-is-put-off-for-a-page",
+    caughtBy: RustCheck.MAKES,
+    foundIn: "old-bytes-behind-a-cut",
+    file: Crate.LOADS,
+    find: "ask_for(outside, me, fd, step, page, 1)",
+    replace: "Errno::EAGAIN.into()",
+  },
+  {
     name: "question-does-not-wake-the-disk",
     caughtBy: RustCheck.WAKES,
     foundIn: "page-changes-while-it-comes",
@@ -84,6 +112,14 @@ export const diskFaults: readonly DiskDefect[] = [
     foundIn: "old-bytes-behind-a-cut",
     file: Crate.WRITES,
     find: "    page.bytes().part(offset, count).clear();\n",
+    replace: "",
+  },
+  {
+    name: "old-bytes-come-back-behind-a-long-write",
+    caughtBy: DiskCheck.CONTENTS,
+    foundIn: "old-bytes-behind-a-cut",
+    file: Crate.LONG_WRITES,
+    find: "        if start > size\n            && let Some(page) = clear_past_end(edit, inode, size, start, spared)?\n        {\n            unused.add(*edit, page);\n        }\n",
     replace: "",
   },
   {

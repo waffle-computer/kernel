@@ -168,6 +168,7 @@ const cutAll = op(OpKind.TRUNCATE)
 const cutShort = op(OpKind.TRUNCATE, { length: 100 })
 const growAgain = op(OpKind.TRUNCATE, { length: 2 * BLOCK })
 const writeBehind = op(OpKind.WRITE, { at: 2 * BLOCK, length: BLOCK })
+const writeLongBehind = op(OpKind.WRITE, { at: 2 * BLOCK, length: 3 * BLOCK })
 /** So long that its pages also go in more than one step. */
 const LARGE = { length: 300 * BLOCK }
 const pendLarge = op(OpKind.PEND, LARGE)
@@ -1005,7 +1006,7 @@ export const cases = {
   "old-bytes-behind-a-cut": scenario(
     CHROMIUM,
     turn([write, cutShort, growAgain, read, write, cutShort, writeBehind, read]),
-    turn([write, cutShort, sync], SECOND),
+    turn([write, cutShort, writeLongBehind, read, write, cutShort, sync], SECOND),
     turn([growAgain, read, sync], { tab: 2 }),
     turn([read]),
   ),

@@ -77,10 +77,22 @@ class SteppedCore extends RustCore {
     this.kernel = { ...this.kernel, truncate }
   }
 }
-/** `FilesInRust` makes a `close` that Rust leaves in TypeScript by itself, so its answer would not show that. */
+/** For what Rust leaves, and `FilesInRust` then does in another way, so that its answer would not show it. */
 class PageAlone extends PageCore {
+  constructor(
+    private readonly watch: CallWatch,
+    ...of: ConstructorParameters<typeof PageCore>
+  ) {
+    super(...of)
+  }
   override closeInTypeScript(): never {
     return leave("close")
+  }
+  /** Without an answer it becomes a short one. */
+  override writeLong(...of: Parameters<PageCore["writeLong"]>): number | undefined {
+    const count = super.writeLong(...of)
+    if (count === undefined) this.watch.leftLongWrite()
+    return count
   }
 }
 
@@ -120,11 +132,11 @@ class CallsInRust implements Calls {
     const fail = (error: unknown): never => {
       throw error
     }
-    this.page = new PageAlone(kernel, modules, fail, () => this.core)
-    this.files = new FilesInRust(this.page, this.slot)
-    this.rows = new FileRows(tables)
     const question = Head.LOADS + (FIRST_PROCESS_LOAD + this.slot) * LoadField.WORDS
     this.watch = new CallWatch(tables, question, check)
+    this.page = new PageAlone(this.watch, kernel, modules, fail, () => this.core)
+    this.files = new FilesInRust(this.page, this.slot)
+    this.rows = new FileRows(tables)
   }
   get endsAfterStep(): boolean {
     return this.core.endsAfterStep
@@ -165,7 +177,7 @@ class CallsInRust implements Calls {
   }
   /** What the disk Worker has answered is of no use to the next call. */
   private over(): void {
-    if (!this.isWaiting && !this.isGoingOn) this.page.over()
+    if (!this.isWaiting && !this.isGoingOn) this.watch.made("over", () => this.page.over())
   }
   private onDisk: Kernel | undefined
   answered(goOn: () => void): void {
