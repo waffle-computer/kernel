@@ -778,7 +778,7 @@ export abstract class HostCalls {
 
   /** The process of `slot` sends it, see `Calls.kill`. `undefined` when TypeScript has to do it. */
   kill(slot: number, pid: number, signal: number): number | undefined {
-    return this.call("kill", this.caller(slot), pid, signal)
+    return this.freeing("kill", this.caller(slot), pid, signal)
   }
   /** To one thread of the process of `slot`. */
   tell(slot: number, thread: number, signal: number): number {
