@@ -21,8 +21,7 @@ import {
 } from "../../kernel/core.ts"
 import { Aside } from "./aside.ts"
 import { Answers } from "./answers.ts"
-import { Damaged } from "./damage.ts"
-import { HandleLost, Unreadable } from "./disk-file.ts"
+import { HandleLost, isMissing } from "./disk-file.ts"
 import { DiskLoads } from "./disk-loads.ts"
 import { APART } from "./flushes.ts"
 import { Flag } from "./head-values.ts"
@@ -357,7 +356,7 @@ export class SharedDisk {
         this.refuse(error.errno)
         return
       }
-      if (!(error instanceof Damaged || error instanceof Unreadable)) throw error
+      if (!isMissing(error)) throw error
       // Names in memory are still right, but where they are on disk is not known. What is there can only be read from now on.
       failForGood(this.w)
       console.error(error)

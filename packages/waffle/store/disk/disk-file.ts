@@ -1,3 +1,4 @@
+import { Damaged } from "./damage.ts"
 import type { SiteSign } from "./site-sign.ts"
 
 /**
@@ -41,6 +42,9 @@ export class Unreadable extends Error {
     super(`the volume's file cannot be read at byte ${at}: ${String(cause)}`, { cause })
   }
 }
+/** The disk does not have what was written there, or does not give it. Whoever can do without that goes on. */
+export const isMissing = (error: unknown): boolean =>
+  error instanceof Damaged || error instanceof Unreadable
 /** Read, and throw `Unreadable` when the device fails. */
 export function readAt(file: DiskFile, into: Uint8Array, at: number): number {
   try {
