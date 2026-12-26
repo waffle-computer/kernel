@@ -110,6 +110,8 @@ export enum Head {
    * told to stop, and who last lost the lock to somebody else, to whom and when. Times are milliseconds and wrap.
    */
   WORK_AT = 343, STOP_AT = 344, LOST_BY = 345, LOST_TO = 346, LOST_AT = 347,
+  /** 1 while nobody can see the page. Then the disk Worker leaves undone what no program needs. */
+  PAGE_HIDDEN = 348,
   /** 1 once somebody has looked at the page of this volume. */
   SEEN = 349,
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
@@ -207,6 +209,8 @@ export enum FileState {
   CLOSING = 5,
   /** Somebody wants the file back. The disk Worker is in line for the lock, or has it and opens the file. */
   RETURNING = 6,
+  /** Closed too, and nobody wants the file back. The disk Worker is leaving the line for the lock, and may still get it. */
+  LEAVING = 7,
 }
 
 /** What becomes of changes in the first volume. */

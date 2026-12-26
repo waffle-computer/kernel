@@ -5,15 +5,13 @@
  * deletes what others have written since the clear. Such a Worker keeps its Web Locks for as long as its page is there.
  */
 import { isVolumeThere } from "../../store/disk/disk-file.ts"
-import { freeVolume, lifeLock, mayHaveVolume } from "../../store/disk/disk-watch.ts"
+import { freeVolume, lifeLock } from "../../store/disk/disk-watch.ts"
 import { whenReleased } from "../../store/disk/web-locks.ts"
 import type { DiskSetup } from "./disk-messages.ts"
 
 export interface StuckVolume {
   /** Whether the site still has the file. */
   isThere(): Promise<boolean>
-  /** Whether its Worker has the volume, or can still get it. So it is too when the browser doesn't say. */
-  isHeld(): Promise<boolean>
   /** Lets others have the volume, once its Worker was told to end. Never rejects, and takes two seconds at most. */
   free(): Promise<void>
 }
@@ -22,11 +20,14 @@ export const stuckVolume = (
   locks: Pick<LockManager, "query" | "request"> = navigator.locks,
 ): StuckVolume => ({
   isThere: () => isVolumeThere(name),
-  isHeld: () => answerOr(mayHaveVolume(name, life, locks), true),
   async free() {
     const late = new AbortController()
-    await answerOr(whenReleased(locks, lifeLock(life), late.signal), undefined)
+    const ending = whenReleased(locks, lifeLock(life), late.signal).then(() => true)
+    const isGone = await answerOr(ending, false)
     late.abort()
+    // All its locks went with it, so nobody has to ask who has which. At that question Chromium ends every page of the site that it
+    // keeps for going back and that has a lock.
+    if (isGone) return
     // One that is still there has the only open file, so whoever gets the lock now waits for that file.
     await answerOr(freeVolume(name, life, locks), undefined)
   },
@@ -35,7 +36,6 @@ export const stuckVolume = (
 /** Files that are only in the Worker's memory. Nobody else waits for them. */
 export const NEVER_STUCK: StuckVolume = {
   isThere: () => Promise.resolve(true),
-  isHeld: () => Promise.resolve(false),
   free: () => Promise.resolve(),
 }
 

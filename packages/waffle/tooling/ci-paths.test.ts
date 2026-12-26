@@ -1932,17 +1932,16 @@ test("the job for the kernel's core runs the cases of programs in Rust, in Bun a
   )
   const step = record(kernelCoreSteps[at])
   expect(step.run).toBe(
-    "bun tests/kernel/run.ts programs,threads,terminals,late chromium,bun new --side-by-side 3 --known-seconds 5",
+    "bun tests/kernel/run.ts programs,c-programs,scripts,threads,terminals,lanes,late chromium,bun new --side-by-side 3 --known-seconds 5",
   )
   expect(step.if).toBe(isHere)
   expect(step["working-directory"]).toBe("packages/waffle")
   expect(step["continue-on-error"]).toBeUndefined()
-  // Some of the notes about the older C programs are of one core alone.
-  expect(record(kernelCoreSteps[at + 1])).toEqual({
-    ...step,
-    name: "Run the older C programs with the core in Rust",
-    run: "bun tests/kernel/run.ts c-programs chromium new --side-by-side 3 --known-seconds 5",
-  })
+  // A second invocation would build the same site again.
+  const runs = kernelCoreSteps.filter(
+    (item) => item.if === isHere && stringField(item.run).includes("tests/kernel/run.ts"),
+  )
+  expect(runs).toEqual([step])
   const before = kernelCoreSteps.slice(0, at)
   const sdk = record(before.find((item) => item.id === "sdk"))
   // Without `LAB_CORE` all of them would run in TypeScript, and be right.

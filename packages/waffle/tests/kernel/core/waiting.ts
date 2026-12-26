@@ -67,6 +67,7 @@ import { Timing } from "./timers.ts"
 import { type Told, Watching } from "./watching.ts"
 
 const PIPE_BYTES = 65536
+const WASM_PAGE = 65536
 const LITTLE = 100
 const LONG_SLEEP_MS = 100_000
 const AN_HOUR_MS = 3_600_000
@@ -361,7 +362,8 @@ async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
   const memory = threadsMemory()
   const core = h.world.kernel.core as RustCore
   const broken = newBroken()
-  core.beside(memory, imports, budget, waits as unknown as Waits, broken).enter(h.task.slot)
+  const pages = (): number => memory.buffer.byteLength / WASM_PAGE
+  core.beside(memory, pages, imports, budget, waits as unknown as Waits, broken).enter(h.task.slot)
   const bare = (whole: string): Bare => {
     const [from, name] = whole.split(".") as [string, string]
     const call = imports[from]![name] as unknown as (...args: readonly unknown[]) => number

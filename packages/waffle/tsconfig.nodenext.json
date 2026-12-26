@@ -10,6 +10,7 @@
     "runtime.ts",
     "runtime/**/*.ts",
     "workspaces.ts",
+    "adapter.ts",
     "support.ts",
     "vite.ts",
     "adapter/**/*.ts",

@@ -243,8 +243,9 @@ export class FileWatches implements FileType, Witness {
     const ino = words[at + W.Inode]!
     if (this.follow(words[listOf(ino)]!, ino) === 0) this.keepRow(ino, false)
   }
-  /** Whether the file keeps its row in memory. Watches name it by that, and nobody needs to have it open. */
+  /** Whether the file keeps its row in memory. Watches name it by that, and nobody needs to have it open. One of `/proc` has no row. */
   private keepRow(ino: number, isKept: boolean): void {
+    if (ino >= COMPUTED) return
     const { kernel, store: { at } } = this
     const word = at.base + stayWord(at, ino)
     const bits = kernel.words[word]!

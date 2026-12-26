@@ -17,7 +17,7 @@ const MOUNT = "The script of the disk Worker is from another build than this pag
 test.each([
   ["runs programs", "worker/worker.ts", own, REFUSED],
   ["answers lanes", "lane/worker.ts", own, REFUSED],
-  ["runs one program", "lane/runner.ts", (setup: object) => setup, REFUSED],
+  ["runs one program", "lane/runner.ts", (setup: object) => ({ ...setup, lane: {} }), REFUSED],
   ["has the disk", "page/disk-worker.ts", (setup: Partial<DiskSetup>) => setup, REFUSED],
   [
     "has the disk of tabs",

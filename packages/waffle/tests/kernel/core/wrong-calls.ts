@@ -188,6 +188,11 @@ const inFiles = ({ file, folder }: Opened): readonly Wrong[] => [
   { module: WASI, name: "fd_pread", args: [file, OUTSIDE, 1, 0n, OUT], errno: FAULT },
   { module: WASI, name: "fd_pwrite", args: [file, ZEROS, 1, -1n, OUT], errno: INVAL },
   { module: WASI, name: "fd_pwrite", args: [file, OUTSIDE, 1, 0n, OUT], errno: FAULT },
+  // A list of no pieces may be anywhere, as on Linux.
+  { module: WASI, name: "fd_read", args: [file, OUTSIDE, 0, OUT], errno: 0 },
+  { module: WASI, name: "fd_write", args: [file, OUTSIDE, 0, OUT], errno: 0 },
+  { module: WASI, name: "fd_pread", args: [file, OUTSIDE, 0, 0n, OUT], errno: 0 },
+  { module: WASI, name: "fd_pwrite", args: [file, OUTSIDE, 0, 0n, OUT], errno: 0 },
   {
     module: WASI,
     name: "path_unlink_file",

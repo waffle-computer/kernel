@@ -19,9 +19,9 @@ import {
   Words,
   type PageLoader,
 } from "../../kernel/core.ts"
+import { Aside } from "./aside.ts"
 import { Answers } from "./answers.ts"
-import { Damaged } from "./damage.ts"
-import { HandleLost } from "./disk-file.ts"
+import { HandleLost, isMissing } from "./disk-file.ts"
 import { DiskLoads } from "./disk-loads.ts"
 import { APART } from "./flushes.ts"
 import { Flag } from "./head-values.ts"
@@ -37,6 +37,8 @@ import { Trees } from "./trees.ts"
 
 /** Nodes of the tree that stay in memory: 4 MiB. */
 const NODES_KEPT = 1024
+/** Blocks for the log of a save that has to make room first, and of the commits that make it. */
+export const LOG_FIRST = 8
 /** So much may wait for one commit: 16 MiB of contents, and records that fit into one segment of the log. */
 const GATHERED_BLOCKS = 4096
 const GATHERED_WORDS = SEGMENT / 8
@@ -49,6 +51,8 @@ const SWEEP_FOR_ROOM = 8192
 const NAME_RECORDS = 5
 /** Wait this long before the file is asked to grow again, or a flush is made ahead, after that did not work. */
 const PAUSE_MS = 1000
+/** The same for room that is only there in case the device gets full. */
+const ASIDE_AGAIN_MS = 60_000
 /** A commit of files in memory looks for questions after so many pages, and not after each short run. */
 const SERVE_PAGES = 64
 /** Of files in memory, one question brings up to so many pages. */
@@ -69,6 +73,11 @@ export interface Volume {
   readonly isNew: boolean
   /** What is missing, and what is kept of the commits after that. */
   readonly loss: Loss | undefined
+  /**
+   * Something may be missing of which nothing tells, because the device cannot read a place that would. This is the time of the
+   * latest change that is left. No record says so: the first save goes over that place.
+   */
+  readonly doubt: Int32Array | undefined
   readonly kept: Kept
   /** What the last commits gave up. */
   readonly held: Held
@@ -132,11 +141,13 @@ export class SharedDisk {
     this.space = volume.space
     this.index = volume.index
     this.log = volume.log
+    this.aside = new Aside(this.space, this.log, volume.isNew)
     this.root = volume.root
     this.isOurs = volume.isNew
     this.hasTakenOver = volume.isNew
     Atomics.store(this.w, Head.MARKED, Flag.DOWN)
     this.loss = volume.loss
+    this.doubt = volume.doubt
     if (volume.hasGap) this.savedGroup = volume.highest
     this.leftovers = volume.leftovers
     this.names = new NameCache(
@@ -174,9 +185,12 @@ export class SharedDisk {
 
   /** Commits that were saved are missing, and nobody has said yet that they know. */
   loss: Loss | undefined
+  /** They may be, see `Volume`. */
+  private doubt: Int32Array | undefined
   private tellLoss(): void {
-    this.w.set(this.loss?.since ?? [0, 0], Head.LOSS_SINCE)
-    Atomics.store(this.w, Head.LOSS, this.loss ? LossState.FOUND : LossState.NONE)
+    const since = this.loss?.since ?? this.doubt
+    this.w.set(since ?? [0, 0], Head.LOSS_SINCE)
+    Atomics.store(this.w, Head.LOSS, since ? LossState.FOUND : LossState.NONE)
   }
 
   /**
@@ -185,6 +199,7 @@ export class SharedDisk {
    */
   forgetLoss(): void {
     if (this.root.isOnItsWay) return
+    this.doubt = undefined
     if (this.loss) {
       this.loss = undefined
       this.volume.kept.drop(this.log.segments)
@@ -273,6 +288,8 @@ export class SharedDisk {
     this.retries.begin()
     this.space.beginSave(mustFit)
     this.guarded(() => this.saveAll(isSync))
+    // The device has no room where the file had nothing yet. Perhaps there is enough where something was.
+    if (this.space.hasLearned) this.guarded(() => this.saveAll(isSync))
     // The disk refused a write, although blocks that it has room for already only wait for some more flushes.
     if (this.canHaveRoom && (isSync || this.hasChanges))
       this.guarded(() => {
@@ -349,7 +366,7 @@ export class SharedDisk {
         this.refuse(error.errno)
         return
       }
-      if (!(error instanceof Damaged)) throw error
+      if (!isMissing(error)) throw error
       // Names in memory are still right, but where they are on disk is not known. What is there can only be read from now on.
       failForGood(this.w)
       console.error(error)
@@ -369,9 +386,8 @@ export class SharedDisk {
     const { hasChanges } = this
     if (!this.prove() || (hasChanges && !this.takeOver())) return
     const needsRoom = isSync || hasChanges
-    if (needsRoom && this.lacksSegments) this.findRoom()
-    if (this.w[Head.FAILED] !== 0 || !this.hurryTree()) return
-    if (hasChanges && !this.flushUntil(() => this.log.isReady(this.flushes))) return
+    if (hasChanges) this.sweepFirst()
+    if (!this.makeReady(needsRoom, hasChanges)) return
     const copies = hasChanges ? this.takeChanges() : []
     if (copies.length > 0 || this.unlogged.length > 0) this.saveChanges(copies, true)
     else if (!this.wasAsked || this.vouch()) this.answers.saved()
@@ -382,6 +398,13 @@ export class SharedDisk {
     // Before anybody is refused, a tree gives back all of the log that is older.
     if (needsRoom && !this.hurryTree()) return
     this.refuse(needsRoom ? this.findRoom() : this.makeSure())
+  }
+
+  /** What a save does before it takes anything. `isCommit`: the log can take one more group then. False when the disk has failed. */
+  private makeReady(needsRoom: boolean, isCommit: boolean): boolean {
+    if (needsRoom && this.lacksSegments) this.findRoom()
+    if (this.w[Head.FAILED] !== 0 || !this.hurryTree()) return false
+    return !isCommit || this.flushUntil(() => this.log.isReady(this.flushes))
   }
 
   private get held(): Held {
@@ -398,6 +421,35 @@ export class SharedDisk {
     const isFull = this.isRefusing && this.w[Head.FULL] === Errno.NOSPC
     const canWrite = this.isProven && !this.isRefused && (isSync || this.hasTakenOver)
     return isFull && canWrite && this.space.mayGrow && this.sweep.isBusy
+  }
+  /**
+   * The same on a device that says only at a write that it is full. By then a save has taken its changes off the lists, and nothing
+   * can be saved before those, so the blocks it lacks are written with zeros first, while such folders can still make room.
+   */
+  private sweepFirst(): void {
+    if (this.isRefused || !this.space.mayGrow) return
+    const wanted = this.w[Head.DIRTY_PAGE_COUNT]!
+    while (this.sweep.isBusy && !this.secure(wanted)) {
+      if (!this.makeReady(true, true)) return
+      this.sweepNames(SWEEP_FOR_ROOM)
+      // What is left waits for a name that this save brings.
+      if (!this.isGathering) return
+      // The blocks of that are free after some more flushes. `makeReady` waits for them, here and in the save itself.
+      this.saveChanges([], true)
+    }
+  }
+  /**
+   * As `Space.secure`, but the log comes first. A device writes what still fits before it refuses, so the zeros could take the last
+   * blocks that it has. Without one for the log, nothing that makes room could be saved. When even those are refused, fewer may do.
+   */
+  private secure(blocks: number): boolean {
+    if (this.space.isSecure(blocks)) return true
+    try {
+      this.log.secure(LOG_FIRST)
+    } catch (error) {
+      if (!(error instanceof NotWritten)) throw error
+    }
+    return this.space.secure(blocks)
   }
   /** Some blocks are free only after a few more flushes: those of the last commits, or of the tree before this one. */
   private get isWaitingForRoom(): boolean {
@@ -555,6 +607,8 @@ export class SharedDisk {
     const mustStay = volume.hasGap && root.isNewestInUse
     if (!this.flushUntil(() => (mustStay ? root.isNewestSafe : root.isReady))) return false
     const { isSettled } = root
+    // Every owner who writes comes by here, and the first time nothing of theirs has taken any room yet.
+    this.aside.look()
     this.root.claim(this.savedGroup)
     this.isOurs = true
     if (!volume.hasGap && isSettled) this.hasTakenOver = true
@@ -582,8 +636,9 @@ export class SharedDisk {
 
   /** The next save could make the file grow. */
   get isTight(): boolean {
-    if (performance.now() < this.growAt) return false
-    return !this.space.isEnough(this.promised, this.w[Head.DIRTY_PAGE_COUNT]!)
+    // A longer file does not help on a full device. The next save asks whether it still is.
+    if (performance.now() < this.growAt || this.space.isDeviceFull) return false
+    return !this.space.isAhead(this.promised, this.w[Head.DIRTY_PAGE_COUNT]!)
   }
   /**
    * The next save has room in the file as it is. Not the first one, which can make the file longer. Nor one when nobody may
@@ -738,6 +793,7 @@ export class SharedDisk {
   isStillMine(): boolean {
     this.isProven = false
     this.isOurs = false
+    this.space.forgetRefusal()
     this.trees.drop()
     return this.root.isStill()
   }
@@ -871,11 +927,66 @@ export class SharedDisk {
     // The blocks of an old tree may be free with it.
     this.tellRoom()
   }
+
+  /**
+   * Room on the device is missing for what a deletion needs once the device is full, see `Aside`. Only an owner who has saved
+   * something for a program, and has nothing more to save now, sees to that.
+   */
+  get lacksAside(): boolean {
+    if (this.space.isInMemory || this.commits === 0 || !this.isProven) return false
+    if (
+      !this.isOurs ||
+      this.hasChanges ||
+      this.isRefused ||
+      this.w[Head.FAILED] !== 0 ||
+      this.space.isDeviceFull
+    )
+      return false
+    return !this.aside.isDone && performance.now() >= this.asideAt
+  }
+  private readonly aside: Aside
+  private asideAt = 0
+  /** The file has to be longer for that. */
+  get needsRoomAside(): boolean {
+    return this.aside.needsRoom && !this.space.hasRoomAside(this.promised)
+  }
+  growForAside(): void {
+    this.tryAside(
+      () => this.space.growForAside(this.promised),
+      () => void (this.asideAt = performance.now() + ASIDE_AGAIN_MS),
+    )
+  }
+  /** One piece of it, on the disk when this returns. */
+  setAside(): void {
+    this.tryAside(
+      () => void (this.aside.step() && this.flush()),
+      () => {
+        this.asideAt = performance.now() + ASIDE_AGAIN_MS
+        this.giveBackAside()
+      },
+    )
+  }
+  /** Without room for it everything goes on as before, and nobody has to hear of that. */
+  private tryAside(work: () => void, refused: () => void): void {
+    this.guarded(() => {
+      try {
+        work()
+      } catch (error) {
+        if (!(error instanceof NotWritten)) throw error
+        refused()
+      }
+    })
+  }
+  /** Not again with this mount, or it would be written every minute. */
+  private giveBackAside(): void {
+    if (this.aside.giveBack()) this.asideAt = Infinity
+  }
+
   /** False when there is nothing to do for the tree on disk. */
   private advance(): boolean {
     if (!this.trees.isWriting && !this.begin()) return false
     // It is written, and the commit that is due soon flushes it as well.
-    if (this.trees.isWritten && (this.isGathering || isDirty(this.w))) return false
+    if (this.trees.isWritten && this.hasChanges) return false
     try {
       this.stepTree()
     } catch (error) {

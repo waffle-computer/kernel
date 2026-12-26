@@ -28,8 +28,6 @@ const trustedModules: Readonly<Record<string, string>> = {
   "memory/graphics-retention.ts": "Private page ticket issuance, never a guest implementation.",
   "browser/display/service-readers.ts":
     "Page/service-only counted incarnation ownership, never guest authority.",
-  "browser/display/launch-retention.ts":
-    "Page-only ticket provenance and allocation receipt lifetime.",
   "browser/gpu/access.ts": "Service-only irreversible grant lease and synchronous frames.",
   "browser/gpu/command-reader.ts":
     "Service-only physical reader admission, never imported by guests.",
@@ -90,14 +88,11 @@ const payloadExceptions: readonly PayloadException[] = []
 export const enforcedModules = [
   "browser/display/protocol.ts",
   "browser/display/guest.ts",
-  "browser/display/surface-info.ts",
   "browser/audio/protocol.ts",
   "browser/audio/ring.ts",
   "browser/audio/audio-guest.ts",
   "browser/audio/guest.ts",
   "browser/audio/prepare-audio.ts",
-  "browser/gpu/gpu-guest.ts",
-  "browser/gpu/guest.ts",
   "browser/gpu/ring.ts",
   "browser/gpu/payload.ts",
   "browser/gpu/transport.ts",
@@ -111,7 +106,6 @@ export const enforcedModules = [
   "proc/intrinsics/core.ts",
   "proc/intrinsics/host.ts",
   "core/control/errors.ts",
-  "browser/display/prepare-graphics.ts",
   "browser/worker/realm-state.ts",
   "group/protocol.ts",
   "link/dylink.ts",
@@ -169,10 +163,7 @@ const authority = new Set([
   "GuestAudioSlot",
   "AudioGuest",
   "AudioGuestRegistry",
-  "GraphicsConnection",
-  "GraphicsGrant",
   "GraphicsOpen",
-  "GuestGpuConnection",
   "MediaConnection",
   "MediaGrant",
   "OwnedMediaGrant",

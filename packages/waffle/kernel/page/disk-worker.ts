@@ -74,7 +74,8 @@ async function serveVolume(
   if (checkpointAt) disk.checkpointAt = checkpointAt
   disk.onAnswered = () => kernel.wakeDiskWaiters()
   disk.lock.onDropped = kernel.mutex.onDropped
-  post({ ready: performance.now() - started, lostSince: lostSince(w) })
+  const isInDoubt = disk.loss === undefined
+  post({ ready: performance.now() - started, lostSince: lostSince(w), isInDoubt })
   const take = (signal: AbortSignal): Promise<GiveBack> => takeAgain(name, signal)
   await keepSaving({ memory, at, kernel, disk, file, giveBack, take })
 }

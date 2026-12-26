@@ -10,6 +10,7 @@ import { EpollMoment, EpollProperty } from "./rules.ts"
 
 function* smaller(plan: EpollPlan): Generator<EpollPlan> {
   if (plan.ends) yield { ...plan, ends: false }
+  if (plan.reads) yield { ...plan, reads: false }
   if (plan.isHeard) yield { ...plan, isHeard: false }
   if (plan.hasBytes) yield { ...plan, hasBytes: false, isHeard: false }
   if (plan.now !== Trigger.LEVEL) yield { ...plan, now: Trigger.LEVEL }
@@ -36,6 +37,7 @@ export const epoll: ThreadSuite<EpollPlan> = {
     const hasBytes = dice.chance(0.7)
     return {
       isChecked: dice.chance(0.5),
+      reads: dice.chance(0.2),
       how,
       which: how === Ctl.ADD ? WATCHES : dice.below(WATCHES),
       old: dice.pick([Trigger.LEVEL, Trigger.EDGE]),

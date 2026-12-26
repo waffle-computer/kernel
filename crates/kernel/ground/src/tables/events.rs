@@ -250,19 +250,20 @@ row! {
 }
 /// How often the time of a timer has come since somebody has read it, as far as that is counted. And whether those who wait know that
 /// it has come once more since then: they hear of it once, and `due` stays until somebody reads the timer or asks what it is set to.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct Ticks(i32);
 crate::abi::stored_as! { Ticks: i32, Ticks, |ticks: Ticks| ticks.0; }
 impl Ticks {
     /// This is more than 0, so TypeScript, which makes the `poll` behind a lane, takes such a timer for a due one.
-    const TOLD: i32 = 1 << 30;
-    /// It counts no further.
-    const MOST: i32 = Ticks::TOLD - 1;
+    const TOLD: i32 = Ticks::MOST + 1;
+    /// There is room for so many.
+    const MOST: i32 = feature::MOST_TICKS;
     pub const NONE: Ticks = Ticks(0);
+    /// None when there is no room for so many.
     #[inline(always)]
-    pub fn of(count: u64) -> Ticks {
-        Ticks(count.min(Ticks::MOST as u64) as i32)
+    pub fn of(count: u64) -> Option<Ticks> {
+        (count <= Ticks::MOST as u64).then_some(Ticks(count as i32))
     }
     #[inline(always)]
     pub fn count(self) -> u64 {
@@ -275,6 +276,10 @@ impl Ticks {
     #[inline(always)]
     pub fn told(self) -> Ticks {
         Ticks(self.0 | Ticks::TOLD)
+    }
+    #[inline(always)]
+    pub fn untold(self) -> Ticks {
+        Ticks(self.0 & Ticks::MOST)
     }
 }
 const _: () = assert!(feature::TIMER_BASE % 2 == 0);

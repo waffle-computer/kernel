@@ -3,8 +3,11 @@ import { type PageView, pageView, Sight } from "../../../../../kernel/page/api/l
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
+import { lifeLock } from "../../../../../store/disk/disk-watch.ts"
 import { openSign } from "../../../../../store/disk/site-sign.ts"
+import { holdLock } from "../../../../../store/disk/web-locks.ts"
 import { Errno, type ErrnoCode, isVfsErrnoError } from "../../../../../vfs/errno.ts"
+import { ADAPTERS } from "../../../adapters/folder.ts"
 import { DASH, ENV, sleep, textOf } from "../case.ts"
 import { holdSign } from "./held-sign.ts"
 import { OVER, type Over } from "./over.ts"
@@ -18,6 +21,11 @@ export async function sh(runtime: Runtime, script: string): Promise<string> {
 }
 const errnoName = (errno: ErrnoCode): string =>
   Object.entries(Errno).find(([, value]) => value === errno)![0]
+/** The name of an error, the reason for it if it has one, and its message. */
+function partsOf(error: Error & { readonly reason?: string }): readonly string[] {
+  const { name, reason, message } = error
+  return [name, String(reason), message]
+}
 /** Nothing, or why it failed. */
 export async function codeOf(work: Promise<unknown>): Promise<string | undefined> {
   try {
@@ -58,14 +66,14 @@ export interface Step {
 }
 
 export const volumeLock = (volume: string): string => `volume:${volume}`
-/** Somebody else has the volume until the answer is called. */
+/**
+ * Somebody else has the volume until the answer is called. Like every owner it has the lock of a living disk Worker too. Who has none is
+ * a page that the browser has stopped, and loses the volume to whoever waits for it.
+ */
 export async function ownVolume(name: string): Promise<() => void> {
-  const taken = Promise.withResolvers<() => void>()
-  void navigator.locks.request(
-    volumeLock(name),
-    () => new Promise<void>((resolve) => taken.resolve(resolve)),
-  )
-  return taken.promise
+  const endLife = await holdLock(navigator.locks, lifeLock(crypto.randomUUID()))
+  const endVolume = await holdLock(navigator.locks, volumeLock(name))
+  return () => void endVolume().then(endLife)
 }
 
 /** As on a phone, where a page that nobody looks at gives its volume away. */
@@ -127,6 +135,12 @@ const FINDERS: Readonly<Record<string, (runtime: Runtime) => Promise<unknown>>> 
     return installPrograms(runtime, [{ name: "taken", programs: [program] }])
   },
 }
+const CONNECTED = "/usr/bin/connected"
+/** So long after a clear, new Workers have other Web Locks in Chromium. */
+const CLEARED_MS = 1000
+/** One Worker waits from before the clear. */
+const STARTS = 3
+
 /** Doesn't keep it. */
 let left: WeakRef<object> | undefined
 
@@ -276,18 +290,25 @@ const inPage = {
     await Promise.all(writing)
     return found
   },
-  /** Nothing, or the name of the error, the reason for it and its message. */
+  /** Nothing, or what is wrong. */
   write: (path: string): Promise<readonly string[] | undefined> =>
     live()
       .filesystem.writeFile(path, "text")
-      .then(
-        () => undefined,
-        (error: Error & { readonly reason?: string }) => [
-          error.name,
-          String(error.reason),
-          error.message,
-        ],
-      ),
+      .then(() => undefined, partsOf),
+  /** How a program with an adapter ends, and what goes wrong while it is loaded. */
+  async adapted(name: string) {
+    const module = new Blob(["export default () => ({ imports: {} })"], { type: "text/javascript" })
+    const path = `/usr/bin/${name}`
+    const wrong: (readonly string[])[] = []
+    live().registerAdapter(name, URL.createObjectURL(module))
+    live().registerProgram(path, {
+      adapter: name,
+      source: async () => new Uint8Array(await (await fetch("/programs/echo.wasm")).arrayBuffer()),
+      onLoad: (state) => state.kind === "error" && wrong.push(partsOf(state.error as Error)),
+    })
+    const { exit } = await live().run(path)
+    return { end: `${exit?.kind} ${exit?.code}`, wrong }
+  },
   /** Kills it once it has a process, whether a Worker has that yet or not. */
   async killed(script: string): Promise<unknown> {
     const command = live().spawn(DASH, ["-c", script], { env: ENV })
@@ -351,6 +372,27 @@ const inPage = {
     other.close()
     next.close()
     return { started, ended, again, found, last }
+  },
+  /** Deletes everything that the site has while programs with a port to the page can start. Tells how one before that ended, how the last one after it, and what `onError` heard. */
+  async connectAfterClear(path: string) {
+    const heard: string[] = []
+    const onError = (error: unknown): void => void heard.push(String(error))
+    const own = createRuntime({ onError })
+    own.registerAdapter("nothing", `/${ADAPTERS}/nothing.js`, { connect() {} })
+    const source = async (): Promise<Uint8Array> =>
+      new Uint8Array(await (await fetch("/programs/echo.wasm")).arrayBuffer())
+    own.registerProgram(CONNECTED, { adapter: "nothing", source })
+    const endOfOne = async (): Promise<string> => {
+      const { exit } = await own.run(CONNECTED)
+      return `${exit!.kind} ${exit!.code}`
+    }
+    const before = await endOfOne()
+    await fetch(path)
+    await sleep(CLEARED_MS)
+    const after: string[] = []
+    for (let start = 0; start < STARTS; start++) after.push(await endOfOne())
+    await own.dispose()
+    return { before, last: after.at(-1), heard }
   },
   /** Deletes everything that the site has, and then makes a file in a folder from before, as the Worker of a page that is closing can. */
   async clearWithLateFile(path: string): Promise<void> {

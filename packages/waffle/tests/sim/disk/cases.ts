@@ -181,9 +181,12 @@ const keepOther = op(OpKind.KEEP, { path: "/b" })
 const writeKept = op(OpKind.WRITE, { path: KEPT, length: 2 * BLOCK })
 const readKept = op(OpKind.READ, { path: KEPT })
 const cutOther = op(OpKind.TRUNCATE, { path: "/b", length: BLOCK + 100 })
-/** The disk has the contents of the first commit, but does not take its chunk. */
+/**
+ * The disk has the contents of the first commit, but does not take its chunk. Nor does it take the block with which the same save
+ * asks whether there is room by now, or that would save the commit after all.
+ */
 const refusedOnce: Partial<Turn> = {
-  faults: [fault({ call: IoCall.WRITE, nth: 3, kind: FaultKind.FULL })],
+  faults: [fault({ call: IoCall.WRITE, nth: 3, times: 2, kind: FaultKind.FULL })],
 }
 /** The same for a later owner, whose first commit has no contents. */
 const firstCommitRefused: Partial<Turn> = {
@@ -488,6 +491,15 @@ export const cases = {
     turn([other, sync, ...links(LINKS_IN_REST), unlinkOther, same], longWithoutContents),
     comesAgain,
   ),
+  /**
+   * A commit goes on in the next segment of the log, and after it room is set aside. That is in the log's own segments, but not
+   * in the one that is full.
+   */
+  "log-goes-on-before-room-is-set-aside": scenario(
+    CHROMIUM,
+    turn(longLog.concat(links(LINKS_IN_REST), sync, rest)),
+    turn([read]),
+  ),
   /** The machine stops when the rejected commit is wiped, but that is not flushed. */
   "wipe-is-lost": scenario(
     FIREFOX,
@@ -681,11 +693,12 @@ export const cases = {
    * The same with a file that is saved again after the first nodes of the tree. The disk refuses the commit after that, so
    * the disk Worker flushes until nothing is held back. Now the old block is free, and the tree still needs one for its map.
    * That is finished before the next commit. The next tab makes no tree of its own, which would take the place of this one,
-   * and after a few commits it hands the old block out.
+   * and after a few commits it hands the old block out. The first tab ends before it has set room aside, or the tree would find
+   * a block there and wait for none.
    */
   "tree-takes-a-block-held-back-before": packed(
     FIREFOX,
-    turn([twoBlocks, sync]),
+    turn([twoBlocks, sync], killedAtFlush(2)),
     turn([chmod, sync, later(write, 11), meanwhile(sync), later(chmod, 6), meanwhile(sync)], {
       ...ONE_NEW_TREE,
       faults: [commitFault({ call: IoCall.WRITE, nth: 4, kind: FaultKind.FULL })],
