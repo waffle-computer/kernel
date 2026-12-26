@@ -17,7 +17,10 @@ export const REFUSED = "start-failed 8"
 const MISSING = "start-failed 2"
 /** What a shell answers for one that nothing can run. */
 export const CANNOT_START = 126
-const LANE_WORKERS = ["/lane-worker.js", "/runner.js"]
+export const LANE_WORKERS = ["/lane-worker.js", "/runner.js"]
+/** Those of them that the page has started. */
+export const lanesIn = ({ urls }: Watch): string[] =>
+  LANE_WORKERS.filter((path) => urls.includes(new URL(path, location.href).href))
 const SWAPS = 300
 const SETTLE_MS = 100
 const LOOK_MS = 5
@@ -307,15 +310,13 @@ const endCases: readonly PageCase[] = [
     async got(place) {
       await place.runtime.dispose()
       const watch = new Watch()
-      const lanes = (): string[] =>
-        LANE_WORKERS.filter((path) => watch.urls.includes(new URL(path, location.href).href))
       try {
         return await withOptions(place, {}, async (own) => {
           mark(own)
           await own.sh("ls /usr/bin | head -n 3")
-          const before = lanes()
+          const before = lanesIn(watch)
           await endOf(own, TOOL)
-          const after = lanes().length === LANE_WORKERS.length
+          const after = lanesIn(watch).length === LANE_WORKERS.length
           await own.runtime.dispose()
           return [before, after, watch.workers.size]
         })

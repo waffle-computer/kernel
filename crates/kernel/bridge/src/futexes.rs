@@ -66,13 +66,17 @@ impl Width {
         }
     }
 }
+/// The answer for which a prepared program traps, as the instruction would have done.
+const TRAP: i32 = -1;
+
 /// Not inlined, because two exports have it.
 #[inline(never)]
 fn wait(width: Width, address: u32, expected: u64, timeout: i64, offset: u32) -> Done {
     turns(0);
-    let result = place(width, address, offset)
-        .and_then(|(at, span)| wait_while(at, timeout, || width.load(span) == expected));
-    match result {
+    let Some((at, span)) = place(width, address, offset) else {
+        return finish(width.call(), 0, TRAP);
+    };
+    match wait_while(at, timeout, || width.load(span) == expected) {
         Some(result) => finish(width.call(), 0, result),
         None => elsewhere(width.call(), 0, 0, || match width {
             Width::Word => slow::wait32(address, expected as u32, timeout, offset),
@@ -80,7 +84,7 @@ fn wait(width: Width, address: u32, expected: u64, timeout: i64, offset: u32) ->
         }),
     }
 }
-/// Nothing for a place where the instruction would trap. The import that was there before says so.
+/// Nothing for a place where the instruction would trap.
 #[inline(always)]
 fn place(width: Width, address: u32, offset: u32) -> Option<(u32, Span)> {
     let at = address.checked_add(offset)?;

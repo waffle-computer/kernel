@@ -1,6 +1,6 @@
 import { checksum, PAGE, PAGE_WORDS } from "../../kernel/core.ts"
 import { Damaged } from "./damage.ts"
-import type { DiskFile } from "./disk-file.ts"
+import { type DiskFile, readAt } from "./disk-file.ts"
 import { BIT_WORDS, SEGMENT_BLOCKS, type Space } from "./space.ts"
 
 /**
@@ -44,7 +44,7 @@ export function readMap(file: DiskFile, space: Space, place: MapPlace): number[]
   const blocks: number[] = []
   for (let next = place; next.block !== 0;) {
     const words = new Int32Array(PAGE_WORDS)
-    file.read(new Uint8Array(words.buffer), { at: next.block * PAGE })
+    readAt(file, new Uint8Array(words.buffer), next.block * PAGE)
     if (words[M.MAGIC] !== MAP_MAGIC || checksum(words, 0, PAGE_WORDS, next.block) !== next.sum)
       throw new Damaged(`the map of used blocks, at block ${next.block}`)
     blocks.push(next.block)

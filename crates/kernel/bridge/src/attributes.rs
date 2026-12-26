@@ -1,6 +1,6 @@
 //! What a file is, and what a program changes of it besides its names and bytes: `fstat`, `chmod`, `utimensat` and `access`.
 use crate::paths::tell;
-use crate::program::{Path, Span};
+use crate::program::{Path, Span, bad_address};
 use crate::registers::{self, Found};
 use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
@@ -85,7 +85,9 @@ pub fn told<const BYTES: u32>(
     out: u32,
     ask: impl Fn(i32) -> (Answer, Found),
 ) -> Here<u32> {
-    let out = Span::of(out, BYTES)?;
+    let Some(out) = Span::of(out, BYTES) else {
+        return bad_address();
+    };
     Starts::at(at).find(|at, _| {
         let (answer, found) = ask(at);
         let answer = answer.result();
@@ -105,7 +107,7 @@ pub extern "C" fn path_filestat_get(
 ) -> Done {
     const CALL: Call = Call::StatShort;
     turns(bytes);
-    let answer = Path::of(path, bytes).and_then(|path| {
+    let answer = Path::of(path, bytes).map_or_else(bad_address, |path| {
         told::<SHORT_STAT_BYTES>(directory, out, |directory| {
             path.send();
             registers::stat(directory, flags & wire::FOLLOW, path)

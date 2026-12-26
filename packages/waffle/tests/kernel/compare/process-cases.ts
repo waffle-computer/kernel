@@ -205,7 +205,6 @@ const SIGNALS: Cases = {
     call: (p) => mask(p, MaskChange.Set, Signal.TERM, Signal.KILL),
   },
   "change the mask in no way that there is": {
-    notInRust: true,
     call: (p) => p.call("signal_mask", 7, signals(1)),
   },
   "uncover a signal that is handled": {
@@ -441,11 +440,9 @@ const HANDLERS: Cases = {
   "leave no ended children": { call: changed(Signal.CHLD, SignalMode.DEFAULT | 0x200) },
   "handle SIGKILL": { call: changed(Signal.KILL, SignalMode.HANDLE) },
   "handle a signal of real time": {
-    notInRust: true,
     call: (p) => isOwn(p, 40, SignalMode.HANDLE),
   },
   "do something with a signal that there is not": {
-    notInRust: true,
     call: (p) => p.call("signal", Signal.INT, 77),
   },
   "take the handler from a signal that waits": {
@@ -480,7 +477,6 @@ const HANDLERS: Cases = {
 const THREADS: Cases = {
   "the numbers of threads": { prepare: (p) => [thread(p), thread(p, false)], call: numbers },
   "the number of a thread below 1": {
-    notInRust: true,
     call: (p) => p.call("thread_id_of", 0),
   },
   "send a thread a signal": {
@@ -499,7 +495,6 @@ const THREADS: Cases = {
     call: (p) => [p.call("thread_kill", 2, 0), p.call("thread_kill", 3, 0)].join(),
   },
   "send a thread a signal that there is not": {
-    notInRust: true,
     prepare: (p) => thread(p),
     call: (p) => p.call("thread_kill", 2, 40),
   },
@@ -536,7 +531,6 @@ const FUTEXES: Cases = {
   },
   "wait for a word where there is none": {
     needsThreads: true,
-    notInRust: true,
     call: (p) => [p.waitAt(WORD + 2), p.waitAt(p.bytes.length)].join(),
   },
   "wake nobody": { needsThreads: true, call: (p) => p.wakeAt(WORD, ALL) },

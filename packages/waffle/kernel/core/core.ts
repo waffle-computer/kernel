@@ -11,16 +11,15 @@ import { AREA } from "./area.ts"
 import { HostCalls } from "./host-calls.ts"
 import { THROWN } from "../abi/module-shape.ts"
 import { Answer } from "./shared-numbers.ts"
-import { addressesOf, areaOf, HeldPages } from "./tables.ts"
+import { addressesOf, areaOf, HeldPages, type Tables } from "./tables.ts"
 import { type Waits, waitsOf } from "./waits.ts"
 
 /** Compiled once by the page and sent to every Worker, with the memory that has the tables. */
-export interface CoreModules {
+export interface CoreModules extends Tables {
   readonly kernel: WebAssembly.Module
   readonly bridge: WebAssembly.Module
   /** The same code for a program whose threads share its memory: a module has to say which kind it wants. */
   readonly sharedBridge: WebAssembly.Module
-  readonly tables: WebAssembly.Memory
 }
 type Wake = (address: number, count: number, offset: number) => number
 interface BridgeExports {
@@ -130,7 +129,7 @@ export class RustCore extends HostCalls {
     this.questions = new Questions(this.words.subarray(at.base))
     this.offered = offeredBy(modules.bridge)
     // An earlier Worker with this number may have been ended while it wrote down a path.
-    const area = areaOf(modules.tables, at, worker).fill(0)
+    const area = areaOf(modules, at, worker).fill(0)
     this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
     this.held = new HeldPages(area, at)
     const host = {
@@ -145,10 +144,11 @@ export class RustCore extends HostCalls {
         this.request(slot, ino, what, hash, this.textAt(text, length)),
       asked_over: (slot: number) => this.questions.withdraw(slot),
       spend: (calls: number) => this.spend(calls),
+      random: (bytes: number) => this.random(bytes),
     }
     this.kernel = new WebAssembly.Instance(modules.kernel, {
       kernel: { memory: modules.tables },
-      at: addressesOf(modules.tables, at),
+      at: addressesOf(modules, at, worker),
       host,
       ...sim,
     }).exports
@@ -221,6 +221,10 @@ export class RustCore extends HostCalls {
   /** A call has done the work of so many more. */
   private spend(calls: number): void {
     if (this.budget) this.budget.value -= calls
+  }
+  /** For the devices of random bytes. The browser fills no shared memory. */
+  private random(bytes: number): void {
+    this.stage.set(crypto.getRandomValues(new Uint8Array(bytes)))
   }
   private get atOnce(): AtOnce {
     return this.kernel as unknown as AtOnce

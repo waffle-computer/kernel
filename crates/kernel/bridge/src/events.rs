@@ -1,5 +1,5 @@
 //! `eventfd`, `timerfd`, `signalfd` and `pidfd_open`.
-use crate::program::Span;
+use crate::program::{Span, bad_address};
 use crate::sleeps::{TIMESPEC_BYTES, milliseconds};
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::{Here, once_free, or_negative};
@@ -102,12 +102,16 @@ fn set_timer(fd: i32, flags: i32, next: u32, old: u32) -> Here<u32> {
     /// The kernel looks at its other arguments first.
     const NO_TIME: f64 = -1.0;
     turns(0);
-    let mut first = Span::of(next, record::TIMER_BYTES)?.unless_at_zero()?;
+    let Some(mut first) = Span::of(next, record::TIMER_BYTES).and_then(Span::unless_at_zero) else {
+        return bad_address();
+    };
     let period = milliseconds(first.split_off(TIMESPEC_BYTES)).unwrap_or(NO_TIME);
     let first = milliseconds(first).unwrap_or(NO_TIME);
-    let old = Span::of(old, record::TIMER_BYTES)?.unless_at_zero();
+    let Some(old) = Span::of(old, record::TIMER_BYTES) else {
+        return bad_address();
+    };
     let set = once_free(|| kernel::set_timer(caller(), fd, flags, first, period))?;
-    if let Some(old) = old.filter(|_| set.is_ok()) {
+    if let Some(old) = old.unless_at_zero().filter(|_| set.is_ok()) {
         tell_timer(old);
     }
     Some(set)
@@ -124,11 +128,14 @@ pub extern "C" fn timerfd_gettime(fd: i32, out: u32) -> Done {
 #[inline(always)]
 fn look_at_timer(fd: i32, out: u32) -> Here<u32> {
     turns(0);
-    let out = Span::of(out, record::TIMER_BYTES)?.unless_at_zero()?;
     let looked = once_free(|| kernel::look_at_timer(caller(), fd))?;
-    if looked.is_ok() {
-        tell_timer(out);
+    if looked.is_err() {
+        return Some(looked);
     }
+    let Some(out) = Span::of(out, record::TIMER_BYTES).and_then(Span::unless_at_zero) else {
+        return bad_address();
+    };
+    tell_timer(out);
     Some(looked)
 }
 
@@ -154,7 +161,9 @@ pub extern "C" fn signalfd(fd: i32, mask: u32, flags: i32) -> Done {
 fn make_or_change(fd: i32, mask: u32, flags: i32) -> Here<u32> {
     const NEW: i32 = -1;
     turns(0);
-    let signals = signals_at(mask)?;
+    let Some(signals) = signals_at(mask) else {
+        return bad_address();
+    };
     if fd == NEW {
         let kind = FileKind::Signal.number();
         return once_free(|| kernel::make(caller(), kind, signals, flags));

@@ -31,8 +31,8 @@ import { pixelsOf, windowsOf } from "./windows.ts"
 
 export { runtimeAvailability } from "./life/page-owner.ts"
 
-/** Workers for windows and sound, which those groups will start. */
-const WORKER_OPTIONS = ["display", "media", "audioWorklet"] as const
+/** Workers for sound, which that group will start. */
+const WORKER_OPTIONS = ["media", "audioWorklet"] as const
 
 /**
  * What starts the Workers is loaded only when a runtime starts, and the first Workers load beside it. A server that doesn't answer
@@ -97,6 +97,7 @@ function runtimeOf(
   refuse(options, CATALOG_OPTIONS)
   const around = { start, view, leavePage, onError: errorsOf(options) }
   const { page, api } = live(options, readLife(options), around)
+  const windows = windowsOf(page)
   const startNetwork = networkFor(page)
   const openGateway: OpenGateway = async (egress) => {
     // A command may come so far only when the network has ended already.
@@ -105,14 +106,14 @@ function runtimeOf(
   }
   return joined(
     api,
-    programsOf(page, openStreams, openGateway),
+    programsOf(page, openStreams, openGateway, windows.programs),
     catalogOf(page, view !== undefined),
     terminalsOf(page),
     bootOf(page),
     mountsOf(page),
     networkOf(page, startNetwork),
     observeOf(page),
-    windowsOf(page),
+    windows.api,
     soundOf(page),
     { filesystem: filesystemOf(page) },
   )

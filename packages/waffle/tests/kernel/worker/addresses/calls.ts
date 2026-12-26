@@ -119,6 +119,7 @@ export const CALLS: Readonly<Record<string, readonly Argument[]>> = {
   umask: [0, PLACE],
   uname_release: [PLACE, ROOM],
 
+  children_cpu_time: [PLACE],
   claim_signal: [PLACE],
   clock_nanosleep: [0, 0, PLACE, PLACE],
   epoll_ctl: [Fd.EPOLL, ADD, Fd.STREAM, PLACE],

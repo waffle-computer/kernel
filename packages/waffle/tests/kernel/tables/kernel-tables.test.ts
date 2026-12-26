@@ -1,12 +1,14 @@
 /** Whether a number of the kernel's tables can differ between Rust and TypeScript without anybody noticing. */
 import { expect, test } from "bun:test"
+import type * as lane from "../../../kernel/lane/layout.ts"
+import type { Shape } from "../../../kernel/lane/shapes.ts"
 import {
   kernelTables,
   RUST,
   staleKernelTables,
   writtenTwice,
 } from "../../../tooling/kernel-tables.ts"
-import { NUMBERS, type Numbers, RustType } from "../../../tooling/kernel-numbers.ts"
+import { BEHIND_LANES, NUMBERS, type Numbers, RustType } from "../../../tooling/kernel-numbers.ts"
 
 const table = (
   values: Readonly<Record<string, unknown>>,
@@ -18,8 +20,11 @@ const table = (
   values,
   ...more,
 })
-const versionOf = (numbers: readonly Numbers[]): string | undefined =>
-  /VERSION: i32 = (-?\d+)/.exec(kernelTables(numbers).get(RUST)!)?.[1]
+const versionOf = (
+  numbers: readonly Numbers[],
+  behindLanes?: readonly unknown[],
+): string | undefined =>
+  /VERSION: i32 = (-?\d+)/.exec(kernelTables(numbers, behindLanes).get(RUST)!)?.[1]
 
 test("Rust has the numbers of TypeScript", async () => {
   expect(await staleKernelTables()).toEqual([])
@@ -32,6 +37,17 @@ test("every changed number changes the version of the tables", () => {
   // So far that no other name has that word.
   const changed = { ...first, values: { ...first.values, [name]: value + 1_000 } }
   expect(versionOf([changed as Numbers].concat(rest))).not.toBe(versionOf(NUMBERS))
+})
+test("a changed word of a lane, or an import with another shape, changes it too", () => {
+  const [words, always, shapes] = BEHIND_LANES as [typeof lane, unknown, [string, Shape][]]
+  const [[name, shape], ...others] = shapes as [[string, Shape], ...[string, Shape][]]
+  const wider = { ...shape, wide: shape.wide.concat(true) }
+  const changed = [
+    [{ ...words, L: { ...words.L, Reply: words.L.Result } }, always, shapes],
+    [words, always, [[name, wider], ...others]],
+  ]
+  const versions = changed.map((behindLanes) => versionOf(NUMBERS, behindLanes))
+  expect(new Set(versions.concat(versionOf(NUMBERS))).size).toBe(3)
 })
 test("fields of a row become bytes, and names become Rust's", () => {
   const rust = kernelTables([table({ JobValue: 15 }, { type: RustType.U32, scale: 4 })]).get(RUST)

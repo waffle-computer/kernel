@@ -93,8 +93,7 @@ export const lastCommitMutants: readonly SuiteMutant[] = [
     caughtBy: OrderCheck.TELLS,
   },
 ]
-const RECORD_WRITTEN =
-  "this.file, new Uint8Array(record.buffer), placeOf(record[R.GENERATION]!) * PAGE"
+const RECORD_WRITTEN = "this.file, bytes, place * PAGE"
 /** What an owner writes again before its first commit. */
 const REPEATED = "contentsLeft(unlogged).concat(last ? contentsLeft([last]) : [])"
 
@@ -461,14 +460,8 @@ export const mutants: readonly DiskDefect[] = [
     // Without a record, a file of whole segments counts as a volume that has lost its first commits.
     name: "record-that-cannot-be-read-counts-as-none",
     file: ROOT,
-    find: "    file.read(new Uint8Array(words.buffer), { at })\n    return words\n",
-    replace: `    try {
-      file.read(new Uint8Array(words.buffer), { at })
-    } catch {
-      words.fill(0)
-    }
-    return words
-`,
+    find: "state: Slot.UNREAD, unread: error }",
+    replace: "state: Slot.BLANK }",
     caughtBy: DiskCheck.GIVES,
     foundIn: "no-root-record-can-be-read",
   },
@@ -589,8 +582,8 @@ export const orderMutants: readonly SuiteMutant[] = [
   {
     name: "newest-tree-taken-for-whole",
     file: VOLUME,
-    find: "  if (!older || leadsToSame(newest!, older)) return",
-    replace: "  if (newest) return",
+    find: "  if (!older || leadsToSame(newest!, older))\n    return",
+    replace: "  if (newest)\n    return",
     caughtBy: OrderCheck.OPENS,
   },
   {

@@ -161,7 +161,7 @@ export class Contents {
       const name = toStore(path)
       if (await this.isForDirectory(name)) throw failure(StoreErrno.AGAIN, name)
       if (toDisk) await this.mustKeep(name)
-      const flags = OpenFlag.WRITE | OpenFlag.NOFOLLOW
+      const flags = OpenFlag.READ | OpenFlag.WRITE | OpenFlag.NOFOLLOW
       const { steps } = this
       const opening = steps.asOwner(name, ...steps.opens(name, flags))
       const handle = await opening.catch((error: unknown) => {

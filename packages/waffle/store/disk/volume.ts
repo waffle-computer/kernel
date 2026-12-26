@@ -18,7 +18,7 @@ import {
 } from "../../kernel/core.ts"
 import { Damaged, VolumeError } from "./damage.ts"
 import { SharedDisk, type Volume } from "./disk.ts"
-import { type DiskFile, HandleLost, SiteCleared } from "./disk-file.ts"
+import { type DiskFile, HandleLost, pause, readAt, SiteCleared, Unreadable } from "./disk-file.ts"
 import { LOSSES_MOST, type OpenFile } from "./disk-loop.ts"
 import { type Emptied, giveAway } from "./emptied.ts"
 import { Held } from "./held.ts"
@@ -27,7 +27,7 @@ import { Item } from "./items.ts"
 import { Kept, type Loss, lossIn, lostAll, writeLoss } from "./loss.ts"
 import { TreeNode } from "./node.ts"
 import { nodeReader } from "./node-reader.ts"
-import { firstRoot, hasRemains, leadsToSame, R, readRoots, Root } from "./root.ts"
+import { findRoots, firstRoot, hasRemains, leadsToSame, R, Root, type Roots } from "./root.ts"
 import {
   type Group,
   type LogId,
@@ -41,6 +41,9 @@ import { Misfit, SEGMENT_BLOCKS, Space, writeAll } from "./space.ts"
 import { readMap } from "./space-map.ts"
 import { Tree } from "./tree.ts"
 
+/** A device can hesitate and give a block a moment later. So a start looks so often before it goes on without one, or not at all. */
+const LOOKS_MOST = 3
+const LOOK_AGAIN_MS = 100
 /** The largest number that a word of the tables can have. A larger budget says only that there shall be no limit. */
 const MOST_PAGES = 0x7fffffff
 
@@ -49,8 +52,9 @@ const MOST_PAGES = 0x7fffffff
  * and what that changes in the tree, and of the contents only those that came with the last commit. Names come when a
  * program needs them. May make the file longer, but writes nothing. When saved commits are missing it goes back to the
  * last one before them, and `loss` tells. Throws a `VolumeError` for a file that is something else, or of a version it
- * does not know, or in which no root record leads to a tree. For volumes in memory it keeps `places` pages that the
- * cache has no room for. `emptied` is a folder that begins without what was in it.
+ * does not know, or in which no root record leads to a tree, and `Unreadable` when that may only be because the device
+ * failed. For volumes in memory it keeps `places` pages that the cache has no room for. `emptied` is a folder that begins
+ * without what was in it.
  */
 export function openVolume(
   memory: SharedArrayBuffer,
@@ -63,8 +67,8 @@ export function openVolume(
   SharedStore.format(memory, at, false)
   const base = at.base * Int32Array.BYTES_PER_ELEMENT
   const w = new Int32Array(memory, base)
-  const roots = readRoots(file)
-  const found = roots.length > 0 ? open(file, roots) : create(file)
+  const roots = findRoots(file)
+  const found = roots.whole.length > 0 ? open(file, roots) : create(file)
   const given = emptied ? giveAway(found.index, emptied) : new Int32Array(0)
   const leftovers = new Words()
   leftovers.push(...given)
@@ -109,15 +113,20 @@ export async function openWithRetries(
   check: (disk: SharedDisk) => void = () => {},
   emptied?: Emptied,
 ): Promise<SharedDisk> {
-  for (let losses = 1; ; losses++) {
+  let [looks, losses] = [0, 0]
+  for (;;) {
+    let isLost = false
     try {
       const disk = openVolume(memory, at, owner, file, places, emptied)
       check(disk)
-      return disk
+      if (!disk.volume.doubt || ++looks === LOOKS_MOST) return disk
     } catch (error) {
-      if (!(error instanceof HandleLost) || losses > LOSSES_MOST) throw error
+      isLost = error instanceof HandleLost
+      if (!isLost && !(error instanceof Unreadable)) throw error
+      if (isLost ? ++losses > LOSSES_MOST : ++looks === LOOKS_MOST) throw error
     }
-    if (!(await file.reopen())) throw new SiteCleared()
+    if (!isLost) await pause(LOOK_AGAIN_MS)
+    else if (!(await file.reopen())) throw new SiteCleared()
   }
 }
 
@@ -158,6 +167,7 @@ function create(file: DiskFile, space = new Space(file)): Found {
     mapBlocks: [],
     isNew: true,
     loss,
+    doubt: undefined,
     highest: 0,
     hasGap: false,
     kept,
@@ -176,27 +186,48 @@ function create(file: DiskFile, space = new Space(file)): Found {
  * only because a mount applies the whole log since that tree. This log changes each node that the newer tree has replaced,
  * so all of them are read here, and one that was written over is a gap. Whoever puts that off, or leaves nodes out, loses
  * files without noticing.
+ *
+ * What the device cannot read may be whole, and readable the next time. So as long as there is such a thing, this goes on
+ * only with a record that has everything. It neither leaves out commits nor calls the volume damaged.
+ *
+ * When a commit is missing, perhaps only the newest record or a later commit tells of that. If the device cannot read a place
+ * that could be the one, nobody knows, and then `doubt` tells.
  */
-export function open(file: DiskFile, [newest, older]: readonly Int32Array[]): Found {
-  if (!older || leadsToSame(newest!, older)) return mount(file, newest!, newest!, older)
+export function open(file: DiskFile, { whole: [newest, older], unread }: Roots): Found {
+  if (!older || leadsToSame(newest!, older))
+    return bestOf([attempt(() => mount(file, newest!, newest!, older))], unread)
   const before = attempt(() => mount(file, older, newest!, older))
-  if (before && !before.hasGap) return before
+  if (isComplete(before)) return before
+  // Nothing else is left to go back to. So where this tree is not whole, only what needs that place fails.
+  if (before instanceof VolumeError) return mount(file, newest!, newest!)
   const now = attempt(() => {
     const found = mount(file, newest!, newest!)
     found.index.tree.scan(0, 0, 0, () => true)
     return found
   })
-  if (!now) return before ?? mount(file, newest!, newest!)
-  const leadsFurther = before && now.hasGap && (!before.hasGap || before.log.group > now.log.group)
-  return leadsFurther ? before : now
+  return bestOf([now, before], unread)
 }
-function attempt(work: () => Found): Found | undefined {
+/** What a root record leads to, or why it does not. */
+type Try = Found | VolumeError | Unreadable
+const isFound = (one: Try): one is Found => !(one instanceof Error)
+const isComplete = (one: Try): one is Found => isFound(one) && !one.hasGap
+function attempt(work: () => Found): Try {
   try {
     return work()
   } catch (error) {
-    if (error instanceof VolumeError) return undefined
+    if (error instanceof VolumeError || error instanceof Unreadable) return error
     throw error
   }
+}
+function bestOf(tries: readonly Try[], unread: Unreadable | undefined): Found {
+  const complete = tries.find(isComplete)
+  if (complete && unread) return { ...complete, doubt: complete.index.latest.slice() }
+  if (complete) return complete
+  const why = unread ?? tries.find((one) => one instanceof Unreadable)
+  if (why) throw why
+  const [found, other] = tries.filter(isFound)
+  if (!found) throw tries[0]
+  return other && other.log.group > found.log.group ? other : found
 }
 
 /**
@@ -246,6 +277,7 @@ function mountFrom(
     isWhole,
   )
   held.takenByLog(found.segments)
+  const doubt = found.unsure.length > 0 ? index.latest.slice() : undefined
   const log = new SegmentLog(space, id, place, found)
   const known = lossIn(file, id, newest)
   const highest = Math.max(told.saved, found.later.seen, found.here.group, told.seen)
@@ -270,6 +302,7 @@ function mountFrom(
     mapBlocks,
     isNew: false,
     loss,
+    doubt,
     highest,
     hasGap,
     kept,
@@ -326,19 +359,38 @@ function repeat(
 }
 
 function writeAgain(file: DiskFile, run: Run): void {
-  const bytes = contentsAt(file, run)
-  if (!bytes) throw new Damaged("contents of the last commit")
-  writeAll(file, bytes, run.block * PAGE)
+  const pieces = contentsAt(file, run)
+  if (!pieces) throw new Damaged("contents of the last commit")
+  for (const { block, bytes } of pieces) writeAll(file, bytes, block * PAGE)
 }
 
-/** What blocks hold, if it is what their commit wrote. */
-function contentsAt(file: DiskFile, { block, sums }: Run): Uint8Array | undefined {
+interface Piece {
+  readonly block: number
+  readonly bytes: Uint8Array
+}
+/**
+ * What blocks hold, if it is what their commit wrote. Those that the device cannot read are left out. They may be right, and
+ * without them a commit would be given up that was saved. Whoever reads such a page gets an error.
+ */
+function contentsAt(file: DiskFile, run: Run): readonly Piece[] | undefined {
+  try {
+    return readRun(file, run)
+  } catch (error) {
+    if (!(error instanceof Unreadable)) throw error
+  }
+  const { block, sums } = run
+  if (sums.length === 1) return []
+  const each = Array.from(sums, (sum, i) =>
+    contentsAt(file, { ...run, block: block + i, sums: [sum] }),
+  )
+  return each.every((pieces) => pieces !== undefined) ? each.flat() : undefined
+}
+function readRun(file: DiskFile, { block, sums }: Run): readonly Piece[] | undefined {
   const bytes = new Uint8Array(sums.length * PAGE)
   const words = new Int32Array(bytes.buffer)
-  if (file.read(bytes, { at: block * PAGE }) !== bytes.length) return undefined
-  return sums.every(
+  if (readAt(file, bytes, block * PAGE) !== bytes.length) return undefined
+  const isRight = sums.every(
     (sum, i) => checksum(words, i * PAGE_WORDS, (i + 1) * PAGE_WORDS, block + i) === sum,
   )
-    ? bytes
-    : undefined
+  return isRight ? [{ block, bytes }] : undefined
 }

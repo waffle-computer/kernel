@@ -3,7 +3,7 @@
 //! name each time.
 use super::last_names::{LastName, last_name};
 use super::{after, is_heard, watches_on};
-use crate::notices::records::note;
+use crate::notices::records::{is_full, note};
 use abi::layout::{FileType, dentry_flag, notices, store, told, watch_bit};
 use ground::Cut;
 use ground::bytes::Bytes;
@@ -161,8 +161,10 @@ fn tell_here(
         if !heard.hears(change) || only_trees && !heard.is_for_tree() {
             continue;
         }
+        // One that hears only once, and loses this because too many hear of it, waits for the next change.
+        let is_over = heard.is_once() && !is_full(me);
         note(me, watch, what, pair, called);
-        if heard.is_once() {
+        if is_over {
             super::drop_watch(me, watch);
         }
     }

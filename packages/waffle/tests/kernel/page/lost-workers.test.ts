@@ -1,7 +1,7 @@
 /** A Worker that the browser has ended without a word. The tables are real, and the Workers and the browser's locks are played. */
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { makeLane } from "../../../kernel/lane/layout.ts"
-import { NeedsReload } from "../../../kernel/page/needs-reload.ts"
+import { OtherBuild, OtherLocks } from "../../../kernel/page/needs-reload.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
 import { HOME, Kernel, LANES, newStat, P, ProcState, ROOT_INO } from "../core.ts"
@@ -114,28 +114,53 @@ test("the Worker that answers lanes is started again when the browser ends it", 
     numbers: [HOME, SECOND, LANES],
   })
 })
-test("a program's Worker with other locks than the page asks for a reload once, and then the page makes none", async () => {
-  const reloads: string[] = []
-  await boot({
-    withLanes: true,
-    onNeedsReload: ({ message }) => reloads.push(message),
-  })
-  const others = workers.length
-  const want = (wanted: number): void => {
-    const init = {
-      lane: makeLane(system.bell!.words.buffer as SharedArrayBuffer),
-      port: new MessageChannel().port2,
+test.each([
+  ["with other locks than the page", { otherLocks: true }, new OtherLocks()],
+  ["of another build", { otherBuild: true }, new OtherBuild("the Worker for one program")],
+])(
+  "a program's Worker %s asks for a reload once, and then the page makes none",
+  async (_what, said, news) => {
+    const reloads: string[] = []
+    await boot({
+      withLanes: true,
+      onNeedsReload: ({ message }) => reloads.push(message),
+    })
+    const others = workers.length
+    const want = (wanted: number): void => {
+      const init = {
+        lane: makeLane(system.bell!.words.buffer as SharedArrayBuffer),
+        port: new MessageChannel().port2,
+      }
+      workers[2]!.onmessage!({ data: { wanted, init } })
     }
-    workers[2]!.onmessage!({ data: { wanted, init } })
-  }
-  for (const wanted of [0, 1]) want(wanted)
-  for (const runner of workers.slice(others)) runner.onmessage!({ data: { otherLocks: true } })
+    for (const wanted of [0, 1]) want(wanted)
+    for (const runner of workers.slice(others)) runner.onmessage!({ data: said })
+    await until(() => reloads.length > 0)
+    want(2)
+    await Bun.sleep(QUIET_MS)
+    expect(reloads).toEqual([news.message])
+    expect(workers.slice(others).map(({ isEnded }) => isEnded)).toEqual([true, true])
+    expect(failures).toEqual([])
+  },
+)
+test("a Worker of another build asks for a reload, and then the page starts none", async () => {
+  const reloads: string[] = []
+  await boot({ onNeedsReload: ({ message }) => reloads.push(message) })
+  workers[SECOND]!.vanish()
+  await until(() => !system.remotes.has(SECOND))
+  workers[HOME]!.vanish()
+  await until(() => workers.length === 3)
+  workers[2]!.onmessage!({ data: { otherBuild: true } })
   await until(() => reloads.length > 0)
-  want(2)
   await Bun.sleep(QUIET_MS)
-  expect(reloads).toEqual([new NeedsReload().message])
-  expect(workers.slice(others).map(({ isEnded }) => isEnded)).toEqual([true, true])
-  expect(failures).toEqual([])
+  const why = new OtherBuild("Worker 0").message
+  expect(reloads).toEqual([why])
+  await expect(system.openLanes()).rejects.toThrow(why)
+  expect({ count: workers.length, isEnded: workers[2]!.isEnded }).toEqual({
+    count: 3,
+    isEnded: true,
+  })
+  expect(failures).toEqual([lost(SECOND)])
 })
 test("a program's Worker that ends before it says a word is given up, and the next one may take longer", async () => {
   await boot({ withLanes: true, startLimit: { limitMs: SILENT_MS } })

@@ -6,6 +6,8 @@ import type { RuntimeStartupStage } from "../../vfs/shared/startup-stage.ts"
 import type { BellOf, KernelLayout } from "../core.ts"
 
 interface Setup {
+  /** The page's `TABLES_VERSION`. */
+  readonly version: number
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
   /** A Web Lock that the page has. */
@@ -73,11 +75,20 @@ export type FromDisk =
   /** It holds its Web Lock, which tells its end from now on. It has not touched the store yet. */
   | { readonly here: true }
   | { readonly stage: RuntimeStartupStage; readonly detail?: StorageErrorDetail | undefined }
-  /** `lostSince`: commits that were saved after this time are missing, in ms since 1970. */
-  | { readonly ready: number; readonly lostSince: number | undefined }
+  /**
+   * `lostSince`: commits that were saved after this time are missing, in ms since 1970. `isInDoubt`: they may be, but the device cannot
+   * read the place that would tell.
+   */
+  | {
+      readonly ready: number
+      readonly lostSince: number | undefined
+      readonly isInDoubt?: boolean
+    }
   | { readonly erased: true }
   /** The disk has taken something of the last save. */
   | { readonly moved: true }
   | { readonly trouble: DiskTrouble }
+  /** This Worker's script and the page have other tables. */
+  | { readonly otherBuild: true }
   /** This Worker has other Web Locks than the page. */
   | { readonly otherLocks: true }
