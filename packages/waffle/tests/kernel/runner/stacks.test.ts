@@ -90,7 +90,9 @@ Core file '/dumps/11.Web' (x86_64) was loaded.
 (lldb) thread backtrace -c 16 all
 * thread #1, name = 'Pool A', stop reason = signal SIGSEGV: address not mapped to object (fault address: 0x10)
   * frame #0: 0x00007f0000100020 libWeb.so.1\`___lldb_unnamed_symbol12 + 4
-  thread #2, name = 'Web', stop reason = signal 0
+  thread #2, stop reason = signal 0
+    frame #0: 0x00007f0001000010 libc.so.6\`poll + 16
+  thread #3, stop reason = signal 0
     frame #0: 0x00007f0001000010 libc.so.6\`poll + 16
 (lldb) register read
 General Purpose Registers:
@@ -112,7 +114,7 @@ test("a dump says why and where the program crashed", () => {
     "    libWeb.so.1+100020",
     "    compiled code",
     "    libc.so.6+10 start + 16",
-    "  1 at this place: Web",
+    "  2 at this place: without a name",
     "    libc.so.6+10 poll + 16",
   ])
 })

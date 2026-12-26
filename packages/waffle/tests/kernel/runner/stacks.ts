@@ -50,8 +50,9 @@ const REFUSED = /attach|permitted/i
 const limitTo = (limitS: number): string[] =>
   Bun.which("timeout") ? ["timeout", `--kill-after=${GRACE_S}`, String(limitS)] : []
 
-/** Of both debuggers. */
-const THREAD = /^\W*thread #?(\d+).*?(?:"([^"]*)"|name = '([^']*)')/i
+/** Of both debuggers. In a dump only the first one has a name, and that is the program's. */
+const THREAD = /^\W*thread #?(\d+)(?:.*?(?:"([^"]*)"|name = '([^']*)')|, stop reason)/i
+const NO_NAME = "without a name"
 const FRAME = /^\W*(?:frame )?#\d+:?\s+(?:0x([0-9a-f]+)\s*)?(?:in )?(.*)$/
 /** What they say where a library doesn't name its functions, and which library it is. */
 const NAMELESS = /^(?:\?\?|___lldb_unnamed).*/
@@ -104,7 +105,8 @@ function stacksIn(said: string, mapped: readonly Mapped[]): Stack[] {
   const stacks: Stack[] = []
   for (const line of said.split("\n")) {
     const thread = THREAD.exec(line)
-    if (thread) stacks.push({ number: thread[1]!, name: thread[2] ?? thread[3]!, frames: [] })
+    if (thread)
+      stacks.push({ number: thread[1]!, name: thread[2] ?? thread[3] ?? NO_NAME, frames: [] })
     const frame = thread ? undefined : FRAME.exec(line)
     if (frame) stacks.at(-1)?.frames.push(frameOf(frame[1], frame[2]!, mapped))
   }
