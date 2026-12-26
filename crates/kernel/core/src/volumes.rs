@@ -205,6 +205,6 @@ fn room_at(_: Quiet, me: Caller, fd: i32) -> Result<Room, Refusal> {
         | Behind::Epoll
         | Behind::Watching
         | Behind::Process => Room::none(Kind::Nameless),
-        Behind::Elsewhere => return Err(Refusal::NotHere),
+        Behind::Folder | Behind::Elsewhere => return Err(Refusal::NotHere),
     })
 }

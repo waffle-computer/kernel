@@ -1,7 +1,11 @@
 /** What a program that syncs is told, and when. */
-import { expect, test } from "bun:test"
-import { Head, ROOT_INO, StoreErrno as Errno } from "../kernel/core.ts"
-import { afterPowerCut, type Day, liveDay, LoopFile, put, synced, valueOf } from "./disk-day.ts"
+import { afterAll, expect, test } from "bun:test"
+import { Head, StoreErrno as Errno } from "../kernel/core.ts"
+import { chooseForFile } from "../kernel/scene.ts"
+import { afterPowerCut, type Day, liveDay, LoopFile, synced } from "./disk-day.ts"
+import { put, valueOf } from "./one-value.ts"
+
+await chooseForFile(afterAll)
 
 const isAnswered = ({ w }: Day, ticket: number): boolean =>
   Atomics.load(w, Head.SYNC_DONE) - ticket >= 0
@@ -71,7 +75,7 @@ test("a sync that failed tells everybody who waited for it, and nobody who asks 
     for (const ticket of waiting) expect(yield* synced(day, ticket)).toBe(-Errno.NOSPC)
     file.isDiskFull = false
     expect(yield* synced(day)).toBe(0)
-    expect(store.unlink(ROOT_INO, "/a")).toBe(0)
+    expect(store.unlink("/a")).toBe(0)
     expect(yield* synced(day)).toBe(0)
     expect(valueOf(afterPowerCut(file), "/a")).toBe(-Errno.NOENT)
   })

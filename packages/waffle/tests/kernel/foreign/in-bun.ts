@@ -15,16 +15,18 @@ let shared: Neighbourhood | undefined
 const said: string[] = []
 /** One system for all, so that what one attempt leaves behind can harm the next ones. */
 async function open(): Promise<Neighbourhood> {
-  shared ??= await Neighbourhood.open({ diagnostic: (line) => said.push(line) })
+  if (shared) return shared
+  const system = await Neighbourhood.open({ diagnostic: (line) => said.push(line) })
+  system.root.mkdir(FOLDER)
+  shared = system
   return shared
 }
 async function run(attempt: Attempt): Promise<string[]> {
   const n = await open()
   said.length = 0
-  const { files } = n.host
   await sh(n.host, NEW_PLAYGROUND, OWNER)
   for (const [name, bytes] of Object.entries(attempt.programs))
-    await files.put(`${FOLDER}/${name}`, bytes, 0o755)
+    n.root.put(`${FOLDER}/${name}`, bytes, 0o755)
   const mayStay = attempt.ends === Ends.NEVER || attempt.ends === Ends.ANYHOW
   const { result, wrong } = await n.beside(scriptOf(attempt), mayStay ? SHORT_MS : HANG_MS)
   const all = wrongEnd(attempt, result?.out).concat(wrong)

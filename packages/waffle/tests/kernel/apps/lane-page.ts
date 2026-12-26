@@ -115,7 +115,7 @@ export async function openLanes(
     plan.wanted(told, data.wanted, data.init)
   }
   const { memory, at } = host.kernel
-  const page = pageOn(host)
+  const page = await pageOn(host)
   const pid = early === undefined ? NONE : page.start(early)
   // Worker 0 gives it away, and that rings.
   while (early !== undefined && Atomics.load(bell.words, Bell.Rings) === 0) await Bun.sleep(1)

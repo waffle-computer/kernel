@@ -1,25 +1,21 @@
-import { expect, test } from "bun:test"
-import {
-  newStat,
-  OpenFlag,
-  PAGE,
-  ROOT_INO,
-  type SharedStore,
-  StoreErrno as Errno,
-  type StoreSizes as Sizes,
-} from "../../kernel/core.ts"
+import { afterAll, expect, test } from "bun:test"
+import { newStat, OpenFlag, PAGE, StoreErrno as Errno } from "../../kernel/core.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { lostSince } from "../../../store/disk/disk-hold.ts"
 import { NO_ERROR } from "../../../store/disk/head-values.ts"
 import { msAt } from "../../../store/time.ts"
 import { BadFile } from "../bad-file.ts"
-import { type Mounted, mounted } from "../mounted.ts"
+import { type Mounted, mounted, type Sizes } from "../mounted.ts"
+import type { Programs } from "../programs.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 /**
  * A flush has failed, the system has forgotten the bytes, and the page is gone. The next mount still finds that commit, and
  * writes it again before it says that anything is saved. For that it has to read it, and the device may not give a block.
  */
-const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
+const SIZES: Sizes = { inodes: 256, pages: 256 }
 /** Pages of the file, and the one in the middle. */
 const [PAGES, MIDDLE] = [3, 1]
 const [OLD, NEW] = [1, 2]
@@ -47,14 +43,14 @@ class Hesitating extends BadFile {
   }
 }
 
-function put(store: SharedStore, path: string, value: number, pages = PAGES): void {
-  const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+function put(store: Programs, path: string, value: number, pages = PAGES): void {
+  const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
   expect(store.write(h, new Uint8Array(pages * PAGE).fill(value), 0)).toBe(pages * PAGE)
   store.close(h)
 }
 /** What each page of `/a` begins with, or the error. */
-function pagesOf(store: SharedStore, pages = PAGES): number[] {
-  const h = store.open(ROOT_INO, "/a", OpenFlag.READ, 0)
+function pagesOf(store: Programs, pages = PAGES): number[] {
+  const h = store.open("/a", OpenFlag.READ, 0)
   const values = Array.from({ length: pages }, (_, page) => {
     const into = new Uint8Array(PAGE)
     const count = store.read(h, into, page * PAGE)
@@ -69,7 +65,7 @@ const filled = (value: number, pages = PAGES): number[] =>
 /** Where the pages of `/a` are. */
 function blocksOf({ store, disk }: Mounted, pages: number): number[] {
   const stat = newStat()
-  expect(store.stat(ROOT_INO, "/a", true, stat)).toBe(0)
+  expect(store.stat("/a", true, stat)).toBe(0)
   return Array.from({ length: pages }, (_, page) => disk.index.blockOf(stat.ino, page))
 }
 
@@ -158,7 +154,7 @@ test("a page that has heard of a doubt when the volume opened does not hear of a
 })
 
 /** Until a mount has saved a few times, it puts nothing down. */
-function saveOften(store: SharedStore): void {
+function saveOften(store: Programs): void {
   for (let i = 0; i < 6; i++) {
     put(store, "/b", i)
     expect(store.sync()).toBe(0)

@@ -78,7 +78,9 @@ fn open_linked(
         | Behind::Watching
         | Behind::Process => return Err(Errno::ENXIO.into()),
         // The walk goes on to the file of these.
-        Behind::Store | Behind::Fifo | Behind::Elsewhere => return Err(Refusal::NotHere),
+        Behind::Store | Behind::Fifo | Behind::Folder | Behind::Elsewhere => {
+            return Err(Refusal::NotHere);
+        }
     };
     Ok(open_named(locked, me.number(), name, flags, closes, takes).unpack()?)
 }

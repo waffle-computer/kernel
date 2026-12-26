@@ -1,5 +1,5 @@
 /** An in-memory file tree. Every operation is a function call that answers at once. */
-import { EEXIST, EINVAL, EISDIR, ELOOP, ENOENT, ENOTDIR, ENOTEMPTY, EPERM } from "../../packages/waffle/kernel/core-ts/abi/wire.ts"
+import { EEXIST, EINVAL, EISDIR, ELOOP, ENOENT, ENOTDIR, ENOTEMPTY, EPERM } from "../../packages/waffle/kernel/abi/wire.ts"
 
 export enum Kind {
   FILE,
