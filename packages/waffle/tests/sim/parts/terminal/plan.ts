@@ -186,4 +186,6 @@ export enum Saw {
   WHOLE = FIRST_OF_PART + 9,
   /** Up to where the page may take output. */
   SHOWN = FIRST_OF_PART + 10,
+  /** Up to where the page has typed. */
+  TYPED = FIRST_OF_PART + 11,
 }

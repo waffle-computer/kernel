@@ -3,7 +3,7 @@ import { Flush, RINGS, Signal } from "../../../kernel/core.ts"
 import type { Case, Pause, ThreadSuite } from "../../engine.ts"
 import { LockOrders } from "../../lock/lock-orders.ts"
 import { type Search, searchOf } from "../../lock/scripted.ts"
-import { Happened } from "../../threads.ts"
+import { MICROSECONDS } from "../../lock/watch.ts"
 import { Called } from "../calls.ts"
 import { everyEndOf } from "../every-end.ts"
 import {
@@ -40,7 +40,8 @@ const ONE: TerminalPlan = {
   mortals: [],
   sizes: [],
 }
-const FULL: TerminalPlan = { ...ONE, writers: [writer(2 * LONG)] }
+/** The first call prints a few bytes. So the pieces of the long one don't fill the ring evenly, and the last goes in only in part. */
+const FULL: TerminalPlan = { ...ONE, writers: [{ ...writer(1), calls: [1, 2 * LONG] }] }
 const TWO: TerminalPlan = { ...ONE, writers: [writer(LONG), writer(1)], groups: [0, 0] }
 
 /** The page types when the writer has long ended. */
@@ -87,27 +88,34 @@ const MUTES: TerminalPlan = {
     { afterMs: 20, letters: 0, key: Key.START },
   ],
 }
-/** When the page types and hears of output at once, the seed decides which comes first. Some of these let it type. */
-const EITHER_FIRST = [1, 2, 3, 4] as const
+/** When the page can type and hears of output too, the seed decides which comes first. With some of these it types. */
+const EITHER_FIRST = Array.from({ length: 20 }, (_, i) => i + 1)
 /** Longer than the writer stands still and prints. */
 const PRINTED_MS = 2 * BOTH_MS
 /**
- * The ring for output is full when somebody looks at the keys. The writer stands still in the change that fills it, and the page types
- * meanwhile. From then on the page stands still before each access until it has taken some output, so that the writer goes on first.
+ * The ring for output is full when somebody looks at the keys. The writer stands still when it is about to say that it has filled the
+ * ring, and the page types meanwhile. After that the page stands still before each access until it has taken some output, so that the
+ * writer goes on first.
  */
 class Muted extends LockOrders<TerminalPlan> {
   *all(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
     this.look([], { plan })
     const fills = this.notes.find(({ kind, b }) => kind === (Saw.OUT as number) && b === RINGS.out)!
-    const { own } = this.allTakes(WRITER).findLast(({ step }) => step < fills.step)!
-    const held: Pause = [WRITER, own + 1, BOTH_MS]
-    for (const seed of EITHER_FIRST) yield* this.whileHeld({ seed, plan, pauses: [held] })
+    const { own } = this.accessesOf(WRITER).find(({ step }) => step === fills.step)!
+    const held: Pause = [WRITER, own, BOTH_MS]
+    const seed = EITHER_FIRST.find((one) => this.typesFirst({ seed: one, plan, pauses: [held] }))
+    if (seed === undefined) throw new Error("the page always takes the output before it types")
+    yield* this.whileHeld({ seed, plan, pauses: [held] })
+  }
+  private typesFirst(one: Partial<Case<TerminalPlan>>): boolean {
+    this.look([], one)
+    return this.noted(PAGE, Saw.TYPED)!.step < this.noted(PAGE, Saw.TAIL)!.step
   }
   private *whileHeld(one: Partial<Case<TerminalPlan>>): Generator<Case<TerminalPlan>> {
     this.look([], one)
-    const stands = this.noted(WRITER, Happened.HELD)!.step
-    const takes = this.noted(PAGE, Saw.TAIL, stands)!.step
-    for (const { own, step } of this.accessesOf(PAGE, stands)) {
+    const types = this.noted(PAGE, Saw.TYPED)!.step
+    const takes = this.noted(PAGE, Saw.TAIL)!.step
+    for (const { own, step } of this.accessesOf(PAGE, types)) {
       if (step > takes) return
       yield this.caseWith([], { ...one, pauses: one.pauses!.concat([[PAGE, own, PRINTED_MS]]) })
     }
@@ -129,7 +137,7 @@ class HeldUp extends LockOrders<TerminalPlan> {
     const { notes } = this
     for (const { own, step } of this.allTakes(shell)) {
       const { at } = notes.find((note) => note.step === step)!
-      const types = [{ afterMs: at + 1, letters: 0, key: Key.INTERRUPT }]
+      const types = [{ afterMs: at / MICROSECONDS + 1, letters: 0, key: Key.INTERRUPT }]
       yield this.caseWith([], { plan: { ...plan, types }, pauses: [[shell, own + 1, BOTH_MS]] })
     }
   }
