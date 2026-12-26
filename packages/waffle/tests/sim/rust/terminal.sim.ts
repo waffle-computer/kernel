@@ -15,7 +15,7 @@ const ONLY_IN_ORDERS = {
   "output-of-an-ended-writer-never-told": "every-end-of-a-writer-in-rust",
   "keys-dropped-that-nobody-has-looked-at": "keys-while-the-input-is-thrown-away-in-rust",
 } as const
-/** Those that take less than a minute. */
+/** Those that take less than two minutes. */
 const SHORT_LISTS = [
   "a-writer-that-sees-to-the-page-in-rust",
   "every-stop-of-a-writer-without-room-in-rust",
