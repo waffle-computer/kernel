@@ -646,17 +646,6 @@ export const cases = {
     turn([large, sync], cannotRead(1)),
     turn([read]),
   ),
-  /**
-   * A mount finds both records, and cannot read one of them when it looks again. Its tab only reads, is hidden and comes back, and has
-   * to know its own volume.
-   */
-  "root-record-cannot-be-read-again": scenario(
-    FIREFOX,
-    turn([write, sync]),
-    turn([read], { ...SECOND, ...HIDDEN, ...cannotRead(5) }),
-    turn([other, sync], SECOND),
-    turn([read]),
-  ),
   /** Neither of the two. The rest of the file can be read, and must not be taken for one that has lost its records. */
   "no-root-record-can-be-read": scenario(
     FIREFOX,
@@ -707,6 +696,17 @@ export const cases = {
     }),
     turn([other, sync], { ...SECOND, ...endsAtItsMark }),
     turn([sync], { ...powerCut() }),
+    turn([read]),
+  ),
+  /**
+   * A mount finds both records, and cannot read one of them when it looks again. Its tab only reads, is hidden and comes back, and has
+   * to know its own volume.
+   */
+  "root-record-cannot-be-read-again": scenario(
+    FIREFOX,
+    turn([write, sync]),
+    turn([read], { ...SECOND, ...HIDDEN, ...cannotRead(5) }),
+    turn([other, sync], SECOND),
     turn([read]),
   ),
   /** The first tab has a tree that no root record names yet. The second writes contents there, and ends. */
