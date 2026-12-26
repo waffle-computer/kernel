@@ -1,5 +1,5 @@
 /** The flushes that a tab makes before its first save, so that the save itself needs only one. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { letGo, tellSeen } from "../../../store/disk/disk-hold.ts"
 import {
   FileState,
@@ -10,9 +10,13 @@ import {
   PAGE,
   ROOT_INO,
 } from "../../kernel/core.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { R, readRoots } from "../../../store/disk/root.ts"
-import { afterPowerCut, type Day, liveDay, LoopFile, put, synced, valueOf } from "../disk-day.ts"
+import { afterPowerCut, type Day, liveDay, LoopFile, synced } from "../disk-day.ts"
+import { put, valueOf } from "../one-value.ts"
+
+await chooseForFile(afterAll)
 
 /** A first save repeats the last commit, waits for as many flushes as can be missing, and then has its own. */
 const ALL = 6

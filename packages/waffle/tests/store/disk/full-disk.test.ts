@@ -1,21 +1,35 @@
 /** What the disk Worker does on a disk that takes nothing more: when it tries again, and what a power cut shows meanwhile. */
 import { expect, spyOn, test } from "bun:test"
-import { Head, layoutOf, PAGE, ROOT_INO, StoreErrno as Errno } from "../../kernel/core.ts"
+import {
+  Head,
+  layoutOf,
+  PAGE,
+  ROOT_INO,
+  type SharedStore,
+  StoreErrno as Errno,
+} from "../../kernel/core.ts"
 import { Answers } from "../../../store/disk/answers.ts"
 import { Retries } from "../../../store/disk/retries.ts"
 import {
-  afterPowerCut,
-  type Day,
-  type DayProgram,
-  liveDay,
+  type Day as AnyDay,
+  type DayProgram as AnyDayProgram,
+  liveDayOf,
   LoopFile,
-  put,
-  SIZES,
   synced,
-  valueOf,
 } from "../disk-day.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { mounted } from "../in-typescript.ts"
+import { mounted, put, valueOf } from "../in-typescript.ts"
+
+type Day = AnyDay<SharedStore>
+type DayProgram = AnyDayProgram<SharedStore>
+const SIZES = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
+const liveDay = (file: LoopFile, program: DayProgram): Promise<void> =>
+  liveDayOf(mounted(file, SIZES), file, program)
+const afterPowerCut = (file: MemoryFile): SharedStore =>
+  mounted(
+    file.crashed(() => false),
+    SIZES,
+  ).store
 
 const QUIET_MS = 40
 const SECOND_MS = 1000

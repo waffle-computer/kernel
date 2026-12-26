@@ -1,10 +1,14 @@
 /** A hidden tab whose last save was refused, and another tab that only reads meanwhile. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { tellSeen } from "../../../store/disk/disk-hold.ts"
-import { OpenFlag, PAGE, ROOT_INO, type SharedStore } from "../../kernel/core.ts"
+import { OpenFlag, PAGE } from "../../kernel/core.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
 import { liveDay, LoopFile, SIZES } from "../disk-day.ts"
-import { type Mounted, mounted } from "../in-typescript.ts"
+import { type Mounted, mounted } from "../mounted.ts"
+import type { Programs } from "../programs.ts"
 import { isLog } from "../recorder.ts"
+
+await chooseForFile(afterAll)
 
 /** Together they are most of the volume. */
 const MANY = 45
@@ -25,15 +29,15 @@ class Refusing extends LoopFile {
     return super.write(from, options)
   }
 }
-function put(store: SharedStore, path: string, value: number, pages: number): void {
-  const handle = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+function put(store: Programs, path: string, value: number, pages: number): void {
+  const handle = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
   expect(handle).toBeGreaterThanOrEqual(0)
   expect(store.write(handle, new Uint8Array(pages * PAGE).fill(value), 0)).toBe(pages * PAGE)
   store.close(handle)
 }
 /** What every byte of the file is, or an error number. */
-function valueOf(store: SharedStore, path: string): number {
-  const handle = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+function valueOf(store: Programs, path: string): number {
+  const handle = store.open(path, OpenFlag.READ, 0)
   if (handle < 0) return handle
   const into = new Uint8Array(store.size(handle))
   const count = store.read(handle, into, 0)
@@ -51,7 +55,7 @@ function leaveUnsaved(file: Refusing, saves: number): Mounted {
     put(store, `/big${i}`, 1 + i, PAGES)
     expect(store.sync()).toBe(0)
   }
-  for (let i = 0; i < MANY; i++) store.unlink(ROOT_INO, `/big${i}`)
+  for (let i = 0; i < MANY; i++) store.unlink(`/big${i}`)
   expect(store.sync()).toBe(0)
   for (let i = 1; i <= saves; i++) {
     put(store, "/keep", FIRST + i, 1)

@@ -3,17 +3,15 @@
  * at which millisecond something is saved, and minutes pass at once.
  */
 import { expect, spyOn } from "bun:test"
-import { Head, layoutOf, ROOT_INO, SharedStore, type StoreSizes } from "../kernel/core.ts"
+import { Head, type PageLoader, ROOT_INO } from "../kernel/core.ts"
+import type { SharedDisk } from "../../store/disk/disk.ts"
 import { type OpenFile, runDisk } from "../../store/disk/disk-loop.ts"
-import { openVolume } from "../../store/disk/volume.ts"
+import type { StoreWords } from "../../store/disk/unsaved.ts"
 import { MemoryFile } from "./memory-file.ts"
-import { mounted } from "./in-typescript.ts"
+import { mounted, type Sizes } from "./mounted.ts"
+import type { Programs } from "./programs.ts"
 
-export { put, sizeOf, valueOf } from "./in-typescript.ts"
-
-const DISK = 9
-const PROGRAM = 1
-export const SIZES: StoreSizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
+export const SIZES: Sizes = { inodes: 256, pages: 256 }
 /** `performance.now()` is 0 in no Worker that has started. */
 const STARTED_AT = 1000
 
@@ -39,8 +37,15 @@ export class LoopFile extends MemoryFile implements OpenFile {
 export const LockNews = { GIVEN: "given", TAKEN: "taken" } as const
 export type LockNews = (typeof LockNews)[keyof typeof LockNews]
 
-export interface Day {
-  readonly store: SharedStore
+/** Whoever changes the files. */
+interface Changing extends StoreWords {
+  onSync: () => number
+  loader: PageLoader | undefined
+  askSync(): number
+  waitSync(ticket: number): number
+}
+export interface Day<Store = Programs> {
+  readonly store: Store
   readonly w: Int32Array
   readonly file: LoopFile
   readonly locks: readonly LockNews[]
@@ -52,7 +57,7 @@ export interface Day {
   spend(ms: number): void
 }
 /** Each value is how many milliseconds pass before the program goes on. */
-export type DayProgram = (day: Day) => Generator<number, void>
+export type DayProgram<Store = Programs> = (day: Day<Store>) => Generator<number, void>
 
 class ProgramOver extends Error {}
 
@@ -81,15 +86,21 @@ class Clock {
 }
 
 /** Runs both until the program is over. It fails when the disk Worker ends before that. */
-export async function liveDay(file: LoopFile, program: DayProgram): Promise<void> {
-  const at = layoutOf(SIZES)
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, DISK, file)
+export const liveDay = (file: LoopFile, program: DayProgram): Promise<void> =>
+  liveDayOf(mounted(file, SIZES), file, program)
+/** The same for whoever changes the files in another way. */
+export async function liveDayOf<Store extends Changing>(
+  { store, disk }: { readonly store: Store; readonly disk: SharedDisk },
+  file: LoopFile,
+  program: DayProgram<Store>,
+): Promise<void> {
+  const { w, at } = store
   expect(disk.loader.names(ROOT_INO)).toBe(0)
-  const w = new Int32Array(memory)
+  // The disk Worker sleeps during a call, so all it has to say is what it said before.
+  store.loader = undefined
+  store.onSync = () => 0 - Atomics.load(w, Head.FULL)
   const locks: LockNews[] = []
   const unsaved: (number | undefined)[] = []
-  const store = new SharedStore(memory, at, PROGRAM)
   const now = (): number => clock.ms - STARTED_AT
   const spend = (ms: number): void => void (clock.ms += ms)
   const clock = new Clock(w, program({ store, w, file, locks, unsaved, now, spend }))
@@ -98,7 +109,7 @@ export async function liveDay(file: LoopFile, program: DayProgram): Promise<void
     await runDisk({
       w,
       at,
-      owner: DISK,
+      owner: disk.lock.owner,
       disk,
       file,
       sleep: clock.sleep,
@@ -114,13 +125,16 @@ export async function liveDay(file: LoopFile, program: DayProgram): Promise<void
 }
 
 /** Waits until the disk has answered, and answers what a program would hear. */
-export function* synced({ store }: Day, ticket = store.askSync()): Generator<number, number> {
-  while (Atomics.load(store.w, Head.SYNC_DONE) - ticket < 0) yield 1
+export function* synced(
+  { store, w }: Day<Changing>,
+  ticket = store.askSync(),
+): Generator<number, number> {
+  while (Atomics.load(w, Head.SYNC_DONE) - ticket < 0) yield 1
   return store.waitSync(ticket)
 }
 
 /** What a new page finds when the power fails now, and nothing is kept that was not flushed. */
-export const afterPowerCut = (file: MemoryFile): SharedStore =>
+export const afterPowerCut = (file: MemoryFile): Programs =>
   mounted(
     file.crashed(() => false),
     SIZES,
