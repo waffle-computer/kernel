@@ -1598,7 +1598,10 @@ export abstract class Host implements Lifecycle {
     if (child.image) this.vacate(child.image)
     else this.finish(child)
   }
-  /** The instance in which the program of `child` can run at once, or undefined when there is none and `child` has ended. */
+  /**
+   * The instance in which the program of `child` can run at once. Without one `child` has ended, or it waits for memory and goes on
+   * by itself.
+   */
   protected abstract started(child: Task): Image | undefined
   /** Bring and compile the program that `request` means. `BLOCK` while that is under way. `exec` finds out again why there is none. */
   private loaded(p: Task, request: SpawnRequest, names: readonly string[]): number {

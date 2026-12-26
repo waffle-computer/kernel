@@ -22,6 +22,7 @@ import {
   TIMER_ABSTIME,
 } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
+import { LONG_TIME, TIME_UNITS } from "../../../kernel/core/long-times.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
 import { MAX_FIFOS, MAX_LOCKS } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { FROM_THREAD, LIBC_CANCEL } from "../../../kernel/core-ts/combined/calls.ts"
@@ -77,8 +78,25 @@ const RAN = 1
 const RAN_AND_RESTARTS = 1 | 2
 const [OLD, NEW, WRITTEN] = [0x4f, 0x4e, 0x57]
 const chosen = coreNamed(process.env.LAB_CORE)
-/** As `P.Cpu` counts. */
-const UNITS_PER_MS = 100
+/** From this time on the byte beside it says something else, after about 9 hours. */
+const LONG_RUN = LONG_TIME.STEP + LONG_TIME.MARGIN
+/** What `P.LongTimes` says of the three times that others change. */
+const OTHER_TIMES = 0x03_02_01_00
+/** A world in which a test can do something before every store and every atomic access of the core that is built for that. */
+function watched(): { readonly h: Hand; readonly steps: { before: () => void } } {
+  const steps = { before: (): void => {} }
+  const { stores } = watch
+  watch.stores = (...given) => {
+    const next = stores?.(...given)
+    return (site, address) => {
+      steps.before()
+      next?.(site, address)
+    }
+  }
+  const h = new Hand(false)
+  watch.stores = stores
+  return { h, steps }
+}
 /**
  * In TypeScript a call that never waits comes back first, and the handler runs at the end of the next one that can. A handler
  * ends a call that waits for the disk. It takes any time for a sleep, and saves a file for `O_SYNC` that is only in memory. That
@@ -670,28 +688,43 @@ const cases: Readonly<Record<string, Case>> = {
     f.isTrue("and what came last is still there", kernel.words[row] !== 0)
   },
   "at no moment has a program run for longer than all Workers"(f) {
-    const { stores } = watch
-    let look = (): void => {}
-    watch.stores = (...given) => {
-      const next = stores?.(...given)
-      return (index, address) => {
-        look()
-        next?.(index, address)
-      }
-    }
-    const h = new Hand(false)
-    watch.stores = stores
+    const { h, steps } = watched()
     const { kernel } = h.world
     const { slot } = h.task
     const looks: boolean[] = []
-    look = () => {
-      const ranMs = kernel.timeOf(slot, true) / UNITS_PER_MS
+    const look = (): void => {
+      const ranMs = kernel.timeOf(slot, true) / TIME_UNITS
       looks.push(ranMs <= kernel.ranIn(kernel.worker))
     }
-    for (const ms of [1, 2, 3]) kernel.ran(slot, ms * UNITS_PER_MS, 1)
+    steps.before = look
+    for (const ms of [1, 2, 3]) kernel.ran(slot, ms * TIME_UNITS, 1)
     look()
     f.isTrue(`it was so all ${looks.length} times`, !looks.includes(false))
     if (chosen === Core.CHECKED) f.isTrue("there are looks in between", looks.length > 3)
+  },
+  "a time that needs another byte leaves what another Worker writes beside it meanwhile"(f) {
+    const { h, steps } = watched()
+    const { kernel } = h.world
+    const { slot } = h.task
+    const row = PROC_BASE + slot * P.WORDS
+    /** The other Worker writes before the step `at`, if there is one. Answers how many there were. */
+    const countWith = (at: number): number => {
+      kernel.words[row + P.Cpu] = kernel.words[row + P.LongTimes] = 0
+      let count = 0
+      steps.before = () => {
+        if (count++ === at) Atomics.or(kernel.words, row + P.LongTimes, OTHER_TIMES)
+      }
+      kernel.ran(slot, LONG_RUN)
+      steps.before = () => {}
+      const others = kernel.words[row + P.LongTimes]! & OTHER_TIMES
+      f.equal(`the time, step ${at}`, kernel.timeOf(slot, false), LONG_RUN)
+      f.equal(`beside it, step ${at}`, others, at < count ? OTHER_TIMES : 0)
+      return count
+    }
+    let all = 1
+    for (let at = 0; at < all; at++) all = countWith(at)
+    // The Worker's time, that of the thread, and a look at the bytes before they change.
+    if (chosen === Core.CHECKED) f.isTrue(`${all} steps`, all > 3)
   },
   "a read gets the bytes that it was woken for, before a handler that reads the same pipe"(f) {
     const h = new Hand(false)
