@@ -14,6 +14,21 @@ const { PROGRESS } = ThreadProperty
 const { TABLES } = PartProperty
 
 export const epollFaults = [
+  fault("told-of-more-than-it-asked-for", TELLS, EPOLL, "told < most", "told < MOST"),
+  fault(
+    "one-shot-used-up-without-a-note",
+    TELLS,
+    EPOLL,
+    "        locked.set(row.events(), events.after_shot());\n",
+    "        row.events().without_lock().put(events.after_shot());\n",
+  ),
+  fault(
+    "dropped-watch-without-a-note",
+    TABLES,
+    WATCHES,
+    "    me.set(row.epoll(), None);\n",
+    "    row.epoll().without_lock().put(None);\n",
+  ),
   fault(
     "lower-half-of-a-number-made-longer-with-its-sign",
     ANSWERS,
