@@ -4,10 +4,10 @@ use crate::abi::layout::{InotifyState, feature, file_watch, inotify, told, watch
 use crate::abi::{Small, stored_as};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{BlockId, FileWatchId, InodeId, InotifyId};
+use crate::ids::{BlockId, FileWatchId, InodeId, InotifyId, Node};
 use crate::rows::{Cut, piece, row, row_at};
 use crate::tables::files::WaitList;
-use crate::word::{OrZero, Word};
+use crate::word::{Named, OrZero, Word};
 
 const WORD: u32 = 4;
 
@@ -63,7 +63,8 @@ row! {
         /// Nobody when the row is free.
         owner: Word<OrZero<InotifyId>> = OWNER;
         number: Word<i32> = NUMBER;
-        inode: Word<OrZero<InodeId>> = INODE;
+        /// What it watches. One of `/proc` stands here too, but nobody tells what changes there.
+        node: Word<OrZero<Node>> = INODE;
         mask: Word<Heard> = MASK;
         /// The next one whose file is on the same list.
         next_here: Word<OrZero<FileWatchId>> = NEXT_HERE;
@@ -175,13 +176,13 @@ impl InodeId {
 }
 /// The first watch on the files whose number ends like this one's.
 #[inline(always)]
-pub fn watches_near(inode: InodeId) -> &'static Word<OrZero<FileWatchId>> {
+pub fn watches_near(node: Node) -> &'static Word<OrZero<FileWatchId>> {
     const { assert!(feature::WATCH_LISTS.count_ones() == 1) };
     // SAFETY: every memory has `WATCH_LISTS` words there, and the number is cut to that.
     unsafe {
         row_at(
             feature::WATCH_LIST_BASE as u32 * WORD,
-            inode.number() & (feature::WATCH_LISTS as u32 - 1),
+            node.word() as u32 & (feature::WATCH_LISTS as u32 - 1),
         )
     }
 }

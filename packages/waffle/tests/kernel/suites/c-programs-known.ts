@@ -49,15 +49,17 @@ const KNOWN: Readonly<Record<Kernel, Reasons>> = {
     "linux/libc-memfd-seals": MEMFD,
     "linux/libc-mmap-shared": "shared memory of files is not there yet",
     "linux/libc-opath-parity": "`ioctl` on a path-only descriptor says ENOTTY instead of EBADF",
-    "linux/libc-process": "a descriptor of `F_DUPFD_CLOEXEC` stays open after `exec`",
-    "linux/libc-resource-limits": "a limit for a negative process has another error",
+    "linux/libc-process":
+      "it hands on every descriptor by its number, and wants those left out that close with `exec`",
+    "linux/libc-resource-limits":
+      "at the limit, `F_DUPFD` from 0 and the file of a new program say EMFILE",
     "linux/libc-signals-parity": "`sigqueue` is not there yet",
     "linux/libc-socket-poll": "the test calls an import that only today's kernel has",
-    "linux/libc-statfs-parity": "`statfs` knows no `/proc` and no `/dev/pts`",
+    "linux/libc-statfs-parity": "`statfs` knows no `/dev/pts`",
     "linux/pipe-short-reads":
       "the test wants 64 KiB of a pipe for each process, as today's kernel has them",
     "linux/s3-timers-sleep": "timers of processes are not there yet",
-    "linux/tty-edge-events": "a terminal is ready where Linux waits for another event",
+    "linux/tty-edge-events": "the other side of a terminal hears of new settings too",
   },
 }
 /** What only the core in TypeScript fails. */

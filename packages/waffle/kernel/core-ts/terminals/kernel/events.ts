@@ -6,7 +6,7 @@ import { type FileType, type Kernel, Ready } from "../../combined/kernel/kernel.
 import { Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, P, PROC_BASE } from "../../combined/kernel/layout.ts"
 import { newFileFor } from "./epoll.ts"
 import { Kind, NONBLOCK } from "./kinds.ts"
-import { Event as V, EVENT_BASE, MAX_EVENTS, MAX_SIGNAL_FILES, MAX_TIMERS, SIGNAL_BASE, SignalFile as S, Timer as M, TIMER_BASE } from "./rows.ts"
+import { Event as V, EVENT_BASE, MAX_EVENTS, MAX_SIGNAL_FILES, MAX_TIMERS, MOST_TICKS, SIGNAL_BASE, SignalFile as S, Timer as M, TIMER_BASE } from "./rows.ts"
 
 const READ_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
 export const COUNT_BYTES = 8
@@ -179,16 +179,30 @@ export class Timers implements FileType {
     out.left = due === 0 ? 0 : Math.max(LEAST_LEFT, due - now)
     out.period = this.double(row + M.Period)
   }
-  /** Counts the moments that have passed. The first who comes by does it, and tells the others. */
-  private catchUp(row: number, now = sharedNow()): void {
+  /** How many moments have passed that nobody has counted yet. */
+  private passed(row: number, now: number): number {
     const due = this.double(row + M.Due)
-    const late = now - due
-    if (due === 0 || late < 0) return
+    if (due === 0 || now < due) return 0
     const period = this.double(row + M.Period)
-    const ticks = period > 0 ? Math.floor(late / period) + 1 : 1
-    this.kernel.set(row + M.Ticks, this.kernel.words[row + M.Ticks]! + ticks)
-    this.setDouble(row + M.Due, period > 0 ? due + ticks * period : 0)
-    this.kernel.wakeWaiters(row + M.Wait)
+    return period > 0 ? Math.floor((now - due) / period) + 1 : 1
+  }
+  /** Notes `ticks` for the next `read`, now that so many moments more are counted, and tells the others. */
+  private count(row: number, passed: number, ticks: number): void {
+    const { kernel } = this
+    kernel.set(row + M.Ticks, ticks)
+    if (passed === 0) return
+    const period = this.double(row + M.Period)
+    this.setDouble(row + M.Due, period > 0 ? this.double(row + M.Due) + passed * period : 0)
+    kernel.wakeWaiters(row + M.Wait)
+  }
+  /**
+   * Counts the moments that have passed, as many as there is room for. The first who comes by does it. The others stay behind `Due` for
+   * the next `read`, and nobody is told of them.
+   */
+  private catchUp(row: number, now: number): void {
+    const ticks = this.kernel.words[row + M.Ticks]!
+    const passed = Math.min(this.passed(row, now), MOST_TICKS - (ticks & MOST_TICKS))
+    if (passed > 0) this.count(row, passed, ticks + passed)
   }
   /** When the next one is due, or Infinity. */
   private nextOf(row: number): number {
@@ -200,11 +214,11 @@ export class Timers implements FileType {
     const { kernel } = this
     return kernel.update(() => {
       const row = this.row(file)
-      this.catchUp(row)
-      const ticks = kernel.words[row + M.Ticks]!
+      const passed = this.passed(row, sharedNow())
+      const ticks = (kernel.words[row + M.Ticks]! & MOST_TICKS) + passed
       if (ticks > 0) {
         new DataView(into.buffer, into.byteOffset).setBigUint64(0, BigInt(ticks), true)
-        kernel.set(row + M.Ticks, 0)
+        this.count(row, passed, 0)
         return COUNT_BYTES
       }
       if (nonblock) return -Errno.AGAIN

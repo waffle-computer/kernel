@@ -14,13 +14,12 @@ pub use opened::{is_told_of_end, tell_closing, tell_found, tell_opened};
 pub use records::{can_read, read};
 pub use telling::{By, tell, tell_gone, tell_open};
 
-use crate::path::Who;
 use crate::pipes::{allocate, free_block};
-use abi::layout::{Errno, FileType, InotifyState, may, watch_bit};
+use abi::layout::{Errno, InotifyState, watch_bit};
 use abi::{Refusal, Small};
 use ground::Cut;
 use ground::free::Fresh;
-use ground::ids::{BlockId, FileWatchId, InodeId, InotifyId};
+use ground::ids::{BlockId, FileWatchId, InodeId, InotifyId, Node};
 use ground::lock::Locked;
 use ground::tables::files::BlockOwner;
 use ground::tables::notices::{BLOCK_ROWS, FileWatch, Heard, watches_near, watching};
@@ -47,13 +46,15 @@ pub fn make(me: Locked) -> Result<InotifyId, Errno> {
     me.set(new.id().row().state(), InotifyState::Descriptor);
     Ok(new.id())
 }
-/// Before it closes it watches nothing any more. Each watch goes in a step of its own.
+/// Before it closes it watches nothing any more. Each watch goes in steps of its own.
 #[inline(never)]
 pub fn empty(me: Locked, inotify: InotifyId) {
     let row = inotify.row();
     while let Some(watch) = row.watches().get() {
+        if let Some(node) = watch.row().node().get() {
+            leave_files_near(me, inotify, node);
+        }
         me.set(row.watches(), watch.row().next().get());
-        leave_file(me, watch);
         free_row(me, watch);
         if row.watches().is(None) && !head().watched().is(0) {
             sum_up(me);
@@ -72,22 +73,9 @@ pub fn close(me: Locked, inotify: InotifyId) {
 
 /// Watches a file that the program has found, or changes what it hears of it.
 #[inline(always)]
-fn add(
-    me: Locked,
-    who: Who,
-    inotify: InotifyId,
-    inode: InodeId,
-    mask: i32,
-) -> Result<WatchNumber, Refusal> {
-    let mode = inode.row().mode().get();
-    if mask & watch_bit::ONLYDIR != 0 && !mode.is(FileType::Dir) {
-        return Err(Errno::ENOTDIR.into());
-    }
-    if !who.may(inode.row(), mode, may::READ) {
-        return Err(Errno::EACCES.into());
-    }
+fn add(me: Locked, inotify: InotifyId, node: Node, mask: i32) -> Result<WatchNumber, Refusal> {
     let asked = Heard::from_program(mask);
-    if let Some(known) = find(inotify, inode) {
+    if let Some(known) = find(inotify, node) {
         if mask & watch_bit::MASK_CREATE != 0 {
             return Err(Errno::EEXIST.into());
         }
@@ -106,15 +94,15 @@ fn add(
     let row = watch.row();
     let owner = inotify.row();
     let number = owner.number().get() + 1;
-    let first_here = watches_near(inode);
+    let first_here = watches_near(node);
     me.set(row.owner(), Some(inotify));
     me.set(row.number(), number);
-    me.set(row.inode(), Some(inode));
+    me.set(row.node(), Some(node));
     me.set(row.mask(), asked);
     me.set(row.next_here(), first_here.get());
     me.set(row.next(), owner.watches().get());
     me.set(first_here, Some(watch));
-    keep_row(me, inode, true);
+    keep_row(me, node, true);
     me.set(owner.watches(), Some(watch));
     me.set(owner.number(), number);
     me.add(watching().count(), 1);
@@ -136,13 +124,13 @@ fn remove(me: Locked, inotify: InotifyId, number: i32) -> Result<(), Errno> {
 }
 /// The watch of this one on a file.
 #[inline(always)]
-fn find(inotify: InotifyId, inode: InodeId) -> Option<FileWatchId> {
-    let mut next = watches_on(inode);
+fn find(inotify: InotifyId, node: Node) -> Option<FileWatchId> {
+    let mut next = follow(watches_near(node).get(), node);
     while let Some(watch) = next {
         if watch.row().owner().is(Some(inotify)) {
             break;
         }
-        next = after(watch, inode);
+        next = follow(watch.row().next_here().get(), node);
     }
     next
 }
@@ -150,18 +138,19 @@ fn find(inotify: InotifyId, inode: InodeId) -> Option<FileWatchId> {
 /// The first watch on a file. All that follow are found with [`after`].
 #[inline(always)]
 fn watches_on(inode: InodeId) -> Option<FileWatchId> {
-    follow(watches_near(inode).get(), inode)
+    let node = Node::Stored(inode);
+    follow(watches_near(node).get(), node)
 }
 #[inline(always)]
 fn after(watch: FileWatchId, inode: InodeId) -> Option<FileWatchId> {
-    follow(watch.row().next_here().get(), inode)
+    follow(watch.row().next_here().get(), Node::Stored(inode))
 }
 /// The first one on this file from there on. Other files are on the same list.
 #[inline(always)]
-fn follow(mut next: Option<FileWatchId>, inode: InodeId) -> Option<FileWatchId> {
+fn follow(mut next: Option<FileWatchId>, node: Node) -> Option<FileWatchId> {
     while let Some(watch) = next {
         let row = watch.row();
-        if row.inode().is(Some(inode)) {
+        if row.node().is(Some(node)) {
             break;
         }
         next = row.next_here().get();
@@ -183,12 +172,30 @@ fn drop_watch(me: Locked, watch: FileWatchId) {
 /// Takes it from the list of its file. The row of a file that nobody watches may leave memory again.
 #[inline(always)]
 fn leave_file(me: Locked, watch: FileWatchId) {
-    let Some(inode) = watch.row().inode().get() else {
+    let Some(node) = watch.row().node().get() else {
         return;
     };
-    take_out(me, watches_near(inode), watch, FileWatch::next_here);
-    if watches_on(inode).is_none() {
-        keep_row(me, inode, false);
+    take_out(me, watches_near(node), watch, FileWatch::next_here);
+    if follow(watches_near(node).get(), node).is_none() {
+        keep_row(me, node, false);
+    }
+}
+/// Takes all watches of this one from a list at once, because there can be thousands on it, and each would have to be looked for.
+#[inline(always)]
+fn leave_files_near(me: Locked, inotify: InotifyId, node: Node) {
+    let mut link = watches_near(node);
+    while let Some(watch) = link.get() {
+        let row = watch.row();
+        let Some(node) = row.node().get().filter(|_| row.owner().is(Some(inotify))) else {
+            link = row.next_here();
+            continue;
+        };
+        me.set(link, row.next_here().get());
+        me.set(row.node(), None);
+        if follow(watches_near(node).get(), node).is_none() {
+            keep_row(me, node, false);
+        }
+        me.savepoint();
     }
 }
 type Link = Word<OrZero<FileWatchId>>;
@@ -210,7 +217,10 @@ fn take_out(
     }
 }
 #[inline(always)]
-fn keep_row(me: Locked, inode: InodeId, stays: bool) {
+fn keep_row(me: Locked, node: Node, stays: bool) {
+    let Node::Stored(inode) = node else {
+        return;
+    };
     let (word, bit) = inode.stays();
     let others = word.get() & !bit;
     me.set(word, if stays { others | bit } else { others });

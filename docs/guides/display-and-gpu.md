@@ -10,9 +10,8 @@ A [Wayland client](../sdk/wayland.md) still needs a compositor.
 
 Start with an unused HTML canvas. Waffle transfers control to an
 `OffscreenCanvas` when it attaches the surface. Leave the canvas context
-unopened. If your bundler doesn't make the runtime's Workers, build the entry
-`@waffle-os/runtime/workers/display` yourself and give its address as
-`workers.display` when creating the runtime.
+unopened. The display Worker is one of the runtime's own files. If your bundler
+doesn't make those, [build them yourself](bundlers.md#without-vite).
 
 ```ts
 const display = await runtime.display();
@@ -72,10 +71,21 @@ try {
 }
 ```
 
-An eligible single-threaded Preview 1 program importing `runtime_gpu` opens
-a private connection on first use. A shell can pass eligibility to a child
-without opening a GPU connection itself. Exec retires the previous image's
-connection. Revoking the session closes its ports.
+The first program of a process has generation 1, and each exec adds one. A
+[local listener](../unix-sockets.md) reports the same numbers, so you can tell which client on
+a socket belongs to which windows. A forked child that hasn't called exec has 0 here, and the
+listener leaves `generation` out for it.
+
+The program opens a connection on first use, and all its threads share it. What it
+starts can open connections too, so a shell can pass the session to a child without
+opening one itself. Exec ends the previous program's connection. Revoking the session
+ends all of its connections and aborts each client's `signal`.
+
+A program that brings [JavaScript of its own](program-adapters.md) can't open a connection
+itself, and `open` answers `ENODEV` there. The programs that it starts can.
+
+A program can use its connection before the page has heard of it. If it ends or execs before
+that, the callback isn't called for this connection.
 
 A program that links WebGPU also runs without a session, so one binary can serve
 both headless and windowed use. Its `runtime_gpu.open` returns `-ENODEV`.
@@ -97,9 +107,4 @@ both headless and windowed use. Its `runtime_gpu.open` returns `-ENODEV`.
    On a hidden page the newest commit can wait for a frame tick and block older tickets
    from returning their credits.
 
-A host managing connections directly can use
-`display.grant({ surfaces, gpu: true })`. To add a window on an open
-connection, call `grant.bind(connection, surface, resizeGeneration)`
-on the returned `DisplayGraphicsGrant`. The first argument is the numeric connection ID. Call
-`grant.dispose()` and await `grant.retired()` on shutdown. See the
-[WebGPU ABI](../host-abi.md#webgpu-presentation) for ticket encoding and limits.
+See the [WebGPU ABI](../host-abi.md#webgpu-presentation) for ticket encoding and limits.

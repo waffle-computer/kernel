@@ -39,7 +39,9 @@ export enum L {
   OutTail = 17,
   /** Output up to here may be read. It follows from the words above, and is written after each of their updates. */
   Shown = 18,
-  WORDS = 19,
+  /** `RawTail` after each update that counts. The page may type over the keys before it, which no undo brings back any more. */
+  Taken = 19,
+  WORDS = 20,
 }
 export enum Flow {
   RUNNING = 0,
@@ -158,6 +160,8 @@ export class Line {
     store.savepoint()
     const shown = this.shownEnd
     if (words[row + L.Shown] !== shown) Atomics.store(words, row + L.Shown, shown)
+    const taken = this.s[L.RawTail]!
+    if (words[row + L.Taken] !== taken) Atomics.store(words, row + L.Taken, taken)
   }
   private get shownEnd(): number {
     const { s } = this
@@ -220,7 +224,7 @@ export class Line {
     const { words, bytes } = this.store
     const { raw: size } = this.size
     const head = words[this.row + L.RawHead]!
-    const count = Math.min(from.length - offset, size - ((head - Atomics.load(words, this.row + L.RawTail)) | 0))
+    const count = Math.min(from.length - offset, size - ((head - Atomics.load(words, this.row + L.Taken)) | 0))
     if (count <= 0) return 0
     const at = head & (size - 1)
     const first = Math.min(count, size - at)

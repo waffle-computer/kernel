@@ -1,5 +1,4 @@
 import { createDisplayOwner } from "../browser/display/owner.js"
-import { enrollGraphics } from "./fixtures/gpu/service-access.js"
 import { graphicsOpen } from "./fixtures/gpu/core-fixture.js"
 import { afterEach, expect, test } from "bun:test"
 import * as gpu from "../browser/gpu/service.js"
@@ -19,19 +18,15 @@ test("an explicit grant binds a window only after its connection opens and remov
   mockDomEnvironment(cleanups)
   const worker = createInProcessDisplayWorker({ root: {}, gpu })
   const owner = createDisplayOwner(() => {}, {
-    commandBytes: 4096,
-    completionBytes: 4096,
     worker: () => worker.worker,
   })
   cleanups.push(() => owner.dispose())
   const first = owner.display.createSurface(mockHtmlCanvas(createVisibleOffscreen(1).canvas))
   const second = owner.display.createSurface(mockHtmlCanvas(createVisibleOffscreen(2).canvas))
-  const grant = owner.display.grant({ gpu: true, surfaces: [first] })
-  cleanups.push(() => grant.connection.port.close())
-  enrollGraphics(grant)
+  const grant = owner.grant({ surfaces: [first] })
   await expect(grant.bind(1, second, 1)).rejects.toThrow()
   const request = graphicsOpen()
-  grant.connection.port.postMessage(request)
+  grant.open(request)
   expect(await openStatus(request)).toBe(1)
   const binding = await grant.bind(1, second, 1)
   await expect(binding.commit(1)).rejects.toThrow()

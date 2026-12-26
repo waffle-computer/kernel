@@ -6,7 +6,7 @@
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
-import { newTables } from "../../../kernel/core/tables.ts"
+import { newTables, type Tables } from "../../../kernel/core/tables.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import {
@@ -34,6 +34,7 @@ import {
   symlink,
   unlink,
 } from "./programs.ts"
+import { AREAS } from "./builds.ts"
 import { chooseCore, memories } from "./version.ts"
 
 const PROGRAMS = 3
@@ -54,7 +55,7 @@ enum Told {
   WORDS,
 }
 interface Setup {
-  readonly tables: WebAssembly.Memory
+  readonly tables: Tables
   readonly at: KernelLayout
   readonly told: Int32Array
 }
@@ -107,7 +108,7 @@ class SlowFile extends MemoryFile implements OpenFile {
   }
 }
 async function serve({ tables, at, told }: Setup): Promise<void> {
-  const memory = tables.buffer as unknown as SharedArrayBuffer
+  const memory = tables.tables.buffer as unknown as SharedArrayBuffer
   const file = new SlowFile(told)
   const owner = DISK_OWNER + 1
   const disk = openVolume(memory, at, owner, file)
@@ -204,7 +205,7 @@ class Program {
 
 async function runProgram(setup: ProgramSetup): Promise<void> {
   const { tables, at, told, worker } = setup
-  const memory = tables.buffer as unknown as SharedArrayBuffer
+  const memory = tables.tables.buffer as unknown as SharedArrayBuffer
   await chooseCore(process.env.LAB_CORE, coreFile)
   memories.set(memory, tables)
   const own = new Task(setup.task.slot, setup.task.pid)
@@ -223,8 +224,8 @@ async function main(seed: number, ms: number): Promise<boolean> {
   await chooseCore(process.env.LAB_CORE, coreFile)
   // All Workers get the memory of Wasm, also when no module needs it.
   answering.tables = (at) => {
-    const tables = newTables(at)
-    const words = tables.buffer as unknown as SharedArrayBuffer
+    const tables = newTables(at, AREAS)
+    const words = tables.tables.buffer as unknown as SharedArrayBuffer
     memories.set(words, tables)
     return words
   }

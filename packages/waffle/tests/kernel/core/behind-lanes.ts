@@ -68,7 +68,7 @@ export class Lanes {
     }
     this.room = new Uint8Array(
       core.modules.tables.buffer,
-      laneRoomOf(core.around.at),
+      laneRoomOf(core.around.at, core.modules.workers),
       WINDOW_BYTES,
     ).fill(SECRET)
     const watched = Object.create(core, { kernel: { value: this.watch(core.kernel) } }) as RustCore

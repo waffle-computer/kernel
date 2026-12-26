@@ -106,6 +106,15 @@ impl Question {
     pub const fn of_nothing(note: u8) -> Question {
         Question((Question::NO_FILE as u64) << Question::WANT | (note as u64) << Question::NOTE)
     }
+    /// Nobody knows what this asks. The kernel leaves it alone too, because it has its answer.
+    #[inline(always)]
+    pub const fn of_unknown(note: u8) -> Question {
+        Question::of_nothing(note).with_answer(Ready::INVALID)
+    }
+    #[inline(always)]
+    pub const fn is_unknown(self) -> bool {
+        !self.is_of_file() && self.answer().is_any()
+    }
     #[inline(always)]
     pub const fn is_of_file(self) -> bool {
         (self.0 >> Question::WANT) as u8 & Question::NO_FILE == 0

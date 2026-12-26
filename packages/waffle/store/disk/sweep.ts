@@ -1,6 +1,6 @@
 /** Frees what no name leads to any more, with all that is in it, some names at a time. */
 import { FileType, Record, Saved, SavedName, TYPE_SHIFT, Words } from "../../kernel/core.ts"
-import { Damaged } from "./damage.ts"
+import { isMissing } from "./disk-file.ts"
 import { putInode, withoutName } from "./emptied.ts"
 import { type Index, readInode } from "./index.ts"
 import { Item } from "./items.ts"
@@ -67,7 +67,7 @@ export class Sweep {
   dropPlain(most: number): Int32Array {
     const out = new Words()
     const rest = this.nameless.slice(0, most).filter((file) => {
-      const inode = this.unlessDamaged(() => this.readAll(file))
+      const inode = this.unlessMissing(() => this.readAll(file))
       const isPlain = inode !== undefined && !isFilled(inode)
       if (isPlain) out.push(Record.DROP, file)
       return !isPlain
@@ -82,7 +82,7 @@ export class Sweep {
    */
   step(most: number): Int32Array {
     const file = this.nameless[0]!
-    const inode = this.unlessDamaged(() => this.readAll(file))
+    const inode = this.unlessMissing(() => this.readAll(file))
     const batch = inode && isFilled(inode) ? this.read(file, most) : undefined
 
     const out = new Words()
@@ -96,7 +96,7 @@ export class Sweep {
 
   private read(folder: number, most: number): Batch {
     const found: { file: number; cookie: number }[] = []
-    const isWhole = this.unlessDamaged(() => {
+    const isWhole = this.unlessMissing(() => {
       this.index.tree.scan(folder, Item.NAME, this.from, (file, kind, cookie, words, at) => {
         if (file !== folder || kind !== Item.NAME) return false
         found.push({ file: words[at + SavedName.CHILD]!, cookie })
@@ -110,7 +110,7 @@ export class Sweep {
       if (!inodes.has(file))
         inodes.set(
           file,
-          this.unlessDamaged(() => this.readAll(file)),
+          this.unlessMissing(() => this.readAll(file)),
         )
     const children = found.map((name): Child => ({ ...name, inode: inodes.get(name.file) }))
     return { children, isLast: found.length < most, isWhole: isWhole === true }
@@ -121,11 +121,11 @@ export class Sweep {
     tree.scan(file, Item.INODE, 0, (other, kind) => other === file && kind < Item.NAME)
     return readInode(tree, file)
   }
-  private unlessDamaged<T>(work: () => T): T | undefined {
+  private unlessMissing<T>(work: () => T): T | undefined {
     try {
       return work()
     } catch (error) {
-      if (error instanceof Damaged) return undefined
+      if (isMissing(error)) return undefined
       throw error
     }
   }

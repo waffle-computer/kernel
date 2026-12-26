@@ -20,6 +20,8 @@ export interface Plan {
   readonly wanted: (page: Told, number: number, init: RunnerInit) => void
   /** A program waits for a port. */
   readonly starting?: () => void
+  /** No start needs this adapter any more, which had no file any more. */
+  readonly unneeded?: (adapter: number) => void
 }
 export interface Told {
   send(message: ToLane): void
@@ -104,6 +106,7 @@ export async function openLanes(
     if ("compiled" in data) return host.learn(data.compiled)
     if ("refused" in data) return void refused.push(data.refused)
     if ("spent" in data) return void news.push(data.spent)
+    if ("unneeded" in data) return plan.unneeded?.(data.unneeded)
     if ("starting" in data) {
       news.push(data.starting)
       return plan.starting?.()

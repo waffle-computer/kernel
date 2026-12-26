@@ -47,12 +47,22 @@ pub fn show_page(locked: Locked, terminal: TerminalId) {
         locked.wake_screen();
     }
 }
+/// The same, also when the page should know it already.
+#[inline(always)]
+fn show_page_again(locked: Locked, terminal: TerminalId) {
+    if terminal.row().master().is(Master::Page) {
+        terminal.show(locked);
+        locked.wake_screen();
+    }
+}
 
-/// Whoever was looking after a terminal is gone, and nobody knows which one that was.
+/// Whoever was looking after a terminal is gone, and nobody knows which one that was. The page looks too: it may not have heard of
+/// output, or of room for more keys.
 pub fn note_all(locked: Locked) {
     for terminal in TerminalId::first(TerminalId::MOST) {
         if terminal.row().is_used().get() {
             terminal.note(locked);
+            show_page_again(locked, terminal);
         }
     }
 }
@@ -86,8 +96,12 @@ fn serve(locked: Locked, terminal: TerminalId) {
         locked.savepoint();
         row.asked_size().without_lock().replace(asked, 0);
     }
-    // Somebody may have ended before they could say up to where the output may be read.
+    // Somebody may have ended before they could say up to where the output may be read, and which keys are taken.
+    let taken = row.ends().taken().load();
     row.save(locked, shown_end(row));
+    if !row.ends().taken().is(taken) {
+        show_page(locked, terminal);
+    }
     go_on(locked, terminal);
     if row.asked_end().load() && !row.master().is(Master::Nobody) {
         hang_up(locked, terminal);

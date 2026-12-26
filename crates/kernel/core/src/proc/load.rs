@@ -28,7 +28,8 @@ pub fn count(me: Locked, up: u64, ran: u64) {
         return;
     }
     let counted = periods * PERIOD;
-    let more = ran.saturating_sub(global::load_ran().get() as u64);
+    // Both begin again at 0 after 49 days, which all Workers have together sooner than that.
+    let more = u64::from((ran as u32).wrapping_sub(global::load_ran().get()));
     // The time that is left over has its share of what ran, and counts for the next period.
     let rest = more * (since - counted) / since;
     let active = ((more - rest) << BITS)
