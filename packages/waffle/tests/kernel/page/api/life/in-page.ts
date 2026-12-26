@@ -199,7 +199,10 @@ const inPage = {
     }
     return inPage.begin({ ...options, workers: { disk } })
   },
-  /** The same, and the site is cleared while the page still loads what its start needs. Tells what the page then says, too. */
+  /**
+   * The same, and the site is cleared while the page still loads what its start needs. Tells what the page then says, too. Nothing here
+   * may ask about locks before the clear: in Chromium, the page would keep those of the old site.
+   */
   async beginAsCleared(options: RuntimeOptions, path: string): Promise<readonly unknown[]> {
     const { has } = CacheStorage.prototype
     const entry = Promise.withResolvers<void>()
@@ -212,11 +215,10 @@ const inPage = {
     // The browser has the site on its list by then.
     await entry.promise
     CacheStorage.prototype.has = has
-    const before = await heldLocks()
     await fetch(path)
     goOn()
     const why = await failure
-    return [before, why, why === undefined && (await sh(live(), "echo hi"))]
+    return [why, why === undefined && (await sh(live(), "echo hi"))]
   },
   /** The same, and the site is cleared just before the disk Worker takes this step. */
   beginIntoClear(

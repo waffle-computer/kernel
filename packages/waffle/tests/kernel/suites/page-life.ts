@@ -429,7 +429,7 @@ const clearWhileLoading =
       await tab.reload()
     }
     const seen = await tab.evaluate(beginAsCleared, [options, `/${CLEAR}`] as const)
-    return unlike([seen, await tab.evaluate(end, undefined)], [[[], undefined, "hi\n"], undefined])
+    return unlike([seen, await tab.evaluate(end, undefined)], [[undefined, "hi\n"], undefined])
   }
 /** A database that a disk Worker opened once more just then, Chromium 159 opened for nobody after that. */
 async function leaveInClear({ tab }: Bench): Promise<string | undefined> {
