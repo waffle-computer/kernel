@@ -120,7 +120,14 @@ export const inVolume = (name: string, more: RuntimeOptions = {}): RuntimeOption
   ...more,
   filesystem: { storage: "opfs", name, ...more.filesystem },
 })
-/** The real disk Worker, with something changed before it opens a file. It belongs to the page whose `Made` this is. */
+/** What a changed disk Worker says when it hangs. */
+const HANGS = "hangs"
+const hanging = new EventTarget()
+/**
+ * The real disk Worker, with something changed before it opens a file. It belongs to the page whose `Made` this is. It says `HANGS` as
+ * any Worker speaks to its page, which comes in every case: Chromium can lose what is said on a `BroadcastChannel` that the page has
+ * just opened.
+ */
 function changedDisk(change: string, Made = Worker): Worker {
   const script = `
     import ${JSON.stringify(new URL("/disk-worker.js", location.href).href)}
@@ -129,7 +136,14 @@ function changedDisk(change: string, Made = Worker): Worker {
     const isMarked = (from) => new TextDecoder().decode(from.slice()).includes(${JSON.stringify(MARK)})
     ${change}`
   const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
-  return new Made(url, { type: "module" })
+  const worker = new Made(url, { type: "module" })
+  // The kernel listens only after this, and must not hear a word that it doesn't know.
+  worker.addEventListener("message", (event) => {
+    if (event.data !== HANGS) return
+    event.stopImmediatePropagation()
+    hanging.dispatchEvent(new Event(HANGS))
+  })
+  return worker
 }
 /** Never comes back from writing the marked text. */
 export const hangingDisk = (Made = Worker): Worker =>
@@ -137,7 +151,7 @@ export const hangingDisk = (Made = Worker): Worker =>
     `
     prototype.write = function (from, options) {
       if (!isMarked(from)) return write.call(this, from, options)
-      new BroadcastChannel(${JSON.stringify(MARK)}).postMessage("hangs")
+      postMessage(${JSON.stringify(HANGS)})
       for (;;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)
     }`,
     Made,
@@ -147,7 +161,7 @@ export const slowDisk = (): Worker =>
   changedDisk(`
     prototype.write = function (from, options) {
       if (isMarked(from)) {
-        new BroadcastChannel(${JSON.stringify(MARK)}).postMessage("hangs")
+        postMessage(${JSON.stringify(HANGS)})
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${SLOW_MS})
       }
       return write.call(this, from, options)
@@ -161,7 +175,7 @@ export const timelessDisk = (): Worker =>
       if (isMarked(from)) {
         const met = performance.now()
         performance.now = () => met
-        new BroadcastChannel(${JSON.stringify(MARK)}).postMessage("hangs")
+        postMessage(${JSON.stringify(HANGS)})
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${SLOW_MS})
       }
       return write.call(this, from, options)
@@ -195,15 +209,8 @@ export const lateDisk = (): Worker =>
       return createSyncAccessHandle.call(this)
     }`)
 /** Settled as soon as the next one hangs. */
-export function whenDiskHangs(): Promise<void> {
-  const channel = new BroadcastChannel(MARK)
-  return new Promise((resolve) => {
-    channel.onmessage = () => {
-      channel.close()
-      resolve()
-    }
-  })
-}
+export const whenDiskHangs = (): Promise<unknown> =>
+  new Promise((resolve) => hanging.addEventListener(HANGS, resolve, { once: true }))
 /** Has no room any more once it was given the marked text. */
 export const fullDisk = (): Worker =>
   changedDisk(`
