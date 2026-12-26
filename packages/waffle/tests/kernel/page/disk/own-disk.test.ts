@@ -156,6 +156,15 @@ test("the stages of the Worker and what the disk has lost are told, and the star
   expect(getEventListeners(signal, "abort")).toHaveLength(0)
 })
 
+test("a doubt that shows only after the start is told as well", async () => {
+  const errors: Error[] = []
+  const worker = new QuietWorker()
+  await startMounted({ onError: (error) => errors.push(error) }, worker)
+  worker.say({ inDoubtSince: Date.UTC(2026, 0, 2) })
+  expect(errors).toEqual([new SavesLost(Date.UTC(2026, 0, 2), true)])
+  expect(errors[0]!.message).toContain("may have lost changes")
+})
+
 test("once the volume is open, the start doesn't wait for the end of its Worker any more", async () => {
   const worker = new QuietWorker()
   let over: AbortSignal | undefined
