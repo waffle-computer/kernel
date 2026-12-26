@@ -22,7 +22,8 @@ export const stuckVolume = (
   isThere: () => isVolumeThere(name),
   async free() {
     const late = new AbortController()
-    const ending = whenReleased(locks, lifeLock(life), late.signal).then(() => true)
+    // Shared, because pages that follow this one wait for it too, and may be busy when they get it.
+    const ending = whenReleased(locks, lifeLock(life), late.signal, "shared").then(() => true)
     const isGone = await answerOr(ending, false)
     late.abort()
     // All its locks went with it, so nobody has to ask who has which. At that question Chromium ends every page of the site that it

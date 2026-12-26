@@ -23,7 +23,8 @@ export async function insist<T>(ask: () => Promise<T>, signal?: AbortSignal): Pr
   }
 }
 /** Before the browser is asked again. */
-export const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, AGAIN_MS))
+export const pause = (ms = AGAIN_MS): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms))
 
 /** Resolves when the lock is free for others. */
 export type GiveBack = () => Promise<void>
@@ -83,6 +84,20 @@ export function whenReleased(
   mode?: LockMode,
 ): Promise<void> {
   return insist(() => locks.request(name, { signal, mode }, () => undefined), signal)
+}
+/** Resolves when nobody has one of the locks. The wait is shared, so others can wait for the same one. */
+export async function whenOneReleased(
+  locks: Locks,
+  names: readonly string[],
+  signal: AbortSignal,
+): Promise<void> {
+  const over = new AbortController()
+  const either = AbortSignal.any([signal, over.signal])
+  try {
+    await Promise.race(names.map((name) => whenReleased(locks, name, either, "shared")))
+  } finally {
+    over.abort()
+  }
 }
 /**
  * Whether somebody else has the lock now. The one who looks has it for a moment if it is free, so it is a shared one: two
