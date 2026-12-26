@@ -132,6 +132,7 @@ let left: WeakRef<object> | undefined
 
 let runtime: Runtime | undefined
 let giveBack = (): void => {}
+let goOn = (): void => {}
 const live = (): Runtime => {
   if (!runtime) throw new Error("nothing was begun")
   return runtime
@@ -251,6 +252,23 @@ const inPage = {
     await sleep(2 * NO_TIME_MS)
     return (await heldLocks()).filter((name) => name === lock)
   },
+  /**
+   * From now on this page gets no file, and any other one does. A server can't do that: browsers let a page wait that asks for the
+   * same address as another one before it.
+   */
+  holdLoading(): void {
+    const { fetch } = globalThis
+    const going = Promise.withResolvers<void>()
+    globalThis.fetch = Object.assign(
+      (...given: Parameters<typeof fetch>) => going.promise.then(() => fetch(...given)),
+      { preconnect: () => {} },
+    )
+    goOn = () => {
+      globalThis.fetch = fetch
+      going.resolve()
+    }
+  },
+  goOnLoading: (): void => goOn(),
   /** The page is hidden as soon as it has its own lock. Tells why the start has failed. */
   async beginHidden(options: RuntimeOptions): Promise<string | undefined> {
     const { ready, see } = createHiding(options)

@@ -100,6 +100,8 @@ const beginHidden = (
   options: Parameters<LifeOfPage["begin"]>[0],
 ): ReturnType<LifeOfPage["beginHidden"]> =>
   (globalThis as unknown as InPage).life.beginHidden(options)
+const holdLoading = (): void => (globalThis as unknown as InPage).life.holdLoading()
+const goOnLoading = (): void => (globalThis as unknown as InPage).life.goOnLoading()
 const isLost = (): boolean => (globalThis as unknown as InPage).life.isLost()
 const say = (script: string): Promise<string> => (globalThis as unknown as InPage).life.sh(script)
 const end = (): Promise<string | undefined> => (globalThis as unknown as InPage).life.end()
@@ -214,43 +216,19 @@ const startIsHeld =
     await noWorkerIsLeft(tab)
     return wrong
   }
-/**
- * The first page that asks for the list of programs gets the end of it only when the case says so. It gets the beginning at once: a
- * browser lets every other page wait that asks for the same address before the server has begun to answer.
- */
-async function holdFirstList({ tab, server }: Bench): Promise<() => void> {
-  const list = await tab.evaluate(textAt, MANIFEST)
-  const going = Promise.withResolvers<void>()
-  const answer = (): Response =>
-    new Response(
-      new ReadableStream<Uint8Array>({
-        async start(out) {
-          const bytes = new TextEncoder()
-          out.enqueue(bytes.encode(PIECE))
-          await going.promise
-          out.enqueue(bytes.encode(list))
-          out.close()
-        },
-      }),
-      { headers: { "cache-control": "no-store" } },
-    )
-  server.answer(MANIFEST, (asked) => (asked === 1 ? answer() : undefined))
-  return going.resolve
-}
-const hasOwnLock = async (tab: TestPage): Promise<boolean> =>
-  (await tab.evaluate(locks, undefined)).some((name) => name.startsWith("page-"))
 const WAITING = { ...SAVED, workspaceOwnership: { onBusy: "wait" } } as const
-/** Its own lock is all that a page has by then, so any other page gets the volume, and gives it back. */
+/** Its own lock is all that a page has while it loads, so any other page gets the volume, and gives it back. */
 const otherStartsFirst =
   (options: typeof SAVED | typeof WAITING) =>
-  async (bench: Bench): Promise<string | undefined> => {
-    const { tab, server } = bench
-    const goOn = await holdFirstList(bench)
+  async ({ tab }: Bench): Promise<string | undefined> => {
+    await tab.evaluate(holdLoading, undefined)
     const starting = tab.evaluate(begin, options)
-    await server.whenAsked(MANIFEST, 1)
-    await untilObserved(() => hasOwnLock(tab), "the page's own lock")
+    await untilObserved(
+      async () => (await tab.evaluate(locks, undefined)).some((name) => name.startsWith("page-")),
+      "the page's own lock",
+    )
     const other = await tab.evaluate(beginBeside, options)
-    goOn()
+    await tab.evaluate(goOnLoading, undefined)
     const started = await starting
     const said = await tab.evaluate(say, "echo hi")
     return unlike(
@@ -259,16 +237,14 @@ const otherStartsFirst =
     )
   }
 /** As on a phone. The start is given up, and another page can have the volume. */
-async function hiddenWhileLoading(bench: Bench): Promise<string | undefined> {
-  const { tab } = bench
-  const goOn = await holdFirstList(bench)
+async function hiddenWhileLoading({ tab }: Bench): Promise<string | undefined> {
+  await tab.evaluate(holdLoading, undefined)
   const why = await tab.evaluate(beginHidden, SAVED)
   await untilObserved(
     async () => (await tab.evaluate(locks, undefined)).length === 0,
     "a page without locks",
   )
   const other = await tab.evaluate(beginBeside, SAVED)
-  goOn()
   return unlike([why, other], [HIDDEN, undefined])
 }
 /** The start says so at once, and keeps nothing for it. */
