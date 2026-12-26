@@ -248,6 +248,14 @@ const ofInput = [
     "      return this.kernel.waitOn(slot, rowOf(terminal) + Y.ReadWait)\n",
     "      if (state.until < Infinity) return this.kernel.block(slot)\n      return this.kernel.waitOn(slot, rowOf(terminal) + Y.ReadWait)\n",
   ),
+  // Whoever comes with keys after that finds nobody whom it could tell.
+  fault(
+    "reader-off-its-list-and-not-told",
+    GOES_ON,
+    TTY,
+    "    // Somebody may have been waiting for a line that is theirs only now, or no longer.\n    this.kernel.wakeWaiters(rowOf(terminal) + Y.ReadWait)\n",
+    "    this.kernel.set(rowOf(terminal) + Y.ReadWait, 0)\n",
+  ),
   // These three stand beside the known fault. Here the time is not over yet.
   fault(
     "read-ends-as-soon-as-its-input-is-gone",

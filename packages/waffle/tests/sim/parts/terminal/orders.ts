@@ -24,6 +24,7 @@ import {
 } from "./plan.ts"
 import { TerminalKnown } from "./known.ts"
 import {
+  BEING_TOLD,
   DROPPED_IN_READ,
   DROPPED_WHEN_SHUT,
   HIDDEN_WHEN_SHUT,
@@ -307,9 +308,51 @@ const ONE_BY_ONE: TerminalPlan = {
     .map((afterMs): Typed => ({ afterMs, letters: 1, isOpen: true }))
     .concat({ afterMs: 200, letters: 5, isOpen: true }),
 }
+/**
+ * The shell brings the same group to the front once more, which wakes the reader. When it stands still in the middle of that, the other
+ * keys come for a reader that is on no list any more.
+ */
+const WOKEN_SLOWLY: TerminalPlan = {
+  ...ONE_BY_ONE,
+  asks: [{ afterMs: 20, what: Asks.GROUP, value: 0 }],
+}
+/**
+ * The reader is stopped while it waits, or as soon as it begins, because it is not in front. Whoever stops it takes it off the list too.
+ * The shell brings its group to the front and lets it go on. Then it looks by itself.
+ */
+const GOES_ON_SLOWLY: readonly TerminalPlan[] = [
+  { ...WOKEN_SLOWLY, sends: [{ to: 1, afterMs: 10, signal: Signal.STOP }] },
+  { ...WOKEN_SLOWLY, groups: [0, 1], asks: [{ afterMs: 20, what: Asks.GROUP, value: 1 }] },
+]
+const WAKES_MS = 50
 class OutOfTime extends LockOrders<TerminalPlan> {
   *all(): Generator<Case<TerminalPlan>> {
-    for (const plan of [SLOW, NOT_FOR_IT, ONE_BY_ONE]) yield this.caseWith([], { plan })
+    for (const plan of [SLOW, NOT_FOR_IT, ONE_BY_ONE, WOKEN_SLOWLY])
+      yield this.caseWith([], { plan })
+    yield* this.wokenSlowly()
+    for (const plan of GOES_ON_SLOWLY) yield* this.goesOnSlowly(plan)
+    yield* this.heldBack()
+  }
+  private *wokenSlowly(): Generator<Case<TerminalPlan>> {
+    const plan = WOKEN_SLOWLY
+    const shell = actorFor(shellOf(plan))
+    this.look([], { plan })
+    const { step: from } = this.noted(shell, N.ASKS)!
+    const { step: to } = this.noted(shell, N.HAS, from)!
+    for (const { own, step } of this.accessesOf(shell, from))
+      if (step <= to) yield this.caseWith([], { plan, pauses: [[shell, own, WAKES_MS]] })
+  }
+  /** The shell has given the lock back, and stands still before the reader hears that it may go on. */
+  private *goesOnSlowly(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
+    const shell = actorFor(shellOf(plan))
+    this.look([], { plan })
+    const { step: goesOn } = this.noted(shell, Saw.STOPPED)!
+    const { step: from } = this.givesBack(shell, goesOn)!
+    const { step: to } = this.takes(shell, from)!
+    for (const { own, step } of this.accessesOf(shell, from))
+      if (step <= to) yield this.caseWith([], { plan, pauses: [[shell, own, WAKES_MS]] })
+  }
+  private *heldBack(): Generator<Case<TerminalPlan>> {
     // The core looks at the clock, and then the reader stands still before it has the lock, or anywhere else until it gives that back.
     const plan = HELD_BACK
     this.look([], { plan })
@@ -504,7 +547,7 @@ export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
       suite.wasm ? [LINE_IN_READ] : [LINE_IN_READ, TerminalKnown.LINE_ENDS_A_READ],
       (runner) => new Lined(runner, suite, LINED, PAGE).all(),
     ),
-    "a-read-out-of-time": searchOf(suite, [OUT_OF_TIME, TOLD_OF_KEYS], (runner) =>
+    "a-read-out-of-time": searchOf(suite, [OUT_OF_TIME, TOLD_OF_KEYS, BEING_TOLD], (runner) =>
       new OutOfTime(runner, suite, SLOW, PAGE).all(),
     ),
     "every-end-of-a-shell": everyEndOf(suite, {

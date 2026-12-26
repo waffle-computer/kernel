@@ -203,4 +203,6 @@ export enum Saw {
   TAKEN = FIRST_OF_PART + 12,
   /** Who types and looks, a `Master`. */
   MASTER = FIRST_OF_PART + 13,
+  /** The list of those who wait for keys, a bit for each process. */
+  WAITING = FIRST_OF_PART + 14,
 }

@@ -147,7 +147,7 @@ class Story {
   private changesHands(before: number): void {
     if (this.calls.get(before)?.note.kind === N.READS) {
       this.reader.looked(this.input.isReady)
-      this.news.waits()
+      if (!this.ends.isStopped(before - FIRST_PROGRAM)) this.news.waits()
     }
     this.calls.delete(before)
     this.output.begins()
@@ -260,7 +260,7 @@ class Story {
     this.passesOn(program)
     if (!this.isReader(program)) return
     this.reader.stops()
-    this.news.forgets()
+    this.news.stops()
   }
   private changes(change: Changed): void {
     const call = this.calls.get(change.actor)
@@ -354,8 +354,7 @@ class Story {
   }
   private comes(change: Changed): void {
     this.reader.comes()
-    const isStopped = this.ends.isStopped(this.plan.writers.length)
-    if (this.input.isReady && !isStopped) this.news.comes(change)
+    if (this.input.isReady) this.news.comes(change)
   }
   private dropped(): void {
     this.reader.drops()

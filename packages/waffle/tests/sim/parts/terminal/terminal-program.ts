@@ -48,6 +48,7 @@ class TerminalWatch extends CallWatch {
     super.stored(address, old, now)
     if (address === NOTED) return this.closes(now)
     if (address === ROW + T.Rules + L.RawHead) return this.watching.note(Saw.TYPED, old, now)
+    if (address === ROW + TerminalRow.ReadWait) return this.watching.note(Saw.WAITING, old, now)
     const what = FIELDS.get(address - ROW)
     if (what !== undefined) return this.opens(what, old, now)
     const inRow = address - rowOf(0)
