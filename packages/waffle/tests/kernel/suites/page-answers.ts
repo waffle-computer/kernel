@@ -1,6 +1,12 @@
 /** What the site of `page-calls` answers beside its files. */
 import { join } from "node:path"
-import { ASKED, GUARDED_RUNNER, LATE_ADAPTER, SCRIPTS } from "../page/api/adapters/asked.ts"
+import {
+  ASKED,
+  GUARDED_RUNNER,
+  HELD_ADAPTER,
+  LATE_ADAPTER,
+  SCRIPTS,
+} from "../page/api/adapters/asked.ts"
 
 const GUIDE = join(import.meta.dir, "../../../../../docs/guides/program-adapters.md")
 /** Stands in the guide for the reader's own adapter. */
@@ -23,15 +29,24 @@ async function guardedRunner(site: string): Promise<Response> {
   })
 }
 
-/** How often somebody has asked for each of these. */
-const late = new Map<string, number>()
-function lateAdapter(path: string): Response {
-  const name = path.slice(LATE_ADAPTER.length, path.lastIndexOf("."))
-  const asked = late.get(name) ?? 0
-  if (path.endsWith(".txt")) return new Response(String(asked))
-  late.set(name, asked + 1)
-  if (asked === 0) return new Response("not yet", { status: 503 })
-  return forAll("export default () => ({ imports: {} })", "text/javascript")
+interface Late {
+  /** How often somebody has asked for it. */
+  asked: number
+  readonly go: PromiseWithResolvers<void>
+}
+const late = new Map<string, Late>()
+function lateBy(name: string): Late {
+  const known = late.get(name) ?? { asked: 0, go: Promise.withResolvers<void>() }
+  late.set(name, known)
+  return known
+}
+async function lateAdapter(path: string): Promise<Response> {
+  const known = lateBy(path.slice(LATE_ADAPTER.length, path.lastIndexOf(".")))
+  if (path.endsWith(".txt")) return new Response(String(known.asked))
+  if (path.endsWith(".go")) return new Response(String(known.go.resolve()))
+  if (known.asked++ > 0) return forAll("export default () => ({ imports: {} })", "text/javascript")
+  if (path.startsWith(HELD_ADAPTER)) await known.go.promise
+  return new Response("not yet", { status: 503 })
 }
 
 export async function answerTo(path: string, site: () => string): Promise<Response | undefined> {
