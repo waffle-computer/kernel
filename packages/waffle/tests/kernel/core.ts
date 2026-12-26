@@ -88,6 +88,7 @@ export { after as afterSteps, Mishap } from "../../../../lab/combined/core/misha
 export { brokenRules, brokenRulesLocked } from "../../../../lab/isolation/rules.ts"
 export { Disposition } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export { Waiter } from "../../kernel/core-ts/late/askings.ts"
+export { Questions } from "../../kernel/core-ts/late/questions.ts"
 export { STARTED_FIELDS } from "../../kernel/core-ts/late/commands.ts"
 export { EVENT_BYTES, EVENT_BYTES as EPOLL_EVENT_BYTES, TimerFlag } from "../../kernel/core-ts/terminals/event-calls.ts"
 /** How `eventfd`, `timerfd_create`, `signalfd` and the like make a descriptor. */

@@ -1,13 +1,27 @@
 /** A disk Worker over a file in memory, whose store another program changes while the last save is being flushed. */
-import { layoutOf, OpenFlag, ROOT_INO, SharedStore, type StoreSizes } from "../core.ts"
-import { isDirty } from "../../../kernel/core.ts"
+import { newTables, type Tables as CoreTables } from "../../../kernel/core/tables.ts"
 import { isLetGo } from "../../../store/disk/disk-hold.ts"
 import { type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
+import { Programs } from "../../store/programs.ts"
+import { AREAS } from "../core/builds.ts"
+import { coreFile } from "../core/files.ts"
+import { chooseCore, memories } from "../core/version.ts"
+import {
+  DISK_OWNER,
+  isDirty,
+  type KernelLayout,
+  kernelLayout,
+  OpenFlag,
+  ROOT_INO,
+} from "../core.ts"
+import { newWorker, OTHER } from "../world.ts"
 
-export const SIZES: StoreSizes = { inodes: 64, dentries: 128, handles: 16, pages: 64 }
-export const Owner = { DISK: 9, PAGE: 1, PROGRAM: 2 } as const
+/** The lock knows each Worker by a number that is one more than its own. */
+const DISK = DISK_OWNER + 1
+/** So few that new tables take little time. */
+const SIZES = { rows: 64, pages: 64, processes: 32, pipes: 16, blocks: 32 }
 /** What a program does during the last flush. One that never stops writes during every save. */
 export const Late = {
   NOTHING: "does nothing",
@@ -16,42 +30,48 @@ export const Late = {
   NEVER_STOPS: "never stops writing",
 } as const
 export type Late = (typeof Late)[keyof typeof Late]
-export interface LastSave {
-  readonly memory: SharedArrayBuffer
+/** The same tables for both threads. */
+export interface Tables extends CoreTables {
+  readonly at: KernelLayout
+}
+export interface LastSave extends Tables {
   readonly late: Late
 }
+export function newVolume(): Tables {
+  const at = kernelLayout(SIZES)
+  return { ...newTables(at, AREAS), at }
+}
+/** The programs of a Worker in the thread that asks. It has chosen its core. */
+export function programsOf(volume: Tables, worker: number): Programs {
+  const { tables, at } = volume
+  const memory = tables.buffer as unknown as SharedArrayBuffer
+  memories.set(memory, volume)
+  return new Programs(newWorker(memory, at, worker, []), undefined, worker)
+}
 
-const storeOf = (memory: SharedArrayBuffer, owner: number): SharedStore =>
-  new SharedStore(memory, layoutOf(SIZES), owner)
-function openNew(store: SharedStore, path: string): number {
-  const handle = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+function openNew(store: Programs, path: string): number {
+  const handle = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
   if (store.write(handle, new Uint8Array([7]), 0) !== 1) throw new Error(`${path} was not written`)
   return handle
 }
-export function writeFile(memory: SharedArrayBuffer, owner: number, path: string): void {
-  const store = storeOf(memory, owner)
+export function writeFile(store: Programs, path: string): void {
   store.close(openNew(store, path))
 }
 
 class LateFile extends MemoryFile implements OpenFile {
   isLost = false
-  /** An open file that has no name any more. */
-  nameless = 0
-  private late = 0
-  constructor(private readonly save: LastSave) {
+  /** What a program does during the last flush. */
+  late = (_flush: number): void => {}
+  private flushes = 0
+  constructor(private readonly w: Int32Array) {
     super()
   }
   override flush(): void {
     super.flush()
-    const { memory, late } = this.save
-    const w = new Int32Array(memory)
+    const { w } = this
     // A save can flush before it takes what has changed.
     const isLast = isLetGo(w) && !isDirty(w)
-    if (!isLast) return
-    if (late === Late.NEVER_STOPS) return writeFile(memory, Owner.PROGRAM, `/late${this.late++}`)
-    if (this.late++ > 0) return
-    if (late === Late.WRITES) writeFile(memory, Owner.PROGRAM, "/late")
-    if (late === Late.FREES) storeOf(memory, Owner.PROGRAM).close(this.nameless)
+    if (isLast) this.late(this.flushes++)
   }
   async isSiteKept(): Promise<boolean> {
     return true
@@ -64,19 +84,30 @@ class LateFile extends MemoryFile implements OpenFile {
   }
 }
 
-async function serve(save: LastSave): Promise<void> {
-  const at = layoutOf(SIZES)
-  const file = new LateFile(save)
-  const disk = openVolume(save.memory, at, Owner.DISK, file)
+/** `nameless` is an open file that has no name any more. */
+function lateWork(late: Late, program: Programs, nameless: number): (flush: number) => void {
+  return (flush) => {
+    if (late === Late.NEVER_STOPS) return writeFile(program, `/late${flush}`)
+    if (flush > 0) return
+    if (late === Late.WRITES) writeFile(program, "/late")
+    if (late === Late.FREES) program.close(nameless)
+  }
+}
+async function serve({ late, ...volume }: LastSave): Promise<void> {
+  await chooseCore(process.env.LAB_CORE, coreFile)
+  const { tables, at } = volume
+  const w = new Int32Array(tables.buffer).subarray(at.base)
+  const file = new LateFile(w)
+  const disk = openVolume(tables.buffer as unknown as SharedArrayBuffer, at, DISK, file)
   // All names in memory, because the page can't wait for them.
   disk.loader.names(ROOT_INO)
-  const program = storeOf(save.memory, Owner.PROGRAM)
-  file.nameless = openNew(program, "/gone")
-  program.unlink(ROOT_INO, "/gone")
+  const program = programsOf(volume, OTHER)
+  const nameless = openNew(program, "/gone")
+  if (program.unlink("/gone") !== 0) throw new Error("/gone is still there")
+  file.late = lateWork(late, program, nameless)
   postMessage("mounted")
-  const w = new Int32Array(save.memory)
   const giveLockBack = async (): Promise<void> => {}
-  await runDisk({ w, at, owner: Owner.DISK, disk, file, takeLock: async () => {}, giveLockBack })
+  await runDisk({ w, at, owner: DISK, disk, file, takeLock: async () => {}, giveLockBack })
 }
 if (!Bun.isMainThread)
   addEventListener("message", ({ data }: MessageEvent<LastSave>) => void serve(data))
