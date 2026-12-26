@@ -33,6 +33,7 @@ import { AT_CWD, WORKER } from "../world.ts"
 import { memoryFor, pageCore } from "./api/memory.ts"
 import { NO_END } from "./api/start-later.ts"
 import { Beside, workerOn } from "./beside.ts"
+import { PlayedClock } from "./played.ts"
 import { ProgramCalls } from "./program-calls.ts"
 import { chooseForFile } from "../scene.ts"
 
@@ -514,6 +515,8 @@ async function failingStarts(failures: number, isOver = false) {
   const answers: number[] = []
   let starts = 0
   const pauses = new WorkerStarts()
+  const clock = new PlayedClock()
+  const ending = new AbortController()
   if (isOver) pauses.giveUp()
   const starter: Starter<true> = {
     async start() {
@@ -525,31 +528,33 @@ async function failingStarts(failures: number, isOver = false) {
     async wake() {
       expect(Atomics.load(w, state)).toBe(LoadState.DONE)
       answers.push(w[state - LoadField.STATE + LoadField.ERRNO]!)
-      // It writes less for a while, and then more again.
-      setTimeout(ask, 50)
+      // The next request comes 50 ms later on the page's clock.
+      clock.now += 50
+      if (isOver && answers.length === 8) return ending.abort("the end")
+      if (answers.length > 15) throw new Error("the Worker was never retried")
+      ask()
     },
   }
-  const ending = new AbortController()
-  const starting = startWhenNeeded(w, at, ending.signal, starter)
-  ask()
-  return { starting, answers, starts: () => starts, end: () => ending.abort("the end") }
+  try {
+    const starting = startWhenNeeded(w, at, ending.signal, starter)
+    ask()
+    if (isOver) await expect(starting).rejects.toBe("the end")
+    else expect(await starting).toBe(true)
+    return { starts, answers }
+  } finally {
+    clock.end()
+  }
 }
 test("while no Worker can begin, whoever asks hears that there is no room, and another one is tried later", async () => {
-  const started = performance.now()
-  const { starting, answers, starts } = await failingStarts(2)
-  expect(await starting).toBe(true)
-  expect(starts()).toBe(3)
-  // Each pause is as long as it takes for several answers.
-  expect(answers.length).toBeGreaterThan(2)
-  expect(new Set(answers)).toEqual(new Set([-Errno.NOSPC]))
-  expect(performance.now() - started).toBeGreaterThan(700)
+  const { answers, starts } = await failingStarts(2)
+  expect(starts).toBe(3)
+  // Five requests during the first pause of 250 ms and ten during the second.
+  expect(answers).toEqual(Array<number>(15).fill(-Errno.NOSPC))
 })
 test("when no Worker can be started any more, none is tried, and everybody still gets an answer", async () => {
-  const { starting, answers, starts, end } = await failingStarts(Infinity, true)
-  while (answers.length < 8) await Bun.sleep(10)
-  expect(starts()).toBe(1)
-  end()
-  expect(await starting.catch(String)).toBe("the end")
+  const { answers, starts } = await failingStarts(Infinity, true)
+  expect(starts).toBe(1)
+  expect(answers).toEqual(Array<number>(8).fill(-Errno.NOSPC))
 })
 
 test("a small limit needs the Worker as soon as it is reached, because something may have been deleted", async () => {
