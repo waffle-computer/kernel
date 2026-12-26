@@ -128,13 +128,14 @@ The suites in `packages/waffle/tests/sim/lock/` have the kernel's lock:
 
 Neither suite checks when a call of the page gives up that has a time limit.
 
-Some mistakes need several threads at one certain step each, and hardly any seed brings that about. For
-those, `orders.ts` beside each suite writes the orders down. In `lock/turns/` somebody ends or stands still in
-the middle of a long write, at one step after the other. In `lock/lives/` a Worker wins the lock once more
-after it was told to stop, while another one waits. That list is short, and `test:sim` goes through it to the
-end. In three more lists that Worker still tidies up or frees files, and the page or another Worker goes on in
-the middle of that. All lists but the short one take minutes. `test:sim` uses three of them to find planted
-faults, and `sim:long` goes through all of them to the end.
+Some mistakes need several threads at one certain step each, and hardly any seed brings that about. For those,
+`orders.ts` beside each suite writes the orders down. In `lock/turns/` somebody ends or stands still in the
+middle of a long write, at one step after the other. In `lock/lives/` a Worker wins the lock once more after it
+was told to stop, while another one waits. Or it is the only one, and leaves the lock taken for good in a
+system that the page has given up. That list is short, and `test:sim` goes through it to the end. In three more
+lists such a Worker still tidies up or frees files, and the page or another Worker goes on in the middle of
+that. All lists but the short one take minutes. `test:sim` uses three of them to find planted faults, and
+`sim:long` goes through all of them to the end.
 
 The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel each, on its real tables:
 
