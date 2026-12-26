@@ -15,7 +15,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Kernel, DISK_OWNER, type KernelLayout, isDirty, Head, MEMORY_PLACES } from "../core.ts"
+import { Kernel, DISK_OWNER, type KernelLayout, isDirty, Head, MEMORY_PAGES } from "../core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import type { DiskFile } from "../../../store/disk/disk-file.ts"
 import { openInMemory, openVolume } from "../../../store/disk/volume.ts"
@@ -88,16 +88,17 @@ export class NearDisk {
     private readonly at: KernelLayout,
     private readonly forgets = true,
     file: DiskFile = new RealFile(process.env.LAB_VOLUME),
-    /** Nothing is saved, as on a page without storage, and all files together may have so many pages. */
-    most?: number,
+    /** All files in memory together may have so many pages. */
+    memoryPages = MEMORY_PAGES,
+    /** Nothing is saved, as on a page without storage. */
+    isInMemory = false,
   ) {
     this.w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
     const owner = DISK_OWNER + 1
-    if (most !== undefined) formatInMemory(memory, at, most)
-    this.disk =
-      most === undefined
-        ? openVolume(memory, at, owner, file, MEMORY_PLACES)
-        : openInMemory(memory, at, owner, file, most)
+    if (isInMemory) formatInMemory(memory, at, memoryPages)
+    this.disk = isInMemory
+      ? openInMemory(memory, at, owner, file, memoryPages)
+      : openVolume(memory, at, owner, file, memoryPages)
     const kernel = new Kernel(memory, at, DISK_OWNER)
     this.disk.onAnswered = () => kernel.wakeDiskWaiters()
     this.disk.lock.onDropped = kernel.mutex.onDropped

@@ -336,6 +336,8 @@ row! {
         limit: Word<i32> = LIMIT;
         /// How many of them say where others are. Only in the first row.
         maps: Word<i32> = MAPS;
+        /// Not 0 when its pages count only here: it has the system's own files.
+        own_room: Word<i32> = OWN_ROOM;
     }
 }
 #[inline(always)]

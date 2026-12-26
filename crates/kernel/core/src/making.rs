@@ -12,7 +12,7 @@ use crate::entries::{free_pieces, pieces, put_pieces};
 use crate::inodes::{Times, dirty_inode, no_room, touch_file};
 use crate::leaf::{Last, child_by, last_name, searched, without_slashes};
 use crate::missed::{Missed, missing_here};
-use crate::mounts::{as_directory, hide};
+use crate::mounts::{Room, as_directory, hide};
 use crate::needs::Need;
 use crate::notices::tell_found;
 use crate::pages::{Extent, Halt, LARGEST, Spared, free_page, page_to_write, place_of};
@@ -406,7 +406,11 @@ impl Work<'_> {
         if order.has(making_how::NAMES_COMPUTED) {
             mode |= mode_flag::NAMES_COMPUTED as u32;
         }
-        match hide(self.edit, directory, mode, order.value(), self.ms) {
+        let room = Room {
+            pages: order.value(),
+            own_room: order.has(making_how::OWN_ROOM).into(),
+        };
+        match hide(self.edit, directory, mode, room, self.ms) {
             // What is mounted there stays.
             Ok(_) | Err(Refusal::Errno(Errno::EBUSY)) => Ok(()),
             Err(refusal) => Err(refusal),

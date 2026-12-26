@@ -5,6 +5,7 @@ import {
   FIRST_VOLUME,
   Head,
   type Layout,
+  MEMORY_SHARE,
   MountField,
   NO_CUT,
   PAGE,
@@ -15,6 +16,7 @@ import {
   TIME_WORDS,
   Words,
   SharedStore,
+  SYSTEM_PAGES,
 } from "../../kernel/core.ts"
 import { Damaged, VolumeError } from "./damage.ts"
 import { SharedDisk, type Volume } from "./disk.ts"
@@ -47,21 +49,24 @@ const LOOK_AGAIN_MS = 100
 /** The largest number that a word of the tables can have. A larger budget says only that there shall be no limit. */
 const MOST_PAGES = 0x7fffffff
 
+/** Pages of volumes in memory that the cache always has room for. */
+const inCache = (at: Layout): number => Math.floor(at.pages * MEMORY_SHARE)
+
 /**
  * The disk Worker's part of opening a volume, which is one file: get `memory` ready for it, or make it new. Reads the log
  * and what that changes in the tree, and of the contents only those that came with the last commit. Names come when a
  * program needs them. May make the file longer, but writes nothing. When saved commits are missing it goes back to the
  * last one before them, and `loss` tells. Throws a `VolumeError` for a file that is something else, or of a version it
  * does not know, or in which no root record leads to a tree, and `Unreadable` when that may only be because the device
- * failed. For volumes in memory it keeps `places` pages that the cache has no room for. `emptied` is a folder that begins
- * without what was in it.
+ * failed. All volumes in memory may have `memoryPages` pages together. It keeps those that the cache has no room for, and
+ * there the system's own count too. `emptied` is a folder that begins without what was in it.
  */
 export function openVolume(
   memory: SharedArrayBuffer,
   at: Layout,
   owner: number,
   file: DiskFile,
-  places = 0,
+  memoryPages = inCache(at),
   emptied?: Emptied,
 ): SharedDisk {
   SharedStore.format(memory, at, false)
@@ -77,7 +82,8 @@ export function openVolume(
     putInode(leftovers, w, new Float64Array(memory, base), at, ROOT_INO, NO_CUT)
   w[Head.DURABLE] = Durable.DISK
   const limit = mountRow(FIRST_VOLUME) + MountField.LIMIT
-  w[limit] = Math.min(w[limit]! + places, MOST_PAGES)
+  w[limit] = Math.min(memoryPages, MOST_PAGES)
+  const places = Math.max(0, memoryPages + SYSTEM_PAGES - inCache(at))
   const volume = { ...found, leftovers: leftovers.taken(), nameless: found.index.orphans() }
   return new SharedDisk(memory, at, owner, volume, places)
 }
@@ -85,7 +91,7 @@ export function openVolume(
 /**
  * The same for a page without storage, whose files are in `file` as long as this Worker lives. `memory` has a new file system
  * already, and programs may have used it for some time: whatever they made counts as changed. All files together may have
- * `most` blocks.
+ * `places` blocks. The system's own in other volumes have theirs beside that.
  */
 export function openInMemory(
   memory: SharedArrayBuffer,
@@ -97,7 +103,7 @@ export function openInMemory(
   const space = new Space(file, places)
   const found = { ...create(file, space), held: new Held(space, 0) }
   const volume = { ...found, leftovers: new Int32Array(0), nameless: [] }
-  return new SharedDisk(memory, at, owner, volume, places)
+  return new SharedDisk(memory, at, owner, volume, places + SYSTEM_PAGES)
 }
 
 /**
@@ -109,7 +115,7 @@ export async function openWithRetries(
   at: Layout,
   owner: number,
   file: OpenFile,
-  places = 0,
+  memoryPages?: number,
   check: (disk: SharedDisk) => void = () => {},
   emptied?: Emptied,
 ): Promise<SharedDisk> {
@@ -117,7 +123,7 @@ export async function openWithRetries(
   for (;;) {
     let isLost = false
     try {
-      const disk = openVolume(memory, at, owner, file, places, emptied)
+      const disk = openVolume(memory, at, owner, file, memoryPages, emptied)
       check(disk)
       if (!disk.volume.doubt || ++looks === LOOKS_MOST) return disk
     } catch (error) {

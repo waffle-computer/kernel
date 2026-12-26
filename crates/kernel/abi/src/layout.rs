@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = -85327569;
+pub const VERSION: i32 = 1710314059;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -344,6 +344,7 @@ crate::numbered! { FileKind
     Fifo = 23,
     Inotify = 24,
     Process = 25,
+    Folder = 26,
 }
 pub mod access {
     pub const READ: i32 = 1;
@@ -670,6 +671,7 @@ pub mod mount {
     pub const PAGES: u32 = 16;
     pub const LIMIT: u32 = 20;
     pub const MAPS: u32 = 24;
+    pub const OWN_ROOM: u32 = 28;
     pub const WORDS: u32 = 32;
 }
 crate::numbered! { LoadState
@@ -732,6 +734,7 @@ pub mod mode_flag {
     pub const NAMES_COME: i32 = 32768;
     pub const NAMES_COMPUTED: i32 = 16384;
     pub const OF_IMAGE: i32 = 8192;
+    pub const OUTSIDE: i32 = 4096;
 }
 pub mod may {
     pub const SEARCH: i32 = 1;
@@ -780,7 +783,7 @@ pub mod store {
     pub const LONG_WRITE_PAGES: i32 = 1024;
     pub const MAX_VOLUMES: i32 = 16;
     pub const MAX_WORKERS: i32 = 256;
-    pub const MEMORY_PLACES: i32 = 131072;
+    pub const MEMORY_PAGES: i32 = 131072;
     pub const MOST_LINK_TEXT: i32 = 16384;
     pub const NAME_LENGTH: i32 = 65535;
     pub const NAME_REMOVED: i32 = 1073741824;
@@ -796,6 +799,7 @@ pub mod store {
     pub const ROOM_TRIES: i32 = 64;
     pub const STEP_LOOKS: i32 = 16384;
     pub const STEP_PAGES: i32 = 256;
+    pub const SYSTEM_PAGES: i32 = 640;
     pub const TURN_SHIFT: i32 = 8;
     pub const UNDO_PAIRS: i32 = 16384;
     pub const WRITE_PAGES: i32 = 64;
@@ -1378,6 +1382,7 @@ crate::numbered! { Errno
     EISDIR = 31,
     ELOOP = 32,
     EMFILE = 33,
+    EMLINK = 34,
     EMSGSIZE = 35,
     ENAMETOOLONG = 37,
     ENETUNREACH = 40,
@@ -1407,6 +1412,7 @@ crate::numbered! { Errno
     EROFS = 69,
     ESPIPE = 70,
     ESRCH = 71,
+    ESTALE = 72,
     ETIMEDOUT = 73,
     ETXTBSY = 74,
     EXDEV = 75,
@@ -1743,6 +1749,7 @@ pub mod making_how {
     pub const IS_OURS: u32 = 64;
     pub const OF_IMAGE: u32 = 128;
     pub const REPLACES: u32 = 256;
+    pub const OWN_ROOM: u32 = 512;
 }
 pub mod order {
     pub const KIND: u32 = 0;
