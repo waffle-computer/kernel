@@ -32,8 +32,9 @@ export function begin(
   { limitMs, filesystem }: { limitMs?: number; filesystem?: RuntimeOptions["filesystem"] } = {},
 ) {
   const download = mock(given)
+  const machine = machineOf()
   const { page, api } = live({ programs }, readLife({ filesystem }), {
-    start: async () => machineOf(),
+    start: async () => machine,
     view: undefined,
     onError: () => {},
     leavePage: () => {},
@@ -43,6 +44,7 @@ export function begin(
   ends.push(api.dispose)
   // `installPrograms` finds the runtime by its programs.
   const catalog = Object.assign(catalogOf(page, true), { disposed: false }) as unknown as Catalog
-  return { page, download, end: api.dispose, files: filesOf(page), catalog }
+  const { beside } = machine
+  return { page, download, end: api.dispose, files: filesOf(page), catalog, beside }
 }
 type Catalog = ReturnType<typeof catalogOf> & Runtime

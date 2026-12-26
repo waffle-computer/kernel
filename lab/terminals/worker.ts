@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 /** A Worker of the prototype whose programs have terminals. */
-import { auditAdded, terminalsOf } from "../../packages/waffle/kernel/core-ts/terminals/install.ts"
+import { auditAdded } from "../../packages/waffle/kernel/core-ts/terminals/install.ts"
+import { addedTo } from "../../packages/waffle/kernel/core-install.ts"
 import { ops, running } from "../combined/worker.ts"
 import type { SuspendHost } from "../combined/suspend-host.ts"
 import type { ExitStatus } from "../combined/driver.ts"
@@ -11,7 +12,7 @@ const sessions = new Map<number, Session>()
 Object.assign(ops, {
   async openSession(plan: SessionPlan): Promise<{ terminal: number; pid: number }> {
     const { host, kernel } = running()
-    const session = await openSession(host as SuspendHost, terminalsOf(kernel), plan)
+    const session = await openSession(host as SuspendHost, addedTo(kernel).terminals, plan)
     sessions.set(session.pid, session)
     return { terminal: session.terminal, pid: session.pid }
   },

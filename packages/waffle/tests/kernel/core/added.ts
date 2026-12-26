@@ -12,7 +12,6 @@ import {
   SignalFile,
 } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { G, P, PROC_BASE } from "../core.ts"
-import { FileType, ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
 import { addFifoCalls, fifoImports } from "../../../kernel/core-ts/terminals/fifo-calls.ts"
 import { Fifos } from "../../../kernel/core-ts/terminals/kernel/fifos.ts"
 import { Locks } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
@@ -82,7 +81,7 @@ export enum Command {
 
 /** A FIFO with this name, which everybody may open. */
 export const FIFO = "/open/fifo"
-export function makeFifo({ files }: Pick<World, "files">, path: string = FIFO): void {
-  const made = files.node(ROOT_INO, path, FileType.FIFO, 0o666, () => 0)
+export function makeFifo({ root }: Pick<World, "root">, path: string = FIFO): void {
+  const made = root.mkfifo(path, 0o666)
   if (made < 0) throw new Error(`mkfifo ${path}: ${made}`)
 }
