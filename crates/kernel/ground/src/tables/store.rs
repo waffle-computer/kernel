@@ -383,9 +383,11 @@ row! {
         is_committing: Word<bool> = COMMITTING;
         /// No other tab can take back what this one has found on the disk.
         is_marked: Word<bool> = MARKED;
-        /// How many pages the disk Worker has room for, and how many of them it had free after it saved last.
+        /// How many pages the disk Worker has room for, and how many of them it had free after it saved last. Of those the site may
+        /// fill the ones that are available.
         disk_pages: Word<i32> = DISK_BLOCKS;
         disk_free: Word<i32> = DISK_FREE;
+        disk_available: Word<i32> = DISK_AVAILABLE;
         /// How often something has happened after which the volume's file may not be the site's any more, and how many of these times the
         /// disk Worker has looked into. The page counts the first without the lock.
         file_doubts: Word<i32> = FILE_DOUBTS;

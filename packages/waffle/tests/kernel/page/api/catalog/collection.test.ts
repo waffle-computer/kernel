@@ -533,10 +533,6 @@ test("a preload of the collection compiles the program too, and of a script what
   await world.runtime.programs.preload({ name: "both", programs })
   expect(new Set(world.compiled)).toEqual(new Set(["/bin/runs"]))
 })
-test("an adapter is refused by name", () => {
-  const world = new World()
-  expect(() => register(world, "/bin/tool", { source: WASM, adapter: "bun" })).toThrow("adapter")
-})
 
 // Receipts
 

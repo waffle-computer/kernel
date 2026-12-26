@@ -1,5 +1,3 @@
-import { bindGraphicsLaunch } from "../../../browser/display/launch-retention.js"
-import type { GraphicsGrant } from "../../../browser/display/protocol.js"
 import {
   createServiceReaders,
   attachServiceAccess,
@@ -24,16 +22,4 @@ export function serviceReaderOwner() {
 
 export function serviceAccess() {
   return serviceReaderOwner().access
-}
-
-export function enrollGraphics(grant: GraphicsGrant): void {
-  const ticket = page.admit({
-    pid: 1,
-    executable: "CPU graphics fixture",
-    guest: { kind: "declared", memories: [] },
-    group: "none",
-    connection: false,
-    controls: true,
-  })
-  bindGraphicsLaunch(grant, ticket.retainControlsForGraphics())
 }

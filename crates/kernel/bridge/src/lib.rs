@@ -22,6 +22,7 @@
 #![feature(asm_experimental_arch)]
 
 mod again;
+mod alarms;
 mod asks;
 mod attributes;
 mod children;
@@ -55,9 +56,11 @@ mod sleeps;
 mod sockets;
 mod starts;
 mod streams;
+mod system;
 mod terminals;
 mod threads;
 mod turns;
+mod volumes;
 mod waits;
 
 use abi::layout::answer;
@@ -111,7 +114,9 @@ fn with_path(
     call: impl Fn(i32, Path) -> Answer,
 ) -> Here<u32> {
     turns::turns(bytes);
-    let path = Path::of(path, bytes)?;
+    let Some(path) = Path::of(path, bytes) else {
+        return program::bad_address();
+    };
     Starts::at(directory).find(|directory, _| {
         path.send();
         call(directory, path).result()

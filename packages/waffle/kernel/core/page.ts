@@ -22,7 +22,7 @@ import { AREA, ASKED, ROOM } from "./area.ts"
 import { type CoreModules, type Imports, offeredBy, RustCore } from "./core.ts"
 import { answerOf } from "./reply.ts"
 import { ActsAs, Answer, Step } from "./shared-numbers.ts"
-import { areaOf, roomOf } from "./tables.ts"
+import { areaOf, pagesIn, roomOf } from "./tables.ts"
 import type { Waits } from "./waits.ts"
 
 const WORD_BYTES = 4
@@ -279,7 +279,7 @@ export class PageCore {
     this.path = room + ROOM.PATH
     this.otherPath = room + ROOM.OTHER_PATH
     this.data = room + ROOM.DATA
-    const area = areaOf(modules.tables, kernel.at, PAGE_OWNER)
+    const area = areaOf(modules, kernel.at, PAGE_OWNER)
     this.said = new Int32Array(area.buffer, area.byteOffset + AREA.ACTS_AS, SAID_WORDS)
     this.askedBefore = new Int32Array(area.buffer, area.byteOffset + AREA.ASKED_BEFORE, 1)
   }
@@ -291,7 +291,8 @@ export class PageCore {
       (imports[module] ??= {})[name] = notHere
     const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)
     const broken = newBroken()
-    const beside = core.beside(modules.tables, imports, budget, this.waits(core), broken)
+    const pages = (): number => pagesIn(modules.tables)
+    const beside = core.beside(modules.tables, pages, imports, budget, this.waits(core), broken)
     const enter = (slot: number): void => {
       budget.value = ENDLESS
       beside.enter(slot)
@@ -350,6 +351,8 @@ export class PageCore {
       // Only a process with threads keeps a file.
       let_go: never,
       go_on_from() {},
+      // `alarm` is for programs.
+      alarm_is_set: never,
       handles: never,
       // `enter` gives each call more than it can use up.
       pause: never,

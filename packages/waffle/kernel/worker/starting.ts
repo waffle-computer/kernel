@@ -2,7 +2,8 @@
 import type { ExecRequest } from "../abi/calls.ts"
 import { interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
 import { EACCES, ELOOP, ENOENT, ENOEXEC, ENOTDIR } from "../abi/wire.ts"
-import type { Unfinished } from "../core.ts"
+import type { Rounds, Unfinished } from "../core.ts"
+import { NO_ADAPTER } from "../late/adapted.ts"
 import type { Program } from "./program.ts"
 import type { ProgramFile } from "./program-file.ts"
 
@@ -14,6 +15,8 @@ export class Starting {
   request: ExecRequest
   /** Not for a program that is known without a look into its file. */
   file: ProgramFile | undefined
+  /** While it waits for room for the program's memory. */
+  rounds: Rounds | undefined
   private found: Program | undefined
   /** Which of the names it is at. */
   private at = 0
@@ -34,6 +37,10 @@ export class Starting {
   /** The name that it is started by. */
   get name(): string {
     return this.names[this.at]!
+  }
+  /** What it starts brings JavaScript along. Then it runs in a Worker of its own, and only the open file says so. */
+  get hasAdapter(): boolean {
+    return this.file !== undefined && this.file.adapter !== NO_ADAPTER
   }
   private named(): ExecRequest {
     const { argv, environ } = this.asked

@@ -1,5 +1,5 @@
 //! Where a file is read and written next, and how long it is: `fd_seek`, `fd_tell`, `fd_filestat_set_size` and `path_truncate`.
-use crate::program::{Path, Span};
+use crate::program::{Path, Span, bad_address};
 use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
@@ -36,7 +36,9 @@ mod slow {
 #[inline(always)]
 fn seek(fd: i32, offset: i64, whence: i32, out: u32) -> Here<()> {
     turns(0);
-    let out = Span::of(out, size_of::<u64>() as u32)?;
+    let Some(out) = Span::of(out, size_of::<u64>() as u32) else {
+        return bad_address();
+    };
     let position = once_free_long(|| kernel::seek(caller(), fd, offset, whence))?;
     Some(position.map(|position| out.put_long::<0>(position)))
 }
@@ -107,7 +109,9 @@ pub extern "C" fn path_truncate(directory: i32, path: u32, bytes: u32, size: i64
 #[inline(always)]
 fn resize(directory: i32, path: u32, bytes: u32, size: i64) -> Here<()> {
     turns(bytes);
-    let path = Path::of(path, bytes)?;
+    let Some(path) = Path::of(path, bytes) else {
+        return bad_address();
+    };
     let mut starts = Starts::at(directory);
     let resized = starts.find(|directory, _| {
         path.send();

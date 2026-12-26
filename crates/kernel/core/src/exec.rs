@@ -2,7 +2,7 @@
 //! the program at once, and with more once all of them have left the one before.
 use crate::calls::begin;
 use crate::commands::Name;
-use crate::ends::{can_drop, dismiss, drop_from, end_process, put_descriptor};
+use crate::ends::{can_drop, dismiss, drop_from, end_process, finish_closing, put_descriptor};
 use crate::jobs::{Request, can_leave_file, place, place_in, set_job};
 use crate::long_times::{set_time, time_of};
 use crate::memories::free_memory;
@@ -42,6 +42,9 @@ fn can_begin(quiet: Quiet, process: &Process) -> bool {
 }
 /// Each step leaves whole tables and is over with its savepoint, so that the list of what to undo stays short.
 fn begin_program(me: Locked, process: &Process) {
+    // A Worker that was ended in the middle of this has taken the file from its descriptor, so the loop doesn't find it.
+    finish_closing(me, process);
+    me.savepoint();
     for fd in 0..process.fd_high().get() {
         let place = process.fds().at(fd);
         if place.get().is_some_and(Descriptor::closes_with_exec) {

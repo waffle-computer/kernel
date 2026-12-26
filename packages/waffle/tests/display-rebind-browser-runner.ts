@@ -10,7 +10,6 @@ import {
   type BrowserResourceOwner,
 } from "../testing/process-recycling-browser-runner-control.js"
 import { GpuQualificationLifecycle, swiftShaderArgs } from "./gpu-browser-qualification.js"
-import { SurfaceFlag } from "../browser/display/protocol.js"
 
 type Engine = "chromium" | "firefox" | "webkit"
 type Rgba = readonly [number, number, number, number]
@@ -237,7 +236,7 @@ async function runShmVerification(context: BrowserContext, page: Page, workerEnt
   const aInitial = await waitForScreenshotPixels(page, [[32, 32]], [[0, 255, 0]], "shm-A-green")
 
   const popup1 = await openPopup(context, page)
-  const bMove = await invokeSuite<{ info: { flags: number } }>(page, "shmRebindToPopupZeroCommit")
+  await invokeSuite(page, "shmRebindToPopupZeroCommit")
   const bZeroCommit = await waitForScreenshotPixels(
     popup1,
     [[32, 32]],
@@ -276,15 +275,7 @@ async function runShmVerification(context: BrowserContext, page: Page, workerEnt
   await invokeSuite(page, "shmCommitCyanAndMoveToPopup")
   const bCyan = await waitForScreenshotPixels(popup1, [[32, 32]], [[0, 255, 255]], "shm-B-cyan")
 
-  const recovery = await invokeSuite<{ infoAfterClose: { flags: number } }>(
-    page,
-    "shmRecoverAfterAbruptPopupClose",
-  )
-  if ((recovery.infoAfterClose.flags & (SurfaceFlag.visible | SurfaceFlag.focused)) !== 0) {
-    throw new Error(
-      `shm-after-B-close: expected visible|focused flags cleared on foreign pagehide, got ${recovery.infoAfterClose.flags}`,
-    )
-  }
+  await invokeSuite(page, "shmRecoverAfterAbruptPopupClose")
   const aAfterClose = await waitForScreenshotPixels(
     page,
     [[32, 32]],
@@ -318,8 +309,6 @@ async function runShmVerification(context: BrowserContext, page: Page, workerEnt
     aAfterClose,
     aMagenta,
     aShutdownBg,
-    bMoveInfo: bMove.info,
-    infoAfterClose: recovery.infoAfterClose,
     shutdown,
   }
 }

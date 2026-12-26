@@ -93,7 +93,16 @@ import { CheckedCore } from "./checked.ts"
 import { eventsOf } from "./eventful.ts"
 import { type Asked, inTime, putQuestions } from "./polling.ts"
 import { watchStep } from "./watch-step.ts"
-import { Network, NETWORK_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import {
+  MAX_TIMERS,
+  MAX_WATCHES,
+  Network,
+  NETWORK_BASE,
+  Timer,
+  TIMER_BASE,
+  Watch,
+  WATCH_BASE,
+} from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { argumentsFor, Forgotten, forgetLingers, remind } from "./left-out.ts"
 import { NEVER_WAIT, SOCKET_IMPORTS, socketStep } from "./socket-steps.ts"
 import "./sockets.ts"
@@ -766,6 +775,7 @@ export class Side {
     }
     joinWaiting(tables)
     forgetPlaces(words)
+    countTimers(words)
     for (const page of unusedPages(tables)) tables.store.fill(0, page, page + PAGE_WORDS)
     clearBehindEnds(tables)
     clearFreeFiles(tables)
@@ -788,6 +798,16 @@ function forgetPlaces(words: Int32Array): void {
     const row = PIPE_BASE + pipe * Pipe.WORDS
     words[row + Pipe.Head]! -= words[row + Pipe.Tail]!
     words[row + Pipe.Tail] = 0
+  }
+}
+/** In Rust a timer that is due says only that, until somebody reads it. In TypeScript whoever looks counts it. Here each is due once. */
+function countTimers(words: Int32Array): void {
+  const TOLD = 1 << 30
+  for (let timer = 0; timer < MAX_TIMERS; timer++) {
+    const row = TIMER_BASE + timer * Timer.WORDS
+    if (words[row + Timer.Ticks] !== TOLD) continue
+    words[row + Timer.Ticks] = 1
+    words.fill(0, row + Timer.Due, row + Timer.Due + 2)
   }
 }
 /** Rust collects a large datagram in a pipe of its own, so others get other blocks meanwhile. Whether each has one stays. */
@@ -916,11 +936,13 @@ export const habitsOf = (seed: number): Habits => ({
   isDurable: false,
 })
 type Pieces = readonly (readonly [at: number, length: number])[]
+/** Only the first piece can be outside. With another one Rust moves nothing, and TypeScript what is before it. */
 function piecesFrom(dice: Dice, lengths: readonly number[]): Pieces {
   let at = BUFFER + dice.below(9)
-  return lengths.map((wanted) => {
+  return lengths.map((wanted, index) => {
     const length = Math.min(wanted, GUEST_PAGES * PAGE - at)
-    const piece = [dice.rarely(80) ? GUEST_PAGES * PAGE - 3 : at, length] as const
+    const isOutside = dice.rarely(80) && index === 0
+    const piece = [isOutside ? GUEST_PAGES * PAGE - 3 : at, length] as const
     at = Math.min(at + length + dice.below(5), GUEST_PAGES * PAGE)
     return piece
   })
@@ -976,8 +998,32 @@ export type Given = (
   args: readonly number[],
   put?: (view: DataView) => void,
 ) => Step
+/** Who calls, and what the call may be about. */
+interface About {
+  readonly side: Side
+  readonly slot: number
+  readonly fd: number
+  readonly pid: number
+}
+/**
+ * An `epoll` begins, changes or ends a watch. One around another `epoll` always wants to hear of all that can be read: whoever wants
+ * only changes hears more of them in Rust. And there a signal is told when it is sent, not when somebody looks.
+ */
+function watchingStep(dice: Dice, { side, slot, fd }: About, epoll: number, given: Given): Step {
+  const how = dice.of([Ctl.ADD, Ctl.ADD, Ctl.MOD, Ctl.DEL])
+  const events = dice.of([Ready.In, Ready.Out, Ready.In | Ready.Out]) | dice.of(WATCH_BITS)
+  const isInner = side.isOf(slot, fd, Kind.EPOLL)
+  const wanted = isInner ? Ready.In | (events & EpollBit.ONESHOT) : events
+  const isKept = how === Ctl.MOD && new Repairs(side).hasNews(slot, epoll, fd)
+  const does = isKept || side.isOf(slot, fd, Kind.SIGNAL) ? Ctl.DEL : how
+  return given("watch", `${epoll} ${does} ${fd} ${wanted}`, [epoll, does, fd, EVENT], (view) => {
+    view.setInt32(EVENT, wanted, true)
+    view.setBigUint64(EVENT + 8, BigInt(fd), true)
+  })
+}
 /** `eventfd`, `timerfd`, `signalfd`, `pidfd_open`, `epoll` and `inotify`. */
-function eventStep(dice: Dice, fd: number, pid: number, given: Given): Step {
+function eventStep(dice: Dice, about: About, given: Given): Step {
+  const { fd, pid } = about
   const MOST_EVENTS = 8
   const flags = dice.of([0, 0, Flag.CLOEXEC, Flag.NONBLOCK])
   const epoll = dice.below(9)
@@ -987,6 +1033,9 @@ function eventStep(dice: Dice, fd: number, pid: number, given: Given): Step {
     case 1:
       return given("timer", `${flags}`, [Clock.MONOTONIC, flags])
     case 2: {
+      // In Rust a new time isn't news for an `epoll`.
+      if (new Repairs(about.side).isWatched(about.slot, fd))
+        return given("timer", "", [Clock.MONOTONIC, 0])
       const seconds = dice.of(MOMENTS)
       return given("set", `${fd} ${seconds}`, [fd, TimerFlag.ABSTIME, SETTING, 0], (view) => {
         for (let at = 0; at < TIMER_BYTES; at += 8) view.setBigInt64(SETTING + at, 0n, true)
@@ -994,9 +1043,9 @@ function eventStep(dice: Dice, fd: number, pid: number, given: Given): Step {
       })
     }
     case 3: {
-      const [set, about] = [someSignals(dice), dice.of([-1, -1, fd])]
+      const [set, changed] = [someSignals(dice), dice.of([-1, -1, fd])]
       const put = (view: DataView): void => view.setBigUint64(SET, set, true)
-      return given("signalfd", `${about} ${set}`, [about, SET, flags], put)
+      return given("signalfd", `${changed} ${set}`, [changed, SET, flags], put)
     }
     case 4: {
       const [set, isNow] = [someSignals(dice), !dice.rarely(3)]
@@ -1015,14 +1064,8 @@ function eventStep(dice: Dice, fd: number, pid: number, given: Given): Step {
       return given("epoll", "", [flags & Flag.CLOEXEC])
     case 6:
     case 7:
-    case 8: {
-      const how = dice.of([Ctl.ADD, Ctl.ADD, Ctl.MOD, Ctl.DEL])
-      const events = dice.of([Ready.In, Ready.Out, Ready.In | Ready.Out]) | dice.of(WATCH_BITS)
-      return given("watch", `${epoll} ${how} ${fd} ${events}`, [epoll, how, fd, EVENT], (view) => {
-        view.setInt32(EVENT, events, true)
-        view.setBigUint64(EVENT + 8, BigInt(fd), true)
-      })
-    }
+    case 8:
+      return watchingStep(dice, about, epoll, given)
     case 9:
     case 10:
     case 11:
@@ -1101,6 +1144,31 @@ export class Repairs {
   /** Whether a second thread could take what the first one has sent itself. */
   isAtThread(slot: number): boolean {
     return this.isAlone(slot) && this.waits(slot, -1)
+  }
+  /** Whether this watch of an `epoll` has something to tell. A change makes it a new one in TypeScript, and in Rust it keeps its place. */
+  hasNews(slot: number, epoll: number, fd: number): boolean {
+    const { kernel } = this
+    const [own, file] = [kernel.file(slot, epoll), kernel.file(slot, fd)]
+    if (own < 0 || file < 0) return false
+    const wanted = [kernel.fileWord(own, F.Target) + 1, file, fd]
+    return this.watches.some(
+      (row) =>
+        kernel.words[row + Watch.IsReady] !== 0 &&
+        [Watch.Epoll, Watch.File, Watch.Fd].every(
+          (field, i) => kernel.words[row + field] === wanted[i],
+        ),
+    )
+  }
+  /** Whether an `epoll` watches this file. */
+  isWatched(slot: number, fd: number): boolean {
+    const { kernel } = this
+    const file = kernel.file(slot, fd)
+    return this.watches.some(
+      (row) => kernel.words[row + Watch.Epoll] !== 0 && kernel.words[row + Watch.File] === file,
+    )
+  }
+  private get watches(): readonly number[] {
+    return Array.from({ length: MAX_WATCHES }, (_, watch) => WATCH_BASE + watch * Watch.WORDS)
   }
   private isAlone(slot: number): boolean {
     return this.home(slot, P.Threads) === 0
@@ -1343,7 +1411,11 @@ export function stepOf(dice: Dice, side: Side, slot: number, index: number): Ste
       }
     }
     default:
-      return eventStep(dice, fd, pidOf(dice.of(Array.from(side.runners.values()))), given)
+      return eventStep(
+        dice,
+        { side, slot, fd, pid: pidOf(dice.of(Array.from(side.runners.values()))) },
+        given,
+      )
   }
 }
 

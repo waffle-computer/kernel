@@ -23,23 +23,21 @@ import {
   Whence,
 } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
-import { FILE_ACCESS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { DentryField as D } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { DentryField as D, HandleField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
-import { AREA, ROOM } from "../../../kernel/core/area.ts"
+import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import { loadModules } from "../../../kernel/core/load.ts"
+import { compileForLanes, loadModules } from "../../../kernel/core/load.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
-import { roomOf } from "../../../kernel/core/tables.ts"
+import { laneRoomOf } from "../../../kernel/core/tables.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
 import { Kind, SHAPES, type Shape } from "../../../kernel/lane/shapes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
   Errno,
   F,
-  FILE_BASE,
   Head,
   I as Pipe,
   InodeField,
@@ -53,6 +51,7 @@ import {
 } from "../core.ts"
 import { AT_CWD } from "../world.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
+import { AREAS } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { answerAll, type Case, type Cases, ColdFile, type Findings, runCases } from "./findings.ts"
 import { Program } from "./program.ts"
@@ -119,8 +118,6 @@ const PIPE_BYTES = 65536
 const SCREEN_BYTES = 32_768
 /** What one step of a read brings. */
 const STEP = AREA.STAGE_BYTES
-/** The flag of an open file whose holders may read it. */
-const READS = 1 << FILE_ACCESS
 const WASM_PAGE = 65536
 const [LONG, SAVED] = ["/open/long", "/open/saved"]
 /** More often than any call offers a signal to its program before it sleeps. */
@@ -215,11 +212,15 @@ function forgetNames(h: Hand, path: string): () => void {
   tell(1)
   return () => tell(0)
 }
-/** Whoever has this file open can't read it any more. For TypeScript, which would refuse that. Answers what gives it back. */
-function takeRight({ task, world: { kernel, words } }: Hand, fd: number): () => void {
-  const flags = FILE_BASE + kernel.file(task.home, fd) * F.WORDS + F.Flags
-  words[flags]! ^= READS
-  return () => void (words[flags]! ^= READS)
+/** The file behind `fd` is of no kind, as in tables that are wrong. TypeScript says what it finds. Answers what gives that back. */
+function takeKind({ task, world: { files, kernel } }: Hand, fd: number): () => void {
+  const { w, at } = files
+  const handle = kernel.fileWord(kernel.file(task.home, fd), F.Target)
+  const ino = w[at.handle + handle * HandleField.WORDS + HandleField.INODE]!
+  const mode = at.inode + ino * InodeField.WORDS + InodeField.MODE
+  const before = w[mode]!
+  w[mode] = 0
+  return () => void (w[mode] = before)
 }
 /** This name leads to no file, as in tables that are wrong. TypeScript says what it finds. Answers what puts the file back. */
 function takeFile(h: Hand, path: string): () => void {
@@ -265,23 +266,20 @@ async function readWithHandler(
 }
 
 const cases: Cases = {
-  async "only a system with lanes loads this and has room for it"(f) {
+  async "a system loads this only when it needs lanes, and has room for it from the start"(f) {
     const { at } = (new Hand(false).world.kernel.core as unknown as RustCore).around
-    const load = async (hasLanes: boolean): Promise<{ files: string; spare: number }> => {
-      const files: string[] = []
-      const asked = (file: string): Promise<BufferSource> => {
-        files.push(file)
-        return bytesOf(file)
-      }
-      const { tables } = await loadModules(asked, at, hasLanes)
-      const spare = tables.buffer.byteLength - (roomOf(at) + ROOM.BYTES)
-      return { files: files.join(), spare }
+    const files: string[] = []
+    const asked = (file: string): Promise<BufferSource> => {
+      files.push(file)
+      return bytesOf(file)
     }
-    const [without, having] = [await load(false), await load(true)]
-    f.equal("files without lanes", without.files, CORE_FILE)
-    f.isTrue(`${without.spare} bytes are left without lanes`, without.spare < WASM_PAGE)
-    f.equal("files with lanes", having.files, `${CORE_FILE},${LANES_FILE}`)
-    f.isTrue(`${having.spare} bytes are left with lanes`, having.spare >= WINDOW_BYTES)
+    const { tables, workers } = await loadModules(asked, at, AREAS)
+    f.equal("files for a start", files.join(), CORE_FILE)
+    const spare = tables.buffer.byteLength - laneRoomOf(at, workers)
+    f.isTrue(`${spare} bytes are for lanes`, spare >= WINDOW_BYTES)
+    f.isTrue(`${spare} bytes are not one page too many`, spare < WINDOW_BYTES + WASM_PAGE)
+    await compileForLanes(asked)
+    f.equal("files with lanes", files.join(), `${CORE_FILE},${LANES_FILE}`)
   },
   "every call names only what can be copied"(f) {
     const others = NAMES.filter(({ whole }) =>
@@ -826,7 +824,7 @@ const cases: Cases = {
     const file = new ColdFile(lanes.h, LONG, 3)
     const reading = first.read(fd, all.length, BUFFER * 2)
     await lanes.settle()
-    const giveBack = takeRight(lanes.h, fd)
+    const giveBack = takeKind(lanes.h, fd)
     file.answer()
     f.equal("read", await lanes.through(reading), 0)
     f.equal("its count", first.out, STEP)
@@ -1007,9 +1005,9 @@ const cases: Cases = {
     f.isTrue("the bytes", isSame(first.bytes.slice(BUFFER, BUFFER + all.length), all))
     const outside = first.list([BUFFER, one], [WINDOW_BYTES - 1, other])
     const errno = await lanes.through(first.call(WASI, "fd_write", fd, ...outside, OUT))
-    f.equal("a write from behind the window", errno, ENOSYS)
+    f.equal("a write from behind the window", errno, Errno.FAULT)
     f.equal("the size", lanes.h.look("/open/b").size, all.length)
-    f.equal("calls in TypeScript", lanes.missed.join(), `${WASI}.fd_write`)
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
     f.isWhole(lanes.h)
   },
   async "a program that ends while its call waits leaves nothing"(f) {
@@ -1088,5 +1086,5 @@ const cases: Cases = {
     f.isWhole(lanes.h)
   },
 }
-await chooseCore(process.env.LAB_CORE, coreFile, true)
+await chooseCore(process.env.LAB_CORE, coreFile)
 await runCases(cases as Readonly<Record<string, Case>>, () => false)

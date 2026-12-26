@@ -225,7 +225,7 @@
     "includeEntryExports": true,
     "ignoreIssues": {
       // Package conditions (package.json exports), not directory globs, define the externally consumed API.
-      "packages/waffle/{index,workspaces,vite}.ts": ["exports", "types"],
+      "packages/waffle/{adapter,index,workspaces,vite}.ts": ["exports", "types"],
       "packages/waffle/programs/index.ts": ["exports", "types"],
       "packages/waffle/preview/index.ts": ["exports", "types"],
       "packages/waffle/browser/display/worker-entry.ts": ["exports", "types"],
@@ -249,15 +249,10 @@
       // Two pairs of numbers that are equal by definition: the owner after the last Worker is the
       // page, and a pipe is one block long.
       "packages/waffle/kernel/core-ts/combined/kernel/layout.ts": ["duplicates"],
-      // Windows, the graphics card and sound. No program can open them until the kernel has their
-      // imports, so nothing calls these yet. Each file is named, and goes when its caller comes.
+      // Sound. No program can open it until the kernel has its imports, so nothing calls these
+      // yet. Each file is named, and goes when its caller comes.
       // scripts/quality.test.ts has the same list.
       "packages/waffle/browser/audio/{audio-guest,owner,prepare-audio}.ts": ["exports", "types"],
-      "packages/waffle/browser/display/{eligibility,gpu-imports,launch-retention,owner,prepare-graphics,protocol,threaded-grant}.ts": [
-        "exports",
-        "types"
-      ],
-      "packages/waffle/browser/gpu/{gpu-guest,guest}.ts": ["exports", "types"],
       "packages/waffle/browser/media/media-guest.ts": ["exports", "types"],
       "packages/waffle/tests/gpu-{admission,disposal,fairness,grant-quota,malformed,ownership,payload-pressure,regrant,service-failure}-browser.ts": [
         "exports",
@@ -302,7 +297,7 @@
           "tests/sim/{main,long}.ts",
           // Started by path, for all orders of the lists.
           "tests/sim/try-orders.ts",
-          "tests/sim/{disk,lock,parts,rust}/**/*{.sim,-program}.ts",
+          "tests/sim/{disk,lock,parts,rust,tabs}/**/*{.sim,-program}.ts",
           // For work on what the suites of the disk try.
           "tests/sim/disk/{case,rates,sweep,torn-pairs}.ts",
           // The kernel's Workers are started by path.
@@ -322,16 +317,18 @@
           "tests/kernel/runner/{part,fork-copies,shell-package,check-names}.ts",
           // Started by hand, when a recipe needs a new list of functions.
           "tests/kernel/runner/fork-functions.ts",
-          "tests/kernel/hosts/{adapter,bundled,core-from-in-rust,core-page,new-page,page-core-in-rust,system}.ts",
+          "tests/kernel/hosts/{bundled,core-from-in-rust,core-page,new-page,page-core-in-rust,system}.ts",
+          "tests/kernel/adapters/{nothing,scripts}.ts",
+          "tests/kernel/page/api/windows/display-worker.ts",
           // An app that a suite installs and builds outside of the repository.
-          "tests/kernel/vite-app/{main,vite.config}.ts",
+          "tests/kernel/vite-app/{adapter,main,vite.config}.ts",
           "tests/kernel/page/api/node/host.ts",
           // The core's tests that a suite or CI starts by path, or somebody by hand: with other sizes than in the suites, in V8,
           // and to time two builds.
-          "tests/kernel/core/{borders,borders-node,epolls,events,facts,file-rules,full-disk,hard-tests,lane-calls,lane-room,lane-sockets,like-linux,listed}.ts",
-          "tests/kernel/core/{long-writes,making,masked,meeting,memory-groups,messages,mid-look,needs,nested-epolls,page,page-contents,page-names,polls,proc-files}.ts",
-          "tests/kernel/core/{proc-later,proc-linux,proc-names,process-files,readers,refused,repaired,rights,rooted,second-module,second-names,shares,talks}.ts",
-          "tests/kernel/core/{terminal-names,terminal-waits,thrown,times,two-builds,volumes,waiting,watched}.ts",
+          "tests/kernel/core/{borders,borders-node,epolls,events,facts,file-rules,full-disk,hard-tests,lane-calls,lane-room,lane-sockets,like-linux,listed,long-writes}.ts",
+          "tests/kernel/core/{making,many-watches,masked,meeting,memory-groups,messages,mid-look,needs,nested-epolls,only-changes,page,page-contents,page-names,polls}.ts",
+          "tests/kernel/core/{proc-files,proc-itself,proc-later,proc-linux,proc-names,process-files,readers,refused,repaired,rights,rooted,second-module,second-names}.ts",
+          "tests/kernel/core/{shares,talks,terminal-names,terminal-waits,thrown,times,two-builds,typed-over,volumes,waiting,watched,wrong-calls}.ts",
           "tests/programs/*/{,*.}cases.ts",
           // Workers, pages and hosts that tests bundle or start by path. They are listed by name so
           // an orphaned fixture is still reported as unused.
@@ -371,10 +368,8 @@
           "tests/fixtures/media/media-guest-worker.ts",
           "tests/fixtures/gpu/async-native.ts",
           "tests/gpu-browser-qualification.ts",
-          // The program's half of windows, the graphics card and sound, until the kernel loads it.
+          // The program's half of sound, until the kernel loads it.
           "browser/audio/{audio-guest,prepare-audio}.ts",
-          "browser/display/{gpu-imports,prepare-graphics}.ts",
-          "browser/gpu/gpu-guest.ts",
           "browser/media/media-guest.ts",
           // The archive of a workspace, until files can be copied out of a volume.
           "vfs/archive/index.ts",

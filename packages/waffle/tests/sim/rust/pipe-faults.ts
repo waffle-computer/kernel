@@ -6,7 +6,7 @@ import { PartProperty } from "../parts/rules.ts"
 import { Crate } from "./crates.ts"
 
 const { CALLS, ENDS, LOCK, PIPES, READS, WRITES } = Crate
-const { ANSWERS, BLOCKS, END, LEFT, ORDER, WAITS, WHOLE } = PipeProperty
+const { ANSWERS, BLOCKS, END, LEFT, ORDER, ROOM, UNREAD, WAITS, WHOLE } = PipeProperty
 
 export const pipeFaults = [
   fault(
@@ -22,6 +22,20 @@ export const pipeFaults = [
     PIPES,
     "        position = position.wrapping_add(count);\n",
     "        position = head;\n",
+  ),
+  fault(
+    "block-taken-without-a-note",
+    ROOM,
+    PIPES,
+    "    me.set(row.block(), Some(block));\n",
+    "    row.block().without_lock().put(Some(block));\n",
+  ),
+  fault(
+    "more-room-without-a-note",
+    ROOM,
+    PIPES,
+    "    me.set(row.bytes(), BlockId::BYTES);\n",
+    "    row.bytes().without_lock().put(BlockId::BYTES);\n",
   ),
   fault(
     "block-given-back-and-still-used",
@@ -73,6 +87,27 @@ export const pipeFaults = [
     WRITES,
     "pipes::write(outside, me, fd, staged, step)",
     "pipes::write(outside, me, fd, staged, step).map(|_| staged)",
+  ),
+  fault(
+    "written-although-nobody-reads",
+    UNREAD,
+    PIPES,
+    "        if row.readers().is(0) {\n            return Err(Errno::EPIPE.into());\n        }\n",
+    "",
+  ),
+  fault(
+    "nobody-reads-told-while-one-does",
+    UNREAD,
+    PIPES,
+    "        if row.readers().is(0) {\n            return Err(Errno::EPIPE.into());\n        }\n",
+    "        if row.readers().get() <= 1 && row.head().get() > 0 {\n            return Err(Errno::EPIPE.into());\n        }\n",
+  ),
+  fault(
+    "writers-not-called-by-the-last-reader",
+    WAITS,
+    PIPES,
+    "    wake_waiters(me, others);\n",
+    "    if end == End::Write {\n        wake_waiters(me, others);\n    }\n",
   ),
   fault(
     "end-told-while-bytes-are-left",
@@ -128,6 +163,21 @@ export const pipeFaults = [
     row.wake().add_one();
 `,
   ),
+  // Only the page reads so, and only with this core.
+  fault(
+    "long-read-that-does-not-look-again",
+    ORDER,
+    PIPES,
+    "row.tail().is(tail) && count <= there",
+    "count <= there",
+  ),
+  fault(
+    "long-read-with-its-rest-from-the-wrong-place",
+    ORDER,
+    PIPES,
+    "    stage.put_word(shown::REST, rest.place());\n",
+    "    stage.put_word(shown::REST, first.place());\n",
+  ),
   // Only this core moves an empty pipe on to where its ring begins.
   fault(
     "begins-anew-with-bytes-in-it",
@@ -137,6 +187,13 @@ export const pipeFaults = [
     "count == STAGE_BYTES",
   ),
   fault("begins-anew-with-one-end", ORDER, PIPES, "    me.set(row.head(), start);\n", ""),
+  fault(
+    "begins-anew-without-a-note",
+    ORDER,
+    PIPES,
+    "    me.set(row.tail(), start);\n",
+    "    row.tail().without_lock().put(start);\n",
+  ),
   // The core in TypeScript would do the same, so only the look at each answer finds these three.
   fault(
     "end-left-to-typescript",

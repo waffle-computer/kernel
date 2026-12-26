@@ -41,11 +41,12 @@ export const KERNEL: Allowed = {
     "host.ask",
     "host.asked_over",
     "host.measure",
+    "host.random",
   ],
   variables: [],
 }
 const BRIDGE: Allowed = {
-  imports: ["program.memory", "kernel.*", "host.*", "stage.*", "slow.*"].concat(
+  imports: ["program.memory", "program.pages", "kernel.*", "host.*", "stage.*", "slow.*"].concat(
     "turns.budget",
     "turns.broken",
   ),

@@ -3,6 +3,9 @@ import { startCases } from "../../../page/page-life/cases.ts"
 import { runtimeAvailability } from "../../../../kernel/page/api/start.ts"
 import { lateProgramCases } from "../../../page/page-life/late-cases.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "./case.ts"
+import { aheadCases } from "./adapters/ahead-cases.ts"
+import { adapterCases } from "./adapters/cases.ts"
+import { portCases } from "./adapters/port-cases.ts"
 import { siteDisk } from "./site-disk.ts"
 import { bootCases } from "./boot/cases.ts"
 import { bootEndCases } from "./boot/end-cases.ts"
@@ -28,6 +31,8 @@ import { pageFilesCases } from "./page-files/cases.ts"
 import { signalCases } from "./page-files/signal-cases.ts"
 import { rootedCases } from "./rooted/cases.ts"
 import { streamCases } from "./streams/cases.ts"
+import { besideAdapters } from "./windows/adapter-cases.ts"
+import { windowsCases } from "./windows/cases.ts"
 import { programCases } from "../../../page/programs/cases.ts"
 // For the suite `page-tabs`.
 import "./tabs/in-page.ts"
@@ -35,6 +40,7 @@ import "./tabs/in-page.ts"
 import "../../../page/page-life/cleared-end.ts"
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
+  adapters: adapterCases.concat(portCases, aheadCases),
   boot: bootCases.concat(bootEndCases),
   catalog: catalogCases.concat(partsCases, copiesCases),
   commands: commandCases,
@@ -53,6 +59,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   programs: programCases,
   rooted: rootedCases,
   streams: streamCases,
+  windows: windowsCases.concat(besideAdapters),
 }
 const all: ReadonlyMap<string, PageCase> = new Map(
   Object.entries(CASES).flatMap(([part, cases]) =>
