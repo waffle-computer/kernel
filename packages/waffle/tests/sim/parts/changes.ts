@@ -1,4 +1,5 @@
 /** Where the faults of the parts are planted. */
+import { join } from "node:path"
 import { coreFile, kernelFile } from "../disk/sources.ts"
 import { Source as OfLock } from "../lock/changes.ts"
 
@@ -14,4 +15,6 @@ export const Source = {
   TTY: kernel("tty.ts"),
   /** The page's side of the terminal. */
   PAGE_SCREEN: kernelFile("terminals", "screen.ts"),
+  /** Where the programs here sleep. */
+  TABLES: join(import.meta.dir, "tables.ts"),
 } as const

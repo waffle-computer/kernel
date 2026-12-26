@@ -325,10 +325,10 @@
           "tests/kernel/page/api/node/host.ts",
           // The core's tests that a suite or CI starts by path, or somebody by hand: with other sizes than in the suites, in V8,
           // and to time two builds.
-          "tests/kernel/core/{borders,borders-node,epolls,events,file-rules,full-disk,hard-tests,lane-calls,lane-room,lane-sockets,like-linux,listed,long-writes,many-watches,masked}.ts",
-          "tests/kernel/core/{meeting,memory-groups,messages,mid-look,needs,nested-epolls,only-changes,page,page-contents,page-names,polls,proc-files}.ts",
-          "tests/kernel/core/{proc-itself,proc-later,proc-linux,proc-names,process-files,readers,refused,repaired,rights,rooted,second-module,second-names,shares,talks}.ts",
-          "tests/kernel/core/{terminal-names,terminal-waits,thrown,times,two-builds,typed-over,volumes,waiting,watched,wrong-calls}.ts",
+          "tests/kernel/core/{borders,borders-node,epolls,events,facts,file-rules,full-disk,hard-tests,lane-calls,lane-room,lane-sockets,like-linux,listed,long-writes}.ts",
+          "tests/kernel/core/{making,many-watches,masked,meeting,memory-groups,messages,mid-look,needs,nested-epolls,only-changes,page,page-contents,page-names,polls}.ts",
+          "tests/kernel/core/{proc-files,proc-itself,proc-later,proc-linux,proc-names,process-files,readers,refused,repaired,rights,rooted,second-module,second-names}.ts",
+          "tests/kernel/core/{shares,talks,terminal-names,terminal-waits,thrown,times,two-builds,typed-over,volumes,waiting,watched,wrong-calls}.ts",
           "tests/programs/*/{,*.}cases.ts",
           // Workers, pages and hosts that tests bundle or start by path. They are listed by name so
           // an orphaned fixture is still reported as unused.

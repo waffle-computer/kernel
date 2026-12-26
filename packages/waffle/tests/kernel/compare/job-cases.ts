@@ -2,6 +2,7 @@
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { FOREIGN } from "../../../kernel/late/vouched.ts"
 import {
+  asleepAt,
   BLOCK_BYTES,
   G,
   Job,
@@ -30,6 +31,10 @@ const [PROGRAM, SECOND_PROGRAM] = [0, 77] as const
 const SOME_PAGES = 100
 /** Both halves of the number say something, and the upper one has all of its bits. */
 const VERSION = 0xf234_5678_9abc_def0n
+/** An hour in the units of 0.01 ms in which the kernel counts. A word of 32 bits has room for 12 of them. */
+const HOUR = 360_000_000
+/** What `P.LongTimes` says of the three times that others change. */
+const OTHER_TIMES = 0x03_02_01_00
 /** Longer than any computer needs between two calls. */
 const A_MINUTE_MS = 60_000
 const job = (kind: Job, more: Partial<JobRequest> = {}): JobRequest => ({
@@ -259,15 +264,13 @@ function takeBlocks(p: Program): void {
 
 /** The caller has another thread, which runs here. */
 const second = (p: Program): Task => new Task(thread(p), p.task.pid, p.task.slot)
-/** An hour in the units of 0.01 ms in which the kernel counts. A word of 32 bits has room for 12 of them. */
-const HOUR = 360_000_000
 const THREADS: Cases = {
   "how long a program has run": {
     prepare: (p) => {
-      p.kernel.setTime(p.task.slot, 20 * HOUR + 2)
-      p.kernel.setTime(second(p).slot, 30 * HOUR + 3)
+      p.kernel.ran(p.task.slot, 20 * HOUR + 2)
+      p.kernel.ran(second(p).slot, 30 * HOUR + 3)
       const third = thread(p)
-      p.kernel.setTime(third, 4 * HOUR + 4)
+      p.kernel.ran(third, 4 * HOUR + 4)
       p.kernel.end(third, THREAD_OVER)
     },
     call: (p) =>
@@ -573,6 +576,31 @@ const PAGES: Cases = {
       kernel.setRunning(task.slot, true)
       kernel.demandWorker()
       return [kernel.spareWorkers, kernel.missingWorkers(0)].join()
+    },
+  },
+  "how long a program has run, and how much memory it has": {
+    isInPieces: true,
+    prepare: ({ kernel, task }) => kernel.setProc(task.slot, P.LongTimes, OTHER_TIMES),
+    call: ({ kernel, task }) => {
+      const times = [250, 251, 7 * HOUR, 40 * HOUR, 41 * HOUR].map((units, index) => {
+        kernel.ran(task.slot, units, 0.4, index === 1 ? undefined : index + 1)
+        return `${kernel.timeOf(task.slot, false)} ${kernel.ranIn(kernel.worker)}`
+      })
+      return times.join()
+    },
+  },
+  "a thread falls asleep, is woken and goes on": {
+    isInPieces: true,
+    call: ({ kernel, task: { slot } }) => {
+      const isAsleep = (): boolean =>
+        kernel.proc(slot, P.Asleep) === asleepAt(kernel.proc(slot, P.Wake))
+      kernel.fallsAsleep(slot, kernel.proc(slot, P.Wake))
+      const seen = [isAsleep()]
+      kernel.wakeProcess(slot)
+      seen.push(isAsleep())
+      kernel.fallsAsleep(slot, kernel.proc(slot, P.Wake))
+      kernel.wakesUp(slot)
+      return seen.concat(isAsleep()).join()
     },
   },
   "a Worker that has nothing to do, and has": {

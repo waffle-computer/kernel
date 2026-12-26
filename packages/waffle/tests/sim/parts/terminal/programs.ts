@@ -12,7 +12,7 @@ import {
 import { ProgramInRust } from "../../rust/program.ts"
 import type { Run } from "../runs.ts"
 import type { Context } from "../../threads.ts"
-import { untilWoken } from "../tables.ts"
+import { sleepWhile, untilWoken } from "../tables.ts"
 import { terminalCallsFor } from "./calls.ts"
 import { callsOf, isTypedLetter, lettersTyped, runsIn } from "./letters.ts"
 import {
@@ -236,7 +236,7 @@ export function runSender({ plan, note }: Context<TerminalPlan>, { kernel }: Tab
   const pids = plan.groups.map((_, program) => kernel.proc(slotOf(program), P.Pid))
   for (const { to, afterMs, signal } of plan.sends) {
     for (const end = performance.now() + afterMs; performance.now() < end;)
-      kernel.sleep(kernel.workerWake, end - performance.now())
+      sleepWhile(kernel, kernel.workerWake, end - performance.now())
     note(N.SENDS, to, signal)
     kill(pids[to]!, signal)
   }
