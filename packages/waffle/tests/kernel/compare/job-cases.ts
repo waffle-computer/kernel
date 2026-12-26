@@ -31,7 +31,7 @@ const [PROGRAM, SECOND_PROGRAM] = [0, 77] as const
 const SOME_PAGES = 100
 /** Both halves of the number say something, and the upper one has all of its bits. */
 const VERSION = 0xf234_5678_9abc_def0n
-/** As `P.Cpu` counts. */
+/** An hour in the units of 0.01 ms in which the kernel counts. A word of 32 bits has room for 12 of them. */
 const HOUR = 360_000_000
 /** What `P.LongTimes` says of the three times that others change. */
 const OTHER_TIMES = 0x03_02_01_00
@@ -264,15 +264,13 @@ function takeBlocks(p: Program): void {
 
 /** The caller has another thread, which runs here. */
 const second = (p: Program): Task => new Task(thread(p), p.task.pid, p.task.slot)
-/** An hour in the units of 0.01 ms in which the kernel counts. A word of 32 bits has room for 12 of them. */
-const HOUR = 360_000_000
 const THREADS: Cases = {
   "how long a program has run": {
     prepare: (p) => {
-      p.kernel.setTime(p.task.slot, 20 * HOUR + 2)
-      p.kernel.setTime(second(p).slot, 30 * HOUR + 3)
+      p.kernel.ran(p.task.slot, 20 * HOUR + 2)
+      p.kernel.ran(second(p).slot, 30 * HOUR + 3)
       const third = thread(p)
-      p.kernel.setTime(third, 4 * HOUR + 4)
+      p.kernel.ran(third, 4 * HOUR + 4)
       p.kernel.end(third, THREAD_OVER)
     },
     call: (p) =>
