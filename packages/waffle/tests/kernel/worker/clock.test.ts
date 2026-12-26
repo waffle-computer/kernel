@@ -57,7 +57,7 @@ test("a program that another Worker starts: the time so far is there before that
   expect(host.send(program, { id: MODULE })).toBe(true)
   expect(counted()).toBeGreaterThanOrEqual(RAN_MS * UNITS_PER_MS)
   expect([there.kernel, here.kernel].map((kernel) => kernel.nextJob())).toContain(program.slot)
-  there.kernel.setTime(program.slot, 1)
+  there.kernel.ran(program.slot, 1)
   host.vacate(image)
   expect(counted()).toBe(1)
 })
@@ -87,7 +87,7 @@ test("a time of days is told right, and also while its thread goes on counting",
     wanted.push(hours)
   }
   for (let hours = 0; hours <= HOURS; hours++) {
-    kernel.setTime(slot, hours * UNITS_PER_HOUR)
+    kernel.ran(slot, hours * UNITS_PER_HOUR)
     tell(hours)
     // Who reads can have the word of one moment and the byte beside it of another.
     for (const other of [Math.max(hours - 2, 0), hours + 2]) {

@@ -214,10 +214,15 @@ pub fn set_open_mode(
 /// What `stat` tells about a name of a terminal, where `out` has what its node says.
 #[inline(never)]
 pub fn tell_named(out: &Found, name: TerminalName) {
+    tell_rights(out, name);
+    put_number(out, name);
+}
+/// Only who may use it, where the terminal says that and not the node.
+#[inline(always)]
+pub fn tell_rights(out: &Found, name: TerminalName) {
     if let Some(rights) = name.rights() {
         put_rights(out, rights);
     }
-    put_number(out, name);
 }
 /// What `fstat` tells about a side that is open. Of all that it doesn't say here `out` has the usual.
 #[inline(never)]

@@ -16,9 +16,11 @@ import {
 } from "./store-page.ts"
 import { Deed, PLACES, type Told, Trouble } from "./trouble.ts"
 
-/** Where a start stops after it has compared the root, so that it does not notice a clear any more. */
-const COMPARED: ReadonlySet<Trouble> = new Set([
-  Trouble.PAUSE_COMPARE,
+/**
+ * Where a start stops between a look whether the site was cleared and its next file call. That call still goes into the folder from before
+ * the clear, and can delete what a new tab has saved.
+ */
+const TOO_LATE: ReadonlySet<Trouble> = new Set([
   Trouble.PAUSE_NAMES,
   Trouble.PAUSE_FILE,
   Trouble.PAUSE_OPEN,
@@ -186,7 +188,7 @@ async function clearedDuring(
   else await stopped(old)
   await old.close()
   if (lost) {
-    t.check("a start that can notice the clear costs no files", COMPARED.has(place), lost)
+    t.check("a start that can notice the clear costs no files", TOO_LATE.has(place), lost)
     return expectCured(t, next, volume, lost)
   }
   if (isFirst) {

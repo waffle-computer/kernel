@@ -32,6 +32,7 @@ const DIFFERENT: Readonly<Record<string, readonly string[]>> = {
 }
 const withoutRow = (name: string): string => name.replace(/ \d+/, "")
 
+/** Those of a volume have other programs, which begin without such a scene. */
 const suites = rustSuites.flatMap((suite) => ("program" in suite ? [suite] : []))
 test.each(suites.map((suite) => [suite.name, suite] as const))(
   "the runs of %s begin as those on the other core do",

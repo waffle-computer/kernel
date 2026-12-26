@@ -646,21 +646,27 @@ close its volume either. Its `dispose()` waits for `shutdownTimeoutMs`, rejects 
 and lets the next page have the volume.
 
 The disk Worker therefore looks at `site-sign`. At its start it does so while it asks for the site's
-folder, before its first lock, and later before it compares that folder. A start that has waited for
-the workspace, with `onBusy: "wait"` or a reload grace, looks once more before it asks for any file.
-When another tab still has the file open, a start and `eraseCorrupt` look right before each new try. If
-`site-sign` shows a clear, they ask for nothing more and fail with `OWNER_LOST`. Without IndexedDB, or
-while that database gives no answer, they try again as if nothing was cleared. In two short moments a
-clear can still leave the site without any working file call, in every tab:
+folder, before its first lock. With the workspace's lock it compares that folder with the site's, looks
+at `site-sign` again, lists the folder, and looks once more before it asks for the volume's file. A start
+that has waited for the workspace, with `onBusy: "wait"` or a reload grace, also looks before it compares
+the folder. When another tab still has the file open, a start and `eraseCorrupt` look right before each
+new try. Later checks look there before they compare the folder again. If `site-sign` shows a clear, they
+ask for nothing more and fail with `OWNER_LOST`. Without IndexedDB, or while that database gives no
+answer, they go on as if nothing was cleared. In two short moments a clear can still delete what a new
+tab has saved, or leave the site without any working file call, in every tab:
 
-- **Between two file calls of a page that is starting.** The next call is on its way by then, with a handle
-  from before the clear.
+- **Between two file calls of a page that is starting or runs `eraseCorrupt`.** The next call is on its way
+  by then, with a handle from before the clear. If that call is the one with which `eraseCorrupt` removes the
+  damaged file, it deletes the new tab's files and still reports success.
 - **While the Worker compares the folder because `site-sign` can't tell yet.** That is so in the first 20
   seconds of a new site, because a clear can delete the databases before the files. It is also so while
   the browser hasn't answered the first look at that database, which mostly takes milliseconds. A start
-  waits half a second for this answer and then goes on without it.
+  waits half a second for this answer and then goes on without it. If it had to wait for the workspace or
+  for the file, or if an error came, it waits up to a second longer. If the database gives its first answer
+  and is silent after that, a start waits for it once, for up to 20 seconds, and then goes on.
 
-A restart of the browser or a second clear repairs that. Chromium 161 no longer has this fault.
+A restart of the browser or a second clear brings the file calls back, but no deleted file. Chromium 161
+no longer has this fault.
 
 When the initial root listing fails with `InvalidStateError`, Waffle compares root handles without
 listing again. If they match, the open reports `STORAGE_RESTART_REQUIRED`, including through the

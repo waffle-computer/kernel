@@ -18,6 +18,7 @@ export {
   STAT_BYTES,
 } from "../../kernel/core-ts/combined/core/five.ts"
 export {
+  asleepAt,
   BLOCK_BASE,
   BLOCK_BYTES,
   COMMAND_BASE,

@@ -1,6 +1,7 @@
 /** Programs with threads, and the released `git` and `rg`. */
 import { GIT_CASES } from "../../../../../lab/threads/git-cases.ts"
 import { SHORT_TURNS, THREAD_CASES } from "../../../../../lab/threads/thread-cases.ts"
+import { untilObserved } from "../../../testing/page-wait.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { type BootOptions, KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
@@ -19,6 +20,7 @@ const WAYS: Readonly<Record<string, BootOptions>> = {
 }
 const FIRST = "first"
 const HANG_MS = 30_000
+const HEARD_MS = 10_000
 
 /** Safari sets aside all that a shared memory may ever grow to, so a page must not make one that nobody uses. */
 async function usesFirstMemory(run: TestRun): Promise<void> {
@@ -30,7 +32,10 @@ async function usesFirstMemory(run: TestRun): Promise<void> {
     name,
     async () => {
       const { status } = await page.sh("threads join")
-      const { length } = await page.call<readonly number[]>("sharedMemories")
+      const memories = () => page.call<readonly number[]>("sharedMemories")
+      // The page hears of a memory by a message, which can come after the end of the program.
+      await untilObserved(async () => (await memories()).length > 0, "a shared memory", HEARD_MS)
+      const { length } = await memories()
       return status === 0 && length === 1
         ? undefined
         : `status ${status}, ${length} shared memories`
