@@ -350,7 +350,7 @@ const THREADS: Cases = {
 
 /** The tables of both versions say the same then, however long one took. */
 const NEVER_MS = Infinity
-/** So long that no beat has been missed, whenever this runs. */
+/** Longer than the gap between preparation and the call, and longer than the clock has run since zero. */
 const BEAT_MS = 1e13
 const told = ({ left, every }: AlarmSetting): string => `${left} ${every}`
 /** Answers what there was before. */
@@ -377,10 +377,10 @@ enum Timer {
 }
 /** Seconds and microseconds. */
 type Time = readonly [seconds: bigint, rest: bigint]
-/** So long that the moment when it is set makes no difference. */
-const NEVER: Time = [2n ** 63n - 1n, 0n]
-/** The same in milliseconds. The kernel itself could take more, but no program can say that. */
-const LONGEST_MS = Number(NEVER[0]) * 1000
+/** The longest interval a program can request in whole seconds. */
+const LONGEST: Time = [2n ** 63n - 1n, 0n]
+/** Leave room for the elapsed milliseconds to be represented when the caller reads the old setting. */
+const LATER: Time = [BigInt(BEAT_MS / 1000), 0n]
 const [NO_TIME, SHORT, QUARTER]: readonly [Time, Time, Time] = [
   [0n, 0n],
   [1n, 1n],
@@ -410,19 +410,19 @@ const ALARMS: Cases = {
   "read an alarm that is late": { prepare: (p) => overdue(p), call: alarmSet },
   "read an alarm that isn't set": { call: alarmSet },
   "a program sets its alarm": {
-    prepare: (p) => setTimer(p, NEVER, QUARTER),
-    call: (p) => [setTimer(p, NEVER, SHORT), setTimer(p, NEVER, SHORT, null)].join(),
+    prepare: (p) => setTimer(p, LATER, QUARTER),
+    call: (p) => [setTimer(p, SHORT, SHORT), setTimer(p, LONGEST, SHORT, null)].join(),
   },
   "a program sets its alarm in another thread": {
-    prepare: (p) => alarm(p, { slot: thread(p), left: LONGEST_MS }),
-    call: (p) => setTimer(p, NEVER),
+    prepare: (p) => alarm(p, { slot: thread(p), left: BEAT_MS }),
+    call: (p) => setTimer(p, SHORT),
   },
   "a program stops its alarm": {
-    prepare: (p) => setTimer(p, NEVER, QUARTER),
+    prepare: (p) => setTimer(p, LATER, QUARTER),
     call: (p) => [setTimer(p, NO_TIME), p.call("itimer_get", Timer.REAL)].join(),
   },
   "a program reads its alarm": {
-    prepare: (p) => setTimer(p, NEVER, QUARTER),
+    prepare: (p) => setTimer(p, LATER, QUARTER),
     call: (p) => p.call("itimer_get", Timer.REAL),
   },
   "a program reads its alarm that is late": {
@@ -434,16 +434,16 @@ const ALARMS: Cases = {
       [Timer.VIRTUAL, Timer.PROF, Timer.PROF + 1, -1]
         .flatMap((which) => [
           p.call("itimer_get", which),
-          p.call("itimer_set", which, setting(NEVER, NO_TIME)),
+          p.call("itimer_set", which, setting(LATER, NO_TIME)),
         ])
         .join(),
   },
   "a program sets its alarm to a time before 0": {
-    prepare: (p) => setTimer(p, NEVER),
-    call: (p) => [setTimer(p, [-1n, 0n]), setTimer(p, NEVER, [-1n, 0n])].join(),
+    prepare: (p) => setTimer(p, LATER),
+    call: (p) => [setTimer(p, [-1n, 0n]), setTimer(p, LATER, [-1n, 0n])].join(),
   },
   "a program sets its alarm with a wrong pointer": {
-    prepare: (p) => setTimer(p, NEVER),
+    prepare: (p) => setTimer(p, LATER),
     call: (p) =>
       [
         p.call("itimer_get", Timer.REAL, OUTSIDE),

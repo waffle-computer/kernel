@@ -1,5 +1,6 @@
 /** One look of the page at a file, see `facts.ts`. */
-import { Errno, newStat, type Stat, Time } from "../core-ts/files/src/store.ts"
+import { HAS_SOURCE } from "../core-ts/files/src/shared/layout.ts"
+import { Errno, FileType, newStat, type Stat, Time } from "../core-ts/files/src/store.ts"
 import { AREA } from "./area.ts"
 import type { RustCore } from "./core.ts"
 import { FACTS, FactsHave, FactsText } from "./facts.ts"
@@ -47,7 +48,16 @@ export interface Facts {
 /** Where the bits are in the word that `stat` answers for the mode. */
 const Shown = { PERMISSIONS: 0xffff, TYPE_SHIFT: 16, TYPE: 0xff } as const
 /** The words of `FACTS.FOUND`. */
-const At = { INO: 0, MODE: 1, UID: 2, GID: 3, LINKS: 4, DEVICE: 5, SIZE: 6, TIMES: 8 } as const
+const At = {
+  INO: 0,
+  MODE: 1,
+  UID: 2,
+  GID: 3,
+  LINKS: 4,
+  DEVICE_OR_PAGES: 5,
+  SIZE: 6,
+  TIMES: 8,
+} as const
 const WORD_BYTES = 4
 
 class Look {
@@ -75,7 +85,6 @@ class Look {
     if (row === 0) return undefined
     const mode = this.word(At.MODE)
     const stat = newStat()
-    const isElsewhere = this.has(FactsHave.SOURCE)
     stat.ino = this.word(At.INO)
     stat.row = row
     stat.volume = this.word(FACTS.VOLUME)
@@ -85,10 +94,13 @@ class Look {
     stat.gid = this.word(At.GID)
     stat.nlink = this.word(At.LINKS)
     stat.size = Number(this.view.getBigInt64(At.SIZE * WORD_BYTES, true))
-    stat.aux = isElsewhere ? 1 : this.word(At.DEVICE)
+    if (stat.type === FileType.CHAR) stat.aux = this.word(At.DEVICE_OR_PAGES)
     stat.times.set(this.words.subarray(At.TIMES, At.TIMES + Time.CONTENTS))
     stat.times.set(this.words.subarray(FACTS.CONTENTS, FACTS.CONTENTS + 2), Time.CONTENTS)
-    if (isElsewhere) stat.source.set(this.words.subarray(FACTS.SOURCE, FACTS.NAME))
+    if (this.has(FactsHave.SOURCE)) {
+      stat.aux = HAS_SOURCE
+      stat.source.set(this.words.subarray(FACTS.SOURCE, FACTS.NAME))
+    }
     return stat
   }
   /** Whether it tells anything after this answer. */

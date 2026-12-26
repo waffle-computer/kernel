@@ -79,6 +79,18 @@ fn with_socket<T>(
 fn behind(caller: u32, fd: i32) -> Packed<Result<SocketId, Refusal>> {
     Packed::new(socket_of(Caller::of(caller), fd, AT_ONCE).map(|(_, socket)| socket))
 }
+/// How many bytes wait there, for `FIONREAD`. Of datagrams only the first one counts, because one call brings no more.
+#[inline(always)]
+pub fn unread(socket: SocketId) -> Result<u32, Errno> {
+    let row = socket.row();
+    if row.state().is(SocketState::Listening) {
+        return Err(Errno::EINVAL);
+    }
+    if row.kind().is(SocketType::Dgram) {
+        return Ok(datagrams::length_of_first(row));
+    }
+    Ok(row.incoming().get().map_or(0, |pipe| held(pipe.row())))
+}
 /// An error of the connection is told once. That stays so, although the call fails with it.
 #[inline(always)]
 pub fn told(me: Locked, socket: &Socket, error: Errno) -> Errno {

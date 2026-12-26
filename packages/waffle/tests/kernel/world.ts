@@ -1,4 +1,5 @@
 /** A small kernel without programs, on which the five calls can be tried. */
+import { GONE as HAS_LEFT } from "../../kernel/abi/calls.ts"
 import { SLOW } from "../../kernel/abi/gate.ts"
 import { newSeat, type Seat } from "../../kernel/abi/placement.ts"
 import { Guest } from "../../kernel/abi/wire.ts"
@@ -452,7 +453,10 @@ export function runsFile(world: World, slot: number): void {
   kernel.setProc(slot, P.Program, kernel.proc(slot, P.Uses))
   kernel.setProc(slot, P.Uses, 0)
 }
-/** The mask as a program gets it: the quick way first. When it fails, a signal that has come before stays for the end of the call. */
+/**
+ * The mask as a program gets it: the quick way first. In TypeScript that one answers only when nothing is left to do. Rust makes the
+ * whole change, and leaves what its host does at the end of every call.
+ */
 export function maskIn(
   { five, calls, seat, kernel }: World,
   how: number,
@@ -461,7 +465,9 @@ export function maskIn(
 ): number {
   const first = five.quickMask(how, set, old)
   if (first === SLOW) return five.mask(how, set, old)
-  if (first === 0 && (calls.gone(seat.proc) || kernel.deliverable(seat.proc.slot)))
+  const isGone = calls.gone(seat.proc)
+  if (kernel.core) return isGone && first === 0 && set !== 0 ? HAS_LEFT : first
+  if (first === 0 && (isGone || kernel.deliverable(seat.proc.slot)))
     throw new Error("the quick answer was not all there was to do")
   return first
 }

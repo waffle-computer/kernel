@@ -236,6 +236,10 @@ pub const MAKE_FIFO: u32 = 1 << 16;
 #[must_use]
 pub struct LongAnswer(i64);
 impl LongAnswer {
+    #[inline(always)]
+    pub const fn from_number(number: i64) -> LongAnswer {
+        LongAnswer(number)
+    }
     /// As whoever made the call takes it.
     #[inline(always)]
     pub const fn result(self) -> Result<u64, RefusalOf<Failure>> {
@@ -379,7 +383,7 @@ pub const TO_SAVE: u32 = 1 << 31;
 /// What the kernel's `open` has made.
 #[derive(Clone, Copy)]
 pub enum Opened {
-    /// The new descriptor. With `open_how::FOR_CALL` there is none, and this is 0.
+    /// The new descriptor.
     At(u32),
     /// The same, but `O_TRUNC` has taken only a part of a long file away. The kernel's `truncate` goes on with it.
     TooLong(u32),

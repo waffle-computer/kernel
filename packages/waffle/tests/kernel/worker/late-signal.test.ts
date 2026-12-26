@@ -6,6 +6,7 @@ import { afterAll, expect, test } from "bun:test"
 import { SLOW } from "../../../kernel/abi/gate.ts"
 import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { Kernel, MaskChange, P, THREAD_OVER } from "../core.ts"
+import { Core } from "../core/builds.ts"
 import { chooseForFile, testSteps } from "../scene.ts"
 import {
   type Changed,
@@ -26,7 +27,7 @@ import {
   send,
 } from "./exec-scene.ts"
 
-await chooseForFile(afterAll)
+const isInRust = (await chooseForFile(afterAll)) !== Core.TYPESCRIPT
 
 /** The second and the third thread let a caught signal through, and the first one doesn't. */
 function caught(): Scene {
@@ -148,28 +149,64 @@ test("a signal is seen also when the process goes on in the middle of that look"
 })
 
 /** A thread blocks a signal without the lock, and `happens` comes at the given step of that. */
-const quickly = (all: Scene, thread: Thread, step: number, happens: () => void): Changed =>
-  changeMask(all, thread, MaskChange.Block, bits(USR1), { step, happens })
-test("a mask doesn't change without the lock while it would hold back a signal that has come", () => {
-  const all = caught()
-  const { second } = all
-  send(all, USR1)
-  const { result } = quickly(all, second, 0, () => {})
-  expect(result).toBe(SLOW)
-  expect(all.page.proc(second.slot, P.Blocked)).toBe(0)
-  expect(second.kernel.claimSignal(second.slot)).toBe(USR1)
-  expect(quickly(all, second, 0, () => {}).result).toBe(0)
-  expect(all.page.proc(second.slot, P.Blocked)).toBe(bits(USR1))
-})
+const quickly = (
+  all: Scene,
+  thread: Thread,
+  step: number,
+  happens: () => void,
+  waits?: () => void,
+): Changed =>
+  changeMask(all, thread, MaskChange.Block, bits(USR1), {
+    step,
+    happens,
+    ...(waits && { waits }),
+  })
+/** The quick way of the core in TypeScript only says that there is more to do. */
+test.skipIf(isInRust)(
+  "a mask doesn't change without the lock while it would hold back a signal that has come",
+  () => {
+    const all = caught()
+    const { second } = all
+    send(all, USR1)
+    const { result } = quickly(all, second, 0, () => {})
+    expect(result).toBe(SLOW)
+    expect(all.page.proc(second.slot, P.Blocked)).toBe(0)
+    expect(second.kernel.claimSignal(second.slot)).toBe(USR1)
+    expect(quickly(all, second, 0, () => {}).result).toBe(0)
+    expect(all.page.proc(second.slot, P.Blocked)).toBe(bits(USR1))
+  },
+)
+/** Rust makes the whole change in one call. Here the program leaves the signal where it is when it is asked to handle it. */
+test.skipIf(!isInRust)(
+  "another thread is woken for a signal that has come when a program blocks it",
+  () => {
+    const all = caught()
+    const { taker, sleeper } = takerOf(all, () => void send(all, USR1))
+    const before = wakesOf(all, sleeper)
+    expect(quickly(all, taker, 0, () => {}).result).toBe(0)
+    expect(all.page.proc(taker.slot, P.Blocked)).toBe(bits(USR1))
+    expect(taker.kernel.deliverable(taker.slot)).toBe(false)
+    expect(wakesOf(all, sleeper)).not.toBe(before)
+    expect(sleeper.kernel.claimSignal(sleeper.slot)).toBe(USR1)
+  },
+)
 testSteps(
   "a mask doesn't change without the lock while somebody who has it may have looked at the old mask",
   () => {
     const all = caught()
     const { second, starter } = all
-    const { result } = quickly(all, second, 1, () => void starter.mutex.take())
-    expect(result).toBe(SLOW)
-    expect(all.page.proc(second.slot, P.Blocked)).toBe(0)
-    starter.mutex.drop()
+    const blocked = (): number => all.page.proc(second.slot, P.Blocked)
+    const seen: number[] = []
+    const giveBack = (): void => {
+      seen.push(blocked())
+      starter.mutex.drop()
+    }
+    const { result } = quickly(all, second, 1, () => void starter.mutex.take(), giveBack)
+    // Rust has waited for the lock, and then made the change. The other core says that somebody has to.
+    if (!isInRust) giveBack()
+    expect(seen).toEqual([0])
+    expect(result).toBe(isInRust ? 0 : SLOW)
+    expect(blocked()).toBe(isInRust ? bits(USR1) : 0)
   },
 )
 testSteps("a signal that comes in the middle of that change is not lost either", () => {
