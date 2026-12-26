@@ -15,7 +15,7 @@ import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
 import { fileSceneOf } from "../file-scene.ts"
-import { runsIn } from "../scene.ts"
+import { setWorkerOf } from "../scene.ts"
 import {
   AT,
   fileOf,
@@ -113,7 +113,7 @@ export const subject: Subject<FileLocksPlan> = {
     for (const name of NAMES) scene.close(shell, scene.open(shell, name))
     for (const program of programs.keys()) {
       const slot = scene.fork(shell)
-      runsIn(memory!, slot, program)
+      setWorkerOf(memory!, slot, program)
       // Each has opened them for itself, and has the first one under descriptor 0 and the last one under 1.
       for (const name of [NAMES[FIRST]!, NAMES.at(-1)!]) scene.open(slot, name)
     }

@@ -6,6 +6,7 @@
 //! engines keep plain stores in the order they have here, and leave none out.
 use crate::abi::stored::Stored;
 use crate::at;
+use crate::free::Unread;
 use crate::layout::{inode, store};
 use crate::lock::Quiet;
 use crate::rows::{Cut, Field, row_at};
@@ -160,6 +161,11 @@ impl Marked<'_> {
     #[inline(always)]
     pub fn fill<W: Unnoted>(self, word: W, value: <W::What as Stored>::Written) {
         word.word().put(value);
+    }
+    /// A word that is written down can be filled in later in the same change. An undo puts back what it said before.
+    #[inline(always)]
+    pub fn later<T: Stored>(self, word: Noted<'static, T>) -> Unread<T> {
+        Unread::of(word.0)
     }
 }
 

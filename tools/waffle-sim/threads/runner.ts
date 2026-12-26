@@ -1,6 +1,7 @@
 /** Runs the seeds of a suite for several threads, and says of each what a run in a `World` says. */
 import { canonical, sha256 } from "../canonical.ts"
-import { PropertyLedger, sameFailure } from "../properties.ts"
+import { errorCause } from "../errors.ts"
+import { PropertyLedger, sameFailure, type Violation } from "../properties.ts"
 import { formatSeed, parseSeed, type Seed } from "../random.ts"
 import { mutantNamed, type Runner, type RunReport } from "../run.ts"
 import { type RecordedTrace, type ThreadEvent, TraceWriter, Verdict } from "../trace.ts"
@@ -15,37 +16,47 @@ import type { ThreadSuite } from "./suite.ts"
 
 /** Checks that every run makes by itself. */
 export const ThreadProperty = {
-  /** No actor threw, or left a rejection unhandled. */
+  /** No actor threw, or left a rejection unhandled, and neither did the setup or the checks after the run throw. */
   NO_ERROR: "threads.no-error",
   /** Everybody comes to an end, unless somebody ended them. */
   PROGRESS: "threads.progress",
 } as const
 
+/** Two runs of one case may have other numbers in their errors, and after the first line a stack that is not as deep. */
+const causeOf = (message: string): string => message.split("\n", 1)[0]!.replaceAll(/\d+/g, "#")
+/** The code under test may also fail when the checks ask it something. Then the run has failed, and its seed repeats that. */
+function check<Plan>(
+  { subject, alone }: Lab<Plan>,
+  outcome: Outcome<Plan>,
+  rules: PropertyLedger,
+): void {
+  try {
+    subject.check(rules, outcome, alone)
+  } catch (error) {
+    const message = errorCause(error)
+    rules.always(ThreadProperty.NO_ERROR, false, causeOf(message), message)
+  }
+}
 /** The checks of a run that is over. */
 function judge<Plan>(
-  { subject, alone }: Lab<Plan>,
+  lab: Lab<Plan>,
   outcome: Outcome<Plan>,
 ): Pick<RunReport, "violation" | "coverage"> {
   const { end, message } = outcome
   const rules = new PropertyLedger()
-  // Two runs seldom have the same numbers in their errors.
-  const cause = message.replaceAll(/\d+/g, "#")
-  rules.always(ThreadProperty.NO_ERROR, end !== End.THREW, cause, message)
+  rules.always(ThreadProperty.NO_ERROR, end !== End.THREW, causeOf(message), message)
   if (end !== End.THREW) {
     const why = end === End.STUCK ? "nobody can go on" : "it goes on for ever"
     rules.always(ThreadProperty.PROGRESS, end === End.FINISHED, why, message)
   }
-  if (end === End.FINISHED) subject.check(rules, outcome, alone)
+  if (end === End.FINISHED) check(lab, outcome, rules)
   return { violation: rules.violation, coverage: rules.coverage() }
 }
 
 const isRust = (file: string): boolean => file.endsWith(".rs")
-/** Builds the suite, with or without a defect, and starts its threads. */
-export async function openLab<Plan>(
-  suite: ThreadSuite<Plan>,
-  mutant?: string,
-): Promise<{ readonly lab: Lab<Plan>; readonly build: string }> {
-  const { program, actors, globals } = suite
+/** Builds the suite, with or without a defect. `added` are the names that its program may use besides those of a browser. */
+export async function buildSuite<Plan>(suite: ThreadSuite<Plan>, mutant?: string) {
+  const { program, globals } = suite
   const added = globals?.names ?? []
   const changes = suite.changes.concat(mutantNamed(suite, mutant) ?? [])
   const inRust = changes.filter(({ file }) => isRust(file))
@@ -58,9 +69,16 @@ export async function openLab<Plan>(
     changes.filter(({ file }) => !isRust(file)),
     added,
   )
-  const wasm = await suite.wasm?.(inRust)
+  return { code, added, wasm: await suite.wasm?.(inRust) }
+}
+/** Starts its threads too. */
+export async function openLab<Plan>(
+  suite: ThreadSuite<Plan>,
+  mutant?: string,
+): Promise<{ readonly lab: Lab<Plan>; readonly build: string }> {
+  const { code, added, wasm } = await buildSuite(suite, mutant)
   const build = wasm ? sha256(code.fingerprint + wasm.fingerprint) : code.fingerprint
-  return { lab: await Lab.open<Plan>(code, actors, added, wasm), build }
+  return { lab: await Lab.open<Plan>(code, suite.actors, added, wasm), build }
 }
 
 export class ThreadRunner<Plan> implements Runner {
@@ -89,7 +107,8 @@ export class ThreadRunner<Plan> implements Runner {
   runCase(seed: Seed, one: Case<Plan>): RunReport {
     const outcome = this.lab.run(one)
     const report = this.report(seed, one, outcome)
-    return report.violation ? this.withEvents(seed, one, outcome.hash) : report
+    const { violation } = report
+    return violation ? this.withEvents(seed, one, outcome.hash, violation) : report
   }
   async shrink(
     seed: Seed,
@@ -108,7 +127,7 @@ export class ThreadRunner<Plan> implements Runner {
       await Bun.sleep(0)
       return { outcome, isSame: sameFailure(judge(lab, outcome).violation, violation) }
     })
-    return this.withEvents(seed, smallest, lab.run(smallest).hash)
+    return this.withEvents(seed, smallest, lab.run(smallest).hash, violation)
   }
   async replay({ subject, lines }: RecordedTrace): Promise<RunReport> {
     const one = subject.input as Case<Plan>
@@ -116,11 +135,22 @@ export class ThreadRunner<Plan> implements Runner {
     return this.report(parseSeed(subject.seed), one, outcome, this.eventsOf(outcome), lines)
   }
 
-  /** Runs a case once more, and this time writes down what it does. */
-  private withEvents(seed: Seed, one: Case<Plan>, hash: string): RunReport {
+  /**
+   * Runs a failed case once more, and this time writes down what it does. The checks have to say the same again. They come after the
+   * last access, so the hash doesn't show an error in them that happens only once.
+   */
+  private withEvents(
+    seed: Seed,
+    one: Case<Plan>,
+    hash: string,
+    violation: Violation | undefined,
+  ): RunReport {
     const outcome = this.lab.run(one, true)
-    if (outcome.hash !== hash) throw new Error("the same case gave another run the second time")
-    return this.report(seed, one, outcome, this.eventsOf(outcome))
+    const name = `a case of seed ${formatSeed(seed)}`
+    if (outcome.hash !== hash) throw new Error(`${name} gave another run the second time`)
+    const report = this.report(seed, one, outcome, this.eventsOf(outcome))
+    if (sameFailure(violation, report.violation)) return report
+    throw new Error(`${name} did not fail in the same way again: ${JSON.stringify(violation)}`)
   }
   private report(
     seed: Seed,

@@ -164,6 +164,11 @@ const bringThird = op(OpKind.BRING, { path: "/c", length: MAPPED_BLOCKS * BLOCK 
 const arrive = op(OpKind.ARRIVE)
 const empty = op(OpKind.EMPTY)
 const cutAll = op(OpKind.TRUNCATE)
+/** The rest of its page stays as it was. */
+const cutShort = op(OpKind.TRUNCATE, { length: 100 })
+const growAgain = op(OpKind.TRUNCATE, { length: 2 * BLOCK })
+const writeBehind = op(OpKind.WRITE, { at: 2 * BLOCK, length: BLOCK })
+const writeLongBehind = op(OpKind.WRITE, { at: 2 * BLOCK, length: 3 * BLOCK })
 /** So long that its pages also go in more than one step. */
 const LARGE = { length: 300 * BLOCK }
 const pendLarge = op(OpKind.PEND, LARGE)
@@ -194,8 +199,9 @@ const writeKept = op(OpKind.WRITE, { path: KEPT, length: 2 * BLOCK })
 const readKept = op(OpKind.READ, { path: KEPT })
 const cutOther = op(OpKind.TRUNCATE, { path: "/b", length: BLOCK + 100 })
 /**
- * The disk has the contents of the first commit, but does not take its chunk. Nor does it take the block with which the same save
- * asks whether there is room by now, or that would save the commit after all.
+ * The disk has the contents of the first commit, but does not take its chunk. Nor does it take what the same save writes next, or
+ * that would save the commit after all. Mostly that is the same chunk again. When something else has changed by then, as in
+ * `refused-commit-is-written-over`, it is a block that asks whether there is room by now.
  */
 const refusedOnce: Partial<Turn> = {
   faults: [refusesLog(0, 2)],
@@ -865,6 +871,15 @@ export const cases = {
     turn([write, sync, rest, chmod, sync], NEW_TREES),
     turn([read]),
   ),
+  /** That file ends with the last program that has it open, and the next contents can take its blocks. */
+  "file-without-a-name-is-closed": packed(
+    WEBKIT,
+    turn(
+      [write, other, keepOther, unlinkOther, writeKept, sync, op(OpKind.KEEP), sync, write, sync],
+      powerCut(),
+    ),
+    turn([read]),
+  ),
   /**
    * The file with the highest number is deleted, and a new tree has only what is left. The next owner must not give that
    * number away again.
@@ -985,6 +1000,20 @@ export const cases = {
   "cut-file-had-begun-to-arrive": scenario(
     CHROMIUM,
     turn([installMapped, bring, sync, cutAll, sync, grow, read, sync]),
+    turn([read]),
+  ),
+  /** Whoever makes a file longer clears what a cut has left of its last page, in memory and in one that comes from the disk. */
+  "old-bytes-behind-a-cut": scenario(
+    CHROMIUM,
+    turn([write, cutShort, growAgain, read, write, cutShort, writeBehind, read]),
+    turn([write, cutShort, writeLongBehind, read, write, cutShort, sync], SECOND),
+    turn([growAgain, read, sync], { tab: 2 }),
+    turn([read]),
+  ),
+  /** On Linux it has new times then. */
+  "empty-file-is-emptied": scenario(
+    CHROMIUM,
+    turn([empty, empty, sync, empty, sync]),
     turn([read]),
   ),
   /** Of a long file most pages are there, and whoever empties it is ended on the way. */

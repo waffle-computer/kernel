@@ -14,7 +14,7 @@ import { useRust } from "../../rust/core.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
-import { runsIn, sceneOf } from "../scene.ts"
+import { setWorkerOf, sceneOf } from "../scene.ts"
 import {
   AT,
   formatTables,
@@ -115,8 +115,8 @@ export const subject: Subject<MaskPlan> = {
     const scene = sceneOf(memory!, PAGES_WORKER, alone)
     const host = scene.host()
     const slot = scene.fork(host)
-    runsIn(memory!, slot, isSecond ? FIRST_THREADS_WORKER : Role.HOLDER)
-    runsIn(memory!, scene.fork(host), Role.SENDER)
+    setWorkerOf(memory!, slot, isSecond ? FIRST_THREADS_WORKER : Role.HOLDER)
+    setWorkerOf(memory!, scene.fork(host), Role.SENDER)
     if (isCaught) scene.handles(slot, SIGNAL)
     if (!isSecond) return
     const second = sceneOf(memory!, Role.HOLDER, alone)

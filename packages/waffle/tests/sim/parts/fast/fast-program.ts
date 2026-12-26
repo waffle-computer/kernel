@@ -19,7 +19,7 @@ import { tidy } from "../../lock/tidy.ts"
 import { Seen } from "../../lock/watch.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
-import { runsIn, sceneOf } from "../scene.ts"
+import { setWorkerOf, sceneOf } from "../scene.ts"
 import {
   AT,
   fileOf,
@@ -156,7 +156,7 @@ export const subject: Subject<FastPlan> = {
     scene.pipe(host)
     for (let worker = 0; worker < workers; worker++) {
       sceneOf(memory!, worker, alone).begin()
-      runsIn(memory!, scene.fork(host), worker)
+      setWorkerOf(memory!, scene.fork(host), worker)
     }
   },
   act: (context) => (context.me === pageOf(context.plan) ? endThem(context) : work(context)),

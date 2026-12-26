@@ -89,6 +89,8 @@ export class Tab {
    * later, and by then another clear can have mended them.
    */
   isRefusedByChance: boolean | undefined
+  /** Since its last start, an old tab's question from before a clear has deleted the site's files. Nobody has told this one. */
+  hasLostFiles = false
   /** So many of its changes are in the workspace's file. */
   savedChanges = 0
   /** When it last had the volume, in ms, and which of the browser's locks that was. */
@@ -132,6 +134,10 @@ export class Tab {
   isCleared(): void {
     this.clears++
     if (this.hasFile) this.runtimeClears++
+  }
+  /** `locks`: those of the tabs whose files these were. */
+  losesFiles(locks: FakeLocks): void {
+    this.hasLostFiles ||= this.page.locks === locks
   }
   get name(): string {
     return this.page.actor.name

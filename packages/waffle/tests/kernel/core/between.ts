@@ -195,6 +195,27 @@ function tryAct(
   })
 }
 
+/** A long read that has come to the end is over, also when somebody has appended to the file since. The next one gets that. */
+function readWhileAppended(bad: string[]): string {
+  const name = "a long read while somebody appends"
+  const h = new Hand(false)
+  const whole = text(Kind.Old, WANTED + SHORT)
+  fill(h, PATH, whole.subarray(0, WANTED))
+  h.chmod(PATH, 0o666)
+  const theirs = h.as(SPARE).open(PATH, { write: true, appends: true })
+  if (h.as(OWN).open(PATH) !== OWN) throw new Error("not the first descriptor")
+  const act = ({ task, world: { calls } }: Hand): void => {
+    if (calls.write(task, theirs, whole.subarray(WANTED)) !== SHORT) throw new Error("no room")
+  }
+  return atEachStep(name, h, OWN, act, (step) => {
+    const errno = read(h, OWN, LONG)
+    const got = bytesOf(h)
+    const at = h.world.calls.seek(h.task, OWN, 0, Whence.CUR)
+    if (errno !== 0 || at !== got.length || !has(got, whole.subarray(0, at)))
+      bad.push(`${name}, at step ${step}: errno ${errno}, ${got.length} bytes, and it is at ${at}`)
+  })
+}
+
 /** They get all of a write over several pages, or nothing. While the file is changing they would wait. */
 function readWhileWritten(bad: string[]): string {
   const h = new Hand(false)
@@ -497,7 +518,7 @@ function seekTogether(bad: string[]): string {
 export function between(): PartResult {
   const bad: string[] = []
   const said = Object.entries(acts).map(([name, act]) => tryAct(name, act, bad))
-  said.push(readWhileWritten(bad), sendWhileReplaced(bad))
+  said.push(readWhileAppended(bad), readWhileWritten(bad), sendWhileReplaced(bad))
   for (const swap of swaps)
     said.push(readWhileReplaced("read", swap, bad), readWhileReplaced("pread", swap, bad))
   said.push(addWhileReplaced(bad), lookWhileChanged(bad), seekTogether(bad), ...closeTogether(bad))

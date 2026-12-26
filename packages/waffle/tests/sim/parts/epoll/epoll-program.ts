@@ -15,7 +15,7 @@ import type { Context, Rules, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
 import { PartProperty } from "../rules.ts"
-import { runsIn } from "../scene.ts"
+import { setWorkerOf } from "../scene.ts"
 import {
   formatTables,
   TABLES_BYTES,
@@ -166,7 +166,7 @@ export const subject: Subject<EpollPlan> = {
     }
     if (hasBytes) scene.write(parent, TO)
     if (isHeard) scene.heard(parent, EPOLL, MOST)
-    runsIn(memory!, scene.fork(parent), PROGRAM)
+    setWorkerOf(memory!, scene.fork(parent), PROGRAM)
   },
   act(context) {
     const { me, memories } = context
