@@ -146,7 +146,7 @@ import {
 } from "./programs.ts"
 import { dropNotedEnds, withOwnEnd } from "../how-it-ends.ts"
 import { eventStops, followed, watchAll } from "./event-stops.ts"
-import { TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
+import { MASTER, terminal, TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
 import { HOST_STOPS, setAlarmOf } from "./stopped-hosts.ts"
 import { eventsOf } from "./eventful.ts"
 import {
@@ -1912,6 +1912,22 @@ const ends: Readonly<Record<string, End>> = {
       kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
       kernel.kill(h.task.pid, Signal.INT)
       kernel.claimSignal(h.task.slot)
+      goesOn(h, h.task)
+    },
+  },
+  "leave for a program that doesn't get an open file": {
+    prepare: (h) => {
+      closeAtExec(h, h.open("/open/a"))
+      goesOn(h, h.task)
+    },
+  },
+  // It leads a session and blocks SIGHUP, so that signal waits for the program that it goes on with.
+  "leave for a program that doesn't get the master of its terminal": {
+    prepare: (h) => {
+      h.world.kernel.setProc(h.task.slot, P.Blocked, 1 << Signal.HUP)
+      setsid(h)
+      terminal(h, 0)
+      closeAtExec(h, MASTER)
       goesOn(h, h.task)
     },
   },
