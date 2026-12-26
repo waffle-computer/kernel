@@ -1,6 +1,6 @@
 /** Runs the seeds of a suite for several threads, and says of each what a run in a `World` says. */
 import { canonical, sha256 } from "../canonical.ts"
-import { errorCause } from "../errors.ts"
+import { errorCause, firstLineOf } from "../errors.ts"
 import { PropertyLedger, sameFailure, type Violation } from "../properties.ts"
 import { formatSeed, parseSeed, type Seed } from "../random.ts"
 import { mutantNamed, type Runner, type RunReport } from "../run.ts"
@@ -23,7 +23,7 @@ export const ThreadProperty = {
 } as const
 
 /** Two runs of one case may have other numbers in their errors, and after the first line a stack that is not as deep. */
-const causeOf = (message: string): string => message.split("\n", 1)[0]!.replaceAll(/\d+/g, "#")
+const causeOf = (message: string): string => firstLineOf(message).replaceAll(/\d+/g, "#")
 /** The code under test may also fail when the checks ask it something. Then the run has failed, and its seed repeats that. */
 function check<Plan>(
   { subject, alone }: Lab<Plan>,

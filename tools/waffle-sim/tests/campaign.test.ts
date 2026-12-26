@@ -109,6 +109,17 @@ test("a trace of another run or another build does not replay in a fresh process
   ])
 })
 
+test("a failure with a stack in its error replays in a fresh process", async () => {
+  const report = await campaign({ mutant: "stack-in-error", seeds: [1n], requireCoverage: false })
+  const { violation, trace, minimized } = report.failures[0]!
+  expect(violation.cause).toBe("scenario: Error: no memory")
+  expect(violation.detail).toMatch(/^during event \d+\n.*\n? +at .*blob:/)
+  const replays = [trace, minimized].map((path) =>
+    runInWorker(MAIN, { kind: JobKind.REPLAY, path }),
+  )
+  expect((await Promise.all(replays)).map(({ problem }) => problem)).toEqual([undefined, undefined])
+})
+
 test("a campaign fails when nothing catches the mutant", async () => {
   const report = await campaign({ mutant: SPLIT_ADD, seeds: [0n] })
   expect(report.problems).toEqual(["tally.sum did not catch the mutant"])

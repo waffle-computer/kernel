@@ -3,13 +3,13 @@ import { Actor, ActorKilledError, type ActorWorld } from "./actor.ts"
 import { digestOf } from "./canonical.ts"
 import { TransferablePort, type ClonedMessage } from "./clone.ts"
 import type { Decisions, RecordedPick } from "./decisions.ts"
-import { errorCause } from "./errors.ts"
+import { errorCause, firstLineOf } from "./errors.ts"
 import { EventQueue, TICKS_PER_MS, type SimEvent, type Tick } from "./events.ts"
 import { globalsFor, type BrowserGlobals } from "./globals.ts"
 import type { ActorWork } from "./host.ts"
 import { Channels, SimMessagePort } from "./ports.ts"
 import type { Program } from "./program.ts"
-import { PropertyLedger, WorldProperty } from "./properties.ts"
+import { PropertyLedger, type Violation, WorldProperty } from "./properties.ts"
 import { RandomStream, type Seed } from "./random.ts"
 import { timerQueue } from "./time.ts"
 import { Verdict, type TraceWriter } from "./trace.ts"
@@ -56,6 +56,10 @@ interface PendingCall {
 class HostEscapeError extends Error {
   override readonly name = "HostEscapeError"
 }
+
+/** What a trace says of a failure has to be the same when it is replayed. The report has all of it. */
+const forTrace = (violation: Violation | undefined): Violation | undefined =>
+  violation && { ...violation, detail: firstLineOf(violation.detail) }
 
 /** One turn of the engine's own event loop. It reports rejections and lets escaped work show itself. */
 function hostTurn(): Promise<void> {
@@ -261,9 +265,9 @@ export class World implements ActorWorld {
     return this.delays[this.pick("delay", this.delays.length)]!
   }
 
-  /** Put a fact about the simulated state in the trace. */
+  /** Put a fact about the simulated state in the trace. A text may be what an error says, so only its first line counts. */
   note(fact: unknown): void {
-    this.assertRunning("note").notes.push(fact)
+    this.assertRunning("note").notes.push(typeof fact === "string" ? firstLineOf(fact) : fact)
   }
 
   sometimes(property: string): void {
@@ -287,11 +291,13 @@ export class World implements ActorWorld {
 
   failed(actor: Actor, error: unknown): void {
     if (error instanceof HostEscapeError || !actor.alive) return
+    const message = errorCause(error)
+    const cause = firstLineOf(message)
     this.properties.always(
       WorldProperty.NO_UNHANDLED_ERROR,
       false,
-      `${actor.id}: ${errorCause(error)}`,
-      `during event ${this.turn?.event.id ?? "none"}`,
+      `${actor.id}: ${cause}`,
+      `during event ${this.turn?.event.id ?? "none"}${message.slice(cause.length)}`,
     )
   }
 
@@ -314,7 +320,7 @@ export class World implements ActorWorld {
         end: verdict,
         events: this.events,
         at: this.now,
-        violation,
+        violation: forTrace(violation),
         coverage: this.properties.coverage(),
       })
       return verdict

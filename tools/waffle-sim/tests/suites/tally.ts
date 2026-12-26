@@ -1,6 +1,7 @@
 import { join } from "node:path"
 import fc from "fast-check"
 import { buildProgram } from "../../program.ts"
+import { WorldProperty } from "../../properties.ts"
 import type { Suite } from "../../suite.ts"
 import type * as tallyProgram from "../programs/tally.ts"
 
@@ -38,6 +39,14 @@ export const tally: Suite<TallyInput> = {
   } while (amount === 9)
   total = before + amount`,
       caughtBy: SUM,
+    },
+    // As the kernel's lock does when somebody misuses it.
+    {
+      name: "stack-in-error",
+      file: PROGRAM,
+      find: "total += amount",
+      replace: "throw new Error(`no memory\\n${new Error().stack}`)",
+      caughtBy: WorldProperty.NO_UNHANDLED_ERROR,
     },
     // Never finishes, so no check of the run itself can name it.
     {
