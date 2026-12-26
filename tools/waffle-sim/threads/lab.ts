@@ -262,11 +262,15 @@ export class Lab<Plan> {
       clock: times[T.CLOCK]!,
     }
   }
+  /** So many of the first accesses of the last run are not among `accesses`, because it made too many. */
+  get forgotten(): number {
+    return Math.max(0, this.words[C.TRACED]! - MAX_TRACED)
+  }
   /** Of the last run, if it was run with `keep`. */
   *accesses(): Generator<Access> {
     const { words } = this
     const count = words[C.TRACED]!
-    for (let i = Math.max(0, count - MAX_TRACED); i < count; i++) {
+    for (let i = this.forgotten; i < count; i++) {
       const at = TRACE_AT + (i % MAX_TRACED) * TRACE_WORDS
       const [what, address, value, step, own] = words.subarray(at, at + TRACE_WORDS) as unknown as [
         number,

@@ -43,7 +43,10 @@ export class Page {
     this.tables = tablesOfPage(context.memories[0]!)
     const { kernel, files, terminals } = this.tables
     const { wasm } = context
-    if (wasm) useRustInPage(kernel, wasm)
+    if (wasm) {
+      useRustInPage(kernel, wasm)
+      context.note(N.LOOKS_AGAIN)
+    }
     this.undertaker = new Undertaker(kernel, files)
     this.notices = new Notices(kernel.words)
     this.screens = new Screens(wasm ? terminalsOfPage(kernel, terminals) : terminals, this.notices)
@@ -100,6 +103,7 @@ export class Page {
     for (const [i, { afterMs }] of plan.types.entries()) {
       await delay(afterMs)
       if (this.isShut) return
+      this.context.note(N.TYPES, keys[i]!.length)
       this.keys.add(keys[i]!)
       this.screen.typed()
     }

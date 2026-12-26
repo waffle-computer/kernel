@@ -39,13 +39,16 @@ type Call = (...given: unknown[]) => unknown
 /** After these the host makes the call in TypeScript. The second one says that the page has to bring a name first. */
 const FOR_TYPESCRIPT: ReadonlySet<unknown> = new Set([Answer.NOT_HERE, Answer.FROM_PAGE])
 /** One number, two in one, or a long one, see `Answer`, `Reply` and `LongAnswer` in `crates/kernel/abi`. */
-const isLeft = (answer: unknown): boolean =>
+const isOneOf = (answers: ReadonlySet<unknown>, answer: unknown): boolean =>
   typeof answer === "bigint"
-    ? FOR_TYPESCRIPT.has(answerOf(answer)) || FOR_TYPESCRIPT.has(Number(answer))
-    : FOR_TYPESCRIPT.has(answer)
+    ? answers.has(answerOf(answer)) || answers.has(Number(answer))
+    : answers.has(answer)
+/** Nothing is open under that number. */
+const NOTHING_OPEN: ReadonlySet<unknown> = new Set([-Errno.BADF])
 /**
  * What the module offers. Every way to it goes through these. When the page ends a program, its Worker may still run for a while, and
- * has no open files any more. In the system the call in TypeScript then says that it has to stop, and here `heed` does.
+ * has no open files any more. In the system that program hears so, and its next change says that it has to stop. Here `heed` does at
+ * once, or the rules would take it for a call that fails.
  */
 const watched = (offered: WebAssembly.Exports, heed: () => void): WebAssembly.Exports =>
   Object.fromEntries(
@@ -54,9 +57,9 @@ const watched = (offered: WebAssembly.Exports, heed: () => void): WebAssembly.Ex
       const call: Call = value as Call
       const watchedCall: Call = (...given) => {
         const answer = call(...given)
-        if (!isLeft(answer)) return answer
-        heed()
-        return leave(name)
+        const isLeft = isOneOf(FOR_TYPESCRIPT, answer)
+        if (isLeft || isOneOf(NOTHING_OPEN, answer)) heed()
+        return isLeft ? leave(name) : answer
       }
       return [name, watchedCall]
     }),

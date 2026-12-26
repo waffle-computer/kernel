@@ -163,6 +163,10 @@ export enum N {
   LOOKED = 24,
   /** This program has waited for the lock, so it makes the same call once more. Nothing has come of it before. */
   AGAIN = 25,
+  /** Somebody types `a` keys on the page. */
+  TYPES = 26,
+  /** The core is one that lets the page look at all terminals when a Worker has ended. */
+  LOOKS_AGAIN = 27,
 }
 /** What the simulator saw of the tables. Each word was `a` and is `b`. */
 export enum Saw {
@@ -188,4 +192,6 @@ export enum Saw {
   SHOWN = FIRST_OF_PART + 10,
   /** Up to where the page has typed. */
   TYPED = FIRST_OF_PART + 11,
+  /** Up to where the page may type over keys. */
+  TAKEN = FIRST_OF_PART + 12,
 }

@@ -35,6 +35,7 @@ import {
   TerminalProperty,
   TOLD_LATER,
 } from "./properties.ts"
+import { Room } from "./room.ts"
 import { FIRST_SIZE } from "./tables.ts"
 
 const { ANSWERS, ECHO, GOES_ON, INPUT, LEFT, ROW, SCREEN, SETTINGS, STOPS } = TerminalProperty
@@ -63,6 +64,7 @@ class Story {
   private readonly input: Input
   private readonly output: Output
   private readonly ends: Ends
+  private readonly room: Room
   private readonly calls = new Map<number, Call>()
   /** The last call of each actor, also when it has given the lock back since. */
   private readonly begun = new Map<number, Note>()
@@ -94,11 +96,13 @@ class Story {
     this.input = new Input(rules, plan)
     this.output = new Output(rules, plan)
     this.ends = new Ends(rules, plan, front)
+    this.room = new Room(rules)
   }
   add(note: Note): void {
     const { actor, kind, a, b, d } = note
     const { owners } = this.parts.lock
     const { holder } = owners
+    this.room.add(note)
     // The rules of the lock must not take this for something that it does.
     if (kind === N.TOLD) return this.parts.lock.leaves(note)
     this.parts.add(note)

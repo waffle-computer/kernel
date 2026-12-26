@@ -1,6 +1,6 @@
 /** Somebody at the terminal ends before each of its accesses or stands still with the lock, while others print or the page types. */
 import { Flush, RINGS, Signal } from "../../../kernel/core.ts"
-import type { Access, Case, Pause, ThreadRunner, ThreadSuite } from "../../engine.ts"
+import type { Access, Case, Pause, ThreadSuite } from "../../engine.ts"
 import { LockOrders } from "../../lock/lock-orders.ts"
 import { type Search, searchOf } from "../../lock/scripted.ts"
 import { MICROSECONDS } from "../../lock/watch.ts"
@@ -21,7 +21,15 @@ import {
   type TerminalPlan,
   type Writer,
 } from "./plan.ts"
-import { HUNG_UP, MUTED, SEEN_FIRST, SHOWN_LATE, TerminalMoment, TOLD_LATER } from "./properties.ts"
+import {
+  HUNG_UP,
+  MUTED,
+  SEEN_FIRST,
+  SHOWN_LATE,
+  TerminalMoment,
+  TOLD_LATER,
+  TOLD_OF_ROOM,
+} from "./properties.ts"
 
 const WRITER = FIRST_PROGRAM
 const writer = (letters: number): Writer => ({ calls: [letters], piece: 1 << 20, polls: false })
@@ -173,29 +181,32 @@ const PASTE: TerminalPlan = {
   mode: Mode.KEYS,
   types: [{ afterMs: 0, letters: 9000, isOpen: true }],
 }
-/** When somebody types on, and how long it takes until that is over, from any moment in which the writer takes the first keys. */
-const [TYPES_ON_MS, TYPED_MS] = [50, 60] as const
-/** Somebody types on. So the page looks for room while nobody has told it of any. */
+/** When somebody types on, and when the page ends the Worker of the writer. */
+const [TYPES_ON_MS, ENDS_MS] = [50, 55] as const
+/** The writer stands still from before the first of them. A browser may take two seconds to end a Worker, and by then it is gone. */
+const UNTIL_ENDED_MS = 2100
+/** Somebody types on. So the page looks for room while nobody has told it of any. After that it ends the writer. */
 const LONGER: TerminalPlan = {
   ...PASTE,
   types: PASTE.types.concat({ afterMs: TYPES_ON_MS, letters: 3, isOpen: true }),
+  ends: [{ program: 0, afterMs: ENDS_MS, marked: false }],
 }
 /**
  * The writer stands still with the lock until the page has filled the ring for typed keys. So the writer takes the first of them when
- * it has given the lock back. From the last of these on it stands still before each access, until the page has typed wherever it finds
- * room, and ends at the next one.
+ * it has given the lock back. Once it lives on. In all other orders it ends before one of its accesses, from the last of these keys on.
+ * In half of them it stands still there first, and the page types wherever it finds room.
  */
 class TypedOver extends LockOrders<TerminalPlan> {
-  *all(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
-    this.look([], { plan })
+  *all(): Generator<Case<TerminalPlan>> {
+    this.look([], { plan: PASTE })
     const held: Pause = [WRITER, this.takes(WRITER)!.own + 1, FIRST_MS]
-    this.look([], { plan, pauses: [held] })
-    for (const { own } of this.lastOfFirstKeys())
-      yield this.caseWith([], {
-        plan,
-        pauses: [held, [WRITER, own, TYPED_MS]],
-        deaths: [[WRITER, own + 1]],
-      })
+    this.look([], { plan: PASTE, pauses: [held] })
+    const ends = this.lastOfFirstKeys()
+    yield this.caseWith([], { plan: PASTE, pauses: [held] })
+    for (const { own } of ends) {
+      yield this.caseWith([], { plan: PASTE, pauses: [held], deaths: [[WRITER, own]] })
+      yield this.caseWith([], { plan: LONGER, pauses: [held, [WRITER, own, UNTIL_ENDED_MS]] })
+    }
   }
   /** From when it has taken the last key of its first change until it has given the lock back, and told whom it had to. */
   private lastOfFirstKeys(): readonly Access[] {
@@ -253,11 +264,8 @@ export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
     ),
     "a-paste-longer-than-its-ring": searchOf(
       suite,
-      [TerminalMoment.UNDONE],
-      ...[PASTE, LONGER].map(
-        (plan) => (runner: ThreadRunner<TerminalPlan>) =>
-          new TypedOver(runner, suite, plan, PAGE).all(plan),
-      ),
+      [TerminalMoment.UNDONE, TOLD_OF_ROOM],
+      (runner) => new TypedOver(runner, suite, PASTE, PAGE).all(),
     ),
     "keys-after-the-output-is-stopped": searchOf(suite, [MUTED], (runner) =>
       new Muted(runner, suite, MUTES, PAGE).all(MUTES),
