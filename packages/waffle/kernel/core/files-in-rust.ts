@@ -85,7 +85,7 @@ export class FilesInRust {
    * the page has as many files open as a process can have, TypeScript opens more.
    */
   open(path: string, flags: number, mode: number, beside: Beside): number | undefined {
-    const { core, slot } = this
+    const { core } = this
     const bytes = core.putPath(path)
     const follow = flags & OpenFlag.NOFOLLOW ? 0 : FOLLOW
     const access =

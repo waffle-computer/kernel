@@ -186,7 +186,10 @@ const cases: Record<string, Case> = {
     page.hasAsked(f)
   },
   "a read finds what others have done while it copied bytes of the image"(f) {
-    const happens: Readonly<Record<string, (page: System, fd: number) => readonly [string, Uint8Array]>> = {
+    const ANOTHER = "/open/another"
+    const happens: Readonly<
+      Record<string, (page: System, fd: number, another: number) => readonly [string, Uint8Array]>
+    > = {
       "moved its position": ({ own, h, image }, fd) => {
         own.calls.seek(h.task, fd, 100, Whence.SET)
         return ["bytes from there", image.programs[0]!.slice(100, 110)]
@@ -199,23 +202,24 @@ const cases: Record<string, Case> = {
       "put another file there": ({ own, h }, fd) => {
         own.files.putNow("/open/other", CONTENTS, 0o666)
         const other = own.calls.open(h.task, AT_CWD, "/open/other", true, 0, 1, 0, 0)
-        own.calls.dup(h.task, other, fd, true, false)
+        f.equal("the file takes its place", own.calls.dup(h.task, other, fd, true, false), fd)
         return ["its bytes", CONTENTS]
       },
-      "put another program there": ({ own, h, image }, fd) => {
-        image.install(own, "/open/another", 1)
-        const other = own.calls.open(h.task, AT_CWD, "/open/another", true, 0, 1, 0, 0)
-        own.calls.dup(h.task, other, fd, true, false)
+      "put another program there": ({ own, h, image }, fd, another) => {
+        f.equal("the program takes its place", own.calls.dup(h.task, another, fd, true, false), fd)
         return ["its bytes", image.programs[1]!.slice(0, 10)]
       },
     }
     for (const [what, act] of Object.entries(happens)) {
       const page = new System()
       const { program, image } = page
-      program.open(TOOL)
+      image.install(page.own, ANOTHER, 1)
+      f.equal("open of another program", program.open(ANOTHER), 0)
+      const another = program.opened!
+      f.equal("open", program.open(TOOL), 0)
       const fd = program.opened!
       let want: readonly [string, Uint8Array] = ["", CONTENTS]
-      image.meanwhile = () => void (want = act(page, fd))
+      image.meanwhile = () => void (want = act(page, fd, another))
       program.list([BUFFER, 10])
       f.equal(`read when somebody has ${what}`, program.read(fd), 0)
       const [whose, bytes] = want
