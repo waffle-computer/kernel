@@ -12,7 +12,7 @@ import { STORE_OWNER } from "../../../../kernel/page/disk-sleep.ts"
 import { troubleOf } from "../../../../kernel/page/disk-trouble.ts"
 import { PageFiles } from "../../../../kernel/page/page-files.ts"
 import type { SharedDisk } from "../../../../store/disk/disk.ts"
-import { VolumeFile } from "../../../../store/disk/disk-file.ts"
+import { type FirstLook, VolumeFile } from "../../../../store/disk/disk-file.ts"
 import { openVolume } from "../../../../store/disk/volume.ts"
 import { Errno } from "../../../../vfs/errno.ts"
 import { FakeStorage } from "../../../store/fake-storage.ts"
@@ -122,7 +122,7 @@ export class Site extends FakeStorage {
     super()
     if (file) this.files.set("one.1234", file)
   }
-  erase(image: SystemImage): Promise<string> {
+  erase(image: SystemImage, look?: Partial<FirstLook>): Promise<string> {
     const lock = {
       take: () => Promise.resolve(() => Promise.resolve()),
       isTaken: () => Promise.resolve(false),
@@ -130,7 +130,7 @@ export class Site extends FakeStorage {
     }
     return said(
       eraseVolume("one", programsOf(image), HANDOFF_MS, (name, patience, tellStage) =>
-        openThere()(name, patience, tellStage, lock, this),
+        openThere(look)(name, patience, tellStage, lock, this),
       ),
     )
   }
