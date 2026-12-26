@@ -185,7 +185,7 @@ export interface KernelExports {
   reboot(caller: number, command: number): number
   force_stop(caller: number): number
   end_everybody(caller: number): number
-  mount(caller: number, mode: number, pages: number, bytes: number): number
+  mount(caller: number, mode: number, pages: number, ownRoom: number, bytes: number): number
   unmount(caller: number, bytes: number): number
   sweep(caller: number, from: number): number
   whole_text(caller: number, handle: number): number
@@ -890,10 +890,11 @@ export abstract class HostCalls {
 
   /**
    * Mounts an empty volume on a directory: its number or a negative errno. `mode` can have `ModeFlag.NAMES_COMPUTED`, and `pages`
-   * is how many its files may fill.
+   * is how many its files may fill. With `hasOwnRoom` these don't count for what all files in memory may have together.
    */
-  mount(path: string, mode: number, pages: number): number | undefined {
-    return this.orThere("mount", this.caller(HOME), mode, pages, this.stagePath(path))
+  mount(path: string, mode: number, pages: number, hasOwnRoom = false): number | undefined {
+    const bytes = this.stagePath(path)
+    return this.orThere("mount", this.caller(HOME), mode, pages, hasOwnRoom ? 1 : 0, bytes)
   }
   /** Takes the volume away that is mounted there: 0 or a negative errno. */
   unmount(path: string): number | undefined {

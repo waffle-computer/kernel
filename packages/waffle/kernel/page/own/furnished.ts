@@ -22,7 +22,7 @@ export async function furnished(
   const { core, kernel, files, image, watches, folders } = machine
   const { plan, signal } = life
   const starting = new StartSteps(files, signal)
-  const mounts = new Mounts(starting, plan.mounts.budgetBytes, folders)
+  const mounts = new Mounts(starting, folders)
   // Nobody has to hear of what the end of the runtime cuts short.
   const onMissing = (error: unknown): void => {
     if (!signal.aborted) onError(error)

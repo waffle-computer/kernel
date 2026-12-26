@@ -64,8 +64,6 @@ export class Mounts {
 
   constructor(
     private readonly steps: Steps,
-    /** What the files of one file system in memory may take at the most. */
-    private readonly budgetBytes = Infinity,
     private readonly folders?: HostFolders,
   ) {
     const { files } = steps
@@ -187,7 +185,7 @@ export class Mounts {
       return order.type === MountKind.Processes ? { computed: true } : { pages: DEVICE_PAGES }
     const { mode, maxBytes = Infinity } = order
     // A page that is begun counts as a whole one.
-    const pages = Math.min(Math.ceil(maxBytes / PAGE), Math.floor(this.budgetBytes / PAGE))
+    const pages = Math.ceil(maxBytes / PAGE)
     // The row of the first one says what all of them may have together.
     const all = this.files.w[mountRow(FIRST_VOLUME) + MountField.LIMIT]!
     return { mode, pages: Math.min(pages, all) }
