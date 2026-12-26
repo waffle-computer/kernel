@@ -11,13 +11,13 @@ import { FdFlag } from "../../../kernel/abi/wire.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Disposition, Errno, Master, P, ProcState, Signal, THREAD_OVER } from "../core.ts"
+import { Disposition, Errno, Head, Master, P, ProcState, Signal, THREAD_OVER } from "../core.ts"
 import { answering, AT_CWD, keepProgram, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
 import { BUFFER, isLeft, JUMP, Program } from "./program.ts"
-import { childOf, thread } from "./relatives.ts"
+import { childOf, secondThread, thread } from "./relatives.ts"
 import { inet } from "./socket-steps.ts"
 import { kept, keptToo, Talker } from "./talker.ts"
 import { chooseCore } from "./version.ts"
@@ -335,6 +335,7 @@ function cutWhileTyping(f: Findings, call: (h: Hand) => unknown, step: number): 
 const ALONE = "the other thread ends in the middle of a long write"
 const LEFT_WAIT = "a read was left while it slept, and the next one sleeps as soon as it has looked"
 const SEND = "a send of a long datagram broke down, and another program sends one"
+const LAST_USE = "a long read broke down after another thread had closed its file, which is deleted"
 
 const cases: Readonly<Record<string, Case>> = {
   ...Object.fromEntries(
@@ -364,6 +365,34 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a second one", talker.receive(to, LONG, Message.DONTWAIT), Errno.AGAIN)
     f.equal("files that the thread still keeps", kept(h) + keptToo(h), 0)
     f.isWhole(h)
+  },
+  // Only the call has the file then. Nobody else lets go of it, so the end of its thread has to.
+  [LAST_USE](f) {
+    const h = new Hand(false)
+    const { files, kernel } = h.world
+    const doomed = new Program(h)
+    const before = files.handles().length
+    const fd = fileOf(h, doomed, OWN)
+    h.unlink("/open/a")
+    const victim = childOf(h, h.task, WORKER)
+    f.equal("the close of the first process", h.world.five.close(fd), 0)
+    const other = secondThread(h, victim)
+    doomed.by = victim
+    f.isTrue(
+      "it broke down",
+      isThrown(() => {
+        atSecondCopy(() => {
+          f.equal("the close of the other thread", kernel.core?.close(other.slot, fd), 0)
+          throw new RangeError("Maximum call stack size exceeded.")
+        })
+        doomed.read(fd)
+      }),
+    )
+    f.isTrue("the call has kept its file", kernel.proc(victim.slot, P.Uses) !== 0)
+    f.equal("open files before the end", files.handles().length, before + 1)
+    bury(f, h, victim.slot, other.slot)
+    f.equal("open files after it", files.handles().length, before)
+    f.equal("files that wait to be freed", files.w[Head.DYING]!, 0)
   },
   ...Object.fromEntries(
     Object.entries(CUT).map(([name, call]): [string, Case] => [
@@ -557,6 +586,7 @@ const NEEDS_RUST: ReadonlySet<string> = new Set(
     (name) =>
       name === ROW_IS_TAKEN ||
       name === SEND ||
+      name === LAST_USE ||
       name.startsWith(ALONE) ||
       Object.entries(BROKEN).some(([call, { needsRust }]) => needsRust && name.startsWith(call)),
   ),

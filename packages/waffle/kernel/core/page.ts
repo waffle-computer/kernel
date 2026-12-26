@@ -21,7 +21,7 @@ import { type Stat, Time } from "../core-ts/files/src/store.ts"
 import { AREA, ASKED, ROOM } from "./area.ts"
 import { type CoreModules, type Imports, offeredBy, RustCore } from "./core.ts"
 import { answerOf } from "./reply.ts"
-import { ActsAs, Answer, Step } from "./shared-numbers.ts"
+import { ActsAs, Answer, NEEDS_MORE, Step } from "./shared-numbers.ts"
 import { areaOf, pagesIn, roomOf } from "./tables.ts"
 import type { Waits } from "./waits.ts"
 
@@ -465,12 +465,14 @@ export class PageCore {
     let done = 0
     while (done < into.length) {
       const left = into.length - done
-      const count = this.move(slot, AS_ITSELF, (calls, caller) =>
+      const came = this.move(slot, AS_ITSELF, (calls, caller) =>
         calls.read_at(caller, fd, place + done, left, Step.WHOLE),
       )
-      if (count === undefined || count < 0) return done > 0 ? done : count
+      if (came === undefined || came < 0) return done > 0 ? done : came
+      const count = came & ~NEEDS_MORE
       into.set(this.instance!.core.stage.subarray(0, count), done)
       done += count
+      // It is over also when it would wait for the next page.
       if (count < Math.min(left, AREA.STAGE_BYTES)) break
     }
     return done

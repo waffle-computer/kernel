@@ -5,6 +5,7 @@ use super::screen::{can_write, has, print, shown_end};
 use super::sessions::{WhenDeaf, in_foreground};
 use crate::calls::Caller;
 use crate::held::{Step, hold, keep};
+use crate::reads::NO_FILE;
 use crate::waits::{look_again_at, wait_alone, wait_if_it_may, wake_waiters};
 use abi::layout::{Errno, Master, control_character as key, local_flag, moved, ring};
 use abi::times::{Milliseconds, Moment};
@@ -101,6 +102,7 @@ pub fn read(
             .filter(|_| needs.tenths > 0)
             .map(|now| later(now, needs.tenths));
         remember(locked, me, row, left, until);
+        me.area().rest().put(NO_FILE);
         hold(locked, me, file);
     }
     take(locked, me, row, count, is_line && count == there);

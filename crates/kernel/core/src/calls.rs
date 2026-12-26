@@ -165,7 +165,8 @@ pub enum Behind {
     Watching,
     /// What `pidfd_open` makes.
     Process,
-    /// The file is closed, or the word says nothing we know. TypeScript makes the call then.
+    /// The file is closed. Nobody has it open, so only a call without the lock can see that, and it finds another file when it begins
+    /// anew, or none.
     Elsewhere,
 }
 impl Behind {
@@ -187,7 +188,7 @@ impl Behind {
             | Behind::Socket
             | Behind::Watching
             | Behind::Process => Err(otherwise.into()),
-            Behind::Elsewhere => Err(Refusal::NotHere),
+            Behind::Elsewhere => Err(ANOTHER_BY_NOW),
         }
     }
     /// This names every kind there is. Whoever adds one gives it a name of its own in `Behind`, and then the compiler shows each
