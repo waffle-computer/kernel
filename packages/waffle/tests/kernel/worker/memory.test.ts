@@ -22,6 +22,8 @@ const LIMITS: MemoryLimits = { pages: 6144, spare: 2048, small: 256, shared: 102
 const STEP = 256
 const REST_MS = 300
 const FULL = 33
+/** So often a loop asks for what it never gets. */
+const REFUSALS = 100
 
 const EXIT = { module: "wasi_snapshot_preview1", name: "proc_exit", params: [I32], results: [] }
 
@@ -79,8 +81,9 @@ const growOnce = (pages: number): Shape => ({
 async function withPrograms(
   shapes: Readonly<Record<string, Shape>>,
   memory = LIMITS,
+  diagnostic: (text: string) => void = () => {},
 ): Promise<SuspendHost> {
-  const host = await bootReleased({ memory, diagnostic: () => {} })
+  const host = await bootReleased({ memory, diagnostic })
   host.files.makeDirs("/work")
   for (const [name, shape] of Object.entries(shapes))
     await host.files.put(`/work/${name}`, build(shape), 0o755)
@@ -328,6 +331,26 @@ testReleased(
     const at = { rounds: undefined }
     expect(room.toGoOn(new Task(0, 1), program, at, memory.pages + 1)).toBe(-ENOMEM)
     expect(host.counters.starved).toBe(starved)
+    isRight(host)
+  },
+)
+
+testReleased(
+  "the page hears once of each program without room, and not of all of them",
+  async () => {
+    const said: string[] = []
+    const large: Shape = { ...growOnce(1), pages: LIMITS.pages + 1 }
+    const host = await withPrograms({ large }, LIMITS, (text) => void said.push(text))
+    const loop = (step: string): string =>
+      `i=0; while [ $i -lt ${REFUSALS} ]; do i=$((i+1)); ${step}; done 2>/dev/null; echo $?`
+    expect((await sh(host, loop("/work/large"))).out).toBe("126\n")
+    expect(said).toHaveLength(1)
+    expect(said[0]).toMatch(/^no instance of .*: RangeError/)
+    // Each of these is another program.
+    const others = loop("cp /work/large /work/l$i; /work/l$i")
+    expect((await sh(host, others)).out).toBe("126\n")
+    expect(said.length).toBeGreaterThan(1)
+    expect(said.length).toBeLessThan(REFUSALS / 2)
     isRight(host)
   },
 )
