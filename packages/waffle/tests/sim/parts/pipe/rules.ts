@@ -250,7 +250,7 @@ class Story {
       isBroken ? this.leaving.size === processesOf(this.plan) : !this.tooLate.has(actor),
       isBroken
         ? "a writer was told that nobody reads, and somebody still can"
-        : "a write went in although nobody could read any more",
+        : "a writer was not told that nobody can read any more",
       `actor ${actor} was told ${a} at step ${step}`,
     )
     if (!isBroken) return this.answers(note, a > 0)
