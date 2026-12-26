@@ -234,11 +234,14 @@ export const subject: Subject<PipePlan> = {
     scene.close(shell, WRITE_FD)
   },
   act(context) {
-    const { me, plan, memories, wasm } = context
+    const { me, plan, memories, wasm, note } = context
     if (me === undertakerOf(plan)) return bury(context, plan.ends!)
     if (plan.pageReads && me === pageOf(plan)) return readInPage(context)
     const { kernel } = tablesFor(memories[0]!, me)
-    if (wasm) useRust(kernel, wasm)
+    if (wasm) {
+      useRust(kernel, wasm)
+      note(N.IN_RUST)
+    }
     const calls = pipeCallsFor(kernel, slotOf(me), wasm !== undefined, isTrying(plan, me))
     if (me < readerOf(plan, 0)) write(context, kernel, calls)
     else if (me < readerOf(plan, plan.reads.length)) read(context, kernel, calls)

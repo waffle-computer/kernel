@@ -6,7 +6,7 @@ import { BLOCK_BYTES, NONE, PIPE_BUF, SMALL_PIPE_BYTES } from "../../../kernel/c
 import { Seen } from "../../lock/watch.ts"
 import type { Note, Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
-import { isTrying, type PipePlan, processesOf, Saw } from "./plan.ts"
+import { isTrying, N, type PipePlan, processesOf, Saw } from "./plan.ts"
 import type { Waits } from "./waits.ts"
 
 export const TRIES = "pipe.tries"
@@ -18,7 +18,7 @@ export const TriesMoment = {
   PART: "pipe.only-a-part-for-a-try",
 } as const
 
-/** The pipe as it was when an actor last gave the lock back. */
+/** The pipe as it was when an actor last gave the lock back in its call. */
 interface Found {
   readonly held: number
   readonly room: number
@@ -28,6 +28,7 @@ interface Found {
 export class Tries {
   private readonly found = new Map<number, Found>()
   private writers: number
+  private isInRust = false
   constructor(
     private readonly rules: Rules,
     private readonly plan: PipePlan,
@@ -38,6 +39,9 @@ export class Tries {
   /** After each note, when `held` bytes are in the pipe. */
   look({ actor, kind, b, step }: Note, held: number): void {
     if (kind === Saw.WRITERS) this.writers = b
+    if (kind === N.IN_RUST) this.isInRust = true
+    // What it found in one call says nothing about the next one.
+    if (kind === N.WRITES || kind === N.GOT) this.found.delete(actor)
     if (kind === Seen.LOCK && b === 0) {
       const size = this.waits.block === NONE ? SMALL_PIPE_BYTES : BLOCK_BYTES
       this.found.set(actor, { held, room: size - held, writers: this.writers })
@@ -52,15 +56,18 @@ export class Tries {
   }
   /** A write of `whole` bytes heard that no more of them go in now. */
   hasNoRoom({ actor, step }: Note, whole: number): void {
+    const { rules, isInRust } = this
     const left = this.waits.wants.get(actor)!
-    const { room } = this.found.get(actor)!
-    const { rules } = this
-    // A small one goes in as a whole. That also goes for the last piece of a long one with the core in TypeScript.
-    const needs = left <= PIPE_BUF ? left : 1
+    const room = this.found.get(actor)?.room
+    // A small one goes in as a whole. With the core in TypeScript that also goes for the last piece of a long one.
+    const isAllOrNone = (isInRust ? whole : left) <= PIPE_BUF
+    const needs = isAllOrNone ? left : 1
     rules.always(
       TRIES,
-      room < needs,
-      "a writer was told that there is no room, and there was",
+      room !== undefined && room < needs,
+      room === undefined
+        ? "a writer was told that there is no room, and nobody had looked"
+        : "a writer was told that there is no room, and there was",
       `actor ${actor} at step ${step}, with room for ${room} of ${left} bytes`,
     )
     rules.sometimes(TriesMoment.NO_ROOM)
@@ -68,14 +75,20 @@ export class Tries {
   }
   /** `isOver` when everybody has said that it closes the end that takes bytes. The pipe has to count none of them any more either. */
   hasNothing({ actor, step }: Note, isOver: boolean): void {
-    const { held, writers } = this.found.get(actor)!
+    const found = this.found.get(actor)
     this.rules.always(
       TRIES,
-      held === 0 && !(isOver && writers === 0),
-      held > 0
+      found !== undefined && found.held === 0,
+      found
         ? "a reader was told that there is nothing, and there was"
-        : "a reader was told to come again, although nobody can write any more",
-      `actor ${actor} at step ${step}, with ${held} bytes in the pipe`,
+        : "a reader was told that there is nothing, and nobody had looked",
+      `actor ${actor} at step ${step}, with ${found?.held} bytes in the pipe`,
+    )
+    this.rules.always(
+      TRIES,
+      !isOver || found?.writers !== 0,
+      "a reader was told to come again, although nobody can write any more",
+      `actor ${actor} at step ${step}`,
     )
     this.rules.sometimes(TriesMoment.NOTHING)
   }

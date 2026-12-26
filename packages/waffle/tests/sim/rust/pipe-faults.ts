@@ -163,7 +163,7 @@ export const pipeFaults = [
     row.wake().add_one();
 `,
   ),
-  // The next five are about calls that do not want to wait.
+  // The next six are about calls that do not want to wait.
   fault(
     "reader-that-tries-sleeps",
     TRIES,
@@ -184,6 +184,14 @@ export const pipeFaults = [
     PIPES,
     "if whole { bytes } else { 1 }",
     "bytes.min(PIPE_BUF)",
+  ),
+  // In TypeScript this is so, and the rule lets it pass there.
+  fault(
+    "last-piece-of-a-long-write-goes-in-as-a-whole",
+    TRIES,
+    PIPES,
+    "room < least",
+    "room < least || (bytes <= PIPE_BUF && room < bytes)",
   ),
   fault(
     "reader-that-tries-never-hears-of-the-end",

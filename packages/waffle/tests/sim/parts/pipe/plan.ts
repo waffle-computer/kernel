@@ -67,6 +67,8 @@ export enum N {
   /** The page begins to end the process of the one that has ended, and is through with that. */
   BURIES = 11,
   BURIED = 12,
+  /** This process says at first that the kernel has the core in Rust. */
+  IN_RUST = 13,
 }
 /** What the simulator saw of the pipe's row. Each was `a` and is `b`. */
 export enum Saw {
