@@ -9,7 +9,7 @@ import {
   SocketType,
 } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Socket } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { BLOCK_BYTES, P } from "../core.ts"
+import { BLOCK_BYTES } from "../core.ts"
 import { OTHER } from "../world.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { openGateway, reachesOthersBy, settle, socketWord } from "./gateways.ts"
