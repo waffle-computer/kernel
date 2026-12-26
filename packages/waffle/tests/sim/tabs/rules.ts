@@ -132,6 +132,14 @@ export class Rules {
     const hasReason = writer !== tab || hasOwner || isOld(tab) || tab.hasCrashed
     this.check(Rule.KEEPS_RUNTIME, hasReason, "a tab loses its runtime to nobody", tab)
   }
+  /**
+   * Whoever made the files hears nothing of it, and goes on writing to one that nobody can open any more. No page could help it if the
+   * question was asked before the clear. No history has come to that, so it is not excused.
+   */
+  deletes(tab: Tab, isInTime: boolean): void {
+    const how = isInTime ? "a question from before the clear" : "a question after the clear"
+    this.check(Rule.SAVES_ALL, false, `${how} deletes the files of the tabs after it`, tab)
+  }
   /** Nobody else would hear that something was not saved. */
   reports(tab: Tab, error: unknown): void {
     const isTrue = tab.hasRuntimeClearBegun || tab.hasCrashed || tab.changes > tab.savedChanges

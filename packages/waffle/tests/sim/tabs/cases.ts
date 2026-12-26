@@ -253,7 +253,8 @@ export const excusedCases = {
       steps: [step(Act.PUBLISH, 1, 50), step(Act.CRASH, 1, 3), step(Act.CLEAR, 0, REST_MS, 2)],
     },
   },
-  // The files are broken by such a question, and the first tab comes back to them. Before its page hears that, the second clear is over.
+  // The second tab's disk Worker breaks the files by such a question, and a new tab is refused them. Before that one can say so, the second
+  // clear is over.
   "a second clear before a tab can say that the first one has broken the files": {
     excuse: Excuse.BROKEN_FILES,
     input: {
@@ -371,6 +372,16 @@ export const faultCases: Readonly<Record<string, TabsInput>> = {
     engine: Engine.Chromium,
     tabs: [DESKTOP],
     steps: [step(Act.PUBLISH, 0, 60), step(Act.CLEAR, 0, REST_MS), step(Act.OPEN, 0, REST_MS, 1)],
+  },
+  // The second tab takes over from the first one. The site is cleared and loaded anew before it opens the file.
+  "opens-a-file-long-after-it-was-found": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP, DESKTOP],
+    steps: [
+      step(Act.WRITE, 0, REST_MS),
+      step(Act.CRASH, 0, 300),
+      step(Act.CLEAR, 0, 2 * REST_MS, 2),
+    ],
   },
   // As in the history of the exception, but the page is kept a moment later. Then the browser stops it some time after the save.
   "keeps-the-volume-after-its-last-save": {

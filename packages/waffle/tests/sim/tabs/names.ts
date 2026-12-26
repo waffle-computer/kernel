@@ -24,7 +24,7 @@ export const TabsRule = {
   LEAVES_KEPT: "tabs.leaves-kept-pages-alone",
   /** A tab that comes back goes on with its runtime, unless another tab has written or has the volume. */
   KEEPS_RUNTIME: "tabs.a-tab-that-comes-back-goes-on",
-  /** A runtime that ends has saved everything, unless its files or its disk Worker are gone. */
+  /** A runtime that ends has saved everything, unless its files or its disk Worker are gone. And no old tab deletes the files of a new one. */
   SAVES_ALL: "tabs.saves-everything",
   /** Each lease, start and presence ends with the reason for it. */
   TELLS_WHY: "tabs.every-end-tells-its-reason",

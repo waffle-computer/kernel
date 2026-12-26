@@ -86,6 +86,8 @@ export class FakeOpfsDirectory {
   private broken = false
   /** On the root: OPFS was used again since the last clear. */
   private reopened = false
+  /** On the root: somebody has asked for it since the last clear, and has perhaps done nothing with it. */
+  private isAskedFor = false
   /** On the root: the last clear severed every handle from before it. */
   private severs = false
   /** On the root: how often the browser's storage process restarted; on a root handle, until then. */
@@ -108,10 +110,12 @@ export class FakeOpfsDirectory {
    * and the origin gets a new bucket at the same path. Open sync handles keep their files, which
    * no path reaches again. A create, a sync handle open or a remove through a handle made before
    * this fails `NotFoundError` and breaks the origin: every directory create after it fails
-   * `InvalidStateError` until the site is cleared again. Only a sync handle open on a file that was
-   * open at the clear does no harm: it fails as before, also after that client ended. The fake
-   * models lookup failures. Only the persistent browser tests exercise Chromium deleting the new
-   * bucket's files on a stale read. Calls on the root itself always reach the new bucket.
+   * `InvalidStateError` until the site is cleared again. Once somebody has asked for the new root,
+   * such a call, a lookup or a listing breaks nothing, but deletes all files made since the clear, and
+   * whoever has one open goes on without an error. A sync handle open on a file that was open at the clear
+   * does no harm at all: it fails as before, also after that client ended. That Chromium deletes the
+   * new files also when an old sync handle closes is left to the persistent browser tests. Calls on
+   * the root itself always reach the new bucket.
    * `handle()` is what a page gets.
    */
   clearBucket(): void {
@@ -119,6 +123,7 @@ export class FakeOpfsDirectory {
     this.clearFiles()
     this.bucket++
     this.reopened = false
+    this.isAskedFor = false
     this.broken = false
   }
 
@@ -176,6 +181,7 @@ export class FakeOpfsDirectory {
 
   /** What `getDirectory()` answers `client` now: a handle on the root that a clear makes stale. */
   handle(client?: OpfsClient): FakeOpfsDirectory {
+    this.root.isAskedFor = true
     const handle = this.root.view(client)
     handle.bucket = this.root.bucket
     handle.restarts = this.root.restarts
@@ -198,10 +204,10 @@ export class FakeOpfsDirectory {
   /** A call through this handle on `name`; `writes` when it creates, opens or removes. */
   private reach(name: string, writes: boolean): void {
     this.requireAlive()
-    if (this !== this.root && this.bucket !== this.root.bucket) {
-      if (writes) this.root.broken = true
-      throw notFound(name)
-    }
+    if (this === this.root || this.bucket === this.root.bucket) return
+    if (this.root.isAskedFor) this.root.clearFiles()
+    else if (writes) this.root.broken = true
+    throw notFound(name)
   }
 
   /** Fail if the browser has ended this handle. */
@@ -405,8 +411,10 @@ export class FakeOpfsDirectory {
   async *values(): AsyncIterableIterator<OpfsEntry> {
     this.hooks.onList?.(this.prefix)
     const stale = this !== this.root && this.bucket !== this.root.bucket
-    if (stale && this.prefix === "" && this.root.reopened && !this.root.severs)
+    if (stale && this.prefix === "" && this.root.reopened && !this.root.severs) {
+      this.root.clearFiles()
       throw brokenOriginError()
+    }
     this.reach(this.prefix, false)
     if (this.root.broken) throw brokenOriginError()
     this.root.reopened = true

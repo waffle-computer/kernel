@@ -54,6 +54,7 @@ export class Site {
       opened: (client) => this.ownerOf(client).hearsOfFile(client, true),
       closed: (client) => this.ownerOf(client).hearsOfFile(client, false),
       refused: (client, isByChance) => this.ownerOf(client).isRefused(client, isByChance),
+      deletes: (client, isInTime) => this.rules.deletes(this.ownerOf(client), isInTime),
       writes: (client, bytes, before) => this.wrote(client, bytes, before),
       asksForAll: (client) => {
         const asker = this.pageNamed(client)

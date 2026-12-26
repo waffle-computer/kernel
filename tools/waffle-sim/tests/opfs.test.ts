@@ -56,3 +56,36 @@ test("a try to open a file that was closed before the clear breaks the site's fi
     expect(origin.opfs.originBroken).toBe(true)
   }
 })
+
+test("once a new page has asked for the site's files, such a try deletes what was made since the clear", async () => {
+  const { origin, handle, attempt, findAnew } = await site()
+  handle.close()
+  origin.clearSiteData()
+  const fresh = await (await findAnew()).createSyncAccessHandle()
+  expect(await attempt()).toBe(GONE)
+  expect(origin.opfs.originBroken).toBe(false)
+  expect(origin.opfs.names()).toEqual([])
+  // Whoever has the new file open hears nothing of it.
+  expect(fresh.write(new Uint8Array(1))).toBe(1)
+})
+
+test("a listing of the folder from before the clear deletes them too", async () => {
+  const { origin, findAnew } = await site()
+  const old = origin.opfs.handle(new OpfsClient("old"))
+  origin.clearSiteData()
+  const fresh = origin.opfs.handle(new OpfsClient("new"))
+  await fresh.getDirectoryHandle("made", { create: true })
+  await findAnew()
+  const listing = Array.fromAsync(old.values())
+  expect(await listing.catch((error: Error) => error.name)).toBe("InvalidStateError")
+  expect(origin.opfs.names()).toEqual([])
+})
+
+test("a question for the site's folder is enough, and then such a try breaks nothing", async () => {
+  const { origin, handle, attempt } = await site()
+  handle.close()
+  origin.clearSiteData()
+  origin.opfs.handle(new OpfsClient("new"))
+  expect(await attempt()).toBe(GONE)
+  expect(origin.opfs.originBroken).toBe(false)
+})
