@@ -1,7 +1,8 @@
 /** What a program changes while its tab saves for the last time and gives its file away. The page says nothing more meanwhile. */
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { isDirty } from "../../../kernel/core.ts"
 import { isAllSaved } from "../../../kernel/page/own-disk.ts"
+import { SharedDisk } from "../../../store/disk/disk.ts"
 import { fileState, letGo } from "../../../store/disk/disk-hold.ts"
 import { hasUnsaved, type StoreWords } from "../../../store/disk/unsaved.ts"
 import { FileState, Head, layoutOf, type SharedStore } from "../../kernel/core.ts"
@@ -155,8 +156,13 @@ test.each<{ how: string; course: Omit<Course, "changes"> }>([
   },
 )
 test("a disk that refuses the last save is not asked once more", async () => {
+  const saves = spyOn(SharedDisk.prototype, "save")
   const { file, isSaved } = await lastSave({ changes: 0, isFull: true })
-  expect([file.refusals, isSaved]).toEqual([1, false])
+  const lastSaves = saves.mock.calls.filter(([, isLast]) => isLast).length
+  saves.mockRestore()
+  // One save can try more than once.
+  expect(file.refusals).toBeGreaterThan(0)
+  expect([lastSaves, isSaved]).toEqual([1, false])
 })
 
 /** Which sectors that were not flushed yet the disk has all the same. */
