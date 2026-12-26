@@ -150,8 +150,8 @@ export const aheadCases: readonly PageCase[] = [
     },
   },
   {
-    name: "a program whose adapter never comes ends at its own limit, or when its `connect` fails, and the next one starts",
-    right: ["deadline", STARTED, REFUSED],
+    name: "while the adapter doesn't come, a program ends at its own limit, or when its `connect` fails, and later the next one starts",
+    right: ["deadline", REFUSED, STARTED],
     async got(place) {
       const [slow, refusing] = [1, 2].map(() => `${HELD_ADAPTER}${crypto.randomUUID()}`)
       const connect = (): never => {
@@ -162,7 +162,10 @@ export const aheadCases: readonly PageCase[] = [
         await loadAhead(own, OTHER, `${refusing}.js`, { connect })
         await Promise.all([untilAsked(slow!), untilAsked(refusing!)])
         const { stopRequested } = await own.runtime.run(OWN, [], { deadlineMs: LAST_LOOK_MS })
-        return [stopRequested, await endOf(own, OWN), await endOf(own, OTHER)]
+        const refused = await endOf(own, OTHER)
+        // WebKit has one request for all Workers of a page that ask for the same address, so the next one waits for that answer too.
+        await fetch(`${slow}.go`)
+        return [stopRequested, refused, await endOf(own, OWN)]
       })
     },
   },
