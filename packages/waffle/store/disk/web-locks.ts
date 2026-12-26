@@ -137,8 +137,6 @@ export class KeptLock {
     return insist(
       () =>
         new Promise<void>((held, failed) => {
-          // A browser that has refused it until now isn't asked again for nobody.
-          if (this.isOver) return held()
           let isHeld = false
           const keep = (): Promise<void> => {
             isHeld = true

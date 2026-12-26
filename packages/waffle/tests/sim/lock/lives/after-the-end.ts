@@ -1,6 +1,6 @@
 /** What a Worker still does after the page has told it to stop or the browser has ended it, while the page and another Worker want the lock. */
 import type { Access, Case, ThreadRunner, ThreadSuite } from "../../engine.ts"
-import { Happened } from "../../threads.ts"
+import { Happened, type Note } from "../../threads.ts"
 import { isAtLock, type Script } from "../lock-orders.ts"
 import { AT_WORK } from "../watch.ts"
 import {
@@ -57,6 +57,27 @@ abstract class GoesOn extends LastWins {
     const last = this.givesBack(other, has)?.step ?? Infinity
     const steps = this.accessesOf(other, before).filter(isAtWork)
     for (const { own, step } of steps) if (step <= last) yield script.concat([[other, own, VICTIM]])
+  }
+  /** The heir's first change that is done when the page could come. */
+  protected heirWhenReady(): Note {
+    return this.notes.find(
+      ({ actor, kind, at }) => actor === HEIR && kind === (N.DONE as number) && at > PAGE_READY,
+    )!
+  }
+  /** What it does once it knows that it has to stop. */
+  private afterStop(script: Script): readonly Access[] {
+    this.look(script)
+    return this.accessesOf(VICTIM, this.noted(VICTIM, N.STOPPED)!.step).filter(isAtWork)
+  }
+  /** The victim hears in this order that it has to stop, and somebody else comes at each step after that. */
+  protected *stopped(script: Script): Generator<Case<LivesPlan>> {
+    this.chooseSeed(script, N.LOADED)
+    const steps = this.afterStop(script)
+    yield this.caseWith(script)
+    for (const beside of this.before(script, steps)) {
+      yield this.caseWith(beside)
+      for (const between of this.between(beside)) yield this.caseWith(between)
+    }
   }
 }
 /**
@@ -133,28 +154,75 @@ export class FreesAfterStop extends GoesOn {
     // The victim waits after each change, and the page would come there. So the heir makes the time pass before its first one.
     const heirFirst: Script = [[VICTIM, 1, HEIR]]
     this.look(heirFirst)
-    const ready = this.notes.find(
-      ({ actor, kind, at }) => actor === HEIR && kind === (N.DONE as number) && at > PAGE_READY,
-    )!
+    const ready = this.heirWhenReady()
     const begins = heirFirst.concat([[HEIR, this.givesBack(HEIR, ready.step)!.own + 1, VICTIM]])
     this.look(begins)
     const done = this.noted(VICTIM, N.DONE, ready.step)!
     return begins.concat([[VICTIM, this.givesBack(VICTIM, done.step)!.own + 1, PAGE]])
   }
-  /** What it does once it knows that it has to stop. */
-  private afterStop(script: Script): readonly Access[] {
-    this.look(script)
-    return this.accessesOf(VICTIM, this.noted(VICTIM, N.STOPPED)!.step).filter(isAtWork)
+  override *all(): Generator<Case<LivesPlan>> {
+    for (const script of this.victimGoesOn(this.pageComes())) yield* this.stopped(script)
+  }
+}
+
+/**
+ * Its only call breaks down when so many accesses were made after the change. Then one of its files is still to be freed. It does not
+ * rest after that, or the page would come there each time, and it would hear that it has to stop before it frees anything.
+ */
+const seeks = (steps: number): Partial<Life> => ({
+  times: 1,
+  restMs: 0,
+  frees: true,
+  loads: 1,
+  seeks: true,
+  cut: { change: 0, steps, whenDone: true },
+})
+/** More than it makes. */
+const UNCUT = 1 << 20
+/**
+ * The victim still has a file to free after a call that broke down, and does that once it has looked for a program in vain. It hears
+ * that it has to stop when it takes the lock for that.
+ */
+class SeeksAfterStop extends GoesOn {
+  constructor(
+    runner: ThreadRunner<LivesPlan>,
+    suite: ThreadSuite<LivesPlan>,
+    whole: LivesPlan,
+    steps: number,
+  ) {
+    const life = { ...whole.lives[0]![0]!, ...seeks(steps) }
+    super(runner, suite, { ...whole, lives: whole.lives.with(0, [life]).with(1, [busyHeir]) })
+  }
+  private victimsTurn(): Script {
+    const heirFirst: Script = [[VICTIM, 1, HEIR]]
+    this.look(heirFirst)
+    const ready = this.heirWhenReady()
+    return heirFirst.concat([[HEIR, this.givesBack(HEIR, ready.step)!.own + 1, VICTIM]])
+  }
+  /** From when its change is done until it takes the lock again to free the second file. */
+  stepsUntilItFrees(): number {
+    this.look(this.victimsTurn())
+    const done = this.noted(VICTIM, N.DONE)!.step
+    const before = this.accessesOf(VICTIM).findLast(({ step }) => step <= done)!
+    return this.takes(VICTIM, this.givesBack(VICTIM, done)!.step)!.own - before.own - 1
+  }
+  /** The page comes each time that the victim is about to take the lock for something else than its change. */
+  private pageComesEachTime(): readonly Script[] {
+    const begins = this.victimsTurn()
+    this.look(begins)
+    const takes = this.allTakes(VICTIM, this.noted(VICTIM, N.TIDIED)!.step)
+    return takes.map(({ own }) => begins.concat([[VICTIM, own, PAGE]]))
   }
   override *all(): Generator<Case<LivesPlan>> {
-    for (const script of this.victimGoesOn(this.pageComes())) {
-      this.chooseSeed(script, N.LOADED)
-      const steps = this.afterStop(script)
-      yield this.caseWith(script)
-      for (const beside of this.before(script, steps)) {
-        yield this.caseWith(beside)
-        for (const between of this.between(beside)) yield this.caseWith(between)
-      }
-    }
+    for (const comes of this.pageComesEachTime())
+      for (const script of this.victimGoesOn(comes)) yield* this.stopped(script)
   }
+}
+export function seeksAfterStop(
+  runner: ThreadRunner<LivesPlan>,
+  suite: ThreadSuite<LivesPlan>,
+  whole: LivesPlan,
+): Iterable<Case<LivesPlan>> {
+  const steps = new SeeksAfterStop(runner, suite, whole, UNCUT).stepsUntilItFrees()
+  return new SeeksAfterStop(runner, suite, whole, steps).all()
 }

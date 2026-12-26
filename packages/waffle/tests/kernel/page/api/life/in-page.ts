@@ -18,6 +18,11 @@ export async function sh(runtime: Runtime, script: string): Promise<string> {
 }
 const errnoName = (errno: ErrnoCode): string =>
   Object.entries(Errno).find(([, value]) => value === errno)![0]
+/** The name of an error, the reason for it if it has one, and its message. */
+function partsOf(error: Error & { readonly reason?: string }): readonly string[] {
+  const { name, reason, message } = error
+  return [name, String(reason), message]
+}
 /** Nothing, or why it failed. */
 export async function codeOf(work: Promise<unknown>): Promise<string | undefined> {
   try {
@@ -302,18 +307,25 @@ const inPage = {
     await Promise.all(writing)
     return found
   },
-  /** Nothing, or the name of the error, the reason for it and its message. */
+  /** Nothing, or what is wrong. */
   write: (path: string): Promise<readonly string[] | undefined> =>
     live()
       .filesystem.writeFile(path, "text")
-      .then(
-        () => undefined,
-        (error: Error & { readonly reason?: string }) => [
-          error.name,
-          String(error.reason),
-          error.message,
-        ],
-      ),
+      .then(() => undefined, partsOf),
+  /** How a program with an adapter ends, and what goes wrong while it is loaded. */
+  async adapted(name: string) {
+    const module = new Blob(["export default () => ({ imports: {} })"], { type: "text/javascript" })
+    const path = `/usr/bin/${name}`
+    const wrong: (readonly string[])[] = []
+    live().registerAdapter(name, URL.createObjectURL(module))
+    live().registerProgram(path, {
+      adapter: name,
+      source: async () => new Uint8Array(await (await fetch("/programs/echo.wasm")).arrayBuffer()),
+      onLoad: (state) => state.kind === "error" && wrong.push(partsOf(state.error as Error)),
+    })
+    const { exit } = await live().run(path)
+    return { end: `${exit?.kind} ${exit?.code}`, wrong }
+  },
   /** Kills it once it has a process, whether a Worker has that yet or not. */
   async killed(script: string): Promise<unknown> {
     const command = live().spawn(DASH, ["-c", script], { env: ENV })

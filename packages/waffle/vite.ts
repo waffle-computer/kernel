@@ -98,7 +98,8 @@ function workerOutput(): Plugin {
     name: "waffle:worker-output",
     options(options) {
       split = isRuntimeEntry(options.input, DISPLAY_WORKER_ENTRY)
-      return null
+      // An app names a program's adapter with `./adapter.ts?worker&url`. Without this, Vite takes its default export away.
+      return { ...options, preserveEntrySignatures: "exports-only" }
     },
     outputOptions(options) {
       if (split) return
