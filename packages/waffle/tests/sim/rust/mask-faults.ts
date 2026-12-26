@@ -7,7 +7,7 @@ import { fault } from "../lock/changes.ts"
 import { MaskProperty } from "../parts/mask/rules.ts"
 import { Crate } from "./crates.ts"
 
-const { LOCK, MASKS, SIGNALS } = Crate
+const { CALLS, LOCK, MASKS, SIGNALS } = Crate
 const { ARRIVES, HELD } = MaskProperty
 
 export const maskFaults = [
@@ -63,6 +63,14 @@ export const maskFaults = [
     }
     return Ok(old);
 `,
+  ),
+  // Then it goes on for ever if it computes and makes no call that waits.
+  fault(
+    "ended-by-a-signal-and-not-told",
+    ThreadProperty.NO_ERROR,
+    CALLS,
+    "has_signal || thread.kill().get().is_some() || process.stopped().get().is_some()",
+    "has_signal",
   ),
   fault(
     "called-before-the-word-changes",

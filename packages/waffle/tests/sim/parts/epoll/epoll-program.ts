@@ -35,6 +35,7 @@ import {
   PROGRAM,
   Saw,
   Trigger,
+  upperHalfOf,
   WATCHES,
 } from "./plan.ts"
 import { check } from "./rules.ts"
@@ -74,12 +75,15 @@ function change(context: Context<EpollPlan>, tables: Tables): void {
   const calls = callsOf(context, tables, PROGRAM_SLOT)
   tables.kernel.mutex.chaos = atRisk
   if (reads) return note(N.CHANGED, read(calls, hasBytes))
-  note(N.CHANGED, calls.control(EPOLL, how, fdOf(which), EVENTS[now], newNumber(which)))
+  const number = newNumber(which)
+  const upper = upperHalfOf(number)
+  note(N.CHANGED, calls.control(EPOLL, how, fdOf(which), EVENTS[now], number, upper))
 }
 function hear(context: Context<EpollPlan>, tables: Tables): void {
   const { note } = context
   const calls = callsOf(context, tables, PARENT_SLOT)
-  const tell = (number: number, events: number) => note(N.TOLD, number, events)
+  const tell = (number: number, upper: number, events: number) =>
+    note(N.TOLD, number, events, upper)
   note(N.HEARD, calls.wait(EPOLL, MOST, tell))
 }
 async function endAndWrite(context: Context<EpollPlan>): Promise<void> {
@@ -153,7 +157,9 @@ export const subject: Subject<EpollPlan> = {
     for (let which = 0; which <= WATCHES; which++) {
       if (which > 0) scene.copy(parent, FROM)
       if (which === WATCHES) continue
-      scene.watch(parent, EPOLL, fdOf(which), EVENTS[old], oldNumber(which))
+      const number = oldNumber(which)
+      const upper = upperHalfOf(number)
+      scene.watch(parent, EPOLL, fdOf(which), EVENTS[old], number, upper)
     }
     if (hasBytes) scene.write(parent, TO)
     if (isHeard) scene.heard(parent, EPOLL, MOST)

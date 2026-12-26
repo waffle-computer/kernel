@@ -2,7 +2,7 @@
 import { FdFlag } from "../../../../kernel/abi/wire.ts"
 import { Step } from "../../../../kernel/core/shared-numbers.ts"
 import { Ctl, EPOLL_EVENT_BYTES, Epolls, F, KernelRows, Kind } from "../../../kernel/core.ts"
-import { AT_POSITION } from "../../rust/program.ts"
+import { AT_POSITION, wholeOf } from "../../rust/program.ts"
 import { SceneInRust } from "../../rust/scene.ts"
 import type { WasmAlone } from "../../threads.ts"
 import { type Scene, SceneInTypeScript } from "../scene.ts"
@@ -17,8 +17,15 @@ export interface EpollScene extends Scene {
   epoll(slot: number): void
   /** Its calls on this descriptor don't wait, as `fcntl` says it. */
   neverWaits(slot: number, fd: number): void
-  /** The epoll tells this number when there is one of these events at `fd`. */
-  watch(slot: number, epoll: number, fd: number, events: number, number: number): void
+  /** The epoll tells this number when there is one of these events at `fd`. `upper` is its other half. */
+  watch(
+    slot: number,
+    epoll: number,
+    fd: number,
+    events: number,
+    number: number,
+    upper: number,
+  ): void
   write(slot: number, fd: number): void
   /** The numbers of at most so many watches that have news now. */
   heard(slot: number, epoll: number, most: number): readonly number[]
@@ -34,8 +41,15 @@ class InTypeScript extends SceneInTypeScript implements EpollScene {
     const word = FILE_BASE + kernel.file(slot, fd) * F.WORDS + F.Flags
     kernel.update(() => kernel.set(word, kernel.words[word]! | FdFlag.NONBLOCK))
   }
-  watch(slot: number, epoll: number, fd: number, events: number, number: number): void {
-    this.works(this.epolls.control(slot, epoll, Ctl.ADD, fd, events, number, 0))
+  watch(
+    slot: number,
+    epoll: number,
+    fd: number,
+    events: number,
+    number: number,
+    upper: number,
+  ): void {
+    this.works(this.epolls.control(slot, epoll, Ctl.ADD, fd, events, number, upper))
   }
   write(slot: number, fd: number): void {
     const { kernel } = this
@@ -55,10 +69,18 @@ class InRust extends SceneInRust implements EpollScene {
   neverWaits(slot: number, fd: number): void {
     this.works(this.calls.set_flags(this.core.caller(slot), fd, FdFlag.NONBLOCK))
   }
-  watch(slot: number, epoll: number, fd: number, events: number, number: number): void {
+  watch(
+    slot: number,
+    epoll: number,
+    fd: number,
+    events: number,
+    number: number,
+    upper: number,
+  ): void {
     const { calls, core } = this
     const caller = core.caller(slot)
-    this.works(calls.epoll_control(caller, epoll, Ctl.ADD, fd, events, BigInt(number)))
+    const data = wholeOf(number, upper)
+    this.works(calls.epoll_control(caller, epoll, Ctl.ADD, fd, events, data))
   }
   write(slot: number, fd: number): void {
     const { calls, core } = this

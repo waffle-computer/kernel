@@ -29,7 +29,7 @@ export enum Key {
   START = 0x11,
   STOP = 0x13,
 }
-/** So many letters and a new line, or one key. */
+/** So many letters and a new line, or one key. With both, the key comes first. */
 export interface Typed {
   readonly afterMs: number
   readonly letters: number

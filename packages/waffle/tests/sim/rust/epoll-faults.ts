@@ -9,11 +9,12 @@ import { PartProperty } from "../parts/rules.ts"
 import { Crate } from "./crates.ts"
 
 const { EPOLL, WAITS, WATCHES } = Crate
-const { TELLS } = EpollProperty
+const { ANSWERS, TELLS } = EpollProperty
 const { PROGRESS } = ThreadProperty
 const { TABLES } = PartProperty
 
 export const epollFaults = [
+  fault("upper-half-of-a-number-lost", ANSWERS, WATCHES, "(asked.data >> u32::BITS) as u32", "0"),
   fault(
     "told-again-although-nothing-changed",
     TELLS,

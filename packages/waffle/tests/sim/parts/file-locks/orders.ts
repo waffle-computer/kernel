@@ -1,6 +1,6 @@
 /** Two programs that want each other's bytes. One goes on in the middle of the other one's calls, or that one ends there. */
 import { LockKind, LockMode } from "../../../kernel/core.ts"
-import type { Case, ThreadSuite } from "../../engine.ts"
+import type { Case, ThreadRunner, ThreadSuite } from "../../engine.ts"
 import { LockOrders, type Script } from "../../lock/lock-orders.ts"
 import { searchOf } from "../../lock/scripted.ts"
 import { everyTurnOf } from "../every-turn.ts"
@@ -30,11 +30,8 @@ const planFor = (kind: LockKind): FileLocksPlan => ({
 const plans = [LockKind.PROCESS, LockKind.FILE, LockKind.FLOCK].map(planFor)
 
 class EveryEnd extends LockOrders<FileLocksPlan> {
-  *all(): Generator<Case<FileLocksPlan>> {
-    for (const plan of plans) yield* this.endsOf(plan)
-  }
   /** The other one asks as soon as the first one has locked everything. When that one has ended before, it asks later. */
-  private *endsOf(plan: FileLocksPlan): Generator<Case<FileLocksPlan>> {
+  *endsOf(plan: FileLocksPlan): Generator<Case<FileLocksPlan>> {
     this.look([], { plan })
     const got = this.noted(VICTIM, N.GOT)!
     const script: Script = [[VICTIM, this.accessesOf(VICTIM, got.step)[0]!.own, WAITER]]
@@ -65,7 +62,10 @@ export const fileLockSearchesOf = (suite: ThreadSuite<FileLocksPlan>) => ({
   "every-end-of-a-lock-change": searchOf(
     suite,
     [FileLocksMoment.WAITED, FileLocksMoment.FREED],
-    (runner) => new EveryEnd(runner, suite, plans[0]!, VICTIM).all(),
+    ...plans.map(
+      (plan) => (runner: ThreadRunner<FileLocksPlan>) =>
+        new EveryEnd(runner, suite, plan, VICTIM).endsOf(plan),
+    ),
   ),
 })
 export const fileLockSearches = fileLockSearchesOf(fileLocks)

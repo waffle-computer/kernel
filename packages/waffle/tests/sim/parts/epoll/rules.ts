@@ -4,7 +4,7 @@ import { Happened, type Note, type Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { PartRules } from "../rules.ts"
 import { hearings, When, WHENS } from "./model.ts"
-import { type EpollPlan, N, PAGE, PARENT, PROGRAM, Saw } from "./plan.ts"
+import { type EpollPlan, N, PAGE, PARENT, PROGRAM, Saw, upperHalfOf } from "./plan.ts"
 
 export const EpollProperty = {
   /** All that the parent hears fits the epoll as it was, or all of it fits what the program made of it. */
@@ -52,7 +52,7 @@ class Story {
     this.parts = new PartRules(rules, PAGE)
   }
   add(note: Note): void {
-    const { actor, kind, a, b, step } = note
+    const { actor, kind, a, b, d, step } = note
     this.parts.add(note)
     const { holder } = this.parts.lock.owners
     if (holder === PARENT) this.wasFirst = this.hasBegun
@@ -71,7 +71,10 @@ class Story {
       case N.TOLD:
         if (this.first.length === 0) this.isAhead = this.wasFirst
         this.first.push(a)
-        return this.answers(b === Ready.In, `watch ${a} told of the events ${b} at step ${step}`)
+        return this.answers(
+          b === Ready.In && d === upperHalfOf(a),
+          `watch ${a}, with ${d} as the upper half, told of the events ${b} at step ${step}`,
+        )
       case N.HEARD:
         return this.answers(a === this.first.length, `epoll_wait answered ${a} at step ${step}`)
       case N.BURIED:

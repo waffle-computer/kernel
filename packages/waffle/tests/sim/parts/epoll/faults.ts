@@ -5,9 +5,16 @@ import { PartProperty } from "../rules.ts"
 import { EpollProperty } from "./rules.ts"
 
 const { EPOLL } = Source
-const { TELLS } = EpollProperty
+const { ANSWERS, TELLS } = EpollProperty
 
 export const faults = [
+  fault(
+    "upper-half-of-a-number-lost",
+    ANSWERS,
+    EPOLL,
+    "    words[row + W.DataHigh] = dataHigh\n",
+    "",
+  ),
   fault(
     "row-of-a-watch-emptied-without-a-note",
     PartProperty.TABLES,

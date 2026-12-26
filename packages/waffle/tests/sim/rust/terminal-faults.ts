@@ -73,9 +73,9 @@ const ofOutput = [
   fault(
     "page-told-of-output-only-when-it-has-all-before",
     SCREEN,
-    TERMINALS,
-    "        !global::screens().has_set_bits(self.bit())\n",
-    "        self.row().ends().out_tail().is(self.row().ends().shown().get()) && !global::screens().has_set_bits(self.bit())\n",
+    SCREENS,
+    "    terminal.save(locked, cursor.head);\n",
+    "    let before = terminal.ends().shown().load();\n    let has_all = terminal.ends().out_tail().load() == before;\n    terminal.save(locked, if has_all { cursor.head } else { before });\n",
   ),
   fault(
     "printed-although-a-key-has-stopped-it",

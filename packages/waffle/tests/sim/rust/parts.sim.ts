@@ -21,6 +21,7 @@ const ONLY_IN_ORDERS = {
   "nobody-looks-again-after-a-death": "every-end-of-a-lock-change-in-rust",
   "added-watch-counted-without-a-note": "every-end-of-one-epoll-change-in-rust",
   "block-taken-without-a-note": "every-end-of-a-write-in-rust",
+  "more-room-without-a-note": "every-end-of-a-write-in-rust",
   "begins-anew-without-a-note": "every-end-of-a-new-beginning-in-rust",
   "long-read-that-does-not-look-again": "every-stop-of-a-read-in-place-in-rust",
   "given-up-and-counted-in-two-changes": "every-end-of-a-lock-change-in-rust",
@@ -29,6 +30,7 @@ const ONLY_IN_ORDERS = {
   "newer-size-forgotten": "a-writer-that-sees-to-the-page-in-rust",
   "no-second-look-at-the-room": "every-stop-of-a-writer-without-room-in-rust",
   "output-of-an-ended-writer-never-told": "every-end-of-a-writer-in-rust",
+  "keys-dropped-that-nobody-has-looked-at": "keys-while-the-input-is-thrown-away-in-rust",
 } as const
 /** Those that take a few seconds. */
 const SHORT_LISTS = [

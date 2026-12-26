@@ -136,7 +136,8 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   while another one takes the lock over from it.
 - `pipe` has writers, readers, and a process that takes the blocks of empty pipes. Its checks know from the
   scheduler where each call has put its bytes, so they can say what every reader has to get, and whether
-  somebody sleeps on although there are bytes or room for it. In `pipe/orders.ts` one goes on in the middle
+  somebody sleeps on although there are bytes or room for it. Whenever somebody gives the lock back, the pipe
+  has to have as much room as it says. In `pipe/orders.ts` one goes on in the middle
   of the other one's calls: a reader and a writer, or a writer and whoever takes the pipe's block. In one
   more list the pipe gets a block while a writer waits for room. In some runs all readers leave and writers
   have to hear of that, or a process ends in the middle of a call and the page takes back what it had begun.
@@ -159,9 +160,13 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
 
 Some things do not happen in these suites yet:
 
+- `mask`: a signal that comes just before the call that holds it back has to be handled first, and nobody
+  checks that.
+- `fast-calls`: a copy never takes the place of an open descriptor, and none is marked to close with the next
+  `exec`. Nobody closes the last descriptor of a file.
 - `pipe`: at most one process ends in the middle of a call, and none both reads and writes.
 - `epoll`: no watched file is closed or replaced, nobody hears of a hangup, and all watches wait for bytes
-  in a pipe.
+  in a pipe. The parent always asks for more events than there are, and never ends in the middle of its call.
 - `file-locks`: no program opens a file twice, and none closes its last descriptor of one before it ends.
 - `terminal`: one program reads at most, and it always waits for what is typed. When a Worker hears that it
   has to stop, nothing tidies up after the call that was cut short.

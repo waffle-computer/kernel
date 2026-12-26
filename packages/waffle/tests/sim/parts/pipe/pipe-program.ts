@@ -182,6 +182,7 @@ const FIELDS: ReadonlyMap<number, Saw> = new Map([
   [ROW + K.I.Tail, Saw.TAIL],
   [ROW + K.I.Block, Saw.BLOCK],
   [ROW + K.I.State, Saw.STATE],
+  [ROW + K.I.Bytes, Saw.BYTES],
 ])
 class PipeWatch extends CallWatch {
   /** Also from whoever undoes a change, with an atomic store for each word. */
