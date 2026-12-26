@@ -1,5 +1,10 @@
 /** A disk Worker's place in line for its volume. It waits for the lock, makes sure that the file is still the site's, and opens it. */
-import { SiteCleared, VolumeFile, openUnlessCleared } from "../../store/disk/disk-file.ts"
+import {
+  SiteCleared,
+  VolumeFile,
+  openUnlessCleared,
+  stopIfCleared,
+} from "../../store/disk/disk-file.ts"
 import { holdVolume } from "../../store/disk/disk-watch.ts"
 import { type SignBook, SiteSign } from "../../store/disk/site-sign.ts"
 import type { GiveBack } from "../../store/disk/web-locks.ts"
@@ -110,7 +115,10 @@ export class Line<F = VolumeFile> {
    * it now. But not for ever: after a clear, Chromium 159 can refuse a file for good.
    */
   private openFile(sign: SiteSign): Promise<F> {
-    const open = (): Promise<F> => this.browser.openFile(this.at.file, sign)
+    const open = async (): Promise<F> => {
+      await stopIfCleared(sign)
+      return this.browser.openFile(this.at.file, sign)
+    }
     return patiently(() => openUnlessCleared(open, { sign: Promise.resolve(sign) }), {
       limitMs: this.limitMs,
       isAnswer: (error) => error instanceof SiteCleared,
