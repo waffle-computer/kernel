@@ -254,20 +254,15 @@ fn step_of_device(
     step: Step,
 ) -> Result<u32, Stop> {
     let number = file.row().aux().get();
-    let brought = read_device(outside, me, number, bytes);
+    let count = read_device(outside, me, number, bytes);
     // Without other threads too: the one that has put something else there may have ended since.
-    if let Ok(count) = brought
-        && count > 0
-        && step.has_more()
-        && me.thread.uses().is(None)
-    {
+    if count > 0 && step.has_more() && me.thread.uses().is(None) {
         return keep_device(outside, me.number(), fd, step, number, count).unpack();
     }
     if !is_device(opened(me, fd, step)?, number) {
         return Err(ANOTHER_BY_NOW.into());
     }
-    // A file that is closed meanwhile has any number, so this counts only now.
-    Ok(brought?)
+    Ok(count)
 }
 /// A function of its own: inside of `read` it would need a stack in memory. Answers `count`, what the step has brought.
 #[inline(never)]
@@ -295,17 +290,19 @@ fn is_device(file: FileId, number: i32) -> bool {
     let row = file.row();
     row.kind().is(FileKind::Device) && row.aux().is(number) && row.flags().get().may_read()
 }
-/// One that has nothing, or only zeros. JavaScript has the random ones.
+/// One that has nothing, or only zeros. JavaScript has the random ones. A file that is closed meanwhile can have any number here, and
+/// then the caller drops what this brings.
 #[inline(always)]
-fn read_device(outside: &Outside, me: Caller, number: i32, bytes: u32) -> Result<u32, Refusal> {
+fn read_device(outside: &Outside, me: Caller, number: i32, bytes: u32) -> u32 {
     let count = bytes.min(STAGE_BYTES);
     match abi::Numbered::from_number(number) {
-        Some(Device::Null) => return Ok(0),
-        Some(Device::Zero | Device::Full) => me.area().stage().part(0, count).clear(),
+        Some(Device::Null) => return 0,
         Some(Device::Random | Device::Urandom) => host::random(outside, count),
-        Some(Device::Tty) | None => return Err(Refusal::NotHere),
+        Some(Device::Zero | Device::Full | Device::Tty) | None => {
+            me.area().stage().part(0, count).clear();
+        }
     }
-    Ok(count)
+    count
 }
 
 #[inline(always)]
