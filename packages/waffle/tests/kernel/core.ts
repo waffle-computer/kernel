@@ -106,6 +106,7 @@ export { type Address, SocketState } from "../../kernel/core-ts/terminals/kernel
 export * as KernelRows from "../../kernel/core-ts/combined/kernel/layout.ts"
 export * as ModuleRows from "../../kernel/core-ts/terminals/kernel/rows.ts"
 export {
+  newRead,
   PTY_MAJOR,
   Terminals,
   Y as TerminalRow,
@@ -113,6 +114,7 @@ export {
 export {
   Cc,
   CC_BYTE,
+  defaultTermios,
   FlowCall,
   Flush,
   Iflag,

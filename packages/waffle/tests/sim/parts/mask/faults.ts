@@ -4,9 +4,16 @@ import { Source } from "../changes.ts"
 import { MaskProperty } from "./rules.ts"
 
 const { FAST, KERNEL, TABLES } = Source
-const { ARRIVES, HELD } = MaskProperty
+const { ARRIVES, FIRST, HELD } = MaskProperty
 
 export const faults = [
+  fault(
+    "held-back-although-it-came-before",
+    FIRST,
+    FAST,
+    "    const heldBack = next & blocked\n",
+    "    const heldBack = next\n",
+  ),
   fault(
     "only-the-first-thread-looks-at-a-signal-for-all",
     ARRIVES,
@@ -66,7 +73,7 @@ export const faults = [
     "slept-without-a-second-look",
     ThreadProperty.PROGRESS,
     TABLES,
-    "    sleep(kernel.words, kernel.workerWakeAt, wake)\n",
-    "    sleep(kernel.words, kernel.workerWakeAt, kernel.workerWake)\n",
+    "  sleep(kernel.words, kernel.workerWakeAt, seen, limitMs)\n",
+    "  sleep(kernel.words, kernel.workerWakeAt, kernel.workerWake, limitMs)\n",
   ),
 ]

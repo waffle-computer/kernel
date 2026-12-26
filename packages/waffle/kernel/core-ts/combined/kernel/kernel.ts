@@ -657,6 +657,9 @@ export class Kernel {
   /** Asks all other Workers to give up what they only keep. This one has done so. */
   starve(isExhausted: boolean): void {
     const count = this.core?.starve(isExhausted) ?? this.starveHere(isExhausted)
+    const seen = isExhausted ? this.exhausted : this.starved
+    // Another Worker has asked too since the last look, which is still to be heard.
+    if (count !== ((seen + 1) | 0)) return
     if (isExhausted) this.exhausted = count
     else this.starved = count
   }

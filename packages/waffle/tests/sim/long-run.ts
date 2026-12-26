@@ -1,5 +1,5 @@
 import { join } from "node:path"
-import { isKnown } from "./disk/known.ts"
+import { isKnown } from "./known.ts"
 import { type AnySuite, formatSeed, printCampaign, runCampaign, type Seed } from "./engine.ts"
 import type { Search } from "./lock/scripted.ts"
 

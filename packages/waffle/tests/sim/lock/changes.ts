@@ -1,7 +1,7 @@
 /** What is different here from the code that ships, and the files in which faults are planted. */
 import { join } from "node:path"
 import type { Mutant, SuiteMutant, ThreadSuite } from "../engine.ts"
-import { coreFile, tableFile } from "../disk/sources.ts"
+import { coreFile, kernelFile, tableFile } from "../disk/sources.ts"
 
 const PACKAGE = join(import.meta.dir, "..", "..", "..")
 export const Source = {
@@ -10,7 +10,7 @@ export const Source = {
   DISK_STATE: tableFile("disk-state.ts"),
   STORE: tableFile("shared-store.ts"),
   KERNEL: coreFile("combined", "kernel", "kernel.ts"),
-  BURIAL: join(PACKAGE, "kernel", "page", "burial.ts"),
+  BURIAL: kernelFile("page", "burial.ts"),
   /** The page's side there is written after `BURIAL`, and here after `System`. */
   TURNS: join(import.meta.dir, "turns", "turns-program.ts"),
   LIVES: join(import.meta.dir, "lives", "lives-program.ts"),

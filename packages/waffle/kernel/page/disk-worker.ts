@@ -23,7 +23,7 @@ import type {
   TellStage,
 } from "./disk-messages.ts"
 import { mountVolume } from "./disk-mount.ts"
-import { lookFirst, openOwn, takeAgain } from "./disk-open.ts"
+import { lookFirst, openOwn, openThere, takeAgain } from "./disk-open.ts"
 import { progressTeller, ToldFile } from "./disk-progress.ts"
 import { diskSleep, keepSaving, STORE_OWNER } from "./disk-sleep.ts"
 import { troubleOf } from "./disk-trouble.ts"
@@ -98,12 +98,13 @@ async function serveMemory({ memory, at, places }: MemorySetup, kernel: Kernel):
 async function erase(setup: EraseSetup): Promise<void> {
   const { name, life, pageLock, handoffTimeoutMs, programs } = setup
   try {
+    const look = await lookFirst()
     if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
     await holdLife(life)
     post({ here: true })
     // A page that has given this Worker up may have a runtime on the volume by now.
     await going.promise
-    await eraseVolume(name, programs, handoffTimeoutMs)
+    await eraseVolume(name, programs, handoffTimeoutMs, openThere(look))
     post({ erased: true })
   } catch (error) {
     post({ trouble: troubleOf(error) })

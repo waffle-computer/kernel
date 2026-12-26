@@ -1,0 +1,243 @@
+/** Programs at a terminal, each in a Worker of its own. They call the tables as the imports of a program do. */
+import {
+  Condemned,
+  Errno,
+  Ioctl,
+  type Kernel,
+  P,
+  Signal,
+  WaitFor,
+  WOULD_BLOCK,
+} from "../../../kernel/core.ts"
+import { ProgramInRust } from "../../rust/program.ts"
+import type { Run } from "../runs.ts"
+import type { Context } from "../../threads.ts"
+import { sleepWhile, untilWoken } from "../tables.ts"
+import { terminalCallsFor } from "./calls.ts"
+import { callsOf, isTypedLetter, lettersTyped, runsIn } from "./letters.ts"
+import {
+  Asks,
+  changesGroups,
+  FIRST_PROGRAM,
+  N,
+  setsMode,
+  SHELLS_GROUP,
+  type TerminalPlan,
+  type Writer,
+} from "./plan.ts"
+import { LEADER, leaderOf, PAGES_OWN, settingsOf, slotOf, type Tables } from "./tables.ts"
+
+const READ_BYTES = 1000
+/** More than anybody can get from a terminal that works. */
+const MOST_RUNS = 200
+/** It has to leave: a signal has ended its process. */
+class Left {}
+
+/** Before each call, and after each wait. One that is stopped sleeps on until it goes on. */
+function checked(kernel: Kernel, slot: number): void {
+  while (kernel.isStopped(slot)) if (kernel.blockWhileStopped(slot) !== 0) untilWoken(kernel, slot)
+  if (kernel.isEnding(slot)) throw new Left()
+}
+/** Makes a call again whenever something has happened, until there is an answer. */
+function through(
+  kernel: Kernel,
+  slot: number,
+  call: () => number,
+  until: () => number = () => Infinity,
+): number {
+  for (;;) {
+    checked(kernel, slot)
+    const answer = call()
+    if (answer !== WOULD_BLOCK) return answer
+    // The signal may have come before the call could note that it waits.
+    if (!kernel.isEnding(slot)) untilWoken(kernel, slot, until())
+  }
+}
+/** Says for all bytes who wrote them, and where they no longer count on. */
+export function tell(
+  note: Context<TerminalPlan>["note"],
+  what: N,
+  bytes: Uint8Array,
+  goesOn = false,
+): void {
+  note(what, bytes.length, Number(goesOn))
+  const each = ({ writer, first, length }: Run): void => note(N.RUN, writer, first, length)
+  for (const run of runsIn(bytes).slice(0, MOST_RUNS)) each(run)
+}
+
+function write({ me, note }: Context<TerminalPlan>, tables: Tables, writer: Writer): void {
+  const { kernel } = tables
+  const slot = slotOf(me - FIRST_PROGRAM)
+  const calls = terminalCallsFor(tables, slot, () => note(N.AGAIN), writer)
+  /** One call, and how much of it went in, or an errno when nothing did. */
+  const call = (bytes: Uint8Array): number => {
+    let [done, isTold] = [0, false]
+    const step = (): number => {
+      note(N.WRITES, bytes.length - done)
+      return calls.write(bytes, done)
+    }
+    calls.begin(bytes.length)
+    try {
+      while (done < bytes.length) {
+        const wrote = through(kernel, slot, step)
+        note(N.WROTE, wrote)
+        if (wrote < 0) return done || wrote
+        done += wrote
+      }
+      return done
+    } catch (error) {
+      isTold = error instanceof Condemned
+      throw error
+    } finally {
+      // One that was told to stop is out already, and the rules of the lock must not take this for something that it does.
+      if (!isTold) {
+        note(N.LEAVES)
+        calls.end()
+      }
+    }
+  }
+  for (const bytes of callsOf(writer, me - FIRST_PROGRAM)) {
+    for (let sent = 0; sent < bytes.length;) {
+      if (writer.polls) {
+        calls.begin()
+        through(kernel, slot, () => calls.pollRoom())
+        calls.end()
+      }
+      const wrote = call(bytes.subarray(sent))
+      if (wrote < 0 && wrote !== -Errno.AGAIN) return note(N.FAILED, wrote)
+      sent += Math.max(0, wrote)
+    }
+  }
+  note(N.DONE)
+}
+/** Reads until it has as many letters as are typed. When some were thrown away, it waits for more until the terminal is shut. */
+function read({ me, plan, note }: Context<TerminalPlan>, tables: Tables): void {
+  const { kernel } = tables
+  const slot = slotOf(me - FIRST_PROGRAM)
+  const calls = terminalCallsFor(tables, slot, () => note(N.AGAIN))
+  const into = new Uint8Array(READ_BYTES)
+  /** One call, and how many letters it got, or `undefined` when that was nothing. */
+  const call = (): number | undefined => {
+    calls.begin()
+    for (let [done, letters] = [0, 0]; ;) {
+      let goesOn = false
+      const step = (): number => {
+        note(N.READS, into.length - done)
+        const got = calls.read(into.subarray(done))
+        goesOn = got.goesOn
+        return got.count
+      }
+      const count = through(kernel, slot, step, () => calls.until)
+      if (count < 0 || (count === 0 && done === 0)) return void note(N.FAILED, count)
+      const got = into.subarray(done, done + count)
+      if (count > 0) tell(note, N.GOT, got, goesOn)
+      else note(N.READ_ENDS)
+      letters += got.filter(isTypedLetter).length
+      done += count
+      if (goesOn) continue
+      calls.end()
+      return letters
+    }
+  }
+  for (let left = lettersTyped(plan); left > 0;) {
+    const letters = call()
+    if (letters === undefined) return
+    left -= letters
+  }
+  note(N.DONE)
+}
+/** What a program does in its Worker, until it is through or a signal ends it. */
+function live({ note }: Context<TerminalPlan>, kernel: Kernel, slot: number, run: () => void) {
+  kernel.begin()
+  note(N.BEGINS, kernel.proc(slot, P.Group))
+  try {
+    run()
+    kernel.end(slot, 0)
+  } catch (error) {
+    if (!(error instanceof Left)) throw error
+    note(N.KILLED)
+    kernel.end(slot, kernel.exitOf(slot))
+  }
+}
+
+const REQUESTS = {
+  [Asks.GROUP]: Ioctl.TIOCSPGRP,
+  [Asks.MODE]: Ioctl.TCSETS,
+  [Asks.FRESH]: Ioctl.TCSETSF,
+  [Asks.DROP]: Ioctl.TCFLSH,
+} as const
+/** `nanosleep`. */
+function rest(kernel: Kernel, slot: number, ms: number): void {
+  const end = performance.now() + ms
+  const step = (): number => (performance.now() < end ? kernel.blockUntil(slot) : 0)
+  through(kernel, slot, step, () => end)
+}
+/** Asks for groups and settings. In the end it brings the reader to the front, lets all go on, and waits for them. */
+function lead({ plan, note }: Context<TerminalPlan>, tables: Tables): void {
+  const { kernel } = tables
+  const calls = terminalCallsFor(tables, LEADER, () => note(N.AGAIN))
+  const groups = Array.from(new Set(plan.groups))
+  const pidOf = (group: number): number => kernel.proc(leaderOf(plan, group), P.Pid)
+  const pids = new Map([SHELLS_GROUP].concat(groups).map((group) => [group, pidOf(group)]))
+  const toldWith = (what: Asks, value: number): Int32Array | undefined => {
+    if (what === Asks.GROUP) return Int32Array.of(pids.get(value)!)
+    return setsMode(what) ? settingsOf(value, plan.holdsBack) : undefined
+  }
+  const ask = (what: Asks, value: number): void => {
+    const told = toldWith(what, value)
+    calls.begin()
+    const step = (): number => {
+      note(N.ASKS, value, what)
+      return calls.ask(REQUESTS[what], told, value)
+    }
+    const answer = through(kernel, LEADER, step)
+    calls.end()
+    if (answer === 0) note(N.HAS, value, what)
+    else note(N.REFUSED, value, what, -answer)
+  }
+  for (const { afterMs, what, value } of plan.asks) {
+    rest(kernel, LEADER, afterMs)
+    ask(what, value)
+  }
+  if (changesGroups(plan)) {
+    ask(Asks.GROUP, plan.reads ? plan.groups.at(-1)! : groups[0]!)
+    for (const group of groups) kernel.killGroup(pids.get(group)!, Signal.CONT)
+  }
+  const out = new Int32Array(2)
+  const wait = (): number => kernel.wait(LEADER, WaitFor.Any, 0, true, out)
+  while (through(kernel, LEADER, wait) === 0);
+  note(N.DONE)
+}
+
+/** Whether the page has told this Worker to stop. It changes nothing any more then. */
+function untilTold({ note }: Context<TerminalPlan>, run: () => void): void {
+  try {
+    run()
+  } catch (error) {
+    if (!(error instanceof Condemned)) throw error
+    note(N.TOLD)
+  }
+}
+export function runProgram(context: Context<TerminalPlan>, tables: Tables): void {
+  const program = context.me - FIRST_PROGRAM
+  const writer = context.plan.writers[program]
+  const run = () => (writer ? write(context, tables, writer) : read(context, tables))
+  untilTold(context, () => live(context, tables.kernel, slotOf(program), run))
+}
+export function runShell(context: Context<TerminalPlan>, tables: Tables): void {
+  untilTold(context, () => live(context, tables.kernel, LEADER, () => lead(context, tables)))
+}
+/** Another Worker, which only sends signals. In Rust every signal comes from a process, and here that is the page's own. */
+export function runSender({ plan, note }: Context<TerminalPlan>, { kernel }: Tables): void {
+  kernel.begin()
+  const inRust = kernel.core && new ProgramInRust(kernel, PAGES_OWN)
+  const kill = (pid: number, signal: number): number =>
+    inRust ? inRust.kill(pid, signal) : kernel.kill(pid, signal)
+  const pids = plan.groups.map((_, program) => kernel.proc(slotOf(program), P.Pid))
+  for (const { to, afterMs, signal } of plan.sends) {
+    for (const end = performance.now() + afterMs; performance.now() < end;)
+      sleepWhile(kernel, kernel.workerWake, end - performance.now())
+    note(N.SENDS, to, signal)
+    kill(pids[to]!, signal)
+  }
+}

@@ -28,6 +28,8 @@ export const Trouble = {
   PAUSE_NAMES: "pause at the names of the files",
   PAUSE_FILE: "pause at the file",
   PAUSE_OPEN: "pause when the file is opened",
+  /** It stops once the browser has refused the file, because somebody else has it open. */
+  PAUSE_HELD: "pause when the file is held",
 } as const
 export type Trouble = (typeof Trouble)[keyof typeof Trouble]
 /** Where a start may be when the site is cleared. */
@@ -74,6 +76,9 @@ export const Deed = {
   /** Has the file open until `RELEASE`, without the volume's lock. A tab that is just ending can do that. */
   HOLD: "hold",
   RELEASE: "release",
+  /** Has the volume's lock until `UNLOCK`. */
+  LOCK: "lock",
+  UNLOCK: "unlock",
   /** Deletes the volume's file, as a person can in the browser's tools. */
   DELETE: "delete",
   /** Remembers a directory, for `BREAK`. */
