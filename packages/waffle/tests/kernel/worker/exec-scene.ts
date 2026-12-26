@@ -4,7 +4,6 @@
  */
 import { expect } from "bun:test"
 import {
-  type Disposition,
   Job,
   type JobRequest,
   type Kernel,
@@ -14,14 +13,18 @@ import {
   PAGE_OWNER,
   ProcState,
   SharedStore,
+  THREAD_OVER,
   Task,
   begin as beginSystem,
   kernelLayout,
   signaled,
   valueOf,
 } from "../core.ts"
-import { newWorker, tablesFor } from "../world.ts"
+import { newWorker, tablesFor, type World } from "../world.ts"
+import "../../../kernel/core-install.ts"
 import { SLOW } from "../../../kernel/abi/gate.ts"
+import { SignalMode } from "../../../kernel/abi/wire.ts"
+import type { Given } from "../compare/program.ts"
 
 /** Numbers of Workers. The last one starts the next program. */
 export const [STARTER, FIRST, SECOND, THIRD, NEXT] = [1, 2, 3, 4, 5] as const
@@ -100,8 +103,9 @@ export function scene() {
   const second = addThread(SECOND)
   const third = addThread(THIRD)
   const next = begin(NEXT, Job.Exec)
+  const self = page.createHost(PAGE_OWNER)
   const pid = page.proc(slot, P.Pid)
-  return { page, starter, parent, next, slot, pid, first, second, third }
+  return { page, self, starter, parent, next, slot, pid, first, second, third }
 }
 export type Scene = ReturnType<typeof scene>
 
@@ -114,6 +118,36 @@ export const exec = ({ slot, kernel }: Thread): void =>
     args: new Uint8Array(0),
     name: "next",
   })
+/** The Worker of a thread once more, where the thread makes calls as its program does. */
+export function placeOf({ page: { memory, at } }: Scene, { slot, kernel }: Thread): World {
+  const home = kernel.proc(slot, P.Home)
+  const caller = new Task(slot, kernel.proc(home, P.Pid), home)
+  return newWorker(memory, at, kernel.worker, [caller], () => {})
+}
+/** What the program of a thread calls, by the name of the import. */
+export function callAs(
+  all: Scene,
+  thread: Thread,
+  name: string,
+  ...given: readonly Given[]
+): number {
+  const {
+    by,
+    tasks: [caller],
+  } = placeOf(all, thread)
+  return by.call(caller!, name, ...given)
+}
+/** The process that started the program sends it a signal. */
+export const send = ({ starter, parent, pid }: Scene, signal: number): number =>
+  starter.kill(pid, signal, parent)
+/** The same, from the process of the page. */
+export const sendFromPage = ({ page, self, pid }: Scene, signal: number): number =>
+  page.kill(pid, signal, self)
+/** The C library puts the signals of a thread off for good, and then the thread ends. */
+export function endByItself({ slot, kernel }: Thread): void {
+  kernel.critical(slot, 1)
+  kernel.end(slot, THREAD_OVER)
+}
 /** What its Worker does once it sees that the thread has to go. */
 export function leave({ slot, kernel }: Thread): void {
   const why = kernel.proc(slot, P.Kill)
@@ -251,8 +285,9 @@ export const maskAll = (threads: readonly Thread[], ...signals: readonly number[
 }
 export const mask = ({ slot, kernel }: Thread, ...signals: readonly number[]): void =>
   kernel.changeMask(slot, MaskChange.Set, bits(...signals))
-export const dispose = ({ slot, first }: Scene, signal: number, how: Disposition): void =>
-  void first.kernel.dispose(slot, signal, how, false)
+export type Disposed = SignalMode.DEFAULT | SignalMode.IGNORE | SignalMode.HANDLE
+export const dispose = (all: Scene, signal: number, how: Disposed): void =>
+  void expect(callAs(all, all.first, "signal", signal, how)).toBe(0)
 
 /** A Worker is ended at one step of what it does. False when it was through before. */
 export function endedAt(

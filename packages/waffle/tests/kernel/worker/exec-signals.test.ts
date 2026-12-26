@@ -5,7 +5,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { Ended, Program } from "../compare/program.ts"
-import { Disposition, MaskChange, P, Signal, THREAD_OVER, Task, takeSignal } from "../core.ts"
+import { MaskChange, P, Signal, THREAD_OVER, Task } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
 import { newWorker } from "../world.ts"
 import {
@@ -20,7 +20,9 @@ import {
   Who,
   always,
   bits,
+  callAs,
   dispose,
+  endByItself,
   ended,
   exec,
   leave,
@@ -30,6 +32,8 @@ import {
   play,
   runs,
   scene,
+  send,
+  sendFromPage,
 } from "./exec-scene.ts"
 
 await chooseForFile(afterAll)
@@ -52,7 +56,7 @@ const SIGNALS: readonly SignalCase[] = [
     signals: [TERM],
     // The new program has no handler for it.
     expected: ended(TERM),
-    prepare: (all) => dispose(all, TERM, Disposition.Handle),
+    prepare: (all) => dispose(all, TERM, SignalMode.HANDLE),
   },
   {
     name: "one that all threads block",
@@ -65,7 +69,7 @@ const SIGNALS: readonly SignalCase[] = [
     signals: [TERM],
     expected: runs(bits(TERM), bits(TERM)),
     prepare: (all, caller, others) => {
-      dispose(all, TERM, Disposition.Handle)
+      dispose(all, TERM, SignalMode.HANDLE)
       maskAll(others.concat(caller), TERM)
     },
   },
@@ -95,14 +99,14 @@ const SIGNALS: readonly SignalCase[] = [
     name: "one that is ignored",
     signals: [TERM],
     expected: runs(),
-    prepare: (all) => dispose(all, TERM, Disposition.Ignore),
+    prepare: (all) => dispose(all, TERM, SignalMode.IGNORE),
   },
   { name: "one that does nothing", signals: [CHLD], expected: runs() },
   {
     name: "one that does nothing, but the old program catches it",
     signals: [CHLD],
     expected: runs(),
-    prepare: (all) => dispose(all, CHLD, Disposition.Handle),
+    prepare: (all) => dispose(all, CHLD, SignalMode.HANDLE),
   },
   { name: "SIGSTOP", signals: [STOP], expected: runs(0, 0, `is stopped by ${STOP}`) },
   { name: "SIGSTOP and SIGCONT", signals: [STOP, CONT], expected: runs() },
@@ -115,15 +119,15 @@ const SIGNALS: readonly SignalCase[] = [
   },
 ]
 const senders = {
-  "another process": ({ starter, pid }: Scene, signal: number) => starter.kill(pid, signal),
-  "the page": ({ page, pid }: Scene, signal: number) => page.kill(pid, signal),
+  "another process": send,
+  "the page": sendFromPage,
 }
 
-for (const [sender, send] of Object.entries(senders))
+for (const [sender, sends] of Object.entries(senders))
   for (const { name, signals, expected, prepare } of SIGNALS)
     test(`during an exec with threads, ${sender} sends ${name}`, () => {
       const happens = (all: Scene): void => {
-        for (const signal of signals) expect(send(all, signal)).toBe(0)
+        for (const signal of signals) expect(sends(all, signal)).toBe(0)
       }
       const result = typeof expected === "string" ? always(expected) : expected
       expect(play(result, happens, prepare, TIMES, Who.Second)).toEqual([])
@@ -146,7 +150,7 @@ test("a signal for one thread: what waits for the caller goes on with it, what w
 })
 
 test("a signal that waited for a handler of the caller ends the next program", () => {
-  const catches: Prepare = (all) => dispose(all, USR1, Disposition.Handle)
+  const catches: Prepare = (all) => dispose(all, USR1, SignalMode.HANDLE)
   const tell = ({ second: { kernel, slot } }: Scene): void =>
     void kernel.tell(slot, kernel.proc(slot, P.Thread), USR1)
   expect(play(always(ended(USR1)), tell, catches, [-1])).toEqual([])
@@ -154,10 +158,10 @@ test("a signal that waited for a handler of the caller ends the next program", (
 
 test("a signal waits for the next program, and a thread that leaves lets it in: it still waits", () => {
   const all = scene()
-  const { second, third, page, pid } = all
+  const { second, third } = all
   mask(second, TERM)
   exec(second)
-  expect(page.kill(pid, TERM)).toBe(0)
+  expect(sendFromPage(all, TERM)).toBe(0)
   mask(third)
   for (const thread of [second, third, all.first]) leave(thread)
   expect(outcome(all)).toBe(runs(bits(TERM), bits(TERM)))
@@ -166,29 +170,36 @@ test("a signal waits for the next program, and a thread that leaves lets it in: 
 /** The old program has a handler for SIGTERM. */
 function caught(): Scene {
   const all = scene()
-  dispose(all, TERM, Disposition.Handle)
+  dispose(all, TERM, SignalMode.HANDLE)
   return all
 }
+/** As a program has it, whose masks begin with signal 1. */
+const setOf = (signal: number): Uint8Array =>
+  new Uint8Array(BigUint64Array.of(1n << BigInt(signal - 1)).buffer)
+/** A `timespec`. */
+const NO_TIME = new Uint8Array(16)
 /** What a thread does that has not learned yet that it has to leave. */
-const LAST_CALLS: Readonly<Record<string, (thread: Thread) => void>> = {
-  "runs the handlers that are due": ({ kernel, slot }) => {
+const LAST_CALLS: Readonly<Record<string, (all: Scene, thread: Thread) => void>> = {
+  "runs the handlers that are due": (_, { kernel, slot }) => {
     expect(kernel.deliverable(slot)).toBe(false)
     expect(kernel.claimSignal(slot)).toBe(0)
   },
-  "asks with sigtimedwait": ({ kernel, slot }) =>
-    void expect(takeSignal(kernel, slot, bits(TERM), true)).toBeLessThan(0),
+  "asks with sigtimedwait": (all, thread) =>
+    void expect(() =>
+      callAs(all, thread, "sigtimedwait", setOf(TERM), undefined, null, NO_TIME),
+    ).toThrow(Ended.LEFT),
 }
 for (const [name, call] of Object.entries(LAST_CALLS))
   test(`a thread that leaves ${name}, and gets no signal of the next program`, () => {
     for (const time of ["before the exec", "after it"]) {
       const all = caught()
-      const { first, second, third, page, pid } = all
+      const { first, second, third } = all
       mask(second, TERM)
-      const send = (now: string): void => void (now === time && page.kill(pid, TERM))
-      send("before the exec")
+      const sendAt = (now: string): void => void (now === time && sendFromPage(all, TERM))
+      sendAt("before the exec")
       exec(second)
-      send("after it")
-      call(first)
+      sendAt("after it")
+      call(all, first)
       for (const thread of [second, third, first]) leave(thread)
       expect(outcome(all)).toBe(runs(bits(TERM), bits(TERM)))
     }
@@ -196,9 +207,9 @@ for (const [name, call] of Object.entries(LAST_CALLS))
 test("a thread has taken a signal and has to leave before the handler begins: the next program gets it", () => {
   for (const isHeld of [false, true]) {
     const all = caught()
-    const { first, second, third, page, pid } = all
+    const { first, second, third } = all
     if (isHeld) mask(second, TERM)
-    expect(page.kill(pid, TERM)).toBe(0)
+    expect(sendFromPage(all, TERM)).toBe(0)
     expect(first.kernel.claimSignal(first.slot)).toBe(TERM)
     exec(second)
     for (const thread of [first, third, second]) leave(thread)
@@ -206,7 +217,8 @@ test("a thread has taken a signal and has to leave before the handler begins: th
   }
 })
 test("a taken signal counts as handled when the C library begins the handler, and not before", () => {
-  const { page, pid, slot, second } = caught()
+  const all = caught()
+  const { page, pid, slot, second } = all
   const program = new Program(newWorker(page.memory, page.at, FIRST, [new Task(slot, pid)]), false)
   const taken = (): number => page.proc(slot, P.Taken)
   /** What the C library does, and `then` comes before the handler. */
@@ -217,19 +229,19 @@ test("a taken signal counts as handled when the C library begins the handler, an
     then()
     return program.call("signal", 0, SignalMode.CRITICAL_EXIT)
   }
-  page.kill(pid, TERM)
+  sendFromPage(all, TERM)
   expect(begins()).toBe(0)
   expect(taken()).toBe(0)
-  page.kill(pid, TERM)
+  sendFromPage(all, TERM)
   expect(begins(() => exec(second))).toBe(Ended.LEFT)
   expect(taken()).toBe(TERM)
 })
 test("a signal that a thread has taken goes back for a next program only", () => {
   const all = caught()
-  const { first, slot, page, pid } = all
+  const { first, slot, page } = all
   mask(all.second, TERM)
   mask(all.third, TERM)
-  expect(page.kill(pid, TERM)).toBe(0)
+  expect(sendFromPage(all, TERM)).toBe(0)
   expect(first.kernel.claimSignal(first.slot)).toBe(TERM)
   first.kernel.end(first.slot, THREAD_OVER)
   expect(page.waitingSignals(slot)).toBe(0)
@@ -238,23 +250,21 @@ test("a signal that a thread has taken goes back for a next program only", () =>
 test("the first thread has ended by itself before another one calls exec", () => {
   for (const time of TIMES.slice(0, 4)) {
     const all = scene()
-    const { first, second, third, page, pid } = all
-    first.kernel.hideThread(first.slot)
-    first.kernel.end(first.slot, THREAD_OVER)
+    const { first, second, third } = all
+    endByItself(first)
     mask(second, USR1)
-    const send = (): void => void page.kill(pid, KILL)
-    if (time === -1) send()
+    const sendAt = (now: Time): void => void (now === time && sendFromPage(all, KILL))
+    sendAt(-1)
     exec(second)
-    if (time === 0) send()
+    sendAt(0)
     leave(second)
-    if (time === 1) send()
+    sendAt(1)
     leave(third)
-    if (time === 2) send()
+    sendAt(2)
     expect(outcome(all)).toBe(ended(KILL))
   }
   const all = scene()
-  all.first.kernel.hideThread(all.first.slot)
-  all.first.kernel.end(all.first.slot, THREAD_OVER)
+  endByItself(all.first)
   mask(all.second, USR1)
   exec(all.second)
   leave(all.third)
@@ -267,16 +277,16 @@ test("the Worker of the first thread is ended during an exec, and a signal comes
   const seen: string[] = []
   for (const time of ["before", "meanwhile", "after", "never"] as const) {
     const all = scene()
-    const { second, third, page, pid } = all
-    const send = (at: typeof time): void => void (at === time && page.kill(pid, TERM))
+    const { second, third, page } = all
+    const sendAt = (now: typeof time): void => void (now === time && sendFromPage(all, TERM))
     exec(second)
     leave(second)
     leave(third)
-    send("before")
+    sendAt("before")
     page.condemn(FIRST)
-    send("meanwhile")
+    sendAt("meanwhile")
     await page.recover(FIRST)
-    send("after")
+    sendAt("after")
     seen.push(outcome(all))
   }
   expect(seen).toEqual([ended(TERM), ended(TERM), ended(TERM), runs()])

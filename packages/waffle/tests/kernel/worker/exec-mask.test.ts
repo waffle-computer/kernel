@@ -24,6 +24,8 @@ import {
   runs,
   scene,
   type Scene,
+  send,
+  sendFromPage,
 } from "./exec-scene.ts"
 
 await chooseForFile(afterAll)
@@ -46,7 +48,8 @@ const CHANGES: Readonly<Record<string, (first: Thread) => void>> = {
     kernel.suspend(slot, 0)
     kernel.endSuspend(slot)
   },
-  "ends by itself": ({ kernel, slot }) => kernel.hideThread(slot),
+  "puts its signals off, because it ends by itself": ({ kernel, slot }) =>
+    void kernel.critical(slot, 1),
 }
 /** `change` comes before the exec, or as the last thing that the first thread does. */
 function maskAfter(
@@ -58,7 +61,7 @@ function maskAfter(
   if (isBefore) change(all.first)
   exec(all.second)
   // It waits for the next program, whatever the first thread lets in.
-  all.starter.kill(all.pid, USR2)
+  send(all, USR2)
   for (const who of order) {
     if (who === Who.First && !isBefore) change(all.first)
     leave(all[who])
@@ -132,7 +135,7 @@ for (const how of [MaskChange.Block, MaskChange.Unblock]) {
 async function endedLeaving(order: readonly Who[], gone: Who, step: number, signal: number) {
   const all = masked()
   exec(all.second)
-  all.page.kill(all.pid, signal)
+  sendFromPage(all, signal)
   let isInside = true
   for (const who of order) {
     if (who !== gone) {
