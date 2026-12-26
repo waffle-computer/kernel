@@ -41,6 +41,8 @@ const SETTLE_MS = 40
 /** Two things that happen at once come in both orders. */
 const ROUNDS = 20
 const LANE = "/usr/bin/lane"
+/** Leads to `LANE`. */
+const LINK = "/link"
 /** A program without an adapter, which ends with `OTHER`. */
 const PLAIN = "/usr/bin/plain"
 const NOTHING = build({ imports: [], functions: [{ code: [], export: "_start" }] })
@@ -96,10 +98,10 @@ test(
         caller.end(0, SEVEN)
       }),
     )
-    host.files.symlink(LANE, ROOT_INO, "/link")
-    const pid = start("/link")
+    host.files.symlink(LANE, ROOT_INO, LINK)
+    const pid = start(LINK)
     expect(await ended()).toEqual([pid, exited(SEVEN)])
-    expect(seen.map(({ name, adapter }) => [name, adapter])).toEqual([["/link", ADAPTER]])
+    expect(seen.map(({ name, adapter }) => [name, adapter])).toEqual([[LINK, ADAPTER]])
     expect(refused).toEqual([])
     // It asks for no port.
     expect(await newsUntil(0)).toEqual([0])
@@ -115,6 +117,17 @@ test(
     expect([who, startErrnoOf(status)]).toEqual([pid, Errno.NOEXEC])
     expect(refused).toEqual([{ program: LANE, adapter: ADAPTER.number, why: REASON }])
     expect(kernel.audit()).toEqual([])
+  },
+  HANG_MS,
+)
+test(
+  "the page hears of a program whose adapter fails by the path that it was started by",
+  async () => {
+    const { start, ended, refused, host } = await open(REFUSING)
+    host.files.symlink(LANE, ROOT_INO, LINK)
+    start(LINK)
+    await ended()
+    expect(refused.map(({ program }) => program)).toEqual([LINK])
   },
   HANG_MS,
 )
