@@ -9,6 +9,7 @@ import { maskSearchesOf } from "./mask/orders.ts"
 import { mask } from "./mask/suite.ts"
 import { pipeSearches } from "./pipe/orders.ts"
 import { terminalSearchesOf } from "./terminal/orders.ts"
+import { TerminalProperty } from "./terminal/properties.ts"
 import { terminal } from "./terminal/suite.ts"
 
 export const partSearches = {
@@ -48,6 +49,15 @@ export const SHORT_LISTS: readonly Name[] = [
   "a-read-out-of-time",
   "every-end-of-a-shell",
 ]
+/**
+ * Seeds find this one with the check for the input. This list finds it with the check that lets a key pass which should have stopped the
+ * output and was left out. So it says when that check lets too much pass.
+ */
+export const ALSO_IN_ORDERS = {
+  mutant: "keys-before-an-interrupt-always-left-out",
+  search: "keys-after-the-output-is-stopped",
+  property: TerminalProperty.STOPS,
+} as const
 export const ONLY_IN_ORDERS = {
   "only-the-first-thread-looks-at-a-signal-for-all": "every-turn-of-a-mask-change",
   "let-in-without-a-look-for-signals": "every-turn-of-a-mask-change",

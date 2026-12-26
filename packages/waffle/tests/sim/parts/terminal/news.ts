@@ -41,7 +41,7 @@ export class News {
     // When that is undone, it is on the list again.
     if (kind === Saw.WAITING && ((a ^ b) & this.bit) !== 0)
       this.tells((b & this.bit) === 0 ? actor : NOBODY)
-    if (kind === N.BURIED && this.hasEnded && actorFor(a) === this.teller) return this.buried(note)
+    if (kind === N.BURIED && this.isToldByNow(actorFor(a))) return this.buried(note)
     const isTeller = actor === this.teller
     if (kind === Happened.HELD && (isTeller || actor === this.reader)) this.holds(idleAt(note) + a)
     if (!isTeller || (kind !== Happened.DIED && kind !== N.TOLD)) return
@@ -56,7 +56,10 @@ export class News {
     this.teller = teller
     this.hasEnded = false
   }
-  /** By now the page has woken everybody. */
+  /** When the page buries `ended` it wakes everybody. The teller may be forgotten by then, because what it did was undone. */
+  private isToldByNow(ended: number): boolean {
+    return this.since === AFTER_THE_BURIAL || (this.hasEnded && ended === this.teller)
+  }
   private buried(note: Note): void {
     this.tells(NOBODY)
     if (this.since !== undefined) this.since = Math.max(idleAt(note), this.heldUntil)

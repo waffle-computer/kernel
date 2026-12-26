@@ -56,6 +56,8 @@ export const HUNG_UP = "terminal.hung-up"
 export const MUTED = "terminal.muted"
 /** There was no room for a key before the one that stops the output, and the next key interrupts. So the terminal never stops it. */
 export const STOP_LEFT_OUT = "terminal.stop-key-left-out"
+/** The page took output while somebody looked at typed keys, and only so there was room to show some of them. */
+export const MORE_ROOM = "terminal.more-room-while-keys-are-looked-at"
 /** The shell throws the input away, and the terminal first looks at a key that interrupts and that nobody had looked at yet. */
 export const SEEN_FIRST = "terminal.interrupted-before-input-is-dropped"
 /** The shell has thrown the input away while a `read` that had seen some keys waited for more. */

@@ -30,6 +30,7 @@ import {
   HIDDEN_WHEN_SHUT,
   HUNG_UP,
   LINE_IN_READ,
+  MORE_ROOM,
   MUTED,
   OUT_OF_TIME,
   SEEN_FIRST,
@@ -121,27 +122,38 @@ const LETTER_BEFORE: TerminalPlan = {
   ...MUTES,
   types: [{ afterMs: 0, letters: 1, isOpen: true, last: [Key.STOP, Key.INTERRUPT] }],
 }
+/** So many letters that the page may see some of them before the key that interrupts takes the others back. */
+const LETTERS_BETWEEN: TerminalPlan = {
+  ...MUTES,
+  types: [{ afterMs: 0, letters: 300, isOpen: true, key: Key.STOP, last: [Key.INTERRUPT] }],
+}
+/** A run in which others stand still, and to which more of that may be added. */
+type Held = Partial<Case<TerminalPlan>> & Pick<Case<TerminalPlan>, "pauses">
 /** When the page can type and hears of output too, the seed decides which comes first. With some of these it types. */
 const EITHER_FIRST = Array.from({ length: 20 }, (_, i) => i + 1)
 /** Longer than the writer stands still and prints. */
 const PRINTED_MS = 2 * BOTH_MS
+/** The writer makes no more accesses than these from when it has the lock until it knows whether there is room for the first letter. */
+const UNTIL_A_LETTER = 12
 /**
  * The ring for output is full when somebody looks at the keys. The writer stands still when it is about to say that it has filled the
  * ring, and the page types meanwhile. After that the page stands still before each access until it has taken some output, so that the
- * writer goes on first.
+ * writer goes on first. In the last orders the writer has the lock for the keys, and stands still until the page has taken the output.
  */
 class Muted extends LockOrders<TerminalPlan> {
   *all(): Generator<Case<TerminalPlan>> {
-    for (const plan of [MUTES, STOPS_AND_INTERRUPTS, LETTER_BEFORE]) yield* this.whenFull(plan)
+    for (const plan of [MUTES, STOPS_AND_INTERRUPTS, LETTER_BEFORE])
+      yield* this.whileHeld(this.whenFull(plan))
+    yield* this.takenMeanwhile(this.whenFull(LETTERS_BETWEEN))
   }
-  private *whenFull(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
+  private whenFull(plan: TerminalPlan): Held {
     this.look([], { plan })
     const fills = this.notes.find(({ kind, b }) => kind === (Saw.OUT as number) && b === RINGS.out)!
     const { own } = this.accessesOf(WRITER).find(({ step }) => step === fills.step)!
     const held: Pause = [WRITER, own, BOTH_MS]
     const seed = EITHER_FIRST.find((one) => this.typesFirst({ seed: one, plan, pauses: [held] }))
     if (seed === undefined) throw new Error("the page always takes the output before it types")
-    yield* this.whileHeld({ seed, plan, pauses: [held] })
+    return { seed, plan, pauses: [held] }
   }
   private typesFirst(one: Partial<Case<TerminalPlan>>): boolean {
     this.look([], one)
@@ -151,14 +163,31 @@ class Muted extends LockOrders<TerminalPlan> {
   private takesOutput(): number {
     return this.noted(PAGE, Saw.TAIL)?.step ?? Infinity
   }
-  private *whileHeld(one: Partial<Case<TerminalPlan>>): Generator<Case<TerminalPlan>> {
+  private *whileHeld(one: Held): Generator<Case<TerminalPlan>> {
     this.look([], one)
     const types = this.noted(PAGE, Saw.TYPED)!.step
     const takes = this.takesOutput()
     for (const { own, step } of this.accessesOf(PAGE, types)) {
       if (step > takes) return
-      yield this.caseWith([], { ...one, pauses: one.pauses!.concat([[PAGE, own, PRINTED_MS]]) })
+      yield this.caseWith([], { ...one, pauses: one.pauses.concat([[PAGE, own, PRINTED_MS]]) })
     }
+  }
+  private *takenMeanwhile(one: Held): Generator<Case<TerminalPlan>> {
+    const { pauses, looks } = this.writerFirst(one)
+    const takes = this.allTakes(WRITER).findLast(({ step }) => step < looks)!
+    for (const { own } of this.accessesOf(WRITER, takes.step).slice(0, UNTIL_A_LETTER))
+      yield this.caseWith([], { ...one, pauses: pauses.concat([[WRITER, own, 2 * PRINTED_MS]]) })
+  }
+  /** The page stands still when it has said that there are keys, and before it takes output. At step `looks` the writer has seen to them. */
+  private writerFirst(one: Held): Pick<Held, "pauses"> & { readonly looks: number } {
+    this.look([], one)
+    for (const { own } of this.accessesOf(PAGE, this.noted(PAGE, Saw.TYPED)!.step)) {
+      const pauses = one.pauses.concat([[PAGE, own, PRINTED_MS]])
+      this.look([], { ...one, pauses })
+      const looks = this.noted(WRITER, Saw.RAW)?.step ?? Infinity
+      if (looks < this.takesOutput()) return { pauses, looks }
+    }
+    throw new Error("the page always takes the output before the writer looks at the keys")
   }
 }
 /** The shell throws the input away, with new settings or without. */
@@ -592,8 +621,10 @@ export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
         : [TerminalMoment.UNDONE, TOLD_OF_ROOM, TerminalKnown.ROOM_OF_AN_ENDED_WORKER],
       (runner) => new TypedOver(runner, suite, PASTE, PAGE).all(),
     ),
-    "keys-after-the-output-is-stopped": searchOf(suite, [MUTED, STOP_LEFT_OUT], (runner) =>
-      new Muted(runner, suite, MUTES, PAGE).all(),
+    "keys-after-the-output-is-stopped": searchOf(
+      suite,
+      [MUTED, STOP_LEFT_OUT, MORE_ROOM],
+      (runner) => new Muted(runner, suite, MUTES, PAGE).all(),
     ),
     "keys-while-the-settings-change": dropSearch(FRESH),
     "keys-while-the-input-is-thrown-away": dropSearch(DROPS),
