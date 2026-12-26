@@ -14,11 +14,18 @@ export interface Request {
   readonly to: number
   /** The program looks at nothing for so many steps after it, so that others find its locks. */
   readonly rests: number
+  /**
+   * It makes a second descriptor of the file and closes that. A process loses all its own locks on the file with it, so then the
+   * request is to give up the whole file. Locks of an open file stay as they are.
+   */
+  readonly closes?: boolean
+}
+export interface Locker {
+  readonly kind: LockKind
+  readonly requests: readonly Request[]
 }
 export interface FileLocksPlan extends Checked {
-  /** All programs use the same calls. */
-  readonly kind: LockKind
-  readonly programs: readonly (readonly Request[])[]
+  readonly programs: readonly Locker[]
   /** The first program ends somewhere, and the page ends its process. */
   readonly ends: boolean
 }
