@@ -172,15 +172,16 @@ function afterFailedFlush(
   }
   return all
 }
+/** The block of the newest root record. */
+const newestIn = (left: MemoryFile): number => readRoots(left)[0]![R.GENERATION]! % ROOT_BLOCKS
 /**
  * The next start when the device does not give the newest root record any more. Nothing when the other one is not whole, or leads to
  * a gap: such a start opens nothing, so nothing is lost by it.
  */
 function withoutNewest(left: MemoryFile): Mounted | undefined {
-  const [newest, older] = readRoots(left)
-  if (!older) return undefined
+  if (readRoots(left).length < ROOT_BLOCKS) return undefined
   try {
-    return mounted(badAt(left, newest![R.GENERATION]! % ROOT_BLOCKS), SIZES)
+    return mounted(badAt(left, newestIn(left)), SIZES)
   } catch (error) {
     if (error instanceof Unreadable) return undefined
     throw error
@@ -262,6 +263,54 @@ test("a record that is written only in part does not go over the one that says t
   for (const block of file.bad) left.write(new Uint8Array(PAGE), { at: block * PAGE })
   expect(valueOf(mounted(left, SIZES).store, "/a")).toBe(NEW)
 })
+
+/** The disk after such a sync, when it never had `/b`. */
+function withoutB(): MemoryFile {
+  const next = afterFailedFlush()
+  syncNothing(next)
+  const left = new MemoryFile(next.file)
+  for (const block of next.file.bad) left.write(new Uint8Array(PAGE), { at: block * PAGE })
+  return left
+}
+test("the volume still opens when the device never gives the newest root record again", () => {
+  const left = withoutB()
+  const file = badAt(left, newestIn(left))
+  const start = mounted(file, SIZES)
+  // A read of `/b` fails.
+  expect([valueOf(start.store, "/a"), valueOf(start.store, "/b")]).toEqual([NEW, NaN])
+  expect(start.disk.step()).toBe(true)
+  expect(lostSince(start.store.w)).toBeDefined()
+  save(start, "/c", NEXT)
+  const { store } = mounted(file, SIZES)
+  expect([valueOf(store, "/a"), valueOf(store, "/c")]).toEqual([NEW, NEXT])
+})
+
+test(
+  "it does not open without what a later start has saved, when only that record leads there",
+  () => {
+    const file = new LeavesOut(withoutB())
+    const last = mounted(file, SIZES)
+    expect(last.disk.volume.hasGap).toBe(true)
+    const seen = { opened: 0, refused: 0 }
+    const lost: string[] = []
+    let saved = 0
+    file.whenCut = (cut, left, missing) => {
+      if (missing.length === 1 || readRoots(left).length < ROOT_BLOCKS) return
+      const start = withoutNewest(left)
+      seen[start ? "opened" : "refused"]++
+      if (!start) return
+      const isThere = missing.length > 0 || saved === 0 || valueOf(start.store, "/c") >= saved
+      if (!isThere || valueOf(start.store, "/a") !== NEW) lost.push(cut)
+    }
+    for (let i = 1; i <= 2 * APART; i++) {
+      save(last, "/c", i)
+      saved = i
+    }
+    expect(lost).toEqual([])
+    expect([seen.opened > 0, seen.refused > 0]).toEqual([true, true])
+  },
+  HANG_MS,
+)
 
 /** Flushes of a sync that has nothing to save: what `prove` writes, a record, as many as can be missing, and the other record. */
 const OF_SYNC = 1 + 1 + APART + 1

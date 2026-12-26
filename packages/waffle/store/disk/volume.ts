@@ -32,6 +32,7 @@ import { nodeReader } from "./node-reader.ts"
 import { findRoots, firstRoot, hasRemains, leadsToSame, R, Root, type Roots } from "./root.ts"
 import {
   type Group,
+  hasNewLog,
   type LogId,
   type LogPlace,
   NUMBERS_LEFT_OUT,
@@ -136,7 +137,10 @@ export async function openWithRetries(
   }
 }
 
-type Found = Omit<Volume, "leftovers" | "nameless">
+interface Found extends Omit<Volume, "leftovers" | "nameless"> {
+  /** See `Reader`. */
+  readonly isOnlyHurt?: boolean
+}
 /** Where a mount begins to read the log. */
 export const logPlace = (root: Int32Array): LogPlace => ({
   segment: Math.floor(root[R.LOG_BLOCK]! / SEGMENT_BLOCKS),
@@ -194,14 +198,14 @@ function create(file: DiskFile, space = new Space(file)): Found {
  * files without noticing.
  *
  * What the device cannot read may be whole, and readable the next time. So as long as there is such a thing, this goes on
- * only with a record that has everything. It neither leaves out commits nor calls the volume damaged.
+ * only with a record that has every commit. It neither leaves out commits nor calls the volume damaged.
  *
  * When a commit is missing, perhaps only the newest record or a later commit tells of that. If the device cannot read a place
  * that could be the one, nobody knows, and then `doubt` tells.
  */
 export function open(file: DiskFile, { whole: [newest, older], unread }: Roots): Found {
   if (!older || leadsToSame(newest!, older))
-    return bestOf([attempt(() => mount(file, newest!, newest!, older))], unread)
+    return bestOf(file, [attempt(() => mount(file, newest!, newest!, older))], unread)
   const before = attempt(() => mount(file, older, newest!, older))
   if (isComplete(before)) return before
   // Nothing else is left to go back to. So where this tree is not whole, only what needs that place fails.
@@ -211,7 +215,7 @@ export function open(file: DiskFile, { whole: [newest, older], unread }: Roots):
     found.index.tree.scan(0, 0, 0, () => true)
     return found
   })
-  return bestOf([now, before], unread)
+  return bestOf(file, [now, before], unread)
 }
 /** What a root record leads to, or why it does not. */
 type Try = Found | VolumeError | Unreadable
@@ -225,8 +229,15 @@ function attempt(work: () => Found): Try {
     throw error
   }
 }
-function bestOf(tries: readonly Try[], unread: Unreadable | undefined): Found {
-  const complete = tries.find(isComplete)
+/**
+ * Contents of the last commit are wrong, but its record says that it counts, and no commit is missing. An unreadable record can only
+ * lead to more when a later mount has begun a new log because of these contents.
+ */
+const hasEveryCommit = (file: DiskFile, one: Try): one is Found =>
+  isFound(one) && one.isOnlyHurt === true && !hasNewLog(file, idOf(one.root.words), one.highest)
+function bestOf(file: DiskFile, tries: readonly Try[], unread: Unreadable | undefined): Found {
+  const complete =
+    tries.find(isComplete) ?? (unread && tries.find((one) => hasEveryCommit(file, one)))
   if (complete && unread) return { ...complete, doubt: complete.index.latest.slice() }
   if (complete) return complete
   const why = unread ?? tries.find((one) => one instanceof Unreadable)
@@ -314,6 +325,7 @@ function mountFrom(
     doubt,
     highest,
     hasGap,
+    isOnlyHurt: found.isOnlyHurt,
     kept,
     held,
     repeat: again,
