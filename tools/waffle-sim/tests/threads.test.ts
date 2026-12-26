@@ -9,7 +9,7 @@ import type { Asides } from "../threads/baton.ts"
 import { caseOf, withPlan } from "../threads/cases.ts"
 import { End } from "../threads/control.ts"
 import type { Case, Lab } from "../threads/lab.ts"
-import { openLab, ThreadRunner } from "../threads/runner.ts"
+import { openLab, ThreadProperty, ThreadRunner } from "../threads/runner.ts"
 import { Happened } from "../threads/subject.ts"
 import type { ThreadSuite } from "../threads/suite.ts"
 import { parseTrace, type TraceEnd } from "../trace.ts"
@@ -18,7 +18,7 @@ import { runInWorker } from "../worker-process.ts"
 import type { GatePlan } from "./programs/gate.ts"
 import { forms, TOUCHED } from "./programs/forms.ts"
 import { Heard, Place, Queue, Scene, type ScenePlan, TIMES } from "./programs/scenes.ts"
-import { gate, gateWithOneError } from "./suites/gate.ts"
+import { gate, gateWithAStack, gateWithOneError } from "./suites/gate.ts"
 
 const MAIN = join(import.meta.dir, "suites", "main.ts")
 /** Finds no fault of the run itself: its process has to be stopped. */
@@ -132,6 +132,20 @@ test("a check that fails only the first time is no pass, and the seed is named",
       /^a case of seed 0x0{16} did not fail in the same way again: .*"threads\.no-error".*no memory/,
     )
     expect(run().violation).toBeUndefined()
+  } finally {
+    runner.close()
+  }
+})
+
+test("a failure stays the same one when its error has other lines after the first", async () => {
+  const runner = await ThreadRunner.open(gateWithAStack)
+  try {
+    expect(runner.runCase(0n, caseOf(gateWithAStack, 0n)).violation).toEqual({
+      property: ThreadProperty.NO_ERROR,
+      cause: "Error: no memory",
+      // What the second run says, and all of it.
+      detail: "Error: no memory\n    at the check\n    at the check",
+    })
   } finally {
     runner.close()
   }
