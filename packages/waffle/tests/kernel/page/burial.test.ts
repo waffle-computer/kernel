@@ -2,6 +2,7 @@
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { auditFiles, G, Head, P, ProcState } from "../core.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
+import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { OTHER, takesPages } from "../world.ts"
 import { workerOn } from "./beside.ts"
@@ -14,8 +15,8 @@ const UNFINISHED = 77
 const HOUR_MS = 3_600_000
 
 /** A page, and a Worker that has begun. */
-function burying() {
-  const { page, files } = pageStore()
+function burying(lastCalls?: LastCalls) {
+  const { page, files } = pageStore(lastCalls)
   const there = workerOn(page.memory, page.at, OTHER, []).kernel
   there.begin()
   return {
@@ -49,16 +50,32 @@ test("a Worker ends by itself in the middle of a change, just before the page wa
 })
 
 test("a burial ends when the system is given up while another Worker keeps the lock", async () => {
-  const { page, files, undertaker } = burying()
+  const end = new AbortController()
+  const { page, files, undertaker } = burying(new LastCalls(0, end.signal))
   const holder = new LockKeeper(page, OTHER + 1)
-  // Once the tables are whole again, and before the pages of the lost Worker are free.
-  const orphansOf = spyOn(files, "orphansOf").mockImplementation(() => {
-    expect(holder.tryTake()).toBe(true)
-    setTimeout(() => (undertaker.isOver = true), 5)
-    return []
+  // Take the lock after recovery, before the next step that frees what the Worker held.
+  const { core } = page
+  if (core) {
+    const bury = core.bury.bind(core)
+    spyOn(core, "bury").mockImplementationOnce((worker) => {
+      const done = bury(worker)
+      holder.take()
+      return done
+    })
+  } else {
+    spyOn(files, "orphansOf").mockImplementationOnce(() => {
+      holder.take()
+      return []
+    })
+  }
+  // The system stops while recovery waits. File calls hear of the same shutdown.
+  const wait = spyOn(page.mutex, "nextLook").mockImplementationOnce(async () => {
+    undertaker.isOver = true
+    end.abort()
   })
   await undertaker.find({ number: OTHER, gone: Promise.resolve() })
-  expect(orphansOf).toHaveBeenCalledTimes(1)
+  expect(wait).toHaveBeenCalled()
+  expect(undertaker.isOver).toBe(true)
   expect(holderOf(page)).toBe(OTHER + 2)
 })
 

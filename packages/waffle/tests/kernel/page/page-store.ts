@@ -11,13 +11,13 @@ import { Beside } from "./beside.ts"
 /** No program runs in it. */
 const KEEPER = 0
 
-export function pageStore() {
+export function pageStore(lastCalls = NO_END) {
   const at = kernelLayout({ pages: 512, processes: 64 })
   const { memory, core: modules } = memoryFor(at)
   SharedStore.format(memory, at, false)
   const page = new Kernel(memory, at, PAGE_OWNER)
   const core = pageCore(page, modules)
-  const files = new PageFiles(memory, at, NO_END, core?.files)
+  const files = new PageFiles(memory, at, lastCalls, core?.files)
   page.mutex.mayPark = false
   page.handles = files
   const words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)

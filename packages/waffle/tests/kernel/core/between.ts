@@ -196,13 +196,13 @@ function readWhileAppended(bad: string[]): string {
   h.chmod(PATH, 0o666)
   const theirs = h.as(SPARE).open(PATH, { write: true, appends: true })
   if (h.as(OWN).open(PATH) !== OWN) throw new Error("not the first descriptor")
-  const act = ({ task, world: { calls } }: Hand): void => {
-    if (calls.write(task, theirs, whole.subarray(WANTED)) !== SHORT) throw new Error("no room")
+  const act = ({ task, world: { by } }: Hand): void => {
+    if (by.write(task, theirs, whole.subarray(WANTED)) !== SHORT) throw new Error("no room")
   }
   return atEachStep(name, h, OWN, act, (step) => {
     const errno = read(h, OWN, LONG)
     const got = bytesOf(h)
-    const at = h.world.calls.seek(h.task, OWN, 0, Whence.CUR)
+    const at = h.world.by.seek(h.task, OWN, 0, Whence.CUR)
     if (errno !== 0 || at !== got.length || !has(got, whole.subarray(0, at)))
       bad.push(`${name}, at step ${step}: errno ${errno}, ${got.length} bytes, and it is at ${at}`)
   })
