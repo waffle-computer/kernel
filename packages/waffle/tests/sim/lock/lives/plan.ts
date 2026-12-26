@@ -18,6 +18,8 @@ export interface Cut {
   /** In which of its changes, and before which access of it. */
   readonly change: number
   readonly steps: number
+  /** The steps count from when the change is done, so the call breaks down while it frees the files that it has closed. */
+  readonly whenDone?: boolean | undefined
   /** What tidies up after that is cut off too, after so many accesses. The next change does it then. */
   readonly again?: number | undefined
 }
@@ -36,10 +38,15 @@ export interface Life {
    */
   readonly goesOn?: number | undefined
   readonly cut?: Cut | undefined
-  /** Each of its changes closes two files that have no name any more. They are freed one after the other, each in a change. */
+  /**
+   * Each of its changes closes two files that have no name any more. They are freed one after the other, each in a change. Before that it
+   * has written to them and emptied them in steps.
+   */
   readonly frees?: boolean | undefined
-  /** Meanwhile it brings a program from a file, in so many steps that take no lock. */
+  /** Meanwhile it brings a program from a file, so many times. */
   readonly loads?: number | undefined
+  /** Before each program it looks for one that is not there. Such a call frees nothing, so what is left to free waits for a later turn. */
+  readonly seeks?: boolean | undefined
 }
 export interface DiskPlan {
   readonly times: number
@@ -65,6 +72,9 @@ export const actorsOf = ({ lives, disk }: LivesPlan): number =>
 /** Numbers of Workers begin with 1. */
 export const actorOf = ({ lives }: LivesPlan, number: number, life: number): number =>
   1 + lives.slice(0, number - 1).flat().length + life
+/** Which number this actor's Worker has. */
+export const numberOf = ({ lives }: LivesPlan, actor: number): number | undefined =>
+  lives.flatMap((own, row) => own.map(() => row + 1))[actor - 1]
 export const diskActor = ({ lives }: LivesPlan): number => 1 + lives.flat().length
 
 /** What the page tells a Worker that it starts. */
@@ -102,4 +112,6 @@ export enum N {
   LOADED = 14,
   /** It has closed files, and frees them after this change. */
   FREES = 15,
+  /** Before it tidies up it asks whether whoever has the number `a` in the lock was told to stop. */
+  ASKS = 16,
 }
