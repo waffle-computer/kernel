@@ -149,7 +149,11 @@ const second: Readonly<Partial<Record<Scene, Play>>> = {
     }
   },
   [Scene.TERMINATE](_context, code) {
-    for (let value = 1; ; value++) code.fill(LONG * WORD, value & 0x7f, LONG_WORDS * WORD)
+    for (let value = 1; ; value++) {
+      code.fill(LONG * WORD, value & 0x7f, LONG_WORDS * WORD)
+      // In some orders only an atomic access lets the other one go on.
+      code.add_at_once(0)
+    }
   },
 }
 
