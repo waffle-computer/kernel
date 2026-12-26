@@ -1,12 +1,10 @@
 /** When a page may say by itself that the site was cleared, and end its disk Worker. A volume that is well is never ended. */
-import { expect, jest, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { watchSign } from "../../../store/disk/disk-watch.ts"
 import type { Sign } from "../../../store/disk/site-sign.ts"
 import { oldSign, PlayedDatabases } from "./played-databases.ts"
+import { playTime } from "./played-time.ts"
 
-const STEP_MS = 5
-/** More than an answer of the played databases needs. */
-const ANSWER_TURNS = 50
 /** A disk Worker that can still speak has done it by then. */
 const SURE_MS = 1000
 /** Longer than any clear, and than all that a page does about one. */
@@ -24,20 +22,14 @@ interface Watched extends Disposable {
 function watching(databases = new PlayedDatabases()): Watched {
   let count = 0
   const page = new AbortController()
-  jest.useFakeTimers()
-  const pass = async (ms: number): Promise<void> => {
-    for (let at = 0; at < ms; at += STEP_MS) {
-      jest.advanceTimersByTime(STEP_MS)
-      for (let i = 0; i < ANSWER_TURNS; i++) await Promise.resolve()
-    }
-  }
+  const time = playTime()
   const news = { doubt: () => {}, onCleared: () => void count++ }
   void watchSign(news, page.signal, databases).catch(() => undefined)
   const end = (): void => {
     page.abort()
-    jest.useRealTimers()
+    time[Symbol.dispose]()
   }
-  return { databases, page, heard: () => count, pass, [Symbol.dispose]: end }
+  return { databases, page, heard: () => count, pass: time.pass, [Symbol.dispose]: end }
 }
 async function watched(databases?: PlayedDatabases): Promise<Watched> {
   const all = watching(databases)
