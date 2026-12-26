@@ -27,7 +27,7 @@ export interface Made {
  */
 export function makePart(core: RustCore, { bytes }: Part, from = 0): Made {
   const { modules, around, worker, kernel } = core
-  const area = areaOf(modules.tables, around.at, worker)
+  const area = areaOf(modules, around.at, worker)
   const maker = kernel as unknown as Maker
   let at = from
   return core.whole(() => {
