@@ -241,27 +241,31 @@ fn step_of_device(
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    let count = read_device(outside, me, file.row().aux().get(), bytes)?;
+    let number = file.row().aux().get();
+    let count = read_device(outside, me, number, bytes)?;
     let is_last = count == 0 || !step.has_more();
     if is_last || !me.has_threads() || !me.thread.uses().is(None) {
         return Ok(count);
     }
-    keep_device(outside, me.number(), fd, step, count).unpack()
+    keep_device(outside, me.number(), fd, step, number, count).unpack()
 }
-/// A function of its own: inside of `read` it would need a stack in memory. Answers `count`, what the step has brought.
+/// A function of its own: inside of `read` it would need a stack in memory. Answers `count`, what the step has brought from the device
+/// with this `number`. When the descriptor stands for something else by now, also for another device, the read begins anew.
 #[inline(never)]
 fn keep_device(
     outside: &mut Outside,
     caller: u32,
     fd: i32,
     step: Step,
+    number: i32,
     count: u32,
 ) -> Packed<Result<u32, Stop>> {
     let me = Caller::of(caller);
     Packed::new(lock::with(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let row = file.row();
-        if !row.kind().is(FileKind::Device) || !row.flags().get().may_read() {
+        let is_same = row.kind().is(FileKind::Device) && row.aux().is(number);
+        if !is_same || !row.flags().get().may_read() {
             return Err(ANOTHER_BY_NOW.into());
         }
         keep(locked, me, file, step);
