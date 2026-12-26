@@ -65,12 +65,14 @@ export function callsOf({ calls }: Writer, writer: number): readonly Uint8Array[
 export function keysOf({ types }: Pick<TerminalPlan, "types">): readonly Uint8Array[] {
   let count = 0
   return types.map(({ key, letters, isOpen }: Typed) => {
-    if (key !== undefined) return Uint8Array.of(key)
+    const keys = key === undefined ? [] : [key]
+    if (key !== undefined && letters === 0) return Uint8Array.from(keys)
     const from = count
     count += letters
-    return Uint8Array.from({ length: letters + Number(!isOpen) }, (_, i) =>
+    const line = Array.from({ length: letters + Number(!isOpen) }, (_, i) =>
       i < letters ? typedOf(from + i) : NEW_LINE,
     )
+    return Uint8Array.from(keys.concat(line))
   })
 }
 export const lettersTyped = ({ types }: TerminalPlan): number =>

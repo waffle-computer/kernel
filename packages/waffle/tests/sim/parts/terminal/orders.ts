@@ -1,8 +1,9 @@
 /** Somebody at the terminal ends before each of its accesses or stands still with the lock, while others print or the page types. */
-import { Flush, Signal } from "../../../kernel/core.ts"
+import { Flush, RINGS, Signal } from "../../../kernel/core.ts"
 import type { Case, Pause, ThreadSuite } from "../../engine.ts"
 import { LockOrders } from "../../lock/lock-orders.ts"
 import { type Search, searchOf } from "../../lock/scripted.ts"
+import { Happened } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { everyEndOf } from "../every-end.ts"
 import {
@@ -13,6 +14,7 @@ import {
   Mode,
   N,
   PAGE,
+  Saw,
   senderOf,
   shellOf,
   type TerminalPlan,
@@ -76,29 +78,60 @@ class Served extends LockOrders<TerminalPlan> {
       .map(({ own }) => [held, own])
   }
 }
-const STOP = { afterMs: 0, letters: 0, key: Key.STOP }
-const START = { afterMs: 20, letters: 0, key: Key.START }
-/** A key stops the output, and others come before it goes on. */
+/** A key stops the output, others come with it, and later one starts the output again. */
 const MUTES: TerminalPlan = {
   ...ONE,
   writers: [writer(2 * LONG)],
-  types: [STOP, { afterMs: 0, letters: 3 }, START],
+  types: [
+    { afterMs: 0, letters: 3, key: Key.STOP },
+    { afterMs: 20, letters: 0, key: Key.START },
+  ],
 }
-/** The shell throws the input away, with new settings or without, and the page types the key that interrupts a little later. */
+/** When the page types and hears of output at once, the seed decides which comes first. Some of these let it type. */
+const EITHER_FIRST = [1, 2, 3, 4] as const
+/** Longer than the writer stands still and prints. */
+const PRINTED_MS = 2 * BOTH_MS
+/**
+ * The ring for output is full when somebody looks at the keys. The writer stands still in the change that fills it, and the page types
+ * meanwhile. From then on the page stands still before each access until it has taken some output, so that the writer goes on first.
+ */
+class Muted extends LockOrders<TerminalPlan> {
+  *all(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
+    this.look([], { plan })
+    const fills = this.notes.find(({ kind, b }) => kind === (Saw.OUT as number) && b === RINGS.out)!
+    const { own } = this.allTakes(WRITER).findLast(({ step }) => step < fills.step)!
+    const held: Pause = [WRITER, own + 1, BOTH_MS]
+    for (const seed of EITHER_FIRST) yield* this.whileHeld({ seed, plan, pauses: [held] })
+  }
+  private *whileHeld(one: Partial<Case<TerminalPlan>>): Generator<Case<TerminalPlan>> {
+    this.look([], one)
+    const stands = this.noted(WRITER, Happened.HELD)!.step
+    const takes = this.noted(PAGE, Saw.TAIL, stands)!.step
+    for (const { own, step } of this.accessesOf(PAGE, stands)) {
+      if (step > takes) return
+      yield this.caseWith([], { ...one, pauses: one.pauses!.concat([[PAGE, own, PRINTED_MS]]) })
+    }
+  }
+}
+/** The shell throws the input away, with new settings or without. */
 const dropsWith = (what: Asks, value: number): TerminalPlan => ({
   ...ONE,
   writers: [writer(LONG)],
   asks: [{ afterMs: 0, what, value }],
-  types: [{ afterMs: 1, letters: 0, key: Key.INTERRUPT }],
 })
 const FRESH = dropsWith(Asks.FRESH, Mode.SILENT)
 const DROPS = dropsWith(Asks.DROP, Flush.INPUT)
-/** Somebody stands still each time it has just got the lock. The page types meanwhile, and the terminal looks at all keys at once. */
+/** The shell stands still each time it has just got the lock. The page types the key that interrupts meanwhile. */
 class HeldUp extends LockOrders<TerminalPlan> {
-  *all(plan: TerminalPlan, who: number): Generator<Case<TerminalPlan>> {
+  *all(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
+    const shell = actorFor(shellOf(plan))
     this.look([], { plan })
-    for (const { own } of this.allTakes(who))
-      yield this.caseWith([], { plan, pauses: [[who, own + 1, BOTH_MS]] })
+    const { notes } = this
+    for (const { own, step } of this.allTakes(shell)) {
+      const { at } = notes.find((note) => note.step === step)!
+      const types = [{ afterMs: at + 1, letters: 0, key: Key.INTERRUPT }]
+      yield this.caseWith([], { plan: { ...plan, types }, pauses: [[shell, own + 1, BOTH_MS]] })
+    }
   }
 }
 /** A writer finds no room. In that try it stands still before each of its accesses, until the page has taken all that was printed. */
@@ -137,9 +170,7 @@ const NOT_BEGUN: Pause = [WRITER + 1, 1, 5]
 /** `suite` has one of the two cores. */
 export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
   const dropSearch = (plan: TerminalPlan): Search =>
-    searchOf(suite, [SEEN_FIRST], (runner) =>
-      new HeldUp(runner, suite, plan, PAGE).all(plan, actorFor(shellOf(plan))),
-    )
+    searchOf(suite, [SEEN_FIRST], (runner) => new HeldUp(runner, suite, plan, PAGE).all(plan))
   return {
     "every-end-of-a-writer": everyEndOf(suite, {
       plans: [ONE],
@@ -169,7 +200,7 @@ export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
       new LateLook(runner, suite, ONE, PAGE).all(ONE),
     ),
     "keys-after-the-output-is-stopped": searchOf(suite, [MUTED], (runner) =>
-      new HeldUp(runner, suite, MUTES, PAGE).all(MUTES, WRITER),
+      new Muted(runner, suite, MUTES, PAGE).all(MUTES),
     ),
     "keys-while-the-settings-change": dropSearch(FRESH),
     "keys-while-the-input-is-thrown-away": dropSearch(DROPS),
