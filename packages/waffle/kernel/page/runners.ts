@@ -2,7 +2,8 @@
 import { type KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import type { WorkerSetup } from "../worker/join.ts"
 import type { BellOf } from "../core.ts"
-import { excuse } from "./needs-reload.ts"
+import { excuse, OtherBuild } from "./needs-reload.ts"
+import { TABLES_VERSION } from "../tables-version.ts"
 import { type StartLimit, within } from "./start-limit.ts"
 import { tellClock } from "../worker/page-clock.ts"
 import { Bell, L, Reply, Turn } from "../lane/layout.ts"
@@ -56,13 +57,15 @@ export class Runners {
   }
   /** Its Worker has other Web Locks, so the page could not tell whether it lives. */
   private async hearOfLocks(changesBefore: number): Promise<void> {
-    const { pageLock, onNeedsReload } = this.options
     try {
-      await excuse(pageLock, changesBefore)
+      await excuse(this.options.pageLock, changesBefore)
     } catch (error) {
-      if (!this.needsReload) onNeedsReload(error)
-      this.needsReload = true
+      this.giveUp(error)
     }
+  }
+  private giveUp(error: unknown): void {
+    if (!this.needsReload) this.options.onNeedsReload(error)
+    this.needsReload = true
   }
   /** The browser may end a Worker without a word before it has its lock. One that is only slow must not begin later. */
   private async hearFirst(spoken: Promise<void>, lose: (why: string) => void): Promise<void> {
@@ -103,6 +106,10 @@ export class Runners {
           lose("has other Web Locks than the page")
           return void this.hearOfLocks(changes)
         }
+        if ("otherBuild" in data) {
+          lose("its script is from another build than the page")
+          return this.giveUp(new OtherBuild("the Worker for one program"))
+        }
         hasLived = true
         const tell = (): void => {
           if (this.running.get(number)?.worker === worker) lose("has ended by itself")
@@ -110,7 +117,12 @@ export class Runners {
         // It fails only when nobody wants to know any more.
         whenReleased(locks, lockName, ended).then(tell, () => {})
       }
-      const setup: RunnerSetup = { ...init, lockName, pageLock: pageLock.name }
+      const setup: RunnerSetup = {
+        ...init,
+        version: TABLES_VERSION,
+        lockName,
+        pageLock: pageLock.name,
+      }
       this.running.set(number, { worker, words: new Int32Array(init.lane.control), spoke })
       worker.postMessage(setup, [init.port])
       void this.hearFirst(spoken, lose)

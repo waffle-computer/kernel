@@ -24,11 +24,11 @@ import {
   LOCK_NUMBER,
   UNDO_PAIRS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { addressesOf } from "../../../kernel/core/tables.ts"
+import { addressesOf, roomOf, type Tables } from "../../../kernel/core/tables.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
-import { ROOM } from "../../../kernel/core/area.ts"
+import { AREA, ROOM } from "../../../kernel/core/area.ts"
 import { GroupRow, GroupsHead } from "../../../kernel/core/memory-groups.ts"
-import { Head, type KernelLayout } from "../core.ts"
+import { Head, type KernelLayout, PAGE_OWNER } from "../core.ts"
 import { Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type InWorker, watch } from "./version.ts"
@@ -62,6 +62,7 @@ const WITHOUT_LOCK: Reasons = {
   "memories::set_memory_pages":
     "only the program that has the memory says how much of it is its own",
   "memories::grow_memory": "the same, and it looks again when another thread was faster",
+  "memories::starve": "it only counts how often somebody has asked",
   "workers::be_ready": "a Worker that begins, which nobody has given anything yet",
   "workers::set_idle": "a hint, and the swap leaves a Worker alone that was told to stop",
   "workers::set_load": "what a Worker says about itself, for whoever looks for one",
@@ -71,7 +72,6 @@ const WITHOUT_LOCK: Reasons = {
   "workers::demand_worker": "a word on which the page sleeps",
   "workers::set_room": "only the page changes it",
   "workers::allow": "the same",
-  "tables::global::starves": "a bit of each Worker, which only that one changes",
   "lock::take": "the lock itself",
   "lock::release": "the lock itself, and what wakes others",
   "lock::release_for": "the lock itself",
@@ -98,7 +98,6 @@ const NOT_WRITTEN_DOWN: Reasons = {
   "lock::take_over": "nobody is at work any more, whether or not the rest is put back",
   "lock::retire": "a Worker that was told to stop is never told to go on",
   "lock::admit": "a number that is counted once too often does no harm",
-  "tables::global::starves": "nobody asks this about a Worker that is gone",
   "edit::let_readers_in": "sequence words, once the change is done",
   "edit::wake_disk": "the word on which the disk Worker sleeps, once the change is done",
   "edit::count_change": "one change too many for the disk does no harm",
@@ -297,13 +296,17 @@ export const readSites = async (module = "kernel"): Promise<readonly Site[]> =>
 export async function checkStores(core: string | undefined): Promise<void> {
   if (core !== Core.CHECKED) return
   const sites = await readSites()
-  watch.stores = (tables: WebAssembly.Memory, { kernel }: InWorker) => {
-    const { at } = kernel
-    const words = new Int32Array(tables.buffer)
+  watch.stores = (tables: Tables, { kernel }: InWorker) => {
+    const { at, worker } = kernel
+    const words = new Int32Array(tables.tables.buffer)
     const [lock, count] = [at.base + Head.LOCK, at.base + Head.UNDO]
-    const { areas, undo } = addressesOf(tables, at) as unknown as Record<string, number>
+    const { area, undo } = addressesOf(tables, at, worker) as unknown as Record<string, number>
     const list = undo! >> 2
-    const endOfAreas = areas! + ROOM.FROM + ROOM.BYTES
+    const room = roomOf(at)
+    /** The area of this Worker, and never that of another one, or the page's room. */
+    const isPrivate = (address: number): boolean =>
+      (address >= area! && address < area! + AREA.BYTES) ||
+      (worker === PAGE_OWNER && address >= room && address < room + ROOM.BYTES)
     const rows = ROWS.concat(groupRowsIn(words))
     const isMine = (): boolean => (words[lock]! & LOCK_NUMBER) === kernel.worker + 1
     /** What a word said when this change began, if that is written down. */
@@ -324,8 +327,7 @@ export async function checkStores(core: string | undefined): Promise<void> {
     return (index, address) => {
       const site = sites[index]!
       reached.add(index)
-      // The areas of the Workers and the page's room.
-      if (!isStore(site) || (address >= areas! && address < endOfAreas)) return
+      if (!isStore(site) || isPrivate(address)) return
       const word = address >> 2
       const say = (what: string): void =>
         void strayStores.add(`${site.line} stores ${what}, in ${site.within.join(" < ")}`)

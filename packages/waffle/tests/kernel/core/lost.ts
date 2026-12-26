@@ -56,10 +56,10 @@ const paused = await WebAssembly.compile(await coreFile("checked/checks.wasm"))
 export const inRust: TakeOver = ({ kernel, at }, gone, before = nothing) => {
   const tables = memories.get(kernel.memory)!
   const { exports } = new WebAssembly.Instance(paused, {
-    kernel: { memory: tables },
-    at: addressesOf(tables, at),
+    kernel: { memory: tables.tables },
+    at: addressesOf(tables, at, kernel.worker),
     host: { now: () => clock.now, woken: nothing, ring: nothing, notes: nothing, spend: nothing },
-    sim: { ...transparent(tables, before) },
+    sim: { ...transparent(tables.tables, before) },
   })
   const { take_over: take } = exports as unknown as {
     take_over(worker: number, gone: number): number

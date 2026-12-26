@@ -208,10 +208,8 @@ class Files extends Scene {
     const live = tablesOf(h.world)
     const before = copyOf(live)
     const count = new Proc(kernel, files).write(h.task.slot, this.handle, bytes)
-    // A write whose only piece is empty asks twice.
-    if (bytes.length === 0) new Proc(kernel, files).write(h.task.slot, this.handle, bytes)
     const row = this.rowOf(pid)
-    if (count > 0 && row !== h.task.slot) {
+    if (count >= 0 && row !== h.task.slot) {
       // TypeScript has named the process instead of its thread.
       const { name } = kernel.commands.of(h.task.slot)
       restore(live, before)
@@ -223,8 +221,7 @@ class Files extends Scene {
     program.bytes.set(bytes, BUFFER)
     program.list([BUFFER, bytes.length])
     const errno = program.write(this.fd)
-    // Rust doesn't take a write of nothing.
-    this.equal(`${what}: calls that went on`, this.missed - missed, bytes.length === 0 ? 1 : 0)
+    this.equal(`${what}: calls that went on`, this.missed - missed, 0)
     this.equal(`${what}: errno`, errno, count < 0 ? -count : 0)
     if (count >= 0) this.equal(`${what}: count`, program.moved, count)
     for (const text of differences(live, done)) wrong.push(`${what}: ${text}`)

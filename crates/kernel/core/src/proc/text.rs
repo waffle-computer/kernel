@@ -2,9 +2,10 @@
 use super::shapes::{LONG, up_to_zero};
 use super::{has_ended, is_seen, load};
 use crate::commands::{Name, name_of, steady};
-use crate::signals::{rows_in_use, threads_of};
+use crate::long_times::{time_of, time_together};
+use crate::signals::rows_in_use;
 use crate::threads::threads_beside;
-use abi::layout::ProcEntry;
+use abi::layout::{LongTime, ProcEntry};
 use ground::ids::{ProcId, Slot, VolumeId, WorkerId};
 use ground::lock::{Locked, Quiet};
 use ground::say;
@@ -18,7 +19,7 @@ const MS_PER_SECOND: f64 = 1000.0;
 const NS_PER_MS: f64 = 1e6;
 pub const TICKS_PER_SECOND: u64 = 100;
 /// The tables have units of 0.01 ms.
-const UNITS_PER_TICK: u32 = 1000;
+const UNITS_PER_TICK: u64 = 1000;
 /// The major number of a terminal, 136, above the minor one.
 const TERMINAL_DEVICE: u32 = 0x8800;
 /// Orphans believe that they have this parent on a page without a process number 1.
@@ -234,13 +235,13 @@ fn say_stat(quiet: Quiet, text: Text, row: Slot, is_whole: bool) {
     say!(text, " 0 0 0 0 0 ");
     // Nothing here tells the time in the kernel from that in the program.
     let ran = if is_whole {
-        time_of(quiet, home)
+        time_together(quiet, home)
     } else {
-        row.row().cpu().get()
+        time_of(row.row(), LongTime::Cpu)
     };
-    text.number((ran / UNITS_PER_TICK) as u64);
+    text.number(ran / UNITS_PER_TICK);
     say!(text, " 0 ");
-    text.number((process.cpu_children().get() / UNITS_PER_TICK) as u64);
+    text.number(time_of(process, LongTime::Children) / UNITS_PER_TICK);
     // The usual priority.
     say!(text, " 0 20 0 ");
     text.number(threads_beside(quiet, home) as u64 + 1);
@@ -256,13 +257,6 @@ fn say_stat(quiet: Quiet, text: Text, row: Slot, is_whole: bool) {
     say!(text, " 0 0 ");
     column(text, Signal::CHLD.number() as u64);
     say!(text, "0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
-}
-/// How long all threads of a process have run, also those that have left.
-#[inline(always)]
-fn time_of(quiet: Quiet, home: Slot) -> u32 {
-    threads_of(quiet, home).fold(home.row().cpu_past().get(), |sum, thread| {
-        sum.wrapping_add(thread.row().cpu().get())
-    })
 }
 
 // The machine
@@ -280,7 +274,7 @@ pub fn say_machine(me: Locked, text: Text, entry: ProcEntry, now: f64) {
             }
         }
         ProcEntry::Loadavg => {
-            load::count(me, ticks(up), ran_together());
+            count_load(me, now);
             say_load(text, global::load_one());
             say_load(text, global::load_five());
             say_load(text, global::load_fifteen());
@@ -342,6 +336,13 @@ fn last_pid() -> u64 {
 #[inline(always)]
 fn up_time(now: f64) -> f64 {
     (now - global::began().get()).max(0.0)
+}
+/// The averages of the load are of now after this. Answers how long the system runs.
+#[inline(always)]
+pub fn count_load(me: Locked, now: f64) -> f64 {
+    let up = up_time(now);
+    load::count(me, ticks(up), ran_together());
+    up
 }
 #[inline(always)]
 fn say_load(text: Text, average: &Word<u32>) {

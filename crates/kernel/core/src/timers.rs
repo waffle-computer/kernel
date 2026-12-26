@@ -1,6 +1,6 @@
 //! `timerfd`. Nobody watches the clock for a timer. Whoever waits for it looks again when it is due, and the first who comes by then
 //! tells the others. How often its time has come is counted when somebody reads it.
-use crate::calls::{Caller, begin};
+use crate::calls::{ANOTHER_BY_NOW, Caller, begin};
 use crate::held::{Step, opened};
 use crate::ready::{Now, Unsaid, is_ready_at};
 use crate::waits::{look_again, look_again_at, wait_if_it_may, wake_waiters};
@@ -156,8 +156,11 @@ pub fn read(
     let answer = lock::with(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let row = file.row();
-        if !row.kind().is(FileKind::Timer) || !row.flags().get().may_read() {
-            return Err(Refusal::NotHere.into());
+        if !row.kind().is(FileKind::Timer) {
+            return Err(ANOTHER_BY_NOW.into());
+        }
+        if !row.flags().get().may_read() {
+            return Err(Errno::EBADF.into());
         }
         if bytes < COUNT_BYTES {
             return Err(Errno::EINVAL.into());

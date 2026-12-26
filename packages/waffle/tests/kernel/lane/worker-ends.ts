@@ -1,7 +1,7 @@
 /** The Worker that answers all lanes is ended while programs wait for it: they end, and nothing of theirs stays. */
 import type { ConsoleMessage } from "playwright"
 import { LANES } from "../../../kernel/core.ts"
-import { NeedsReload } from "../../../kernel/page/needs-reload.ts"
+import { OtherLocks } from "../../../kernel/page/needs-reload.ts"
 import { KernelPage } from "../runner/kernel-page.ts"
 import { CLEAR } from "../runner/page.ts"
 import type { TestRun, Work } from "../runner/test-run.ts"
@@ -130,7 +130,7 @@ async function runAfterClear(page: KernelPage): Promise<string | undefined> {
   try {
     await page.tab.evaluate((path: string) => fetch(path).then(() => {}), `/${CLEAR}`)
     const { out, err } = await page.sh(AFTER_CLEAR)
-    const asksForReload = said.some((text) => text.includes(new NeedsReload().message))
+    const asksForReload = said.some((text) => text.includes(new OtherLocks().message))
     const right = asksForReload ? [RAN, CANNOT_START] : [RAN]
     const isRight = out
       .trim()

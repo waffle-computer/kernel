@@ -6,6 +6,7 @@ use crate::pipes::End;
 use crate::rights::settled;
 use crate::stat::{Head64, Question, stat};
 use abi::layout::{Errno, FileKind, Job, VERSION, area, caller, open_how};
+use abi::times::Milliseconds;
 use abi::{Answer, ON_STAGE, REGISTERS, Refusal, Small, start};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
@@ -69,6 +70,12 @@ impl Caller {
     #[inline(always)]
     pub fn area(self) -> &'static Area {
         self.worker.area()
+    }
+    /// Puts a time onto the stage, for whoever called. `index` says which one of several it is.
+    #[inline(always)]
+    pub fn tell_time(self, index: u32, Milliseconds(time): Milliseconds) {
+        const BYTES: u32 = size_of::<f64>() as u32;
+        self.area().stage().put_long(index * BYTES, time.to_bits());
     }
     /// The word of a descriptor.
     #[inline(always)]
@@ -344,6 +351,9 @@ impl Given {
         node_of(me.directory(self.directory).ok_or(Errno::EBADF)?)
     }
 }
+
+/// Before a call has the lock, another thread can put something else at its descriptor. Then the call begins anew.
+pub const ANOTHER_BY_NOW: Refusal = Refusal::Busy;
 
 /// No path is empty, and none is too long.
 #[inline(always)]

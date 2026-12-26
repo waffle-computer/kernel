@@ -3,7 +3,8 @@
 //!
 //! `kernel/core/tables.ts` promises for them: each table is aligned to 64 bytes or to its row, none is at 0, all of them are in
 //! the memory with as many rows as it says, `MOST_PROCS` rows of processes would also be, a number that is cut with a mask leads to
-//! a place in the memory, and the areas of the Workers are behind everything else.
+//! a place in the memory, and the areas of the Workers are behind everything else, from `areas` on. One of them is for the Worker
+//! that has this instance, and begins at `area`. No other one uses it.
 use core::arch::{asm, global_asm};
 
 macro_rules! told {
@@ -23,7 +24,7 @@ macro_rules! told {
     )+};
 }
 told! {
-    head undo buckets inodes dentries handles areas
+    head undo buckets inodes dentries handles areas area
     bucket_mask inode_mask dentry_mask handle_mask
     inode_count dentry_count handle_count page_count
     processes pipes blocks mask_words rings block_bytes
