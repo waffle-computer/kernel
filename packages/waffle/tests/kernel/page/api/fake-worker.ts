@@ -197,7 +197,8 @@ class FakeWorker {
     try {
       kernel.end(slot, await behaviour())
     } catch (error) {
-      if (!(error instanceof Killed)) throw error
+      // The second one comes from a call that a program makes without waiting for its answer.
+      if (!(error instanceof Killed || isLeaving(error))) throw error
       if (!this.isOver) kernel.end(slot, signaled(kernel.proc(slot, P.Kill)))
     }
   }
