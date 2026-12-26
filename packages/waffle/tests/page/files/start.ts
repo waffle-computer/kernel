@@ -1,6 +1,5 @@
 /** The files and the mounts of a runtime with everything in memory, and what its errors say. */
 import { type Made, makeRuntime } from "../../kernel/page/api/fake-worker.ts"
-import { ROOT_INO } from "../../../kernel/core.ts"
 import type { Runtime, RuntimeOptions } from "../../../runtime.ts"
 
 export type Page = Pick<Runtime, "filesystem" | "mounts">
@@ -12,10 +11,7 @@ export function start(options: RuntimeOptions = {}): Page {
 /** The same with links that are there from the start: their paths, and what each says. */
 export function startWithLinks(links: Readonly<Record<string, string>>): Page {
   const all = makeRuntime({})
-  for (const [path, target] of Object.entries(links)) {
-    const errno = all.files.symlink(target, ROOT_INO, path)
-    if (errno < 0) throw new Error(`${path}: ${errno}`)
-  }
+  for (const [path, target] of Object.entries(links)) all.beside.root.symlink(target, path)
   return pageOf(all)
 }
 function pageOf(all: Made): Page {

@@ -1,5 +1,5 @@
 /** `./preview` in front of a server in here, as a product uses it. Its own tests have a server that is played. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { routeTo } from "../../../kernel/preview/route.ts"
 import { PreviewRouter } from "../../../preview/preview.ts"
 import type {
@@ -11,6 +11,9 @@ import type {
 import { NetErrno } from "../core.ts"
 import { bytesOf, Place, textOf, until } from "./place.ts"
 import { serverOf } from "./product.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const PORT = 3000
 /** More than a connection holds. */

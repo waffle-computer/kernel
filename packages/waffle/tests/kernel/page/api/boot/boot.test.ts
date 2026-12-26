@@ -1,10 +1,13 @@
 /** The start and the end of a booted system on real tables, whose programs are functions here. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import type { Runtime } from "../../../../../runtime.ts"
 import { Errno, G, P, PROC_BASE } from "../../../core.ts"
 import { makeRuntime } from "../fake-worker.ts"
 import { startLater } from "../start-later.ts"
 import { messageOf } from "../terminals/looking.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const INIT = "/bin/init"
 const STOPPED = { kind: "stopped" } as const

@@ -89,7 +89,7 @@ export const LAST_CLOSES: Readonly<Record<string, Stop>> = {
   },
   "chdir out of a directory that is gone": {
     prepare: worksInDeleted,
-    call: (h) => h.world.calls.chdir(h.task, "/home"),
+    call: (h) => h.world.by.chdir(h.task, "/home"),
     several: true,
   },
   "a signal ends whoever has the last use of a deleted file": {
@@ -217,7 +217,7 @@ export const LAST_CLOSE_CASES: Readonly<Record<string, Case>> = {
       const answer = close(h, core)
       f.isTrue(`${name} is in Rust`, answer !== undefined)
       if (typeof answer === "number") f.equal(`${name} answers`, answer, 0)
-      f.equal(`files that wait to be freed after ${name}`, h.world.files.w[Head.DYING]!, 0)
+      f.equal(`files that wait to be freed after ${name}`, h.world.store[Head.DYING]!, 0)
       f.isWhole(h)
     }
   },
@@ -225,7 +225,7 @@ export const LAST_CLOSE_CASES: Readonly<Record<string, Case>> = {
     for (const [name, close] of Object.entries(CLOSES_OF_PROGRAMS)) {
       const h = new Hand(false)
       f.equal(`${name} answers`, close(h), 0)
-      f.equal(`files that wait to be freed after ${name}`, h.world.files.w[Head.DYING]!, 0)
+      f.equal(`files that wait to be freed after ${name}`, h.world.store[Head.DYING]!, 0)
       f.isWhole(h)
     }
   },

@@ -1,36 +1,32 @@
-import { expect, test } from "bun:test"
-import {
-  checkDisk,
-  OpenFlag,
-  PAGE,
-  ROOT_INO,
-  StoreErrno as Errno,
-  type SharedStore,
-  type StoreSizes as Sizes,
-} from "../../kernel/core.ts"
+import { afterAll, expect, test } from "bun:test"
+import { checkDisk, OpenFlag, PAGE, StoreErrno as Errno } from "../../kernel/core.ts"
 import { Damaged } from "../../../store/disk/damage.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { type Mounted, mounted } from "../mounted.ts"
+import { type Mounted, mounted, type Sizes } from "../mounted.ts"
+import type { Programs } from "../programs.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 /**
  * The browser ends the file while a commit brings the tree up to date. What programs have changed is taken from memory by then, and
  * its pages may leave, but the tree doesn't have it yet. Before the next commit gets that far, a program reads.
  */
-const SIZES: Sizes = { inodes: 64, dentries: 128, handles: 32, pages: 64 }
+const SIZES: Sizes = { inodes: 64, pages: 64 }
 /** More pages than the row of a file names, so it has a map. */
 const LARGE = 20
 const [OLD, NEW, CHANGED] = [1, 2, 3]
 
-function write(store: SharedStore, path: string, value: number, pages: number): void {
-  const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+function write(store: Programs, path: string, value: number, pages: number): void {
+  const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
   for (let page = 0; page < pages; page++)
     expect(store.write(h, new Uint8Array(PAGE).fill(value), page * PAGE)).toBe(PAGE)
   store.close(h)
 }
 /** What the pages of a file are filled with, or the errors. */
-function valuesOf(store: SharedStore, path: string, pages: number): number[] {
-  const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+function valuesOf(store: Programs, path: string, pages: number): number[] {
+  const h = store.open(path, OpenFlag.READ, 0)
   const bytes = new Uint8Array(PAGE)
   const values = Array.from({ length: pages }, (_, page) => {
     const count = store.read(h, bytes, page * PAGE)
@@ -41,8 +37,8 @@ function valuesOf(store: SharedStore, path: string, pages: number): number[] {
   return values
 }
 /** The first two bytes of each page, and the last one. */
-function endsOf(store: SharedStore, path: string, pages: number): number[][] {
-  const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+function endsOf(store: Programs, path: string, pages: number): number[][] {
+  const h = store.open(path, OpenFlag.READ, 0)
   const bytes = new Uint8Array(PAGE)
   const ends = Array.from({ length: pages }, (_, page) => {
     expect(store.read(h, bytes, page * PAGE)).toBe(PAGE)
@@ -57,7 +53,7 @@ function reopened(): Mounted & { file: MemoryFile } {
   const { store } = mounted(file, SIZES)
   // Its number is not used again, so the numbers of the others are not those of their rows after the next start.
   write(store, "/gone", OLD, 1)
-  expect(store.unlink(ROOT_INO, "/gone")).toBe(0)
+  expect(store.unlink("/gone")).toBe(0)
   expect(store.sync()).toBe(0)
   write(store, "/large", OLD, LARGE)
   write(store, "/small", OLD, 1)
@@ -94,7 +90,7 @@ test.each([1, 2])(
     disk.save(true)
     expect(disk.isRefusing).toBe(true)
     file.isDiskFull = false
-    const isRight = (from: SharedStore): void => {
+    const isRight = (from: Programs): void => {
       // All other pages leave memory for these, and then the map that names them does.
       for (let times = 0; times < 3; times++) valuesOf(from, "/fill", SIZES.pages)
       expect(valuesOf(from, "/small", 1)).toEqual([NEW])
@@ -116,7 +112,7 @@ test("what a program changes in a page goes to what it has written there before,
   expect(disk.isStillMine()).toBe(true)
   // All other pages leave memory for these, and then the map that names them does.
   for (let times = 0; times < 3; times++) valuesOf(store, "/fill", SIZES.pages)
-  const h = store.open(ROOT_INO, "/large", OpenFlag.WRITE, 0)
+  const h = store.open("/large", OpenFlag.WRITE, 0)
   const written = Array.from({ length: LARGE }, (_, page) =>
     store.write(h, new Uint8Array([CHANGED]), page * PAGE),
   )

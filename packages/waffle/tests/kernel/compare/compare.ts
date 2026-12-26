@@ -9,7 +9,7 @@ import {
   differences,
   nextDifference,
   type Tables,
-} from "../world.ts"
+} from "../compared-tables.ts"
 import type { Case } from "./case.ts"
 import { Ended } from "./program.ts"
 import { withOwnEnd } from "../how-it-ends.ts"

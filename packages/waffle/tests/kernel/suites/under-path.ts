@@ -10,7 +10,9 @@ import { When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
 import { planned } from "../runner/plan.ts"
 import { programFile, receiptOf } from "../runner/programs.ts"
-import { Site } from "../runner/sites.ts"
+import { CORE_PLACE, coreOfSite, Site, WITH_RUST } from "../runner/sites.ts"
+import { isInRust } from "../core/files.ts"
+import { CORE_FILE } from "../../../kernel/core/source.ts"
 import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
@@ -24,6 +26,7 @@ const CLASSIC_SITE = "classic-page"
 const FILES = "./runtime/"
 const TOOLS = "./tools/"
 const RUNTIME = FILES.slice(2)
+const MODULE = `${RUNTIME}${CORE_PLACE.slice(1)}/${CORE_FILE}`
 const PLACES_OF_PROGRAMS = [`${RUNTIME}programs/`, TOOLS.slice(2)]
 const PLAIN = "/usr/bin/plain"
 const PLAIN_FILE = `${TOOLS}plain.wasm`
@@ -169,7 +172,8 @@ async function underPath(run: TestRun): Promise<void> {
       const why = await ask(page, "start", { ...options, files: FILES })
       if (why !== undefined) return why
       const got = await work(page, run)
-      const missing = loads.filter((file) => !asked.here.has(file))
+      const needed = isInRust() ? loads.concat(MODULE) : loads
+      const missing = needed.filter((file) => !asked.here.has(file))
       return unlike([got.out, got.err, missing, asked.elsewhere], [out, "", [], []])
     }
     await run.test(name, startAndWork, { limitMs: LIMIT_MS, recover: () => page.reload() })
@@ -181,7 +185,8 @@ async function buildClassic(folder: string): Promise<void> {
     entrypoints: [join(import.meta.dir, "../hosts/package-page.ts")],
     target: "browser",
     format: "iife",
-    define: AS_IN_CLASSIC,
+    define: { ...AS_IN_CLASSIC, ...(isInRust() && WITH_RUST) },
+    plugins: isInRust() ? [coreOfSite] : [],
   })
   await Bun.write(join(folder, CLASSIC_SITE, SCRIPT), outputs[0]!)
 }

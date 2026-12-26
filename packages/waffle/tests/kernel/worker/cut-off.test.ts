@@ -14,14 +14,12 @@ import {
   auditFiles,
   Files,
   Job,
-  Kernel,
+  type Kernel,
   Mishap,
-  newStat,
   NONE,
   P,
   PAGE,
   ProcState,
-  ROOT_INO,
   STEP_PAGES,
   W,
   Waiter,
@@ -29,6 +27,7 @@ import {
 } from "../core.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { testReleased } from "../program-tests.ts"
+import { besideHost, sceneOf } from "../scene.ts"
 import { broken } from "../world.ts"
 import {
   catching,
@@ -87,8 +86,9 @@ const STEPS = Array.from({ length: 24 }, (_, step) => step).concat(
   Array.from({ length: 23 }, (_, i) => 24 + Math.floor(1.6 ** i)),
 )
 async function put(host: SuspendHost, round: Round): Promise<void> {
-  await host.files.put(PROGRAM, catching(round, false), 0o755)
-  await host.files.put(QUIET, quiet(), 0o755)
+  const { root } = await sceneOf(host)
+  root.put(PROGRAM, catching(round, false), 0o755)
+  root.put(QUIET, quiet(), 0o755)
 }
 const ENTER = new Uint8Array([13])
 type OnReady = (terminal: Terminal) => void | Promise<void>
@@ -122,13 +122,9 @@ function runIt(
 
 const STEP_BYTES = STEP_PAGES * PAGE
 /** Puts the file there that a program empties in two steps. */
-const fill = ({ files }: SuspendHost): Promise<unknown> =>
-  files.put(`/${FRESH}`, new Uint8Array(2 * STEP_BYTES), 0o666)
-function sizeOf({ files }: SuspendHost): number {
-  const stat = newStat()
-  files.actFor(0, 0)
-  expect(files.stat(ROOT_INO, `/${FRESH}`, true, stat)).toBe(0)
-  return stat.size
+async function fill(host: SuspendHost): Promise<void> {
+  const { root } = await sceneOf(host)
+  root.put(`/${FRESH}`, new Uint8Array(2 * STEP_BYTES), 0o666)
 }
 const processes = ({ kernel }: SuspendHost): number =>
   Array.from({ length: kernel.procHigh }, (_, slot) => kernel.proc(slot, P.State)).filter(
@@ -144,7 +140,7 @@ async function untilAllWait({ kernel: { words, worker } }: SuspendHost): Promise
 
 interface Around {
   before?(host: SuspendHost): Promise<unknown>
-  after?(host: SuspendHost): void
+  after?(host: SuspendHost): Promise<void>
 }
 /** Cuts a program off at each of the steps, and does something before and after each run. */
 async function cutOff(round: Round, { before, after }: Around = {}): Promise<void> {
@@ -176,7 +172,7 @@ async function cutOff(round: Round, { before, after }: Around = {}): Promise<voi
     expect([step, ended, kernel.mutex.holder]).toEqual([step, BROKEN, 0])
     await untilLeft(host, count)
     expect([step, processes(host)]).toEqual([step, count])
-    after?.(host)
+    await after?.(host)
   }
   expect(held).toBeGreaterThan(0)
   expect(Array.from(holders)).toEqual([0])
@@ -192,7 +188,13 @@ testInRust(
   "a program that empties a file ends by an error in a call, after a whole step",
   async () => {
     const sizes = new Set<number>()
-    await cutOff(EMPTIES, { before: fill, after: (host) => void sizes.add(sizeOf(host)) })
+    await cutOff(EMPTIES, {
+      before: fill,
+      after: async (host) => {
+        const { root } = await sceneOf(host)
+        sizes.add(root.look(`/${FRESH}`).size)
+      },
+    })
     expect(Array.from(sizes).toSorted((a, b) => a - b)).toEqual([0, STEP_BYTES, 2 * STEP_BYTES])
   },
 )
@@ -503,10 +505,11 @@ test("whoever has the row of such a child next does not end with it", async () =
 test("a child that another Worker has already goes on there without its parent", async () => {
   const host = await bootReleased({ spread: Spread.BUSY })
   const { kernel, image } = host
-  await host.files.put(PROGRAM, catching(STARTS, false), 0o755)
+  const { root } = await sceneOf(host)
+  root.put(PROGRAM, catching(STARTS, false), 0o755)
   // Another Worker takes only a program that it has, and those are the image's.
-  expect(host.files.symlink(DASH, ROOT_INO, QUIET)).toBe(0)
-  const other = new Kernel(kernel.memory, kernel.at, kernel.worker + 1)
+  root.symlink(DASH, QUIET)
+  const other = (await besideHost(host, kernel.worker + 1)).kernel
   other.begin()
   const dash = image.entries.findIndex(({ name }) => name === "dash")
   other.addModule(dash, Job.Exec)

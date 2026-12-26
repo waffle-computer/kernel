@@ -1,8 +1,9 @@
 /** The time that a program has run, which `times` and `getrusage` tell. One thread plays all Workers. */
-import { expect, spyOn, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import { bootReleased } from "../check.ts"
 import { bytesOf, EXIT, SPAWN, text, times, WAITID, WRITE } from "../foreign/code.ts"
 import { testReleased } from "../program-tests.ts"
+import { chooseForFile, sceneOf } from "../scene.ts"
 import { WaitOption } from "../../../kernel/abi/wire.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
@@ -12,6 +13,8 @@ import { makeWorld, newWorker, OTHER } from "../world.ts"
 import { Host } from "../../../kernel/worker/host.ts"
 import { Job, P, ProcState, type Task } from "../core.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+
+await chooseForFile(afterAll)
 
 const MODULE = 0
 /** The table has units of 0.01 ms. */
@@ -119,11 +122,14 @@ const tick = [
   { at: PIECE, bytes: bytesOf(TICK, 1) },
   { at: TICK, bytes: text(TICK_TEXT) },
 ]
-const ends = build({
-  imports: [EXIT, WRITE],
-  functions: [{ code: compute(1).concat(constant(0), call(0)), export: "_start" }],
-  data: tick,
-})
+const ends = (computes: boolean) =>
+  build({
+    imports: [EXIT, WRITE],
+    functions: [
+      { code: (computes ? compute(1) : []).concat(constant(0), call(0)), export: "_start" },
+    ],
+    data: tick,
+  })
 /** Where the program below has the record that names `ends`, and where it is told how that ended. */
 const [RECORD, STRINGS, NAME, INFO] = [0, 48, 64, 128]
 const RECORD_BYTES = 36
@@ -155,13 +161,14 @@ const starts = build({
     { at: NAME, bytes: text("/work/ends\0") },
   ),
 })
-testReleased("all the time that programs have computed is counted, and each once", async () => {
+async function counted(computes: boolean): Promise<number[]> {
   // Its time is counted only where it stops, and here that is never because a slice is over.
   const host = await bootReleased({ spread: Spread.NONE, sliceMs: Infinity })
-  const { files, kernel } = host
-  files.makeDirs("/work")
-  await files.put("/work/ends", ends, 0o755)
-  await files.put("/work/starts", starts, 0o755)
+  const { kernel } = host
+  const { root } = await sceneOf(host)
+  root.mkdir("/work")
+  root.put("/work/ends", ends(computes), 0o755)
+  root.put("/work/starts", starts, 0o755)
   let now = Math.ceil(performance.now())
   const clock = spyOn(performance, "now").mockImplementation(() => now)
   /** What all programs have run, in ms, whenever the shell says a line. */
@@ -182,5 +189,11 @@ testReleased("all the time that programs have computed is counted, and each once
   } finally {
     clock.mockRestore()
   }
-  expect(seen).toEqual([0, 2 * ROUNDS * TICK_MS])
+  return seen
+}
+testReleased("a program that starts others has all the time that it has computed", async () => {
+  expect(await counted(false)).toEqual([0, ROUNDS * TICK_MS])
+})
+testReleased("all the time that programs have computed is counted, and each once", async () => {
+  expect(await counted(true)).toEqual([0, 2 * ROUNDS * TICK_MS])
 })

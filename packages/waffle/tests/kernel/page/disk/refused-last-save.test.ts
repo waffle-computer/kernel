@@ -1,12 +1,16 @@
 /** What a page or a tab says of its last save when it ends after it gave its file up. No sync has waited for that save. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { fileState, letGo, takeBack } from "../../../../store/disk/disk-hold.ts"
 import type { StoreWords } from "../../../../store/disk/unsaved.ts"
 import { Losses } from "../../../../kernel/tabs/unsaved.ts"
-import { LoopFile, liveDay, put, SIZES, synced, valueOf } from "../../../store/disk-day.ts"
+import { LoopFile, liveDay, SIZES, synced } from "../../../store/disk-day.ts"
 import { mounted } from "../../../store/mounted.ts"
-import { FileState, Head, layoutOf, ROOT_INO, StoreErrno } from "../../core.ts"
+import { put, valueOf } from "../../../store/one-value.ts"
+import { FileState, Head, StoreErrno } from "../../core.ts"
+import { chooseForFile } from "../../scene.ts"
 import { mountedDisk } from "./quiet-worker.ts"
+
+await chooseForFile(afterAll)
 
 const VALUE = 2
 /** In the disk Worker's own time, which costs nothing. */
@@ -48,7 +52,7 @@ async function lastSave({ hasSavedBefore, refuses }: LastSave) {
     letGo(w)
     for (let ms = 0; ms < MOST_MS && fileState(w) !== FileState.CLOSED; ms++) yield 1
     // When the day is over, the disk Worker puts an error of its own there.
-    words = { w: new Int32Array(new SharedArrayBuffer(w.byteLength)), at: layoutOf(SIZES) }
+    words = { w: new Int32Array(new SharedArrayBuffer(w.byteLength)), at: store.at }
     words.w.set(w)
   })
   expect(fileState(words!.w)).toBe(FileState.CLOSED)
@@ -109,7 +113,7 @@ test("a full disk that has taken every save is not to blame for what nobody has 
   const tab = noted()
   tab.losses.begin(store)
   expect(tab.losses.left()).toBe(true)
-  expect(store.unlink(ROOT_INO, "/saved")).toBe(0)
+  expect(store.unlink("/saved")).toBe(0)
   expect(tab.losses.left()).toBe(false)
   expect(tab.note()).toBe(". What this tab had not saved yet is lost")
 })

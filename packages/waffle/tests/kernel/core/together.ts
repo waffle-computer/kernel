@@ -31,7 +31,7 @@ import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts
 import { Kind } from "../../../kernel/core-ts/terminals/kernel/kinds.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+import { Making } from "../../../kernel/core/making.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import {
@@ -62,29 +62,33 @@ import {
   WORKER_BASE,
 } from "../core.ts"
 import {
-  answering,
-  AT_CWD,
-  broken,
   clearBehindEnds,
   clearFreeFiles,
   clearFreeHandles,
   clearOpenedNames,
   clearTerminalModes,
   clearOldLinks,
-  clock,
   copyOf,
   differences,
-  furnish,
-  idle,
   joinWaiting,
+  nextDifference,
+  type Tables,
+  tablesOf,
+  unusedPages,
+} from "../compared-tables.ts"
+import {
+  answering,
+  AT_CWD,
+  broken,
+  clock,
+  FURNITURE,
+  idle,
+  inOneMoment,
+  LONGER,
   newTask,
   newProgramMemory,
   newWorkerWith,
-  nextDifference,
-  type Tables,
   tablesFor,
-  tablesOf,
-  unusedPages,
   USERS,
   type World,
 } from "../world.ts"
@@ -406,16 +410,17 @@ export class Side {
     this.neighbour = move?.(this, memory, at)
     this.workers = WORKERS.map((worker) => this.addWorker(memory, at, worker))
     const [first] = this.workers as [World, World]
-    furnish(first.files)
+    first.make(FURNITURE)
+    first.tasks.push(...USERS.map((user) => newTask(first, user)))
+    first.root.put(LONGER.path, LONGER.bytes, LONGER.mode)
     makeFifo(first)
-    if (habits.volume)
-      new Volumes(first.files, first.kernel.core as RustCore | undefined).mount(
-        habits.volume.at,
-        habits.volume,
-      )
+    const { volume } = habits
+    if (volume)
+      first.make([{ kind: Making.MOUNT, path: volume.at, mode: 0o755, pages: volume.pages ?? 0 }])
+    inOneMoment(first)
     this.tables = tablesOf(first)
     const { kernel } = first
-    const slots = USERS.map((user) => newTask(first.calls, user).slot)
+    const slots = first.tasks.map(({ slot }) => slot)
     // The first one gets another number by that.
     kernel.beFirst(0)
     for (const slot of slots) this.add(new Task(slot, kernel.proc(slot, P.Pid)), first)

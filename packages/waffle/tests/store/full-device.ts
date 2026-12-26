@@ -1,20 +1,14 @@
 /** A device that is full itself. It says so only when something is written where the file has nothing yet, not when the file gets longer. */
+import type { Programs } from "./programs.ts"
 import { expect } from "bun:test"
-import {
-  OpenFlag,
-  PAGE,
-  ROOT_INO,
-  type SharedStore,
-  StoreErrno as Errno,
-  type StoreSizes as Sizes,
-} from "../kernel/core.ts"
+import { OpenFlag, PAGE, StoreErrno as Errno } from "../kernel/core.ts"
 import type { SharedDisk } from "../../store/disk/disk.ts"
 import { SEGMENT_BLOCKS } from "../../store/disk/space.ts"
 import { LoopFile } from "./disk-day.ts"
 import type { MemoryFile } from "./memory-file.ts"
-import { type Mounted, mounted } from "./mounted.ts"
+import { type Mounted, mounted, type Sizes } from "./mounted.ts"
 
-export const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 1024 }
+export const SIZES: Sizes = { inodes: 256, pages: 1024 }
 
 export class SparseFile extends LoopFile {
   /** So many more blocks the device has. */
@@ -56,8 +50,8 @@ export class SparseFile extends LoopFile {
   }
 }
 
-export function put(store: SharedStore, path: string, value: number, pages: number): number {
-  const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.TRUNC | OpenFlag.WRITE, 0o644)
+export function put(store: Programs, path: string, value: number, pages: number): number {
+  const h = store.open(path, OpenFlag.CREAT | OpenFlag.TRUNC | OpenFlag.WRITE, 0o644)
   if (h < 0) return h
   const page = new Uint8Array(PAGE).fill(value)
   let result = 0
@@ -66,8 +60,8 @@ export function put(store: SharedStore, path: string, value: number, pages: numb
   return Math.min(result, 0)
 }
 /** How many pages of this value the file has, or -1 without it. */
-export function pagesOf(store: SharedStore, path: string, value: number): number {
-  const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+export function pagesOf(store: Programs, path: string, value: number): number {
+  const h = store.open(path, OpenFlag.READ, 0)
   if (h < 0) return -1
   const page = new Uint8Array(PAGE)
   let count = 0
@@ -104,19 +98,19 @@ export function filled(file: MemoryFile): Mounted {
   setAside(mount.disk)
   return mount
 }
-export const afterCut = (file: MemoryFile): SharedStore => nextTab(file.crashed(() => false)).store
+export const afterCut = (file: MemoryFile): Programs => nextTab(file.crashed(() => false)).store
 
 const numbers = (count: number): number[] => Array.from({ length: count }, (_, i) => i)
-export function deleteOld(store: SharedStore, count: number): void {
-  for (let i = 0; i < count; i++) expect(store.unlink(ROOT_INO, `/old${i}`)).toBe(0)
+export function deleteOld(store: Programs, count: number): void {
+  for (let i = 0; i < count; i++) expect(store.unlink(`/old${i}`)).toBe(0)
 }
-export const oldIn = (store: SharedStore): number[] =>
+export const oldIn = (store: Programs): number[] =>
   numbers(OLD).map((i) => pagesOf(store, `/old${i}`, 1 + i))
 export const without = (count: number): number[] =>
   numbers(OLD).map((i) => (i < count ? -1 : PIECE))
 
 /** Files of half a MiB until one does not fit any more, which is the last one. */
-export function fillUp(store: SharedStore): number {
+export function fillUp(store: Programs): number {
   let errno = 0
   let count = 0
   for (; errno === 0 && count < 200; count++)

@@ -1,30 +1,21 @@
 /** What the name server on port 53 makes of long answers, bad questions and many streams, and which names it keeps. */
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test"
 import { DNS_PORT } from "../../../browser/net/net-constants.ts"
 import {
   NetConnectError,
   type NetOutboundTarget,
   type NetResolve,
 } from "../../../browser/net/outbound.ts"
-import { addedTo } from "../../../kernel/core-install.ts"
-import { Outside } from "../../../kernel/sockets/outside.ts"
+import { type Connection, Outside } from "../../../kernel/sockets/outside.ts"
 import { query, Rcode, responseWith, RrType, truncated, type Rr } from "../../dns-lab.ts"
-import {
-  type Address,
-  Domain,
-  Errno,
-  Kernel,
-  kernelLayout,
-  NetErrno,
-  newAddress,
-  newReceived,
-  P,
-  PAGE_OWNER,
-  SharedStore,
-  type Sockets,
-  SocketType,
-} from "../core.ts"
-import { memoryFor, pageCore } from "../page/api/memory.ts"
+import { inet, inet6 } from "../core/socket-steps.ts"
+import { Domain, Errno, kernelLayout, NetErrno, nextTurn, SocketType } from "../core.ts"
+import { PlayedClock } from "../page/played.ts"
+import type { Beside } from "../page/beside.ts"
+import { Client, here, type Line, newPage } from "./clients.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const TXT = 16
 const OPT = 41
@@ -35,35 +26,27 @@ const RCODE = 15
 const MOST_STREAMS = 16
 /** After so long the server closes a stream on which nothing comes. */
 const IDLE_MS = 10_000
-/** What the server may take longer for one stream than for another. */
-const GIVEN_UP_MS = 1000
 const SLOW_MS = 40_000
 const LONG_LIFE = 300
 const ADDRESS = [203, 0, 113, 9]
 
 let outside: Outside
-let one: Kernel
-let sockets: Sockets
-beforeAll(async () => {
-  const layout = kernelLayout({ pages: 256 })
-  const { memory, core: modules } = memoryFor(layout)
-  SharedStore.format(memory, layout, false)
-  one = new Kernel(memory, layout, 0)
-  sockets = addedTo(one).sockets
-  const page = new Kernel(memory, layout, PAGE_OWNER)
-  outside = await Outside.start(page, { core: pageCore(page, modules) })
+let beside: Beside
+beforeEach(async () => {
+  const made = newPage(kernelLayout({ pages: 256 }))
+  beside = made.beside
+  outside = await Outside.start(made.page, { core: made.core })
 })
-afterAll(() => outside.stop())
+afterEach(async () => {
+  jest.useRealTimers()
+  await outside.stop()
+})
 
 const u16 = (bytes: Uint8Array, at: number): number => (bytes[at]! << 8) | bytes[at + 1]!
 const code = (message: Uint8Array): number => u16(message, 2) & RCODE
 const isCut = (message: Uint8Array): boolean => (u16(message, 2) & TRUNCATED) !== 0
 async function until(isSo: () => boolean): Promise<void> {
-  const end = performance.now() + SLOW_MS / 2
-  while (!isSo()) {
-    if (performance.now() > end) throw new Error("it never came")
-    await Bun.sleep(2)
-  }
+  while (!isSo()) await nextTurn()
 }
 
 function joined(first: Uint8Array, second: Uint8Array): Uint8Array<ArrayBuffer> {
@@ -75,23 +58,23 @@ function joined(first: Uint8Array, second: Uint8Array): Uint8Array<ArrayBuffer> 
 
 /** A program with one socket. */
 class Program {
-  readonly slot = one.createHost(0)
-  readonly file: number
+  private readonly client: Client
+  readonly line: Line
   /** What it was sent and has not looked at. */
   heard = new Uint8Array(0)
   constructor(gateway: number, type: SocketType, domain = Domain.INET4) {
-    one.setProc(this.slot, P.Gateway, gateway)
-    this.file = one.file(this.slot, sockets.open(this.slot, domain, type, true, true))
+    this.client = new Client(beside, gateway)
+    this.line = this.client.open(domain, type)
   }
   send(message: Uint8Array): void {
-    const to = { ...newAddress(), port: DNS_PORT }
-    expect(sockets.send(this.slot, this.file, message, to)).toBe(message.length)
+    expect(this.line.sendTo(message, here(DNS_PORT))).toBe(message.length)
   }
   /** The next datagram, or undefined when there is none yet. */
   datagram(): Uint8Array | undefined {
-    const into = new Uint8Array(70_000)
-    const count = sockets.receive(this.slot, this.file, false, into, false, newReceived())
-    return count === -Errno.AGAIN ? undefined : into.slice(0, count)
+    const heard = this.line.receiveFrom()
+    if (typeof heard !== "number") return heard.bytes
+    if (heard === -Errno.AGAIN) return undefined
+    throw new Error(`nothing comes any more: ${heard}`)
   }
   async answer(): Promise<Uint8Array> {
     let message: Uint8Array | undefined
@@ -100,24 +83,23 @@ class Program {
   }
   /** Connects to the name server. */
   call(): this {
-    expect(sockets.connect(this.slot, this.file, { ...newAddress(), port: DNS_PORT }, true)).toBe(0)
+    expect(this.line.connect(here(DNS_PORT))).toBe(0)
     return this
   }
   write(bytes: Uint8Array): number {
-    return sockets.write(this.slot, this.file, false, bytes)
+    return this.line.write(bytes)
   }
   /** Whether the other side has closed the stream. What came before is in `heard`. */
   isOver(): boolean {
-    const into = new Uint8Array(65_536)
     for (;;) {
-      const count = sockets.read(this.slot, this.file, false, into, false)
-      if (count === -Errno.AGAIN) return false
-      if (count <= 0) return true
-      this.heard = joined(this.heard, into.subarray(0, count))
+      const got = this.line.read()
+      if (got === -Errno.AGAIN) return false
+      if (typeof got === "number" || got.length === 0) return true
+      this.heard = joined(this.heard, got)
     }
   }
   end(): void {
-    one.end(this.slot, 0)
+    this.client.end()
   }
 }
 const framed = (message: Uint8Array): Uint8Array =>
@@ -173,14 +155,8 @@ async function learner(replies: Readonly<Record<string, (asked: Uint8Array) => U
     async names(host: readonly number[], domain = Domain.INET4) {
       const program = new Program(gateway, SocketType.STREAM, domain)
       const before = targets.length
-      const to: Address = {
-        ...newAddress(),
-        domain,
-        port: 80,
-        isLocal: false,
-        host: Uint8Array.from(host),
-      }
-      expect(sockets.connect(program.slot, program.file, to, true)).toBe(-NetErrno.INPROGRESS)
+      const to = domain === Domain.INET6 ? inet6(80, host) : inet(80, host)
+      expect(program.line.connect(to)).toBe(-NetErrno.INPROGRESS)
       await until(() => targets.length > before)
       program.end()
       return targets.at(-1)!.names
@@ -276,18 +252,20 @@ test(
       brief: (asked) => responseWith(asked, [address("brief", 2)]),
       large: (asked) => responseWith(asked, many),
     })
-    await ask("one")
-    await ask("two")
-    // Its sender had cut it, so it may lack some addresses.
-    expect(isCut(await ask("three"))).toBe(true)
-    expect(await names(ADDRESS)).toEqual(["two", "one"])
-    await ask("brief")
-    const brief = performance.now()
-    // The newest two.
-    const soon = await names(ADDRESS)
-    if (performance.now() - brief < 2000) expect(soon).toEqual(["brief", "two"])
-    await Bun.sleep(2100)
-    expect(await names(ADDRESS)).toEqual(["two"])
+    const clock = new PlayedClock()
+    try {
+      await ask("one")
+      await ask("two")
+      // Its sender had cut it, so it may lack some addresses.
+      expect(isCut(await ask("three"))).toBe(true)
+      expect(await names(ADDRESS)).toEqual(["two", "one"])
+      await ask("brief")
+      expect(await names(ADDRESS)).toEqual(["brief", "two"])
+      clock.now += 2100
+      expect(await names(ADDRESS)).toEqual(["two"])
+    } finally {
+      clock.end()
+    }
     // This one was whole, and the name server itself cut it for the program.
     expect(isCut(await ask("large"))).toBe(true)
     expect(await names([203, 0, 113, 40])).toEqual(["large"])
@@ -337,30 +315,53 @@ test(
   SLOW_MS,
 )
 
+/** After a short write, Connection.write sends the rest of that same answer. Nobody reads to make room. */
+async function waitForBlockedWrites(
+  programs: readonly Program[],
+  question: Uint8Array,
+): Promise<void> {
+  const short = new Set<Connection>()
+  const rest = new Map<Connection, Promise<number>>()
+  const write = outside.write.bind(outside)
+  const writes = spyOn(outside, "write").mockImplementation(async (stream, bytes) => {
+    const sent = write(stream, bytes)
+    if (short.has(stream)) rest.set(stream, sent)
+    const count = await sent
+    if (count < bytes.length) short.add(stream)
+    return count
+  })
+  try {
+    for (const program of programs) for (let i = 0; i < 40; i++) program.write(question)
+    await until(() => rest.size === programs.length)
+    // All writes that could finish in this thread have had a turn to do so.
+    for (const sent of rest.values()) expect(Bun.peek.status(sent)).toBe("pending")
+  } finally {
+    writes.mockRestore()
+  }
+}
+
 test(
   "streams whose programs leave while the server writes to them make room at once",
   async () => {
+    jest.useFakeTimers()
     const gateway = await outside.gateway({ resolve: textWay(60_000) })
     const question = framed(query("text.test", TXT))
     const stalled = Array.from({ length: MOST_STREAMS }, () =>
       new Program(gateway, SocketType.STREAM).call(),
     )
-    // Forty answers are more than a stream holds, and nobody reads them.
-    for (const program of stalled) for (let i = 0; i < 40; i++) program.write(question)
-    await Bun.sleep(200)
-    for (const program of stalled) program.end()
-    const began = performance.now()
-    let fresh = new Program(gateway, SocketType.STREAM).call()
+    await waitForBlockedWrites(stalled, question)
+    const closes = spyOn(outside, "close")
+    try {
+      for (const program of stalled) program.end()
+      await until(() => new Set(closes.mock.calls.map(([stream]) => stream)).size === MOST_STREAMS)
+    } finally {
+      closes.mockRestore()
+    }
+    // The server has closed all sixteen streams. No idle timer has run.
+    const fresh = new Program(gateway, SocketType.STREAM).call()
     fresh.write(question)
-    await until(() => {
-      if (fresh.isOver() && fresh.heard.length === 0) {
-        fresh = new Program(gateway, SocketType.STREAM).call()
-        fresh.write(question)
-      }
-      return fresh.heard.length > 60_000
-    })
-    // Sooner than the server gives up an idle stream.
-    expect(performance.now() - began).toBeLessThan(IDLE_MS - 1000)
+    await until(() => fresh.isOver() || fresh.heard.length > 60_000)
+    expect(fresh.heard.length).toBeGreaterThan(60_000)
     fresh.end()
   },
   SLOW_MS,
@@ -369,21 +370,20 @@ test(
 test(
   "a stream ends when nothing comes, when nobody reads, and when a question is too long",
   async () => {
+    jest.useFakeTimers()
     const gateway = await outside.gateway({ resolve: textWay(60_000) })
     const stream = (): Program => new Program(gateway, SocketType.STREAM).call()
     const [idle, deaf, wrong] = [stream(), stream(), stream()]
-    const began = performance.now()
     const question = framed(query("text.test", TXT))
     for (let i = 0; i < 40; i++) deaf.write(question)
     // It says that more than 4096 bytes follow.
     wrong.write(Uint8Array.of(0x20, 0))
     await until(() => wrong.isOver())
-    expect(performance.now() - began).toBeLessThan(IDLE_MS - 1000)
+    jest.advanceTimersByTime(IDLE_MS - 1)
+    await nextTurn()
     expect(idle.isOver()).toBe(false)
+    jest.advanceTimersByTime(1)
     await until(() => idle.isOver())
-    expect(performance.now() - began).toBeGreaterThan(IDLE_MS - 100)
-    // The server gave this one up a moment later. Whoever reads before that gets the next answer.
-    await Bun.sleep(GIVEN_UP_MS)
     // What it was sent before is still there, and then the end.
     await until(() => deaf.isOver())
     expect(deaf.heard.length).toBeLessThan(40 * 60_000)

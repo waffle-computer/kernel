@@ -1,51 +1,43 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import {
   check,
   DIRECT_PAGES,
-  layoutOf,
   PAGE,
   PAGE_WORDS,
-  SharedStore,
   StoreErrno as Errno,
   newStat,
   OpenFlag,
-  ROOT_INO,
   SOURCE_WORDS,
 } from "../../kernel/core.ts"
 import type { TreeNode } from "../../../store/disk/node.ts"
-import { rescueVolume } from "../../../store/disk/rescue.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { R, readRoots } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
 import { badAt } from "../bad-file.ts"
-import { setSource } from "../elsewhere.ts"
+import { pend, sourceOf } from "../elsewhere.ts"
+import { mounted, rescued } from "../mounted.ts"
+import type { Programs } from "../programs.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { isContents, isRoot, Recorder } from "../recorder.ts"
 
 /** What programs see when the disk goes wrong while they run. */
 
-const PAGES = 256
+await chooseForFile(afterAll)
+
+const SIZES = { inodes: 1024, pages: 256 }
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
-function volume(file: MemoryFile): { store: SharedStore; disk: ReturnType<typeof openVolume> } {
-  const at = layoutOf({ inodes: 1024, dentries: 2048, handles: 32, pages: PAGES })
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, file)
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
-  store.loader = disk.loader
-  return { store, disk }
-}
-function put(store: SharedStore, path: string, value: number, from = 0): number {
-  const h = store.open(ROOT_INO, path, NEW, 0o644)
+const volume = (file: MemoryFile) => mounted(file, SIZES)
+function put(store: Programs, path: string, value: number, from = 0): number {
+  const h = store.open(path, NEW, 0o644)
   if (h < 0) return h
   const n = store.write(h, new Uint8Array(PAGE).fill(value), from * PAGE)
   store.close(h)
   return n
 }
 /** What the first byte of a page of a file is, or the error. */
-function look(store: SharedStore, path: string, page = 0): number {
-  const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+function look(store: Programs, path: string, page = 0): number {
+  const h = store.open(path, OpenFlag.READ, 0)
   if (h < 0) return h
   const into = new Uint8Array(PAGE)
   const n = store.read(h, into, page * PAGE)
@@ -107,15 +99,13 @@ const ELSEWHERE = new Int32Array(SOURCE_WORDS).fill(4711)
  */
 function withTree(
   pieces = 4,
-  prepare = (_: SharedStore): void => {},
+  prepare = (_: Programs): void => {},
 ): { file: MemoryFile; nodes: TreeNode[] } {
   const file = new MemoryFile()
   const { store, disk } = volume(file)
   prepare(store)
-  expect(store.symlink("file-1", ROOT_INO, "/link")).toBe(0)
-  const h = store.open(ROOT_INO, "/elsewhere", NEW, 0o644)
-  expect(setSource(store, h, ELSEWHERE, 12_345)).toBe(0)
-  store.close(h)
+  expect(store.symlink("file-1", "/link")).toBe(0)
+  expect(pend(store, "/elsewhere", ELSEWHERE, 12_345)).toBe(0)
   for (let i = 0; i < 500; i++) {
     expect(put(store, `/file-${i}`, i & 0xff)).toBe(PAGE)
     if (i % 50 === 49) expect(store.sync()).toBe(0)
@@ -141,7 +131,7 @@ function withTree(
 test("a damaged node of the tree is noticed by the mount or by whoever needs it, and the volume is left as it is", () => {
   const { file, nodes } = withTree()
   expect(nodes.length).toBeGreaterThan(5)
-  const opened = (damaged: MemoryFile): SharedStore | undefined => {
+  const opened = (damaged: MemoryFile): Programs | undefined => {
     try {
       return volume(damaged).store
     } catch (error) {
@@ -170,8 +160,8 @@ test("what a damaged volume still has can be read, and nothing wrong is", () => 
   const { store: whole } = volume(file)
   // These get their inode back from the log, which does not say where their contents are.
   for (const path of ["/file-7", "/file-250", "/file-499", "/large", "/elsewhere"])
-    expect(whole.chmod(ROOT_INO, path, 0o600)).toBe(0)
-  expect(whole.rename(ROOT_INO, "/link", ROOT_INO, "/renamed")).toBe(0)
+    expect(whole.chmod(path, 0o600)).toBe(0)
+  expect(whole.rename("/link", "/renamed")).toBe(0)
   // One page is new, and the others are not.
   expect(put(whole, "/large", 9, DIRECT_PAGES + PAGE_WORDS + 1)).toBe(PAGE)
   expect(whole.sync()).toBe(0)
@@ -181,12 +171,7 @@ test("what a damaged volume still has can be read, and nothing wrong is", () => 
     const damaged = file.crashed(() => true)
     damaged.data[block * PAGE + 2000]! ^= 1
     const before = damaged.data.slice()
-    const at = layoutOf({ inodes: 1024, dentries: 2048, handles: 32, pages: PAGES })
-    const memory = new SharedArrayBuffer(at.bytes)
-    const { disk, missing } = rescueVolume(memory, at, 9, damaged)
-    const store = new SharedStore(memory, at, 1)
-    store.onSync = () => disk.commit()
-    store.loader = disk.loader
+    const { store, missing } = rescued(damaged, SIZES)
     expect(missing.nodes).toBe(1)
     expect(check(store)).toEqual([])
     let found = 0
@@ -195,11 +180,12 @@ test("what a damaged volume still has can be read, and nothing wrong is", () => 
       if (seen !== -Errno.NOENT && seen !== -Errno.IO) expect(seen).toBe(i & 0xff)
       if (seen === (i & 0xff)) found++
     }
-    expect(["file-1", -Errno.NOENT]).toContain(store.readlink(ROOT_INO, "/renamed"))
-    if (store.stat(ROOT_INO, "/elsewhere", true, size) === 0) expect(size.source).toEqual(ELSEWHERE)
+    expect(["file-1", -Errno.NOENT]).toContain(store.readlink("/renamed"))
+    if (store.stat("/elsewhere", true, size) === 0)
+      expect(sourceOf(store, size.row)).toEqual(ELSEWHERE)
     // Names are in the root directory's nodes, all others in one place or another.
     if (level === 0) expect(found).toBeGreaterThan(200)
-    if (store.stat(ROOT_INO, "/large", true, size) === 0) {
+    if (store.stat("/large", true, size) === 0) {
       for (let i = 0; i < 4; i++)
         expect([i, -Errno.IO]).toContain(look(store, "/large", DIRECT_PAGES + i * PAGE_WORDS))
       expect([0, -Errno.IO]).toContain(look(store, "/large", large - 1))
@@ -223,12 +209,8 @@ test("a log that is damaged in the middle can be read up to there", () => {
   }
   file.data[starts[3]! + 40]! ^= 1
   expect(volume(file).disk.loss?.seen).toBe(5)
-  const at = layoutOf({ inodes: 1024, dentries: 2048, handles: 32, pages: PAGES })
-  const memory = new SharedArrayBuffer(at.bytes)
-  const rescued = rescueVolume(memory, at, 9, file)
-  const reader = new SharedStore(memory, at, 1)
-  reader.loader = rescued.disk.loader
-  expect(rescued.missing.isLogCut).toBe(true)
+  const { store: reader, missing } = rescued(file, SIZES)
+  expect(missing.isLogCut).toBe(true)
   expect([1, 2, 3, 4, 5].map((i) => look(reader, `/f${i}`))).toEqual([
     1,
     2,
@@ -258,11 +240,7 @@ test("a rescue leaves out the commit that a mount has left out, and says that co
   )
   expect(told).toBeGreaterThan(0)
   const file = second.after((step) => step <= told)
-  const at = layoutOf({ inodes: 1024, dentries: 2048, handles: 32, pages: PAGES })
-  const memory = new SharedArrayBuffer(at.bytes)
-  const { disk, missing } = rescueVolume(memory, at, 9, file)
-  const reader = new SharedStore(memory, at, 1)
-  reader.loader = disk.loader
+  const { store: reader, missing } = rescued(file, SIZES)
   expect(["/a", "/b", "/c"].map((path) => look(reader, path))).toEqual([1, -Errno.IO, -Errno.NOENT])
   expect(missing.isLogCut).toBe(true)
 })
@@ -274,7 +252,7 @@ function damagedAt(file: MemoryFile, block: number): MemoryFile {
 /** A node of the tree that has only places of the large file, the last ones. */
 function lastOfLarge({ file, nodes }: ReturnType<typeof withTree>): number {
   const stat = newStat()
-  expect(volume(file).store.stat(ROOT_INO, "/large", true, stat)).toBe(0)
+  expect(volume(file).store.stat("/large", true, stat)).toBe(0)
   return nodes.filter((node) => node.level === 0).findLast((node) => node.fileAt(0) === stat.ino)!
     .block
 }
@@ -295,12 +273,12 @@ test.each(HURT)(
     put(store, "/file-3", 77)
     expect(store.sync()).toBe(0)
     // And this does. From now on names and what is in memory can be read, and nothing is saved.
-    expect(store.unlink(ROOT_INO, "/large")).toBe(0)
+    expect(store.unlink("/large")).toBe(0)
     expect(store.sync()).toBe(-Errno.IO)
     expect(store.sync()).toBe(-Errno.IO)
     expect(put(store, "/more", 1)).toBe(-Errno.IO)
     expect(look(store, "/file-3")).toBe(77)
-    expect(store.stat(ROOT_INO, "/file-4", true, stat)).toBe(0)
+    expect(store.stat("/file-4", true, stat)).toBe(0)
   },
 )
 
@@ -308,12 +286,12 @@ test.each(HURT)(
   "what a commit did not change can still be read when it needs a node of the tree that is %s",
   (_, hurt) => {
     const made = withTree(200, (store) => {
-      expect(store.mkdir(ROOT_INO, "/folder", 0o755)).toBe(0)
+      expect(store.mkdir("/folder", 0o755)).toBe(0)
       expect(put(store, "/folder/file", 5)).toBe(PAGE)
     })
     const { store } = volume(hurt(made.file, lastOfLarge(made)))
     put(store, "/file-3", 77)
-    expect(store.unlink(ROOT_INO, "/large")).toBe(0)
+    expect(store.unlink("/large")).toBe(0)
     expect(store.sync()).toBe(-Errno.IO)
     expect(look(store, "/folder/file")).toBe(5)
     // More than there is room for.

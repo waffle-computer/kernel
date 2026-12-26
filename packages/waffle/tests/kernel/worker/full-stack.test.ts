@@ -9,8 +9,9 @@ import type { Image } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { pageOn } from "../apps/page.ts"
 import { bootReleased } from "../check.ts"
-import { Job, Kernel, NONE, P, Signal, type Task } from "../core.ts"
+import { Job, NONE, P, Signal, type Task } from "../core.ts"
 import { testReleased } from "../program-tests.ts"
+import { besideHost } from "../scene.ts"
 
 /** In bytes. Without a stack of its own, a new program was lost from the least one on that a shell needs to wait, and for 1,800 more. */
 const MORE = [256, 768, 1280, 1792]
@@ -103,7 +104,7 @@ async function bootNarrow() {
   const given = { Host: Narrow, memory, spread, diagnostic: () => {} }
   const host = (await bootReleased(given)) as Narrow
   const { kernel } = host
-  const other = new Kernel(kernel.memory, kernel.at, kernel.worker + 1)
+  const other = (await besideHost(host, kernel.worker + 1)).kernel
   return { host, other, memory }
 }
 /** With another Worker, which takes each shell in the background and sends it back once somebody waits for that. */
@@ -214,7 +215,7 @@ testReleased(
   async () => {
     const { host, other } = await bootNarrow()
     const { kernel, calls } = host
-    const page = pageOn(host)
+    const page = await pageOn(host)
     const { workIn } = calls
     let isAway = false
     let count = 0

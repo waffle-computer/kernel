@@ -1,5 +1,5 @@
 /** What the page starts or opens finds what the page's own file calls did before, also when nobody has waited for those. */
-import { afterEach, expect, mock, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test"
 import { bootOf } from "../../../../kernel/page/api/boot.ts"
 import { installPrograms } from "../../../../kernel/page/api/catalog.ts"
 import type { LaterCode } from "../../../../kernel/page/api/later.ts"
@@ -14,9 +14,11 @@ import { terminalsOf } from "../../../../kernel/page/api/terminals.ts"
 import { windowsOf } from "../../../../kernel/page/api/windows.ts"
 import type { CommandOptions } from "../../../../kernel/page/types/commands.ts"
 import { ProgramConflictError } from "../../../../kernel/page/types/programs.ts"
-import { newStat, ROOT_INO } from "../../core.ts"
 import { endWorlds, failureOf, one, WASM, World } from "./catalog/world.ts"
 import { atOnce, begin, endPages, failOnce, offline, settled } from "./later-page.ts"
+import { chooseForFile } from "../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(async () => {
   await endPages()
@@ -36,17 +38,17 @@ const spawn = (page: Page, options?: Omit<CommandOptions, "filesystem">): Promis
   programsOf(page, openStreams, noNetwork, windowsOf(page).programs).spawn(TOOL, [], options).result
 
 /** Runs `start`. Answers whether its program was there when the kernel was asked for it. No program runs. */
-async function finds({ page }: Made, start: () => Promise<unknown>): Promise<boolean> {
-  const { process, files } = await page.started
-  const { promise: errno, resolve } = Promise.withResolvers<number>()
+async function finds({ page, beside }: Made, start: () => Promise<unknown>): Promise<boolean> {
+  const { process } = await page.started
+  const { promise: isThere, resolve } = Promise.withResolvers<boolean>()
   const look = async (): Promise<never> => {
-    resolve(files.stat(ROOT_INO, TOOL, true, newStat()))
+    resolve(beside.root.isThere(TOOL))
     throw offline
   }
   spyOn(process, "start").mockImplementation(look)
   spyOn(process, "startFirst").mockImplementation(look)
   const over = failureOf(start())
-  const isThere = (await errno) === 0
+  await isThere
   await over
   return isThere
 }

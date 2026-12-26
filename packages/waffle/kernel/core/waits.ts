@@ -6,6 +6,7 @@ import { EINTR } from "../abi/wire.ts"
 import type { CombinedCalls } from "../core-ts/combined/calls.ts"
 import { alarmOf } from "../core-ts/combined/kernel/alarms.ts"
 import type { Task } from "../core-ts/combined/task.ts"
+import { handles } from "./handling.ts"
 
 /** Imports of the module beside a program, see `host` in `crates/kernel/bridge/src/host.rs`. */
 export type Waits = Readonly<
@@ -91,7 +92,7 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
     wait_for_lock: (() => calls.kernel.awaitLock()) as WebAssembly.ImportValue,
     let_go: letGo as WebAssembly.ImportValue,
     alarm_is_set: (() => seeToAlarm(calls, seat.proc)) as WebAssembly.ImportValue,
-    handles: ((signal: number) => calls.handles(seat.proc, signal)) as WebAssembly.ImportValue,
+    handles: ((signal: number) => handles(seat.proc, signal)) as WebAssembly.ImportValue,
     broken_pipe: placement.blocking(seat, {
       arity: 0,
       restart: Restart.NOINTR,

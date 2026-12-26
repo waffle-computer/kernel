@@ -16,7 +16,7 @@ import { broken, newWorker, OTHER, stopClock, WORKER, type World } from "../worl
 import { coreFile } from "./files.ts"
 import { transparent } from "./sim.ts"
 import { checkStores, forgetsReaders, readSites, saveReached, strayStores } from "./store-check.ts"
-import { chooseCore, memories } from "./version.ts"
+import { chooseCore, COUNTS, memories } from "./version.ts"
 
 interface Checks {
   /** Repairs what the Worker `gone` left, and gives its lock back. How many words it put back, minus the number of a finished change, or `NOT_THEIRS`. */
@@ -97,8 +97,6 @@ const equal = (what: string, got: unknown, want: unknown): void => {
   if (got !== want) wrong.push(`${what}: ${String(got)} instead of ${String(want)}`)
 }
 
-/** How often a lost Worker had the lock, and what was undone then. */
-const COUNTS = [G.LocksRecovered, G.UpdatesUndone, G.WordsUndone] as const
 /** Wherever a Worker stops in the middle of a call, this module repairs the tables, and nobody else had to. */
 let [undone, finished] = [0, 0]
 repair.with = (judge, gone) => {

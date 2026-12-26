@@ -1,5 +1,5 @@
 /** The option `preparedReceipts`: what it refuses, and which programs the Workers know because of it. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import {
   WAFFLIFY_REVISION,
   type PreparedReceipt,
@@ -10,6 +10,9 @@ import { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import { FOREIGN } from "../../../../../kernel/late/vouched.ts"
 import { NONE } from "../../../core.ts"
 import { bytesOf, endWorlds, failureOf, receiptFor, World } from "./world.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const FIRST = bytesOf("first")
 const SECOND = bytesOf("second one")

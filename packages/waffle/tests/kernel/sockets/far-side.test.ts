@@ -1,25 +1,18 @@
 /** What becomes of a connection to another computer when that computer takes nothing, and the program may have ended. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { NetConnect, NetOutboundStream } from "../../../browser/net/outbound.ts"
-import { addedTo } from "../../../kernel/core-install.ts"
 import { STEP } from "../../../kernel/sockets/far-side.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
-import {
-  Domain,
-  Kernel,
-  kernelLayout,
-  NetErrno,
-  newAddress,
-  P,
-  PAGE_OWNER,
-  SharedStore,
-  Shut,
-  SocketType,
-} from "../core.ts"
-import { memoryFor, pageCore } from "../page/api/memory.ts"
+import { inet } from "../core/socket-steps.ts"
+import { kernelLayout, NetErrno, Task } from "../core.ts"
+import { Client, newPage } from "./clients.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const PORT = 443
-const HOST = Uint8Array.of(203, 0, 113, 20)
+const HOST = [203, 0, 113, 20] as const
+const FAR = inet(PORT, HOST)
 const REMOTE = { address: HOST.join("."), family: "IPv4", port: PORT } as const
 /** In place of the ten seconds. */
 const LIMIT_MS = 200
@@ -29,8 +22,8 @@ const LARGE = 4 * STEP
 const LONG_MS = 1_500
 /** Close to the most that the page can hold. */
 const MANY = 480
+const ONE = new Uint8Array(1)
 const at = kernelLayout({ pages: 64 })
-const isUnderWay: ReadonlySet<number> = new Set([-NetErrno.INPROGRESS, -NetErrno.ALREADY])
 const running: Outside[] = []
 afterEach(async () => {
   for (const outside of running.splice(0)) await outside.stop()
@@ -90,47 +83,28 @@ async function until(isSo: () => boolean): Promise<void> {
   while (!isSo()) await Bun.sleep(1)
 }
 async function world() {
-  const { memory, core: modules } = memoryFor(at)
-  SharedStore.format(memory, at, false)
-  const [page, one] = [new Kernel(memory, at, PAGE_OWNER), new Kernel(memory, at, 0)]
-  const { sockets } = addedTo(one)
-  const outside = await Outside.start(page, {
-    mostStall: LIMIT_MS,
-    core: pageCore(page, modules),
-  })
+  const { page, beside, core } = newPage(at)
+  const outside = await Outside.start(page, { mostStall: LIMIT_MS, core })
   running.push(outside)
-  const to = { ...newAddress(), port: PORT, isLocal: false, host: HOST }
 
   /** A program whose connections all go to `connect`. */
   const program = async (connect: NetConnect) => {
-    const slot = one.createHost(0)
     const gateway = await outside.gateway({ connect })
-    one.setProc(slot, P.Gateway, gateway)
-    const socket = () => {
-      const fd = sockets.open(slot, Domain.INET4, SocketType.STREAM, true, true)
-      const file = one.file(slot, fd)
-      const dial = (): number => sockets.connect(slot, file, to, true)
-      return {
-        dial,
-        connected: () => until(() => !isUnderWay.has(dial())),
-        write: (count: number) => sockets.write(slot, file, false, new Uint8Array(count)),
-        read: (into: Uint8Array) => sockets.read(slot, file, false, into, false),
-        finish: () => sockets.shutdown(file, Shut.WRITE),
-        close: () => one.close(slot, fd),
-      }
-    }
+    const client = new Client(beside, gateway)
     const end = async (): Promise<void> => {
-      one.end(slot, 0)
+      client.end()
       // As the page does after a command.
       await outside.closeGateway(gateway)
     }
-    return { socket, end }
+    return { client, socket: () => client.open(), end }
   }
+  // Who asks is there before anybody counts.
+  const { kernel } = beside.world
   const held = () => {
-    const { files, pipes } = one.counts()
+    const { files, pipes } = kernel.counts()
     return { files, pipes }
   }
-  return { one, outside, program, held }
+  return { beside, outside, program, held }
 }
 /** A program that has sent `count` bytes to a computer which hasn't taken any. */
 async function stalled(count: number) {
@@ -139,11 +113,11 @@ async function stalled(count: number) {
   const far = new Far()
   const { socket, end } = await program(far.connect)
   const line = socket()
-  await line.connected()
+  await line.connected(FAR)
   // The first pieces make room for the last ones.
   let left = count
   await until(() => {
-    left -= Math.max(0, line.write(left))
+    left -= Math.max(0, line.write(new Uint8Array(left)))
     return left === 0
   })
   await until(() => far.isWaiting)
@@ -165,7 +139,7 @@ test("a computer that takes nothing of what a program has left behind is given u
 test("one that takes a piece now and then gets all of them, however long that is", async () => {
   const all = await stalled(STEP)
   // It waits in the kernel until the first piece is taken.
-  expect(all.line.write(STEP)).toBe(STEP)
+  expect(all.line.write(new Uint8Array(STEP))).toBe(STEP)
   await all.end()
   // Both pieces and the end, which together last longer than the limit.
   for (let taken = 0; taken < 3; taken++) {
@@ -193,9 +167,8 @@ test("a program that is there waits as long as it likes", async () => {
   expect([far.isCancelled, far.isAborted, far.signal!.aborted]).toEqual([false, false, false])
   far.take()
   far.speak!.enqueue(Uint8Array.of(42))
-  const into = new Uint8Array(1)
-  await until(() => line.read(into) === 1)
-  expect([far.got, into[0]]).toEqual([STEP, 42])
+  const heard = await line.heard()
+  expect([far.got, heard]).toEqual([STEP, Uint8Array.of(42)])
 })
 test("a program that has sent its end, and ends later, is noticed too", async () => {
   const all = await stalled(STEP)
@@ -223,7 +196,7 @@ test("the kernel gets its rows back when the page's `connect` never answers and 
     return new Promise(() => {})
   })
   const [closes, ends] = [socket(), socket()]
-  for (const line of [closes, ends]) expect(line.dial()).toBe(-NetErrno.INPROGRESS)
+  for (const line of [closes, ends]) expect(line.connect(FAR)).toBe(-NetErrno.INPROGRESS)
   await until(() => signals.length === 2)
   closes.close()
   await until(() => signals.some(({ aborted }) => aborted))
@@ -242,10 +215,10 @@ test("the end of the network gives all connections up at once, whatever they wai
   }
   for (const far of [stalls, idles]) {
     const line = (await program(far.connect)).socket()
-    await line.connected()
-    if (far === stalls) line.write(STEP)
+    await line.connected(FAR)
+    if (far === stalls) line.write(new Uint8Array(STEP))
   }
-  ;(await program(never)).socket().dial()
+  ;(await program(never)).socket().connect(FAR)
   await until(() => opening !== undefined && stalls.isWaiting)
   const over = outside.stop()
   expect([opening!, stalls.signal!, idles.signal!].map(({ aborted }) => aborted)).toEqual([
@@ -267,10 +240,10 @@ test("hundreds of connections that one program has left behind give everything b
   })
   for (let made = 0; made < MANY; made++) {
     const line = socket()
-    await line.connected()
-    expect(line.write(1)).toBe(1)
+    await line.connected(FAR)
+    expect(line.write(ONE)).toBe(1)
     await until(() => all[made]!.isWaiting)
-    expect(line.write(1)).toBe(1)
+    expect(line.write(ONE)).toBe(1)
   }
   expect(held().pipes).toBeGreaterThanOrEqual(before.pipes + 2 * MANY)
   await end()
@@ -279,21 +252,17 @@ test("hundreds of connections that one program has left behind give everything b
   // The next program has as much room as this one had.
   const next = await program(new Far().connect)
   const line = next.socket()
-  await line.connected()
-  expect(line.write(1)).toBe(1)
+  await line.connected(FAR)
+  expect(line.write(ONE)).toBe(1)
   await next.end()
 })
 test("a thread leaves through the way of its process", async () => {
-  const { one, outside } = await world()
-  const { sockets } = addedTo(one)
-  const slot = one.createHost(0)
-  const connect: NetConnect = () => new Promise(() => {})
-  one.setProc(slot, P.Gateway, await outside.gateway({ connect }))
-  const thread = one.threadOf(slot, one.spawnThread(slot, 0, 0))
-  const to = { ...newAddress(), port: PORT, isLocal: false, host: HOST }
-  const dial = (who: number): number => {
-    const file = one.file(slot, sockets.open(slot, Domain.INET4, SocketType.STREAM, true, true))
-    return sockets.connect(who, file, to, true)
-  }
-  expect([slot, thread].map(dial)).toEqual([-NetErrno.INPROGRESS, -NetErrno.INPROGRESS])
+  const { beside, program } = await world()
+  const { client } = await program(() => new Promise(() => {}))
+  const { kernel } = beside.world
+  const { slot, pid } = client.task
+  const thread = new Task(kernel.threadOf(slot, kernel.spawnThread(slot, 0, 0)), pid, slot)
+  const dial = (who: Client): number => who.open().connect(FAR)
+  const second = new Client(beside, 0, thread)
+  expect([client, second].map(dial)).toEqual([-NetErrno.INPROGRESS, -NetErrno.INPROGRESS])
 })

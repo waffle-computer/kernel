@@ -14,21 +14,24 @@ import {
   WaitOption,
   Whence,
 } from "../../../kernel/abi/wire.ts"
-import {
-  LockKind,
-  LockMode,
-  Locks,
-  NO_END,
-} from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { FOLLOW, P, type Signal, STAT_BYTES, STEP_LOOKS, type Task } from "../core.ts"
+import {
+  FOLLOW,
+  LockKind,
+  LockMode,
+  P,
+  type Signal,
+  STAT_BYTES,
+  STEP_LOOKS,
+  type Task,
+} from "../core.ts"
 import { StillWaits } from "../still-waits.ts"
 import { AT_CWD, type World } from "../world.ts"
-import type { Command } from "./added.ts"
+import { Command, Flock } from "./added.ts"
 import { type Asked, putQuestions } from "./polling.ts"
 import { putAddress, SOCKET_IMPORTS, type SocketName } from "./socket-steps.ts"
 import "./sockets.ts"
@@ -260,10 +263,10 @@ export function fill(h: Hand, fd: number, length: number): number {
 const [PAGE_BYTES, PAGE_WORDS, FIRST_MAPPED] = [4096, 1024, 7 + 1024]
 /** Makes a file that takes several steps to empty. Nearly all of it is holes. */
 export function makeFarApart(h: Hand, path: string): void {
-  const { calls, five } = h.world
+  const { by, five } = h.world
   for (let i = 0; i <= STEP_LOOKS / PAGE_WORDS; i++) {
     const fd = h.open(path, { flags: Open.CREAT, write: true })
-    calls.seek(h.task, fd, (FIRST_MAPPED + i * PAGE_WORDS) * PAGE_BYTES, Whence.SET)
+    by.seek(h.task, fd, (FIRST_MAPPED + i * PAGE_WORDS) * PAGE_BYTES, Whence.SET)
     fill(h, fd, 1)
     five.close(fd)
   }
@@ -377,17 +380,18 @@ export function netWith(
   const there = putAddress(placeOf(h.world).memory!, address)
   return net(h, name, fd, ...before, ...there, ...(before.length > 0 ? [OUT] : []))
 }
+/** Locks all of an open file, for the process or for whoever has that file. */
+export function lockAll({ by }: World, owner: Task, fd: number, kind: LockKind): void {
+  const errno =
+    kind === LockKind.FLOCK
+      ? by.call(owner, "fd_flock", fd, Flock.EXCLUSIVE)
+      : by.call(owner, "fd_lock", fd, Command.SET, LockMode.WRITE, Whence.SET, 0n, 0n, null)
+  if (errno !== 0) throw new Error(`no lock: ${errno}`)
+}
 /** The caller locks all of a file, with a lock of its process and with one of the open file. */
 export function locksAll(h: Hand, fd: number): void {
-  const { files, kernel, seat } = h.world
-  const { slot } = seat.proc
-  const file = kernel.file(slot, fd)
-  const locks = new Locks(kernel)
-  const inode = locks.placeOf(file, files.inoOf(kernel.handleOf(file)))
-  for (const kind of [LockKind.FLOCK, LockKind.PROCESS]) {
-    const all = { kind, inode, mode: LockMode.WRITE, start: 0, end: NO_END }
-    if (locks.change(slot, file, all, false) !== 0) throw new Error("no lock")
-  }
+  for (const kind of [LockKind.FLOCK, LockKind.PROCESS])
+    lockAll(h.world, h.world.seat.proc, fd, kind)
 }
 export const kill = (h: Hand, pid: number, signal: number): number =>
   made(h, PROC, "kill", pid, signal)

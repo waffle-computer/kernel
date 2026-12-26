@@ -1,22 +1,18 @@
 /** What a program changes while its tab saves for the last time and gives its file away. The page says nothing more meanwhile. */
-import { afterEach, expect, mock, spyOn, test } from "bun:test"
+import type { Programs } from "../programs.ts"
+import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test"
 import { isDirty } from "../../../kernel/core.ts"
 import { isAllSaved } from "../../../kernel/page/own-disk.ts"
 import { SharedDisk } from "../../../store/disk/disk.ts"
 import { fileState, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
 import { hasUnsaved, type StoreWords } from "../../../store/disk/unsaved.ts"
-import { FileState, Head, layoutOf, type SharedStore } from "../../kernel/core.ts"
-import {
-  afterPowerCut,
-  type Day,
-  liveDay,
-  LoopFile,
-  put,
-  SIZES,
-  synced,
-  valueOf,
-} from "../disk-day.ts"
+import { FileState, Head } from "../../kernel/core.ts"
+import { afterPowerCut, type Day, liveDay, LoopFile, synced } from "../disk-day.ts"
+import { put, valueOf } from "../one-value.ts"
 import type { MemoryFile } from "../memory-file.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 const VALUE = 3
 /** In the disk Worker's own time, which costs nothing. */
@@ -78,7 +74,7 @@ class ChangingFile extends LoopFile {
 }
 interface Closed {
   /** What a new page finds after a power cut. */
-  readonly found: SharedStore
+  readonly found: Programs
   readonly file: ChangingFile
   /** What the page says. */
   readonly isSaved: boolean
@@ -87,7 +83,7 @@ interface Closed {
   /** How often the disk Worker was at a last save, also when that had nothing to write. */
   readonly lastSaves: number
 }
-const isThere = (store: SharedStore, change: number): boolean =>
+const isThere = (store: Programs, change: number): boolean =>
   valueOf(store, pathOf(change)) === VALUE
 
 async function lastSave(course: Course): Promise<Closed> {
@@ -103,7 +99,7 @@ async function lastSave(course: Course): Promise<Closed> {
     const began = now()
     letGo(w)
     for (let ms = 0; ms < MOST_MS && fileState(w) !== FileState.CLOSED; ms++) yield 1
-    const words: StoreWords = { w, at: layoutOf(SIZES) }
+    const words: StoreWords = { w, at: store.at }
     closed = {
       found: afterPowerCut(file),
       file,
@@ -220,7 +216,7 @@ test.each(KEPT)(
     const file = new ChangingFile()
     await liveDay(file, function* (day) {
       const { store, w } = day
-      words = { w, at: layoutOf(SIZES) }
+      words = { w, at: store.at }
       put(store, "/before", 1)
       expect(yield* synced(day)).toBe(0)
       put(store, pathOf(0), VALUE)

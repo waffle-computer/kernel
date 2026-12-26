@@ -68,20 +68,22 @@ import {
   WORKER_BASE,
 } from "../core.ts"
 import {
-  broken,
-  clock,
   copyInto,
   copyOf,
   differences,
+  restore,
+  type Tables,
+  tablesOf,
+} from "../compared-tables.ts"
+import {
+  broken,
+  clock,
   GONE,
   LONG,
   newWorker,
   opensProgram,
   OTHER,
-  restore,
   runsFile,
-  type Tables,
-  tablesOf,
   takesPages,
   WORKER,
   type World,
@@ -244,7 +246,7 @@ function openEnds(h: Hand): Task {
   // No program here goes on after a wait, so this `open` must not wait.
   going(h, () => openAs(h, FIFO, Rights.READ, FdFlag.NONBLOCK), reader)
   openAs(h, FIFO, Rights.WRITE)
-  h.world.calls.setFlags(reader, 0, 0)
+  h.world.by.setFlags(reader, 0, 0)
   return reader
 }
 /** Another process waits for all bytes of that file. */
@@ -265,7 +267,7 @@ function interrupted(h: Hand): void {
 /** Opens a file for writing, and goes to `place`. */
 function openAt(h: Hand, path: string, place: number, flags = 0): number {
   const fd = h.open(path, { flags, write: true })
-  const at = h.world.calls.seek(h.task, fd, place, Whence.SET)
+  const at = h.world.by.seek(h.task, fd, place, Whence.SET)
   if (at !== place) throw new Error(`${path}: ${at} instead of ${place}`)
   return fd
 }
@@ -299,10 +301,10 @@ function aColdDirectory(h: Hand): void {
 }
 /** The first process waits for a page of its file that only the disk has, and is woken without it. */
 function askDisk(h: Hand): void {
-  const { files, kernel, calls } = h.world
+  const { files, kernel, by } = h.world
   h.open("/open/a", { write: true })
   // It has no page of before, which nobody would free.
-  for (const size of [0, 2 * PAGE]) calls.truncate(h.task, 0, size)
+  for (const size of [0, 2 * PAGE]) by.truncate(h.task, 0, size)
   const row = files.at.inode + h.look("/open/a").ino * InodeField.WORDS
   files.w[row + InodeField.DIRECT] = COLD_MAP
   waits(() => read(h, 0, 100))
@@ -311,7 +313,7 @@ function askDisk(h: Hand): void {
 /** One of its two threads makes the next call, in a directory whose names the page brings. */
 function worksWhereNamesCome(h: Hand): void {
   mkdir(h, NAMES_COME)
-  h.world.files.awaitNames(NAMES_COME)
+  h.world.root.awaitNames(NAMES_COME)
   chdir(h, NAMES_COME)
   thread(h, true)
 }
@@ -524,10 +526,9 @@ const single: Readonly<Record<string, Stop>> = {
       pipe(h)
       pipe(h)
       write(h, 3, BLOCK_BYTES)
-      const { events, signals } = eventsOf(h.world)
-      const { slot } = h.task
-      events.create(slot, 0, false, false, false)
-      signals.create(slot, 1 << Signal.INT, false, false)
+      const program = new EventProgram(h)
+      program.eventfd(0)
+      program.signalfd(-1, setOf(Signal.INT))
       const [timing, watching] = [new Timing(h), new Watching(h)]
       timing.set(timing.create(), LONG_MS)
       watching.control(watching.create(), Ctl.ADD, 0)
@@ -557,7 +558,7 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: (h) => {
       const { slot, pid } = h.task
       const { kernel } = h.world
-      const fd = eventsOf(h.world).signals.create(slot, 1 << Signal.INT, false, false)
+      const fd = new EventProgram(h).signalfd(-1, setOf(Signal.INT))!
       const watching = new Watching(h)
       watching.control(watching.create(), Ctl.ADD, fd)
       kernel.changeMask(slot, 0, 1 << Signal.INT)
@@ -793,7 +794,7 @@ const single: Readonly<Record<string, Stop>> = {
   "read a hole": {
     prepare: (h) => {
       const fd = h.open("/open/a", { write: true })
-      h.world.calls.truncate(h.task, fd, 9000)
+      h.world.by.truncate(h.task, fd, 9000)
     },
     call: (h) => read(h, 0, 9000),
     several: true,
@@ -925,7 +926,7 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "read zeros": {
     prepare: (h) => {
-      h.world.files.device("/dev/zero", Device.ZERO)
+      h.world.root.device("/dev/zero", Device.ZERO)
       h.open("/dev/zero")
     },
     call: (h) => read(h, 0, 5000),
@@ -946,7 +947,7 @@ const single: Readonly<Record<string, Stop>> = {
   "read a piece of it from the start again": {
     prepare: (h) => {
       startedText(h)
-      h.world.calls.seek(h.task, 0, 0, Whence.SET)
+      h.world.by.seek(h.task, 0, 0, Whence.SET)
     },
     call: (h) => read(h, 0, 4),
   },
@@ -961,7 +962,7 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "mount a volume": { call: (h) => volumes(h).mount("/open/d") },
   "mount /proc": {
-    prepare: (h) => h.world.files.makeDirs("/proc"),
+    prepare: (h) => h.world.root.mkdir("/proc"),
     call: (h) => volumes(h).mount("/proc", { computed: true }),
   },
   // Its files go in changes of their own.
@@ -1331,11 +1332,11 @@ const single: Readonly<Record<string, Stop>> = {
   // One is the last end of a pipe, which has to tell the other end.
   "let go of the two files of a call": {
     prepare: (h) => {
-      const { calls, kernel } = h.world
+      const { by, kernel } = h.world
       pipe(h)
       const files = [0, h.open("/etc/passwd")]
       for (const fd of files) kernel.useFile(h.task.slot, fd)
-      for (const fd of files) calls.close(h.task, fd)
+      for (const fd of files) by.close(h.task, fd)
     },
     call: (h) => h.world.kernel.releaseFiles(h.task.slot),
   },

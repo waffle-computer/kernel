@@ -3,22 +3,16 @@ import { addedTo } from "../../../kernel/core-install.ts"
 import type { PageInRust } from "../../../kernel/core/page-in-rust.ts"
 import { listeningIn } from "../../../kernel/sockets/listening.ts"
 import { Outside, type Server as Listener } from "../../../kernel/sockets/outside.ts"
-import { memoryFor, pageCore } from "../page/api/memory.ts"
-import {
-  Domain,
-  Errno,
-  Kernel,
-  kernelLayout,
-  newAddress,
-  P,
-  PAGE_OWNER,
-  SharedStore,
-  SocketType,
-} from "../core.ts"
+import { inet } from "../core/socket-steps.ts"
+import type { Beside } from "../page/beside.ts"
+import { Sockets } from "../page/sockets.ts"
+import { Domain, Errno, type Kernel, kernelLayout, P } from "../core.ts"
+import { newPage } from "../sockets/clients.ts"
 
 const LOOKS = 2000
 const LOOK_MS = 5
 const BACKLOG = 8
+const MOST_BYTES = 1 << 16
 const at = kernelLayout({ pages: 64 })
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -36,49 +30,58 @@ export async function until(isSo: () => boolean, what = isSo.toString()): Promis
 export class Place {
   private constructor(
     readonly page: Kernel,
-    readonly worker: Kernel,
+    readonly beside: Beside,
     readonly outside: Outside,
     /** The way to the core in Rust. Without it the page asks the one in TypeScript. */
     readonly core: PageInRust | undefined,
   ) {}
   static async open(): Promise<Place> {
-    const { memory, core: modules } = memoryFor(at)
-    SharedStore.format(memory, at, false)
-    const page = new Kernel(memory, at, PAGE_OWNER)
-    // As `System` has it.
-    page.mutex.mayPark = false
-    const core = pageCore(page, modules)
-    const outside = await Outside.start(page, { core })
-    return new Place(page, new Kernel(memory, at, 0), outside, core)
+    const { page, beside, core } = newPage(at)
+    return new Place(page, beside, await Outside.start(page, { core }), core)
+  }
+  /** The tables as the programs' Worker sees them. */
+  get worker(): Kernel {
+    return this.beside.world.kernel
   }
   /** A process that counts as a program's. */
   process(parent?: Process): Process {
-    const slot = this.worker.createHost(0)
-    this.worker.setProc(slot, P.IsPage, 0)
-    if (parent) this.worker.setProc(slot, P.Parent, parent.slot)
-    return new Process(this.worker, slot)
+    const process = new Process(this.beside)
+    if (parent) this.worker.setProc(process.slot, P.Parent, parent.slot)
+    return process
   }
 }
 
 export class Process {
+  readonly sockets: Sockets
   constructor(
-    readonly kernel: Kernel,
-    readonly slot: number,
-  ) {}
+    private readonly beside: Beside,
+    private readonly task = beside.newProcess(),
+  ) {
+    this.sockets = new Sockets(beside.world, task)
+  }
+  get kernel(): Kernel {
+    return this.beside.world.kernel
+  }
+  get slot(): number {
+    return this.task.slot
+  }
   get pid(): number {
-    return this.kernel.proc(this.slot, P.Pid)
+    return this.task.pid
   }
   listen(port: number): Server {
-    const { sockets } = addedTo(this.kernel)
-    const fd = sockets.open(this.slot, Domain.INET4, SocketType.STREAM, true, true)
-    const file = this.kernel.file(this.slot, fd)
-    if (sockets.bind(file, { ...newAddress(), port }) < 0) throw new Error("no such port")
-    sockets.listen(file, BACKLOG)
+    const { sockets } = this
+    const fd = sockets.open(Domain.INET4)
+    sockets.reuse(fd)
+    if (sockets.bind(fd, inet(port)) < 0) throw new Error("no such port")
+    sockets.listen(fd, BACKLOG)
     return new Server(this, fd)
   }
-  /** Gets a descriptor of the same open file, as a child does that was forked. */
-  share({ file }: Server): void {
-    this.kernel.update(() => this.kernel.bind(this.slot, 0, file, 0))
+  /** A child, which has the same open files. */
+  fork(): Process {
+    return new Process(this.beside, this.beside.fork(this.task))
+  }
+  close(fd: number): void {
+    this.beside.world.by.close(this.task, fd)
   }
   end(): void {
     this.kernel.end(this.slot, 0)
@@ -86,59 +89,44 @@ export class Process {
 }
 
 export class Server {
-  readonly file: number
   readonly listener: Listener
   constructor(
     private readonly process: Process,
     private readonly fd: number,
   ) {
-    const { kernel, slot } = process
-    this.file = kernel.file(slot, fd)
-    const { sockets } = addedTo(kernel)
     // The newest one.
-    this.listener = listeningIn(sockets).at(-1)!
+    this.listener = listeningIn(addedTo(process.kernel).sockets).at(-1)!
   }
   /** The next connection, once there is one. */
   async accept(): Promise<Peer> {
-    const { kernel, slot } = this.process
-    const { sockets } = addedTo(kernel)
+    const { sockets } = this.process
     let fd = -1
-    await until(
-      () => (fd = sockets.accept(slot, this.file, false, true, true)) >= 0,
-      "a connection",
-    )
+    await until(() => (fd = sockets.accept(this.fd)) >= 0, "a connection")
     return new Peer(this.process, fd)
   }
   /** Whether somebody has connected whom nobody has accepted yet. */
   hasNobody(): boolean {
-    const { kernel, slot } = this.process
-    return addedTo(kernel).sockets.accept(slot, this.file, false, true, true) === -Errno.AGAIN
+    return this.process.sockets.accept(this.fd) === -Errno.AGAIN
   }
   close(): void {
-    this.process.kernel.close(this.process.slot, this.fd)
+    this.process.close(this.fd)
   }
 }
 
 /** The server's side of a connection. */
 export class Peer {
-  readonly file: number
   constructor(
     private readonly process: Process,
     private readonly fd: number,
-  ) {
-    this.file = process.kernel.file(process.slot, fd)
-  }
+  ) {}
   /** How many bytes found room, or -errno. */
   send(bytes: Uint8Array): number {
-    const { kernel, slot } = this.process
-    return addedTo(kernel).sockets.write(slot, this.file, false, bytes)
+    return this.process.sockets.send(this.fd, bytes)
   }
   /** What is there now: the bytes, or 0 for the end, or -errno. */
   look(): Uint8Array | number {
-    const into = new Uint8Array(1 << 16)
-    const { kernel, slot } = this.process
-    const count = addedTo(kernel).sockets.read(slot, this.file, false, into, false)
-    return count > 0 ? into.subarray(0, count) : count
+    const got = this.process.sockets.receive(this.fd, MOST_BYTES)
+    return typeof got === "number" || got.length > 0 ? got : 0
   }
   /** All bytes up to the end, and how it ended: 0 or -errno. */
   async rest(): Promise<{ readonly bytes: Uint8Array; readonly end: number }> {
@@ -159,7 +147,11 @@ export class Peer {
       return seen.includes(text)
     }, text)
   }
+  /** Its last byte is sent. */
+  finish(): void {
+    this.process.sockets.finish(this.fd)
+  }
   close(): void {
-    this.process.kernel.close(this.process.slot, this.fd)
+    this.process.close(this.fd)
   }
 }

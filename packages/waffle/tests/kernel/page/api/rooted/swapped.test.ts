@@ -2,22 +2,12 @@
  * A program swaps a directory for a link into the system, at every single gap between two steps of the page. Whatever the
  * page was asked for, the system stays as it is, and nothing of it that is secret comes out.
  */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { EntryVersion, RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno, isVfsErrnoError } from "../../../../../vfs/errno.ts"
-import {
-  type Files,
-  FileType,
-  newStat,
-  OpenFlag,
-  ROOT_INO,
-  StoreErrno,
-  Time,
-  USER,
-} from "../../../core.ts"
+import { FileType, StoreErrno } from "../../../core.ts"
 import type { FileRuntime } from "../files/file-runtime.ts"
 import {
-  asRoot,
   bytesOf,
   closing,
   endAll,
@@ -28,6 +18,9 @@ import {
   waiting,
 } from "./product.ts"
 import { betweenHolds, plansFor, Swapped } from "./rival.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 
@@ -38,38 +31,32 @@ const NAMES = ["git", "secret", "tree/deep/file"]
 
 async function start(): Promise<FileRuntime> {
   const all = await startAny()
-  for (const name of NAMES) all.files.putNow(`${SYSTEM}/${name}`, bytesOf(SECRET), 0o700)
-  await asRoot(all.files, () => all.files.mkdir(ROOT_INO, `${SYSTEM}/empty`, 0o700))
+  all.beside.root.mkdir(`${SYSTEM}/tree/deep`)
+  for (const name of NAMES) all.beside.root.put(`${SYSTEM}/${name}`, bytesOf(SECRET), 0o700)
+  all.beside.root.mkdir(`${SYSTEM}/empty`, 0o700)
   return all
 }
 /** The program's directory as it was, with all that the calls want in it. */
-async function prepare({ filesystem, others }: FileRuntime): Promise<void> {
+async function prepare({ filesystem, beside }: FileRuntime): Promise<void> {
   await filesystem.remove("/work/area")
   for (const name of NAMES) await filesystem.writeFile(`/work/area/dir/${name}`, "own")
   await filesystem.writeFile("/work/area/mine", "own")
-  others.actFor(USER, USER)
-  expect(others.mkdir(ROOT_INO, "/work/area/dir/empty", 0o755)).toBe(0)
+  expect(beside.user.mkdir("/work/area/dir/empty")).toBe(0)
 }
 /** Every name in the system, whose it is, what it says and who may read it. */
-function system(files: Files): readonly unknown[] {
+function system({ beside: { root } }: FileRuntime): readonly unknown[] {
   const all: unknown[] = []
   const visit = (directory: string): void => {
-    const names: string[] = []
-    const flags = OpenFlag.DIRECTORY | OpenFlag.READ
-    const handle = files.open(ROOT_INO, directory, flags, 0)
-    expect(files.readdir(handle, 0, (name) => names.push(name) > 0)).toBeGreaterThanOrEqual(0)
-    files.close(handle)
+    const names = root.names(directory).map(({ name }) => name)
     for (const name of names.filter((each) => !each.startsWith(".")).toSorted())
       note(`${directory}/${name}`)
   }
   const note = (path: string): void => {
-    const stat = newStat()
-    expect(files.stat(ROOT_INO, path, false, stat)).toBe(0)
-    const { type, uid, gid, mode, size, times } = stat
-    all.push([path, type, uid, gid, mode, size, times.slice(Time.MODIFIED, Time.MODIFIED + 2)])
+    const { type, uid, gid, mode, size, times } = root.look(path, false)
+    const [, changed] = times
+    all.push([path, type, uid, gid, mode, size, changed])
     if (type === FileType.DIR) visit(path)
   }
-  files.actFor(0, 0)
   visit("/usr")
   expect(all.length).toBeGreaterThan(NAMES.length)
   return all
@@ -170,22 +157,22 @@ async function attack(
   call: (all: FileRuntime) => Promise<unknown>,
   [path, target]: readonly [string, string],
 ): Promise<readonly unknown[]> {
-  const { files, others, open } = all
+  const { files, beside, open } = all
   let gaps = 0
   await prepare(all)
   const stop = betweenHolds(files, () => gaps++)
   await call(all)
   stop()
-  const before = system(files)
+  const before = system(all)
   const answers: unknown[] = []
   for (const [when, isTime] of plansFor(gaps)) {
     await prepare(all)
     const handles = open()
-    const swapped = new Swapped(others, path, target)
+    const swapped = new Swapped(beside.user, path, target)
     const end = betweenHolds(files, (gap) => isTime(gap) && swapped.swap())
     const answer = await answerOf(call(all)).finally(end)
     swapped.end()
-    expect([when, system(files)]).toEqual([when, before])
+    expect([when, system(all)]).toEqual([when, before])
     expect(Bun.inspect(answer)).not.toContain(SECRET)
     expect([when, waiting(all), open()]).toEqual([when, [], handles])
     answers.push(answer)
@@ -225,7 +212,7 @@ async function atEveryGap(
   call: (at: string) => Promise<unknown>,
   check: (at: string, answer: unknown) => Promise<void>,
 ): Promise<void> {
-  const { files, others, filesystem } = all
+  const { files, beside, filesystem } = all
   const make = async (at: string): Promise<void> => {
     for (const name of ["one/a", "one/b", "two/c", "two/d"])
       await filesystem.writeFile(`/work/${at}/${name}`, name)
@@ -239,9 +226,8 @@ async function atEveryGap(
   for (let when = 0; when < gaps; when++) {
     await make(`${when}`)
     const move = (from: string, to: string): void => {
-      others.actFor(USER, USER)
       const [old, next] = [from, to].map((name) => `/work/${when}/${name}`) as [string, string]
-      expect([0, -StoreErrno.NOENT]).toContain(others.rename(ROOT_INO, old, ROOT_INO, next))
+      expect([0, -StoreErrno.NOENT]).toContain(beside.user.rename(old, next))
     }
     const swap = (): void => {
       move("one", "moved")

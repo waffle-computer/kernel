@@ -1,20 +1,18 @@
 /** The same as `saved-once-more.test.ts` on a device that is full. The second save needs the room that was set aside before. */
-import { afterEach, expect, mock, spyOn, test } from "bun:test"
+import type { Programs } from "../programs.ts"
+import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test"
 import { isDirty } from "../../../kernel/core.ts"
 import { isAllSaved } from "../../../kernel/page/own-disk.ts"
 import { SharedDisk } from "../../../store/disk/disk.ts"
 import { fileState, letGo } from "../../../store/disk/disk-hold.ts"
 import { ASIDE, SEGMENT, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
-import {
-  FileState,
-  layoutOf,
-  PAGE,
-  ROOT_INO,
-  type SharedStore,
-  StoreErrno as Errno,
-} from "../../kernel/core.ts"
-import { afterPowerCut, type Day, liveDay, put, SIZES, synced, valueOf } from "../disk-day.ts"
+import { FileState, PAGE, StoreErrno as Errno } from "../../kernel/core.ts"
+import { afterPowerCut, type Day, liveDay, synced } from "../disk-day.ts"
+import { put, valueOf } from "../one-value.ts"
 import { SparseFile } from "../full-device.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(() => mock.restore())
 const VALUE = 3
@@ -60,16 +58,16 @@ interface Device {
   /** The last save writes where the file had nothing yet, and finds it out then. */
   readonly isFound: boolean
   /** What a program does before the last save, and what is there after that. */
-  readonly early: (store: SharedStore) => void
+  readonly early: (store: Programs) => void
   readonly files: readonly string[]
   /** For contents of one page, and of two. */
   readonly lateWrites: readonly LateWrite[]
 }
-const writeEarly = (store: SharedStore): void => {
+const writeEarly = (store: Programs): void => {
   expect(put(store, "/early", VALUE)).toBe(PAGE)
 }
-const deleteSecond = (store: SharedStore): void => {
-  expect(store.unlink(ROOT_INO, "/second")).toBe(0)
+const deleteSecond = (store: Programs): void => {
+  expect(store.unlink("/second")).toBe(0)
 }
 const DEVICES: readonly Device[] = [
   {
@@ -115,7 +113,7 @@ const DEVICES: readonly Device[] = [
 
 interface Closed {
   /** What a new page finds after a power cut. */
-  readonly found: SharedStore
+  readonly found: Programs
   readonly isSaved: boolean
   /** What the last saves were refused. */
   readonly refusals: number
@@ -125,7 +123,7 @@ interface Closed {
 const OLD = 40
 async function lastSaveOn(
   { room, isKnown, early }: Device,
-  late: (store: SharedStore) => void,
+  late: (store: Programs) => void,
   times = 1,
 ): Promise<Closed> {
   const saves = spyOn(SharedDisk.prototype, "save")
@@ -144,7 +142,7 @@ async function lastSaveOn(
       put(store, "/finds-out", VALUE)
       expect(yield* synced(day)).toBe(room === Infinity ? 0 : -Errno.NOSPC)
       expect(file.refused.length).toBeGreaterThan(0)
-      expect(store.unlink(ROOT_INO, "/finds-out")).toBe(0)
+      expect(store.unlink("/finds-out")).toBe(0)
       expect(yield* synced(day)).toBe(0)
     }
     file.refused.length = 0
@@ -155,7 +153,7 @@ async function lastSaveOn(
     expect(fileState(w)).toBe(FileState.CLOSED)
     closed = {
       found: afterPowerCut(file),
-      isSaved: isAllSaved({ w, at: layoutOf(SIZES) }),
+      isSaved: isAllSaved({ w, at: store.at }),
       refusals: file.refused.length,
       lastSaves: saves.mock.calls.filter(([, isLast]) => isLast).length,
     }
@@ -163,14 +161,14 @@ async function lastSaveOn(
   return closed!
 }
 const PATHS = ["/first", "/second", "/early", "/late"] as const
-const filesIn = (store: SharedStore): string[] =>
+const filesIn = (store: Programs): string[] =>
   PATHS.filter((path) => valueOf(store, path) === VALUE)
 
 test.each(DEVICES)(
   "what a program deletes during the last save is saved too, on a device $how",
   async (device) => {
     const { found, isSaved, refusals } = await lastSaveOn(device, (store) => {
-      expect(store.unlink(ROOT_INO, "/first")).toBe(0)
+      expect(store.unlink("/first")).toBe(0)
     })
     expect(filesIn(found)).toEqual(device.files.filter((path) => path !== "/first"))
     expect(isSaved).toBe(true)
@@ -200,7 +198,7 @@ test.each(DEVICES)(
     let deleted = 0
     const { found, isSaved, lastSaves } = await lastSaveOn(
       device,
-      (store) => expect(store.unlink(ROOT_INO, `/old${deleted++}`)).toBe(0),
+      (store) => expect(store.unlink(`/old${deleted++}`)).toBe(0),
       Infinity,
     )
     expect([lastSaves, isSaved]).toEqual([2, false])

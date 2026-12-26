@@ -3,7 +3,6 @@ import { SignalMode } from "../../../kernel/abi/wire.ts"
 import {
   Cc,
   CC_BYTE,
-  FILE_ACCESS,
   FlowCall,
   Flush,
   G,
@@ -12,19 +11,17 @@ import {
   Job,
   Lflag,
   LineWord as L,
-  Master,
   Oflag,
   P,
   PTY_MAJOR,
   PtyFlag,
   Signal,
   T,
-  TERMINAL_BASE,
   TerminalRow as Y,
   TermiosWord,
   THREAD_OVER,
 } from "../core.ts"
-import { terminalsOf } from "../core/with-terminals.ts"
+import * as page from "../core/page-terminals.ts"
 import { GONE } from "../world.ts"
 import { as, type Cases, close, neverWaits, open, pipe, thread, unlink } from "./case.ts"
 import type { Answer, At, Given, Program } from "./program.ts"
@@ -43,7 +40,6 @@ const READABLE = 12_288
 const OUTSIDE: At = { at: -8 }
 const number = (value: number): At => ({ at: value })
 const wordOf = (value: number): Uint8Array => new Uint8Array(Int32Array.of(value).buffer)
-const READ_WRITE = 3 << FILE_ACCESS
 
 const ioctl = (p: Program, fd: number, request: Ioctl, arg?: Given): Answer =>
   p.call("tty_ioctl", fd, request, arg)
@@ -62,7 +58,7 @@ const strange = (p: Program): void => terminal(p, PtyFlag.NOCTTY)
 /** The same, and it has a name. */
 function named(p: Program): void {
   strange(p)
-  p.world.files.device(NAME, PTY_MAJOR + FIRST)
+  p.world.root.device(NAME, PTY_MAJOR + FIRST)
 }
 const openNamed = (p: Program): Answer => open(p, NAME)
 const lock = (p: Program): Answer => ioctl(p, MASTER, Ioctl.TIOCSPTLCK, wordOf(1))
@@ -138,27 +134,18 @@ const isOwn = (p: Program, signal: number, mode: SignalMode): unknown =>
 const end = (p: Program): void => p.kernel.end(p.task.slot, STATUS)
 /** The caller gets a terminal of the page as descriptor 0. */
 function ofPage(p: Program): void {
-  const terminals = terminalsOf(p.kernel)
   p.call("setsid")
-  p.kernel.update(() => {
-    terminals.create(Master.PAGE, 24, 80)
-    terminals.open(p.task.slot, FIRST, READ_WRITE, 0, true)
-  })
+  page.makeForPage(p.kernel, p.task.slot)
 }
 /** What the page does while somebody else has the lock: it changes a word, or types, and leaves a note. */
-function pageAsks(p: Program, word: number, value: number): void {
-  Atomics.store(p.world.words, TERMINAL_BASE + FIRST * T.WORDS + word, value)
-  terminalsOf(p.kernel).note(FIRST)
-}
+const pageAsks = (p: Program, word: number, value: number): void =>
+  page.pageAsks(p.kernel, FIRST, word, value)
 function pageTypes(p: Program, keys: string): void {
-  const terminals = terminalsOf(p.kernel)
-  terminals.line(FIRST).type(new TextEncoder().encode(keys))
-  terminals.note(FIRST)
+  page.typesUnseen(p.kernel, FIRST, new TextEncoder().encode(keys))
+  page.leaveNote(p.kernel, FIRST)
 }
 
-/** Nobody types any more. A starter that collects what a program prints says so. */
-const endInput = (p: Program): void =>
-  p.kernel.update(() => terminalsOf(p.kernel).put(FIRST, Y.InputOver, 1))
+const endInput = (p: Program): void => page.endInput(p.kernel, FIRST)
 
 type Child = ReturnType<typeof child>
 /** A child waits for a line, and now there is one. It hasn't looked yet. */

@@ -31,12 +31,12 @@ import { eventsOf } from "./eventful.ts"
 import { EDGE, EventProgram, inMs, ONCE, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
+import { reachesOthersBy, settle } from "./gateways.ts"
 import { toRead, toWrite } from "./polling.ts"
 import { ANSWERS, Asleep, BUFFER } from "./program.ts"
 import { kill, openAs, Rights } from "./programs.ts"
 import { childOf, secondThread } from "./relatives.ts"
 import { inet, unix } from "./socket-steps.ts"
-import { socketsOf } from "./sockets.ts"
 import { onWakes, Talker } from "./talker.ts"
 import { chooseCore } from "./version.ts"
 import { raw } from "./with-terminals.ts"
@@ -108,20 +108,13 @@ function gatewayOf(f: Findings, h: Hand): readonly [Talker, (errno: number) => n
   const { slot } = h.task
   const gate = new Talker(f, h, secondThread(h))
   const listener = gate.socket()
-  const sockets = socketsOf(kernel)
-  const number = kernel.core
-    ? kernel.core.openGateway(slot, listener)
-    : sockets.openGateway(kernel.file(slot, listener))
-  kernel.setProc(slot, P.Gateway, number)
+  reachesOthersBy(kernel, slot, listener)
   return [
     gate,
     (errno) => {
       f.equal("accept of the gateway", gate.accept(listener), 0)
       const end = gate.told
-      const settled = kernel.core
-        ? kernel.core.settle(slot, end, errno)
-        : sockets.settle(kernel.file(slot, end), errno)
-      f.equal("settle", settled, 0)
+      f.equal("settle", settle(kernel, slot, end, errno), 0)
       return end
     },
   ]

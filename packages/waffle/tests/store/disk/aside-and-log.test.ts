@@ -1,9 +1,12 @@
 /** What is set aside for a full device never goes over what the log has saved, whatever the device has refused before. */
-import { expect, spyOn, test } from "bun:test"
-import { check, checkDisk, PAGE, ROOT_INO } from "../../kernel/core.ts"
+import { afterAll, expect, spyOn, test } from "bun:test"
+import { check, checkDisk, PAGE } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { afterCut, filled, oldIn, setAside, SparseFile, without } from "../full-device.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 const HANG_MS = 60_000
 
@@ -39,7 +42,7 @@ test.each(REFUSALS)(
     const file = new MoodyFile()
     const { store, disk } = filled(file)
     Object.assign(file, { refuses, error })
-    expect(store.unlink(ROOT_INO, "/old0")).toBe(0)
+    expect(store.unlink("/old0")).toBe(0)
     store.sync()
     file.refuses = 0
     expect(store.sync()).toBe(0)
@@ -75,7 +78,7 @@ test(
     const { store, disk } = filled(file)
     const { segment, at } = disk.log.place
     file.refuses = Infinity
-    expect(store.unlink(ROOT_INO, "/old0")).toBe(0)
+    expect(store.unlink("/old0")).toBe(0)
     expect(store.sync()).not.toBe(0)
     const known = Array.from({ length: SEGMENT_BLOCKS }, (_, i) => i).filter((block) =>
       disk.space.written.has(segment * SEGMENT_BLOCKS + block),

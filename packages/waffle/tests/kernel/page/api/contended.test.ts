@@ -3,6 +3,9 @@ import { afterAll, expect, test } from "bun:test"
 import { type KernelLayout, MountField, mountRow, MountState, volumesOf } from "../../core.ts"
 import { type Behaviour, makeRuntime } from "./fake-worker.ts"
 import { type Rivalry, Turn } from "./lock-rival.ts"
+import { chooseForFile } from "../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const ROUNDS = 20
 const STARTS = 40

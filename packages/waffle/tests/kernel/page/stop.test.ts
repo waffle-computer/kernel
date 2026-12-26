@@ -1,27 +1,33 @@
 /** Giving a system up, step by step, with its disk Worker's part done here. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { fileState, letGo, setFileState } from "../../../store/disk/disk-hold.ts"
 import {
-  Condemned,
   isDirty,
   DiskHold,
   FileState,
   Head,
+  type KernelLayout,
   StoreErrno as Errno,
   ROOT_INO,
-  Files,
   HOME,
   Kernel,
   DISK_OWNER,
   PAGE_OWNER,
   kernelLayout,
-  newMemory,
 } from "../core.ts"
+import { LockKeeper } from "../lock-keeper.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
+import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { System } from "../../../kernel/page/system.ts"
+import { memoryFor, pageCore, type TestMemory } from "./api/memory.ts"
+import { NO_END } from "./api/start-later.ts"
+import { Beside } from "./beside.ts"
 import { mountedDisk, startMounted } from "./disk/quiet-worker.ts"
 import type { StuckDisk } from "./stuck-disk.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 /** Too large to be freed in one step. */
 const LARGE = 8 * 2 ** 20
@@ -29,8 +35,18 @@ const LARGE = 8 * 2 ** 20
 /** Long enough for a small save, also on a busy computer. */
 const SAVE_LIMIT_MS = 3000
 
+const NOTHING = new Uint8Array()
+const ONE = new Uint8Array([1])
+
+/** What a page has of tables that have their files already, before it is a system. */
+function pageOn({ memory, core }: TestMemory, at: KernelLayout) {
+  const page = new Kernel(memory, at, PAGE_OWNER)
+  page.mutex.mayPark = false
+  const files = new PageFiles(memory, at, NO_END, pageCore(page, core)?.files)
+  return { page, files }
+}
 /** One that has only a volume. Its disk Worker says nothing. */
-async function systemWith(kernel: Kernel, files: Files, own = mountedDisk()): Promise<System> {
+async function systemWith(kernel: Kernel, files: PageFiles, own = mountedDisk()): Promise<System> {
   return Object.assign(Object.create(System.prototype) as object, {
     kernel,
     files,
@@ -48,17 +64,21 @@ async function systemWith(kernel: Kernel, files: Files, own = mountedDisk()): Pr
 /** A system with a volume that is open, whose disk Worker's part is done by the test. */
 async function openSystem() {
   const at = kernelLayout()
-  const memory = newMemory(at)
+  const tables = memoryFor(at)
+  const { memory } = tables
   const file = new MemoryFile()
   const disk = openVolume(memory, at, DISK_OWNER + 1, file)
   expect(disk.loader.names(ROOT_INO)).toBe(0)
-  const files = new Files(memory, at, PAGE_OWNER + 1)
-  files.lock.mayPark = false
-  const page = new Kernel(memory, at, PAGE_OWNER)
+  const { page, files } = pageOn(tables, at)
   const system = await systemWith(page, files)
-  const worker = new Kernel(memory, at, HOME)
-  worker.begin()
-  return { system, files, disk, file, page, worker }
+  return { system, files, disk, file, page, beside: new Beside(memory, at) }
+}
+type Opened = Awaited<ReturnType<typeof openSystem>>
+/** The page deletes the large file, and frees it later. What a program deletes, that one frees itself. */
+function removeLarge(files: PageFiles): void {
+  files.actFor(0, 0)
+  expect(files.unlink(ROOT_INO, "/large")).toBe(0)
+  expect(files.w[Head.DYING]).not.toBe(0)
 }
 const isToldToClose = async (w: Int32Array): Promise<void> => {
   while (Atomics.load(w, Head.DISK_HOLD) === DiskHold.KEEP) await Bun.sleep(1)
@@ -67,13 +87,13 @@ const isToldToClose = async (w: Int32Array): Promise<void> => {
 test.each([0, Errno.NOSPC])(
   "a system that is given up says whether its last changes were saved. The last save answers %p",
   async (errno) => {
-    const { system, files, disk, file } = await openSystem()
+    const { system, files, disk, file, beside } = await openSystem()
     const { w } = files
-    files.putNow("/kept", new Uint8Array([1]))
+    beside.root.put("/kept", ONE)
     expect(disk.commit()).toBe(0)
     file.isDiskFull = errno !== 0
     // Only a name: contents that could not be written go back into a list.
-    files.putNow("/last", new Uint8Array(0))
+    beside.root.put("/last", NOTHING)
     const answer = system.stop()
     await isToldToClose(w)
     expect(Math.abs(disk.commit())).toBe(errno)
@@ -86,12 +106,11 @@ test.each([0, Errno.NOSPC])(
 /** The last save is done, and another tab can have the volume. */
 async function awaySystem(errno: number) {
   const opened = await openSystem()
-  const { files, disk, file } = opened
-  files.actFor(0, 0)
-  files.putNow("/kept", new Uint8Array([1]))
-  files.putNow("/large", new Uint8Array(LARGE))
+  const { files, disk, file, beside } = opened
+  beside.root.put("/kept", ONE)
+  beside.root.put("/large", new Uint8Array(LARGE))
   expect(disk.commit()).toBe(0)
-  expect(files.unlink(ROOT_INO, "/large")).toBe(0)
+  removeLarge(files)
   file.isDiskFull = errno !== 0
   letGo(files.w)
   expect(Math.abs(disk.commit())).toBe(errno)
@@ -102,19 +121,19 @@ test.each([
   { what: "nothing", later: () => {}, errno: 0, isSaved: true },
   {
     what: "a program's new file",
-    later: (files: Files) => files.putNow("/late", new Uint8Array([1])),
+    later: ({ beside }: Opened) => expect(beside.system.write("/late", ONE)).toBe(1),
     errno: 0,
     isSaved: false,
   },
   {
     what: "a program's deletion",
-    later: (files: Files) => files.unlink(ROOT_INO, "/kept"),
+    later: ({ beside }: Opened) => expect(beside.system.unlink("/kept")).toBe(0),
     errno: 0,
     isSaved: false,
   },
   {
     what: "the rest of a file that was deleted before",
-    later: (files: Files) => files.reapLater(),
+    later: ({ files }: Opened) => files.reapLater(),
     errno: 0,
     isSaved: true,
   },
@@ -127,8 +146,9 @@ test.each([
 ])(
   "a system that ends while another tab has its volume knows what came after its last save: $what",
   async ({ later, errno, isSaved }) => {
-    const { system, files } = await awaySystem(errno)
-    await later(files)
+    const opened = await awaySystem(errno)
+    const { system, files } = opened
+    await later(opened)
     expect(await system.stop()).toBe(isSaved)
     // The file is freed by then, and that is a change like any other.
     expect(files.w[Head.DYING]).toBe(0)
@@ -136,13 +156,11 @@ test.each([
   },
 )
 test("a large file that was just deleted is freed before the last save, not after it", async () => {
-  const { system, files, disk } = await openSystem()
+  const { system, files, disk, beside } = await openSystem()
   const { w } = files
-  files.putNow("/large", new Uint8Array(LARGE))
+  beside.root.put("/large", new Uint8Array(LARGE))
   expect(disk.commit()).toBe(0)
-  files.actFor(0, 0)
-  expect(files.unlink(ROOT_INO, "/large")).toBe(0)
-  expect(w[Head.DYING]).not.toBe(0)
+  removeLarge(files)
   const answer = system.stop()
   await isToldToClose(w)
   expect(disk.commit()).toBe(0)
@@ -152,17 +170,6 @@ test("a large file that was just deleted is freed before the last save, not afte
   expect(await answer).toBe(true)
 })
 
-/** A Worker that was told to stop wins the lock once more, is cut off before it gives it back, and does nothing after that. */
-function stopWithLock(worker: Kernel): void {
-  const { mutex } = worker
-  mutex.chaos = () => {
-    mutex.chaos = undefined
-    throw new Error("cut off")
-  }
-  expect(() => worker.lock()).toThrow("cut off")
-  expect(() => worker.heed()).toThrow(Condemned)
-  expect(mutex.held()).toBe(true)
-}
 const Moment = {
   BEFORE: "before the end",
   REAPING: "before files are freed",
@@ -171,16 +178,17 @@ const Moment = {
 test.each(Object.values(Moment))(
   "a Worker that was told to stop keeps the lock %s: all is saved, and an open call of the page is answered",
   async (moment) => {
-    const { system, files, disk, page, worker } = await openSystem()
+    const { system, files, disk, page, beside } = await openSystem()
     const { w } = files
-    files.actFor(0, 0)
-    files.putNow("/large", new Uint8Array(LARGE))
+    beside.root.put("/large", new Uint8Array(LARGE))
     expect(disk.commit()).toBe(0)
-    expect(files.unlink(ROOT_INO, "/large")).toBe(0)
-    files.putNow("/last", new Uint8Array([1]))
+    removeLarge(files)
+    beside.root.put("/last", ONE)
+    // It is cut off before it gives the lock back, and does nothing after that.
+    const worker = new LockKeeper(page, HOME)
     let call: Promise<number> | undefined
     const stopNow = (): void => {
-      stopWithLock(worker)
+      expect(worker.winOnceMore()).toBe(true)
       // A page's call can't take the lock from a Worker, so somebody else has to.
       call = files.patient(() => files.unlink(ROOT_INO, "/none"))
     }
@@ -205,16 +213,16 @@ test(
   "a system that gave its disk up is over once others can have the volume, and then says that not all is saved",
   async () => {
     const at = kernelLayout()
-    const memory = newMemory(at)
-    openVolume(memory, at, DISK_OWNER + 1, new MemoryFile())
-    const files = new Files(memory, at, PAGE_OWNER + 1)
+    const tables = memoryFor(at)
+    openVolume(tables.memory, at, DISK_OWNER + 1, new MemoryFile())
+    const { page, files } = pageOn(tables, at)
     const asked = Promise.withResolvers<void>()
     const freed = Promise.withResolvers<void>()
     const free = (): Promise<void> => (asked.resolve(), freed.promise)
     const own = startMounted({
       stuck: { isThere: async () => true, free },
     })
-    const system = await systemWith(new Kernel(memory, at, PAGE_OWNER), files, own)
+    const system = await systemWith(page, files, own)
     let isOver = false
     const answer = system.stop().finally(() => (isOver = true))
     await asked.promise
@@ -227,9 +235,13 @@ test(
 )
 
 /** Gives up a system whose file the browser never finishes closing. `whileClosing` runs in between. */
-async function stopStuck(isFull: boolean, whileClosing: (files: Files) => void): Promise<boolean> {
+async function stopStuck(
+  isFull: boolean,
+  whileClosing: (files: PageFiles) => void,
+): Promise<boolean> {
   const at = kernelLayout()
-  const memory = newMemory(at)
+  const tables = memoryFor(at)
+  const { memory } = tables
   const disk = new Worker(new URL("stuck-disk.ts", import.meta.url))
   try {
     const mounted = Promise.withResolvers<unknown>()
@@ -237,9 +249,10 @@ async function stopStuck(isFull: boolean, whileClosing: (files: Files) => void):
     disk.onerror = mounted.reject
     disk.postMessage({ memory, at, isFull } satisfies StuckDisk)
     await mounted.promise
-    const files = new Files(memory, at, PAGE_OWNER + 1)
-    files.putNow("/last", new Uint8Array([1]))
-    const system = await systemWith(new Kernel(memory, at, PAGE_OWNER), files)
+    const beside = new Beside(memory, at)
+    beside.root.put("/last", ONE)
+    const { page, files } = pageOn(tables, at)
+    const system = await systemWith(page, files)
     const answer = system.stop()
     while (fileState(files.w) !== FileState.CLOSING) await Bun.sleep(1)
     whileClosing(files)
@@ -254,7 +267,8 @@ test(
     const answers = await Promise.all([
       stopStuck(false, () => {}),
       stopStuck(true, () => {}),
-      stopStuck(false, (files) => files.putNow("/late", new Uint8Array([2]))),
+      // No Worker may change anything by then.
+      stopStuck(false, (files) => expect(files.makeDirs("/late")).toBe(0)),
     ])
     expect(answers).toEqual([true, false, false])
   },

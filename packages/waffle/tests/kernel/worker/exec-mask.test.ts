@@ -1,7 +1,8 @@
 /** The next program begins with the signal mask of the thread that called exec, whatever the other threads and their Workers do meanwhile. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { SLOW } from "../../../kernel/abi/gate.ts"
 import { Files, MaskChange, Signal, makeFast } from "../core.ts"
+import { chooseForFile, testSteps } from "../scene.ts"
 import {
   FIRST,
   LAST,
@@ -24,6 +25,8 @@ import {
   scene,
   type Scene,
 } from "./exec-scene.ts"
+
+await chooseForFile(afterAll)
 
 const { INT } = Signal
 /** The first thread has another mask than the one that calls exec. */
@@ -154,33 +157,39 @@ for (const { signal, expected } of [
   { signal: USR2, expected: runs(bits(USR2), bits(USR2)) },
   { signal: TERM, expected: ended(TERM) },
 ])
-  test(`a Worker is ended at any step of leaving the old program, and signal ${signal} came: ${expected}`, async () => {
-    for (const order of LAST)
-      for (const gone of order) {
-        const seen = new Set<string>()
-        let step = 1
-        for (let isInside = true; isInside; step++) {
-          const result = await endedLeaving(order, gone, step, signal)
-          isInside = result.isInside
-          seen.add(result.seen)
+  testSteps(
+    `a Worker is ended at any step of leaving the old program, and signal ${signal} came: ${expected}`,
+    async () => {
+      for (const order of LAST)
+        for (const gone of order) {
+          const seen = new Set<string>()
+          let step = 1
+          for (let isInside = true; isInside; step++) {
+            const result = await endedLeaving(order, gone, step, signal)
+            isInside = result.isInside
+            seen.add(result.seen)
+          }
+          expect(Array.from(seen)).toEqual([expected])
+          expect(step).toBeGreaterThan(5)
         }
-        expect(Array.from(seen)).toEqual([expected])
-        expect(step).toBeGreaterThan(5)
-      }
-  })
+    },
+  )
 
-test("the Worker of the caller is ended at any step of the exec: the process is killed, or the next program has the caller's mask", async () => {
-  const seen = new Set<string>()
-  let step = 1
-  for (let isInside = true; isInside; step++) {
-    const all = masked()
-    isInside = endedAt(all.page, all.second.kernel, step, () => exec(all.second))
-    if (isInside) await all.page.recover(SECOND)
-    else leave(all.second)
-    leave(all.third)
-    leave(all.first)
-    seen.add(outcome(all))
-  }
-  expect(Array.from(seen)).toEqual([ended(Signal.KILL), runs(0, bits(USR2))])
-  expect(step).toBeGreaterThan(5)
-})
+testSteps(
+  "the Worker of the caller is ended at any step of the exec: the process is killed, or the next program has the caller's mask",
+  async () => {
+    const seen = new Set<string>()
+    let step = 1
+    for (let isInside = true; isInside; step++) {
+      const all = masked()
+      isInside = endedAt(all.page, all.second.kernel, step, () => exec(all.second))
+      if (isInside) await all.page.recover(SECOND)
+      else leave(all.second)
+      leave(all.third)
+      leave(all.first)
+      seen.add(outcome(all))
+    }
+    expect(Array.from(seen)).toEqual([ended(Signal.KILL), runs(0, bits(USR2))])
+    expect(step).toBeGreaterThan(5)
+  },
+)

@@ -22,7 +22,7 @@ import {
 import { openVolume } from "../../store/disk/volume.ts"
 import { setSource } from "./elsewhere.ts"
 import { MemoryFile } from "./memory-file.ts"
-import { type Mounted, mounted } from "./mounted.ts"
+import { type Mounted, mounted } from "./in-typescript.ts"
 
 const SIZES = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
 /** Half of each. */

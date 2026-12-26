@@ -1,5 +1,5 @@
 /** The alarm belongs to the process: every thread can set, read and stop it, and it outlives the thread that has set it. As on Linux. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import {
   type AlarmSetting,
   P,
@@ -11,6 +11,7 @@ import {
   ringAlarm,
   setAlarm,
 } from "../core.ts"
+import { chooseForFile } from "../scene.ts"
 import {
   ORDERS,
   PROGRAM,
@@ -25,6 +26,8 @@ import {
   runs,
   scene,
 } from "./exec-scene.ts"
+
+await chooseForFile(afterAll)
 
 const { ALRM } = Signal
 const [LONG_MS, SOON_MS] = [60_000, 0.01] as const

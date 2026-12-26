@@ -2,7 +2,7 @@
  * The leader of a session that alone has both ends of its terminal. When it ends, the last end that types goes, and that sends
  * SIGHUP to the leader: the process that is just ending. As on Linux, it ends once and with its own status.
  */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import {
   Access,
   Disposition,
@@ -18,6 +18,7 @@ import {
   Terminals,
   exited,
 } from "../core.ts"
+import { chooseForFile, testSteps } from "../scene.ts"
 import {
   LAST,
   ORDERS,
@@ -37,6 +38,8 @@ import {
   runs,
   scene,
 } from "./exec-scene.ts"
+
+await chooseForFile(afterAll)
 
 const { HUP, KILL } = Signal
 const READ_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
@@ -132,7 +135,7 @@ async function atAnyStep<T>(
   expect(step).toBeGreaterThan(5)
   return Array.from(seen)
 }
-test("a Worker is ended at any step of that", async () => {
+testSteps("a Worker is ended at any step of that", async () => {
   for (const order of LAST)
     for (const gone of order) {
       const seen = await atAnyStep(leader, endOf, order, gone, true)
@@ -180,7 +183,7 @@ for (const [name, { prepare, expected }] of Object.entries(EXECS)) {
         expect(outcome(all)).toBe(expected)
       }
   })
-  test(`a Worker is ended at any step of leaving for the next program: ${name}`, async () => {
+  testSteps(`a Worker is ended at any step of leaving for the next program: ${name}`, async () => {
     for (const order of LAST)
       for (const gone of order)
         expect(await atAnyStep(() => begun(Who.Second), outcome, order, gone)).toEqual([expected])
@@ -219,14 +222,14 @@ test("a thread that has left can't leave again, and that doesn't keep the lock",
   const all = scene()
   const { page, first, second } = all
   second.kernel.end(second.slot, THREAD_OVER)
-  // Without an answer it would look for the thread for ever.
+  // Without an answer the core in TypeScript would look for the thread for ever.
   const { nextThread } = second.kernel
   let looks = 0
   second.kernel.nextThread = (slot) => {
     if (++looks > page.at.processes) throw new Error("it looks for ever")
     return nextThread.call(second.kernel, slot)
   }
-  expect(() => second.kernel.end(second.slot, THREAD_OVER)).toThrow("is not in the list")
+  expect(() => second.kernel.end(second.slot, THREAD_OVER)).toThrow()
   expect(page.mutex.holder).toBe(0)
   expect(page.audit()).toEqual([])
   page.kill(all.pid, KILL)

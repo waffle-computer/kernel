@@ -1,5 +1,5 @@
 /** What the tests of installed programs share: a runtime with nothing in it, and packages whose loads they can count and hold. */
-import { FileType, newStat, ROOT_INO } from "../../../core.ts"
+import { FileType } from "../../../core.ts"
 import { InterruptProfile } from "../../../../../core/interrupt-profile.ts"
 import {
   type PreparedReceipt,
@@ -9,6 +9,7 @@ import type { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
+import type { Beside } from "../../beside.ts"
 import { type Behaviour, type FakeLanes, makeRuntime } from "../fake-worker.ts"
 
 const encoder = new TextEncoder()
@@ -36,6 +37,7 @@ export async function receiptFor(bytes: Uint8Array): Promise<PreparedReceipt> {
 export class World {
   readonly runtime: Runtime
   readonly files: PageFiles
+  readonly beside: Beside
   readonly image: SystemImage
   readonly placed: readonly (readonly [number, readonly string[]])[]
   readonly started: readonly string[]
@@ -45,9 +47,10 @@ export class World {
   readonly loseWorkspace: () => void
   constructor(later: Readonly<Record<string, Behaviour>> = {}, options: RuntimeOptions = {}) {
     const made = makeRuntime({}, options, undefined, later)
-    const { runtime, files, image, placed, started, compiled, sent, lanes } = made
+    const { runtime, files, beside, image, placed, started, compiled, sent, lanes } = made
     this.runtime = runtime
     this.files = files
+    this.beside = beside
     this.image = image
     this.placed = placed
     this.started = started
@@ -65,12 +68,8 @@ export class World {
   /** Whether somebody could run this file. Nothing when there is none. */
   async mode(path: string): Promise<number | undefined> {
     await this.runtime.programs.ready
-    const stat = newStat()
-    const errno = await this.files.patient(() => {
-      this.files.actFor(0, 0)
-      return this.files.stat(ROOT_INO, path, false, stat)
-    })
-    return errno < 0 || stat.type !== FileType.FILE ? undefined : stat.mode & 0o7777
+    const seen = this.beside.root.stat(path, false)
+    return typeof seen === "number" || seen.type !== FileType.FILE ? undefined : seen.mode
   }
   async isRunnable(path: string): Promise<boolean> {
     return (((await this.mode(path)) ?? 0) & EXEC) !== 0

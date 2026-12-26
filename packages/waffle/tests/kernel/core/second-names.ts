@@ -4,7 +4,6 @@
  * process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/second-names.ts [CASE...]`.
  */
 import { Open } from "../../../kernel/abi/wire.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Change, FOLLOW, StoreErrno } from "../core.ts"
 import { stopClock } from "../world.ts"
@@ -68,7 +67,7 @@ function tryAll(f: Findings, give: Give, isWatched = false): void {
     f.equal(`the names, ${said}`, h.as(ROOT).look(path).nlink, nlink + more)
   }
   h.as(STRANGER)
-  new Volumes(h.world.files).mount("/open/d")
+  h.world.root.mount("/open/d")
   f.equal("on another volume", give(h, "/etc/passwd", "/open/d/c"), XDEV)
   f.equal("the directory is asked last", give(h, "/etc/passwd", "/etc/other"), PERM)
   f.equal("and it says no", give(h, "/open/a", "/etc/other"), ACCES)

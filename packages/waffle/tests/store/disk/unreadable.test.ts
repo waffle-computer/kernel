@@ -1,10 +1,9 @@
-import { expect, test } from "bun:test"
+import type { Programs } from "../programs.ts"
+import { afterAll, expect, test } from "bun:test"
 import {
   layoutOf,
   OpenFlag,
   PAGE,
-  ROOT_INO,
-  type SharedStore,
   StoreErrno as Errno,
   type StoreSizes as Sizes,
 } from "../../kernel/core.ts"
@@ -20,6 +19,9 @@ import { msAt } from "../../../store/time.ts"
 import { BadFile, badAt } from "../bad-file.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { type Mounted, mounted } from "../mounted.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 /** One block of the disk that cannot be read any more, or not just now. */
 
@@ -29,19 +31,18 @@ const FILES = 60
 const NEW = "/new"
 const DISK = 9
 
-function put(store: SharedStore, path: string, value: number): void {
-  const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+function put(store: Programs, path: string, value: number): void {
+  const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
   expect(store.write(h, new Uint8Array(PAGE).fill(value), 0)).toBe(PAGE)
   store.close(h)
 }
-function save(store: SharedStore, path: string, value: number): void {
+function save(store: Programs, path: string, value: number): void {
   put(store, path, value)
   expect(store.sync()).toBe(0)
 }
 /** One commit with more records than a block has room for. */
-function makeFolders(store: SharedStore): void {
-  for (let i = 0; i < 100; i++)
-    expect(store.mkdir(ROOT_INO, `/folder-with-a-long-name-${i}`, 0o755)).toBe(0)
+function makeFolders(store: Programs): void {
+  for (let i = 0; i < 100; i++) expect(store.mkdir(`/folder-with-a-long-name-${i}`, 0o755)).toBe(0)
   expect(store.sync()).toBe(0)
 }
 const blockAt = ({ segment, at }: LogPlace): number => segment * SEGMENT_BLOCKS + at / PAGE
@@ -52,8 +53,8 @@ function damagedAt(from: MemoryFile, block: number): MemoryFile {
   return file
 }
 /** What the file is filled with, or the error. */
-function valueOf(store: SharedStore, path: string): number {
-  const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+function valueOf(store: Programs, path: string): number {
+  const h = store.open(path, OpenFlag.READ, 0)
   if (h < 0) return h
   const page = new Uint8Array(PAGE)
   const count = store.read(h, page, 0)
@@ -66,7 +67,7 @@ const FAR = "/far"
 const pathOf = (i: number): string => `${i < FILES ? "" : FAR}/old${i}`
 const pathsOf = (files: number): string[] =>
   [NEW].concat(Array.from({ length: files }, (_, i) => pathOf(i)))
-const lookAll = (store: SharedStore, files = FILES): number[] =>
+const lookAll = (store: Programs, files = FILES): number[] =>
   pathsOf(files).map((path) => valueOf(store, path))
 
 const hasTwoTrees = (file: MemoryFile): boolean => {
@@ -83,7 +84,7 @@ function writeTree(disk: Mounted["disk"]): void {
 function withTree(files = FILES): Mounted & { file: MemoryFile } {
   const file = new MemoryFile()
   const { store, disk } = mounted(file, SIZES)
-  if (files > FILES) expect(store.mkdir(ROOT_INO, FAR, 0o755)).toBe(0)
+  if (files > FILES) expect(store.mkdir(FAR, 0o755)).toBe(0)
   for (let i = 0; i < files; i++) put(store, pathOf(i), 1 + i)
   expect(store.sync()).toBe(0)
   writeTree(disk)
@@ -454,7 +455,7 @@ test("a commit is not given up when the device cannot read a part of its records
 
 test("a commit whose contents are wrong in one place is left out, also when the device cannot read another place", () => {
   const { file, store, disk } = withTree()
-  const h = store.open(ROOT_INO, NEW, OpenFlag.WRITE, 0)
+  const h = store.open(NEW, OpenFlag.WRITE, 0)
   expect(store.write(h, new Uint8Array(3 * PAGE).fill(99), 0)).toBe(3 * PAGE)
   store.close(h)
   expect(store.sync()).toBe(0)

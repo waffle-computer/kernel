@@ -7,7 +7,7 @@ import { bootReleased } from "../check.ts"
 import { ENV, sh } from "../../../kernel/worker/driver.ts"
 import { WAFFLIFY } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
-import { newStat, ROOT_INO } from "../core.ts"
+import { sceneOf } from "../scene.ts"
 
 async function run(
   shell: string,
@@ -64,10 +64,11 @@ same(
 )
 testReleased("output is handed over at once when somebody takes times from it", async () => {
   const host = await bootReleased()
+  const { root } = await sceneOf(host)
   const text = new TextDecoder()
   // Both run at once, and each has its own reader.
   const all = ["f", "g"].map(async (file) => {
-    const written = (): boolean => host.files.stat(ROOT_INO, `/work/${file}`, true, newStat()) === 0
+    const written = (): boolean => root.isThere(`/work/${file}`)
     const seen: [string, boolean][] = []
     await sh(host, `echo before; echo x >${file}; echo after`, {
       env: ENV,

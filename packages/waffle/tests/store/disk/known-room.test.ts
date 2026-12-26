@@ -1,15 +1,10 @@
-import { expect, spyOn, test } from "bun:test"
-import {
-  check,
-  checkDisk,
-  PAGE,
-  PAGE_WORDS,
-  ROOT_INO,
-  type SharedStore,
-} from "../../kernel/core.ts"
+import type { Programs } from "../programs.ts"
+import { afterAll, expect, spyOn, test } from "bun:test"
+import { check, checkDisk, PAGE, PAGE_WORDS } from "../../kernel/core.ts"
 import { tellHidden } from "../../../store/disk/disk-hold.ts"
 import { SEGMENT, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
-import { afterPowerCut, type Day, liveDay, put as putNow, synced, valueOf } from "../disk-day.ts"
+import { afterPowerCut, type Day, liveDay, synced } from "../disk-day.ts"
+import { put as putNow, valueOf } from "../one-value.ts"
 import {
   afterCut,
   deleteOld,
@@ -26,6 +21,9 @@ import {
   without,
 } from "../full-device.ts"
 import type { Mounted } from "../mounted.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 /** Which blocks have a place on a device that is full: a tab may count only what the file proves, or what it wrote itself. */
 
@@ -35,7 +33,7 @@ const MINUTE_MS = 60_000
 /** So many commits that a tree is written after the last file, and the next mount has all blocks from its map. */
 function writeTree({ store, disk }: Mounted, path: string): void {
   for (let i = 0; i < 4.5 * SEGMENT_BLOCKS; i++) {
-    expect(store.chmod(ROOT_INO, path, 0o600 + (i % 64)) || store.sync()).toBe(0)
+    expect(store.chmod(path, 0o600 + (i % 64)) || store.sync()).toBe(0)
     while (disk.step());
   }
   expect(disk.checkpoints).toBeGreaterThan(0)
@@ -71,7 +69,7 @@ test(
     filled(file)
     file.room = 0
     const { store } = nextTab(file)
-    store.unlink(ROOT_INO, `/new${fillUp(store)}`)
+    store.unlink(`/new${fillUp(store)}`)
     deleteOld(store, 16)
     expect(store.sync()).toBe(0)
     for (let i = 0; i < 14; i++) expect(put(store, `/next${i}`, 60, PIECE) || store.sync()).toBe(0)
@@ -116,13 +114,13 @@ test.each([0, 1, 3])(
 /** Something other than a save finds out that the device is full. */
 const FINDERS: Record<string, (next: Mounted) => void> = {
   "the next tree": ({ store, disk }) => {
-    expect(store.chmod(ROOT_INO, "/old9", 0o600) || store.sync()).toBe(0)
+    expect(store.chmod("/old9", 0o600) || store.sync()).toBe(0)
     disk.checkpointAt = 1
     for (let i = 0; i < 50 && disk.step(); i++);
     disk.checkpointAt = 4 * SEGMENT
   },
   "changes that are written before their save": ({ store, disk }) => {
-    expect(store.chmod(ROOT_INO, "/old9", 0o600) || store.sync()).toBe(0)
+    expect(store.chmod("/old9", 0o600) || store.sync()).toBe(0)
     for (let i = 0; i < 100 && !disk.space.isDeviceFull; i++) {
       expect(put(store, "/large", 9, 3 * PIECE)).toBe(0)
       disk.putDown()
@@ -150,12 +148,11 @@ test(
     const { store } = filled(file)
     for (let i = 0; i < 28; i++) expect(put(store, `/more${i}`, 40, PIECE) || store.sync()).toBe(0)
     // These went to the end of the file.
-    for (let i = 18; i < 22; i++) expect(store.unlink(ROOT_INO, `/more${i}`)).toBe(0)
-    for (let i = 0; i < 5; i++)
-      expect(store.chmod(ROOT_INO, "/old9", 0o600 + i) || store.sync()).toBe(0)
+    for (let i = 18; i < 22; i++) expect(store.unlink(`/more${i}`)).toBe(0)
+    for (let i = 0; i < 5; i++) expect(store.chmod("/old9", 0o600 + i) || store.sync()).toBe(0)
     file.room = 0
     const next = nextTab(file)
-    expect(next.store.chmod(ROOT_INO, "/old9", 0o600) || next.store.sync()).toBe(0)
+    expect(next.store.chmod("/old9", 0o600) || next.store.sync()).toBe(0)
     expect(next.disk.lacksAside).toBe(true)
     const { placed } = file
     setAside(next.disk)
@@ -187,7 +184,7 @@ test(
     const tried = file.refused.filter((block) => block >= segments * SEGMENT_BLOCKS)
     expect(tried.length).toBeGreaterThan(0)
     expect(file.wronglyWritten(next.disk)).toBe((wrong - tried.length) * (SEGMENT_BLOCKS - 1))
-    next.store.unlink(ROOT_INO, `/new${last}`)
+    next.store.unlink(`/new${last}`)
     deletesOld(file, next)
   },
   HANG_MS,
@@ -195,8 +192,7 @@ test(
 /** Flushes until what was deleted is free. */
 const FREEING: Record<string, (tab: Mounted) => void> = {
   "some commits": ({ store }) => {
-    for (let i = 0; i < 8; i++)
-      expect(store.chmod(ROOT_INO, "/old9", 0o600 + i) || store.sync()).toBe(0)
+    for (let i = 0; i < 8; i++) expect(store.chmod("/old9", 0o600 + i) || store.sync()).toBe(0)
   },
   // The next mount sees only one commit after the map, and takes what that gave up for still in use.
   "only what is set aside": ({ disk }) => setAside(disk),
@@ -209,20 +205,20 @@ test.each(Object.keys(FREEING))(
     fillOld(first)
     for (let i = 0; i < 160; i++)
       expect(put(first.store, `/big${i}`, 40, PIECE) || first.store.sync()).toBe(0)
-    expect(first.store.unlink(ROOT_INO, "/old3")).toBe(0)
+    expect(first.store.unlink("/old3")).toBe(0)
     FREEING["some commits"]!(first)
     // A new tab looks for room from the start of the file, so its tree goes where that one was, and nothing else is at the end.
     const tab = nextTab(file)
     const { store, disk } = tab
     disk.checkpointAt = 1
     for (let i = 0; i < 20; i++) {
-      expect(store.chmod(ROOT_INO, "/old9", 0o600 + i) || store.sync()).toBe(0)
+      expect(store.chmod("/old9", 0o600 + i) || store.sync()).toBe(0)
       while (disk.step());
     }
     expect(disk.checkpoints).toBeGreaterThan(0)
     disk.checkpointAt = 4 * SEGMENT
     const size = file.getSize()
-    for (let i = 0; i < 160; i++) expect(store.unlink(ROOT_INO, `/big${i}`)).toBe(0)
+    for (let i = 0; i < 160; i++) expect(store.unlink(`/big${i}`)).toBe(0)
     expect(store.sync()).toBe(0)
     FREEING[freeing]!(tab)
     expect(file.getSize()).toBeLessThan(size - 40 * SEGMENT)
@@ -251,7 +247,7 @@ function* saved(day: Day, path: string, value: number, pages = 1): Generator<num
   expect(putNow(day.store, path, value, pages)).toBe(pages * PAGE)
   expect(yield* synced(day)).toBe(0)
 }
-const deleted = (store: SharedStore): number => valueOf(store, "/f0")
+const deleted = (store: Programs): number => valueOf(store, "/f0")
 
 test(
   "a visit of 0.2 seconds, then a long one, then a device that is full: a deletion is saved",
@@ -265,7 +261,7 @@ test(
       for (let i = 0; i < 16; i++) yield* saved(day, `/f${i}`, 2, 64)
       yield MINUTE_MS
       file.room = 0
-      for (let i = 0; i < 16; i++) expect(day.store.unlink(ROOT_INO, `/f${i}`)).toBe(0)
+      for (let i = 0; i < 16; i++) expect(day.store.unlink(`/f${i}`)).toBe(0)
       expect(yield* synced(day)).toBe(0)
     })
     expect(deleted(afterPowerCut(file))).toBeLessThan(0)

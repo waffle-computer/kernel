@@ -37,6 +37,7 @@ import { compileForLanes, loadModules } from "../../../kernel/core/load.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { laneRoomOf } from "../../../kernel/core/tables.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
+import type { Args } from "../../../kernel/lane/room.ts"
 import { Kind, SHAPES, type Shape } from "../../../kernel/lane/shapes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
@@ -127,6 +128,10 @@ const SIZE_AT = 32
 const NO_FILE = 77
 /** More often than a page that a call needs goes out of memory again before the call sees it. */
 const MANY_LOADS = 100
+/** `struct statfs`, and `struct sysinfo`. */
+const [STATFS_BYTES, SYSINFO_BYTES] = [88, 64]
+/** Times this, a byte is a word that has it four times. */
+const EACH_BYTE = 0x01010101
 const PIPE_BYTES = 65536
 /** So much a terminal keeps that nobody has seen yet. */
 const SCREEN_BYTES = 32_768
@@ -216,12 +221,12 @@ const leftOf = (lanes: Lanes, { seat }: Behind): string =>
 /** `/open/long`, whose read takes several steps. */
 function longFile({ h }: Lanes, pages = 5): Uint8Array {
   const all = counted(pages * PAGE)
-  h.world.files.putNow(LONG, all, 0o666)
+  h.world.root.put(LONG, all, 0o666)
   return all
 }
 /** From now on only the disk knows what is in this empty directory. Answers what to do when it has told. */
 function forgetNames(h: Hand, path: string): () => void {
-  const { w, at } = h.world.files
+  const { store: w, at } = h.world
   const row = at.inode + h.look(path).ino * InodeField.WORDS
   const tell = (names: number): void => {
     w[row + InodeField.ABSENT] = names
@@ -242,7 +247,7 @@ function takeKind({ task, world: { files, kernel } }: Hand, fd: number): () => v
 }
 /** This name leads to no file, as in tables that are wrong. TypeScript says what it finds. Answers what puts the file back. */
 function takeFile(h: Hand, path: string): () => void {
-  const { w, at } = h.world.files
+  const { store: w, at } = h.world
   const { ino } = h.look(path)
   let child = at.dentry + D.CHILD
   while (w[child] !== ino) child += D.WORDS
@@ -401,6 +406,31 @@ const cases: Cases = {
     const [at, length] = program.text(STAT, "/open/a")
     const here = program.now(FS, "path_filestat_ext", AT_CWD, FOLLOW, at, length, STAT, STAT_BYTES)
     f.equal("a path in the place of the answer", here, 0)
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
+  },
+  // The answer never is in the room. What the program had there may not be copied over it.
+  "what a volume and the system tell stays in the window"(f) {
+    const lanes = new Lanes()
+    const program = lanes.program()
+    const file = lanes.h.open("/open/a")
+    const path = program.text(PATH, "/open/a")
+    const calls: Readonly<Record<string, Args>> = {
+      fd_statfs: [file, STAT, STATFS_BYTES],
+      path_statfs: [AT_CWD, FOLLOW, ...path, STAT, STATFS_BYTES],
+      sysinfo: [STAT, SYSINFO_BYTES],
+    }
+    for (const [name, args] of Object.entries(calls)) {
+      const bytes = args.at(-1) as number
+      program.bytes.fill(OWN, STAT, STAT + bytes)
+      f.equal(name, program.now(FS, name, ...args), 0)
+      const words = new Uint32Array(program.bytes.slice(STAT, STAT + bytes).buffer)
+      const before = words.findIndex((word) => word === OWN * EACH_BYTE)
+      f.equal(`${name}: the first word that is as it was`, before, -1)
+      f.isTrue(
+        `${name}: tells something`,
+        words.some((word) => word !== 0),
+      )
+    }
     f.equal("calls in TypeScript", lanes.missed.join(), "")
   },
   async "a read that has waited goes by its own list"(f) {
@@ -585,11 +615,10 @@ const cases: Cases = {
       [USR1, 0],
     ] as const) {
       const lanes = new Lanes()
-      const { files, kernel } = lanes.h.world
+      const { files, kernel, root } = lanes.h.world
       const questions: Question[] = []
       const what = `signal ${signal}`
-      files.makeDirs(BROUGHT)
-      files.awaitNames(BROUGHT)
+      root.awaitNames(BROUGHT)
       files.questions.tell = (question) => questions.push(question)
       const [program, other] = [lanes.program(), lanes.child()]
       let handled = 0
@@ -609,7 +638,7 @@ const cases: Cases = {
       void other.kill(program.pid, signal)
       await lanes.settle()
       f.equal(`${what}: handlers`, handled, 1)
-      files.makeDirs(`${BROUGHT}/new`)
+      root.mkdir(`${BROUGHT}/new`)
       if (files.questions.answer(questions[0]!, 0)) kernel.wakeProcess(program.seat.proc.slot)
       f.equal(`${what}: stat`, await lanes.through(looking), answer)
       f.equal(`${what}: questions`, questions.map((question) => question.name).join(), "new")
@@ -1051,11 +1080,11 @@ const cases: Cases = {
       f.equal(`${what}: mkdir`, first.makeDirectory("/open/cold"), 0)
       const isThere = forgetNames(h, "/open/cold")
       const { ino } = h.look("/open")
-      f.equal(`${what}: chdir`, world.calls.chdir(task, "/open"), 0)
+      f.equal(`${what}: chdir`, world.by.chdir(task, "/open"), 0)
       const making = first.makeDirectory("cold/new")
       f.isTrue(`${what}: it waits for the names`, typeof making !== "number")
       await lanes.settle()
-      f.equal(`${what}: chdir of the other thread`, world.calls.chdir(other, "/"), 0)
+      f.equal(`${what}: chdir of the other thread`, world.by.chdir(other, "/"), 0)
       const putBack = goesOn ? takeFile(h, "/open/cold") : undefined
       isThere()
       answerAll(h)
