@@ -24,7 +24,7 @@ import { newWorker, tablesFor, type World } from "../world.ts"
 import "../../../kernel/core-install.ts"
 import { SLOW } from "../../../kernel/abi/gate.ts"
 import type { SignalMode } from "../../../kernel/abi/wire.ts"
-import type { Given } from "../compare/program.ts"
+import { type Answer, type Given, Program } from "../compare/program.ts"
 
 /** Numbers of Workers. The last one starts the next program. */
 export const [STARTER, FIRST, SECOND, THIRD, NEXT] = [1, 2, 3, 4, 5] as const
@@ -137,6 +137,9 @@ export function callAs(
   } = placeOf(all, thread)
   return by.call(caller!, name, ...given)
 }
+/** The last call that the C library makes for a thread. Nobody finds the thread by its number then, and it gets no signals. */
+export const retire = (all: Scene, thread: Thread): Answer =>
+  new Program(placeOf(all, thread), true).leave()
 /** The process that started the program sends it a signal. */
 export const send = ({ starter, parent, pid }: Scene, signal: number): number =>
   starter.kill(pid, signal, parent)

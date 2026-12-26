@@ -21,6 +21,7 @@ import {
   dispose,
   endByItself,
   mask,
+  retire,
   scene,
   send,
 } from "./exec-scene.ts"
@@ -44,9 +45,11 @@ function takerOf(all: Scene, sends: () => void): { taker: Thread; sleeper: Threa
   return isSecond ? { taker: second, sleeper: third } : { taker: third, sleeper: second }
 }
 
-const HOLDS: Readonly<Record<string, (thread: Thread) => void>> = {
+const HOLDS: Readonly<Record<string, (thread: Thread, all: Scene) => void>> = {
   "blocks it": ({ kernel, slot }) => kernel.changeMask(slot, MaskChange.Block, bits(USR1)),
   "waits with another mask": ({ kernel, slot }) => void kernel.suspend(slot, bits(USR1)),
+  // The thread is still there after that call. Its end wakes somebody too, so that would hide what the call forgets.
+  "makes its last call": (thread, all) => expect(retire(all, thread)).toBe(0),
   "puts its signals off and is gone": endByItself,
   "is gone": ({ kernel, slot }) => kernel.end(slot, THREAD_OVER),
 }
@@ -55,7 +58,7 @@ for (const [name, hold] of Object.entries(HOLDS))
     const all = caught()
     const { taker, sleeper } = takerOf(all, () => void send(all, USR1))
     const before = wakesOf(all, sleeper)
-    hold(taker)
+    hold(taker, all)
     expect(wakesOf(all, sleeper)).not.toBe(before)
     expect(sleeper.kernel.deliverable(sleeper.slot)).toBe(true)
     expect(sleeper.kernel.claimSignal(sleeper.slot)).toBe(USR1)
