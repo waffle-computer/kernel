@@ -32,9 +32,9 @@ const OF_PAGE = 7
 class System extends Page {
   readonly image: Image
   readonly row: number
-  constructor(size = LONG) {
+  constructor(size = LONG, sizeOfOther = size) {
     super()
-    this.image = new Image([programOf(size, 0), programOf(size, 1)])
+    this.image = new Image([programOf(size, 0), programOf(sizeOfOther, 1)])
     this.image.giveTo(this.h.world)
     this.install(0)
     this.row = this.look(TOOL).ino
@@ -378,8 +378,13 @@ const cases: Record<string, Case> = {
     f.isWhole(page.h)
   },
   "the page starts over when a new image discards the pages it already copied"(f) {
-    for (const latest of [1, 0]) {
-      const page = new System()
+    // A shorter one ends before the page where the copy would go on.
+    for (const [latest, sizeOfOther] of [
+      [1, LONG],
+      [0, LONG],
+      [1, PAGE],
+    ] as const) {
+      const page = new System(LONG, sizeOfOther)
       const own = new OwnPage(page.h.world)
       const { row, file } = page
       let first = page.fillStep(0)
