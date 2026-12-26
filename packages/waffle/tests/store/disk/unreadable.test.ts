@@ -383,11 +383,15 @@ test.each([
 
 test("between two trees, with a damaged leaf in the newest, a volume waits until the device can read the older one", () => {
   const file = betweenTwoTrees(MANY)
-  const [, older] = readRoots(file)
-  const { store, disk } = mounted(new MemoryFile(file), SIZES)
-  const torn = damagedAt(file, leavesOf(disk).at(-1)!)
-  expect(opened(badAt(torn, older![R.TREE]!))).toBeInstanceOf(Unreadable)
-  expect(lookAll(mounted(torn, SIZES).store, MANY)).toEqual(lookAll(store, MANY))
+  const good = lookAll(mounted(new MemoryFile(file), SIZES).store, MANY)
+  const older = readRoots(file)[1]![R.TREE]!
+  // A start that cannot use the older one has the leaves of the newest.
+  const [top] = leavesOf(mounted(damagedAt(file, older), SIZES).disk)
+  expect(top).toBeGreaterThan(1)
+  const torn = damagedAt(file, top!)
+  expect(opened(damagedAt(torn, older))).toBeInstanceOf(VolumeError)
+  expect(opened(badAt(torn, older))).toBeInstanceOf(Unreadable)
+  expect(lookAll(mounted(torn, SIZES).store, MANY)).toEqual(good)
 })
 
 test("a later commit that the device can read only in part is a sign that one before it is missing", () => {
