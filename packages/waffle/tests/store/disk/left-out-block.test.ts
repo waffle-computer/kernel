@@ -1,9 +1,12 @@
 import { afterAll, expect, test } from "bun:test"
 import { newStat, OpenFlag, PAGE, StoreErrno as Errno } from "../../kernel/core.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
+import { Unreadable } from "../../../store/disk/disk-file.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { lostSince } from "../../../store/disk/disk-hold.ts"
+import { R, readRoots } from "../../../store/disk/root.ts"
 import { ROOT_BLOCKS, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
+import { badAt } from "../bad-file.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { type Mounted, mounted, type Sizes } from "../mounted.ts"
 import { put, valueOf } from "../one-value.ts"
@@ -14,7 +17,8 @@ await chooseForFile(afterAll)
 /**
  * A mount writes the last commit again and has to leave a block out, because the device does not give it. The disk may never
  * have had that block. Then a later mount goes back to the commit before, unless a root record says that the last one counts. So
- * until that record cannot go missing any more, nothing may go where the commit before has its files.
+ * until that record cannot go missing any more, nothing may go where the commit before has its files. The device may not give the
+ * newest record again either. So both have to say it, also before a sync answers.
  */
 const SIZES: Sizes = { inodes: 256, pages: 256 }
 const [OLD, NEW, NEWEST, NEXT] = [1, 2, 3, 4]
@@ -80,12 +84,18 @@ class LeavesOut extends Recorder {
   }
   private cutWithout(missing: readonly number[]): void {
     const now = this.steps.length - 1
+    const writes = this.steps[now]!
+    const seen = new Set<string>()
     for (const [name, lengthOf] of Object.entries(ARRIVALS)) {
+      const lengths = writes.map(lengthOf)
+      // Many flushes bring no more than a root record. Then some of these leave the same disk.
+      if (seen.has(lengths.join())) continue
+      seen.add(lengths.join())
       const left = this.after(
         (step) => step < now && !missing.includes(step) && !this.failed.has(step),
       )
-      for (const write of this.steps[now]!)
-        left.write(write.bytes.subarray(0, lengthOf(write)), write)
+      for (const [i, write] of writes.entries())
+        left.write(write.bytes.subarray(0, lengths[i]), write)
       left.flush()
       const cut = `flush ${now} with ${name}, without [${missing.join()}] before it`
       this.whenCut?.(cut, left, missing)
@@ -152,8 +162,25 @@ function afterFailedFlush(
   file.whenCut = (cut, left, missing) => {
     const isOldFine = all.answeredAt === Infinity || missing.some((step) => step <= all.answeredAt)
     if (!isKept(mounted(left, SIZES), isOldFine)) lost.push(cut)
+    // One missing flush alone adds nothing to that.
+    const next = missing.length === 1 ? undefined : withoutNewest(left)
+    if (next && !isKept(next, isOldFine)) lost.push(`${cut}, newest unread`)
   }
   return all
+}
+/**
+ * The next start when the device does not give the newest root record any more. Nothing when the other one is not whole, or leads to
+ * a gap: such a start opens nothing, so nothing is lost by it.
+ */
+function withoutNewest(left: MemoryFile): Mounted | undefined {
+  const [newest, older] = readRoots(left)
+  if (!older) return undefined
+  try {
+    return mounted(badAt(left, newest![R.GENERATION]! % ROOT_BLOCKS), SIZES)
+  } catch (error) {
+    if (error instanceof Unreadable) return undefined
+    throw error
+  }
 }
 /** Nothing has changed, and a program asks whether all is saved. */
 function syncNothing(next: Next, { store }: Mounted = next): void {
@@ -310,8 +337,11 @@ test(
   HANG_MS,
 )
 
-/** Flushes of a first save after a left-out block: what `prove` writes, the record, as many as can be missing, and its own. */
-const ALL = 1 + 1 + APART + 1
+/**
+ * Flushes of a first save after a left-out block: what `prove` writes, then twice a record and as many as can be missing, and its
+ * own.
+ */
+const ALL = 1 + 2 * (1 + APART) + 1
 test.each(Array.from({ length: ALL }, (_, i) => i))(
   "the same when flush %i of the first save fails, and the start after that finds a block missing too",
   (failsIn) => {

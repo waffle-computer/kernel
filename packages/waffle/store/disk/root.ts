@@ -260,7 +260,8 @@ export class Root {
   /**
    * Nobody can prove that the disk has ever had all of this commit, the last one that the mount has found. A later mount that finds
    * a part of it wrong goes back to the commit before, however many flushes have returned, unless a record says that this one is
-   * saved. So from now on a record that does not say it is not good enough to be left as the only one.
+   * saved. So from now on a record that does not say it is not good enough to be left as the only one. The device may not give the
+   * newest one again either, so in the end both have to say it, see `isConfirmed`.
    */
   mustConfirm(group: number): void {
     this.unproven = group
@@ -269,7 +270,17 @@ export class Root {
     return this.unproven > 0
   }
   private confirms(place: number): boolean {
-    return (this.there[place]?.[R.LOG_SAVED] ?? 0) >= this.unproven
+    if (!this.isConfirming) return true
+    const words = this.there[place]
+    return (
+      words !== undefined && judge(words) === Slot.WHOLE && words[R.LOG_SAVED]! >= this.unproven
+    )
+  }
+  /** Both records say it, and a flush has returned for them. Or nobody needs that. */
+  get isConfirmed(): boolean {
+    if (!this.isConfirming) return true
+    if (this.isWritten || this.attempt) return false
+    return PLACES.every((_, place) => this.confirms(place))
   }
   /** Only the newest record says it. An earlier mount had to leave out a part too, or this one, before the file was opened again. */
   get isOnlyOneToConfirm(): boolean {
@@ -289,11 +300,10 @@ export class Root {
   }
   /**
    * Both records lead to what this goes by, or there has only ever been one. So whatever a power cut takes back, a mount finds the
-   * same, and flushes with the records as they are bring them to the disk for good. The newest confirms the last commit, if that is needed.
+   * same, and flushes with the records as they are bring them to the disk for good. Both confirm the last commit, if that is needed.
    */
   get isAgreed(): boolean {
-    if (this.left > 0 || this.attempt || !this.isNewestInUse || !this.confirms(this.place))
-      return false
+    if (this.left > 0 || this.attempt || !this.isNewestInUse || !this.isConfirmed) return false
     return this.isOtherBlank || this.safeFrom[otherThan(this.place)] !== NEVER
   }
   /** That is done, so the next record can go to either place. */
@@ -317,6 +327,13 @@ export class Root {
   }
   private isSafe(place: number): boolean {
     return this.flushes >= this.safeFrom[place]!
+  }
+  /**
+   * From now on something may go where a state before this one has its contents. The newest record is safe, and when only a record
+   * keeps the last commit, so is the other one: the device may not give one of the two again.
+   */
+  get isLasting(): boolean {
+    return this.isConfirming ? this.isSettled : this.isNewestSafe
   }
   /** Where the newest record is. */
   private get place(): number {

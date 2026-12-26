@@ -228,7 +228,7 @@ export class SharedDisk {
     if (this.canSettle && !this.flushUntil(() => this.root.isSettled)) return false
     if (!this.claim()) return false
     if (this.hasTakenOver) return true
-    if (!this.flushUntil(() => this.root.isNewestSafe)) return false
+    if (!this.flushUntil(() => this.root.isLasting)) return false
     this.hasTakenOver = !this.volume.hasGap || this.startOver()
     return this.hasTakenOver
   }
@@ -503,11 +503,12 @@ export class SharedDisk {
 
   /**
    * Nothing has changed, and a program wants to hear that what it sees is saved. Some of that may be from an owner who
-   * thinks that writing it has failed, and who would write over it after coming back. With our mark there, it cannot.
+   * thinks that writing it has failed, and who would write over it after coming back. With our mark there, it cannot. When only a
+   * root record keeps the last commit, both have to say so first: the device may not give one of them again.
    */
   private vouch(): boolean {
-    if (this.w[Head.MARKED] !== 0) return true
-    return this.claim() && this.flush()
+    if (this.w[Head.MARKED] === 0 && !(this.claim() && this.flush())) return false
+    return this.flushUntil(() => this.root.isConfirmed)
   }
 
   private takeChanges(): readonly Copy[] {

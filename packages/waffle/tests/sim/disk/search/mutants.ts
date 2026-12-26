@@ -93,8 +93,8 @@ export const turnMutants: readonly SuiteMutant[] = [
     // The tab that wrote the last commit thinks that this has failed, and writes over it after coming back.
     name: "sync-without-a-mark",
     file: DISK,
-    find: "    if (this.w[Head.MARKED] !== 0) return true\n",
-    replace: "    if (this.w[Head.MARKED] !== undefined) return true\n",
+    find: "    if (this.w[Head.MARKED] === 0 && !(this.claim() && this.flush())) return false\n",
+    replace: "",
     caughtBy: TurnCheck.SAVED,
   },
   {
@@ -147,7 +147,7 @@ const LEFT_OUT_RECORD_STAYS: SuiteMutant = {
   // It leads to commits that the mount leaves out, and the next tree goes to the same blocks.
   name: "left-out-root-record-stays",
   file: DISK,
-  find: "    if (!this.flushUntil(() => this.root.isNewestSafe)) return false\n",
+  find: "    if (!this.flushUntil(() => this.root.isLasting)) return false\n",
   replace: "",
   caughtBy: LeftOutCheck.KEEPS,
 }
