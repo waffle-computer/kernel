@@ -1,6 +1,7 @@
 /** What is different in the kernel's core in Rust when the simulator runs it. */
 import { type Mutant, type SuiteMutant, ThreadProperty } from "../engine.ts"
-import { fault } from "../lock/changes.ts"
+import { fault, Source } from "../lock/changes.ts"
+import { winsTheLockAgain } from "../lock/lives/faults.ts"
 import { LivesProperty } from "../lock/lives/rules.ts"
 import { LockProperty } from "../lock/properties.ts"
 import { TurnProperty } from "../lock/turns/properties.ts"
@@ -13,7 +14,7 @@ import { maskFaults } from "./mask-faults.ts"
 import { pipeFaults } from "./pipe-faults.ts"
 import { terminalFaults } from "./terminal-faults.ts"
 
-const { BURIAL, LOCK, UNDO } = Crate
+const { BURIAL, HELD, LOCK, NAMES, UNDO } = Crate
 const { NO_ERROR, PROGRESS } = ThreadProperty
 const { ALONE, FREE, WHOLE, WOKEN } = LockProperty
 const { COUNTED, EARNED, PAGE } = TurnProperty
@@ -44,15 +45,20 @@ const freesTheLockAndTellsNobody = fault(
 )
 /**
  * `find` is a `let`, or other whole statements, or an expression that can stand in parentheses, and `replace` is what stands
- * there instead. One module has all of them, and is told with its start which one counts. The same fault in the TypeScript core
- * has the same name. There are more of those, and each of the others has its reason. None is missing because nothing found it.
+ * there instead. One module has all of them, and is told with its start which one counts. Only `faultsInTheWait` are not in it.
+ * The same fault in the TypeScript core has the same name. There are more of those, and each of the others has its reason. None is
+ * missing because nothing found it.
  *
- * With both cores the same code in TypeScript waits for the lock, steps aside, gives up a system, and sees to what the disk Worker
- * has left. That is most of `lock/turns/faults.ts`, and in `lock/lives/faults.ts`:
+ * With both cores the same code in TypeScript waits for the lock, steps aside, asks whether a Worker has to stop, gives up a system,
+ * and sees to what the disk Worker has left. That is most of `lock/turns/faults.ts`, and in `lock/lives/faults.ts`:
  *
  * - `given-up-while-one-is-gone-with-the-lock`, `undone-before-its-end`, `page-gives-up-and-keeps-the-lock`, `names-stay-closed`
+ * - `asks-and-goes-on`
  * - `told-to-stop-and-takes-the-lock-to-free-files`: only a wait in a promise gets the lock there.
  * - `told-to-stop-and-keeps-what-it-had-left`: a call in Rust that finds its own lock leaves it to TypeScript.
+ *
+ * A call in Rust makes no handle that only it knows of, so `kept-handle-stays-open` and `kept-handle-closed-without-the-lock` have
+ * nothing to be planted in. What it keeps meanwhile is in `kept-file-stays-open`.
  *
  * These do no harm here, because somebody puts it right at once:
  *
@@ -219,7 +225,42 @@ const lives = [
     "            locked.retire(worker);\n",
     "            if worker != WorkerId::at(1) {\n                locked.retire(worker);\n            }\n",
   ),
+  fault(
+    "page-leaves-handles-of-an-ended-worker-open",
+    LivesProperty.CLEARED,
+    BURIAL,
+    "            release_handle(me, Some(handle));\n",
+    "",
+  ),
+  fault(
+    "kept-file-stays-open",
+    LivesProperty.CLEARED,
+    HELD,
+    "            drop_use(locked, me.thread, word);\n",
+    "            locked.set(word, None);\n",
+  ),
+  fault(
+    "frees-one-file-and-forgets-the-others",
+    LivesProperty.TABLES,
+    NAMES,
+    "    edit.set(head().dying(), row.next_dying().get());\n",
+    "    edit.set(head().dying(), None);\n",
+  ),
 ]
+/**
+ * This one is in the TypeScript that waits for the lock with both cores, so it is not in the module. A Worker gives the lock back in
+ * Rust, wins it again while it waits, hears that it has to stop, and keeps it. In the orders of `ends-after-stop-in-rust` a Worker may
+ * leave its lock to the page, and there too this one has to be found.
+ */
+const keepsWhatItWaitedFor = fault(
+  "told-to-stop-and-keeps-the-lock-it-waited-for",
+  FREE,
+  Source.LOCK,
+  "    this.releaseFor(this.owner)\n    this.onRetired()\n",
+  "    this.onRetired()\n",
+)
+/** These are in no module. */
+export const faultsInTheWait = [keepsWhatItWaitedFor, winsTheLockAgain]
 /** Somebody else than the page says that the page no longer waits. */
 const TAKES_MARK_BACK =
   "    let seen = head().turns().load();\n    head().turns().exchange(seen, seen & !store::PAGE_WAITS);\n"

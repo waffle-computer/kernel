@@ -157,19 +157,21 @@ class Tab {
   }
 }
 
-type Store = (words: Int32Array, index: number, value: number) => number
+type Exchange = (words: Int32Array, index: number, expected: number, value: number) => number
 /** Calls `then` once, when the disk Worker is about to say `state`, or right after that. */
 function whenSaying(state: FileState, when: "before" | "after", then: () => void): void {
-  const store: Store = Atomics.store.bind(Atomics)
-  const watched: Store = (words, index, value) => {
-    if (index !== Head.FILE_STATE || value !== state) return store(words, index, value)
+  const exchange: Exchange = Atomics.compareExchange.bind(Atomics)
+  const watched: Exchange = (words, index, expected, value) => {
+    if (index !== Head.FILE_STATE || value !== state) return exchange(words, index, expected, value)
     spy.mockRestore()
     if (when === "before") then()
-    store(words, index, value)
+    const found = exchange(words, index, expected, value)
     if (when === "after") then()
-    return value
+    return found
   }
-  const spy = spyOn(Atomics, "store").mockImplementation(watched as typeof Atomics.store)
+  const spy = spyOn(Atomics, "compareExchange").mockImplementation(
+    watched as typeof Atomics.compareExchange,
+  )
   ends.push(() => spy.mockRestore())
 }
 

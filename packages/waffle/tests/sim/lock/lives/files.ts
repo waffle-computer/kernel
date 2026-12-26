@@ -9,17 +9,19 @@ import {
   OpenFlag,
   ROOT_INO,
   StoreErrno,
+  Waiter,
 } from "../../../kernel/core.ts"
 import { fileSceneOf } from "../../parts/file-scene.ts"
 import { PAGES_WORKER } from "../../parts/tables.ts"
 import type { Context, WasmAlone } from "../../threads.ts"
+import type { Closes } from "../tidy.ts"
 import { type Life, type LivesPlan, N } from "./plan.ts"
 import type { Kept } from "./rules.ts"
 
-const [PROGRAM, MISSING] = ["/program", "/missing"] as const
+export const [PROGRAM, MISSING] = ["/program", "/missing"] as const
 /** Two open files without a name, as a program has them that nobody else shall find. Each has a page, which is free again after it. */
-const NAMELESS = 2
-const CONTENTS = new Uint8Array(100).fill(7)
+export const NAMELESS = 2
+export const CONTENTS = new Uint8Array(100).fill(7)
 
 /** The file that Workers bring a program from. A process of the page writes it, and has ended before anybody starts. */
 export function installProgram(memory: SharedArrayBuffer, alone: WasmAlone | undefined): void {
@@ -30,67 +32,88 @@ export function installProgram(memory: SharedArrayBuffer, alone: WasmAlone | und
   scene.close(host, fd)
   scene.end(host)
 }
+export interface WorkerFiles extends Closes {
+  /** So many as there is room for. They are closed in the change that comes after this. */
+  openNameless(me: number): readonly number[]
+  /** As the host does it for a program: it opens the file, looks at it and closes it later. */
+  openAndClose(): Promise<void>
+  /** Looks for a program that is not there. */
+  seek(): Promise<void>
+}
 /** Whether a call was refused because there is no room, which is no fault. Whoever ended in the middle may still have some. */
 function isFull(result: number): boolean {
   if (result === -StoreErrno.NOSPC || result === -StoreErrno.NFILE) return true
   if (result < 0) throw new Error(`refused with ${result}`)
   return false
 }
-/** They are closed in the change that comes after this. */
-export function openNameless(files: Files, me: number): readonly number[] {
-  const handles: number[] = []
-  for (let i = 0; i < NAMELESS; i++) {
-    const path = `/${me}-${i}`
-    const handle = files.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o600)
-    if (isFull(handle)) break
-    if (files.unlink(ROOT_INO, path) !== 0) throw new Error(`${path} keeps its name`)
-    handles.push(handle)
-    if (!isFull(files.write(handle, CONTENTS, 0))) emptyInSteps(files, handle)
+export class FilesInTypeScript implements WorkerFiles {
+  constructor(readonly files: Files) {}
+  openNameless(me: number): readonly number[] {
+    const { files } = this
+    const handles: number[] = []
+    for (let i = 0; i < NAMELESS; i++) {
+      const path = `/${me}-${i}`
+      const handle = files.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o600)
+      if (isFull(handle)) break
+      if (files.unlink(ROOT_INO, path) !== 0) throw new Error(`${path} keeps its name`)
+      handles.push(handle)
+      if (!isFull(files.write(handle, CONTENTS, 0))) this.emptyInSteps(handle)
+    }
+    return handles
   }
-  return handles
-}
-/** As the kernel empties a long file. It gives the lock back between two steps, and a handle of its own keeps the file meanwhile. */
-function emptyInSteps(files: Files, handle: number): void {
-  // Not the number that `fstat` tells, which is that of the file and not of its row.
-  const row = handleWord(files, handle, H.INODE)
-  files.begin()
-  if (files.keep(row) === 0) return void files.abort(0)
-  files.emptyRest(row)
-  files.endKeeping()
+  /** As the kernel empties a long file. It gives the lock back between two steps, and a handle of its own keeps the file meanwhile. */
+  private emptyInSteps(handle: number): void {
+    const { files } = this
+    // Not the number that `fstat` tells, which is that of the file and not of its row.
+    const row = handleWord(files, handle, H.INODE)
+    files.begin()
+    if (files.keep(row) === 0) return void files.abort(0)
+    files.emptyRest(row)
+    files.endKeeping()
+  }
+  /** It asks again until it need not wait. */
+  async openAndClose(): Promise<void> {
+    const { files } = this
+    const handle = await files.patient(() => files.open(ROOT_INO, PROGRAM, OpenFlag.PATH, 0))
+    if (isFull(handle)) return
+    files.fstat(handle, newStat())
+    await nextTurn()
+    await files.patient(() => files.close(handle))
+  }
+  async seek(): Promise<void> {
+    const { files } = this
+    const found = await files.patient(() => files.open(ROOT_INO, MISSING, OpenFlag.PATH, 0))
+    if (found !== -StoreErrno.NOENT) throw new Error(`${MISSING} is there: ${found}`)
+  }
+  closeKept(): void {
+    this.files.closeKept()
+  }
+  /** Nobody waits in a call that broke down. */
+  endWait(): void {
+    this.files.waiter = Waiter.NOBODY
+  }
 }
 const handleWord = (files: Files, handle: number, field: number): number =>
   files.w[files.at.handle + handle * H.WORDS + field]!
 /**
- * Handles of that kind that are open. For a handle that is no program's, the store has the row of a file that doesn't exist: that of
- * the Worker, counted from the last file on.
+ * Handles that a call has made only for itself. For a handle that is no program's, the store has the row of a file that doesn't exist:
+ * that of the Worker, counted from the last file on.
  */
 export const keptIn = (files: Files): readonly Kept[] =>
-  files
-    .handles()
-    .filter(({ handle }) => (handleWord(files, handle, H.FLAGS) & OpenFlag.QUIET) !== 0)
-    .map(({ handle, row }) => ({ handle, worker: row - MAX_FILES }))
-/** As the host does it for a program: it opens the file, looks at it and closes it later. It asks again until it need not wait. */
-async function openAndClose(files: Files): Promise<void> {
-  const handle = await files.patient(() => files.open(ROOT_INO, PROGRAM, OpenFlag.PATH, 0))
-  if (isFull(handle)) return
-  files.fstat(handle, newStat())
-  await nextTurn()
-  await files.patient(() => files.close(handle))
-}
-async function seek(files: Files): Promise<void> {
-  const found = await files.patient(() => files.open(ROOT_INO, MISSING, OpenFlag.PATH, 0))
-  if (found !== -StoreErrno.NOENT) throw new Error(`${MISSING} is there: ${found}`)
-}
+  openIn(files).filter(({ handle }) => (handleWord(files, handle, H.FLAGS) & OpenFlag.QUIET) !== 0)
+/** All of them. With the core in Rust a Worker closes whatever it opens, so none is left. */
+export const openIn = (files: Files): readonly Kept[] =>
+  files.handles().map(({ handle, row }) => ({ handle, worker: row - MAX_FILES }))
 /** So many times, or until this Worker hears that it has to stop. */
 export async function bringPrograms(
-  files: Files,
+  files: WorkerFiles,
   { loads = 0, seeks }: Life,
   { note, wasEnded }: Context<LivesPlan>,
 ): Promise<void> {
   try {
     for (let i = 0; i < loads; i++) {
-      if (seeks) await seek(files)
-      await openAndClose(files)
+      if (seeks) await files.seek()
+      await files.openAndClose()
       await nextTurn()
     }
   } catch (error) {
