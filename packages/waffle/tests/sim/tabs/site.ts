@@ -54,6 +54,7 @@ export class Site {
       opened: (client) => this.ownerOf(client).hearsOfFile(client, true),
       closed: (client) => this.ownerOf(client).hearsOfFile(client, false),
       refused: (client, isByChance) => this.ownerOf(client).isRefused(client, isByChance),
+      deletes: (client, isInTime) => this.rules.deletes(this.ownerOf(client), isInTime),
       writes: (client, bytes, before) => this.wrote(client, bytes, before),
       asksForAll: (client) => {
         const asker = this.pageNamed(client)
@@ -154,7 +155,7 @@ export class Site {
           this.rules.starts(tab)
           tab.isReady = tab.wasHidden = tab.hasCrashed = false
           tab.runtimeClears = 0
-          tab.hasFile = tab.isFileOpen = false
+          tab.hasFile = tab.isFileOpen = tab.hasLostFiles = false
           tab.hasRuntimeClearBegun = this.browser.isClearing
           tab.words = undefined
         },

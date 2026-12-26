@@ -23,7 +23,7 @@ export const Aim = {
   LOG_AGAIN: "log again",
   /** The place behind the last group is emptied, and something was there. */
   WIPE: "wipe",
-  /** Nothing but zeros, so that these blocks have a place on the device. */
+  /** Zeros that take nothing away, or more than one block of them, so that these blocks have a place on the device. */
   ROOM: "room",
   /** The last block of a segment says that all of it has a place. */
   ROOM_MARK: "room mark",

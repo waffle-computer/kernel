@@ -9,9 +9,8 @@ export { OpfsClient } from "../../../../tools/waffle-sim/origin/opfs-handles.ts"
 export type { FakeOpfsDirectory } from "../../../../tools/waffle-sim/origin/opfs.ts"
 export { Origin } from "../../../../tools/waffle-sim/origin/origin.ts"
 export { OriginTaskKind } from "../../../../tools/waffle-sim/origin/tasks.ts"
-export type { Program } from "../../../../tools/waffle-sim/program.ts"
 export { SeededDecisions } from "../../../../tools/waffle-sim/decisions.ts"
-export { buildProgram, type Mutant } from "../../../../tools/waffle-sim/program.ts"
+export { buildProgram, type Mutant, type Program } from "../../../../tools/waffle-sim/program.ts"
 export { formatSeed, parseSeed, type Seed } from "../../../../tools/waffle-sim/random.ts"
 export {
   prepareSubject,
@@ -21,7 +20,12 @@ export {
   type Subject,
 } from "../../../../tools/waffle-sim/run.ts"
 export { type AnySuite, openRunner } from "../../../../tools/waffle-sim/runner.ts"
-export { fc, type Suite, type SuiteMutant } from "../../../../tools/waffle-sim/suite.ts"
+export {
+  fc,
+  type PreparedSuite,
+  type Suite,
+  type SuiteMutant,
+} from "../../../../tools/waffle-sim/suite.ts"
 export { Policy } from "../../../../tools/waffle-sim/threads/control.ts"
 export type { Dice } from "../../../../tools/waffle-sim/threads/dice.ts"
 export type {
