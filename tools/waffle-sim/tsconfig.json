@@ -3,6 +3,7 @@
   "compilerOptions": {
     "target": "ES2024",
     "lib": ["ES2024", "ESNext.Array", "ESNext.Collection", "DOM", "DOM.Iterable"],
+    "noImplicitOverride": true,
     "typeRoots": ["../../packages/waffle/node_modules/@types"]
   },
   "include": ["**/*.ts", "../../packages/waffle/tests/sim/**/*.ts"]

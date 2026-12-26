@@ -38,10 +38,11 @@ class TerminalWatch extends CallWatch {
   override changed(address: number, old: number, now: number): void {
     super.changed(address, old, now)
     if (address === ROW + T.Rules + L.OutTail) return this.watching.note(Saw.TAIL, old, now)
-    if (address === ROW + T.Rules + L.Shown) return this.watching.note(Saw.SHOWN, old, now)
-    this.stored(address, old, now)
+    if (address === ROW + T.Rules + L.Shown) this.watching.note(Saw.SHOWN, old, now)
   }
-  stored(address: number, old: number, now: number): void {
+  /** Also from `changed`. */
+  override stored(address: number, old: number, now: number): void {
+    super.stored(address, old, now)
     if (address === NOTED) return this.closes(now)
     if (address === ROW + T.Rules + L.RawHead) return this.watching.note(Saw.TYPED, old, now)
     const what = FIELDS.get(address - ROW)
