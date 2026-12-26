@@ -144,13 +144,20 @@ async function serve(actor: Actor): Promise<never> {
 let running: Realm | undefined
 const LEFT_REJECTED =
   "a promise was rejected, and nobody handled that. `bun test` does not say with which error, `bun run sim` does"
+/** Beside the first one when the actor was ended and could still tidy up. */
+const MAYBE_ITS_END =
+  "This actor was ended. If its end is that error, nothing is wrong, and `bun run sim` passes"
 /**
  * Under `bun test`, Bun ends a thread at the first rejection that nobody handles, and the handler below hears nothing of it. That may
  * be an error of the program, or `Over` in a promise that nobody waits for. The thread can still say that it is gone.
+ *
+ * It may also be `Ended`, which fails no run elsewhere, see `Realm.fail`. Here nothing tells that one from an error that the actor has
+ * made while it tidied up, so the run fails, and the message names both.
  */
 function tellOfItsEnd({ control, me }: ActorSetup): void {
   if (!running) return
-  fail(running.baton, new Error(LEFT_REJECTED))
+  const { baton } = running
+  fail(baton, new Error(baton.isEnded ? `${LEFT_REJECTED}. ${MAYBE_ITS_END}` : LEFT_REJECTED))
   const words = new Int32Array(control.words)
   words[ACTORS_AT + me * A.WORDS + A.LOST] = 1
   tell(words, C.PARKED)
