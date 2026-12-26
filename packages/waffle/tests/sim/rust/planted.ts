@@ -12,7 +12,7 @@ import { maskFaults } from "./mask-faults.ts"
 import { pipeFaults } from "./pipe-faults.ts"
 import { terminalFaults } from "./terminal-faults.ts"
 
-const { BURIAL, LOCK, UNDO } = Crate
+const { BURIAL, HELD, LOCK, NAMES, UNDO } = Crate
 const { NO_ERROR, PROGRESS } = ThreadProperty
 const { ALONE, FREE, WHOLE, WOKEN } = LockProperty
 const { COUNTED, EARNED, PAGE } = TurnProperty
@@ -52,6 +52,9 @@ const freesTheLockAndTellsNobody = fault(
  * - `given-up-while-one-is-gone-with-the-lock`, `undone-before-its-end`, `page-gives-up-and-keeps-the-lock`, `names-stay-closed`
  * - `told-to-stop-and-takes-the-lock-to-free-files`: only a wait in a promise gets the lock there.
  * - `told-to-stop-and-keeps-what-it-had-left`: a call in Rust that finds its own lock leaves it to TypeScript.
+ *
+ * A call in Rust makes no handle that only it knows of, so `kept-handle-stays-open` and `kept-handle-closed-without-the-lock` have
+ * nothing to be planted in. What it keeps meanwhile is in `kept-file-stays-open`.
  *
  * These do no harm here, because somebody puts it right at once:
  *
@@ -217,6 +220,27 @@ const lives = [
     BURIAL,
     "            locked.retire(worker);\n",
     "            if worker != WorkerId::at(1) {\n                locked.retire(worker);\n            }\n",
+  ),
+  fault(
+    "page-leaves-handles-of-an-ended-worker-open",
+    LivesProperty.CLEARED,
+    BURIAL,
+    "            release_handle(me, Some(handle));\n",
+    "",
+  ),
+  fault(
+    "kept-file-stays-open",
+    LivesProperty.CLEARED,
+    HELD,
+    "            drop_use(locked, me.thread, word);\n",
+    "            locked.set(word, None);\n",
+  ),
+  fault(
+    "frees-one-file-and-forgets-the-others",
+    LivesProperty.TABLES,
+    NAMES,
+    "    edit.set(head().dying(), row.next_dying().get());\n",
+    "    edit.set(head().dying(), None);\n",
   ),
 ]
 /** Somebody else than the page says that the page no longer waits. */

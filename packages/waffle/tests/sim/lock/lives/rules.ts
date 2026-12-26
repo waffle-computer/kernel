@@ -61,6 +61,8 @@ export interface Left {
   readonly names: number
   /** Those that are still open. */
   kept(): readonly Kept[]
+  /** A call that breaks down after its change doesn't say what it has opened, and only the end of its Worker closes that. */
+  readonly losesHandles: boolean
   audit(): readonly string[]
 }
 
@@ -81,6 +83,8 @@ class Story {
   private readonly askedInVain = new Set<number>()
   /** Whose call broke down, and what tidies up after it has not come to its end since. */
   readonly untidy = new Set<number>()
+  /** Whose call broke down at any time. */
+  readonly broke = new Set<number>()
   /** Who has opened each handle last. */
   readonly openers = new Map<number, number>()
   /** Whose last change has closed files. */
@@ -153,6 +157,7 @@ class Story {
         if (d > 0 && this.half.has(a)) this.rules.sometimes(LivesMoment.UNDONE)
         this.ending.delete(b + 1)
         this.untidy.delete(a)
+        this.broke.delete(a)
         return this.lock.sleepers.forget(a)
       case N.DISK_LOST:
         return this.lock.sleepers.forget(a)
@@ -186,6 +191,7 @@ class Story {
   /** A call was cut off, or `a` is 1 and its Worker was ended. */
   private breakDown({ actor, a }: Note): void {
     this.untidy.add(actor)
+    this.broke.add(actor)
     const isEnded = a === 1
     if (isEnded) this.tidying.add(actor)
     const { holder, isStopped } = this.lock.owners
@@ -293,10 +299,10 @@ class Story {
 }
 
 export function check(rules: Rules, notes: readonly Note[], left: Left): void {
-  const { plan, pair, noted, names, kept, audit } = left
+  const { plan, pair, noted, names, kept, losesHandles, audit } = left
   const story = new Story(rules, plan.disk ? diskActor(plan) : NOBODY, plan.asks === true)
   for (const note of notes) story.add(note)
-  const { changes, givesUp, isGivenUp, told, untidy, openers, lock } = story
+  const { changes, givesUp, isGivenUp, told, untidy, broke, openers, lock } = story
   const [first, second] = pair
   // The page has ended everybody wherever they were, and nobody looks at these tables again.
   if (givesUp && !isGivenUp && story.isPageKeptOut) return
@@ -328,11 +334,12 @@ export function check(rules: Rules, notes: readonly Note[], left: Left): void {
   )
   // The next broken call of the same Worker would close it, or the page once the Worker is gone. That excuses nobody who had its
   // number before.
-  const open = kept().filter(({ handle }) => !untidy.has(openers.get(handle)!))
+  const excused = losesHandles ? broke : untidy
+  const open = kept().filter(({ handle }) => !excused.has(openers.get(handle)!))
   rules.always(
     LivesProperty.CLEARED,
     open.length === 0,
-    "a call broke down, and the handle that it had for itself is still open",
+    "a handle is still open that a call had for itself",
     `of ${open.map(({ handle, worker }) => `Worker ${worker}, opened by actor ${openers.get(handle)}`).join(" and ")}`,
   )
   const [wrong] = audit()

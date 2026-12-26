@@ -203,7 +203,9 @@ class SeeksAfterStop extends GoesOn {
   stepsUntilItFrees(): number {
     this.look(this.victimsTurn())
     const done = this.noted(VICTIM, N.DONE)!.step
-    const before = this.accessesOf(VICTIM).findLast(({ step }) => step <= done)!
+    // The core in Rust says that only after its call.
+    const frees = Math.max(done, this.noted(VICTIM, N.FREES)!.step)
+    const before = this.accessesOf(VICTIM).findLast(({ step }) => step <= frees)!
     return this.takes(VICTIM, this.givesBack(VICTIM, done)!.step)!.own - before.own - 1
   }
   /** The page comes each time that the victim is about to take the lock for something else than its change. */

@@ -4,6 +4,7 @@
  */
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Whence } from "../../../kernel/abi/wire.ts"
+import { PROGRAM } from "../../../kernel/core/area.ts"
 import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import {
@@ -23,6 +24,11 @@ export interface ProgramExports {
   write(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   /** How a long write into a file begins. */
   take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
+  /** For the Worker itself. Both answer where in memory they have written what they know, or a negative errno. */
+  open_program(caller: number, pathBytes: number): number
+  opened_program(caller: number, handle: number): number
+  /** The second number says whether there is more to do. */
+  truncate(caller: number, fd: number, size: bigint, how: number): bigint
   /** How many bytes are left for the next steps of a long read, which says to each of them where in a file it is. */
   rest(caller: number): bigint
   lock(
@@ -61,6 +67,11 @@ const UPPER_HALF = 32n
 /** The 64 bits that a program gives a watch as its number. */
 export const wholeOf = (number: number, upper: number): bigint =>
   (BigInt(upper) << UPPER_HALF) | BigInt(number)
+/** Puts a path where calls look for it, and answers how long it is. */
+export function stagePath({ stage }: HostCalls, path: string): number {
+  for (let i = 0; i < path.length; i++) stage[i] = path.charCodeAt(i)
+  return path.length
+}
 /** Where in a file the bytes go. A pipe has no such places. */
 export const AT_POSITION = -1
 /** `LockAsk` in `crates/kernel/abi`. */
@@ -96,6 +107,23 @@ export class ProgramInRust {
       if (answer !== Answer.BUSY) return answer
       this.kernel.awaitLock()
     }
+  }
+  /**
+   * The Worker opens a file for itself, to start it. By which handle, or a negative errno. `HostCalls` also reads how long the file
+   * is, in a way that the simulator doesn't have for shared memory.
+   */
+  openProgram(path: string): number {
+    const { calls, caller, core } = this
+    return this.handleAt(this.onceFree(() => calls.open_program(caller, stagePath(core, path))))
+  }
+  /** Looks at it again. */
+  openedProgram(handle: number): number {
+    const { calls, caller } = this
+    return this.handleAt(this.onceFree(() => calls.opened_program(caller, handle)))
+  }
+  private handleAt(address: number): number {
+    if (address < 0) return address
+    return this.kernel.words[address / Int32Array.BYTES_PER_ELEMENT + PROGRAM.HANDLE]!
   }
   /** Makes one step of a call until it is over. Its answer, or an errno below 0. */
   private step(how: number, make: (how: number) => bigint): number {
@@ -155,6 +183,14 @@ export class ProgramInRust {
   }
   endWrite(): void {
     this.over(0)
+  }
+  /** Takes everything out of a file, in as many steps as that needs. 0 or a negative errno. */
+  empty(fd: number): number {
+    const { calls, caller } = this
+    let left = this.step(Step.MORE, (now) => calls.truncate(caller, fd, 0n, now))
+    while (left > 0)
+      left = this.step(Step.MORE | Step.LATER, (now) => calls.truncate(caller, fd, 0n, now))
+    return this.over(left)
   }
   /** With a length of 0 it has no end. */
   lock(

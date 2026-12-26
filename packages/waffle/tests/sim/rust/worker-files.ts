@@ -1,0 +1,134 @@
+/** What a Worker does with files beside its changes, with the kernel's core in Rust. A process of its own makes the calls of a program. */
+import { Open } from "../../../kernel/abi/wire.ts"
+import type { HostCalls } from "../../../kernel/core/host-calls.ts"
+import { Answer } from "../../../kernel/core/shared-numbers.ts"
+import { Access, Errno, type Kernel, nextTurn, Unfinished } from "../../kernel/core.ts"
+import { CONTENTS, MISSING, NAMELESS, PROGRAM, type WorkerFiles } from "../lock/lives/files.ts"
+import type { WasmContext } from "../threads.ts"
+import { offeredBy } from "./core.ts"
+import { ProgramInRust, stagePath } from "./program.ts"
+import { type Removes, removesOf } from "./removes.ts"
+
+/** Everybody may execute it, so that a Worker can have it open as a program. */
+const OPENS = {
+  flags: Open.CREAT,
+  access: Access.Read | Access.Write,
+  follow: true,
+  fdFlags: 0,
+  mode: 0o700,
+} as const
+const NO_ROOM: ReadonlySet<number> = new Set([-Errno.NOSPC, -Errno.NFILE])
+
+function mustWork(answer: number | undefined): number {
+  if (answer === undefined || answer < 0) throw new Error(`refused with ${answer}`)
+  return answer
+}
+/** Whether there was no room for it, which is no fault. Whoever ended in the middle may still have some. */
+function isFull(answer: number | undefined): boolean {
+  if (answer !== undefined && NO_ROOM.has(answer)) return true
+  mustWork(answer)
+  return false
+}
+/** Nobody has changed the program of its second thread. */
+const NO_VERSION = 0n
+/** A process, and what opens its files. */
+interface Host {
+  readonly slot: number
+  readonly program: ProgramInRust
+}
+export class FilesInRust implements WorkerFiles {
+  private readonly core: HostCalls
+  private readonly removes: Removes
+  private host: Host | undefined
+  /**
+   * What it still has to close, as far as it knows. A call that breaks down after its change doesn't say what it has opened. Nor does
+   * it say what it has closed, and somebody else may have that number by then. So nothing is closed twice.
+   */
+  private readonly nameless = new Set<number>()
+  private readonly descriptors = new Set<number>()
+  constructor(
+    private readonly kernel: Kernel,
+    { memory }: WasmContext,
+  ) {
+    this.core = kernel.core!
+    this.removes = removesOf(offeredBy(kernel), memory)
+  }
+  private get own(): Host {
+    if (this.host) return this.host
+    const slot = mustWork(this.core.createHost())
+    // It never runs. A call keeps its file between two steps only when another thread could close that.
+    mustWork(this.core.spawnThread(slot, 0, 0, NO_VERSION))
+    this.host = { slot, program: new ProgramInRust(this.kernel, slot) }
+    return this.host
+  }
+  private forget(handle: number): void {
+    this.nameless.delete(handle)
+    mustWork(this.core.forgetProgram(this.own.slot, handle))
+  }
+  private close(fd: number): void {
+    this.descriptors.delete(fd)
+    mustWork(this.core.close(this.own.slot, fd))
+  }
+  private remove(path: string): void {
+    const { core, kernel, removes } = this
+    const caller = core.caller(this.own.slot)
+    for (;;) {
+      const answer = removes(caller, stagePath(core, path), core.stage.byteOffset)
+      if (answer === Answer.DONE) return
+      // Its process may have no files any more because this Worker has to stop.
+      kernel.heed()
+      if (answer !== Answer.BUSY) throw new Error(`${path} keeps its name: ${answer}`)
+      kernel.awaitLock()
+    }
+  }
+
+  openNameless(me: number): readonly number[] {
+    const handles: number[] = []
+    for (let i = 0; i < NAMELESS; i++) {
+      const handle = this.openOne(`/${me}-${i}`)
+      if (isFull(handle)) break
+      handles.push(handle)
+    }
+    return handles
+  }
+  private openOne(path: string): number {
+    const { slot, program } = this.own
+    const fd = this.core.open(slot, path, OPENS, new Unfinished(slot))
+    if (isFull(fd)) return fd!
+    this.descriptors.add(fd!)
+    const handle = program.openProgram(path)
+    if (!isFull(handle)) this.nameless.add(handle)
+    this.remove(path)
+    const written = program.write(fd!, CONTENTS, 0)
+    program.endWrite()
+    if (!isFull(written)) mustWork(program.empty(fd!))
+    this.close(fd!)
+    return handle
+  }
+  /** `change` closes what `openNameless` has opened. What nobody has open any more is freed in steps after it. */
+  closeIn(change: () => void): void {
+    this.nameless.clear()
+    change()
+    while (this.core.reapStep()) {}
+  }
+  async openAndClose(): Promise<void> {
+    const { program } = this.own
+    const handle = program.openProgram(PROGRAM)
+    if (isFull(handle)) return
+    if (program.openedProgram(handle) !== handle) throw new Error("an open program is not there")
+    await nextTurn()
+    this.forget(handle)
+  }
+  async seek(): Promise<void> {
+    const found = this.own.program.openProgram(MISSING)
+    if (found !== -Errno.NOENT) throw new Error(`${MISSING} is there: ${found}`)
+  }
+  /** After a call that broke down. */
+  closeKept(): void {
+    const { core, host, nameless, descriptors } = this
+    if (!host) return
+    if (!core.releaseFiles(host.slot)) throw new Error("the files of a call stay open")
+    for (const handle of Array.from(nameless)) this.forget(handle)
+    for (const fd of Array.from(descriptors)) this.close(fd)
+  }
+}

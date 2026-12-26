@@ -1,7 +1,7 @@
 /** The suites and lists of orders that also run on the kernel's core in Rust. */
 import type { AnySuite, SuiteMutant, ThreadSuite } from "../engine.ts"
 import { livesSearchesOf } from "../lock/lives/orders.ts"
-import { lockLives } from "../lock/lives/suite.ts"
+import { lockLives, planInRust } from "../lock/lives/suite.ts"
 import type { Search } from "../lock/scripted.ts"
 import { turnSearchesOf } from "../lock/turns/orders.ts"
 import { lockTurns } from "../lock/turns/suite.ts"
@@ -22,7 +22,7 @@ import { kernelInRust } from "./build.ts"
 import { RUST_CHANGES, RustFaults } from "./planted.ts"
 
 const SUFFIX = "-in-rust"
-/** With the same plans, rules and program. Only the core is another one, and the faults are planted there. */
+/** With the same rules and program. Only the core is another one, and the faults are planted there. */
 const inRust = <Plan>(
   suite: ThreadSuite<Plan>,
   mutants: readonly SuiteMutant[],
@@ -34,7 +34,10 @@ const inRust = <Plan>(
   wasm: kernelInRust,
 })
 
-export const lockLivesInRust = inRust(lockLives, RustFaults.LIVES)
+export const lockLivesInRust = {
+  ...inRust(lockLives, RustFaults.LIVES),
+  plan: planInRust,
+} satisfies typeof lockLives
 /** Writers have the core in TypeScript, because only that one steps aside. Those who wait for them have the one in Rust. */
 export const lockTurnsInRust = inRust(lockTurns, RustFaults.TURNS)
 const maskInRust = inRust(mask, RustFaults.MASK)

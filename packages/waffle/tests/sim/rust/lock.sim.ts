@@ -11,11 +11,18 @@ const ONLY_IN_ORDERS = {
   "told-to-stop-and-tidies-up-under-the-lock": "tidies-after-last-win-in-rust",
 } as const
 
+/** One seed in about two thousand finds this one, and here is the first. */
+const [RARE, RARE_FROM] = ["given-back-once", 1_838] as const
+
 testSeeds(lockTurnsInRust, TURNS)
 testSeeds(lockLivesInRust, LIVES)
-for (const suite of suites) testFaults(suite, faultsForSeeds(suite, ONLY_IN_ORDERS), FAULT_SEEDS)
+for (const suite of suites) {
+  const others = faultsForSeeds(suite, ONLY_IN_ORDERS).filter((name) => name !== RARE)
+  testFaults(suite, others, FAULT_SEEDS)
+}
+testFaults(lockLivesInRust, [RARE], FAULT_SEEDS, RARE_FROM)
 testFaultsInOrders(ONLY_IN_ORDERS, lockSearchesInRust, suites)
 
-/** It has only a few hundred. The long run has the others. */
+/** It has only a few thousand. The long run has the others. */
 const SHORT_LIST = "last-win-in-rust"
 testOrders(SHORT_LIST, lockSearchesInRust[SHORT_LIST])
