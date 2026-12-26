@@ -270,6 +270,7 @@ const suite: Suite = {
   when: When.Change,
   // Each browser needs the app built once more, which takes longer than the cases.
   onChange: { [Engine.Chromium]: [Served.Dev, Served.Linked], [Engine.WebKit]: [Served.Preview] },
+  usesPackage: true,
   site: () => Site.Package,
   guests: () => guestsApart(PLAIN, FORKER, LANE_GUEST),
   build: buildViteApp,
