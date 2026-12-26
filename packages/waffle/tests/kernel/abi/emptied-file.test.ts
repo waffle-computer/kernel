@@ -27,7 +27,16 @@ import { Core, coreNamed } from "../core/builds.ts"
 import { coreFile } from "../core/files.ts"
 import { chooseCore } from "../core/version.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
-import { answering, AT_CWD, broken, makeWorld, newWorker, OTHER, WORKER, type World } from "../world.ts"
+import {
+  answering,
+  AT_CWD,
+  broken,
+  makeWorld,
+  newWorker,
+  OTHER,
+  WORKER,
+  type World,
+} from "../world.ts"
 
 const core = coreNamed(process.env.LAB_CORE)
 await chooseCore(core, coreFile)

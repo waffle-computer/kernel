@@ -1,5 +1,5 @@
 /** Commands as trees: their start in one step, their end, and their numbers. The tables only, no program runs. */
-import { beforeEach, expect, test } from "bun:test"
+import { afterAll, beforeEach, expect, test } from "bun:test"
 import { packStart, type StartRequest, unpackStart } from "../../../kernel/worker/start-request.ts"
 import { ChildCode, Signal } from "../../../kernel/abi/wire.ts"
 import {
@@ -29,7 +29,7 @@ import { copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
 import { chooseForFile, testSteps } from "../scene.ts"
 import { broken, makeWorld, newWorker, OTHER } from "../world.ts"
 
-await chooseForFile()
+await chooseForFile(afterAll)
 
 const [FIRST_OWN, ROOT_FD] = [8, 3]
 const BLOCK_BYTES = 65_536

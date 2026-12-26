@@ -1,5 +1,5 @@
 /** The next program begins with the signal mask of the thread that called exec, whatever the other threads and their Workers do meanwhile. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { SLOW } from "../../../kernel/abi/gate.ts"
 import { Files, MaskChange, Signal, makeFast } from "../core.ts"
 import { chooseForFile, testSteps } from "../scene.ts"
@@ -26,7 +26,7 @@ import {
   type Scene,
 } from "./exec-scene.ts"
 
-await chooseForFile()
+await chooseForFile(afterAll)
 
 const { INT } = Signal
 /** The first thread has another mask than the one that calls exec. */

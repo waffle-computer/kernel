@@ -1,5 +1,5 @@
 /** How the page ends a Worker. One thread plays all Workers. */
-import { expect, spyOn, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import {
   auditFiles,
   Files,
@@ -16,7 +16,7 @@ import { Undertaker } from "../../../kernel/page/burial.ts"
 import { makeWorld, newWorker, OTHER } from "../world.ts"
 import { chooseForFile } from "../scene.ts"
 
-await chooseForFile()
+await chooseForFile(afterAll)
 
 const UNFINISHED = 77
 const HOUR_MS = 3_600_000
