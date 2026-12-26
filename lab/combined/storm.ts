@@ -7,6 +7,7 @@ import type { Script } from "./file-cases.ts"
 import { W, WORKER_BASE } from "../../packages/waffle/tests/kernel/core.ts"
 import { Doing, HOME, P, ProcState } from "../../packages/waffle/kernel/core.ts"
 import type { System } from "./page.ts"
+import { whoWaits } from "../../packages/waffle/tests/kernel/who-waits.ts"
 
 export interface StormPlan {
   readonly seconds: number
@@ -103,7 +104,7 @@ export async function storm(system: System, { seconds, mark, restMs, side, insid
     for (let i = first; performance.now() < end && failures.length === 0; i++) {
       const [script, out] = work[i % work.length]!
       const got = await Promise.race([system.call<Result>("sh", [script]), sleep(HANG_MS)])
-      if (!got) return void failures.push(`hang in ${script}`, String(await Promise.race([system.call("describe", []), sleep(1000)])))
+      if (!got) return void failures.push(`hang in ${script}`, [await Promise.race([system.call("describe", []), sleep(1000)])].concat(whoWaits(system.kernel)).join("\n"))
       counts.scripts++
       if (got.out === out && got.status === 0) counts.right++
       else counts.hit++
