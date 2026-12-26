@@ -586,8 +586,8 @@ export class SuspendHost extends Host {
     this.apart(() => this.startLater(p, program, file, start))
   }
   /**
-   * Begins what waits before a program runs. This stack may be that of another one, which has filled it, and nobody hears
-   * what fails in `work`. So that gets a stack of its own, and still knows what was to be waited for.
+   * Begins what waits before a program runs. This stack may be that of another one, which has filled it. `work` would fail by
+   * that, and mostly nobody would hear it. So it gets a stack of its own, and still knows what was to be waited for.
    */
   private onOwnStack(work: () => Promise<void>): void {
     const { kernel } = this
@@ -656,8 +656,7 @@ export class SuspendHost extends Host {
     goOn(result === BLOCK ? 0 : result)
   }
   protected startCommand(p: Task, given: StartedAs): void {
-    this.resumed()
-    void this.startCommandLater(p, given)
+    this.apart(() => this.startCommandLater(p, given))
   }
   private async startCommandLater(p: Task, given: StartedAs): Promise<void> {
     const image = this.launchCommand(p, await this.findFirst(p, given))
