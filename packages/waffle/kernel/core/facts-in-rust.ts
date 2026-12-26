@@ -55,7 +55,7 @@ class Look {
   private readonly words: Int32Array
   private readonly view: DataView
   constructor(core: RustCore) {
-    this.area = areaOf(core.modules.tables, core.around.at, core.worker)
+    this.area = areaOf(core.modules, core.around.at, core.worker)
     const { buffer, byteOffset } = this.area
     this.words = new Int32Array(buffer, byteOffset + AREA.ASIDE, FACTS.WORDS)
     this.view = new DataView(buffer, byteOffset + AREA.ASIDE, FACTS.WORDS * WORD_BYTES)
