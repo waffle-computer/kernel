@@ -205,7 +205,7 @@ class Orders {
         const isComputed = path === "/proc"
         const [namesCome, ifEmpty] = [!isComputed && dice.rarely(2), dice.rarely(2)]
         const pages = isComputed ? 0 : 20
-        const hasOwnRoom = dice.rarely(3)
+        const hasOwnRoom = namesCome !== ifEmpty
         return { kind, path, mode: 0o755, pages, hasOwnRoom, isComputed, namesCome, ifEmpty }
       }
     }
