@@ -21,7 +21,10 @@ function notFound(name: string): DOMException {
   return new DOMException(`${name} not found`, "NotFoundError")
 }
 
-/** What Chromium raises for every directory create or listing once a stale bucket's handle broke the origin. */
+/**
+ * What Chromium raises for every directory create or listing once a stale bucket's handle broke the origin. Also for an old page that
+ * makes a file, or lists the root, after a new page has come, while nothing is broken.
+ */
 function brokenOriginError(): DOMException {
   return new DOMException(
     "An operation that depends on state cached in an interface object was made but the state had changed since it was read from disk.",
@@ -133,9 +136,10 @@ export class FakeOpfsDirectory {
   /**
    * Clear site data with every storage type, as Chromium 159 does: everything under the root goes
    * and the origin gets a new bucket at the same path. Open sync handles keep their files, which
-   * no path reaches again. A call through a handle made before this fails, and can break the origin:
-   * every directory create after it fails `InvalidStateError` until the site is cleared again.
-   * `BREAKING` says which calls do that. It depends on what others have done since the clear. Once
+   * no path reaches again. A call through a handle made before this finds nothing, and can break the
+   * origin: every directory create after it fails `InvalidStateError` until the site is cleared again.
+   * `BREAKING` says which calls do that. It depends on what others have done since the clear. Each of these
+   * calls fails, but for one listing that is empty, see `values()`. Once
    * somebody has used the new root, no such call breaks anything, but each deletes all files made since the
    * clear, and whoever has one open goes on without an error. A sync handle open on a file that was open at the clear
    * does no harm at all: it fails as before, also after that client ended. That Chromium deletes the
@@ -198,7 +202,7 @@ export class FakeOpfsDirectory {
     return this.prefix === "" && this.restarts !== this.root.restarts
   }
 
-  /** Whether the origin is broken: a stale handle created, opened or removed after a clear. */
+  /** Whether a call through a handle from before a clear has broken the origin, see `BREAKING`. */
   get originBroken(): boolean {
     return this.root.broken
   }
