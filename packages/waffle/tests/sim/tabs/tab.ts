@@ -18,13 +18,11 @@ export interface TabKind {
 const LOCK = `volume:${WORKSPACE}`
 /** A disk Worker has one whose name begins so for as long as it has the volume. */
 const TURN = "turn:"
-/** A page that has time hears within this that it has the lock, and gives it back. */
-const GIVES_BACK_MS = 20
 /**
- * A page that has time takes the lock within this after it has seen who has it. The answer takes 15 ms at most. The page can stand
- * still meanwhile, and time is counted in looks of 20 ms, so one look before that can count and one after it.
+ * A page that has time hears within this that it has the lock, and gives it back. That takes 15 ms at most. The page can stand still
+ * meanwhile, and time is counted in looks of 20 ms, so one look before that can count and one after it.
  */
-const TAKES_MS = 40
+const GIVES_BACK_MS = 40
 export const holderIn = (locks: FakeLocks): string | undefined => locks.holder(LOCK)
 
 const isQueued = ({ actor, locks }: Pick<Worker, "actor" | "locks">): boolean =>
@@ -67,14 +65,10 @@ export class Tab {
   hasClearBegun = false
   /** The same since it began its last runtime. */
   hasRuntimeClearBegun = false
-  /** Its page has asked the browser to take the volume's lock away from whoever has it. */
+  /** Its page has taken the volume's lock away from somebody, and hasn't given it back. */
   private hasTaken = false
-  /** For how long its page could do something since it has the volume's lock itself, in ms. */
-  private heldFreeMs = 0
-  /** The same since it asked who has which lock, and a disk Worker that it had ended had the volume. */
-  private sawFreeMs = Infinity
-  /** The page of another tab took the volume's lock away from its disk Worker, which lives on. See `Known.TAKES_FROM_THE_NEXT`. */
-  wasRobbed = false
+  /** For how long its page could do something since then, in ms. */
+  private takenFreeMs = 0
   /** Clears of the site's data that its page has lived through. */
   clears = 0
   /** The same since it began its last runtime. */
@@ -158,11 +152,9 @@ export class Tab {
     const { holder } = this
     this.lookAtLine(now, passedMs)
     if (this.isRunning && passedMs > 0) this.ranAt.push(now)
-    const freeMs = this.isRunning ? passedMs : 0
-    this.sawFreeMs += freeMs
-    this.heldFreeMs = this.isPageHolder ? this.heldFreeMs + freeMs : 0
+    this.hasTaken &&= this.isPageHolder
+    if (this.isRunning) this.takenFreeMs += passedMs
     if (!holder) return
-    this.wasRobbed = false
     this.heldAt = now
     this.heldIn = holder.locks
   }
@@ -178,24 +170,21 @@ export class Tab {
   }
   /** Its page takes this lock away from whoever has it. */
   takes(lock: string): void {
-    this.hasTaken ||= lock === LOCK
+    if (lock !== LOCK) return
+    this.hasTaken = true
+    this.takenFreeMs = 0
   }
-  /** Its page asks who has which lock. */
-  looksAtLocks(): void {
-    if (this.holder?.isEnding) this.sawFreeMs = 0
+  /** Its page has the volume's lock, which it took away from somebody. */
+  get hasTakenItself(): boolean {
+    return this.hasTaken && this.isPageHolder
   }
-  /** Its page has the volume's lock, which it took away from somebody, and had no time since then. See `Known.STOPPED_TAKING`. */
+  /** The same, and it had no time since then to give it back. */
   get hasJustTaken(): boolean {
-    return this.hasTaken && this.isPageHolder && this.heldFreeMs <= GIVES_BACK_MS
+    return this.hasTakenItself && this.takenFreeMs <= GIVES_BACK_MS
   }
-  /** The page of `thief` takes this lock away. It means its own disk Worker, which had the lock when it looked. */
-  isRobbedBy(thief: Tab, lock: string): boolean {
-    const { holder } = this
-    const isMine = holder?.isEnding === false && holder.locks === thief.page.locks
-    const isMistaken = thief !== this && thief.sawFreeMs <= TAKES_MS
-    const isRobbed = lock === LOCK && isMine && isMistaken
-    this.wasRobbed ||= isRobbed
-    return isRobbed
+  /** The page has ended a disk Worker by `endedBy`, and that one was still there after `since`. Both in ms. */
+  hasSlowWorker(endedBy: number, since: number): boolean {
+    return this.page.workers.some(({ endingAt, goneAt }) => endingAt <= endedBy && goneAt >= since)
   }
   private lookAtLine(now: number, passedMs: number): void {
     const isWaiting = this.isDiskInLine
@@ -216,7 +205,8 @@ export class Tab {
   private get isPageHolder(): boolean {
     return holderIn(this.page.locks) === this.name
   }
-  private get isDiskInLine(): boolean {
+  /** One of its disk Workers waits for the volume. */
+  get isDiskInLine(): boolean {
     return this.page.workers.some((worker) => !worker.isEnding && isQueued(worker))
   }
   /** Whether one of its Workers waits for the volume, or its page for whoever has it. */

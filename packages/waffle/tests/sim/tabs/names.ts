@@ -20,8 +20,8 @@ export const TabsRule = {
   HIDDEN_LEAVES_LINE: "tabs.a-hidden-tab-leaves-the-line",
   /** One that gives its volume up when it is hidden has none any more when the browser stops it. */
   STOPS_WITHOUT: "tabs.a-stopped-tab-has-given-its-volume-up",
-  /** A tab that joins while nobody leads costs none of the pages that Chromium keeps for the way back. */
-  LEAVES_KEPT: "tabs.a-page-that-joins-leaves-kept-pages-alone",
+  /** A tab that joins while nobody leads, or that ends, costs none of the pages that Chromium keeps for the way back. */
+  LEAVES_KEPT: "tabs.leaves-kept-pages-alone",
   /** A tab that comes back goes on with its runtime, unless another tab has written or has the volume. */
   KEEPS_RUNTIME: "tabs.a-tab-that-comes-back-goes-on",
   /** A runtime that ends has saved everything, unless its files or its disk Worker are gone. */
@@ -62,5 +62,10 @@ export const TabsExcuse = {
   HELD_UP: "excused.whoever-has-the-volume-cannot-answer",
   /** Chromium refuses the site's files to every tab, after a clear in the middle of a start. */
   BROKEN_FILES: "excused.a-clear-has-broken-the-sites-files",
+  /**
+   * The browser takes long to end a disk Worker, so the page takes the volume's lock away from it, and Chromium stops the page just then.
+   * The next disk Worker in line soon takes the volume back, and until one comes that harms nobody.
+   */
+  STOPPED_TAKING: "excused.a-page-is-stopped-as-it-takes-the-lock-from-its-own-worker",
 } as const
 export type TabsExcuse = (typeof TabsExcuse)[keyof typeof TabsExcuse]

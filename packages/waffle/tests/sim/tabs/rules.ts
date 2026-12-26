@@ -4,7 +4,6 @@
  */
 import { PresenceRole as Role, PresenceWait as Wait } from "../../../kernel/page/types/tabs.ts"
 import type { FakeLocks, World } from "../engine.ts"
-import { Known } from "./known.ts"
 import { TabsExcuse as Excuse, TabsRule as Rule, TabsWitness as Witness } from "./names.ts"
 import { Over } from "./protocol.ts"
 import { holderIn, type Tab } from "./tab.ts"
@@ -19,6 +18,10 @@ const LEAVE_MS = 250
 const RETURN_MS = 1000
 /** After so long without a word, a tab that waits calls its leader silent. */
 const SILENCE_MS = 5000
+/** A page waits a second for the browser to end its disk Worker, before it asks who has the lock. Times in ms are not quite exact. */
+const WORKER_ENDS_MS = 999
+/** A disk Worker waits for half a second before it takes the volume from a stopped page, and asks the browser a few times. */
+const TAKEN_BACK_MS = 1000
 /** The page hears of a clear at once, and its disk Worker finds out what it meant. */
 const CLEARED_MS = 3000
 /**
@@ -35,8 +38,6 @@ export interface Tabs {
   readonly locks: FakeLocks
   /** A tab was opening the volume when the site's data went. */
   readonly wasClearedOpening: boolean
-  /** A page has taken the volume's lock away from another tab. */
-  readonly hasRobbed: boolean
   /** In ms. */
   readonly now: number
   /** The tab whose page has led under this id. */
@@ -57,8 +58,6 @@ type Reasons = readonly (readonly [says: RegExp, isTrue: IsTrue])[]
 const CLEARED = /cleared.*([Rr]eload|loaded again)/
 const CRASHED = /has failed|has ended/
 const RIVAL = /Another page leads/
-/** What a page says that has the lock and doesn't get the file. */
-const STILL_OPEN = /no longer holds|still held by another handle/
 const waitFor = ({ isReady }: Tab): Wait | undefined => (isReady ? undefined : Wait.Leader)
 /** Its runtime is from before a clear of the site's data. */
 const isOld = ({ runtimeClears }: Tab): boolean => runtimeClears > 0
@@ -79,7 +78,7 @@ const REASONS: Readonly<Record<Over, Reasons>> = {
 }
 
 export class Rules {
-  private readonly reached = new Set<Witness | Excuse | Known>()
+  private readonly reached = new Set<Witness | Excuse>()
   /** For how long, in ms of its own time, something has been wrong with a tab. */
   private readonly wrong = new Map<string, number>()
 
@@ -94,13 +93,7 @@ export class Rules {
   writes(tab: Tab, client: string, builds: number, last: number): void {
     const worker = tab.page.workers.find(({ actor }) => actor.name === client)
     const hasLock = worker !== undefined && holderIn(worker.locks) === client
-    if (!hasLock && tab.wasRobbed) this.reach(Known.TAKES_FROM_THE_NEXT)
-    this.check(
-      Rule.ONE_WRITER,
-      hasLock || tab.wasRobbed,
-      "a tab writes without the lock of the volume",
-      tab,
-    )
+    this.check(Rule.ONE_WRITER, hasLock, "a tab writes without the lock of the volume", tab)
     const isPresent = worker?.locks === this.site.locks
     this.check(Rule.ONE_WRITER, isPresent, "a tab writes with a lock from before a clear", tab)
     this.check(Rule.ONE_WRITER, builds === last, "a tab writes over what it has not read", tab)
@@ -120,16 +113,12 @@ export class Rules {
       REASONS[what].some(([says, isTrue]) => says.test(message) && isTrue(tab, known))
     const isTold = isToldBy({ ...facts, isBroken: false })
     if (!isTold && isToldBy(facts)) return this.reach(Excuse.BROKEN_FILES)
-    if (!isTold && this.site.hasRobbed && STILL_OPEN.test(message))
-      return this.reach(Known.TAKES_FROM_THE_NEXT)
     this.check(Rule.TELLS_WHY, isTold, `a ${what} ends with "${message}"`, tab)
   }
   ended(tab: Tab): void {
     const { error } = tab.state
     if (!error) return this.check(Rule.TELLS_WHY, tab.hasLeft, "a presence ends by itself", tab)
     if (this.isBroken && RESTART.test(error.message)) return this.reach(Excuse.BROKEN_FILES)
-    if (this.site.hasRobbed && STILL_OPEN.test(error.message))
-      return this.reach(Known.TAKES_FROM_THE_NEXT)
     const isTold =
       (tab.hasClearBegun && CLEARED.test(error.message)) ||
       (tab.hasCrashed && CRASHED.test(error.message))
@@ -166,18 +155,21 @@ export class Rules {
   }
   /**
    * Chromium ends every page of the site then that it keeps for the way back and that has a lock. That is played only as this rule. A page
-   * that has heard of a leader may ask, and so may one that ends its disk Worker.
+   * that has heard of a leader may ask, and so may one whose disk Worker the browser hasn't ended in time.
    */
   asksForAll(tab: Tab): void {
-    const isNew = tab.page.workers.length === 0
-    const isJoining = isNew && tab.state.role === Role.Joining && !this.hasRival(tab)
+    const since = tab.knowsSince(this.site.now, LAG_MS, LOOK_MS)
+    const mayAsk =
+      tab.state.role === Role.Follower ||
+      this.hasRival(tab) ||
+      tab.hasSlowWorker(this.site.now - WORKER_ENDS_MS, since)
     // One from before a clear has other locks, and those are not looked at.
     const kept = this.site.tabs.filter(
       (other) =>
         other !== tab && other.isKept && other.isOpen && other.page.locks === tab.page.locks,
     )
-    const isHarmless = !isJoining || kept.every(({ page }) => !page.isStopped)
-    const cause = "a page that joins ends those that the browser keeps"
+    const isHarmless = mayAsk || kept.every(({ page }) => !page.isStopped)
+    const cause = "a page ends those that the browser keeps, without need"
     this.check(Rule.LEAVES_KEPT, isHarmless, cause, tab)
   }
   hasLeft(tab: Tab): void {
@@ -224,14 +216,24 @@ export class Rules {
   private lookAtStopped(tab: Tab): void {
     const givesUp = tab.kind.parks || tab.isKept
     const isWrong = givesUp && tab.hasVolume && !tab.stoppedSaving
-    if (isWrong && tab.hasJustTaken) return this.reach(Known.STOPPED_TAKING)
+    const hasTaken = isWrong && tab.hasJustTaken
+    const isMissed = hasTaken && this.isWaitedFor(tab)
+    const kept = "a stopped page keeps the volume that it took from its own disk Worker"
+    this.within(Rule.STOPS_WITHOUT, tab, isMissed, TAKEN_BACK_MS, kept)
+    if (hasTaken) return this.reach(Excuse.STOPPED_TAKING)
     this.check(Rule.STOPS_WITHOUT, !isWrong, "a tab is stopped with the volume", tab)
+  }
+  /** Its own disk Worker is gone, and one of another tab is in line. */
+  private isWaitedFor(tab: Tab): boolean {
+    const others = this.site.tabs.filter((other) => other !== tab && other.isOpen)
+    const isNext = ({ page, isDiskInLine }: Tab): boolean =>
+      isDiskInLine && !page.isStopped && page.locks === tab.page.locks
+    return tab.page.workers.every(({ actor }) => !actor.alive) && others.some(isNext)
   }
   private lookAtLeader(tab: Tab): void {
     const staysOld = tab.leads && isOld(tab)
     this.within(Rule.OLD_ENDS, tab, staysOld, CLEARED_MS, "a page leads after a clear")
     const hasNone = tab.leads && !isOld(tab) && !tab.holder
-    if (hasNone && tab.wasRobbed) return this.reach(Known.TAKES_FROM_THE_NEXT)
     const cause = "a page says it leads without the volume"
     this.within(Rule.LEADS_WITH_VOLUME, tab, hasNone, LAG_MS, cause)
   }
@@ -252,7 +254,6 @@ export class Rules {
       !isSeen ||
       (tab.leads && tab.isReady && tab.holder !== undefined) ||
       this.leaderOf(tab) !== undefined
-    if (this.site.tabs.some(({ isOpen, wasRobbed }) => isOpen && wasRobbed)) return
     if (isSeen && this.isHeldForLong(tab)) return isSettled ? undefined : this.reach(Excuse.HELD_UP)
     this.within(Rule.SETTLES, tab, !isSettled, SETTLE_MS, `a seen tab stays ${state.role}`)
   }
@@ -273,16 +274,17 @@ export class Rules {
         other !== tab && (other.hadLockIn(tab.page.locks, since) || other.hadLockIn(locks, since)),
     )
   }
-  /** Whoever has the volume can't answer. Nobody else can do anything about it. */
+  /** Whoever has the volume can't answer. Nobody else can do anything about it, unless its page took the volume from its disk Worker. */
   private isHeldForLong(tab: Tab): boolean {
     const holder = this.holderFor(tab)
     if (!holder || holder === tab || !holder.isOpen) return false
-    return !holder.isRunning
+    return !holder.isRunning && !holder.hasTakenItself
   }
-  /** The tab that it follows, if that one has the volume. */
+  /** The tab that it follows, if that one has the volume. A page that took it from its own disk Worker leads nobody. */
   private leaderOf(tab: Tab): Tab | undefined {
     if (tab.state.role !== Role.Follower) return undefined
     const leader = this.site.tabOf(tab.state.leaderId)
+    if (leader?.hasTakenItself) return undefined
     return this.holderFor(tab) === leader ? leader : undefined
   }
   private lookAtFollower(tab: Tab): void {
@@ -299,7 +301,7 @@ export class Rules {
     this.within(Rule.SEES_PUBLISHED, tab, isBlind, LAG_MS, blind)
   }
 
-  private reach(state: Witness | Excuse | Known): void {
+  private reach(state: Witness | Excuse): void {
     if (this.reached.has(state)) return
     this.reached.add(state)
     this.world.sometimes(state)

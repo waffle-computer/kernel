@@ -45,8 +45,6 @@ export class Site {
   private isCalm = false
   /** A tab was opening the volume when the site's data went. */
   wasClearedOpening = false
-  /** A page has taken the volume's lock away from another tab, and meant its own disk Worker. */
-  hasRobbed = false
 
   constructor(
     private readonly world: World,
@@ -60,15 +58,9 @@ export class Site {
       writes: (client, bytes, before) => this.wrote(client, bytes, before),
       asksForAll: (client) => {
         const asker = this.pageNamed(client)
-        asker?.looksAtLocks()
         if (asker && engine === Engine.Chromium) this.rules.asksForAll(asker)
       },
-      steals: (client, lock) => {
-        const thief = this.pageNamed(client)
-        if (!thief) return
-        thief.takes(lock)
-        for (const tab of this.open) if (tab.isRobbedBy(thief, lock)) this.hasRobbed = true
-      },
+      steals: (client, lock) => this.pageNamed(client)?.takes(lock),
     })
     this.look()
   }
@@ -161,7 +153,7 @@ export class Site {
         changed: (state) => this.changed(tab, state),
         starts: () => {
           this.rules.starts(tab)
-          tab.isReady = tab.wasHidden = tab.hasCrashed = tab.wasRobbed = false
+          tab.isReady = tab.wasHidden = tab.hasCrashed = false
           tab.runtimeClears = 0
           tab.hasFile = tab.isFileOpen = false
           tab.hasRuntimeClearBegun = this.browser.isClearing

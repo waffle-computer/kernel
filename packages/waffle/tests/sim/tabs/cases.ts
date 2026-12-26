@@ -1,7 +1,6 @@
-/** Short histories of what is known to be wrong, and of what a person would try first. */
+/** Short histories of what was wrong once, and of what a person would try first. */
 import { Act, type Step, type TabsInput } from "./acts.ts"
 import { Engine } from "./browser/browser.ts"
-import { Known } from "./known.ts"
 
 const PHONE = { parks: true, isNewer: false, startsHidden: false } as const
 const DESKTOP = { ...PHONE, parks: false } as const
@@ -14,32 +13,6 @@ const phone = (...steps: readonly Step[]): TabsInput => ({
   tabs: [PHONE, PHONE],
   steps: [step(Act.WRITE, 0, REST_MS)].concat(steps),
 })
-
-/** How each of the known faults comes about. */
-export const knownCases: Readonly<Record<Known, TabsInput>> = {
-  // The first tab is hidden while it starts, and the browser takes long to end its disk Worker. That ends just as the page takes the lock.
-  [Known.TAKES_FROM_THE_NEXT]: {
-    engine: Engine.WebKit,
-    tabs: [PHONE, PHONE],
-    steps: [
-      step(Act.PUBLISH, 1, 25),
-      step(Act.HIDE, 0, 900),
-      step(Act.SUSPEND, 0, 3000),
-      step(Act.SHOW, 0, REST_MS),
-    ],
-  },
-  // The first tab is hidden while it starts, and the browser takes long to end its disk Worker. It stops the page a second later.
-  [Known.STOPPED_TAKING]: {
-    engine: Engine.Chromium,
-    tabs: [PHONE, PHONE],
-    steps: [
-      step(Act.PUBLISH, 1, 25),
-      step(Act.HIDE, 0, 905),
-      step(Act.SUSPEND, 0, REST_MS),
-      step(Act.SHOW, 0, REST_MS),
-    ],
-  },
-}
 
 /** What was wrong once. */
 export const repairedCases: Readonly<Record<string, TabsInput>> = {
@@ -78,6 +51,28 @@ export const repairedCases: Readonly<Record<string, TabsInput>> = {
       step(Act.WRITE, 0, REST_MS),
       step(Act.KEEP, 0, REST_MS),
       step(Act.OPEN, 0, REST_MS, 1),
+      step(Act.SHOW, 0, REST_MS),
+    ],
+  },
+  // The browser keeps the first page for the way back. The second tab leads, and leaves the workspace.
+  "a tab that leaves beside a page that the browser keeps": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP, DESKTOP],
+    steps: [
+      step(Act.WRITE, 0, REST_MS),
+      step(Act.KEEP, 0, REST_MS),
+      step(Act.LEAVE, 1, REST_MS),
+      step(Act.SHOW, 0, REST_MS),
+    ],
+  },
+  // The first tab is hidden while it starts, and the browser takes long to end its disk Worker. It stops the page a second later.
+  "a page that is stopped as it takes the lock from its dead disk Worker": {
+    engine: Engine.Chromium,
+    tabs: [PHONE, PHONE],
+    steps: [
+      step(Act.PUBLISH, 1, 25),
+      step(Act.HIDE, 0, 925),
+      step(Act.SUSPEND, 0, 2 * REST_MS),
       step(Act.SHOW, 0, REST_MS),
     ],
   },
@@ -222,18 +217,51 @@ export const repairedCases: Readonly<Record<string, TabsInput>> = {
 }
 
 /** Planted faults right beside an exception, or that take a rare history, each with a history that has to find it. */
-export const besideKnown: Readonly<Record<string, TabsInput>> = {
+export const faultCases: Readonly<Record<string, TabsInput>> = {
   "follower-waits-for-the-volume-itself":
     repairedCases["a tab that comes back while the one in line is busy"]!,
   "looks-at-the-volume-by-asking-for-it":
     repairedCases["a hidden tab that is stopped while it looks whether the volume is free"]!,
   "waits-for-a-page-that-looks":
     repairedCases["a page that is stopped while it looks keeps nobody out"]!,
-  "keeps-the-lock-that-it-took": knownCases[Known.STOPPED_TAKING],
-  "takes-the-lock-from-anybody":
-    repairedCases["a start that is given up just as its disk Worker ends"]!,
   "looks-at-all-locks-when-it-joins":
     repairedCases["a new tab beside a page that the browser keeps"]!,
+  // The browser keeps the first page for the way back. The second tab leads, and loses its disk Worker.
+  "asks-although-its-disk-worker-is-gone": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP, DESKTOP],
+    steps: [
+      step(Act.WRITE, 0, REST_MS),
+      step(Act.KEEP, 0, REST_MS),
+      step(Act.CRASH_DISK, 1, REST_MS),
+    ],
+  },
+  // The first tab is hidden while it starts, and stopped. The browser takes long to end its disk Worker, so the page takes the volume away
+  // from it, just as the second tab gets it.
+  "does-not-notice-that-its-volume-was-taken": {
+    engine: Engine.WebKit,
+    tabs: [PHONE, PHONE],
+    steps: [step(Act.PUBLISH, 1, 25), step(Act.SUSPEND, 0, 2000), step(Act.SHOW, 0, REST_MS)],
+  },
+  // The same in a page that the browser keeps for the way back.
+  "takes-a-lock-without-saying-so": {
+    engine: Engine.WebKit,
+    tabs: [DESKTOP, DESKTOP],
+    steps: [step(Act.PUBLISH, 1, 25), step(Act.KEEP, 0, 2000), step(Act.SHOW, 0, REST_MS)],
+  },
+  // As above, but the browser stops the page a little later.
+  "keeps-the-lock-that-it-took": {
+    engine: Engine.Chromium,
+    tabs: [PHONE, PHONE],
+    steps: [
+      step(Act.PUBLISH, 1, 25),
+      step(Act.HIDE, 0, 1000),
+      step(Act.SUSPEND, 0, REST_MS),
+      step(Act.SHOW, 0, REST_MS),
+    ],
+  },
+  "leaves-the-volume-with-a-stopped-page":
+    repairedCases["a page that is stopped as it takes the lock from its dead disk Worker"]!,
   "sleeps-on-a-lock-that-came-too-late":
     repairedCases["a tab that is hidden just as its turn for the volume comes"]!,
   // The browser keeps the first page for the way back. It comes back long after its last save, and the second one has the volume.

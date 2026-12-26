@@ -77,6 +77,9 @@ export interface Page<Exports = unknown> extends Client {
 export interface Worker extends Client {
   /** The page has ended it, or has itself ended. */
   isEnding: boolean
+  /** When that was, and when the browser was done with it, in ms. */
+  endingAt: number
+  goneAt: number
 }
 export interface PageOptions {
   readonly isHidden: boolean
@@ -261,7 +264,12 @@ export class Browser {
         indexedDB: this.databases.factoryOf(actor.name),
       }
     })
-    const worker = Object.assign(client ?? this.never(actor.name), { actor, isEnding: false })
+    const worker = Object.assign(client ?? this.never(actor.name), {
+      actor,
+      isEnding: false,
+      endingAt: Infinity,
+      goneAt: Infinity,
+    })
     page.workers.push(worker)
     return worker
   }
@@ -269,11 +277,15 @@ export class Browser {
   endWorker(worker: Worker): void {
     if (worker.isEnding) return
     worker.isEnding = true
+    worker.endingAt = this.world.now / TICKS_PER_MS
     this.later("worker ends", worker, this.pause("stop", STOP_MS), () => this.killWorker(worker))
   }
   /** The browser ends it at once, as when it needs its memory. */
   killWorker(worker: Worker): void {
+    const now = this.world.now / TICKS_PER_MS
     worker.isEnding = true
+    worker.endingAt = Math.min(worker.endingAt, now)
+    worker.goneAt = Math.min(worker.goneAt, now)
     this.drop(worker)
   }
   private drop(client: Client): void {

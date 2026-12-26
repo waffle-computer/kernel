@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { prepareSubject, runCase, SeededDecisions, Verdict } from "../engine.ts"
 import { HANG_MS, testFaults, testSeeds } from "../seed-tests.ts"
 import type { TabsInput } from "./acts.ts"
-import { besideKnown, knownCases, repairedCases } from "./cases.ts"
+import { faultCases, repairedCases } from "./cases.ts"
 import { tabsSuite } from "./suite.ts"
 
 /** About one seed in a hundred has a tab that waits for a leader that the browser has stopped. */
@@ -12,29 +12,17 @@ const DRAWS = 40
 
 const code = await prepareSubject(tabsSuite)
 
-/** How many of the draws meet `state`. None of them breaks a rule. */
-async function drawsWith(input: TabsInput, state?: string): Promise<number> {
-  let met = 0
+/** None of the draws breaks a rule. */
+async function goesWell(input: TabsInput): Promise<void> {
   for (let draw = 0; draw < DRAWS; draw++) {
     const decisions = new SeededDecisions(BigInt(draw))
     const report = await runCase(code, { seed: 0n, input, decisions })
     expect(report.violation).toBeUndefined()
     expect(report.verdict).toBe(Verdict.PASSED)
-    if (state && state in report.coverage.sometimes) met++
   }
-  return met
 }
 
-test.each(Object.entries(knownCases))(
-  "%s is still there",
-  async (state, input) => expect(await drawsWith(input, state)).toBeGreaterThan(0),
-  HANG_MS,
-)
-test.each(Object.entries(repairedCases))(
-  "%s goes well",
-  async (_name, input) => void (await drawsWith(input)),
-  HANG_MS,
-)
+test.each(Object.entries(repairedCases))("%s goes well", (_name, input) => goesWell(input), HANG_MS)
 
 /** The rules that some draw of this history breaks. */
 async function brokenBy(input: TabsInput, fault?: string): Promise<string[]> {
@@ -47,7 +35,7 @@ async function brokenBy(input: TabsInput, fault?: string): Promise<string[]> {
   }
   return Array.from(broken)
 }
-test.each(Object.entries(besideKnown))(
+test.each(Object.entries(faultCases))(
   "its history finds %s",
   async (name, input) => {
     const { caughtBy } = tabsSuite.mutants.find((fault) => fault.name === name)!
@@ -60,5 +48,5 @@ test.each(Object.entries(besideKnown))(
 testSeeds(tabsSuite, SEEDS)
 testFaults(
   tabsSuite,
-  tabsSuite.mutants.map(({ name }) => name).filter((name) => !(name in besideKnown)),
+  tabsSuite.mutants.map(({ name }) => name).filter((name) => !(name in faultCases)),
 )

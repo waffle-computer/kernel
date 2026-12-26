@@ -170,9 +170,9 @@ export const mutants: readonly SuiteMutant[] = [
     // As it was once: a page that is busy when its turn comes keeps the volume from the tab that comes back.
     name: "follower-waits-for-the-volume-itself",
     file: DISK_WATCH,
-    find: '        await whenReleased(locks, this.turn.name, signal, "shared")\n',
-    replace: "        await whenReleased(locks, volumeLock(volume), signal)\n",
-    caughtBy: Rule.KEEPS_RUNTIME,
+    find: "        await whenOneReleased(locks, [this.turn.name, lifeLock(life)], signal)\n",
+    replace: "        await locks.request(volumeLock(volume), { signal }, () => undefined)\n",
+    caughtBy: Rule.TELLS_WHY,
   },
   {
     // As it was once: a page that is stopped before it hears the answer has the volume.
@@ -186,9 +186,9 @@ export const mutants: readonly SuiteMutant[] = [
     // A page that only looks can be stopped with the lock beside the volume, too.
     name: "waits-for-a-page-that-looks",
     file: DISK_WATCH,
-    find: "    const giveBack = await holdLock(locks, volumeLock(volume), signal)\n",
+    find: "    endVolume = await holdLock(locks, volumeLock(volume), eitherOf(late, unwanted), lose).finally(\n",
     replace: `    await Promise.all(beside)
-    const giveBack = await holdLock(locks, volumeLock(volume), signal)
+    endVolume = await holdLock(locks, volumeLock(volume), eitherOf(late, unwanted), lose).finally(
 `,
     caughtBy: Rule.SETTLES,
   },
@@ -211,29 +211,53 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.STOPS_WITHOUT,
   },
   {
-    name: "says-never-that-its-turn-is-over",
+    // As it was once: a page takes the lock from its dead disk Worker just as the next tab has got it.
+    name: "does-not-notice-that-its-volume-was-taken",
     file: DISK_WATCH,
-    find: "    return () => giveBack().then(endBeside)\n",
-    replace: "    return giveBack\n",
-    caughtBy: Rule.SETTLES,
+    find: "  const lose = (): void => void (isMine = false)\n",
+    replace: "  const lose = (): void => {}\n",
+    caughtBy: Rule.LEADS_WITH_VOLUME,
+  },
+  {
+    // The other half of the same: whoever has got the lock can't know that it has to wait.
+    name: "takes-a-lock-without-saying-so",
+    file: DISK_WATCH,
+    find: "  await locks.request(takingLock(volume), {}, () => takeFrom(volume, isMeant, locks))\n",
+    replace: "  await takeFrom(volume, isMeant, locks)\n",
+    caughtBy: Rule.LEADS_WITH_VOLUME,
+  },
+  {
+    // As it was once: a page that is stopped as it takes the lock from its dead disk Worker keeps every other tab out.
+    name: "leaves-the-volume-with-a-stopped-page",
+    file: DISK_WATCH,
+    find: "  if (over.aborted) return\n  const isPage",
+    replace: "  if (over !== undefined) return\n  const isPage",
+    caughtBy: Rule.STOPS_WITHOUT,
   },
   {
     // Beside a page that is stopped just as it takes the lock from its own disk Worker: this one has the time to give it back.
     name: "keeps-the-lock-that-it-took",
     file: DISK_WATCH,
-    find: "  await Promise.all(taking.map((name) => locks.request(name, { steal: true }, () => undefined)))\n",
-    replace: `  const keep = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 600))
-  await Promise.all(taking.map((name) => locks.request(name, { steal: true }, keep)))
+    find: "    await Promise.all(taking.map((name) => locks.request(name, { steal: true }, () => undefined)))\n",
+    replace: `    const keep = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 600))
+    await Promise.all(taking.map((name) => locks.request(name, { steal: true }, keep)))
 `,
     caughtBy: Rule.STOPS_WITHOUT,
   },
   {
-    // Beside a page whose own disk Worker had the lock when it looked: this one takes it from whoever has it.
-    name: "takes-the-lock-from-anybody",
+    // As it was once: a page asks for all locks also when its disk Worker is gone.
+    name: "asks-although-its-disk-worker-is-gone",
+    file: pageFile("stuck-volume.ts"),
+    find: "    if (isGone) return\n",
+    replace: "",
+    caughtBy: Rule.LEAVES_KEPT,
+  },
+  {
+    name: "says-never-that-its-turn-is-over",
     file: DISK_WATCH,
-    find: "  if (!names.includes(lifeLock(life))) return\n  // That",
-    replace: "  // That",
-    caughtBy: Rule.LEADS_WITH_VOLUME,
+    find: "  if (isMine) return giveBack\n",
+    replace: "  if (isMine) return endVolume\n",
+    caughtBy: Rule.SETTLES,
   },
   {
     name: "believes-an-old-word-of-its-leader",
@@ -313,8 +337,8 @@ export const mutants: readonly SuiteMutant[] = [
     // Beside a tab that leaves without the volume, and with everything saved.
     name: "reports-a-loss-at-every-end",
     file: OWN_DISK,
-    find: "    const isKept = await this.saveLast(store, limitMs)\n",
-    replace: "    await this.saveLast(store, limitMs)\n    const isKept = false\n",
+    find: "    const isSavedNow = isAllSaved(store)\n",
+    replace: "    const isSavedNow = false\n",
     caughtBy: Rule.SAVES_ALL,
   },
   {
