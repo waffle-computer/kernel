@@ -8,7 +8,7 @@ import { Ask } from "../worker/first-memory.ts"
 import { takePageClock } from "../worker/page-clock.ts"
 import { wantedBy } from "../abi/wanted.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
-import { type Adapter, makerAt, textOf } from "./adapters.ts"
+import { type Adapter, type MakeAdapter, makerAt, textOf } from "./adapters.ts"
 import { Caller } from "./caller.ts"
 import type { RunnerStart, ToWaiting } from "./lane-host.ts"
 import { FAULT, Handled } from "./layout.ts"
@@ -33,6 +33,16 @@ async function connect(caller: Caller): Promise<void> {
   caller.port = given.port
 }
 
+/** What was loaded before the program came. Nothing when that failed. */
+let ahead: Promise<MakeAdapter | undefined> | undefined
+/**
+ * Asks a second time only once the first has failed, which may have passed by then. When two imports fail while the page ends
+ * this Worker, WebKit has no error for the second one and ends the process of the page.
+ */
+async function adapterAt(url: string): Promise<MakeAdapter> {
+  return (await ahead) ?? makerAt(url)
+}
+
 interface Ready {
   readonly adapter: Adapter
   readonly imports: WebAssembly.Imports
@@ -46,7 +56,7 @@ async function prepare(
   { module, adapter: { url, connects }, argv, environ }: RunnerStart,
 ): Promise<Ready | undefined> {
   try {
-    const [make] = await Promise.all([makerAt(url), connects ? connect(caller) : undefined])
+    const [make] = await Promise.all([adapterAt(url), connects ? connect(caller) : undefined])
     const adapter = make(guest, caller)
     const own = caller.imports(wantedBy(module).concat(ALWAYS), argv, environ)
     const exit = own.wasi_snapshot_preview1!.proc_exit as Ready["exit"]
@@ -151,8 +161,8 @@ function begin(setup: RunnerSetup): void {
   port.onmessage = async ({ data }: MessageEvent<ToWaiting>) => {
     await lives
     if (!("ahead" in data)) return run(caller, guest, data)
-    // The start asks for it again, and tells when that fails too.
-    await makerAt(data.ahead).catch(() => {})
+    // The start tells when it fails again.
+    ahead = makerAt(data.ahead).catch(() => undefined)
   }
 }
 onmessage = ({ data }: MessageEvent<ToRunner>) => {
