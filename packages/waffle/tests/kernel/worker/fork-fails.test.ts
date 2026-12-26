@@ -201,8 +201,9 @@ async function bootRefused(options: Partial<HostOptions> = {}): Promise<SuspendH
 }
 /** How many instances `script` has needed besides that of the shell. */
 async function placesFor(host: SuspendHost, script: string): Promise<number> {
-  const { slots, kernel } = host
-  while (kernel.core && slots.held === slots.keptPages) await Bun.sleep(1)
+  const { slots } = host
+  // As a Worker does itself that has nothing else to do. With the core in Rust it can make empty memories then.
+  slots.tidy()
   const { made } = slots.counts
   expect((await sh(host, `${script}; echo parent`)).out).toBe("parent\n")
   return slots.counts.made - made - 1
