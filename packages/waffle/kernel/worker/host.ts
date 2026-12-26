@@ -28,6 +28,7 @@ import {
   LEAVING,
   NONE,
   P,
+  ProcState,
   Signal,
   signaled,
   THREAD_OVER,
@@ -1537,16 +1538,17 @@ export abstract class Host implements Lifecycle {
     // Load the program while there is no child to undo.
     const names = candidates(request)
     if (typeof names !== "number" && this.loaded(p, request, names) === BLOCK) return BLOCK
+    const unfinished = new Unfinished(p.slot)
+    const preparing: Preparing = { request, slot: NONE, pid: NONE, done: 0, unfinished }
+    // Before there is a child. A full stack can cut off the call after its change, and then only the end of `p` can find that child.
+    p.preparing = preparing
     const slot = this.calls.spawnChild(p, request)
-    if (slot < 0) return slot
-    // Before anything can go wrong: whoever gives up the call has to find the child.
-    p.preparing = {
-      request,
-      slot,
-      pid: this.kernel.proc(slot, P.Pid),
-      done: 0,
-      unfinished: new Unfinished(p.slot),
+    if (slot < 0) {
+      p.preparing = undefined
+      return slot
     }
+    preparing.pid = this.kernel.proc(slot, P.Pid)
+    preparing.slot = slot
     this.child(p, slot)
     return 0
   }
@@ -1585,9 +1587,22 @@ export abstract class Host implements Lifecycle {
   }
   /** When this breaks down, `p` still knows the child, and its own end tries again. By then the row can be somebody else's. */
   private giveUp(p: Task, preparing: Preparing): void {
-    const isOver = this.kernel.find(preparing.pid) !== preparing.slot
-    if (!isOver) this.endUnstarted(this.childOf(preparing))
+    if (preparing.slot === NONE) this.findChild(p, preparing)
+    const { slot, pid } = preparing
+    if (slot !== NONE && this.kernel.find(pid) === slot) this.endUnstarted(this.childOf(preparing))
     p.preparing = undefined
+  }
+  /** The child that the call of `p` made before it was cut off, if it came so far. Nobody else runs here without a task. */
+  private findChild(p: Task, preparing: Preparing): void {
+    const { kernel } = this
+    for (let slot = 0; slot < kernel.procHigh; slot++) {
+      const isChild = kernel.proc(slot, P.Parent) === p.home && !this.tasks.has(slot)
+      const isHere = kernel.proc(slot, P.Worker) === kernel.worker
+      if (!isChild || !isHere || kernel.proc(slot, P.State) !== ProcState.Running) continue
+      preparing.pid = kernel.proc(slot, P.Pid)
+      preparing.slot = slot
+      return
+    }
   }
   /** The end of a child that has run nothing. One that another Worker has already goes on there. */
   private endUnstarted(child: Task): void {

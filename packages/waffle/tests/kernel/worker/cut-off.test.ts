@@ -77,6 +77,9 @@ test("a program that traps with the lock has given it back before anything else 
 })
 
 const PROGRAM = "/work/catching"
+const fault = (): never => {
+  throw new TypeError("a fault")
+}
 /** What a program ends with that has broken down, as one that traps does. */
 const BROKEN = { code: 1, signal: 0 }
 /** The first steps of a round one after the other, and then fewer and fewer of those that a long one has behind them. */
@@ -224,43 +227,46 @@ testInRust(
 /** How many programs and children of programs this Worker knows. */
 const known = ({ kernel: { words, worker } }: SuspendHost): number =>
   words[WORKER_BASE + worker * W.WORDS + W.Load]!
-/** Ctrl-C. */
-const INTERRUPT = new Uint8Array([3])
-/** When it was the child that was cut off, the program would go on for ever. */
-const interruptSoon = (terminal: Terminal): void =>
-  void setImmediate(() => terminal.type(INTERRUPT))
-/** More steps than there are from when a Worker knows a child to its start. */
-const STARTING = 128
 testInRust(
   "a program that ends by an error before its child has begun takes that along",
   async () => {
     const host = await bootReleased({ stepped: true, diagnostic: () => {} })
-    const { kernel } = host
+    const { calls, kernel } = host
     await put(host, STARTS)
     const count = processes(host)
-    let broke = 0
-    for (let step = 0; step < STARTING; step++) {
-      const ended = await runIt(host, (terminal) => {
-        const others = known(host)
-        const cut = afterSteps(step, Mishap.ERROR, kernel.words, kernel.worker, () => {
+    const { spawnChild } = calls
+    let cut = (): void => {}
+    let asked = 0
+    calls.spawnChild = (...given) => {
+      asked++
+      whenStepped(asked === 1 ? cut : undefined)
+      // By now its first child has ended, and it would go on for ever.
+      if (asked > 1) return fault()
+      return spawnChild.apply(calls, given)
+    }
+    /** How often the child had a row already, and this Worker had not heard of it. */
+    let unknown = 0
+    let wasCut = true
+    // Until all steps of the first round have had their turn.
+    for (let step = 0; wasCut; step++) {
+      wasCut = false
+      const ended = await runIt(host, () => {
+        const [others, running] = [known(host), processes(host)]
+        asked = 0
+        cut = afterSteps(step, Mishap.ERROR, kernel.words, kernel.worker, () => {
           whenStepped(undefined)
-          interruptSoon(terminal)
+          wasCut = true
+          unknown += Number(known(host) === others && processes(host) > running)
         })
-        // Before its Worker knows the child, nobody could take that along.
-        whenStepped(() => void (known(host) > others && cut()))
       })
-      whenStepped(undefined)
-      broke += Number(ended.signal === 0)
+      expect([step, ended]).toEqual([step, BROKEN])
       await untilLeft(host, count)
     }
-    expect(broke).toBeGreaterThan(0)
+    expect(unknown).toBeGreaterThan(0)
     expect(kernel.audit()).toEqual([])
   },
 )
 
-const fault = (): never => {
-  throw new TypeError("a fault")
-}
 testInTypeScript(
   "what a call that broke down has noted does not count for the next one",
   async () => {
