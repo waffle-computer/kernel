@@ -92,9 +92,9 @@ fn end_of(row: &File, end: FileKind, is_open: bool) -> Result<PipeId, Refusal> {
 /// the system image. When it is anything else, another thread has put it there since, and the call begins anew.
 #[inline(always)]
 fn end_by_now(row: &File, end: FileKind, is_open: bool) -> Result<PipeId, Refusal> {
-    let is_theirs = row.kind().is(FileKind::Terminal) || row.kind().is(FileKind::Image);
+    let is_theirs = || row.kind().is(FileKind::Terminal) || row.kind().is(FileKind::Image);
     match end_of(row, end, is_open) {
-        Err(Refusal::NotHere) if !is_theirs => Err(ANOTHER_BY_NOW),
+        Err(Refusal::NotHere) if !is_theirs() => Err(ANOTHER_BY_NOW),
         found => found,
     }
 }
