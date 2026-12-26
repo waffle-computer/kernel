@@ -41,10 +41,11 @@ async function assertWafflifyAssets(packedRoot: string): Promise<void> {
   }
   verifyBuilt(packedRoot, WAFFLIFY)
   // Nothing in the archive loads it yet.
-  for (const directory of [KERNEL.folder, join("dist", KERNEL.folder)])
-    for (const module of KERNEL.modules)
-      if (existsSync(join(packedRoot, directory, module)))
-        throw new Error(`the archive has ${directory}/${module}, which nothing loads`)
+  const cores = [KERNEL.folder, join("dist", KERNEL.folder)].flatMap((directory) =>
+    KERNEL.modules.map((module) => join(directory, module)),
+  )
+  const packed = cores.find((path) => existsSync(join(packedRoot, path)))
+  if (packed) throw new Error(`the archive has ${packed}, which nothing loads`)
 }
 
 function verifyExportTargets(root: string, entry: Record<string, unknown>): void {
