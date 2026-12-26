@@ -33,12 +33,13 @@ const RUNS = 30
 /** Room for one program of so many pages, but not for two, and some for small ones. */
 const LITTLE = { pages: 4096, spare: 512, small: 256 }
 const HALF = 2000
+/** Whoever is refused has waited for 25 ms before. When its Worker stops for that, everybody else in there stands still too. */
+const STANDSTILL_MS = 20
 /**
- * So many short rests of another program end at some time before one that asks in a loop is refused once more, and before one
- * that also starts programs or forks is. In a Worker that stops while it waits they are up to 2 and up to 6.
+ * So many short rests of another program end while a parent waits for three seconds. In a Worker that stops for that they are up
+ * to 6.
  */
-const RESTS = 5
-const MORE_RESTS = 10
+const RESTS = 10
 /**
  * Whoever grows by this holds half as much again. There is room for that and for one saved copy of this size beside some shells,
  * but not for two copies.
@@ -56,8 +57,6 @@ interface Insisting {
   /** What asks for more than there is room for, until somebody ends it, and what it says on each refusal. */
   readonly script: string
   readonly says: string
-  /** So many of another program end meanwhile, see `RESTS`. */
-  readonly rests: number
 }
 const MIB = [64, 1024]
 
@@ -87,6 +86,14 @@ async function bootLittle(page: KernelPage, way: string): Promise<void> {
   const { host, ...options } = WAYS[way]!
   await page.boot({ ...options, host: { ...host, memory: LITTLE } })
 }
+/** Waits until the file `said` has a line like `says`, and tells whether another program goes on before a further one. */
+async function goesOn(page: KernelPage, says: string): Promise<string> {
+  const length = says.length + 1
+  const { out } = await page.sh(
+    `until [ -s said ]; do clear; done >/dev/null; memory goes-on said ${length} ${STANDSTILL_MS}`,
+  )
+  return out.trim()
+}
 /** How many short rests of another program end, at most, between two lines that `file` gets. It stops at `enough`. */
 async function restsBetween(page: KernelPage, file: string, enough: number): Promise<number> {
   const { out } = await page.sh(
@@ -114,19 +121,19 @@ async function outlasts(
 async function insists(
   page: KernelPage,
   way: string,
-  { script, says, rests }: Insisting,
+  { script, says }: Insisting,
 ): Promise<string | undefined> {
   await bootLittle(page, way)
   await page.sh(`${NEW}; ${LONG}; ${print(ends(MOST))} >x`)
   const asking = page.sh(`echo $$ >pid; ${script}`)
-  const rested = await restsBetween(page, "said", rests)
+  const neighbour = await goesOn(page, says)
   const { out, err } = await page.sh("kill -9 $(cat pid); head -n 1 said")
   const { status } = await asking
   const wrong = await page.call<readonly string[]>("pageAudit")
   await page.boot(WAYS[way])
-  const isRight = out === `${says}\n` && status === KILLED && rested >= rests
+  const isRight = out === `${says}\n` && status === KILLED && neighbour === "goes on"
   if (isRight && wrong.length === 0) return undefined
-  return JSON.stringify({ out, err, status, rested, wrong })
+  return JSON.stringify({ out, err, status, neighbour, wrong })
 }
 /** Asks again and again for a program that is larger than any may be. Small commands of others go on beside it, and a kill ends it. */
 async function repeats(page: KernelPage, way: string, how: string): Promise<string | undefined> {
@@ -185,12 +192,12 @@ async function forksInHandler(page: KernelPage, way: string): Promise<string | u
 async function follows(page: KernelPage, way: string): Promise<string | undefined> {
   await bootLittle(page, way)
   const chain = page.sh(`memory chain ${THIRD} 2>/dev/null | cat >forks; tail -n 1 forks`)
-  const rested = await restsBetween(page, "forks", MORE_RESTS)
+  const rested = await restsBetween(page, "forks", RESTS)
   await page.sh(">stop")
   const { out } = await chain
   const wrong = await page.call<readonly string[]>("pageAudit")
   await page.boot(WAYS[way])
-  if (out === "the last one\n" && rested >= MORE_RESTS && wrong.length === 0) return undefined
+  if (out === "the last one\n" && rested >= RESTS && wrong.length === 0) return undefined
   return JSON.stringify({ out, rested, wrong })
 }
 const OTHER_WORKER = 1
@@ -229,22 +236,18 @@ const INSISTS: Readonly<Record<string, Insisting>> = {
   "a fork": {
     script: `exec memory insist ${HALF} >said`,
     says: "Out of memory",
-    rests: RESTS,
   },
   "a fork in a signal handler": {
     script: `exec memory handle ${HALF} >said`,
     says: "Out of memory",
-    rests: RESTS,
   },
   "an exec": {
     script: `exec memory insist ${HALF} ./long >said`,
     says: "Out of memory",
-    rests: RESTS,
   },
   "a program that is too large": {
     script: "while :; do ./x; done 2>said",
     says: "/usr/bin/dash: 1: ./x: Out of memory",
-    rests: MORE_RESTS,
   },
 }
 /** There is room for a parent, its child and one more of so many pages, but not for a child of the child. */

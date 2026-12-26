@@ -9,12 +9,10 @@ import { ring } from "../lane/layout.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { AREA } from "./area.ts"
 import { HostCalls } from "./host-calls.ts"
+import { THROWN } from "../abi/module-shape.ts"
 import { Answer } from "./shared-numbers.ts"
 import { addressesOf, areaOf, HeldPages } from "./tables.ts"
 import { type Waits, waitsOf } from "./waits.ts"
-
-/** The custom section of `CORE_FILE` with the small module beside programs, because each file that a page asks for delays its start. */
-export const BRIDGE_SECTION = "bridge"
 
 /** Compiled once by the page and sent to every Worker, with the memory that has the tables. */
 export interface CoreModules {
@@ -24,9 +22,6 @@ export interface CoreModules {
   readonly sharedBridge: WebAssembly.Module
   readonly tables: WebAssembly.Memory
 }
-/** What the module beside a program has for a call that broke down, and the import that says what an exception is. */
-export const CUT_OFF = "cut_off"
-export const THROWN = ["turns", "thrown"] as const
 type Wake = (address: number, count: number, offset: number) => number
 interface BridgeExports {
   readonly current: WebAssembly.Global<"i32">

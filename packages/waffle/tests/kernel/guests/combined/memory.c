@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { PAGE = 65536, DIRT = 0xa5, NEAR = 4096, TOO_MANY = 60000, WORDS = 1024, LINES = 100 };
@@ -193,6 +194,33 @@ static int rests(const char *file, int enough) {
   }
   return printf("%d\n", most) < 0;
 }
+static double now_ms(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return now.tv_sec * 1e3 + now.tv_nsec / 1e6;
+}
+/*
+ * Others write lines of `length` bytes to `file`, and wait before each. Whether this program goes on meanwhile: between two of
+ * them it never stands still for `ms`. Once is enough, because at other times the computer may be busy with something else.
+ */
+static int goes_on(const char *file, int length, double ms) {
+  struct stat is;
+  if (stat(file, &is)) return 1;
+  double before = now_ms(), longest = 0;
+  /* What was before the first line is not known. */
+  for (int lines = -1; lines < LINES;) {
+    off_t had = is.st_size / length;
+    usleep(1);
+    if (stat(file, &is)) return 1;
+    double now = now_ms();
+    if (now - before > longest) longest = now - before;
+    before = now;
+    if (is.st_size / length == had) continue;
+    if (lines++ >= 0 && longest < ms) return puts("goes on") < 0;
+    longest = 0;
+  }
+  return puts("stands still") < 0;
+}
 
 int main(int argc, char **argv) {
   const char *what = argc > 1 ? argv[1] : "", *arg = argc > 2 ? argv[2] : "";
@@ -204,6 +232,7 @@ int main(int argc, char **argv) {
   if (!strcmp(what, "stray")) return stray(arg);
   if (!strcmp(what, "beyond")) return beyond((size_t)atol(arg));
   if (!strcmp(what, "rests")) return rests(arg, argc > 3 ? atoi(argv[3]) : 1);
+  if (!strcmp(what, "goes-on")) return argc > 4 ? goes_on(arg, atoi(argv[3]), atof(argv[4])) : 64;
   if (strcmp(grow((size_t)atol(arg)), "zeros")) return 2;
   if (!strcmp(what, "insist")) return insist(argc > 3 ? argv[3] : NULL, 0);
   if (!strcmp(what, "repeat")) return repeat(argv[3], argc > 4);
