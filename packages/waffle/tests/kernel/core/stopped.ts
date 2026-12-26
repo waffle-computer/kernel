@@ -1745,6 +1745,20 @@ const ends: Readonly<Record<string, End>> = {
       waitsForAll(h, other)
     },
   },
+  // Rust leaves this one to TypeScript, because of the deleted file. Such a watch keeps no row of a file in memory.
+  "exit with a watch on a file of /proc, and with a deleted file": {
+    prepare: (h) => {
+      h.addProc()
+      h.open("/open/a")
+      h.unlink("/open/a")
+      eventsOf(h.world)
+      const program = new WatchProgram(h)
+      if (program.inotify() !== 1) throw new Error("inotify")
+      // In TypeScript nobody can watch it.
+      const isRust = h.world.kernel.core !== undefined
+      if (isRust && program.observe(1, "/proc/self/status", 1) !== 1) throw new Error("no watch")
+    },
+  },
   "exit with a lock that a child has too": {
     prepare: (h) => {
       openAs(h, LOCKED, Rights.BOTH)

@@ -6,7 +6,7 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { ChildCode, Clock } from "../../../kernel/abi/wire.ts"
 import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
 import { FD_CLOEXEC, FILE_FLAGS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { MaskChange } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Flag, TimerClockName, TimerFlag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { SIGNAL_RECORD } from "../../../kernel/core-ts/terminals/kernel/events.ts"
 import * as rows from "../../../kernel/core-ts/terminals/kernel/rows.ts"
@@ -16,7 +16,7 @@ import { stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { eventsOf } from "./eventful.ts"
-import { EventProgram, inMs, setOf } from "./eventful-program.ts"
+import { comesDue, EDGE, EventProgram, inMs, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
 import { inTime, toRead } from "./polling.ts"
@@ -323,6 +323,43 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("woken by nothing", wakes(), "")
     program.add(fd, 1n)
     f.equal("woken by a number", wakes(), `${child.slot}`)
+    f.isWhole(h)
+    isInRust(f, h, ...CALLS)
+  },
+  "a timer that has come more often than there is room for"(f) {
+    const [h, program] = programOf()
+    const fd = program.timerfd(Clock.REALTIME, Flag.NONBLOCK)!
+    const epoll = program.epoll()!
+    f.equal("watch", program.watch(epoll, fd), 0)
+    const asks: Readonly<Record<string, () => unknown>> = {
+      nobody: () => 0,
+      "an epoll": () => program.wait(epoll, 0),
+      "gettime, twice": () => {
+        program.look(fd)
+        return program.look(fd)
+      },
+    }
+    const first = BigInt(Math.floor(wallNow() / 1000) - 10) * 10n ** 9n
+    for (const [who, ask] of Object.entries(asks)) {
+      f.equal("set", program.setTime(fd, { first, period: 1n }, TimerFlag.ABSTIME), 0)
+      f.equal(`${who} asks`, ask(), 0)
+      f.equal("wait", program.wait(epoll, 0), 0)
+      f.equal(`after ${who}: it can be read`, program.told, `${fd} in`)
+      f.isTrue(`after ${who}: some are lost`, (program.take(fd) as bigint) > 2n ** 32n)
+    }
+    // One that hears only of changes hears of it once.
+    const changes = program.epoll()!
+    f.equal("watch for changes", program.watch(changes, fd, Ready.In | EDGE), 0)
+    f.equal("set it to later", program.setTime(fd, { ...inMs(LONG_MS), period: 1n }), 0)
+    const news = (): string => {
+      f.equal("wait for changes", program.wait(changes, 0), 0)
+      return program.told
+    }
+    f.equal("before its time", news(), "")
+    comesDue(h, fd)
+    f.equal("its time", news(), `${fd} in`)
+    for (const when of ["once more", "and again"]) f.equal(when, news(), "")
+    f.isTrue("none is lost", (program.take(fd) as bigint) > 2n ** 32n)
     f.isWhole(h)
     isInRust(f, h, ...CALLS)
   },

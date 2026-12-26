@@ -8,6 +8,7 @@ import { ENXIO, FdFlag, Open, RIGHT_READ, RIGHT_WRITE } from "../../../kernel/ab
 import { Device } from "../../../kernel/core-ts/combined/devices.ts"
 import { Head } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
+import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { ALL_CHANGES, Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
@@ -18,7 +19,7 @@ import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, runCases } from "./findings.ts"
-import { BUFFER, OUT } from "./program.ts"
+import { BUFFER, OUT, Program } from "./program.ts"
 import {
   bytesOf,
   closesAtExec,
@@ -29,7 +30,7 @@ import {
   readAt,
   socketPair,
 } from "./programs.ts"
-import { childOf } from "./relatives.ts"
+import { childOf, secondThread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 import { WatchProgram } from "./watching-program.ts"
 
@@ -39,6 +40,12 @@ const [USER, GROUP, OTHERS] = [1000, 100, 1001]
 const [STEP, MANY] = [8192, 20_000]
 /** So many bytes at the end of each step count, and so few kinds of them are not random. */
 const [LAST, FEW] = [1000, 200]
+/** The devices that a long read takes in several steps, and whether a step brought nothing else. */
+const readInSteps = [
+  ["/open/zero", Device.ZERO, (step: Uint8Array) => step.every((byte) => byte === 0)],
+  ["/open/random", Device.RANDOM, (step: Uint8Array) => new Set(step).size > FEW],
+  ["/open/urandom", Device.URANDOM, (step: Uint8Array) => new Set(step).size > FEW],
+] as const
 const nameOf = (fd: number, pid: number | string = "self"): string => `/proc/${pid}/fd/${fd}`
 
 /** A process with a pipe. */
@@ -79,6 +86,47 @@ class Itself {
     program.bytes[BUFFER] = 0
     f.equal(`${what}: read`, program.read(to), 0)
     f.equal(what, program.bytes[BUFFER], 65)
+  }
+}
+
+/**
+ * In the turn that others have between two steps of a read, another thread gives the descriptor of the device to a file. All of the
+ * read is of the device then, and nobody has read in the file.
+ */
+function replacedMeanwhile(
+  f: Findings,
+  how: string,
+  make: (program: Program, fd: number) => number | undefined,
+): void {
+  const [LENGTH, FIRST, OTHERS] = [50_000, 9, 7]
+  for (const [path, number, isOfDevice] of readInSteps) {
+    const what = `${how} of ${path}`
+    const h = new Hand(false)
+    const { files, calls } = h.world
+    f.equal(`make ${path}`, files.device(path, number), 0)
+    files.putNow("/open/file", new Uint8Array(LENGTH).fill(OTHERS).fill(FIRST, 0, 1), 0o666)
+    const [program, other] = [new Program(h), new Program(h)]
+    other.by = secondThread(h)
+    const [fd, file] = [h.open(path), h.open("/open/file")]
+    let turns = 0
+    calls.tick = () => {
+      if (turns++ === 0) f.equal("dup2", other.dup(file, fd, DupFlag.EXACT), 0)
+      return 0
+    }
+    program.list([BUFFER, LENGTH])
+    program.budget.value = 2
+    f.equal(what, make(program, fd), 0)
+    f.equal(`${what}: others had a turn`, turns > 0, true)
+    f.equal(`${what}: how much`, program.moved, LENGTH)
+    for (let from = 0; from < LENGTH; from += STEP) {
+      const step = program.bytes.slice(BUFFER + from, BUFFER + Math.min(from + STEP, LENGTH))
+      f.isTrue(`${what}: what comes at ${from} is of the device`, isOfDevice(step))
+    }
+    program.list([BUFFER, 1])
+    f.equal("the next read", program.read(fd), 0)
+    f.equal("is of the file, from its beginning", program.bytes[BUFFER], FIRST)
+    isInRust(f, h, "fd_read", "fd_pread")
+    f.isWhole(h)
   }
 }
 
@@ -297,6 +345,10 @@ const cases: Readonly<Record<string, Case>> = {
     isInRust(f, h, "fd_read", "fd_pread")
     f.isWhole(h)
   },
+  "a long read stays with its device when another thread puts a file there": (f) =>
+    replacedMeanwhile(f, "read", (program, fd) => program.read(fd)),
+  "and so does one at a place": (f) =>
+    replacedMeanwhile(f, "pread", (program, fd) => program.readAt(fd, 0)),
 }
 
 stopClock()

@@ -128,8 +128,8 @@ fn timer_of(me: Caller, fd: i32) -> Result<&'static Timer, Errno> {
 #[inline(always)]
 fn tell(locked: Locked, me: Caller, timer: &Timer, now: Moment) {
     const LEAST: Milliseconds = Milliseconds(1e-6);
-    count_up(locked, timer, now);
-    let left = match timer.due().get() {
+    let (_, next) = count_up(locked, timer, now, Asks::Look);
+    let left = match next {
         None => Milliseconds(0.0),
         Some(due) if due <= now.after(LEAST) => LEAST,
         Some(due) => due.since(now),
@@ -166,13 +166,12 @@ pub fn read(
             return Err(Errno::EINVAL.into());
         }
         let timer = row.timer().get().row();
-        let count = count_up(locked, timer, now);
+        let (count, _) = count_up(locked, timer, now, Asks::Read);
         if count == 0 {
             let seen = wait_if_it_may(locked, me, file, timer.wait())?;
             return Err(look_again_at(me, seen, timer.due().get()));
         }
         me.area().staged(0).put_long(0, count);
-        locked.set(timer.ticks(), Ticks::NONE);
         Ok(COUNT_BYTES)
     });
     Packed::new(answer)
@@ -197,9 +196,18 @@ pub fn is_due(me: Locked, timer: &Timer, now: Now) -> Result<bool, Unsaid> {
     is_ready_at(me, due);
     Ok(ticks.count() > 0)
 }
-/// Counts the times that have come by now, and answers how many nobody has read yet. Whoever waits hears of the next one again.
+/// Who counts how often a timer's time has come.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asks {
+    /// A `read` takes them all.
+    Read,
+    /// Whoever looks at the timer leaves them for the next `read`.
+    Look,
+}
+/// Counts the times that have come by now, and answers how many nobody has read yet and when the next one comes. Whoever waits hears
+/// of that one again.
 #[inline(always)]
-fn count_up(me: Locked, timer: &Timer, now: Moment) -> u64 {
+fn count_up(me: Locked, timer: &Timer, now: Moment, asks: Asks) -> (u64, Option<Moment>) {
     let ticks = timer.ticks().get();
     let before = ticks.count();
     let due = timer.due().get();
@@ -210,18 +218,24 @@ fn count_up(me: Locked, timer: &Timer, now: Moment) -> u64 {
         None => (0, due),
     };
     let count = before + times;
-    if times > 0 {
-        me.set(timer.due(), next);
+    let (left, new_due) = match (asks, Ticks::of(count)) {
+        (Asks::Read, _) => (Ticks::NONE, next),
+        (Asks::Look, Some(all)) => (all, next),
+        // There is no room for so many. They stay behind `due`, and whoever waits may hear of the next one too early.
+        (Asks::Look, None) => (ticks.untold(), due),
+    };
+    if new_due != due {
+        me.set(timer.due(), new_due);
     }
-    if times > 0 || ticks.is_told() {
-        me.set(timer.ticks(), Ticks::of(count));
+    if left != ticks {
+        me.set(timer.ticks(), left);
     }
-    if ticks.is_told() && next.is_some() {
+    if ticks.is_told() && new_due.is_some() {
         look_again(me, timer.wait());
     } else if !ticks.is_told() && times > 0 {
         wake_waiters(me, timer.wait());
     }
-    count
+    (count, next)
 }
 /// This time, and one more for each whole period until now. And when the next one comes.
 #[inline(always)]

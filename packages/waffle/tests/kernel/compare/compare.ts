@@ -183,14 +183,11 @@ export interface Compared {
   readonly text: string
   readonly bad: readonly string[]
 }
-/**
- * `isShared`: the program has threads, so its memory is of the other kind. Both kinds are stopped at each step, one of them
- * without a disk and the other one with it, because the stops take most of the time.
- */
+/** `isShared`: the program has threads, so its memory is of the other kind. Each is stopped at each step. */
 const WAYS = [
-  { isDurable: false, isShared: false, stops: false },
-  { isDurable: false, isShared: true, stops: true },
-  { isDurable: true, isShared: false, stops: true },
+  { isDurable: false, isShared: false },
+  { isDurable: false, isShared: true },
+  { isDurable: true, isShared: false },
 ] as const
 export async function compareCase(
   tried: Case,
@@ -198,13 +195,12 @@ export async function compareCase(
 ): Promise<Compared> {
   const texts: string[] = []
   const ways = WAYS.filter(({ isShared }) => isShared || !tried.needsThreads)
-  for (const { isDurable, isShared, stops } of ways) {
+  for (const { isDurable, isShared } of ways) {
     const make = (version: Version): Side => new Side(version, tried, isDurable, isShared)
     const sides = (): [Side, Side] => [make(versions[0]), make(versions[1])]
     const about = `${isDurable ? "with a disk: " : ""}${isShared ? "with threads: " : ""}`
     const whole = await compareWhole(sides(), tried)
     if (whole.length > 0) return { text: about, bad: whole.map((text) => about + text) }
-    if (!stops) continue
     const { text, bad } = await compareStops(sides(), tried)
     if (bad.length > 0) return { text: about, bad: bad.map((one) => about + one) }
     texts.push(about + text)

@@ -8,14 +8,13 @@ import { Clock, FdFlag } from "../../../kernel/abi/wire.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Access, Job, PROC_BASE } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { Flag, TimerFlag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { Timer, TIMER_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { sharedNow, wallNow } from "../../../store/clock.ts"
-import { Errno, F, P, Signal } from "../core.ts"
+import { Errno, P, Signal } from "../core.ts"
 import { stopClock } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
-import { EDGE, EventProgram, inMs, setOf } from "./eventful-program.ts"
+import { comesDue, EDGE, EventProgram, inMs, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
 import { BUFFER } from "./program.ts"
@@ -27,7 +26,6 @@ const LONG_MS = 100_000
 const NO_SUCH_FD = 40
 /** Its time comes with each look at the clock. */
 const ALWAYS = { first: 1n, period: 1n }
-const MOST_COUNTED = 2n ** 30n - 1n
 
 function programOf(): readonly [h: Hand, program: EventProgram, other: EventProgram] {
   const h = new Hand(false)
@@ -65,12 +63,6 @@ function hearsChanges(f: Findings, program: EventProgram, fd: number, isBetween 
   const epoll = program.epoll()!
   f.equal("watch", program.watch(epoll, between, Ready.In | EDGE), 0)
   return epoll
-}
-const LONG_AGO = 1
-/** The time of a timer comes while others sleep, and nobody has looked since. */
-function comesDue({ world: { kernel }, task }: Hand, timer: number, at = LONG_AGO): void {
-  const row = TIMER_BASE + kernel.fileWord(kernel.file(task.home, timer), F.Target) * Timer.WORDS
-  new Float64Array(kernel.memory)[(row + Timer.Due) / 2] = at
 }
 
 /** One has heard of the timer and sleeps, and then another one makes the `act`. Of the next time it has to hear again. */
@@ -156,31 +148,57 @@ const cases: Readonly<Record<string, Case>> = {
     const [h, program] = programOf()
     const timer = program.timerfd(Clock.MONOTONIC)!
     const file = h.world.kernel.file(h.task.home, timer)
-    const isDue = (): boolean =>
-      eventsOf(h.world).timers.readiness(file, Access.Read) === (Ready.In as number)
+    const isDue = (): boolean => {
+      // It looks at the clock once for each time that somebody asks.
+      h.world.kernel.asking++
+      return eventsOf(h.world).timers.readiness(file, Access.Read) === (Ready.In as number)
+    }
     f.equal("set", program.setTime(timer, inMs(LONG_MS, LONG_MS)), 0)
     comesDue(h, timer, sharedNow())
     tells(f, program, hearsChanges(f, program, timer), "the first time", "0 in")
     f.isTrue("it is not due there", isDue())
     f.equal("it counts it too", program.take(timer), 1n)
     f.isTrue("it is due after a read", !isDue())
+    // It counts only as many as there is room for, whether Rust has told somebody or not. A read gets the others too.
+    const epoll = hearsChanges(f, program, timer)
+    for (const isTold of [false, true]) {
+      const often = { first: BigInt(LONG_MS) * 10n ** 6n, period: 1n }
+      f.equal("set", program.setTime(timer, often), 0)
+      comesDue(h, timer)
+      if (isTold) tells(f, program, epoll, "it came very often", "0 in")
+      f.isTrue("it is not due there", isDue())
+      f.isTrue("it lost some", (program.take(timer) as bigint) > 2n ** 32n)
+    }
     isGood(f, h)
   },
   "how far a timer counts"(f) {
     const [h, program] = programOf()
     const timer = program.timerfd(Clock.REALTIME)!
     const second = 10n ** 9n
-    const since = { first: BigInt(Math.floor(wallNow() / 1000) - 10) * second, period: 1n }
-    const sets = (): unknown => f.equal("set", program.setTime(timer, since, TimerFlag.ABSTIME), 0)
-    sets()
-    f.isTrue("more than 32 bits hold", (program.take(timer) as bigint) > 2n ** 32n)
-    sets()
-    f.equal("an epoll asks", program.wait(hearsChanges(f, program, timer), 0), 0)
-    f.isTrue("after that too", (program.take(timer) as bigint) > 2n ** 32n)
-    sets()
-    f.equal("look", program.look(timer), 0)
-    const counted = program.take(timer) as bigint
-    f.isTrue(`after a look ${counted}`, counted >= MOST_COUNTED && counted < 2n ** 32n)
+    const sets = (ago: number): void => {
+      const first = BigInt(Math.floor(wallNow() / 1000) - ago) * second
+      f.equal("set", program.setTime(timer, { first, period: 1n }, TimerFlag.ABSTIME), 0)
+    }
+    const countsAll = (when: string): void =>
+      f.isTrue(`more than 32 bits hold ${when}`, (program.take(timer) as bigint) > 2n ** 32n)
+    sets(10)
+    countsAll("at once")
+    const epoll = hearsChanges(f, program, timer)
+    sets(10)
+    tells(f, program, epoll, "an epoll asks", "0 in")
+    countsAll("after that")
+    sets(10)
+    tells(f, program, epoll, "before a look", "0 in")
+    for (const when of ["look", "look again"]) f.equal(when, program.look(timer), 0)
+    tells(f, program, epoll, "after two looks", "0 in")
+    countsAll("after them")
+    tells(f, program, epoll, "after the read", "0 in")
+    // The first look can note what has come by then, and the second one can't.
+    sets(0)
+    f.equal("look early", program.look(timer), 0)
+    comesDue(h, timer)
+    f.equal("look late", program.look(timer), 0)
+    countsAll("after an early look and a late one")
     isGood(f, h)
   },
   [REFUSALS](f) {
