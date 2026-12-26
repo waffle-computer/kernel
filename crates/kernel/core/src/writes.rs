@@ -1,11 +1,11 @@
 //! `write`, and the writing of files. The bytes are on the Worker's stage, and go into the file as one change. So who reads
-//! meanwhile sees all of them or none, and somebody who is cut short leaves the file as it was. A longer write is in
-//! `long_writes`, unless there are too few pages for it.
+//! meanwhile sees all of them or none, and somebody who is cut short leaves the file as it was. Only one that has waited for the disk
+//! may take several changes, see [`takes_what_is_there`]. A longer write is in `long_writes`, unless there are too few pages for it.
 use crate::calls::{Behind, Caller, Given, begin, with_paths};
 use crate::files::find_node;
 use crate::held::{Step, keep, opened};
 use crate::inodes::{Times, is_kept, lacks_room, no_room, touch_file};
-use crate::loads::stop_of;
+use crate::loads::{refused, stop_of, takes_what_is_there};
 use crate::needs::Need;
 use crate::notices::{tell_found, tell_open};
 use crate::pages::{
@@ -41,8 +41,7 @@ pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) 
     };
     // Not a `match`: when it has many arms, the compiler takes each for rare, and what a change needs then goes over a stack.
     let kind = file.row().kind().get();
-    let is_whole = !step.is_later() && bytes <= STAGE_BYTES;
-    if kind == Some(FileKind::Regular) && is_whole {
+    if kind == Some(FileKind::Regular) && bytes <= STAGE_BYTES {
         return write_file(&mut outside, me, fd, spot, bytes, step).into();
     }
     // Its place counts for nothing: a program can only write the name of a process, and that is always the whole name.
@@ -59,6 +58,8 @@ pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) 
 /// copies of all that follows, and what the change under the lock needs goes over a stack.
 #[derive(Clone, Copy)]
 pub struct Spot(pub f64);
+/// Where the position of the open file is.
+pub const AT_POSITION: Spot = Spot(-1.0);
 impl Spot {
     /// It goes where the position of the open file is, and moves that.
     #[inline(always)]
@@ -193,13 +194,52 @@ fn write_file(
     step: Step,
 ) -> Result<u32, Stop> {
     let ms = host::now(outside);
-    let written = edit_hot(outside, me.worker, |edit| {
-        let target = target_of(me, fd, step)?;
-        let from = me.area().stage().part(0, bytes);
-        let count = write_from(edit, me, target.handle, target.inode, spot, from, ms)?;
-        Ok(count | target.to_save())
-    });
-    written.map_err(|halt| stop_of(halt, outside, me, fd, step))
+    let mut most = bytes;
+    let halt = loop {
+        let written = edit_hot(outside, me.worker, |edit| {
+            let target = target_of(me, fd, step)?;
+            let from = me.area().stage().part(0, most);
+            let count = write_from(edit, me, target.handle, target.inode, spot, from, ms)?;
+            Ok(count | target.to_save())
+        });
+        match written {
+            Ok(count) => return Ok(count),
+            Err(Halt::Cold(page)) => match begins_before(me, fd, spot, step, page) {
+                Some(start) if up_to(page, start) < most => most = up_to(page, start),
+                _ => break Halt::Cold(page),
+            },
+            Err(halt) => break halt,
+        }
+    };
+    Err(stop_of(halt, outside, me, fd, step))
+}
+/// So many bytes there are from `start` to this page.
+#[inline(always)]
+fn up_to(page: u32, start: f64) -> u32 {
+    (page as f64 * PAGE_BYTES as f64 - start) as u32
+}
+/// This page of a write is only on disk. Where the write begins, if the pages in front of it are to be written alone, as for reads: see
+/// [`takes_what_is_there`]. The others come with the next step.
+#[inline(always)]
+pub fn begins_before(me: Caller, fd: i32, spot: Spot, step: Step, page: u32) -> Option<f64> {
+    let Target { handle, inode, .. } = target_of(me, fd, step).ok()?;
+    // One that the disk can't bring ends the write before it has changed anything.
+    refused(me.slot.load(), Some(inode), page).ok()?;
+    let start = start_of(handle.row(), inode, spot);
+    let is_behind = page_index(start) < page;
+    (is_behind && takes_what_is_there(me, step, inode)).then_some(start)
+}
+/// With `O_APPEND` it is the end of the file.
+#[inline(always)]
+pub fn start_of(handle: &Handle, inode: InodeId, spot: Spot) -> f64 {
+    if is_appending(handle) {
+        return inode.row().size().get();
+    }
+    spot.start(handle)
+}
+#[inline(always)]
+pub fn is_appending(handle: &Handle) -> bool {
+    handle.flags().get() & open_flag::APPEND != 0
 }
 /// A file of the store that a descriptor can write.
 pub struct Target {
@@ -255,11 +295,7 @@ fn write_from(
         return Err(no_room(edit, volume, 0).into());
     }
     let size = row.size().get();
-    let start = if handle.flags().get() & open_flag::APPEND != 0 {
-        size
-    } else {
-        spot.start(handle)
-    };
+    let start = start_of(handle, inode, spot);
     let count = fitting(start, from.len());
     if count == 0 {
         return Err(Errno::EFBIG.into());

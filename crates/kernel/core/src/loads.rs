@@ -8,12 +8,11 @@ use crate::reads::Reader;
 use crate::waits::wait_on;
 use abi::layout::{Errno, FileKind, LoadState};
 use abi::{Refusal, Seen, Stop};
-use ground::ids::InodeId;
+use ground::ids::{InodeId, Owner};
 use ground::lock::{self, Locked, Outside};
 use ground::packed::Packed;
-use ground::tables::area::STAGE_BYTES;
 use ground::tables::global;
-use ground::tables::store::{Load, PAGE_BYTES, head};
+use ground::tables::store::{Load, head};
 
 /// Why a step that changes a file has not been made, as the part beside the program hears it. When the disk has to bring something
 /// first, the thread keeps the open file, because the same step is made again then.
@@ -97,12 +96,8 @@ fn ask(
         return Err(Errno::EIO.into());
     }
     if state != Some(LoadState::Asked) {
-        let count = if was_in_vain(row, reader.inode, first) {
-            count.min(PAGES_OF_STEP)
-        } else {
-            count
-        };
-        put_question(row, Some(reader.inode), first, count);
+        let asked = worth_asking(row, reader.inode, first, count);
+        put_question(row, Some(reader.inode), first, asked);
         // Either whoever loses the disk sees the question, or this sees that nobody will answer it.
         if is_disk_gone() {
             return Err(Errno::EIO.into());
@@ -111,13 +106,30 @@ fn ask(
     hold(locked, me, file);
     Ok(wait_on(locked, me.slot, global::disk_wait()))
 }
-/// So many pages one step of a read needs at once.
-const PAGES_OF_STEP: u32 = STAGE_BYTES / PAGE_BYTES + 1;
-/// Whether the disk has brought this page for this call already, and it had to leave before the call saw it.
+/// How many pages to ask for from `first` on, of the `count` that the call wants. When this page has come for the call already, and had
+/// to leave before the call saw it, those that came with it may have pushed it out. Then there are fewer each time, and one in the end.
 #[inline(always)]
-fn was_in_vain(row: &Load, inode: InodeId, page: u32) -> bool {
-    let is_its_own = row.state().load() == Some(LoadState::Done) && row.inode().is(Some(inode));
-    is_its_own && page.wrapping_sub(row.first().get()) < row.count().get()
+fn worth_asking(row: &Load, inode: InodeId, first: u32, count: u32) -> u32 {
+    const FEWER: u32 = 4;
+    if is_answered_for(row, inode) && row.first().is(first) {
+        (row.count().get() / FEWER).min(count).max(1)
+    } else {
+        count
+    }
+}
+/// The last thing that the disk has brought for this thread was of this file.
+#[inline(always)]
+fn is_answered_for(row: &Load, inode: InodeId) -> bool {
+    row.state().load() == Some(LoadState::Done) && row.inode().is(Some(inode))
+}
+/// Whether a step ends before a page that is only on disk, instead of waiting for it: the call has waited for this file before, so the
+/// pages in front may have come for it, and may have to leave when the next one comes. With hardly any room for pages they would push
+/// each other out for ever. Like this, each wait brings the call at least one page further.
+#[inline(always)]
+pub fn takes_what_is_there(me: Caller, step: Step, inode: InodeId) -> bool {
+    // The page makes its call from the start again, and doesn't say so.
+    let has_waited = step.is_again() || me.worker == Owner::PAGE;
+    has_waited && is_answered_for(me.slot.load(), inode)
 }
 /// Whether an earlier try of this call has asked the same, and the disk could not bring it.
 #[inline(always)]

@@ -17,8 +17,10 @@ use crate::pages::{
     made_run, one_step, page_index, page_offset, pages_left, pages_of_step,
 };
 use crate::reads::NO_FILE;
-use crate::writes::{Spot, Target, clear_past_end, fitting, target_of};
-use abi::layout::{Errno, FileKind, open_flag, page_state, store, told};
+use crate::writes::{
+    Spot, Target, begins_before, clear_past_end, fitting, is_appending, start_of, target_of,
+};
+use abi::layout::{Errno, FileKind, page_state, store, told};
 use abi::{Answer, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
 use ground::edit::{Edit, edit};
@@ -30,7 +32,7 @@ use ground::ids::{HandleId, InodeId, Owner, PageId};
 use ground::lock::{Ending, Outside};
 use ground::packed::Packed;
 use ground::tables::area::Area;
-use ground::tables::store::{Handle, PAGE_BYTES, Place, head, page_count};
+use ground::tables::store::{PAGE_BYTES, Place, head, page_count};
 use ground::word::{Named, Word};
 
 /// Takes pages for the next step of a write of `wanted` bytes to the file `fd`, at `place`, or where the position of the open
@@ -159,17 +161,6 @@ fn pages_to_leave(edit: Edit, volume: i32, count: u32) -> u32 {
         0
     }
 }
-#[inline(always)]
-fn is_appending(handle: &Handle) -> bool {
-    handle.flags().get() & open_flag::APPEND != 0
-}
-#[inline(always)]
-fn start_of(handle: &Handle, inode: InodeId, spot: Spot) -> f64 {
-    if is_appending(handle) {
-        return inode.row().size().get();
-    }
-    spot.start(handle)
-}
 
 /// Puts the pages into the file, with as many bytes as JavaScript has copied. The arguments are those of [`take_pages`], and the
 /// answer is how many bytes the file has got, with [`TO_SAVE`](abi::TO_SAVE) beside them as for `write`. It is 0 when there are no pages any more: a wait for the disk gives them back, and the
@@ -216,6 +207,14 @@ fn write(
                 has_moved = true;
             }
             Err(Stopped::Room(pages)) => most = pages,
+            Err(Stopped::Halt(Halt::Cold(page))) => {
+                let pages = begins_before(me, fd, spot, step, page)
+                    .map_or(u32::MAX, |start| page - page_index(start));
+                if pages >= most {
+                    break Halt::Cold(page);
+                }
+                most = pages;
+            }
             // The next try finds the pages where they are.
             Err(Stopped::Halt(Halt::Refused(Refusal::Busy))) => return Err(Refusal::Busy.into()),
             Err(Stopped::Halt(halt)) => break halt,

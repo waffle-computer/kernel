@@ -26,6 +26,11 @@ impl Step {
     pub fn goes_on(self) -> bool {
         self.0 & (step::LATER | step::AGAIN) != 0
     }
+    /// The call has waited before this step.
+    #[inline(always)]
+    pub fn is_again(self) -> bool {
+        self.0 & step::AGAIN != 0
+    }
     #[inline(always)]
     pub fn has_more(self) -> bool {
         self.0 & step::MORE != 0

@@ -136,8 +136,8 @@ const WASM_PAGE = 65536
 const [LONG, SAVED] = ["/open/long", "/open/saved"]
 /** A write of so many takes two steps. */
 const LONG_PAGES = 20
-/** One step of a read, 8 KiB, has bytes of no more than so many, wherever it begins. */
-const STEP_PAGES = 3
+/** What a question asks for of them each time that the page it is about has left again. */
+const FEWER_PAGES = [LONG_PAGES, 5, 1, 1]
 /** More often than any call offers a signal to its program before it sleeps. */
 const MOST_OFFERS = 100
 /** No signal that asks the program to end. */
@@ -466,6 +466,10 @@ const cases: Cases = {
   },
   async "a read that waits for more keys keeps those that it has"(f) {
     const { lanes, first, second, master, slave, disturb } = atTerminal(5)
+    // What this one has left for its second step is not for the next read.
+    longFile(lanes)
+    await first.open(LONG, RIGHT_READ)
+    f.equal("a long read", await lanes.through(first.read(first.out, 2 * STEP)), 0)
     f.equal("type", await lanes.through(second.write(master, counted(2))), 0)
     const reading = first.read(slave, 100)
     f.isTrue("it waits", typeof reading !== "number")
@@ -843,22 +847,77 @@ const cases: Cases = {
       f.isWhole(lanes.h)
     }
   },
-  // So that a few programs that read a lot don't push each other's pages out for ever.
-  async "a read whose page went out of memory again asks for no more than a step needs"(f) {
+  // Those that come together may push each other out.
+  async "a read whose page went out of memory again asks for fewer each time"(f) {
     const { lanes, first } = two(new Lanes(true))
     const all = longFile(lanes, LONG_PAGES)
     await first.open(LONG, RIGHT_READ)
     const file = new ColdFile(lanes.h, LONG)
     const reading = first.read(first.out, all.length, BUFFER * 2)
-    await lanes.settle()
-    f.equal("pages at first", file.count, LONG_PAGES)
-    file.answerInVain()
-    await lanes.settle()
-    f.isTrue("it asks again", file.isAsked)
-    f.equal("pages then", file.count, STEP_PAGES)
+    for (const [time, pages] of FEWER_PAGES.entries()) {
+      await lanes.settle()
+      f.isTrue(`it asks, time ${time}`, file.isAsked)
+      f.equal(`pages, time ${time}`, file.count, pages)
+      if (time < FEWER_PAGES.length - 1) file.answerInVain()
+    }
     file.answer()
     f.equal("read", await lanes.through(reading), 0)
     f.equal("its count", first.out, all.length)
+    f.isWhole(lanes.h)
+  },
+  async "a read gets on when there is room for one of its pages only"(f) {
+    const PAGES = 5
+    for (const [what, from, bytes] of [
+      ["a few bytes on two pages", PAGE - 100, 200],
+      ["two pages", 0, 2 * PAGE],
+      ["a long one", 100, (PAGES - 1) * PAGE],
+    ] as const) {
+      const { lanes, first } = two(new Lanes(true))
+      const all = longFile(lanes, PAGES)
+      await first.open(LONG, RIGHT_READ)
+      const fd = first.out
+      first.now(WASI, "fd_seek", fd, BigInt(from), Whence.SET, STAT)
+      const pages = Array.from({ length: PAGES }, (_, index) => new ColdFile(lanes.h, LONG, index))
+      const reading = first.read(fd, bytes, BUFFER * 2)
+      let asked: ColdFile | undefined
+      let waits = 0
+      do {
+        await lanes.settle()
+        asked = pages.find((page) => page.isAsked)
+        for (const page of pages) page.leave()
+        asked?.answer()
+      } while (asked && ++waits < MANY_LOADS)
+      f.isTrue(`${what}: it asks for ever`, waits < MANY_LOADS)
+      for (const page of pages) page.comeBack()
+      f.equal(`${what}: read`, await lanes.through(reading), 0)
+      f.equal(`${what}: its count`, first.out, bytes)
+      const got = first.bytes.slice(BUFFER * 2, BUFFER * 2 + bytes)
+      f.isTrue(`${what}: what it got`, isSame(got, all.subarray(from, from + bytes)))
+      f.equal(`${what}: calls in TypeScript`, lanes.missed.join(), "")
+      f.isWhole(lanes.h)
+    }
+  },
+  // A handler can jump out of a wait, and then nobody takes the answer of the disk.
+  async "an answer of the disk that nobody has taken is not for the next read"(f) {
+    const { lanes, first } = two(new Lanes(true))
+    const all = longFile(lanes)
+    await first.open(LONG, RIGHT_READ)
+    const page = new ColdFile(lanes.h, LONG, 1)
+    const fd = first.out
+    for (const isLeft of [false, true]) {
+      if (isLeft) page.answerInVain()
+      page.leave()
+      first.now(WASI, "fd_seek", fd, BigInt(PAGE - 100), Whence.SET, STAT)
+      const reading = first.read(fd, 200, BUFFER * 2)
+      await lanes.settle()
+      f.isTrue("it asks", page.isAsked)
+      page.answer()
+      f.equal("read", await lanes.through(reading), 0)
+      f.equal("its count", first.out, 200)
+      const got = first.bytes.slice(BUFFER * 2, BUFFER * 2 + 200)
+      f.isTrue("what it got", isSame(got, all.subarray(PAGE - 100, PAGE + 100)))
+    }
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
     f.isWhole(lanes.h)
   },
   // Every look at the file sees somebody in the middle of a change, unless that one can't have the lock.

@@ -5,7 +5,7 @@
  */
 import { BLOCK, type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { TypeFlag } from "../../../kernel/abi/socket-wire.ts"
-import { Open } from "../../../kernel/abi/wire.ts"
+import { Open, Whence } from "../../../kernel/abi/wire.ts"
 import { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
@@ -19,6 +19,7 @@ import {
   DISK_OWNER,
   Disposition,
   Errno,
+  HandleField,
   Head,
   leftInMemory,
   LibcOpen,
@@ -448,6 +449,55 @@ function peerOf(h: Hand, fd: number): string {
   return errno === 0
     ? bytes.slice(ADDRESS, ADDRESS + view.getUint32(LENGTH, true)).join()
     : `errno ${errno}`
+}
+
+/** In a small memory where this is not a quarter, the disk Worker lets everything go that can leave whenever it brings something. */
+const [SMALL, FEW_LEFT] = [128, 20]
+/** What the disk Worker brings for one question at most. */
+const PAGES_AT_ONCE = 64
+/** No case here waits as often. */
+const TOO_OFTEN = 400
+function positionOf({ task, world: { files, kernel } }: Hand, fd: number): number {
+  const handle = kernel.handleOf(kernel.file(task.slot, fd))
+  const at = files.at.handle + handle * HandleField.WORDS + HandleField.POSITION
+  return files.f[at >> 1]!
+}
+/** Each page of a file has bytes of its own. */
+const markOf = (page: number): number => 1 + (page % 250)
+/**
+ * A program with a file of which only the disk has the pages, each in a place of its own. The rest of memory is full of what a full
+ * disk doesn't take, but for `left` pages. In memory the file is in a volume that is never saved.
+ */
+function crowded(f: Findings, count: number, left: number, isInMemory = false) {
+  const cold = new Cold(f, { pages: SMALL })
+  const { h, near, words } = cold
+  if (isInMemory) {
+    const volume = new Volumes(h.world.files).mount("/open/d", { pages: SMALL })
+    f.isTrue("a volume in memory", volume > FIRST_VOLUME)
+  }
+  const fd = cold.try(() => make(h, "/open/d/pieces"))
+  const other = cold.try(() => make(h, "/open/other"))
+  const program = new Program(h, Math.ceil((BUFFER + (count + 1) * PAGE_BYTES) / WASM_PAGE))
+  const waits = { count: 0 }
+  program.onPark = () => {
+    if (++waits.count > TOO_OFTEN) throw new Error("it asks for ever")
+    cold.serve()
+  }
+  const writes = (to: number, page: number): number | undefined => {
+    program.bytes.fill(markOf(page), BUFFER, BUFFER + PAGE_BYTES)
+    program.list([BUFFER, PAGE_BYTES])
+    return program.writeAt(to, page * PAGE_BYTES)
+  }
+  // From the end to the start, so that no page lies behind the one before it.
+  for (let page = count - 1; page >= 0; page--) {
+    f.equal(`page ${page}`, writes(fd, page), 0)
+    near.disk.commit()
+  }
+  near.forget()
+  cold.file.isDiskFull = true
+  for (let page = 0; words[Head.PAGES_LEFT]! > left && writes(other, page) === 0; page++);
+  waits.count = 0
+  return { cold, program, fd, waits }
 }
 
 /** What another thread does while a call waits. */
@@ -921,6 +971,122 @@ const cases: Cases = {
     cold.cold("a text that has left", (h) => readlink(h, "/many/3/100"), 0)
     f.isWhole(h)
   },
+  "a long read asks the disk no more often than it has to"(f) {
+    for (const run of [8, 24, Infinity]) {
+      for (const pages of [16, 64, 128, 1024]) {
+        const cold = new Cold(f, { pages: 4096 })
+        const { h } = cold
+        const bytes = pages * PAGE_BYTES
+        const fd = cold.try(() => make(h, "/open/long"))
+        const program = new Program(h, Math.ceil((BUFFER + bytes) / WASM_PAGE))
+        const questions: { first: number; count: number }[] = []
+        program.onPark = () => {
+          const [first, count] = [LoadField.FIRST, LoadField.COUNT].map(
+            (field) => cold.words[cold.question + field]!,
+          ) as [number, number]
+          if (cold.isAsked) questions.push({ first, count })
+          cold.serve()
+        }
+        const chunk = Math.min(run, pages)
+        // From the end to the start, so that no run lies behind the one before it.
+        for (let from = (Math.ceil(pages / chunk) - 1) * chunk; from >= 0; from -= chunk) {
+          program.list([BUFFER, (Math.min(from + chunk, pages) - from) * PAGE_BYTES])
+          f.equal("write", program.writeAt(fd, from * PAGE_BYTES), 0)
+          cold.near.disk.commit()
+        }
+        cold.near.forget()
+        questions.length = 0
+        program.list([BUFFER, bytes])
+        f.equal("read", program.readAt(fd, 0), 0)
+        f.equal("its count", program.moved, bytes)
+        const inVain = questions.filter(({ first, count }, index) => {
+          const isAgain = index > 0 && first <= questions[index - 1]!.first
+          return isAgain || count < Math.min(pages - first, PAGES_AT_ONCE)
+        })
+        const what = `${pages} pages, ${chunk} in a row`
+        f.isTrue(`${what}: it asks`, questions.length > 0)
+        f.equal(`${what}: questions for a page again or for too few`, JSON.stringify(inVain), "[]")
+        f.isWhole(h)
+      }
+    }
+  },
+  // The pages push each other out of memory then.
+  "a read ends when there is room for hardly any page, and the full disk takes nothing"(f) {
+    const PAGES = 12
+    const reads = {
+      "two pages": [0, 2 * PAGE_BYTES],
+      "two pages from the middle of one": [FEW_BYTES, 2 * PAGE_BYTES],
+      "a long one": [0, PAGES * PAGE_BYTES],
+      "a long one from the middle of a page": [FEW_BYTES, (PAGES - 1) * PAGE_BYTES],
+      "more than there is": [PAGE_BYTES + FEW_BYTES, PAGES * PAGE_BYTES],
+    } as const
+    const makeRead = (isInMemory: boolean, left: number, name: keyof typeof reads): void => {
+      const [from, bytes] = reads[name]
+      const count = Math.min(bytes, PAGES * PAGE_BYTES - from)
+      for (const isAtPosition of [false, true]) {
+        const { cold, program, fd, waits } = crowded(f, PAGES, left, isInMemory)
+        const how = isAtPosition ? "read" : "pread"
+        const what = `${how} of ${name}, ${isInMemory ? "in memory" : "on the disk"}, ${left} left`
+        f.equal(`${what}: seek`, program.seek(fd, from, Whence.SET), 0)
+        const serve = program.onPark
+        let position = -1
+        program.onPark = () => {
+          position = positionOf(cold.h, fd)
+          serve()
+        }
+        program.bytes.fill(0, BUFFER)
+        program.list([BUFFER, bytes])
+        f.equal(what, isAtPosition ? program.read(fd) : program.readAt(fd, from), 0)
+        f.equal(`${what}: its count`, program.moved, count)
+        const wrong = program.bytes
+          .subarray(BUFFER, BUFFER + count)
+          .findIndex((byte, at) => byte !== markOf(Math.floor((from + at) / PAGE_BYTES)))
+        f.equal(`${what}: the first wrong byte`, wrong, -1)
+        // The disk Worker brings all of a volume in memory for one question.
+        f.isTrue(`${what}: it waited ${waits.count} times`, waits.count > 1 !== isInMemory)
+        const end = isAtPosition ? from + count : from
+        f.equal(`${what}: the position at its last wait`, position, isInMemory ? from : end)
+        f.equal(`${what}: the position after it`, positionOf(cold.h, fd), end)
+        isInRust(f, cold.h, "fd_read", "fd_pread")
+        f.isWhole(cold.h)
+      }
+    }
+    for (const isInMemory of [false, true])
+      for (const left of [0, FEW_LEFT])
+        for (const name of Object.keys(reads))
+          makeRead(isInMemory, left, name as keyof typeof reads)
+  },
+  "a write ends when there is room for hardly any page, and the full disk takes nothing"(f) {
+    const PAGES = 12
+    const writes = {
+      "two pages in part": PAGE_BYTES,
+      "a long one": (PAGES - 2) * PAGE_BYTES,
+    }
+    for (const isInMemory of [false, true])
+      for (const left of [0, FEW_LEFT])
+        for (const [name, bytes] of Object.entries(writes)) {
+          const { cold, program, fd, waits } = crowded(f, PAGES, left, isInMemory)
+          const what = `${name}, ${isInMemory ? "in memory" : "on the disk"}, ${left} left`
+          program.bytes.fill(255, BUFFER, BUFFER + bytes)
+          program.list([BUFFER, bytes])
+          // The full disk takes nothing, but a volume in memory has room for changes to what is there.
+          f.equal(what, program.writeAt(fd, FEW_BYTES), isInMemory ? 0 : Errno.NOSPC)
+          f.equal(`${what}: its count`, program.moved, isInMemory ? bytes : undefined)
+          f.isTrue(`${what}: it waited ${waits.count} times`, waits.count > 0)
+          const end = isInMemory ? FEW_BYTES + bytes : 0
+          const wantedAt = (at: number): number =>
+            at >= FEW_BYTES && at < end ? 255 : markOf(Math.floor(at / PAGE_BYTES))
+          program.list([BUFFER, PAGES * PAGE_BYTES])
+          f.equal(`${what}: a read after it`, program.readAt(fd, 0), 0)
+          f.equal(`${what}: the count of the read`, program.moved, PAGES * PAGE_BYTES)
+          const wrong = program.bytes
+            .subarray(BUFFER, BUFFER + PAGES * PAGE_BYTES)
+            .findIndex((byte, at) => byte !== wantedAt(at))
+          f.equal(`${what}: the first wrong byte`, wrong, -1)
+          isInRust(f, cold.h, "fd_pwrite", "fd_pread")
+          f.isWhole(cold.h)
+        }
+  },
   // As on Linux: a program hears of a part only when the disk is full or can't be read.
   "one write and one read of more than memory holds go on until all is done"(f) {
     for (const { pages, words, waits } of [
@@ -1309,6 +1475,9 @@ const cases: Cases = {
 const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   // The one in TypeScript ends with a part after so many waits.
   "one write and one read of more than memory holds go on until all is done",
+  "a long read asks the disk no more often than it has to",
+  "a read ends when there is room for hardly any page, and the full disk takes nothing",
+  "a write ends when there is room for hardly any page, and the full disk takes nothing",
   "a long write from the middle of a page takes the pages that are left",
   "after any number of renames on a full disk, a file in a directory that has left memory can be deleted",
 ])

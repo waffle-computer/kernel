@@ -207,7 +207,7 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
                 return taken.read(fd, done, how);
             }
             let reply = kernel::read(caller(), fd, wanted, how);
-            if done == 0 && wanted > area::STAGE_BYTES {
+            if done == 0 && (wanted > area::STAGE_BYTES || needs_more(reply)) {
                 taken = Taken::by(reply);
             }
             reply
@@ -278,8 +278,8 @@ impl Taken {
     #[inline(always)]
     fn by(first: Reply) -> Option<Taken> {
         let came = first.result().ok()?;
-        if came == area::STAGE_BYTES {
-            taken_with(came)
+        if came == area::STAGE_BYTES || needs_more(first) {
+            taken_with(came & !moved::NEEDS_MORE)
         } else {
             None
         }
@@ -331,6 +331,11 @@ fn tries_at_place(total: u32) -> Tries {
         step::WHOLE
     };
     Tries::new(Handled::GoesOn).saying(length)
+}
+/// Whether a step has brought less than it could, and yet the read is not over.
+#[inline(always)]
+fn needs_more(step: Reply) -> bool {
+    step.words().1 & moved::NEEDS_MORE != 0
 }
 /// When a read is over that has not filled everything yet.
 #[derive(Clone, Copy, PartialEq, Eq)]
