@@ -479,7 +479,8 @@ impl Reader {
     /// bytes, and the Worker's area says what is left for the others.
     #[inline(always)]
     fn whole(self, me: Caller, from: f64, bytes: u32, count: u32) -> u32 {
-        if bytes <= STAGE_BYTES {
+        // A step that isn't full has come to the end, and the read is over. What somebody has appended since is for the next one.
+        if bytes <= STAGE_BYTES || count < STAGE_BYTES {
             return count;
         }
         count + self.leave(me, from + count as f64, bytes - count)
