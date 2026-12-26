@@ -43,6 +43,7 @@ class TerminalWatch extends CallWatch {
   }
   stored(address: number, old: number, now: number): void {
     if (address === NOTED) return this.closes(now)
+    if (address === ROW + T.Rules + L.RawHead) return this.watching.note(Saw.TYPED, old, now)
     const what = FIELDS.get(address - ROW)
     if (what !== undefined) return this.opens(what, old, now)
     const inRow = address - rowOf(0)

@@ -53,7 +53,7 @@ function programOf(
   return { kernel, calls }
 }
 function hold(context: Context<MaskPlan>): void {
-  const { plan, note } = context
+  const { plan, note, pause } = context
   const { calls } = programOf(context, holderOf)
   const claim = (): boolean => {
     const signal = calls.claim()
@@ -68,6 +68,7 @@ function hold(context: Context<MaskPlan>): void {
   }
   const isDone = (): boolean => calls.isOver() || handle()
   for (let round = 0; round < plan.rounds; round++) {
+    for (let step = 0; step < plan.rests; step++) pause()
     note(N.BLOCKS, round)
     if (calls.change(MaskChange.Block, maskOf(SIGNAL), isDone)) return
     note(N.HOLDS, round)

@@ -108,7 +108,8 @@ export function untold(
   const lost = [When.BEFORE_THE_CHANGE, When.AFTER_THE_CHANGE].flatMap((when) =>
     numbers.flatMap((number) => {
       const heard = hearings(plan, isChanged, when, [number])
-      return heard?.[0]!.includes(number) ? [[[], ...heard.slice(1)]] : []
+      if (!heard || !heard[0]!.includes(number)) return []
+      return [[[], ...heard.slice(1)]]
     }),
   )
   return [never].concat(lost)
