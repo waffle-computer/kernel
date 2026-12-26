@@ -25,6 +25,7 @@ import { TerminalKnown } from "./known.ts"
 import {
   DROPPED_IN_READ,
   HUNG_UP,
+  LINE_IN_READ,
   MUTED,
   SEEN_FIRST,
   SHOWN_LATE,
@@ -180,13 +181,57 @@ const LATER: readonly (readonly Typed[])[] = [
     { afterMs: 200, letters: 5, isOpen: true },
   ],
 ]
+/** The shell asks for whole lines too. So nobody can read what comes just before the time is over. */
+const NO_LINE: readonly Typed[] = [
+  { afterMs: 97, letters: 1, isOpen: true },
+  { afterMs: 200, letters: 5 },
+]
+/** The reader is stopped. Another key comes meanwhile, which goes too, and the time is over before the reader goes on. */
+const STOPPED_READER: TerminalPlan = {
+  ...ROBBED,
+  types: [
+    FEW,
+    { afterMs: 50, letters: 1, isOpen: true },
+    { afterMs: 200, letters: 5, isOpen: true },
+  ],
+  asks: [{ afterMs: 60, what: Asks.DROP, value: Flush.INPUT }],
+  sends: [
+    { to: 1, afterMs: 10, signal: Signal.STOP },
+    { to: 1, afterMs: 110, signal: Signal.CONT },
+  ],
+}
+/** The shell brings the same group to the front once more. That wakes the reader before its time is over, and it finds nothing. */
+const WOKEN: TerminalPlan = {
+  ...ROBBED,
+  types: [FEW, { afterMs: 200, letters: 5, isOpen: true }],
+  asks: [
+    { afterMs: 10, what: Asks.DROP, value: Flush.INPUT },
+    { afterMs: 10, what: Asks.GROUP, value: 0 },
+  ],
+}
 class Robbed extends LockOrders<TerminalPlan> {
   *all(): Generator<Case<TerminalPlan>> {
-    for (const afterMs of ROBBED_MS)
-      for (const later of LATER) {
-        const asks = [{ afterMs, what: Asks.DROP, value: Flush.INPUT }]
+    for (const afterMs of ROBBED_MS) {
+      const asks = [{ afterMs, what: Asks.DROP, value: Flush.INPUT }]
+      for (const later of LATER)
         yield this.caseWith([], { plan: { ...ROBBED, asks, types: [FEW].concat(later) } })
-      }
+      const fresh = [{ afterMs, what: Asks.FRESH, value: Mode.LINES }]
+      yield this.caseWith([], { plan: { ...ROBBED, asks: fresh, types: [FEW].concat(NO_LINE) } })
+    }
+    for (const plan of [STOPPED_READER, WOKEN]) yield this.caseWith([], { plan })
+  }
+}
+/** While the reader waits for more keys than there are, or for the first one, the shell asks for whole lines. Then a short one comes. */
+const LINED: TerminalPlan = {
+  ...ROBBED,
+  asks: [{ afterMs: 10, what: Asks.MODE, value: Mode.LINES }],
+}
+const ONE_KEY: Typed = { afterMs: 0, letters: 1, isOpen: true }
+const SHORT_LINE: Typed = { afterMs: 20, letters: 1 }
+class Lined extends LockOrders<TerminalPlan> {
+  *all(): Generator<Case<TerminalPlan>> {
+    for (const types of [[SHORT_LINE], [ONE_KEY, SHORT_LINE]])
+      yield this.caseWith([], { plan: { ...LINED, types } })
   }
 }
 /** A writer finds no room. In that try it stands still before each of its accesses, until the page has taken all that was printed. */
@@ -269,6 +314,11 @@ export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
       // Only the core in TypeScript does this wrong.
       suite.wasm ? [DROPPED_IN_READ] : [DROPPED_IN_READ, TerminalKnown.END_OF_DROPPED_INPUT],
       (runner) => new Robbed(runner, suite, ROBBED, PAGE).all(),
+    ),
+    "a-line-during-a-read": searchOf(
+      suite,
+      suite.wasm ? [LINE_IN_READ] : [LINE_IN_READ, TerminalKnown.LINE_ENDS_A_READ],
+      (runner) => new Lined(runner, suite, LINED, PAGE).all(),
     ),
     "every-end-of-a-shell": everyEndOf(suite, {
       plans: [STOPPED],

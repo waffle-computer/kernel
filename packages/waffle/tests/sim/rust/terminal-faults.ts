@@ -200,6 +200,14 @@ const ofInput = [
     "readable(line) + 1",
   ),
   fault("read-ignores-the-least-count", LINES, SLAVE, "count >= needs.least as u32", "true"),
+  // As in TypeScript, where it is a known fault.
+  fault(
+    "line-ends-a-read-that-asks-for-more",
+    LINES,
+    SLAVE,
+    "step.is_later() && begun.is_none()",
+    "step.is_later() && begun.is_none() || is_line",
+  ),
   fault(
     "read-without-its-time-limit",
     GOES_ON,

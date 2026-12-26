@@ -42,6 +42,7 @@ export const SHORT_LISTS: readonly Name[] = [
   "keys-while-the-settings-change",
   "keys-while-the-input-is-thrown-away",
   "input-thrown-away-during-a-read",
+  "a-line-during-a-read",
   "every-end-of-a-shell",
 ]
 export const ONLY_IN_ORDERS = {
@@ -68,4 +69,5 @@ export const ONLY_IN_ORDERS = {
   "page-asks-who-is-left-after-its-last-look": "every-stop-of-the-page-in-its-first-look",
   "output-of-an-ended-writer-never-told": "every-end-of-a-writer",
   "keys-dropped-that-nobody-has-looked-at": "keys-while-the-input-is-thrown-away",
+  "read-ends-as-soon-as-its-input-is-gone": "input-thrown-away-during-a-read",
 } satisfies Readonly<Record<string, Name>>

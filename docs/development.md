@@ -165,7 +165,8 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   reader has to get. `terminal/orders.ts` ends a writer before each access of its calls, also while it does
   the page's work, or ends the shell. In other lists somebody stands still with the lock while the page
   types, so that a key stops the output while it has no room, or comes just before the shell throws the
-  input away. In one list the shell does that while a program waits for the rest of its keys.
+  input away. In one list the shell does that while a program waits for the rest of its keys, and in another
+  it asks for whole lines then, and a short line comes.
 
 Some things do not happen in these suites yet:
 
@@ -178,11 +179,21 @@ Some things do not happen in these suites yet:
 - `file-locks`: no program opens a file twice, and none closes its last descriptor of one before it ends.
 - `terminal`: one program reads at most, and it always waits for what is typed. Nobody types more than the
   terminal has room for. No program has a handler for the signal of a new size, so nobody checks that it
-  comes. When a Worker hears that it has to stop, nothing tidies up after the call that was cut short.
+  comes. Nobody checks either whether the group in front is told when the shell ends after the page has shut
+  the terminal. Of the time limit of a `read` the checks see that the call does not come back before half of
+  it is over, and that it does come back, but not how late. When a Worker hears that it has to stop, nothing
+  tidies up after the call that was cut short.
 
-One fault is known here, and only the core in TypeScript has it. A `read` with a least count and a time limit
-answers 0, which means the end of the input, when the shell throws the input away and no other key comes until
-the time is over. The checks let that pass and nothing else, and `parts/terminal/known.ts` names it.
+Two faults are known here, and only the core in TypeScript has them. Both are about a `read` with a least
+count and a time limit, and `parts/terminal/known.ts` names them:
+
+- The shell throws the input away while the call waits for more keys. When the time is over, the call answers
+  0, which means the end of the input. While the terminal is open, the checks let a 0 pass only when input was
+  thrown away during the call, the call has lasted at least as long as its time limit, and there was nothing
+  that it could take.
+- The shell asks for whole lines while the call waits. Then one line ends the call, although it is shorter
+  than the least count. The checks let a line do that on this core only. Any other short answer needs a reason
+  on both cores: no key came for half of the time limit, the program was stopped, or the terminal is shut.
 
 They all use the kernel's lock too, and its checks hold there as well. In the end the rules in
 `lab/isolation/rules.ts` look at all tables. `test:sim` goes through the short lists, and

@@ -202,7 +202,15 @@ const ofInput = [
     "    if (tenthsOf(read) > 0) this.setLimit(line, state, tenthsOf(read))\n",
     "",
   ),
-  // Beside the known fault: here nobody has thrown anything away.
+  // These two stand beside the known fault. Here the time is not over yet.
+  fault(
+    "read-ends-as-soon-as-its-input-is-gone",
+    ENDS,
+    TTY,
+    "    if (isOver) return 0\n",
+    "    if (isOver || (begun !== 0 && state.until !== Infinity && line.readable === 0)) return 0\n",
+  ),
+  // And here nobody has thrown anything away.
   fault(
     "read-gives-up-before-the-first-key",
     ENDS,

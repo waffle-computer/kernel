@@ -58,6 +58,8 @@ export const MUTED = "terminal.muted"
 export const SEEN_FIRST = "terminal.interrupted-before-input-is-dropped"
 /** The shell has thrown the input away while a `read` that had seen some keys waited for more. */
 export const DROPPED_IN_READ = "terminal.input-dropped-during-a-read"
+/** Somebody has asked for whole lines since a `read` began that asks for several keys, and it takes a line. */
+export const LINE_IN_READ = "terminal.line-during-a-read"
 /** A Worker had ended between a change that prints and the word that tells the page, and somebody else told it. */
 export const TOLD_LATER = "terminal.output-told-by-another-one"
 /** The page took output when the shell had already seen its last program end. */
