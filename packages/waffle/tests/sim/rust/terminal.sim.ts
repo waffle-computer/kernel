@@ -15,10 +15,9 @@ const ONLY_IN_ORDERS = {
   "output-of-an-ended-writer-never-told": "every-end-of-a-writer-in-rust",
   "keys-dropped-that-nobody-has-looked-at": "keys-while-the-input-is-thrown-away-in-rust",
 } as const
-/** Those that take less than two minutes. */
+/** Those that take less than a minute. */
 const SHORT_LISTS = [
   "a-writer-that-sees-to-the-page-in-rust",
-  "every-stop-of-a-writer-without-room-in-rust",
   "every-stop-of-the-page-in-its-first-look-in-rust",
   "keys-after-the-output-is-stopped-in-rust",
   "keys-while-the-settings-change-in-rust",
@@ -26,8 +25,11 @@ const SHORT_LISTS = [
   "input-thrown-away-during-a-read-in-rust",
   "every-end-of-a-shell-in-rust",
 ] as const
+const LONG_LIST = "every-stop-of-a-writer-without-room-in-rust"
 
 testSeeds(terminalInRust, SEEDS)
 testFaults(terminalInRust, faultsForSeeds(terminalInRust, ONLY_IN_ORDERS))
 testFaultsInOrders(ONLY_IN_ORDERS, partSearchesInRust, [terminalInRust])
 for (const name of SHORT_LISTS) testOrders(name, partSearchesInRust[name])
+// All of these orders take more than a minute.
+testOrders(LONG_LIST, partSearchesInRust[LONG_LIST], 7)
