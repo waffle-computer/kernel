@@ -73,26 +73,14 @@ function world(file = new FileInMemory(), limit = LIMIT, sizes = SIZES) {
     asked++
     keeper().serveLoads()
   }
-  /** Which row of the questions waits for an answer, or -1. */
-  const question = (): number => {
-    // The undo log is right behind the questions.
-    for (let row = Head.LOADS; row < at.undo; row += LoadField.WORDS)
-      if (w[row + LoadField.STATE] === LoadState.ASKED) return row
-    return -1
-  }
-  /** The program has asked, and hears what the Worker says to that. */
-  const answered = (): number => {
-    const row = question()
-    answer()
-    return w[row + LoadField.ERRNO]!
-  }
   let syncs = 0
   const commit = (): number => {
     syncs++
     return keeper().commit()
   }
-  const loader = { load: answered, names: answered, room: answered }
-  const store = new Programs(workerOn(memory, at, WORKER, []), { commit, loader })
+  const store = new Programs(workerOn(memory, at, WORKER, []))
+  store.onSync = commit
+  store.onLoad = answer
   /** Adds pages until there is no room, or there are `most`. Each says which one it is. */
   const fill = (path: string, most = Infinity): { pages: number; answer: number } => {
     const handle = store.open(path, MAKE, 0o644)
@@ -146,7 +134,6 @@ function world(file = new FileInMemory(), limit = LIMIT, sizes = SIZES) {
     store,
     file,
     answer,
-    question,
     counts,
     fill,
     wrongPages,
@@ -383,7 +370,7 @@ test("pages that the Worker is just taking over still count, for `df` and for wh
   const { pages } = fill("/a", SMALL_LIMIT - 10)
   const other = store.open("/b", MAKE, 0o644)
   const waits = new Error("it waits for the Worker")
-  const { loader } = store
+  const { onLoad } = store
   const seen: unknown[] = []
   meanwhile = () => {
     const { free, available } = room("/")
@@ -391,11 +378,11 @@ test("pages that the Worker is just taking over still count, for `df` and for wh
     const wait = (): never => {
       throw waits
     }
-    store.loader = { load: wait, names: wait, room: wait }
+    store.onLoad = wait
     expect(() => {
       for (let at = 0; at < SMALL_LIMIT; at++) store.write(other, new Uint8Array(PAGE), at * PAGE)
     }).toThrow(waits)
-    store.loader = loader
+    store.onLoad = onLoad
     seen.push(room("/").free)
   }
   keeper().commit()
@@ -484,15 +471,15 @@ test("the Worker is needed before the last page is gone, and not for a few", asy
 })
 
 test("a full table of files needs the Worker too, also while there are pages enough", async () => {
-  const { w, at, store, question } = world()
+  const { w, at, store } = world()
   const waits = new Error("it waits")
   let [asked, first] = [0, 0]
-  const waitForEver = (): never => {
-    asked = question()
+  const waitForEver = (load: number): never => {
+    asked = load
     first = w[asked + LoadField.FIRST]!
     throw waits
   }
-  store.loader = { load: waitForEver, names: waitForEver, room: waitForEver }
+  store.onLoad = waitForEver
   const starting = needed(w, at)
   const fillTable = (): void => {
     for (let made = 0; store.mkdir(`/d${made}`, 0o755) === 0; made++);
@@ -565,7 +552,7 @@ test("a small limit needs the Worker as soon as it is reached, because something
   const waitForEver = (): never => {
     throw waits
   }
-  store.loader = { load: waitForEver, names: waitForEver, room: waitForEver }
+  store.onLoad = waitForEver
   const starting = needed(w, at)
   expect(() => fill("/a")).toThrow(waits)
   await starting

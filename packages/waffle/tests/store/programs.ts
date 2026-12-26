@@ -96,20 +96,22 @@ export class Programs {
   private waits(): void {
     const { w } = this
     const load = Head.LOADS + (FIRST_PROCESS_LOAD + this.task.slot) * LoadField.WORDS
-    if (Atomics.load(w, load + LoadField.STATE) === LoadState.ASKED) {
-      const [row, first] = [w[load + LoadField.INODE]!, w[load + LoadField.FIRST]!]
-      // A commit inside bring can serve other requests. It must not take this one again.
-      Atomics.store(w, load + LoadField.STATE, LoadState.NONE)
-      w[load + LoadField.ERRNO] = this.bring(row, first, w[load + LoadField.COUNT]!)
-      Atomics.store(w, load + LoadField.STATE, LoadState.DONE)
-      return
-    }
+    if (Atomics.load(w, load + LoadField.STATE) === LoadState.ASKED) return this.onLoad(load)
     const want = Atomics.load(w, Head.SYNC_WANT)
     if (want === Atomics.load(w, Head.SYNC_DONE)) throw new Error("nobody can end this wait")
     const errno = this.onSync()
     if (Atomics.load(w, Head.SYNC_DONE) - want >= 0) return
     Atomics.store(w, Head.SYNC_ERRNO, 0 - errno)
     Atomics.store(w, Head.SYNC_DONE, want)
+  }
+  /** The disk Worker can serve this request itself, or we can pass it to the loader here. */
+  onLoad = (load: number): void => {
+    const { w } = this
+    const [row, first] = [w[load + LoadField.INODE]!, w[load + LoadField.FIRST]!]
+    // A commit inside bring can serve other requests. It must not take this one again.
+    Atomics.store(w, load + LoadField.STATE, LoadState.NONE)
+    w[load + LoadField.ERRNO] = this.bring(row, first, w[load + LoadField.COUNT]!)
+    Atomics.store(w, load + LoadField.STATE, LoadState.DONE)
   }
   /** 0, or a negative errno. */
   private bring(row: number, first: number, count: number): number {
