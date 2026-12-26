@@ -1,4 +1,4 @@
-/** All lists of orders of the lock, and the faults that need them. */
+/** All lists of orders of the lock, and the faults that are looked for in them. */
 import { livesSearches } from "./lives/orders.ts"
 import type { Search } from "./scripted.ts"
 import { turnSearches } from "./turns/orders.ts"
