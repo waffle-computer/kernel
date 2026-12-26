@@ -230,8 +230,8 @@ pub fn read_behind(
     }
     Err(Refusal::NotHere)
 }
-/// A device doesn't change, so nobody needs the lock to read it. But between two steps another thread may put a file at the
-/// descriptor, so the first of several keeps the device.
+/// A device doesn't change, so nobody needs the lock to read it. But another thread may put something else at the descriptor
+/// meanwhile, and then the read begins anew. The first of several steps keeps the device for the others.
 #[inline(always)]
 fn step_of_device(
     outside: &mut Outside,
@@ -243,14 +243,16 @@ fn step_of_device(
 ) -> Result<u32, Stop> {
     let number = file.row().aux().get();
     let count = read_device(outside, me, number, bytes)?;
-    let is_last = count == 0 || !step.has_more();
-    if is_last || !me.has_threads() || !me.thread.uses().is(None) {
-        return Ok(count);
+    // Without other threads too: the one that has put something else there may have ended since.
+    if count > 0 && step.has_more() && me.thread.uses().is(None) {
+        return keep_device(outside, me.number(), fd, step, number, count).unpack();
     }
-    keep_device(outside, me.number(), fd, step, number, count).unpack()
+    if !is_device(opened(me, fd, step)?, number) {
+        return Err(ANOTHER_BY_NOW.into());
+    }
+    Ok(count)
 }
-/// A function of its own: inside of `read` it would need a stack in memory. Answers `count`, what the step has brought from the device
-/// with this `number`. When the descriptor stands for something else by now, also for another device, the read begins anew.
+/// A function of its own: inside of `read` it would need a stack in memory. Answers `count`, what the step has brought.
 #[inline(never)]
 fn keep_device(
     outside: &mut Outside,
@@ -263,14 +265,18 @@ fn keep_device(
     let me = Caller::of(caller);
     Packed::new(lock::with(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
-        let row = file.row();
-        let is_same = row.kind().is(FileKind::Device) && row.aux().is(number);
-        if !is_same || !row.flags().get().may_read() {
+        if !is_device(file, number) {
             return Err(ANOTHER_BY_NOW.into());
         }
         keep(locked, me, file, step);
         Ok(count)
     }))
+}
+/// Whether this is the device with this number, open for reading.
+#[inline(always)]
+fn is_device(file: FileId, number: i32) -> bool {
+    let row = file.row();
+    row.kind().is(FileKind::Device) && row.aux().is(number) && row.flags().get().may_read()
 }
 /// One that has nothing, or only zeros. JavaScript has the random ones.
 #[inline(always)]

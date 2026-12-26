@@ -15,6 +15,7 @@ import {
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
+import { THREAD_OVER } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { Errno, F, Head, P, Task } from "../core.ts"
 import {
   copyOf,
@@ -46,7 +47,7 @@ import { RESULT } from "./socket-steps.ts"
 import { secondThread } from "./talker.ts"
 import { tallies } from "./version.ts"
 
-const PATH = "/open/read"
+const [PATH, THIRD] = ["/open/read", "/open/third"]
 const [OWN, SPARE] = [0, 1] as const
 const LENGTH = 40_000
 const WANTED = 5000
@@ -257,39 +258,57 @@ const LONG_TEXT = text(Kind.New, LONG)
 /** What a long read may be of, and whether it has all of that and nothing else. The one without a device is a file. */
 interface Source {
   readonly device?: Device
-  isAll(got: Uint8Array): boolean
+  isAll(got: Uint8Array, wanted: number): boolean
 }
 const sources = {
-  "a file": { isAll: (got) => has(got, LONG_TEXT) },
+  "a file": { isAll: (got, wanted) => has(got, LONG_TEXT.subarray(0, wanted)) },
   nothing: { device: Device.NULL, isAll: (got) => got.length === 0 },
   zeros: {
     device: Device.ZERO,
-    isAll: (got) => got.length === LONG && got.every((byte) => byte === 0),
+    isAll: (got, wanted) => got.length === wanted && got.every((byte) => byte === 0),
   },
   "random bytes": {
     device: Device.URANDOM,
-    isAll: (got) => got.length === LONG && isRandom(got),
+    isAll: (got, wanted) => got.length === wanted && isRandom(got),
   },
 } as const satisfies Readonly<Record<string, Source>>
 type SourceName = keyof typeof sources
-const swaps: readonly (readonly [first: SourceName, second: SourceName])[] = [
-  ["zeros", "a file"],
-  ["random bytes", "a file"],
-  ["zeros", "nothing"],
-  ["zeros", "random bytes"],
-  ["random bytes", "zeros"],
+enum Then {
+  /** The other thread ends right after that. */
+  Ends = "and ends",
+  /** The place of the first one in the tables goes to a device that somebody else opens. */
+  Reused = "and somebody opens a third one",
+}
+/** What another thread puts in the place of the first one, and what happens right after that. */
+interface Swap {
+  readonly first: SourceName
+  readonly second: SourceName
+  readonly then?: Then
+  readonly wanted?: number
+}
+const swaps: readonly Swap[] = [
+  { first: "zeros", second: "a file" },
+  { first: "random bytes", second: "a file" },
+  { first: "zeros", second: "nothing" },
+  { first: "zeros", second: "random bytes" },
+  { first: "random bytes", second: "zeros" },
+  { first: "zeros", second: "a file", then: Then.Ends },
+  { first: "random bytes", second: "nothing", then: Then.Ends },
+  { first: "zeros", second: "a file", then: Then.Reused },
+  { first: "zeros", second: "a file", then: Then.Reused, wanted: SHORT },
 ]
-const longReads = {
+const reads = {
   read: (program: Program, fd: number) => program.read(fd),
   pread: (program: Program, fd: number) => program.readAt(fd, 0),
 } as const
 /** From some step on the number of a device stands for something else. The read is all of one of the two. */
 function readWhileReplaced(
-  how: keyof typeof longReads,
-  [first, second]: (typeof swaps)[number],
+  how: keyof typeof reads,
+  { first, second, then, wanted = LONG }: Swap,
   bad: string[],
 ): string {
-  const name = `${how} of ${first} while another thread puts ${second} there`
+  const what = `${how} ${wanted} bytes of ${first} while another thread puts ${second} there`
+  const name = then ? `${what} ${then}` : what
   const h = new Hand(false)
   fill(h, PATH, LONG_TEXT)
   h.chmod(PATH, 0o666)
@@ -300,23 +319,26 @@ function readWhileReplaced(
   }
   const own = opens("/open/first", sources[first])
   const theirs = opens("/open/second", sources[second])
+  h.world.files.device(THIRD, Device.URANDOM)
   const helper = secondThread(h)
   const act = (other: Hand): void => {
     if (other.world.calls.dup(helper, theirs, own, true, false) !== own) throw new Error("it stays")
+    if (then === Then.Ends) other.world.kernel.end(helper.slot, THREAD_OVER)
+    if (then === Then.Reused && other.open(THIRD) < 0) throw new Error("nobody opens it")
   }
   return atEachStep(name, h, OWN, act, (step) => {
     const wrong = (what: string): void => void bad.push(`${name}, at step ${step}: ${what}`)
     const program = new Program(h, SOCKET_PAGES)
-    program.list([BUFFER, LONG])
-    const errno = longReads[how](program, own)
+    program.list([BUFFER, wanted])
+    const errno = reads[how](program, own)
     const got = program.bytes.slice(BUFFER, BUFFER + (program.moved ?? 0))
-    const isOfSecond = sources[second].isAll(got)
-    if (errno !== 0 || !(isOfSecond || sources[first].isAll(got)))
+    const isOfSecond = sources[second].isAll(got, wanted)
+    if (errno !== 0 || !(isOfSecond || sources[first].isAll(got, wanted)))
       wrong(`errno ${errno}, ${got.length} bytes that are not all of one`)
     if (tallies.at(-1)?.calls[`fd_${how}`]?.missed !== 0) wrong("it goes on to TypeScript")
     if (second !== "a file") return
     const at = h.world.calls.seek(h.task, theirs, 0, Whence.CUR)
-    if (at !== (isOfSecond && how === "read" ? LONG : 0)) wrong(`the file is at ${at}`)
+    if (at !== (isOfSecond && how === "read" ? wanted : 0)) wrong(`the file is at ${at}`)
   })
 }
 
