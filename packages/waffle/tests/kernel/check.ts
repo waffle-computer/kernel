@@ -117,7 +117,8 @@ export async function bootWith(
   }
   return bootImage(new SystemImage(await loadImage(rows, load)), trace, { copiesOf, ...more })
 }
-const usualCore = (modules: CoreModules, around: Around): RustCore => {
+/** A core of the build that `LAB_CORE` names. */
+export const usualCore = (modules: CoreModules, around: Around): RustCore => {
   const isChecked = coreNamed(process.env.LAB_CORE) === Core.CHECKED
   return new (isChecked ? CheckedCore : RustCore)(modules, around)
 }

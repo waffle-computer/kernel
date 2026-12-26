@@ -14,12 +14,14 @@ import {
   PAGE_OWNER,
   ProcState,
   SharedStore,
+  Task,
   begin as beginSystem,
   kernelLayout,
   signaled,
   valueOf,
 } from "../core.ts"
 import { newWorker, tablesFor } from "../world.ts"
+import { SLOW } from "../../../kernel/abi/gate.ts"
 
 /** Numbers of Workers. The last one starts the next program. */
 export const [STARTER, FIRST, SECOND, THIRD, NEXT] = [1, 2, 3, 4, 5] as const
@@ -117,6 +119,43 @@ export function leave({ slot, kernel }: Thread): void {
   const why = kernel.proc(slot, P.Kill)
   expect(why).not.toBe(0)
   kernel.end(slot, why === LEAVING ? kernel.exitOf(slot) : signaled(why))
+}
+
+/** Where the program has a mask. */
+const SET_AT = 8
+export interface Changed {
+  /** `SLOW` when it needs the lock for it. */
+  readonly result: number
+  /** False when the change has fewer steps. */
+  readonly isInside: boolean
+}
+/**
+ * A thread changes its mask as programs do: without the lock where that goes, and else `withLock`. `happens` comes at the given
+ * step of that at which nobody has the lock.
+ */
+export function changeMask(
+  { page: { memory, at, mutex }, slot: home, pid }: Scene,
+  { slot, kernel: { worker } }: Thread,
+  how: MaskChange,
+  signals: number,
+  { step, happens, withLock = false }: Interruption,
+): Changed {
+  let left = step
+  const interrupt = (): void => {
+    if (mutex.holder === 0 && --left === 0) happens()
+  }
+  const caller = new Task(slot, pid, home)
+  const { five, guest } = newWorker(memory, at, worker, [caller], interrupt)
+  // A program's masks begin with signal 1.
+  guest.view.setBigUint64(SET_AT, BigInt(signals >>> 1), true)
+  const result = five.quickMask(how, SET_AT, 0)
+  if (result === SLOW && withLock) five.mask(how, SET_AT, 0)
+  return { result, isInside: left <= 0 }
+}
+interface Interruption {
+  readonly step: number
+  readonly happens: () => void
+  readonly withLock?: boolean
 }
 
 const signalsIn = (mask: number): string =>

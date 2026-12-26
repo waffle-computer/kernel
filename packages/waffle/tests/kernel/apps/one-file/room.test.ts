@@ -5,8 +5,8 @@ import { compile } from "../../../../kernel/worker/compile.ts"
 import type { MemoryLimits } from "../../../../kernel/worker/memory-budget.ts"
 import { SuspendHost } from "../../../../kernel/worker/suspend-host.ts"
 import { rewriteInterruptsOwned } from "../../../../interrupt/rewriter-internal.ts"
-import { endApp, Kernel, Signal, startErrnoOf } from "../../core.ts"
-import { sceneOf } from "../../scene.ts"
+import { endApp, Signal, startErrnoOf } from "../../core.ts"
+import { sceneOf, workerBeside } from "../../scene.ts"
 import { build } from "../../worker/module.ts"
 import { type Page, pageOn } from "../page.ts"
 import { RUNNABLE } from "./changes.ts"
@@ -41,7 +41,7 @@ test.each([
       memory: LIMITS,
       compile: (id, source, checked, signal) => compile(id, source, ADMISSION, checked, signal),
     })
-    const { kernel, slots } = host
+    const { slots } = host
     const page = await withPrograms(host, {
       large: build({ functions: [{ code: [], export: "_start" }], pages: KEPT }),
       small: ending(LOOKED_AT, bytes),
@@ -50,8 +50,8 @@ test.each([
     expect(endOf((await page.ended())[1])).toBe(0)
     expect(slots.held).toBe(KEPT)
     // What the programs of another Worker have.
-    const { memory, at } = kernel
-    new Kernel(memory, at, 1).countMemory(LIMITS.pages - KEPT - free)
+    const { kernel } = await workerBeside(host, 1)
+    kernel.countMemory(LIMITS.pages - KEPT - free)
     page.start("/work/small")
     expect(endOf((await page.ended())[1])).toBe(LOOKED_AT)
   },

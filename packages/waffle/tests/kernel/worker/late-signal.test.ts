@@ -4,10 +4,10 @@
  */
 import { afterAll, expect, test } from "bun:test"
 import { SLOW } from "../../../kernel/abi/gate.ts"
-import { Disposition, Files, Kernel, MaskChange, P, THREAD_OVER, makeFast } from "../core.ts"
-import { chooseForFile } from "../scene.ts"
+import { Disposition, Kernel, MaskChange, P, THREAD_OVER } from "../core.ts"
+import { chooseForFile, testSteps } from "../scene.ts"
 import {
-  FIRST,
+  type Changed,
   type Scene,
   type Thread,
   CONT,
@@ -16,6 +16,7 @@ import {
   USR1,
   USR2,
   bits,
+  changeMask,
   dispose,
   mask,
   scene,
@@ -140,26 +141,9 @@ test("a signal is seen also when the process goes on in the middle of that look"
   expect(kernel.wouldHoldBack(second.slot)).toBe(true)
 })
 
-/** Where the program has a mask, and how much memory it has. */
-const [SET_AT, GUEST_BYTES] = [8, 64] as const
-interface Quick {
-  readonly result: number
-  /** False when the change has fewer steps. */
-  readonly isInside: boolean
-}
-/** A thread changes its mask without the lock, and `happens` comes at the given step of that. */
-function quickly(all: Scene, { kernel, slot }: Thread, step: number, happens: () => void): Quick {
-  let left = step
-  const files = new Files(all.page.memory, all.page.at, FIRST + 1)
-  const fast = makeFast(kernel, files, {} as never, () => {
-    if (--left === 0) happens()
-  })
-  const view = new DataView(new ArrayBuffer(GUEST_BYTES))
-  // A program's masks begin with signal 1.
-  view.setInt32(SET_AT, bits(USR1) >>> 1, true)
-  const result = fast.quickMask(slot, all.slot, view, GUEST_BYTES, MaskChange.Block, SET_AT, 0)
-  return { result, isInside: left <= 0 }
-}
+/** A thread blocks a signal without the lock, and `happens` comes at the given step of that. */
+const quickly = (all: Scene, thread: Thread, step: number, happens: () => void): Changed =>
+  changeMask(all, thread, MaskChange.Block, bits(USR1), { step, happens })
 test("a mask doesn't change without the lock while it would hold back a signal that has come", () => {
   const all = caught()
   const { second } = all
@@ -171,15 +155,18 @@ test("a mask doesn't change without the lock while it would hold back a signal t
   expect(quickly(all, second, 0, () => {}).result).toBe(0)
   expect(all.page.proc(second.slot, P.Blocked)).toBe(bits(USR1))
 })
-test("a mask doesn't change without the lock while somebody who has it may have looked at the old mask", () => {
-  const all = caught()
-  const { second, starter } = all
-  const { result } = quickly(all, second, 1, () => void starter.mutex.take())
-  expect(result).toBe(SLOW)
-  expect(all.page.proc(second.slot, P.Blocked)).toBe(0)
-  starter.mutex.drop()
-})
-test("a signal that comes in the middle of that change is not lost either", () => {
+testSteps(
+  "a mask doesn't change without the lock while somebody who has it may have looked at the old mask",
+  () => {
+    const all = caught()
+    const { second, starter } = all
+    const { result } = quickly(all, second, 1, () => void starter.mutex.take())
+    expect(result).toBe(SLOW)
+    expect(all.page.proc(second.slot, P.Blocked)).toBe(0)
+    starter.mutex.drop()
+  },
+)
+testSteps("a signal that comes in the middle of that change is not lost either", () => {
   let step = 1
   for (let isInside = true; isInside; step++) {
     const all = caught()

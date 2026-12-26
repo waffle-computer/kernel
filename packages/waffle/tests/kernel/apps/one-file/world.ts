@@ -5,7 +5,7 @@ import { admit } from "../../../../kernel/worker/admission/admit.ts"
 import { compile } from "../../../../kernel/worker/compile.ts"
 import { type HostOptions, Spread } from "../../../../kernel/worker/options.ts"
 import { SuspendHost } from "../../../../kernel/worker/suspend-host.ts"
-import { bootWith } from "../../check.ts"
+import { bootWith, usualCore } from "../../check.ts"
 import {
   appCount,
   auditFiles,
@@ -111,10 +111,13 @@ export class ApartHost extends SuspendHost {
     return true
   }
 }
-/** A second Worker beside that of `host`. It starts whatever that one doesn't. */
+/** A second Worker beside that of `host`, with the same core. It starts whatever that one doesn't. */
 export function beside(
-  { files, kernel: { memory, at }, image }: SuspendHost,
-  options: Pick<HostOptions, "compile" | "checked">,
+  { files, kernel: { memory, at }, image, core }: SuspendHost,
+  {
+    coreOf = usualCore,
+    ...options
+  }: Pick<HostOptions, "compile" | "checked"> & Pick<Options, "coreOf">,
   Host = SuspendHost,
   OwnFiles = Files,
 ): SuspendHost {
@@ -124,6 +127,7 @@ export function beside(
     companion: () => Promise.reject(new Error("nobody forks")),
     // Both Workers have the same page.
     want: (question) => files.questions.tell?.(question),
+    core: core && ((around) => coreOf(core.modules, around)),
     ...options,
   })
   host.open()
@@ -167,16 +171,16 @@ export interface World extends Page {
 }
 export async function world({ isApart = false, ...options }: Options = {}): Promise<World> {
   const Host = isApart ? ApartHost : SuspendHost
+  const own = { compile: compileChecked, ...watchedCore() }
   const host = await boot({
     Files: WatchedFiles,
     Host,
-    compile: compileChecked,
-    ...watchedCore(),
+    ...own,
     ...options,
   })
   const { files } = host
   const hosts = [host]
-  if (isApart) hosts.push(beside(host, { compile: compileChecked }, Host, WatchedFiles))
+  if (isApart) hosts.push(beside(host, own, Host, WatchedFiles))
   const scene = await sceneOf(host)
   const other = new OtherProcess(scene)
   // Every system begins with the folder above it.

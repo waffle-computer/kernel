@@ -3,22 +3,11 @@
  * must come out is what Linux does.
  */
 import { afterAll, expect, test } from "bun:test"
-import { GONE, SignalInfo } from "../../../kernel/abi/calls.ts"
 import { SignalMode } from "../../../kernel/abi/wire.ts"
-import { SystemImage } from "../../../kernel/late/system-image.ts"
-import {
-  CombinedCalls,
-  Disposition,
-  Files,
-  MaskChange,
-  P,
-  Signal,
-  THREAD_OVER,
-  Task,
-  takeSignal,
-} from "../core.ts"
+import { Ended, Program } from "../compare/program.ts"
+import { Disposition, MaskChange, P, Signal, THREAD_OVER, Task, takeSignal } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
-import { idle } from "../world.ts"
+import { newWorker } from "../world.ts"
 import {
   FIRST,
   TERM,
@@ -46,6 +35,8 @@ import {
 await chooseForFile(afterAll)
 
 const { INT, KILL, CHLD, CONT, STOP } = Signal
+/** A place in the program's memory for what it learns of a signal. */
+const INFO = 1024
 
 interface SignalCase {
   readonly name: string
@@ -215,29 +206,22 @@ test("a thread has taken a signal and has to leave before the handler begins: th
   }
 })
 test("a taken signal counts as handled when the C library begins the handler, and not before", () => {
-  const { page, pid, slot, first, second } = caught()
-  const { kernel } = first
-  const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
-  const calls = new CombinedCalls(kernel, new Files(page.memory, page.at, FIRST), image, idle)
-  const task = new Task(slot, pid)
-  const taken = (): number => kernel.proc(slot, P.Taken)
-  const begins = (): number => {
-    calls.signal(task, 0, SignalMode.CRITICAL_ENTER)
-    expect(calls.claim(task, new SignalInfo())).toBe(TERM)
+  const { page, pid, slot, second } = caught()
+  const program = new Program(newWorker(page.memory, page.at, FIRST, [new Task(slot, pid)]))
+  const taken = (): number => page.proc(slot, P.Taken)
+  /** What the C library does, and `then` comes before the handler. */
+  const begins = (then = (): void => {}): unknown => {
+    expect(program.call("signal", 0, SignalMode.CRITICAL_ENTER)).toBe(0)
+    expect(program.call("claim_signal", INFO)).toBe(TERM)
     expect(taken()).toBe(TERM)
-    return calls.signal(task, 0, SignalMode.CRITICAL_EXIT)
+    then()
+    return program.call("signal", 0, SignalMode.CRITICAL_EXIT)
   }
   page.kill(pid, TERM)
   expect(begins()).toBe(0)
   expect(taken()).toBe(0)
   page.kill(pid, TERM)
-  const claim = calls.claim.bind(calls)
-  calls.claim = (...args) => {
-    const signal = claim(...args)
-    exec(second)
-    return signal
-  }
-  expect(begins()).toBe(GONE)
+  expect(begins(() => exec(second))).toBe(Ended.LEFT)
   expect(taken()).toBe(TERM)
 })
 test("a signal that a thread has taken goes back for a next program only", () => {

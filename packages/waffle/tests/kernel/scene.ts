@@ -46,13 +46,22 @@ export function sceneOf(host: Hosted): Promise<World> {
   scenes.set(host.kernel, made)
   return made
 }
-async function newScene({ kernel: { memory, at }, core }: Hosted): Promise<World> {
+/** Another Worker in the system of a host, or its page, with the core that the host has. */
+export async function workerBeside(
+  { kernel: { memory, at }, core }: Hosted,
+  worker: number,
+  tasks: Task[] = [],
+): Promise<World> {
   if (core) memories.set(memory, core.modules.tables)
   await chooseCore(process.env.LAB_CORE, coreFile)
-  const tasks: Task[] = []
-  const scene = newWorker(memory, at, WORKER, tasks)
+  const made = newWorker(memory, at, worker, tasks)
   // This Worker keeps its own, and the next test file may need the usual one.
   if (!isChosen) forgetCore()
+  return made
+}
+async function newScene(host: Hosted): Promise<World> {
+  const tasks: Task[] = []
+  const scene = await workerBeside(host, WORKER, tasks)
   const { kernel } = scene
   const slot = kernel.createHost(WORKER)
   if (slot < 0) throw new Error(`no process: ${slot}`)

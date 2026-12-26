@@ -6,18 +6,23 @@ import { sh } from "../../../kernel/worker/driver.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
 import type { Image, Snapshot } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
-import { bootReleased } from "../check.ts"
+import { bootReleased, usualCore } from "../check.ts"
 import {
   Condemned,
   Files,
   Head,
   Kernel,
+  PAGE_OWNER,
   SharedStore,
   Task,
   kernelLayout,
   newMemory,
+  wordsOf,
 } from "../core.ts"
+import { coreNamed, modulesFor } from "../core/builds.ts"
+import { coreFile } from "../core/files.ts"
 import { testReleased } from "../program-tests.ts"
+import { workerBeside } from "../scene.ts"
 
 const FAULT = "says the test"
 const FAILURES = 5
@@ -74,12 +79,13 @@ afterEach(() => {
   looks.length = 0
 })
 /** A Worker without programs. */
-function emptyHost<Made extends SuspendHost>(
+async function emptyHost<Made extends SuspendHost>(
   Host: new (...given: ConstructorParameters<typeof SuspendHost>) => Made,
   options: Partial<HostOptions> = {},
-): Made {
+): Promise<Made> {
   const at = kernelLayout({ pages: 256, processes: 64 })
-  const memory = newMemory(at)
+  const core = await modulesFor(coreNamed(process.env.LAB_CORE), coreFile, at)
+  const memory = core ? wordsOf(core) : newMemory(at)
   SharedStore.format(memory, at, false)
   const kernel = new Kernel(memory, at, 1)
   const nothing = { entries: [], bytes: new SharedArrayBuffer(0) }
@@ -89,6 +95,7 @@ function emptyHost<Made extends SuspendHost>(
   return new Host(kernel, new Files(memory, at, 1), new SystemImage(nothing), {
     compile: notHere,
     companion: notHere,
+    core: core && ((around) => usualCore(core, around)),
     ...options,
   })
 }
@@ -99,9 +106,9 @@ function failLooks({ kernel }: SuspendHost, fault: () => Error): void {
   }
 }
 /** It has nothing to do, on a clock that stands still. */
-function idleHost(fault: () => Error): SuspendHost {
+async function idleHost(fault: () => Error): Promise<SuspendHost> {
+  const host = await emptyHost(SuspendHost)
   spied = spies.map((spy) => spy())
-  const host = emptyHost(SuspendHost)
   host.open()
   failLooks(host, fault)
   return host
@@ -115,20 +122,22 @@ function wake(host: SuspendHost, fault: string): void {
     expect(look).toThrow(fault)
   }
 }
-test("a look that fails is followed by the next one", () => {
-  const host = idleHost(() => new Error(FAULT))
+test("a look that fails is followed by the next one", async () => {
+  const host = await idleHost(() => new Error(FAULT))
   for (let round = 0; round < 3; round++) {
     expect(looks.length).toBe(2)
     wake(host, FAULT)
   }
   host.stop()
 })
-/** As the page does it, with the lock. */
-const tellToStop = ({ kernel }: SuspendHost): void =>
-  kernel.update(() => kernel.mutex.retire(kernel.mutex.owner))
-test("a Worker that was told to stop looks no more", () => {
-  const host = idleHost(() => new Error(FAULT))
-  tellToStop(host)
+/** As the page does it. */
+async function tellToStop(host: SuspendHost): Promise<void> {
+  const page = await workerBeside(host, PAGE_OWNER)
+  page.kernel.condemn(host.kernel.worker)
+}
+test("a Worker that was told to stop looks no more", async () => {
+  const host = await idleHost(() => new Error(FAULT))
+  await tellToStop(host)
   wake(host, FAULT)
   expect(looks.length).toBe(0)
 })
@@ -147,15 +156,15 @@ test.each([
   ["is something else", OTHER, new TypeError(FAULT)],
 ] as const)(
   "a Worker that was told to stop does nothing for a program whose call was cut off, when the error %s and %s has the lock",
-  (_, whose, cause) => {
+  async (_, whose, cause) => {
     const said: string[] = []
-    const host = emptyHost(Told, { diagnostic: (text) => void said.push(text) })
+    const host = await emptyHost(Told, { diagnostic: (text) => void said.push(text) })
     const { kernel, files } = host
     const seat = newSeat(new Task(0, 1))
     // The function around the call ends the program with a trap, and the host gets only that.
     seat.broken.value = cause
     const image = { place: { seat } } as unknown as Image
-    tellToStop(host)
+    await tellToStop(host)
     // It may have been cut off after it had won the lock once more. The page frees that.
     const other = new Kernel(kernel.memory, kernel.at, kernel.worker + 1)
     const words = { [ITSELF]: kernel.mutex.mine, [NOBODY]: 0, [OTHER]: other.mutex.mine }
@@ -183,13 +192,13 @@ class Steps extends SuspendHost {
   }
 }
 /** The turns that it has asked for come when the test wants them. */
-function steps() {
+async function steps() {
   const turns: (() => void)[] = []
   const askTurn = (turn: () => void): void => void turns.push(turn)
-  return { turns, host: emptyHost(Steps, { askTurn, sliceMs: -1 }) }
+  return { turns, host: await emptyHost(Steps, { askTurn, sliceMs: -1 }) }
 }
-test("whoever waits behind a step that fails gets a turn, also when nobody else asks for one", () => {
-  const { turns, host } = steps()
+test("whoever waits behind a step that fails gets a turn, also when nobody else asks for one", async () => {
+  const { turns, host } = await steps()
   const ran: string[] = []
   host.add(() => {
     throw new Error(FAULT)
@@ -200,8 +209,8 @@ test("whoever waits behind a step that fails gets a turn, also when nobody else 
   turns.shift()!()
   expect(ran).toEqual(["the other one"])
 })
-test("the same when the look before the steps fails", () => {
-  const { turns, host } = steps()
+test("the same when the look before the steps fails", async () => {
+  const { turns, host } = await steps()
   const ran: string[] = []
   host.add(() => ran.push("the only one"))
   failLooks(host, () => new Error(FAULT))
