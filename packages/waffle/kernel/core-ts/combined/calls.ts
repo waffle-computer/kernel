@@ -146,7 +146,6 @@ const CANCEL_BIT = 1n << BigInt(LIBC_CANCEL - 1)
 /** The tables have signals 1 to 31, each at the bit of its number, and that one at bit 0. A guest's mask starts at bit 0. */
 const toBits = (set: bigint): number => (Number(set & 0x7fffffffn) << 1) | (set & CANCEL_BIT ? 1 : 0)
 const fromBits = (bits: number): bigint => BigInt(bits >>> 1) | (bits & 1 ? CANCEL_BIT : 0n)
-/** The signals that ask a program to end, one bit each. */
 const toTables = (signal: number): number => (signal === LIBC_CANCEL ? Sig.CANCEL : signal)
 const fromTables = (signal: number): number => (signal === (Sig.CANCEL as number) ? LIBC_CANCEL : signal)
 
