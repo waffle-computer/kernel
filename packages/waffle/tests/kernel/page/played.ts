@@ -94,3 +94,21 @@ export function playSite(answer: () => Promise<Response>): () => void {
 /** The site has no programs. Answers how to end that. */
 export const playNoPrograms = (): (() => void) =>
   playSite(async () => Response.json({ programs: [] }))
+
+/** Longer than the test's hang cap. The test delivers the deadline when the command has reached the step it needs. */
+export const DEADLINE_MS = 98_765
+
+export function playDeadline<T>(spawn: () => T) {
+  const timers = spyOn(globalThis, "setTimeout")
+  try {
+    const command = spawn()
+    const timeout = timers.mock.calls.find(([, ms]) => ms === DEADLINE_MS)?.[0]
+    const expire = (): void => {
+      if (typeof timeout !== "function") throw new Error("the command has no deadline")
+      timeout()
+    }
+    return { command, expire }
+  } finally {
+    timers.mockRestore()
+  }
+}

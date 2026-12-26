@@ -6,6 +6,7 @@ import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import { Kernel, PAGE_OWNER } from "../../../core.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
 import { type Behaviour, type Made, makeRuntime } from "../fake-worker.ts"
+import { DEADLINE_MS, playDeadline } from "../../played.ts"
 import { chooseForFile } from "../../../scene.ts"
 
 await chooseForFile(afterAll)
@@ -15,7 +16,6 @@ const [KILL, TERM] = [9, 15]
 const [STOP, CONTINUE] = [19, 18]
 /** Nobody else here has this number. */
 const HOLDER = 7
-const DEADLINE_MS = 98_765
 const KILLED = { kind: "signaled", code: 9, status: 137 }
 /** A start takes fewer turns of the page than this. */
 const TURNS = 60
@@ -99,11 +99,10 @@ test.each([
 })
 test.each([["kill"], ["deadline"]])("when both come, a %s counts if it is first", async (first) => {
   const { runtime } = make()
-  const set = spyOn(globalThis, "setTimeout")
-  const command = runtime.spawn("/bin/sleep", [], { deadlineMs: DEADLINE_MS })
-  const [expire] = set.mock.calls.find(([, ms]) => ms === DEADLINE_MS)!
-  set.mockRestore()
-  const requests = [command.kill, expire as () => void]
+  const { command, expire } = playDeadline(() =>
+    runtime.spawn("/bin/sleep", [], { deadlineMs: DEADLINE_MS }),
+  )
+  const requests = [command.kill, expire]
   if (first === "deadline") requests.reverse()
   for (const request of requests) void request()
   expect(await command.result).toMatchObject({ stopRequested: first })
@@ -227,7 +226,7 @@ test("a program that ends just before the kill keeps its own status", async () =
 })
 test.each<[what: string, options: SpawnCommandOptions]>([
   ["a kill", {}],
-  ["its deadline", { deadlineMs: 20 }],
+  ["its deadline", { deadlineMs: DEADLINE_MS }],
   ["the end of its first program, which stops it", { onLeaderExit: "stop" }],
 ])(
   "a command has its result after %s, though a program outside it keeps its output open",
@@ -248,10 +247,11 @@ test.each<[what: string, options: SpawnCommandOptions]>([
     await runtime.run("/bin/true")
     const before = counts()
     const other = startBeside("/bin/says", "/bin/holds")
-    const command = runtime.spawn("/bin/says", [], options)
+    const { command, expire } = playDeadline(() => runtime.spawn("/bin/says", [], options))
     const holder = await other
     await taken.promise
-    if (!options.deadlineMs && !options.onLeaderExit) void command.kill()
+    if (options.deadlineMs) expire()
+    else if (!options.onLeaderExit) void command.kill()
     const { stdout } = await command.result
     expect(new TextDecoder().decode(stdout.bytes)).toBe("said")
     await holder.endTree(KILL)

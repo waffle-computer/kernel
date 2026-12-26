@@ -26,13 +26,12 @@ import {
 import { type Behaviour, type FakeProgram, type Made, makeRuntime } from "../fake-worker.ts"
 import { type Rivalry, Turn } from "../lock-rival.ts"
 import { ENDS_OF_A_START, endOf, lettersOf, Looking, messageOf, type, typeAll } from "./looking.ts"
+import { DEADLINE_MS, playDeadline } from "../../played.ts"
 import { chooseForFile } from "../../../scene.ts"
 
 await chooseForFile(afterAll)
 
 const LINES = 50
-/** Long enough for two programs to start. */
-const DEADLINE_MS = 1000
 /** What a program outside a command prints. No letter is that. */
 const FOREIGN = "#"
 const PIECE = 1000
@@ -453,14 +452,14 @@ test.each<[what: string, options: SpawnCommandOptions]>([
   async (_, options) => {
     const [printed, taken] = [Promise.withResolvers<number>(), Promise.withResolvers<void>()]
     const letters = lettersOf(100_000)
-    let written = 0
     let made: Made
     const says: Play = async (side, { slot, sleep }) => {
       printed.resolve(slot)
       await taken.promise
-      for (; written < letters.length; written += PIECE)
+      for (let written = 0; written < letters.length; written += PIECE)
         await side.write(letters.subarray(written, written + PIECE))
-      if (!options.deadlineMs && !options.onLeaderExit) void command.kill()
+      if (options.deadlineMs) expire()
+      else if (!options.onLeaderExit) void command.kill()
       return options.onLeaderExit ? 0 : sleep()
     }
     const floods: Play = async (_side, program) => {
@@ -474,19 +473,20 @@ test.each<[what: string, options: SpawnCommandOptions]>([
       return flood().catch(() => program.sleep())
     }
     let command: RunningCommand
+    let expire: () => void
     await withPrograms({ says, floods }, async (all) => {
       made = all
       const { runtime, worker } = all
       const limits = { stdout: { limitBytes: 10 * letters.length } }
-      command = runtime.spawn("/bin/says", [], { terminal: true, ...limits, ...options })
+      ;({ command, expire } = playDeadline(() =>
+        runtime.spawn("/bin/says", [], { terminal: true, ...limits, ...options }),
+      ))
       const other = runtime.spawn("/bin/floods")
       const { stdout } = await command.result
       const text = decoder.decode(stdout.bytes)
       expect(text).toContain(FOREIGN)
       const own = text.replaceAll(FOREIGN, "")
-      expect(own).toBe(decoder.decode(letters.subarray(0, own.length)))
-      // The deadline can come in the middle of a piece.
-      expect(own.length).toBeGreaterThanOrEqual(written)
+      expect(own).toBe(decoder.decode(letters))
       // The other one still has it open.
       await other.kill()
       expect(openIn(worker)).toBe(0)

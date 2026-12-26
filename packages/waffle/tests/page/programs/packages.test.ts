@@ -18,6 +18,7 @@ import {
   WASM,
   World,
 } from "../../kernel/page/api/catalog/world.ts"
+import { DEADLINE_MS, playDeadline } from "../../kernel/page/played.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 
 await chooseForFile(afterAll)
@@ -153,9 +154,12 @@ test.each(["kill", "deadline"])(
     const cancels: unknown[] = []
     const stdin = new ReadableStream<Uint8Array>({ cancel: (why) => void cancels.push(why) })
     // Its time is over before the load, which waits for the test.
-    const deadline = how === "deadline" ? { deadlineMs: 50 } : {}
-    const command = runtime.spawn("/bin/tool", [], { terminal, stdin, ...deadline })
+    const deadline = how === "deadline" ? { deadlineMs: DEADLINE_MS } : {}
+    const { command, expire } = playDeadline(() =>
+      runtime.spawn("/bin/tool", [], { terminal, stdin, ...deadline }),
+    )
     await until(() => tool.loads > 0)
+    if (how === "deadline") expire()
     const { exit, stopRequested } = await (how === "kill" ? command.kill() : command.result)
     expect(exit).toEqual({ kind: "signaled", code: 9, status: 137 })
     expect([stopRequested, world.started]).toEqual([how, []])
