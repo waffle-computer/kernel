@@ -195,11 +195,14 @@ export class Timers implements FileType {
     this.setDouble(row + M.Due, period > 0 ? this.double(row + M.Due) + passed * period : 0)
     kernel.wakeWaiters(row + M.Wait)
   }
-  /** Counts the moments that have passed. The first who comes by does it. When there is no room for so many, they stay behind `Due`. */
+  /**
+   * Counts the moments that have passed, as many as there is room for. The first who comes by does it. The others stay behind `Due` for
+   * the next `read`, and nobody is told of them.
+   */
   private catchUp(row: number, now: number): void {
-    const passed = this.passed(row, now)
     const ticks = this.kernel.words[row + M.Ticks]!
-    if (passed > 0 && (ticks & MOST_TICKS) + passed <= MOST_TICKS) this.count(row, passed, ticks + passed)
+    const passed = Math.min(this.passed(row, now), MOST_TICKS - (ticks & MOST_TICKS))
+    if (passed > 0) this.count(row, passed, ticks + passed)
   }
   /** When the next one is due, or Infinity. */
   private nextOf(row: number): number {
@@ -226,9 +229,8 @@ export class Timers implements FileType {
   readiness(file: number, want: number): number {
     if (!(want & Access.Read)) return 0
     const row = this.row(file)
-    const now = this.momentOfAsking()
-    this.catchUp(row, now)
-    if (this.kernel.words[row + M.Ticks]! > 0 || this.passed(row, now) > 0) return Ready.In
+    this.catchUp(row, this.momentOfAsking())
+    if (this.kernel.words[row + M.Ticks]! > 0) return Ready.In
     this.kernel.soonest = Math.min(this.kernel.soonest, this.nextOf(row))
     return 0
   }
