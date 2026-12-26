@@ -21,8 +21,7 @@ import {
 } from "../../kernel/core.ts"
 import { Aside } from "./aside.ts"
 import { Answers } from "./answers.ts"
-import { Damaged } from "./damage.ts"
-import { HandleLost } from "./disk-file.ts"
+import { HandleLost, isMissing } from "./disk-file.ts"
 import { DiskLoads } from "./disk-loads.ts"
 import { APART } from "./flushes.ts"
 import { Flag } from "./head-values.ts"
@@ -74,6 +73,11 @@ export interface Volume {
   readonly isNew: boolean
   /** What is missing, and what is kept of the commits after that. */
   readonly loss: Loss | undefined
+  /**
+   * Something may be missing of which nothing tells, because the device cannot read a place that would. This is the time of the
+   * latest change that is left. No record says so: the first save goes over that place.
+   */
+  readonly doubt: Int32Array | undefined
   readonly kept: Kept
   /** What the last commits gave up. */
   readonly held: Held
@@ -143,6 +147,7 @@ export class SharedDisk {
     this.hasTakenOver = volume.isNew
     Atomics.store(this.w, Head.MARKED, Flag.DOWN)
     this.loss = volume.loss
+    this.doubt = volume.doubt
     if (volume.hasGap) this.savedGroup = volume.highest
     this.leftovers = volume.leftovers
     this.names = new NameCache(
@@ -180,9 +185,12 @@ export class SharedDisk {
 
   /** Commits that were saved are missing, and nobody has said yet that they know. */
   loss: Loss | undefined
+  /** They may be, see `Volume`. */
+  private doubt: Int32Array | undefined
   private tellLoss(): void {
-    this.w.set(this.loss?.since ?? [0, 0], Head.LOSS_SINCE)
-    Atomics.store(this.w, Head.LOSS, this.loss ? LossState.FOUND : LossState.NONE)
+    const since = this.loss?.since ?? this.doubt
+    this.w.set(since ?? [0, 0], Head.LOSS_SINCE)
+    Atomics.store(this.w, Head.LOSS, since ? LossState.FOUND : LossState.NONE)
   }
 
   /**
@@ -191,6 +199,7 @@ export class SharedDisk {
    */
   forgetLoss(): void {
     if (this.root.isOnItsWay) return
+    this.doubt = undefined
     if (this.loss) {
       this.loss = undefined
       this.volume.kept.drop(this.log.segments)
@@ -357,7 +366,7 @@ export class SharedDisk {
         this.refuse(error.errno)
         return
       }
-      if (!(error instanceof Damaged)) throw error
+      if (!isMissing(error)) throw error
       // Names in memory are still right, but where they are on disk is not known. What is there can only be read from now on.
       failForGood(this.w)
       console.error(error)

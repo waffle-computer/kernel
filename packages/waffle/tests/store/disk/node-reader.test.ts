@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { checksum, layoutOf, PAGE, SharedStore, OpenFlag, ROOT_INO } from "../../kernel/core.ts"
 import { Damaged } from "../../../store/disk/damage.ts"
-import { HandleLost } from "../../../store/disk/disk-file.ts"
+import { HandleLost, Unreadable } from "../../../store/disk/disk-file.ts"
 import { NODE_WORDS } from "../../../store/disk/node.ts"
 import { nodeReader } from "../../../store/disk/node-reader.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
@@ -70,7 +70,7 @@ test("a block that cannot be read costs only itself", () => {
   file.bad = { block: 7, error: new Error("the device cannot read") }
   const read = nodeReader(file)
   for (const [block, sum] of sums.entries()) {
-    if (block === 7) expect(() => read(block, sum)).toThrow(Damaged)
+    if (block === 7) expect(() => read(block, sum)).toThrow(Unreadable)
     else expect(read(block, sum)[0]).toBe(block + 1)
   }
 })

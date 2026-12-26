@@ -93,7 +93,7 @@ import { beganIn, type KernelLayout } from "./memory.ts"
 import { tellOfLife } from "./process-files.ts"
 import { Life } from "../../terminals/kernel/rows.ts"
 import type { HostCalls, PipePair } from "../../../core/host-calls.ts"
-import { LongTime, longTime, stepsOf } from "../../../core/long-times.ts"
+import { LongTime, longTime, stepsOf, TIME_UNITS } from "../../../core/long-times.ts"
 import { Answer, JobFor, WaitHow } from "../../../core/shared-numbers.ts"
 import type { Runs } from "../../late/commands.ts"
 import { ring } from "../../threads/lane/layout.ts"
@@ -1751,7 +1751,8 @@ export class Kernel {
 
   /** `from` is the process that asks. Without one it is the system. */
   kill(pid: number, signal: number, from = NONE): number {
-    return this.change(this, this.sendToPid, pid, signal, from)
+    const sent = from === NONE ? undefined : this.core?.kill(from, pid, signal)
+    return sent ?? this.change(this, this.sendToPid, pid, signal, from)
   }
   private sendToPid(pid: number, signal: number, from: number): number {
     const slot = this.find(pid)
@@ -2355,6 +2356,10 @@ export class Kernel {
   /** How large the memory of a process is, for `/proc`. No lock: whichever thread writes it last is right. */
   setPages(home: number, pages: number): void {
     this.words[rowOf(home) + P.Pages] = pages
+  }
+  /** The same in milliseconds, for a program that asks. */
+  runTime(slot: number, all: boolean): number {
+    return this.core?.runTime(slot, all) ?? this.timeOf(slot, all) / TIME_UNITS
   }
   /** The time that a thread has run, or with `all` every thread of its process, in units of 0.01 ms. */
   timeOf(slot: number, all: boolean): number {
