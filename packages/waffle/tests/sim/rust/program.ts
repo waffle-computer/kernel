@@ -61,8 +61,6 @@ export interface ProgramExports {
   pause(caller: number, how: number): bigint
   kill(caller: number, pid: number, signal: number): number
 }
-/** Behind the events, which take two words. It takes two as well, the lower half first. */
-const NUMBER = 2
 const UPPER_HALF = 32n
 /** The 64 bits that a program gives a watch as its number. */
 export const wholeOf = (number: number, upper: number): bigint =>
@@ -71,6 +69,17 @@ export const wholeOf = (number: number, upper: number): bigint =>
 export function stagePath({ stage }: HostCalls, path: string): number {
   for (let i = 0; i < path.length; i++) stage[i] = path.charCodeAt(i)
   return path.length
+}
+/** An event as a program gets it: what there is to tell, and the two halves of the number that it gave the watch. */
+type Told = readonly [events: number, number: number, upper: number]
+/** So many of them from the stage. Behind the events there is a word that says nothing. */
+export function eventsOn(stage: Uint8Array, count: number): readonly Told[] {
+  const words = new Uint32Array(stage.slice(0, count * EPOLL_EVENT_BYTES).buffer)
+  const size = EPOLL_EVENT_BYTES / words.BYTES_PER_ELEMENT
+  return Array.from({ length: count }, (_, i): Told => {
+    const [events, , number, upper] = words.subarray(i * size)
+    return [events!, number!, upper!]
+  })
 }
 /** Where in a file the bytes go. A pipe has no such places. */
 export const AT_POSITION = -1
@@ -229,9 +238,8 @@ export class ProgramInRust {
   ): number {
     const { core, calls, caller } = this
     const told = this.step(0, (now) => calls.epoll_wait(caller, epoll, most, now))
-    const words = new Uint32Array(core.stage.slice(0, Math.max(0, told) * EPOLL_EVENT_BYTES).buffer)
-    for (let at = 0; at < words.length; at += EPOLL_EVENT_BYTES / words.BYTES_PER_ELEMENT)
-      tell(words[at + NUMBER]!, words[at + NUMBER + 1]!, words[at]!)
+    for (const [events, number, upper] of eventsOn(core.stage, Math.max(0, told)))
+      tell(number, upper, events)
     return this.over(told)
   }
 

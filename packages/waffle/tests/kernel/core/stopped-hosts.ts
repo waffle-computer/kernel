@@ -4,7 +4,6 @@ import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { Access, FdFlag } from "../../../kernel/abi/wire.ts"
 import type { ChildStart } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { Master } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { startFirst } from "../../../kernel/page/own/first.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -32,9 +31,9 @@ import {
 } from "../core.ts"
 import { AT_CWD, newWorker, OTHER, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
+import { makeTerminal } from "./page-terminals.ts"
 import { joinApp, pipe, takeSignal } from "./programs.ts"
 import { childOf } from "./relatives.ts"
-import { terminalsOf } from "./with-terminals.ts"
 
 /** A Worker that nobody plays. */
 const RESTING = 20
@@ -81,7 +80,7 @@ const OPENS: Readonly<Record<string, Stop>> = {
     prepare: (h) => {
       makeFifo(h.world)
       const reader = childOf(h, h.task, WORKER)
-      h.world.calls.open(reader, AT_CWD, FIFO, true, 0, Access.READ, FdFlag.NONBLOCK, 0)
+      h.world.by.open(reader, AT_CWD, FIFO, true, 0, Access.READ, FdFlag.NONBLOCK, 0)
     },
     call: (h) => act(h, opens(FIFO, LibcOpen.WRITE)),
     // First the thread keeps it, and then the child has it.
@@ -93,7 +92,11 @@ const OPENS: Readonly<Record<string, Stop>> = {
 }
 const PROGRAM = "/open/program"
 const programFiles = (h: Hand): ProgramFiles => new ProgramFiles(h.world.calls)
-const putProgram = (h: Hand): void => h.world.files.putNow(PROGRAM, new Uint8Array(100), 0o755)
+/** Somebody has had it open before. So the handle that the call takes and gives back is on the list of free ones already. */
+function putProgram(h: Hand): void {
+  h.world.root.put(PROGRAM, new Uint8Array(100), 0o755)
+  h.world.by.close(h.task, h.open(PROGRAM))
+}
 const openProgram = (h: Hand): ProgramFacts | number =>
   programFiles(h).open(h.task, PROGRAM, new Unfinished(h.task.slot))
 /** The handle by which a Worker has it open. */
@@ -268,9 +271,8 @@ const PAGES: Readonly<Record<string, Stop>> = {
   },
   "start a program of the page with a terminal": {
     prepare: (h) => {
-      const { kernel } = h.world
       pipe(h)
-      kernel.update(() => terminalsOf(kernel).create(Master.PAGE, 24, 80))
+      makeTerminal(h.world.kernel)
     },
     call: (h) => startFor(h.world.kernel, h.task.slot, WITH_TERMINAL),
     several: true,

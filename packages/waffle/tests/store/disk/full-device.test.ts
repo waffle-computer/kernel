@@ -1,13 +1,5 @@
-import { expect, spyOn, test } from "bun:test"
-import {
-  check,
-  checkDisk,
-  PAGE,
-  ROOT_INO,
-  type Room,
-  RoomKind,
-  type SharedStore,
-} from "../../kernel/core.ts"
+import { afterAll, expect, spyOn, test } from "bun:test"
+import { check, checkDisk, PAGE } from "../../kernel/core.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { ASIDE, RESERVE, SEGMENT, SEGMENT_BLOCKS, SegmentUse } from "../../../store/disk/space.ts"
 import {
@@ -29,6 +21,9 @@ import {
 } from "../full-device.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { type Mounted, mounted } from "../mounted.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 const HANG_MS = 60_000
 
@@ -49,7 +44,7 @@ test(
     const { store, disk } = filled(file)
     file.room = 0
     for (let i = 0; i < 8; i++) {
-      expect(store.unlink(ROOT_INO, `/old${i}`)).toBe(0)
+      expect(store.unlink(`/old${i}`)).toBe(0)
       expect(store.sync()).toBe(0)
     }
     expect(check(store).concat(checkDisk(store, disk))).toEqual([])
@@ -135,7 +130,7 @@ test.each([0, 1, 300])(
         const errno = store.sync()
         if (isKnown && isTaken) expect([count, errno]).toEqual([count, 0])
         if (isKnown && isTaken) checked++
-        store.unlink(ROOT_INO, "/large")
+        store.unlink("/large")
         expect(store.sync()).toBe(0)
         file.room = 0
       }
@@ -153,9 +148,8 @@ test.each(["the same tab", "the next tab, which has had time to look"])(
     const { store, disk } = TABS[tab]!(filled(file), file)
     for (let i = 0; i < 28; i++) expect(put(store, `/more${i}`, 40, PIECE) || store.sync()).toBe(0)
     // These went to the end of the file, so there is something at its end now that could be given back.
-    for (let i = 18; i < 22; i++) expect(store.unlink(ROOT_INO, `/more${i}`)).toBe(0)
-    for (let i = 0; i < 5; i++)
-      expect(store.chmod(ROOT_INO, "/old0", 0o600 + i) || store.sync()).toBe(0)
+    for (let i = 18; i < 22; i++) expect(store.unlink(`/more${i}`)).toBe(0)
+    for (let i = 0; i < 5; i++) expect(store.chmod("/old0", 0o600 + i) || store.sync()).toBe(0)
     expect(disk.lacksAside).toBe(true)
     expect(disk.space.useOf(disk.space.segments - 1)).toBe(SegmentUse.EMPTY)
     file.room = 0
@@ -217,11 +211,11 @@ test(
     const { store, disk } = filled(file)
     file.room = 0
     // The last one may have a name already, or none.
-    store.unlink(ROOT_INO, `/new${fillUp(store)}`)
+    store.unlink(`/new${fillUp(store)}`)
     expect(store.sync()).toBe(0)
     // Each takes a block of the log at least, and that is more than two segments of it.
     for (let i = 0; i < 3 * SEGMENT_BLOCKS; i++) {
-      expect(store.chmod(ROOT_INO, "/old0", 0o600 + (i % 64)) || store.sync()).toBe(0)
+      expect(store.chmod("/old0", 0o600 + (i % 64)) || store.sync()).toBe(0)
       disk.step()
     }
     expect(check(store).concat(checkDisk(store, disk))).toEqual([])
@@ -337,7 +331,7 @@ test("a longer log takes what is set aside, and nothing is written for that", ()
   const { store, disk } = filled(file)
   const { logs } = disk.space
   for (let i = 0; i < 3 * SEGMENT_BLOCKS; i++)
-    expect(store.chmod(ROOT_INO, "/old0", 0o600 + (i % 64)) || store.sync()).toBe(0)
+    expect(store.chmod("/old0", 0o600 + (i % 64)) || store.sync()).toBe(0)
   expect(disk.space.logs).toBeGreaterThan(logs + 1)
   expect(zerosWritten(file, () => setAside(disk))).toBe(0)
 })
@@ -354,12 +348,12 @@ test.each([
     for (let i = 0; i < 160; i++)
       expect(put(first.store, `/new${i}`, 50, PIECE) || first.store.sync()).toBe(0)
     const size = file.getSize()
-    for (let i = 0; i < 160; i++) expect(first.store.unlink(ROOT_INO, `/new${i}`)).toBe(0)
+    for (let i = 0; i < 160; i++) expect(first.store.unlink(`/new${i}`)).toBe(0)
     expect(first.store.sync()).toBe(0)
     const { store, disk } = TABS[tab]!(first, file)
     // Until neither the log nor the tree is at the end of the file any more.
     for (let i = 0; i < 3 * SEGMENT_BLOCKS; i++) {
-      expect(store.chmod(ROOT_INO, "/old0", 0o600 + (i % 64)) || store.sync()).toBe(0)
+      expect(store.chmod("/old0", 0o600 + (i % 64)) || store.sync()).toBe(0)
       while (disk.step());
     }
     expect(file.getSize()).toBeLessThan((size * 2) / 3)
@@ -428,7 +422,7 @@ test.each([3, 8, 14])(
     fillOld({ store, disk })
     file.room = mib * SEGMENT_BLOCKS
     setAside(disk)
-    expect(store.unlink(ROOT_INO, `/new${fillUp(store)}`)).toBe(0)
+    expect(store.unlink(`/new${fillUp(store)}`)).toBe(0)
     deleteOld(store, 8)
     expect(store.sync()).toBe(0)
     expect(oldIn(afterCut(file))).toEqual(without(8))
@@ -501,28 +495,15 @@ test.each([20, 40])(
   HANG_MS,
 )
 
-/** Blocks that programs hear are free. */
-function freeIn(store: SharedStore): number {
-  const room: Room = {
-    kind: RoomKind.MEMORY,
-    blocks: 0,
-    free: 0,
-    available: 0,
-    files: 0,
-    freeFiles: 0,
-  }
-  store.room(0, room)
-  return room.free
-}
 test("a device without room for it does not look full afterwards", () => {
   const file = new SparseFile()
   file.room = 12 * SEGMENT_BLOCKS
   const { store, disk } = mounted(file, SIZES)
   expect(put(store, "/a", 1, 1) || store.sync()).toBe(0)
-  const before = freeIn(store)
+  const before = store.freeBlocks()
   setAside(disk)
   expect(put(store, "/a", 2, 1) || store.sync()).toBe(0)
-  expect(freeIn(store)).toBeGreaterThan(before - SEGMENT_BLOCKS)
+  expect(store.freeBlocks()).toBeGreaterThan(before - SEGMENT_BLOCKS)
 })
 
 test.each([12, 20, 40])(

@@ -126,6 +126,10 @@ export class SiteSign {
   wasOldAt(ms: number): boolean {
     return this.known !== undefined && youthLeft(this.known.sign, ms) === 0
   }
+  /** Whether the first answer is there. Before that `isKept` may wait for it. */
+  get isFound(): boolean {
+    return this.known !== undefined
+  }
   /** Whether there is a sign. The first answer may be about to come. */
   private async isKnown(): Promise<boolean> {
     const leftMs = this.waitsUntil - performance.now()

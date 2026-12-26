@@ -64,15 +64,18 @@ function pauseAtRefusal(): void {
     }
   }
 }
-/** The names of the files come one by one, and the first one waits. */
-function pauseAtNames(): void {
+/** The names of the files come one by one. The test waits before it asks for the first one, or once it has that. */
+function pauseAtNames(isAsked: boolean): void {
   const { prototype } = FileSystemDirectoryHandle as unknown as {
     prototype: { keys(): AsyncIterableIterator<string> }
   }
   const { keys } = prototype
   prototype.keys = async function* () {
-    await pause()
-    yield* keys.call(this)
+    if (!isAsked) await pause()
+    for await (const name of keys.call(this)) {
+      await pause()
+      yield name
+    }
   }
 }
 const full = (): Error => new DOMException("the test's disk is full", "QuotaExceededError")
@@ -165,7 +168,8 @@ const troubles: Readonly<Record<Trouble, () => void>> = {
   [Trouble.PAUSE_ROOT]: () => pauseAt(StorageManager.prototype, "getDirectory"),
   [Trouble.PAUSE_LOCK]: () => guardLocks("volume:", pause),
   [Trouble.PAUSE_COMPARE]: () => pauseAt(FileSystemHandle.prototype, "isSameEntry"),
-  [Trouble.PAUSE_NAMES]: pauseAtNames,
+  [Trouble.PAUSE_NAMES]: () => pauseAtNames(false),
+  [Trouble.PAUSE_NAMED]: () => pauseAtNames(true),
   [Trouble.PAUSE_FILE]: () => pauseAt(directories, "getFileHandle"),
   [Trouble.PAUSE_OPEN]: () => pauseAt(FileSystemFileHandle.prototype, "createSyncAccessHandle"),
   [Trouble.PAUSE_HELD]: pauseAtRefusal,

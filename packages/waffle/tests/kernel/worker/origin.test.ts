@@ -11,6 +11,8 @@ import { bootImage } from "../check.ts"
 import { NONE } from "../core.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
+import type { Root } from "../callers.ts"
+import { sceneOf } from "../scene.ts"
 import { spin } from "./hog-programs.ts"
 import { build } from "./module.ts"
 
@@ -75,7 +77,7 @@ async function hashesOnly(): Promise<SystemImage> {
   })(data)
 }
 /** A kernel with that image, and the numbers of the programs that it has prepared. */
-async function bootCounting(): Promise<{ host: SuspendHost; prepared: number[] }> {
+async function bootCounting(): Promise<{ host: SuspendHost; root: Root; prepared: number[] }> {
   const prepared: number[] = []
   const admission = { admitter: async () => rewriteInterruptsOwned }
   const host = await bootImage(await hashesOnly(), undefined, {
@@ -85,16 +87,17 @@ async function bootCounting(): Promise<{ host: SuspendHost; prepared: number[] }
     },
     diagnostic: () => {},
   })
-  host.files.makeDirs("/work")
-  return { host, prepared }
+  const { root } = await sceneOf(host)
+  root.mkdir("/work")
+  return { host, root, prepared }
 }
 
 testReleased(
   "a copy of one of our programs is that program, and another file of its size is not",
   async () => {
-    const { host, prepared } = await bootCounting()
-    await host.files.put("/work/copy", OURS, 0o755)
-    await host.files.put("/work/other", OTHER, 0o755)
+    const { host, root, prepared } = await bootCounting()
+    root.put("/work/copy", OURS, 0o755)
+    root.put("/work/other", OTHER, 0o755)
     const status = async (script: string): Promise<string> => (await sh(host, script)).out
     expect(await status("/work/copy; echo $?; /work/copy; echo $?")).toBe("0\n0\n")
     expect(prepared).not.toContain(NONE)
@@ -107,11 +110,11 @@ testReleased(
 testReleased(
   "a program that is changed by one byte is not ours any more, and its fork is refused",
   async () => {
-    const { host, prepared } = await bootCounting()
+    const { host, root, prepared } = await bootCounting()
     const dash = new Uint8Array(await readFile(`${RELEASE}/dash.wasm`))
-    await host.files.put("/work/same", dash, 0o755)
+    root.put("/work/same", dash, 0o755)
     const last = dash.length - 1
-    await host.files.put("/work/changed", dash.with(last, dash[last]! ^ 1), 0o755)
+    root.put("/work/changed", dash.with(last, dash[last]! ^ 1), 0o755)
     const status = async (file: string): Promise<string> =>
       (await sh(host, `${file} -c '(echo inside); echo after' 2>/dev/null; echo $?`)).out
     expect(await status("/work/same")).toBe("inside\nafter\n0\n")

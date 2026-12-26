@@ -411,10 +411,13 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
 /** Another script stops in the middle of these. */
 const STOPPED_BY: Readonly<Record<string, string>> = {
   abandon: "second-module.ts, because a call that was cut off comes before it",
+  make_all: "making.ts, with a list that has every kind of order",
 }
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   getcwd: "it only looks",
+  facts_of: "it only looks",
+  facts_of_open: "it only looks",
   version: "a number of the build",
   staged: "an address",
   put: "bytes for the stage, which is the Worker's own",
@@ -475,6 +478,11 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   set_active: "one word of the Worker's own",
   set_spare: "one word of the Worker's own",
   set_running: "one word of the thread's own",
+  ran: "words of the Worker's own and of a thread that it runs, each of them right without the others",
+  falls_asleep: "one word of the thread's own",
+  wakes_up: "the same word",
+  wake_thread: "it only wakes a thread of this Worker, or one that the page has asked for",
+  take_woken: "a mark for a program of this Worker, which ends with it",
   demand_worker: "the page looks once more",
   set_room: "one word of the page's own",
   allow: "one word of the page's own",

@@ -21,7 +21,7 @@ import {
   PageField,
   SharedStore,
 } from "../core.ts"
-import type { Tables } from "../world.ts"
+import type { Tables } from "../compared-tables.ts"
 import type { Dice } from "./dice.ts"
 import { FILES } from "./together-files.ts"
 import type { Neighbour, Side, Step, Subject } from "./together.ts"

@@ -12,6 +12,7 @@ import { collectGarbage, collectInImmediate } from "../../collect-garbage.ts"
 import { RetentionProbe } from "../../precise-retainers.ts"
 import { bootReleased } from "../check.ts"
 import { testReleased } from "../program-tests.ts"
+import { sceneOf } from "../scene.ts"
 import { build, call, constant, DROP, type Import, type Shape } from "./module.ts"
 
 const I32_STORE = 0x36
@@ -82,9 +83,10 @@ afterAll(() => void (guests.make = make))
 let started: Promise<SuspendHost> | undefined
 async function boot(): Promise<SuspendHost> {
   const host = await bootReleased({ kept: KEEP_NONE, diagnostic: () => {} })
-  host.files.makeDirs("/work")
+  const { root } = await sceneOf(host)
+  root.mkdir("/work")
   for (const [name, shape] of Object.entries(PROGRAMS))
-    await host.files.put(`/work/${name}`, build(shape), 0o755)
+    root.put(`/work/${name}`, build(shape), 0o755)
   return host
 }
 for (const [which, { script, out = "", isBroken = false }] of Object.entries(CASES))

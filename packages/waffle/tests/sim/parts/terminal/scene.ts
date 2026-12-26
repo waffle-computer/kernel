@@ -8,12 +8,13 @@ import {
   KernelRows,
   Master,
   PtyFlag,
+  ROOT_UID,
   Signal,
   Terminals,
 } from "../../../kernel/core.ts"
 import { SceneInRust } from "../../rust/scene.ts"
 import type { WasmAlone } from "../../threads.ts"
-import { runsIn, type Scene, SceneInTypeScript } from "../scene.ts"
+import { setWorkerOf, type Scene, SceneInTypeScript } from "../scene.ts"
 import { formatTables, PAGES_WORKER } from "../tables.ts"
 import { shellOf, type TerminalPlan } from "./plan.ts"
 import { FD, FIRST_SIZE, LEADER, leaderOf, ROW, settingsOf, TERMINAL } from "./tables.ts"
@@ -62,7 +63,7 @@ class InTypeScript extends SceneInTypeScript implements TerminalScene {
 }
 class InRust extends SceneInRust implements TerminalScene {
   makeTerminal(rows: number, columns: number): number {
-    return this.works(this.core.makeTerminal(rows, columns, Master.PAGE))
+    return this.works(this.core.makeTerminal(rows, columns, ROOT_UID))
   }
   openTerminal(slot: number, terminal: number, takes: boolean, neverWaits: boolean): number {
     const flags = (takes ? 0 : PtyFlag.NOCTTY) | (neverWaits ? PtyFlag.NONBLOCK : 0)
@@ -112,11 +113,11 @@ export function furnish(
   for (const [program, group] of plan.groups.entries()) {
     const slot = scene.fork(shell)
     scene.setGroup(shell, slot, scene.pidOf(leaderOf(plan, group)))
-    runsIn(memory, slot, program)
+    setWorkerOf(memory, slot, program)
     if (plan.writers[program]?.polls) neverWait(slot)
   }
   // As every shell does it, or it would stop itself.
   for (const signal of [Signal.INT, Signal.TTIN, Signal.TTOU]) scene.ignores(shell, signal)
-  runsIn(memory, shell, shellOf(plan))
+  setWorkerOf(memory, shell, shellOf(plan))
   scene.setForeground(shell, FD, scene.pidOf(leaderOf(plan, plan.groups[0]!)))
 }
