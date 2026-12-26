@@ -43,6 +43,34 @@ test("a call can write to the memory and lend it, and not look into it", () => {
   guest.view.setUint16(10, 0x0403, true)
   expect(Array.from(own.subarray(8, 12))).toEqual([1, 2, 3, 4])
 })
+test("the memory ends where its program says, also after that has changed", () => {
+  const own = { value: 1 }
+  const guest = new Guest()
+  guest.bind(new WebAssembly.Memory({ initial: 3 }), undefined, own)
+  const list = new Uint32Array([SIZE + 8, 0])
+  guest.all.set(new TextEncoder().encode("name"), SIZE - 2)
+  guest.all.set(new Uint8Array(list.buffer), SIZE + 4)
+  const seen = (): unknown => {
+    const text = new Gathered()
+    return [
+      guest.holds(SIZE - 1, 2),
+      guest.path(SIZE - 2, 4),
+      guest.pointers(SIZE + 4, 4),
+      guest.addString(text, SIZE - 2, 100) || textOf(text),
+      guest.pages(),
+    ]
+  }
+  const outside = [false, undefined, -EFAULT, -EFAULT, 1]
+  const inside = [true, "name", [SIZE + 8], "name\0", 2]
+  expect(seen()).toEqual(outside)
+  own.value = 2
+  expect(seen()).toEqual(inside)
+  // Another program, which is smaller.
+  own.value = 1
+  guest.follow()
+  expect(seen()).toEqual(outside)
+  expect(guest.all.length).toBe(3 * SIZE)
+})
 test("a copy stays as it was, and there is none of what is not all in memory", () => {
   const { guest, own } = memory()
   own.fill(7)
@@ -139,16 +167,16 @@ test("a word that changes can be compared, and nothing else", () => {
 /** Another thread makes the memory one page larger right before the look at its end that `left` counts down to. */
 class GrowingGuest extends Guest {
   private left: number
-  private readonly pages = new Int32Array(new SharedArrayBuffer(4))
+  private readonly sizes = new Int32Array(new SharedArrayBuffer(4))
   constructor(left: number) {
     super()
     this.left = left
-    this.pages[0] = 1
+    this.sizes[0] = 1
     const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true })
-    this.bind(memory, { words: this.pages, at: 0 })
+    this.bind(memory, { words: this.sizes, at: 0 })
   }
   override holds(ptr: number, length: number): boolean {
-    if (this.left-- === 0) this.pages[0] = this.memory.grow(1) + 1
+    if (this.left-- === 0) this.sizes[0] = this.memory.grow(1) + 1
     return super.holds(ptr, length)
   }
 }

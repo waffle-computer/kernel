@@ -481,8 +481,10 @@ class DiskLoop {
     // WebKit answers only when the page has time, and a page that is left has none before it knows this.
     const isThere = await Promise.race([isOut, after(LOOK_MS)])
     if (isThere !== undefined) return isThere
-    setFileState(this.job.w, FileState.CLOSED)
-    return isOut
+    setFileState(this.job.w, FileState.LEAVING)
+    const isInTime = await isOut
+    if (isInTime === undefined) setFileState(this.job.w, FileState.CLOSED)
+    return isInTime
   }
   /** Like a sleep, but the browser's answers and the page's messages reach this Worker. */
   private async wokenOrLate(wake: number, mostMs = LOOK_FOR_CHANGES_MS): Promise<false> {
