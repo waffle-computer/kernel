@@ -71,7 +71,7 @@ export const gate: ThreadSuite<GatePlan> = {
       "throw-in-a-check",
       ThreadProperty.NO_ERROR,
       SUM,
-      `${SUM}    if (entered.length > 2) throw new Error(\`no sum of \${entered.length}\`)\n`,
+      `${SUM}    if (entered.length > 1) throw new Error(\`no sum of \${entered.length}\`)\n`,
     ),
     defect("go-past", ThreadProperty.NO_ERROR, ADD, `${ADD}\n      Array.from(words)`),
     // Takes the thread and never gives it back, so no check of the run itself can name it.
