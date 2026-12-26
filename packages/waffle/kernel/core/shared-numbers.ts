@@ -179,6 +179,8 @@ export const PathHow = {
   KEEPS_NAME: 64,
   /** Nothing may have the last name. */
   IS_NEW: 128,
+  /** The name is given to something else or goes away. One where another volume begins is busy. */
+  TAKES_NAME: 256,
 } as const
 
 /** What it hears when it isn't root there. Nothing has changed, and it can do the same as the programs' user. */

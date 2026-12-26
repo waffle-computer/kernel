@@ -202,7 +202,7 @@ pub fn is_only_roots(directory: InodeId) -> bool {
 /// Whether `directory` is the one that these names lead to when none of them is a link. It goes from the last one up, and each `..`
 /// takes away the name before it. Above the root there is only the root again.
 #[inline(always)]
-fn is_word_for_word(
+pub fn is_word_for_word(
     path: &'static Bytes,
     mut end: u32,
     start: InodeId,

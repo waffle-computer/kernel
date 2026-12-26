@@ -296,8 +296,8 @@ const cases: Cases = {
     const child = childOf(h, h.task)
     setpgid(h, child.pid, child.pid)
     const second = thread(h, child, true)
-    kernel.setTime(child.slot, 300)
-    kernel.setTime(second, 20)
+    kernel.ran(child.slot, 300)
+    kernel.ran(second, 20)
     kernel.setProc(child.slot, P.CpuChildren, 1)
     const tells = (what: string, event: WaitOption): void => {
       const options = event | WaitOption.NOHANG | WaitOption.WUSAGE
@@ -322,11 +322,11 @@ const cases: Cases = {
     const { task, world } = h
     const { kernel } = world
     const second = thread(h, task, true)
-    kernel.setTime(task.slot, 600)
-    kernel.setTime(second, 100)
+    kernel.ran(task.slot, 600)
+    kernel.ran(second, 100)
     kernel.replace(second, START, NEXT)
     // What follows until it has left is no longer its program's.
-    kernel.setTime(second, 101)
+    kernel.ran(second, 101)
     for (const slot of [task.slot, second]) kernel.end(slot, kernel.exitOf(slot))
     f.equal("the time of the next program's thread", kernel.timeOf(task.slot, false), 100)
     f.equal("the time of the process", kernel.timeOf(task.slot, true), 701)
@@ -338,13 +338,13 @@ const cases: Cases = {
     const program = new Program(h)
     const child = childOf(h, h.task)
     const below = childOf(h, child)
-    kernel.setTime(below.slot, 50 * HOUR + 1)
+    kernel.ran(below.slot, 50 * HOUR + 1)
     kernel.end(below.slot, 0)
     f.equal("its own child", kernel.wait(child.slot, WaitFor.Any, 0, false, new Int32Array(2)), 0)
     f.equal("the time of that one", kernel.childrenTime(child.slot), 50 * HOUR + 1)
     const second = thread(h, child, true)
-    kernel.setTime(child.slot, 20 * HOUR + 2)
-    kernel.setTime(second, 30 * HOUR + 3)
+    kernel.ran(child.slot, 20 * HOUR + 2)
+    kernel.ran(second, 30 * HOUR + 3)
     kernel.replace(second, START, NEXT)
     for (const slot of [child.slot, second]) kernel.end(slot, kernel.exitOf(slot))
     f.equal("the thread that goes on", kernel.timeOf(child.slot, false), 30 * HOUR + 3)
