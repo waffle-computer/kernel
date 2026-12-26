@@ -48,7 +48,6 @@ const KNOWN: Readonly<Record<Kernel, Reasons>> = {
     "linux/libc-linux-events": MEMFD,
     "linux/libc-memfd-seals": MEMFD,
     "linux/libc-mmap-shared": "shared memory of files is not there yet",
-    "linux/libc-opath-parity": "`ioctl` on a path-only descriptor says ENOTTY instead of EBADF",
     "linux/libc-process":
       "it hands on every descriptor by its number, and wants those left out that close with `exec`",
     "linux/libc-resource-limits":
@@ -64,6 +63,7 @@ const KNOWN: Readonly<Record<Kernel, Reasons>> = {
 }
 /** What only the core in TypeScript fails. */
 const IN_TYPESCRIPT: Reasons = {
+  "linux/libc-opath-parity": "`ioctl` on a path-only descriptor says ENOTTY instead of EBADF",
   "linux/libc-pipe-fstat": "a FIFO as the input ends before its bytes came",
   "linux/libc-proc-threads": "threads have no names of their own in `/proc`",
   "linux/libc-pty-parity": "`ttyname` finds no name",
