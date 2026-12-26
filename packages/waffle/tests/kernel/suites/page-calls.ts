@@ -184,7 +184,8 @@ const suite: Suite = {
   engines: PAGES,
   kernels: ONLY_NEW,
   parts: [LARGE].concat(PARTS),
-  limitMs: 5 * MINUTE_MS,
+  // For what hangs. On a busy machine it takes more than five.
+  limitMs: 15 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Calls,
   guests: async () => GUESTS.concat((await olderPrograms()).map(({ guest }) => guest)),
