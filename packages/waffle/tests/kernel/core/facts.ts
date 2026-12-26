@@ -20,6 +20,7 @@ import { End, Links, type Start, Walk } from "../../../kernel/page/own/rooted/wa
 import { MemoryFile } from "../../store/memory-file.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import {
+  DIRECT_PAGES,
   Errno,
   FileType,
   type Files,
@@ -27,6 +28,7 @@ import {
   InodeField,
   newStat,
   P,
+  PAGE,
   ROOT_INO,
   StoreErrno,
   type StoreStat,
@@ -368,6 +370,8 @@ const cases: Cases = {
     const h = new Hand(false)
     const looks = new Looks(h.world)
     const { files } = looks
+    const mapped = "/open/mapped"
+    files.putNow(mapped, new Uint8Array(DIRECT_PAGES * PAGE + 1), MODE)
     files.link(ROOT_INO, "/etc/passwd", ROOT_INO, "/open/planted")
     for (const path of [
       "/",
@@ -375,6 +379,7 @@ const cases: Cases = {
       "/etc",
       "/etc/passwd",
       "/open/planted",
+      mapped,
       "/bin/tool",
       "/dev/null",
       "/home/u/file",
@@ -396,6 +401,8 @@ const cases: Cases = {
             `${path.slice(0, 40)}, ${end}, ${wants}`,
             looks.everywhere(path, end, wants),
           )
+    const local = looks.inRust(looks.everywhere(mapped))
+    f.isTrue("a mapped file stays local", typeof local === "object" && local.stat?.aux === 0)
     const tool = looks.inRust(looks.everywhere("/bin/tool"))
     f.isTrue("a program of the system", typeof tool === "object" && tool.isOfImage)
     f.isTrue("what stands for it", typeof tool === "object" && tool.stat?.aux === 1)
