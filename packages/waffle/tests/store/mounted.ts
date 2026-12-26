@@ -32,7 +32,7 @@ export interface Mounted {
 export function mounted(file: DiskFile, sizes: Sizes, emptied?: Emptied): Mounted {
   const at = layoutFor(sizes)
   const memory = tablesFor(at)
-  const disk = openVolume(memory, at, DISK, file, 0, emptied)
+  const disk = openVolume(memory, at, DISK, file, undefined, emptied)
   return { store: new Programs(newWorker(memory, at, WORKER, []), disk), disk }
 }
 /** What can still be read of a damaged volume. */

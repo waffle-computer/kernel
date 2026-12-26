@@ -264,10 +264,10 @@ for (const [what, act] of Object.entries(STOPPED_ACTS))
 
 test.each([2 ** 31, 2 ** 40, Number.MAX_SAFE_INTEGER])(
   "a budget of %p pages is a lot",
-  (places) => {
+  (memoryPages) => {
     const at = layoutOf(SIZES)
     const memory = new SharedArrayBuffer(at.bytes)
-    const disk = openVolume(memory, at, DISK, new MemoryFile(), places)
+    const disk = openVolume(memory, at, DISK, new MemoryFile(), memoryPages)
     const store = new SharedStore(memory, at, PROGRAMS)
     store.onSync = () => disk.commit()
     store.loader = disk.loader

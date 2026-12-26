@@ -13,6 +13,7 @@ import {
   Access,
   F,
   FIRST_PROCESS_LOAD,
+  FOLLOW,
   HandleField,
   Head,
   type KernelLayout,
@@ -33,7 +34,7 @@ import { WORKER, type World } from "../kernel/world.ts"
 /** Leave the first Wasm page for arguments and results. */
 const MOST_BYTES = 69 * PAGE_BYTES
 /** struct statfs, in bytes. */
-const STATFS = { BYTES: 88, FREE: 16 } as const
+const STATFS = { BYTES: 88, BLOCKS: 8, FREE: 16, AVAILABLE: 24 } as const
 /** What the store's flags are for libc. */
 const HOW = [
   [OpenFlag.CREAT, Open.CREAT],
@@ -260,6 +261,18 @@ export class Programs {
     if (errno !== 0) throw new Error(`fstatfs: ${errno}`)
     const view = new DataView(this.program.memory.buffer, this.program.out)
     return Number(view.getBigUint64(STATFS.FREE, true))
+  }
+  /** What programs hear of the volume in which this is, in blocks. */
+  room(path: string): Readonly<Record<"blocks" | "free" | "available", number>> {
+    const errno = this.by.call(this.task, "path_statfs", AT_CWD, FOLLOW, path, STATFS.BYTES)
+    if (errno !== 0) throw new Error(`statfs of ${path}: ${errno}`)
+    const view = new DataView(this.program.memory.buffer, this.program.out)
+    const at = (field: number): number => Number(view.getBigUint64(field, true))
+    return {
+      blocks: at(STATFS.BLOCKS),
+      free: at(STATFS.FREE),
+      available: at(STATFS.AVAILABLE),
+    }
   }
   sync(): number {
     return this.by.call(this.task, "fd_sync", 0)

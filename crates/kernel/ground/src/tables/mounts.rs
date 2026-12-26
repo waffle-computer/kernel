@@ -18,6 +18,8 @@ row! {
         /// Pages in use, and how many there may be.
         pages: Word<u32> = PAGES;
         limit: Word<u32> = LIMIT;
+        /// Not 0 when its pages count only here: it has the system's own files.
+        own_room: Word<u32> = OWN_ROOM;
     }
 }
 const _: () = assert!(head::MOUNTS + VolumeId::MOST * mount::WORDS <= head::LOADS);

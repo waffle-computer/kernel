@@ -1,5 +1,5 @@
 /** Programs that no compiler made: what the page counts for them is what they have, also while they are read and compiled. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { admitted } from "../../../kernel/worker/admission/admitted.ts"
 import { ENOMEM } from "../../../kernel/abi/wire.ts"
@@ -15,9 +15,10 @@ import { type Image, PAGE, Program } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { HEADER_BYTES, I32, Kind, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
-import { Kernel, kernelLayout, newMemory, NONE, Task } from "../core.ts"
+import { type Kernel, NONE, Task } from "../core.ts"
 import { testInRust, testReleased } from "../program-tests.ts"
-import { resize, sceneOf } from "../scene.ts"
+import { chooseForFile, resize, sceneOf } from "../scene.ts"
+import { makeWorld } from "../world.ts"
 import {
   build,
   call,
@@ -30,6 +31,8 @@ import {
   withMemory,
 } from "./module.ts"
 import { meeting, threaded } from "./threaded.ts"
+
+await chooseForFile(afterAll)
 
 type Bytes = Uint8Array<ArrayBuffer>
 const MIB = 1 << 20
@@ -162,8 +165,7 @@ test("a program that calls a function it does not have is refused, although the 
 /** `others` says how many pages the shared memories have. */
 const budget = (checked: boolean) => {
   const others = { pages: 0 }
-  const at = kernelLayout({})
-  const kernel = new Kernel(newMemory(at), at, 0)
+  const { kernel } = makeWorld()
   const limited = new MemoryBudget(
     kernel,
     () => others.pages,

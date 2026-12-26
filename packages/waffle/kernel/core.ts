@@ -141,7 +141,7 @@ export {
   LoadField,
   LoadState,
   LossState,
-  MEMORY_PLACES,
+  MEMORY_PAGES,
   MEMORY_SHARE,
   MountField,
   MountState,
@@ -149,6 +149,7 @@ export {
   PAGE,
   PAGE_WORDS,
   ROOM_TRIES,
+  SYSTEM_PAGES,
   fileAt,
 } from "./core-ts/files/src/shared/layout.ts"
 export {
