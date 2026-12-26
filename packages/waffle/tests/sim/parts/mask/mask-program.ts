@@ -36,8 +36,6 @@ function holderOf(kernel: Kernel): number {
       return slot
   return FIRST
 }
-/** What a program that computes asks from time to time. */
-const isOver = (kernel: Kernel, slot: number): boolean => kernel.proc(slot, P.Kill) !== 0
 
 interface Program {
   readonly kernel: Kernel
@@ -58,7 +56,7 @@ function programOf(
 }
 function hold(context: Context<MaskPlan>): void {
   const { plan, note } = context
-  const { kernel, calls, slot } = programOf(context, holderOf)
+  const { calls } = programOf(context, holderOf)
   const claim = (): boolean => {
     const signal = calls.claim()
     if (signal !== 0) note(N.HANDLES, signal)
@@ -73,10 +71,10 @@ function hold(context: Context<MaskPlan>): void {
   for (let round = 0; round < plan.rounds; round++) {
     calls.change(MaskChange.Block, maskOf(SIGNAL))
     note(N.HOLDS, round)
-    for (let look = 0; look < plan.looks; look++) if (isOver(kernel, slot) || handle()) return
+    for (let look = 0; look < plan.looks; look++) if (calls.isOver() || handle()) return
     note(N.LETS_IN, round)
     calls.change(MaskChange.Unblock, maskOf(SIGNAL))
-    if (isOver(kernel, slot) || handle()) return
+    if (calls.isOver() || handle()) return
   }
   if (!plan.isCaught) return
   while (!handle()) calls.sleep()
