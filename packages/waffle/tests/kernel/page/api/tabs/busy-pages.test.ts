@@ -175,6 +175,25 @@ test("a tab that joins and leads doesn't ask who has which lock, because Chromiu
   await a.leads()
   expect(all.locks.queries).toBe(0)
 })
+test.each([
+  { does: "leads", role: "leader", next: () => {} },
+  { does: "has parked", role: "parked", next: (tab: PlayedTab) => tab.hide() },
+])(
+  "a tab that $does doesn't ask who has which lock when the last leader, whose page was busy, still says that it leads",
+  async ({ role, next }) => {
+    const all = site()
+    const [a, b] = await tabsOf(all, "a", "b")
+    a!.isBusy()
+    a!.endDisk()
+    await b!.leads()
+    next(b!)
+    await quiet()
+    const [said, queries] = [a!.answers, all.locks.queries]
+    await a!.isFree("words")
+    expect(a!.answers).toBeGreaterThan(said)
+    expect([all.locks.queries - queries, b!.role, b!.starts]).toEqual([0, role, 1])
+  },
+)
 test("where the leader has nothing that a page could wait for, a tab looks now and then, but not while it is hidden", async () => {
   const all = site()
   all.locks.refuse = (name) => name.startsWith("turn:")
