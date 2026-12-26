@@ -14,6 +14,7 @@ import { letGo, setFileState, takeBack } from "../../../../store/disk/disk-hold.
 import { MountOver, type OpenFile } from "../../../../store/disk/disk-loop.ts"
 import { Errno as PageErrno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import {
+  OwnerLossReason,
   StorageUnavailableError,
   UnsupportedFormatError,
   type VfsError,
@@ -388,6 +389,22 @@ test.each([
     expect(worker.isEnded).toBe(true)
     expect(Atomics.load(w, Head.FILE_STATE)).toBe(FileState.CLEARED)
     expect(disk.trouble).toEqual(troubleOf(new SiteCleared()))
+  },
+)
+/** Chromium lets it go on for up to two seconds. */
+test.each([FileState.CLOSING, FileState.CLOSED, FileState.OPEN, FileState.CHANGED])(
+  "a disk Worker that goes on after a clear has ended it changes nothing about that: %p",
+  async (late) => {
+    const w = words()
+    const disk = await mountedDisk()
+    const closing = disk.close({ w, at }, NEVER)
+    await Bun.sleep(QUIET_MS)
+    disk.endCleared(w)
+    setFileState(w, late)
+    expect(await closing).toBe(false)
+    expect(lossOf(w, disk.trouble).reason).toBe(OwnerLossReason.StorageLost)
+    // A start that fails in the same moment doesn't know what the Worker has said.
+    expect(lossOf(w).reason).toBe(OwnerLossReason.StorageLost)
   },
 )
 test("what the disk Worker has said by itself stays, and one that was ended is told nothing", async () => {

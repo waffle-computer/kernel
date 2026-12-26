@@ -1,8 +1,8 @@
 /**
  * What a page does when its disk Worker doesn't give the volume back by itself. The browser takes the Worker's Web Locks away when it
- * has ended it, and that can take a while: Chromium lets a Worker that is busy with its disk go on for two seconds. It can also never
- * come: Chromium (159 and 161 at least) can stay for good inside the call that closes a file from before a clear of the site's data, and
- * until the page ends that Worker, it keeps its Web Locks.
+ * has ended it, and that can take a while: Chromium lets a Worker that is busy with its disk go on for two seconds. A Worker that nobody
+ * ends can keep them for good: Chromium (159 and 161 at least) may never come back from the call that closes a file from before a clear
+ * of the site's data.
  */
 import { isVolumeThere } from "../../store/disk/disk-file.ts"
 import { freeVolume, lifeLock } from "../../store/disk/disk-watch.ts"

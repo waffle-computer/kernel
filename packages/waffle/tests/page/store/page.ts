@@ -5,6 +5,7 @@ import type { StartMachine } from "../../../kernel/page/api/page.ts"
 import { createRuntime } from "../../../kernel/page/api/start.ts"
 import { startMachine } from "../../../kernel/page/own/machine.ts"
 import type { Runtime } from "../../../runtime.ts"
+import type { OwnerLossReason } from "../../../vfs/runtime-error.ts"
 import { fileState, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
 import { openSign } from "../../../store/disk/site-sign.ts"
 import { Errno } from "../../../vfs/errno.ts"
@@ -101,6 +102,8 @@ async function told(work: () => Promise<unknown>): Promise<Told | null> {
 /** What a page finds in a file. */
 export type Seen = { readonly text: string | null } | { readonly failed: Told }
 let runtime: Runtime | undefined
+/** Why its volume is gone, once the page has heard that. */
+let lossReason: OwnerLossReason | undefined
 /** The words of the runtime's store. */
 let words: Files["w"] | undefined
 function usedBlocks(): number {
@@ -132,6 +135,8 @@ const ops = {
     const filesystem = volume === undefined ? {} : { ...saved, ...patience, name: volume }
     const started = createRuntime({ files: FILES, filesystem }, start)
     runtime = started
+    lossReason = undefined
+    started.filesystem.onOwnershipLost = ({ reason }) => (lossReason = reason)
     return told(() => started.filesystem.ready())
   },
   /** Until the disk Worker has stopped where `start` was told, or has saved the last words on a disk that was full. */
@@ -166,12 +171,15 @@ const ops = {
   async show(): Promise<void> {
     takeBack(words!)
   },
-  /** Whether the page hears that its volume is gone. */
-  async hearsOfLoss(): Promise<boolean> {
-    const { filesystem } = runtime!
+  /** Until it is certain for the page that the site was cleared, and it has ended the disk Worker. */
+  async endsForClear(): Promise<void> {
+    while (fileState(words!) !== FileState.CLEARED) await sleep(LOOK_EVERY_MS)
+  },
+  /** Why the volume is gone, as the page hears it, or nothing if it hears nothing in all that time. */
+  async hearsOfLoss(): Promise<OwnerLossReason | null> {
     const end = performance.now() + LOSS_MOST_MS
-    while (!filesystem.ownershipLost && performance.now() < end) await sleep(LOOK_EVERY_MS)
-    return filesystem.ownershipLost
+    while (!lossReason && performance.now() < end) await sleep(LOOK_EVERY_MS)
+    return lossReason ?? null
   },
   isLost: async (): Promise<boolean> => runtime!.filesystem.ownershipLost,
   async install(name: string, path: string): Promise<void> {
