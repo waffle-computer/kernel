@@ -19,8 +19,8 @@ import { put } from "../../../store/one-value.ts"
 import { coreFile } from "../../core/files.ts"
 import { chooseCore } from "../../core/version.ts"
 
-// For the volumes that are looked at in here.
-await chooseCore(process.env.LAB_CORE, coreFile)
+/** For the volumes that are looked at in here. Nobody waits for it before this Worker listens, or the first message would be lost. */
+const chosen = chooseCore(process.env.LAB_CORE, coreFile)
 
 const SIZES = { inodes: 64, pages: 64 }
 const DISK = DISK_OWNER + 1
@@ -179,6 +179,7 @@ class RefusingFile extends MemoryFile implements OpenFile {
 }
 
 async function serve(refusing: RefusingDisk): Promise<void> {
+  await chosen
   const { memory, at, writes, rest, late, isCleared = false, isSilent = false } = refusing
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   const device = new RefusingFile(new LateProgram(w, late), isCleared, isSilent)
