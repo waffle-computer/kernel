@@ -1,7 +1,7 @@
 /** Short histories of what was wrong once, and of what a person would try first. */
 import { Act, type Step, type TabsInput } from "./acts.ts"
 import { Engine } from "./browser/browser.ts"
-import { TabsExcuse as Excuse } from "./names.ts"
+import { LATE_QUESTION, TabsExcuse as Excuse } from "./names.ts"
 
 const PHONE = { parks: true, isNewer: false, startsHidden: false } as const
 const DESKTOP = { ...PHONE, parks: false } as const
@@ -203,6 +203,26 @@ export const repairedCases: Readonly<Record<string, TabsInput>> = {
     tabs: [DESKTOP, DESKTOP],
     steps: [step(Act.CLEAR, 0, 3 * REST_MS, 2)],
   },
+  // The browser keeps the first page for the way back. The second one is in the background, and hears after the clear that a new page
+  // leads. It has to ask whether that is so, and then the browser ends the first page. Nothing is lost: the clear has taken its files.
+  "a tab that asks for all locks beside a page from before a clear": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP, { ...DESKTOP, startsHidden: true }],
+    steps: [
+      step(Act.KEEP, 0, REST_MS),
+      step(Act.CLEAR, 0, 30),
+      step(Act.SWITCH, 2, 150),
+      step(Act.CLEAR, 0, REST_MS),
+    ],
+  },
+  // The third tab's disk Worker has asked whether its folder is still the site's when the site is cleared. It hears that it is, because
+  // both folders are from before the clear. The first tab has only asked for the new folder by then. If the old Worker lists its own now,
+  // the browser refuses the site's files to everybody. The crash comes before any disk Worker has spoken, so only the wait after it counts.
+  "a clear just before a disk Worker lists the folder that it has compared": {
+    engine: Engine.Chromium,
+    tabs: [PHONE, DESKTOP, DESKTOP],
+    steps: [step(Act.CRASH_DISK, 2, 30), step(Act.OPEN, 1, 0, 1), step(Act.CLEAR, 1, REST_MS, 5)],
+  },
   // The second tab has the volume. The first one wants it back, is refused after a second, and leaves just then.
   "a tab that is refused its volume and leaves just then": {
     engine: Engine.WebKit,
@@ -220,6 +240,20 @@ export const repairedCases: Readonly<Record<string, TabsInput>> = {
 interface ExcusedCase {
   readonly input: TabsInput
   readonly excuse: Excuse
+}
+/**
+ * The first tab is stopped while its disk Worker opens the volume. The site is cleared and loaded anew, and the new tab makes its file. Then
+ * somebody looks at the first tab again.
+ */
+const STOPPED_AS_IT_ASKS: TabsInput = {
+  engine: Engine.Chromium,
+  tabs: [DESKTOP],
+  steps: [
+    step(Act.WRITE, 0, 23),
+    step(Act.SUSPEND, 0, 318),
+    step(Act.CLEAR, 0, 3000, 2),
+    step(Act.SHOW, 0, REST_MS),
+  ],
 }
 /** No fault, but some draw of each comes to an exception. Without that one it would be a fault in the eyes of a rule. */
 export const excusedCases = {
@@ -241,7 +275,8 @@ export const excusedCases = {
       steps: [step(Act.PUBLISH, 1, 50), step(Act.CRASH, 1, 3), step(Act.CLEAR, 0, REST_MS, 2)],
     },
   },
-  // The files are broken by such a question, and the first tab comes back to them. Before its page hears that, the second clear is over.
+  // The second tab's disk Worker breaks the files by such a question, and a new tab is refused them. Before that one can say so, the second
+  // clear is over.
   "a second clear before a tab can say that the first one has broken the files": {
     excuse: Excuse.BROKEN_FILES,
     input: {
@@ -258,7 +293,36 @@ export const excusedCases = {
       ],
     },
   },
+  "a question from before a clear that is answered only after a new tab has made its file": {
+    excuse: Excuse.DELETED_FILES,
+    input: STOPPED_AS_IT_ASKS,
+  },
 } as const satisfies Readonly<Record<string, ExcusedCase>>
+
+/** Beside that exception: the same history, but the disk Worker asks only when somebody looks at its tab again. */
+export const faultsBesideAnException: Readonly<Record<string, TabsInput>> = {
+  "opens-a-file-long-after-it-was-found": STOPPED_AS_IT_ASKS,
+}
+/** What some draw has to show of a planted fault, where the rule alone would not tell which check has found it. */
+export const FAULT_CAUSE: Readonly<Record<string, string>> = {
+  "opens-a-file-long-after-it-was-found": LATE_QUESTION,
+}
+
+/** The same faults in a site whose data was cleared before. The pages are all from after that. */
+export const faultsAfterAClear: Readonly<Record<string, TabsInput>> = {
+  // The old page is closed. The browser keeps the first new one for the way back, and the second new one loses its disk Worker.
+  "asks-although-its-disk-worker-is-gone": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP],
+    steps: [
+      step(Act.CLEAR, 0, REST_MS, 2),
+      step(Act.CLOSE, 0, 1500),
+      step(Act.OPEN, 0, REST_MS, 1),
+      step(Act.KEEP, 0, REST_MS),
+      step(Act.CRASH_DISK, 1, REST_MS),
+    ],
+  },
+}
 
 /** Planted faults right beside an exception, or that take a rare history, each with a history that has to find it. */
 export const faultCases: Readonly<Record<string, TabsInput>> = {
@@ -344,6 +408,16 @@ export const faultCases: Readonly<Record<string, TabsInput>> = {
     tabs: [DESKTOP],
     steps: [step(Act.PUBLISH, 0, 60), step(Act.CLEAR, 0, REST_MS), step(Act.OPEN, 0, REST_MS, 1)],
   },
+  // The second tab takes over from the first one. The site is cleared and loaded anew before it opens the file.
+  "opens-a-file-long-after-it-was-found": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP, DESKTOP],
+    steps: [
+      step(Act.WRITE, 0, REST_MS),
+      step(Act.CRASH, 0, 300),
+      step(Act.CLEAR, 0, 2 * REST_MS, 2),
+    ],
+  },
   // As in the history of the exception, but the page is kept a moment later. Then the browser stops it some time after the save.
   "keeps-the-volume-after-its-last-save": {
     engine: Engine.Chromium,
@@ -427,6 +501,13 @@ export const faultCases: Readonly<Record<string, TabsInput>> = {
 }
 /** Hardly any draw of these comes to what the test is about, so it begins with the one that does. All others begin with the first. */
 export const FIRST_DRAW: Readonly<Record<string, number>> = {
-  "waits-only-for-the-turn-of-its-leader": 41,
-  "a second clear before a tab can say that the first one has broken the files": 0x8976e2,
+  "goes-by-an-old-look": 38,
+  "ends-a-start-with-the-browsers-error": 56,
+  "leaves-the-volume-with-a-stopped-page": 58,
+  "does-not-notice-that-its-volume-was-taken": 292,
+  "tries-on-after-a-clear": 806,
+  "a clear just before a disk Worker lists the folder that it has compared": 54,
+  "a tab that is stopped when its disk Worker is just done with a save": 366,
+  "a second clear before a tab can say that the first one has broken the files": 9009105,
+  "a question from before a clear that is answered only after a new tab has made its file": 6000958,
 }

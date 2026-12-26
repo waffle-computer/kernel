@@ -410,6 +410,16 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.TELLS_WHY,
   },
   {
+    // The browser breaks nothing then, but deletes the files of whoever came after the clear.
+    name: "opens-a-file-long-after-it-was-found",
+    file: DISK_OPEN,
+    find: "        return await entry.createSyncAccessHandle()\n",
+    replace: `        await new Promise((resolve) => setTimeout(resolve, 3000))
+        return await entry.createSyncAccessHandle()
+`,
+    caughtBy: Rule.SAVES_ALL,
+  },
+  {
     name: "tries-on-after-a-clear",
     file: storeFile("disk-file.ts"),
     find: "    await stopIfCleared(sign)\n  }\n}\n",

@@ -326,6 +326,22 @@ const THREADS: Cases = {
       p.kernel.stoodStill(child!.slot)
     },
   },
+  "a thread stands still for one that wants to copy their memory": {
+    prepare: (p) => {
+      thread(p)
+      p.kernel.setRunning(second(p), true)
+      p.kernel.holdThreads(p.task.slot)
+    },
+    call: (p) => {
+      const { slot } = p.task
+      const wakes: number[] = []
+      p.kernel.onWake = (woken) => void wakes.push(woken)
+      const before = p.kernel.areHeld(slot)
+      p.kernel.setRunning(second(p), false)
+      for (const stands of [second(p), slot]) p.kernel.stoodStill(stands)
+      return [before, p.kernel.areHeld(slot), wakes.map((woken) => woken === slot)].join()
+    },
+  },
   "the end of a thread that no signal may cut short": {
     prepare: (p) => p.kernel.critical(thread(p), 1),
     call: (p) => p.kernel.end(second(p), THREAD_OVER),

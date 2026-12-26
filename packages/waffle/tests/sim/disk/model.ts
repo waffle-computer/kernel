@@ -45,6 +45,9 @@ export function needsKept({ kind, path }: Op): boolean {
   return path === KEPT && BY_HANDLE.includes(kind)
 }
 
+/** Whether it makes a file whose contents are not in the volume. */
+export const makesLate = ({ kind }: Op): boolean => kind === OpKind.INSTALL || kind === OpKind.PEND
+
 /** One request of the program that uses the volume. What a kind does not need is ignored. */
 export interface Op {
   readonly kind: OpKind
@@ -79,6 +82,8 @@ interface Node {
   readonly factsFor?: Uint8Array
   /** Nothing has changed since then. */
   readonly areFactsNew?: boolean
+  /** A program can't see the last change but by the times. */
+  readonly hasNewTimes?: boolean
 }
 /** What all states of one volume share, also those that a crash took away. */
 interface Known {
@@ -237,6 +242,11 @@ export class Model {
     next.set(this.bytesOf(path).subarray(0, length))
     this.change(path, { bytes: next, hash: undefined, mode: this.ownMode(path) })
   }
+  /** It was empty and is, but somebody has emptied it, which gives it new times. */
+  renewed(path: string): void {
+    this.resized(path, 0)
+    this.change(path, { hasNewTimes: true })
+  }
   /** Of a file that somebody has written to: it is not the system image's any more. */
   private ownMode(path: string): number {
     return this.nodes.get(this.numberOf(path))!.mode & ~OF_IMAGE
@@ -350,19 +360,22 @@ export class Model {
     const owner = numbers.get(facts.number) ?? number
     if (owner !== number) return `${path} has number ${facts.number}, which another file had`
     const wrong = this.wrongIn(path, node, facts)
-    this.nodes.set(number, { ...node, facts, factsFor: node.bytes, areFactsNew: true })
+    const known = { facts, factsFor: node.bytes, areFactsNew: true, hasNewTimes: false }
+    this.nodes.set(number, { ...node, ...known })
     if (facts.changed > this.newest) this.newest = facts.changed
     return wrong
   }
   private wrongIn(
     path: string,
-    { facts: old, factsFor, bytes, areFactsNew }: Node,
+    { facts: old, factsFor, bytes, areFactsNew, hasNewTimes }: Node,
     now: Facts,
   ): string | undefined {
     const { number, changed, contents } = now
     if (old && old.number !== number) return `${path} had number ${old.number}, and now ${number}`
     if (old && areFactsNew && timesOf(old) !== timesOf(now))
       return `${path} has not changed, and had the times ${timesOf(old)}, and now ${timesOf(now)}`
+    if (old && hasNewTimes && (old.changed === changed || old.modified === now.modified))
+      return `${path} was emptied, and still has the times ${timesOf(old)}`
     if (old && old.contents === contents && Buffer.compare(factsFor!, bytes) !== 0) {
       return `${path} has other contents, and still version ${contents}`
     }

@@ -12,6 +12,7 @@ import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { settled } from "../files/cases.ts"
 import { count, type Counting } from "../files/leftovers.ts"
 import { Service } from "../network/service.ts"
+import { THREADS_BYTES } from "../observe/cases.ts"
 
 export const CARD = "/usr/bin/card"
 /** The same with a second thread, see card-threads.c. */
@@ -63,11 +64,12 @@ export const isClear = (canvas: HTMLCanvasElement) => () => seen(canvas).every((
 
 /** A connection has more shared memory than this, and the rest that a page makes meanwhile has less. */
 const CONNECTION_BYTES = 4 * 1024 * 1024
+const ledger = () => pageSharedMemoryLedger(defaultSharedMemoryPlatform).snapshot()
 /** Shared memory that the page counts, in bytes. */
-export function counted(): number {
-  const platform = defaultSharedMemoryPlatform
-  return pageSharedMemoryLedger(platform).snapshot().reservedBytes
-}
+export const counted = (): number => ledger().reservedBytes
+/** Whether the page counts a memory of a program with threads. */
+const countsThreads = (): boolean =>
+  ledger().holders.some(({ declaredBytes }) => declaredBytes === THREADS_BYTES)
 
 /** True once no more than `before` is there again, or how many bytes more. What is less than a connection may wait for the collector. */
 export async function freedTo(before: number): Promise<true | number> {
@@ -91,6 +93,18 @@ interface Desk {
   readonly threads: Pick<Desk, "card" | "start">
   /** And of one with signal handlers. */
   readonly signals: Pick<Desk, "card" | "start">
+}
+/**
+ * What the page counts once the first program with threads has run. Its memory stays for the next one. The page hears of it by a
+ * message, which can come after the end of the program, so a look right then may miss it.
+ */
+async function countedAfterThreads({ threads }: Pick<Desk, "threads">): Promise<number> {
+  if (!(await until(() => !countsThreads())))
+    throw new Error("an earlier runtime has left its memory")
+  await threads.card()
+  if (!(await until(countsThreads)))
+    throw new Error("the page has not heard of the program's memory")
+  return counted()
 }
 const resultOf = ({ stdout, exit }: CommandResult) =>
   [textOf(stdout.bytes).trim().split("\n"), exit?.status] as const
@@ -390,9 +404,7 @@ export const windowsCases: readonly PageCase[] = [
     right: [["open 0", "met 0", "ask -8", "open 0", "met 0"], 0, [true, true], true],
     got: (place) =>
       withCard(place, async ({ threads, clients }) => {
-        // The memory of a program with threads stays for the next one.
-        await threads.card()
-        const before = counted()
+        const before = await countedAfterThreads({ threads })
         const [lines, status] = await threads.card("open", MET, "&wait", "exec", "ask", "open", MET)
         const program = threads.start("open", "&wait", "busy", "join")
         const first = clients.length

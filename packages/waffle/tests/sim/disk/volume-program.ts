@@ -1,100 +1,42 @@
 import {
-  StoreErrno as Errno,
   FileType,
+  Head,
   newStat,
   OpenFlag,
-  ROOT_INO,
+  PAGE,
   SOURCE_WORDS,
+  StoreErrno as Errno,
   type StoreStat as Stat,
   Time,
-  Files,
-  Saved,
-  TYPE_SHIFT,
-  USER,
-  FIRST_PROCESS_LOAD,
-  kernelLayout,
-  Waiter,
-  DiskHold,
-  END,
-  FileState,
-  Head,
-  InodeField,
-  layoutOf,
-  LOAD_NAMES,
-  LOAD_ROOM,
-  LoadField,
-  LoadState,
-  ModeFlag,
-  PAGE,
-  SharedLock,
   checksum,
   stepPages,
 } from "../../kernel/core.ts"
 import { nsAt } from "../../../store/time.ts"
-import { BLOCK as WAIT } from "../../../kernel/abi/calls.ts"
 import { Damaged } from "../../../store/disk/damage.ts"
-import { type SharedDisk } from "../../../store/disk/disk.ts"
-import { HandleLost, VolumeFile, type SiteStorage } from "../../../store/disk/disk-file.ts"
-import { fileState, letGo, lostSince, takeBack } from "../../../store/disk/disk-hold.ts"
-import { runDisk, type DiskSleep, type OpenFile } from "../../../store/disk/disk-loop.ts"
-import { rescueLater, rescueVolume } from "../../../store/disk/rescue.ts"
-import { Index, readInode } from "../../../store/disk/index.ts"
+import { VolumeFile, type SiteStorage } from "../../../store/disk/disk-file.ts"
+import type { OpenFile } from "../../../store/disk/disk-loop.ts"
+import { Index } from "../../../store/disk/index.ts"
 import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
 import { ROOT_BLOCKS } from "../../../store/disk/space.ts"
-import type { Emptied } from "../../../store/disk/emptied.ts"
 import { Tree } from "../../../store/disk/tree.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
+import { coreInTypescript } from "./calls-in-typescript.ts"
+import { type Calls, Ended, type LateCalls, type ProgramCore } from "./calls.ts"
+import {
+  type Clock,
+  DiskSide,
+  emptyOld,
+  type MountOptions,
+  OLD,
+  OLD_FOLDER,
+  oldFilesThere,
+} from "./disk-side.ts"
+import { FileRows } from "./file-rows.ts"
 import type { Elsewhere } from "./picture.ts"
 
-/** Numbers of the disk Worker and of the program that uses the volume. */
-const DISK = 1
-const WRITER = 2
-const INODES = 128
-/** What a symbolic link says takes many of these. */
-const DENTRIES = 8192
-const HANDLES = 16
-/** The smallest one. The store needs to know from it how many processes there can be. */
-const KERNEL = kernelLayout({ processes: 32, pipes: 16, blocks: 32 })
-/** What `onSync` answers for a call that now waits for the disk Worker. */
-const WAITING = 1
-
-/** The time of a Worker that sleeps without giving its turn away. */
-export interface Clock {
-  now: number
-  /** How far the date is from where it was when the volume was made, beyond the time that has passed. */
-  ahead: number
-}
-const FIRST_DATE = Date.UTC(2026, 0, 1)
-
-/** The folder that each mount empties, once `emptyOld` has said how many files it began with. No program touches it. */
-const OLD = "/old"
-/** Its mode is the one that a test's folders have, as far as a picture shows it. */
-const EMPTIED: Emptied = { name: OLD.slice(1), mode: 0o755, owner: USER }
-let oldFiles = 0
-export function emptyOld(files: number): void {
-  oldFiles = files
-}
-/** It has folders with so many files each. The tables have room for the names of one. */
-const OLD_FOLDER = 50
-
-/** What the disk Worker needs from the page. */
-export interface DiskWaits {
-  readonly sleep: DiskSleep
-  /** The disk Worker is between two steps in memory, and others go on. */
-  pause(): void
-  /** The volume's lock, which can take as long as another tab has it. */
-  takeLock(): Promise<void>
-}
-
-export interface MountOptions {
-  readonly file: OpenFile
-  readonly pages: number
-  readonly checkpointAt: number
-  readonly clock: Clock
-  /** Only read what is left of a damaged volume. */
-  readonly isRescue?: boolean
-  /** Only read the commits after a gap. */
-  readonly isLater?: boolean
+let core = coreInTypescript
+/** The programs of every volume from now on have this one. */
+export function useCore(other: ProgramCore): void {
+  core = other
 }
 
 /** What the volume gives a file, and has to keep: a number, and when the file changed, in nanoseconds. */
@@ -105,8 +47,6 @@ export interface Facts {
   /** Of its contents alone. */
   readonly contents: bigint
 }
-type DirSink = Parameters<Files["readdir"]>[2]
-
 const factsIn = ({ ino, times }: Stat): Facts => ({
   number: ino,
   changed: nsAt(times, Time.CHANGED),
@@ -136,23 +76,6 @@ function hashWords(stamp: number): Int32Array {
 const hashText = (words: Int32Array): string =>
   Array.from(words, (word) => (word >>> 0).toString(16)).join(" ")
 
-/** Time that has passed in timers. The clock of the programs does not know it. */
-const waited = performance.now.bind(performance)
-/** What happens when a Worker gives the store's lock back. Between two such stretches others can change everything. */
-let onUnlocked = (): void => {}
-const { drop, stepAside } = SharedLock.prototype
-/** The program is ended here, between two steps of a call. */
-class Ended extends Error {}
-let isEndedAfterStep = false
-SharedLock.prototype.stepAside = function stepAsideOrEnd(): void {
-  if (isEndedAfterStep) throw new Ended()
-  stepAside.call(this)
-}
-SharedLock.prototype.drop = function dropAndPause(): void {
-  drop.call(this)
-  onUnlocked()
-}
-
 /** Hears what the store logs: that something could not be written, or not be read before a write. */
 let onLogged = (text: string): void => {
   throw new Error(`the store logs: ${text}`)
@@ -168,127 +91,30 @@ interface Waiting {
   readonly answer: (result: number) => void
 }
 
-/** A page that a program waits for, or with `LOAD_NAMES` the names of a directory, or room for others with `LOAD_ROOM`. */
-interface AwaitedPage {
-  readonly row: number
-  readonly first: number
-}
-/** Where a program says which page it needs. */
-const OWN_LOAD = Head.LOADS + WRITER * LoadField.WORDS
+export { type Clock, Damaged, emptyOld, Errno, FileType, type MountOptions }
 
-export { Damaged, Errno, FileType }
+/** How a program opens a file to write, and one that it makes when there is none. */
+const FOR_CHANGES = OpenFlag.CREAT | OpenFlag.READ | OpenFlag.WRITE
 
 /** The shipped volume with one program on it, in one Worker: whoever drives it decides who runs when. */
-export class Volume {
-  /** True while the disk Worker is at work, so that a call cannot wait for it. */
-  private isBusy = false
+export class Volume extends DiskSide {
   private waiting: Waiting[] = []
-  private awaited: AwaitedPage | undefined
-  /** What the disk Worker answered last to a program that waited, until that has made its call again. */
-  private answer: (AwaitedPage & { readonly errno: number }) | undefined
   /** The page that a program waited for is there, or cannot be had. */
   onPage = (): void => {}
-  private readonly store: Files
-  private readonly disk: SharedDisk
-  private readonly w: Int32Array
-  private readonly file: OpenFile
-  /** Only a rescue can miss something. This one says that it has every part of the tree and of the log. */
-  readonly saysAllIsThere: boolean = true
+  private readonly calls: Calls
+  private readonly rows: FileRows
 
-  constructor({ file, pages, checkpointAt, clock, isRescue, isLater }: MountOptions) {
-    this.file = file
-    performance.now = () => clock.now + waited()
-    Date.now = () => Math.floor(FIRST_DATE + clock.now + clock.ahead)
-    // The tables of the kernel are not there, only the volume.
-    const loads = FIRST_PROCESS_LOAD + KERNEL.processes
-    const at = {
-      ...KERNEL,
-      ...layoutOf({ inodes: INODES, dentries: DENTRIES, handles: HANDLES, pages, loads }),
-    }
-    const memory = new SharedArrayBuffer(at.bytes)
-    if (isLater) this.disk = rescueLater(memory, at, DISK, file)!.disk
-    else if (isRescue) {
-      const { disk, missing } = rescueVolume(memory, at, DISK, file)
-      this.disk = disk
-      this.saysAllIsThere = missing.nodes === 0 && !missing.isLogCut
-    } else this.disk = openVolume(memory, at, DISK, file, 0, oldFiles > 0 ? EMPTIED : undefined)
-    this.store = new Files(memory, at, WRITER)
-    this.w = this.store.w
-    this.disk.checkpointAt = checkpointAt
+  constructor(options: MountOptions) {
+    const tables = core(options.pages)
+    super(tables, options)
+    this.rows = new FileRows(tables)
+    this.calls = tables.callsWith(this)
     this.disk.onAnswered = () => {
       this.answerSyncs()
-      this.answerLoad()
-    }
-    this.store.onSync = () => this.commitNow()
-    this.store.loader = {
-      load: (row, first, count) => this.load(row, first, count),
-      names: (directory) => this.load(directory, LOAD_NAMES, 0),
-      room: (count) => this.load(0, LOAD_ROOM, count),
+      this.calls.answered(() => this.onPage())
     }
   }
 
-  /** Closed for another tab. */
-  get isAway(): boolean {
-    return fileState(this.w) !== FileState.OPEN
-  }
-  letGo(): void {
-    letGo(this.w)
-  }
-  takeBack(): void {
-    takeBack(this.w)
-  }
-  /** Asked for again, asleep, and still said to be closed. */
-  get isStuck(): boolean {
-    return this.isAway && this.w[Head.DISK_HOLD] === DiskHold.KEEP
-  }
-  /** Nothing is ever saved again. */
-  get hasFailed(): boolean {
-    return this.w[Head.FAILED] !== 0
-  }
-  /** The mount is over because the file ended again and again. */
-  get isBroken(): boolean {
-    return fileState(this.w) === FileState.BROKEN
-  }
-  /** The mount is over because somebody else is said to have the volume, or the site's data to be gone. */
-  get isGivenUp(): boolean {
-    const state = fileState(this.w)
-    return state === FileState.CHANGED || state === FileState.CLEARED
-  }
-  set checkpointAt(bytes: number) {
-    this.disk.checkpointAt = bytes
-  }
-  get trees(): number {
-    return this.disk.checkpoints
-  }
-
-  /** The page hears that saved changes are missing, and since when. */
-  get lostSince(): number | undefined {
-    return lostSince(this.w)
-  }
-  /** Commits after a gap that can still be read, by their numbers. */
-  get later(): readonly number[] {
-    return this.disk.loss?.later.groups.map(({ number }) => number) ?? []
-  }
-  /** The number of the last commit. */
-  get group(): number {
-    return this.disk.log.group
-  }
-  /** Save now, while nobody else runs. */
-  saveNow(): number {
-    return this.store.sync()
-  }
-  /** Do what is due for the tree on disk. */
-  rest(): void {
-    while (this.disk.step());
-  }
-  /** An earlier mount has freed some of the old folder, and not all of it. */
-  get goesOnFreeing(): boolean {
-    const { index } = this.disk
-    const inodes = index.orphans().map((file) => readInode(index.tree, file)!)
-    const folders = inodes.filter((inode) => inode[Saved.MODE]! >>> TYPE_SHIFT === FileType.DIR)
-    const left = folders.reduce((names, inode) => names + inode[Saved.COUNT]!, 0)
-    return left > 0 && left !== oldFiles / OLD_FOLDER
-  }
   /** Free all of the old folder. Returns what is wrong with the volume after that. */
   freeOld(): readonly string[] {
     // A mount that saves nothing of its own leaves it alone.
@@ -302,120 +128,32 @@ export class Volume {
     return index.problems().concat(saves, isGone ? [] : ["files without a name are left"])
   }
 
-  /** The disk Worker sleeps with its file open. Otherwise a program has to wait until it comes round to an answer. */
-  private get canAnswer(): boolean {
-    return !this.isBusy && !this.isAway && !this.file.isLost
-  }
-  /** A program that has no room asks for a commit, and the disk Worker makes one at once. */
-  private commitNow(): number {
-    if (!this.canAnswer) return -Errno.AGAIN
-    const want = this.w[Head.SYNC_WANT]!
-    this.disk.save()
-    return this.file.isLost ? -Errno.AGAIN : this.disk.answer(want)
-  }
-
-  /**
-   * Ask for pages or names as a program does. While the disk Worker sleeps, it answers at once. Otherwise the call ends with
-   * `AGAIN`, and has to be made again when the answer is there.
-   */
-  private load(row: number, first: number, count: number): number {
-    const { w, answer } = this
-    // There is one place to ask in, and another program waits there.
-    if (this.awaited) return -Errno.AGAIN
-    this.answer = undefined
-    if (answer && answer.row === row && answer.first === first && answer.errno !== 0)
-      return answer.errno
-    w[OWN_LOAD + LoadField.INODE] = row
-    w[OWN_LOAD + LoadField.FIRST] = first
-    w[OWN_LOAD + LoadField.COUNT] = count
-    Atomics.store(w, OWN_LOAD + LoadField.STATE, LoadState.ASKED)
-    Atomics.add(w, Head.DISK_WAKE, 1)
-    if (!this.canAnswer) return this.awaitPage(row, first)
-    try {
-      this.disk.serveLoads()
-    } catch (error) {
-      if (!(error instanceof HandleLost)) throw error
-      return this.awaitPage(row, first)
-    }
-    return w[OWN_LOAD + LoadField.ERRNO]!
-  }
-  /** What a call answers that has to wait. */
-  private toWait: number = -Errno.AGAIN
-  private awaitPage(row: number, first: number): number {
-    this.awaited = { row, first }
-    return this.toWait
-  }
-  private answerLoad(): void {
-    const { w, awaited } = this
-    if (!awaited || Atomics.load(w, OWN_LOAD + LoadField.STATE) !== LoadState.DONE) return
-    this.answer = { ...awaited, errno: w[OWN_LOAD + LoadField.ERRNO]! }
-    this.awaited = undefined
-    this.onPage()
-    // By now that call has been made again. If it went another way and did not take the answer, the next one must not get it.
-    this.answer = undefined
-  }
   /** A call ended because it has to wait for a page. */
   get waitsForPage(): boolean {
-    return this.awaited !== undefined
+    return this.calls.isWaiting
   }
   /** A program waits for the disk Worker. */
   get isAwaited(): boolean {
     return this.waitsForPage || this.waiting.length > 0
   }
 
-  /** The disk Worker's whole life. `sleep` runs the program's calls. */
-  run({ sleep, pause, takeLock }: DiskWaits): Promise<never> {
-    this.isBusy = true
-    onUnlocked = () => {
-      if (this.isBusy) pause()
-    }
-    const { w, at } = this.store
-    const { disk, file } = this
-    return runDisk({
-      w,
-      at,
-      owner: DISK,
-      disk,
-      file,
-      sleep: (wake, limitMs) => {
-        // Somebody has woken it in the meantime.
-        if (Atomics.load(w, Head.DISK_WAKE) !== wake) return
-        this.isBusy = false
-        sleep(wake, limitMs)
-        this.isBusy = true
-      },
-      takeLock,
-      giveLockBack: () => Promise.resolve(),
-    })
+  /** Save now, while nobody else runs. */
+  saveNow(): number {
+    const { ticket, result } = this.calls.save()
+    return ticket === undefined ? result : (this.save() ?? -Errno.AGAIN)
   }
-
-  /** Whether everything that changed has been taken by a commit. */
-  get isTaken(): boolean {
-    const { w } = this
-    return [Head.DIRTY_INODES, Head.DIRTY_DENTRIES, Head.DIRTY_PAGES].every((at) => w[at] === END)
-  }
-
   /** `fsync`. The answer, 0 or -errno, comes at once when there is nothing to wait for. */
   sync(answer: (result: number) => void): void {
-    const { onSync } = this.store
-    this.store.onSync = () => {
-      this.waiting.push({ ticket: this.store.askSync(), answer })
-      return WAITING
-    }
-    try {
-      const result = this.store.sync()
-      if (result !== WAITING) answer(result)
-    } finally {
-      this.store.onSync = onSync
-    }
+    const { ticket, result } = this.calls.save()
+    if (ticket === undefined) answer(result)
+    else this.waiting.push({ ticket, answer })
   }
-
   answerSyncs(): void {
     const done = this.w[Head.SYNC_DONE]!
-    const result = 0 - this.w[Head.SYNC_ERRNO]!
     const answered = this.waiting.filter(({ ticket }) => done - ticket >= 0)
     this.waiting = this.waiting.filter(({ ticket }) => done - ticket < 0)
-    for (const { answer } of answered) answer(result)
+    const results = answered.map(({ ticket }) => this.calls.saved(ticket))
+    for (const [i, { answer }] of answered.entries()) answer(results[i]!)
   }
 
   /** Whether a call may fail like this on a healthy disk: it would have had to wait for a commit. */
@@ -425,49 +163,44 @@ export class Volume {
 
   /** A longer write is several changes, and a crash can come between them. */
   get longestChange(): number {
-    return stepPages(this.store.at) * PAGE
+    return stepPages(this.tables.at) * PAGE
   }
 
   // ---- Calls, each with its result or -errno ----
 
   open(path: string, mode: number): number {
-    return this.store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.READ | OpenFlag.WRITE, mode)
+    return this.calls.open(path, FOR_CHANGES, mode)
   }
   openEmptied(path: string, mode: number): number {
-    return this.store.open(
-      ROOT_INO,
-      path,
-      OpenFlag.CREAT | OpenFlag.READ | OpenFlag.WRITE | OpenFlag.TRUNC,
-      mode,
-    )
+    return this.calls.open(path, FOR_CHANGES | OpenFlag.TRUNC, mode)
+  }
+  /** There are files whose contents are not in the volume. A core that cannot make them yet has none. */
+  get hasLate(): boolean {
+    return this.calls.late !== undefined
+  }
+  /** See `Calls`. */
+  get renewsEmpty(): boolean {
+    return this.calls.renewsEmpty
+  }
+  private get late(): LateCalls {
+    const { late } = this.calls
+    if (!late) throw new Error("this core makes no files whose contents are elsewhere")
+    return late
   }
   /** A program of the system image: `stamp` stands for its contents, which are not in the volume. */
   install(path: string, stamp: number, size: number): number {
-    return this.store.imageFile(path, hashWords(stamp), size)
+    return this.late.install(path, hashWords(stamp), size)
   }
   /** A new file whose contents come later. */
   pend(path: string, stamp: number, size: number): number {
-    return this.store.pend(path, hashWords(stamp), size)
+    return this.late.pend(path, hashWords(stamp), size)
   }
   /**
    * Bring the contents of an open file, or nothing when it has them. With only the first ones of all `bytes` it is as if
    * whoever brings them ended on the way: the last step then answers `IO`, and those before it are done.
    */
   fill(handle: number, bytes: Uint8Array): number {
-    const { store } = this
-    const row = store.inoOf(handle)
-    const source = store.sourceOf(row)
-    if (!source) return 0
-    // As in the kernel, the same call then goes on where it was.
-    this.toWait = WAIT
-    store.waiter = Waiter.OWN
-    try {
-      const result = store.waited(store.fillContents(row, source, bytes))
-      return result === WAIT ? -Errno.AGAIN : result
-    } finally {
-      store.waiter = Waiter.NOBODY
-      this.toWait = -Errno.AGAIN
-    }
+    return this.late.fill(handle, bytes)
   }
   /** What `fill` answers when `bytes` are not all of the contents. */
   isPart(result: number): boolean {
@@ -475,14 +208,15 @@ export class Volume {
   }
   /** Whoever makes this call is ended after its first step. Without an answer it had more than that one. */
   begin(call: () => number): number | undefined {
-    isEndedAfterStep = true
+    const { calls } = this
+    calls.endsAfterStep = true
     try {
       return call()
     } catch (error) {
       if (error instanceof Ended) return undefined
       throw error
     } finally {
-      isEndedAfterStep = false
+      calls.endsAfterStep = false
     }
   }
   /** What the volume then says about a file. */
@@ -490,59 +224,59 @@ export class Volume {
     return hashText(hashWords(stamp))
   }
   close(handle: number): number {
-    return this.store.close(handle)
+    return this.calls.close(handle)
   }
   write(handle: number, bytes: Uint8Array, at: number): number {
-    return this.store.write(handle, bytes, at)
+    return this.calls.write(handle, bytes, at)
   }
   truncate(handle: number, length: number): number {
-    return this.store.truncate(handle, length)
+    return this.calls.truncate(handle, length)
   }
   rename(from: string, to: string): number {
-    return this.store.rename(ROOT_INO, from, ROOT_INO, to)
+    return this.calls.rename(from, to)
   }
   unlink(path: string): number {
-    return this.store.unlink(ROOT_INO, path)
+    return this.calls.unlink(path)
   }
   link(from: string, to: string): number {
-    return this.store.link(ROOT_INO, from, ROOT_INO, to)
+    return this.calls.link(from, to)
   }
   symlink(target: string, path: string): number {
-    return this.store.symlink(target, ROOT_INO, path)
+    return this.calls.symlink(target, path)
   }
   mkdir(path: string, mode: number): number {
-    return this.store.mkdir(ROOT_INO, path, mode)
+    return this.calls.mkdir(path, mode)
   }
   rmdir(path: string): number {
-    return this.store.rmdir(ROOT_INO, path)
+    return this.calls.rmdir(path)
   }
   chmod(path: string, mode: number): number {
-    return this.store.chmod(ROOT_INO, path, mode)
+    return this.calls.chmod(path, mode)
   }
 
   sizeOf(path: string): number {
     const stat = newStat()
-    return this.store.stat(ROOT_INO, path, false, stat) < 0 ? -1 : stat.size
+    return this.calls.stat(path, stat) < 0 ? -1 : stat.size
   }
   factsOf(path: string): Facts | undefined {
     const stat = newStat()
-    return this.store.stat(ROOT_INO, path, false, stat) < 0 ? undefined : factsIn(stat)
+    return this.calls.stat(path, stat) < 0 ? undefined : factsIn(stat)
   }
 
   /** One call: the bytes there, or -errno. It can answer fewer than there are, and none only at the end. */
   read(handle: number, from: number, length: number): Uint8Array | number {
-    const there = Math.max(0, this.store.size(handle) - from)
+    const there = Math.max(0, this.rows.sizeOf(handle) - from)
     const bytes = new Uint8Array(Math.min(length, there))
-    const got = this.store.read(handle, bytes, from)
+    const got = this.calls.read(handle, bytes, from)
     return got < 0 ? got : bytes.subarray(0, got)
   }
   /** All bytes of an open file, or -errno. */
   contents(handle: number): Uint8Array | number {
-    const bytes = new Uint8Array(this.store.size(handle))
+    const bytes = new Uint8Array(this.rows.sizeOf(handle))
     let got = 0
     // A read ends before a page that it cannot get. Only the next one says why.
     while (got < bytes.length) {
-      const more = this.store.read(handle, bytes.subarray(got), got)
+      const more = this.calls.read(handle, bytes.subarray(got), got)
       if (more < 0) return more
       if (more === 0) break
       got += more
@@ -580,35 +314,25 @@ export class Volume {
 
   /** Or why they cannot be read. */
   private namesIn(directory: string): string[] | number {
-    const names: string[] = []
-    const handle = this.store.open(ROOT_INO, directory, OpenFlag.DIRECTORY, 0)
+    const handle = this.calls.open(directory, OpenFlag.READ | OpenFlag.DIRECTORY, 0)
     if (handle < 0) return -handle
-    const sink: DirSink = (name) => {
-      if (name !== "." && name !== "..") names.push(name)
-      return true
-    }
-    const errno = -this.store.readdir(handle, 0, sink)
-    this.store.close(handle)
-    return errno > 0 ? errno : names
+    const names = this.calls.names(handle)
+    this.calls.close(handle)
+    if (typeof names === "number") return -names
+    return names.filter((name) => name !== "." && name !== "..")
   }
 
-  /** What a program may do with a file, and whether it is one of the system image. */
-  private modeOf({ row, mode }: Stat): number {
-    const { w, at } = this.store
-    return (
-      (mode & 0o777) | (w[at.inode + row * InodeField.WORDS + InodeField.MODE]! & ModeFlag.OF_IMAGE)
-    )
-  }
   private entry(path: string): FoundEntry {
     const stat = newStat()
-    const errno = -this.store.stat(ROOT_INO, path, false, stat)
-    const facts = factsIn(stat)
-    const mode = errno === 0 && stat.type === FileType.FILE ? this.modeOf(stat) : stat.mode & 0o777
+    const errno = -this.calls.stat(path, stat)
+    const permissions = stat.mode & 0o777
+    const isFile = errno === 0 && stat.type === FileType.FILE
     const entry = {
       path,
-      facts,
+      facts: factsIn(stat),
       type: stat.type,
-      mode,
+      // What a program may do with a file, and whether it is one of the system image.
+      mode: isFile ? permissions | this.rows.imageBitOf(stat.row) : permissions,
       links: stat.nlink,
       bytes: new Uint8Array(0),
       target: "",
@@ -616,16 +340,16 @@ export class Volume {
     }
     if (errno !== 0 || stat.type === FileType.DIR) return entry
     if (stat.type === FileType.LINK) {
-      const target = this.store.readlink(ROOT_INO, path)
+      const target = this.calls.readlink(path)
       return typeof target === "number" ? { ...entry, errno: -target } : { ...entry, target }
     }
     // Whatever pages it has do not count.
     if (stat.aux !== 0)
       return { ...entry, elsewhere: { hash: hashText(stat.source), size: stat.size } }
-    const handle = this.store.open(ROOT_INO, path, OpenFlag.READ, 0)
+    const handle = this.calls.open(path, OpenFlag.READ, 0)
     if (handle < 0) return { ...entry, errno: -handle }
     const bytes = this.contents(handle)
-    this.store.close(handle)
+    this.calls.close(handle)
     return typeof bytes === "number" ? { ...entry, errno: -bytes } : { ...entry, bytes }
   }
 }
@@ -645,7 +369,7 @@ const oldBytes = (index: number): Uint8Array =>
   index % 2 === 0 ? new Uint8Array(PAGE).fill(index) : new Uint8Array(0)
 /** What the files of the old folder have. Nobody sees them any more, but a rescue puts them into `lost+found`. */
 export const oldEntries = (): readonly FoundEntry[] =>
-  Array.from({ length: oldFiles }, (_, index) => ({
+  Array.from({ length: oldFilesThere() }, (_, index) => ({
     path: `${OLD}/${Math.floor(index / OLD_FOLDER)}/${index}`,
     type: FileType.FILE,
     mode: 0o644,

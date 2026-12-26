@@ -28,6 +28,7 @@ import {
   LEAVING,
   NONE,
   P,
+  ProcState,
   Signal,
   signaled,
   THREAD_OVER,
@@ -492,8 +493,7 @@ export abstract class Host implements Lifecycle {
   protected tellStill(p: Task): void {
     const { kernel } = this
     const seen = kernel.parkedAt
-    if (kernel.mustHold(p.home)) kernel.tellHolder(p.slot)
-    kernel.stoodStill(p.home)
+    kernel.stoodStill(p.slot)
     kernel.parkedAt = seen
   }
   /**
@@ -532,9 +532,8 @@ export abstract class Host implements Lifecycle {
     const more = now - p.since
     p.ran += more
     p.since = now
-    this.kernel.countRun(more)
-    this.kernel.setTime(p.slot, Math.floor(p.ran * TIME_UNITS))
-    if (p.image) this.kernel.setPages(p.home, pagesOf(p.image))
+    const pages = p.image ? pagesOf(p.image) : NONE
+    this.kernel.ran(p.slot, Math.floor(p.ran * TIME_UNITS), more, pages)
   }
   private startThread(
     p: Task,
@@ -1518,14 +1517,17 @@ export abstract class Host implements Lifecycle {
       this.giveUp(p, p.preparing!)
       return result
     }
-    p.preparing = undefined
     if (child.moved) {
+      p.preparing = undefined
       this.forgetTask(child)
       return child.pid
     }
     // It runs at once, on the stack of its parent, which computes nothing meanwhile.
     this.stopClock(p)
-    this.started(child)
+    const image = this.started(child)
+    // From here on it ends by itself. Until then the end of `p`, when this call breaks down, ends it too.
+    p.preparing = undefined
+    if (image) this.enter(image)
     this.startClock(p)
     return child.pid
   }
@@ -1533,16 +1535,17 @@ export abstract class Host implements Lifecycle {
     // Load the program while there is no child to undo.
     const names = candidates(request)
     if (typeof names !== "number" && this.loaded(p, request, names) === BLOCK) return BLOCK
+    const unfinished = new Unfinished(p.slot)
+    const preparing: Preparing = { request, slot: NONE, pid: NONE, done: 0, unfinished }
+    // Before there is a child. A full stack can cut off the call after its change, and then only the end of `p` can find that child.
+    p.preparing = preparing
     const slot = this.calls.spawnChild(p, request)
-    if (slot < 0) return slot
-    // Before anything can go wrong: whoever gives up the call has to find the child.
-    p.preparing = {
-      request,
-      slot,
-      pid: this.kernel.proc(slot, P.Pid),
-      done: 0,
-      unfinished: new Unfinished(p.slot),
+    if (slot < 0) {
+      p.preparing = undefined
+      return slot
     }
+    preparing.pid = this.kernel.proc(slot, P.Pid)
+    preparing.slot = slot
     this.child(p, slot)
     return 0
   }
@@ -1581,9 +1584,27 @@ export abstract class Host implements Lifecycle {
   }
   /** When this breaks down, `p` still knows the child, and its own end tries again. By then the row can be somebody else's. */
   private giveUp(p: Task, preparing: Preparing): void {
-    const isOver = this.kernel.find(preparing.pid) !== preparing.slot
-    if (!isOver) this.endUnstarted(this.childOf(preparing))
+    if (preparing.slot === NONE) this.findChild(p, preparing)
+    const { slot, pid } = preparing
+    if (slot !== NONE && this.kernel.find(pid) === slot) this.endUnstarted(this.childOf(preparing))
     p.preparing = undefined
+  }
+  /**
+   * The child that the call of `p` made before it was cut off, if it came so far. Beside that one, only those that another Worker
+   * has just sent run here without a task, and they have a job.
+   */
+  private findChild(p: Task, preparing: Preparing): void {
+    const { kernel } = this
+    for (let slot = 0; slot < kernel.procHigh; slot++) {
+      const isChild = kernel.proc(slot, P.Parent) === p.home && !this.tasks.has(slot)
+      const isHere = kernel.proc(slot, P.Worker) === kernel.worker
+      const isSent = kernel.proc(slot, P.Job) !== Job.None
+      if (!isChild || !isHere || isSent) continue
+      if (kernel.proc(slot, P.State) !== ProcState.Running) continue
+      preparing.pid = kernel.proc(slot, P.Pid)
+      preparing.slot = slot
+      return
+    }
   }
   /** The end of a child that has run nothing. One that another Worker has already goes on there. */
   private endUnstarted(child: Task): void {
@@ -1591,10 +1612,14 @@ export abstract class Host implements Lifecycle {
     if (kernel.proc(child.slot, P.Worker) !== kernel.worker) return this.forgetTask(child)
     child.over = exited(CANNOT_START + 1)
     kernel.forgetChild(child.slot)
-    this.finish(child)
+    if (child.image) this.vacate(child.image)
+    else this.finish(child)
   }
-  /** Start the program of a spawned child while its parent's call is still running. */
-  protected abstract started(child: Task): void
+  /**
+   * The instance in which the program of `child` can run at once. Without one `child` has ended, or it waits for memory and goes on
+   * by itself.
+   */
+  protected abstract started(child: Task): Image | undefined
   /** Bring and compile the program that `request` means, unless it is one that the Worker of the lanes compiles. `BLOCK` while that is under way. `exec` finds out again why there is none. */
   private loaded(p: Task, request: SpawnRequest, names: readonly string[]): number {
     const start = this.startOf(p, request, names)

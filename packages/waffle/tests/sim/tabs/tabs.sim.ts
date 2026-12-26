@@ -2,7 +2,15 @@ import { expect, test } from "bun:test"
 import { prepareSubject, runCase, SeededDecisions, Verdict } from "../engine.ts"
 import { HANG_MS, testFaults, testSeeds } from "../seed-tests.ts"
 import type { TabsInput } from "./acts.ts"
-import { excusedCases, FIRST_DRAW, faultCases, repairedCases } from "./cases.ts"
+import {
+  excusedCases,
+  FAULT_CAUSE,
+  FIRST_DRAW,
+  faultCases,
+  faultsAfterAClear,
+  faultsBesideAnException,
+  repairedCases,
+} from "./cases.ts"
 import { tabsSuite } from "./suite.ts"
 
 /** About one seed in a hundred has a tab that waits for a leader that the browser has stopped. */
@@ -27,7 +35,7 @@ async function goesWell(input: TabsInput, first = 0): Promise<ReadonlySet<string
 
 test.each(Object.entries(repairedCases))(
   "%s goes well",
-  async (_name, input) => void (await goesWell(input)),
+  async (name, input) => void (await goesWell(input, FIRST_DRAW[name])),
   HANG_MS,
 )
 test.each(Object.entries(excusedCases))(
@@ -37,25 +45,34 @@ test.each(Object.entries(excusedCases))(
   HANG_MS,
 )
 
-/** The rules that some draw of this history breaks. */
+/** The rules that some draw of this history breaks, and what each check said. */
 async function brokenBy(input: TabsInput, first = 0, fault?: string): Promise<string[]> {
   const subject = fault ? await prepareSubject(tabsSuite, fault) : code
   const broken = new Set<string>()
   for (let draw = first; draw < first + DRAWS; draw++) {
     const decisions = new SeededDecisions(BigInt(draw))
     const { violation } = await runCase(subject, { seed: 0n, input, decisions })
-    if (violation) broken.add(violation.property)
+    if (violation) broken.add(violation.property).add(violation.cause)
   }
   return Array.from(broken)
 }
-test.each(Object.entries(faultCases))(
-  "its history finds %s",
-  async (name, input) => {
-    const { caughtBy } = tabsSuite.mutants.find((fault) => fault.name === name)!
-    const first = FIRST_DRAW[name]
-    expect(await brokenBy(input, first)).toEqual([])
-    expect(await brokenBy(input, first, name)).toContain(caughtBy)
-  },
+async function findsFault(name: string, input: TabsInput): Promise<void> {
+  const { caughtBy } = tabsSuite.mutants.find((fault) => fault.name === name)!
+  const first = FIRST_DRAW[name]
+  expect(await brokenBy(input, first)).toEqual([])
+  const broken = await brokenBy(input, first, name)
+  expect(broken).toContain(caughtBy)
+  expect(broken).toContain(FAULT_CAUSE[name] ?? caughtBy)
+}
+test.each(Object.entries(faultCases))("its history finds %s", findsFault, HANG_MS)
+test.each(Object.entries(faultsAfterAClear))(
+  "a history with a clear before it finds %s",
+  findsFault,
+  HANG_MS,
+)
+test.each(Object.entries(faultsBesideAnException))(
+  "a history with an exception finds %s",
+  findsFault,
   HANG_MS,
 )
 
