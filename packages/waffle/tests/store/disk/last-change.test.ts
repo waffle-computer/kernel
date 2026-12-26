@@ -1,25 +1,23 @@
 /** The time by which a page says what its last change was, and the volume whether it has that. */
-import { afterEach, expect, setSystemTime, test } from "bun:test"
-import {
-  Head,
-  newStat,
-  OpenFlag,
-  ROOT_INO,
-  type SharedStore,
-  type StoreSizes,
-  Time,
-  Volumes,
-} from "../../kernel/core.ts"
+import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test"
+import { Head, newStat, OpenFlag, ROOT_INO, Time } from "../../kernel/core.ts"
+import { Making } from "../../../kernel/core/making.ts"
 import type { Emptied } from "../../../store/disk/emptied.ts"
 import { lastChange } from "../../../store/disk/unsaved.ts"
 import { nsAt } from "../../../store/time.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { type Mounted, mounted } from "../mounted.ts"
+import { type Mounted, mounted, type Sizes } from "../mounted.ts"
+import type { Programs } from "../programs.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
 
-const SIZES: StoreSizes = { inodes: 256, dentries: 512, handles: 16, pages: 128 }
+await chooseForFile(afterAll)
+
+const SIZES: Sizes = { inodes: 256, pages: 128 }
 const NOON = Date.UTC(2026, 11, 25, 12)
 const DAY_MS = 86_400_000
 const ONE = new Uint8Array([1])
+/** A volume that nobody saves. */
+const MEMORY = { kind: Making.MOUNT, path: "/m", mode: 0o755, pages: 32 }
 /** Each visit begins without what is in there, and says so in memory only. */
 const EMPTIED: Emptied = { name: "tmp", mode: 0o1777, owner: 1000 }
 afterEach(() => void setSystemTime())
@@ -31,47 +29,47 @@ const onDisk = ({ disk }: Mounted): bigint => nsAt(disk.index.latest, 0)
 const foundIn = (file: MemoryFile): bigint =>
   mounted(new MemoryFile(file), SIZES, EMPTIED).disk.volume.latest
 
-function put(store: SharedStore, path: string, at = 0): number {
-  const handle = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+function put(store: Programs, path: string, at = 0): number {
+  const handle = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
   if (handle < 0) return handle
   const taken = store.write(handle, ONE, at)
   store.close(handle)
   return taken
 }
-function onOpen(store: SharedStore, path: string, act: (handle: number) => number): number {
-  const handle = store.open(ROOT_INO, path, OpenFlag.WRITE, 0)
+function onOpen(store: Programs, path: string, act: (handle: number) => number): number {
+  const handle = store.open(path, OpenFlag.WRITE, 0)
   if (handle < 0) return handle
   const answer = act(handle)
   store.close(handle)
   return answer
 }
-type Change = (store: SharedStore, path: string, other: string) => number
+type Change = (store: Programs, path: string, other: string) => number
 const CHANGES: Readonly<Record<string, Change>> = {
   "a write": (store, path) => put(store, path),
   "a longer file": (store, path) => put(store, path, 5000),
   "a cut": (store, path) => onOpen(store, path, (handle) => store.truncate(handle, 1)),
   "times that a program sets": (store, path) =>
     onOpen(store, path, (handle) => store.utimes(handle, 5n, 2n ** 62n)),
-  "a mode": (store, path) => store.chmod(ROOT_INO, path, 0o600),
-  "an owner": (store, path) => store.chown(ROOT_INO, path, 7, 7),
-  "a directory": (store, path) => store.mkdir(ROOT_INO, path, 0o755),
-  "a second name": (store, path, other) => store.link(ROOT_INO, path, ROOT_INO, other),
-  "a link": (store, path, other) => store.symlink(path, ROOT_INO, other),
-  "another name": (store, path, other) => store.rename(ROOT_INO, path, ROOT_INO, other),
-  "a deletion": (store, path) => store.unlink(ROOT_INO, path),
-  "a deleted directory": (store, path) => store.rmdir(ROOT_INO, path),
+  "a mode": (store, path) => store.chmod(path, 0o600),
+  "an owner": (store, path) => store.chown(path, 7, 7),
+  "a directory": (store, path) => store.mkdir(path, 0o755),
+  "a second name": (store, path, other) => store.link(path, other),
+  "a link": (store, path, other) => store.symlink(path, other),
+  "another name": (store, path, other) => store.rename(path, other),
+  "a deletion": (store, path) => store.unlink(path),
+  "a deleted directory": (store, path) => store.rmdir(path),
 }
 
 /** Two directories with a file in each, an empty one, and a volume in memory at `/m`. All of it is saved. */
 function saved(file = new MemoryFile()): Mounted & { readonly file: MemoryFile } {
   const tab = mounted(file, SIZES)
   const { store } = tab
-  for (const path of ["/a", "/b", "/a/empty", "/m", "/tmp"]) store.mkdir(ROOT_INO, path, 0o755)
+  for (const path of ["/a", "/b", "/a/empty", "/m", "/tmp"]) store.mkdir(path, 0o755)
   put(store, "/a/file")
   put(store, "/b/file")
   put(store, "/tmp/file")
   expect(store.sync()).toBe(0)
-  expect(new Volumes(store).mount("/m")).toBeGreaterThan(0)
+  expect(store.make(MEMORY)).toBe(0)
   return { ...tab, file }
 }
 /** Nothing is missing on the disk, neither for this page nor for the next one. */
@@ -113,11 +111,11 @@ test.each(
   },
 )
 
-test.each<[string, (store: SharedStore) => unknown]>([
+test.each<[string, (store: Programs) => unknown]>([
   ["what is only in memory", (store) => put(store, "/m/file")],
-  ["a call that fails", (store) => store.mkdir(ROOT_INO, "/a", 0o755)],
-  ["a deletion that fails", (store) => store.rmdir(ROOT_INO, "/a")],
-  ["a read", (store) => store.close(store.open(ROOT_INO, "/a/file", OpenFlag.READ, 0))],
+  ["a call that fails", (store) => store.mkdir("/a", 0o755)],
+  ["a deletion that fails", (store) => store.rmdir("/a")],
+  ["a read", (store) => store.close(store.open("/a/file", OpenFlag.READ, 0))],
 ])("%s is no change of the volume", (_, act) => {
   const tab = saved()
   const before = inMemory(tab)
@@ -129,7 +127,7 @@ test("a change that the disk has refused is not on it, though it is in no list a
   const tab = saved()
   const { store, file } = tab
   file.isDiskFull = true
-  expect(store.unlink(ROOT_INO, "/a/file")).toBe(0)
+  expect(store.unlink("/a/file")).toBe(0)
   expect(store.sync()).toBeLessThan(0)
   expect(inMemory(tab)).toBeGreaterThan(foundIn(file))
   expect(lastChange(wordsOf(tab), EMPTIED.name).isUnsaved).toBe(true)
@@ -160,10 +158,10 @@ const PATHS = [
 ]
 const OWN = ["/", "/a", "/b"].concat(PATHS.filter((path) => !/^\/(m|tmp)\//.test(path)))
 /** The same as `lastChange` says, found by asking for each path that is not in `/tmp`. */
-function latestOf(store: SharedStore): bigint {
+function latestOf(store: Programs): bigint {
   const stat = newStat()
   const times = OWN.map((path) =>
-    store.stat(ROOT_INO, path, false, stat) < 0 ? 0n : nsAt(stat.times, Time.CHANGED),
+    store.stat(path, false, stat) < 0 ? 0n : nsAt(stat.times, Time.CHANGED),
   )
   return times.reduce((latest, time) => (time > latest ? time : latest))
 }
@@ -176,16 +174,17 @@ test.each(Array.from({ length: 20 }, (_, i) => i + 1))("a history, seed %p", (se
   let now = NOON
   let { file, ...tab }: Mounted & { readonly file: MemoryFile } = saved()
   let found = foundIn(file)
+  let latest = latestOf(tab.store)
   let isChanged = false
   let hasWritten = true
   for (let step = 0; step < 300; step++) {
     now += [0, 0, 1, 40, DAY_MS, -DAY_MS, -3][random(7)]!
     setSystemTime(now)
     const { w } = tab.store
-    const [before, changes] = [latestOf(tab.store), w[Head.CHANGES]!]
-    if (random(8) === 0) tab.store.mkdir(ROOT_INO, "/tmp/d", 0o755)
+    const [before, changes] = [latest, w[Head.CHANGES]!]
+    if (random(8) === 0) tab.store.mkdir("/tmp/d", 0o755)
     CHANGES[names[random(names.length)]!]!(tab.store, path(), path())
-    const latest = latestOf(tab.store)
+    latest = latestOf(tab.store)
     expect(inMemory(tab)).toBe(latest)
     isChanged ||= latest !== before
     hasWritten ||= w[Head.CHANGES] !== changes
@@ -207,7 +206,8 @@ test.each(Array.from({ length: 20 }, (_, i) => i + 1))("a history, seed %p", (se
     file = new MemoryFile(file)
     tab = mounted(file, SIZES, EMPTIED)
     tab.disk.loader.names(ROOT_INO)
-    expect(new Volumes(tab.store).mount("/m")).toBeGreaterThan(0)
+    expect(tab.store.make(MEMORY)).toBe(0)
+    latest = latestOf(tab.store)
     isChanged = hasWritten = false
   }
 })

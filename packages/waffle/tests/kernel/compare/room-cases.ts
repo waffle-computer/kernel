@@ -4,6 +4,7 @@
  * would say nothing about a mistake that both versions make.
  */
 import { Open, Whence } from "../../../kernel/abi/wire.ts"
+import { Making } from "../../../kernel/core/making.ts"
 import {
   COLD_MAP,
   Durable,
@@ -18,16 +19,7 @@ import {
   SYSTEM_PAGES,
 } from "../core.ts"
 import { keepInMemory } from "../world.ts"
-import {
-  allSaved,
-  type Case,
-  type Cases,
-  CREATE,
-  open,
-  mountMemory,
-  READ_WRITE,
-  unlink,
-} from "./case.ts"
+import { allSaved, type Case, type Cases, CREATE, open, READ_WRITE, unlink } from "./case.ts"
 import type { Program } from "./program.ts"
 
 const SYSTEM = "/open/d"
@@ -69,7 +61,8 @@ function leave(p: Program, pages: number): void {
 }
 /** An empty file of the system is open, and its volume may have so many `pages`. */
 function systemFile(p: Program, pages = SYSTEM_PAGES): void {
-  mountMemory(p, SYSTEM, { pages, hasOwnRoom: true })
+  const kind = Making.MOUNT
+  p.world.root.make({ kind, path: SYSTEM, mode: 0o755, pages, hasOwnRoom: true })
   open(p, FILE, CREATE)
 }
 /** It has pages on both sides of the first one that a page of the map names. */
@@ -161,7 +154,7 @@ export const ROOM_CASES: Cases = {
     isInPieces: true,
     prepare: (p) => {
       systemFile(p)
-      mountMemory(p, COMMON)
+      p.world.root.mount(COMMON)
       open(p, `${COMMON}/file`, CREATE)
       leave(p, 1)
     },

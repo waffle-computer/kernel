@@ -38,10 +38,18 @@ export class Scripted<Plan> {
   }
   /** Afterwards `accesses` has what it did. */
   protected run(one: Case<Plan>): Outcome<Plan> {
-    return this.runner.lab.run(one, true)
+    const outcome = this.runner.lab.run(one, true)
+    if (outcome.steps === 0) throw new Error(`no run to make orders from: ${outcome.message}`)
+    return outcome
   }
   protected accesses(): Iterable<Access> {
-    return this.runner.lab.accesses()
+    const { lab } = this.runner
+    // A list made from the rest would leave orders out, and nobody would see it.
+    if (lab.forgotten > 0)
+      throw new Error(
+        `the run is too long to make orders from, its first ${lab.forgotten} accesses are lost`,
+      )
+    return lab.accesses()
   }
 }
 

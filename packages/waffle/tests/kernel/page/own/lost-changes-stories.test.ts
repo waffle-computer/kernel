@@ -1,7 +1,10 @@
 /** Many pages of one site, in random order: each loss is told once, and nothing else is. */
-import { afterEach, expect, setSystemTime, test } from "bun:test"
+import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test"
 import type { ChangesLost } from "../../../../kernel/page/disk-errors.ts"
 import { type Page, Site } from "./played-pages.ts"
+import { chooseForFile } from "../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const NOON = Date.UTC(2026, 11, 25, 12)
 const DAY_MS = 86_400_000

@@ -95,6 +95,8 @@ export type FromDisk =
       readonly isInDoubt?: boolean
       readonly found?: FoundVolume
     }
+  /** As `lostSince` with a doubt, when that shows only after the volume is ready. */
+  | { readonly inDoubtSince: number }
   | { readonly erased: true }
   /** The disk has taken something of the last save. */
   | { readonly moved: true }

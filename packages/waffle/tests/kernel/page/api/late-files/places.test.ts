@@ -1,5 +1,5 @@
 /** Where names may come later: what the page looks at, and when it needs its code for that. */
-import { afterEach, expect, mock, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test"
 import { lazyPathsOf } from "../../../../../kernel/page/api/late-files.ts"
 import type { Started } from "../../../../../kernel/page/api/page.ts"
 import { Ending, type LastSteps } from "../../../../../kernel/page/own/ending.ts"
@@ -8,6 +8,9 @@ import { Supplies } from "../../../../../kernel/page/own/supplies.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import { nextTurn } from "../../../core.ts"
 import { endAll, start } from "../rooted/product.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(async () => {
   mock.restore()

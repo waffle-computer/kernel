@@ -7,6 +7,7 @@
  */
 import { C } from "./control.ts"
 import { Op, type Realm } from "./realm.ts"
+import type { WasmAlone } from "./subject.ts"
 
 /** An instruction that touches the memory, as the list beside a module has it. A call from the module names it by its place there. */
 export interface Site {
@@ -18,6 +19,8 @@ export interface WasmCode {
   readonly module: WebAssembly.Module
   /** For each site what it does, see `accessOf`. */
   readonly accesses: Uint16Array
+  /** The same code as it was built, whose accesses are no steps. It is for whoever has the memory alone. */
+  readonly plain: WebAssembly.Module
 }
 /** The first memory under test is one of WebAssembly then, with so many bytes. */
 export interface WasmParts {
@@ -159,7 +162,10 @@ export function stepsFor(
   return { pause, copy, fill, notify, wait, wait64: wait } as unknown as StepImports
 }
 const PAGE_BYTES = 65_536
-export const memoryOf = ({ bytes }: WasmParts): WebAssembly.Memory => {
+export function aloneOf({ bytes, codes }: WasmParts): WasmAlone {
   const pages = Math.ceil(bytes / PAGE_BYTES)
-  return new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
+  return {
+    memory: new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true }),
+    modules: Object.fromEntries(Object.entries(codes).map(([name, { plain }]) => [name, plain])),
+  }
 }

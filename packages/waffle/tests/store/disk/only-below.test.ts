@@ -1,36 +1,33 @@
 /** Which files nobody has any more once a folder of the top directory is gone. */
-import { expect, test } from "bun:test"
-import {
-  InodeField,
-  newStat,
-  OpenFlag,
-  ROOT_INO,
-  type SharedStore,
-  type StoreSizes,
-} from "../../kernel/core.ts"
+import { afterAll, expect, test } from "bun:test"
+import { InodeField, newStat, OpenFlag } from "../../kernel/core.ts"
 import { onlyBelow } from "../../../store/disk/only-below.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { mounted } from "../mounted.ts"
+import { mounted, type Sizes } from "../mounted.ts"
+import type { Programs } from "../programs.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
 
-const SIZES: StoreSizes = { inodes: 256, dentries: 512, handles: 16, pages: 128 }
-function storeWith(folders: readonly string[], files: readonly string[]): SharedStore {
+await chooseForFile(afterAll)
+
+const SIZES: Sizes = { inodes: 256, pages: 128 }
+function storeWith(folders: readonly string[], files: readonly string[]): Programs {
   const { store } = mounted(new MemoryFile(), SIZES)
-  for (const path of folders) expect(store.mkdir(ROOT_INO, path, 0o755)).toBeGreaterThanOrEqual(0)
-  for (const path of files) store.close(store.open(ROOT_INO, path, OpenFlag.CREAT, 0o644))
+  for (const path of folders) expect(store.mkdir(path, 0o755)).toBeGreaterThanOrEqual(0)
+  for (const path of files) store.close(store.open(path, OpenFlag.CREAT, 0o644))
   return store
 }
-function inoOf(store: SharedStore, path: string): number {
+function inoOf(store: Programs, path: string): number {
   const stat = newStat()
-  expect(store.stat(ROOT_INO, path, false, stat)).toBe(0)
+  expect(store.stat(path, false, stat)).toBe(0)
   return stat.ino
 }
 
 test("it is that folder and all in it, but no file that has another name elsewhere", () => {
   const files = ["/tmp/file", "/tmp/in/file", "/tmp/shared", "/a/file", "/a/tmp/file", "/tmpx/file"]
   const store = storeWith(["/tmp", "/tmp/in", "/tmp/in/empty", "/a", "/a/tmp", "/tmpx"], files)
-  expect(store.link(ROOT_INO, "/tmp/shared", ROOT_INO, "/a/shared")).toBe(0)
-  expect(store.link(ROOT_INO, "/tmp/file", ROOT_INO, "/tmp/in/again")).toBe(0)
-  expect(store.symlink("/a", ROOT_INO, "/tmp/link")).toBe(0)
+  expect(store.link("/tmp/shared", "/a/shared")).toBe(0)
+  expect(store.link("/tmp/file", "/tmp/in/again")).toBe(0)
+  expect(store.symlink("/a", "/tmp/link")).toBe(0)
   const isGone = onlyBelow(store, "tmp")
   const gone = ["/tmp", "/tmp/in", "/tmp/in/empty", "/tmp/file", "/tmp/in/file", "/tmp/link"]
   const kept = ["/", "/tmp/shared", "/a", "/a/file", "/a/tmp", "/a/tmp/file", "/tmpx", "/tmpx/file"]

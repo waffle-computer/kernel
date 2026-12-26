@@ -129,6 +129,7 @@ export class OwnDisk {
     else if ("otherLocks" in data) this.opened.reject(OTHER_LOCKS)
     else if ("trouble" in data) this.fail(data.trouble)
     else if ("erased" in data) this.opened.resolve()
+    else if ("inDoubtSince" in data) this.hooks.onError(new SavesLost(data.inDoubtSince, true))
     else this.open(data)
   }
   private open({ lostSince, isInDoubt, found }: Extract<FromDisk, { ready: number }>): void {

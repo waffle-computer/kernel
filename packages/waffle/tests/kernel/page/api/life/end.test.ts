@@ -1,10 +1,13 @@
 /** The end of a runtime: nothing starts any more, and every hook gets its turn. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import { VfsErrorCode } from "../../../../../vfs/runtime-error.ts"
 import { makeRuntime } from "../fake-worker.ts"
 import { startLater } from "../start-later.ts"
 import { machineOf } from "./machine.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const LATE = "/bin/late"
 /** So many turns of the page lie between the call and the end in the longest case. A command begins within a few. */

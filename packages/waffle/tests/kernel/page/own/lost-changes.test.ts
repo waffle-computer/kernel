@@ -1,11 +1,14 @@
 /** What the next page tells of one that was closed before everything was saved. The volumes are real ones, in memory. */
-import { afterEach, expect, setSystemTime, test } from "bun:test"
+import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test"
 import { ChangesLost } from "../../../../kernel/page/disk-errors.ts"
 import { setFileState } from "../../../../store/disk/disk-hold.ts"
 import { FileState, Head } from "../../core.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { until } from "../api/tabs/played-site.ts"
 import { NAME, type Opening, type Page, Site } from "./played-pages.ts"
+import { chooseForFile } from "../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const NOON = Date.UTC(2026, 11, 25, 12)
 const [SAVED_AT, CHANGED_AT, CLOSED_AT] = [NOON + 1000, NOON + 5000, NOON + 9000]

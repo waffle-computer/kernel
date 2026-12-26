@@ -1,15 +1,18 @@
-/** A site whose pages are closed too early, for tests of what the next one tells. The volume is a real one, in memory. */
+/**
+ * A site whose pages are closed too early, for tests of what the next one tells. The volume is a real one, in memory. A test file
+ * chooses its core first, as for `mounted`.
+ */
 import { expect } from "bun:test"
 import { FakeLocks } from "../../../../../../tools/waffle-sim/origin/locks.ts"
 import { EMPTIED, foundIn } from "../../../../kernel/page/disk-mount.ts"
 import { LostChanges, type NoteStorage } from "../../../../kernel/page/own/lost-changes.ts"
 import { letGo, setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../../../store/disk/disk-watch.ts"
-import { FileState, OpenFlag, ROOT_INO, type StoreSizes } from "../../core.ts"
+import { FileState, OpenFlag, ROOT_INO } from "../../core.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
-import { mounted } from "../../../store/mounted.ts"
+import { mounted, type Sizes } from "../../../store/mounted.ts"
 
-const SIZES: StoreSizes = { inodes: 256, dentries: 512, handles: 16, pages: 256 }
+const SIZES: Sizes = { inodes: 256, pages: 256 }
 export const NAME = "my notes"
 
 /** The browser's, for one site. Another page hears of a note only when the test says so, or when it opens. */
@@ -109,21 +112,21 @@ export class Page {
   }
   /** It leaves something in `/tmp` as well, which the next page begins without. */
   change(path: string): void {
-    this.tab.store.mkdir(ROOT_INO, "/tmp", 0o777)
+    this.tab.store.mkdir("/tmp", 0o777)
     this.create(`/tmp${path}`)
     this.create(path)
   }
   create(path: string): void {
     const { store } = this.tab
-    const file = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+    const file = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
     expect(file).toBeGreaterThanOrEqual(0)
     store.close(file)
   }
   remove(path: string): void {
-    expect(this.tab.store.unlink(ROOT_INO, path)).toBe(0)
+    expect(this.tab.store.unlink(path)).toBe(0)
   }
   has(path: string): boolean {
-    return this.tab.store.open(ROOT_INO, path, OpenFlag.READ, 0) >= 0
+    return this.tab.store.open(path, OpenFlag.READ, 0) >= 0
   }
   save(): void {
     expect(this.tab.store.sync()).toBe(0)

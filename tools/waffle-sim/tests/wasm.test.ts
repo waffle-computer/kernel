@@ -71,6 +71,11 @@ test("nobody comes in at an access of a module that is no step", () => {
   expect(Array.from(lab.accesses()).filter(({ actor }) => actor === 0)).toEqual([])
 })
 
+test("the setup has the same code without steps", () => {
+  expect(play(Scene.SET_UP).kinds).toEqual([TIMES])
+  expect(Array.from(lab.accesses())).toHaveLength(1)
+})
+
 test("a module wakes whoever sleeps in JavaScript", () => {
   const woken = seeds.map((seed) => play(Scene.WAKE, seed).kinds.toSorted())
   expect(woken).toContainEqual([1, 2])

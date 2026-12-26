@@ -3,8 +3,8 @@
  * the end of an open file.
  */
 import { SetTime, Whence } from "../../../kernel/abi/wire.ts"
-import { Ctl, STAT_BYTES, Volumes } from "../core.ts"
-import { FOLDER, mountOutside, openInFolder, withKind } from "../core/outside.ts"
+import { Ctl, STAT_BYTES } from "../core.ts"
+import { FOLDER, mountOutside, mountProc, openInFolder, withKind } from "../core/outside.ts"
 import { type Cases, close, CREATE, CWD, open, stat } from "./case.ts"
 import type { Answer, Program } from "./program.ts"
 
@@ -16,10 +16,8 @@ withKind()
 
 /** The directory of the caller and what is open as 0 are there, and links of `/proc` say so. */
 function amongThem({ world }: Program): void {
-  const { files } = world
-  files.makeDirs("/proc")
-  new Volumes(files).mount("/proc", { computed: true })
-  const folder = mountOutside(files)
+  mountProc(world.root)
+  const folder = mountOutside(world.files)
   openInFolder(world, folder)
   openInFolder(world, folder, 0)
 }

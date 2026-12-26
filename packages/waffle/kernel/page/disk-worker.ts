@@ -74,6 +74,7 @@ async function serveVolume(
   if (checkpointAt) disk.checkpointAt = checkpointAt
   disk.onAnswered = () => kernel.wakeDiskWaiters()
   disk.lock.onDropped = kernel.mutex.onDropped
+  disk.onDoubt = () => post({ inDoubtSince: lostSince(w)! })
   const isInDoubt = disk.loss === undefined
   const [ready, found] = [performance.now() - started, foundIn(disk)]
   post({ ready, lostSince: lostSince(w), isInDoubt, found })

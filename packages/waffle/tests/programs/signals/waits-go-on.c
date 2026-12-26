@@ -5,7 +5,8 @@
 #include "common.h"
 #include <signal.h>
 
-enum { SLEEP_MS = 100, TRIES = 20, ROUNDS = 3 };
+enum { SLEEP_MS = 100, LONG_SLEEP_MS = 800, TRIES = 20, ROUNDS = 3 };
+static int sleep_ms;
 struct result {
   long value;
   int error;
@@ -35,7 +36,7 @@ static void start_grandchild(void) {
   _exit(3);
 }
 static long in_sleep(void) {
-  struct timespec time = {0, SLEEP_MS * MS_NS};
+  struct timespec time = {0, sleep_ms * MS_NS};
   return nanosleep(&time, NULL);
 }
 
@@ -97,7 +98,7 @@ static int check(int at, int is_early, char *text, size_t size) {
     return 0;
   }
   if (is_early && !waits[at].is_timed) tell(line[1], 'x');
-  int speaks = is_early && comes(results[0], SLEEP_MS + AT_REST_MS);
+  int speaks = is_early && comes(results[0], sleep_ms + AT_REST_MS);
   send_to(child, SIGCONT);
   if (!is_early && !waits[at].is_timed) {
     speaks = comes(results[0], AT_REST_MS);
@@ -112,8 +113,12 @@ static int check(int at, int is_early, char *text, size_t size) {
 }
 
 static void try(int at, int is_early, char *text, size_t size) {
-  for (int tries = 0; tries < TRIES; tries++)
+  sleep_ms = SLEEP_MS;
+  for (int tries = 0; tries < TRIES; tries++) {
     if (check(at, is_early, text, size)) return;
+    /* A busy parent can miss the whole sleep. Give it a longer window to stop the next child. */
+    if (waits[at].is_timed && sleep_ms < LONG_SLEEP_MS) sleep_ms *= 2;
+  }
   snprintf(text, size, "%s was always over before the stop", waits[at].name);
 }
 /* Each round gives the same, or it is printed too. */

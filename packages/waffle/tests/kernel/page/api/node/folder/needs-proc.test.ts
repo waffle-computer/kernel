@@ -1,11 +1,13 @@
 /** Files of a folder are only found by their descriptors in `/proc`, so nothing is mounted where that is something else. */
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { Errno } from "../../../../../../vfs/errno.ts"
 import { type Computer, computer } from "../../../../../../kernel/node/folder/computer.ts"
 import { System } from "../../../../../../kernel/node/folder/systems.ts"
+import { chooseForFile } from "../../../../scene.ts"
 import { foldersWith, orderOf } from "./in-world.ts"
 import { openIn, Tree } from "./tree.ts"
 
+await chooseForFile(afterAll)
 let tree: Tree
 beforeEach(() => void (tree = new Tree()))
 afterEach(() => tree.remove())
