@@ -1592,13 +1592,18 @@ export abstract class Host implements Lifecycle {
     if (slot !== NONE && this.kernel.find(pid) === slot) this.endUnstarted(this.childOf(preparing))
     p.preparing = undefined
   }
-  /** The child that the call of `p` made before it was cut off, if it came so far. Nobody else runs here without a task. */
+  /**
+   * The child that the call of `p` made before it was cut off, if it came so far. Beside that one, only those that another Worker
+   * has just sent run here without a task, and they have a job.
+   */
   private findChild(p: Task, preparing: Preparing): void {
     const { kernel } = this
     for (let slot = 0; slot < kernel.procHigh; slot++) {
       const isChild = kernel.proc(slot, P.Parent) === p.home && !this.tasks.has(slot)
       const isHere = kernel.proc(slot, P.Worker) === kernel.worker
-      if (!isChild || !isHere || kernel.proc(slot, P.State) !== ProcState.Running) continue
+      const isSent = kernel.proc(slot, P.Job) !== Job.None
+      if (!isChild || !isHere || isSent) continue
+      if (kernel.proc(slot, P.State) !== ProcState.Running) continue
       preparing.pid = kernel.proc(slot, P.Pid)
       preparing.slot = slot
       return

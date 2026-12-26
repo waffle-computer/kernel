@@ -267,6 +267,41 @@ testInRust(
   },
 )
 
+testReleased(
+  "a program that breaks down while it starts another one leaves those alone that were just sent here",
+  async () => {
+    const host = await bootReleased({ diagnostic: () => {} })
+    const { calls, kernel } = host
+    await put(host, STARTS)
+    const count = processes(host)
+    const { spawnChild } = calls
+    const { forgetChild } = kernel
+    let [sent, made] = [NONE, NONE]
+    const ended: number[] = []
+    calls.spawnChild = (p, request) => {
+      calls.spawnChild = spawnChild
+      // Another child, which has a job here that this Worker has not taken yet.
+      sent = kernel.fork(p.slot)
+      kernel.setProc(sent, P.Job, Job.Exec)
+      made = spawnChild.call(calls, p, request)
+      return fault()
+    }
+    kernel.forgetChild = (slot) => {
+      kernel.forgetChild = forgetChild
+      ended.push(slot)
+      // There is no program for that job, so nobody may take it.
+      kernel.setProc(sent, P.Job, Job.None)
+      kernel.forgetChild(slot)
+    }
+    expect(await runIt(host, () => {})).toEqual(BROKEN)
+    expect(ended).toEqual([made])
+    kernel.forgetChild(sent)
+    kernel.end(sent, 0)
+    await untilLeft(host, count)
+    expect(kernel.audit()).toEqual([])
+  },
+)
+
 testInTypeScript(
   "what a call that broke down has noted does not count for the next one",
   async () => {
