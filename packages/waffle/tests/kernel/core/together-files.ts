@@ -1,8 +1,10 @@
 /** Random programs that work with files and names, for `together.ts`. */
 import { Stat } from "../../../kernel/abi/calls.ts"
 import { FdFlag, Open, SetTime, Whence } from "../../../kernel/abi/wire.ts"
+import { type Room, RoomKind, roomOf } from "../../../kernel/core-ts/files/src/shared/disk-state.ts"
+import { FIRST_VOLUME } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { FileType } from "../../../kernel/core-ts/files/src/store.ts"
-import { FILE_PATH_ONLY } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import { FILE_PATH_ONLY, isStored } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { F, FOLLOW, P, STAT_BYTES } from "../core.ts"
 import { AT_CWD, LONG } from "../world.ts"
 import type { Dice } from "./dice.ts"
@@ -241,14 +243,59 @@ function pieceFrom({ dice, index }: Now, isWritten: boolean): readonly [length: 
   }
   return [length, fill]
 }
+/** A write here goes to three pages at most, and may have to clear the end of the one where the file ended. Behind the first ones are maps. */
+const [MOST_PAGES, MOST_MAPS] = [4, 3] as const
+const room: Room = {
+  kind: RoomKind.MEMORY,
+  blocks: 0,
+  free: 0,
+  available: 0,
+  files: 0,
+  freeFiles: 0,
+}
+const hasRoom = ({ runners }: Side, { slot, fd }: Now, place = 0): boolean => {
+  const { worker, task } = runners.get(slot)!
+  const { kernel, files } = worker
+  const file = kernel.file(task.home, fd)
+  if (file < 0 || !isStored(kernel.fileWord(file, F.Kind))) return true
+  const handle = kernel.fileWord(file, F.Target)
+  const volume = files.volumeOf(files.inoOf(handle))
+  // Nobody is short of room there in these programs.
+  if (volume === FIRST_VOLUME) return true
+  const found = new Stat()
+  worker.calls.letGo(task, worker.calls.fstat(task, fd, found))
+  const furthest = Math.max(place, files.position(handle), found.size) + FILE_WRITE
+  roomOf(files.w, files.at, volume, room)
+  return room.free >= MOST_PAGES + (furthest > FIRST_MAP ? MOST_MAPS : 0)
+}
+/**
+ * Where there is no room for all of a write, Rust writes the part that fits, as Linux does, and TypeScript nothing. In TypeScript a page
+ * that takes the place of another one also needs room of its own. So one byte is written there. `repaired.ts` has both.
+ */
+const withRoom = (step: Step, one: Step, now: Now, place?: number): Step => ({
+  ...step,
+  run: (at) => (hasRoom(at, now, place) ? step : one).run(at),
+})
+const onlyOne =
+  (fill: Fill): Fill =>
+  (bytes, view) => {
+    fill(bytes, view)
+    view.setUint32(IOVS + 4, 1, true)
+  }
 function move(now: Now, name: "read" | "write"): Step {
   const [length, fill] = pieceFrom(now, name === "write")
-  return call(now, name, [now.fd, IOVS, 1, OUT], `${length} bytes`, fill)
+  const args = [now.fd, IOVS, 1, OUT]
+  const step = call(now, name, args, `${length} bytes`, fill)
+  if (name === "read" || length === 0) return step
+  return withRoom(step, call(now, name, args, "one byte", onlyOne(fill)), now)
 }
 function moveAt(now: Now, name: "pread" | "pwrite"): Step {
   const place = now.dice.of(PLACES)
   const [length, fill] = pieceFrom(now, name === "pwrite")
-  return call(now, name, [now.fd, IOVS, 1, place, OUT], `${length} bytes`, fill)
+  const args = [now.fd, IOVS, 1, place, OUT]
+  const step = call(now, name, args, `${length} bytes`, fill)
+  if (name === "pread" || length === 0) return step
+  return withRoom(step, call(now, name, args, "one byte", onlyOne(fill)), now, place)
 }
 /** Rust refuses these for a name that is open and for nothing, as Linux does. TypeScript works on the file behind the name. */
 const withFile =
@@ -437,7 +484,7 @@ function choose(dice: Dice, side: Side, slot: number, index: number): Step {
 }
 
 /** Few pages are soon used up. */
-const VOLUMES = [{ at: "/open/d" }, { at: "/open/d", pages: 5 }] as const
+const VOLUMES = [{ at: "/open/d" }, { at: "/open/d", pages: 8 }] as const
 const habitsOf = (seed: number): Habits => ({
   hasThreads: seed % 4 === 1,
   hasHandlers: false,

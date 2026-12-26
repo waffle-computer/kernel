@@ -867,20 +867,28 @@ const cases: Cases = {
       f.equal("a file that the thread still keeps", kernel.proc(h.task.slot, word), 0)
     f.isWhole(h)
   },
-  "a long write into a volume in memory wakes the disk Worker when few pages are left"(f) {
+  "a long write into a volume in memory wakes the disk Worker before it has to wait for it"(f) {
     const [PAGES, WRITE] = [256, 20]
     const cold = new Cold(f, { pages: PAGES })
     const { h, words } = cold
     f.isTrue("a volume", new Volumes(h.world.files).mount("/open", { pages: PAGES }) > FIRST_VOLUME)
     const fd = cold.try(() => make(h, "/open/long"))
-    for (let i = 0; i < PAGES / WRITE - 2; i++) {
+    const areFew = (): boolean => words[Head.PAGES_LEFT]! < PAGES / 4
+    let woken = 0
+    for (let i = 0; cold.parks === 0 && i < PAGES / WRITE; i++) {
       words[Head.DISK_IDLE] = DiskState.IDLE
-      const before = words[Head.DISK_WAKE]
+      const [before, wereFew] = [words[Head.DISK_WAKE], areFew()]
       cold.gives(`write ${i}`, () => fill(h, fd, WRITE * PAGE_BYTES), 0)
+      if (cold.parks > 0) {
+        f.isTrue("it waited though many pages were left", wereFew)
+        break
+      }
       const isWoken = words[Head.DISK_WAKE] !== before
-      f.equal(`woken by write ${i}`, isWoken, words[Head.PAGES_LEFT]! < PAGES / 4)
+      f.equal(`woken by write ${i}`, isWoken, areFew())
+      woken += Number(isWoken)
     }
-    f.isTrue("few pages are left", words[Head.PAGES_LEFT]! < PAGES / 4)
+    f.isTrue("no write had to wait", cold.parks > 0)
+    f.isTrue("nobody woke the disk Worker before a write waited", woken > 0)
     f.isWhole(h)
   },
   "the disk cannot read the names or the page"(f) {
@@ -1267,12 +1275,15 @@ const cases: Cases = {
     ]
     while (leftInMemory(words) > 1) cold.gives("a page", one, 0)
     f.equal("so many pages have room", leftInMemory(words), 1)
-    cold.gives("two pages", two, Errno.NOSPC)
-    cold.gives("two pages again", two, Errno.NOSPC)
-    // The core in TypeScript waits until it has asked too often.
-    if (chosen !== Core.TYPESCRIPT) f.equal("it waits again", cold.parks, 0)
-    cold.gives("the last page", one, 0)
-    cold.gives("one page too much", one, Errno.NOSPC)
+    cold.gives("two pages", two, 0)
+    f.equal("what fits of them", moved(h), PAGE_BYTES)
+    f.equal("so many pages have room then", leftInMemory(words), 0)
+    for (const write of [one, two]) {
+      cold.gives("a page too much", write, Errno.NOSPC)
+      f.isTrue(`it waits for one save: ${cold.parks}`, cold.parks <= 1)
+      cold.gives("the same again", write, Errno.NOSPC)
+      f.equal("it waits again", cold.parks, 0)
+    }
     f.isWhole(h)
   },
   "a full disk is asked again only when something has changed"(f) {
@@ -1571,6 +1582,7 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   // The one in TypeScript gives only the error, and leaves the position where it was. So nothing is lost.
   "a read of a shared open file gets what comes before a page that the disk cannot bring",
   "after any number of renames on a full disk, a file in a directory that has left memory can be deleted",
+  "a write that finds no room does not wait for what it has changed itself",
 ])
 /** The build that a page gets doesn't tell its steps. */
 const isLeftOut = (name: string): boolean =>

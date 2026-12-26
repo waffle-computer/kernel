@@ -10,6 +10,7 @@ import { TABLES_VERSION } from "../tables-version.ts"
 import { AREA } from "./area.ts"
 import { HostCalls, isOutOfStack } from "./host-calls.ts"
 import { THROWN } from "../abi/module-shape.ts"
+import { Part } from "./part.ts"
 import { Answer } from "./shared-numbers.ts"
 import { addressesOf, areaOf, HeldPages, type Tables } from "./tables.ts"
 import { type Waits, waitsOf } from "./waits.ts"
@@ -110,6 +111,8 @@ export class RustCore extends HostCalls {
   private readonly offered: readonly Offered[]
   /** Where this Worker's calls put bytes on their way between a program and the tables. */
   readonly stage: Uint8Array
+  /** What a call takes from there. */
+  readonly staged: Part
   protected readonly words: Int32Array
   /** Where the bytes of a long write go. */
   readonly held: HeldPages
@@ -133,6 +136,7 @@ export class RustCore extends HostCalls {
     // An earlier Worker with this number may have been ended while it wrote down a path.
     const area = areaOf(modules, at, worker).fill(0)
     this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
+    this.staged = new Part(this.stage)
     this.held = new HeldPages(area, at)
     const host = {
       now: () => this.now(),
@@ -239,19 +243,28 @@ export class RustCore extends HostCalls {
    * ends where it ends.
    */
   private copies(memory: WebAssembly.Memory): Imports[string] {
-    const { stage, held } = this
+    const { stage, staged, held } = this
     let program = new Uint8Array(memory.buffer)
+    let part = new Part(program)
     // A memory that has grown has another buffer. The old one is empty then, or when threads share it, shorter.
-    const bytesAt = (at: number, bytes: number): Uint8Array => {
+    const reach = (end: number): void => {
+      if (end <= program.length) return
+      program = new Uint8Array(memory.buffer)
+      part = new Part(program)
+    }
+    const partAt = (at: number, bytes: number): Uint8Array => {
       const from = at >>> 0
-      if (from + bytes > program.length) program = new Uint8Array(memory.buffer)
-      return program.subarray(from, from + bytes)
+      reach(from + bytes)
+      return part.of(from, bytes)
     }
     const fill = (from: number, offset: number, bytes: number): void =>
-      stage.set(bytesAt(from, bytes), offset)
-    const empty = (offset: number, to: number, bytes: number): void =>
-      bytesAt(to, bytes).set(stage.subarray(offset, offset + bytes))
-    const pour = (from: number, bytes: number): void => held.add(bytesAt(from, bytes))
+      stage.set(partAt(from, bytes), offset)
+    const empty = (offset: number, to: number, bytes: number): void => {
+      const from = to >>> 0
+      reach(from + bytes)
+      program.set(staged.of(offset, bytes), from)
+    }
+    const pour = (from: number, bytes: number): void => held.add(partAt(from, bytes))
     return {
       fill: fill as WebAssembly.ImportValue,
       empty: empty as WebAssembly.ImportValue,

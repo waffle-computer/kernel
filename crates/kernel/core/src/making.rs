@@ -15,7 +15,7 @@ use crate::missed::{Missed, missing_here};
 use crate::mounts::{Room, as_directory, hide};
 use crate::needs::Need;
 use crate::notices::tell_found;
-use crate::pages::{Extent, Halt, LARGEST, Spared, free_page, page_to_write, place_of};
+use crate::pages::{Extent, Halt, LARGEST, Spared, give_back, page_to_write, place_of};
 use crate::path::{
     Everywhere, Goal, Miss, Name, Rule, Who, charge_links, count_links_anew, is_in_pieces, same,
     size_of_link, walk_by,
@@ -636,7 +636,7 @@ impl Work<'_> {
         })?;
         page.bytes().part(0, text.len()).take(text);
         if let Place::In(old) = old {
-            free_page(edit, old);
+            give_back(edit, old);
         }
         edit.set(file.row().size(), text.len() as f64);
         Ok(())

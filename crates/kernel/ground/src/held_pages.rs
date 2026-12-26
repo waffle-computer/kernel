@@ -90,30 +90,42 @@ pub fn hold_none(locked: Locked, worker: Owner) {
 #[derive(Clone, Copy)]
 pub struct Wanted {
     pub count: u32,
+    /// With fewer than that the caller can't do anything.
+    pub least: u32,
     /// Whether they may still be on the list for the disk, so only a file that goes there can have them.
     pub may_be_on_list: bool,
     /// So many free ones have to stay.
     pub left: u32,
 }
+/// What [`hold`] has taken.
+#[derive(Clone, Copy)]
+pub struct Held {
+    pub count: u32,
+    /// So many of them were free.
+    pub fresh: u32,
+}
 /// Takes pages in the order in which single ones would be taken, those first that the disk waits for although no file has them.
-/// Answers how many of them were free, or nothing when there are too few. This Worker has none before.
+/// They are as many as there are when that is fewer than wanted, and none when it is fewer than `least`. This Worker has none
+/// before.
 #[inline(always)]
-pub fn hold(locked: Locked, wanted: Wanted) -> Option<u32> {
+pub fn hold(locked: Locked, wanted: Wanted) -> Option<Held> {
     let mut chain = Chain::new(locked);
     if wanted.may_be_on_list {
         chain.take_again(locked, wanted.count);
     }
-    let fresh = wanted.count - chain.count;
-    let after = head().pages_left().get() - fresh as i32;
-    if after < wanted.left as i32 {
+    let pages_left = head().pages_left();
+    let free = pages_left.get().saturating_sub(wanted.left as i32).max(0) as u32;
+    let fresh = free.min(wanted.count - chain.count);
+    let count = chain.count + fresh;
+    if count < wanted.least {
         return None;
     }
     if fresh > 0 {
-        chain.take_free(locked, wanted.count)?;
-        locked.set(head().pages_left(), after);
+        chain.take_free(locked, count)?;
+        locked.set(pages_left, pages_left.get() - fresh as i32);
     }
     chain.end(locked);
-    Some(fresh)
+    Some(Held { count, fresh })
 }
 /// The pages that were taken so far.
 #[derive(Clone, Copy)]

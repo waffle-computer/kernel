@@ -381,6 +381,7 @@ export const FILE_CASES: Cases = {
   },
   // What has changed since may have made room, so it waits until that is saved.
   "write a new file when all files have their pages and not all is saved": {
+    waitsForSave: true,
     prepare: (p) => {
       open(p, "/open/file", CREATE)
       keepInMemory(p.world, 0)
@@ -388,6 +389,7 @@ export const FILE_CASES: Cases = {
     call: (p) => p.write(0, 100),
   },
   "write a new file when all files have their pages and something is being saved": {
+    waitsForSave: true,
     prepare: (p) => {
       spent(p, "/open/file")
       p.world.files.w[Head.COMMITTING] = 1

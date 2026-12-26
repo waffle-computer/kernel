@@ -333,7 +333,7 @@ export class LaneCore {
 
   /** The module has looked that these addresses are in the window. */
   private stage(): Imports[string] {
-    const { stage, held } = this.core
+    const { stage, staged, held } = this.core
     const windowOf = (from: number, bytes: number): Uint8Array =>
       this.now.lane.window.bytes.subarray(from >>> 0, (from >>> 0) + bytes)
     return {
@@ -341,7 +341,7 @@ export class LaneCore {
         stage.set(windowOf(from, bytes), offset),
       ),
       empty: as((offset: number, to: number, bytes: number) =>
-        windowOf(to, bytes).set(stage.subarray(offset, offset + bytes)),
+        this.now.lane.window.bytes.set(staged.of(offset, bytes), to >>> 0),
       ),
       pour: as((from: number, bytes: number) => held.add(windowOf(from, bytes))),
     }
