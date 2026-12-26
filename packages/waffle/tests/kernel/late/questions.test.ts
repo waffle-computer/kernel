@@ -1,19 +1,15 @@
 /** What a process asks the page while signal handlers of it ask too. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
+import { QuestionsInRust } from "../../../kernel/core/questions-in-rust.ts"
 import { Waiting, type Waiter } from "../../../kernel/late/waiting.ts"
-import {
-  Files,
-  type Kernel,
-  kernelLayout,
-  newMemory,
-  P,
-  PAGE_OWNER,
-  ProcState,
-  type Question,
-  SharedStore,
-  StoreErrno,
-} from "../core.ts"
+import { Core } from "../core/builds.ts"
+import { OwnPage } from "../core/own-page.ts"
+import { type Kernel, P, ProcState, type Question, Questions, StoreErrno } from "../core.ts"
+import { chooseForFile } from "../scene.ts"
+import { makeWorld } from "../world.ts"
+
+const core = await chooseForFile(afterAll)
 
 const SLOT = 3
 const PID = 41
@@ -22,17 +18,20 @@ const NO_NAME = 0
 const LOST = -StoreErrno.IO
 
 function scene() {
-  const at = kernelLayout({ pages: 1024, processes: 32 })
-  const memory = newMemory(at)
-  SharedStore.format(memory, at, false)
-  const { questions } = new Files(memory, at, PAGE_OWNER + 1)
+  const world = makeWorld()
+  const questions = new Questions(world.store)
   const words: Partial<Record<P, number>> = { [P.State]: ProcState.Running, [P.Pid]: PID }
   let woken = 0
   const kernel = {
     proc: (_slot: number, field: P) => words[field] ?? 0,
     wakeProcess: () => void woken++,
   } as unknown as Kernel
-  const waiting = new Waiting(kernel, questions)
+  // The process asks in the same way on both cores, and the page answers with its own.
+  const answers =
+    core === Core.TYPESCRIPT
+      ? questions
+      : new QuestionsInRust(new OwnPage(world).core).beside(questions)
+  const waiting = new Waiting(kernel, answers)
   const waiters = new Map<number, Waiter>()
   questions.tell = (question: Question) => void waiters.set(question.what, waiting.of(question))
   return {
@@ -151,7 +150,7 @@ test("a question that is still on its way ends no other", () => {
 })
 
 for (const [what, change] of Object.entries<
-  (scene: { readonly questions: Files["questions"]; words: Partial<Record<P, number>> }) => void
+  (scene: { readonly questions: Questions; words: Partial<Record<P, number>> }) => void
 >({
   "another program in its place": ({ questions }) => questions.forget(SLOT),
   "another process": ({ words }) => (words[P.Pid] = PID + 1),

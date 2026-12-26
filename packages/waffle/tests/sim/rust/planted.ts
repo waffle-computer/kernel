@@ -5,6 +5,7 @@ import { LivesProperty } from "../lock/lives/rules.ts"
 import { LockProperty } from "../lock/properties.ts"
 import { TurnProperty } from "../lock/turns/properties.ts"
 import { Crate } from "./crates.ts"
+import { diskFaults } from "./disk-faults.ts"
 import { epollFaults } from "./epoll-faults.ts"
 import { fastFaults } from "./fast-faults.ts"
 import { fileLockFaults } from "./file-lock-faults.ts"
@@ -278,6 +279,7 @@ export const RustFaults = {
   TERMINAL: terminalFaults,
   MASK: maskFaults,
   FAST: fastFaults.concat(takesTheLockWithItsMark, freesTheLockAndTellsNobody),
+  DISK: diskFaults,
 } as const
 /** Each of them once. */
 export const RUST_FAULTS: readonly SuiteMutant[] = Array.from(

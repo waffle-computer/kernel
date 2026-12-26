@@ -37,7 +37,7 @@ import { SEGMENT } from "../../../store/disk/space.ts"
 import { isAllKept } from "../../../store/disk/unsaved.ts"
 import { openVolume, openWithRetries } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { mounted } from "../mounted.ts"
+import { mounted } from "../in-typescript.ts"
 
 /** Only a limit for a test that hangs. A full machine needs a minute for what takes 19 s otherwise. */
 const HANG_MS = 200_000

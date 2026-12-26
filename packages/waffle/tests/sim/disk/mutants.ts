@@ -95,7 +95,10 @@ export const lastCommitMutants: readonly SuiteMutant[] = [
 ]
 const RECORD_WRITTEN = "this.file, bytes, place * PAGE"
 /** What an owner writes again before its first commit. */
-const REPEATED = "contentsLeft(unlogged).concat(last ? contentsLeft([last]) : [])"
+const [UNLOGGED_AGAIN, LAST_AGAIN] = [
+  "writeAgain(file, contentsLeft(unlogged))",
+  "writeAgain(file, last ? contentsLeft([last]) : [])",
+]
 
 /** The mark of a new owner got there, although its write threw. */
 export const OWN_RECORD_STRANGE: SuiteMutant = {
@@ -213,17 +216,26 @@ export const mutants: readonly DiskDefect[] = [
   {
     name: "last-commit-not-written-again",
     file: VOLUME,
-    find: REPEATED,
-    replace: "contentsLeft(unlogged)",
+    find: LAST_AGAIN,
+    replace: "true",
     caughtBy: DiskCheck.OPENS,
     foundIn: "sync-after-failed-flush",
+  },
+  {
+    // A block that the device does not give at the first look is left out, and the sync says that all is saved.
+    name: "last-commit-read-only-once",
+    file: VOLUME,
+    find: "contentsAt(file, run, LOOKS_MOST)",
+    replace: "contentsAt(file, run)",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "commit-written-again-reads-twice",
   },
   {
     // Those of a commit that was cut short, when the file is opened again.
     name: "contents-not-written-again",
     file: VOLUME,
-    find: REPEATED,
-    replace: "(last ? contentsLeft([last]) : [])",
+    find: UNLOGGED_AGAIN,
+    replace: "true",
     caughtBy: DiskCheck.STATE,
     foundIn: "ends-between-contents-and-log",
   },

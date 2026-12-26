@@ -167,14 +167,14 @@ const cases: Cases = {
   },
   "a folder, a device and a name only"(f) {
     const asks = new Asking(f)
-    const { files } = asks.h.world
+    const { root } = asks.h.world
     asks.says("a folder", asks.file("/open"), NO_TERMINAL)
     asks.says("/dev/null", asks.file("/dev/null"), NO_TERMINAL)
     for (const [path, device] of [
       ["/dev/random", Device.RANDOM],
       ["/dev/urandom", Device.URANDOM],
     ] as const) {
-      files.device(path, device)
+      root.device(path, device)
       asks.says(path, asks.file(path), UNKNOWN)
     }
     asks.file(FILE, RIGHT_READ | RIGHT_WRITE, Open.CREAT)

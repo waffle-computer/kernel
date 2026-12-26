@@ -46,7 +46,7 @@ function meets(f: Findings, prepare: (h: Hand) => Reads): void {
     Atomics.add(words, seq, 2)
     changes++
   }
-  const world = { ...newWorker(kernel.memory, at, OTHER, tasks, step), isForOneCall: false }
+  const world = newWorker(kernel.memory, at, OTHER, tasks, step).with({ isForOneCall: false })
   const h = new Hand(false).with(world)
   const reads = prepare(h)
   const want = reads()
@@ -66,9 +66,9 @@ function meets(f: Findings, prepare: (h: Hand) => Reads): void {
 function swapped(f: Findings, what: string, make: (program: Program, fd: number) => unknown): void {
   const [LENGTH, OTHERS] = [100_000, 7]
   const h = new Hand(false)
-  const { files, calls } = h.world
-  files.device("/dev/zero", Device.ZERO)
-  files.putNow(PATH, new Uint8Array(LENGTH).fill(OTHERS), 0o666)
+  const { calls, root } = h.world
+  root.device("/dev/zero", Device.ZERO)
+  root.put(PATH, new Uint8Array(LENGTH).fill(OTHERS), 0o666)
   const [program, other] = [new Program(h), new Program(h)]
   other.by = secondThread(h)
   f.equal("open", program.open("/dev/zero", RIGHT_READ), 0)
@@ -150,7 +150,7 @@ const cases: Cases = {
       if (words[at.base + Head.LOCK] === 0) return
       if (++steps === last) kernel.commands.runs(slot, NOTHING)
     }
-    const world = { ...newWorker(kernel.memory, at, OTHER, tasks, step), isForOneCall: false }
+    const world = newWorker(kernel.memory, at, OTHER, tasks, step).with({ isForOneCall: false })
     const h = new Hand(false).with(world)
     const answers = new Set<number>()
     do {

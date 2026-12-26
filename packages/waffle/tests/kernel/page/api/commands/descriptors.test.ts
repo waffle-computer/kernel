@@ -1,11 +1,12 @@
 /** The page's descriptors: none is closed twice, because another command may have its number by then, and none is lost. */
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { Kernel, PAGE_OWNER } from "../../../core.ts"
 import { type Behaviour, type Made, makeRuntime } from "../fake-worker.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const HANG_MS = 90_000
-/** A command that lost its input would wait for it until then. */
-const DEADLINE_MS = 700
 /** An end takes fewer turns of the page than this. */
 const TURNS = 60
 /** More than the tables have room for. */
@@ -66,7 +67,7 @@ test(
       const word = `word ${turns}`
       const begin = async (): Promise<unknown> => {
         for (let turn = 0; turn < turns; turn++) await Promise.resolve()
-        const options = { stdin: encoder.encode(word), deadlineMs: DEADLINE_MS }
+        const options = { stdin: encoder.encode(word) }
         const { stdout, exit } = await runtime.run("/bin/cat", [], options)
         return [decoder.decode(stdout.bytes), exit?.kind]
       }

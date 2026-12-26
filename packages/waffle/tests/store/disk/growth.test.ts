@@ -3,7 +3,7 @@ import { Head, OpenFlag, PAGE, ROOT_INO, type SharedStore, StoreErrno } from "..
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { mounted } from "../mounted.ts"
+import { mounted } from "../in-typescript.ts"
 
 /** Contents of four segments fit into memory, so one save can take much more than what is always kept free beside them. */
 const SIZES = { inodes: 256, dentries: 512, handles: 32, pages: 1024 }

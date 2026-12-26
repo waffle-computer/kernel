@@ -1,8 +1,13 @@
 /** The page types while somebody else has the lock, and the Worker that does the rest of it then ends in the middle. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { Kernel, kernelLayout, Master, PAGE_OWNER, SharedStore, Terminals } from "../core.ts"
 import { EndingKernel } from "../ending-kernel.ts"
 import { memoryFor, pageCore } from "./api/memory.ts"
+import { Core } from "../core/builds.ts"
+import { chooseForFile } from "../scene.ts"
+
+// This tries objects that only the core in TypeScript has. The file goes with that one.
+await chooseForFile(afterAll, Core.TYPESCRIPT)
 
 const [LOST, OTHER] = [1, 2]
 const [ROWS, COLUMNS] = [24, 80]

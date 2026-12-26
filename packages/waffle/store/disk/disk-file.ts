@@ -139,11 +139,12 @@ export class SiteCleared extends Error {
   }
 }
 /**
- * For whoever asks the browser for the site's files again, right before that. Some versions of Chromium (159 is one) can refuse them to
- * everybody until the browser is started again, when somebody opens or makes a file in the folder from before a clear, or asks for
- * the site's folder while a file from before is still open. The answer takes about 1 ms. A clear between it and the next step isn't
- * noticed, and can still do that harm: in Chromium 159 it did in 3 of 140 clears while a Worker tried every 20 ms, and in 39 of 40
- * when the Worker didn't ask. When the sign can't tell, this goes on as if nothing was cleared.
+ * For whoever goes on with the site's files, right before that. Some versions of Chromium (159 is one) do harm when somebody lists the
+ * folder from before a clear, or looks up, makes or opens a file in it. That can delete what a new tab has saved, or make the browser
+ * refuse the site's files to everybody until it is started again. The latter also happens when somebody asks for the site's folder
+ * while a file from before is still open. The answer takes about 1 ms. A clear between it and the next step isn't noticed, and can
+ * still do that harm: in Chromium 159 it did in 3 of 140 clears while a Worker tried every 20 ms, and in 39 of 40 when the Worker
+ * didn't ask. When the sign can't tell, this goes on as if nothing was cleared.
  */
 export async function stopIfCleared(sign: SiteSign | undefined): Promise<void> {
   if (sign && !(await sign.isKept())) throw new SiteCleared()
@@ -217,7 +218,7 @@ export class VolumeFile implements DiskFile {
     storage = siteStorage(),
     sign?: SiteSign,
   ): Promise<VolumeFile> {
-    const known = await pathIn(volume, root, storage)
+    const known = await pathIn(volume, root, storage, sign)
     const path = known ?? `${volume}.${crypto.randomUUID()}`
     const entry = await root.getFileHandle(path, { create: true })
     return new VolumeFile(storage, root, path, await openHandle(entry, { sign }), sign)
@@ -229,7 +230,7 @@ export class VolumeFile implements DiskFile {
     storage = siteStorage(),
     sign?: SiteSign,
   ): Promise<VolumeFile | undefined> {
-    const path = await pathIn(volume, root, storage)
+    const path = await pathIn(volume, root, storage, sign)
     if (path === undefined) return undefined
     const entry = await root.getFileHandle(path)
     return new VolumeFile(storage, root, path, await openHandle(entry, { sign }), sign)
@@ -401,9 +402,15 @@ async function pathIn(
   volume: string,
   root: Directory,
   storage: SiteStorage,
+  sign?: SiteSign,
 ): Promise<string | undefined> {
   if (!(await isSameRoot(storage, root))) throw new SiteCleared()
-  return findPath(volume, root)
+  // A clear can come after that answer, and again while the folder is being listed. No start waits here for a sign that is late.
+  const found = sign?.isFound ? sign : undefined
+  await stopIfCleared(found)
+  const path = await findPath(volume, root)
+  await stopIfCleared(found)
+  return path
 }
 async function findPath(volume: string, root: Directory): Promise<string | undefined> {
   const mine = `${volume}.`

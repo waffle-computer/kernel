@@ -8,7 +8,7 @@ import type { RustCore } from "../../../kernel/core/core.ts"
 import { truncatePath } from "../../../kernel/core-ts/combined/more-calls.ts"
 import { ProgramFiles } from "../../../kernel/core-ts/combined/program-files.ts"
 import { Unfinished } from "../../../kernel/core-ts/combined/unfinished.ts"
-import { Disposition, Errno, Head, newStat, NO_PROGRAM, ROOT_INO, Signal } from "../core.ts"
+import { Disposition, Errno, Head, newStat, NO_PROGRAM, Signal } from "../core.ts"
 import { AT_CWD, stopClock } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
@@ -192,7 +192,7 @@ const cases: Record<string, Case> = {
       Record<string, (page: System, fd: number, another: number) => readonly [string, Uint8Array]>
     > = {
       "moved its position": ({ own, h, image }, fd) => {
-        own.calls.seek(h.task, fd, 100, Whence.SET)
+        own.by.seek(h.task, fd, 100, Whence.SET)
         return ["bytes from there", image.programs[0]!.slice(100, 110)]
       },
       // The contents are other ones here, so that it shows whose bytes these are.
@@ -201,13 +201,13 @@ const cases: Record<string, Case> = {
         return ["these", image.programs[1]!.slice(0, 10)]
       },
       "put another file there": ({ own, h }, fd) => {
-        own.files.putNow("/open/other", CONTENTS, 0o666)
-        const other = own.calls.open(h.task, AT_CWD, "/open/other", true, 0, 1, 0, 0)
-        f.equal("the file takes its place", own.calls.dup(h.task, other, fd, true, false), fd)
+        own.root.put("/open/other", CONTENTS, 0o666)
+        const other = own.by.open(h.task, AT_CWD, "/open/other", true, 0, 1, 0, 0)
+        f.equal("the file takes its place", own.by.dup(h.task, other, fd, true, false), fd)
         return ["its bytes", CONTENTS]
       },
       "put another program there": ({ own, h, image }, fd, another) => {
-        f.equal("the program takes its place", own.calls.dup(h.task, another, fd, true, false), fd)
+        f.equal("the program takes its place", own.by.dup(h.task, another, fd, true, false), fd)
         return ["its bytes", image.programs[1]!.slice(0, 10)]
       },
     }
@@ -420,7 +420,7 @@ const cases: Record<string, Case> = {
     const page = new System()
     const before = page.pagesLeft
     page.fillStep(0)
-    f.equal("unlink", page.own.calls.unlink(page.h.task, AT_CWD, TOOL), 0)
+    f.equal("unlink", page.own.root.unlink(TOOL), 0)
     f.equal("the next step", page.step("take_to_fill", STEP_PAGES), 0)
     f.isWhole(page.h)
     f.isTrue(`pages kept: ${before - page.pagesLeft}`, before <= page.pagesLeft)
@@ -440,7 +440,7 @@ const cases: Record<string, Case> = {
     const happens: Readonly<Record<string, (page: System) => void>> = {
       "is another program": (page) => page.install(1),
       "is empty": (page) => page.empty(TOOL),
-      "is gone": (page) => void page.own.calls.unlink(page.h.task, AT_CWD, TOOL),
+      "is gone": (page) => void page.own.root.unlink(TOOL),
     }
     for (const [what, act] of Object.entries(happens)) {
       const page = new System(PAGE + 1)
@@ -489,7 +489,7 @@ const cases: Record<string, Case> = {
     const own = files.open(task, PATH, new Unfinished(task.slot))
     // Nobody may execute what the page has promised here.
     f.equal("open of a file without the right", own, -Errno.ACCES)
-    page.own.files.chmod(ROOT_INO, PATH, 0o777)
+    page.own.root.chmod(PATH, 0o777)
     const late = files.open(task, PATH, new Unfinished(task.slot))
     if (typeof late === "number") throw new Error(`open: ${late}`)
     const by = new Unfinished(task.slot)

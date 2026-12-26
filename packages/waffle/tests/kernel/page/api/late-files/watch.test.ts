@@ -1,15 +1,18 @@
 /** `runtime.filesystem.watch` as main has it: numbered events, everything below, and all of it heard before `sync` is over. */
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import type {
   FilesystemWatchHandle,
   FilesystemWatchOptions,
 } from "../../../../../kernel/page/types/files.ts"
-import { Kernel, nextTurn, ROOT_INO, USER } from "../../../core.ts"
+import { nextTurn } from "../../../core.ts"
+import { LockKeeper } from "../../../lock-keeper.ts"
 import { WatchesInRust } from "../../../../../kernel/core/watches-in-rust.ts"
-import { newWorker } from "../../../world.ts"
 import { Disk, type FileRuntime } from "../files/file-runtime.ts"
 import { bytesOf, endAll, start } from "../rooted/product.ts"
 import { fill, optionsFor } from "./reader.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 
@@ -167,28 +170,26 @@ test("a sync waits for the lock, so that it leaves nothing unheard", async () =>
   await filesystem.mkdirp("/work")
   const heard = await listen(filesystem, "/work")
   await filesystem.writeFile("/work/file", "text")
-  const { mutex } = new Kernel(memory, at, PROGRAM_OWNER)
-  mutex.take()
+  const lock = new LockKeeper({ memory, at }, PROGRAM_OWNER)
+  lock.take()
   let isOver = false
   const syncing = filesystem.sync().then(() => (isOver = true))
   for (let turn = 0; turn < TURNS; turn++) await nextTurn()
   expect([isOver, heard.names()]).toEqual([false, []])
-  mutex.drop()
+  lock.drop()
   await syncing
   expect(heard.names()).toContain("rename file")
 })
 
 test("many changes at once come in few batches, whole and in their order", async () => {
-  const { filesystem, memory, at } = await start()
+  const { filesystem, beside } = await start()
   await filesystem.mkdirp("/work")
-  const { files: program } = newWorker(memory, at, PROGRAM_OWNER, [])
   const heard = await listen(filesystem, "/work")
   await filesystem.sync()
   heard.batches.length = 0
-  program.actFor(USER, USER)
+  const { user } = beside
   const wanted = Array.from({ length: BURST }, (_, turn) => `rename ${turn}`)
-  for (let turn = 0; turn < BURST; turn++)
-    expect(program.mkdir(ROOT_INO, `/work/${turn}`, 0o755)).toBe(0)
+  for (let turn = 0; turn < BURST; turn++) expect(user.mkdir(`/work/${turn}`)).toBe(0)
   await filesystem.sync()
   expect(heard.names()).toEqual(wanted)
   expect(heard.batches.length).toBeLessThan(BURST / 20)

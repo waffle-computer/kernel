@@ -4,7 +4,7 @@
  */
 import { Open } from "../../../kernel/abi/wire.ts"
 import { Disposition, Errno, type Question, Signal } from "../core.ts"
-import { stopClock } from "../world.ts"
+import { AT_CWD, stopClock } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { type Case, Findings, runCases } from "./findings.ts"
 import { ELSEWHERE, FOLDER, NAME, Page, PATH, RAN, USR1, VOLUME, Way } from "./late-page.ts"
@@ -13,7 +13,7 @@ import { Rights } from "./programs.ts"
 import { thread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
-const { NOENT, IO, INTR } = Errno
+const { NOENT, IO, INTR, BADF } = Errno
 /** What a program's dispatcher answers after a handler with `SA_RESTART`. */
 const RAN_AND_RESTARTS = RAN | 2
 
@@ -34,7 +34,7 @@ const cases: Record<string, Case> = {
     const page = new Page()
     const { program } = page
     page.act = (question) => {
-      f.equal("the lock meanwhile", page.h.world.files.lock.holder, 0)
+      f.equal("the lock meanwhile", page.h.world.lockHolder, 0)
       f.equal("who asks", question.slot, page.h.task.slot)
       page.put()
       page.answer(question)
@@ -170,6 +170,35 @@ const cases: Record<string, Case> = {
       page.hasAsked(f, NAME)
     }
   },
+  "a program that was stopped while it waits hears its signal by the same rule"(f) {
+    for (const [signal, flags, answer] of [
+      [Signal.INT, RAN, INTR],
+      [Signal.INT, RAN_AND_RESTARTS, 0],
+      [Signal.CHLD, RAN, 0],
+    ] as const) {
+      const page = new Page()
+      const { kernel } = page.h.world
+      const { pid, slot } = page.h.task
+      const what = `signal ${signal}, flags ${flags}`
+      let handled = 0
+      const brings = (question: Question): void => {
+        page.put()
+        page.answer(question)
+      }
+      page.interrupt(() => void handled++, brings, signal, flags)
+      const { act } = page
+      page.act = (question) => {
+        if (page.waits > 1) return act(question)
+        kernel.kill(pid, Signal.STOP)
+        f.isTrue(`${what}: it isn't stopped`, kernel.isStopped(slot))
+        act(question)
+        kernel.kill(pid, Signal.CONT)
+      }
+      f.equal(what, page.program.stat(PATH), answer)
+      f.equal(`${what}: handlers`, handled, 1)
+      page.hasAsked(f, NAME)
+    }
+  },
   "a signal handler wants another name, and the question of the call that waits stays"(f) {
     const page = new Page()
     const { program } = page
@@ -261,6 +290,18 @@ const cases: Record<string, Case> = {
     f.equal("waits for the page", page.waits, 1)
     page.keepsNothing(f)
     page.hasAsked(f, NAME)
+  },
+  "the number that stands for the working directory is no descriptor"(f) {
+    for (const isThreaded of [false, true]) {
+      const page = new Page()
+      if (isThreaded) page.leftBy(Way.LEAVES)
+      else page.goTo(FOLDER)
+      const what = isThreaded ? "with threads" : "with one thread"
+      f.equal(`fstat, ${what}`, page.program.fstat(AT_CWD), BADF)
+      f.equal(`its names, ${what}`, page.program.names(AT_CWD), BADF)
+      page.keepsNothing(f)
+      page.hasAsked(f)
+    }
   },
   "a call whose directory was left has it no longer after that"(f) {
     const page = new Page()
