@@ -41,7 +41,13 @@ export class Scripted<Plan> {
     return this.runner.lab.run(one, true)
   }
   protected accesses(): Iterable<Access> {
-    return this.runner.lab.accesses()
+    const { lab } = this.runner
+    // A list made from the rest would leave orders out, and nobody would see it.
+    if (lab.forgotten > 0)
+      throw new Error(
+        `the run is too long to make orders from, its first ${lab.forgotten} accesses are lost`,
+      )
+    return lab.accesses()
   }
 }
 

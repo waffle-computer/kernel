@@ -2,7 +2,7 @@
  * What happened at the terminal, by its own row. The simulator sees each change of it, and at which position it puts or takes
  * bytes. From that follows which bytes the page and the reader have to get.
  */
-import { IS_RETIRED } from "../../../kernel/core.ts"
+import { IS_RETIRED, Master } from "../../../kernel/core.ts"
 import { NOBODY } from "../../lock/owners.ts"
 import { Seen } from "../../lock/watch.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
@@ -13,6 +13,7 @@ import { Changed, type Move } from "./changed.ts"
 import { CALLS, Ends } from "./ends.ts"
 import { Input } from "./input.ts"
 import { TerminalKnown } from "./known.ts"
+import { News } from "./news.ts"
 import { Output } from "./output.ts"
 import {
   actorFor,
@@ -31,6 +32,7 @@ import {
 } from "./plan.ts"
 import {
   DROPPED_IN_READ,
+  DROPPED_WHEN_SHUT,
   SEEN_FIRST,
   SHOWN_LATE,
   TerminalMoment,
@@ -38,6 +40,7 @@ import {
   TOLD_LATER,
 } from "./properties.ts"
 import { Reader } from "./reader.ts"
+import { Room } from "./room.ts"
 import { FIRST_SIZE } from "./tables.ts"
 
 const { ANSWERS, ECHO, FRONT, GOES_ON, INPUT, LEFT, ROW, SCREEN, SETTINGS, STOPS, TURNS } =
@@ -59,6 +62,7 @@ const MOVES: ReadonlySet<number> = new Set([
   Saw.FLOW,
   Saw.FLAGS,
   Saw.FRONT,
+  Saw.MASTER,
 ])
 
 class Story {
@@ -67,6 +71,8 @@ class Story {
   private readonly output: Output
   private readonly ends: Ends
   private readonly reader: Reader
+  private readonly news: News
+  private readonly room: Room
   private readonly calls = new Map<number, Call>()
   /** The last call of each actor, also when it has given the lock back since. */
   private readonly begun = new Map<number, Note>()
@@ -100,11 +106,15 @@ class Story {
     this.output = new Output(rules, plan)
     this.ends = new Ends(rules, plan, front)
     this.reader = new Reader(rules)
+    this.news = new News(rules, plan.writers.length)
+    this.room = new Room(rules)
   }
   add(note: Note): void {
     const { actor, kind, a, b, d } = note
     const { owners } = this.parts.lock
     const { holder } = owners
+    this.room.add(note)
+    this.news.add(note)
     // The rules of the lock must not take this for something that it does.
     if (kind === N.TOLD) return this.parts.lock.leaves(note)
     this.parts.add(note)
@@ -121,7 +131,9 @@ class Story {
   private begins(note: Note): void {
     this.begun.set(note.actor, note)
     this.calls.set(note.actor, { note, isNew: true, hasDropped: false })
-    if (note.kind === N.READS) this.reader.tries(note, this.modes, this.input.isReady)
+    if (note.kind !== N.READS) return
+    this.news.tries(note, this.reader.hasLimit)
+    this.reader.tries(note, this.modes, this.input.isReady)
   }
   private tells({ actor, kind }: Note): void {
     if (kind === Saw.SHOWN && this.isUntold) {
@@ -133,7 +145,10 @@ class Story {
     this.printer = NOBODY
   }
   private changesHands(before: number): void {
-    if (this.calls.get(before)?.note.kind === N.READS) this.reader.looked(this.input.isReady)
+    if (this.calls.get(before)?.note.kind === N.READS) {
+      this.reader.looked(this.input.isReady)
+      if (!this.ends.isStopped(before - FIRST_PROGRAM)) this.news.waits()
+    }
     this.calls.delete(before)
     this.output.begins()
   }
@@ -185,6 +200,8 @@ class Story {
         return this.input.types(b)
       case Saw.TAIL:
         return this.takes(note)
+      case Saw.SHOWN:
+        return this.output.letsSee(b)
       case Saw.WHOLE:
         return this.whole(note)
     }
@@ -243,12 +260,15 @@ class Story {
     const program = this.ends.stop(slot, signal, step)
     if (signal === 0) return
     this.passesOn(program)
-    if (this.isReader(program)) this.reader.stops()
+    if (!this.isReader(program)) return
+    this.reader.stops()
+    this.news.stops()
   }
   private changes(change: Changed): void {
     const call = this.calls.get(change.actor)
     const { kind, a } = call?.note ?? {}
     if (change.isUndone) return this.rules.sometimes(TerminalMoment.UNDONE)
+    if (change.now(Saw.MASTER) === (Master.NOBODY as number)) return this.hangsUp(change)
     if (change.by(Saw.OUT) !== 0) this.printer = change.actor
     const isNew = call?.isNew === true
     if (call) call.isNew = false
@@ -259,10 +279,17 @@ class Story {
     }
     if (kind === N.READS && isNew && change.by(Saw.READ) !== 0) {
       this.isInFront(change, false, this.reader.since)
-      if (this.input.isWhole) this.reader.takesLine(!this.isInRust)
+      this.reader.takes(this.input.isWhole, !this.isInRust)
       return this.owes(change.actor, this.input.read(change, a!))
     }
     this.looks(change, call)
+  }
+  /** Some time after the page has shut the terminal, somebody sees to that. Until then all goes on as before. */
+  private hangsUp(change: Changed): void {
+    this.looksSince = undefined
+    this.settings(change, undefined)
+    this.input.hangsUp(change)
+    this.output.hangsUp(change)
   }
   /** Each part of a `write` asks who is in front, and a `read` only when it begins. */
   private isInFront(change: Changed, isForAll: boolean, since: number): void {
@@ -309,25 +336,31 @@ class Story {
     if (change.now(Saw.RAW) !== undefined) this.looksSince = undefined
     const { isShown } = input
     const isAsked = call !== undefined && this.mayDrop(call)
-    const { keys, isUnsure } = input.look(change, {
-      isShut: ends.isShut,
+    const keys = input.look(change, {
       isAsked,
       hasRoomFor: (some) => output.hasRoomFor(some, isShown),
     })
-    if (change.by(Saw.EDIT) > 0) this.reader.comes(change.at)
-    if (change.now(Saw.READ) !== undefined) this.reader.drops()
+    if (change.by(Saw.EDIT) > 0) this.comes(change)
+    if (change.now(Saw.READ) !== undefined) this.dropped()
     // What a key that interrupts throws away is not yet what the shell has asked for.
     if (isAsked && change.now(Saw.READ) !== undefined && !input.isInterruptNext)
       call.hasDropped = true
-    if (ends.isShut) output.abandon()
     const view = { isShown, isInterrupted: input.isInterruptNext }
-    const wrong = output.isAbandoned ? undefined : output.shows(change, keys, view)
+    const wrong = output.shows(change, keys, view)
     rules.always(ECHO, wrong?.property !== ECHO, wrong?.cause ?? "", change.where)
     rules.always(STOPS, wrong?.property !== STOPS, wrong?.cause ?? "", change.where)
     if (wrong !== undefined || !keys.includes(Key.INTERRUPT)) return
     if (isAsked) rules.sometimes(SEEN_FIRST)
-    ends.interrupt(since, change.step, isUnsure)
+    ends.interrupt(since, change.step)
     input.interrupted(change)
+  }
+  private comes(change: Changed): void {
+    this.reader.comes()
+    if (this.input.isReady) this.news.comes(change)
+  }
+  private dropped(): void {
+    this.reader.drops()
+    this.news.forgets()
   }
   private mayDrop({ note: { kind, a, b }, hasDropped }: Call): boolean {
     return kind === N.ASKS && dropsInput(b, a) && !hasDropped
@@ -342,6 +375,7 @@ class Story {
     if (isShown) return this.owes(actor, runs)
     const call = this.calls.get(actor)?.note
     this.rules.sometimes(TerminalMoment.FLUSHED)
+    if (this.ends.isShut) this.rules.sometimes(DROPPED_WHEN_SHUT)
     this.rules.always(
       SCREEN,
       (call?.kind === N.ASKS && dropsOutput(call.b, call.a)) || this.hasNoRoomToInterrupt(),
