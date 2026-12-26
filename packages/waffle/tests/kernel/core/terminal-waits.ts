@@ -125,11 +125,8 @@ function leastOf(program: Program, master: number): number | string {
   const answer = program.ioctl(master, Ioctl.TCGETS)
   return answer === 0 ? program.bytes[OUT + CC_BYTE + Cc.MIN]! : `errno ${answer}`
 }
-/**
- * A program that a signal could end at once, with the last use of a deleted file, whose end is for TypeScript. So is each call that
- * may send one.
- */
-function endsInTypeScript(f: Findings, h: Hand): void {
+/** A program that a signal ends at once, with the last use of a deleted file. */
+function endsAtOnce(f: Findings, h: Hand): void {
   const { kernel } = h.world
   const program = new Program(h)
   const task = (program.by = childOf(h, h.task, WORKER))
@@ -536,16 +533,16 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h)
   },
-  "settings that wait for output reach their own terminal when TypeScript has to go on"(f) {
+  "settings that wait for output reach their own terminal while a key could end a program"(f) {
     for (const request of [Ioctl.TCSETSW, Ioctl.TCSETSF]) {
       const h = new Hand(false)
-      const { kernel, by } = h.world
+      const { by } = h.world
       const [one, two, writer, typist] = [0, 1, 2, 3].map(() => new Program(h)) as Four
       const [master, slave] = one.terminal(PtyFlag.NOCTTY)
       const [otherMaster, other] = one.terminal(PtyFlag.NOCTTY)
       byChild(h, writer)
       byChild(h, typist)
-      endsInTypeScript(f, h)
+      endsAtOnce(f, h)
       const second = (two.by = secondThread(h))
       one.ioctl(slave, Ioctl.TCSETS, raw(1, 0, Lflag.ECHO))
       one.ioctl(other, Ioctl.TCSETS, raw(2, 0))
@@ -563,8 +560,6 @@ const cases: Readonly<Record<string, Case>> = {
         const name = Ioctl[request]
         f.equal(name, two.ioctl(slave, request, raw(5, 0)), 0)
         f.equal(`waits of ${name}`, waits(), 2)
-        if (kernel.core instanceof CheckedCore)
-          f.equal("calls in TypeScript", kernel.core.tally.calls["tty_ioctl"]!.missed, 1)
         f.equal("what the call leaves", left(h, second), NOTHING_LEFT)
       })
       writer.list([BUFFER, OUT_RING + 100])
@@ -776,7 +771,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("what ends it then", kernel.proc(job.slot, P.Kill), Signal.HUP)
     f.isWhole(h)
   },
-  "a hang-up ends a leader whose file is for TypeScript"(f) {
+  "a hang-up ends a leader with the last use of a deleted file"(f) {
     const h = new Hand(false)
     const { kernel, seat } = h.world
     const [program, shell] = [new Program(h), new Program(h)]

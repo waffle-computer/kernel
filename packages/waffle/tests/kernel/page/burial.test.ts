@@ -1,9 +1,9 @@
 /** How the page ends a Worker. One thread plays all Workers. */
 import { afterAll, expect, spyOn, test } from "bun:test"
-import { auditFiles, G, Head, P, PageField, PageState, ProcState } from "../core.ts"
+import { auditFiles, G, Head, P, ProcState } from "../core.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
-import { OTHER } from "../world.ts"
+import { OTHER, takesPages } from "../world.ts"
 import { workerOn } from "./beside.ts"
 import { pageStore } from "./page-store.ts"
 import { chooseForFile } from "../scene.ts"
@@ -67,13 +67,7 @@ test("pages that a lost Worker has taken for a long write are free again", async
   const { page, files, undertaker } = burying()
   const { w, at } = files
   const left = w[Head.PAGES_LEFT]!
-  for (let taken = 0; taken < TAKEN; taken++) {
-    const row = at.pageTable + w[Head.PAGE_HIGH]! * PageField.WORDS
-    w[row + PageField.STATE] = PageState.HELD
-    w[row + PageField.AGAIN] = w[Head.HELD + OTHER]!
-    w[Head.HELD + OTHER] = w[Head.PAGE_HIGH]!++
-    w[Head.PAGES_LEFT]!--
-  }
+  takesPages({ files, at }, OTHER, TAKEN)
   expect(auditFiles(page, files)).toEqual([])
   await undertaker.condemn({
     worker: { terminate() {} } as unknown as Worker,

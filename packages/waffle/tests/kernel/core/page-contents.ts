@@ -303,6 +303,37 @@ const cases: Cases = {
     f.isTrue("the bytes", isSame(into, bytes))
     f.isWhole(h)
   },
+  // Two pages that push each other out of memory. The page makes its call from the start again each time.
+  "a read takes the page that has left before it waits for the next one again"(f) {
+    const h = worldWith()
+    const file = new OpenFile(f, h.world)
+    const bytes = new Uint8Array(2 * PAGE).map((_, at) => at % 251)
+    file.write(bytes, 0)
+    const [first, second] = [new ColdFile(h, NAME, 0), new ColdFile(h, NAME, 1)]
+    const { rust } = file.page
+    const into = new Uint8Array(bytes.length)
+    f.equal("the first read", rust.read(file.handle, into, 0), BLOCK)
+    answerAll(h)
+    first.comeBack()
+    f.equal("the second one is only on disk", rust.read(file.handle, into, 0), BLOCK)
+    answerAll(h)
+    first.leave()
+    second.comeBack()
+    f.equal("the first one has left", rust.read(file.handle, into, 0), BLOCK)
+    answerAll(h)
+    second.leave()
+    first.comeBack()
+    f.equal("once that is there again", rust.read(file.handle, into, 0), PAGE)
+    f.equal("the next one", rust.read(file.handle, into.subarray(PAGE), PAGE), BLOCK)
+    answerAll(h)
+    first.leave()
+    second.comeBack()
+    f.equal("once that is there too", rust.read(file.handle, into.subarray(PAGE), PAGE), PAGE)
+    rust.over()
+    first.comeBack()
+    f.isTrue("the bytes", isSame(into, bytes))
+    f.isWhole(h)
+  },
   "what the disk could not bring is asked for again by the next read"(f) {
     const h = worldWith()
     const file = new OpenFile(f, h.world)

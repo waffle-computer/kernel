@@ -409,6 +409,9 @@ const cases: Cases = {
     mutex.drop()
     f.equal("a look", rust.stat("/long", false, newStat()), -Errno.NOENT)
     f.isTrue("the file is freed already", w[Head.DYING] !== 0)
+    // Whoever removes the next one frees both.
+    root.put("/short", new Uint8Array(1))
+    f.equal("the next removal", rust.unlink("/short", { acts: ActsAs.Name }), 0)
     f.isWhole(h)
   },
 }

@@ -256,8 +256,10 @@ export class Side {
     const { words } = this.program.world
     const notes = words[G.Notes]!
     words[G.Notes] = 0
-    // A start has the file of its program open for its Worker.
-    const wrong = broken(this.judge, this.judge.files.orphansOf(WORKER))
+    // A start has the file of its program open for its Worker, and so may one that is lost.
+    const { files } = this.judge
+    const own = [WORKER, this.tried.buries ?? WORKER].flatMap((worker) => files.orphansOf(worker))
+    const wrong = broken(this.judge, own)
     words[G.Notes] = notes
     const isAllInRust = this.version.answered && !this.tried.notInRust
     return isAllInRust ? wrong.concat(wrongNames(this.live)) : wrong

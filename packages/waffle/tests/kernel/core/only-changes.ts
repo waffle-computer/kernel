@@ -255,6 +255,25 @@ const cases: Readonly<Record<string, Case>> = {
     }
     isGood(f, h)
   },
+  "each signalfd hears of a signal, also when one before it is closed"(f) {
+    const [h, program, other] = programOf()
+    for (const { slot } of [h.task, other.by!])
+      h.world.kernel.changeMask(slot, MaskChange.Block, 1 << Signal.INT)
+    const makes = (): number => program.signalfd(-1, setOf(Signal.INT), Flag.NONBLOCK)!
+    const files = [makes(), makes(), makes()]
+    const epolls = files.map((fd) => hearsChanges(f, program, fd))
+    f.equal("close the second", program.close(files[1]!), 0)
+    f.equal("send", kill(h, h.task.pid, Signal.INT), 0)
+    for (const index of [0, 2])
+      tells(f, program, epolls[index]!, `file ${index}`, `${files[index]} in`)
+    f.equal("take it", program.takeSignals(files[2]!), "2 0 0 0")
+    const again = makes()
+    const epoll = hearsChanges(f, program, again)
+    f.equal("send", kill(h, h.task.pid, Signal.INT), 0)
+    tells(f, program, epoll, "one in the place of the second", `${again} in`)
+    tells(f, program, epolls[2]!, "the last one", `${files[2]} in`)
+    isGood(f, h)
+  },
   "a 0 that is added to a number"(f) {
     const [h, program] = programOf()
     const event = program.eventfd(0)!

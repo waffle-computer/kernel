@@ -30,7 +30,7 @@ import {
   PAGE_WORDS,
   STEP_LOOKS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
@@ -81,8 +81,10 @@ import {
   GONE,
   LONG,
   newWorker,
+  opensProgram,
   OTHER,
   runsFile,
+  takesPages,
   WORKER,
   type World,
 } from "../world.ts"
@@ -149,6 +151,7 @@ import {
 import { dropNotedEnds, withOwnEnd } from "../how-it-ends.ts"
 import { eventStops, followed, watchAll } from "./event-stops.ts"
 import { MASTER, terminal, TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
+import { hasDeleted, hasLongDeleted, LAST_CLOSES } from "./last-close.ts"
 import { HOST_STOPS, setAlarmOf } from "./stopped-hosts.ts"
 import { eventsOf } from "./eventful.ts"
 import { EventProgram, setOf } from "./eventful-program.ts"
@@ -158,6 +161,7 @@ import {
   SOCKETS_KEEP_FIRST,
   SOCKETS_ONLY_IN_RUST,
 } from "./stopped-sockets.ts"
+import { EDGE, EventProgram, setOf } from "./eventful-program.ts"
 import { GATEWAY_STOPS } from "./stopped-gateways.ts"
 import { Timing } from "./timers.ts"
 import { WATCH_ENDS, watchStops } from "./watch-stops.ts"
@@ -349,6 +353,7 @@ function aChild(h: Hand): void {
 const single: Readonly<Record<string, Stop>> = {
   ...SOCKET_STOPS,
   ...GATEWAY_STOPS,
+  ...LAST_CLOSES,
   fork: { call: (h) => h.world.kernel.fork(h.task.slot) },
   "fork with open files": {
     prepare: (h) => {
@@ -1550,7 +1555,7 @@ const single: Readonly<Record<string, Stop>> = {
 
 /** The end of the calling process, which is alone in the lost Worker. Its parent, its children and everybody else live in the other one. */
 interface End {
-  prepare?(h: Hand): void
+  prepare?(h: Hand): void | Promise<void>
   /** The Worker is lost in this call, and not in the one that ends the process. */
   call?(h: Hand): unknown
   /** Somebody else buries this Worker too, after the lost one, and its number goes to a new one. */
@@ -1591,9 +1596,12 @@ function goesOn(h: Hand, task: Task): void {
   kernel.replace(left, START, NEXT)
   kernel.end(left, 0)
 }
-/** It has a program with two threads and a memory, for whose bytes the caller waits. */
+/**
+ * It has a program with two threads, a memory and the last use of a deleted file. The caller waits for its bytes. The Worker is about
+ * to start another program, whose file is deleted too, and is in the middle of a long write.
+ */
 function hasAnother(h: Hand): void {
-  const { kernel } = h.world
+  const { kernel, at, tasks } = h.world
   pipe(h)
   h.open("/open/a")
   const lost = child(h, GONE)
@@ -1604,6 +1612,7 @@ function hasAnother(h: Hand): void {
       h.open("/open/b")
       locksAll(h, 0)
       h.world.five.dup(2, 9, 0)
+      hasDeleted(h, "/home/u/file")
       thread(h, true)
       kernel.addMemory(lost.slot, 100)
       child(h)
@@ -1611,7 +1620,28 @@ function hasAnother(h: Hand): void {
     lost,
   )
   kernel.close(h.task.slot, 1)
+  const theirs = newWorker(kernel.memory, at, GONE, tasks)
+  opensProgram(theirs, "/bin/tool")
+  h.unlink("/bin/tool")
+  takesPages(theirs, GONE, 3)
   going(h, () => waits(() => read(h, 0, 100)), h.task)
+}
+/**
+ * Somebody else makes a `signalfd`, and an `epoll` that hears only of changes tells of the next signal for it. That is the second
+ * process, because the first one has got the number 1 and `task.pid` doesn't know it.
+ */
+function hearsOfSignals(h: Hand): readonly string[] {
+  const { kernel } = h.as(1).world
+  // In TypeScript it has something to tell each time that somebody looks.
+  if (!kernel.core) return []
+  const program = new EventProgram(h)
+  kernel.changeMask(h.task.slot, MaskChange.Block, 1 << Signal.INT)
+  const [signals, epoll] = [program.signalfd(-1, setOf(Signal.INT))!, program.epoll()!]
+  const told = (): string => (program.wait(epoll, 0) === 0 ? program.told : "no answer")
+  if (program.watch(epoll, signals, Ready.In | EDGE) !== 0) return ["nobody can watch the next one"]
+  if (told() !== "") return ["the next one has a signal already"]
+  if (kill(h, h.task.pid, Signal.INT) !== 0) return ["nobody can send a signal"]
+  return told() === `${signals} in` ? [] : ["the next one doesn't hear of a signal"]
 }
 const ends: Readonly<Record<string, End>> = {
   ...SOCKET_ENDS,
@@ -1636,9 +1666,9 @@ const ends: Readonly<Record<string, End>> = {
     gone: GONE,
   },
   "give the number of a Worker to a new one, and be lost": {
-    prepare(h) {
+    async prepare(h) {
       hasAnother(h)
-      void h.world.kernel.recover(GONE)
+      await h.world.kernel.recover(GONE)
     },
     call: (h) => h.world.kernel.revive(GONE),
   },
@@ -1694,6 +1724,11 @@ const ends: Readonly<Record<string, End>> = {
     },
     call: (h) => h.world.five.close(0),
   },
+  // Nobody looks for such a file behind a mark, which has to go back together with it or not at all.
+  "make a signalfd, and be lost": {
+    call: (h) => new EventProgram(h).signalfd(-1, setOf(Signal.INT)),
+    afterwards: hearsOfSignals,
+  },
   "exit of one that descriptors stand for": {
     prepare: (h) => {
       LAST.at = followed(h)
@@ -1709,6 +1744,7 @@ const ends: Readonly<Record<string, End>> = {
       h.world.five.dup(2, 9, 0)
     },
   },
+  "exit with the last use of a deleted file that takes several steps": { prepare: hasLongDeleted },
   "exit with pipes": {
     prepare: (h) => {
       pipe(h)
@@ -1747,7 +1783,7 @@ const ends: Readonly<Record<string, End>> = {
       waitsForAll(h, other)
     },
   },
-  // Rust leaves this one to TypeScript, because of the deleted file. Such a watch keeps no row of a file in memory.
+  // Such a watch keeps no row of a file in memory.
   "exit with a watch on a file of /proc, and with a deleted file": {
     prepare: (h) => {
       h.addProc()
@@ -2006,7 +2042,7 @@ async function tryEnd(
   const me = child(hand, WORKER)
   tasks.push(me)
   hand.world.seat.proc = me
-  prepare?.(hand)
+  await prepare?.(hand)
   const leaving = slot(hand)
   if (leaving === NONE) throw new Error(`${name}: nobody is there to leave`)
   const pid = kernel.proc(kernel.proc(leaving, P.Home), P.Pid)
