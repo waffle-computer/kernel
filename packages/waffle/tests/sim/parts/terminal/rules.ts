@@ -137,6 +137,7 @@ class Story {
     this.printer = NOBODY
   }
   private changesHands(before: number): void {
+    if (this.calls.get(before)?.note.kind === N.READS) this.reader.looked(this.input.isReady)
     this.calls.delete(before)
     this.output.begins()
   }
@@ -262,7 +263,7 @@ class Story {
     }
     if (kind === N.READS && isNew && change.by(Saw.READ) !== 0) {
       this.isInFront(change, false, this.reader.since)
-      this.reader.takes(this.input.isWhole)
+      if (this.input.isWhole) this.reader.takesLine(!this.isInRust)
       return this.owes(change.actor, this.input.read(change, a!))
     }
     this.looks(change, call)
