@@ -16,20 +16,21 @@ const at = kernelLayout({ pages: 256, processes: 64 })
 const WASM_PAGE = 65_536
 type Place = readonly [first: number, bytes: number]
 
-const SIZES: readonly Areas[] = [{ workers: 1 }, { workers: 8 }, { workers: 3, hasLanes: true }]
+const SIZES: readonly Areas[] = [{ workers: 1 }, { workers: 3 }, { workers: 8 }]
 test.each(SIZES)("nobody shares a byte, and nothing is left over: %o", (areas) => {
   const made = newTables(at, areas)
-  const { workers, hasLanes = false } = areas
+  const { workers } = areas
   const own = Array.from({ length: workers }, (_, worker) => worker)
-    .concat(PAGE_OWNER, hasLanes ? LANES : [])
+    .concat(PAGE_OWNER, LANES)
     .map((worker): Place => {
       const { byteOffset, byteLength } = areaOf(made, at, worker)
       return [byteOffset, byteLength]
     })
-  const window: Place[] = hasLanes ? [[laneRoomOf(at, workers), WINDOW_BYTES]] : []
-  const places = own
-    .concat([[roomOf(at), ROOM.BYTES]], window)
-    .toSorted(([one], [other]) => one - other)
+  const rooms: Place[] = [
+    [roomOf(at), ROOM.BYTES],
+    [laneRoomOf(at, workers), WINDOW_BYTES],
+  ]
+  const places = own.concat(rooms).toSorted(([one], [other]) => one - other)
   let end = newMemory(at).byteLength
   for (const [first, bytes] of places) {
     expect(first).toBeGreaterThanOrEqual(end)

@@ -20,8 +20,6 @@ export interface CoreModules extends Tables {
   readonly bridge: WebAssembly.Module
   /** The same code for a program whose threads share its memory: a module has to say which kind it wants. */
   readonly sharedBridge: WebAssembly.Module
-  /** The same code for programs behind lanes, in a system that has lanes. */
-  readonly lanes?: WebAssembly.Module | undefined
 }
 type Wake = (address: number, count: number, offset: number) => number
 interface BridgeExports {
