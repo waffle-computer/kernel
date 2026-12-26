@@ -62,8 +62,9 @@ export const fileLockSearchesOf = (suite: ThreadSuite<FileLocksPlan>) => ({
   "every-end-of-a-lock-change": searchOf(
     suite,
     [FileLocksMoment.WAITED, FileLocksMoment.FREED],
-    ...plans.map((plan) => (runner: ThreadRunner<FileLocksPlan>) =>
-      new EveryEnd(runner, suite, plan, VICTIM).endsOf(plan),
+    ...plans.map(
+      (plan) => (runner: ThreadRunner<FileLocksPlan>) =>
+        new EveryEnd(runner, suite, plan, VICTIM).endsOf(plan),
     ),
   ),
 })
