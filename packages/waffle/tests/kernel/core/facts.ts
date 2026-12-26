@@ -298,19 +298,23 @@ function compare(
     if (strict) count(`word for word: ${strict}`)
   }
 }
+/** What `stat` answers about it. The facts leave it to the page what a slash behind a file means, also one that a link says. */
+function foundBy(told: Told): number | undefined {
+  if (typeof told !== "object") return told
+  const { hasSlash, stat } = told
+  if (!stat) return -Errno.NOENT
+  return hasSlash && stat.type !== FileType.DIR ? -Errno.NOTDIR : 0
+}
 /**
  * Without `IS_ROOTED` a path leads where it leads root, and the page acts for whom `rights.ts` says. When an earlier name is
  * missing, all of that is about this one.
  */
 function sameUsers(f: Findings, looks: Looks, path: string, end: End): string | undefined {
+  const found = foundBy(looks.wordForWord(bare(path), end))
+  f.equal(`${path}, ${end}: what root finds`, found, looks.asRoot(path, end))
   const told = looks.wordForWord(path, end)
-  const root = looks.asRoot(path, end)
-  if (typeof told !== "object") {
-    f.equal(`${path}, ${end}: what root finds`, told, root)
-    return undefined
-  }
-  const { isShort, name, nameAt, owner, stat, user } = told
-  f.equal(`${path}, ${end}: what root finds`, stat ? 0 : -Errno.NOENT, root)
+  if (typeof told !== "object") return undefined
+  const { isShort, name, nameAt, owner, user } = told
   const upTo = isShort && nameAt !== undefined ? nameAt + name.length : path.length
   const want = looks.usersAt(path.slice(0, upTo), end).join(" ")
   f.equal(`${path}, ${end}: the users`, `${user} ${owner}`, want)
@@ -474,12 +478,21 @@ const cases: Cases = {
       "/last": "/closed/file",
       "/last-of-two": "/last",
       "/top": "/",
-      "/nowhere": "/closed/none",
+      "/to-none": "/closed/none",
       "/short": "/closed/none/x",
+      "/slash": "/closed/file/",
     }))
       f.equal(path, files.symlink(target, ROOT_INO, path), 0)
-    for (const path of ["/way/file", "/last", "/last-of-two", "/top/last", "/nowhere", "/short"])
-      f.equal(path, sameUsers(f, looks, path, End.FILE), `${USER} ${USER}`)
+    const paths = [
+      "/way/file",
+      "/last",
+      "/last-of-two",
+      "/top/last",
+      "/to-none",
+      "/short",
+      "/slash",
+    ]
+    for (const path of paths) f.equal(path, sameUsers(f, looks, path, End.FILE), `${USER} ${USER}`)
     f.equal("a file", looks.asRoot("/last-of-two", End.FILE), 0)
     f.isWhole(h)
   },
