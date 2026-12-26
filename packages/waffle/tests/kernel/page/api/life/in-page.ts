@@ -3,7 +3,9 @@ import { type PageView, pageView, Sight } from "../../../../../kernel/page/api/l
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
+import { lifeLock } from "../../../../../store/disk/disk-watch.ts"
 import { openSign } from "../../../../../store/disk/site-sign.ts"
+import { holdLock } from "../../../../../store/disk/web-locks.ts"
 import { Errno, type ErrnoCode, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import { DASH, ENV, sleep, textOf } from "../case.ts"
 import { holdSign } from "./held-sign.ts"
@@ -63,14 +65,14 @@ export interface Step {
 }
 
 export const volumeLock = (volume: string): string => `volume:${volume}`
-/** Somebody else has the volume until the answer is called. */
+/**
+ * Somebody else has the volume until the answer is called. Like every owner it has the lock of a living disk Worker too. Who has none is
+ * a page that the browser has stopped, and loses the volume to whoever waits for it.
+ */
 export async function ownVolume(name: string): Promise<() => void> {
-  const taken = Promise.withResolvers<() => void>()
-  void navigator.locks.request(
-    volumeLock(name),
-    () => new Promise<void>((resolve) => taken.resolve(resolve)),
-  )
-  return taken.promise
+  const endLife = await holdLock(navigator.locks, lifeLock(crypto.randomUUID()))
+  const endVolume = await holdLock(navigator.locks, volumeLock(name))
+  return () => void endVolume().then(endLife)
 }
 
 /** As on a phone, where a page that nobody looks at gives its volume away. */
