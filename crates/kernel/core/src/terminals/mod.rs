@@ -24,11 +24,10 @@ pub use names::{
 };
 pub use notes::note_all;
 pub use open::{close_slave, open_named};
-pub use sessions::{control, for_new_session, hang_up as close_master, leader_ends, leads};
+pub use sessions::{control, for_new_session, hang_up as close_master, leader_ends};
 pub use slave::{can_print, can_read, end_call, is_hung_up, wait_to_print};
 
 use crate::calls::{Caller, begin};
-use crate::ends::can_all_end;
 use crate::held::{Step, opened};
 use abi::layout::{Errno, FileKind};
 use abi::{Refusal, Reply, Stop};
@@ -49,16 +48,6 @@ fn side_of(file: FileId) -> Result<Side, Refusal> {
         Some(FileKind::Master) => Ok(Side::Master),
         _ => Err(Refusal::NotHere),
     }
-}
-/// Keys that nobody has looked at yet may send a signal, and so may `is_more`, what else the call does. `NOT_HERE` when that could
-/// end somebody whose end is for TypeScript.
-#[inline(always)]
-fn can_signal(locked: Locked, file: FileId, is_more: bool) -> Result<(), Refusal> {
-    let sends = is_more || line::waiting(file.row().terminal().get().row()) > 0;
-    if sends && !can_all_end(locked.quiet()) {
-        return Err(Refusal::NotHere);
-    }
-    Ok(())
 }
 
 /// The open file of a call. An exception may have ended an earlier one of the thread, and nobody has said so. That one's turn to print
@@ -97,7 +86,6 @@ fn read_side(
         if !file.row().flags().get().may_read() {
             return Err(Errno::EBADF.into());
         }
-        can_signal(locked, file, false)?;
         match side {
             Side::Slave => slave::read(locked, me, file, bytes, step, now),
             Side::Master => master::read(locked, me, file, bytes, step),
@@ -114,7 +102,6 @@ pub fn write(caller: u32, fd: i32, bytes: u32, step: Step) -> Reply {
         if !file.row().flags().get().may_write() {
             return Err(Errno::EBADF.into());
         }
-        can_signal(locked, file, side == Side::Master)?;
         match side {
             Side::Slave => slave::write(locked, me, file, bytes),
             Side::Master => master::write(locked, me, file, bytes),

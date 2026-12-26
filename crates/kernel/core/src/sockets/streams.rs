@@ -158,7 +158,7 @@ fn write_within(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> 
     if socket.shut().get().has(Shut::WRITE) {
         return Err(broken(step).into());
     }
-    if is_alone && bytes > 0 {
+    if is_alone {
         keep(locked, me, file, step);
         lose(locked, socket, bytes);
         return Ok(bytes);
