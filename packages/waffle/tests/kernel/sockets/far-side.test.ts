@@ -164,8 +164,7 @@ test("a program that is there waits as long as it likes", async () => {
   expect([far.isCancelled, far.isAborted, far.signal!.aborted]).toEqual([false, false, false])
   far.take()
   far.speak!.enqueue(Uint8Array.of(42))
-  let heard: Uint8Array | number = 0
-  await until(() => typeof (heard = line.read()) !== "number")
+  const heard = await line.heard()
   expect([far.got, heard]).toEqual([STEP, Uint8Array.of(42)])
 })
 test("a program that has sent its end, and ends later, is noticed too", async () => {

@@ -19,12 +19,10 @@ import {
 } from "../../../../vfs/runtime-error.ts"
 import {
   DiskHold,
-  Files,
   FileState,
   Head,
   kernelLayout,
   newMemory,
-  PAGE_OWNER,
   SharedStore,
   StoreErrno as Errno,
 } from "../../core.ts"
@@ -52,7 +50,7 @@ const at = kernelLayout()
 function words(): Int32Array {
   const memory = newMemory(at)
   SharedStore.format(memory, at, false)
-  return new Files(memory, at, PAGE_OWNER + 1).w
+  return new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
 }
 
 test("why a volume can't be had reaches the page as today's errors", () => {

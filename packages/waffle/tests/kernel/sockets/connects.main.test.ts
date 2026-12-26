@@ -111,13 +111,9 @@ test("bytes and ends go both ways", async () => {
   await until(() => peer.heard.length === 2)
   expect(peer.heard).toEqual(["question", "closed"])
   peer.speak?.enqueue(new TextEncoder().encode("answer"))
-  let heard: Uint8Array | number = -Errno.AGAIN
-  const hears = (): boolean => (heard = line.read()) !== -Errno.AGAIN
-  await until(hears)
-  expect(new TextDecoder().decode(heard as Uint8Array)).toBe("answer")
+  expect(new TextDecoder().decode(await line.heard())).toBe("answer")
   peer.speak?.close()
-  await until(hears)
-  expect(heard).toEqual(new Uint8Array())
+  expect(await line.heard()).toEqual(new Uint8Array())
 })
 
 test("a page that gives up its connections breaks them for both sides", async () => {

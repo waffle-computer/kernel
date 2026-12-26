@@ -102,6 +102,15 @@ export class Line {
   read(most = MOST_BYTES): Uint8Array | number {
     return this.sockets.receive(this.fd, most)
   }
+  /** The next bytes, however long that takes. None at the end. */
+  async heard(): Promise<Uint8Array> {
+    for (;;) {
+      const got = this.read()
+      if (typeof got !== "number") return got
+      if (got !== -Errno.AGAIN) throw new Error(`nothing comes any more: ${got}`)
+      await Bun.sleep(1)
+    }
+  }
   /** Sends one datagram. */
   sendTo(bytes: Uint8Array, address: Uint8Array): number {
     return this.sockets.sendTo(this.fd, bytes, address)

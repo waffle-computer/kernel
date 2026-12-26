@@ -8,7 +8,6 @@ import { Errno } from "../../../../vfs/errno.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import {
   blocksInUse,
-  contentsOf,
   CORRUPT,
   damagedAt,
   DONE,
@@ -16,6 +15,7 @@ import {
   imageOf,
   PAGE,
   programsOf,
+  put,
   said,
   Site,
   start,
@@ -30,8 +30,8 @@ setDefaultTimeout(HANG_MS)
 const PROGRAMS = 150
 const FILES = 300
 const IMAGE = imageOf(Array.from({ length: PROGRAMS }, (_, i) => `/usr/bin/program${i}`))
-const USED = usedVolume(IMAGE, (files) => {
-  for (let i = 0; i < FILES; i++) files.putNow(`/work/file${i}`, contentsOf(`file${i}`))
+const USED = await usedVolume(IMAGE, (programs) => {
+  for (let i = 0; i < FILES; i++) put(programs, `/work/file${i}`)
 })
 const inUse = blocksInUse(USED)
 

@@ -13,10 +13,12 @@ import { type OpenFile, runDisk } from "../../../../../store/disk/disk-loop.ts"
 import { openVolume } from "../../../../../store/disk/volume.ts"
 import { type GiveBack, holdLock, isTaken } from "../../../../../store/disk/web-locks.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
-import { FileState, Head, layoutOf, OpenFlag, PAGE, ROOT_INO, SharedStore } from "../../../core.ts"
+import { DISK_OWNER, FileState, Head, kernelLayout, PAGE, ROOT_INO } from "../../../core.ts"
+import { Beside } from "../../beside.ts"
+import { memoryFor } from "../memory.ts"
 
-const SIZES = { inodes: 256, dentries: 512, handles: 32, pages: 1024 }
-const DISK = 9
+const SIZES = { rows: 256, pages: 1024, processes: 32, pipes: 16, blocks: 32 }
+const DISK = DISK_OWNER + 1
 const LOCK = "volume:shared"
 const MINE = "this tab"
 const OTHER = "another tab"
@@ -46,7 +48,7 @@ class Tab {
   readonly locks = new FakeLocks()
   /** What the page and the file have heard, in order. */
   readonly story: string[] = []
-  readonly store: SharedStore
+  private readonly beside: Beside
   readonly w: Int32Array
   /** What happens at a moment that a test has chosen. */
   onFlush = (): void => {}
@@ -55,14 +57,16 @@ class Tab {
   onLock = (): void => {}
   /** WebKit tells a Worker that its wait is over only when the page has time. */
   pageHasTime: Promise<void> = Promise.resolve()
-  readonly at = layoutOf(SIZES)
-  private readonly memory = new SharedArrayBuffer(this.at.bytes)
+  readonly at = kernelLayout(SIZES)
+  private readonly memory = memoryFor(this.at).memory
   private readonly file = this.openFile()
   private readonly disk = openVolume(this.memory, this.at, DISK, this.file)
 
   constructor() {
-    this.store = new SharedStore(this.memory, this.at, 1)
-    this.w = new Int32Array(this.memory)
+    this.beside = new Beside(this.memory, this.at)
+    this.w = new Int32Array(this.memory, this.at.base * Int32Array.BYTES_PER_ELEMENT)
+    // No program here waits for them.
+    this.disk.loader.names(ROOT_INO)
     const parking = new Parking(this.eyes, "auto")
     parking.opened(this.w)
     ends.push(
@@ -102,9 +106,7 @@ class Tab {
     return this.locks.holder(LOCK)
   }
   write(): void {
-    const handle = this.store.open(ROOT_INO, "/new", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
-    expect(this.store.write(handle, new Uint8Array(PAGE).fill(1), 0)).toBe(PAGE)
-    this.store.close(handle)
+    expect(this.beside.system.write("/new", new Uint8Array(PAGE).fill(1))).toBe(PAGE)
   }
   /** Somebody else gets the volume. Answers how that one gives it back. */
   takenByAnother(): () => void {

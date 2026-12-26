@@ -30,7 +30,13 @@ export class LockKeeper {
   /** False when somebody has the lock, or when this Worker was told to stop: whoever waits could take it away then. */
   tryTake(): boolean {
     const life = Atomics.load(this.words, Head.RETIRED + this.worker + 1)
-    if ((life & IS_RETIRED) !== 0) return false
+    return (life & IS_RETIRED) === 0 && this.win(life)
+  }
+  /** Whether it has the lock now. A Worker that was told to stop may still win it, and is cut off before it looks. */
+  winOnceMore(): boolean {
+    return this.win(Atomics.load(this.words, Head.RETIRED + this.worker + 1))
+  }
+  private win(life: number): boolean {
     const mine = ownerWord(this.worker + 1, life)
     if (Atomics.compareExchange(this.words, Head.LOCK, 0, mine) !== 0) return false
     this.mine = mine
