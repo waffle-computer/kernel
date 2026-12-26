@@ -108,15 +108,23 @@ export class FakeOpfsDirectory {
    * and the origin gets a new bucket at the same path. Open sync handles keep their files, which
    * no path reaches again. A create, a sync handle open or a remove through a handle made before
    * this fails `NotFoundError` and breaks the origin: every directory create after it fails
-   * `InvalidStateError` until the site is cleared again. The fake models lookup failures. Only the
-   * persistent browser tests exercise Chromium deleting the new bucket's files on a stale read.
-   * Calls on the root itself always reach the new bucket. `handle()` is what a page gets.
+   * `InvalidStateError` until the site is cleared again. Only a sync handle open on a file that was
+   * open at the clear does no harm: it fails as before, also after that client ended. The fake
+   * models lookup failures. Only the persistent browser tests exercise Chromium deleting the new
+   * bucket's files on a stale read. Calls on the root itself always reach the new bucket.
+   * `handle()` is what a page gets.
    */
   clearBucket(): void {
+    this.stickHeld()
     this.clearFiles()
     this.bucket++
     this.reopened = false
     this.broken = false
+  }
+
+  private stickHeld(): void {
+    for (const file of this.files.values()) if (file.holder) file.isStuck = true
+    for (const directory of this.directories.values()) directory.stickHeld()
   }
 
   /** Clear only the site's files, as Chromium can: handles from before keep working. */
@@ -189,12 +197,17 @@ export class FakeOpfsDirectory {
 
   /** A call through this handle on `name`; `writes` when it creates, opens or removes. */
   private reach(name: string, writes: boolean): void {
-    if (this.outlived) throw invalidHandleError()
-    if (this !== this.root && this.severed(this.bucket)) throw severedError()
+    this.requireAlive()
     if (this !== this.root && this.bucket !== this.root.bucket) {
       if (writes) this.root.broken = true
       throw notFound(name)
     }
+  }
+
+  /** Fail if the browser has ended this handle. */
+  private requireAlive(): void {
+    if (this.outlived) throw invalidHandleError()
+    if (this !== this.root && this.severed(this.bucket)) throw severedError()
   }
 
   /** Fail unless this directory's path still leads to it: nothing is found in, or added to, one removed. */
@@ -340,11 +353,13 @@ export class FakeOpfsDirectory {
       createSyncAccessHandle: async (): Promise<FakeSyncAccessHandle> => {
         const opening = this.hooks.onOpenSyncAccessHandle?.(path)
         if (opening) await opening
-        this.reach(name, true)
-        if (opened.holder) {
+        this.requireAlive()
+        // This comes first, also through a handle from before a clear.
+        if (opened.holder || opened.isStuck) {
           const refused = this.refusal(name, path)
           throw this.hooks.contentionError?.(name) ?? refused
         }
+        this.reach(name, true)
         const client = this.client ?? this.hooks.client?.()
         const handle = new SyncHandle({
           file: opened,

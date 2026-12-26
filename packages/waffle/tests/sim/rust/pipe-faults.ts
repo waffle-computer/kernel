@@ -6,7 +6,7 @@ import { PartProperty } from "../parts/rules.ts"
 import { Crate } from "./crates.ts"
 
 const { CALLS, ENDS, LOCK, PIPES, READS, WRITES } = Crate
-const { ANSWERS, BLOCKS, END, LEFT, ORDER, TRIES, UNREAD, WAITS, WHOLE } = PipeProperty
+const { ANSWERS, BLOCKS, END, LEFT, ORDER, ROOM, TRIES, UNREAD, WAITS, WHOLE } = PipeProperty
 
 export const pipeFaults = [
   fault(
@@ -25,10 +25,17 @@ export const pipeFaults = [
   ),
   fault(
     "block-taken-without-a-note",
-    PartProperty.TABLES,
+    ROOM,
     PIPES,
     "    me.set(row.block(), Some(block));\n",
     "    row.block().without_lock().put(Some(block));\n",
+  ),
+  fault(
+    "more-room-without-a-note",
+    ROOM,
+    PIPES,
+    "    me.set(row.bytes(), BlockId::BYTES);\n",
+    "    row.bytes().without_lock().put(BlockId::BYTES);\n",
   ),
   fault(
     "block-given-back-and-still-used",
@@ -228,15 +235,15 @@ export const pipeFaults = [
     "end-left-to-typescript",
     ThreadProperty.NO_ERROR,
     ENDS,
-    "!can_leave(locked.quiet(), me.slot)",
-    "true",
+    "        leave(locked, me.slot, Status::from_number(status), now);\n",
+    "        return Err(Refusal::NotHere);\n",
   ),
   fault(
     "close-left-to-typescript",
     ThreadProperty.NO_ERROR,
     CALLS,
     "files::close(&mut outside, me, fd)",
-    "Err::<(), _>(Refusal::NotHere)",
+    "Err::<bool, _>(Refusal::NotHere)",
   ),
   // With the other answer after which the host makes a call in TypeScript.
   fault(
@@ -244,7 +251,7 @@ export const pipeFaults = [
     ThreadProperty.NO_ERROR,
     CALLS,
     "files::close(&mut outside, me, fd)",
-    "Err::<(), _>(Refusal::FromPage)",
+    "Err::<bool, _>(Refusal::FromPage)",
   ),
   // The part beside a program would go on as if the pipe had places.
   fault(

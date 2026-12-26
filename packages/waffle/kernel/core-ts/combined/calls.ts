@@ -28,7 +28,7 @@ import { modules } from "./modules.ts"
 import { fchdir } from "./more-calls.ts"
 import { host } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
-import type { Task } from "./task.ts"
+import { ForRoom, type Task } from "./task.ts"
 import type { Unfinished } from "./unfinished.ts"
 
 /** What `kill` calls all processes but the caller and number 1. */
@@ -239,11 +239,14 @@ export class CombinedCalls implements Calls<Task>, Beside {
       proc.ticket = 0
       proc.saves = false
       proc.deadline = Infinity
+      proc.callers = undefined
+      proc.rounds = undefined
+      proc.needsRoom = ForRoom.NO
     }
     return {
       putAside: () => {
         const { proc } = seat
-        const { ticket, saves, slot } = proc
+        const { ticket, saves, slot, callers, rounds } = proc
         const wasWoken = this.kernel.endWaitAt(slot)
         const { questions } = this.files
         questions.putAside(slot)
@@ -256,6 +259,8 @@ export class CombinedCalls implements Calls<Task>, Beside {
           proc.starting = proc.startsAside.pop()
           proc.ticket = ticket
           proc.saves = saves
+          proc.callers = callers
+          proc.rounds = rounds
           if (wasWoken) this.kernel.wakeAgain(slot)
         }
       },

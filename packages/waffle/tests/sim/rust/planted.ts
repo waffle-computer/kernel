@@ -11,6 +11,7 @@ import { fileLockFaults } from "./file-lock-faults.ts"
 import { keptFileFaults } from "./kept-file-faults.ts"
 import { maskFaults } from "./mask-faults.ts"
 import { pipeFaults } from "./pipe-faults.ts"
+import { terminalFaults } from "./terminal-faults.ts"
 
 const { BURIAL, LOCK, UNDO } = Crate
 const { NO_ERROR, PROGRESS } = ThreadProperty
@@ -201,15 +202,15 @@ const lives = [
     "stop-left-to-typescript",
     NO_ERROR,
     BURIAL,
-    "        if !can_end_programs(locked.quiet(), gone) {\n            return Err(Refusal::NotHere);\n        }\n",
+    "        locked.retire(gone);\n",
     "        return Err(Refusal::NotHere);\n",
   ),
   fault(
     "burial-left-to-typescript",
     NO_ERROR,
     BURIAL,
-    "!can_end_programs(locked.quiet(), gone) || !can_release(locked.quiet(), gone)",
-    "true",
+    "        close_orphans(locked);\n",
+    "        return Err(Refusal::NotHere);\n",
   ),
   fault(
     "given-up-and-some-not-told",
@@ -276,6 +277,7 @@ export const RustFaults = {
   EPOLL: epollFaults,
   KEPT_FILES: keptFileFaults,
   FILE_LOCKS: fileLockFaults,
+  TERMINAL: terminalFaults,
   MASK: maskFaults,
   FAST: fastFaults.concat(takesTheLockWithItsMark, freesTheLockAndTellsNobody),
 } as const

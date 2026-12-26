@@ -33,9 +33,9 @@ export class Place {
   static start: StartMachine = startWith(async () => ({ startMachine }))
   private machine: Machine | undefined
   readonly runtime: Runtime
-  constructor(options: RuntimeOptions = {}) {
+  constructor(options: RuntimeOptions = {}, start = Place.start) {
     this.runtime = createRuntime(options, async (...given) => {
-      this.machine = await Place.start(...given)
+      this.machine = await start(...given)
       return this.machine
     })
   }
@@ -46,6 +46,15 @@ export class Place {
       ...options,
     })
     return { out: textOf(stdout.bytes), err: textOf(stderr.bytes), exit }
+  }
+  /** What a program can do with files and the page's calls can't. There has to be a system already. */
+  async inFiles(work: (files: Machine["files"]) => number): Promise<void> {
+    const { files } = this
+    const errno = await files.patient(() => {
+      files.actFor(0, 0)
+      return work(files)
+    })
+    if (errno < 0) throw new Error(`errno ${-errno}`)
   }
   /** Processes, open files, pipes and blocks in use. */
   counts(): Counts {

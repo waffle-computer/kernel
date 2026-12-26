@@ -294,7 +294,7 @@ const withOld = (input: DiskInput): DiskInput => ({
   turns: input.turns.map((each) => ({ ...each, stop: each.stop && atOwnCommit(each.stop) })),
 })
 function atOwnCommit(point: IoPoint): IoPoint {
-  if (!("call" in point)) return point
+  if (!("mounting" in point)) return point
   const { call, nth, mounting } = point
   return { call, nth, mounting, inCommits: true }
 }

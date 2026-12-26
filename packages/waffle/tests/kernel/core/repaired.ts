@@ -3,6 +3,8 @@
  * keeps its faults. With `LAB_CORE=typescript` each case has to fail, and that shows that it sees the fault.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/repaired.ts [CASE...]`.
  */
+// First, because it takes the place of the browser's clock.
+import "./still-clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
@@ -61,6 +63,7 @@ import {
 } from "./programs.ts"
 import { Asleep, BUFFER, OUT, Program } from "./program.ts"
 import { childOf, NEXT, secondThread, START, thread } from "./relatives.ts"
+import { smallCases } from "./repaired-calls.ts"
 import { socketCases } from "./repaired-sockets.ts"
 import "./timers.ts"
 import "./with-terminals.ts"
@@ -158,6 +161,7 @@ const waitsFor = (h: Hand, { slot }: Task): number => {
 const FROM_BACKGROUND = {
   read: [Rare.TTIN, (program: Program, fd: number) => program.readText(fd)],
   write: [Signal.TTOU, (program: Program, fd: number) => program.writeText(fd, "x")],
+  "write nothing": [Signal.TTOU, (program: Program, fd: number) => program.writeText(fd, "")],
   change: [
     Signal.TTOU,
     (program: Program, fd: number) => program.ioctl(fd, Ioctl.TCSETS, toStop()),
@@ -445,8 +449,7 @@ const cases: Cases = {
     f.equal("nobody watches a itself", program.forget(there, 2), 0)
     program.news(there)
     f.equal("close", program.close(a), 0)
-    // On Linux `all` hears "1:8 a". Here TypeScript closes a file that has no name, and it knows no last names.
-    told("closed", nothing, nothing)
+    told("closed", "1:8 a", nothing)
     f.equal("the tree", program.observe(all, "/", ALL_CHANGES | Bit.RECURSIVE), 2)
     f.equal("only the tree", program.forget(all, 1), 0)
     program.news(all)
@@ -797,7 +800,7 @@ const cases: Cases = {
 const chosen = coreNamed(process.env.LAB_CORE)
 stopClock()
 await chooseCore(chosen, coreFile)
-const all = { ...cases, ...socketCases }
+const all = { ...cases, ...smallCases, ...socketCases }
 await runCases(chosen === Core.TYPESCRIPT ? turned(all) : all, () => false)
 
 /** The same cases, each of which has to fail. */

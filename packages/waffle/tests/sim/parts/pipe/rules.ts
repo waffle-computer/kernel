@@ -18,6 +18,7 @@ import {
   Saw,
   undertakerOf,
 } from "./plan.ts"
+import { Room } from "./room.ts"
 import { Tries, TRIES, TriesMoment } from "./tries.ts"
 import { EARLY, Waits, WAITS } from "./waits.ts"
 
@@ -32,6 +33,8 @@ export const PipeProperty = {
   END: "pipe.end",
   /** Whoever writes hears when nobody can read any more, and not before. */
   UNREAD: "pipe.unread",
+  /** A pipe has as much room as it says. */
+  ROOM: "pipe.room",
   /** Blocks that somebody has reserved are its own, and it gets them unless a pipe needs one. */
   BLOCKS: "pipe.blocks",
   /** Whoever sleeps is called as soon as there is something for it. */
@@ -72,9 +75,10 @@ class Story {
   private readonly undertaker: number
   private readonly waits: Waits
   private readonly beginnings: Beginnings
+  private readonly room: Room
   private readonly tries: Tries
   /** What stands in the pipe, in the order in which it went in. */
-  readonly stream = new Queue()
+  readonly stream = new Queue<Run>()
   /** Bytes that each writer has put in. */
   private readonly sent: number[]
   /** How many bytes the whole write has that an actor is in. */
@@ -103,11 +107,13 @@ class Story {
     this.waits = new Waits(rules, plan)
     this.tries = new Tries(rules, plan, this.waits)
     this.beginnings = new Beginnings(rules, PipeProperty.ORDER)
+    this.room = new Room(rules, PipeProperty.ROOM)
     this.undertaker = undertakerOf(plan)
     this.sent = plan.writes.map(() => 0)
   }
   add(note: Note): void {
     this.parts.add(note)
+    this.room.hear(note)
     this.waits.hear(note)
     this.hear(note)
     this.waits.look(note, this.stream.held)
@@ -162,7 +168,7 @@ class Story {
         this.rules.sometimes(PipeMoment.UNDONE)
         if (this.beginnings.isTakenBack(note)) return
         this.sent[victim]! -= a - b
-        return this.stream.putBack(a - b)
+        return void this.stream.takeLast(a - b)
       case Saw.TAIL:
         this.rules.sometimes(PipeMoment.UNDONE)
         if (this.waits.isWriter(victim)) return this.beginnings.takeBack(note)

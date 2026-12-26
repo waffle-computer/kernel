@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { Aim } from "./aims.ts"
 import { AfterFailure, Medium, SECTOR, Survival, type Survivors } from "./medium.ts"
 import { ROOT_BYTES } from "./whole-roots.ts"
 
@@ -30,6 +31,22 @@ test("a power cut takes what no flush has saved, and a length with it", () => {
   medium.cutPower(survive(Survival.NONE), plain)
   expect(byteAt(medium, 0)).toBe(1)
   expect(medium.size).toBe(BLOCK)
+})
+
+test("a power cut finds the write it is to take, or to leave, by what that is about", () => {
+  const cut = (survivors: Survivors): number[] => {
+    const medium = savedMedium(4)
+    medium.write(filled(2), 0, [Aim.CONTENTS])
+    medium.write(filled(3), BLOCK, [Aim.LOG])
+    medium.write(filled(4), 2 * BLOCK, [Aim.CONTENTS])
+    expect(medium.has(survivors)).toBe(true)
+    medium.cutPower(survivors, plain)
+    return [0, 1, 2].map((block) => byteAt(medium, block * BLOCK))
+  }
+  expect(cut({ ...survive(Survival.EXCEPT), what: Aim.LOG })).toEqual([2, 1, 4])
+  expect(cut({ ...survive(Survival.EXCEPT), what: Aim.CONTENTS })).toEqual([2, 3, 1])
+  expect(cut({ ...survive(Survival.ONLY, 1), what: Aim.CONTENTS })).toEqual([2, 1, 1])
+  expect(savedMedium(4).has({ ...survive(Survival.ONLY), what: Aim.LOG })).toBe(false)
 })
 
 test("the disk knows whether it has a whole root record, or has had one for certain", () => {
@@ -141,6 +158,40 @@ test("where a failed flush leaves its writes waiting, a later one saves them", (
   medium.flush()
   medium.cutPower(survive(Survival.NONE), plain)
   expect(byteAt(medium, 0)).toBe(2)
+})
+
+test("zeros where nothing ever was make the file longer, and others take away what was there", () => {
+  const medium = savedMedium(1)
+  const zeros = new Uint8Array(BLOCK)
+  medium.resize(3 * BLOCK)
+  medium.write(zeros, BLOCK)
+  const longer = medium.copy()
+  longer.cutPower(survive(Survival.ALL, 0, 1), plain)
+  expect(longer.size).toBe(2 * BLOCK)
+
+  medium.write(filled(2), 2 * BLOCK)
+  medium.write(zeros, 2 * BLOCK)
+  medium.write(zeros, 0)
+  const older = medium.copy()
+  older.cutPower(survive(Survival.FIRST, 2), plain)
+  expect([byteAt(older, 0), byteAt(older, 2 * BLOCK)]).toEqual([1, 2])
+  medium.cutPower(survive(Survival.ALL), plain)
+  expect([byteAt(medium, 0), byteAt(medium, 2 * BLOCK)]).toEqual([0, 0])
+})
+
+test("only new zeros leave nothing for a power cut to try", () => {
+  const medium = savedMedium(1)
+  const zeros = new Uint8Array(BLOCK)
+  medium.resize(3 * BLOCK)
+  medium.write(zeros, BLOCK)
+  // The file could lose its new length.
+  expect(medium.isIdle).toBe(false)
+  medium.flush()
+  expect(medium.isIdle).toBe(false)
+  medium.write(zeros, 2 * BLOCK)
+  expect(medium.isIdle).toBe(true)
+  medium.write(zeros, 0)
+  expect(medium.isIdle).toBe(false)
 })
 
 test("a copy goes its own way", () => {

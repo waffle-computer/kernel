@@ -12,6 +12,7 @@ import {
   Lflag,
   PtyFlag,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import { L } from "../../../kernel/core-ts/terminals/kernel/line.ts"
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { ENXIO, Open } from "../../../kernel/core-ts/abi/wire.ts"
 import {
@@ -28,7 +29,9 @@ import {
   ProcState,
   PTMX,
   PTY_MAJOR,
+  T,
   type Task,
+  TERMINAL_BASE,
   THREAD_OVER,
 } from "../core.ts"
 import { jumpOut } from "../still-waits.ts"
@@ -119,11 +122,8 @@ function leastOf(program: Program, master: number): number | string {
   const answer = program.ioctl(master, Ioctl.TCGETS)
   return answer === 0 ? program.bytes[OUT + CC_BYTE + Cc.MIN]! : `errno ${answer}`
 }
-/**
- * A program that a signal could end at once, with the last use of a deleted file, whose end is for TypeScript. So is each call that
- * may send one.
- */
-function endsInTypeScript(f: Findings, h: Hand): void {
+/** A program that a signal ends at once, with the last use of a deleted file. */
+function endsAtOnce(f: Findings, h: Hand): void {
   const { kernel } = h.world
   const program = new Program(h)
   const task = (program.by = childOf(h, h.task, WORKER))
@@ -535,16 +535,16 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h)
   },
-  "settings that wait for output reach their own terminal when TypeScript has to go on"(f) {
+  "settings that wait for output reach their own terminal while a key could end a program"(f) {
     for (const request of [Ioctl.TCSETSW, Ioctl.TCSETSF]) {
       const h = new Hand(false)
-      const { kernel, calls } = h.world
+      const { calls } = h.world
       const [one, two, writer, typist] = [0, 1, 2, 3].map(() => new Program(h)) as Four
       const [master, slave] = one.terminal(PtyFlag.NOCTTY)
       const [otherMaster, other] = one.terminal(PtyFlag.NOCTTY)
       byChild(h, writer)
       byChild(h, typist)
-      endsInTypeScript(f, h)
+      endsAtOnce(f, h)
       const second = (two.by = secondThread(h))
       one.ioctl(slave, Ioctl.TCSETS, raw(1, 0, Lflag.ECHO))
       one.ioctl(other, Ioctl.TCSETS, raw(2, 0))
@@ -562,8 +562,6 @@ const cases: Readonly<Record<string, Case>> = {
         const name = Ioctl[request]
         f.equal(name, two.ioctl(slave, request, raw(5, 0)), 0)
         f.equal(`waits of ${name}`, waits(), 2)
-        if (kernel.core instanceof CheckedCore)
-          f.equal("calls in TypeScript", kernel.core.tally.calls["tty_ioctl"]!.missed, 1)
         f.equal("what the call leaves", left(h, second), NOTHING_LEFT)
       })
       writer.list([BUFFER, OUT_RING + 100])
@@ -775,7 +773,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("what ends it then", kernel.proc(job.slot, P.Kill), Signal.HUP)
     f.isWhole(h)
   },
-  "a hang-up ends a leader whose file is for TypeScript"(f) {
+  "a hang-up ends a leader with the last use of a deleted file"(f) {
     const h = new Hand(false)
     const { kernel, seat } = h.world
     const [program, shell] = [new Program(h), new Program(h)]
@@ -916,6 +914,33 @@ const cases: Readonly<Record<string, Case>> = {
       f.isWhole(h)
       isInRust(f, h)
     }
+  },
+  "a page hears of room whose maker was lost before saying so"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const { words } = kernel
+    const program = new Program(h)
+    const page = pageSide(kernel)
+    const fd = pageTerminal(h, false)
+    program.ioctl(fd, Ioctl.TCSETS, raw(1, 0))
+    const keys = new Uint8Array(KEY_RING).fill(0x61)
+    while (page.type(FIRST, keys) > 0) continue
+    const taken = TERMINAL_BASE + FIRST * T.WORDS + T.Rules + L.Taken
+    const before = words[taken]!
+    program.list([BUFFER, KEY_RING])
+    f.equal("the read", program.read(fd), 0)
+    f.isTrue("the read takes no keys", words[taken] !== before)
+    words[taken] = before
+    words[G.Screens] = 0
+    const wakes = words[G.ScreenWake]!
+    f.equal("what the page can type before anybody has looked", page.type(FIRST, keys), 0)
+    terminalsOf(kernel).note(FIRST)
+    page.serveNotes()
+    f.equal("the terminal that the page looks at", words[G.Screens], 1 << FIRST)
+    f.equal("wakes of the page", words[G.ScreenWake]! - wakes, 1)
+    f.isTrue("the page can't type on", page.type(FIRST, keys) > 0)
+    f.isWhole(h)
+    isInRust(f, h)
   },
   "the page makes room while somebody waits to print"(f) {
     const h = new Hand(false)

@@ -9,7 +9,6 @@ import {
   type Kernel,
   KernelRows as K,
   NONE,
-  P,
   PAGE_OWNER,
   WOULD_BLOCK,
 } from "../../../kernel/core.ts"
@@ -20,10 +19,10 @@ import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
 import { LETTERS } from "../runs.ts"
+import { runsIn, sceneOf } from "../scene.ts"
 import {
   AT,
   formatTables,
-  neverWaitFor,
   PAGES_WORKER,
   TABLES_BYTES,
   tablesFor,
@@ -204,6 +203,7 @@ const FIELDS: ReadonlyMap<number, Saw> = new Map([
   [ROW + K.I.Tail, Saw.TAIL],
   [ROW + K.I.Block, Saw.BLOCK],
   [ROW + K.I.State, Saw.STATE],
+  [ROW + K.I.Bytes, Saw.BYTES],
   [ROW + K.I.Writers, Saw.WRITERS],
 ])
 class PipeWatch extends CallWatch {
@@ -218,22 +218,20 @@ class PipeWatch extends CallWatch {
 export const subject: Subject<PipePlan> = {
   sizes: [TABLES_BYTES],
   /** As a shell does it: a pipe, a child for each end, and then it lets go of both. */
-  setUp([memory], plan) {
+  setUp([memory], plan, alone) {
     formatTables(memory!)
-    const { kernel } = tablesFor(memory!, PAGE_OWNER)
-    const shell = kernel.createHost(PAGES_WORKER)
-    if (plan.free < AT.blocks) kernel.reserve(shell, (AT.blocks - plan.free) * BLOCK_BYTES)
-    kernel.pipe(shell, false)
-    if (plan.readersTry) neverWaitFor(kernel, shell, READ_FD)
-    if (plan.writersTry) neverWaitFor(kernel, shell, WRITE_FD)
-    for (let actor = 0; actor < processesOf(plan); actor++)
-      kernel.setProc(
-        kernel.fork(shell),
-        P.Worker,
-        plan.pageReads && actor === pageOf(plan) ? PAGES_WORKER : actor,
-      )
-    kernel.close(shell, READ_FD)
-    kernel.close(shell, WRITE_FD)
+    const scene = sceneOf(memory!, PAGES_WORKER, alone)
+    const shell = scene.host()
+    if (plan.free < AT.blocks) scene.reserve(shell, (AT.blocks - plan.free) * BLOCK_BYTES)
+    scene.pipe(shell)
+    if (plan.readersTry) scene.neverWaits(shell, READ_FD)
+    if (plan.writersTry) scene.neverWaits(shell, WRITE_FD)
+    for (let actor = 0; actor < processesOf(plan); actor++) {
+      const isPage = plan.pageReads && actor === pageOf(plan)
+      runsIn(memory!, scene.fork(shell), isPage ? PAGES_WORKER : actor)
+    }
+    scene.close(shell, READ_FD)
+    scene.close(shell, WRITE_FD)
   },
   act(context) {
     const { me, plan, memories, wasm } = context

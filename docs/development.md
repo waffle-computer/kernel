@@ -8,7 +8,7 @@ imports resolve to generated files. See [architecture](architecture.md).
 
 ## Set up
 
-You need [Bun](https://bun.sh) and the Rust toolchain pinned in `rust-toolchain.toml`. Building wafflify for WebAssembly also needs `rustup target add wasm32-unknown-unknown`. CI uses Bun 1.4.4. From the repository root:
+You need [Bun](https://bun.sh) and the Rust toolchain pinned in `rust-toolchain.toml`. Building wafflify for WebAssembly and the kernel's core in Rust also need `rustup target add wasm32-unknown-unknown`. CI uses Bun 1.4.4. From the repository root:
 
 ```sh
 bun install --frozen-lockfile
@@ -59,7 +59,9 @@ The suites in `packages/waffle/tests/sim/disk/` have the file store's volume, wh
 (`packages/waffle/store/disk/`):
 
 - `disk` runs programs in one or more tabs while the disk loses, tears and refuses writes. It compares
-  every mount with a model. `cases.ts` has the histories that somebody wrote down.
+  every mount with a model. `cases.ts` has the histories that somebody wrote down. Most of them name what a
+  fault or the end of a tab is to hit, such as the flush of a new tree's root record. `aims.ts` tells that
+  from the bytes, so a new kind of block has to be added there.
 - `disk-order` has a disk that says a flush is done and still loses it. `disk-torn` and
   `disk-torn-order` tear root records.
 - `disk-late` and its variants have one volume on such a disk, with a second power cut, an ended Worker
@@ -69,7 +71,15 @@ The suites in `packages/waffle/tests/sim/disk/` have the file store's volume, wh
 - `disk-fixed` and `disk-left-out` are short histories, most of them with every power cut that matters.
   Some have a full volume, and one a page that has no time to answer the disk Worker.
 
-`known.ts` lists what is wrong in the volume and not repaired yet. A test fails as soon as one of those
+The suite `tabs` in `packages/waffle/tests/sim/tabs/` has up to four tabs that share a workspace. They are
+hidden, stopped, kept for the way back, closed and ended, and the site's data is cleared. Each page has the
+kernel's own presence, start, parking and end, and each disk Worker its own locks, files and loop. The tables
+and the programs are missing, and what is saved is one record. The rules in `rules.ts` ask the browser's lock
+who has the volume, and never the page. Two things that Chromium before 161 does aren't there: it deletes new
+files when a page from before a clear closes its old ones, and it refuses all files when somebody asks for the
+site's folder while such an old file is still open.
+
+`disk/known.ts` lists what is wrong in the volume and not repaired yet. A test fails as soon as one of those
 is gone, so that the repair takes it off the list.
 
 ```sh
@@ -136,16 +146,18 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   while another one takes the lock over from it.
 - `pipe` has writers, readers, and a process that takes the blocks of empty pipes. Its checks know from the
   scheduler where each call has put its bytes, so they can say what every reader has to get, and whether
-  somebody sleeps on although there are bytes or room for it. In `pipe/orders.ts` one goes on in the middle
-  of the other one's calls: a reader and a writer, or a writer and whoever takes the pipe's block. In one
-  more list the pipe gets a block while a writer waits for room. In some runs all readers leave and writers
-  have to hear of that, or a process ends in the middle of a call and the page takes back what it had begun.
-  In others the page is one of the readers. With the core in Rust it copies long pieces from the ring by
-  itself, without the lock, and then asks whether they were still there. An end of the pipe can also be open
-  with `O_NONBLOCK`. Then a call there may not sleep, and may only be turned away when nothing goes.
+  somebody sleeps on although there are bytes or room for it. Whenever somebody gives the lock back, the pipe
+  has to have as much room as it says. In `pipe/orders.ts` one goes on in the middle of the other one's calls:
+  a reader and a writer, or a writer and whoever takes the pipe's block. In one more list the pipe gets a
+  block while a writer waits for room. In some runs all readers leave and writers have to hear of that, or a
+  process ends in the middle of a call and the page takes back what it had begun. In others the page is one of
+  the readers. With the core in Rust it copies long pieces from the ring by itself, without the lock, and then
+  asks whether they were still there. An end of the pipe can also be open with `O_NONBLOCK` from the start.
+  Then a call there may not sleep, and may only be turned away when nothing goes.
 - `epoll` has a program that adds, changes or drops one watch of an epoll, or reads the bytes that all
-  watches wait for, and ends in the middle. Its parent has to hear of what there was before, or of what
-  there is after that. `epoll/orders.ts` ends the program before each access of every change.
+  watches wait for. Its parent has to hear of what there was before, or of what there is after that. One of
+  the two may end in the middle. `epoll/orders.ts` ends the program before each access of every change, and
+  in one list the parent before each access while it waits for news.
 - `file-locks` has programs that lock files and bytes of them, wait for each other, and end with what they
   have. They also close a second descriptor of a file, which costs a process its own locks there. In some
   runs three or four of them wait for each other in a circle, and one has to be refused. In
@@ -156,14 +168,55 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   with, and that pipe has to stay open for as long as the call needs it, and no longer. In some runs one thread
   ends the process while the other one is in a call. `kept-files/orders.ts` changes the descriptor at each
   access of a call.
+- `terminal` has programs that print and one that reads, a shell that changes the settings, somebody who
+  types, and signals. Its checks work out from the terminal's row what the page has to show and what the
+  reader has to get. `terminal/orders.ts` ends a writer before each access of its calls, also while it does
+  the page's work, or ends the shell. In other lists somebody stands still with the lock while the page types,
+  so that a key stops the output while it has no room, also with the key that interrupts right behind it, or
+  that one comes just before the shell throws the input away. In one list the shell does that while a program
+  waits for the rest of its keys, and in another it asks for whole lines then, and a short line comes. In one
+  more the page types more than the terminal has room for, and the reader ends while it makes room for the
+  rest, or the shell throws away what is there. The page looks by itself only every two seconds here, so the
+  rules notice when nobody tells it of the room, apart from the known fault below. Another list lets the time
+  of a `read` run out, also while keys come one by one, or are not for it yet, or when it finds them only as
+  it goes on. There somebody also stands still while they wake the reader for another reason, so whoever has
+  the next key finds nobody waiting. Or they end before they have woken it, and the page has to do that. In
+  the last one the page shuts the terminal while the shell has the lock and is about to throw something away,
+  also when the last key stops the output.
 
 Some things do not happen in these suites yet:
 
+- `mask`: only one signal comes, so nobody checks in which order two of them are handled.
+- `fast-calls`: a copy never takes the place of an open descriptor, and none is marked to close with the next
+  `exec`. Nobody closes the last descriptor of a file.
 - `pipe`: at most one process ends in the middle of a call, and none both reads and writes.
 - `epoll`: no watched file is closed or replaced, nobody hears of a hangup, and all watches wait for bytes
-  in a pipe.
+  in a pipe. A parent that ends in the middle of its call has asked for only one event.
 - `file-locks`: no program opens a file twice, and none closes its last descriptor of one before it ends.
 - `kept-files`: only one thread makes calls that can sleep, and nobody ends without leaving by itself.
+- `terminal`: one program reads at most, and it always waits for what is typed. Only one list of orders types
+  more than the terminal has room for, and no random plan does. No program has a handler for the signal of a
+  new size, so nobody checks that it comes. Nobody checks either whether the group in front is told when the
+  shell ends after the page has shut the terminal. Of the time limit of a `read` the checks see that the call
+  does not come back too early, and that it does come back, but not how late. A `read` that waits has to hear
+  at once of more keys. When the Worker that should tell it has ended, that counts only from when the page has
+  buried that one, and nobody checks how soon the page does. When a Worker hears that it has to stop, nothing
+  tidies up after the call that was cut short.
+
+Three faults are known here, and only the core in TypeScript has them. `parts/terminal/known.ts` names them.
+The first two are about a `read` with a least count and a time limit:
+
+- The shell throws the input away while the call waits for more keys. When the time is over, the call answers
+  0, which means the end of the input. While the terminal is open, the checks let a 0 pass only when input was
+  thrown away during the call, the call has lasted at least as long as its time limit, and there was nothing
+  that it could take.
+- The shell asks for whole lines while the call waits. Then one line ends the call, although it is shorter
+  than the least count. The checks let a line do that on this core only. Any other short answer needs a reason
+  on both cores: the time limit is over since the program last got keys or saw new ones, the program was
+  stopped, or the terminal is shut.
+- A Worker makes room for the rest of a long paste, and ends before it has told the page. Nobody else tells
+  it then, so the paste goes on only when the page looks by itself. The checks let the page type late after
+  such an end on this core only.
 
 They all use the kernel's lock too, and its checks hold there as well. In the end the rules in
 `lab/isolation/rules.ts` look at all tables. `test:sim` goes through the short lists, and
@@ -204,12 +257,12 @@ to reach shared memory go past the scheduler unnoticed. These are known, and the
 
 Each of these suites is there once more, with the same plans and the same rules: `lock-lives-in-rust`,
 `lock-turns-in-rust`, `mask-in-rust`, `fast-calls-in-rust`, `pipe-in-rust`, `epoll-in-rust`,
-`file-locks-in-rust` and `kept-files-in-rust`. There the Workers make their changes with the
-[core in Rust](adr/014-rust-for-the-kernel-core.md), and so does the page as long as it does not have the lock
-itself. In `lock-turns-in-rust` only those Workers do that wait for the lock. The ones
-that take it again and again step aside after each change, and that is TypeScript, as is all that the page
-does there. The lists of orders are there too, with `-in-rust` behind their names. All of them need the
-compiler from `rust-toolchain.toml`, so they run by name only:
+`file-locks-in-rust`, `kept-files-in-rust` and `terminal-in-rust`. There the Workers make their changes with
+the [core in Rust](adr/014-rust-for-the-kernel-core.md), and so does the page as long as it does not have the
+lock itself. In `lock-turns-in-rust` only those Workers do that wait for the lock. The ones that take it again
+and again step aside after each change, and that is TypeScript, as is all that the page does there. The lists
+of orders are there too, with `-in-rust` behind their names. All of them need the compiler from
+`rust-toolchain.toml`, so they run by name only:
 
 ```sh
 bun run sim --suite lock-lives-in-rust --seed 0x40
@@ -224,8 +277,9 @@ it imports. One build has all of them, and is told with its start which one coun
 
 In a system the core in Rust may leave any call to the one in TypeScript, and no program notices, because
 both keep the same rules. Here that fails the run, whichever call it is, so these suites can't pass by
-looking at the other core. `tests/sim/rust/core.ts` lists the calls for which the same number means something
-else.
+looking at the other core. A Worker that was told to stop is the exception: its program may be gone with all
+its open files, so its call only says that it has to stop. `tests/sim/rust/core.ts` lists the calls for which
+the same number means something else.
 
 A run that finds nothing says less there than the words "the core passes" would:
 
@@ -237,17 +291,23 @@ A run that finds nothing says less there than the words "the core passes" would:
   of files out isn't tested.
 - A call that breaks down may leave a turn that is still to be counted. Nothing checks what becomes of it.
 - Of all that programs can ask for, the other suites have only `read` and `write` at a pipe, `epoll_ctl` and
-  `epoll_pwait` for one end of a pipe, file locks, `dup`, `close`, the end of a process, and one signal that is
-  sent with `kill`, held back and handled. They also take blocks and give them back, and the page clears away
-  one program or gives up the system. The rest of the kernel has no suite on this core.
-- An epoll is made in TypeScript before anybody runs, and after the run TypeScript asks it what it has to tell.
-- A program has one thread, except that in some runs of `mask-in-rust` there is a second one, which holds all
-  signals back, and in `kept-files-in-rust`. There TypeScript makes the second one.
+  `epoll_pwait` for one end of a pipe, file locks, `dup`, `close`, the end of a thread or of its process, and
+  one signal that is sent with `kill`, held back and handled. At a terminal they have `read`, `write`, `poll`
+  for room, and the `ioctl` calls that put a group in front, change the settings and throw input or output
+  away. They also take blocks and give them back, and the page clears away one program or gives up the system.
+  The rest of the kernel has no suite on this core.
+- What is there when a run begins, such as processes, pipes, files, an epoll or a terminal, is made by calls of
+  the same core. Nobody else has a turn then, no planted fault counts, and the rules only look at what
+  follows. TypeScript writes the empty tables before that, and reads them for the rules after the run.
+- No program has the other side of a terminal, and none makes a session or a group while others run.
+- At a terminal only a `write` never waits. A program has one thread, except that in some runs of
+  `mask-in-rust` there is a second one, which holds all signals back, and in `kept-files-in-rust`.
 - Nobody has a program, so the part of the core that stands beside programs is not there. `rust/program.ts`
   does for these calls what that part does: it moves the bytes, waits, makes a call again, and asks after a
-  change of the mask whether a handler has to run. It has no time limits, no signal cuts another call short, it
-  moves all bytes from one place, and gives the range of a lock from the start of the file. A fault in the real
-  part would not show.
+  change of the mask whether a handler has to run. `rust/at-terminal.ts` does it for a terminal, where a program
+  looks before each try whether a signal has stopped or ended it. The only time limit is that of a `read` at a
+  terminal, no handler cuts another call short, all bytes come from one place, and the range of a lock counts
+  from the start of the file. A fault in the real part would not show.
 - Some of it is still TypeScript: the change that frees files, those of the disk Worker, those that the page
   makes with the lock in hand, waiting for the lock, and writers that step aside.
 
@@ -450,13 +510,13 @@ and Release waits up to 90 minutes for its exact push run.
 On a versioned push to `main`, `.github/workflows/release.yml` runs six least-privilege jobs:
 
 1. `qualify` verifies the release plan and CI evidence (skipping CI polling when the merge parent already proved full CI, or waiting for exact-SHA push CI otherwise).
-2. `pack` restores the verified `wafflify.wasm` and `wafflify-prepare.wasm` artifacts, builds and checks both archives once (the runtime's from [rewritten source](#pack-the-runtime)), runs `tarball-smoke.ts`, `pack-check.ts`, and `standards publint` on both tarballs, and uploads an immutable SHA-256-bound manifest artifact plus the retained runtime pack.
+2. `pack` restores the verified `wafflify.wasm` and `wafflify-prepare.wasm` artifacts and the kernel's `kernel.wasm` and `kernel-lanes.wasm`, builds and checks both archives once (the runtime's from [rewritten source](#pack-the-runtime)), runs `tarball-smoke.ts`, `pack-check.ts`, and `standards publint` on both tarballs, and uploads an immutable SHA-256-bound manifest artifact plus the retained runtime pack.
 3. `publish` downloads the artifact by ID in an isolated job (`id-token: write`), validates every tarball without executing repository code, and submits missing versions to npm with provenance.
 4. `tag` verifies npm registry metadata, archive digests, and SLSA v1 provenance before creating the Git tags and GitHub releases (keeping `@waffle-os/relay@<version>` as a draft until binaries attach).
 5. `build-binaries` runs in parallel with `publish` and `tag`, building the static musl relay binaries and `wafflify` CLI and smoke-testing them against the retained runtime tarball.
 6. `attach-binaries` downloads the verified binary assets by ID, uploads missing or incomplete assets via the GitHub REST API, verifies every asset digest, and publishes the `@waffle-os/relay@<version>` draft release.
 
-To recover an interrupted release after `main` has moved on, use **Re-run failed jobs** on the original Release run for that release commit so `GITHUB_SHA` and the retained artifact IDs stay intact. If a `wafflify.wasm` cache entry was evicted, dispatch `ci.yml` on current `main` (or rerun the original Main CI producer run if Wafflify inputs changed since the release commit, because dispatching current `main` repopulates only its own cache key), then rerun the failed jobs on the original Release run. Manual `workflow_dispatch` on `release.yml` evaluates and repairs only the current `main` tip.
+To recover an interrupted release after `main` has moved on, use **Re-run failed jobs** on the original Release run for that release commit so `GITHUB_SHA` and the retained artifact IDs stay intact. If the cache entry of `wafflify.wasm` or of the kernel's core was evicted, dispatch `ci.yml` on current `main` (or rerun the original Main CI producer run if the inputs of that module changed since the release commit, as those of the core often do, because dispatching current `main` repopulates only its own cache key), then rerun the failed jobs on the original Release run. Manual `workflow_dispatch` on `release.yml` evaluates and repairs only the current `main` tip.
 
 From a clean checkout, pack and verify candidate archives without publishing:
 

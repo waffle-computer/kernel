@@ -1,32 +1,34 @@
 /** What Workers do with files beside their changes. Each of these calls takes the lock by itself, some of them several times. */
 import {
   Condemned,
-  Files,
+  type Files,
   HandleField as H,
   MAX_FILES,
   newStat,
   nextTurn,
   OpenFlag,
-  PAGE_OWNER,
   ROOT_INO,
   StoreErrno,
 } from "../../../kernel/core.ts"
-import type { Context } from "../../threads.ts"
-import { AT } from "../tables.ts"
+import { fileSceneOf } from "../../parts/file-scene.ts"
+import { PAGES_WORKER } from "../../parts/tables.ts"
+import type { Context, WasmAlone } from "../../threads.ts"
 import { type Life, type LivesPlan, N } from "./plan.ts"
+import type { Kept } from "./rules.ts"
 
 const [PROGRAM, MISSING] = ["/program", "/missing"] as const
 /** Two open files without a name, as a program has them that nobody else shall find. Each has a page, which is free again after it. */
 const NAMELESS = 2
 const CONTENTS = new Uint8Array(100).fill(7)
 
-/** The file that Workers bring a program from. */
-export function installProgram(memory: SharedArrayBuffer): void {
-  const files = new Files(memory, AT, PAGE_OWNER + 1)
-  const handle = files.open(ROOT_INO, PROGRAM, OpenFlag.CREAT | OpenFlag.WRITE, 0o755)
-  if (handle <= 0 || files.write(handle, CONTENTS, 0) !== CONTENTS.length)
-    throw new Error("no program")
-  files.close(handle)
+/** The file that Workers bring a program from. A process of the page writes it, and has ended before anybody starts. */
+export function installProgram(memory: SharedArrayBuffer, alone: WasmAlone | undefined): void {
+  const scene = fileSceneOf(memory, PAGES_WORKER, alone)
+  const host = scene.host()
+  const fd = scene.open(host, PROGRAM)
+  scene.write(host, fd, CONTENTS)
+  scene.close(host, fd)
+  scene.end(host)
 }
 /** Whether a call was refused because there is no room, which is no fault. Whoever ended in the middle may still have some. */
 function isFull(result: number): boolean {
@@ -59,14 +61,14 @@ function emptyInSteps(files: Files, handle: number): void {
 const handleWord = (files: Files, handle: number, field: number): number =>
   files.w[files.at.handle + handle * H.WORDS + field]!
 /**
- * The numbers of the Workers that have left handles of that kind open. For a handle that is no program's, the store has the row of a
- * file that doesn't exist: that of the Worker, counted from the last file on.
+ * Handles of that kind that are open. For a handle that is no program's, the store has the row of a file that doesn't exist: that of
+ * the Worker, counted from the last file on.
  */
-export const keptIn = (files: Files): readonly number[] =>
+export const keptIn = (files: Files): readonly Kept[] =>
   files
     .handles()
     .filter(({ handle }) => (handleWord(files, handle, H.FLAGS) & OpenFlag.QUIET) !== 0)
-    .map(({ row }) => row - MAX_FILES)
+    .map(({ handle, row }) => ({ handle, worker: row - MAX_FILES }))
 /** As the host does it for a program: it opens the file, looks at it and closes it later. It asks again until it need not wait. */
 async function openAndClose(files: Files): Promise<void> {
   const handle = await files.patient(() => files.open(ROOT_INO, PROGRAM, OpenFlag.PATH, 0))

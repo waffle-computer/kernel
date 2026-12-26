@@ -22,6 +22,7 @@ export {
   BLOCK_BYTES,
   COMMAND_BASE,
   COMMAND_WORDS,
+  FD_FILE,
   FILE_BASE,
   Futex,
   KEPT_BLOCKS,
@@ -79,7 +80,8 @@ export {
   stayWord,
   NAME_REMOVED,
 } from "../../kernel/core-ts/files/src/shared/layout.ts"
-export { freePage } from "../../kernel/core-ts/files/src/shared/changes.ts"
+export { freePage, freeSlot } from "../../kernel/core-ts/files/src/shared/changes.ts"
+export { bucketOf } from "../../kernel/core-ts/files/src/shared/name-hash.ts"
 export { leftInMemory } from "../../kernel/core-ts/files/src/shared/disk-state.ts"
 export { LOCK_MISUSED, LockMisused, LockTaken } from "../../kernel/core-ts/files/src/shared/lock.ts"
 export { MORE, stepPages } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
@@ -104,6 +106,7 @@ export { type Address, SocketState } from "../../kernel/core-ts/terminals/kernel
 export * as KernelRows from "../../kernel/core-ts/combined/kernel/layout.ts"
 export * as ModuleRows from "../../kernel/core-ts/terminals/kernel/rows.ts"
 export {
+  newRead,
   PTY_MAJOR,
   Terminals,
   Y as TerminalRow,
@@ -111,6 +114,7 @@ export {
 export {
   Cc,
   CC_BYTE,
+  defaultTermios,
   FlowCall,
   Flush,
   Iflag,

@@ -50,8 +50,9 @@ const mathWith = (random: () => number): Math =>
 const simulated: ProgramGlobals = {
   ...accesses,
   ...views,
-  // Code that is bundled along names it, and nothing here calls it.
+  // Code that is bundled along names these two, and nothing here calls them.
   console: undefined,
+  crypto: undefined,
   navigator: { hardwareConcurrency: LOGICAL_CORES },
   Atomics: atomics,
   Function: functionConstructor(),

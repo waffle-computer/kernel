@@ -16,6 +16,8 @@ import {
   type KernelLayout,
   kernelLayout,
   newMemory,
+  newStat,
+  ROOT_INO,
   wordsOf,
 } from "./core.ts"
 import { coreNamed, Core, modulesFor } from "./core/builds.ts"
@@ -51,8 +53,12 @@ type Options = Partial<
       readonly pages: number
       /** How many files there may be, because none can leave the memory without a disk. */
       readonly fileRows: number
+      /** These programs have an adapter, so this Worker gives them to the one of `bell`. */
+      readonly lanes: readonly string[]
       /** With the disk of `LAB_DISK`, whatever that says. */
       readonly disk: boolean
+      /** Its number. The first Worker has 0. */
+      readonly worker: number
       /** A Worker that differs from the real one, or its files. */
       readonly Host: typeof SuspendHost
       readonly Files: typeof Files
@@ -98,6 +104,10 @@ const chosen = (name: string): number | undefined =>
 async function openInMemory(memory: SharedArrayBuffer, at: KernelLayout): Promise<void> {
   SharedStore.format(memory, at, false)
 }
+function adapt(files: Files, { adapted }: SystemImage, path: string): void {
+  const stat = newStat()
+  if (files.stat(ROOT_INO, path, true, stat) < 0 || !adapted.add(stat, 1)) throw new Error(path)
+}
 /** The same with these programs only. `fileOf` names the file of each, or is what would be in it. Its copies for `fork` are beside the file. With `LAB_DISK` there is a disk, which forgets as much as it can all the time. */
 export async function bootWith(
   rows: readonly ProgramRow[],
@@ -130,7 +140,9 @@ export async function bootImage(
     bell,
     pages,
     fileRows,
+    lanes = [],
     disk = Boolean(process.env.LAB_DISK),
+    worker = 0,
     Host = SuspendHost,
     Files: OwnFiles = Files,
     copiesOf = noCopies,
@@ -148,12 +160,14 @@ export async function bootImage(
   const core = await modulesFor(version, coreFile, at)
   const memory = core ? wordsOf(core) : newMemory(at)
   await openStore(memory, at)
-  const files = new OwnFiles(memory, at, 1)
+  const files = new OwnFiles(memory, at, worker + 1)
   await installImage(files, image)
+  for (const { name, paths } of image.entries)
+    if (lanes.includes(name)) for (const path of paths) adapt(files, image, path)
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
   const admitter = async (): Promise<Admit> => admit
   addFeatures()
-  const host = new Host(new Kernel(memory, at, 0, bell), files, image, {
+  const host = new Host(new Kernel(memory, at, worker, bell), files, image, {
     spread: Spread.NONE,
     trace,
     askTurn: (turn) => void setImmediate(turn),

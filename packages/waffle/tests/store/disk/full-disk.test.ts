@@ -261,6 +261,9 @@ test("with enough free blocks nobody flushes for those of a deleted file", async
     const { store } = day
     put(store, "/old", 1, 20)
     expect(yield* synced(day)).toBe(0)
+    // Until room for deletions is set aside, which takes flushes too.
+    yield 5 * SECOND_MS
+    expect(file.flushedAt.length).toBeGreaterThan(1)
     expect(store.unlink(ROOT_INO, "/old")).toBe(0)
     expect(yield* synced(day)).toBe(0)
     file.flushedAt.length = 0

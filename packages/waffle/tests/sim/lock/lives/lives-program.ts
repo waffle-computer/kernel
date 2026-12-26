@@ -42,7 +42,7 @@ import {
   PAGE,
 } from "./plan.ts"
 import { check } from "./rules.ts"
-import { isGuarded } from "./words.ts"
+import { handleAt, isGuarded } from "./words.ts"
 
 /** What a Worker does, by its own row. It says itself that it has begun, and the page that it is gone. */
 const isState = (address: number): boolean => {
@@ -55,6 +55,8 @@ const NO_BIRTH = 0
 class LivesWatch extends PairWatch {
   override stored(address: number, old: number, now: number): void {
     if (isGuarded(address)) this.watching.note(N.STORED, address)
+    const handle = handleAt(address)
+    if (handle > 0 && old === 0) this.watching.note(N.OPENS, handle)
     super.stored(address, old, now)
   }
   protected override enters(first: number, second: number): void {
@@ -366,9 +368,9 @@ class Page {
 
 export const subject: Subject<LivesPlan> = {
   sizes: [TABLES_BYTES],
-  setUp([memory]) {
+  setUp([memory], _plan, alone) {
     formatTables(memory!)
-    installProgram(memory!)
+    installProgram(memory!, alone)
   },
   act(context) {
     const { me, plan, beMainThread } = context

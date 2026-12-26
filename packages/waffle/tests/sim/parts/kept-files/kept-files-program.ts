@@ -1,7 +1,6 @@
 /** The two threads of one process and the process at the other ends of the pipes, each in a Worker of its own. */
 import {
   BLOCK_BYTES,
-  Job,
   type Kernel,
   KernelRows as K,
   P,
@@ -15,6 +14,7 @@ import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
 import { LETTERS } from "../runs.ts"
+import { runsIn, type Scene, sceneOf } from "../scene.ts"
 import { AT, formatTables, PAGES_WORKER, TABLES_BYTES, tablesFor, usedRows } from "../tables.ts"
 import { type KeptCalls, keptCallsFor, ToldToLeave } from "./calls.ts"
 import { CALLER, HELPER, type KeptPlan, N, PARTNER, PIPES, Place, Saw } from "./plan.ts"
@@ -22,6 +22,8 @@ import { check } from "./rules.ts"
 
 /** The shell has the first row. It starts both processes, and then the first of them starts its thread. */
 const [HOME_SLOT, PARTNER_SLOT, HELPER_SLOT] = [1, 2, 3] as const
+/** Its number among those of a Worker. Nobody runs it here. */
+const PROGRAM = 0
 /** Each pipe has two descriptors. */
 const readEnd = (pipe: number): number => pipe * 2
 const writeEnd = (pipe: number): number => pipe * 2 + 1
@@ -139,35 +141,29 @@ class KeptWatch extends CallWatch {
 }
 
 /** The Worker of the second thread takes it as any Worker takes a job. */
-function startHelper(kernel: Kernel, memory: SharedArrayBuffer): void {
-  const number = kernel.spawnThread(HOME_SLOT, 0, 0)
-  const { kernel: own } = tablesFor(memory, HELPER)
-  own.begin()
-  own.addModule(0, Job.Thread)
-  own.setIdle(false)
-  const slot = own.nextJob()
-  if (slot !== HELPER_SLOT || kernel.threadOf(HOME_SLOT, number) !== slot)
-    throw new Error(`the second thread has row ${slot}`)
-  own.finishJob(slot)
+function startHelper(helper: Scene): void {
+  helper.begin()
+  const slot = helper.beginThread(HOME_SLOT, PROGRAM)
+  if (slot !== HELPER_SLOT) throw new Error(`the second thread has row ${slot}`)
 }
 
 export const subject: Subject<KeptPlan> = {
   sizes: [TABLES_BYTES],
-  setUp([memory], plan) {
+  setUp([memory], plan, alone) {
     formatTables(memory!)
-    const { kernel } = tablesFor(memory!, PAGE_OWNER)
-    const shell = kernel.createHost(PAGES_WORKER)
+    const scene = sceneOf(memory!, PAGES_WORKER, alone)
+    const shell = scene.host()
     // So each pipe keeps its small ring, and is full or empty often.
-    kernel.reserve(shell, AT.blocks * BLOCK_BYTES)
-    for (let pipe = 0; pipe < PIPES; pipe++) kernel.pipe(shell, false)
+    scene.reserve(shell, AT.blocks * BLOCK_BYTES)
+    for (let pipe = 0; pipe < PIPES; pipe++) scene.pipe(shell)
     for (const actor of [CALLER, PARTNER]) {
-      const slot = kernel.fork(shell)
-      kernel.setProc(slot, P.Worker, actor)
+      const slot = scene.fork(shell)
+      runsIn(memory!, slot, actor)
       const other = actor === CALLER ? farEnd : nearEnd
-      for (let pipe = 0; pipe < PIPES; pipe++) kernel.close(slot, other(plan, pipe))
+      for (let pipe = 0; pipe < PIPES; pipe++) scene.close(slot, other(plan, pipe))
     }
-    for (let fd = 0; fd < PIPES * 2; fd++) kernel.close(shell, fd)
-    startHelper(kernel, memory!)
+    for (let fd = 0; fd < PIPES * 2; fd++) scene.close(shell, fd)
+    startHelper(sceneOf(memory!, HELPER, alone))
   },
   act(context) {
     const { me, memories, wasm } = context

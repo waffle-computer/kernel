@@ -12,6 +12,7 @@ import { FileInMemory } from "../../store/disk/memory-file.ts"
 import { openInMemory } from "../../store/disk/volume.ts"
 import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
 import { DISK_OWNER, Kernel } from "../core.ts"
+import { TABLES_VERSION } from "../tables-version.ts"
 import { eraseVolume } from "./disk-erase.ts"
 import type {
   EraseSetup,
@@ -22,7 +23,7 @@ import type {
   TellStage,
 } from "./disk-messages.ts"
 import { mountVolume } from "./disk-mount.ts"
-import { lookFirst, openOwn, takeAgain } from "./disk-open.ts"
+import { lookFirst, openOwn, openThere, takeAgain } from "./disk-open.ts"
 import { progressTeller, ToldFile } from "./disk-progress.ts"
 import { diskSleep, keepSaving, STORE_OWNER } from "./disk-sleep.ts"
 import { troubleOf } from "./disk-trouble.ts"
@@ -40,7 +41,8 @@ addEventListener("message", ({ data }: MessageEvent<Setup | EraseSetup | GoAhead
   else void serve(data)
 })
 async function serve(setup: Setup): Promise<void> {
-  const { memory, at, life, pageLock, bell } = setup
+  const { version, memory, at, life, pageLock, bell } = setup
+  if (version !== TABLES_VERSION) return post({ otherBuild: true })
   let kernel: Kernel | undefined
   try {
     const look = setup.name === undefined ? undefined : await lookFirst()
@@ -72,7 +74,8 @@ async function serveVolume(
   if (checkpointAt) disk.checkpointAt = checkpointAt
   disk.onAnswered = () => kernel.wakeDiskWaiters()
   disk.lock.onDropped = kernel.mutex.onDropped
-  post({ ready: performance.now() - started, lostSince: lostSince(w) })
+  const isInDoubt = disk.loss === undefined
+  post({ ready: performance.now() - started, lostSince: lostSince(w), isInDoubt })
   const take = (signal: AbortSignal): Promise<GiveBack> => takeAgain(name, signal)
   await keepSaving({ memory, at, kernel, disk, file, giveBack, take })
 }
@@ -95,12 +98,13 @@ async function serveMemory({ memory, at, places }: MemorySetup, kernel: Kernel):
 async function erase(setup: EraseSetup): Promise<void> {
   const { name, life, pageLock, handoffTimeoutMs, programs } = setup
   try {
+    const look = await lookFirst()
     if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
     await holdLife(life)
     post({ here: true })
     // A page that has given this Worker up may have a runtime on the volume by now.
     await going.promise
-    await eraseVolume(name, programs, handoffTimeoutMs)
+    await eraseVolume(name, programs, handoffTimeoutMs, openThere(look))
     post({ erased: true })
   } catch (error) {
     post({ trouble: troubleOf(error) })

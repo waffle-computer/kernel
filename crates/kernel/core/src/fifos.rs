@@ -6,7 +6,7 @@
 use crate::calls::{Caller, begin};
 use crate::ends::drop_use;
 use crate::files::bind;
-use crate::pipes::{self, End, close_end, kept_from, new_pipe_apart};
+use crate::pipes::{self, End, add_writer, close_end, kept_from, new_pipe_apart};
 use crate::ready::Lists;
 use crate::waits::{wait_on, wake_waiters};
 use abi::layout::{Errno, FileKind};
@@ -62,7 +62,7 @@ pub fn attach(me: Locked, process: &Process, file: FileId) -> Result<(), Errno> 
         );
     }
     if writes {
-        me.add(pipe.writers(), 1);
+        add_writer(me, pipe_of(id));
         me.set(
             fifo.writer_opens(),
             fifo.writer_opens().get().wrapping_add(1),

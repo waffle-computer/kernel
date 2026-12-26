@@ -108,10 +108,13 @@ export function memoryMachine(isOnDisk: boolean, maxBytes: number, lastCalls: La
     files,
     image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
     watches: () => addedTo(kernel).watches,
+    serveGraphics: () => {},
+    dropGraphics: () => {},
     bring: () => Promise.resolve(-StoreErrno.IO),
     compileAhead: () => Promise.resolve(),
     placeCopies: () => {},
     packedProblem: () => undefined,
+    openLanes: () => Promise.reject(new Error("no program can start here")),
     stop: () => {
       disk?.stop()
       return Promise.resolve(true)

@@ -72,9 +72,6 @@ export const actorsOf = ({ lives, disk }: LivesPlan): number =>
 /** Numbers of Workers begin with 1. */
 export const actorOf = ({ lives }: LivesPlan, number: number, life: number): number =>
   1 + lives.slice(0, number - 1).flat().length + life
-/** Which number this actor's Worker has. */
-export const numberOf = ({ lives }: LivesPlan, actor: number): number | undefined =>
-  lives.flatMap((own, row) => own.map(() => row + 1))[actor - 1]
 export const diskActor = ({ lives }: LivesPlan): number => 1 + lives.flat().length
 
 /** What the page tells a Worker that it starts. */
@@ -114,4 +111,6 @@ export enum N {
   FREES = 15,
   /** Before it tidies up it asks whether whoever has the number `a` in the lock was told to stop. */
   ASKS = 16,
+  /** It has opened the handle `a`, or the page has undone that somebody closed it. */
+  OPENS = 17,
 }

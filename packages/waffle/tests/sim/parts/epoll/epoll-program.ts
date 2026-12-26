@@ -1,15 +1,12 @@
-/** The program that changes an epoll, its parent that waits for news, and the page that ends the program and writes. */
+/** The program that changes an epoll, its parent that waits for news, and the page that ends one of them and writes. */
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import {
-  Ctl,
   EpollBit,
   Epolls,
   Errno,
   type Kernel,
   KernelRows,
   ModuleRows,
-  P,
-  PAGE_OWNER,
   Ready,
 } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
@@ -18,18 +15,20 @@ import type { Context, Rules, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
 import { PartProperty } from "../rules.ts"
+import { runsIn } from "../scene.ts"
 import {
   formatTables,
-  neverWaitFor,
   TABLES_BYTES,
   type Tables,
   tablesFor,
   tablesForPage,
+  targetOf,
   usedRows,
 } from "../tables.ts"
-import { type EpollCalls, epollCallsFor, pipeBehind } from "./calls.ts"
+import { type EpollCalls, epollCallsFor } from "./calls.ts"
 import {
   type EpollPlan,
+  MOST,
   N,
   newNumber,
   oldNumber,
@@ -37,9 +36,11 @@ import {
   PROGRAM,
   Saw,
   Trigger,
+  upperHalfOf,
   WATCHES,
 } from "./plan.ts"
 import { check } from "./rules.ts"
+import { epollSceneOf } from "./scene.ts"
 import { brokenEpolls } from "./watches.ts"
 
 /** The first process is the parent, and has started the other one. Both have the same descriptors. */
@@ -52,20 +53,14 @@ const EVENTS: Readonly<Record<Trigger, number>> = {
   [Trigger.EDGE]: Ready.In | EpollBit.ET,
   [Trigger.ONESHOT]: Ready.In | EpollBit.ONESHOT,
 }
-/** More than there are watches, or bytes. */
-const MOST = 8
 /** Longer than anybody is put aside. By then everybody has done what they can. */
 const LONG_MS = 1000
 
 const byte = new Uint8Array(1)
-const write = (kernel: Kernel): number =>
-  kernel.writePipe(PARENT_SLOT, pipeBehind(kernel, PARENT_SLOT, TO), false, byte)
-function heardNow(epolls: Epolls): readonly number[] {
-  const heard: number[] = []
-  epolls.wait(PARENT_SLOT, EPOLL, MOST, true, (_index, _events, number) => void heard.push(number))
-  return heard
-}
-
+/** A process that is there until the end. */
+const survivorOf = ({ ends }: EpollPlan): number => (ends === PARENT ? PROGRAM_SLOT : PARENT_SLOT)
+const write = (kernel: Kernel, slot: number): number =>
+  kernel.writePipe(slot, targetOf(kernel, slot, TO), false, byte)
 /** Answers 0 when it got what was there. */
 function read(calls: EpollCalls, hasBytes: boolean): number {
   const count = calls.read(FROM, new Uint8Array(MOST))
@@ -81,13 +76,16 @@ function change(context: Context<EpollPlan>, tables: Tables): void {
   const calls = callsOf(context, tables, PROGRAM_SLOT)
   tables.kernel.mutex.chaos = atRisk
   if (reads) return note(N.CHANGED, read(calls, hasBytes))
-  note(N.CHANGED, calls.control(EPOLL, how, fdOf(which), EVENTS[now], newNumber(which)))
+  const number = newNumber(which)
+  const upper = upperHalfOf(number)
+  note(N.CHANGED, calls.control(EPOLL, how, fdOf(which), EVENTS[now], number, upper))
 }
 function hear(context: Context<EpollPlan>, tables: Tables): void {
-  const { note } = context
+  const { plan, note } = context
   const calls = callsOf(context, tables, PARENT_SLOT)
-  const tell = (number: number, events: number) => note(N.TOLD, number, events)
-  note(N.HEARD, calls.wait(EPOLL, MOST, tell))
+  const tell = (number: number, upper: number, events: number) =>
+    note(N.TOLD, number, events, upper)
+  note(N.HEARD, calls.wait(EPOLL, plan.most, tell))
 }
 async function endAndWrite(context: Context<EpollPlan>): Promise<void> {
   const { plan, memories, note, terminate, gone, beMainThread, wasm } = context
@@ -97,20 +95,22 @@ async function endAndWrite(context: Context<EpollPlan>): Promise<void> {
   new Epolls(kernel)
   if (wasm) useRustInPage(kernel, wasm)
   await rest()
-  if (plan.ends) {
-    terminate(PROGRAM)
-    await new Undertaker(kernel, files).find({ number: PROGRAM, gone: gone(PROGRAM) })
+  const { ends } = plan
+  if (ends !== undefined) {
+    terminate(ends)
+    await new Undertaker(kernel, files).find({ number: ends, gone: gone(ends) })
     note(N.BURIED)
     await rest()
   }
   note(N.WRITES)
-  if (!wasm) return void (await kernel.whenTaken(() => write(kernel)))
-  const pipes = pipesOfPage(kernel, wasm, PARENT_SLOT)
+  const slot = survivorOf(plan)
+  if (!wasm) return void (await kernel.whenTaken(() => write(kernel, slot)))
+  const pipes = pipesOfPage(kernel, wasm, slot)
   await kernel.whenFree(() => pipes.write(TO, byte))
 }
 
 /** Nobody may ask the kernel anything then. It would go round for ever on a list that leads in a circle. */
-function isBroken(rules: Rules, { words }: Kernel): boolean {
+function isBroken(rules: Rules, words: Int32Array): boolean {
   const [wrong] = brokenEpolls(words)
   rules.always(
     PartProperty.TABLES,
@@ -149,22 +149,24 @@ class EpollWatch extends CallWatch {
 
 export const subject: Subject<EpollPlan> = {
   sizes: [TABLES_BYTES],
-  setUp([memory], { old, hasBytes, isHeard }) {
+  setUp([memory], { old, hasBytes, isHeard }, alone) {
     formatTables(memory!)
-    const { kernel } = tablesFor(memory!, PAGE_OWNER)
-    const epolls = new Epolls(kernel)
-    const parent = kernel.createHost(PARENT)
-    kernel.pipe(parent, false)
-    neverWaitFor(kernel, PARENT_SLOT, FROM)
-    epolls.create(parent, false)
+    const scene = epollSceneOf(memory!, PARENT, alone)
+    const parent = scene.host()
+    scene.pipe(parent)
+    // The core in Rust asks the open file whether a read may wait.
+    scene.neverWaits(parent, FROM)
+    scene.epoll(parent)
     for (let which = 0; which <= WATCHES; which++) {
-      if (which > 0) kernel.dup(parent, FROM, 0, false, false)
+      if (which > 0) scene.copy(parent, FROM)
       if (which === WATCHES) continue
-      epolls.control(parent, EPOLL, Ctl.ADD, fdOf(which), EVENTS[old], oldNumber(which), 0)
+      const number = oldNumber(which)
+      const upper = upperHalfOf(number)
+      scene.watch(parent, EPOLL, fdOf(which), EVENTS[old], number, upper)
     }
-    if (hasBytes) write(kernel)
-    if (isHeard) heardNow(epolls)
-    kernel.setProc(kernel.fork(parent), P.Worker, PROGRAM)
+    if (hasBytes) scene.write(parent, TO)
+    if (isHeard) scene.heard(parent, EPOLL, MOST)
+    runsIn(memory!, scene.fork(parent), PROGRAM)
   },
   act(context) {
     const { me, memories } = context
@@ -173,20 +175,23 @@ export const subject: Subject<EpollPlan> = {
     return endAndWrite(context)
   },
   watch: (watching) => new EpollWatch(watching),
-  check(rules, { plan, memories: [memory], notes }) {
-    const { kernel } = tablesFor(memory!, PAGE_OWNER)
-    const epolls = new Epolls(kernel)
-    if (isBroken(rules, kernel)) return
-    const later = [heardNow(epolls), heardNow(epolls)]
-    write(kernel)
-    later.push(heardNow(epolls))
-    if (isBroken(rules, kernel)) return
-    // The program has the epoll too, unless it has ended already.
-    if (!plan.ends) kernel.end(PROGRAM_SLOT, 0)
-    kernel.end(PARENT_SLOT, 0)
+  check(rules, { plan, memories: [memory], notes }, alone) {
+    const words = new Int32Array(memory!)
+    if (isBroken(rules, words)) return
+    const { ends } = plan
+    const scene = epollSceneOf(memory!, ends === PARENT ? PROGRAM : PARENT, alone)
+    const slot = survivorOf(plan)
+    const heard = (): readonly number[] => scene.heard(slot, EPOLL, MOST)
+    const later = [heard(), heard()]
+    scene.write(slot, TO)
+    later.push(heard())
+    if (isBroken(rules, words)) return
+    // Both have the epoll, unless one has ended already.
+    if (ends !== PROGRAM) scene.end(PROGRAM_SLOT)
+    if (ends !== PARENT) scene.end(PARENT_SLOT)
     const left = {
-      epolls: usedRows(kernel.words, EPOLL_BASE, MAX_EPOLLS, Epoll.WORDS, Epoll.State),
-      watches: usedRows(kernel.words, WATCH_BASE, MAX_WATCHES, Watch.WORDS, Watch.Epoll),
+      epolls: usedRows(words, EPOLL_BASE, MAX_EPOLLS, Epoll.WORDS, Epoll.State),
+      watches: usedRows(words, WATCH_BASE, MAX_WATCHES, Watch.WORDS, Watch.Epoll),
     }
     check(rules, notes, plan, memory!, { later, left })
   },

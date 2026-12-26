@@ -3,21 +3,27 @@
  * that signal once. In the end the thread lets it in and goes to sleep, if the signal has a handler.
  */
 import {
-  Disposition,
   type Kernel,
   MaskChange,
   MAX_WORKERS,
-  NONE,
   P,
   PAGE_OWNER,
-  Job,
   Signal,
 } from "../../../kernel/core.ts"
 import { useRust } from "../../rust/core.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
-import { AT, formatTables, PAGES_WORKER, rowOf, TABLES_BYTES, tablesFor } from "../tables.ts"
+import { runsIn, sceneOf } from "../scene.ts"
+import {
+  AT,
+  formatTables,
+  PAGES_WORKER,
+  processWord,
+  rowOf,
+  TABLES_BYTES,
+  tablesFor,
+} from "../tables.ts"
 import { Seen } from "../../lock/watch.ts"
 import { maskOf, type SignalCalls, signalCallsFor } from "./calls.ts"
 import { type MaskPlan, N, Role, Saw } from "./plan.ts"
@@ -32,18 +38,18 @@ const MODULE = 0
 /** The row of the thread that holds the signal back. */
 function holderOf(kernel: Kernel): number {
   for (let slot = 0; slot < AT.processes; slot++)
-    if (slot !== FIRST && kernel.proc(slot, P.Home) === FIRST && kernel.proc(slot, P.Thread) > 1)
+    if (
+      slot !== FIRST &&
+      processWord(kernel, slot, P.Home) === FIRST &&
+      processWord(kernel, slot, P.Thread) > 1
+    )
       return slot
   return FIRST
 }
-/** What a program that computes asks from time to time. */
-const isOver = (kernel: Kernel, slot: number): boolean => kernel.proc(slot, P.Kill) !== 0
 
 interface Program {
   readonly kernel: Kernel
   readonly calls: SignalCalls
-  /** Its row. */
-  readonly slot: number
 }
 function programOf(
   { me, memories: [memory], wasm }: Context<MaskPlan>,
@@ -53,12 +59,12 @@ function programOf(
   const { kernel } = tables
   const slot = slotIn(kernel)
   if (wasm) useRust(kernel, wasm)
-  const calls = signalCallsFor(tables, slot, kernel.proc(slot, P.Home), wasm !== undefined)
-  return { kernel, calls, slot }
+  const calls = signalCallsFor(tables, slot, processWord(kernel, slot, P.Home), wasm !== undefined)
+  return { kernel, calls }
 }
 function hold(context: Context<MaskPlan>): void {
-  const { plan, note } = context
-  const { kernel, calls, slot } = programOf(context, holderOf)
+  const { plan, note, pause } = context
+  const { calls } = programOf(context, holderOf)
   const claim = (): boolean => {
     const signal = calls.claim()
     if (signal !== 0) note(N.HANDLES, signal)
@@ -70,13 +76,15 @@ function hold(context: Context<MaskPlan>): void {
     claim()
     return true
   }
+  const isDone = (): boolean => calls.isOver() || handle()
   for (let round = 0; round < plan.rounds; round++) {
-    calls.change(MaskChange.Block, maskOf(SIGNAL))
+    for (let step = 0; step < plan.rests; step++) pause()
+    note(N.BLOCKS, round)
+    if (calls.change(MaskChange.Block, maskOf(SIGNAL), isDone)) return
     note(N.HOLDS, round)
-    for (let look = 0; look < plan.looks; look++) if (isOver(kernel, slot) || handle()) return
+    for (let look = 0; look < plan.looks; look++) if (isDone()) return
     note(N.LETS_IN, round)
-    calls.change(MaskChange.Unblock, maskOf(SIGNAL))
-    if (isOver(kernel, slot) || handle()) return
+    if (calls.change(MaskChange.Unblock, maskOf(SIGNAL), isDone) || isDone()) return
   }
   if (!plan.isCaught) return
   while (!handle()) calls.sleep()
@@ -85,17 +93,7 @@ function send(context: Context<MaskPlan>): void {
   const { plan, note, pause } = context
   const { kernel, calls } = programOf(context, () => OTHER)
   for (let step = 0; step < plan.after; step++) pause()
-  note(N.SENT, calls.kill(kernel.proc(FIRST, P.Pid), SIGNAL))
-}
-
-function addThread(memory: SharedArrayBuffer): void {
-  const { kernel } = tablesFor(memory, Role.HOLDER)
-  kernel.begin()
-  kernel.addModule(MODULE, Job.Exec)
-  if (kernel.spawnThread(FIRST, MODULE, 0) < 0) throw new Error("no second thread")
-  const thread = kernel.nextJob()
-  if (thread === NONE) throw new Error("nobody begins the second thread")
-  kernel.finishJob(thread)
+  note(N.SENT, calls.kill(processWord(kernel, FIRST, P.Pid), SIGNAL))
 }
 
 class MaskWatch extends CallWatch {
@@ -105,25 +103,27 @@ class MaskWatch extends CallWatch {
     if (slot < 0 || slot >= AT.processes) return
     const field: P = address - rowOf(slot)
     if (field === P.Kill) this.watching.note(Saw.ENDS, slot, now)
-    if (field === P.Pending || field === P.Shared) this.watching.note(Saw.WAITS, slot, now)
+    if (field === P.Pending || field === P.Shared) this.watching.note(Saw.WAITS, slot, now, field)
     if (field === P.Blocked) this.watching.note(Saw.MASKS, slot, now)
   }
 }
 
 export const subject: Subject<MaskPlan> = {
   sizes: [TABLES_BYTES],
-  setUp([memory], { isSecond, isCaught }) {
+  setUp([memory], { isSecond, isCaught }, alone) {
     formatTables(memory!)
-    const { kernel } = tablesFor(memory!, PAGE_OWNER)
-    const host = kernel.createHost(PAGES_WORKER)
-    const slot = kernel.fork(host)
-    kernel.setProc(slot, P.Worker, isSecond ? FIRST_THREADS_WORKER : Role.HOLDER)
-    kernel.setProc(kernel.fork(host), P.Worker, Role.SENDER)
-    if (isCaught) kernel.dispose(slot, SIGNAL, Disposition.Handle, false)
+    const scene = sceneOf(memory!, PAGES_WORKER, alone)
+    const host = scene.host()
+    const slot = scene.fork(host)
+    runsIn(memory!, slot, isSecond ? FIRST_THREADS_WORKER : Role.HOLDER)
+    runsIn(memory!, scene.fork(host), Role.SENDER)
+    if (isCaught) scene.handles(slot, SIGNAL)
     if (!isSecond) return
-    addThread(memory!)
-    kernel.changeMask(slot, MaskChange.Set, maskOf(SIGNAL))
-    kernel.changeMask(holderOf(kernel), MaskChange.Set, 0)
+    const second = sceneOf(memory!, Role.HOLDER, alone)
+    second.begin()
+    second.beginThread(slot, MODULE)
+    scene.holdsBack(slot, maskOf(SIGNAL))
+    scene.holdsBack(holderOf(tablesFor(memory!, PAGE_OWNER).kernel), 0)
   },
   act: (context) => (context.me === (Role.HOLDER as number) ? hold(context) : send(context)),
   watch: (watching) => new MaskWatch(watching),

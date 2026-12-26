@@ -14,7 +14,7 @@ import { F, P } from "../combined/kernel/layout.ts"
 import type { AddedImport } from "../combined/modules.ts"
 import type { Task } from "../combined/task.ts"
 import { Kind } from "./kernel/kinds.ts"
-import { type Address, Domain, newAddress, newReceived, Option, type Sockets, SocketState, SocketType } from "./kernel/sockets.ts"
+import { type Address, Domain, LONGEST_NAME, newAddress, newReceived, Option, type Sockets, SocketState, SocketType } from "./kernel/sockets.ts"
 import { Socket as K } from "./kernel/rows.ts"
 
 /** Of one without a name. */
@@ -170,15 +170,20 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     address.named = found.aux
     return 0
   }
-  /** Writes as much of an address as fits, and its whole length. */
-  function writeAddress(at: number, lengthAt: number, domain: Domain, port: number, name: Uint8Array, isAny = false): number {
+  /** How much room the program has for an address, up to the longest one, or -1 when that is not in its memory. It says 0 for both when it wants none. */
+  function roomFor(at: number, lengthAt: number): number {
     if (!at && !lengthAt) return 0
-    if (!guest.holds(lengthAt, 4)) return EFAULT
+    if (!guest.holds(lengthAt, 4)) return -1
+    const room = Math.min(guest.view.getUint32(lengthAt, true), 1 + LONGEST_NAME)
+    return guest.holds(at, room) ? room : -1
+  }
+  /** Writes as much of an address as there is room for, and its whole length. A call that has asked for the room before says how much there was. */
+  function writeAddress(at: number, lengthAt: number, domain: Domain, port: number, name: Uint8Array, isAny = false, room = roomFor(at, lengthAt)): number {
+    if (!at && !lengthAt) return 0
+    if (room < 0) return EFAULT
     const wire = domain === Domain.UNIX ? new Uint8Array(1 + name.length) : hostBytes(domain, port, isAny, name)
     wire[0] = domain
     if (domain === Domain.UNIX) wire.set(name, 1)
-    const room = Math.min(guest.view.getUint32(lengthAt, true), wire.length)
-    if (!guest.holds(at, room)) return EFAULT
     guest.bytes.set(wire.subarray(0, room), at)
     guest.view.setUint32(lengthAt, wire.length, true)
     return 0
@@ -187,7 +192,7 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     const file = fileOf(fd)
     return file < 0 ? -file : nameOf(file, at, lengthAt, ofPeer)
   }
-  function nameOf(file: number, at: number, lengthAt: number, ofPeer: boolean): number {
+  function nameOf(file: number, at: number, lengthAt: number, ofPeer: boolean, room?: number): number {
     const socket = sockets.socketOf(file)
     const domain: Domain = sockets.get(socket, K.Domain)
     const state: SocketState = sockets.get(socket, K.State)
@@ -198,7 +203,7 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     const isUnix = domain === Domain.UNIX
     const isElsewhere = !isUnix && kept.length > 0
     const isAny = !ofPeer && (!port || isElsewhere || (state !== SocketState.CONNECTED && (sockets.get(socket, K.Options) & Option.ANY) !== 0))
-    return writeAddress(at >>> 0, lengthAt >>> 0, domain, port, ofPeer === isUnix ? new Uint8Array(0) : kept, isAny)
+    return writeAddress(at >>> 0, lengthAt >>> 0, domain, port, ofPeer === isUnix ? new Uint8Array(0) : kept, isAny, room)
   }
 
   // Making them
@@ -242,7 +247,7 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
 
   // Bytes. What a call needs beyond four arguments is kept here.
 
-  const more = { address: 0, length: 0, out: 0, outFlags: 0, fds: 0, count: 0, outCount: 0 }
+  const more = { address: 0, length: 0, room: 0, out: 0, outFlags: 0, fds: 0, count: 0, outCount: 0 }
   seat.notes.push({
     putAside() {
       const kept = { ...more }
@@ -255,6 +260,7 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     },
     forget: () => void ends.delete(seat.proc),
   })
+  /** Only for a place that the call has asked for: the view may end before any other. */
   const store = (at: number, value: number): void => {
     if (at) guest.view.setUint32(at, value, true)
   }
@@ -295,22 +301,30 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     store(more.out, n)
     return 0
   }
+  /** Asked before anything is taken from the socket. A place that nobody wants is at 0. */
+  function holdsResults(): boolean {
+    more.room = roomFor(more.address, more.length)
+    return more.room >= 0 && guest.holds(more.out, 4) && guest.holds(more.outFlags, 4) && guest.holds(more.outCount, 4)
+  }
   function receive(fd: number, at: number, length: number, flags: number): number {
     const file = fileOf(fd)
     if (file < 0) return -file
     at >>>= 0
     length >>>= 0
-    if (!guest.holds(at, length) || !guest.holds(more.out, 4)) return EFAULT
+    if (!guest.holds(at, length) || !holdsResults()) return EFAULT
     if (flags & ~(Message.PEEK | Message.WAITALL | Message.TRUNC | Message.DONTWAIT | Message.NOSIGNAL | Message.CLOEXEC)) return ENOTSUP
-    const into = guest.bytes.subarray(at + seat.progress, at + length)
     const socket = sockets.socketOf(file)
     const peek = (flags & Message.PEEK) !== 0
-    if (sockets.get(socket, K.Type) === SocketType.DGRAM) return receiveOne(file, into, flags, peek)
-    const n = sockets.read(seat.proc.slot, file, waits(file, flags, K.ReceiveLimit), into, peek)
-    if (n < 0 && n !== BLOCK && seat.progress > 0) return endReceive(0)
-    if (n < 0) return code(n)
-    seat.progress += n
-    if (n > 0 && !peek && flags & Message.WAITALL && seat.progress < length) return receive(fd, at, length, flags)
+    if (sockets.get(socket, K.Type) === SocketType.DGRAM) return receiveOne(file, guest.bytes.subarray(at, at + length), flags, peek)
+    const wait = waits(file, flags, K.ReceiveLimit)
+    const takesAll = !peek && (flags & Message.WAITALL) !== 0
+    let n = 0
+    do {
+      n = sockets.read(seat.proc.slot, file, wait, guest.bytes.subarray(at + seat.progress, at + length), peek)
+      if (n === BLOCK) return BLOCK
+      if (n < 0) return seat.progress > 0 ? endReceive(0) : code(n)
+      seat.progress += n
+    } while (n > 0 && takesAll && seat.progress < length)
     return endReceive(0)
   }
   function endReceive(flags: number): number {
@@ -334,7 +348,7 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
       return 0
     }
     const domain: Domain = sockets.get(sockets.socketOf(file), K.Domain)
-    return writeAddress(more.address, more.length, domain, received.port, new Uint8Array(0))
+    return writeAddress(more.address, more.length, domain, received.port, new Uint8Array(0), false, more.room)
   }
   const keep = (at: number, length: number, out: number, outFlags = 0, fds = 0, count = 0, outCount = 0): void => {
     more.address = at >>> 0
@@ -414,12 +428,14 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
   function accept(fd: number, at: number, lengthAt: number, flags: number): number {
     const file = fileOf(fd)
     if (file < 0) return -file
+    const room = roomFor(at >>> 0, lengthAt >>> 0)
+    if (room < 0 || !guest.holds(more.out, 4)) return EFAULT
     const socket = sockets.accept(seat.proc.slot, file, waits(file, 0, K.ReceiveLimit), (flags & TypeFlag.NONBLOCK) !== 0, (flags & TypeFlag.CLOEXEC) !== 0)
     if (socket < 0) return code(socket)
     store(more.out, socket)
     const accepted = calls.madeFile(seat.proc, socket)
     // Another thread has closed it at once.
-    return accepted < 0 ? 0 : nameOf(accepted, at, lengthAt, true)
+    return accepted < 0 ? 0 : nameOf(accepted, at, lengthAt, true, room)
   }
   const keepOut = (_fd: number, _at: number, _length: number, _flags: number, out: number): void => keep(0, 0, out)
 
@@ -444,9 +460,9 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
       if (!guest.holds(lengthAt, 4)) return EFAULT
       const words = optionWords(file, level, name)
       if (words[0]! < 0) return -words[0]!
-      const { view } = guest
-      const room = Math.min(view.getUint32(lengthAt, true) >>> 2, words.length)
+      const room = Math.min(guest.view.getUint32(lengthAt, true) >>> 2, words.length)
       if (!guest.holds(at, room * 4)) return EFAULT
+      const { view } = guest
       for (let i = 0; i < room; i++) view.setInt32(at + i * 4, words[i]!, true)
       view.setUint32(lengthAt, room * 4, true)
       return 0

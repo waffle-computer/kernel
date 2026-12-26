@@ -1,7 +1,8 @@
 /** The kernel as everybody reaches it here. Nobody uses more than its tables. */
-import { FdFlag } from "../../../kernel/abi/wire.ts"
 import { AT, formatTables, TABLES_BYTES } from "../lock/tables.ts"
 import {
+  F,
+  FD_FILE,
   Files,
   Kernel,
   KernelRows,
@@ -36,6 +37,20 @@ export function tablesForPage(memory: SharedArrayBuffer): Tables {
 export const fastCallsOf = ({ kernel, files }: Tables): ReturnType<typeof makeFast> =>
   makeFast(kernel, files, {} as Parameters<typeof makeFast>[2])
 export const rowOf = (slot: number): number => KernelRows.PROC_BASE + slot * P.WORDS
+/** Words of the tables, where their layout says that they are. */
+interface HasWords {
+  readonly words: Int32Array
+}
+export const processWord = ({ words }: HasWords, slot: number, field: number): number =>
+  Atomics.load(words, rowOf(slot) + field)
+/** The open file behind a descriptor, or -1. */
+export const fileOf = ({ words }: HasWords, slot: number, fd: number): number =>
+  (words[rowOf(slot) + P.Fds + fd]! & FD_FILE) - 1
+export const fileWord = ({ words }: HasWords, file: number, field: F): number =>
+  words[KernelRows.FILE_BASE + file * F.WORDS + field]!
+/** What that file is of, such as the number of a pipe. */
+export const targetOf = (kernel: HasWords, slot: number, fd: number): number =>
+  fileWord(kernel, fileOf(kernel, slot, fd), F.Target)
 /** How many rows of a table have something in this field. */
 export const usedRows = (
   words: Int32Array,
@@ -48,20 +63,15 @@ export const usedRows = (
     (word) => word !== 0,
   ).length
 
-/** As `fcntl` does it. The core in Rust asks the open file whether a call may wait. */
-export function neverWaitFor(kernel: Kernel, slot: number, fd: number): void {
-  const { FILE_BASE, F } = KernelRows
-  const word = FILE_BASE + kernel.file(slot, fd) * F.WORDS + F.Flags
-  kernel.update(() => kernel.set(word, kernel.words[word]! | FdFlag.NONBLOCK))
-}
-
-/** Sleeps after a call that has to wait, until its process is called. */
-export function untilWoken(kernel: Kernel, slot: number): void {
+/** Sleeps after a call that has to wait, until its process is called or the time is over. */
+export function untilWoken(kernel: Kernel, slot: number, until = Infinity): void {
   const seen = kernel.parkedAt
   for (;;) {
     const wake = kernel.workerWake
-    if (kernel.proc(slot, P.Wake) !== seen) return
-    kernel.sleep(wake)
+    if (processWord(kernel, slot, P.Wake) !== seen) return
+    const left = until - performance.now()
+    if (left <= 0) return
+    kernel.sleep(wake, left)
   }
 }
 /** Makes a call again whenever something has happened, until there is an answer. */

@@ -18,6 +18,8 @@ import { mask } from "../parts/mask/suite.ts"
 import { BEGAN_ANEW } from "../parts/pipe/beginnings.ts"
 import { pipeSearchesOf, pipeSearchesOfRust } from "../parts/pipe/orders.ts"
 import { pipe } from "../parts/pipe/suite.ts"
+import { terminalSearchesOf } from "../parts/terminal/orders.ts"
+import { terminal } from "../parts/terminal/suite.ts"
 import { kernelInRust } from "./build.ts"
 import { RUST_CHANGES, RustFaults } from "./planted.ts"
 
@@ -46,6 +48,7 @@ const pipeInRust: typeof pipe = {
 const epollInRust = inRust(epoll, RustFaults.EPOLL)
 const fileLocksInRust = inRust(fileLocks, RustFaults.FILE_LOCKS)
 const keptFilesInRust = inRust(keptFiles, RustFaults.KEPT_FILES)
+export const terminalInRust = inRust(terminal, RustFaults.TERMINAL)
 export const partSuitesInRust: readonly AnySuite[] = [
   maskInRust,
   fastCallsInRust,
@@ -53,6 +56,7 @@ export const partSuitesInRust: readonly AnySuite[] = [
   epollInRust,
   fileLocksInRust,
   keptFilesInRust,
+  terminalInRust,
 ]
 const lockSuitesInRust: readonly AnySuite[] = [lockTurnsInRust, lockLivesInRust]
 /** They need Rust's compiler, so they only run when somebody asks for them by name. */
@@ -75,6 +79,7 @@ export const partSearchesInRust = named({
   ...epollSearchesOf(epollInRust),
   ...fileLockSearchesOf(fileLocksInRust),
   ...keptFileSearchesOf(keptFilesInRust),
+  ...terminalSearchesOf(terminalInRust),
 })
 export const rustSearches: Readonly<Record<string, Search>> = {
   ...lockSearchesInRust,

@@ -35,10 +35,11 @@ export class PartRules {
     this.lock.sleepers.forget(actor)
     this.calls.buried(actor)
   }
-  end(memory: SharedArrayBuffer): void {
+  /** `more` is what is wrong in tables of the part itself. */
+  end(memory: SharedArrayBuffer, more: readonly string[] = []): void {
     this.lock.end()
     const tables = new Kernel(memory, AT, PAGE_OWNER)
-    const [wrong] = brokenRules(tables, new Files(memory, AT, PAGE_OWNER + 1))
+    const [wrong] = brokenRules(tables, new Files(memory, AT, PAGE_OWNER + 1)).concat(more)
     this.rules.always(TABLES, wrong === undefined, "the tables do not fit together", wrong)
   }
 }

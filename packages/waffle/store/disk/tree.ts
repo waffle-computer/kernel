@@ -1,4 +1,5 @@
 import { Damaged } from "./damage.ts"
+import { isMissing } from "./disk-file.ts"
 import { NODE_WORDS, SLOT_WORDS, TreeNode, VALUE_WORDS } from "./node.ts"
 
 /** Words of a child's value: its block, and the checksum of what was written there. */
@@ -8,7 +9,7 @@ const TOO_EMPTY = NODE_WORDS >> 2
 /** Two nodes that need at most this together become one. */
 const JOINED = (NODE_WORDS * 3) >> 2
 
-/** Reads the words of a node, or throws `Damaged`. */
+/** Reads the words of a node. Throws `Damaged` or `Unreadable`. */
 export type NodeReader = (block: number, sum: number) => Int32Array
 /** Gets each item of a scan. False ends it. The words are only good until the tree changes. */
 export type Visit = (
@@ -305,12 +306,12 @@ export class Tree {
     this.forget(b)
   }
 
-  /** Joining only saves room, so nothing fails for a neighbour that the disk does not have any more. */
+  /** Joining only saves room, so nothing fails for a neighbour that the disk does not give. */
   private neighbour(node: TreeNode, i: number): TreeNode | undefined {
     try {
       return this.kid(node, i)
     } catch (error) {
-      if (error instanceof Damaged) return undefined
+      if (isMissing(error)) return undefined
       throw error
     }
   }

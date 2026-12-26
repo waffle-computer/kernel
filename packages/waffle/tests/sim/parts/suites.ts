@@ -5,5 +5,14 @@ import { fileLocks } from "./file-locks/suite.ts"
 import { keptFiles } from "./kept-files/suite.ts"
 import { mask } from "./mask/suite.ts"
 import { pipe } from "./pipe/suite.ts"
+import { terminal } from "./terminal/suite.ts"
 
-export const partSuites: readonly AnySuite[] = [mask, fastCalls, pipe, epoll, fileLocks, keptFiles]
+export const partSuites: readonly AnySuite[] = [
+  mask,
+  fastCalls,
+  pipe,
+  epoll,
+  fileLocks,
+  keptFiles,
+  terminal,
+]
