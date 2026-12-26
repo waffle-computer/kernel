@@ -77,6 +77,26 @@ test("a program that leaves while the page looks ends the output all the same", 
   kernel.notice()
   expect(await Promise.race([read, Bun.sleep(1000)])).toBe("over")
 })
+test("room for the rest of a paste that comes while the page looks is used all the same", async () => {
+  const { kernel, screens } = start()
+  const typed = new Typed()
+  typed.add(Uint8Array.of(1, 2, 3))
+  const typeAll = kernel.type.bind(kernel)
+  kernel.type = () => 0
+  const screen = screens.attach(FIRST, typed)
+  void screen.read()
+  kernel.print(FIRST)
+  kernel.type = () => {
+    // Another Worker takes keys right after this. The terminal's bit is set already, so nobody tells the page again.
+    kernel.type = typeAll
+    kernel.print(FIRST)
+    return 0
+  }
+  kernel.notice()
+  await Bun.sleep(0)
+  expect(kernel.keys).toEqual([1, 2, 3])
+  screen.leave()
+})
 test("a key is in the kernel at once", () => {
   const { kernel, screens } = start()
   const typed = new Typed()

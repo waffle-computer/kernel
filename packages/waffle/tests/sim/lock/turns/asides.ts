@@ -19,12 +19,16 @@ import {
 const ASIDE = 1 * MICROSECONDS
 /** Times are rounded. */
 const ROUNDED = 2
+/** It decides for whom it waits with one look, and falls asleep after another one. A mark that both have found is one that it knows of. */
+const LOOKS = 2
 
 /** What has happened since a Worker began to want the lock. */
 interface Wish {
   /** Somebody else had it. */
   hasWaited: boolean
   hasSlept: boolean
+  /** It has had the lock, and given it back. */
+  isOver: boolean
 }
 /** From the moment in which a writer gives the lock back until it has it again. */
 interface Aside {
@@ -65,7 +69,10 @@ export class Asides {
   private readonly waitedFor = new Map<number, number>()
   /** Workers that want the lock. The mark in it only says what the lock thinks of them. */
   private readonly wishes = new Map<number, Wish>()
-  /** Who has the lock after a wait and has not counted that yet. One that did not have to sleep for it need not. */
+  /**
+   * Who has had the lock after a wait and has not counted that yet. One that did not have to sleep for it need not. The core in
+   * Rust counts right after it has given the lock back.
+   */
   private readonly winners = new Map<number, Wish>()
   private readonly told = new Set<number>()
 
@@ -87,10 +94,11 @@ export class Asides {
     const { actor, kind, a, b } = note
     this.look(note)
     if (this.asks.hasMark) for (const aside of this.asides.values()) aside.isForPage = true
+    // That one stops, whatever it owes.
+    if (kind === Happened.DIED || kind === N.RETIRED) this.winners.delete(actor)
     if (kind === Happened.DIED && this.asides.delete(actor)) this.rules.sometimes(Moment.GONE_ASIDE)
     if (kind === Happened.HELD) this.hold(actor, a)
-    if (kind === N.WANTS)
-      this.wishes.set(actor, { hasWaited: this.lock.owners.holder !== NOBODY, hasSlept: false })
+    if (kind === N.WANTS) this.wish(note)
     // The page does not use a number again here.
     if (kind === Seen.MARK && b === IS_RETIRED) this.told.add(a - 1)
     if (kind === Seen.LOCK) this.change(note)
@@ -102,6 +110,25 @@ export class Asides {
     if (kind === Seen.SLEEPS && (a as For) === For.TURN && b > ASIDE) this.waitForPage(note)
     if (kind === Seen.WAKES && (a as For) === For.LOCK) this.wake(actor)
     if (kind === N.ON) this.goOn(note)
+  }
+  private wish(note: Note): void {
+    this.mustHaveCounted(note)
+    const hasWaited = this.lock.owners.holder !== NOBODY
+    this.wishes.set(note.actor, { hasWaited, hasSlept: false, isOver: false })
+  }
+  /** A page never sleeps for it. It counts one for each of its calls instead, see `PageAsks`. */
+  private mustHaveCounted({ actor, step }: Pick<Note, "actor" | "step">): void {
+    this.rules.always(
+      TurnProperty.COUNTED,
+      !this.winners.get(actor)?.hasSlept,
+      "somebody slept for the lock, had it and counted no turn, so writers wait on",
+      placeOf(actor, step),
+    )
+    this.winners.delete(actor)
+  }
+  /** Everybody who is still there is done. */
+  finish(step: number): void {
+    for (const actor of Array.from(this.winners.keys())) this.mustHaveCounted({ actor, step })
   }
   /** A sleeper looks again only when it is woken. */
   private look(note: Note): void {
@@ -117,7 +144,8 @@ export class Asides {
   /**
    * From here on nobody waits for the page. Only a writer that stands aside may see to that, and only after the page had its time.
    * One that has begun to wait for a Worker does not look for new marks. When its shorter time is over, it takes back the one
-   * that the page has left meanwhile. The page leaves another one with its next look.
+   * that the page has left meanwhile. The page leaves another one with its next look. A writer that has seen the mark before it
+   * fell asleep has to give the page its time, see `sleeps`.
    */
   private takeBack(aside: Aside | undefined, { actor, at, step }: Note): void {
     const { rules, asks } = this
@@ -170,15 +198,9 @@ export class Asides {
     for (const other of this.wishes.values()) other.hasWaited = true
   }
   private giveBack(note: Note): void {
-    const { actor, step } = note
-    // A page never sleeps for it. It counts one for each of its calls instead, see `PageAsks`.
-    this.rules.always(
-      TurnProperty.COUNTED,
-      !this.winners.get(actor)?.hasSlept,
-      "somebody slept for the lock, had it and counted no turn, so writers wait on",
-      placeOf(actor, step),
-    )
-    this.winners.delete(actor)
+    const { actor } = note
+    const winner = this.winners.get(actor)
+    if (winner) winner.isOver = true
     if (actor < this.who.writers) this.begin(note)
   }
   private begin({ actor, a: old, at, step }: Note): void {
@@ -205,6 +227,7 @@ export class Asides {
   private countTurn({ actor, step }: Note): void {
     const { rules, winners, who, told } = this
     const isPage = actor === who.page
+    const winner = winners.get(actor)
     const isEarned = winners.delete(actor)
     // The page counts one also when it gives up, so that nobody waits for it. `PageAsks` looks at those.
     if (!isPage)
@@ -214,17 +237,23 @@ export class Asides {
         "somebody counts a turn without having had the lock after a wait",
         placeOf(actor, step),
       )
-    // Everybody else has the lock while they count, unless it was taken from them because they were told to stop.
-    const isLate = isPage || told.has(actor)
+    // Others have the lock while they count, or have just given it back, unless it was taken from them because they were told to stop.
+    const isLate = isPage || told.has(actor) || winner?.isOver === true
     for (const aside of this.asides.values()) {
       aside.isCounted = true
       aside.isLate ||= isLate
       aside.isTold ||= isEarned && !isLate && aside.wakes > 0
     }
   }
-  private sleeps({ actor, step }: Note): void {
+  private sleeps({ actor, at, step, b: limit, d: looks }: Note): void {
     const aside = this.asides.get(actor)
     if (!aside) return
+    this.rules.always(
+      TurnProperty.PAGE,
+      looks < LOOKS || at + limit - aside.at + ROUNDED >= ASIDE_FOR_PAGE,
+      "a writer has seen that the page waits, and gives it no more time than a Worker",
+      placeOf(actor, step),
+    )
     const hasReason = aside.isForPage || aside.wakes > 0
     this.rules.always(
       TurnProperty.SHORT,

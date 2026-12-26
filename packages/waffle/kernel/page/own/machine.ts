@@ -17,7 +17,7 @@ import type { LifePlan } from "../api/life/options.ts"
 import type { Life, Machine, StartMachine } from "../api/page.ts"
 import type { Patience } from "../disk-messages.ts"
 import { lostError } from "../loss.ts"
-import { NeedsReload } from "../needs-reload.ts"
+import { OtherLocks } from "../needs-reload.ts"
 import { System, type SystemOptions } from "../system.ts"
 import { AsRoot } from "./as-root.ts"
 import { furnish } from "./furnish.ts"
@@ -26,11 +26,11 @@ import { Zones } from "./zones.ts"
 
 export { furnished } from "./furnished.ts"
 
-/** What a system finds where it runs. A page's server has all that is not given. */
-type Surroundings = Pick<SystemOptions, "sources" | "locks" | "firstPrograms" | "forkTool">
+/** What a system finds where it runs. */
+type Surroundings = Pick<SystemOptions, "sources" | "locks" | "firstPrograms">
 
-export const startMachine: StartMachine = ({ workers }, ...rest) =>
-  startSystem({ sources: workers }, ...rest)
+export const startMachine: StartMachine = (_options, onError, life, supplies) =>
+  startSystem({ sources: life.plan.sources }, onError, life, supplies)
 
 /** The same wherever the runtime is. */
 export async function startSystem(
@@ -94,7 +94,7 @@ async function boot(
       onNeedsReload: onError,
     })
   } catch (cause) {
-    const error = plan.volume !== undefined && cause instanceof NeedsReload ? lostBy(cause) : cause
+    const error = plan.volume !== undefined && cause instanceof OtherLocks ? lostBy(cause) : cause
     const loss = lossIn(error)
     if (loss) ownership.lose(loss)
     throw error
@@ -119,7 +119,7 @@ const patienceIn = ({ onBusy, reloadGraceMs, handoffTimeoutMs }: Patience): Pati
   handoffTimeoutMs,
 })
 /** Chromium gives an old page no Workers that could have its volume. */
-const lostBy = ({ message }: NeedsReload): VfsError => lostError(message)
+const lostBy = ({ message }: OtherLocks): VfsError => lostError(message)
 /** The site's data was cleared before the start was over, so this page never had its files. */
 const lossIn = (error: unknown): OwnerLoss | undefined =>
   error instanceof VfsError && error.code === VfsErrorCode.OwnerLost

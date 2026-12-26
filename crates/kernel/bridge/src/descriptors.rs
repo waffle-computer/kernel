@@ -1,5 +1,5 @@
 //! `close`, `dup` and `fcntl`, and `umask`.
-use crate::program::Span;
+use crate::program::{Span, bad_address};
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::{Here, errno_of, once_free, or_negative};
 use abi::fdstat::FdStat;
@@ -18,6 +18,8 @@ mod kernel {
         pub safe fn set_flags(caller: u32, fd: i32, flags: i32) -> Answer;
         pub safe fn renumber(caller: u32, from: i32, to: i32) -> Answer;
         pub safe fn umask(caller: u32, mask: u32) -> Answer;
+        pub safe fn advise(caller: u32, fd: i32, length: i64, advice: u32) -> Answer;
+        pub safe fn is_of_host(caller: u32, fd: i32) -> Answer;
     }
 }
 /// The imports as they were. Each has the name of the export that stands in for it.
@@ -41,6 +43,12 @@ mod slow {
         pub safe fn fd_renumber(from: i32, to: i32) -> i32;
         #[link_name = "runtime_fs.umask"]
         pub safe fn umask(mask: u32, out: u32) -> i32;
+        #[link_name = "wasi_snapshot_preview1.fd_advise"]
+        pub safe fn fd_advise(fd: i32, from: i64, length: i64, advice: u32) -> i32;
+        #[link_name = "wasi_snapshot_preview1.fd_prestat_get"]
+        pub safe fn fd_prestat_get(fd: i32, out: u32) -> i32;
+        #[link_name = "wasi_snapshot_preview1.fd_prestat_dir_name"]
+        pub safe fn fd_prestat_dir_name(fd: i32, to: u32, room: u32) -> i32;
     }
 }
 
@@ -108,20 +116,24 @@ fn fdstat(fd: i32, out: u32) -> Here<()> {
     const RECORD_BYTES: u32 = 24;
     const FLAGS: u32 = 16;
     turns(0);
-    let out = Span::of(out, RECORD_BYTES)?;
-    let told = once_free(|| kernel::fdstat(caller(), fd))?;
-    Some(told.map(|found| {
-        let found = FdStat::from_small(found);
-        // What another program may do with it that inherits it: everything.
-        let inheriting = FdStat {
-            access: access::READ | access::WRITE,
-            has_position: true,
-            ..found
-        };
-        out.put_long::<0>((found.kind | found.flags << FLAGS) as u64);
-        out.put_long::<8>(found.rights() as u64);
-        out.put_long::<16>(inheriting.rights() as u64);
-    }))
+    let found = match once_free(|| kernel::fdstat(caller(), fd))? {
+        Ok(found) => found,
+        Err(failure) => return Some(Err(failure)),
+    };
+    let Some(out) = Span::of(out, RECORD_BYTES) else {
+        return bad_address();
+    };
+    let found = FdStat::from_small(found);
+    // What another program may do with it that inherits it: everything.
+    let inheriting = FdStat {
+        access: access::READ | access::WRITE,
+        has_position: true,
+        ..found
+    };
+    out.put_long::<0>((found.kind | found.flags << FLAGS) as u64);
+    out.put_long::<8>(found.rights() as u64);
+    out.put_long::<16>(inheriting.rights() as u64);
+    Some(Ok(()))
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_fdstat_set_flags")]
 pub extern "C" fn fd_fdstat_set_flags(fd: i32, flags: i32) -> Done {
@@ -152,7 +164,63 @@ pub extern "C" fn umask(mask: u32, out: u32) -> Done {
 fn change_umask(mask: u32, out: u32) -> Here<()> {
     const BYTES: u32 = size_of::<u32>() as u32;
     turns(0);
-    let out = Span::of(out, BYTES)?;
+    let Some(out) = Span::of(out, BYTES) else {
+        return bad_address();
+    };
     let old = once_free(|| kernel::umask(caller(), mask))?;
     Some(old.map(|old| out.put_word::<0>(old)))
+}
+/// How a program will read or write a file. Nothing here can make use of that, but the program hears what is wrong.
+#[unsafe(export_name = "wasi_snapshot_preview1.fd_advise")]
+pub extern "C" fn fd_advise(fd: i32, from: i64, length: i64, advice: u32) -> Done {
+    turns(0);
+    match once_free(|| kernel::advise(caller(), fd, length, advice)) {
+        Some(told) => finish(Call::Advise, 0, errno_of(told)),
+        None => elsewhere(Call::Advise, 0, 0, || {
+            slow::fd_advise(fd, from, length, advice)
+        }),
+    }
+}
+
+// What the host has opened, for paths that start at the root
+
+const ROOT: u8 = b'/';
+const ROOT_BYTES: u32 = size_of_val(&ROOT) as u32;
+/// What kind of thing the host has opened, which is always a directory, and how long its name is.
+#[unsafe(export_name = "wasi_snapshot_preview1.fd_prestat_get")]
+pub extern "C" fn fd_prestat_get(fd: i32, out: u32) -> Done {
+    const OF_DIRECTORY: u64 = 0;
+    match told_of_host(fd, out, size_of::<u64>() as u32) {
+        Some(told) => {
+            let told = told
+                .map(|out| out.put_long::<0>(OF_DIRECTORY | u64::from(ROOT_BYTES) << u32::BITS));
+            finish(Call::OfHost, 0, errno_of(told))
+        }
+        None => elsewhere(Call::OfHost, 0, 0, || slow::fd_prestat_get(fd, out)),
+    }
+}
+/// As much of the name as there is room for.
+#[unsafe(export_name = "wasi_snapshot_preview1.fd_prestat_dir_name")]
+pub extern "C" fn fd_prestat_dir_name(fd: i32, to: u32, room: u32) -> Done {
+    let bytes = room.min(ROOT_BYTES);
+    match told_of_host(fd, to, bytes) {
+        Some(told) => {
+            let told = told.map(|to| {
+                if bytes > 0 {
+                    to.put_byte::<0>(u32::from(ROOT));
+                }
+            });
+            finish(Call::NameOfHost, 0, errno_of(told))
+        }
+        None => elsewhere(Call::NameOfHost, 0, 0, || {
+            slow::fd_prestat_dir_name(fd, to, room)
+        }),
+    }
+}
+/// Where the answer goes, when the host has opened this. Its name is the root's.
+#[inline(always)]
+fn told_of_host(fd: i32, out: u32, bytes: u32) -> Here<Span> {
+    turns(0);
+    let is_of_host = once_free(|| kernel::is_of_host(caller(), fd))?;
+    Some(is_of_host.and_then(|_| Span::of(out, bytes).ok_or(Errno::EFAULT.into())))
 }

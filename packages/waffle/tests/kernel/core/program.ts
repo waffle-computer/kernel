@@ -31,17 +31,22 @@ const EVENTFUL = [
 ] as const
 const WATCHING = ["inotify_init1", "inotify_add_watch", "inotify_rm_watch"] as const
 const [WAIT32, WAIT64] = ["__waffle_wait32", "__waffle_wait64"] as const
-/** Without `fd_pread` and `fd_pwrite`, which `makePlace` has to give to a program that reads and writes. */
+/** Without those of `AT_PLACE`, which `makePlace` has to give to a program that reads and writes, when the core is Rust. */
 const WANTED: readonly (readonly [module: string, name: string])[] = [
   [WASI, "fd_read"],
   [WASI, "fd_write"],
   [WASI, "fd_seek"],
+  [WASI, "fd_tell"],
   [WASI, "fd_fdstat_get"],
+  [WASI, "fd_filestat_get"],
+  [WASI, "path_filestat_get"],
   [WASI, "fd_filestat_set_size"],
   [WASI, "path_rename"],
+  [WASI, "path_unlink_file"],
   [WASI, "path_create_directory"],
   [WASI, "path_readlink"],
   [FS, "path_truncate"],
+  [FS, "umask"],
   [WASI, "fd_close"],
   [WASI, "fd_sync"],
   [WASI, "fd_datasync"],
@@ -50,6 +55,8 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   [FS, "fd_filestat_ext"],
   [FS, "path_open_mode"],
   [FS, "path_access"],
+  [FS, "path_filestat_set_mode"],
+  [FS, "fd_filestat_set_mode"],
   [WASI, "path_link"],
   [FS, "fd_flock"],
   [FS, "fd_lock"],
@@ -61,6 +68,10 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   [PROC, "sigtimedwait"],
   [PROC, "pipe2"],
   [PROC, "waitid"],
+  [PROC, "prlimit"],
+  [PROC, "signal"],
+  [PROC, "thread_id_of"],
+  [PROC, "thread_kill"],
   [PROC, "thread_exit"],
   [WASI, "fd_readdir"],
   [PROC, "clock_nanosleep"],
@@ -76,6 +87,10 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   ...EVENTFUL.map((name) => [PROC, name] as const),
   ...WATCHING.map((name) => [FS, name] as const),
   ...Object.values(SOCKET_IMPORTS).map(([module, name]) => [module, name] as const),
+]
+const AT_PLACE: typeof WANTED = [
+  [WASI, "fd_pread"],
+  [WASI, "fd_pwrite"],
 ]
 const PAGE = 65536
 /** Where a program has its list of pieces, the answers of the kernel, and its bytes. */
@@ -97,7 +112,10 @@ export const PATH = 512
 const STAT = 1024
 /** Where the size, the user and the group are in what `stat` tells. */
 const STAT_SIZE = STAT + 32
-const [STAT_DEVICE, STAT_FILE, STAT_LINKS, STAT_MODE, STAT_UID, STAT_GID] = [0, 8, 24, 68, 72, 76]
+const [STAT_DEVICE, STAT_FILE, STAT_TYPE, STAT_LINKS] = [0, 8, 16, 24]
+const [STAT_MODE, STAT_UID, STAT_GID, STAT_IS_DEVICE] = [68, 72, 76, 88]
+/** An entry of a directory has the number of the file and the length of the name in front of that. */
+const [ENTRY_FILE, ENTRY_NAME_BYTES, ENTRY_BYTES] = [8, 16, 24]
 const COUNT_UNTOUCHED = 0xdead
 /** Of a file that `open` makes. */
 const FILE_MODE = 0o644
@@ -154,9 +172,10 @@ export class Program {
       ? jspiPlacement(calls, async () => this.onPark())
       : parkPlacement(calls, () => this.onPark())
     this.budget = placement.budget
-    const wanted = WANTED.map(([module, name]) => ({ module, name }))
-    const outside = { initial: pages, maximum: pages }
     const core = world.kernel.core as RustCore | undefined
+    const names = core ? WANTED : WANTED.concat(AT_PLACE)
+    const wanted = names.map(([module, name]) => ({ module, name }))
+    const outside = { initial: pages, maximum: pages }
     this.place = makePlace({ wanted, outside }, world.calls, placement, core, shared)
     this.place.guest.bind(this.place.memory!)
   }
@@ -271,10 +290,25 @@ export class Program {
     const [start, length] = [8, 16].map((at) => this.view.getBigInt64(LOCK + at, true))
     return [mode, pid, start, length].join(" ")
   }
-  stat(path: string, where = PATH): number | undefined {
+  stat(path: string, where = PATH, follow = FOLLOW): number | undefined {
     this.view.setBigInt64(STAT_SIZE, -1n, true)
     const [at, bytes] = this.path(path, where)
-    return this.call(FS, "path_filestat_ext", this.from, FOLLOW, at, bytes, STAT, STAT_BYTES)
+    return this.call(FS, "path_filestat_ext", this.from, follow, at, bytes, STAT, STAT_BYTES)
+  }
+  /** What a link says of itself. */
+  lstat(path: string): number | undefined {
+    const NO_FOLLOW = 0
+    return this.stat(path, PATH, NO_FOLLOW)
+  }
+  fstat(fd: number): number | undefined {
+    return this.call(FS, "fd_filestat_ext", fd, STAT, STAT_BYTES)
+  }
+  chmod(path: string, mode: number): number | undefined {
+    const [at, bytes] = this.path(path)
+    return this.call(FS, "path_filestat_set_mode", this.from, at, bytes, FOLLOW, mode)
+  }
+  fchmod(fd: number, mode: number): number | undefined {
+    return this.call(FS, "fd_filestat_set_mode", fd, mode)
   }
   access(path: string, mode = 0): number | undefined {
     return this.call(FS, "path_access", this.from, ...this.path(path), mode, FOLLOW)
@@ -296,28 +330,54 @@ export class Program {
     if (errno !== 0) return errno
     return String.fromCharCode(...this.bytes.subarray(BUFFER, BUFFER + (this.moved ?? 0)))
   }
+  /** The names in an open directory, each with the number of its file, or the errno. */
+  names(fd: number): ReadonlyMap<string, number> | number | undefined {
+    const errno = this.call(WASI, "fd_readdir", fd, BUFFER, PAGE - BUFFER, 0n, OUT)
+    if (errno !== 0) return errno
+    const names = new Map<string, number>()
+    const end = BUFFER + this.moved!
+    for (let at = BUFFER; at < end;) {
+      const name = at + ENTRY_BYTES
+      const bytes = this.view.getUint32(at + ENTRY_NAME_BYTES, true)
+      const text = String.fromCharCode(...this.bytes.subarray(name, name + bytes))
+      names.set(text, this.view.getUint32(at + ENTRY_FILE, true))
+      at = name + bytes
+    }
+    return names
+  }
   truncate(path: string, size: number): number | undefined {
     return this.call(FS, "path_truncate", this.from, ...this.path(path), BigInt(size))
   }
   mkdir(path: string): number | undefined {
     return this.call(WASI, "path_create_directory", this.from, ...this.path(path))
   }
-  /** What the last `stat` said about the file. No two have the same `file`. */
+  /** What the last `stat` or `fstat` said about the file. No two have the same `file`. A device has a number of its own. */
   get facts(): {
     readonly file: string
+    readonly type: number
     readonly links: number
     readonly mode: number
     readonly uid: number
+    readonly gid: number
+    readonly device: number
   } {
     const word = (at: number): number => this.view.getUint32(STAT + at, true)
-    const file = `${word(STAT_DEVICE)}:${word(STAT_FILE)}`
-    return { file, links: word(STAT_LINKS), mode: word(STAT_MODE), uid: word(STAT_UID) }
+    return {
+      file: `${word(STAT_DEVICE)}:${word(STAT_FILE)}`,
+      type: word(STAT_TYPE),
+      links: word(STAT_LINKS),
+      mode: word(STAT_MODE),
+      uid: word(STAT_UID),
+      gid: word(STAT_GID),
+      device: word(STAT_IS_DEVICE),
+    }
   }
   /** The user and the group that `fstat` names for a descriptor, or its errno. */
   ownerOf(fd: number): string {
-    const errno = this.call(FS, "fd_filestat_ext", fd, STAT, STAT_BYTES)
+    const errno = this.fstat(fd)
     if (errno !== 0) return `errno ${errno}`
-    return [STAT_UID, STAT_GID].map((at) => this.view.getUint32(STAT + at, true)).join(":")
+    const { uid, gid } = this.facts
+    return `${uid}:${gid}`
   }
   /** The size of the file that the last `stat` found, or `undefined` when it did not say. */
   get size(): number | undefined {
@@ -389,8 +449,6 @@ export class Program {
   /** Sets the position of a file. A function of its own, for loops that are timed. */
   readonly seekTo = (fd: number, position: number): number | undefined =>
     this.call(WASI, "fd_seek", fd, BigInt(position), Whence.SET, SEEK_OUT)
-  readonly flagsTo = (fd: number, out: number): number | undefined =>
-    this.call(WASI, "fd_fdstat_get", fd, out)
   /** The paths are below open directories. */
   rename(fromDir: number, from: string, toDir: number, to: string): number | undefined {
     const text = new TextEncoder()

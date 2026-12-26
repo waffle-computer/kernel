@@ -123,6 +123,21 @@ test("a window that is used again looks whether its site was cleared", async () 
   eyes.see(Sight.Focused)
   expect(Atomics.load(w, Head.FILE_DOUBTS)).toBe(before + 1)
 })
+test("the disk Worker hears that somebody looks at the page", async () => {
+  const { w } = await running(new Eyes(), saved("never"))
+  expect(Atomics.load(w, Head.SEEN)).toBe(1)
+})
+test("the disk Worker of a page that opened hidden hears it once, when somebody first looks", async () => {
+  const eyes = new Eyes(false)
+  const { w } = await running(eyes, saved("never"))
+  expect(Atomics.load(w, Head.SEEN)).toBe(0)
+  const before = Atomics.load(w, Head.DISK_WAKE)
+  eyes.see(Sight.Visible)
+  eyes.see(Sight.Hidden)
+  eyes.see(Sight.Visible)
+  expect(Atomics.load(w, Head.SEEN)).toBe(1)
+  expect(Atomics.load(w, Head.DISK_WAKE)).toBe(before + 1)
+})
 test("files in memory are nothing to give away, so nobody listens", async () => {
   const eyes = new Eyes()
   await running(eyes, { workspaceOwnership: { park: "hidden" } })
@@ -202,17 +217,24 @@ test("a runtime that ends does not take its volume back, and nobody listens afte
   await ending
   expect(eyes.listening).toBe(0)
 })
-test("while a runtime ends, only a page that is left hurries its disk Worker", async () => {
-  const eyes = new Eyes()
-  const { runtime, w, isAway } = await running(eyes, saved("hidden"))
-  setFileState(w, FileState.CLOSING)
-  const ending = runtime.dispose()
-  eyes.see(Sight.Hidden)
-  expect(isAway()).toBe(false)
-  eyes.see(Sight.Left)
-  expect(isAway()).toBe(true)
-  await ending
-})
+test.each([
+  { sight: Sight.Hidden, park: "hidden", gives: true },
+  { sight: Sight.Hidden, park: "never", gives: false },
+  { sight: Sight.Left, park: "never", gives: true },
+] as const)(
+  "while a runtime with %p ends, a page gives its volume to others as before, and doesn't take it back",
+  async ({ sight, park, gives }) => {
+    const eyes = new Eyes()
+    const { runtime, w, isAway } = await running(eyes, saved(park))
+    setFileState(w, FileState.CLOSING)
+    const ending = runtime.dispose()
+    eyes.see(sight)
+    expect(isAway()).toBe(gives)
+    eyes.see(Sight.Visible)
+    expect(isAway()).toBe(gives)
+    await ending
+  },
+)
 
 function news(): string[] {
   const story: string[] = []

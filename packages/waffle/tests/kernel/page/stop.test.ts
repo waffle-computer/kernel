@@ -41,6 +41,7 @@ async function systemWith(kernel: Kernel, files: Files, own = mountedDisk()): Pr
     pending: { stop: () => {} },
     ended: new AbortController(),
     keeperEnd: new AbortController(),
+    watchEnd: new AbortController(),
     pageLock: { release: () => {} },
   }) as unknown as System
 }
@@ -60,7 +61,7 @@ async function openSystem() {
   return { system, files, disk, file, page, worker }
 }
 const isToldToClose = async (w: Int32Array): Promise<void> => {
-  while (Atomics.load(w, Head.DISK_HOLD) !== DiskHold.LET_GO) await Bun.sleep(1)
+  while (Atomics.load(w, Head.DISK_HOLD) === DiskHold.KEEP) await Bun.sleep(1)
 }
 
 test.each([0, Errno.NOSPC])(

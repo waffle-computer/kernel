@@ -62,7 +62,7 @@ function inChild(h: Hand, act: () => void): Task {
   return child
 }
 /** The caller gets a terminal of the page as its first descriptor. */
-function ofPage(h: Hand): void {
+export function ofPage(h: Hand): void {
   const { kernel } = h.world
   const terminals = terminalsOf(kernel)
   kernel.update(() => {

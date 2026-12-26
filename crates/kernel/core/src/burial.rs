@@ -8,6 +8,7 @@ use crate::jobs::running_in;
 use crate::memories::{forget_memories, lose_memory};
 use crate::terminals;
 use crate::waits::wake_waiters;
+use crate::workers::demand_worker;
 use abi::layout::{FileKind, WorkerState, taken_over};
 use abi::times::Moment;
 use abi::{Answer, Refusal};
@@ -136,6 +137,10 @@ fn for_everybody(caller: u32, change: impl FnOnce(Locked) -> Result<(), Refusal>
     let changed = lock::with(&mut outside, me.worker, change);
     if changed.is_ok() {
         lock::wake_everybody(&mut outside, me.worker);
+        // Where a program has ended, its process may go on with another one, and that waits for a Worker with nothing to do.
+        if !global::queued().is(0) {
+            demand_worker();
+        }
     }
     changed.into()
 }
@@ -194,8 +199,6 @@ fn close_orphans(me: Locked) {
 }
 /// What the Worker told about itself.
 fn clear(me: Locked, gone: WorkerId) {
-    // It may have ended while it waited for a memory.
-    global::starves(gone, false);
     let row = gone.row();
     for word in [
         row.memories(),

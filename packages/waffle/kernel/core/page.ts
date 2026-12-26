@@ -279,7 +279,7 @@ export class PageCore {
     this.path = room + ROOM.PATH
     this.otherPath = room + ROOM.OTHER_PATH
     this.data = room + ROOM.DATA
-    const area = areaOf(modules.tables, kernel.at, PAGE_OWNER)
+    const area = areaOf(modules, kernel.at, PAGE_OWNER)
     this.said = new Int32Array(area.buffer, area.byteOffset + AREA.ACTS_AS, SAID_WORDS)
     this.askedBefore = new Int32Array(area.buffer, area.byteOffset + AREA.ASKED_BEFORE, 1)
   }
@@ -350,6 +350,8 @@ export class PageCore {
       // Only a process with threads keeps a file.
       let_go: never,
       go_on_from() {},
+      // `alarm` is for programs.
+      alarm_is_set: never,
       handles: never,
       // `enter` gives each call more than it can use up.
       pause: never,

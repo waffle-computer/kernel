@@ -18,9 +18,16 @@ const [I32_LOAD, I32_LT_S] = [0x28, 0x48]
 export const bytesOf = (text: string): Uint8Array => new TextEncoder().encode(text)
 const words = (...all: readonly number[]): Uint8Array => new Uint8Array(new Uint32Array(all).buffer)
 
+/** How much memory a program begins with, in pages. */
+type Size = { readonly pages?: number }
 /** Ends with this status. Two of them differ in their first and in their last bytes. */
-export const ending = (status: number, padding = LARGE): Uint8Array<ArrayBuffer> =>
+export const ending = (
+  status: number,
+  padding = LARGE,
+  { pages }: Size = {},
+): Uint8Array<ArrayBuffer> =>
   build({
+    pages,
     imports: [EXIT],
     functions: [{ code: constant(status).concat(call(0)), export: "_start" }],
     customs: [["padding", new Uint8Array(padding).fill(status)]],
@@ -39,9 +46,10 @@ const starting = (
   name: string,
   imports: readonly Import[],
   func: Func,
-  search?: string,
+  { search, pages }: Size & { readonly search?: string } = {},
 ): Uint8Array<ArrayBuffer> =>
   build({
+    pages,
     imports: [EXIT].concat(imports),
     functions: [{ ...func, export: "_start" }],
     data: [
@@ -57,11 +65,10 @@ const starting = (
 /** The errno on top of the stack, with a minus sign, becomes the status. */
 const failing = [Op.LOCAL_SET, 0].concat(constant(0), Op.LOCAL_GET, 0, Op.I32_SUB, call(0))
 /** Goes on as another program, or ends with the errno. */
-export const execs = (name: string): Uint8Array<ArrayBuffer> =>
-  starting(name, [own("exec", 2)], {
-    locals: [I32],
-    code: constant(At.RECORD).concat(constant(EXEC_BYTES), call(1), failing),
-  })
+export const execs = (name: string, size?: Size): Uint8Array<ArrayBuffer> => {
+  const code = constant(At.RECORD).concat(constant(EXEC_BYTES), call(1), failing)
+  return starting(name, [own("exec", 2)], { locals: [I32], code }, size)
+}
 const SPAWNING: Func = {
   locals: [I32],
   code: constant(At.RECORD).concat(
@@ -85,6 +92,6 @@ const SPAWNING: Func = {
 }
 /** Ends as its child does, or with the errno when there is none. With `search` it looks for the name in those folders. */
 export const spawns = (name: string, search?: string): Uint8Array<ArrayBuffer> =>
-  starting(name, [own("spawn", 2), own("waitid", 4)], SPAWNING, search)
+  starting(name, [own("spawn", 2), own("waitid", 4)], SPAWNING, { search })
 export const [SYSTEM, LOOKED_AT, OTHER] = [100, 101, 102]
 export const [ONE, TWO] = [ending(LOOKED_AT), ending(OTHER)]

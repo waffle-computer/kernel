@@ -16,6 +16,7 @@ import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import * as rows from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import {
   Domain,
   NetErrno,
@@ -25,19 +26,20 @@ import {
 import { Disposition, Errno, F, P, Signal } from "../core.ts"
 import { OTHER, stopClock } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
-import { coreNamed } from "./builds.ts"
+import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { EDGE, EventProgram, inMs, ONCE, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
 import { toRead, toWrite } from "./polling.ts"
 import { ANSWERS, Asleep, BUFFER } from "./program.ts"
-import { openAs, Rights } from "./programs.ts"
+import { kill, openAs, Rights } from "./programs.ts"
 import { childOf, secondThread } from "./relatives.ts"
 import { inet, unix } from "./socket-steps.ts"
 import { socketsOf } from "./sockets.ts"
 import { onWakes, Talker } from "./talker.ts"
 import { chooseCore } from "./version.ts"
+import { raw } from "./with-terminals.ts"
 
 const PIPE_BYTES = 65536
 const PORT = 5000
@@ -48,6 +50,8 @@ const MOST_MOVED = 256
 const NO_SUCH_FD = 40
 const [SHORT_MS, LONG_MS] = [20, 100_000]
 const RAN_AND_RESTARTS = 1 | 2
+/** The TypeScript core tells the same room at each wait, for as long as there is some. */
+const ROOM_ON_TERMINAL = "room on a terminal is told once for each change"
 const CALLS = ["epoll_create1", "epoll_ctl", "epoll_pwait"] as const
 
 function programOf(): readonly [h: Hand, program: EventProgram] {
@@ -289,6 +293,30 @@ const cases: Readonly<Record<string, Case>> = {
     program.control(epoll, Ctl.DEL, fd)
     program.take(fd)
     tells(f, program, epoll, "nothing", "")
+    isGood(f, h)
+  },
+  [ROOM_ON_TERMINAL](f) {
+    const [h, program] = programOf()
+    const [master, slave] = program.terminal(PtyFlag.NOCTTY)
+    f.equal("no lines and no echo", program.ioctl(slave, Ioctl.TCSETS, raw(1, 0)), 0)
+    const both = program.epoll()!
+    const room = program.epoll()!
+    program.watch(both, slave, Ready.In | Ready.Out | EDGE)
+    program.watch(room, slave, Ready.Out | EDGE)
+    const tellsOnce = (what: string, events: string, ofRoom = `${slave} out`): void => {
+      tells(f, program, both, what, `${slave} ${events}`)
+      tells(f, program, room, `${what}, for whoever wants room`, ofRoom)
+      for (const epoll of [both, room]) tells(f, program, epoll, `${what}, no change`, "")
+    }
+    tellsOnce("room", "out")
+    program.writeText(slave, "y")
+    tellsOnce("output", "out")
+    reads(f, program, master, 1)
+    tellsOnce("it was taken", "out")
+    program.writeText(master, "x")
+    tellsOnce("a key", "in+out")
+    program.close(master)
+    tellsOnce("nobody looks any more", "in+out+err+hup", `${slave} out+err+hup`)
     isGood(f, h)
   },
   "room in a pipe"(f) {
@@ -586,12 +614,31 @@ const cases: Readonly<Record<string, Case>> = {
     tells(f, program, epoll, "the other one", "2 in")
     tells(f, program, epoll, "it is told as long as it is so", "2 in")
     program.take(later)
-    kernel.kill(h.task.pid, Signal.INT)
+    kill(h, h.task.pid, Signal.INT)
     tells(f, program, epoll, "a signal", "3 in")
     f.equal("read it", program.takeSignals(signals), "2 0 0 0")
-    onWaits(program, () => void kernel.kill(h.task.pid, Signal.INT))
+    onWaits(program, () => void kill(h, h.task.pid, Signal.INT))
     f.equal("a wait for a signal", program.wait(epoll, -1), 0)
     f.equal("the signal", program.told, "3 in")
+    isGood(f, h)
+  },
+  // TypeScript still sends some of them, as when it ends a child, and tells no `epoll`. Whoever asks again and again hears of it.
+  "a signal that the core in TypeScript sends"(f) {
+    const [h, program] = programOf()
+    const { kernel } = h.world
+    const epoll = program.epoll()!
+    const signals = program.signalfd(-1, setOf(Signal.INT))!
+    kernel.changeMask(h.task.slot, MaskChange.Block, 1 << Signal.INT)
+    program.watch(epoll, signals)
+    tells(f, program, epoll, "nothing", "")
+    kernel.kill(h.task.pid, Signal.INT)
+    tells(f, program, epoll, "a signal", "1 in")
+    tells(f, program, epoll, "as long as it waits", "1 in")
+    f.equal("read it", program.takeSignals(signals), "2 0 0 0")
+    tells(f, program, epoll, "it is taken", "")
+    onWaits(program, () => void kernel.kill(h.task.pid, Signal.INT))
+    f.equal("a wait for a signal", program.wait(epoll, -1), 0)
+    f.equal("the signal", program.told, "1 in")
     isGood(f, h)
   },
   "a timer is due again while its watch changes"(f) {
@@ -810,5 +857,6 @@ const cases: Readonly<Record<string, Case>> = {
 }
 
 stopClock()
-await chooseCore(coreNamed(process.env.LAB_CORE), coreFile)
-await runCases(cases, () => false)
+const core = coreNamed(process.env.LAB_CORE)
+await chooseCore(core, coreFile)
+await runCases(cases, (name) => core === Core.TYPESCRIPT && name === ROOM_ON_TERMINAL)

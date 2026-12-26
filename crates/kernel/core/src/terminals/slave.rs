@@ -254,6 +254,9 @@ pub fn write(locked: Locked, me: Caller, file: FileId, bytes: u32) -> Result<u32
     if has(row.settings().local().get(), local_flag::TOSTOP) {
         in_foreground(locked, me, file, Signal::TTOU, WhenDeaf::GoesOn)?;
     }
+    if bytes == 0 {
+        return Ok(0);
+    }
     let is_mine = row.writer().is(Some(me.slot));
     if !is_free(row.writer(), me) {
         let seen = wait_if_it_may(locked, me, file, row.room_wait())?;
@@ -329,15 +332,15 @@ pub fn is_hung_up(row: &Terminal) -> bool {
 pub fn can_print(row: &Terminal) -> bool {
     can_write(row) && row.writer().is(None)
 }
-/// The list of those who want to print. It is woken when they can.
+/// The list of those who want to print. It is woken when they can. Whoever knows that already waits for a change.
 #[inline(always)]
-pub fn wait_to_print(locked: Locked, terminal: TerminalId) -> &'static WaitList {
+pub fn wait_to_print(locked: Locked, terminal: TerminalId, is_known: bool) -> &'static WaitList {
     const LEAST: u32 = 2;
     let row = terminal.row();
     want(locked, row, LEAST);
     // The page may have made room before it could see that. Then the note wakes whoever waits, once the lock is free. While
     // somebody else prints, the end of that does it, and room alone doesn't help.
-    if can_print(row) {
+    if !is_known && can_print(row) {
         terminal.note(locked);
     }
     row.room_wait()

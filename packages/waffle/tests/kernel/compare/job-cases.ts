@@ -6,6 +6,7 @@ import {
   G,
   Job,
   type JobRequest,
+  Kernel,
   M,
   MaskChange,
   MAX_MEMORIES,
@@ -258,7 +259,22 @@ function takeBlocks(p: Program): void {
 
 /** The caller has another thread, which runs here. */
 const second = (p: Program): Task => new Task(thread(p), p.task.pid, p.task.slot)
+/** An hour in the units of 0.01 ms in which the kernel counts. A word of 32 bits has room for 12 of them. */
+const HOUR = 360_000_000
 const THREADS: Cases = {
+  "how long a program has run": {
+    prepare: (p) => {
+      p.kernel.setTime(p.task.slot, 20 * HOUR + 2)
+      p.kernel.setTime(second(p).slot, 30 * HOUR + 3)
+      const third = thread(p)
+      p.kernel.setTime(third, 4 * HOUR + 4)
+      p.kernel.end(third, THREAD_OVER)
+    },
+    call: (p) =>
+      [p.task.slot, p.kernel.threadOf(p.task.slot, 2)]
+        .flatMap((slot) => [p.kernel.runTime(slot, false), p.kernel.runTime(slot, true)])
+        .join(),
+  },
   "another thread": { call: (p) => p.kernel.spawnThread(p.task.slot, SECOND_PROGRAM, 1234) },
   "another thread of a program that is a file": {
     prepare: (p) => runsFile(p.world, p.task.slot),
@@ -583,20 +599,18 @@ const PAGES: Cases = {
   "ask all Workers for a memory": {
     isInPieces: true,
     prepare: comes,
-    call: (p) => {
-      const { kernel } = p
-      const { onWake } = kernel
-      let heard = 0
-      kernel.onStarving = () => void heard++
-      kernel.onWake = (slot) => {
+    call: ({ kernel, world: { at } }) => {
+      // It only looks at the tables, so it needs no core of its own.
+      const other = new Kernel(kernel.memory, at, OTHER)
+      const heard: boolean[] = []
+      for (const each of [kernel, other])
+        each.onStarving = (isExhausted) => void heard.push(isExhausted)
+      for (const isExhausted of [false, true, true]) {
+        kernel.starve(isExhausted)
         kernel.helpStarving()
-        onWake?.(slot)
+        for (let i = 0; i < 2; i++) other.helpStarving()
       }
-      kernel.starve(0)
-      kernel.onWake = onWake
-      const during = heard > 0
-      kernel.helpStarving()
-      return [during, heard].join()
+      return heard.join()
     },
   },
 }

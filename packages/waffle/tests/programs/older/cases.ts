@@ -67,7 +67,9 @@ const FAILS: Readonly<Record<string, Case["fails"]>> = {
   "named-semaphores processes": NO_NAMED_SEMAPHORES,
   "named-semaphores contend": NO_NAMED_SEMAPHORES,
   "old-exec pending": {
-    new: "what the only thread sends itself counts as sent to the process, so the next program gets it",
+    new: "two handlers that are due run one after the other, and on Linux the later one begins first",
+    typescript:
+      "what the only thread sends itself counts as sent to the process, so the next program gets it",
   },
 }
 

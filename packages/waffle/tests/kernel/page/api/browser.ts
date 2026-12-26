@@ -1,6 +1,5 @@
 /** The page of the suite `page-calls`. Each folder beside this file may have `cases.ts`, and needs a line here. */
 import { startCases } from "../../../page/page-life/cases.ts"
-import "../../../page/page-life/known-cases.ts"
 import { runtimeAvailability } from "../../../../kernel/page/api/start.ts"
 import { lateProgramCases } from "../../../page/page-life/late-cases.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "./case.ts"
@@ -32,6 +31,8 @@ import { streamCases } from "./streams/cases.ts"
 import { programCases } from "../../../page/programs/cases.ts"
 // For the suite `page-tabs`.
 import "./tabs/in-page.ts"
+// For the suite `page-life`.
+import "../../../page/page-life/cleared-end.ts"
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   boot: bootCases.concat(bootEndCases),
@@ -106,7 +107,11 @@ const pageCases = {
   },
   /** No runtime has the page, so the next case can have one. */
   isFree: (): boolean => runtimeAvailability().state === "free",
-  describe: (): string => JSON.stringify(place?.describe()),
+  /** Many cases have runtimes of their own, of which `place` knows nothing. What they hold says how far they came. */
+  async describe(): Promise<string> {
+    const { state } = runtimeAvailability()
+    return JSON.stringify({ tables: place?.describe(), page: state, locks: await locks() })
+  },
 }
 export type PageCases = typeof pageCases
 Object.assign(globalThis, { pageCases })

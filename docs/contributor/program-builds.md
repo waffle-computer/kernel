@@ -161,7 +161,7 @@ of the last operation in `app-program.json`.
 A page finds the files through the receipt. `prepared` in `app-prepared.ts` has their addresses in `copies`, written as
 `new URL("./app.fork.wasm", import.meta.url).href`, so a bundler publishes the files with the program. `app-program.json`
 has no addresses. If you make your own catalog from it, add `copies` to each receipt: absolute addresses, the usual file
-first. The programs of `/programs/manifest.json` name their files in their rows, relative to the manifest:
+first. The programs of `programs/manifest.json` name their files in their rows, relative to the manifest:
 
 ```json
 {

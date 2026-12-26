@@ -265,7 +265,7 @@ pub fn can_close(quiet: Quiet, process: &Process, file: Option<FileId>) -> bool 
 ///
 /// In one step the number leads to the new file, that has its holder, and the row of the process says what is still to be closed.
 /// So no other thread finds the number empty. The rest may take many steps. If this Worker ends between two of them, whoever ends
-/// the process goes on from the row.
+/// the process or begins its next program goes on from the row.
 pub fn put_descriptor(
     me: Locked,
     process: &Process,
@@ -287,7 +287,7 @@ pub fn put_descriptor(
 /// What a process gives up with a descriptor goes here, before the file loses its holder. It has to do no harm when it is done
 /// again. What ends with the file itself goes into `drop_file`: a file without holders that isn't free is closed by whoever clears
 /// up after this Worker.
-fn finish_closing(me: Locked, process: &Process) {
+pub fn finish_closing(me: Locked, process: &Process) {
     if let Some(file) = process.closing().get() {
         locks::descriptor_closed(me, process.pid().get(), file);
     }
@@ -348,13 +348,17 @@ pub fn leave(me: Locked, slot: Slot, status: Status, now: Moment) {
     let row = slot.row();
     let home = row.home().get();
     let process = home.row();
+    // Its next program may have to wait for the Worker of this thread, so with one it is written down that this thread has left.
+    let is_over = slot == home && row.threads().is(0) && row.after().is(Job::None);
+    // If this Worker is ended before it is through, whoever buries it goes on from here, and the parent hears the same.
+    if is_over && row.exit().is(None) {
+        me.set(row.exit(), Some(status));
+    }
     terminals::end_call(me, slot);
     drop_use(me, row, row.uses());
     drop_use(me, row, row.uses_too());
     // Its process may go on with another program, and that waits for nobody.
     locks::stop_waiting(me, slot);
-    // Its next program may have to wait for the Worker of this thread, so with one it is written down that this thread has left.
-    let is_over = slot == home && row.threads().is(0) && row.after().is(Job::None);
     if is_over {
         return finish(me, home, status);
     }

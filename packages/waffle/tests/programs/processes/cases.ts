@@ -654,6 +654,24 @@ const spent: readonly Case[] = [
     out: lines("stopped by 19, its time so far: right", OK),
     fails: { new: NO_USAGE },
   },
+  {
+    name: "a program can ask for the time of all children that it has waited for",
+    script: "children-time",
+    out: lines(
+      "without children: 0",
+      "before the wait: 0",
+      "exited with 3",
+      "the time of the child and of its child: 1",
+      "a forked child: 0",
+      OK,
+      "a wrong address is EFAULT: 1",
+      "the next program: 1",
+    ),
+    fails: {
+      typescript: "it doesn't know this call",
+      linux: "this is an import of WebAssembly",
+    },
+  },
   scene(
     "a child that nobody waits for gives its time to nobody",
     "spent uncollected",
@@ -715,6 +733,22 @@ const proc: readonly Case[] = [
       "status: self",
       "Uid lines: 1",
     ),
+  },
+  {
+    name: "/proc says which file a program is, however it was started",
+    script: "program-path",
+    out: lines(
+      ...[
+        "by its name",
+        "by a link",
+        "by /proc/self/exe",
+        "by a descriptor that closes with exec",
+      ].flatMap((way) => [way, "  itself: /work/program", "  others: /work/program"]),
+      "by the descriptor of a file without a name",
+      "  itself: deleted",
+      "  others: deleted",
+    ),
+    fails: { typescript: "it keeps the path by which the program was started" },
   },
   {
     name: "a program's name can't add a line to its status",

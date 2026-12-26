@@ -14,7 +14,8 @@ import { RebootCommand } from "../core/control/boot-types.ts"
 import { AREA, ASKED, KEPT, PROGRAM, WANTED_NAME } from "../kernel/core/area.ts"
 import { LONG_TIME, LongTime } from "../kernel/core/long-times.ts"
 import * as groups from "../kernel/core/memory-groups.ts"
-import { WINDOW_BYTES } from "../kernel/lane/layout.ts"
+import * as lane from "../kernel/lane/layout.ts"
+import { ALWAYS, SHAPES } from "../kernel/lane/shapes.ts"
 import {
   ActsAs,
   Answer,
@@ -299,7 +300,6 @@ const files: readonly Numbers[] = [
   values("dentry_flag", store.DentryFlag),
   states("DiskState", store.DiskState),
   states("Durable", store.Durable),
-  states("SiteState", store.SiteState),
   states("FileType", FileType),
   values("open_flag", OpenFlag),
   values("mode_flag", store.ModeFlag),
@@ -443,7 +443,7 @@ const core: readonly Numbers[] = [
   states("ActsAs", ActsAs),
   unsigned("path_how", PathHow),
   unsigned("area", AREA),
-  unsigned("lane", { WINDOW_BYTES }),
+  unsigned("lane", { WINDOW_BYTES: lane.WINDOW_BYTES }),
   fields("kept", KEPT),
   fields("wanted", WANTED_NAME),
   fields("asked", ASKED),
@@ -451,3 +451,8 @@ const core: readonly Numbers[] = [
 ]
 
 export const NUMBERS: readonly Numbers[] = processes.concat(files, features, program, core)
+/**
+ * What a program behind a lane and the Worker that answers it say to each other. Rust needs none of it, but their scripts have to be
+ * from the same build too. So it counts for the version.
+ */
+export const BEHIND_LANES: readonly unknown[] = [lane, ALWAYS, Array.from(SHAPES)]

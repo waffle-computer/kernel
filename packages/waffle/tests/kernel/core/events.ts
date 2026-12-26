@@ -20,12 +20,12 @@ import { EventProgram, inMs, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
 import { inTime, toRead } from "./polling.ts"
-import { BUFFER } from "./program.ts"
+import { BUFFER, type Piece } from "./program.ts"
 import { childOf, secondThread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
 const MOST = 2n ** 64n - 1n
-const NO_SUCH_FD = 40
+const [NO_SUCH_FD, SECOND_NAME] = [40, 30] as const
 const [SHORT_MS, LONG_MS, AN_HOUR_MS] = [20, 100_000, 3_600_000]
 const NS_PER_MS = 1e6
 const RAN_AND_RESTARTS = 1 | 2
@@ -176,6 +176,63 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("its count", program.moved, 8)
     f.equal("the number", program.view.getBigUint64(BUFFER, true), 7n)
     f.equal("what is behind it", program.bytes[BUFFER + 8], 0x55)
+  },
+  // Each is a write of its own, and the call ends at the first one that isn't as long as a number.
+  "several numbers in one write"(f) {
+    const [h, program] = programOf()
+    const event = program.eventfd(0, Flag.NONBLOCK)!
+    const write = (
+      what: string,
+      errno: number,
+      count: number,
+      ...lengths: readonly number[]
+    ): void => {
+      program.view.setBigUint64(BUFFER, 4n, true)
+      program.view.setBigUint64(BUFFER + 8, 5n, true)
+      let at = BUFFER
+      program.list(
+        ...lengths.map((length): Piece => {
+          at += length
+          return [at - length, length]
+        }),
+      )
+      f.equal(what, program.write(event), errno)
+      if (errno === 0) f.equal(`${what}: how much`, program.moved, count)
+    }
+    write("two", 0, 16, 8, 8)
+    f.equal("their sum", program.take(event), 9n)
+    write("two in one piece", Errno.INVAL, 0, 16)
+    write("a number and a half", 0, 8, 8, 4)
+    f.equal("the first one", program.take(event), 4n)
+    write("a half and a number", Errno.INVAL, 0, 4, 8)
+    write("an empty piece between them", 0, 16, 8, 0, 8)
+    f.equal("their sum", program.take(event), 9n)
+    f.equal("nearly the most", program.add(event, MOST - 5n), 0)
+    write("room for the first alone", 0, 8, 8, 8)
+    f.equal("the most", program.take(event), MOST - 1n)
+    f.isWhole(h)
+    isInRust(f, h, "eventfd", "fd_write", "fd_read")
+  },
+  "another file where an event was, between two numbers"(f) {
+    const [h, program] = programOf()
+    const other = new EventProgram(h)
+    other.by = secondThread(h)
+    const event = program.eventfd(0)!
+    const same = program.dup(event, SECOND_NAME)!
+    f.equal("nearly the most", program.add(event, MOST - 5n), 0)
+    program.view.setBigUint64(BUFFER, 4n, true)
+    program.view.setBigUint64(BUFFER + 8, 5n, true)
+    program.list([BUFFER, 8], [BUFFER + 8, 8])
+    onWaits(program, () => {
+      f.equal("close it", other.close(event), 0)
+      f.equal("another file there", other.eventfd(0), event)
+      f.equal("take the first", other.take(same), MOST - 1n)
+    })
+    f.equal("write both", program.write(event), 0)
+    f.equal("how much", program.moved, 16)
+    f.equal("the second went to the first file", program.take(same), 5n)
+    f.isWhole(h)
+    isInRust(f, h, "eventfd", "fd_write")
   },
   "how a descriptor is made"(f) {
     const [h, program] = programOf()

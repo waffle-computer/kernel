@@ -187,6 +187,8 @@ jobs:
               - "lab/files/src/shared/**"
               - "lab/{abi,combined/core,isolation}/**"
               - "packages/waffle/tests/{kernel,sim,store}/**"
+              # `bun run sim` also has suites for the core in Rust, which it builds.
+              - "packages/waffle/scripts/{build-kernel,kernel-module}.ts"
               - "package.json"
               - "bun.lock"
               - ".github/workflows/ci.yml"
@@ -247,6 +249,7 @@ jobs:
               - ".github/actions/program-optimizer/**"
               - ".github/actions/wafflify-cli/**"
               - ".github/actions/wafflify-wasm/**"
+              - ".github/actions/kernel-wasm/**"
               - ".github/actions/setup-tools/**"
               - ".github/actions/release-downloads/**"
               - ".github/actions/save-release-downloads/**"
@@ -262,7 +265,7 @@ jobs:
               - "packages/waffle/scripts/packed-source/**"
               - "packages/waffle/tests/fixtures/n1-wasm-programs.ts"
               - "packages/waffle/tests/kernel/guests/forks/**"
-              - "packages/waffle/tooling/{ci-paths.test,host-interface,program-tools-package,libc/program-sdk-smoke,fixtures/program-sdk-consumer}.ts"
+              - "packages/waffle/tooling/{ci-paths.test,host-interface,built-wasm,program-tools-package,libc/program-sdk-smoke,fixtures/program-sdk-consumer}.ts"
               - "packages/waffle/tooling/program/**"
               - "tools/ci-*.ts"
               - "tools/fixtures/{stock-locks,stock-process,threaded-fork-roots,threaded-generator}.c"
@@ -327,12 +330,14 @@ jobs:
               - "packages/waffle/runtime.ts"
               - "packages/waffle/index.ts"
               - "packages/waffle/support.ts"
+              - "packages/waffle/vite.ts"
               - "packages/waffle/workspaces.ts"
               - "package.json"
               - "packages/waffle/package.json"
               - "bun.lock"
               - "rust-toolchain.toml"
               - ".github/actions/wafflify-wasm/**"
+              - ".github/actions/kernel-wasm/**"
               - "crates/{Cargo.toml,Cargo.lock}"
               - "crates/{wafflify,wafflify-cli,wafflify-wasm}/**"
               - "packages/waffle/scripts/build-wafflify.ts"
@@ -357,7 +362,7 @@ jobs:
               - "tools/program-pack.ts"
               - "tools/program-symbols.ts"
               - "packages/waffle/tooling/build-gpu-fixture.ts"
-              - "packages/waffle/tooling/{gpu-*,program-tools-package}.ts"
+              - "packages/waffle/tooling/{gpu-*,built-wasm,program-tools-package}.ts"
               - "packages/waffle/scripts/pack-runtime.ts"
               - "packages/waffle/scripts/runtime-archive.ts"
               - "packages/waffle/scripts/packed-source/**"
@@ -417,12 +422,13 @@ jobs:
               - "packages/waffle/scripts/build-wasi-libc.sh"
               - "packages/waffle/tooling/libc/**"
               - ".github/actions/wafflify-wasm/**"
+              - ".github/actions/kernel-wasm/**"
               - "crates/Cargo.lock"
               - "crates/Cargo.toml"
               - "crates/wafflify/**"
               - "crates/wafflify-wasm/**"
               - "packages/waffle/scripts/build-wafflify.ts"
-              - "packages/waffle/tooling/program-tools-package.ts"
+              - "packages/waffle/tooling/{built-wasm,program-tools-package}.ts"
               - "packages/waffle/scripts/build-rust-sysroot-fixtures.ts"
               - "packages/waffle/scripts/fixture-sysroot.ts"
               - "rust-toolchain.toml"
@@ -466,7 +472,7 @@ jobs:
               - ".github/workflows/release.yml"
               - ".github/actions/wafflify-wasm/**"
               - "packages/waffle/scripts/build-wafflify.ts"
-              - "packages/waffle/tooling/program-tools-package.ts"
+              - "packages/waffle/tooling/{built-wasm,program-tools-package}.ts"
               - "packages/waffle/prepare.ts"
               - "packages/waffle/memory/wasm-pages.ts"
               - "packages/waffle/memory/wafflify-limits.ts"
@@ -507,12 +513,20 @@ jobs:
               - "crates/wafflify/**"
               - "crates/Cargo.{toml,lock}"
               - ".github/actions/wafflify-wasm/**"
+              # The C library, the programs and the browser of the cases for programs.
+              - ".github/actions/{playwright-browsers,ubuntu-main-archive,wasi-libc-cache}/**"
+              - "packages/waffle/cmake/**"
+              - "packages/waffle/scripts/{build-wasi-libc.sh,wasi-libc.json}"
+              - "packages/waffle/tests/programs/**"
+              - "packages/waffle/tests/fixtures/*.{c,h,expected}"
+              - "packages/waffle/tests/pthread-conformance/vendor/**"
+              - "tools/wasi-cxx-sysroot-outputs.txt"
               # The core in TypeScript, which has to do the same, and what the tests of both need.
               - "packages/waffle/{core,interrupt,kernel,link,memory,proc,store,vfs}/**"
-              - "packages/waffle/tests/kernel/**"
+              - "packages/waffle/tests/{kernel,sim}/**"
               - "lab/**"
-              - "packages/waffle/scripts/{build-kernel,kernel-module}.ts"
-              - "packages/waffle/tooling/{kernel-numbers,kernel-tables}.ts"
+              - "packages/waffle/scripts/{build-kernel,build-kernel-files,kernel-module}.ts"
+              - "packages/waffle/tooling/{built-wasm,kernel-numbers,kernel-tables,program-tools-package}.ts"
               - "packages/waffle/tooling/test-stall/**"
               # Both switch on the checks of the kernel's lock.
               - "{bunfig.toml,packages/waffle/bunfig.toml}"
@@ -520,9 +534,9 @@ jobs:
               # What the tests' runner and the tools for its programs are made of.
               - "packages/waffle/browser/net/**"
               - "packages/waffle/preview/**"
-              - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command}.ts"
+              - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command,runtime-archive}.ts"
               - "packages/waffle/testing/**"
-              - "packages/waffle/tests/{helpers,page,programs,store}/**/*.ts"
+              - "packages/waffle/tests/{helpers,page,store}/**/*.ts"
               - "packages/waffle/tests/{collect-garbage,dns-lab,precise-retainers,preview-host-reference,subprocess-caps}.ts"
               # And what those of the page's API import besides.
               - "packages/waffle/{index,support}.ts"
@@ -598,6 +612,19 @@ jobs:
             packages/waffle/interrupt/wafflify.sha256
             packages/waffle/interrupt/wafflify.input-hash
           key: ${{ steps.wafflify-key.outputs.key }}
+      - name: Identify the inputs of the kernel's core
+        id: kernel-key
+        run: node packages/waffle/scripts/build-kernel-files.ts --cache-key >> "$GITHUB_OUTPUT"
+      - name: Cache exact-input kernel core
+        uses: actions/cache@v4
+        id: kernel-artifact
+        with:
+          path: |
+            packages/waffle/kernel/core/kernel.wasm
+            packages/waffle/kernel/core/kernel-lanes.wasm
+            packages/waffle/kernel/core/kernel.sha256
+            packages/waffle/kernel/core/kernel.input-hash
+          key: ${{ steps.kernel-key.outputs.key }}
       # The staged binary depends only on these inputs, so a change elsewhere restores it instead
       # of compiling, and a change with no relay consumers skips it even on a cache miss.
       - uses: actions/cache@v4
@@ -611,7 +638,7 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - uses: dtolnay/rust-toolchain@stable
-        if: steps.wafflify-artifact.outputs.cache-hit != 'true'
+        if: steps.wafflify-artifact.outputs.cache-hit != 'true' || steps.kernel-artifact.outputs.cache-hit != 'true'
         with:
           toolchain: 1.98.1
           targets: wasm32-unknown-unknown
@@ -629,6 +656,22 @@ jobs:
             packages/waffle/interrupt/wafflify-prepare.wasm
             packages/waffle/interrupt/wafflify.sha256
             packages/waffle/interrupt/wafflify.input-hash
+          if-no-files-found: error
+          retention-days: 7
+      - name: Build the kernel's core on a cache miss
+        if: steps.kernel-artifact.outputs.cache-hit != 'true'
+        run: node packages/waffle/scripts/build-kernel-files.ts
+      - name: Verify the kernel's core before upload
+        run: node packages/waffle/scripts/build-kernel-files.ts --verify
+      - name: Upload the kernel's core
+        uses: actions/upload-artifact@v4
+        with:
+          name: waffle-kernel-wasm
+          path: |
+            packages/waffle/kernel/core/kernel.wasm
+            packages/waffle/kernel/core/kernel-lanes.wasm
+            packages/waffle/kernel/core/kernel.sha256
+            packages/waffle/kernel/core/kernel.input-hash
           if-no-files-found: error
           retention-days: 7
       - uses: ./.github/actions/relay-cargo-cache
@@ -674,6 +717,7 @@ jobs:
         continue-on-error: true
         env:
           WAFFLE_WAFFLIFY_PREBUILT: "1"
+          WAFFLE_KERNEL_PREBUILT: "1"
         run: |
           bun run pack
           shopt -s failglob
@@ -753,6 +797,7 @@ jobs:
         working-directory: site
         run: bun run test
       - uses: ./.github/actions/wafflify-wasm
+      - uses: ./.github/actions/kernel-wasm
       - name: Install workspace dependencies
         id: root-install
         run: bun install --frozen-lockfile --ignore-scripts
@@ -998,6 +1043,7 @@ jobs:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-${{ runner.arch }}-bun-pm-v2-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'site/bun.lock') }}
       - uses: ./.github/actions/wafflify-wasm
+      - uses: ./.github/actions/kernel-wasm
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run prepare:package
       - uses: actions/cache@v4
@@ -1052,13 +1098,15 @@ jobs:
   browser-parallel:
     name: Browser (${{ matrix.name }})
     needs: artifacts
-    # One browser per runner: together they reached the time limit of the kernel's tests on a slow one.
+    # One browser per runner: together they reached the time limit of the kernel's tests on a slow one. For the same reason WebKit
+    # and Bun have two runners. One half of the kernel's tests is here, the other is in `browser-webkit` with all else in WebKit.
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { engine: chromium, name: Chromium }
-          - { engine: firefox, name: Firefox }
+          - { engine: chromium, name: Chromium, kernel: chromium new --side-by-side 3 }
+          - { engine: firefox, name: Firefox, kernel: firefox new --side-by-side 3 }
+          - { engine: webkit, name: WebKit and Bun, kernel: "webkit,bun new --side-by-side 2 --share 2/2" }
     # Playwright 1.65.2 browsers are proven on Ubuntu 24.04; move the pin deliberately with a green run.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -1076,6 +1124,7 @@ jobs:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-${{ runner.arch }}-bun-pm-v2-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'site/bun.lock') }}
       - uses: ./.github/actions/wafflify-wasm
+      - uses: ./.github/actions/kernel-wasm
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run prepare:package
       - uses: actions/cache/restore@v4
@@ -1118,10 +1167,10 @@ jobs:
         working-directory: packages/waffle
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
-        run: bun tests/kernel/run.ts change ${{ matrix.engine }} new --side-by-side 3 --known-seconds 5
+        run: bun tests/kernel/run.ts change ${{ matrix.kernel }} --known-seconds 5
       - name: Run the browser matrix in one browser
         id: browser-tests
-        if: needs.artifacts.outputs.browser == 'true'
+        if: needs.artifacts.outputs.browser == 'true' && matrix.engine != 'webkit'
         shell: bash
         run: bun run test:browser --engine ${{ matrix.engine }} 2>&1 | tee "$RUNNER_TEMP/waffle-browser-parallel-protocol.log"
         env:
@@ -1145,7 +1194,7 @@ jobs:
           bun packages/waffle/scripts/test-installed.ts \
             bun scripts/test-browser.ts --engine chromium --filter audio-browser
       - name: Retain browser parallel failure protocol
-        if: failure() && needs.artifacts.outputs.browser == 'true'
+        if: failure() && needs.artifacts.outputs.browser == 'true' && matrix.engine != 'webkit'
         uses: actions/upload-artifact@v4
         with:
           name: browser-protocol-${{ matrix.engine }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1163,9 +1212,8 @@ jobs:
     needs: artifacts
     # Playwright 1.65.2 browsers are proven on Ubuntu 24.04; move the pin deliberately with a green run.
     runs-on: ubuntu-24.04
-    # Runner-pool cost guard; storage has case/phase hang guards. Most full runs take 31 to 42
-    # minutes, but on a slow runner the same steps take up to 1.4 times as long and passed 45.
-    timeout-minutes: 60
+    # Runner-pool cost guard; storage has case/phase hang guards. A slow runner takes up to 1.4 times as long as others.
+    timeout-minutes: 45
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.libc_or_browser == 'true'
     steps:
       - uses: actions/checkout@v4
@@ -1180,6 +1228,7 @@ jobs:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-${{ runner.arch }}-bun-pm-v2-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'site/bun.lock') }}
       - uses: ./.github/actions/wafflify-wasm
+      - uses: ./.github/actions/kernel-wasm
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run prepare:package
       - uses: actions/cache@v4
@@ -1354,13 +1403,13 @@ jobs:
           bun run test:wayland-sdk
       # The kernel's programs, threads, terminals, sockets and file store. Linux says what is right.
       # Its scratch stays in /tmp: a browser's own folders below the runner's temp get too long a path.
-      - name: Test the kernel in WebKit and Bun
+      - name: Test one half of the kernel in WebKit and Bun
         if: needs.artifacts.outputs.browser == 'true'
         working-directory: packages/waffle
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
         # Two parts keep all four processors busy here. A third only makes each of them slower.
-        run: bun tests/kernel/run.ts change webkit,bun new --side-by-side 2 --known-seconds 5
+        run: bun tests/kernel/run.ts change webkit,bun new --side-by-side 2 --share 1/2 --known-seconds 5
       - uses: ./.github/actions/ubuntu-main-archive
         if: needs.artifacts.outputs.browser == 'true'
       # They also run on Linux, in a system of their own that an ordinary user makes. Ubuntu forbids that by default.
@@ -1432,6 +1481,7 @@ jobs:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-${{ runner.arch }}-bun-pm-v2-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'site/bun.lock') }}
       - uses: ./.github/actions/wafflify-wasm
+      - uses: ./.github/actions/kernel-wasm
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run prepare:package
       - uses: actions/cache/restore@v4
@@ -1617,7 +1667,8 @@ jobs:
   kernel-core:
     name: Kernel core in Rust (${{ matrix.name }})
     needs: artifacts
-    # Each half takes about as long as the other. The first one has all that `listed.ts` asks about, so nothing goes from one to the other.
+    # The halves run side by side, because one after the other they would be the slowest job. The first one has all that `listed.ts`
+    # asks about, so nothing goes from one to the other.
     strategy:
       fail-fast: false
       matrix:
@@ -1677,6 +1728,10 @@ jobs:
           mkdir "$LAB_REACHED"
           (cd packages/waffle && bun tests/kernel/run.ts contract,core-scripts,compare bun --side-by-side "$(nproc)" --minutes 30)
           bun packages/waffle/tests/kernel/core/listed.ts
+      # The Core job has the same suites with the core in TypeScript.
+      - name: Simulate the kernel's lock, pipes and file locks with the core in Rust
+        if: matrix.half == 'programs'
+        run: bun run test:sim:rust
       - name: Get the programs that the kernel's tests start
         if: matrix.half == 'programs'
         run: bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"
@@ -1690,6 +1745,60 @@ jobs:
         run: |
           LAB_CORE=rust bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/page ./tests/kernel/sockets ./tests/kernel/preview --parallel=4
           LAB_CORE=rust-checked bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/abi/emptied-file.test.ts --parallel=4
+      # The browser comes after those tests, because some of them start any browser that is there.
+      - uses: actions/cache/restore@v4
+        id: sdk
+        if: matrix.half == 'programs'
+        with:
+          path: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
+          key: ${{ runner.os }}-wasi-sdk-35-${{ env.WASI_SDK_SHA256 }}
+      - name: Install pinned wasi-sdk 35
+        if: matrix.half == 'programs' && steps.sdk.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          node "$GITHUB_WORKSPACE/tools/ci-release-download.ts" https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-x86_64-linux.tar.gz wasi-sdk.tar.gz 300000
+          printf '%s  %s\n' "$WASI_SDK_SHA256" wasi-sdk.tar.gz | sha256sum --check --status
+          tar -xzf wasi-sdk.tar.gz
+          rm wasi-sdk.tar.gz
+      - name: Cache singular patched libc for guest programs
+        if: matrix.half == 'programs'
+        uses: ./.github/actions/wasi-libc-cache
+      - name: Resolve the Playwright browser cache key
+        id: playwright-cache
+        if: matrix.half == 'programs'
+        run: |
+          browsers=$(bun --no-install -e 'const { createRequire } = require("node:module"); const { dirname, join } = require("node:path"); const local = createRequire(require.resolve("playwright/package.json")); console.log(join(dirname(local.resolve("playwright-core/package.json")), "browsers.json"))')
+          test -s "$browsers"
+          . /etc/os-release
+          echo "key=${RUNNER_OS:?}-${RUNNER_ARCH:?}-${ID:?}${VERSION_ID:?}-playwright-v1-$(sha256sum "$browsers" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        if: matrix.half == 'programs'
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.playwright-cache.outputs.key }}
+      - name: Install Chromium and its system dependencies
+        if: matrix.half == 'programs'
+        uses: ./.github/actions/playwright-browsers
+        with:
+          browsers: chromium
+      # The jobs of the browsers run the same cases with the core in TypeScript. In Bun programs have no threads, so a third of
+      # `programs` runs only in a page. The scratch stays in /tmp: a browser's folders get too long a path below the runner's temp.
+      - name: Run the cases of programs with the core in Rust
+        if: matrix.half == 'programs'
+        working-directory: packages/waffle
+        env:
+          LAB_CORE: rust
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
+        run: bun tests/kernel/run.ts programs,threads,terminals,late chromium,bun new --side-by-side 3 --known-seconds 5
+      # Some of the notes about what fails are of one core alone. Without this run nobody would see that one of them is too old.
+      - name: Run the older C programs with the core in Rust
+        if: matrix.half == 'programs'
+        working-directory: packages/waffle
+        env:
+          LAB_CORE: rust
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
+        run: bun tests/kernel/run.ts c-programs chromium new --side-by-side 3 --known-seconds 5
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 
