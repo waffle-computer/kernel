@@ -10,14 +10,13 @@
 use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, begin};
 use crate::held::{Step, keep, opened};
 use crate::inodes::has_disk_worker;
-use crate::loads::ask_for;
+use crate::loads::{ask_for, refused};
 use crate::needs::Need;
 use crate::notices::{is_heard, tell_open};
 use crate::pages::{Halt, page_index, page_offset, place_of};
 use crate::{events, notices, pipes, proc, signal_files, sockets, terminals, timers};
 use abi::layout::{Device, Errno, FileKind, FileType, told};
 use abi::{Answer, LongAnswer, Refusal, Reply, Stop};
-use ground::bytes::Bytes;
 use ground::host;
 use ground::ids::{FileId, HandleId, InodeId, Node, PageId};
 use ground::lock::{self, Locked, Outside};
@@ -190,7 +189,7 @@ fn read_at_place(
                 }
                 keep(locked, me, file, step);
                 let reader = Reader::of(file)?;
-                let count = reader.copy_file(me.area().stage(), position, bytes)?;
+                let count = reader.copy_file(me, position, bytes)?;
                 reader.tell(locked, count, step);
                 Ok(count)
             })
@@ -397,7 +396,7 @@ impl Reader {
     #[inline(always)]
     fn look_at(self, me: Caller, position: f64, bytes: u32) -> Result<u32, Halt> {
         let seen = self.row.seq().load();
-        let copied = self.copy_file(me.area().stage(), position, bytes);
+        let copied = self.copy_file(me, position, bytes);
         me.area().fence().settle_loads();
         // What was read holds together only if nothing has changed since then.
         if seen & 1 != 0 || self.row.seq().load() != seen {
@@ -406,16 +405,16 @@ impl Reader {
         copied
     }
     #[inline(always)]
-    fn copy_file(self, stage: &Bytes, from: f64, bytes: u32) -> Result<u32, Halt> {
+    fn copy_file(self, me: Caller, from: f64, bytes: u32) -> Result<u32, Halt> {
         if self.is_file() {
-            self.copy(stage, from, bytes)
+            self.copy(me, from, bytes)
         } else {
             Err(Halt::Refused(Refusal::NotHere))
         }
     }
-    /// Copies what one step brings from `from` on to `stage`, unless a page of it is only on disk. Marks the pages as used.
+    /// Copies what one step brings from `from` on to the stage, unless a page of it is only on disk. Marks the pages as used.
     #[inline(always)]
-    fn copy(self, stage: &Bytes, from: f64, bytes: u32) -> Result<u32, Halt> {
+    fn copy(self, me: Caller, from: f64, bytes: u32) -> Result<u32, Halt> {
         let left = self.row.size().get() - from;
         // A position is a number for JavaScript, so it could be none.
         if left <= 0.0 || left.is_nan() {
@@ -427,6 +426,7 @@ impl Reader {
         } else {
             most
         };
+        let stage = me.area().stage();
         let can_leave = has_disk_worker();
         let mut index = page_index(from);
         let mut offset = page_offset(from, index);
@@ -435,6 +435,10 @@ impl Reader {
             let part = (PAGE_BYTES - offset).min(count - done);
             let to = stage.part(done, part);
             match place_of(self.row, index) {
+                // What comes before a page that cannot be read is right. The next read gets the error.
+                Place::OnDisk if done > 0 && is_lost(me.number(), self.inode, index) => {
+                    return Ok(done);
+                }
                 Place::OnDisk => return Err(Halt::Cold(index)),
                 Place::Hole => to.clear(),
                 Place::In(page) => {
@@ -450,6 +454,12 @@ impl Reader {
         }
         Ok(count)
     }
+}
+/// Whether this call has asked for the pages of the file from `first` on, and the disk could not bring them. The caller is one number
+/// here, because all of it would need a stack.
+#[inline(never)]
+fn is_lost(caller: u32, file: InodeId, first: u32) -> bool {
+    refused(Caller::of(caller).slot.load(), Some(file), first).is_err()
 }
 /// Nobody writes a file, moves its position or closes it while the lock is taken. Whoever watches the file hears of the read.
 #[inline(always)]
@@ -471,7 +481,7 @@ fn step_shared(
             return Err(Halt::Refused(Refusal::NotHere));
         }
         let from = reader.position.get();
-        let count = reader.copy(me.area().stage(), from, bytes)?;
+        let count = reader.copy(me, from, bytes)?;
         keep(locked, me, file, step);
         let whole = reader.whole(me, from, bytes, count);
         locked.set_hot(reader.position, from + whole as f64);
