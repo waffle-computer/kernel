@@ -12,6 +12,8 @@ export interface Reach {
    * asked, its folder was still the site's. A clear came before the answer, and nobody can take a question back.
    */
   breaks(isInTime: boolean): void
+  /** The client has asked in vain, and the site's files are broken. */
+  refused(): void
   /** The client has the site's own file open now. */
   opened(): void
   closed(): void
@@ -41,7 +43,7 @@ class SiteDirectory implements Directory {
   }
   async *keys(): AsyncIterable<string> {
     await this.reach.answer()
-    for await (const { name } of this.inside.values()) yield name
+    for (const { name } of await this.heard(Array.fromAsync(this.inside.values()))) yield name
   }
   async getFileHandle(name: string, options?: { create?: boolean }): Promise<object> {
     const entry = await this.ask(() => this.inside.getFileHandle(name, options))
@@ -61,11 +63,19 @@ class SiteDirectory implements Directory {
     // It breaks the files at once, if it does.
     const answer = work()
     if (!wasBroken && origin.opfs.originBroken) this.reach.breaks(isInTime)
-    return answer
+    return this.heard(answer)
+  }
+  private async heard<T>(answer: Promise<T>): Promise<T> {
+    try {
+      return await answer
+    } catch (error) {
+      if (this.reach.origin.opfs.originBroken) this.reach.refused()
+      throw error
+    }
   }
   async removeEntry(name: string): Promise<void> {
     await this.reach.answer()
-    await this.inside.removeEntry(name)
+    await this.heard(this.inside.removeEntry(name))
   }
   /** A file that a clear has taken from the site can still be written, and nobody will ever read it. */
   private watched(handle: DiskFile, name: string): DiskFile {

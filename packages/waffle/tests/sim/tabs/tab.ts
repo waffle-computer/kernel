@@ -84,6 +84,11 @@ export class Tab {
   /** Its disk Worker has opened the workspace's file, now or before. */
   hasFile = false
   isFileOpen = false
+  /**
+   * Its disk Worker was refused the site's files, because they were broken, and each time no page could help that. The page hears of it
+   * later, and by then another clear can have mended them.
+   */
+  isRefusedByChance: boolean | undefined
   /** So many of its changes are in the workspace's file. */
   savedChanges = 0
   /** When it last had the volume, in ms, and which of the browser's locks that was. */
@@ -118,6 +123,10 @@ export class Tab {
     if (worker?.actor.name !== client || (isOpen && worker.isEnding)) return
     this.isFileOpen = isOpen
     this.hasFile ||= isOpen
+  }
+  isRefused(client: string, isByChance: boolean): void {
+    if (this.page.workers.at(-1)?.actor.name !== client) return
+    this.isRefusedByChance = isByChance && this.isRefusedByChance !== false
   }
   /** The site's data is gone, and with it the files that its runtime has open. */
   isCleared(): void {

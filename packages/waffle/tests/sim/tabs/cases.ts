@@ -241,6 +241,23 @@ export const excusedCases = {
       steps: [step(Act.PUBLISH, 1, 50), step(Act.CRASH, 1, 3), step(Act.CLEAR, 0, REST_MS, 2)],
     },
   },
+  // The files are broken by such a question, and the first tab comes back to them. Before its page hears that, the second clear is over.
+  "a second clear before a tab can say that the first one has broken the files": {
+    excuse: Excuse.BROKEN_FILES,
+    input: {
+      engine: Engine.Chromium,
+      tabs: [PHONE, DESKTOP],
+      steps: [
+        step(Act.BLINK, 0, 60, 2),
+        step(Act.CRASH_DISK, 2, 3, 2),
+        step(Act.SHOW, 1, 3, 3),
+        step(Act.OPEN, 2, 3, 2),
+        step(Act.CRASH, 0, 0, 5),
+        step(Act.CLEAR, 1, 150),
+        step(Act.CLEAR, 1, 3),
+      ],
+    },
+  },
 } as const satisfies Readonly<Record<string, ExcusedCase>>
 
 /** Planted faults right beside an exception, or that take a rare history, each with a history that has to find it. */
@@ -408,7 +425,8 @@ export const faultCases: Readonly<Record<string, TabsInput>> = {
   "reports-a-loss-that-is-none":
     repairedCases["a tab that is refused its volume and leaves just then"]!,
 }
-/** Hardly any draw of these finds the fault, so the test begins with the one that does. All others begin with the first. */
+/** Hardly any draw of these comes to what the test is about, so it begins with the one that does. All others begin with the first. */
 export const FIRST_DRAW: Readonly<Record<string, number>> = {
   "waits-only-for-the-turn-of-its-leader": 41,
+  "a second clear before a tab can say that the first one has broken the files": 0x8976e2,
 }

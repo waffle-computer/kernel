@@ -21,8 +21,8 @@ const SILENCE_MS = 5000
 /** A page waits a second for the browser to end its disk Worker, before it asks who has the lock. Times in ms are not quite exact. */
 const WORKER_ENDS_MS = 999
 /**
- * Then it asks for a lock and hears two answers. It can stand still meanwhile, so that has to fit into so many looks at which it runs,
- * and never into less than this.
+ * Then it asks for a lock and hears two answers. It can stand still meanwhile, so that has to fit into the last five looks at which
+ * it ran, which is `ASKS_MS / LOOK_MS`, and never into less than this.
  */
 const ASKS_MS = 100
 /** A disk Worker waits for half a second before it takes the volume from a stopped page, and asks the browser a few times. */
@@ -38,7 +38,6 @@ const SETTLE_MS = 8000
 /** Of the site, as far as the rules need it. */
 export interface Tabs {
   readonly tabs: readonly Tab[]
-  readonly browser: { readonly isBrokenByChance: boolean }
   /** What the browser gives now to one that asks for the first time. */
   readonly locks: FakeLocks
   /** In ms. */
@@ -50,12 +49,7 @@ export interface Tabs {
 const RESTART = /Restart the browser/
 
 /** `hasRival`: another tab has the volume, or had it just now. */
-interface Facts {
-  readonly hasRival: boolean
-  /** Chromium's files are broken for every tab, and no page can help it. */
-  readonly isBroken: boolean
-}
-type IsTrue = (tab: Tab, facts: Facts) => boolean
+type IsTrue = (tab: Tab, hasRival: boolean) => boolean
 type Reasons = readonly (readonly [says: RegExp, isTrue: IsTrue])[]
 /** Whoever reads this knows what to do. */
 const CLEARED = /cleared.*([Rr]eload|loaded again)/
@@ -66,16 +60,14 @@ const waitFor = ({ isReady }: Tab): Wait | undefined => (isReady ? undefined : W
 const isOld = ({ runtimeClears }: Tab): boolean => runtimeClears > 0
 const isHarmed = (tab: Tab): boolean => tab.hasClearBegun || tab.hasCrashed
 const LEFT = [/left the workspace/, (tab: Tab) => tab.hasLeft || isHarmed(tab)] as const
-const ENDED = [
-  /no longer holds/,
-  (tab: Tab, { isBroken }: Facts) => isHarmed(tab) || tab.wasHidden || isBroken,
-] as const
+const LOST = /no longer holds/
+const ENDED = [LOST, (tab: Tab) => isHarmed(tab) || tab.wasHidden] as const
 const REASONS: Readonly<Record<Over, Reasons>> = {
   [Over.Lease]: [LEFT, [/parked its storage/, (tab) => tab.page.window.isAway], ENDED],
   [Over.Start]: [
     LEFT,
     [/hid before/, (tab) => tab.page.window.isAway],
-    [RIVAL, (_tab, { hasRival }) => hasRival],
+    [RIVAL, (_tab, hasRival) => hasRival],
     ENDED,
   ],
 }
@@ -111,18 +103,18 @@ export class Rules {
   }
   over(tab: Tab, what: Over, reason: unknown): void {
     const { message = "" } = (reason ?? {}) as Partial<Error>
-    const facts = { hasRival: this.hasRival(tab), isBroken: this.site.browser.isBrokenByChance }
-    const isToldBy = (known: Facts): boolean =>
-      REASONS[what].some(([says, isTrue]) => says.test(message) && isTrue(tab, known))
-    const isTold = isToldBy({ ...facts, isBroken: false })
-    if (!isTold && isToldBy(facts)) return this.reach(Excuse.BROKEN_FILES)
+    const hasRival = this.hasRival(tab)
+    const isTold = REASONS[what].some(
+      ([says, isTrue]) => says.test(message) && isTrue(tab, hasRival),
+    )
+    if (!isTold && tab.isRefusedByChance && LOST.test(message))
+      return this.reach(Excuse.BROKEN_FILES)
     this.check(Rule.TELLS_WHY, isTold, `a ${what} ends with "${message}"`, tab)
   }
   ended(tab: Tab): void {
     const { error } = tab.state
     if (!error) return this.check(Rule.TELLS_WHY, tab.hasLeft, "a presence ends by itself", tab)
-    if (this.site.browser.isBrokenByChance && RESTART.test(error.message))
-      return this.reach(Excuse.BROKEN_FILES)
+    if (tab.isRefusedByChance && RESTART.test(error.message)) return this.reach(Excuse.BROKEN_FILES)
     const isTold =
       (tab.hasClearBegun && CLEARED.test(error.message)) ||
       (tab.hasCrashed && CRASHED.test(error.message))

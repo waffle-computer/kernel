@@ -13,9 +13,9 @@ const DRAWS = 40
 const code = await prepareSubject(tabsSuite)
 
 /** None of the draws breaks a rule. Answers which rare states and exceptions some of them came to. */
-async function goesWell(input: TabsInput): Promise<ReadonlySet<string>> {
+async function goesWell(input: TabsInput, first = 0): Promise<ReadonlySet<string>> {
   const met = new Set<string>()
-  for (let draw = 0; draw < DRAWS; draw++) {
+  for (let draw = first; draw < first + DRAWS; draw++) {
     const decisions = new SeededDecisions(BigInt(draw))
     const report = await runCase(code, { seed: 0n, input, decisions })
     expect(report.violation).toBeUndefined()
@@ -32,7 +32,8 @@ test.each(Object.entries(repairedCases))(
 )
 test.each(Object.entries(excusedCases))(
   "%s goes well, and some draw needs the exception",
-  async (_name, { input, excuse }) => expect(await goesWell(input)).toContain(excuse),
+  async (name, { input, excuse }) =>
+    expect(await goesWell(input, FIRST_DRAW[name])).toContain(excuse),
   HANG_MS,
 )
 

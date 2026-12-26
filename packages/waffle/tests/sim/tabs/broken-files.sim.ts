@@ -29,6 +29,7 @@ async function breaksOf(prepare: Prepare, before: number, meanwhile: number): Pr
     client: new OpfsClient("disk"),
     answer: () => answer,
     breaks: (isInTime) => void breaks.push(isInTime),
+    refused: nothing,
     opened: nothing,
     closed: nothing,
     writes: nothing,

@@ -53,6 +53,7 @@ export class Site {
     this.browser = new Browser(world, engine, {
       opened: (client) => this.ownerOf(client).hearsOfFile(client, true),
       closed: (client) => this.ownerOf(client).hearsOfFile(client, false),
+      refused: (client, isByChance) => this.ownerOf(client).isRefused(client, isByChance),
       writes: (client, bytes, before) => this.wrote(client, bytes, before),
       asksForAll: (client) => {
         const asker = this.pageNamed(client)
@@ -182,6 +183,7 @@ export class Site {
     }
     tab.hasDiskSpoken = tab.isSaving = tab.hasFile = tab.isFileOpen = false
     tab.savedChanges = 0
+    tab.isRefusedByChance = undefined
     void this.run(worker.actor, "serve", (program) =>
       program.serve(far as unknown as MessagePort, device),
     )
