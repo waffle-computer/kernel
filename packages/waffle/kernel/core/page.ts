@@ -19,7 +19,9 @@ import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
 import { Errno, P, PAGE_OWNER, PROC_BASE } from "../core-ts/combined/kernel/layout.ts"
 import { type Stat, Time } from "../core-ts/files/src/store.ts"
 import { AREA, ASKED, ROOM } from "./area.ts"
+import type { Filling } from "../core-ts/combined/unfinished.ts"
 import { type CoreModules, type Imports, offeredBy, RustCore } from "./core.ts"
+import type { Contents } from "./host-calls.ts"
 import { answerOf } from "./reply.ts"
 import { ActsAs, Answer, NEEDS_MORE, Step } from "./shared-numbers.ts"
 import { areaOf, pagesIn, roomOf } from "./tables.ts"
@@ -522,6 +524,26 @@ export class PageCore {
       if (answer === Answer.NOT_HERE || answer === Answer.NEEDS) return undefined
       return answer < 0 ? answer : Number(BigInt.asUintN(COUNT_BITS, reply))
     }
+  }
+  /**
+   * Keeps the file in this row, while it waits for what `source` stands for. Answers a descriptor and one, or 0 when it waits for
+   * something else by now. Otherwise as `make`, and an errno is below 0.
+   */
+  keep(slot: number, row: number, source: Int32Array): number | undefined {
+    const process = this.prepared(slot, AS_ITSELF)
+    return process === undefined ? undefined : this.instance!.core.keepWaiting(process, row, source)
+  }
+  /**
+   * Puts up to 4 MiB of its contents into a file that waits for them. Answers the page where the next step begins, or 0 when the file
+   * has them all, or waits for them no longer. Otherwise as `keep`.
+   */
+  fill(slot: number, filling: Filling, contents: Contents): number | undefined {
+    const process = this.prepared(slot, AS_ITSELF)
+    if (process === undefined) return undefined
+    const next = this.instance!.core.bringStep(process, filling, contents)
+    if (next !== Answer.NEEDS) return next
+    this.waiting.add(process)
+    return BLOCK
   }
   private elsewhere(): number | undefined {
     if (this.moved === 0) return undefined

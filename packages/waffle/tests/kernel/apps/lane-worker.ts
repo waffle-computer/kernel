@@ -8,15 +8,21 @@ import type {
   RunnerNews,
   ToLaneWorker,
 } from "../../../kernel/lane/messages.ts"
-import { LANES } from "../../../kernel/core.ts"
+import { type CoreModules, LANES, type RustCore } from "../../../kernel/core.ts"
+import { LaneCore } from "../../../kernel/core/lane-core.ts"
 import { type ImageData, SystemImage } from "../../../kernel/late/system-image.ts"
 import { addFeatures } from "../../../kernel/features.ts"
 import { compile } from "../../../kernel/worker/compile.ts"
 import { type BellOf, Files, Kernel, type KernelLayout } from "../core.ts"
+import { type AnyRustCore, ownCore } from "./own-core.ts"
 
 export interface LaneStart {
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
+  /** The core in Rust that the page has, if it has one. */
+  readonly core?: CoreModules | undefined
+  /** What makes the calls of lanes in it. */
+  readonly module?: WebAssembly.Module | undefined
   readonly bell: BellOf
   readonly image: ImageData
   /** What the page had told of before this Worker started. */
@@ -49,10 +55,22 @@ class StuckFiles extends Files {
     return this.kernel.blockUntil(this.waiter)
   }
 }
+/** The same with the core in Rust, which reads a program's file by itself. */
+const stuck =
+  (kernel: Kernel) =>
+  (OfBuild: AnyRustCore): AnyRustCore =>
+    class extends OfBuild {
+      override readProgram(...given: Parameters<RustCore["readProgram"]>): number {
+        const [, , , , { waiter }] = given
+        return kernel.blockUntil(waiter)
+      }
+    }
 let host: LaneHost | undefined
-function start({ memory, at, bell, image, adapters, spins, isStuck }: LaneStart): void {
+function start(given: LaneStart): void {
+  const { memory, at, core, module, bell, image, adapters, spins, isStuck } = given
   addFeatures()
   const kernel = new Kernel(memory, at, LANES, bell)
+  const { coreOf } = ownCore(isStuck ? stuck(kernel) : (Usual) => Usual)
   host = new LaneHost(
     kernel,
     isStuck ? new StuckFiles(kernel, at) : new Files(memory, at, LANES + 1),
@@ -61,6 +79,9 @@ function start({ memory, at, bell, image, adapters, spins, isStuck }: LaneStart)
       spare: 1,
       awaitsFirst: adapters.length === 0,
       spins,
+      core: core && coreOf && ((around) => coreOf(core, around)),
+      LaneCore,
+      module,
       askTurn: (turn) => void setImmediate(turn),
       compile: async (id, source, checked, signal) => {
         await Bun.sleep(COMPILE_MS)

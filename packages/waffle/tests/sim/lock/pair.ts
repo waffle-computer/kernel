@@ -1,5 +1,5 @@
 /** Two words that only change together, under the lock, and what is noted of a change that code in Rust makes to them. */
-import { BLOCK_BYTES, Head, MAX_WORKERS, WORD_BYTES } from "../../kernel/core.ts"
+import { BLOCK_BYTES, Head, PAGE_OWNER, WORD_BYTES } from "../../kernel/core.ts"
 import { AT, TABLES_BYTES } from "./tables.ts"
 import { LOCK, LockWatch } from "./watch.ts"
 
@@ -8,15 +8,17 @@ export const FIRST = (AT.blockBytes + (AT.blocks - 1) * BLOCK_BYTES) / WORD_BYTE
 export const SECOND = FIRST + 1
 /** How many words are in the undo log. */
 export const COUNT = AT.base + Head.UNDO
-/** With the core in Rust: what each Worker's last change has found in the two words, and how many it has begun. */
+/** With the core in Rust: what the last change of each Worker and of the page has found in the two words, and how many it has begun. */
 const [SEEN, SEEN_WORDS] = [FIRST + 4, 4] as const
 const TIMES = 2
-/** For the Worker with this number in the kernel. */
+/** The page has the number after the last Worker. */
+const OWNERS = PAGE_OWNER + 1
+/** For whoever has this number in the kernel. */
 export const seenBy = (worker: number): number => SEEN + worker * SEEN_WORDS
 /** Whether this word counts the changes that a Worker has begun, and where what it has found begins then. */
 export function foundAt(address: number): number | undefined {
   const word = address - SEEN
-  if (word < 0 || word >= MAX_WORKERS * SEEN_WORDS || word % SEEN_WORDS !== TIMES) return undefined
+  if (word < 0 || word >= OWNERS * SEEN_WORDS || word % SEEN_WORDS !== TIMES) return undefined
   return address - TIMES
 }
 export function namePair(address: number): string | undefined {

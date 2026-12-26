@@ -302,14 +302,23 @@ export const ownerOf = (h: Hand): string => {
   } = placeOf(h.world)
   return [OUT + 72, OUT + 76].map((at) => view.getUint32(at, true)).join()
 }
-/** How much room it takes, in units of 512 bytes. */
+/** Where `stat` tells how much room a file takes, in units of 512 bytes. */
+const BLOCKS = 80
 export const blocksOf = (h: Hand): number =>
-  Number(placeOf(h.world).guest.view.getBigUint64(OUT + 80, true))
+  Number(placeOf(h.world).guest.view.getBigUint64(OUT + BLOCKS, true))
 /** Everything that they have told. */
 export const toldOf = (h: Hand): string =>
   placeOf(h.world)
     .guest.bytes.subarray(OUT, OUT + STAT_BYTES)
     .join()
+/** All of that but for its blocks. */
+export const besideBlocks = (h: Hand): string => {
+  const { bytes } = placeOf(h.world).guest
+  return [
+    bytes.subarray(OUT, OUT + BLOCKS),
+    bytes.subarray(OUT + BLOCKS + 8, OUT + STAT_BYTES),
+  ].join()
+}
 /** How many bytes the last call has moved. */
 export const moved = (h: Hand): number => placeOf(h.world).guest.view.getUint32(OUT, true)
 /** What a program wants to do with a file, as `open` gets it. */
@@ -506,8 +515,8 @@ export const placeless: Readonly<Record<string, (h: Hand, fd: number) => number>
 
 // ---- What a file is ----
 
-export const stat = (h: Hand, path: string): number =>
-  made(h, FS, "path_filestat_ext", startsAt.from, FOLLOW, ...text(h, 0, path), OUT, STAT_BYTES)
+export const stat = (h: Hand, path: string, lookup: number = FOLLOW): number =>
+  made(h, FS, "path_filestat_ext", startsAt.from, lookup, ...text(h, 0, path), OUT, STAT_BYTES)
 export const fstat = (h: Hand, fd: number): number =>
   made(h, FS, "fd_filestat_ext", fd, OUT, STAT_BYTES)
 /** What a program may do with a file that it opens to read, or for both. */

@@ -250,6 +250,18 @@ export function doubtUntilOld(w: Int32Array, sign: Pick<Sign, "madeAt">): () => 
 }
 /** The page has its sign within milliseconds, unless a clear is under way. */
 const LATE_MS = 500
+/** A disk Worker that hears of a clear needs far less for its own look. */
+const SURE_MS = 1000
+/** What a page hears of its watch over the site's sign. */
+export interface SignNews {
+  /** The site's data may have been cleared, just now. */
+  doubt(): void
+  /**
+   * It was cleared for certain: the first sign was gone, or another one in its place, and `SURE_MS` later that is still so. It may come
+   * more than once.
+   */
+  onCleared(): void
+}
 /**
  * For the page: tell the disk Worker when the site's data may have been cleared. The browser ends the connections to databases
  * then, and their holders hear of it within milliseconds. The disk Worker has a connection too, but hears nothing while it sleeps.
@@ -263,43 +275,66 @@ export async function watchSite(
   w: Int32Array,
   signal: AbortSignal,
   databases: Databases = indexedDB,
+  onCleared = (): void => {},
 ): Promise<void> {
+  const sign = await watchSign({ doubt: () => doubtFile(w), onCleared }, signal, databases)
+  const stop = doubtUntilOld(w, sign)
+  if (signal.aborted) stop()
+  else signal.addEventListener("abort", stop)
+}
+/** The same for whoever has no volume in its tables. Resolves with the first sign, from which on it watches. */
+export async function watchSign(
+  { doubt, onCleared }: SignNews,
+  signal: AbortSignal,
+  databases: Databases = indexedDB,
+): Promise<Sign> {
   /** Firefox answers nothing of this while it clears, and goes on with that only once the disk Worker has woken up. */
   const wakingDisk = <T>(answer: Promise<T>): Promise<T> => {
-    const late = setTimeout(doubtFile, LATE_MS, w)
+    const late = setTimeout(doubt, LATE_MS)
     return answer.finally(() => clearTimeout(late))
   }
   const isAnswer = (): boolean => signal.aborted
+  let first: Sign | undefined
+  /** What the open connection has said. */
+  let current: Sign | undefined
   const open = async (): Promise<Sign> => {
     const database = await wakingDisk(openSign(databases))
     const end = (): void => database.close()
     // If this connection ends already now, that is a sign like any other.
     const sign = await readSign(database).catch((error: unknown) => {
       end()
-      doubtFile(w)
+      doubt()
       throw error
     })
+    first ??= sign
+    current = sign
     database.onclose = () => {
       signal.removeEventListener("abort", end)
-      doubtFile(w)
+      current = undefined
+      doubt()
       // It fails only once the page has ended.
-      void patiently(openIfThere, { limitMs: Infinity, isAnswer }).catch(() => undefined)
+      void lookAgain().catch(() => undefined)
     }
-    // An open one keeps all of `w` in memory, and the page can have ended while the browser was opening it.
+    // An open one keeps all of the page's tables in memory, and the page can have ended while the browser was opening it.
     if (signal.aborted) end()
     else signal.addEventListener("abort", end)
     return sign
   }
-  /** After a clear the disk Worker ends the mount, and nothing is left to watch. */
-  const openIfThere = async (): Promise<void> => {
-    if (await wakingDisk(isThere(SITE_SIGN, LIMIT_MS, databases))) await open()
+  const isGone = async (): Promise<boolean> => {
+    if (!current && !(await wakingDisk(isThere(SITE_SIGN, LIMIT_MS, databases)))) return true
+    const { text } = current ?? (await open())
+    return text !== first?.text
+  }
+  const lookAgain = async (): Promise<void> => {
+    const isCleared = (): Promise<boolean> => patiently(isGone, { limitMs: Infinity, isAnswer })
+    if (!(await isCleared())) return
+    await pause(SURE_MS)
+    if (!signal.aborted && (await isCleared()) && !signal.aborted) onCleared()
   }
   const openAgain = (): Promise<Sign> => {
-    doubtFile(w)
+    doubt()
     return patiently(open, { isAnswer })
   }
   // A clear ends a look that is under way.
-  const stop = doubtUntilOld(w, await open().catch(() => openAgain()))
-  if (signal.aborted) stop()
-  else signal.addEventListener("abort", stop)
+  return open().catch(() => openAgain())
 }

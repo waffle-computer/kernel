@@ -357,7 +357,7 @@ async function pageTabs(run: TestRun): Promise<void> {
   for (const one of chosen) {
     if (!canRun({ run }, one)) continue
     const bench = new Bench(run, site, one.volume)
-    await run.test(one.name, () => one.work(bench), { limitMs: LIMIT_MS })
+    await run.test(one.name, () => one.work(bench), { limitMs: LIMIT_MS, crashes: one.crashes })
     await bench.closeAll()
     // After a clear the browser may refuse this. Then the next case finds out what still works.
     await emptyDisk(site).catch(() => undefined)

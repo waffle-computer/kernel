@@ -7,7 +7,7 @@ import { testReleased } from "../program-tests.ts"
 import { ENOMEM } from "../../../kernel/abi/wire.ts"
 import { besideHost, sceneOf } from "../scene.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
-import { brokenRules, P, Task } from "../core.ts"
+import { brokenRules, Task } from "../core.ts"
 import { sizeOf, spareMemory } from "../../../kernel/worker/program.ts"
 import { EMPTY_TABLE, MOST_ENTRIES } from "../../../kernel/worker/long-work.ts"
 import type { MemoryLimits } from "../../../kernel/worker/instances/memory-budget.ts"
@@ -16,7 +16,7 @@ import { Room } from "../../../kernel/worker/instances/room.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { I32, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { build, call, constant, DROP, type Shape } from "./module.ts"
-import { liveIn } from "./neighbour.ts"
+import { kill, liveIn } from "./neighbour.ts"
 import { growsShared, threaded } from "./threaded.ts"
 
 const LIMITS: MemoryLimits = { pages: 6144, spare: 2048, small: 256, shared: 1024 }
@@ -279,9 +279,10 @@ testReleased("one with threads asks only for what its shared memory lacks", asyn
   // Without what the other Worker keeps there is room for that, but not for all of its pages once more.
   const memory = { ...LIMITS, pages: other + all - 10, spare: 0 }
   const host = await bootReleased({ memory, diagnostic: () => {} })
-  host.files.makeDirs("/work")
-  await host.files.put("/work/first", leaves(0, had), 0o755)
-  await host.files.put("/work/next", leaves(3, all), 0o755)
+  const { root } = await sceneOf(host)
+  root.mkdir("/work")
+  root.put("/work/first", leaves(0, had), 0o755)
+  root.put("/work/next", leaves(3, all), 0o755)
   expect(await sh(host, "/work/first")).toMatchObject({ status: 0, err: "" })
   expect(host.shared.held).toBe(had)
   using kept = await keeping(host, other)
@@ -451,8 +452,8 @@ testReleased(
       status: 0,
     })
     expect(await sh(host, "/work/grow; echo $?")).toMatchObject({ out: `${FULL}\n` })
-    for (const slot of liveIn(kernel))
-      if (!before.includes(slot)) kernel.kill(kernel.proc(slot, P.Pid), 9)
+    const scene = await sceneOf(host)
+    for (const slot of liveIn(kernel)) if (!before.includes(slot)) kill(scene, slot)
     await Promise.all(running)
     isRight(host)
     expect(await sh(host, "/work/grow; echo $?")).toMatchObject({ out: "0\n" })
@@ -506,7 +507,8 @@ async function mostOf(script: string): Promise<number> {
 const almostEnough = async (): Promise<SuspendHost> => {
   const pages = (await mostOf(LARGE)) - LARGE_PAGES
   const host = await bootReleased({ memory: { ...LIMITS, pages, spare: 0 }, diagnostic: () => {} })
-  host.files.makeDirs("/work")
+  const { root } = await sceneOf(host)
+  root.mkdir("/work")
   return host
 }
 testReleased(
@@ -546,7 +548,8 @@ testReleased(
   "a program with threads is refused at once when their memories may have no more",
   async () => {
     const host = await withPrograms({}, { ...LIMITS, shared: 0 })
-    await host.files.put("/work/shared", growsShared(STEP), 0o755)
+    const { root } = await sceneOf(host)
+    root.put("/work/shared", growsShared(STEP), 0o755)
     expect((await sh(host, "/work/shared 2>/dev/null; echo $?")).out).toBe("126\n")
     // Nobody was asked to give something up for it.
     expect(host.counters.starved).toBe(0)

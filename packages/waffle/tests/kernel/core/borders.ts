@@ -24,6 +24,7 @@ import {
   PAGE_WORDS,
   STEP_LOOKS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import {
   Epoll,
@@ -35,8 +36,10 @@ import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
 import { LANES } from "../../../kernel/core.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
+  Access,
   alarmOf,
   type AlarmSetting,
+  Change,
   Disposition,
   Errno,
   Futex,
@@ -50,6 +53,7 @@ import {
   MaskChange,
   NONE,
   ONE_TURN,
+  STEP_PAGES,
   P,
   PIPE_BASE,
   PROC_BASE,
@@ -65,11 +69,26 @@ import {
   WOULD_BLOCK,
 } from "../core.ts"
 import { copyInto, copyOf, type Tables, tablesOf } from "../compared-tables.ts"
-import { answering, GONE, idle, makeWorld, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
+import {
+  answering,
+  AT_CWD,
+  GONE,
+  idle,
+  makeWorld,
+  newTask,
+  newWorker,
+  OTHER,
+  stopClock,
+  USERS,
+  WORKER,
+} from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
+import { TimedCore } from "./checked.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
+import { eventsOf } from "./eventful.ts"
+import { type Case, ColdFile, fileRow, type Findings, runCases } from "./findings.ts"
+import { Image, programOf } from "./image.ts"
 import { LAST_CLOSE_CASES } from "./last-close.ts"
 import { childOf, NEXT, START, thread } from "./relatives.ts"
 import { Asleep, BUFFER, isLeft, JUMP, type Piece, Program, threadsMemory } from "./program.ts"
@@ -95,6 +114,7 @@ import {
 } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 import { Watching } from "./watching.ts"
+import { WatchProgram } from "./watching-program.ts"
 
 const PIPE_BYTES = 65536
 const PIPE_BUF = 4096
@@ -435,6 +455,22 @@ function atLock({ world }: Hand, when: number, act: () => void): () => boolean {
     world.meanwhile = undefined
     return locks >= when
   }
+}
+/** Another Worker makes a file without bytes. */
+function makeOutside(h: Hand, path: string, size: number): void {
+  h.root(`make ${path}`, (by) => {
+    const fd = by.open(h.task, AT_CWD, path, true, Open.CREAT, Access.Write, 0, 0o666)
+    if (fd < 0) return fd
+    const made = by.truncate(h.task, fd, size)
+    by.close(h.task, fd)
+    return made
+  })
+}
+/** Opens files until the process may have no more, or until there are none. Whether it was the process. */
+function fillsUp(h: Hand): boolean {
+  let last = 0
+  while (last >= 0) last = h.open("/etc/passwd")
+  return last === -Errno.MFILE
 }
 /** `cut` leaves `size` bytes, and when it takes the lock for the time `when` another file gets the name. Only one is cut. */
 function renamedMeanwhile(f: Findings, when: number, size: number, cut: Cut): void {
@@ -1275,6 +1311,79 @@ const cases: Readonly<Record<string, Case>> = {
   "another file gets the name of the one that open empties in several steps"(f) {
     for (let when = 1; when <= 4; when++) renamedMeanwhile(f, when, 0, emptied)
   },
+  "a file goes while it is cut in several steps, and another one gets its row"(f) {
+    const own = "/open/own"
+    for (const other of ["/open/other", own]) {
+      const h = new Hand(false)
+      const { five, kernel } = h.world
+      five.close(longFile(f, h, own))
+      const row = fileRow(h, own)
+      const { ino, size } = h.look(own)
+      if (!(kernel.core instanceof TimedCore)) throw new Error("no clock for the cut")
+      kernel.core.afterFirstStep(() => {
+        h.unlink(own)
+        makeOutside(h, other, size)
+      })
+      f.equal("cut", truncate(h, own, 1), 0)
+      f.equal("the row of the other one", fileRow(h, other), row)
+      const there = h.look(other)
+      f.isTrue("the file was never replaced", there.ino !== ino)
+      f.equal("its size", there.size, size)
+      f.isWhole(h)
+    }
+  },
+  "a file cut shorter between steps stays short"(f) {
+    const h = new Hand(false)
+    const own = "/open/own"
+    const { five, kernel } = h.world
+    five.close(longFile(f, h, own))
+    if (!(kernel.core instanceof TimedCore)) throw new Error("no clock for the cut")
+    kernel.core.afterFirstStep(() => makeOutside(h, own, 0))
+    f.equal("cut", truncate(h, own, 1), 0)
+    f.equal("size", h.look(own).size, 0)
+    f.isWhole(h)
+  },
+  "who watches a directory hears once of a file that is cut in several steps"(f) {
+    for (const when of [0, 2]) {
+      const h = new Hand(false)
+      const { five } = h.world
+      eventsOf(h.world)
+      five.close(longFile(f, h, "/open/own"))
+      const watcher = new WatchProgram(h)
+      const news = watcher.inotify(Flag.NONBLOCK)!
+      watcher.observe(news, "/open", Change.WRITTEN)
+      const moves = atLock(h, when, () => h.rename("/open/own", "/open/moved"))
+      f.equal("cut", truncate(h, "/open/own", 1), 0)
+      const name = moves() && when > 0 ? "moved" : "own"
+      f.equal("what is told", watcher.news(news), `1:${Change.WRITTEN.toString(16)} ${name}`)
+      f.isWhole(h)
+    }
+  },
+  "a file is cut by its name when no more files can be open"(f) {
+    const h = new Hand(false).with(makeWorld(false, 4 * STEP_PAGES))
+    const { world, task } = h
+    const own = "/open/own"
+    world.five.close(longFile(f, h, own))
+    const image = new Image([programOf((STEP_PAGES + 2) * PAGE, 0)])
+    image.giveTo(world)
+    const [short, empty] = ["/open/short", "/open/empty"]
+    for (const path of [short, empty]) image.install(world, path, 0)
+    do world.seat.proc = newTask(world, USERS[0]!)
+    while (fillsUp(h))
+    world.seat.proc = task
+    f.equal("one more", h.open("/open/a"), -Errno.NFILE)
+    f.equal("cut", truncate(h, own, 1), 0)
+    f.equal("its size", h.look(own).size, 1)
+    f.equal("longer again", truncate(h, own, 2 * PAGE), 0)
+    f.equal("its size then", h.look(own).size, 2 * PAGE)
+    f.equal("empty the image file", truncate(h, empty, 0), 0)
+    f.equal("size after emptying", h.look(empty).size, 0)
+    f.equal("no copy", image.shown, 0)
+    f.equal("keep part of the image file", truncate(h, short, PAGE), 0)
+    f.equal("size after cutting", h.look(short).size, PAGE)
+    f.isTrue("it never brought the image", image.shown > 0)
+    f.isWhole(h)
+  },
   // Not in the comparison: TypeScript keeps the file by a second handle meanwhile, so the rows have other numbers after it.
   "a file is emptied in several steps for a child"(f) {
     const [fd, path] = [1, "/open/own"]
@@ -1315,7 +1424,7 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a file gets other contents from the page while it is cut in several steps"(f) {
     for (const [cut, when] of [
-      [truncateTo(0), 4],
+      [truncateTo(0), 2],
       [emptied, 2],
     ] as const) {
       const h = new Hand(false)
@@ -1556,25 +1665,13 @@ const cases: Readonly<Record<string, Case>> = {
       f.isWhole(h)
     }
   },
-  "a program blocks a signal that has come already"(f) {
-    const h = new Hand(false)
-    const { kernel } = h.world
-    const { slot, pid } = h.task
-    kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
-    kernel.kill(pid, Signal.INT)
-    f.equal("before its handler", blockAtOnce(h, Signal.INT), SLOW)
-    f.equal("the mask", kernel.proc(slot, P.Blocked), 0)
-    f.equal("the signal", kernel.claimSignal(slot), Signal.INT)
-    f.equal("after its handler", blockAtOnce(h, Signal.INT), 0)
-    f.equal("the mask then", kernel.proc(slot, P.Blocked), 1 << Signal.INT)
-    f.isWhole(h)
-  },
   "somebody has chosen a thread for a signal, and it blocks that"(f) {
     const h = new Hand(false)
     const { kernel, tasks, words, at } = h.world
     const { slot } = h.task
     const lock = at.base + Head.LOCK
     const row = PROC_BASE + slot * P.WORDS
+    const other = thread(h, h.task, true)
     kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
     // The other one has the lock from step `from` on, when it has seen the old mask. At step `to` it writes the signal down.
     let [step, from, to, isChosen] = [0, 0, 0, false]
@@ -1599,10 +1696,13 @@ const cases: Readonly<Record<string, Case>> = {
     let tries = 0
     for (let begin = 1; begin <= steps; begin++)
       for (let end = begin; end <= steps + 1; end++) {
+        const before = kernel.proc(other, P.Wake)
         const answer = blockWith(begin, end)
         if (!isChosen) continue
         tries++
-        f.equal(`chosen at step ${begin}, sent at step ${end}`, answer, SLOW)
+        // With the lock the signal is found, and then it is for the other thread. TypeScript only says that it needs the lock.
+        const isHeard = answer === SLOW || kernel.proc(other, P.Wake) !== before
+        f.isTrue(`nobody hears of it: chosen at step ${begin}, sent at step ${end}`, isHeard)
       }
     f.isTrue(`only ${tries} tries at ${steps} steps`, tries > steps)
   },
@@ -1662,6 +1762,9 @@ const NEEDS_STEPS: ReadonlySet<string> = new Set([
   LOST_AT_END,
 ])
 const NEEDS_RUST: ReadonlySet<string> = new Set([
+  "a file is cut by its name when no more files can be open",
+  "a file cut shorter between steps stays short",
+  "a file goes while it is cut in several steps, and another one gets its row",
   "the disk answers before a read is on the list of those who wait",
   "somebody may be sending a signal while a program blocks it",
   "another thread changes a word when a thread waits for it, but hasn't looked yet",

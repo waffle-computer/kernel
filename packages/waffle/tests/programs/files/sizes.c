@@ -156,6 +156,42 @@ static void sparse(void) {
   COUNT(size_of("sparse"));
 }
 
+/* How much room files take, in units of 512 bytes. */
+static long long blocks_of(const char *path) {
+  struct stat about;
+  int fd = open(path, O_RDONLY);
+  MUST(fd >= 0 && fstat(fd, &about) == 0 && close(fd) == 0);
+  long long blocks = stat_of(path).st_blocks;
+  if (blocks != about.st_blocks) printf("%s has %lld blocks when it is open\n", path, (long long)about.st_blocks);
+  return blocks;
+}
+static void takes(const char *path, int length) {
+  static char bytes[2 * 4096];
+  int fd = open(path, O_WRONLY | O_CREAT, 0644);
+  MUST(length <= (int)sizeof bytes && write(fd, bytes, length) == length);
+  close(fd);
+  printf("%d bytes: %lld\n", length, blocks_of(path));
+}
+static void room(void) {
+  takes("empty", 0);
+  takes("one", 1);
+  takes("a page", 4096);
+  takes("more", 4097);
+  int fd = open("holes", O_RDWR | O_CREAT, 0644);
+  TRY(ftruncate(fd, 16 * MEGABYTE));
+  COUNT(blocks_of("holes"));
+  for (int at = 1; at <= 13; at += 4) MUST(pwrite(fd, "Z", 1, at * MEGABYTE) == 1);
+  COUNT(blocks_of("holes"));
+  TRY(ftruncate(fd, 9 * MEGABYTE));
+  COUNT(blocks_of("holes"));
+  TRY(ftruncate(fd, 1));
+  COUNT(blocks_of("holes"));
+  COUNT(pwrite(fd, "Z", 1, 0));
+  COUNT(blocks_of("holes"));
+  COUNT(blocks_of("/dev/null"));
+  COUNT(blocks_of("/proc/self/stat"));
+}
+
 /* How long a file can be is the same for each of our file systems. On Linux each has its own limit. */
 static void too_long(void) {
 #ifndef __wasi__
@@ -175,4 +211,5 @@ static void too_long(void) {
 }
 
 SCENES({"by-name", by_name}, {"by-descriptor-name", by_descriptor_name}, {"by-descriptor", by_descriptor},
-       {"allocating", allocating}, {"too-long", too_long}, {"large", large}, {"sparse", sparse})
+       {"allocating", allocating}, {"too-long", too_long}, {"large", large}, {"sparse", sparse},
+       {"room", room})

@@ -89,7 +89,15 @@ pub fn tell<const BYTES: u32>(out: Span, found: &Found) {
     // The file system, the type and the permissions, from the top.
     let mode = (found.ids >> u32::BITS) as u32;
     let kind = mode >> 16 & 0xff;
-    let device = found.links >> u32::BITS;
+    let device_or_pages = found.links >> u32::BITS;
+    let only_of = |wanted: FileType| {
+        if kind == wanted as u32 {
+            device_or_pages
+        } else {
+            0
+        }
+    };
+    let device = only_of(FileType::Char);
     // Preview 1 has no number for a FIFO, so one has a flag instead.
     let is_fifo = kind == FileType::Fifo as u32;
     let shown = if is_fifo {
@@ -110,12 +118,7 @@ pub fn tell<const BYTES: u32>(out: Span, found: &Found) {
     if BYTES < STAT_BYTES {
         return;
     }
-    // A file takes whole pages. Neither a FIFO nor a pipe takes any.
-    let blocks = if is_fifo {
-        0
-    } else {
-        found.size.div_ceil(PAGE) * (PAGE / BLOCK_BYTES)
-    };
+    let blocks = only_of(FileType::File) * (PAGE / BLOCK_BYTES);
     out.put_word::<64>((HAS | of_fifo | of_device) as u32);
     out.put_word::<68>(mode & 0xffff);
     out.put_long::<72>(found.owner);

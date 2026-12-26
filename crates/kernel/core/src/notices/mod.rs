@@ -11,7 +11,7 @@ mod records;
 mod telling;
 pub use last_names::keep_last_name;
 pub use opened::{is_told_of_end, tell_closing, tell_found, tell_opened};
-pub use records::{can_read, read};
+pub use records::{can_read, read, unread};
 pub use telling::{By, tell, tell_gone, tell_open};
 
 use crate::pipes::{allocate, free_block};
@@ -89,8 +89,7 @@ fn add(me: Locked, inotify: InotifyId, node: Node, mask: i32) -> Result<WatchNum
         hear_too(me, asked);
         return Ok(WatchNumber(row.number().get()));
     }
-    // TypeScript can make room by taking names out of memory.
-    let watch = free_watch(me).ok_or(Refusal::NotHere)?;
+    let watch = free_watch(me).ok_or(Errno::ENOSPC)?;
     let row = watch.row();
     let owner = inotify.row();
     let number = owner.number().get() + 1;

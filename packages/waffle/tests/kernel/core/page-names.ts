@@ -2,55 +2,21 @@
  * Names that the page brings when a program first wants them. The test is the page. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/page-names.ts [CASE...]`.
  */
-import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { SignalInfo } from "../../../kernel/abi/calls.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
-import type { RustCore } from "../../../kernel/core/core.ts"
-import { Making } from "../../../kernel/core/making.ts"
-import { Answer } from "../../../kernel/core/shared-numbers.ts"
-import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
-import { AskField, fileAt, LoadField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import {
-  Disposition,
-  Errno,
-  Head,
-  newStat,
-  P,
-  type Question,
-  ROOT_INO,
-  Signal,
-  SOURCE_WORDS,
-  type StoreStat,
-  THREAD_OVER,
-} from "../core.ts"
-import { AT_CWD, newWorker, OTHER, stopClock, type World } from "../world.ts"
+import { Disposition, Errno, type Question, Signal } from "../core.ts"
+import { AT_CWD, stopClock } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { type Case, Findings, runCases } from "./findings.ts"
-import { Asleep, Program, SECOND_PATH } from "./program.ts"
+import { ELSEWHERE, FOLDER, NAME, Page, PATH, RAN, USR1, VOLUME, Way } from "./late-page.ts"
+import { type Program, SECOND_PATH } from "./program.ts"
 import { Rights } from "./programs.ts"
 import { thread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
-const FOLDER = "/open/net"
-const NAME = "brought"
-const PATH = `${FOLDER}/${NAME}`
 const { NOENT, IO, INTR, BADF } = Errno
-/** Another directory whose names the page brings, in a volume of its own. */
-const VOLUME = "/open/volume"
-/** Where a program goes while its call waits. Its names are all here. */
-const ELSEWHERE = "/open/elsewhere"
-const CONTENTS = new Uint8Array(3).fill(7)
-/** No signal that asks the program to end. */
-const USR1 = 10
-/** What a program's dispatcher answers after a handler, and after one with `SA_RESTART`. */
-const [RAN, RAN_AND_RESTARTS] = [1, 1 | 2]
+/** What a program's dispatcher answers after a handler with `SA_RESTART`. */
+const RAN_AND_RESTARTS = RAN | 2
 
-/** How another thread leaves the directory in which a path of the first one begins. */
-enum Way {
-  LEAVES = "goes elsewhere",
-  ENDS = "goes elsewhere and ends",
-  REUSES = "gives its number to another one",
-}
 /** Every call here needs `NAME`, and those with two paths need another one that nobody has. */
 const FROM_THERE: Readonly<Record<string, (program: Program) => number | undefined>> = {
   open: (program) => program.open(NAME),
@@ -62,195 +28,6 @@ const FROM_THERE: Readonly<Record<string, (program: Program) => number | undefin
   rename: (program) => program.rename(program.from, NAME, program.from, "second"),
 }
 const HAS_TWO: ReadonlySet<string> = new Set(["link", "rename"])
-
-/** A page that brings names into one folder, and the program that wants them. */
-class Page {
-  readonly h = new Hand(false)
-  readonly program = new Program(this.h)
-  readonly questions: Question[] = []
-  /** What it does when the program sleeps. */
-  act: (question: Question) => void = () => {}
-  waits = 0
-  private readonly own: World
-  constructor() {
-    const { kernel, at, tasks } = this.h.world
-    this.own = newWorker(kernel.memory, at, OTHER, tasks)
-    this.own.root.awaitNames(FOLDER)
-    this.hears((question) => this.questions.push(question))
-    this.program.onPark = () => {
-      this.waits++
-      this.act(this.questions.at(-1)!)
-      if (kernel.proc(this.h.task.slot, P.Wake) === kernel.parkedAt) throw new Asleep("it waits")
-    }
-  }
-  hears(tell: ((question: Question) => void) | undefined): void {
-    this.h.world.files.questions.tell = tell
-  }
-  /** The file is there from now on. */
-  put(name = NAME): void {
-    this.own.root.mkdir(`${FOLDER}/${name}`)
-  }
-  take(name = NAME): void {
-    this.own.root.rmdir(`${FOLDER}/${name}`)
-  }
-  /** The same as a file. */
-  putFile(): void {
-    this.promise()
-    const { source, row } = this.look(PATH)
-    this.fill({ ino: row, source })
-  }
-  look(path: string): StoreStat {
-    const stat = newStat()
-    const errno = this.own.files.stat(ROOT_INO, path, true, stat)
-    if (errno < 0) throw new Error(`${path} is not there: ${errno}`)
-    return stat
-  }
-  /** Only what the file is like is there, and its contents come when somebody wants them. */
-  promise(): void {
-    const source = new Int32Array(SOURCE_WORDS).fill(7)
-    this.own.make([{ kind: Making.LATER, path: PATH, mode: 0o666, size: CONTENTS.length, source }])
-  }
-  fill({ ino, source }: Pick<Question, "ino" | "source">): void {
-    const errno = this.own.files.fillContents(ino, source!, CONTENTS)
-    if (errno !== 0) throw new Error(`it cannot be filled: ${errno}`)
-  }
-  /** The process works there from now on, as another thread of it has said. */
-  goTo(path: string): void {
-    const errno = this.own.by.chdir(this.h.task, path)
-    if (errno !== 0) throw new Error(`nobody can work in ${path}: ${errno}`)
-  }
-  /**
-   * The process has another thread, which leaves the directory where the paths of the first one begin. Answers how. The one where it
-   * goes has a file with the same name when it `hasOther`.
-   */
-  leftBy(way: Way, hasOther = false): () => void {
-    const { program, h } = this
-    const { kernel } = h.world
-    this.own.root.mkdir(ELSEWHERE)
-    if (hasOther) this.own.root.put(`${ELSEWHERE}/${NAME}`, CONTENTS, 0o666)
-    this.goTo(FOLDER)
-    if (way === Way.REUSES) program.from = h.open(FOLDER)
-    const other = thread(h, h.task, true)
-    h.task.threaded = true
-    return () => {
-      if (way === Way.REUSES) {
-        const { by } = this.own
-        by.close(h.task, program.from)
-        const again = by.open(h.task, AT_CWD, ELSEWHERE, true, 0, 1, 0, 0)
-        if (again !== program.from) throw new Error(`it has another number: ${again}`)
-        return
-      }
-      this.goTo(ELSEWHERE)
-      if (way === Way.ENDS) kernel.end(other, THREAD_OVER)
-    }
-  }
-  /** Another Worker has the lock until the program waits for that. Answers how often it has waited. */
-  takesLock(): () => number {
-    const { mutex } = this.own.kernel
-    let waits = 0
-    mutex.take()
-    this.h.world.kernel.awaitLock = () => {
-      waits++
-      mutex.drop()
-    }
-    return () => waits
-  }
-  /** That a call keeps no directory once it is over. */
-  keepsNothing(f: Findings): void {
-    const { kernel } = this.h.world
-    const { slot } = this.h.task
-    f.equal(
-      "directories kept",
-      [P.Uses, P.UsesToo].map((use) => kernel.proc(slot, use)).join(),
-      "0,0",
-    )
-  }
-  answer(question: Question, errno = 0): boolean {
-    const isWanted = this.tell(question, errno)
-    if (isWanted) this.wake()
-    return isWanted
-  }
-  /** The same without a wake. */
-  tell(question: Question, errno: number): boolean {
-    return this.own.files.questions.answer(question, -errno)
-  }
-  /** The core's functions behind a call. */
-  get calls(): Readonly<Record<string, (...given: number[]) => bigint>> {
-    return (this.h.world.kernel.core as RustCore).kernel as never
-  }
-  get caller(): number {
-    return (this.h.world.kernel.core as RustCore).caller(this.h.task.slot)
-  }
-  /** A call has waited for the name, and is going to be made again with this answer. */
-  isTold(f: Findings, errno: number): void {
-    const again = (): number => Number(this.calls.ask!(this.caller) >> 32n)
-    this.act = () => {}
-    f.equal("stat", this.program.stat(PATH), undefined)
-    f.equal("without an answer", again(), Answer.NOT_YET)
-    this.tell(this.questions[0]!, errno)
-    f.equal("with an answer", again(), Answer.DONE)
-  }
-  /** Another process of the same Worker looks for the name, and gets it from the page. */
-  isAskedByAnother(f: Findings): void {
-    this.h.as(1)
-    this.act = (question) => {
-      this.put()
-      this.answer(question)
-    }
-    f.equal("stat of another process", this.program.stat(PATH), 0)
-    this.h.as(0)
-    this.state = 0
-  }
-  wake(): void {
-    this.own.kernel.wakeProcess(this.h.task.slot)
-  }
-  /** Mounts a volume whose root has the number that the folder has in the first one. */
-  mount(): void {
-    const { root, store, at } = this.own
-    root.mkdir(VOLUME)
-    store[Head.NEXT_MEMORY_FILE] = fileAt(store, at, this.own.rowOf(FOLDER)) - 1
-    root.mount(VOLUME, at.pages / 4, 0o1777)
-    root.awaitNames(VOLUME)
-  }
-  /** While the program first waits, `signal` comes, and its handler does this. A wait for the page goes on after most of them. */
-  interrupt(
-    handler: () => void,
-    act: (question: Question) => void,
-    signal: number = USR1,
-    flags = RAN,
-  ): void {
-    const { kernel, calls } = this.own
-    const { task } = this.h
-    kernel.dispose(task.slot, signal, Disposition.Handle, false)
-    this.program.place.seat.dispatch = () => {
-      if (calls.claim(task, new SignalInfo()) !== signal) return 0
-      handler()
-      return flags
-    }
-    this.act = (question) => {
-      if (this.waits === 1) return void kernel.kill(task.pid, signal)
-      act(question)
-    }
-  }
-  private get stateAt(): number {
-    const { at } = this.h.world
-    const row = Head.LOADS + (FIRST_PROCESS_LOAD + this.h.task.slot) * LoadField.WORDS
-    return at.base + row + AskField.STATE
-  }
-  /** What the program's row says about its question. */
-  get state(): number {
-    return this.h.world.words[this.stateAt]!
-  }
-  set state(state: number) {
-    this.h.world.words[this.stateAt] = state
-  }
-  /** That the program has asked for these names, one after the other, and nothing of it is left. */
-  hasAsked(f: Findings, ...names: readonly string[]): void {
-    f.equal("questions", this.questions.map(({ name }) => name).join(), names.join())
-    f.equal("the question afterwards", this.state, 0)
-    f.isWhole(this.h)
-  }
-}
 
 const cases: Record<string, Case> = {
   "a call waits for a name, and finds what the page has brought"(f) {

@@ -113,7 +113,9 @@ browser refuses one. These rules replace those below about the liveness lock, th
 - `here` tells a page whom it follows. It names the leader's runtime, and `navigator.locks.query()` says
   whether that one's disk Worker has the workspace lock. So a late message from the last leader, or one
   from a page whose locks a clear split off, starts nothing, stops nothing and brings no follower back.
-  Only the leader that a page follows already is believed without that look.
+  Only the leader that a page follows already is believed without that look. A page that leads or has parked
+  leaves such a message aside and doesn't look, because the look costs other pages their place in Chromium's
+  back/forward cache, as described below.
 - Only disk Workers wait for the workspace lock. A browser also grants a lock to a page that is busy or
   frozen, and as long as that page doesn't answer, nobody else could have the workspace. So a disk Worker
   holds two more locks while it has the workspace: `owner:` and the workspace's name, and `turn:` and a new
@@ -142,9 +144,9 @@ browser refuses one. These rules replace those below about the liveness lock, th
   page leaves `owner:` with its disk Worker. The next disk Worker gets `owner:` when the old one is gone. If it
   still has no workspace half a second later, it asks `query()` who has. A holder without a disk Worker's own
   lock is such a page, and the workspace is taken away from it. If that page's disk Worker never ends either,
-  the others wait until somebody looks at the page or closes it. Chromium before version 161 can do that after a
-  clear. A start that waits for less than that half second, as with the default `onBusy: "error"`, doesn't look,
-  and still fails with `WORKSPACE_BUSY`.
+  the others wait until somebody looks at the page or closes it. Chromium can do that after a clear if it has
+  also stopped the page, or if the page has no working IndexedDB. A start that waits for less than that half
+  second, as with the default `onBusy: "error"`, doesn't look, and still fails with `WORKSPACE_BUSY`.
 - A page no longer listens for 1 second before the first start, nor waits for a page from before a
   clear. Each volume made after a clear has a new file name, which an old page doesn't know, and a
   leader ends its disk Worker as soon as it notices the clear. The leader and that Worker keep a small

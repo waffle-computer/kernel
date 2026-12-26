@@ -7,7 +7,7 @@ import {
   LoadState,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Head, P } from "../core.ts"
+import { Head, newStat, P, ROOT_INO } from "../core.ts"
 import { broken } from "../world.ts"
 import { auditAdded } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
@@ -107,6 +107,14 @@ export function isInRust(f: Findings, h: Hand, ...names: readonly string[]): voi
   if (!(core instanceof CheckedCore)) return
   for (const name of names) f.equal(`${name} in TypeScript`, core.tally.calls[name]!.missed, 0)
 }
+/** The slot currently occupied by this file. Its public inode number survives eviction. */
+export function fileRow({ world: { files } }: Hand, path: string): number {
+  const stat = newStat()
+  const errno = files.stat(ROOT_INO, path, true, stat)
+  if (errno !== 0) throw new Error(`stat ${path}: ${errno}`)
+  return stat.row
+}
+
 /** Something that whoever waits may sleep through: it isn't for them, or their time is over by then. */
 export interface Unheard {
   readonly unheard: () => void

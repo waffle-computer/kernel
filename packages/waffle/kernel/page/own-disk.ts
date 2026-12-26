@@ -7,6 +7,7 @@ import {
   isVolumeFree,
   letGo,
   letGoOnceSaved,
+  setFileState,
 } from "../../store/disk/disk-hold.ts"
 import { NO_ERROR } from "../../store/disk/head-values.ts"
 import { hasUnsaved, isAllKept, type StoreWords } from "../../store/disk/unsaved.ts"
@@ -27,6 +28,7 @@ import {
   TELL_EVERY_MS,
   type TellStage,
 } from "./disk-messages.ts"
+import { siteCleared } from "./site-cleared.ts"
 import { OtherBuild } from "./needs-reload.ts"
 import { type StartLimit, within } from "./start-limit.ts"
 import { answerOr, NEVER_STUCK, type StuckVolume, stuckVolume } from "./stuck-volume.ts"
@@ -149,6 +151,16 @@ export class OwnDisk {
     this.trouble = trouble
     this.opened.reject(errorOf(trouble))
     void this.end().then(this.lost.resolve)
+  }
+  /**
+   * The site's data was cleared, and that long ago the Worker would have said so. Chromium can keep it for good inside the call that
+   * closes a file from before a clear. By itself the Worker would end the mount too. Whatever it still does, the page has said last what
+   * became of the file, see `setFileState`.
+   */
+  endCleared(w: Int32Array): void {
+    if (this.trouble || this.ending) return
+    this.fail(siteCleared())
+    setFileState(w, FileState.CLEARED)
   }
   /** Ends the Worker at once. Resolves when others can have the volume, and never rejects. */
   end(): Promise<void> {
