@@ -6,7 +6,7 @@ import { partSearchesInRust, terminalInRust } from "./suites.ts"
 
 /** As for the core in TypeScript. */
 const SEEDS = 500
-/** In TypeScript a seed finds the last of these. The others need the same list there. */
+/** In TypeScript they need the same lists. The last one is only planted here. */
 const ONLY_IN_ORDERS = {
   "every-group-without-a-shell-is-hung-up": "every-end-of-a-shell-in-rust",
   "notes-of-the-page-forgotten-when-a-worker-ends": "a-writer-that-sees-to-the-page-in-rust",
