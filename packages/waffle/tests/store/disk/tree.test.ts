@@ -211,9 +211,9 @@ test("names that come in order fill their nodes", () => {
   expect(used / leaves / NODE_WORDS).toBeGreaterThan(0.95)
 })
 
-test("a file goes when the disk no longer has the node before the one that ends with its inode", () => {
+/** Files of many lengths, so that some node begins and ends with an inode, and all nodes are written. */
+function writtenFiles() {
   const [FILES, INODE_WORDS, STRETCH] = [2000, 16, 64]
-  // Of many lengths, so that some node begins and ends with an inode.
   const pagesOf = (file: number): number => 1 + (file % 50)
   const blocks = new Blocks()
   const tree = new Tree(blocks.read, TreeNode.empty(0), 1)
@@ -224,31 +224,68 @@ test("a file goes when the disk no longer has the node before the one that ends 
     tree.put(file, Kind.BLOCKS, 0, 1 + pagesOf(file))
     tree.words.fill(-file * STRETCH, tree.at, tree.at + 1 + pagesOf(file))
   }
+  return { tree, blocks, pagesOf }
+}
+/** Write what has changed. */
+function write(tree: Tree, blocks: Blocks): { root: TreeNode; leaves: TreeNode[] } {
   const { root } = tree.snapshot()
   for (const node of tree.unwritten(root)) blocks.write(node, tree)
   const leaves: TreeNode[] = []
   tree.each((node) => void (node.level === 0 && leaves.push(node)))
-
-  let tried = 0
-  for (const [i, leaf] of leaves.entries()) {
-    const last = leaf.count - 1
-    // Before the files of the first one is the list of those without a name.
-    if (i < 2 || leaf.kindAt(0) !== Kind.INODE || leaf.kindAt(last) !== Kind.INODE) continue
-    const lost = leaves[i - 1]!.block
-    const read = (block: number, sum: number): Int32Array => {
-      if (block === lost) throw new Damaged(`block ${block}`)
-      return blocks.read(block, sum)
-    }
-    const again = new Tree(read, Tree.root(read, root.block, root.sum, root.level), tree.nodes)
-    const freed: number[] = []
-    const changes = { placed: () => {}, freed: (block: number) => void freed.push(block) }
-    let pages = 0
-    for (let file = leaf.fileAt(0); file <= leaf.fileAt(last); file++) {
-      new Index(again).apply(Int32Array.of(Record.DROP, file), changes)
-      pages += pagesOf(file)
-    }
-    expect(freed.length).toBe(pages)
-    tried++
+  return { root, leaves }
+}
+/** The same tree, read anew from a disk that no longer has this node. */
+function without({ block: lost }: TreeNode, root: TreeNode, tree: Tree, blocks: Blocks): Tree {
+  const read = (block: number, sum: number): Int32Array => {
+    if (block === lost) throw new Damaged(`block ${block}`)
+    return blocks.read(block, sum)
   }
-  expect(tried).toBeGreaterThan(0)
+  return new Tree(read, Tree.root(read, root.block, root.sum, root.level), tree.nodes)
+}
+/** Take these files out. Returns how many blocks that frees. */
+function drop(tree: Tree, from: number, to: number): number {
+  let freed = 0
+  const changes = { placed: () => {}, freed: () => void freed++ }
+  for (let file = from; file <= to; file++)
+    new Index(tree).apply(Int32Array.of(Record.DROP, file), changes)
+  return freed
+}
+
+test.each([
+  ["before", -1, Kind.INODE],
+  ["behind", 1, Kind.BLOCKS],
+] as const)(
+  "all files of a node go when the disk no longer has the node %s it",
+  (_, beside, lastKind) => {
+    const { tree, blocks, pagesOf } = writtenFiles()
+    const { root, leaves } = write(tree, blocks)
+    let tried = 0
+    for (const [i, leaf] of leaves.entries()) {
+      const last = leaf.count - 1
+      const lost = leaves[i + beside]
+      // Before the files of the first one is the list of those without a name.
+      if (i < 2 || !lost || leaf.kindAt(0) !== Kind.INODE || leaf.kindAt(last) !== lastKind) continue
+      const [from, to] = [leaf.fileAt(0), leaf.fileAt(last)]
+      let pages = 0
+      for (let file = from; file <= to; file++) pages += pagesOf(file)
+      expect(drop(without(lost, root, tree, blocks), from, to)).toBe(pages)
+      tried++
+    }
+    expect(tried).toBeGreaterThan(0)
+  },
+)
+
+test("a file that had something in the next node goes when the disk no longer has that one", () => {
+  const { tree, blocks } = writtenFiles()
+  const { leaves } = write(tree, blocks)
+  const shared = leaves.filter((leaf) => leaf.kindAt(0) === Kind.BLOCKS).map((leaf) => leaf.fileAt(0))
+  expect(shared.length).toBeGreaterThan(0)
+  for (const file of shared) expect(tree.remove(file, Kind.BLOCKS, 0)).toBe(true)
+  const { root, leaves: now } = write(tree, blocks)
+  for (const file of shared) {
+    const next = now.find((leaf) => leaf.fileAt(0) > file)!
+    const again = without(next, root, tree, blocks)
+    expect(drop(again, file, file)).toBe(0)
+    expect(again.find(file, Kind.INODE, 0)).toBe(false)
+  }
 })

@@ -46,8 +46,7 @@ export class Tree {
   words: Int32Array = new Int32Array(0)
   at = 0
   length = 0
-  /** Set by `seek`: its key. */
-  file = 0
+  /** Set by `seek`: the rest of its key. */
   kind = 0
   arg = 0
 
@@ -110,12 +109,11 @@ export class Tree {
     return true
   }
 
-  /** Stand at the first item from this key on. False when there is none. */
+  /** Stand at the first item of this file from this key on. False when it has none. */
   seek(file: number, kind: number, arg: number): boolean {
     let isFound = false
-    this.scan(file, kind, arg, (f, k, a, words, at, length) => {
+    this.scanFile(file, kind, arg, (_, k, a, words, at, length) => {
       this.found(words, at, length)
-      this.file = f
       this.kind = k
       this.arg = a
       isFound = true
@@ -126,12 +124,27 @@ export class Tree {
 
   /** Every item from this key on, in order, until `visit` has enough. */
   scan(file: number, kind: number, arg: number, visit: Visit): void {
-    this.scanIn(this.root, file, kind, arg, visit)
+    this.scanIn(this.root, file, kind, arg, visit, Infinity)
   }
-  private scanIn(node: TreeNode, file: number, kind: number, arg: number, visit: Visit): boolean {
+  /**
+   * The same for the items of this file. The nodes behind them are not read: the disk may not have those any more, and nothing of
+   * this file is there.
+   */
+  scanFile(file: number, kind: number, arg: number, visit: Visit): void {
+    this.scanIn(this.root, file, kind, arg, visit, file)
+  }
+  private scanIn(
+    node: TreeNode,
+    file: number,
+    kind: number,
+    arg: number,
+    visit: Visit,
+    last: number,
+  ): boolean {
     if (node.level === 0) {
       for (let i = node.find(file, kind, arg); i < node.count; i++) {
         if (
+          node.fileAt(i) > last ||
           !visit(
             node.fileAt(i),
             node.kindAt(i),
@@ -145,8 +158,10 @@ export class Tree {
       }
       return true
     }
-    for (let i = node.childFor(file, kind, arg); i < node.count; i++)
-      if (!this.scanIn(this.kid(node, i), file, kind, arg, visit)) return false
+    for (let i = node.childFor(file, kind, arg); i < node.count; i++) {
+      if (node.fileAt(i) > last) return false
+      if (!this.scanIn(this.kid(node, i), file, kind, arg, visit, last)) return false
+    }
     return true
   }
 
@@ -285,6 +300,8 @@ export class Tree {
     const i = node.childFor(file, kind, arg)
     const kid = this.ownKid(node, i)
     this.removeIn(kid, file, kind, arg)
+    // Whoever looks for more of this file can see here that there is none.
+    if (kid.count > 0) node.setKey(i, kid.fileAt(0), kid.kindAt(0), kid.argAt(0))
     if (kid.used < TOO_EMPTY) this.join(node, i, kid)
   }
 

@@ -140,7 +140,7 @@ function forgetChanged(index: Index, groups: readonly Group[]): void {
     return true
   })
   for (const file of files)
-    if (!index.tree.seek(file, Item.NAME, 0) || index.tree.file !== file) index.drop(file)
+    if (!index.tree.seek(file, Item.NAME, 0)) index.drop(file)
 }
 
 export interface Rescued {

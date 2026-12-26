@@ -300,3 +300,57 @@ test.each(HURT)(
     expect(look(store, "/file-3")).toBe(77)
   },
 )
+
+/** Files whose items are the last ones in a node of the tree, and the block of the node behind it. */
+function atTheEnd({ file, nodes }: ReturnType<typeof withTree>): [path: string, behind: number][] {
+  const { store } = volume(file)
+  const stat = newStat()
+  const paths = new Map<number, string>()
+  for (let i = 0; i < 500; i++) {
+    expect(store.stat(`/file-${i}`, true, stat)).toBe(0)
+    paths.set(stat.ino, `/file-${i}`)
+  }
+  const leaves = nodes.filter((node) => node.level === 0)
+  return leaves.slice(0, -1).flatMap((node, i): [string, number][] => {
+    const [ino, next] = [node.fileAt(node.count - 1), leaves[i + 1]!]
+    const path = paths.get(ino)
+    return path && next.fileAt(0) !== ino ? [[path, next.block]] : []
+  })
+}
+const CHANGES: Record<string, (store: Programs, path: string) => void> = {
+  deleted: (store, path) => expect(store.unlink(path)).toBe(0),
+  "made empty": (store, path) => {
+    const h = store.open(path, OpenFlag.WRITE, 0)
+    expect(store.truncate(h, 0)).toBe(0)
+    store.close(h)
+  },
+}
+const BESIDE = HURT.flatMap(([name, hurt]) =>
+  Object.keys(CHANGES).map((change) => [change, name, hurt] as const),
+)
+test.each(BESIDE)(
+  "a whole file can be %s although the node of the tree behind it is %s, and the volume still saves",
+  (change, _, hurt) => {
+    const made = withTree()
+    const files = atTheEnd(made)
+    expect(files.length).toBeGreaterThan(0)
+    for (const [path, behind] of files) {
+      const file = hurt(new MemoryFile(made.file), behind)
+      const { store } = volume(file)
+      CHANGES[change]!(store, path)
+      expect([path, store.sync()]).toEqual([path, 0])
+      expect(store.chmod("/elsewhere", 0o600)).toBe(0)
+      expect(store.sync()).toBe(0)
+
+      const next = volume(file).store
+      const stat = newStat()
+      expect(next.stat("/elsewhere", true, stat)).toBe(0)
+      expect(stat.mode & 0o777).toBe(0o600)
+      const found = next.stat(path, true, stat)
+      expect([path, found < 0 ? found : stat.size]).toEqual([
+        path,
+        change === "deleted" ? -Errno.NOENT : 0,
+      ])
+    }
+  },
+)

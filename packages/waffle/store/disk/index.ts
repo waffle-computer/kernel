@@ -62,7 +62,7 @@ export class Index implements Changes {
     const { tree } = this
     // The inode goes last. Without it a search for the rest would begin in the node before this one, and the disk may not have that
     // any more. Nothing of this file is there, so that must not stop the volume.
-    while (tree.seek(file, Item.INODE, 1) && tree.file === file) {
+    while (tree.seek(file, Item.INODE, 1)) {
       if (tree.kind === Item.BLOCKS) this.freeStretch(0)
       tree.remove(file, tree.kind, tree.arg)
     }
@@ -201,11 +201,7 @@ export class Index implements Changes {
       this.writeStretch(file, stretch)
     }
     if (keep % STRETCH !== 0) stretch++
-    while (
-      tree.seek(file, Item.BLOCKS, stretch) &&
-      tree.file === file &&
-      tree.kind === Item.BLOCKS
-    ) {
+    while (tree.seek(file, Item.BLOCKS, stretch) && tree.kind === Item.BLOCKS) {
       this.freeStretch(0)
       tree.remove(file, Item.BLOCKS, tree.arg)
     }
@@ -234,8 +230,8 @@ export class Index implements Changes {
   }
   /** Tell for each item with blocks of a file which pages it can have. */
   stretches(file: number, use: (first: number, last: number) => void): void {
-    this.tree.scan(file, Item.BLOCKS, 0, (other, kind, arg) => {
-      if (other !== file || kind !== Item.BLOCKS) return false
+    this.tree.scanFile(file, Item.BLOCKS, 0, (_, kind, arg) => {
+      if (kind !== Item.BLOCKS) return false
       use(firstPageOf(arg), firstPageOf(arg) + STRETCH - 1)
       return true
     })
@@ -299,8 +295,8 @@ export class Index implements Changes {
   /** Files without a name: those that were open when this was saved, and folders that are being emptied. After a mount all of them can go. */
   orphans(): number[] {
     const found: number[] = []
-    this.tree.scan(NO_FILE, Item.ORPHAN, 0, (file, kind, arg) => {
-      if (file !== NO_FILE || kind !== Item.ORPHAN) return false
+    this.tree.scanFile(NO_FILE, Item.ORPHAN, 0, (_, kind, arg) => {
+      if (kind !== Item.ORPHAN) return false
       found.push(arg)
       return true
     })
