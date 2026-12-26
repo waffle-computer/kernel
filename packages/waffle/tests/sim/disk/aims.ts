@@ -1,7 +1,7 @@
 import { R } from "../../../store/disk/root.ts"
 import type { IoCall } from "./device.ts"
 import type { Medium } from "./medium.ts"
-import { ROOT_BYTES } from "./whole-roots.ts"
+import { recordIn, ROOT_BYTES } from "./whole-roots.ts"
 
 /** What a write brings, or what a read finds. A case names one of these to say what it wants to hit. */
 export const Aim = {
@@ -158,8 +158,9 @@ export class Aims {
   }
 
   private ofRecord(from: Uint8Array, at: number): readonly Aim[] | undefined {
-    if (at % BLOCK !== 0 || from.length !== ROOT_BYTES) return undefined
-    const now = wordsOf(from)
+    const record = recordIn(from, at)
+    if (!record) return undefined
+    const now = wordsOf(record)
     const [newest, older] = this.records().filter((record) => isOfSameVolume(record, now))
     if (this.isThere(now, at)) return [Aim.RECORD_AGAIN]
     if (!newest) return [Aim.FIRST_RECORD]

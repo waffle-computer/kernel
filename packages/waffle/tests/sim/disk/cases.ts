@@ -631,11 +631,30 @@ export const cases = {
     turn([other, sync], cannotRead(Aim.OLDER_RECORD)),
     turn([read]),
   ),
-  /** The log seems to end where it begins. */
+  /**
+   * A mount finds both records, and cannot read one of them when it looks again. So the new owner writes its mark there as a whole
+   * block. Then the file ends, and the tab has to find that record as it wrote it, or it takes the volume for somebody else's.
+   */
+  "root-record-is-written-as-a-block": scenario(
+    FIREFOX,
+    turn([write, sync]),
+    turn([other, sync, mkdir, sync], {
+      faults: [
+        faultAt(at(IoCall.READ, Aim.OLDER_RECORD, 1)),
+        faultAt(at(IoCall.WRITE, Aim.LOG), { kind: FaultKind.ENDED }),
+      ],
+      hits: [at(IoCall.WRITE, Aim.MARK)],
+    }),
+    turn([read]),
+  ),
+  /**
+   * The first block of the log, also when it is read alone. The log seems to end where it begins, and the mount must not believe that:
+   * it ends, and leaves everything as it is.
+   */
   "log-cannot-be-read": scenario(
     FIREFOX,
     turn([write, sync, other, sync]),
-    turn([mkdir, sync], cannotRead(Aim.LOG)),
+    turn([mkdir, sync], cannotRead(Aim.LOG, 2)),
     turn([read]),
   ),
   /** What the last commit wrote seems not to have arrived. */

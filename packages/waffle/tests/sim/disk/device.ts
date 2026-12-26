@@ -3,7 +3,7 @@ import { type Aim, AimCounts, type Aims, type Bytes, type Target, touches } from
 import { DiskWitness } from "./checks.ts"
 import { AfterFailure, type Medium, type Pick, SECTOR, type Survivors } from "./medium.ts"
 import type { TurnNote } from "./trace.ts"
-import { ROOT_BYTES } from "./whole-roots.ts"
+import { recordIn, ROOT_BYTES } from "./whole-roots.ts"
 
 /** What the storage code asks of its file. */
 export const IoCall = { READ: "read", WRITE: "write", RESIZE: "resize", FLUSH: "flush" } as const
@@ -215,11 +215,12 @@ interface StorageRoot extends Directory {
 interface Range extends Bytes {
   /** What they are, or nothing when no case asks. */
   readonly kinds: readonly Aim[]
+  /** A write that brings a root record. */
+  readonly isRoot?: boolean
 }
 const NOWHERE: Range = { at: 0, length: 0, kinds: [] }
 /** The end of the two places that a root record can be written to. */
 const ROOTS_END = 2 * BLOCK
-const isRoot = ({ at, length }: Bytes): boolean => at < ROOTS_END && length === ROOT_BYTES
 
 const simulated = (name: string): DOMException => new DOMException("simulated", name)
 
@@ -430,9 +431,11 @@ export class Device {
 
   private write(from: Uint8Array, at: number): number {
     const kinds = this.kindsOf(from, at)
-    if (isRoot({ at, length: from.length })) this.wantRoot(from, at)
+    const record = recordIn(from, at)
+    const range = { at, length: from.length, kinds, isRoot: record !== undefined }
+    if (record) this.wantRoot(record, at)
     this.report.during()
-    const fault = this.fateOf(IoCall.WRITE, { at, length: from.length, kinds }, () => {
+    const fault = this.fateOf(IoCall.WRITE, range, () => {
       const got = from.subarray(0, this.plan.sectors * SECTOR)
       this.put(got, at, kinds)
       this.report.note(`stopped in a write of ${place(at, from.length)}, ${got.length} arrived`)
@@ -442,11 +445,11 @@ export class Device {
       return this.refuse(IoCall.WRITE, fault)
     }
     if (fault === FaultKind.TORN || fault === FaultKind.TORN_ENDED)
-      return this.tear(from, { at, length: from.length, kinds }, fault)
+      return this.tear(from, range, fault)
     const length = fault === FaultKind.SHORT ? from.length >> 1 : from.length
     this.put(from.subarray(0, length), at, kinds)
     this.report.note(`write ${place(at, length)}`)
-    if (fault === FaultKind.SHORT && isRoot({ at, length: from.length })) this.report.tore()
+    if (fault === FaultKind.SHORT && record && length < ROOT_BYTES) this.report.tore()
     if (fault === FaultKind.ENDED_AFTER) this.end()
     if (fault === FaultKind.LATE) return this.refuse(IoCall.WRITE, fault)
     return length
@@ -496,7 +499,7 @@ export class Device {
     const got = from.subarray(0, this.fault!.bytes)
     this.put(got, at, kinds)
     this.report.note(`write ${place(at, length)}, ${got.length} arrive`)
-    if (isRoot(range)) this.report.tore()
+    if (range.isRoot) this.report.tore()
     if (fault === FaultKind.TORN_ENDED) this.end()
     return this.refuse(IoCall.WRITE, FaultKind.FULL)
   }
@@ -600,7 +603,7 @@ export class Device {
   }
 
   private count(call: IoCall, range: Range): Moment {
-    const isRootWrite = isRoot(range) && call === IoCall.WRITE
+    const isRootWrite = range.isRoot === true
     const nth = this.counts.get(call) ?? 0
     this.counts.set(call, nth + 1)
     const { flushes: flush, sinceFlush: since, total, isMounting: mounting } = this

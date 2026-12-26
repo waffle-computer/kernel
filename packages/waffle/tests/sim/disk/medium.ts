@@ -1,5 +1,5 @@
 import type { Aim } from "./aims.ts"
-import { ROOT_BYTES, WholeRoots } from "./whole-roots.ts"
+import { recordIn, ROOT_BYTES, WholeRoots } from "./whole-roots.ts"
 
 /** What a disk writes whole or not at all. */
 export const SECTOR = 512
@@ -165,8 +165,8 @@ export class Medium {
       sectors.set(number, sector)
       done += count
     }
-    if (from.length === ROOT_BYTES && ROOT_SECTORS.some((root) => root * SECTOR === at))
-      this.wantRoot(from)
+    const record = recordIn(from, at)
+    if (record) this.wantRoot(record)
     this.takeForgotten(sectors)
     for (const [number, sector] of sectors) {
       this.cached.set(number, sector)

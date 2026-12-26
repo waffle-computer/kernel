@@ -20,8 +20,8 @@ const ROOM_MARK = bytesOf(BLOCK, { 0: 0x1f7a_d5ee, 1: 0x5e6a_51de })
 const STRANGE = bytesOf(BLOCK, { 0: 0x1234_5678, 9: 7 })
 const contents = (stamp: number, blocks = 1): Uint8Array =>
   new Uint8Array(Int32Array.from({ length: (blocks * BLOCK) / 4 }, (_, i) => stamp ^ i).buffer)
-const record = (words: Readonly<Record<number, number>>): Uint8Array =>
-  bytesOf(ROOT_BYTES, { 0: 1, [R.OWNER]: 3, ...words })
+const record = (words: Readonly<Record<number, number>>, length = ROOT_BYTES): Uint8Array =>
+  bytesOf(length, { 0: 0x6666_6157, 1: 0x5346_656c, [R.OWNER]: 3, ...words })
 
 function begun(): { readonly medium: Medium; readonly aims: Aims } {
   const medium = new Medium()
@@ -91,6 +91,28 @@ test("a root record says what is new in it", () => {
   medium.write(record(next), 0)
   expect(aims.ofRead(ROOT_BYTES, 0)).toEqual([Aim.NEWEST_RECORD])
   expect(aims.ofRead(ROOT_BYTES, BLOCK)).toEqual([Aim.OLDER_RECORD])
+})
+
+test("a root record can come as a whole block, and nothing else as long belongs there", () => {
+  const { medium, aims } = begun()
+  const words = { [R.GENERATION]: 1 }
+  const block = record(words, BLOCK)
+  expect(aims.ofWrite(block, BLOCK)).toEqual([Aim.FIRST_RECORD])
+  medium.write(block, BLOCK)
+  expect(medium.mustHaveRoot).toBe(true)
+  expect(aims.ofRead(ROOT_BYTES, BLOCK)).toEqual([Aim.NEWEST_RECORD])
+  expect(aims.ofWrite(record(words), BLOCK)).toEqual([Aim.RECORD_AGAIN])
+  // The next one is compared with it.
+  const next = { [R.GENERATION]: 2, [R.OWNER]: 9 }
+  expect(aims.ofWrite(record(next, BLOCK), 0)).toEqual([Aim.MARK])
+  const strangers = [
+    new Uint8Array(BLOCK),
+    contents(7),
+    NODE,
+    record({ ...next, [ROOT_BYTES / 4]: 1 }, BLOCK),
+    record(next, 2 * BLOCK),
+  ]
+  for (const stranger of strangers) expect(aims.ofWrite(stranger, 0)).toBeUndefined()
 })
 
 test("a new owner that goes back to the older record's tree has none of its own", () => {

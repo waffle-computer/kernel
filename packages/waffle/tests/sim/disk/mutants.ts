@@ -479,6 +479,20 @@ export const mutants: readonly DiskDefect[] = [
     alsoIn: ["older-root-record-cannot-be-read"],
   },
   {
+    // The tab goes on as if that place were still one that nobody could read.
+    name: "record-written-as-a-block-is-forgotten",
+    file: ROOT,
+    find: "    this.put(next)\n    this.safeFrom[place] = safeFrom\n    this.landed(next)\n",
+    replace: `    const wasUnread = this.unread.has(place)
+    this.put(next)
+    this.safeFrom[place] = safeFrom
+    this.landed(next)
+    if (wasUnread) this.there[place] = new Int32Array(ROOT_WORDS)
+`,
+    caughtBy: DiskCheck.GOES_ON,
+    foundIn: "root-record-is-written-as-a-block",
+  },
+  {
     // The last commit then counts as one that never arrived, and its place in the log is written over.
     name: "contents-that-cannot-be-read-count-as-lost",
     file: VOLUME,
