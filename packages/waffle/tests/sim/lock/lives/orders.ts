@@ -9,6 +9,7 @@ import {
   stopPlan,
   TidiesAfterLastWin,
 } from "./after-the-end.ts"
+import { DeadOwner, ownerDies } from "./dead-owner.ts"
 import { LastWins, plan } from "./last-wins.ts"
 import { type LivesPlan, PAGE } from "./plan.ts"
 import { BROKEN_AFTER_STOP, LivesMoment } from "./rules.ts"
@@ -25,6 +26,9 @@ const tidyPlans = plans.concat(plans.map((whole) => ({ ...whole, asks: true })))
 export const livesSearchesOf = (suite: ThreadSuite<LivesPlan>) => ({
   "last-win": searchOf(suite, [FROM_STOPPED, LivesMoment.HEARD], (runner) =>
     new LastWins(runner, suite, plan, PAGE).all(),
+  ),
+  "owner-of-the-lock-dies": searchOf(suite, [LivesMoment.UNDONE], (runner) =>
+    new DeadOwner(runner, suite, ownerDies, PAGE).all(),
   ),
   "tidies-after-last-win": searchOf(
     suite,
