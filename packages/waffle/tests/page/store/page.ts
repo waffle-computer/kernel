@@ -85,6 +85,8 @@ async function told(work: () => Promise<unknown>): Promise<Told | null> {
     return { name: String(name), code, errno, message: String(message) }
   }
 }
+/** What a page finds in a file. */
+export type Seen = { readonly text: string | null } | { readonly failed: Told }
 let runtime: Runtime | undefined
 /** The runtime's own store. The page's calls cannot set the mode of a file yet. */
 let store: Files | undefined
@@ -181,10 +183,24 @@ const ops = {
   async read(path: string): Promise<string | null> {
     return (await runtime!.filesystem.readText(path)) ?? null
   },
-  /** The page has no time for anything. */
-  async busy(ms: number): Promise<void> {
+  /** The same, or why nobody can say that any more. */
+  async look(path: string): Promise<Seen> {
+    let text: string | null = null
+    const failed = await told(async () => void (text = await ops.read(path)))
+    return failed ? { failed } : { text }
+  },
+  /**
+   * The page has no time for anything: for `ms`, and then until programs have read from the disk `more` times again. Says how
+   * often they have. A slow disk only makes it longer, but a program that waits for the page reads nothing more.
+   */
+  async busy(ms: number, more: number): Promise<number> {
+    const { reads } = gate!
     const end = performance.now() + ms
     while (performance.now() < end);
+    const before = Atomics.load(reads, 0)
+    const limit = end + READS_MOST_MS
+    while (Atomics.load(reads, 0) < before + more && performance.now() < limit);
+    return Atomics.load(reads, 0) - before
   },
   erase(volume: string, wrong?: Trouble): Promise<Told | null> {
     trouble = wrong

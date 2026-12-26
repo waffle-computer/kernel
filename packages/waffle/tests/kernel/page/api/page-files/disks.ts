@@ -25,9 +25,9 @@ export function started(script: string): Worker {
   const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
   return new Worker(url, { type: "module" })
 }
-/** Ends by itself as soon as it asks for the volume's file. */
+/** Ends by itself as soon as it asks for a file. It has said its first word by then, so the page hears of the end at once. */
 export const endsAtStart = playedDisk(`
-  StorageManager.prototype.getDirectory = () => {
+  FileSystemDirectoryHandle.prototype.getFileHandle = () => {
     close()
     return new Promise(() => {})
   }`)

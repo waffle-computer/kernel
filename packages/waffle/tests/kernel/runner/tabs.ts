@@ -11,7 +11,7 @@ const GLOBAL = "tabs"
 const HANG_MS = 60_000
 /** So long a page that is left waits for its last commit, see `LAST_COMMIT_MS` in `tab.ts`. */
 const PATIENCE_MS = 200
-/** With a disk that takes longer than this for a save, one that has begun and the last one may take longer than that. */
+/** On a device that takes longer than this for a small save, one that has begun and the last one may take longer than that. */
 const SLOW_MS = PATIENCE_MS / 4
 const TOO_SLOW = "the disk was too slow when this page was left"
 /** Forget what the page before has heard. */
@@ -35,6 +35,9 @@ export interface Left {
   readonly ms: number
   readonly isSaved: boolean
 }
+export interface LeftOnDevice extends Left {
+  readonly deviceMs: number
+}
 export interface Tab {
   readonly page: Page
   call<T>(op: string, ...args: readonly unknown[]): Promise<T>
@@ -46,11 +49,6 @@ export type OpenOptions = {
   readonly sources?: { readonly disk: string }
 }
 
-interface DiskNumbers {
-  readonly commits: number
-  readonly writeUs: number
-  readonly flushUs: number
-}
 interface Kept {
   readonly out: string
   readonly left: Left | null
@@ -175,11 +173,8 @@ export class Tabs {
     return [out === expected || gaveUp, { out, left }]
   }
 
-  /** The disk of this tab takes so long for a save that a page may give up before the last one is there. */
-  async hasSlowDisk(tab: Tab): Promise<boolean> {
-    const { commits, writeUs, flushUs } = await tab.call<DiskNumbers>("numbers")
-    return (writeUs + flushUs) / commits > SLOW_MS * 1000
-  }
+  /** The device took so long for a save just then that a page may give up before its last one is there. */
+  wasSlow = ({ deviceMs }: LeftOnDevice): boolean => deviceMs > SLOW_MS
   /** The page has waited long enough for its last save, and the tab says so. */
   gaveUp = ({ isSaved, ms }: Left, story: readonly string[]): boolean =>
     !isSaved && ms >= PATIENCE_MS && story[0]?.startsWith(TOO_SLOW) === true

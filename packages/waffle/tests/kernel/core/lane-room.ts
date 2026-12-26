@@ -8,6 +8,14 @@
  */
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { Sub } from "../../../kernel/abi/poll-wire.ts"
+import {
+  INET4_BYTES,
+  Message,
+  OptionLevel,
+  SocketOption,
+  TypeFlag,
+} from "../../../kernel/abi/socket-wire.ts"
 import {
   Clock,
   EINTR,
@@ -23,6 +31,8 @@ import {
 import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
+import { Domain, Shut, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { type Imports, offeredBy, type RustCore } from "../../../kernel/core/core.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
@@ -36,9 +46,11 @@ import { Command } from "./added.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
 import { copyCrates, CRATES, REPOSITORY } from "./planted.ts"
+import { atMoment, inTime, putQuestions, toRead } from "./polling.ts"
 import { makeFarApart } from "./programs.ts"
 import { childOf } from "./relatives.ts"
 import type { Site } from "./sim.ts"
+import { inet } from "./socket-steps.ts"
 import { chooseCore } from "./version.ts"
 
 type Args = readonly (number | bigint)[]
@@ -57,6 +69,17 @@ const AROUND = 0xa5
 const [LIST, FIRST, SECOND, THIRD, OUT, NUMBERS, NEXT, INFO, EVENT, BUFFER] = [
   1024, 2048, 3072, 4096, 8192, 10240, 10304, 10368, 10432, 16384,
 ]
+/** The same for sockets and `poll`: how much room there is for an address, three addresses, what is asked, and that with times to come. */
+const [LENGTH, PEER, FREE, LISTENER, ASKED, LATER] = [10496, 10560, 10576, 10592, 12288, 12544]
+const LATER_MS = 1000
+const ADDRESSES = [
+  [PEER, 5000],
+  [FREE, 5001],
+  [LISTENER, 5002],
+] as const
+const PENDING = 4
+/** What an option has, and as many bytes as a connection takes. */
+const [WORD, RING_BYTES] = [4, 65536]
 /** Calls with other addresses leave something at the ends of the room. */
 const END_BYTES = 1024
 /** How the bytes of a path go to the kernel: 64 in registers each time. */
@@ -73,7 +96,7 @@ const [LONG_FILE, FAR_APART] = ["/open/long", "/open/apart"]
 const LONG_BYTES = 3 * AREA.STAGE_BYTES
 const RIGHTS = BigInt(RIGHT_READ | RIGHT_WRITE)
 const WASI = "wasi_snapshot_preview1"
-const [FS, PROC] = ["runtime_fs", "runtime_proc"]
+const [FS, PROC, NET] = ["runtime_fs", "runtime_proc", "runtime_net"]
 const SENT = 1n << BigInt(Signal.HUP - 1)
 const PAIRS: readonly Kind[] = [Kind.Input, Kind.Output, Kind.Partial]
 /** Those that have a list of pieces. */
@@ -81,6 +104,10 @@ const MOVES = ["fd_read", "fd_write", "fd_pread", "fd_pwrite"].map((name) => `${
 const WRITES = ["fd_write", "fd_pwrite"].map((name) => `${WASI}.${name}`)
 const LIST_NAMES = `${WASI}.fd_readdir`
 const READ = `${WASI}.fd_read`
+/** Those that may do a part before they wait. */
+const MESSAGES = [`${NET}.send`, `${NET}.recv`]
+/** No open files go with a message yet, so nobody looks where they are. */
+const UNUSED = [`${NET}.recvmsg: argument 6`, `${NET}.sendmsg: argument 6`]
 /** How a call goes that has two pieces. */
 interface Way {
   readonly first: number
@@ -111,6 +138,11 @@ const NOT_HERE = BigInt(Answer.NOT_HERE) << 32n
 /** Where a list begins that has some names, and whose next step needs more than the disk can bring. */
 const [SOME_NAMES, NO_MORE] = [1001n, 1002n]
 
+/** The address of a length is one too. */
+const withLength = (part: Part): readonly Part[] =>
+  part.kind === Kind.Sized
+    ? [part, { ...part, kind: Kind.Fixed, at: part.count, bytes: WORD }]
+    : [part]
 const around = (place: number): number[] => [place - 1, place, place + 1]
 /** So that something of so many bytes ends just before `end`, at it, and at each of its own bytes behind it. */
 const upTo = (end: number, bytes: number): number[] =>
@@ -157,13 +189,30 @@ interface Right {
   readonly other?: Args
   /** What has to be so for it to come to its end. */
   readonly before?: () => void
+  /** So many bytes it puts where it has the length of the room for them. */
+  readonly told?: number
+  /** How often it looks at all of its list before it goes by that. */
+  readonly looks?: number
+  /** How many of its waits end because somebody has woken it, and not by a signal. */
+  readonly wakes?: number
 }
+type Rights = Readonly<Record<string, Right | readonly Right[]>>
 /** Descriptors of what tells its reader something. The first one always does. */
 interface Events {
   readonly event: number
   readonly epoll: number
   readonly timer: number
   readonly watcher: number
+}
+/** The two ends of a connection, one that others connect to, two datagram sockets that send to each other, one that hears no more, and a terminal. */
+interface Sockets {
+  readonly end: number
+  readonly other: number
+  readonly listener: number
+  readonly datagrams: number
+  readonly peer: number
+  readonly shut: number
+  readonly master: number
 }
 /** What the addresses of a module came to. */
 interface Seen {
@@ -205,6 +254,8 @@ class Room {
   private done = 0
   /** The same for each call. */
   private behind = 0
+  /** What is left of the waits that somebody ends, see `Right.wakes`. */
+  private wakes = 0
   /** Runs before the module loads something from the list of pieces. */
   private beforeList: () => void = () => {}
   private readonly file = this.openLong()
@@ -212,7 +263,12 @@ class Room {
   private readonly directory = this.h.open("/open", { flags: Open.DIRECTORY })
   private readonly child = childOf(this.h, this.h.task)
   private readonly events: Events
-  private readonly rights: Readonly<Record<string, Right>>
+  private readonly sockets: Sockets
+  /** The next descriptor that a call opens. */
+  private readonly next: number
+  private readonly rights: Rights
+  /** So much room a program says that it has for an address. */
+  private roomFor = INET4_BYTES
 
   constructor(
     module: WebAssembly.Module,
@@ -238,6 +294,9 @@ class Room {
     this.current = exports.current as WebAssembly.Global<"i32">
     this.apart = exports.apart as WebAssembly.Global<"i32">
     this.events = this.newEvents()
+    this.sockets = this.newSockets()
+    const all = [this.file, this.free, this.directory]
+    this.next = 1 + Math.max(...all, ...Object.values(this.events), ...Object.values(this.sockets))
     this.rights = this.allRights()
     this.prepare()
   }
@@ -256,14 +315,46 @@ class Room {
     if (errno !== 0) this.errors.push(`epoll_ctl: ${errno}`)
     return { event, epoll, timer, watcher }
   }
+  private newSockets(): Sockets {
+    const { exports, view } = this
+    const must = (space: string, name: string, ...args: Args): void => {
+      const errno = exports[`${space}.${name}`]!(...args)
+      if (errno !== 0) this.errors.push(`${name}(${args.join()}): ${errno}`)
+    }
+    const socket = (type: SocketType): number => {
+      must(NET, "socket", Domain.INET4, type, 0, OUT)
+      return view.getUint32(OUT, true)
+    }
+    this.numbers()
+    const [datagrams, peer, shut, listener] = [
+      socket(SocketType.DGRAM),
+      socket(SocketType.DGRAM),
+      socket(SocketType.DGRAM),
+      socket(SocketType.STREAM),
+    ]
+    must(NET, "bind", peer, PEER, INET4_BYTES)
+    must(NET, "bind", datagrams, FREE, INET4_BYTES)
+    must(NET, "connect", datagrams, PEER, INET4_BYTES)
+    must(NET, "connect", peer, FREE, INET4_BYTES)
+    must(NET, "connect", shut, PEER, INET4_BYTES)
+    must(NET, "shutdown", shut, Shut.READ)
+    must(NET, "bind", listener, LISTENER, INET4_BYTES)
+    must(NET, "listen", listener, PENDING)
+    must(PROC, "tty_openpt", PtyFlag.NOCTTY, OUT)
+    const master = view.getUint32(OUT, true)
+    must(PROC, "tty_ioctl", master, Ioctl.TIOCSPTLCK, NEXT)
+    must(NET, "socketpair", Domain.UNIX, SocketType.STREAM, 0, OUT)
+    const [end, other] = [view.getUint32(OUT, true), view.getUint32(OUT + WORD, true)]
+    return { end, other, listener, datagrams, peer, shut, master }
+  }
   /** One whose reads take several steps. */
   private openLong(): number {
     this.h.world.files.putNow(LONG_FILE, new Uint8Array(LONG_BYTES), MODE)
     return this.h.open(LONG_FILE, { write: true })
   }
   /**
-   * The kernel's, but a call that may have several steps gets only a part of each one out, as into a pipe that is nearly full or a
-   * file on a full disk. Without the limit a list may have gigabytes, and all of those go at once. The names of a directory come in
+   * The kernel's, but a call on the file that may have several steps gets only a part of each one out, as into a pipe that is nearly
+   * full or on a full disk. Without the limit a list may have gigabytes, and all of those go at once. The names of a directory come in
    * several steps too, and the disk has none for the second one when the list begins at `SOME_NAMES`. A read for no bytes is right,
    * while the kernel's own one always refuses it or waits.
    */
@@ -276,6 +367,8 @@ class Room {
     }
     const some = (bytes: number): number =>
       this.way.isWhole || bytes > LONG_BYTES ? bytes : Math.min(bytes, SHORT)
+    const isShort = (fd: number, how: number): boolean =>
+      fd === this.file && (how & Step.MORE) !== 0
     const calls = {
       list: (caller: number, fd: number, from: bigint, room: number) => {
         if (from === SOME_NAMES) return (NO_MORE << 32n) | BigInt(BYTES)
@@ -284,9 +377,11 @@ class Room {
       ask_disk: () => BigInt(-Errno.IO),
       read_nothing: () => 0n,
       write: (caller: number, fd: number, at: number, bytes: number, how: number) =>
-        how & Step.MORE ? BigInt(some(bytes)) : write(caller, fd, at, bytes, how),
-      take_pages: (_caller: number, _fd: number, _at: number, bytes: number) =>
-        this.way.hasPages ? BigInt(Math.max(some(bytes), Math.min(bytes, IN_PAGES))) : NOT_HERE,
+        isShort(fd, how) ? BigInt(some(bytes)) : write(caller, fd, at, bytes, how),
+      take_pages: (_caller: number, fd: number, _at: number, bytes: number) =>
+        this.way.hasPages && fd === this.file
+          ? BigInt(Math.max(some(bytes), Math.min(bytes, IN_PAGES)))
+          : NOT_HERE,
       write_pages: (_caller: number, _fd: number, _at: number, bytes: number) => {
         const gone = some(bytes)
         this.left = bytes - gone
@@ -337,10 +432,11 @@ class Room {
     const pour = (from: number, bytes: number): void => void named(from, bytes)
     return { fill, empty, pour } as unknown as Imports[string]
   }
-  /** Nothing waits: a signal cuts each wait off at once. */
+  /** Nothing waits: a signal cuts a wait off at once, or somebody has woken the program already. */
   private host(): Imports[string] {
+    const wait = (): number => (this.wakes-- > 0 ? 0 : EINTR)
     const answers = {
-      ...Object.fromEntries(["wait", "wait_once", "wait_on"].map((name) => [name, () => EINTR])),
+      ...Object.fromEntries(["wait", "wait_once", "wait_on"].map((name) => [name, wait])),
       ...Object.fromEntries(
         [
           "may_sleep",
@@ -372,7 +468,7 @@ class Room {
   private path(at: number, text: string): [at: number, bytes: number] {
     return [at, new TextEncoder().encodeInto(text, this.bytes.subarray(START + at)).written]
   }
-  private allRights(): Readonly<Record<string, Right>> {
+  private allRights(): Rights {
     const { file, directory } = this
     const { event, epoll, timer, watcher } = this.events
     const known = this.path(FIRST, "/open/a")
@@ -400,11 +496,24 @@ class Room {
     const times = [0n, 0n, 0] as const
     const folder = this.path(THIRD, "/open")
     const enterFolder = (): void => void this.exports[`${FS}.chdir`]!(...this.path(THIRD, "/open"))
-    const wasi: Readonly<Record<string, Right>> = {
+    const { datagrams, master } = this.sockets
+    const hearDatagram = (): void => this.send(this.sockets.peer, this.way.first + this.way.second)
+    const hearsPeer = (): void => this.receive(this.sockets.peer)
+    const poll = [ASKED, BUFFER, 2, OUT] as const
+    // Nothing is ready, but both times are over.
+    const isOver = [ASKED + Sub.BYTES, BUFFER, 2, OUT] as const
+    const waits = [LATER, BUFFER, 2, OUT] as const
+    const wasi: Rights = {
       fd_fdstat_get: { args: [file, OUT] },
       fd_filestat_get: { args: [file, OUT] },
-      fd_read: { args: [file, LIST, 2, OUT], before: rewind },
-      fd_write: { args: [file, LIST, 2, OUT], before: beforeWrite },
+      fd_read: [
+        { args: [file, LIST, 2, OUT], before: rewind },
+        { args: [datagrams, LIST, 2, OUT], before: hearDatagram, looks: 2 },
+      ],
+      fd_write: [
+        { args: [file, LIST, 2, OUT], before: beforeWrite },
+        { args: [datagrams, LIST, 2, OUT], before: hearsPeer, looks: 2 },
+      ],
       fd_pread: { args: [file, LIST, 2, 0n, OUT] },
       fd_pwrite: { args: [file, LIST, 2, 0n, OUT], before: cut },
       fd_readdir: { args: [directory, BUFFER, 512, 0n, OUT] },
@@ -420,8 +529,9 @@ class Room {
       path_rename: { args: [AT_CWD, ...known, AT_CWD, ...known] },
       path_symlink: { args: [...other, AT_CWD, ...known] },
       path_unlink_file: { args: [AT_CWD, ...other] },
+      poll_oneoff: [{ args: poll }, { args: isOver }, { args: waits, wakes: 1 }],
     }
-    const fs: Readonly<Record<string, Right>> = {
+    const fs: Rights = {
       chdir: { args: folder, before: () => void this.path(THIRD, "/open") },
       fd_filestat_ext: { args: [file, OUT, STAT_BYTES] },
       fd_lock: {
@@ -445,12 +555,17 @@ class Room {
       umask: { args: [0, OUT] },
     }
     const { EXITED, NOHANG, NOWAIT, WUSAGE } = WaitOption
-    const proc: Readonly<Record<string, Right>> = {
+    const proc: Rights = {
       claim_signal: { args: [OUT], before: send(Signal.INT) },
       clock_nanosleep: { args: [Clock.MONOTONIC, 0, NUMBERS, OUT] },
       epoll_ctl: { args: change },
       epoll_pwait: { args: [epoll, BUFFER, 1, 0n, NUMBERS + 8, OUT], before: hear },
       pipe2: { args: [OUT, 0] },
+      ppoll: [
+        { args: [...poll, NUMBERS + 8] },
+        { args: [...isOver, NUMBERS + 8] },
+        { args: [...waits, NUMBERS + 8], wakes: 1 },
+      ],
       prlimit: { args: [0, Resource.PROCESSES, NEXT, OUT] },
       signal_mask: { args: [MaskChange.Block, NUMBERS + 8, OUT] },
       signal_pending: { args: [OUT] },
@@ -459,11 +574,70 @@ class Room {
       sigtimedwait: { args: [INFO, OUT, BUFFER, NUMBERS], before: send(Signal.HUP) },
       timerfd_gettime: { args: [timer, OUT] },
       timerfd_settime: { args: [timer, 0, NUMBERS, OUT] },
+      tty_ioctl: [{ args: [master, Ioctl.TCGETS, OUT] }, { args: [master, Ioctl.TCSETS, OUT] }],
+      tty_open_peer: { args: [master, PtyFlag.NOCTTY, OUT] },
+      tty_openpt: { args: [PtyFlag.NOCTTY, OUT] },
       waitid: { args: [WaitId.ALL, 0, EXITED | NOHANG | NOWAIT | WUSAGE, OUT] },
     }
-    const named = (space: string, calls: typeof wasi): [string, Right][] =>
+    const named = (space: string, calls: Rights): [string, Rights[string]][] =>
       Object.entries(calls).map(([name, right]) => [`${space}.${name}`, right])
-    return Object.fromEntries(named(WASI, wasi).concat(named(FS, fs), named(PROC, proc)))
+    return Object.fromEntries(
+      named(WASI, wasi).concat(named(FS, fs), named(PROC, proc), named(NET, this.netRights())),
+    )
+  }
+  private netRights(): Rights {
+    const { exports, next } = this
+    const { end, other, listener, datagrams, peer, shut } = this.sockets
+    const [bytes, from] = [
+      [BUFFER, BYTES, 0],
+      [SECOND, LENGTH],
+    ] as const
+    const [hear, hearDatagram] = [end, datagrams].map(
+      (_, i) => (): void => this.send(i === 0 ? other : peer, BYTES),
+    )
+    const empty = (): void => this.receive(other)
+    const open = (flag = 0) =>
+      exports[`${NET}.socket`]!(Domain.INET4, SocketType.STREAM | flag, 0, OUT)
+    const connectOne = (): void => {
+      open(TypeFlag.NONBLOCK)
+      exports[`${NET}.connect`]!(next, LISTENER, INET4_BYTES)
+    }
+    const onSocket = [datagrams, OptionLevel.SOCKET] as const
+    return {
+      accept4: { args: [listener, ...from, 0, OUT], before: connectOne },
+      bind: { args: [next, FREE, INET4_BYTES], before: () => void open() },
+      connect: { args: [datagrams, PEER, INET4_BYTES] },
+      getpeername: { args: [datagrams, ...from] },
+      getsockname: { args: [datagrams, ...from] },
+      getsockopt: { args: [...onSocket, SocketOption.TYPE, ...from], told: WORD },
+      recv: [
+        { args: [end, ...bytes, OUT], before: hear },
+        { args: [datagrams, ...bytes, OUT], before: hearDatagram },
+      ],
+      recvfrom: [
+        { args: [datagrams, ...bytes, ...from, OUT, NUMBERS], before: hearDatagram },
+        { args: [end, ...bytes, ...from, OUT, NUMBERS], before: hear, told: 0 },
+        { args: [shut, ...bytes, ...from, OUT, NUMBERS], told: 0 },
+      ],
+      recvmsg: {
+        args: [datagrams, ...bytes, ...from, 0, 0, OUT, NUMBERS, INFO],
+        before: hearDatagram,
+      },
+      send: [{ args: [end, ...bytes, OUT], before: empty }, { args: [datagrams, ...bytes, OUT] }],
+      sendmsg: { args: [datagrams, ...bytes, PEER, INET4_BYTES, 0, 0, OUT] },
+      sendto: { args: [datagrams, ...bytes, PEER, INET4_BYTES, OUT] },
+      setsockopt: { args: [...onSocket, SocketOption.REUSEADDR, NUMBERS, WORD] },
+      socket: { args: [Domain.INET4, SocketType.STREAM, 0, OUT] },
+      socketpair: { args: [Domain.UNIX, SocketType.STREAM, 0, OUT] },
+    }
+  }
+  /** So that somebody else has something to receive. */
+  private send(fd: number, bytes: number): void {
+    this.exports[`${NET}.send`]!(fd, BUFFER, bytes, Message.DONTWAIT, OUT)
+  }
+  /** Whatever somebody has sent there makes room for more. */
+  private receive(fd: number): void {
+    this.exports[`${NET}.recv`]!(fd, BUFFER, RING_BYTES, Message.DONTWAIT, OUT)
   }
   private enter(slot: number): void {
     this.current.value = this.core.caller(slot)
@@ -486,7 +660,7 @@ class Room {
   }
   /**
    * The numbers that a call finds at an address: a second and no signal, limits that anybody may set again, the signal that is
-   * asked for, and that somebody wants to read.
+   * asked for, that somebody wants to read, addresses with their room, and what a `poll` asks.
    */
   private numbers(): void {
     const { view } = this
@@ -495,6 +669,12 @@ class Room {
     for (const at of [NEXT, NEXT + 8]) view.setBigUint64(at, 0n, true)
     view.setBigUint64(INFO, SENT, true)
     view.setUint32(EVENT, Ready.In, true)
+    view.setUint32(LENGTH, this.roomFor, true)
+    for (const [at, port] of ADDRESSES) this.bytes.set(inet(port), START + at)
+    // At first there is no event yet.
+    const times = (ms: number) => [inTime(Clock.MONOTONIC, ms), atMoment(Clock.MONOTONIC, ms)]
+    putQuestions(view, ASKED, [toRead(this.events?.event ?? 0), ...times(0)])
+    putQuestions(view, LATER, times(LATER_MS))
   }
   private piece(index: number, at: number, bytes: number): void {
     this.view.setUint32(LIST + index * PIECE_BYTES, at, true)
@@ -506,15 +686,14 @@ class Room {
   /** An earlier call may have changed anything in the room, so all that this one needs is put there first. */
   private make(
     call: string,
-    args: Args,
+    { args: right, before, wakes = 0 }: Right,
+    args = right,
     second: readonly [at: number, bytes: number] = [BUFFER, this.way.second],
   ): number | undefined {
-    const { before } = this.rights[call]!
     for (const at of [START, START + WINDOW_BYTES - END_BYTES])
       this.bytes.fill(0, at, at + END_BYTES)
     this.piece(0, BUFFER, this.way.first)
     this.left = 0
-    this.done = this.behind
     this.piece(1, ...second)
     this.enter(this.h.task.slot)
     this.path(FIRST, "/open/a")
@@ -522,6 +701,8 @@ class Room {
     this.numbers()
     this.exports[`${PROC}.signal_mask`]!(MaskChange.Set, INFO, 0)
     before?.()
+    this.done = this.behind
+    this.wakes = wakes
     let answer: number | undefined
     try {
       answer = this.exports[call]!(...args)
@@ -535,34 +716,52 @@ class Room {
   /** Closes what a call that opens something has left, and takes the signal that nobody has taken: it would keep the mask as it is. */
   private forget(): void {
     const { five } = this.h.world
-    const last = Math.max(this.file, this.free, this.directory, ...Object.values(this.events))
-    for (const fd of [1, 2]) five.close(last + fd)
+    for (const more of [0, 1]) five.close(this.next + more)
     this.exports[`${PROC}.claim_signal`]!(OUT)
   }
-  private *changed(args: Args, { kind, at: i, bytes }: Part): Generator<Args> {
+  private *changed(
+    { args, told = INET4_BYTES }: Right,
+    { kind, at: i, bytes, count: to }: Part,
+  ): Generator<Args> {
     if (kind === Kind.Fixed) for (const at of addressesFor(bytes)) yield args.with(i, at)
+    if (kind === Kind.Sized) yield* this.sized(args, i, told)
     if (!PAIRS.includes(kind)) return
-    const right = Number(args[i + 1])
+    const right = Number(args[to])
     for (const at of addressesFor(Math.max(right * bytes, REGISTERS))) yield args.with(i, at)
+    // Both tries of a call have the same numbers, so none has done more than it was asked for.
+    const canBe = (count: number): boolean => count >= this.behind
     for (const at of FEW)
-      for (const count of countsAt(at, bytes)) yield args.with(i, at).with(i + 1, count)
+      for (const count of countsAt(at, bytes).filter(canBe)) yield args.with(i, at).with(to, count)
+  }
+  /** With just enough room, and with all kinds of room. */
+  private *sized(args: Args, i: number, told: number): Generator<Args> {
+    const { roomFor } = this
+    this.roomFor = told
+    for (const at of addressesFor(told)) yield args.with(i, at)
+    for (const at of FEW)
+      for (const room of countsAt(at, 1)) {
+        this.roomFor = room
+        yield args.with(i, at)
+      }
+    this.roomFor = roomFor
   }
   /** One piece of the list leads elsewhere, from the start on or from the moment when the list was looked at. */
-  private pieces(call: string, { args }: Right): readonly string[] {
+  private pieces(call: string, right: Right): readonly string[] {
+    const { args, looks = 1 } = right
     const [known, later] = [`${call}: a piece`, `${call}: a piece that changes`]
     const changes = addressesFor(BYTES)
       .map((at) => [at, BYTES] as const)
       .concat(FEW.flatMap((at) => countsAt(at, 1).map((bytes) => [at, bytes] as const)))
     for (const [at, bytes] of changes) {
       this.now = known
-      this.make(call, args, [at, bytes])
+      this.make(call, right, args, [at, bytes])
       this.now = later
       let loads = 0
       // Two pieces with two numbers each.
       this.beforeList = () => {
-        if (++loads === 5) this.piece(1, at, bytes)
+        if (++loads === 4 * looks + 1) this.piece(1, at, bytes)
       }
-      this.make(call, args)
+      this.make(call, right)
       this.beforeList = () => {}
     }
     return [known, later]
@@ -571,28 +770,30 @@ class Room {
   private *all(call: string, right: Right): Generator<string> {
     this.now = call
     // The first one may remove what it names, and those after it find nothing.
-    this.make(call, right.args)
-    if (right.other) this.make(call, right.other)
-    const answer = this.make(call, right.args)
+    this.make(call, right)
+    if (right.other) this.make(call, right, right.other)
+    const answer = this.make(call, right)
     if (answer === Answer.NOT_HERE) this.errors.push(`${call} is not made in Rust`)
-    for (const part of SHAPES.get(call)!.parts) {
+    for (const part of SHAPES.get(call)!.parts.flatMap(withLength)) {
       if (part.kind === Kind.I32 || part.kind === Kind.I64) continue
       this.now = `${call}: argument ${part.at}`
-      for (const args of this.changed(right.args, part)) this.make(call, args)
+      for (const args of this.changed(right, part)) this.make(call, right, args)
       // Otherwise the next address would be tried on a call that fails before it gets there.
-      const now = this.make(call, right.args)
+      const now = this.make(call, right)
       if (now !== answer) this.errors.push(`${this.now}: afterwards ${now} instead of ${answer}`)
       yield this.now
     }
   }
   /** The second try of a write that only waits until it is saved. It has written everything, so it goes by no other address. */
-  private saved(call: string, { args }: Right): string {
+  private saved(call: string): string {
+    const right = this.rightsOf(call)[0]!
+    const { args } = right
     const out = args.length - 1
     this.now = `${call}: argument ${out} when it is saved`
     this.apart.value = 1
     this.behind = TO_SAVE | BYTES
     for (const at of addressesFor(BYTES_OF_COUNT).concat(OUT)) {
-      this.make(call, args.with(out, at))
+      this.make(call, right, args.with(out, at))
       if (this.done !== 0) this.errors.push(`${call} does not ask what is done already`)
     }
     this.behind = 0
@@ -607,27 +808,51 @@ class Room {
     this.behind = 0
     this.apart.value = 0
   }
+  /** The second try of a message that has gone, or has come, in part. */
+  private inParts(call: string): void {
+    this.apart.value = 1
+    this.behind = BYTES / 2
+    for (const address of this.all(call, this.rightsOf(call)[0]!))
+      if (this.done !== 0) this.errors.push(`${address}: nobody asks what is done already`)
+    this.behind = 0
+    this.apart.value = 0
+  }
   /** A list whose second step the disk can't bring. The program gets the names of the first one, and how many bytes they have. */
-  private cutShort(call: string, { args }: Right): string {
+  private cutShort(call: string): string {
+    const right = this.rightsOf(call)[0]!
+    const { args } = right
     const out = args.length - 1
     this.now = `${call}: argument ${out} when the list is cut short`
     this.view.setUint32(OUT, 0, true)
     for (const at of addressesFor(BYTES_OF_COUNT).concat(OUT))
-      this.make(call, args.with(out - 1, SOME_NAMES).with(out, at))
+      this.make(call, right, args.with(out - 1, SOME_NAMES).with(out, at))
     if (this.view.getUint32(OUT, true) !== BYTES) this.errors.push(`${call} loses its first names`)
     return this.now
   }
   /** A read of one piece that is empty. It asks the file all the same. */
-  private emptied(call: string, { args }: Right): string {
+  private emptied(call: string): string {
+    const right = this.rightsOf(call)[0]!
+    const { args } = right
     const out = args.length - 1
     this.now = `${call}: argument ${out} when it reads nothing`
     this.way = EMPTY_FIRST
     this.view.setUint32(OUT, BYTES, true)
     for (const at of addressesFor(BYTES_OF_COUNT).concat(OUT))
-      this.make(call, args.with(out - 1, 1).with(out, at))
+      this.make(call, right, args.with(out - 1, 1).with(out, at))
     if (this.view.getUint32(OUT, true) !== 0)
       this.errors.push(`${call} does not say that it read 0`)
     return this.now
+  }
+  private rightsOf(call: string): readonly Right[] {
+    return [this.rights[call] ?? []].flat()
+  }
+  private *inAllWays(call: string, right: Right): Generator<string> {
+    const isMove = MOVES.includes(call)
+    for (const way of isMove ? WAYS : [SHORT_WAY]) {
+      this.way = way
+      yield* this.all(call, right)
+      if (isMove) yield* this.pieces(call, right)
+    }
   }
   sweep(): Seen {
     const calls = Object.keys(this.exports).filter((name) =>
@@ -635,25 +860,18 @@ class Room {
     )
     const addresses = new Set<string>()
     for (const call of calls) {
-      const right = this.rights[call]
-      if (!right) {
-        this.errors.push(`nobody has said how ${call} is made`)
-        continue
-      }
-      for (const way of MOVES.includes(call) ? WAYS : [SHORT_WAY]) {
-        this.way = way
-        for (const address of this.all(call, right)) addresses.add(address)
-        if (!MOVES.includes(call)) continue
-        for (const address of this.pieces(call, right)) addresses.add(address)
-      }
+      if (!this.rights[call]) this.errors.push(`nobody has said how ${call} is made`)
+      for (const right of this.rightsOf(call))
+        for (const address of this.inAllWays(call, right)) addresses.add(address)
     }
     for (const way of [EMPTY_FIRST, SHORT_WAY]) {
       this.way = way
-      for (const call of MOVES) this.goneOn(call, this.rights[call]!)
+      for (const call of MOVES) this.goneOn(call, this.rightsOf(call)[0]!)
     }
-    for (const call of WRITES) addresses.add(this.saved(call, this.rights[call]!))
-    addresses.add(this.cutShort(LIST_NAMES, this.rights[LIST_NAMES]!))
-    addresses.add(this.emptied(READ, this.rights[READ]!))
+    for (const call of WRITES) addresses.add(this.saved(call))
+    for (const call of MESSAGES) this.inParts(call)
+    addresses.add(this.cutShort(LIST_NAMES))
+    addresses.add(this.emptied(READ))
     const { bytes, sites, strays, errors, reached } = this
     const isAround = (_: number, at: number): boolean => at < START || at >= START + WINDOW_BYTES
     if (strays.size === 0 && bytes.some((byte, at) => isAround(byte, at) && byte !== AROUND))
@@ -686,7 +904,11 @@ const isCaught =
   async (f: Findings): Promise<void> => {
     const { strays, addresses } = await seenWith(limit)
     const missed = addresses.filter((address) => !strays.has(address)).toSorted()
-    f.equal("addresses that nobody has caught", missed.join("; "), but.join("; "))
+    f.equal(
+      "addresses that nobody has caught",
+      missed.join("; "),
+      but.concat(UNUSED).toSorted().join("; "),
+    )
   }
 const cases: Cases = {
   "no address leads out of the room": async (f) => {
@@ -698,12 +920,16 @@ const cases: Cases = {
   },
   "without the limit": isCaught("at as u64 + bytes as u64 <= u64::MAX"),
   "with a limit whose sum wraps": isCaught("at.wrapping_add(bytes) <= WINDOW_BYTES"),
-  // The last bytes of these times mean nothing, and nobody reads them.
+  // The last bytes of these times, and of what a `poll` asks and hears, mean nothing, and nobody goes there.
   "with a limit of one byte more": isCaught("at as u64 + bytes as u64 <= WINDOW_BYTES as u64 + 1", [
     `${PROC}.clock_nanosleep: argument 2`,
     `${PROC}.clock_nanosleep: argument 3`,
+    `${PROC}.ppoll: argument 0`,
+    `${PROC}.ppoll: argument 1`,
     `${PROC}.sigtimedwait: argument 3`,
     `${PROC}.timerfd_settime: argument 2`,
+    `${WASI}.poll_oneoff: argument 0`,
+    `${WASI}.poll_oneoff: argument 1`,
   ]),
 }
 await chooseCore(process.env.LAB_CORE, coreFile)

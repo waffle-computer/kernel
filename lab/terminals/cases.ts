@@ -37,6 +37,13 @@ function same(got: unknown, wanted: unknown): void {
   if (JSON.stringify(got) !== JSON.stringify(wanted))
     throw new Error(`got ${JSON.stringify(got)}, wanted ${JSON.stringify(wanted)}`)
 }
+const TERMINAL = "/dev/tty"
+/**
+ * The facts of a file that both cores tell alike. Only Rust says for the name of a terminal what it says for a descriptor of it, which
+ * has another number and file system, the first two facts. `tests/kernel/core/terminal-names.ts` has the cases for it.
+ */
+const sharedFacts = (path: string, facts: string): string =>
+  path === TERMINAL ? facts.split(" ").slice(2).join(" ") : facts
 /** The lines that are only a number. */
 const numbers = (text: string): string[] =>
   text.split("\n").filter((line) => /^(?:\x1b\[\w+|\r)*\d+\r?$/.test(line))
@@ -402,7 +409,7 @@ export const CASES: Record<string, Case> = {
       "/etc/none",
       "/usr/bin/dash",
       "/dev/null",
-      "/dev/tty",
+      TERMINAL,
       "/tmp/asked/link",
       "/tmp/asked/none",
     ]
@@ -416,7 +423,7 @@ export const CASES: Record<string, Case> = {
       for (const path of paths)
         for (const follow of [true, false]) {
           const { typescript, rust = typescript } = await place.facts(path, follow)
-          same(`${path} ${rust}`, `${path} ${typescript}`)
+          same(`${path} ${sharedFacts(path, rust)}`, `${path} ${sharedFacts(path, typescript)}`)
         }
       await sleep(5)
     }

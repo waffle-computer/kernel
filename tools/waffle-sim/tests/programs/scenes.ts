@@ -27,6 +27,10 @@ export const Scene = {
   QUIET: "quiet",
   SETUP: "setup",
   CUT_OFF: "cut off",
+  TIDIES_UP: "tidies up",
+  TIDIES_NOTHING: "tidies nothing",
+  ENDS_IN_A_TIMER: "ends in a timer",
+  ENDS_IN_A_PROMISE: "ends in a promise",
 } as const
 /** Tasks of one kind come in the order in which they were asked for, or in that of their times. */
 export const Queue = { SAME_DELAY: 0, LATE: 1, CHANNEL: 2, WORD: 3 } as const
@@ -83,6 +87,23 @@ function isRefused(use: () => unknown): boolean {
   }
 }
 
+/** What it has worked, how much of that when it was cut off, and accesses for tidying up. */
+const [WORK, AT_END, TIDIED, NEVER_CHANGES] = [0, 1, 2, 3] as const
+/** Its end finds it at an access, or asleep. */
+function work(words: Int32Array): void {
+  if (Atomics.add(words, WORK, 1) === TIMES) Atomics.wait(words, NEVER_CHANGES, 0)
+}
+/** The first actor looks when the other one is gone, and once more after a while. */
+async function endsSecond(
+  { note, terminate, gone }: Context<ScenePlan>,
+  words: Int32Array,
+): Promise<void> {
+  terminate(1, TIMES)
+  await gone(1)
+  const [worked, tidied] = [words[WORK]!, words[TIDIED]!]
+  await later(LONG_MS)
+  note(Number(words[WORK] === worked && words[TIDIED] === tidied), tidied)
+}
 const errors: Readonly<Record<Place, (context: Context<ScenePlan>, fail: () => never) => void>> = {
   [Place.TIMER]: (_context, fail) => void setTimeout(fail, 1),
   [Place.MESSAGE]: ({ receive }, fail) => receive(fail),
@@ -254,6 +275,10 @@ const first: Readonly<Record<Scene, Play>> = {
   [Scene.SETUP]({ note }, words) {
     note(Atomics.load(words, 0))
   },
+  [Scene.TIDIES_UP]: endsSecond,
+  [Scene.TIDIES_NOTHING]: endsSecond,
+  [Scene.ENDS_IN_A_TIMER]: endsSecond,
+  [Scene.ENDS_IN_A_PROMISE]: endsSecond,
   [Scene.CUT_OFF]({ note, cutOff, wasCutOff }, words) {
     const add = (steps: number): void => {
       cutOff(steps)
@@ -271,7 +296,31 @@ const first: Readonly<Record<Scene, Play>> = {
     note(2, words[0]!)
   },
 }
+/** It works until its end throws, and then tidies up for longer than it may. */
+function tidiesUp({ note, wasEnded, wasCutOff }: Context<ScenePlan>, words: Int32Array): never {
+  try {
+    for (;;) work(words)
+  } catch (error) {
+    note(Number(wasEnded(error) && wasCutOff(error)))
+    words[AT_END] = words[WORK]!
+    for (;;) Atomics.add(words, TIDIED, 1)
+  }
+}
 const second: Partial<Record<Scene, Play>> = {
+  [Scene.TIDIES_UP]: tidiesUp,
+  [Scene.TIDIES_NOTHING](_context, words) {
+    for (;;) work(words)
+  },
+  async [Scene.ENDS_IN_A_TIMER](_context, words) {
+    setTimeout(() => {
+      for (;;) work(words)
+    })
+    await later(LONG_MS)
+  },
+  async [Scene.ENDS_IN_A_PROMISE](_context, words) {
+    await later(1)
+    for (;;) work(words)
+  },
   async [Scene.MESSAGES]({ post }) {
     for (const data of [1, 2, 3]) post(0, data)
   },

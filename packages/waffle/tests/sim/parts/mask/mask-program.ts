@@ -104,11 +104,8 @@ function addThread(memory: SharedArrayBuffer): void {
 }
 
 class MaskWatch extends CallWatch {
-  override changed(address: number, old: number, now: number): void {
-    super.changed(address, old, now)
-    this.stored(address, old, now)
-  }
-  stored(address: number, _old: number, now: number): void {
+  override stored(address: number, old: number, now: number): void {
+    super.stored(address, old, now)
     const slot = Math.floor((address - rowOf(0)) / P.WORDS)
     if (slot < 0 || slot >= AT.processes) return
     const field: P = address - rowOf(slot)
