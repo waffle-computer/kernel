@@ -4,7 +4,7 @@
  */
 import { type Kernel, NONE, type Task } from "../../core.ts"
 import { MemoryBudget } from "./memory-budget.ts"
-import { isExhausted } from "./refusal.ts"
+import { isExhausted, type NoRoom } from "./refusal.ts"
 import type { Counters, HostOptions } from "../options.ts"
 import {
   fillMemory,
@@ -118,10 +118,16 @@ export class Instances {
     if (kept) return this.forSaved(kept, pages)
     // Nobody has measured yet whether this is faster with the core in TypeScript too.
     const memory = this.kernel.core && this.slots.takeMemory(program)
+    // One that can't become large enough would be made for nothing, and WebKit may collect garbage for each new memory.
+    const why = memory || pages === 0 ? undefined : this.refusalToSave(program, pages)
+    if (why) throw why
     const image = this.forSaved(this.made(program, memory), pages)
     // What was here before says nothing about what the engine still has.
     if (!memory && neededFor(program, pages) >= this.refused) this.refused = Infinity
     return image
+  }
+  private refusalToSave(program: Program, pages: number): NoRoom | undefined {
+    return this.budget.refusalToFit(neededFor(program, pages) + program.tables)
   }
   /** With `pages` a saved program goes on in `image`. It needs all its memory, and its copies. */
   private forSaved(image: Image, pages: number): Image {
