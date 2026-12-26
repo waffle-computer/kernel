@@ -12,6 +12,7 @@ import { Socket } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { BLOCK_BYTES, P } from "../core.ts"
 import { OTHER } from "../world.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
+import { openGateway, reachesOthersBy, settle, socketWord } from "./gateways.ts"
 import { coreOf } from "./page-world.ts"
 import { net, netWith, socketPair, waits, write } from "./programs.ts"
 import { childOf } from "./relatives.ts"
@@ -44,24 +45,13 @@ function call(
   if (answer === undefined) throw new Error("not in Rust")
   return answer
 }
-const openGateway = (h: Hand): number =>
-  call(
-    h,
-    0,
-    (core, slot) => core.openGateway(slot, 0),
-    (sockets, file) => sockets.openGateway(file),
-  )
-const settle = (h: Hand, errno: number): number =>
-  call(
-    h,
-    1,
-    (core, slot) => core.settle(slot, 1, errno),
-    (sockets, file) => sockets.settle(file, errno),
-  )
+const opens = ({ task, world }: Hand): number => openGateway(world.kernel, task.slot, 0)
+const settles = ({ task, world }: Hand, errno: number): number =>
+  settle(world.kernel, task.slot, 1, errno)
 /** Descriptor 0 is a gateway, and has accepted a connection as 1. A child waits until that is made. */
 function asked(h: Hand): void {
   socket(h)
-  h.world.kernel.setProc(h.task.slot, P.Gateway, openGateway(h))
+  reachesOthersBy(h.world.kernel, h.task.slot, 0)
   const child = childOf(h, h.task, OTHER)
   as(h, child, () => {
     socket(h)
@@ -70,11 +60,8 @@ function asked(h: Hand): void {
   accept(h)
 }
 /** The number of the server that descriptor 0 is. */
-const serverOf = (h: Hand): number => {
-  const { kernel } = h.world
-  const sockets = socketsOf(kernel)
-  return sockets.get(sockets.socketOf(kernel.file(h.task.slot, 0)), Socket.Inode)
-}
+const serverOf = ({ task, world }: Hand): number =>
+  socketWord(world.kernel, task.slot, 0, Socket.Inode)
 const dial = (h: Hand): number =>
   call(
     h,
@@ -95,15 +82,15 @@ const readLong = (h: Hand): number =>
   )
 
 export const GATEWAY_STOPS: Readonly<Record<string, Stop>> = {
-  "open a gateway": { prepare: (h) => void socket(h), call: openGateway },
+  "open a gateway": { prepare: (h) => void socket(h), call: opens },
   "say that a connection is made, for somebody who waits": {
     prepare: asked,
-    call: (h) => settle(h, 0),
+    call: (h) => settles(h, 0),
     wakes: true,
   },
   "say that a connection can't be made, for somebody who waits": {
     prepare: asked,
-    call: (h) => settle(h, NetErrno.CONNREFUSED),
+    call: (h) => settles(h, NetErrno.CONNREFUSED),
     wakes: true,
   },
   "name a socket after a file of the page": {

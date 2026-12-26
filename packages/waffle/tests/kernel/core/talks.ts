@@ -27,6 +27,7 @@ import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
 import { type Case, isInRust as isFileCallInRust, runCases } from "./findings.ts"
+import { reachesOthersBy, settle, socketWord } from "./gateways.ts"
 import { fstat, modeOf, ownerOf } from "./programs.ts"
 import { childOf, secondThread, thread } from "./relatives.ts"
 import { type Asked, forErrors, inTime, toRead, toWrite } from "./polling.ts"
@@ -42,7 +43,6 @@ import {
   unix,
   VALUE,
 } from "./socket-steps.ts"
-import { socketsOf } from "./sockets.ts"
 import { chooseCore } from "./version.ts"
 import { Talker, onWakes, handles, interrupt, isInRust, two, kept, keptToo } from "./talker.ts"
 
@@ -128,9 +128,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("accept", server.accept(listener), 0)
     const accepted = server.told
     f.equal("the process", server.option(accepted, SocketOption.PEERCRED), pid)
-    const sockets = socketsOf(kernel)
-    const socket = sockets.socketOf(kernel.file(h.task.slot, accepted))
-    f.equal("its program", sockets.get(socket, Socket.PeerImage), IMAGE)
+    f.equal("its program", socketWord(kernel, h.task.slot, accepted, Socket.PeerImage), IMAGE)
     f.isWhole(h)
     isInRust(f, h, "accept4", "getsockopt")
     isInRust(f, child.h, "socket", "connect")
@@ -217,11 +215,9 @@ const cases: Readonly<Record<string, Case>> = {
       const file = h.look(path)
       f.equal(`type of ${path}`, file.type, FT_SOCKET)
       f.equal(`mode of ${path}`, file.mode & 0o777, 0o750)
-      const sockets = socketsOf(kernel)
-      const socket = sockets.socketOf(kernel.file(h.task.slot, listener))
       // The number of a file in memory is below 0 there, because one on disk may have it too.
       const number = file.dev === FileSystem.FILES ? file.ino : -file.ino
-      f.equal(`number of ${path}`, sockets.get(socket, Socket.Inode), number)
+      f.equal(`number of ${path}`, socketWord(kernel, h.task.slot, listener, Socket.Inode), number)
       f.equal(`connect to ${path}`, talker.connect(talker.socket(Domain.UNIX), unix(path)), 0)
       f.equal(`accept from ${path}`, talker.accept(listener), 0)
     }
@@ -395,15 +391,14 @@ const cases: Readonly<Record<string, Case>> = {
   "another computer answers"(f) {
     const [h, gate, client] = two(f)
     const { kernel } = h.world
-    const sockets = socketsOf(kernel)
+    const { slot } = h.task
     const listener = gate.socket()
-    const fileOf = (fd: number): number => kernel.file(h.task.slot, fd)
-    kernel.setProc(h.task.slot, P.Gateway, sockets.openGateway(fileOf(listener)))
+    reachesOthersBy(kernel, slot, listener)
     const [there, refused] = [client.socket(), client.socket()]
     const quick = client.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
     const accepted = (errno: number) => (): void => {
       f.equal("accept of the gateway", gate.accept(listener), 0)
-      f.equal("settle", sockets.settle(fileOf(gate.told), errno), 0)
+      f.equal("settle", settle(kernel, slot, gate.told, errno), 0)
     }
     onWakes(client, accepted(0))
     f.equal("connect", client.connect(there, FAR), 0)
@@ -426,8 +421,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [h, talker, gate] = two(f)
     const { kernel } = h.world
     const gateway = gate.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
-    const number = socketsOf(kernel).openGateway(kernel.file(h.task.slot, gateway))
-    kernel.setProc(h.task.slot, P.Gateway, number)
+    reachesOthersBy(kernel, h.task.slot, gateway)
     const listener = talker.listener(inet(PORT), 8)
     const there = talker.socket(Domain.INET4, SocketType.DGRAM)
     talker.bind(there, inet(PORT))
@@ -458,9 +452,8 @@ const cases: Readonly<Record<string, Case>> = {
   "a connect with a time limit gives up, and the connection still comes"(f) {
     const [h, client, gate] = two(f)
     const { kernel } = h.world
-    const sockets = socketsOf(kernel)
     const listener = gate.socket()
-    kernel.setProc(h.task.slot, P.Gateway, sockets.openGateway(kernel.file(h.task.slot, listener)))
+    reachesOthersBy(kernel, h.task.slot, listener)
     const fd = client.socket()
     client.limit(fd, SocketOption.SNDTIMEO, LIMIT_MS)
     let waits = 0
@@ -468,7 +461,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("connect", client.connect(fd, FAR), NetErrno.INPROGRESS)
     f.isTrue("it did not wait", waits > 0)
     f.equal("accept of the gateway", gate.accept(listener), 0)
-    sockets.settle(kernel.file(h.task.slot, gate.told), 0)
+    settle(kernel, h.task.slot, gate.told, 0)
     f.equal("the next connect", client.connect(fd, FAR), 0)
     f.isWhole(h)
     isInRust(f, h, "connect")
@@ -898,10 +891,8 @@ const cases: Readonly<Record<string, Case>> = {
   "a thread reaches other computers through the gateway of its process"(f) {
     const [h, page, thread] = two(f)
     const { kernel } = h.world
-    const sockets = socketsOf(kernel)
     const slot = thread.program.by!.slot
-    const gateway = kernel.file(h.task.slot, page.socket())
-    kernel.setProc(h.task.slot, P.Gateway, sockets.openGateway(gateway))
+    reachesOthersBy(kernel, h.task.slot, page.socket())
     kernel.setProc(slot, P.Gateway, 0)
     const fd = thread.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
     f.equal("connect", thread.connect(fd, FAR), NetErrno.INPROGRESS)
@@ -923,11 +914,10 @@ const cases: Readonly<Record<string, Case>> = {
     // It counts what the other side ran then, and not what it runs later.
     kernel.setProc(slot, P.Executed, OTHERS + 1)
     f.equal("accept4", server.accept(listener), 0)
-    const sockets = socketsOf(kernel)
-    const peerOf = (own: number): string => {
-      const socket = sockets.socketOf(kernel.file(h.task.slot, own))
-      return `${sockets.get(socket, Socket.PeerPid)}, ${sockets.get(socket, Socket.PeerImage)}`
-    }
+    const peerOf = (own: number): string =>
+      [Socket.PeerPid, Socket.PeerImage]
+        .map((word) => socketWord(kernel, h.task.slot, own, word))
+        .join(", ")
     f.equal("the client", peerOf(server.told), `${pid}, ${OTHERS}`)
     for (const own of server.pair()) f.equal("a pair", peerOf(own), `${h.task.pid}, ${OWN}`)
     f.isWhole(h)

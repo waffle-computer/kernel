@@ -14,11 +14,11 @@ import { BYTES_AT_ONCE } from "../../../kernel/core/page.ts"
 import { type Arrived, SocketsInRust } from "../../../kernel/core/sockets-in-rust.ts"
 import { Errno, NONE, P } from "../core.ts"
 import type { Cases, Findings } from "./findings.ts"
+import { socketWord } from "./gateways.ts"
 import { coreOf, pageBeside, pageProcess } from "./page-world.ts"
 import { BUFFER } from "./program.ts"
 import { net, netWith } from "./programs.ts"
 import { inet, RESULT, VALUE } from "./socket-steps.ts"
-import { socketsOf } from "./sockets.ts"
 import { onWakes, Talker } from "./talker.ts"
 
 const PORT = 5000
@@ -51,10 +51,8 @@ export function here<T>(answer: T | undefined): T {
 export const pattern = (bytes: number): Uint8Array<ArrayBuffer> =>
   Uint8Array.from({ length: bytes }, (_, at) => (at * 7 + (at >> 8)) & 0xff)
 /** The number of the server that this descriptor is. For a service it is the one of its file. */
-function serverAt({ world: { kernel } }: Hand, slot: number, fd: number): number {
-  const sockets = socketsOf(kernel)
-  return sockets.get(sockets.socketOf(kernel.file(slot, fd)), Socket.Inode)
-}
+const serverAt = ({ world: { kernel } }: Hand, slot: number, fd: number): number =>
+  socketWord(kernel, slot, fd, Socket.Inode)
 const serverOf = (h: Hand, fd: number): number => serverAt(h, h.task.slot, fd)
 export const isSame = (one: unknown, other: Uint8Array): boolean =>
   one instanceof Uint8Array && Buffer.compare(one, other) === 0
