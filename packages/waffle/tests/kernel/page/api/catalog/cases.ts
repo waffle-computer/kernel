@@ -75,7 +75,7 @@ const script = (path: string, interpreter: string, text: string): ProgramPackage
   name: path,
   programs: [{ path, script: { interpreter, source: async () => text } }],
 })
-async function until(isTrue: () => boolean): Promise<void> {
+export async function until(isTrue: () => boolean): Promise<void> {
   while (!isTrue()) await sleep(LOOK_MS)
 }
 /** A runtime of its own beside the case's. A page can have only one at a time. */
@@ -111,7 +111,7 @@ interface Built {
   readonly receipt: PreparedReceipt
 }
 /** One that the system doesn't have, with the receipt of its build. */
-async function builtProgram(name: string): Promise<Built> {
+export async function builtProgram(name: string): Promise<Built> {
   const url = new URL(`/${name}.wasm`, location.href)
   const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer())
   const receipts = (await (await fetch(RECEIPTS_URL)).json()) as readonly PreparedReceipt[]
@@ -130,19 +130,22 @@ const inMany = (command: string): string =>
   `for i in 1 2 3 4 5 6 7 8; do ${command} & done | sort | uniq -c | tr -s ' '; wait`
 
 /** Which Workers and timers of the page are still there. */
-class Watch {
+export class Watch {
+  /** What each Worker was made from. */
+  readonly urls: string[] = []
   readonly workers = new Set<Worker>()
   readonly timers = new Set<unknown>()
   private readonly before = { Worker, setTimeout, clearTimeout, setInterval, clearInterval }
 
   constructor() {
-    const { workers, timers } = this
+    const { workers, timers, urls } = this
     // Called on another object, a browser refuses them.
     const { setTimeout, clearTimeout, setInterval } = this.before
     class Counted extends this.before.Worker {
       constructor(...given: ConstructorParameters<typeof Worker>) {
         super(...given)
         workers.add(this)
+        urls.push(String(given[0]))
       }
       override terminate(): void {
         workers.delete(this)

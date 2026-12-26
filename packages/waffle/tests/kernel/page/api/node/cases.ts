@@ -160,6 +160,18 @@ export const hostCases: readonly PageCase[] = [
     ],
   },
   {
+    name: "an adapter is refused at once, because its programs need a page",
+    right: "Error: Programs with JavaScript of their own need a page. Node and Bun can't run them",
+    async got({ runtime }) {
+      try {
+        runtime.registerAdapter("scripts", "https://example.com/scripts.js")
+      } catch (error) {
+        return String(error)
+      }
+      return "registered"
+    },
+  },
+  {
     name: "a runtime ends while its programs compute, and while they wait",
     right: ["ended", "disposed"],
     async got({ runtime }) {
