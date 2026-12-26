@@ -15,7 +15,7 @@ import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
 import { SharedStore } from "../core.ts"
-import { PlayedLocks, PlayedWorker } from "./played.ts"
+import { PlayedLocks, PlayedWorker, playNoPrograms, playSite } from "./played.ts"
 import { chosenCore } from "./systems.ts"
 import { chooseForFile } from "../scene.ts"
 
@@ -83,7 +83,7 @@ async function told(source: string, count = 1): Promise<StartedWorker> {
 }
 
 let locks: PlayedLocks
-let fetches: Mock<typeof fetch>
+let endSite = (): void => {}
 let errors: Mock<typeof console.error>
 const ends: (() => Promise<void>)[] = []
 useGlobalWorkerRestore(afterEach)
@@ -91,20 +91,15 @@ beforeEach(() => {
   workers.length = 0
   locks = new PlayedLocks()
   swapGlobalWorker(StartedWorker)
-  serve(async () => Response.json({ programs: [] }))
+  endSite = playNoPrograms()
   // There is no database here that would tell when the site is cleared.
   errors = spyOn(console, "error").mockImplementation(() => {})
 })
 afterEach(async () => {
   for (const end of ends.splice(0)) await end().catch(() => {})
-  fetches.mockRestore()
+  endSite()
   errors.mockRestore()
 })
-function serve(answer: () => Promise<Response>): void {
-  fetches = spyOn(globalThis, "fetch").mockImplementation(
-    Object.assign(answer, { preconnect: () => {} }),
-  )
-}
 
 /** As `own/machine.ts`, but with played locks. */
 const startMachine: StartMachine = async (_options, onError, life) => {
@@ -201,7 +196,8 @@ test.each(STEPS.map(([name], at) => [name, at] as const))(
   async (_, last) => {
     const loading = Promise.withResolvers<Loaded>()
     const sending = Promise.withResolvers<Response>()
-    serve(() => sending.promise)
+    endSite()
+    endSite = playSite(() => sending.promise)
     const { runtime, word } = begin(
       SAVED,
       startWith(() => loading.promise),
