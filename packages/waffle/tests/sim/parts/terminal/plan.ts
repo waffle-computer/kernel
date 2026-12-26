@@ -165,8 +165,8 @@ export enum N {
   AGAIN = 25,
   /** Somebody types `a` keys on the page. */
   TYPES = 26,
-  /** The core is one that lets the page look at all terminals when a Worker has ended. */
-  LOOKS_AGAIN = 27,
+  /** The core is one that also tells the page of room when whoever made it has ended before they could say so. */
+  TELLS_FOR_ENDED = 27,
 }
 /** What the simulator saw of the tables. Each word was `a` and is `b`. */
 export enum Saw {

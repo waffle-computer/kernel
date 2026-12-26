@@ -45,7 +45,7 @@ export class Page {
     const { wasm } = context
     if (wasm) {
       useRustInPage(kernel, wasm)
-      context.note(N.LOOKS_AGAIN)
+      context.note(N.TELLS_FOR_ENDED)
     }
     this.undertaker = new Undertaker(kernel, files)
     this.notices = new Notices(kernel.words)

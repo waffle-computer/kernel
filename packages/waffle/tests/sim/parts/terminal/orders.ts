@@ -181,9 +181,9 @@ const PASTE: TerminalPlan = {
   mode: Mode.KEYS,
   types: [{ afterMs: 0, letters: 9000, isOpen: true }],
 }
-/** When somebody types on, and when the page ends the Worker of the writer. */
-const [TYPES_ON_MS, ENDS_MS] = [50, 55] as const
-/** The writer stands still from before the first of them. A browser may take two seconds to end a Worker, and by then it is gone. */
+/** When somebody types on, when the page ends a Worker, and when the shell asks for something. */
+const [TYPES_ON_MS, ENDS_MS, ASKS_MS] = [50, 55, 57] as const
+/** The one that ends stands still from before the first of them. A browser may take two seconds to end a Worker, and by then it is gone. */
 const UNTIL_ENDED_MS = 2100
 /** Somebody types on. So the page looks for room while nobody has told it of any. After that it ends the writer. */
 const LONGER: TerminalPlan = {
@@ -191,22 +191,43 @@ const LONGER: TerminalPlan = {
   types: PASTE.types.concat({ afterMs: TYPES_ON_MS, letters: 3, isOpen: true }),
   ends: [{ program: 0, afterMs: ENDS_MS, marked: false }],
 }
+/** Only the reader is there. The page would also type on because of output. */
+const QUIET: TerminalPlan = { ...PASTE, writers: [], groups: [0] }
 /**
- * The writer stands still with the lock until the page has filled the ring for typed keys. So the writer takes the first of them when
- * it has given the lock back. Once it lives on. In all other orders it ends before one of its accesses, from the last of these keys on.
- * In half of them it stands still there first, and the page types wherever it finds room.
+ * The page has looked by itself for the fourth time by then, and does so again only after a second. In Rust it takes a quarter of a
+ * second here to look at all of the keys.
+ */
+const FULL_FOR_MS = 400
+/** The reader is told to stop, and the shell takes the lock from it. */
+const TAKEN_OVER: TerminalPlan = {
+  ...QUIET,
+  asks: [{ afterMs: FULL_FOR_MS + ASKS_MS, what: Asks.MODE, value: Mode.KEYS }],
+  ends: [{ program: 0, afterMs: FULL_FOR_MS + ENDS_MS, marked: true }],
+}
+/**
+ * The first program stands still with the lock until the page has filled the ring for typed keys. So this program takes the first of
+ * them when it has given the lock back. From the last of these on it ends before each of its accesses, or stands still there until it
+ * is ended. In one order it lives on.
  */
 class TypedOver extends LockOrders<TerminalPlan> {
   *all(): Generator<Case<TerminalPlan>> {
-    this.look([], { plan: PASTE })
-    const held: Pause = [WRITER, this.takes(WRITER)!.own + 1, FIRST_MS]
-    this.look([], { plan: PASTE, pauses: [held] })
-    const ends = this.lastOfFirstKeys()
-    yield this.caseWith([], { plan: PASTE, pauses: [held] })
-    for (const { own } of ends) {
-      yield this.caseWith([], { plan: PASTE, pauses: [held], deaths: [[WRITER, own]] })
-      yield this.caseWith([], { plan: LONGER, pauses: [held, [WRITER, own, UNTIL_ENDED_MS]] })
+    const typedOver = this.holds(PASTE, FIRST_MS)
+    for (const { own } of this.lastOfFirstKeys())
+      yield this.caseWith([], { plan: LONGER, pauses: [typedOver, [WRITER, own, UNTIL_ENDED_MS]] })
+    const held = this.holds(QUIET, FULL_FOR_MS)
+    const told = this.lastOfFirstKeys()
+    yield this.caseWith([], { plan: QUIET, pauses: [held] })
+    for (const { own } of told) {
+      yield this.caseWith([], { plan: QUIET, pauses: [held], deaths: [[WRITER, own]] })
+      yield this.caseWith([], { plan: TAKEN_OVER, pauses: [held, [WRITER, own, UNTIL_ENDED_MS]] })
     }
+  }
+  /** Afterwards `notes` are those of a run in which the program stands still for so long. */
+  private holds(plan: TerminalPlan, ms: number): Pause {
+    this.look([], { plan })
+    const held: Pause = [WRITER, this.takes(WRITER)!.own + 1, ms]
+    this.look([], { plan, pauses: [held] })
+    return held
   }
   /** From when it has taken the last key of its first change until it has given the lock back, and told whom it had to. */
   private lastOfFirstKeys(): readonly Access[] {
