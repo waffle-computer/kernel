@@ -1,6 +1,6 @@
 /** What somebody may do with a file, without trying it: as the mode says for its owner, its group and all others. */
 import "../../../kernel/core-install.ts"
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { EACCES, ENOENT } from "../../../kernel/abi/wire.ts"
 import { FOLLOW } from "../core.ts"
 import { CWD, GROUP, OWNER, ROOT, STRANGER } from "../compare/case.ts"
@@ -8,7 +8,7 @@ import { type Answer, Program } from "../compare/program.ts"
 import { makeWorld } from "../world.ts"
 import { chooseForFile } from "../scene.ts"
 
-await chooseForFile()
+await chooseForFile(afterAll)
 
 const RIGHTS = { r: 4, w: 2, x: 1 }
 const ask = (p: Program, path: string, mode: number): Answer =>

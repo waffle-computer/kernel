@@ -18,7 +18,19 @@ import { newTables } from "../../../kernel/core/tables.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import { FOLLOW, Head, InodeField as I, LockTaken, STAT_BYTES, type Task } from "../core.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
-import { answering, AT_CWD, broken, clock, newProgramMemory, newWorker, newWorkerWith, OTHER, stopClock, WORKER, type World } from "../world.ts"
+import {
+  answering,
+  AT_CWD,
+  broken,
+  clock,
+  newProgramMemory,
+  newWorker,
+  newWorkerWith,
+  OTHER,
+  stopClock,
+  WORKER,
+  type World,
+} from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import {

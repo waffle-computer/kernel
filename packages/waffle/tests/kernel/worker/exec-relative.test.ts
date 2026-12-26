@@ -1,5 +1,5 @@
 /** A thread asks for another program by a relative path, and the file of that program is one that a user made. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { BLOCK, GONE } from "../../../kernel/abi/calls.ts"
 import { NO_STRINGS } from "../../../kernel/abi/exec-request.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
@@ -12,7 +12,7 @@ import { F, HandleField, NONE, P } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
 import { makeWorld } from "../world.ts"
 
-await chooseForFile()
+await chooseForFile(afterAll)
 
 const NAME = "next"
 const ADMISSION = { admitter: async () => rewriteInterruptsOwned }

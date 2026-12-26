@@ -1,5 +1,5 @@
 /** When the parent of a stopped program hears of it: once none of its threads runs, so nothing comes from it afterwards. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { bootReleased, bootWith } from "../check.ts"
 import {
   CONTINUED,
@@ -22,7 +22,7 @@ import { I32, Op } from "../../../kernel/worker/wasm-code.ts"
 import { SECOND, scene, type Thread } from "./exec-scene.ts"
 import { build, call, constant, DROP } from "./module.ts"
 
-await chooseForFile()
+await chooseForFile(afterAll)
 
 const PROGRAM = 3
 const SOME_PAGES = 10

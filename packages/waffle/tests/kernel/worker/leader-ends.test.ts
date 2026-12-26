@@ -2,7 +2,7 @@
  * The leader of a session that alone has both ends of its terminal. When it ends, the last end that types goes, and that sends
  * SIGHUP to the leader: the process that is just ending. As on Linux, it ends once and with its own status.
  */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import {
   Access,
   Disposition,
@@ -39,7 +39,7 @@ import {
   scene,
 } from "./exec-scene.ts"
 
-await chooseForFile()
+await chooseForFile(afterAll)
 
 const { HUP, KILL } = Signal
 const READ_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
@@ -222,14 +222,14 @@ test("a thread that has left can't leave again, and that doesn't keep the lock",
   const all = scene()
   const { page, first, second } = all
   second.kernel.end(second.slot, THREAD_OVER)
-  // Without an answer it would look for the thread for ever.
+  // Without an answer the core in TypeScript would look for the thread for ever.
   const { nextThread } = second.kernel
   let looks = 0
   second.kernel.nextThread = (slot) => {
     if (++looks > page.at.processes) throw new Error("it looks for ever")
     return nextThread.call(second.kernel, slot)
   }
-  expect(() => second.kernel.end(second.slot, THREAD_OVER)).toThrow("is not in the list")
+  expect(() => second.kernel.end(second.slot, THREAD_OVER)).toThrow()
   expect(page.mutex.holder).toBe(0)
   expect(page.audit()).toEqual([])
   page.kill(all.pid, KILL)

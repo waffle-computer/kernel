@@ -1,5 +1,5 @@
 /** The time that a program has run, which `times` and `getrusage` tell. One thread plays all Workers. */
-import { expect, spyOn, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import { bootReleased } from "../check.ts"
 import { computedMs } from "../computed.ts"
 import { bytesOf, EXIT, SPAWN, text, times, WAITID } from "../foreign/code.ts"
@@ -15,7 +15,7 @@ import { Host } from "../../../kernel/worker/host.ts"
 import { Job, P, ProcState, type Task } from "../core.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 
-await chooseForFile()
+await chooseForFile(afterAll)
 
 const MODULE = 0
 /** The table has units of 0.01 ms. */

@@ -2,7 +2,7 @@
  * Another Worker in the system of a host, in the same thread, with one process of root. With it a test makes the files for the
  * programs that the host runs, and looks at what they leave. It does that with calls of a program, as they do it themselves.
  */
-import { afterAll, test } from "bun:test"
+import { type afterAll, test } from "bun:test"
 import type { SuspendHost } from "../../kernel/worker/suspend-host.ts"
 import { Access, HandleField, Head, type Kernel, P, Task } from "./core.ts"
 import { Core, coreNamed } from "./core/builds.ts"
@@ -20,12 +20,15 @@ let isChosen = false
 /**
  * All small kernels of this test file get the core that `LAB_CORE` names, or the one in TypeScript when what the file tries is only
  * there. Call it before the first test: with a core in Rust, no kernel is made without it. The next file may run in the same process,
- * and has to choose too.
+ * and has to choose too, so this one forgets its core `atEnd`.
  */
-export async function chooseForFile(core = coreNamed(process.env.LAB_CORE)): Promise<Core> {
+export async function chooseForFile(
+  atEnd: typeof afterAll,
+  core = coreNamed(process.env.LAB_CORE),
+): Promise<Core> {
   isChosen = true
   await chooseCore(core, coreFile)
-  afterAll(() => {
+  atEnd(() => {
     isChosen = false
     forgetCore()
   })

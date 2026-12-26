@@ -2,7 +2,7 @@
  * A signal for the process has come, and a thread that let it through stops doing so. Then its handler has run before, or
  * another thread that lets it through is woken for it.
  */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { SLOW } from "../../../kernel/abi/gate.ts"
 import { Disposition, Files, Kernel, MaskChange, P, THREAD_OVER, makeFast } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
@@ -21,7 +21,7 @@ import {
   scene,
 } from "./exec-scene.ts"
 
-await chooseForFile()
+await chooseForFile(afterAll)
 
 /** The second and the third thread let a caught signal through, and the first one doesn't. */
 function caught(): Scene {
