@@ -1,5 +1,6 @@
 /** Volumes that were used for a while, damage in them, and what a start and an erase say. For tests of the disk Worker's side. */
 import { expect } from "bun:test"
+import { dirname } from "node:path"
 import { Making } from "../../../../kernel/core/making.ts"
 import { installImage, SystemImage } from "../../../../kernel/late/system-image.ts"
 import { oneInEach } from "../../../../kernel/late/start-names.ts"
@@ -56,7 +57,10 @@ export const contentsOf = (path: string): Uint8Array =>
 
 /** The page has put this there. What is missing on the way comes too. */
 export function put(programs: Programs, path: string, bytes = contentsOf(path)): void {
-  const errno = programs.make({ kind: Making.TEXT, path, mode: FILE_MODE, bytes, replaces: true })
+  const errno = programs.make(
+    { kind: Making.DIRECTORY, path: dirname(path) },
+    { kind: Making.TEXT, path, mode: FILE_MODE, bytes, replaces: true },
+  )
   if (errno !== 0) throw new Error(`${path} was not made: ${errno}`)
 }
 /** All bytes of a file, or an errno below zero. */

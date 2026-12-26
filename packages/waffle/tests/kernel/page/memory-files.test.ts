@@ -129,7 +129,12 @@ function world(file = new FileInMemory(), limit = LIMIT, sizes = SIZES) {
     return { type: view.getUint32(Statfs.TYPE, true), blocks, free, available }
   }
   const mount = (path: string, pages: number): void =>
-    expect(store.make({ kind: Making.MOUNT, path, mode: 0o755, pages })).toBe(0)
+    expect(
+      store.make(
+        { kind: Making.DIRECTORY, path },
+        { kind: Making.MOUNT, path, mode: 0o755, pages },
+      ),
+    ).toBe(0)
   const counts = () => ({ asked, syncs })
   return {
     w,

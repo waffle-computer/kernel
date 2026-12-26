@@ -20,7 +20,7 @@ import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { System } from "../../../kernel/page/system.ts"
-import { memoryFor, pageCore } from "./api/memory.ts"
+import { memoryFor, pageCore, type TestMemory } from "./api/memory.ts"
 import { NO_END } from "./api/start-later.ts"
 import { Beside } from "./beside.ts"
 import { mountedDisk, startMounted } from "./disk/quiet-worker.ts"
@@ -38,13 +38,12 @@ const SAVE_LIMIT_MS = 3000
 const NOTHING = new Uint8Array()
 const ONE = new Uint8Array([1])
 
-/** What a page has of the tables, before it is a system. */
-function newPage(at: KernelLayout) {
-  const { memory, core } = memoryFor(at)
+/** What a page has of tables that have their files already, before it is a system. */
+function pageOn({ memory, core }: TestMemory, at: KernelLayout) {
   const page = new Kernel(memory, at, PAGE_OWNER)
   page.mutex.mayPark = false
   const files = new PageFiles(memory, at, NO_END, pageCore(page, core)?.files)
-  return { at, memory, page, files }
+  return { page, files }
 }
 /** One that has only a volume. Its disk Worker says nothing. */
 async function systemWith(kernel: Kernel, files: PageFiles, own = mountedDisk()): Promise<System> {
@@ -64,10 +63,13 @@ async function systemWith(kernel: Kernel, files: PageFiles, own = mountedDisk())
 }
 /** A system with a volume that is open, whose disk Worker's part is done by the test. */
 async function openSystem() {
-  const { at, memory, page, files } = newPage(kernelLayout())
+  const at = kernelLayout()
+  const tables = memoryFor(at)
+  const { memory } = tables
   const file = new MemoryFile()
   const disk = openVolume(memory, at, DISK_OWNER + 1, file)
   expect(disk.loader.names(ROOT_INO)).toBe(0)
+  const { page, files } = pageOn(tables, at)
   const system = await systemWith(page, files)
   return { system, files, disk, file, page, beside: new Beside(memory, at) }
 }
@@ -205,8 +207,10 @@ test.each(Object.values(Moment))(
 test(
   "a system that gave its disk up is over once others can have the volume, and then says that not all is saved",
   async () => {
-    const { at, memory, page, files } = newPage(kernelLayout())
-    openVolume(memory, at, DISK_OWNER + 1, new MemoryFile())
+    const at = kernelLayout()
+    const tables = memoryFor(at)
+    openVolume(tables.memory, at, DISK_OWNER + 1, new MemoryFile())
+    const { page, files } = pageOn(tables, at)
     const asked = Promise.withResolvers<void>()
     const freed = Promise.withResolvers<void>()
     const free = (): Promise<void> => (asked.resolve(), freed.promise)
@@ -230,7 +234,9 @@ async function stopStuck(
   isFull: boolean,
   whileClosing: (beside: Beside) => void,
 ): Promise<boolean> {
-  const { at, memory, page, files } = newPage(kernelLayout())
+  const at = kernelLayout()
+  const tables = memoryFor(at)
+  const { memory } = tables
   const disk = new Worker(new URL("stuck-disk.ts", import.meta.url))
   try {
     const mounted = Promise.withResolvers<unknown>()
@@ -240,6 +246,7 @@ async function stopStuck(
     await mounted.promise
     const beside = new Beside(memory, at)
     beside.root.put("/last", ONE)
+    const { page, files } = pageOn(tables, at)
     const system = await systemWith(page, files)
     const answer = system.stop()
     while (fileState(files.w) !== FileState.CLOSING) await Bun.sleep(1)
