@@ -27,8 +27,9 @@ const UNTAKEN_MS = 20_000
 const cases: readonly Case[] = [
   {
     name: "a signal that nobody can take ends each call that waits, and nothing stands still",
-    // On a slow machine a byte after a fixed time could be there before the `read`. So it is over only once the program is.
-    script: "until [ -e over$$ ]; do sleep 0.1; done | { no-dispatcher; : > over$$; }; rm over$$",
+    // It holds the only end that could write, so there is never a byte. Another program that waits for this one to be over would
+    // wait for ever when the two are cut off.
+    script: "first make in$$; no-dispatcher <>in$$; rm in$$",
     out: lines("sleep: EINTR", "the whole time: 0", "read: EINTR", "and it goes on"),
     limitMs: UNTAKEN_MS,
   },
