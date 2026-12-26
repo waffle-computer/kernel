@@ -8,6 +8,7 @@ import {
   RoomKind,
   type SharedStore,
 } from "../../kernel/core.ts"
+import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { ASIDE, RESERVE, SEGMENT, SEGMENT_BLOCKS, SegmentUse } from "../../../store/disk/space.ts"
 import {
   afterCut,
@@ -270,6 +271,42 @@ test(
     expect(store.sync()).toBe(0)
     expect(put(store, "/a", 2, 1) || store.sync()).toBe(0)
     expect(disk.lacksAside).toBe(false)
+  },
+  HANG_MS,
+)
+
+/** The browser ends the handle once, at one of its reads. */
+class EndingFile extends MemoryFile {
+  /** So many reads until then. */
+  left = Infinity
+  override read(into: Uint8Array, options: { at: number }): number {
+    if (--this.left === 0) throw new HandleLost("ended")
+    return super.read(into, options)
+  }
+}
+/** The segments that the next tab takes for written after its first save, when its handle ends at that read. */
+function foundIn(volume: MemoryFile, read: number): { marked: number[]; hasEnded: boolean } {
+  const file = new EndingFile(volume)
+  const { store, disk } = nextTab(file)
+  file.left = read
+  put(store, "/a", 2, 1)
+  store.sync()
+  const hasEnded = file.left <= 0
+  if (hasEnded) expect(disk.isStillMine()).toBe(true)
+  expect(store.sync()).toBe(0)
+  return { marked: Array.from(disk.space.marked).toSorted((a, b) => a - b), hasEnded }
+}
+test(
+  "the next tab finds all of it, also when its file ends while it looks",
+  () => {
+    const volume = new MemoryFile()
+    filled(volume)
+    const { marked } = foundIn(volume, Infinity)
+    expect(marked.length).toBeGreaterThanOrEqual(ASIDE)
+    let read = 1
+    for (let next = foundIn(volume, read); next.hasEnded; next = foundIn(volume, ++read))
+      expect([read, next.marked]).toEqual([read, marked])
+    expect(read).toBeGreaterThan(marked.length)
   },
   HANG_MS,
 )
