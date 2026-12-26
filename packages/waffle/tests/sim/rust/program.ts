@@ -211,7 +211,7 @@ export class ProgramInRust {
     const { core, calls, caller, slot } = this
     const answer = answerOf(calls.mask(caller, how, signals))
     if (answer === Answer.DONE) return false
-    if (answer !== Answer.NOT_HERE) throw new Error(`the core in Rust answers ${answer} to a mask`)
+    if (answer !== Answer.BUSY) throw new Error(`the core in Rust answers ${answer} to a mask`)
     if (isDone()) return true
     core.changeMask(slot, how, signals)
     return false
