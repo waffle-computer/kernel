@@ -7,12 +7,12 @@ import { startMachine } from "../../../kernel/page/own/machine.ts"
 import type { Runtime } from "../../../runtime.ts"
 import { Errno } from "../../../vfs/errno.ts"
 import { type Files, Head } from "../../kernel/core.ts"
-import { type Deed, type Gate, type Order, PLACES, type Told, type Trouble } from "./trouble.ts"
+import { type Deed, type Gate, type Order, PLACES, type Told, Trouble } from "./trouble.ts"
 
 /** The runtime's files are at the root of this site. */
 const FILES = "/"
 const DISK_WORKER = new URL("/disk-worker.js", location.href).href
-const PAUSES = new Set<Trouble>(PLACES)
+const PAUSES = new Set<Trouble>(PLACES).add(Trouble.PAUSE_HELD)
 let trouble: Trouble | undefined
 /** The names go into the tree on the disk soon after every commit, so that the next start has to read them there. */
 let areTreesWritten = false

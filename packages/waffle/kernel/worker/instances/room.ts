@@ -35,7 +35,7 @@ export class Room {
 
   /** Whether there is room for a program of which nobody knows yet how large it is. Hardly any begins with more. */
   get isAmple(): boolean {
-    return this.instances.refused === Infinity && !this.budget.refusal(MOST_PAGES)
+    return !this.instances.mayRefuse(MOST_PAGES) && !this.budget.refusal(MOST_PAGES)
   }
 
   // Instances
@@ -144,8 +144,10 @@ export class Room {
     const attempt = this.noted(() => this.refusalElsewhere(p, program))
     return this.answered(program, this.budget.room(caller, at, attempt))
   }
+  /** The same without waiting. Nobody could tell `p` there that the engine has none, so where that may be, the answer is no. */
   fitsElsewhere(p: Task, program: Program): boolean {
-    return this.refusalElsewhere(p, program) === undefined
+    const mayFail = this.instances.mayRefuse(program.first.pages)
+    return !mayFail && this.refusalElsewhere(p, program) === undefined
   }
   /** All Workers have one amount of memory together. So many pages are `leaving` it when `p` becomes `program`. */
   private refusalElsewhere(p: Task, program: Program, leaving = this.leavingWith(p)): unknown {
@@ -165,7 +167,7 @@ export class Room {
    */
   private fitsOnlyAfter(p: Task, program: Program): boolean {
     const isInTheWay = this.leavingWith(p) > 0 && this.refusalElsewhere(p, program, 0) !== undefined
-    return isInTheWay && this.fitsElsewhere(p, program)
+    return isInTheWay && this.refusalElsewhere(p, program) === undefined
   }
   /** What goes when `p` becomes another program, in pages. A shared memory stays for others, and a borrowed one for its parent. */
   private leavingWith({ image }: Task): number {
@@ -189,9 +191,9 @@ export class Room {
   toFork(p: Task, image: Image, isApart: boolean): number {
     const { program, number } = image
     const pages = pagesOf(image)
-    // A process has one shared memory, so the child has to be there before it can get its own. When the engine has refused as much
-    // before, only an instance that is there tells whether the parent can go on.
-    const reserves = number === NONE && (isApart || pages >= this.instances.refused)
+    // A process has one shared memory, so the child has to be there before it can get its own. When the engine may have none,
+    // only an instance that is there tells whether the parent can go on.
+    const reserves = number === NONE && (isApart || this.instances.mayRefuse(pages))
     const attempt = this.noted(() =>
       reserves
         ? this.reserveForFork(p, image, isApart)

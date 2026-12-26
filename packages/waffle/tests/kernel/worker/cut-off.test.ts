@@ -14,19 +14,20 @@ import {
   auditFiles,
   Files,
   Job,
-  Kernel,
+  type Kernel,
   Mishap,
-  newStat,
   NONE,
   P,
   PAGE,
   ProcState,
-  ROOT_INO,
   STEP_PAGES,
+  W,
   Waiter,
+  WORKER_BASE,
 } from "../core.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { testReleased } from "../program-tests.ts"
+import { besideHost, sceneOf } from "../scene.ts"
 import { broken } from "../world.ts"
 import {
   catching,
@@ -39,6 +40,7 @@ import {
   ROUNDS,
   ROUNDS_IN_RUST,
   STARTS,
+  WRITES,
 } from "./catching.ts"
 
 const core = coreNamed(process.env.LAB_CORE)
@@ -74,6 +76,9 @@ test("a program that traps with the lock has given it back before anything else 
 })
 
 const PROGRAM = "/work/catching"
+const fault = (): never => {
+  throw new TypeError("a fault")
+}
 /** What a program ends with that has broken down, as one that traps does. */
 const BROKEN = { code: 1, signal: 0 }
 /** The first steps of a round one after the other, and then fewer and fewer of those that a long one has behind them. */
@@ -81,15 +86,26 @@ const STEPS = Array.from({ length: 24 }, (_, step) => step).concat(
   Array.from({ length: 23 }, (_, i) => 24 + Math.floor(1.6 ** i)),
 )
 async function put(host: SuspendHost, round: Round): Promise<void> {
-  await host.files.put(PROGRAM, catching(round, false), 0o755)
-  await host.files.put(QUIET, quiet(), 0o755)
+  const { root } = await sceneOf(host)
+  root.put(PROGRAM, catching(round, false), 0o755)
+  root.put(QUIET, quiet(), 0o755)
 }
 const ENTER = new Uint8Array([13])
-/** Runs the program, and calls `onReady` while it waits before its first round. `opened` is what the shell opens for it. */
-function runIt(host: SuspendHost, onReady: () => void, opened = ""): ReturnType<typeof run> {
+type OnReady = (terminal: Terminal) => void | Promise<void>
+/** Lets the program's first round begin, after `onReady`. */
+async function begin(terminal: Terminal, onReady: OnReady): Promise<void> {
+  await onReady(terminal)
+  terminal.type(ENTER)
+}
+/** Runs the program, or a `script` with it, and calls `onReady` while it waits before its first round. That begins after it. */
+function runIt(
+  host: SuspendHost,
+  onReady: OnReady,
+  script = `exec ${PROGRAM}`,
+): ReturnType<typeof run> {
   let waiting: Terminal | undefined
   return run(host, {
-    argv: [DASH, "-c", `exec ${PROGRAM} ${opened}`],
+    argv: [DASH, "-c", script],
     env: ENV,
     cwd: "/work",
     terminal: { rows: 24, columns: 80, onReady: (terminal) => void (waiting = terminal) },
@@ -98,8 +114,7 @@ function runIt(host: SuspendHost, onReady: () => void, opened = ""): ReturnType<
       // The terminal shows what is typed too.
       if (!terminal) return
       waiting = undefined
-      onReady()
-      terminal.type(ENTER)
+      void begin(terminal, onReady)
     },
     stderr: () => {},
   })
@@ -107,13 +122,9 @@ function runIt(host: SuspendHost, onReady: () => void, opened = ""): ReturnType<
 
 const STEP_BYTES = STEP_PAGES * PAGE
 /** Puts the file there that a program empties in two steps. */
-const fill = ({ files }: SuspendHost): Promise<unknown> =>
-  files.put(`/${FRESH}`, new Uint8Array(2 * STEP_BYTES), 0o666)
-function sizeOf({ files }: SuspendHost): number {
-  const stat = newStat()
-  files.actFor(0, 0)
-  expect(files.stat(ROOT_INO, `/${FRESH}`, true, stat)).toBe(0)
-  return stat.size
+async function fill(host: SuspendHost): Promise<void> {
+  const { root } = await sceneOf(host)
+  root.put(`/${FRESH}`, new Uint8Array(2 * STEP_BYTES), 0o666)
 }
 const processes = ({ kernel }: SuspendHost): number =>
   Array.from({ length: kernel.procHigh }, (_, slot) => kernel.proc(slot, P.State)).filter(
@@ -123,10 +134,13 @@ const processes = ({ kernel }: SuspendHost): number =>
 async function untilLeft(host: SuspendHost, count: number): Promise<void> {
   while (processes(host) > count) await Bun.sleep(1)
 }
+async function untilAllWait({ kernel: { words, worker } }: SuspendHost): Promise<void> {
+  while (words[WORKER_BASE + worker * W.WORDS + W.Active]! > 0) await Bun.sleep(1)
+}
 
 interface Around {
   before?(host: SuspendHost): Promise<unknown>
-  after?(host: SuspendHost): void
+  after?(host: SuspendHost): Promise<void>
 }
 /** Cuts a program off at each of the steps, and does something before and after each run. */
 async function cutOff(round: Round, { before, after }: Around = {}): Promise<void> {
@@ -158,7 +172,7 @@ async function cutOff(round: Round, { before, after }: Around = {}): Promise<voi
     expect([step, ended, kernel.mutex.holder]).toEqual([step, BROKEN, 0])
     await untilLeft(host, count)
     expect([step, processes(host)]).toEqual([step, count])
-    after?.(host)
+    await after?.(host)
   }
   expect(held).toBeGreaterThan(0)
   expect(Array.from(holders)).toEqual([0])
@@ -174,14 +188,122 @@ testInRust(
   "a program that empties a file ends by an error in a call, after a whole step",
   async () => {
     const sizes = new Set<number>()
-    await cutOff(EMPTIES, { before: fill, after: (host) => void sizes.add(sizeOf(host)) })
+    await cutOff(EMPTIES, {
+      before: fill,
+      after: async (host) => {
+        const { root } = await sceneOf(host)
+        sizes.add(root.look(`/${FRESH}`).size)
+      },
+    })
     expect(Array.from(sizes).toSorted((a, b) => a - b)).toEqual([0, STEP_BYTES, 2 * STEP_BYTES])
   },
 )
 
-const fault = (): never => {
-  throw new TypeError("a fault")
-}
+/** More steps than the first write takes, in which the program behind the pipe is woken. */
+const WAKING = 96
+testInRust(
+  "a program that waits goes on, also when the one that wakes it ends by an error in the middle of that",
+  async () => {
+    const host = await bootReleased({ stepped: true, diagnostic: () => {} })
+    const { kernel } = host
+    await put(host, WRITES)
+    const count = processes(host)
+    for (let step = 0; step < WAKING; step++) {
+      // Only one is cut off. So that this can't be `cat`, all of them wait when it begins.
+      const cut = afterSteps(step, Mishap.ERROR, kernel.words, kernel.worker, () =>
+        whenStepped(undefined),
+      )
+      const onReady = async (): Promise<void> => {
+        await untilAllWait(host)
+        whenStepped(cut)
+      }
+      const ended = await runIt(host, onReady, `${PROGRAM} | cat`)
+      whenStepped(undefined)
+      expect([step, ended]).toEqual([step, { code: 0, signal: 0 }])
+      await untilLeft(host, count)
+    }
+    expect(kernel.audit()).toEqual([])
+  },
+)
+
+/** How many programs and children of programs this Worker knows. */
+const known = ({ kernel: { words, worker } }: SuspendHost): number =>
+  words[WORKER_BASE + worker * W.WORDS + W.Load]!
+testInRust(
+  "a program that ends by an error before its child has begun takes that along",
+  async () => {
+    const host = await bootReleased({ stepped: true, diagnostic: () => {} })
+    const { calls, kernel } = host
+    await put(host, STARTS)
+    const count = processes(host)
+    const { spawnChild } = calls
+    let cut = (): void => {}
+    let asked = 0
+    calls.spawnChild = (...given) => {
+      asked++
+      whenStepped(asked === 1 ? cut : undefined)
+      // By now its first child has ended, and it would go on for ever.
+      if (asked > 1) return fault()
+      return spawnChild.apply(calls, given)
+    }
+    /** How often the child had a row already, and this Worker had not heard of it. */
+    let unknown = 0
+    let wasCut = true
+    // Until all steps of the first round have had their turn.
+    for (let step = 0; wasCut; step++) {
+      wasCut = false
+      const ended = await runIt(host, () => {
+        const [others, running] = [known(host), processes(host)]
+        asked = 0
+        cut = afterSteps(step, Mishap.ERROR, kernel.words, kernel.worker, () => {
+          whenStepped(undefined)
+          wasCut = true
+          unknown += Number(known(host) === others && processes(host) > running)
+        })
+      })
+      expect([step, ended]).toEqual([step, BROKEN])
+      await untilLeft(host, count)
+    }
+    expect(unknown).toBeGreaterThan(0)
+    expect(kernel.audit()).toEqual([])
+  },
+)
+
+testReleased(
+  "a program that breaks down while it starts another one leaves those alone that were just sent here",
+  async () => {
+    const host = await bootReleased({ diagnostic: () => {} })
+    const { calls, kernel } = host
+    await put(host, STARTS)
+    const count = processes(host)
+    const { spawnChild } = calls
+    const { forgetChild } = kernel
+    let [sent, made] = [NONE, NONE]
+    const ended: number[] = []
+    calls.spawnChild = (p, request) => {
+      calls.spawnChild = spawnChild
+      // Another child, which has a job here that this Worker has not taken yet.
+      sent = kernel.fork(p.slot)
+      kernel.setProc(sent, P.Job, Job.Exec)
+      made = spawnChild.call(calls, p, request)
+      return fault()
+    }
+    kernel.forgetChild = (slot) => {
+      kernel.forgetChild = forgetChild
+      ended.push(slot)
+      // There is no program for that job, so nobody may take it.
+      kernel.setProc(sent, P.Job, Job.None)
+      kernel.forgetChild(slot)
+    }
+    expect(await runIt(host, () => {})).toEqual(BROKEN)
+    expect(ended).toEqual([made])
+    kernel.forgetChild(sent)
+    kernel.end(sent, 0)
+    await untilLeft(host, count)
+    expect(kernel.audit()).toEqual([])
+  },
+)
+
 testInTypeScript(
   "what a call that broke down has noted does not count for the next one",
   async () => {
@@ -243,7 +365,7 @@ testInTypeScript(
     for (let step = 0; step < WORDS; step++) {
       const cutAt = (): void => void (files.left = step)
       // Its end closes this file, and that is the next change of files here.
-      const ended = await runIt(host, cutAt, `5<${PROGRAM}`)
+      const ended = await runIt(host, cutAt, `exec ${PROGRAM} 5<${PROGRAM}`)
       expect([step, ended, broken(host)]).toEqual([step, BROKEN, []])
     }
     expect((await sh(host, "echo went on")).out).toBe("went on\n")
@@ -383,10 +505,11 @@ test("whoever has the row of such a child next does not end with it", async () =
 test("a child that another Worker has already goes on there without its parent", async () => {
   const host = await bootReleased({ spread: Spread.BUSY })
   const { kernel, image } = host
-  await host.files.put(PROGRAM, catching(STARTS, false), 0o755)
+  const { root } = await sceneOf(host)
+  root.put(PROGRAM, catching(STARTS, false), 0o755)
   // Another Worker takes only a program that it has, and those are the image's.
-  expect(host.files.symlink(DASH, ROOT_INO, QUIET)).toBe(0)
-  const other = new Kernel(kernel.memory, kernel.at, kernel.worker + 1)
+  root.symlink(DASH, QUIET)
+  const other = (await besideHost(host, kernel.worker + 1)).kernel
   other.begin()
   const dash = image.entries.findIndex(({ name }) => name === "dash")
   other.addModule(dash, Job.Exec)

@@ -52,10 +52,13 @@ async function newScene(host: Hosted): Promise<World> {
   return scene
 }
 /** The Worker without its process. A host whose programs count all processes needs that, see `beginRoot`. */
-export async function besideHost({ kernel: { memory, at }, core }: Hosted): Promise<World> {
+export async function besideHost(
+  { kernel: { memory, at }, core }: Hosted,
+  worker = WORKER,
+): Promise<World> {
   if (core) memories.set(memory, core.modules)
   await chooseCore(process.env.LAB_CORE, coreFile)
-  const scene = newWorker(memory, at, WORKER, [])
+  const scene = newWorker(memory, at, worker, [])
   // This Worker keeps its own, and the next test file may need the usual one.
   if (!isChosen) forgetCore()
   return scene

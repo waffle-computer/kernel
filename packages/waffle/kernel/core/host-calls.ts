@@ -218,6 +218,11 @@ export interface WithoutLock {
   set_active(caller: number, processes: number): undefined
   set_spare(caller: number, isNeeded: number): undefined
   set_running(caller: number, runs: number): undefined
+  ran(caller: number, worker: number, thread: number, pages: number): undefined
+  falls_asleep(caller: number, seen: number): undefined
+  wakes_up(caller: number): undefined
+  wake_thread(caller: number): undefined
+  take_woken(caller: number, behind: number): number
   demand_worker(): undefined
   set_room(workers: number): undefined
   allow(worker: number, birth: number): undefined
@@ -982,6 +987,27 @@ export abstract class HostCalls {
   setRunning(slot: number, runs: boolean): true {
     this.withoutLock("set_running", this.caller(slot), Number(runs))
     return true
+  }
+  /** See `Kernel.ran`. The Worker has run for `workerMs` in all. */
+  ran(slot: number, workerMs: number, units: number, pages: number): true {
+    this.withoutLock("ran", this.caller(slot), workerMs, units, pages)
+    return true
+  }
+  fallsAsleep(slot: number, seen: number): true {
+    this.withoutLock("falls_asleep", this.caller(slot), seen)
+    return true
+  }
+  wakesUp(slot: number): true {
+    this.withoutLock("wakes_up", this.caller(slot))
+    return true
+  }
+  wakeProcess(slot: number): true {
+    this.withoutLock("wake_thread", this.caller(slot))
+    return true
+  }
+  /** The next process here behind `behind` that another Worker has woken, or `NONE`. */
+  takeWoken(behind: number): number {
+    return this.withoutLock("take_woken", this.caller(0), behind)!
   }
   demandWorker(): true {
     this.withoutLock("demand_worker")

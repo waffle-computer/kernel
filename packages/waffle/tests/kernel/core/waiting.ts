@@ -22,6 +22,7 @@ import {
   TIMER_ABSTIME,
 } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
+import { LONG_TIME, TIME_UNITS } from "../../../kernel/core/long-times.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
 import { MAX_FIFOS, MAX_LOCKS } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { FROM_THREAD, LIBC_CANCEL } from "../../../kernel/core-ts/combined/calls.ts"
@@ -60,7 +61,7 @@ import { kill, Rights, setpgid, signal, threadKill } from "./programs.ts"
 import { childOf, NEXT, secondThread, START, thread } from "./relatives.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
 import { Asleep, BUFFER, isLeft, JUMP, OUT, Program, threadsMemory } from "./program.ts"
-import { chooseCore } from "./version.ts"
+import { chooseCore, watch } from "./version.ts"
 import { Timing } from "./timers.ts"
 import { type Told, Watching } from "./watching.ts"
 
@@ -77,6 +78,25 @@ const RAN = 1
 const RAN_AND_RESTARTS = 1 | 2
 const [OLD, NEW, WRITTEN] = [0x4f, 0x4e, 0x57]
 const chosen = coreNamed(process.env.LAB_CORE)
+/** From this time on the byte beside it says something else, after about 9 hours. */
+const LONG_RUN = LONG_TIME.STEP + LONG_TIME.MARGIN
+/** What `P.LongTimes` says of the three times that others change. */
+const OTHER_TIMES = 0x03_02_01_00
+/** A world in which a test can do something before every store and every atomic access of the core that is built for that. */
+function watched(): { readonly h: Hand; readonly steps: { before: () => void } } {
+  const steps = { before: (): void => {} }
+  const { stores } = watch
+  watch.stores = (...given) => {
+    const next = stores?.(...given)
+    return (site, address) => {
+      steps.before()
+      next?.(site, address)
+    }
+  }
+  const h = new Hand(false)
+  watch.stores = stores
+  return { h, steps }
+}
 /**
  * In TypeScript a call that never waits comes back first, and the handler runs at the end of the next one that can. A handler
  * ends a call that waits for the disk. It takes any time for a sleep, and saves a file for `O_SYNC` that is only in memory. That
@@ -92,6 +112,8 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "a read that is stopped while it waits ends for a handler, and leaves what came meanwhile",
   "a write with O_SYNC to a file in memory does not wait",
   "a FIFO that a handler finds isn't open",
+  // TypeScript takes the marks of all of them away before it wakes the first.
+  "a full stack that cuts short what one woken program does leaves the others",
   "other threads don't see a FIFO that is being opened",
   "a child of posix_spawn gets its end of a FIFO when somebody opens the other, and its parent waits",
   "another thread takes the last descriptor while an open of a FIFO waits",
@@ -634,6 +656,76 @@ const cases: Readonly<Record<string, Case>> = {
       Array.from({ length: 4 }, nextToGoOn).join("; "),
       "1,30,33; 30,33,1; 33,1,30; 1,30,33",
     )
+  },
+  "a full stack that cuts short what one woken program does leaves the others"(f) {
+    const { kernel } = new Hand(false).world
+    const row = WORKER_BASE + kernel.worker * W.WORDS + W.Woken
+    kernel.words[row] = (1 << 1) | (1 << 30)
+    kernel.words[row + 1] = 1 << 1
+    let isCut = false
+    try {
+      kernel.takeWoken(() => {
+        throw new RangeError("the stack is full")
+      })
+    } catch {
+      isCut = true
+    }
+    f.isTrue("it says so", isCut)
+    const told: number[] = []
+    kernel.takeWoken((slot) => void told.push(slot))
+    f.equal("those that are left", told.join(), "30,33")
+  },
+  "a Worker has an end of its woken programs while another one keeps waking them"(f) {
+    const { kernel } = new Hand(false).world
+    const row = WORKER_BASE + kernel.worker * W.WORDS + W.Woken
+    kernel.words[row] = 1 << 1
+    let told = 0
+    kernel.takeWoken(() => {
+      kernel.words[row]! |= 1 << 1
+      told++
+    })
+    // The search comes back to where it began, so it finds that one again.
+    f.isTrue(`it was told ${told} times`, told > 1 && told <= kernel.at.maskWords * 32)
+    f.isTrue("and what came last is still there", kernel.words[row] !== 0)
+  },
+  "at no moment has a program run for longer than all Workers"(f) {
+    const { h, steps } = watched()
+    const { kernel } = h.world
+    const { slot } = h.task
+    const looks: boolean[] = []
+    const look = (): void => {
+      const ranMs = kernel.timeOf(slot, true) / TIME_UNITS
+      looks.push(ranMs <= kernel.ranIn(kernel.worker))
+    }
+    steps.before = look
+    for (const ms of [1, 2, 3]) kernel.ran(slot, ms * TIME_UNITS, 1)
+    look()
+    f.isTrue(`it was so all ${looks.length} times`, !looks.includes(false))
+    if (chosen === Core.CHECKED) f.isTrue("there are looks in between", looks.length > 3)
+  },
+  "a time that needs another byte leaves what another Worker writes beside it meanwhile"(f) {
+    const { h, steps } = watched()
+    const { kernel } = h.world
+    const { slot } = h.task
+    const row = PROC_BASE + slot * P.WORDS
+    /** The other Worker writes before the step `at`, if there is one. Answers how many there were. */
+    const countWith = (at: number): number => {
+      kernel.words[row + P.Cpu] = kernel.words[row + P.LongTimes] = 0
+      let count = 0
+      steps.before = () => {
+        if (count++ === at) Atomics.or(kernel.words, row + P.LongTimes, OTHER_TIMES)
+      }
+      kernel.ran(slot, LONG_RUN)
+      steps.before = () => {}
+      const others = kernel.words[row + P.LongTimes]! & OTHER_TIMES
+      f.equal(`the time, step ${at}`, kernel.timeOf(slot, false), LONG_RUN)
+      f.equal(`beside it, step ${at}`, others, at < count ? OTHER_TIMES : 0)
+      return count
+    }
+    let all = 1
+    for (let at = 0; at < all; at++) all = countWith(at)
+    // The Worker's time, that of the thread, and a look at the bytes before they change.
+    if (chosen === Core.CHECKED) f.isTrue(`${all} steps`, all > 3)
   },
   "a read gets the bytes that it was woken for, before a handler that reads the same pipe"(f) {
     const h = new Hand(false)

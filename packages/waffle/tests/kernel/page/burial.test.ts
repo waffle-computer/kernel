@@ -4,7 +4,7 @@ import { auditFiles, G, Head, P, ProcState } from "../core.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
-import { OTHER, takesPages } from "../world.ts"
+import { opensProgram, OTHER, takesPages } from "../world.ts"
 import { workerOn } from "./beside.ts"
 import { pageStore } from "./page-store.ts"
 import { chooseForFile } from "../scene.ts"
@@ -16,13 +16,16 @@ const HOUR_MS = 3_600_000
 
 /** A page, and a Worker that has begun. */
 function burying(lastCalls?: LastCalls) {
-  const { page, files } = pageStore(lastCalls)
-  const there = workerOn(page.memory, page.at, OTHER, []).kernel
+  const { page, files, beside } = pageStore(lastCalls)
+  const worker = workerOn(page.memory, page.at, OTHER, [])
+  const { kernel: there } = worker
   there.begin()
   return {
     page,
     files,
     there,
+    worker,
+    beside,
     lock: new LockKeeper(page, OTHER),
     undertaker: new Undertaker(page, files),
   }
@@ -49,25 +52,35 @@ test("a Worker ends by itself in the middle of a change, just before the page wa
   expect(page.audit().concat(auditFiles(page, files))).toEqual([])
 })
 
-test("a burial ends when the system is given up while another Worker keeps the lock", async () => {
-  const end = new AbortController()
-  const { page, files, undertaker } = burying(new LastCalls(0, end.signal))
+/** The Worker has a program open for itself. Somebody else takes the lock just before the page can close it. */
+function withOpenFile(lastCalls?: LastCalls) {
+  const { page, files, worker, beside, undertaker } = burying(lastCalls)
+  beside.root.put("/tool", new Uint8Array(), 0o755)
+  opensProgram(worker, "/tool")
+  const orphans = files.orphansOf(OTHER)
+  expect(orphans).toHaveLength(1)
   const holder = new LockKeeper(page, OTHER + 1)
-  // Take the lock after recovery, before the next step that frees what the Worker held.
   const { core } = page
   if (core) {
-    const bury = core.bury.bind(core)
-    spyOn(core, "bury").mockImplementationOnce((worker) => {
-      const done = bury(worker)
+    // Rust closes the file in bury, right after takeOver has put the tables in order.
+    const takeOver = core.takeOver.bind(core)
+    spyOn(core, "takeOver").mockImplementationOnce((worker) => {
+      const undone = takeOver(worker)
       holder.take()
-      return done
+      return undone
     })
   } else {
     spyOn(files, "orphansOf").mockImplementationOnce(() => {
       holder.take()
-      return []
+      return orphans
     })
   }
+  return { page, files, undertaker, holder }
+}
+
+test("a burial ends when the system is given up while another Worker keeps the lock", async () => {
+  const end = new AbortController()
+  const { page, undertaker } = withOpenFile(new LastCalls(0, end.signal))
   // The system stops while recovery waits. File calls hear of the same shutdown.
   const wait = spyOn(page.mutex, "nextLook").mockImplementationOnce(async () => {
     undertaker.isOver = true
@@ -77,6 +90,26 @@ test("a burial ends when the system is given up while another Worker keeps the l
   expect(wait).toHaveBeenCalled()
   expect(undertaker.isOver).toBe(true)
   expect(holderOf(page)).toBe(OTHER + 2)
+})
+
+test("a file that a lost Worker had open for itself is closed, however long another Worker keeps the lock", async () => {
+  const { page, files, undertaker, holder } = withOpenFile()
+  let passed = 0
+  const now = performance.now.bind(performance)
+  const clock = spyOn(performance, "now").mockImplementation(() => now() + passed)
+  const wait = spyOn(page.mutex, "nextLook")
+    .mockImplementationOnce(async () => void (passed = HOUR_MS))
+    .mockImplementationOnce(async () => holder.drop())
+  try {
+    const { goneMs } = await undertaker.find({ number: OTHER, gone: Promise.resolve() })
+    expect(goneMs).toBeGreaterThan(HOUR_MS)
+    expect(wait).toHaveBeenCalledTimes(2)
+  } finally {
+    clock.mockRestore()
+    wait.mockRestore()
+  }
+  expect(files.orphansOf(OTHER)).toEqual([])
+  expect(page.audit().concat(auditFiles(page, files))).toEqual([])
 })
 
 test("pages that a lost Worker has taken for a long write are free again", async () => {

@@ -6,7 +6,6 @@ import { sharedNow } from "../../../../store/clock.ts"
 import { nsAt, putNs } from "../../../../store/time.ts"
 import { Head, UNDO_PAIRS } from "../../files/src/shared/layout.ts"
 import { SharedLock, type UnderLock } from "../../files/src/shared/lock.ts"
-import { sleep } from "../../files/src/shared/sleep.ts"
 import { settle } from "../../files/src/shared/undo.ts"
 import { Commands } from "../../late/commands.ts"
 import { modules } from "../modules.ts"
@@ -99,7 +98,6 @@ import type { Runs } from "../../late/commands.ts"
 import { ring } from "../../threads/lane/layout.ts"
 
 const WORD_BITS = 32
-const BREATH_BYTES = 1024
 /** Block tags: 0 is free, then one per process, one per pipe, one per Worker that may still write. */
 const PIPE_TAG = MOST_PROCS + 1
 const QUARANTINE_TAG = PIPE_TAG + MOST_PIPES
@@ -317,7 +315,6 @@ export class Kernel {
   /** What `G.Starving` and `G.Exhausted` were when this Worker last gave up its own. */
   private starved = 0
   private exhausted = 0
-  protected breath: ArrayBuffer | undefined
   /** Blocks a new pipe gets, a power of two. */
   readonly mutex: SharedLock
   /** What each process runs, for `/proc`. */
@@ -325,7 +322,7 @@ export class Kernel {
   private readonly log: number
   private readonly count: number
   /** Milliseconds for which programs have run in this Worker, or `NONE` before the first. */
-  private ran = NONE
+  private ranMs = NONE
   /** Words that change by one after the unlock, and wake who sleeps on them. */
   readonly wakes: number[] = []
   /** When the system began, as `sharedNow` counts. */
@@ -487,6 +484,7 @@ export class Kernel {
    * may take all that the others were woken for too, so it begins behind the one that was first the last time.
    */
   takeWoken(on: (slot: number) => void): void {
+    if (this.core) return this.takeFrom(this.core, on)
     const { words, firstWoken } = this
     const { maskWords } = this.at
     const row = WORKER_BASE + this.worker * W.WORDS + W.Woken
@@ -507,6 +505,18 @@ export class Kernel {
     }
     if (first !== last) this.firstWoken = first
   }
+  private takeFrom(core: HostCalls, on: (slot: number) => void): void {
+    let [first, last] = [NONE, this.firstWoken]
+    // Others may keep waking processes here. They move this Worker's wake word again, so it comes back for those.
+    for (let left = this.at.maskWords * WORD_BITS; left > 0; left--) {
+      const slot = core.takeWoken(last)
+      if (slot === NONE) break
+      if (first === NONE) first = slot
+      last = slot
+      on(slot)
+    }
+    if (first !== NONE && first !== last) this.firstWoken = first
+  }
 
   wakeWorker(worker: number): void {
     const at = WORKER_BASE + worker * W.WORDS + W.Wake
@@ -517,7 +527,7 @@ export class Kernel {
 
   /** Something outside the tables that `slot` waits for has happened. */
   wakeProcess(slot: number): void {
-    this.wakeOne(PROC_BASE + slot * P.WORDS + P.Wake)
+    if (!this.core?.wakeProcess(slot)) this.wakeOne(PROC_BASE + slot * P.WORDS + P.Wake)
   }
 
   /** Takes back the update that is being made. */
@@ -647,6 +657,9 @@ export class Kernel {
   /** Asks all other Workers to give up what they only keep. This one has done so. */
   starve(isExhausted: boolean): void {
     const count = this.core?.starve(isExhausted) ?? this.starveHere(isExhausted)
+    const seen = isExhausted ? this.exhausted : this.starved
+    // Another Worker has asked too since the last look, which is still to be heard.
+    if (count !== ((seen + 1) | 0)) return
     if (isExhausted) this.exhausted = count
     else this.starved = count
   }
@@ -2351,17 +2364,25 @@ export class Kernel {
     return found
   }
 
-  /** How long a thread has run. No lock: only the thread's own Worker writes it, and not after it has handed the process over. */
-  setTime(slot: number, units: number): void {
+  /**
+   * A thread has run for `units` of 0.01 ms in all, and this Worker for `moreMs` more. Its process has so many `pages` of memory,
+   * unless it has none here. No lock: only the thread's own Worker says this, and not after it has handed the process over.
+   */
+  ran(slot: number, units: number, moreMs = 0, pages = NONE): void {
+    this.ranMs = (this.ranMs === NONE ? this.ranIn(this.worker) : this.ranMs) + moreMs
+    // Rounded up, so that no process has run for longer than all Workers together.
+    const allMs = Math.ceil(this.ranMs)
+    if (this.core?.ran(slot, allMs, units, pages)) return
+    this.words[WORKER_BASE + this.worker * W.WORDS + W.Ran] = allMs
+    this.setTime(slot, units)
+    if (pages !== NONE) this.words[rowOf(this.homeOf(slot)) + P.Pages] = pages
+  }
+  private setTime(slot: number, units: number): void {
     this.words[rowOf(slot) + P.Cpu] = units
     const at = byteOf(slot, LongTime.Cpu)
     const before = this.bytes[at]!
     const steps = stepsOf(units, before)
     if (steps !== before) this.bytes[at] = steps
-  }
-  /** How large the memory of a process is, for `/proc`. No lock: whichever thread writes it last is right. */
-  setPages(home: number, pages: number): void {
-    this.words[rowOf(home) + P.Pages] = pages
   }
   /** The same in milliseconds, for a program that asks. */
   runTime(slot: number, all: boolean): number {
@@ -2381,13 +2402,6 @@ export class Kernel {
   }
   private longTime(slot: number, field: P, which: LongTime): number {
     return longTime(this.proc(slot, field), this.bytes[byteOf(slot, which)]!)
-  }
-  /** Programs have run here for so many more milliseconds. No lock: only this Worker writes it. */
-  countRun(ms: number): void {
-    const at = WORKER_BASE + this.worker * W.WORDS + W.Ran
-    this.ran = (this.ran === NONE ? this.words[at]! : this.ran) + ms
-    // Rounded up, so that no process has run for longer than all Workers together.
-    this.words[at] = Math.ceil(this.ran)
   }
   /** Milliseconds for which programs have run in a Worker. */
   ranIn(worker: number): number {
@@ -2410,15 +2424,21 @@ export class Kernel {
   }
   /** It sleeps from now on until its wake word is another than `seen`. No lock: only its own Worker writes it. */
   fallsAsleep(slot: number, seen: number): void {
-    this.words[rowOf(slot) + P.Asleep] = asleepAt(seen)
+    if (!this.core?.fallsAsleep(slot, seen)) this.words[rowOf(slot) + P.Asleep] = asleepAt(seen)
   }
   wakesUp(slot: number): void {
-    this.words[rowOf(slot) + P.Asleep] = 0
+    if (!this.core?.wakesUp(slot)) this.words[rowOf(slot) + P.Asleep] = 0
   }
-  /** After `setRunning(…, false)`: the process may be one that was told to stop, and this the last thread that ran. */
-  stoodStill(home: number): void {
-    if (this.proc(home, P.News) !== ChildNews.STOPPING) return
-    if (!this.core?.stoodStill(home)) this.change(this, this.stoodStillLocked, home)
+  /**
+   * After `setRunning(…, false)`: whoever holds the threads of the process looks again. And the process may be one that was told to
+   * stop, and this the last thread that ran.
+   */
+  stoodStill(slot: number): void {
+    const home = this.homeOf(slot)
+    const isStopping = this.proc(home, P.News) === ChildNews.STOPPING
+    if ((!isStopping && !this.mustHold(home)) || this.core?.stoodStill(slot)) return
+    this.tellHolder(slot, home)
+    if (isStopping) this.change(this, this.stoodStillLocked, home)
   }
   private stoodStillLocked(home: number): void {
     standsStill(this, home)
@@ -2445,9 +2465,9 @@ export class Kernel {
     for (let slot = this.proc(caller, P.Home); slot !== NONE; slot = this.nextThread(slot)) if (slot !== caller && this.proc(slot, P.Active) !== 0) return false
     return true
   }
-  /** The thread `slot` stands still, and whoever holds the threads of its process looks again. The holder itself waits for the others. */
-  tellHolder(slot: number): void {
-    const holder = this.proc(this.proc(slot, P.Home), P.Still) - 1
+  /** The holder itself waits for the others. */
+  private tellHolder(slot: number, home: number): void {
+    const holder = this.proc(home, P.Still) - 1
     if (holder !== NONE && holder !== slot) this.wakeProcess(holder)
   }
   /** Lets the other threads go on, when it was `caller` who held them. */
@@ -2600,11 +2620,6 @@ export class Kernel {
     return WOULD_BLOCK
   }
 
-  /** For programs that compute. A small allocation, where JavaScriptCore stops for a collection that waits for this Worker. */
-  breathe(): void {
-    this.breath = new ArrayBuffer(BREATH_BYTES)
-  }
-
   /** Counts every wake-up for this Worker. */
   get workerWake(): number {
     return Atomics.load(this.words, WORKER_BASE + this.worker * W.WORDS + W.Wake)
@@ -2620,13 +2635,6 @@ export class Kernel {
     this.exhausted = Atomics.load(words, G.Exhausted)
     const isExhausted = this.exhausted !== exhausted
     if (isExhausted || this.starved !== starved) this.onStarving?.(isExhausted)
-  }
-  /** Stops this Worker while its wake word is `seen`. It can end early, so look again. */
-  sleep(seen: number, limitMs = Infinity): void {
-    this.helpStarving()
-    const before = this.doing(Doing.Sleep)
-    sleep(this.words, this.workerWakeAt, seen, limitMs)
-    this.doing(before)
   }
 
   /** `slot` waits until the disk Worker has answered somebody. */

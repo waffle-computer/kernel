@@ -5,9 +5,9 @@ import { packed } from "../packed.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import { ENOMEM } from "../../../kernel/abi/wire.ts"
-import { sceneOf } from "../scene.ts"
+import { besideHost, sceneOf } from "../scene.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
-import { brokenRules, Kernel, P, Task } from "../core.ts"
+import { brokenRules, P, Task } from "../core.ts"
 import { sizeOf, spareMemory } from "../../../kernel/worker/program.ts"
 import { EMPTY_TABLE, MOST_ENTRIES } from "../../../kernel/worker/long-work.ts"
 import type { MemoryLimits } from "../../../kernel/worker/instances/memory-budget.ts"
@@ -183,8 +183,8 @@ testReleased("a shell forks when what its Worker only keeps is in the way", asyn
  * Another Worker that keeps `pages` until somebody needs them, and gives up `step` of them each time. It is on this thread, so it
  * hears nothing while a call stops that.
  */
-function keeping({ kernel: { memory, at } }: SuspendHost, pages: number, step = pages) {
-  const kernel = new Kernel(memory, at, 1)
+async function keeping(host: SuspendHost, pages: number, step = pages) {
+  const kernel = (await besideHost(host, 1)).kernel
   kernel.countMemory(pages)
   const looks = setInterval(() => kernel.helpStarving(), 1)
   const kept = { pages, [Symbol.dispose]: () => clearInterval(looks) }
@@ -206,7 +206,7 @@ async function roomFor(shells: number, sliceMs?: number) {
 }
 testReleased("a fork that waits for the other Workers doesn't stop its own", async () => {
   const { host, size } = await roomFor(2)
-  using other = keeping(host, size)
+  using other = await keeping(host, size)
   const { out, err } = await sh(host, `${GROWS}; x=$(echo a); echo $x`)
   expect({ out, err, kept: other.pages }).toEqual({ out: "a\n", err: "", kept: 0 })
   // What the shell has left for its next fork counts too.
@@ -216,7 +216,7 @@ testReleased("a fork that waits for the other Workers doesn't stop its own", asy
 testReleased("nor does a parent that needs a memory of its own while its child waits", async () => {
   // While the parent moves there are its saved memory, its new one and that of the child.
   const { host, size } = await roomFor(3)
-  using other = keeping(host, size)
+  using other = await keeping(host, size)
   const { out, err } = await sh(host, `${GROWS}; sleep 0.2 | (read x; echo child); echo parent`)
   expect({ out, err, kept: other.pages }).toEqual({ out: "child\nparent\n", err: "", kept: 0 })
   host.slots.makeRoom()
@@ -229,7 +229,7 @@ testReleased("a parent stays where it is while its child waits for room itself",
   const { splits } = host.counters
   // The other Worker has to be asked more than once.
   const step = Math.ceil(size / 5)
-  using other = keeping(host, size, step)
+  using other = await keeping(host, size, step)
   const { out, err } = await sh(
     host,
     `${GROWS}; (x=$(echo a); echo child $x); echo parent $? \${#y}`,
@@ -244,7 +244,7 @@ testReleased("nor does an exec that waits for room for the bytes of its program"
   const long: Shape = { ...growOnce(1), customs: [["filler", new Uint8Array(64 << 16)]] }
   const host = await withPrograms({ long }, { ...LIMITS, pages: 1000, spare: 0 })
   // Enough for a shell alone.
-  using other = keeping(host, 840)
+  using other = await keeping(host, 840)
   const { status, err } = await sh(host, "exec /work/long")
   expect({ status, err, kept: other.pages }).toEqual({ status: 0, err: "", kept: 0 })
   isRight(host)
@@ -254,7 +254,7 @@ testReleased("nor does the start of a program that waits for room for its memory
     { large: { ...growOnce(1), pages: 600 } },
     { ...LIMITS, pages: 1200, spare: 0 },
   )
-  using other = keeping(host, 800)
+  using other = await keeping(host, 800)
   const { out, err } = await sh(host, "/work/large; echo $?")
   expect({ out, err, kept: other.pages }).toEqual({ out: "0\n", err: "", kept: 0 })
   isRight(host)
@@ -267,7 +267,7 @@ testReleased("the start of a program waits for room for its tables too", async (
     { ...LIMITS, pages: 1200, spare: 0 },
   )
   // Without its tables there would be room.
-  using other = keeping(host, 400)
+  using other = await keeping(host, 400)
   const { out, err } = await sh(host, "/work/large; echo $?")
   expect({ out, err, kept: other.pages }).toEqual({ out: "0\n", err: "", kept: 0 })
   isRight(host)
@@ -284,7 +284,7 @@ testReleased("one with threads asks only for what its shared memory lacks", asyn
   await host.files.put("/work/next", leaves(3, all), 0o755)
   expect(await sh(host, "/work/first")).toMatchObject({ status: 0, err: "" })
   expect(host.shared.held).toBe(had)
-  using kept = keeping(host, other)
+  using kept = await keeping(host, other)
   const { status, err } = await sh(host, "exec /work/next")
   expect({ status, err, kept: kept.pages }).toEqual({ status: 3, err: "", kept: 0 })
   expect(host.shared.held).toBe(all)
@@ -299,7 +299,7 @@ testReleased("and so does a fork", async () => {
   shell.tables = 4 * size
   memory.pages = 2 * shell.tables + 3 * size
   // Beside this there is room for the tables of one, but not of two.
-  using other = keeping(host, 2 * size)
+  using other = await keeping(host, 2 * size)
   const { out, err } = await sh(host, `${GROWS}; x=$(echo a); echo $x`)
   expect({ out, err, kept: other.pages }).toEqual({ out: "a\n", err: "", kept: 0 })
   host.slots.makeRoom()
@@ -584,9 +584,9 @@ testReleased.each([new RangeError("could not allocate memory"), "out of memory"]
   "a program begins later when the browser has no memory now: %p",
   async (refusal) => {
     const host = await withPrograms({ grow: growOnce(1) })
-    const { kernel, slots } = host
+    const { slots } = host
     const heard: boolean[] = []
-    const other = new Kernel(kernel.memory, kernel.at, 1)
+    const other = (await besideHost(host, 1)).kernel
     other.onStarving = (isExhausted) => heard.push(isExhausted)
     const refuse = (): never => {
       throw refusal
@@ -601,3 +601,37 @@ testReleased.each([new RangeError("could not allocate memory"), "out of memory"]
     take.mockRestore()
   },
 )
+testReleased(
+  "the others hear of a browser without memory also when what one Worker keeps was enough",
+  async () => {
+    const host = await withPrograms({ grow: growOnce(1) })
+    const { slots } = host
+    const heard: boolean[] = []
+    const other = (await besideHost(host, 1)).kernel
+    other.onStarving = (isExhausted) => heard.push(isExhausted)
+    const take = spyOn(slots, "take").mockImplementationOnce(() => {
+      throw new RangeError("could not allocate memory")
+    })
+    expect((await sh(host, "/work/grow; echo $?")).out).toBe("0\n")
+    take.mockRestore()
+    other.helpStarving()
+    expect(heard).toEqual([true])
+  },
+)
+testReleased("a Worker without memory still hears that another one had none either", async () => {
+  const host = await bootReleased()
+  const { kernel } = host
+  const heard: boolean[] = []
+  kernel.onStarving = (isExhausted) => heard.push(isExhausted)
+  const other = (await besideHost(host, 1)).kernel
+  for (const isExhausted of [true, false]) {
+    // Of its own it hears nothing.
+    kernel.starve(isExhausted)
+    kernel.helpStarving()
+    expect(heard).toEqual([])
+    other.starve(isExhausted)
+    kernel.starve(isExhausted)
+    kernel.helpStarving()
+    expect(heard.splice(0)).toEqual([isExhausted])
+  }
+})

@@ -4,7 +4,6 @@ import { bootReleased, bootWith } from "../check.ts"
 import {
   CONTINUED,
   Job,
-  Kernel,
   P,
   Signal,
   THREAD_OVER,
@@ -15,7 +14,7 @@ import {
   stoppedBy,
 } from "../core.ts"
 import { testReleased } from "../program-tests.ts"
-import { chooseForFile, sceneOf } from "../scene.ts"
+import { chooseForFile, besideHost, sceneOf } from "../scene.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import { I32, Op } from "../../../kernel/worker/wasm-code.ts"
@@ -112,7 +111,7 @@ async function bareHost() {
   }
   const inside = host as unknown as Inside
   inside.resumed()
-  return { kernel, p, news, inside }
+  return { host, kernel, p, news, inside }
 }
 test("a program that is stopped before it begins, or gets its turn back, doesn't run", async () => {
   const { kernel, p, news, inside } = await bareHost()
@@ -139,10 +138,10 @@ test("a program that waits only for its turn has not stopped yet", async () => {
   expect([news(), news()]).toEqual([STOPPED, 0])
 })
 test("a thread that forks sleeps until the others stand still", async () => {
-  const { kernel, p, inside } = await bareHost()
+  const { host, kernel, p, inside } = await bareHost()
   kernel.addMemory(p.slot, SOME_PAGES)
   // The second thread runs in another Worker.
-  const other = new Kernel(kernel.memory, kernel.at, 1)
+  const other = (await besideHost(host, 1)).kernel
   other.begin()
   other.addModule(PROGRAM, Job.Thread)
   other.learnMemory(kernel.memoryOf(p.slot))
@@ -163,7 +162,7 @@ test("a thread that forks sleeps until the others stand still", async () => {
   await Promise.race([isHeld, Bun.sleep(1)])
   expect(looks).toBeGreaterThan(0)
   other.setRunning(thread, false)
-  other.tellHolder(thread)
+  other.stoodStill(thread)
   await isHeld
   expect(kernel.areHeld(p.slot)).toBe(true)
 })

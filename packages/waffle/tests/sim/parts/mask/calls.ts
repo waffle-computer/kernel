@@ -11,8 +11,11 @@ export const maskOf = (signal: number): number => 1 << signal
 export interface SignalCalls {
   /** What a program that computes asks from time to time: whether a signal has ended it. */
   isOver(): boolean
-  /** Holds these signals back, or lets them in. */
-  change(how: MaskChange, signals: number): void
+  /**
+   * Holds these signals back, or lets them in. When something has come that the thread lets in, that is handled first, as in the
+   * import of a program. `isDone` does it, and says whether the program goes no further. Then nothing changes, and this is true too.
+   */
+  change(how: MaskChange, signals: number, isDone: () => boolean): boolean
   /** The signal whose handler has to run now, or 0. */
   claim(): number
   /** Sleeps until somebody calls the thread. */
@@ -38,11 +41,13 @@ class InTypeScript implements SignalCalls {
     return this.kernel.proc(this.slot, P.Kill) !== 0
   }
   /** As the import does it. */
-  change(how: MaskChange, signals: number): void {
+  change(how: MaskChange, signals: number, isDone: () => boolean): boolean {
     const { calls, slot, home, view } = this
     view.setInt32(SET_AT, signals >> 1, true)
-    if (calls.quickMask(slot, home, view, MEMORY_BYTES, how, SET_AT, 0) === 0) return
+    if (calls.quickMask(slot, home, view, MEMORY_BYTES, how, SET_AT, 0) === 0) return false
+    if (isDone()) return true
     calls.mask(slot, view, MEMORY_BYTES, how, SET_AT, 0)
+    return false
   }
   claim(): number {
     const { kernel, slot } = this
@@ -75,8 +80,8 @@ class InRust implements SignalCalls {
       throw new Error("the core in Rust does not tell a program that a signal has ended it")
     return true
   }
-  change(how: MaskChange, signals: number): void {
-    this.program.changeMask(how, signals)
+  change(how: MaskChange, signals: number, isDone: () => boolean): boolean {
+    return this.program.changeMask(how, signals, isDone)
   }
   claim(): number {
     const { program } = this

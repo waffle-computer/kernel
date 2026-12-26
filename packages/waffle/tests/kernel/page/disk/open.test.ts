@@ -6,6 +6,7 @@ import {
   lockOf,
   lookFirst,
   openOwn,
+  openThere,
   takeAgain,
   takeVolume,
   type VolumeLock,
@@ -208,10 +209,15 @@ class Named extends Error {
 class Site implements SiteStorage, Directory {
   readonly names: string[] = []
   opened = 0
+  /** What somebody has asked for, one after the other. */
+  readonly asked: ("folder" | "file")[] = []
+  /** After each time that the browser has refused a file. */
+  onRefused = (): void => {}
   listingFails: Error | undefined
   constructor(readonly refusals: string[] = []) {}
 
   getDirectory(): Promise<Directory> {
+    this.asked.push("folder")
     return Promise.resolve(this)
   }
   estimate(): Promise<{ quota: number; usage: number }> {
@@ -233,8 +239,12 @@ class Site implements SiteStorage, Directory {
     return Promise.resolve()
   }
   private openFile(): Promise<DiskFile> {
+    this.asked.push("file")
     const refusal = this.refusals.shift()
-    if (refusal !== undefined) return Promise.reject(new Named(refusal))
+    if (refusal !== undefined) {
+      this.onRefused()
+      return Promise.reject(new Named(refusal))
+    }
     this.opened++
     return Promise.resolve(new MemoryFile())
   }
@@ -332,6 +342,56 @@ test.each([
   }
   await expect(opening("second")).rejects.toBeInstanceOf(SiteCleared)
   await expect(opening("first")).rejects.not.toBeInstanceOf(SiteCleared)
+})
+/**
+ * The site's sign until `clear`. Then the connection to its database has ended. The browser says once that there is no database any
+ * more, and gives no answer after that. So whoever asks again hears of no clear, and because the sign is young, the folder has to tell.
+ */
+function signUntilClear() {
+  let isCleared = false
+  let looks = 0
+  const sign = { text: "first", madeAt: Date.now() }
+  const kept = book(async () => (isCleared ? ended() : sign))
+  const lookAgain = (): Promise<undefined> =>
+    looks++ === 0 ? Promise.resolve(undefined) : new Promise(() => {})
+  const found = new SiteSign(lookAgain, { book: kept, sign }, SOON)
+  return { sign: Promise.resolve(found), clear: () => void (isCleared = true) }
+}
+const OPENINGS = [
+  { what: "a start", opening: openOwn },
+  { what: "an erasure", opening: openThere },
+] as const
+test.each(OPENINGS)(
+  "$what that waits for a file asks for nothing more once the site was cleared",
+  async ({ opening }) => {
+    const site = siteWithFile([HELD, HELD, HELD])
+    const { sign, clear } = signUntilClear()
+    const root = site.getDirectory()
+    let asked = 0
+    site.onRefused = () => {
+      if (site.refusals.length > 0) return
+      clear()
+      asked = site.asked.length
+    }
+    const open = opening({ root, sign })
+    const file = open(VOLUME, patient(NEVER), () => {}, lockThatIsTaken(false), site)
+    await expect(file).rejects.toBeInstanceOf(SiteCleared)
+    expect(asked).toBeGreaterThan(0)
+    expect(site.asked.length).toBe(asked)
+  },
+)
+test("a start that waits for the volume's lock asks for no file once the site was cleared", async () => {
+  const site = siteWithFile([])
+  const { sign, clear } = signUntilClear()
+  const root = site.getDirectory()
+  const lock = lockThatIsTaken()
+  const patience = { ...patient(NEVER), onBusy: Busy.Wait }
+  const file = openOwn({ root, sign })(VOLUME, patience, () => {}, lock, site)
+  await Bun.sleep(SOON)
+  clear()
+  lock.release()
+  await expect(file).rejects.toBeInstanceOf(SiteCleared)
+  expect(site.asked).toEqual(["folder"])
 })
 test("a clear that breaks off the look for the site's folder doesn't end the start", async () => {
   const site = new Site()

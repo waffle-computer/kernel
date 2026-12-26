@@ -8,6 +8,14 @@ const { EPOLL } = Source
 const { ANSWERS, TELLS } = EpollProperty
 
 export const faults = [
+  fault("told-of-more-than-it-asked-for", TELLS, EPOLL, "watch && count < most;", "watch;"),
+  fault(
+    "one-shot-used-up-without-a-note",
+    TELLS,
+    EPOLL,
+    "kernel.set(at + W.Events, events & SETTINGS)",
+    "words[at + W.Events] = events & SETTINGS",
+  ),
   fault(
     "upper-half-of-a-number-lost",
     ANSWERS,

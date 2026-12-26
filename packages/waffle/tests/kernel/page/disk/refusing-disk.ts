@@ -1,6 +1,7 @@
 /** A disk Worker over a file in memory that refuses to be written for some time. */
 import {
   DISK_OWNER,
+  DiskHold,
   Head,
   isDirty,
   type KernelLayout,
@@ -115,7 +116,8 @@ class LateProgram {
     if (this.isTime(Moment.SAVING)) this.change()
     if (!this.isTime(Moment.HIDDEN)) return
     tell(Told.SLOW)
-    while (isOnceSaved(this.w)) sleep(this.w, Head.DISK_HOLD, Atomics.load(this.w, Head.DISK_HOLD))
+    // The page can let go right after the check, and only once. Nobody would wake a disk that sleeps on that value.
+    while (isOnceSaved(this.w)) sleep(this.w, Head.DISK_HOLD, DiskHold.ONCE_SAVED)
     this.change()
   }
   closing(file: MemoryFile): void {

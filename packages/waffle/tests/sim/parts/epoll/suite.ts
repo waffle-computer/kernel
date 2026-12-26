@@ -5,11 +5,12 @@ import { Ctl } from "../../../kernel/core.ts"
 import { CHANGES, checks } from "../../lock/changes.ts"
 import { PartProperty } from "../rules.ts"
 import { faults } from "./faults.ts"
-import { ACTORS, type EpollPlan, PROGRAM, Trigger, WATCHES } from "./plan.ts"
+import { ACTORS, type EpollPlan, MOST, PARENT, PROGRAM, Trigger, WATCHES } from "./plan.ts"
 import { EpollMoment, EpollProperty } from "./rules.ts"
 
 function* smaller(plan: EpollPlan): Generator<EpollPlan> {
-  if (plan.ends) yield { ...plan, ends: false }
+  if (plan.ends !== undefined) yield { ...plan, ends: undefined }
+  if (plan.ends === undefined && plan.most < MOST) yield { ...plan, most: MOST }
   if (plan.reads) yield { ...plan, reads: false }
   if (plan.isHeard) yield { ...plan, isHeard: false }
   if (plan.hasBytes) yield { ...plan, hasBytes: false, isHeard: false }
@@ -35,6 +36,7 @@ export const epoll: ThreadSuite<EpollPlan> = {
   plan(dice) {
     const how = dice.pick([Ctl.ADD, Ctl.DEL, Ctl.MOD, Ctl.MOD])
     const hasBytes = dice.chance(0.7)
+    const ends = dice.pick([PROGRAM, PROGRAM, PROGRAM, PARENT, undefined])
     return {
       isChecked: dice.chance(0.5),
       reads: dice.chance(0.2),
@@ -44,10 +46,11 @@ export const epoll: ThreadSuite<EpollPlan> = {
       now: dice.pick([Trigger.LEVEL, Trigger.EDGE, Trigger.ONESHOT]),
       hasBytes,
       isHeard: hasBytes && dice.chance(0.7),
-      ends: dice.chance(0.8),
+      ends,
+      most: ends === PARENT ? 1 : dice.pick([1, 2, MOST, MOST]),
     }
   },
   actorsOf: () => ACTORS,
-  mortals: ({ ends }) => (ends ? [PROGRAM] : []),
+  mortals: ({ ends }) => (ends === undefined ? [] : [ends]),
   smaller: (plan) => Array.from(smaller(plan)),
 }
