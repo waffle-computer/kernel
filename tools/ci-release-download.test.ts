@@ -16,7 +16,11 @@ import {
 import { spawnSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { releaseCacheKey, releaseDownload as downloadRelease } from "./ci-release-download.ts"
+import {
+  releaseCacheKey,
+  releaseDownload as downloadRelease,
+  saveReleaseResponse,
+} from "./ci-release-download.ts"
 import { setupTools } from "./ci-bootstrap-tools.ts"
 
 const url = "https://github.com/owner/project/releases/download/v1/input.tgz"
@@ -477,6 +481,20 @@ test("bootstrap asks again when a server is busy or a connection breaks", async 
       pauses: [1000, 2000, 1000, 2000],
       problem: undefined,
     })
+  })
+})
+
+test("a download that breaks leaves its file alone afterwards", async () => {
+  await scratch(async (root) => {
+    const paths = Array.from({ length: 50 }, (_, index) => join(root, String(index)))
+    const saveNext = async (path: string): Promise<void> => {
+      const broken = new Response(new ReadableStream({ start: (body) => body.error(lost()) }))
+      await expect(saveReleaseResponse(path, broken)).rejects.toThrow("terminated")
+      await rm(path, { force: true })
+    }
+    await Promise.all(paths.map(saveNext))
+    await Bun.sleep(100)
+    expect(await readdir(root)).toEqual([])
   })
 })
 
