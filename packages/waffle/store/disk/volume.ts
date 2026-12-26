@@ -18,7 +18,7 @@ import {
 } from "../../kernel/core.ts"
 import { Damaged, VolumeError } from "./damage.ts"
 import { SharedDisk, type Volume } from "./disk.ts"
-import { type DiskFile, HandleLost, readAt, SiteCleared, Unreadable } from "./disk-file.ts"
+import { type DiskFile, HandleLost, pause, readAt, SiteCleared, Unreadable } from "./disk-file.ts"
 import { LOSSES_MOST, type OpenFile } from "./disk-loop.ts"
 import { type Emptied, giveAway } from "./emptied.ts"
 import { Held } from "./held.ts"
@@ -41,6 +41,9 @@ import { Misfit, SEGMENT_BLOCKS, Space, writeAll } from "./space.ts"
 import { readMap } from "./space-map.ts"
 import { Tree } from "./tree.ts"
 
+/** A device can hesitate and give a block a moment later. So a start looks so often before it goes on without one, or not at all. */
+const LOOKS_MOST = 3
+const LOOK_AGAIN_MS = 100
 /** The largest number that a word of the tables can have. A larger budget says only that there shall be no limit. */
 const MOST_PAGES = 0x7fffffff
 
@@ -110,15 +113,20 @@ export async function openWithRetries(
   check: (disk: SharedDisk) => void = () => {},
   emptied?: Emptied,
 ): Promise<SharedDisk> {
-  for (let losses = 1; ; losses++) {
+  let [looks, losses] = [0, 0]
+  for (;;) {
+    let isLost = false
     try {
       const disk = openVolume(memory, at, owner, file, places, emptied)
       check(disk)
-      return disk
+      if (!disk.volume.doubt || ++looks === LOOKS_MOST) return disk
     } catch (error) {
-      if (!(error instanceof HandleLost) || losses > LOSSES_MOST) throw error
+      isLost = error instanceof HandleLost
+      if (!isLost && !(error instanceof Unreadable)) throw error
+      if (isLost ? ++losses > LOSSES_MOST : ++looks === LOOKS_MOST) throw error
     }
-    if (!(await file.reopen())) throw new SiteCleared()
+    if (!isLost) await pause(LOOK_AGAIN_MS)
+    else if (!(await file.reopen())) throw new SiteCleared()
   }
 }
 
@@ -159,6 +167,7 @@ function create(file: DiskFile, space = new Space(file)): Found {
     mapBlocks: [],
     isNew: true,
     loss,
+    doubt: undefined,
     highest: 0,
     hasGap: false,
     kept,
@@ -180,12 +189,17 @@ function create(file: DiskFile, space = new Space(file)): Found {
  *
  * What the device cannot read may be whole, and readable the next time. So as long as there is such a thing, this goes on
  * only with a record that has everything. It neither leaves out commits nor calls the volume damaged.
+ *
+ * When a commit is missing, perhaps only the newest record or a later commit tells of that. If the device cannot read a place
+ * that could be the one, nobody knows, and then `doubt` tells.
  */
 export function open(file: DiskFile, { whole: [newest, older], unread }: Roots): Found {
   if (!older || leadsToSame(newest!, older))
     return bestOf([attempt(() => mount(file, newest!, newest!, older))], unread)
   const before = attempt(() => mount(file, older, newest!, older))
   if (isComplete(before)) return before
+  // Nothing else is left to go back to. So where this tree is not whole, only what needs that place fails.
+  if (before instanceof VolumeError) return mount(file, newest!, newest!)
   const now = attempt(() => {
     const found = mount(file, newest!, newest!)
     found.index.tree.scan(0, 0, 0, () => true)
@@ -207,6 +221,7 @@ function attempt(work: () => Found): Try {
 }
 function bestOf(tries: readonly Try[], unread: Unreadable | undefined): Found {
   const complete = tries.find(isComplete)
+  if (complete && unread) return { ...complete, doubt: complete.index.latest.slice() }
   if (complete) return complete
   const why = unread ?? tries.find((one) => one instanceof Unreadable)
   if (why) throw why
@@ -262,6 +277,7 @@ function mountFrom(
     isWhole,
   )
   held.takenByLog(found.segments)
+  const doubt = found.unsure.length > 0 ? index.latest.slice() : undefined
   const log = new SegmentLog(space, id, place, found)
   const known = lossIn(file, id, newest)
   const highest = Math.max(told.saved, found.later.seen, found.here.group, told.seen)
@@ -286,6 +302,7 @@ function mountFrom(
     mapBlocks,
     isNew: false,
     loss,
+    doubt,
     highest,
     hasGap,
     kept,

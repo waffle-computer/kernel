@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import {
+  layoutOf,
   OpenFlag,
   PAGE,
   ROOT_INO,
@@ -10,8 +11,13 @@ import {
 import { VolumeError } from "../../../store/disk/damage.ts"
 import { Unreadable } from "../../../store/disk/disk-file.ts"
 import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
+import type { LogPlace } from "../../../store/disk/segment-log.ts"
 import { SEGMENT, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
-import { badAt } from "../bad-file.ts"
+import { lostSince } from "../../../store/disk/disk-hold.ts"
+import type { OpenFile } from "../../../store/disk/disk-loop.ts"
+import { openWithRetries } from "../../../store/disk/volume.ts"
+import { msAt } from "../../../store/time.ts"
+import { BadFile, badAt } from "../bad-file.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { type Mounted, mounted } from "../mounted.ts"
 
@@ -21,6 +27,7 @@ const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
 const HANG_MS = 60_000
 const FILES = 60
 const NEW = "/new"
+const DISK = 9
 
 function put(store: SharedStore, path: string, value: number): void {
   const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
@@ -30,6 +37,19 @@ function put(store: SharedStore, path: string, value: number): void {
 function save(store: SharedStore, path: string, value: number): void {
   put(store, path, value)
   expect(store.sync()).toBe(0)
+}
+/** One commit with more records than a block has room for. */
+function makeFolders(store: SharedStore): void {
+  for (let i = 0; i < 100; i++)
+    expect(store.mkdir(ROOT_INO, `/folder-with-a-long-name-${i}`, 0o755)).toBe(0)
+  expect(store.sync()).toBe(0)
+}
+const blockAt = ({ segment, at }: LogPlace): number => segment * SEGMENT_BLOCKS + at / PAGE
+/** The same contents, but for one byte. */
+function damagedAt(from: MemoryFile, block: number): MemoryFile {
+  const file = new MemoryFile(from)
+  file.data[block * PAGE + 40]! ^= 1
+  return file
 }
 /** What the file is filled with, or the error. */
 function valueOf(store: SharedStore, path: string): number {
@@ -41,8 +61,10 @@ function valueOf(store: SharedStore, path: string): number {
   if (count !== PAGE) return Math.min(count, -1)
   return page.every((byte) => byte === page[0]) ? page[0]! : -1
 }
-const PATHS = [NEW].concat(Array.from({ length: FILES }, (_, i) => `/old${i}`))
-const lookAll = (store: SharedStore): number[] => PATHS.map((path) => valueOf(store, path))
+const pathsOf = (files: number): string[] =>
+  [NEW].concat(Array.from({ length: files }, (_, i) => `/old${i}`))
+const lookAll = (store: SharedStore, files = FILES): number[] =>
+  pathsOf(files).map((path) => valueOf(store, path))
 
 const hasTwoTrees = (file: MemoryFile): boolean => {
   const [newest, older] = readRoots(file)
@@ -55,17 +77,18 @@ function writeTree(disk: Mounted["disk"]): void {
   disk.checkpointAt = 1 << 30
 }
 /** The files are in a tree on the disk, and some commits are only in the log. */
-function withTree(file = new MemoryFile()): Mounted & { file: MemoryFile } {
+function withTree(files = FILES): Mounted & { file: MemoryFile } {
+  const file = new MemoryFile()
   const { store, disk } = mounted(file, SIZES)
-  for (let i = 0; i < FILES; i++) put(store, `/old${i}`, 1 + i)
+  for (let i = 0; i < files; i++) put(store, `/old${i}`, 1 + i)
   expect(store.sync()).toBe(0)
   writeTree(disk)
   for (let i = 1; i <= 8; i++) save(store, NEW, i)
   return { file, store, disk }
 }
 /** The newest record leads to a new tree, and the one before does not yet. */
-function betweenTwoTrees(): MemoryFile {
-  const { file, store, disk } = withTree()
+function betweenTwoTrees(files = FILES): MemoryFile {
+  const { file, store, disk } = withTree(files)
   writeTree(disk)
   while (!hasTwoTrees(file)) save(store, NEW, 9)
   return file
@@ -89,7 +112,7 @@ interface State {
 }
 const STATES: Record<string, State> = {
   "with a tree and a log": { make: () => withTree().file, roots: [] },
-  "between two trees": { make: betweenTwoTrees, roots: [] },
+  "between two trees": { make: () => betweenTwoTrees(), roots: [] },
   // Without the newest one nobody would hear of what was saved after the gap.
   "after a gap, between two trees": { make: pastGap, roots: [1] },
 }
@@ -142,28 +165,242 @@ for (const [state, { make, roots }] of Object.entries(STATES))
     HANG_MS,
   )
 
-test("a volume opens, saves and opens again when the device cannot read a root record, the map, the rest of the log or the last contents", () => {
+test("a volume opens, saves and opens again when the device cannot read a root record, a place in the log that it needs nothing from, or the last contents", () => {
   const { file, disk } = withTree()
   const { segment, at } = disk.log.place
-  const map = readRoots(file)[1]![R.MAP]!
   const last = disk.index.blockOf(FILES + 2, 0)
   const places = {
     "one root record": 0,
     "the other one": 1,
     "the end of the log's segment": (segment + 1) * SEGMENT_BLOCKS - 1,
     "right behind the next group": segment * SEGMENT_BLOCKS + at / PAGE + 1,
+    "the log before the tree": readRoots(file)[0]![R.LOG_BLOCK]! - 1,
     "the last contents": last,
   }
-  expect([map > 1, last > 1]).toEqual([true, true])
+  const isSigned = (block: number): boolean =>
+    block !== last && block !== places["the log before the tree"]
+  expect(last).toBeGreaterThan(1)
+  expect(Math.floor(places["the log before the tree"] / SEGMENT_BLOCKS)).toBe(segment)
   for (const [place, block] of Object.entries(places)) {
     const bad = badAt(file, block)
-    const { store } = mounted(bad, SIZES)
+    const { store, disk } = mounted(bad, SIZES)
     expect([place, valueOf(store, NEW)]).toEqual([place, block === last ? -Errno.IO : 8])
+    // Behind the tree, or in a root record, there could have been a sign that something is missing.
+    expect([place, lostSince(store.w)]).toEqual([
+      place,
+      isSigned(block) ? msAt(disk.index.latest, 0) : undefined,
+    ])
     for (let i = 0; i < 12; i++) save(store, NEW, 20 + i)
-    const next = mounted(bad.crashed(() => false) as MemoryFile, SIZES)
-    expect(next.disk.loss).toBeUndefined()
+    const next = mounted(
+      badAt(
+        bad.crashed(() => false),
+        bad.bad,
+      ),
+      SIZES,
+    )
+    expect([place, lostSince(next.store.w)]).toEqual([place, undefined])
     expect(lookAll(next.store)).toEqual([31, ...lookAll(store).slice(1)])
   }
+})
+
+test("whoever only reads hears no more of a place in the log that could not be read once the disk Worker had time", () => {
+  const { file, disk } = withTree()
+  const bad = badAt(file, blockAt(disk.log.place) + 1)
+  const first = mounted(bad, SIZES)
+  expect(lostSince(first.store.w)).toBeDefined()
+  while (first.disk.step());
+  const next = mounted(
+    badAt(
+      bad.crashed(() => false),
+      bad.bad,
+    ),
+    SIZES,
+  )
+  expect(lostSince(next.store.w)).toBeUndefined()
+  expect(lookAll(next.store)).toEqual(lookAll(first.store))
+})
+
+/** A saved commit is missing, and one place tells of that. */
+interface Sign {
+  readonly file: MemoryFile
+  readonly block: number
+}
+function laterCommit(): Sign {
+  const { file, store, disk } = withTree()
+  const gone = blockAt(disk.log.place)
+  save(store, NEW, 50)
+  const block = blockAt(disk.log.place)
+  save(store, NEW, 51)
+  return { file: damagedAt(file, gone), block }
+}
+function newestRecord(): Sign {
+  const { file, store, disk } = withTree()
+  const begins = new Map<number, number>()
+  const next = (): void => {
+    const from = blockAt(disk.log.place)
+    save(store, NEW, 50)
+    begins.set(disk.log.group, from)
+  }
+  next()
+  writeTree(disk)
+  for (;;) {
+    next()
+    const [newest, older] = readRoots(file)
+    const [saved, from] = [newest![R.LOG_SAVED]!, begins.get(newest![R.LOG_SAVED]!)]
+    // Its tree does not have that commit, and the older one does not say that it was saved.
+    if (!from || newest![R.LOG_GROUP]! >= saved || older![R.LOG_SAVED]! >= saved) continue
+    const cut = file.crashed(() => true)
+    cut.data.fill(0, from * PAGE, blockAt(disk.log.place) * PAGE)
+    return { file: cut, block: newest![R.GENERATION]! & 1 }
+  }
+}
+test.each([
+  ["a later commit", laterCommit],
+  ["the newest root record", newestRecord],
+])(
+  "a commit is missing and the device cannot read the only sign of it, %s: the volume opens and says so once",
+  (_, make) => {
+    const { file, block } = make()
+    const known = mounted(new MemoryFile(file), SIZES)
+    expect(known.disk.loss).toBeDefined()
+    const bad = badAt(file, block)
+    const { store, disk } = mounted(bad, SIZES)
+    expect(disk.loss).toBeUndefined()
+    expect(lostSince(store.w)).toBe(lostSince(known.store.w)!)
+    expect(lookAll(store)).toEqual(lookAll(known.store))
+    save(store, NEW, 60)
+    // Also when that place could be read again now.
+    for (const left of [bad.bad, -1]) {
+      const next = mounted(
+        badAt(
+          bad.crashed(() => false),
+          left,
+        ),
+        SIZES,
+      )
+      expect(lostSince(next.store.w)).toBeUndefined()
+      expect(valueOf(next.store, NEW)).toBe(60)
+    }
+  },
+)
+
+/** What the disk Worker opens. The device gives the block after so many tries. */
+class Hesitating extends BadFile implements OpenFile {
+  readonly isLost = false
+  tries = 0
+  constructor(
+    from: MemoryFile,
+    block: number,
+    private readonly most: number,
+  ) {
+    super(from)
+    this.bad = block
+  }
+  override read(into: Uint8Array, options: { at: number }): number {
+    try {
+      return super.read(into, options)
+    } catch (error) {
+      if (++this.tries === this.most) this.bad = -1
+      throw error
+    }
+  }
+  isSiteKept(): Promise<boolean> {
+    return Promise.resolve(true)
+  }
+  isCurrent(): Promise<boolean> {
+    return Promise.resolve(true)
+  }
+  reopen(): Promise<boolean> {
+    return Promise.resolve(true)
+  }
+}
+test("a start looks again before it says that something may be missing, or that it cannot go on", async () => {
+  const { file, disk } = withTree()
+  const next = blockAt(disk.log.place)
+  const at = layoutOf(SIZES)
+  const start = (from: Hesitating) =>
+    openWithRetries(new SharedArrayBuffer(at.bytes), at, DISK, from).then(
+      ({ volume }) => volume.doubt !== undefined,
+    )
+  // A root record, a place where a later commit could be, and the place of the next one.
+  for (const block of [0, 1, next + 1, next])
+    expect([block, await start(new Hesitating(file, block, 3))]).toEqual([block, false])
+  for (const block of [0, 1, next + 1])
+    expect([block, await start(new Hesitating(file, block, Infinity))]).toEqual([block, true])
+  await expect(start(new Hesitating(file, next, Infinity))).rejects.toBeInstanceOf(Unreadable)
+})
+
+test("a start does not go on without the map of used blocks, and only a damaged one makes the volume damaged", () => {
+  const { file } = withTree()
+  const [newest, older] = readRoots(file).map((root) => root[R.MAP]!)
+  expect([newest, newest! > 1]).toEqual([older, true])
+  expect(opened(badAt(file, newest!))).toBeInstanceOf(Unreadable)
+  expect(opened(damagedAt(file, newest!))).toBeInstanceOf(VolumeError)
+})
+
+/** So many files that the tree has leaves which no start needs. */
+const MANY = 200
+/** What comes first is the root folder, and last is the file that the log changes. */
+function leavesOf({ index }: Mounted["disk"]): number[] {
+  const leaves: number[] = []
+  index.tree.each(({ block, level }) => void (level === 0 && leaves.push(block)))
+  expect(leaves.length).toBeGreaterThan(3)
+  return leaves
+}
+const HurtBy = { DAMAGE: "is damaged", DEVICE: "cannot be read" } as const
+type HurtBy = (typeof HurtBy)[keyof typeof HurtBy]
+const hurtAt: Record<HurtBy, (file: MemoryFile, block: number) => MemoryFile> = {
+  [HurtBy.DAMAGE]: damagedAt,
+  [HurtBy.DEVICE]: badAt,
+}
+test.each([
+  [R.TREE, "tree", HurtBy.DAMAGE],
+  [R.TREE, "tree", HurtBy.DEVICE],
+  [R.MAP, "map", HurtBy.DAMAGE],
+  [R.MAP, "map", HurtBy.DEVICE],
+])(
+  "between two trees, with the older one's word %i damaged (its %s), the newest opens although one of its leaves %s",
+  (word, _, how) => {
+    const file = betweenTwoTrees(MANY)
+    const [newest, older] = readRoots(file)
+    expect(older![word]).not.toBe(newest![word]!)
+    const torn = damagedAt(file, older![word]!)
+    const { store, disk } = mounted(new MemoryFile(torn), SIZES)
+    const good = lookAll(store, MANY)
+    const volume = mounted(hurtAt[how](torn, leavesOf(disk).at(-2)!), SIZES)
+    expect(volume.disk.loss).toBeUndefined()
+    const now = lookAll(volume.store, MANY)
+    const wrong = now.filter((value, i) => value !== good[i])
+    expect(wrong.length).toBeGreaterThan(0)
+    expect(wrong.length).toBeLessThan(good.length / 2)
+    expect(wrong.every((value) => value === -Errno.IO)).toBe(true)
+  },
+)
+
+test("between two trees, with a damaged leaf in the newest, a volume waits until the device can read the older one", () => {
+  const file = betweenTwoTrees(MANY)
+  const [, older] = readRoots(file)
+  const { store, disk } = mounted(new MemoryFile(file), SIZES)
+  const torn = damagedAt(file, leavesOf(disk).at(-1)!)
+  expect(opened(badAt(torn, older![R.TREE]!))).toBeInstanceOf(Unreadable)
+  expect(lookAll(mounted(torn, SIZES).store, MANY)).toEqual(lookAll(store, MANY))
+})
+
+test("a later commit that the device can read only in part is a sign that one before it is missing", () => {
+  const { file, store, disk } = withTree()
+  const gone = disk.log.place
+  save(store, NEW, 50)
+  const from = disk.log.place
+  makeFolders(store)
+  const to = disk.log.place
+  expect([to.segment, from.segment]).toEqual([gone.segment, gone.segment])
+  expect(to.at - from.at).toBeGreaterThan(2 * PAGE)
+  // The root records do not say that either of the two was saved.
+  for (const root of readRoots(file)) expect(root[R.LOG_SAVED]).toBeLessThanOrEqual(gone.group)
+  const hurt = damagedAt(file, blockAt(gone))
+  expect(mounted(new MemoryFile(hurt), SIZES).disk.loss?.seen).toBe(to.group)
+  for (let block = blockAt(from) + 1; block < blockAt(to); block++)
+    expect(opened(badAt(hurt, block))).toBeInstanceOf(Unreadable)
 })
 
 /** A volume with this block unread opens, and everything is there. */
@@ -195,16 +432,16 @@ test("a block that cannot be read counts only in its own segment of the log", ()
 test("a commit is not given up when the device cannot read a part of its records", () => {
   const { file, store, disk } = withTree()
   const from = disk.log.place
-  for (let i = 0; i < 100; i++)
-    expect(store.mkdir(ROOT_INO, `/folder-with-a-long-name-${i}`, 0o755)).toBe(0)
-  expect(store.sync()).toBe(0)
+  makeFolders(store)
   const to = disk.log.place
   expect([to.segment, to.group]).toEqual([from.segment, from.group + 1])
   expect(to.at - from.at).toBeGreaterThan(2 * PAGE)
-  for (let at = from.at; at < to.at; at += PAGE)
-    expect(opened(badAt(file, from.segment * SEGMENT_BLOCKS + at / PAGE))).toBeInstanceOf(
-      Unreadable,
-    )
+  for (let block = blockAt(from); block < blockAt(to); block++)
+    expect(opened(badAt(file, block))).toBeInstanceOf(Unreadable)
+  // Once a tree has them, nobody needs them there any more.
+  writeTree(disk)
+  while (readRoots(file).some((root) => root[R.LOG_GROUP]! < to.group)) save(store, NEW, 60)
+  for (let block = blockAt(from); block < blockAt(to); block++) opensWithAll(file, block)
 })
 
 test("a commit whose contents are wrong in one place is left out, also when the device cannot read another place", () => {

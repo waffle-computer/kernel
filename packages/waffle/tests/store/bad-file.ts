@@ -10,10 +10,13 @@ export class BadFile extends MemoryFile {
       throw new DOMException("the device fails", "UnknownError")
     return super.read(into, options)
   }
-  /** A disk puts a block that is written anew somewhere else. */
+  /** A disk puts a block that is written anew somewhere else. For a part of it a system first has to read the rest. */
   override write(from: Uint8Array, options: { at: number }): number {
-    if (options.at <= this.bad * PAGE && options.at + from.length >= (this.bad + 1) * PAGE)
-      this.bad = -1
+    const [bad, end] = [this.bad * PAGE, options.at + from.length]
+    const isTouched = options.at < bad + PAGE && end > bad
+    if (isTouched && (options.at > bad || end < bad + PAGE))
+      throw new DOMException("the device fails", "UnknownError")
+    if (isTouched) this.bad = -1
     return super.write(from, options)
   }
 }

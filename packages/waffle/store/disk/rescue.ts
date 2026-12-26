@@ -181,6 +181,7 @@ function show(
     nameless: [],
     isNew: false,
     loss: undefined,
+    doubt: undefined,
     kept: new Kept(space, undefined, []),
     held: new Held(space),
     hasGap: false,

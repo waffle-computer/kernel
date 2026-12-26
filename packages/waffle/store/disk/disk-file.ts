@@ -76,7 +76,7 @@ const siteStorage = (): SiteStorage => navigator.storage as unknown as SiteStora
 const LIMIT_MS = 8000
 const LOOK_AGAIN_MS = 5
 /** Until the time is over, or the signal comes. */
-function pause(ms: number, signal?: AbortSignal): Promise<void> {
+export function pause(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.resolve()
   return new Promise((resolve) => {
     const end = (): void => {

@@ -221,6 +221,8 @@ export class Root {
   private attempt: Int32Array | undefined
   /** What we know in the two places, whole or not. */
   private there: Int32Array[]
+  /** Places that the device cannot read. */
+  private readonly unread: Set<number>
   private flushes = 0
   /** From how many flushes on each place can be left as the only one. */
   private readonly safeFrom = [NEVER, NEVER]
@@ -235,7 +237,9 @@ export class Root {
     older?: Int32Array,
   ) {
     this.record = newest?.slice()
-    this.there = placesOf(file).map(({ words }) => words)
+    const places = placesOf(file)
+    this.there = places.map(({ words }) => words)
+    this.unread = new Set(places.flatMap(({ unread }, place) => (unread ? [place] : [])))
     // The next flush can be the first one that has the newest record. The file doesn't say what that one went over: nothing, or
     // a record whose tree is missing. So nobody counts on that.
     const isThere = isThereFrom(1)
@@ -337,8 +341,13 @@ export class Root {
     this.words.set(record)
     this.isWritten = true
   }
+  /** To write a part of a block a system first reads all of it. So one that cannot be read is written whole. */
   private put(record: Int32Array): void {
-    writeAll(this.file, new Uint8Array(record.buffer), placeOf(record[R.GENERATION]!) * PAGE)
+    const place = placeOf(record[R.GENERATION]!)
+    const bytes = new Uint8Array(this.unread.has(place) ? PAGE : record.byteLength)
+    bytes.set(new Uint8Array(record.buffer))
+    writeAll(this.file, bytes, place * PAGE)
+    this.unread.delete(place)
   }
 
   /** Write the newest record once more, in its place and as it was: changes since then may lead to what is not saved yet. */

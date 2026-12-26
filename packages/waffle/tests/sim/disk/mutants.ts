@@ -93,8 +93,7 @@ export const lastCommitMutants: readonly SuiteMutant[] = [
     caughtBy: OrderCheck.TELLS,
   },
 ]
-const RECORD_WRITTEN =
-  "this.file, new Uint8Array(record.buffer), placeOf(record[R.GENERATION]!) * PAGE"
+const RECORD_WRITTEN = "this.file, bytes, place * PAGE"
 /** What an owner writes again before its first commit. */
 const REPEATED = "contentsLeft(unlogged).concat(last ? contentsLeft([last]) : [])"
 

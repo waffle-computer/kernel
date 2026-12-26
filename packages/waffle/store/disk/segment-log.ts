@@ -2,7 +2,7 @@ import { checksum, PAGE, PAGE_WORDS } from "../../kernel/core.ts"
 import { Damaged } from "./damage.ts"
 import { type DiskFile, readAt, Unreadable } from "./disk-file.ts"
 import { isThereFrom } from "./flushes.ts"
-import { SEGMENT, SEGMENT_BLOCKS, type Space } from "./space.ts"
+import { NotWritten, SEGMENT, SEGMENT_BLOCKS, type Space } from "./space.ts"
 
 /**
  * The log is a chain of 1 MiB segments anywhere in the volume's file. It holds groups of chunks. One group is one
@@ -70,6 +70,13 @@ export interface Later {
   /** The highest number of any chunk behind the place, or 0. */
   readonly seen: number
 }
+/** The same with what the device cannot read there. */
+interface Search extends Later {
+  /** Why one of those chunks cannot be read, although its beginning says that it is one. */
+  readonly unread: Unreadable | undefined
+  /** Blocks behind the place that cannot be read at all. Nearly always nothing is there, but any of them can have a later group. */
+  readonly unsure: readonly number[]
+}
 /** What a chunk must be checked against, two words of the volume's random number. */
 export type LogId = readonly [number, number]
 
@@ -90,6 +97,8 @@ export class SegmentLog {
   readonly segments: number[]
   /** Where the last group began. */
   private before: LogPlace
+  /** See `Search`. */
+  private unsure: readonly number[]
 
   constructor(
     private readonly space: Space,
@@ -100,6 +109,8 @@ export class SegmentLog {
     this.here = found?.here ?? { ...place, ...UNWRITTEN }
     this.segments = found?.segments ?? [place.segment]
     this.before = found?.before ?? place
+    // After a gap the log goes on elsewhere, and what is here stays.
+    this.unsure = found && !found.hasGap ? found.unsure : []
     for (const segment of this.segments) {
       space.markLog(segment)
       space.wrote(segment * SEGMENT_BLOCKS, this.writtenIn(segment))
@@ -253,6 +264,22 @@ export class SegmentLog {
   clearNext(): void {
     const { segment, at } = this.here
     this.space.writeAt(new Uint8Array(PAGE), segment * SEGMENT + at)
+    this.clearUnsure()
+  }
+  /**
+   * The page has heard that something may be missing. A block that is written anew can be read again, so the next mount has nothing to
+   * tell of it. Where that fails, it tells once more.
+   */
+  private clearUnsure(): void {
+    const { ahead, unsure } = this
+    this.unsure = []
+    try {
+      for (const block of unsure)
+        if (ahead.includes(Math.floor(block / SEGMENT_BLOCKS)))
+          this.space.write(new Uint8Array(PAGE), block)
+    } catch (error) {
+      if (!(error instanceof NotWritten)) throw error
+    }
   }
 
   /**
@@ -280,7 +307,7 @@ export class SegmentLog {
       before = last
       last = next
     }
-    reader.later = laterGroups(file, id, reader.here, Infinity, reader)
+    reader.lookFurther()
     const { group } = reader.here
     // Only one group can be on its way to the disk at a time. So one that is further on proves that the next one is missing.
     reader.hasGap = saved > group || reader.later.seen > group + 1
@@ -296,7 +323,7 @@ export class SegmentLog {
     if (!before || isWhole(before)) return reader
     // Only the group that is left out proves that the one before it was saved. Without it, that one would be left out next.
     reader.hasGap = true
-    reader.later = laterGroups(file, id, reader.here, Infinity, reader)
+    reader.lookFurther()
     return reader
   }
 }
@@ -322,6 +349,8 @@ export class Reader {
   /** Something is missing that was saved once: groups behind this place, or contents of the last one before it. */
   hasGap = false
   later: Later = { groups: [], segments: new Set(), seen: 0 }
+  /** See `Search`. */
+  unsure: readonly number[] = []
   /** Where the last whole group began. */
   before: LogPlace
   readonly segments: number[]
@@ -373,6 +402,17 @@ export class Reader {
     this.segments.length = this.segments.indexOf(known) + 1
   }
 
+  /**
+   * Find what is behind the last group. Throws when the device cannot read a later one: that is a sign too that one before it
+   * is missing, and nobody would keep for a rescue what it names.
+   */
+  lookFurther(): void {
+    const { unread, unsure, ...later } = laterGroups(this.file, this.id, this.here, Infinity, this)
+    if (unread) throw unread
+    this.later = later
+    this.unsure = unsure
+  }
+
   private piece(group: number, piece: number): Piece | undefined {
     const { segment, at, sum } = this.here
     const words = this.chunkAt(segment, at)
@@ -404,12 +444,19 @@ export class Reader {
     const from = at / 4
     const w = this.words
     const bytes = w[from + Chunk.BYTES]!
-    const isOne = w[from + Chunk.MAGIC] === CHUNK_MAGIC && w[from + Chunk.VOLUME] === this.id[0]
+    const isOne = this.groupAt(at) !== undefined
     if (!isOne || bytes < 0 || at + CHUNK_HEADER + bytes > SEGMENT) return this.unreadIn(at, 1)
     const to = from + Chunk.WORDS + bytes / 4
     if (w[from] !== checksum(w, from + Chunk.MAGIC, to, this.id[1]))
       return this.unreadIn(at, CHUNK_HEADER + bytes)
     return w.subarray(from, to)
+  }
+  /** What the beginning of a chunk in the same segment says, whether the rest is right or not. */
+  groupAt(at: number): number | undefined {
+    const from = at / 4
+    const w = this.words
+    const isOne = w[from + Chunk.MAGIC] === CHUNK_MAGIC && w[from + Chunk.VOLUME] === this.id[0]
+    return isOne ? w[from + Chunk.GROUP] : undefined
   }
   private unreadIn(at: number, bytes: number): Unreadable | undefined {
     if (this.unread.size === 0) return undefined
@@ -447,8 +494,7 @@ export class Reader {
 
 /**
  * Look for whole groups behind a place in the log, whatever is missing between it and them. Every chunk names the segment
- * after its own, so one that is left leads on. `highest` ends the search where the log was begun anew later. What the device
- * cannot read there counts as not written: a log is as long as its groups say, and nearly always that is so.
+ * after its own, so one that is left leads on. `highest` ends the search where the log was begun anew later.
  */
 export function laterGroups(
   file: DiskFile,
@@ -456,21 +502,26 @@ export function laterGroups(
   place: LogPlace & { readonly next?: number },
   highest = Infinity,
   reader = new Reader(file, id, place),
-): Later {
+): Search {
   const pieces = new Map<number, Int32Array[]>()
   const segments = new Set<number>()
   const known = new Set<number>()
   let seen = 0
+  let unread: Unreadable | undefined
+  const unsure: number[] = []
   for (const waiting = [place.next ?? 0, place.segment]; waiting.length > 0;) {
     const segment = waiting.pop()!
     if (segment === 0 || known.has(segment)) continue
     known.add(segment)
     for (let block = 0; block < SEGMENT_BLOCKS; block++) {
       const words = reader.chunkAt(segment, block * PAGE)
-      if (!(words instanceof Int32Array)) continue
-      const group = words[Chunk.GROUP]!
+      const group = reader.groupAt(block * PAGE)
       const isBefore = segment === place.segment && block * PAGE < place.at
+      if (words && !isBefore && group === undefined) unsure.push(segment * SEGMENT_BLOCKS + block)
+      if (!words || group === undefined) continue
       const isLater = !isBefore && group > place.group && group <= highest
+      if (words instanceof Unreadable && isLater) unread ??= words
+      if (words instanceof Unreadable) continue
       if (isBefore || isLater) waiting.push(words[Chunk.NEXT]!)
       if (!isLater) continue
       segments.add(segment)
@@ -485,7 +536,7 @@ export function laterGroups(
   }
   // The chunks before the place are the way to the others.
   if (segments.size > 0) segments.add(place.segment)
-  return { groups, segments, seen }
+  return { groups, segments, seen, unread, unsure }
 }
 
 /** The highest number of any group that has a chunk in this segment, or 0. */

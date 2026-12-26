@@ -124,7 +124,11 @@ file:
 
 When one record is whole, the start goes on with it. Whatever the device can't read, a record or anything
 else, may be there the next time, so it never counts as damage. The start goes on without it when the rest
-says everything that was saved, and otherwise fails with `EIO`.
+leads to a whole volume, and otherwise fails with `EIO`.
+
+After a power cut, only a later save or the newer record can tell that a save is missing. When the device
+can't read a place where that could be, the start looks a few more times. Then it goes on, and tells the
+page that changes may be missing. The next save writes over that place, and later starts say nothing.
 
 So a power cut never leaves a new site that can't start, and a volume that was saved more often than that
 is never begun anew. When only its records are gone, the contents of its files are still in there, but a
