@@ -32,6 +32,8 @@ export interface Node {
   gid: number
   nlink: number
   size: number
+  /** Which pages of its contents there are, by their index. The others are holes. */
+  readonly pages: Set<number>
   /** In nanoseconds since 1970. */
   atime: bigint
   mtime: bigint
@@ -46,6 +48,12 @@ export interface Node {
   source: Int32Array | undefined
   /** A `ModeFlag`, or 0. That of a program of the system image goes when somebody writes to the file. */
   flag: number
+}
+const PAGE = 4096
+/** The bytes from `from` to `to` are there. */
+function addPages(node: Node, from: number, to: number): Node {
+  for (let page = Math.floor(from / PAGE); page * PAGE < to; page++) node.pages.add(page)
+  return node
 }
 export interface Description { readonly node: Node; readonly access: number; readonly isPathOnly: boolean; readonly appends: boolean; position: number }
 export interface Person { readonly uid: number; readonly gid: number }
@@ -71,7 +79,7 @@ export class Model {
   readonly root: Node
   /** Of the last change. No two have the same, even within one millisecond of `now`. */
   private time: bigint
-  /** With `isRepaired`, `open` answers as Linux where the calls in TypeScript don't. */
+  /** With `isRepaired`, `open` and `stat` answer as Linux where the calls in TypeScript don't. */
   constructor(private readonly now: () => number, public isRepaired = false) {
     this.time = BigInt(now()) * NS_PER_MS
     this.root = this.node(FileType.DIR, 0o755, SYSTEM)
@@ -89,7 +97,7 @@ export class Model {
   }
   private node(type: number, mode: number, { uid, gid }: Person, more: Partial<Node> = {}): Node {
     const { time } = this
-    return { type, mode, uid, gid, nlink: type === FileType.DIR ? 2 : 1, size: 0, atime: time, mtime: time, ctime: time, names: new Map(), parent: undefined, text: "", rdev: 0, source: undefined, flag: 0, ...more }
+    return { type, mode, uid, gid, nlink: type === FileType.DIR ? 2 : 1, size: 0, pages: new Set(), atime: time, mtime: time, ctime: time, names: new Map(), parent: undefined, text: "", rdev: 0, source: undefined, flag: 0, ...more }
   }
   private touch(node: Node): void {
     node.mtime = node.ctime = this.time
@@ -198,6 +206,7 @@ export class Model {
     if ((flags & Open.TRUNC) !== 0 && (found.size > 0 || isAnew)) {
       this.change()
       found.size = 0
+      found.pages.clear()
       this.touch(found)
     }
     return found
@@ -301,7 +310,9 @@ export class Model {
     const { node } = file
     if (node.type === FileType.CHAR) return size
     if (size === 0) return 0
-    file.position = (file.appends ? node.size : file.position) + size
+    const from = file.appends ? node.size : file.position
+    file.position = from + size
+    addPages(node, from, file.position)
     node.size = Math.max(node.size, file.position)
     this.rewritten(node)
     return size
@@ -505,7 +516,7 @@ export class Model {
   }
   /** The file is there with its size in one change. */
   imageFile(path: string, source: Int32Array, size: number): number {
-    return this.addAt(SYSTEM, this.root, path, () => this.node(FileType.FILE, 0o755, SYSTEM, { source, flag: ModeFlag.OF_IMAGE, size }))
+    return this.addAt(SYSTEM, this.root, path, () => addPages(this.node(FileType.FILE, 0o755, SYSTEM, { source, flag: ModeFlag.OF_IMAGE, size }), 0, size))
   }
   /** Each directory is made for the owner of the one above, and what follows is done for the owner of the last one. */
   makeDirs(path: string): number {
@@ -527,6 +538,7 @@ export class Model {
     if (bytes.length === 0) return
     if (node.type !== FileType.FILE) throw new Error(`${path}: ${-EBADF}`)
     node.size = bytes.length
+    addPages(node, 0, node.size)
     this.rewritten(node)
   }
 }

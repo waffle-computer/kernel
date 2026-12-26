@@ -33,6 +33,7 @@ import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
+import { correctBlocks } from "../blocks.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import {
   F,
@@ -542,7 +543,12 @@ export class Side {
     const call = runner.calls[name](...(given as number[]))
     const whole = isOver ? call : call.then((result) => runner.settle().then(() => result))
     whole.then(
-      (result) => over(String(result)),
+      (result) => {
+        const { files } = runner.worker
+        const { memory } = runner.place
+        if (!kernel.core) correctBlocks(files, memory!, IMPORTS[name][1], own, result)
+        over(String(result))
+      },
       (error) => {
         over(error === LEAVE ? LEFT : (causeOf(runner.place.seat, error) as Error).name)
         runner.hasFailed = error !== LEAVE && slot !== 0

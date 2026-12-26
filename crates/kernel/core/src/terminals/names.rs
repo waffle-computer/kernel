@@ -233,7 +233,7 @@ pub fn tell_open(out: &Found, file: &File) {
     };
     put_rights(out, rights);
     put_number(out, name);
-    out.device().put(name.device() as u32);
+    out.device_or_pages().put(name.device() as u32);
 }
 const FILE_SYSTEM: u32 = 24;
 const KIND_AND_PERMISSIONS: u32 = (1 << FILE_SYSTEM) - 1;

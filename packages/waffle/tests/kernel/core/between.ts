@@ -9,7 +9,7 @@ import { HandleField, InodeField } from "../../../kernel/core-ts/files/src/share
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
-import { F, Head, P, Task } from "../core.ts"
+import { Errno, F, Head, P, Task } from "../core.ts"
 import {
   copyOf,
   newProgramMemory,
@@ -21,7 +21,18 @@ import {
   WORKER,
 } from "../world.ts"
 import { BUFFER, Program } from "./program.ts"
-import { bytesOf, fstat, read, seek, setTimes, toldOf, truncate, write } from "./programs.ts"
+import {
+  besideBlocks,
+  blocksOf,
+  bytesOf,
+  fstat,
+  read,
+  seek,
+  setTimes,
+  truncate,
+  unlink,
+  write,
+} from "./programs.ts"
 import { RESULT } from "./socket-steps.ts"
 import { secondThread } from "./talker.ts"
 
@@ -221,7 +232,9 @@ function sendWhileReplaced(bad: string[]): string {
   })
 }
 
-/** All that is told of a file was true at one moment. */
+/** How many blocks of 512 bytes a file of so many bytes takes that has no holes. */
+const blocksIn = (bytes: number): number => Math.ceil(bytes / 4096) * 8
+/** All that is told of a file was true at one moment, but for its blocks. Those are counted last, so they may be from between. */
 function lookWhileChanged(bad: string[]): string {
   const h = new Hand(false)
   fill(h, PATH, text(Kind.Old))
@@ -229,9 +242,11 @@ function lookWhileChanged(bad: string[]): string {
   // The cut changes the size and the time.
   setTimes(h, PATH)
   h.open(PATH)
+  let blocks = 0
   const look = (): string => {
     const errno = fstat(h, OWN)
-    return errno === 0 ? toldOf(h) : `errno ${errno}`
+    blocks = blocksOf(h)
+    return errno === 0 ? besideBlocks(h) : `errno ${errno}`
   }
   const old = look()
   const change = (other: Hand): void => {
@@ -245,6 +260,28 @@ function lookWhileChanged(bad: string[]): string {
   return atEachStep("fstat while somebody cuts the file", h, OWN, change, (step) => {
     const told = look()
     if (told !== old && told !== changed) bad.push(`fstat at step ${step} tells of two moments`)
+    if (blocks < blocksIn(SHORT) || blocks > blocksIn(LENGTH))
+      bad.push(`fstat at step ${step} tells of ${blocks} blocks`)
+  })
+}
+/** Another thread closes a deleted file meanwhile, and its row goes to one that is as long and has only holes. */
+function lookWhileClosed(bad: string[]): string {
+  const HOLLOW = "/open/hollow"
+  const h = new Hand(false)
+  fill(h, PATH, text(Kind.Old))
+  h.open(PATH)
+  unlink(h, PATH)
+  const helper = secondThread(h)
+  const act = (other: Hand): void => {
+    if (other.world.kernel.close(helper.home, OWN) < 0) throw new Error("it stays open")
+    fill(other, HOLLOW, new Uint8Array())
+    if (truncate(other, HOLLOW, LENGTH) !== 0) throw new Error("it stays empty")
+  }
+  return atEachStep("fstat while another thread closes the file", h, OWN, act, (step) => {
+    const errno = fstat(h, OWN)
+    const blocks = blocksOf(h)
+    if (errno === 0 ? blocks !== blocksIn(LENGTH) : errno !== Errno.BADF)
+      bad.push(`fstat at step ${step} of a file that is closed: errno ${errno}, ${blocks} blocks`)
   })
 }
 /** Two processes move one position, and no move is lost. */
@@ -273,6 +310,6 @@ export function between(): PartResult {
   const bad: string[] = []
   const said = Object.entries(acts).map(([name, act]) => tryAct(name, act, bad))
   said.push(readWhileWritten(bad), sendWhileReplaced(bad))
-  said.push(lookWhileChanged(bad), seekTogether(bad))
+  said.push(lookWhileChanged(bad), lookWhileClosed(bad), seekTogether(bad))
   return { text: said.join("\n"), bad }
 }
