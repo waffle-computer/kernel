@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { prepareSubject, runCase, SeededDecisions, Verdict } from "../engine.ts"
 import { HANG_MS, testFaults, testSeeds } from "../seed-tests.ts"
 import type { TabsInput } from "./acts.ts"
-import { excusedCases, FIRST_DRAW, faultCases, repairedCases } from "./cases.ts"
+import { excusedCases, FIRST_DRAW, faultCases, faultsAfterAClear, repairedCases } from "./cases.ts"
 import { tabsSuite } from "./suite.ts"
 
 /** About one seed in a hundred has a tab that waits for a leader that the browser has stopped. */
@@ -48,14 +48,16 @@ async function brokenBy(input: TabsInput, first = 0, fault?: string): Promise<st
   }
   return Array.from(broken)
 }
-test.each(Object.entries(faultCases))(
-  "its history finds %s",
-  async (name, input) => {
-    const { caughtBy } = tabsSuite.mutants.find((fault) => fault.name === name)!
-    const first = FIRST_DRAW[name]
-    expect(await brokenBy(input, first)).toEqual([])
-    expect(await brokenBy(input, first, name)).toContain(caughtBy)
-  },
+async function findsFault(name: string, input: TabsInput): Promise<void> {
+  const { caughtBy } = tabsSuite.mutants.find((fault) => fault.name === name)!
+  const first = FIRST_DRAW[name]
+  expect(await brokenBy(input, first)).toEqual([])
+  expect(await brokenBy(input, first, name)).toContain(caughtBy)
+}
+test.each(Object.entries(faultCases))("its history finds %s", findsFault, HANG_MS)
+test.each(Object.entries(faultsAfterAClear))(
+  "a history with a clear before it finds %s",
+  findsFault,
   HANG_MS,
 )
 

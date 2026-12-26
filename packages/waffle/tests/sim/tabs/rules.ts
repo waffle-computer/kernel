@@ -159,10 +159,14 @@ export class Rules {
       tab.state.role === Role.Follower ||
       this.hasRival(tab) ||
       tab.hasSlowWorker(now - WORKER_ENDS_MS, tab.knowsSince(now, ASKS_MS, LOOK_MS))
-    // One from before a clear has other locks, and those are not looked at.
+    // Only pages with the same locks are looked at. One from before a clear has to be loaded again anyway.
     const kept = this.site.tabs.filter(
       (other) =>
-        other !== tab && other.isKept && other.isOpen && other.page.locks === tab.page.locks,
+        other !== tab &&
+        other.isKept &&
+        other.isOpen &&
+        other.clears === 0 &&
+        other.page.locks === tab.page.locks,
     )
     const isHarmless = mayAsk || kept.every(({ page }) => !page.isStopped)
     const cause = "a page ends those that the browser keeps, without need"

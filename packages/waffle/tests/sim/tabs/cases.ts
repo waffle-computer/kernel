@@ -203,6 +203,18 @@ export const repairedCases: Readonly<Record<string, TabsInput>> = {
     tabs: [DESKTOP, DESKTOP],
     steps: [step(Act.CLEAR, 0, 3 * REST_MS, 2)],
   },
+  // The browser keeps the first page for the way back. The second one is in the background, and hears after the clear that a new page
+  // leads. It has to ask whether that is so, and then the browser ends the first page. Nothing is lost: the clear has taken its files.
+  "a tab that asks for all locks beside a page from before a clear": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP, { ...DESKTOP, startsHidden: true }],
+    steps: [
+      step(Act.KEEP, 0, REST_MS),
+      step(Act.CLEAR, 0, 30),
+      step(Act.SWITCH, 2, 150),
+      step(Act.CLEAR, 0, REST_MS),
+    ],
+  },
   // The second tab has the volume. The first one wants it back, is refused after a second, and leaves just then.
   "a tab that is refused its volume and leaves just then": {
     engine: Engine.WebKit,
@@ -259,6 +271,22 @@ export const excusedCases = {
     },
   },
 } as const satisfies Readonly<Record<string, ExcusedCase>>
+
+/** The same faults in a site whose data was cleared before. The pages are all from after that. */
+export const faultsAfterAClear: Readonly<Record<string, TabsInput>> = {
+  // The old page is closed. The browser keeps the first new one for the way back, and the second new one loses its disk Worker.
+  "asks-although-its-disk-worker-is-gone": {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP],
+    steps: [
+      step(Act.CLEAR, 0, REST_MS, 2),
+      step(Act.CLOSE, 0, 1500),
+      step(Act.OPEN, 0, REST_MS, 1),
+      step(Act.KEEP, 0, REST_MS),
+      step(Act.CRASH_DISK, 1, REST_MS),
+    ],
+  },
+}
 
 /** Planted faults right beside an exception, or that take a rare history, each with a history that has to find it. */
 export const faultCases: Readonly<Record<string, TabsInput>> = {
