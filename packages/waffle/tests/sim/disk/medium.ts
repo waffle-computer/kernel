@@ -1,3 +1,4 @@
+import type { Aim } from "./aims.ts"
 import { ROOT_BYTES, WholeRoots } from "./whole-roots.ts"
 
 /** What a disk writes whole or not at all. */
@@ -18,6 +19,8 @@ interface UnsavedWrite {
   readonly sectors: Sectors
   /** The file's length then. */
   readonly size: number
+  /** What it is about, when a case wants to pick it by that. */
+  readonly kinds: readonly Aim[]
   /** Only zeros where nothing ever was. */
   readonly isIdle: boolean
 }
@@ -45,6 +48,8 @@ export type Survival = (typeof Survival)[keyof typeof Survival]
 export interface Survivors {
   readonly kind: Survival
   readonly at: number
+  /** For one that is lost or arrives alone: `at` counts only the writes about this, from the newest one back. */
+  readonly what?: Aim
   /** How many of the newest changes of the file's length are lost. */
   readonly lengthsLost: number
 }
@@ -146,7 +151,7 @@ export class Medium {
     return length
   }
 
-  write(from: Uint8Array, at: number): void {
+  write(from: Uint8Array, at: number, kinds: readonly Aim[] = []): void {
     if (from.length === 0) return
     if (at + from.length > this.cachedSize) this.resize(at + from.length)
     const sectors: Sectors = new Map()
@@ -168,7 +173,7 @@ export class Medium {
       this.touched.add(number)
     }
     const isIdle = needless > 0
-    this.unsaved.push({ kind: EventKind.WRITE, sectors, size: this.cachedSize, isIdle })
+    this.unsaved.push({ kind: EventKind.WRITE, sectors, size: this.cachedSize, kinds, isIdle })
   }
   /** No program could tell whether what no flush has covered yet arrives, or only by the file's length. */
   get isIdle(): boolean {
@@ -227,6 +232,13 @@ export class Medium {
   /** Somebody begins to write this record. It can arrive in several parts, or not all of it. */
   wantRoot(record: Uint8Array): void {
     this.wholeRoots.want(record)
+  }
+  /** The whole ones that a program finds. */
+  wholeRecords(): readonly Uint8Array[] {
+    const found = ROOT_SECTORS.map((root) => this.cached.get(root) ?? EMPTY_SECTOR)
+    return found
+      .filter((sector) => this.wholeRoots.isWhole(sector))
+      .map((sector) => sector.subarray(0, ROOT_BYTES))
   }
   /** A program finds a whole root record there, or the disk has had one for certain. */
   get mustHaveRoot(): boolean {
@@ -306,9 +318,9 @@ export class Medium {
   }
 
   /** Is the one write there that is to be lost, or that is to be the only one? If not, another one takes its place. */
-  has({ kind, at }: Survivors): boolean {
+  has({ kind, at, what }: Survivors): boolean {
     const isOne = kind === Survival.ONLY || kind === Survival.EXCEPT
-    return !isOne || at < this.writes().length
+    return !isOne || at < about(this.writes(), what).length
   }
 
   /** The machine stops. What a program finds afterwards is what the disk has. */
@@ -324,11 +336,15 @@ export class Medium {
 
   /** What is unsaved, with only the surviving part of each write. */
   private keep(survivors: Survivors, pick: Pick): Unsaved[] {
-    const { length } = this.writes()
+    const { kind, at, what } = survivors
+    const writes = this.writes()
+    const named = what === undefined ? undefined : about(writes, what).at(-1 - at)
     let index = 0
     return this.unsaved.map((event) => {
       if (event.kind === EventKind.RESIZE) return event
-      return partOf(event, fateOf(survivors, index++, length, pick), pick)
+      if (!named) return partOf(event, fateOf(survivors, index++, writes.length, pick), pick)
+      const isKept = (event === named) === (kind === Survival.ONLY)
+      return partOf(event, isKept ? Fate.KEPT : Fate.LOST, pick)
     })
   }
 
@@ -357,6 +373,10 @@ function bring(events: readonly Unsaved[], resizes: number, disk: Sectors, lengt
     size = event.size
   }
   return size
+}
+
+function about(writes: readonly UnsavedWrite[], what?: Aim): readonly UnsavedWrite[] {
+  return what === undefined ? writes : writes.filter(({ kinds }) => kinds.includes(what))
 }
 
 function dropPast(sectors: Sectors, size: number): void {

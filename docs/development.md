@@ -59,7 +59,9 @@ The suites in `packages/waffle/tests/sim/disk/` have the file store's volume, wh
 (`packages/waffle/store/disk/`):
 
 - `disk` runs programs in one or more tabs while the disk loses, tears and refuses writes. It compares
-  every mount with a model. `cases.ts` has the histories that somebody wrote down.
+  every mount with a model. `cases.ts` has the histories that somebody wrote down. Most of them name what a
+  fault or the end of a tab is to hit, such as the flush of a new tree's root record. `aims.ts` tells that
+  from the bytes, so a new kind of block has to be added there.
 - `disk-order` has a disk that says a flush is done and still loses it. `disk-torn` and
   `disk-torn-order` tear root records.
 - `disk-late` and its variants have one volume on such a disk, with a second power cut, an ended Worker
