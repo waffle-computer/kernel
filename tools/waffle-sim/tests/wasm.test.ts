@@ -110,12 +110,13 @@ test("a copy of a module may overlap with what it copies", () => {
 })
 
 test("a copy that overlaps has what others stored just before it", () => {
-  const kinds = Array.from({ length: 100 }, (_, seed) => play(Scene.LATE, BigInt(seed)).kinds)
+  const kinds = Array.from({ length: 1_000 }, (_, seed) => play(Scene.LATE, BigInt(seed)).kinds)
   expect(kinds.flat()).toContain(1)
 })
 
 test("a copy may begin and end in the middle of a word", () => {
-  expect(play(Scene.ODD).kinds).toEqual([0])
+  // Each of the five words changes once, because the halves meet where a word begins.
+  expect(play(Scene.ODD).kinds).toEqual([STORED, STORED, STORED, STORED, STORED, 0])
 })
 
 test("a copy of a module that goes past the memory is an error", () => {

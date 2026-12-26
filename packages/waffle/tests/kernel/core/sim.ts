@@ -4,7 +4,7 @@
 export interface Sim {
   /** Before a store, an atomic access or a fence, and before a plain load in the build `loads`. */
   pause(site: number, address: number): void
-  /** Instead of the instruction, as the next three. To stop in the middle of it, do a part and throw. */
+  /** Instead of the instruction, as all that follow. To stop in the middle of it, do a part and throw. */
   copy(site: number, to: number, from: number, bytes: number): void
   fill(site: number, to: number, value: number, bytes: number): void
   /** How many were woken. A count below 0 is all of them. */

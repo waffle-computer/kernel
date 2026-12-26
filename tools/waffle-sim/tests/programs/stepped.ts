@@ -39,7 +39,7 @@ const [LONG, LONG_WORDS] = [16, 32] as const
 /** A shorter fill has these words, and a copy of them comes behind it. */
 const [FILLED, COPIED, SHORT_WORDS] = [LONG, LONG + 8, 8] as const
 /** A copy whose bytes begin and end in the middle of a word, from the first place to the second one. */
-const [ODD_FROM, ODD_TO, ODD_BYTES] = [LONG * WORD + 1, (LONG + 8) * WORD + 2, 13] as const
+const [ODD_FROM, ODD_TO, ODD_BYTES] = [LONG * WORD + 1, WATCHED * WORD + 3, 14] as const
 const PAGE_BYTES = 65_536
 /** What whoever looks on finds half done. */
 export const [HALF_A_FILL, HALF_A_COPY] = [1, 2] as const
