@@ -31,6 +31,8 @@ import {
   SharedStore,
   Task,
   THREAD_OVER,
+  W,
+  WORKER_BASE,
 } from "../core.ts"
 import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { AT_CWD, idle, newTask, USERS, WORKER } from "../world.ts"
@@ -109,6 +111,8 @@ async function newKernel(core: Core, bytesOf: BytesOf): Promise<CombinedCalls> {
 }
 
 const PROGRAM_PAGES = 8
+/** Far from the 6 hours after which a time needs another word. */
+const LEAST_TIME = 0xffff
 /** The memory of a program with threads. */
 const sharedMemory = (): WebAssembly.Memory =>
   new WebAssembly.Memory({ initial: PROGRAM_PAGES, maximum: PROGRAM_PAGES, shared: true })
@@ -386,7 +390,10 @@ function costsOf(calls: CombinedCalls): readonly Costs[] {
     },
   }
   return [
-    { memory: program.memory, costs },
+    {
+      memory: program.memory,
+      costs: { ...costs, ...costsOfRunning(kernel, childOf(calls, task)) },
+    },
     signals,
     terminal,
     wordsOfThreads(calls, first, second),
@@ -396,6 +403,33 @@ function costsOf(calls: CombinedCalls): readonly Costs[] {
 interface Costs {
   readonly memory: WebAssembly.Memory
   readonly costs: Readonly<Record<string, Turns>>
+}
+/** What a Worker does whenever a program begins, waits and goes on. No program calls these, so each is a function around them. */
+function costsOfRunning(kernel: Kernel, { slot }: Task): Record<string, Turns> {
+  const by = (work: () => void): Turns => {
+    const call = (): number => (work(), 0)
+    return { calls: [{ call: call as WebAssembly.ImportValue, args: [] }] }
+  }
+  const [woken, mark] = [WORKER_BASE + kernel.worker * W.WORDS + W.Woken, 1 << slot]
+  let units = 0
+  const nobody = (): void => {}
+  return {
+    "a Worker's own: nothing": by(nobody),
+    "a Worker's own: a clock stops and starts": by(() => {
+      kernel.ran(slot, units++ & LEAST_TIME, 0.01, PROGRAM_PAGES)
+      kernel.wakesUp(slot)
+    }),
+    "a Worker's own: a thread falls asleep": by(() => kernel.fallsAsleep(slot, units++)),
+    "a Worker's own: a program that was woken": by(() => {
+      Atomics.or(kernel.words, woken, mark)
+      kernel.takeWoken(nobody)
+    }),
+    "a Worker's own: a thread runs, and stands still": by(() => {
+      kernel.setRunning(slot, true)
+      kernel.setRunning(slot, false)
+      kernel.stoodStill(slot)
+    }),
+  }
 }
 /** Signals that a program sends to itself. */
 function signalsOf(program: Program): Costs {

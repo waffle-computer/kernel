@@ -700,9 +700,9 @@ const cases: Readonly<Record<string, Case>> = {
       const columns = fields.split(" ")
       return [columns[RAN_IN_STAT], columns[CHILDREN_IN_STAT]].join()
     }
-    kernel.setTime(child.slot, 20 * HOUR)
-    kernel.setTime(row, 30 * HOUR)
-    kernel.setTime(other, 13 * HOUR)
+    kernel.ran(child.slot, 20 * HOUR)
+    kernel.ran(row, 30 * HOUR)
+    kernel.ran(other, 13 * HOUR)
     f.equal("a process", ran(`${child.pid}/stat`), `${63 * HOUR_OF_TICKS},0`)
     const task = `${child.pid}/task/${kernel.proc(row, P.Pid)}/stat`
     f.equal("a thread", ran(task), `${30 * HOUR_OF_TICKS},0`)

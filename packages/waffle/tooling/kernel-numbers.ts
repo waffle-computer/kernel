@@ -12,7 +12,9 @@
 import { DNS_PORT } from "../browser/net/net-constants.ts"
 import { RebootCommand } from "../core/control/boot-types.ts"
 import { AREA, ASKED, KEPT, PROGRAM, WANTED_NAME } from "../kernel/core/area.ts"
+import { FACTS, FactsHave, FactsText } from "../kernel/core/facts.ts"
 import { LONG_TIME, LongTime } from "../kernel/core/long-times.ts"
+import { Making, MakingHow, ORDER } from "../kernel/core/making.ts"
 import * as groups from "../kernel/core/memory-groups.ts"
 import * as lane from "../kernel/lane/layout.ts"
 import { ALWAYS, SHAPES } from "../kernel/lane/shapes.ts"
@@ -442,12 +444,18 @@ const core: readonly Numbers[] = [
   fields("socket_facts", SocketFacts),
   states("ActsAs", ActsAs),
   unsigned("path_how", PathHow),
+  states("Making", Making),
+  unsigned("making_how", MakingHow),
+  fields("order", ORDER, [["FILE_SIZE", "UID"]]),
   unsigned("area", AREA),
   unsigned("lane", { WINDOW_BYTES: lane.WINDOW_BYTES }),
   fields("kept", KEPT),
   fields("wanted", WANTED_NAME),
   fields("asked", ASKED),
   fields("program", PROGRAM),
+  fields("facts", FACTS),
+  unsigned("facts_have", FactsHave),
+  states("FactsText", FactsText),
 ]
 
 export const NUMBERS: readonly Numbers[] = processes.concat(files, features, program, core)

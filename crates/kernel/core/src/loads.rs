@@ -140,6 +140,11 @@ pub fn ends_before(me: Caller, step: Step, inode: InodeId, begin: u32, page: u32
     answered_for(me, step, inode)
         .is_some_and(|row| row.count().is(ALONE) && (begin..page).contains(&row.first().get()))
 }
+/// Whether the disk cannot bring this page for the call: it has tried, or it is gone.
+#[inline(always)]
+pub fn is_lost(me: Caller, inode: InodeId, page: u32) -> bool {
+    is_disk_gone() || refused(me.slot.load(), Some(inode), page).is_err()
+}
 /// Whether an earlier try of this call has asked the same, and the disk could not bring it.
 #[inline(always)]
 pub fn refused(row: &Load, of: Option<InodeId>, first: u32) -> Result<(), Refusal> {

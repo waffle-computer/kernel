@@ -44,6 +44,7 @@ import { WakeListener } from "./wake-listener.ts"
 const TIMER_TURN_MS = 50
 /** One checkpoint is 4,096 loop turns or calls of the program. */
 const BREATH_CHECKPOINTS = 64
+const BREATH_BYTES = 1024
 /** `setTimeout` fires at once for more. A longer wait looks at its deadline again after this time. */
 const LONGEST_TIMER_MS = 2 ** 31 - 1
 /** Programs up to this size are compiled while their Worker waits. */
@@ -113,6 +114,7 @@ export class SuspendHost extends Host {
   private readonly turns = new Turns(() => this.turn())
   private readonly listener: WakeListener
   private checkpoints = 0
+  protected breath: ArrayBuffer | undefined
 
   constructor(kernel: Kernel, files: Files, image: SystemImage, options: HostOptions) {
     super(kernel, files, image, options)
@@ -291,7 +293,8 @@ export class SuspendHost extends Host {
     // A call that is over may ask twice before it waits, and has to hear the same.
     if (p.yielding) return BLOCK
     if (p.threaded) p.alarm = alarmOf(this.kernel, p.slot)
-    if (++this.checkpoints % BREATH_CHECKPOINTS === 0) this.kernel.breathe()
+    // For a program that computes: at a small allocation JavaScriptCore stops for a collection that waits for this Worker.
+    if (++this.checkpoints % BREATH_CHECKPOINTS === 0) this.breath = new ArrayBuffer(BREATH_BYTES)
     const time = performance.now()
     if (this.current !== p) {
       // Signal handlers that end at once can let two programs take turns in microtasks, and each would begin a new slice for ever.
@@ -463,13 +466,14 @@ export class SuspendHost extends Host {
       else this.slots.rest()
     }, ms)
   }
+  /** One more runs here. The tables hear of it first, so when a full stack cuts that off, it can begin again. */
   private resumed(p?: Task): void {
+    const isFirst = this.active === 0
+    this.kernel.setActive(this.active + 1)
+    if (isFirst) this.kernel.setIdle(false)
     this.active++
     if (p) p.isAway = false
-    this.kernel.setActive(this.active)
-    if (this.active > 1) return
-    this.kernel.setIdle(false)
-    if (this.inSameTurn) return
+    if (!isFirst || this.inSameTurn) return
     // Nothing ran here, so nobody was kept waiting and this turn has only begun.
     this.beginTime()
     this.timerTurn = this.turnStart
@@ -486,16 +490,17 @@ export class SuspendHost extends Host {
     this.kernel.setRunning(p.slot, true)
     // Another Worker stopped it just now, and may have seen that it runs.
     if (this.kernel.isStopped(p.slot)) return this.staysStopped(p)
+    this.startClock(p)
+    if (p.isAway) this.resumed(p)
+    // Wake-ups run as microtasks, which would keep the page's messages out for as long as they last.
+    if (performance.now() - this.turnStart > this.sliceMs) this.later(resume)
+    else resume()
+    // Whoever woke it may be a program whose stack is full. The kernel wakes `p` again when that program ends, so it waits until here.
     p.resume = undefined
     p.forChild = false
     this.waiting.delete(p.slot)
     clearTimeout(p.timer)
     p.timer = undefined
-    if (!p.outside) this.resumed(p)
-    this.startClock(p)
-    // Wake-ups run as microtasks, which would keep the page's messages out for as long as they last.
-    if (performance.now() - this.turnStart > this.sliceMs) this.later(resume)
-    else resume()
   }
   private staysStopped(p: Task): void {
     this.kernel.setRunning(p.slot, false)
@@ -561,12 +566,15 @@ export class SuspendHost extends Host {
   /** What `p` has become runs here. Undefined while that is still compiled. */
   private launchNext(p: Task, program: Program): Image | undefined {
     if (program.module) return this.launch(p)
-    this.resumed()
     const bring = (): number => {
-      this.load(program, this.image.bytesOf(program.id))
+      if (!program.work) this.load(program, this.image.bytesOf(program.id))
       return this.waitFor(p, program)
     }
-    void this.launchLater(p, program, bring, (errno) => this.startCompiled(p, program, errno))
+    // At once, because who goes on here next may compute for a while, or end `p`.
+    if (!program.toRun.module && !program.failure) bring()
+    this.apart(() =>
+      this.launchLater(p, program, bring, (errno) => this.startCompiled(p, program, errno)),
+    )
     return undefined
   }
   protected compileFor(
@@ -575,8 +583,24 @@ export class SuspendHost extends Host {
     file: ProgramFile,
     start: (errno: number) => Image | undefined,
   ): undefined {
+    this.apart(() => this.startLater(p, program, file, start))
+  }
+  /**
+   * Begins what waits before a program runs. This stack may be that of another one, which has filled it. `work` would fail by
+   * that, and mostly nobody would hear it. So it gets a stack of its own, and still knows what was to be waited for.
+   */
+  private onOwnStack(work: () => Promise<void>): void {
+    const { kernel } = this
+    const { parkedAt } = kernel
+    queueMicrotask(() => {
+      kernel.parkedAt = parkedAt
+      void work()
+    })
+  }
+  /** The same for one that counts as running here from now on. */
+  private apart(work: () => Promise<void>): void {
     this.resumed()
-    void this.startLater(p, program, file, start)
+    this.onOwnStack(work)
   }
   private async startLater(
     p: Task,
@@ -609,15 +633,16 @@ export class SuspendHost extends Host {
     else this.suspended()
   }
   protected launchWithRoom(p: Task, program: Program, at: Waiting): undefined {
-    void this.withRoom(p, program, at, undefined, (errno) => {
+    const start = (errno: number): void => {
       const image = this.startCompiled(p, program, -errno)
       if (image) this.enter(image)
       else this.suspended()
-    })
+    }
+    this.apart(() => this.withRoom(p, program, at, undefined, start))
   }
   /**
    * `goOn` with what `Room.toGoOn` answers once `p` need not wait any more, or with 0 when somebody has ended it. It has just
-   * answered `BLOCK`.
+   * answered `BLOCK`, and only a pause takes away the `deadline` and the `needsRoom` that `p` has by that.
    */
   private async withRoom(
     p: Task,
@@ -626,14 +651,12 @@ export class SuspendHost extends Host {
     pages: number | undefined,
     goOn: (errno: number) => void,
   ): Promise<void> {
-    this.resumed()
     await this.pause(p)
     const result = await this.repeat(p, () => this.room.toGoOn(p, program, at, pages))
     goOn(result === BLOCK ? 0 : result)
   }
   protected startCommand(p: Task, given: StartedAs): void {
-    this.resumed()
-    void this.startCommandLater(p, given)
+    this.apart(() => this.startCommandLater(p, given))
   }
   private async startCommandLater(p: Task, given: StartedAs): Promise<void> {
     const image = this.launchCommand(p, await this.findFirst(p, given))
@@ -748,7 +771,7 @@ export class SuspendHost extends Host {
     this.kernel.runs(slot, { path, args: argv.bytes, name: path })
     this.kernel.prepareExec(slot)
     this.beginTime()
-    this.started(p)
+    this.go(this.started(p))
   }
   protected enter(first: Image): void {
     let image: Image | undefined = first
@@ -785,7 +808,7 @@ export class SuspendHost extends Host {
   private runOne(image: Image): Image | undefined {
     const p = image.place.seat.proc
     if (!this.mayRun(p)) {
-      void this.stand(p).then(() => this.enter(image))
+      this.onOwnStack(() => this.stand(p).then(() => this.enter(image)))
       return undefined
     }
     this.startClock(p)
@@ -933,11 +956,10 @@ export class SuspendHost extends Host {
       return image.start()
     }
   }
-  protected started(child: Task): void {
+  protected started(child: Task): Image | undefined {
     const image = this.launch(child)
-    if (!image) return
-    this.resumed()
-    this.enter(image)
+    if (image) this.resumed()
+    return image
   }
 
   /** The borrowing child has to wait, or has run long, so its parent moves to an instance of its own. */
@@ -980,13 +1002,14 @@ export class SuspendHost extends Host {
     first: Snapshot,
     at: Waiting,
   ): void {
-    void this.withRoom(first.proc, program, at, first.pages, () => {
+    const goOn = (): void => {
       const home = this.room.take(first.proc, program)
       if (home) return this.goHome(home, lenders, first)
       this.suspended()
       this.bury(first, lenders)
       this.moveIn(program, lenders)
-    })
+    }
+    this.apart(() => this.withRoom(first.proc, program, at, first.pages, goOn))
   }
   private goHome(home: Image, lenders: Snapshot[], first: Snapshot): void {
     home.lenders = lenders
