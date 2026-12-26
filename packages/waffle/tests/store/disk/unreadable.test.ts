@@ -61,8 +61,11 @@ function valueOf(store: SharedStore, path: string): number {
   if (count !== PAGE) return Math.min(count, -1)
   return page.every((byte) => byte === page[0]) ? page[0]! : -1
 }
+/** The folder with all files after the first `FILES`. */
+const FAR = "/far"
+const pathOf = (i: number): string => `${i < FILES ? "" : FAR}/old${i}`
 const pathsOf = (files: number): string[] =>
-  [NEW].concat(Array.from({ length: files }, (_, i) => `/old${i}`))
+  [NEW].concat(Array.from({ length: files }, (_, i) => pathOf(i)))
 const lookAll = (store: SharedStore, files = FILES): number[] =>
   pathsOf(files).map((path) => valueOf(store, path))
 
@@ -80,7 +83,8 @@ function writeTree(disk: Mounted["disk"]): void {
 function withTree(files = FILES): Mounted & { file: MemoryFile } {
   const file = new MemoryFile()
   const { store, disk } = mounted(file, SIZES)
-  for (let i = 0; i < files; i++) put(store, `/old${i}`, 1 + i)
+  if (files > FILES) expect(store.mkdir(ROOT_INO, FAR, 0o755)).toBe(0)
+  for (let i = 0; i < files; i++) put(store, pathOf(i), 1 + i)
   expect(store.sync()).toBe(0)
   writeTree(disk)
   for (let i = 1; i <= 8; i++) save(store, NEW, i)
@@ -338,7 +342,7 @@ test("a start does not go on without the map of used blocks, and only a damaged 
   expect(opened(damagedAt(file, newest!))).toBeInstanceOf(VolumeError)
 })
 
-/** So many files that the tree has leaves which no start needs. */
+/** So many files that the tree has leaves which neither a start nor the root folder needs. */
 const MANY = 200
 /** What comes first is the root folder, and last is the file that the log changes. */
 function leavesOf({ index }: Mounted["disk"]): number[] {
@@ -370,10 +374,10 @@ test.each([
     const volume = mounted(hurtAt[how](torn, leavesOf(disk).at(-2)!), SIZES)
     expect(volume.disk.loss).toBeUndefined()
     const now = lookAll(volume.store, MANY)
-    const wrong = now.filter((value, i) => value !== good[i])
+    const wrong = now.flatMap((value, i) => (value === good[i] ? [] : [[value, pathOf(i - 1)]]))
     expect(wrong.length).toBeGreaterThan(0)
-    expect(wrong.length).toBeLessThan(good.length / 2)
-    expect(wrong.every((value) => value === -Errno.IO)).toBe(true)
+    for (const [value, path] of wrong)
+      expect([value, path]).toEqual([-Errno.IO, expect.stringContaining(FAR)])
   },
 )
 
