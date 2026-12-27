@@ -1,6 +1,7 @@
 /** The page's own calls to the file store, and what it makes in there for the system. */
 import { Errno } from "../core-ts/combined/kernel/layout.ts"
-import { FilesInRust } from "./files-in-rust.ts"
+import { type Descriptor, FilesInRust } from "./files-in-rust.ts"
+import type { Bound, SocketName } from "./host-calls.ts"
 import { ImageInRust } from "./image-in-rust.ts"
 import { ListsInRust, type Patient } from "./lists-in-rust.ts"
 import { LocksInRust } from "./locks-in-rust.ts"
@@ -53,6 +54,15 @@ export class PageFilesInRust extends FilesInRust {
     if (errno !== -PageErrno.NOTCAPABLE) return errno
     if (beside.acts === ActsAs.Itself) return -Errno.AGAIN
     return this.lists.now(order, { ...beside, acts: ActsAs.User })
+  }
+  /** Makes a file for a Unix socket of the page, in the directory with this row, and gives the socket its name. `BLOCK` as elsewhere. */
+  bindSocket({ slot, fd }: Descriptor, directory: number, name: SocketName): Bound {
+    let bound: Bound | undefined
+    const answer = this.core.needing({ acts: ActsAs.Itself, from: directory }, (core) => {
+      bound = core.bindToFile(slot, fd, name)
+      return bound.answer
+    })
+    return { answer, inode: bound?.inode ?? 0 }
   }
   /** For `Places`. */
   placesOf(files: Patient): PlacesInRust {

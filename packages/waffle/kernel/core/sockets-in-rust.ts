@@ -1,7 +1,4 @@
-/**
- * What the page does with its sockets. Each call answers as `Sockets` does: a number from 0 on, `BLOCK` or a negative errno. And
- * `undefined` when TypeScript has to make it, with nothing changed.
- */
+/** What the page does with its sockets in Rust, see `tables.ts` in `sockets/`. What can't be made is an error. */
 import { BLOCK } from "../abi/calls.ts"
 import {
   INET4_BYTES,
@@ -13,7 +10,23 @@ import {
   SocketOption,
   TypeFlag,
 } from "../abi/socket-wire.ts"
-import { Domain, type Shut, type SocketType } from "../core-ts/terminals/kernel/sockets.ts"
+import { NONE } from "../core-ts/combined/kernel/layout.ts"
+import { unlessTaken } from "../core-ts/files/src/shared/lock.ts"
+import {
+  Domain,
+  NetErrno,
+  type Shut,
+  type Sockets,
+  SocketType,
+} from "../core-ts/terminals/kernel/sockets.ts"
+import {
+  type Arrived,
+  type Here,
+  MOST_NEWS,
+  type PageSockets,
+  type Server,
+} from "../sockets/tables.ts"
+import { EventsInRust } from "./events-in-rust.ts"
 import type { SocketLook } from "./host-calls.ts"
 import { BYTES_AT_ONCE, type PageCalls, type PageCore } from "./page.ts"
 import { PipesInRust } from "./pipes-in-rust.ts"
@@ -25,72 +38,72 @@ const LENGTH = 8
 const ADDRESS = 16
 /** On, and no time at all. */
 const RESET = Uint8Array.of(1, 0, 0, 0, 0, 0, 0, 0)
-/** Where a call goes on this computer, or comes from. */
-export interface Here {
-  readonly domain: Domain
-  readonly port: number
-}
-/** A datagram, and who has sent it. */
-export interface Arrived extends Here {
-  readonly bytes: Uint8Array<ArrayBuffer>
-  /** False when more was sent than there was room for. */
-  readonly isWhole: boolean
-  /** The number of the gateway that the connections of its sender go through, or 0. */
-  readonly gateway: number
-}
 
-export class SocketsInRust {
+export class SocketsInRust implements PageSockets {
+  readonly takesLock = true
   private readonly bytes: PipesInRust
+  private readonly events: EventsInRust
+  private epoll = -1
 
   constructor(
     private readonly core: PageCore,
     /** The process that has the descriptors. */
     private readonly slot: number,
+    /** The same tables, for a look that needs no lock. */
+    private readonly known: Pick<Sockets, "atPort" | "listeners">,
   ) {
     this.bytes = new PipesInRust(core, slot)
+    this.events = new EventsInRust(core, slot)
   }
 
-  /** `accept` answers at once when `isListener`. A connection waits for room, and never in `read`. */
-  open(
-    { domain, type }: { domain: Domain; type: SocketType },
-    isListener: boolean,
-  ): number | undefined {
+  openNews(): number {
+    return (this.epoll = this.sure(this.events.epoll()))
+  }
+  watch(fd: number, how: number, events: number): number {
+    return this.sure(this.events.control(this.epoll, how, fd, events))
+  }
+  news(tell: (fd: number) => void): number | undefined {
+    let sum = 0
+    // The process is woken only after a call that has found nothing more.
+    for (;;) {
+      const told = unlessTaken(() => this.sure(this.events.wait(this.epoll, MOST_NEWS, tell)))
+      if (!told) return undefined
+      if (told.answer <= 0) return sum
+      sum += told.answer
+      if (sum >= MOST_NEWS) return sum
+    }
+  }
+
+  open({ domain, type }: { domain: Domain; type: SocketType }, isListener: boolean): number {
     const ways = type | TypeFlag.CLOEXEC | (isListener ? TypeFlag.NONBLOCK : 0)
     return this.ask((net, answer) => net.socket(domain, ways, Protocol.ANY, answer))
   }
-  bind(fd: number, port: number): number | undefined {
+  bind(fd: number, port: number): number {
     const at = this.put(hereAt({ domain: Domain.INET4, port }))
     return this.make((net) => net.bind(fd, at, INET4_BYTES))
   }
-  /** Gives a Unix socket the name of a file that has the number of the socket already, see `look`. */
-  bindToFile(fd: number, name: Uint8Array, inode: number): number | undefined {
-    return this.core.ask((core) => core.bindToFile(this.slot, fd, name, inode))
-  }
-  listen(fd: number, most: number): number | undefined {
+  listen(fd: number, most: number): number {
     return this.make((net) => net.listen(fd, most))
   }
-  accept(fd: number): number | undefined {
+  accept(fd: number): number {
     return this.ask((net, answer) => net.accept4(fd, 0, 0, TypeFlag.CLOEXEC, answer))
   }
-  /** Connects to the listener with the number `server`, and to no other that has its port. */
-  dial(fd: number, to: Here, server: number): number | undefined {
-    return this.core.ask((core) => core.dial(this.slot, fd, hereAt(to), server))
+  dial(fd: number, to: Here, { number }: Pick<Server, "number">): number {
+    return this.sure(this.core.needed.dial(this.slot, fd, hereAt(to), number))
   }
-  openGateway(fd: number): number | undefined {
-    return this.core.ask((core) => core.openGateway(this.slot, fd))
+  openGateway(fd: number): number {
+    return this.core.needed.openGateway(this.slot, fd)
   }
-  /** The connection that a gateway has accepted as `fd` is made, or `errno` says why not. */
-  settle(fd: number, errno: number): number | undefined {
-    return this.core.ask((core) => core.settle(this.slot, fd, errno))
+  settle(fd: number, errno: number): number {
+    return this.core.needed.settle(this.slot, fd, errno)
   }
-  look(fd: number): SocketLook | number | undefined {
-    return this.core.ask((core) => core.lookAtSocket(this.slot, fd))
+  look(fd: number): SocketLook | number {
+    return this.core.needed.lookAtSocket(this.slot, fd)
   }
-  shutdown(fd: number, how: Shut): number | undefined {
+  shutdown(fd: number, how: Shut): number {
     return this.make((net) => net.shutdown(fd, how))
   }
-  /** Closing it is a reset from now on. */
-  resets(fd: number): number | undefined {
+  resets(fd: number): number {
     const at = this.put(RESET)
     const { SOCKET } = OptionLevel
     return this.make((net) => net.setsockopt(fd, SOCKET, SocketOption.LINGER, at, LINGER_BYTES))
@@ -99,23 +112,20 @@ export class SocketsInRust {
   // Bytes. The kernel hears which steps belong to one call, so what is wrong after the first one is there for the next call. Only a
   // Unix socket that is reset in the middle of a write says no more than that it is broken, as on Linux.
 
-  /** What has come, at most so many bytes. Or 0 after the last ones. It never waits. */
-  read(fd: number, most: number): Uint8Array<ArrayBuffer> | number | undefined {
-    return this.bytes.read(fd, most, Step.LATE)
+  read(fd: number, most: number): Uint8Array<ArrayBuffer> | number {
+    return this.bytes.read(fd, most, Step.LATE) ?? this.core.sure(undefined)
   }
-  /** How many of these bytes found room. */
-  write(fd: number, from: Uint8Array): number | undefined {
-    return this.bytes.write(fd, from)
+  write(fd: number, from: Uint8Array): number {
+    return this.sure(this.bytes.write(fd, from))
   }
 
-  // Datagrams
+  // Datagrams. One call moves no more than the page's room has. That is enough for a name server, and nothing else here has any.
 
-  /** The next one, with at most so many bytes. Longer ones are for TypeScript, because they don't fit into the page's room. */
-  receive(fd: number, most: number): Arrived | number | undefined {
-    if (most > BYTES_AT_ONCE) return undefined
+  receive(fd: number, most: number): Arrived | number {
     const look = this.look(fd)
-    if (look === undefined || typeof look === "number") return look
+    if (typeof look === "number") return look
     const { bytes, view, answer, data } = this.core
+    const room = Math.min(most, BYTES_AT_ONCE)
     // No program may know who has sent one, so that is a call of its own. Nobody else takes a datagram away here, so what comes is the
     // one that the look was about. If there was none, one may have come since.
     const isKnown = look.pid !== 0
@@ -123,9 +133,9 @@ export class SocketsInRust {
     const [from, length] = [answer + ADDRESS, answer + LENGTH]
     const count = this.ask((net) => {
       view.setUint32(length, INET6_BYTES, true)
-      return net.recvfrom(fd, data, most, flags, from, length, answer, answer + FLAGS)
+      return net.recvfrom(fd, data, room, flags, from, length, answer, answer + FLAGS)
     })
-    if (count === undefined || count < 0) return count
+    if (count < 0) return count
     if (!isKnown) return this.receive(fd, most)
     return {
       domain: bytes[from]!,
@@ -135,8 +145,8 @@ export class SocketsInRust {
       gateway: look.gateway,
     }
   }
-  send(fd: number, from: Uint8Array, to: Here): number | undefined {
-    if (from.length > BYTES_AT_ONCE) return undefined
+  send(fd: number, from: Uint8Array, to: Here): number {
+    if (from.length > BYTES_AT_ONCE) return -NetErrno.MSGSIZE
     const { bytes, data, path } = this.core
     const address = hereAt(to)
     return this.ask((net, answer) => {
@@ -144,6 +154,14 @@ export class SocketsInRust {
       bytes.set(from, data)
       return net.sendto(fd, data, from.length, Message.NOSIGNAL, path, address.length, answer)
     })
+  }
+
+  isSending(port: number): boolean {
+    return this.known.atPort(port, SocketType.DGRAM) !== NONE
+  }
+
+  isListening({ number }: Server): boolean {
+    return this.known.listeners().some((one) => one.number === number)
   }
 
   // One call of a program
@@ -154,21 +172,22 @@ export class SocketsInRust {
     bytes.set(what, data)
     return data
   }
-  private make(
-    call: (net: PageCalls["runtime_net"], answer: number) => number,
-  ): number | undefined {
+  private sure(answer: number | undefined): number {
+    return this.core.sure(answer)
+  }
+  private make(call: (net: PageCalls["runtime_net"], answer: number) => number): number {
     const { core, slot } = this
-    return negative(core.make(slot, ({ runtime_net }) => call(runtime_net, core.answer)))
+    const errno = core.make(slot, ({ runtime_net }) => call(runtime_net, core.answer))
+    return errno === undefined ? core.sure(errno) : negative(errno)
   }
   /** The same for a call that puts out a number. */
-  private ask(call: (net: PageCalls["runtime_net"], answer: number) => number): number | undefined {
+  private ask(call: (net: PageCalls["runtime_net"], answer: number) => number): number {
     const errno = this.make(call)
     return errno === 0 ? this.core.view.getInt32(this.core.answer, true) : errno
   }
 }
 /** What a program gets as an errno, as the page has it. */
-const negative = (errno: number | undefined): number | undefined =>
-  !errno || errno === BLOCK ? errno : -errno
+const negative = (errno: number): number => (errno === 0 || errno === BLOCK ? errno : -errno)
 /** An address of this computer, as programs write it: `127.0.0.1` or `::1`. */
 function hereAt({ domain, port }: Here): Uint8Array {
   const address = new Uint8Array(domain === Domain.INET6 ? INET6_BYTES : INET4_BYTES)

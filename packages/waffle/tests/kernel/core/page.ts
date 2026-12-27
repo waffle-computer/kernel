@@ -98,13 +98,14 @@ import { NearDisk } from "../late/near-disk.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
 import { PAGE_PIPE_CASES } from "./page-pipes.ts"
-import { PAGE_SOCKET_CASES, PAGE_SOCKET_STOPS } from "./page-sockets.ts"
+import { LOCAL, PAGE_SOCKET_CASES, PAGE_SOCKET_STOPS, SERVICE } from "./page-sockets.ts"
 import { coreOf, fail, pageBeside, pageProcess } from "./page-world.ts"
 import { asText } from "./proc-scene.ts"
 import { mkdir, rename as renames, unlink, wait, write as writes } from "./programs.ts"
 import { childOf } from "./relatives.ts"
 import { chooseCore, memories } from "./version.ts"
 import { isOpen, terminalWord } from "./page-terminals.ts"
+import { socketsOf } from "./sockets.ts"
 import { terminalsOf } from "./with-terminals.ts"
 
 /** More calls of a program that the page can make. */
@@ -137,7 +138,7 @@ class Page {
   ) {
     this.core = coreOf(world)
     this.files = new PageFilesInRust(this.core, slot)
-    this.sockets = new SocketsInRust(this.core, slot)
+    this.sockets = new SocketsInRust(this.core, slot, socketsOf(world.kernel))
     this.terminals = new TerminalsInRust(this.core, terminalsOf(world.kernel))
     this.locks = new LocksInRust(this.core)
   }
@@ -440,6 +441,14 @@ function withTerminal(page: Page): void {
 }
 const stops: Readonly<Record<string, Stop>> = {
   ...Object.fromEntries(ofSockets),
+  "name a socket after a file": {
+    prepare: before((page) => page.sockets.open(LOCAL, true)),
+    call: (h) => {
+      const beside = { acts: ActsAs.Itself, from: h.world.rowOf("/open") }
+      const { core } = new Page(h.world, slot)
+      works(core.make(slot, (_, rust) => rust.bindToFile(slot, 0, SERVICE).answer, beside))
+    },
+  },
   stat: {
     prepare: makeSlot,
     call: onPage((page) => page.files.stat("/homel/file", true, newStat())),

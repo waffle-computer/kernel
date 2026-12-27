@@ -78,7 +78,6 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "say that a connection can't be made, for somebody who waits",
   ],
   finish_read: ["a long read of the page, for somebody who waits for room"],
-  bind_to_file: ["name a socket after a file of the page"],
   accept: ["accept a connection, for somebody who waits for room", "accept when nobody comes"],
   shutdown: ["shut down a connection for somebody who waits"],
   option: ["take the error of a socket"],
@@ -416,6 +415,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
 const STOPPED_BY: Readonly<Record<string, string>> = {
   abandon: "second-module.ts, because a call that was cut off comes before it",
   make_all: "making.ts, with a list that has every kind of order",
+  bind_to_file: "page.ts, which says the directory beside the call",
 }
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {

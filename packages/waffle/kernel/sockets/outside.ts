@@ -12,24 +12,16 @@ import {
   type Kernel,
   Ready,
   Errno,
-  I,
-  NONE,
   P,
   PAGE_OWNER,
-  PIPE_BASE,
   PROC_BASE,
   WOULD_BLOCK,
   type Settled,
   type UnderLock,
   Ctl,
   EpollBit,
-  type Epolls,
-  Option,
-  Socket as K,
   Domain,
   NetErrno,
-  newAddress,
-  newReceived,
   Shut,
   type Sockets,
   SocketType,
@@ -40,15 +32,13 @@ import { IpFamily, IPV4_BYTES } from "../../browser/net/net-constants.ts"
 import { unmapped } from "../../browser/net/own-address.ts"
 import type { PageInRust } from "../core/page-in-rust.ts"
 import type { SocketLook } from "../core/host-calls.ts"
-import type { Arrived, Here, SocketsInRust } from "../core/sockets-in-rust.ts"
 import { addedTo } from "../core-install.ts"
 import { Lookout } from "../events/lookout.ts"
 import { letGo, MOST_STALL_MS, opened, relay } from "./far-side.ts"
-import type { Listening } from "./listening.ts"
+import { SocketsInTypeScript } from "./in-typescript.ts"
+import { type Arrived, type Here, MOST_NEWS, type PageSockets, type Server } from "./tables.ts"
 
 const CHUNK = 65536
-/** So much news is taken with the lock held once. */
-const MOST_NEWS = 64
 /** So long a listener waits after a table was full, and each time twice as long. */
 const FIRST_PAUSE_MS = 5
 const LAST_PAUSE_MS = 1_000
@@ -63,8 +53,6 @@ export const FULL: ReadonlySet<number> = new Set([
   Errno.NOMEM,
   Errno.NOSPC,
 ])
-/** The user that Linux names when it doesn't know one. */
-const NOBODY = 65_534
 /** What a connection is watched for. Whether there is room, whoever waits for that asks itself. */
 const NEWS = Ready.In | Ready.End
 const ignore = (): void => {}
@@ -158,14 +146,10 @@ export interface Datagram extends Sender {
 }
 export type Sender = Here
 
-/** A server in here, as `listeningIn` finds it. Its number is never used again, so it tells it from one that has the port later. */
-export type Server = Omit<Listening, "address">
-
 /** The process at the other end. Its user and group are those that it has now. `image` stays what it was. */
 export type Peer = Pick<SocketLook, "pid" | "uid" | "gid" | "image">
-/** One call: in Rust, or with the open file in TypeScript when Rust answers nothing. Both take the lock by themselves. */
-type InRust<T> = (rust: SocketsInRust) => T | undefined
-type InTypeScript<T> = (file: number) => Settled<T>
+/** One call for a connection that is open. */
+type Call<T> = (calls: PageSockets, fd: number) => Settled<T>
 
 /** Where the addresses came from that programs connect to. */
 export interface KnownNames {
@@ -190,12 +174,11 @@ export interface OutsideOptions {
   readonly patience?: Patience
   /** See `MOST_STALL_MS`. */
   readonly mostStall?: number
-  /** The page's calls in Rust. A Worker has none, nor has a system whose core is in TypeScript. */
+  /** For a page whose system has its core in Rust. Then nothing here is made in TypeScript. */
   readonly core?: PageInRust | undefined
 }
 
 export class Outside {
-  readonly buffer = new Uint8Array(CHUNK)
   private readonly open = new Map<number, Connection>()
   /** Who waits for anything that wakes the process, as for room in a pipe. */
   private woken: (() => void)[] = []
@@ -213,14 +196,13 @@ export class Outside {
   private isStopped = false
   private constructor(
     readonly kernel: Kernel,
+    /** For a look at the tables without their lock. */
     readonly sockets: Sockets,
-    private readonly epolls: Epolls,
+    private readonly calls: PageSockets,
     readonly slot: number,
-    private readonly epoll: number,
     load: NamesLoader,
     private readonly patience: Patience,
     private readonly mostStall: number,
-    private readonly rust: SocketsInRust | undefined,
   ) {
     this.startNames = memoizeLoad(() => load().then(({ serveNames }) => serveNames(this)))
     const isPage = kernel.worker === PAGE_OWNER
@@ -237,19 +219,20 @@ export class Outside {
     kernel: Kernel,
     { load = loadNames, patience = endless, mostStall = MOST_STALL_MS, core }: OutsideOptions = {},
   ): Promise<Outside> {
-    const { sockets, epolls } = addedTo(kernel)
-    const slot = await answered(whenFree(kernel, patience, () => kernel.createHost(kernel.worker)))
+    const { sockets } = addedTo(kernel)
+    const make = core ? () => core.newProcess() : () => kernel.createHost(kernel.worker)
+    const slot = await answered(whenFree(kernel, patience, make))
     if (slot < 0) throw new SocketError(-slot)
-    const epoll = await answered(
-      whenFree(kernel, patience, () => {
-        const made = epolls.create(slot, true)
-        if (made < 0) kernel.end(slot, 0)
-        return made
-      }),
-    )
-    if (epoll < 0) throw new SocketError(-epoll)
-    const rust = core?.socketsOf(slot)
-    return new Outside(kernel, sockets, epolls, slot, epoll, load, patience, mostStall, rust)
+    const calls =
+      core?.socketsOf(slot, sockets) ?? new SocketsInTypeScript(kernel, slot, new Uint8Array(CHUNK))
+    try {
+      const news = await answered(whenFree(kernel, patience, () => calls.openNews()))
+      if (news < 0) throw new SocketError(-news)
+    } catch (error) {
+      await whenFree(kernel, patience, () => kernel.end(slot, 0))
+      throw error
+    }
+    return new Outside(kernel, sockets, calls, slot, load, patience, mostStall)
   }
   /** Every connection that it holds is lost. */
   async stop(): Promise<void> {
@@ -267,70 +250,43 @@ export class Outside {
 
   // The tables. The page may not sleep, so it waits for the lock in its own way.
 
-  /** Makes a call that takes the lock by itself, and makes it again as long as somebody else has the lock. */
-  private call<T>(work: UnderLock<T>): Promise<T> {
-    return answered(whenFree(this.kernel, this.patience, this.unlessStopped(work)))
-  }
-  private unlessStopped<T>(work: UnderLock<T>): UnderLock<T> {
-    return () => {
+  /** Makes a call as soon as nobody else has the lock. */
+  private async call<T>(work: UnderLock<T>): Promise<T> {
+    const { calls, kernel, patience } = this
+    const whole = (): { readonly answer: Settled<T> } => {
       if (this.isStopped) throw new SocketError(Errno.BADF)
-      return work()
+      return { answer: work() }
     }
+    const isPointless = patience()
+    const change = calls.takesLock
+      ? kernel.whenFree(whole, undefined, isPointless)
+      : kernel.whenTaken(whole, undefined, isPointless)
+    return (await answered(change)) as T
   }
-  /** The same for a connection, as long as it is open. Its descriptor may belong to another one later. */
-  private async on<T>(
-    connection: Connection,
-    inRust: InRust<T>,
-    work: InTypeScript<T>,
-  ): Promise<T> {
-    const { rust } = this
-    const answer = rust && (await this.call(() => this.asked(connection, rust, inRust)))
-    if (answer) return answer.answer
-    return this.locked(() => {
+  /** The same for a connection, as long as it is open. */
+  private on<T>(connection: Connection, work: Call<T>): Promise<T> {
+    return this.call(() => {
       this.mustBeOpen(connection)
-      return work(this.kernel.file(this.slot, connection.fd))
+      return work(this.calls, connection.fd)
     })
   }
-  /** In TypeScript, a call may look first and make its change then. So it has the lock from the beginning. */
-  private async locked<T>(work: UnderLock<T>): Promise<T> {
-    const { kernel, patience } = this
-    const whole = this.unlessStopped(() => ({ answer: work() }))
-    return (await answered(kernel.whenTaken(whole, undefined, patience()))) as T
-  }
-  /** Nothing when TypeScript has to make the call. */
-  private asked<T>(
-    connection: Connection,
-    rust: SocketsInRust,
-    inRust: InRust<T>,
-  ): { readonly answer: T } | undefined {
-    this.mustBeOpen(connection)
-    const answer = inRust(rust)
-    return answer === undefined ? undefined : { answer }
-  }
-  private mustBeOpen(connection: Connection): void {
+  /** Its descriptor may belong to another one later. So whoever uses that asks in the same step. */
+  mustBeOpen(connection: Connection): void {
     if (this.open.get(connection.fd) !== connection) throw new SocketError(Errno.BADF)
   }
   /** The same for a call that answers an errno, which is thrown. */
-  private async must(
-    connection: Connection,
-    inRust: InRust<number>,
-    work: InTypeScript<number>,
-  ): Promise<number> {
-    const result = await this.on(connection, inRust, work)
+  async must(connection: Connection, work: Call<number>): Promise<number> {
+    const result = await this.on(connection, work)
     if (result < 0) throw new SocketError(-result)
     return result
   }
   /** The same for one that may have to wait. */
-  private async wait(
-    connection: Connection,
-    inRust: InRust<number>,
-    work: InTypeScript<number>,
-  ): Promise<number> {
+  private async wait(connection: Connection, work: Call<number>): Promise<number> {
     const { words } = this.kernel
     for (;;) {
       // Whatever wakes the process after this look may be what the call waits for.
       const seen = Atomics.load(words, this.wakeAt)
-      const result = await this.on(connection, inRust, work)
+      const result = await this.on(connection, work)
       if (result >= 0) return result
       if (result !== WOULD_BLOCK) throw new SocketError(-result)
       if (Atomics.load(words, this.wakeAt) === seen)
@@ -359,32 +315,20 @@ export class Outside {
   private handOut(): boolean {
     this.goOn()
     if (this.isStopped) return true
-    if (!this.kernel.mutex.tryTake()) return false
     const told: number[] = []
-    const count = this.epolls.wait(
-      this.slot,
-      this.epoll,
-      MOST_NEWS,
-      false,
-      (_, _events, fd) => told.push(fd),
-      true,
-    )
+    const count = this.calls.news((fd) => told.push(fd))
     for (const fd of told) this.open.get(fd)?.tell()
-    if (count > 0) this.lookout.sooner()
-    if (count === MOST_NEWS) queueMicrotask(() => this.look())
+    if (told.length > 0) this.lookout.sooner()
+    if (count === undefined) return false
+    if (count >= MOST_NEWS) queueMicrotask(() => this.look())
     return true
   }
 
   // Connections
 
   async watch(connection: Connection, how: Ctl, events: number): Promise<void> {
-    const { fd } = connection
-    const errno = await this.call(() => {
-      this.mustBeOpen(connection)
-      return this.epolls.control(this.slot, this.epoll, how, fd, events | EpollBit.ET, fd, 0)
-    })
     // Nobody would ever hear of one that found no room in there.
-    if (errno < 0) throw new SocketError(-errno)
+    await this.must(connection, (calls, fd) => calls.watch(fd, how, events | EpollBit.ET))
     this.look()
   }
   private hold(fd: number): Connection {
@@ -416,25 +360,12 @@ export class Outside {
   }
   /** Closes it, and the other side hears that it was reset. */
   async reset(connection: Connection): Promise<void> {
-    const { sockets } = this
-    await this.on(
-      connection,
-      (rust) => rust.resets(connection.fd),
-      (file) => {
-        sockets.setOption(file, Option.RESET, true)
-        return 0
-      },
-    )
+    await this.on(connection, (calls, fd) => calls.resets(fd))
     await connection.close()
   }
   /** Its calls answer at once when it `isListener`, and otherwise those that send wait for room. */
   private async made(type: SocketType, domain: Domain, isListener: boolean): Promise<Connection> {
-    const { rust, slot, sockets } = this
-    const fd = await this.call(
-      () =>
-        rust?.open({ domain, type }, isListener) ??
-        sockets.open(slot, domain, type, isListener, true),
-    )
+    const fd = await this.call(() => this.calls.open({ domain, type }, isListener))
     if (fd < 0) throw new SocketError(-fd)
     return this.hold(fd)
   }
@@ -444,74 +375,27 @@ export class Outside {
   }
   /** What is there to read, at most `most` bytes. Or 0 after the last ones, or a negative errno. */
   read(connection: Connection, most: number): Promise<Uint8Array<ArrayBuffer> | number> {
-    const { sockets, slot } = this
-    return this.on<Uint8Array<ArrayBuffer> | number>(
-      connection,
-      (rust) => rust.read(connection.fd, most),
-      (file) => {
-        const into = this.buffer.subarray(0, most)
-        const count = sockets.read(slot, file, false, into, false)
-        // In the same step, because the next read of any connection uses the same buffer.
-        return count > 0 ? into.slice(0, count) : count
-      },
+    return this.on<Uint8Array<ArrayBuffer> | number>(connection, (calls, fd) =>
+      calls.read(fd, most),
     )
   }
   /** Until some of it has found room. */
   write(connection: Connection, bytes: Uint8Array): Promise<number> {
-    const { sockets, slot } = this
-    return this.wait(
-      connection,
-      (rust) => rust.write(connection.fd, bytes),
-      (file) => sockets.write(slot, file, true, bytes),
-    )
+    return this.wait(connection, (calls, fd) => calls.write(fd, bytes))
   }
   finish(connection: Connection): Promise<number> {
-    return this.on(
-      connection,
-      (rust) => rust.shutdown(connection.fd, Shut.WRITE),
-      (file) => this.sockets.shutdown(file, Shut.WRITE),
-    )
+    return this.on(connection, (calls, fd) => calls.shutdown(fd, Shut.WRITE))
   }
   /** What the kernel knows of it. */
   async factsOf(connection: Connection): Promise<SocketLook> {
-    const facts = await this.on<SocketLook | number>(
-      connection,
-      (rust) => rust.look(connection.fd),
-      (file) => this.factsHere(file),
-    )
+    const facts = await this.on<SocketLook | number>(connection, (calls, fd) => calls.look(fd))
     if (typeof facts === "number") throw new SocketError(-facts)
     return facts
   }
-  private factsHere(file: number): SocketLook {
-    const { kernel, sockets } = this
-    const socket = sockets.socketOf(file)
-    const pid = sockets.get(socket, K.PeerPid)
-    const slot = kernel.find(pid)
-    const of = (field: P, otherwise: number): number =>
-      slot === NONE ? otherwise : kernel.proc(slot, field)
-    const to = sockets.get(socket, K.Out) - 1
-    return {
-      number: socket + 1,
-      shut: sockets.get(socket, K.Shut),
-      isGone: to < 0 || kernel.words[PIPE_BASE + to * I.WORDS + I.Readers] === 0,
-      pid,
-      uid: of(P.Uid, NOBODY),
-      gid: of(P.Gid, NOBODY),
-      image: sockets.get(socket, K.PeerImage),
-      gateway: of(P.Gateway, 0),
-      port: sockets.get(socket, K.Port),
-      host: sockets.nameOf(socket).slice(),
-    }
-  }
   /** The next connection that a listener has. */
   async accept(listener: Connection): Promise<Connection> {
-    const { sockets, slot } = this
     for (;;) {
-      const fd = await this.on(
-        listener,
-        (rust) => rust.accept(listener.fd),
-        (file) => sockets.accept(slot, file, false, false, true),
-      )
+      const fd = await this.on(listener, (calls, own) => calls.accept(own))
       if (fd >= 0) return this.heard(this.hold(fd))
       if (fd !== -Errno.AGAIN) throw new SocketError(-fd)
       await listener.news()
@@ -539,31 +423,19 @@ export class Outside {
     return this.kept(listener, this.listens(listener, most))
   }
   private listens(listener: Connection, most: number): Promise<number> {
-    return this.must(
-      listener,
-      (rust) => rust.listen(listener.fd, most),
-      (file) => this.sockets.listen(file, most),
-    )
+    return this.must(listener, (calls, fd) => calls.listen(fd, most))
   }
   /**
-   * The same behind the name of a file, which `place` makes: it writes the number that it is given into the file, and answers
-   * the file's own. Whoever finds the file before this one listens is refused, as on Linux between `bind` and `listen`.
+   * The same behind the name of a file, which `give` makes and gives to the socket. Whoever finds the file before this one listens
+   * is refused, as on Linux between `bind` and `listen`.
    */
   async listenAt(
-    name: Uint8Array,
     most: number,
-    place: (socket: number) => Promise<number>,
+    give: (listener: Connection) => Promise<unknown>,
   ): Promise<Connection> {
     const listener = await this.socket(SocketType.STREAM, Domain.UNIX)
     const start = async (): Promise<void> => {
-      const { number } = await this.factsOf(listener)
-      const inode = await place(number)
-      const address = { ...newAddress(), domain: Domain.UNIX, name, inode }
-      await this.must(
-        listener,
-        (rust) => rust.bindToFile(listener.fd, name, inode),
-        (file) => this.sockets.bind(file, address),
-      )
+      await give(listener)
       await this.listens(listener, most)
     }
     return this.kept(listener, start())
@@ -574,11 +446,7 @@ export class Outside {
   }
   private async bound(type: SocketType, port: number): Promise<Connection> {
     const socket = await this.socket(type)
-    const binding = this.must(
-      socket,
-      (rust) => rust.bind(socket.fd, port),
-      (file) => this.sockets.bind(file, { ...newAddress(), port }, false),
-    )
+    const binding = this.must(socket, (calls, fd) => calls.bind(fd, port))
     return this.kept(socket, binding)
   }
   /** The socket after this step. One that is no use is given back. */
@@ -591,14 +459,10 @@ export class Outside {
       throw error
     }
   }
-  /** The next message, with at most as many bytes as `into` has room for. */
-  async receive(socket: Connection, into: Uint8Array): Promise<Datagram> {
+  /** The next message, with at most so many bytes. */
+  async receive(socket: Connection, most: number): Promise<Datagram> {
     for (;;) {
-      const came = await this.on<Arrived | number>(
-        socket,
-        (rust) => rust.receive(socket.fd, into.length),
-        (file) => this.receiveHere(file, into),
-      )
+      const came = await this.on<Arrived | number>(socket, (calls, fd) => calls.receive(fd, most))
       if (typeof came !== "number") {
         const { domain, port, bytes, isWhole, gateway } = came
         return { domain, port, bytes, isWhole, way: this.ways.get(gateway)?.way }
@@ -607,51 +471,21 @@ export class Outside {
       await socket.news()
     }
   }
-  private receiveHere(file: number, into: Uint8Array): Arrived | number {
-    const { kernel, sockets, slot } = this
-    const from = newReceived()
-    const count = sockets.receive(slot, file, false, into, false, from)
-    if (count < 0) return count
-    const { domain, port, pid, length } = from
-    const whose = kernel.find(pid)
-    const gateway = whose === NONE ? 0 : kernel.proc(whose, P.Gateway)
-    return {
-      domain,
-      port,
-      bytes: new Uint8Array(into.subarray(0, count)),
-      isWhole: length === count,
-      gateway,
-    }
-  }
   /** Whether the socket that sent a message is still there when `work` is over. The answer comes sooner when it is closed. */
   async outlasts({ port }: Sender, work: Promise<unknown>): Promise<boolean> {
     while (!(await endsWithin(work, LOOK_FOR_SENDER_MS))) {
-      const isThere = await this.locked(() => this.sockets.atPort(port, SocketType.DGRAM) !== NONE)
-      if (!isThere) return false
+      if (!(await this.call(() => this.calls.isSending(port)))) return false
     }
     return true
   }
   /** Nobody hears of it when the message is lost. */
   async send(socket: Connection, bytes: Uint8Array, { domain, port }: Sender): Promise<void> {
-    const to = { domain, port }
-    await this.on(
-      socket,
-      (rust) => rust.send(socket.fd, bytes, to),
-      (file) => this.sockets.send(this.slot, file, bytes, { ...newAddress(), ...to }),
-    )
+    await this.on(socket, (calls, fd) => calls.send(fd, bytes, { domain, port }))
   }
 
   /** Whether a connection can reach it. Without the lock the answer is only true for the moment. */
   isListening(server: Server): boolean {
-    if (!this.rust) return this.isFirst(server)
-    return this.sockets.listeners().some(({ number }) => number === server.number)
-  }
-  /**
-   * Two servers of different families can have one port. The core in TypeScript knows only the port, and connects to the first
-   * server that has it.
-   */
-  private isFirst({ port, number }: Server): boolean {
-    return this.sockets.listeners().find((one) => one.port === port)?.number === number
+    return this.calls.isListening(server)
   }
   /**
    * A connection to this server and to no other, also when another one has its port by then. It has the family of the server:
@@ -662,20 +496,12 @@ export class Outside {
     server: Server,
     onSocket: (connection: Connection) => void = ignore,
   ): Promise<Connection> {
-    const { sockets, slot } = this
-    const { family, port, number } = server
+    const { family, port } = server
     const to = { domain: family === IpFamily.V6 ? Domain.INET6 : Domain.INET4, port }
     const connection = await this.made(SocketType.STREAM, to.domain, false)
     const start = async (): Promise<void> => {
       onSocket(connection)
-      await this.wait(
-        connection,
-        (rust) => rust.dial(connection.fd, to, number),
-        (file) =>
-          this.isFirst(server)
-            ? sockets.connect(slot, file, { ...newAddress(), ...to }, false)
-            : -NetErrno.CONNREFUSED,
-      )
+      await this.wait(connection, (calls, fd) => calls.dial(fd, to, server))
     }
     // Only now it has the pipes that its news come from.
     return this.heard(await this.kept(connection, start()))
@@ -691,11 +517,7 @@ export class Outside {
   async gateway(way: NetworkEgress): Promise<number> {
     if (way.resolve) this.names = await this.startNames()
     const listener = await this.socket()
-    const number = await this.must(
-      listener,
-      (rust) => rust.openGateway(listener.fd),
-      (file) => this.sockets.openGateway(file),
-    )
+    const number = await this.must(listener, (calls, fd) => calls.openGateway(fd))
     this.ways.set(number, { way, listener })
     const take = (inner: Connection): void =>
       void this.endable((abort) => this.carry(inner, way, abort)).catch(ignore)
@@ -765,11 +587,7 @@ export class Outside {
     } catch (error) {
       errno = netErrorErrno((error as { code?: string } | undefined)?.code)
     }
-    const settled = await this.on(
-      inner,
-      (rust) => rust.settle(inner.fd, errno),
-      (file) => this.sockets.settle(file, errno),
-    )
+    const settled = await this.on(inner, (calls, fd) => calls.settle(fd, errno))
     if (settled === 0) return outer
     // The program has closed it meanwhile.
     if (outer) letGo(outer)

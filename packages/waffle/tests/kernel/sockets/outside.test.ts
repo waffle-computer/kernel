@@ -1,5 +1,6 @@
 /** What the page is told of connections that it holds. */
 import { afterAll, expect, spyOn, test } from "bun:test"
+import { DnsRcode, DnsType, nameQuery, responseRcode } from "../../../browser/net/dns-message.ts"
 import { NetConnectError } from "../../../browser/net/outbound.ts"
 import { inet, inet6 } from "../core/socket-steps.ts"
 import {
@@ -15,14 +16,17 @@ import {
   Domain,
   NetErrno,
   Socket,
+  SocketType,
   Task,
 } from "../core.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
-import { IpFamily } from "../../../browser/net/net-constants.ts"
+import { DNS_PORT, IpFamily } from "../../../browser/net/net-constants.ts"
+import { isInRust } from "../core/files.ts"
 import { BYTES_AT_ONCE, type PageCore } from "../../../kernel/core/page.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { listeningIn } from "../../../kernel/sockets/listening.ts"
-import { Outside, type Server } from "../../../kernel/sockets/outside.ts"
+import { Outside } from "../../../kernel/sockets/outside.ts"
+import type { Server } from "../../../kernel/sockets/tables.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { Client, everywhere, here, type Line, newPage } from "./clients.ts"
 import { chooseForFile } from "../scene.ts"
@@ -77,6 +81,52 @@ test("whoever waits all the time is woken by what comes after the news it was gi
   expect(wait(false)).toBe(1)
   expect(wait(false)).toBe(WOULD_BLOCK)
   expect(isWoken(send)).toBe(true)
+})
+
+test.skipIf(!isInRust())("with the core in Rust, TypeScript changes nothing", async () => {
+  const { page, beside, core } = newPage(at)
+  const changes = spyOn(page, "change")
+  const outside = await Outside.start(page, { core })
+  const program = new Client(beside)
+
+  const listener = await outside.listen(PORT, 1)
+  const line = program.open()
+  expect(line.connect(here(PORT))).toBe(0)
+  const connection = await outside.accept(listener)
+  expect((await outside.peerOf(connection)).pid).toBe(program.task.pid)
+  await connection.write(byte)
+  expect(line.read()).toEqual(byte)
+  expect(line.write(byte)).toBe(1)
+  expect(await connection.read()).toEqual(byte)
+  await connection.finish()
+  await outside.reset(connection)
+
+  const server = program.open()
+  expect(server.bind(here(PORT + 1))).toBe(0)
+  expect(server.listen(1)).toBe(0)
+  const there = listeningIn(outside.sockets).find(({ port }) => port === PORT + 1)!
+  await (await outside.dial(there)).close()
+
+  const gateway = await outside.gateway({
+    resolve: () => Promise.reject(new Error("no names")),
+    connect: ({ host }) => Promise.reject(new NetConnectError("ECONNREFUSED", host)),
+  })
+  const asker = new Client(beside, gateway)
+  const question = asker.open(Domain.INET4, SocketType.DGRAM)
+  const message = nameQuery("one.test", DnsType.A)!
+  expect(question.sendTo(message, here(DNS_PORT))).toBe(message.length)
+  let answer = question.receiveFrom()
+  for (; typeof answer === "number"; answer = question.receiveFrom()) await Bun.sleep(1)
+  expect(responseRcode(answer.bytes)).toBe(DnsRcode.ServFail)
+  const far = asker.open()
+  expect(far.connect(farAway(Domain.INET4))).toBe(-NetErrno.INPROGRESS)
+  let errno = 0
+  for (; errno === 0; errno = far.takeError()) await Bun.sleep(1)
+  expect(errno).toBe(NetErrno.CONNREFUSED)
+  await outside.closeGateway(gateway)
+  await outside.stop()
+  expect(changes).not.toHaveBeenCalled()
+  changes.mockRestore()
 })
 
 test("a holder that was stopped leaves the tables to whoever has its row next", async () => {
