@@ -60,12 +60,12 @@ import { Command, FIFO, Flock, makeFifo } from "./added.ts"
 import { TimedCore } from "./checked.ts"
 import { AREAS } from "./builds.ts"
 import { coreFile } from "./files.ts"
+import { ColdFile } from "./cold-file.ts"
 import {
   answerAll,
   askedFor,
   type Case,
   type Cases,
-  ColdFile,
   type Findings,
   hearOf,
   runCases,

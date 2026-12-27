@@ -102,7 +102,7 @@ export class SuspendHost extends Host {
   private active = 0
   /** When the last one of them began to wait, and whether a timer looks at that. */
   private idleSince = 0
-  private resting = false
+  private restTimer: ReturnType<typeof setTimeout> | undefined
   /** It will look whether there is time to put instances back. */
   private tidying = false
   private turnStart = performance.now()
@@ -142,6 +142,7 @@ export class SuspendHost extends Host {
   stop(): void {
     this.listener.close()
     this.turns.close()
+    clearTimeout(this.restTimer)
   }
 
   override describe(): string {
@@ -456,10 +457,9 @@ export class SuspendHost extends Host {
   }
   /** One timer for all pauses: a script makes thousands of them, and nearly all are short. */
   private restLater(ms: number): void {
-    if (this.resting) return
-    this.resting = true
-    setTimeout(() => {
-      this.resting = false
+    if (this.restTimer !== undefined) return
+    this.restTimer = setTimeout(() => {
+      this.restTimer = undefined
       if (this.active > 0) return
       const left = this.idleSince + this.slots.restMs - performance.now()
       if (left > 0) this.restLater(left)
