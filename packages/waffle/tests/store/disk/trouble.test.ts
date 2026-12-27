@@ -15,7 +15,7 @@ import { R, readRoots } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { badAt } from "../bad-file.ts"
 import { pend, sourceOf } from "../elsewhere.ts"
-import { mounted, rescued } from "../mounted.ts"
+import { mounted, mountedByCore, rescued } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { MemoryFile } from "../memory-file.ts"
@@ -301,15 +301,29 @@ test.each(HURT)(
   },
 )
 
-const FOLDERS = 100
+type Tree = ReturnType<typeof withTree>
 /**
- * Small files, each in another folder than those beside it in the tree: a folder can only be read with the inodes of all its files.
- * `ends` are those whose items are the last ones in a node, with the block of the node behind it, where nothing of the same folder is.
+ * Those of `paths` whose items are the last ones in a node, with the block of the node behind it. `paths` are by the number of the file
+ * that has the items.
  */
+function endsOf({ nodes }: Tree, paths: ReadonlyMap<number, string>): [string, behind: number][] {
+  const leaves = nodes.filter((node) => node.level === 0)
+  const ends = leaves.slice(0, -1).flatMap((node, i): [string, number][] => {
+    const next = leaves[i + 1]!
+    const ino = node.fileAt(node.count - 1)
+    const path = paths.get(ino)
+    const isOther = next.fileAt(0) !== ino && paths.has(next.fileAt(next.count - 1))
+    return path && isOther ? [[path, next.block]] : []
+  })
+  expect(ends.length).toBeGreaterThan(0)
+  return ends
+}
+const FOLDERS = 100
+/** Small files, each in another folder than those beside it in the tree: a folder can only be read with the inodes of all its files. */
 function withFolders(isEmpty = false) {
   const paths = new Map<number, string>()
   const stat = newStat()
-  const { file, nodes } = withTree(4, (store) => {
+  const tree = withTree(4, (store) => {
     for (let i = 0; i < FOLDERS; i++) expect(store.mkdir(`/folder-${i}`, 0o755)).toBe(0)
     for (let i = 0; i < 3 * FOLDERS; i++) {
       const path = `/folder-${i % FOLDERS}/file-${i}`
@@ -320,16 +334,16 @@ function withFolders(isEmpty = false) {
       if (i % 50 === 49) expect(store.sync()).toBe(0)
     }
   })
-  const leaves = nodes.filter((node) => node.level === 0)
-  const ends = leaves.slice(0, -1).flatMap((node, i): [path: string, behind: number][] => {
-    const next = leaves[i + 1]!
-    const ino = node.fileAt(node.count - 1)
-    const path = paths.get(ino)
-    const isOther = next.fileAt(0) !== ino && paths.has(next.fileAt(next.count - 1))
-    return path && isOther ? [[path, next.block]] : []
-  })
-  expect(ends.length).toBeGreaterThan(0)
-  return { file, ends }
+  return { file: tree.file, ends: endsOf(tree, paths) }
+}
+type Hurt = (file: MemoryFile, block: number) => MemoryFile
+/** Each of these folders, also when the core in Rust brings its names into memory. */
+function canRead({ file, ends }: ReturnType<typeof withFolders>, hurt: Hurt): void {
+  for (const [path, behind] of ends)
+    for (const mount of [mounted, mountedByCore]) {
+      const { store } = mount(hurt(new MemoryFile(file), behind), SIZES)
+      expect([path, mount.name, store.stat(path, true, newStat())]).toEqual([path, mount.name, 0])
+    }
 }
 const CHANGES: Record<string, (store: Programs, path: string) => void> = {
   deleted: (store, path) => expect(store.unlink(path)).toBe(0),
@@ -367,11 +381,32 @@ test.each(BESIDE)(
 
 test.each(HURT)(
   "a folder can be read although the node of the tree behind its last file is %s",
-  (_, hurt) => {
-    const made = withFolders(true)
-    for (const [path, behind] of made.ends) {
-      const { store } = volume(hurt(new MemoryFile(made.file), behind))
-      expect([path, store.stat(path, true, newStat())]).toEqual([path, 0])
+  (_, hurt) => canRead(withFolders(true), hurt),
+)
+
+/**
+ * Folders with one file each. The tree has all files before the folders, so a folder's own names are the last thing that is read of it,
+ * and the node behind them has nothing but other folders, which are in other places.
+ */
+function withNames() {
+  const paths = new Map<number, string>()
+  const stat = newStat()
+  const tree = withTree(4, (store) => {
+    for (let i = 0; i < FOLDERS; i++) {
+      expect(store.mkdir(`/${i}`, 0o755)).toBe(0)
+      store.close(store.open(`/${i}/file`, NEW, 0o644))
     }
-  },
+    for (let i = 0; i < FOLDERS; i++) {
+      expect(store.mkdir(`/${i}/folder`, 0o755)).toBe(0)
+      expect(store.rename(`/${i}/file`, `/${i}/folder/file`)).toBe(0)
+      expect(store.stat(`/${i}/folder`, true, stat)).toBe(0)
+      paths.set(stat.ino, `/${i}/folder/file`)
+      if (i % 50 === 49) expect(store.sync()).toBe(0)
+    }
+  })
+  return { file: tree.file, ends: endsOf(tree, paths) }
+}
+test.each(HURT)(
+  "a folder can be read although the node of the tree behind its own names is %s",
+  (_, hurt) => canRead(withNames(), hurt),
 )

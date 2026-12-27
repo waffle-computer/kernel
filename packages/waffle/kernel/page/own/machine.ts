@@ -74,6 +74,7 @@ export async function startSystem(
     openLanes: () => system.openLanes(),
     compileAhead: (path) => system.compileAhead(path),
     placeCopies: (...given) => system.forkFiles.place(...given),
+    remember: (program) => system.remembered?.note([program]),
     packedProblem,
     lostChanges,
     stop: async () => {
@@ -95,7 +96,7 @@ function lostChangesOf(
 async function boot(
   given: Surroundings & Pick<SystemOptions, "supplier">,
   onError: (error: unknown) => void,
-  { name, plan, ownership, tellStage, memory, signal, lastCalls, makeWorker }: Life,
+  { name, plan, ownership, tellStage, memory, signal, lastCalls, makeWorker, getModule }: Life,
 ): Promise<System> {
   try {
     return await System.boot({
@@ -109,6 +110,7 @@ async function boot(
       tellStage,
       signal,
       makeWorker,
+      getModule,
       counted: memory,
       onLost: (loss) => ownership.lose(loss),
       onError,

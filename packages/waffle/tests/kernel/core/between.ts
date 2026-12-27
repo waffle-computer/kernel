@@ -38,6 +38,7 @@ import {
   dupTo,
   fillAt,
   fstat,
+  netWith,
   openAs,
   read,
   readAt,
@@ -49,7 +50,7 @@ import {
   unlink,
   write,
 } from "./programs.ts"
-import { RESULT, SOCKET_IMPORTS } from "./socket-steps.ts"
+import { inet, RESULT, SOCKET_IMPORTS } from "./socket-steps.ts"
 import { secondThread } from "./talker.ts"
 import { tallies } from "./version.ts"
 import "./with-terminals.ts"
@@ -284,6 +285,7 @@ function pairWithBytes(program: Program): number {
   return own
 }
 
+const DATAGRAMS = "a datagram socket"
 /** What a descriptor stands for first. Each makes it, with `SHORT` bytes to read, and answers its number. */
 const firsts: Readonly<Record<string, (program: Program, isRead: boolean) => number>> = {
   "a pipe": (program, isRead) => {
@@ -292,6 +294,16 @@ const firsts: Readonly<Record<string, (program: Program, isRead: boolean) => num
     const [from, to] = [view.getUint32(OUT, true), view.getUint32(OUT + WORD, true)]
     program.write(to)
     return isRead ? from : to
+  },
+  [DATAGRAMS]: (program) => {
+    const address = inet(5000)
+    const errno = program.net("socket", Domain.INET4, SocketType.DGRAM, 0, RESULT)
+    if (errno !== 0) throw new Error(`socket: errno ${errno}`)
+    const fd = program.view.getUint32(RESULT, true)
+    for (const name of ["bind", "connect"] as const)
+      if (netWith(program.h, name, fd, address) !== 0) throw new Error(name)
+    if (program.write(fd) !== 0) throw new Error("no datagram")
+    return fd
   },
   "a connection": pairWithBytes,
   "a terminal": (program, isRead) => {
@@ -385,6 +397,8 @@ function useWhileReplaced(
     const wrong = uses[use]!(newProgram(), own, theirs)
     if (wrong !== undefined) bad.push(`${name}, at step ${step}: ${wrong}`)
     if (isMissed()) bad.push(`${name}, at step ${step}: it goes on to TypeScript`)
+    if (h.world.kernel.proc(h.task.slot, P.Uses) !== 0)
+      bad.push(`${name}, at step ${step}: it keeps a file`)
   })
 }
 
@@ -688,6 +702,97 @@ function cutWhileReplaced(
       bad.push(`${what}, at step ${step}: it goes on to TypeScript`)
   })
 }
+/** Either file can answer. Neither needs the TypeScript core. */
+function switchKind(use: string, bad: string[]): string {
+  const h = new Hand(false)
+  const { open, call, name } = changes[use]!
+  const setup = new Program(h, SOCKET_PAGES)
+  setup.list([BUFFER, SHORT])
+  const [own, next] = open(setup)
+  if (own < 0 || next < 0) throw new Error(`${use}: could not open ${own}, ${next}`)
+  const helper = secondThread(h)
+  const replace = (other: Hand): void => {
+    if (other.world.calls.dup(helper, next, own, true, false) !== own) throw new Error("it stays")
+  }
+  return atEachStep(use, h, OWN, replace, (step) => {
+    const program = new Program(h, SOCKET_PAGES)
+    program.list([BUFFER, SHORT])
+    const errno = call(program, own)
+    if (errno !== 0) bad.push(`${use}, at step ${step}: errno ${errno}`)
+    if (tallies.at(-1)?.calls[name]?.missed !== 0)
+      bad.push(`${use}, at step ${step}: it goes on to TypeScript`)
+    if (h.world.kernel.proc(h.task.slot, P.Uses) !== 0)
+      bad.push(`${use}, at step ${step}: it keeps a file`)
+  })
+}
+const fileToDevice = (program: Program): readonly [number, number] => [
+  seconds["a file"](program),
+  firsts["a device"]!(program, false),
+]
+function procToFile(program: Program): readonly [number, number] {
+  program.h.addProc()
+  return [program.h.open("/proc/sys/kernel/osrelease"), seconds["a file"](program)]
+}
+const streamToDatagrams = (program: Program): readonly [number, number] => [
+  pairWithBytes(program),
+  firsts[DATAGRAMS]!(program, true),
+]
+const datagramsToStream = (program: Program): readonly [number, number] => [
+  firsts[DATAGRAMS]!(program, true),
+  pairWithBytes(program),
+]
+type Change = {
+  readonly name: string
+  open(program: Program): readonly [number, number]
+  call(program: Program, fd: number): number | undefined
+}
+const send = (p: Program, fd: number): number | undefined =>
+  p.net("send", fd, BUFFER, SHORT, 0, RESULT)
+const recv = (p: Program, fd: number): number | undefined =>
+  p.net("recv", fd, BUFFER, SHORT, 0, RESULT)
+const changes: Readonly<Record<string, Change>> = {
+  "write from file to device": {
+    name: "fd_write",
+    open: fileToDevice,
+    call: (p, fd) => p.write(fd),
+  },
+  "pwrite from file to device": {
+    name: "fd_pwrite",
+    open: fileToDevice,
+    call: (p, fd) => p.writeAt(fd, 0),
+  },
+  "read from proc to file": { name: "fd_read", open: procToFile, call: reads.read },
+  "pread from proc to file": { name: "fd_pread", open: procToFile, call: reads.pread },
+  "read from stream to datagrams": { name: "fd_read", open: streamToDatagrams, call: reads.read },
+  "write from stream to datagrams": {
+    name: "fd_write",
+    open: streamToDatagrams,
+    call: (p, fd) => p.write(fd),
+  },
+  "send from stream to datagrams": { name: "send", open: streamToDatagrams, call: send },
+  "recv from stream to datagrams": { name: "recv", open: streamToDatagrams, call: recv },
+  "send from datagrams to stream": { name: "send", open: datagramsToStream, call: send },
+  "recv from datagrams to stream": { name: "recv", open: datagramsToStream, call: recv },
+}
+
+/** Both ends accept an empty write even when the descriptor changes sides during the call. */
+function emptyWhileReplaced(bad: string[]): string {
+  const h = new Hand(false)
+  const [master, slave] = new Program(h).terminal(PtyFlag.NOCTTY)
+  const helper = secondThread(h)
+  const replace = (other: Hand): void => {
+    if (other.world.calls.dup(helper, master, slave, true, false) !== slave)
+      throw new Error("the slave stays")
+  }
+  const name = "empty write while another thread puts the master there"
+  return atEachStep(name, h, OWN, replace, (step) => {
+    const program = new Program(h)
+    program.list([BUFFER, 0])
+    const errno = program.write(slave)
+    if (errno !== 0 || program.moved !== 0)
+      bad.push(`${name}, at step ${step}: errno ${errno}, moved ${program.moved}`)
+  })
+}
 /** Two processes move one position, and no move is lost. */
 function seekTogether(bad: string[]): string {
   const [MINE, THEIR] = [5, 7] as const
@@ -720,7 +825,8 @@ export function between(): PartResult {
   for (const wanted of [SHORT, LONG])
     said.push(preadWhileRestricted(false, wanted, bad), preadWhileRestricted(true, wanted, bad))
   said.push(addWhileReplaced(bad), lookWhileChanged(bad), lookWhileClosed(bad))
-  said.push(seekTogether(bad), ...closeTogether(bad))
+  for (const use of Object.keys(changes)) said.push(switchKind(use, bad))
+  said.push(emptyWhileReplaced(bad), seekTogether(bad), ...closeTogether(bad))
   for (const first of Object.keys(firsts))
     said.push(useWhileReplaced("read", first, bad), useWhileReplaced("write", first, bad))
   for (const use of ["recv", "send"]) said.push(useWhileReplaced(use, "a connection", bad))

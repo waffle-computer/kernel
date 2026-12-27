@@ -533,9 +533,12 @@ files and nodes of the tree of names, or a part of the log.
 
 - **A save** writes what the files got, adds one group to the log, and flushes the file once. A group
   counts only when all of it is there.
-- **A start** reads the tree that a root record names, and repeats the groups that came after it. If the two
-  records name different trees, it takes the older one, which has been on the disk for longer, and the newer
-  one only if a group is missing in between. The tree is written anew every few MiB of log.
+- **A start** reads the tree that a root record names, and repeats the groups that came after it. The tree is
+  written anew every few MiB of log, and for a few saves after that the two records name different trees. Then a
+  start takes the older one, which has been on the disk for longer. It takes the newer one when the older one
+  lacks a group or a part of its tree, or can't be opened. When both have damage, it takes the one that has what
+  a start needs, and if both do, the one that lacks less. When that depends on something that can't be read just
+  now, the start looks again.
 - **Blocks that were given up** wait for four more flushes before anything is written over them. Some
   browsers don't say in which order a disk writes flushes, so a power cut can undo the last few.
 - **The first save of a tab** also waits for five flushes, because a power cut could still undo what the tab has
@@ -741,9 +744,10 @@ served, so their rings go with them.
 
 ## Unit tests without a browser
 
-`@waffle-os/runtime/testing/filesystem` runs the kernel's tables, its file store and the page's calls
-in the test process, so Bun and Node unit tests get the same rooted filesystems, handles, watches and
-errno codes as a runtime, with no browser or Worker.
+`@waffle-os/runtime/testing/filesystem` runs the kernel's file store in the Bun or Node test process
+without a browser or Worker. It uses the same rooted filesystems, handles and errno codes as a runtime.
+The test filesystem has no `watch()` method. To watch a directory, use
+[`runtime.filesystem.watch()`](#watches) on a full runtime.
 
 ```ts
 import { Errno } from "@waffle-os/runtime"

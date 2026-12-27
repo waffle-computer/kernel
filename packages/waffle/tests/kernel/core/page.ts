@@ -137,7 +137,7 @@ class Page {
     this.core = coreOf(world)
     this.files = new FilesInRust(this.core, slot)
     this.sockets = new SocketsInRust(this.core, slot)
-    this.terminals = new TerminalsInRust(this.core, terminalsOf(world.kernel))
+    this.terminals = new TerminalsInRust(this.core)
     this.locks = new LocksInRust(this.core)
   }
   get events(): EventsInRust {
@@ -240,7 +240,7 @@ class Page {
   /** What there was to see at the end, in the pieces in which it came. Then the terminal is hung up. */
   drain(): readonly string[] {
     const pieces: Uint8Array<ArrayBuffer>[] = []
-    if (!this.terminals.drain(this.slot, FIRST, pieces, () => {})) throw new Error("not in Rust")
+    this.terminals.drain(this.slot, FIRST, pieces, () => {})
     return pieces.map((piece) => new TextDecoder().decode(piece))
   }
   flock(mode: LockMode, mayWait = false): number | undefined {
@@ -840,7 +840,7 @@ class TwoWatchers {
   constructor(private readonly f: Findings) {
     const { h } = this
     this.inRust = pageOf(h.world, pageProcess(h.world)).watches()
-    this.number = this.inRust.open()!
+    this.number = this.inRust.open()
     this.fd = this.calls("inotify_init1", Flag.NONBLOCK)
     works(this.number, this.fd)
   }
@@ -987,6 +987,11 @@ const cases: Readonly<Record<string, Case>> = {
     const files = new FilesInRust(core)
     const look = (): number | undefined => files.stat("/etc/passwd", true, newStat())
     const before = processesOf(h.world)
+    // One that is made before somebody needs it says nothing when it fails, and the first look tries again at once.
+    core.makeReady()
+    f.equal("early tries", tries, 1)
+    f.equal("what the early try told", told.length, 0)
+    tries = 0
     // How long nothing is tried after each start that fails, in seconds.
     const pauses: number[] = []
     for (let since = 0; pauses.length < 9; since = now) {
@@ -1105,6 +1110,17 @@ const cases: Readonly<Record<string, Case>> = {
     )
     f.equal("another file", page.files.textOf(openIn(h, "/etc/passwd")), undefined)
     f.equal("no file", page.files.textOf(0), undefined)
+    f.isWhole(h)
+  },
+  "the page has no process of its own for mounts through /proc/self"(f) {
+    const h = new Hand(false)
+    h.addProc()
+    const volumes = new Volumes(h.world.files, pageOf(h.world, pageProcess(h.world)).files.volumes)
+    const path = "/proc/self/cwd/d"
+    f.equal("mount", volumes.mount(path), -Errno.NOENT)
+    f.isTrue("mount by name", volumes.mount(PLACE) > 0)
+    f.equal("unmount", volumes.unmount(path), -Errno.NOENT)
+    f.equal("unmount by name", volumes.unmount(PLACE), 0)
     f.isWhole(h)
   },
   "programs see what the page mounts, and no more when it takes that away"(f) {
@@ -1342,7 +1358,7 @@ const cases: Readonly<Record<string, Case>> = {
       errorOf(() => inRust.remove(1)),
       "LockTaken",
     )
-    // TypeScript is asked then, and finds the same.
+    // The page waits for the lock before it reads again.
     f.equal(
       "the news",
       errorOf(() => inRust.take(new Uint8Array(BYTES_AT_ONCE))),
@@ -1381,20 +1397,24 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the next descriptor", page.open("/etc/passwd"), 1)
     f.isWhole(h)
   },
-  "while the page has the lock, its watches are for TypeScript"(f) {
+  "the page retries watch calls after dropping its own lock"(f) {
     const { h, inRust } = new TwoWatchers(f)
     const page = pageOf(h.world, pageProcess(h.world))
     const { mutex } = page.world.kernel
     const watches = page.watches()
-    f.equal("one that TypeScript has made", watches.add("/open/a", ALL_CHANGES), undefined)
+    f.equal(
+      "no descriptor",
+      thrownBy(() => watches.add("/open/a", ALL_CHANGES)),
+      "VfsErrnoError",
+    )
     mutex.take()
     for (const [what, call] of [
       ["a watcher", () => watches.open()],
       ["a watch", () => page.watches(0).add("/open/a", ALL_CHANGES)],
       ["the end of one", () => page.watches(0).remove(1)],
-      ["the news", () => page.watches(0).take(new Uint8Array(BYTES_AT_ONCE))],
     ] as const)
-      f.equal(what, call(), undefined)
+      f.equal(what, thrownBy(call), "LockTaken")
+    f.equal("the news", page.watches(0).take(new Uint8Array(BYTES_AT_ONCE)), undefined)
     mutex.drop()
     f.equal("the news afterwards", inRust.take(new Uint8Array(BYTES_AT_ONCE)), 0)
     f.isWhole(h)

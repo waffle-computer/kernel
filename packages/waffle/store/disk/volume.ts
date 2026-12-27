@@ -33,7 +33,9 @@ import {
 } from "./disk-file.ts"
 import { LOSSES_MOST, type OpenFile } from "./disk-loop.ts"
 import { type Emptied, findName, giveAway } from "./emptied.ts"
+import { excessOf } from "./excess.ts"
 import { Held } from "./held.ts"
+import type { MakeHelpers } from "./helpers.ts"
 import { contentsLeft, Index, type Run } from "./index.ts"
 import { Item } from "./items.ts"
 import { Kept, type Loss, lossIn, lostAll, writeLoss } from "./loss.ts"
@@ -52,8 +54,9 @@ import {
 } from "./segment-log.ts"
 import { Misfit, SEGMENT_BLOCKS, Space, writeAll } from "./space.ts"
 import { type MapPlace, readMap } from "./space-map.ts"
-import { type Missing, Tree } from "./tree.ts"
+import { Tree } from "./tree.ts"
 import { nsAt } from "../time.ts"
+import { bytesOf } from "./ways.ts"
 
 /** Between two looks of a start. */
 const LOOK_AGAIN_MS = 100
@@ -70,7 +73,9 @@ const inCache = (at: Layout): number => Math.floor(at.pages * MEMORY_SHARE)
  * last one before them, and `loss` tells. Throws a `VolumeError` for a file that is something else, or of a version it
  * does not know, or in which no root record leads to a tree, and `Unreadable` when that may only be because the device
  * failed. All volumes in memory may have `memoryPages` pages together. It keeps those that the cache has no room for, and
- * there the system's own count too. `emptied` is a folder that begins without what was in it.
+ * there the system's own count too. `emptied` is a folder that begins without what was in it. `make` says who works on the
+ * tables. When the two root records lead to different trees, what the caller `needs` counts for which one it is. Whoever finds out later
+ * that something is missing has no way back.
  */
 export function openVolume(
   memory: SharedArrayBuffer,
@@ -79,13 +84,18 @@ export function openVolume(
   file: DiskFile,
   memoryPages = inCache(at),
   emptied?: Emptied,
+  make?: MakeHelpers,
+  needs: Needs = () => {},
 ): SharedDisk {
   SharedStore.format(memory, at, false)
   const base = at.base * Int32Array.BYTES_PER_ELEMENT
   const w = new Int32Array(memory, base)
   const roots = findRoots(file)
-  const needs = (index: Index): void => readNeeded(index, emptied)
-  const found = roots.whole.length > 0 ? open(file, roots, needs) : create(file)
+  const needsAll = (index: Index): void => {
+    readNeeded(index, emptied)
+    needs(index)
+  }
+  const found = roots.whole.length > 0 ? open(file, roots, needsAll) : create(file)
   const latest = nsAt(found.index.latest, 0)
   const given = emptied ? giveAway(found.index, emptied) : new Int32Array(0)
   const leftovers = new Words()
@@ -99,14 +109,14 @@ export function openVolume(
   const places = Math.max(0, memoryPages + SYSTEM_PAGES - inCache(at))
   const nameless = found.index.orphans()
   const volume = { ...found, latest, leftovers: leftovers.taken(), nameless }
-  return new SharedDisk(memory, at, owner, volume, places)
+  return new SharedDisk(memory, at, owner, volume, places, make)
 }
 
 /** Nothing opens without the top folder and the list of files without a name, nor without the name of a folder that begins empty. */
 function readNeeded(index: Index, emptied: Emptied | undefined): void {
   index.orphans()
   index.tree.find(ROOT_INO, Item.INODE, 0)
-  if (emptied) findName(index, emptied.name)
+  if (emptied) findName(index, bytesOf(emptied.name))
 }
 
 /**
@@ -120,16 +130,17 @@ export function openInMemory(
   owner: number,
   file: DiskFile,
   places: number,
+  make?: MakeHelpers,
 ): SharedDisk {
   const space = new Space(file, places)
   const found = { ...create(file, space), held: new Held(space, 0) }
   const volume = { ...found, latest: 0n, leftovers: new Int32Array(0), nameless: [] }
-  return new SharedDisk(memory, at, owner, volume, places + SYSTEM_PAGES)
+  return new SharedDisk(memory, at, owner, volume, places + SYSTEM_PAGES, make)
 }
 
 /**
  * The same for a file that the browser can end meanwhile. Nobody uses `memory` before a volume is open, so all of it is done
- * again from the start. `check` can still refuse the volume.
+ * again from the start. `check` sees the volume when its tree is chosen already. So whatever it can refuse has to be in `needs` too.
  */
 export async function openWithRetries(
   memory: SharedArrayBuffer,
@@ -139,12 +150,13 @@ export async function openWithRetries(
   memoryPages?: number,
   check: (disk: SharedDisk) => void = () => {},
   emptied?: Emptied,
+  needs?: Needs,
 ): Promise<SharedDisk> {
   let [looks, losses] = [0, 0]
   for (;;) {
     let isLost = false
     try {
-      const disk = openVolume(memory, at, owner, file, memoryPages, emptied)
+      const disk = openVolume(memory, at, owner, file, memoryPages, emptied, undefined, needs)
       check(disk)
       if (!disk.volume.doubt || ++looks === LOOKS_MOST) return disk
     } catch (error) {
@@ -212,9 +224,11 @@ function create(file: DiskFile, space = new Space(file)): Found {
  * some commits later the second one does. So the older record leads to the same state, and what it needs has been on the
  * disk for longer. The newer one is tried only when that way lacks a commit, or a node, or doesn't open.
  *
- * What can't be read now may be right, or damaged. That is never an answer: nothing is given up for it, and where it decides, this
- * throws `Unreadable` and the caller looks again. The first save goes over one of the two records, so only what is really damaged, or
- * missing, may decide which. `two-trees.test.ts` goes through these lines.
+ * What can't be read now may be right, or damaged. The first save goes over one of the two records, so only what is really damaged, or
+ * missing, may decide which. Where something else would decide, this throws `Unreadable` and the caller looks again. There is one
+ * exception: a newest tree without damage counts, also when nodes of it can't be read, and when nothing is wrong with the older one but
+ * that something can't be read. If only the older one's blocks come back, that has cost files. But otherwise a volume would stay closed
+ * as long as one node of the newest tree can't be read. `two-trees.test.ts` goes through these lines.
  *
  * | The older way                      | The newest way                             | The start goes by                       |
  * | ---------------------------------- | ------------------------------------------ | --------------------------------------- |
@@ -230,14 +244,15 @@ function create(file: DiskFile, space = new Space(file)): Found {
  * | lacks something that the other has | opens, has no damage of its own            | the newest one                          |
  * | lacks nothing that the other has   | opens, has no damage of its own            | the newest one, unless that lacks nodes |
  * | lacks a commit or a node           | has damage of its own                      | the one that lacks fewer nodes          |
- * | lacks a commit or a node           | the same, and one of them has a node that  | neither, it looks again                 |
- * |                                    | can't be read                              |                                         |
+ * | lacks a commit or a node           | the same, and which one that is depends on | neither, it looks again                 |
+ * |                                    | nodes that can't be read                   |                                         |
  *
  * "Lacks a commit": its log has a gap, and `loss` tells of it. Both ways can lead to the same gap. "Lacks a node": see
  * `hasWhatIsFree`. "Something that the other has" is one of these two, or the word of the gap itself, see `tellsAlone`. "Is damaged"
  * and "can't be read" are about what that way can't do without: the top of its tree, its map, its log, each node that the log changes,
- * and what the caller `needs`. Damage "of its own" is in another node, and not in one that is damaged for the other way too. When both
- * lack as many nodes, the newest one counts after a gap, and else the older one.
+ * and what the caller `needs`. For the last of these nobody waits when the newest tree lacks more nodes whatever comes back. Damage "of
+ * its own" is in another node, and not in one that is damaged for the other way too. When both lack as many nodes, the newest one counts
+ * after a gap, and else the older one.
  *
  * When a commit is missing, perhaps only the newest record or a later commit tells of that. If the device cannot read a place
  * that could be the one, nobody knows, and then `doubt` tells.
@@ -269,7 +284,9 @@ export function open(
   if (isFound(before)) {
     const group = isFound(now) ? now.log.group : newest![R.LOG_GROUP]!
     const hasMore = !hasFree || group > before.log.group || !tellsAlone(file, older)
-    return better(before, now, hasMore)
+    if (isFound(now)) return better(before, now, hasMore)
+    if (now instanceof Unreadable && hasMore) waitForBetter(file, before, newest!, now)
+    return before
   }
   // The older tree may have what is damaged in this one. It never leads to more commits.
   if (!isFound(now) || now.index.tree.missing().damaged.length > 0) throw before
@@ -308,24 +325,37 @@ function tellsAlone(file: DiskFile, older: Int32Array): boolean {
   return isFound(alone) && alone.hasGap
 }
 
-/** Which of two ways to go when the older one lacks a commit or a node, see `open`. `hasMore`: the newest one has something it lacks. */
-function better(before: Found, now: Try, hasMore: boolean): Found {
-  if (now instanceof Unreadable && hasMore) throw now
-  if (!isFound(now)) return before
+/** Whether the newest of two trees lacks fewer nodes, and how sure that is, see `Excess`. */
+function compare(before: Found, now: Found) {
   const [lacks, lacked] = [now.index.tree.missing(), before.index.tree.missing()]
-  const hasOwnDamage = lacks.damaged.some((block) => !lacked.damaged.includes(block))
-  if (hasMore && !hasOwnDamage) return now
-  const unread = onlyUnreadIn(lacks, lacked) ?? onlyUnreadIn(lacked, lacks)
-  if (hasOwnDamage && unread) throw unread
-  if (lacks.count === lacked.count) return before.hasGap ? now : before
-  return lacks.count < lacked.count ? now : before
+  const more = excessOf(lacks, lacked)
+  const isBetter = (count: number): boolean => count < 0 || (count === 0 && before.hasGap)
+  return {
+    hasOwnDamage: lacks.damaged.some((block) => !lacked.damaged.includes(block)),
+    isBetter: isBetter(more.now),
+    canBeBetter: isBetter(more.least),
+    canBeWorse: !isBetter(more.most),
+    unread: more.unread,
+  }
 }
-/** Why nobody can say which of two trees lacks fewer nodes: this one has a node that can't be read, and the other one doesn't need it. */
-const onlyUnreadIn = ({ unread }: Missing, other: Missing): Unreadable | undefined =>
-  Array.from(unread).find(([block]) => !other.unread.has(block))?.[1]
+/** Which of two ways to go when the older one lacks a commit or a node, see `open`. `hasMore`: the newest one has something it lacks. */
+function better(before: Found, now: Found, hasMore: boolean): Found {
+  const { hasOwnDamage, isBetter, canBeBetter, canBeWorse, unread } = compare(before, now)
+  if (hasMore && !hasOwnDamage) return now
+  if (hasOwnDamage && canBeBetter && canBeWorse) throw unread
+  return isBetter ? now : before
+}
+/**
+ * Throws `why` the newest way can't be read, unless its tree is the worse one whatever comes back later. The tree can be there also when
+ * something in it can't be read that the caller `needs`.
+ */
+function waitForBetter(file: DiskFile, before: Found, newest: Int32Array, why: Unreadable): void {
+  const now = attempt(() => mount(file, newest, newest))
+  if (!isFound(now) || compare(before, now).canBeBetter) throw why
+}
 
-/** Reads what a volume can't be opened without. */
-type Needs = (index: Index) => void
+/** Reads what a volume can't be opened without. Throws when the disk doesn't have a part of it, or doesn't give it now. */
+export type Needs = (index: Index) => void
 /** What a root record leads to, or why it does not. */
 type Try = Found | VolumeError | Unreadable
 const isFound = (one: Try): one is Found => !(one instanceof Error)

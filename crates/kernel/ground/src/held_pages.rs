@@ -21,6 +21,11 @@ impl HeldPage {
     pub fn next(self) -> Option<HeldPage> {
         self.0.row().again().get().map(HeldPage)
     }
+    /// For whoever fills it from JavaScript.
+    #[inline(always)]
+    pub fn number(self) -> u32 {
+        self.0.number()
+    }
     #[inline(always)]
     pub fn bytes(self) -> &'static Bytes {
         self.0.bytes()
