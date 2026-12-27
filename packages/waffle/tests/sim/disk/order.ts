@@ -169,7 +169,7 @@ class LooseVolume {
         return undefined
       }
       const why = (): string =>
-        `${String(error)}\nstates ${states.all.length}, saved ${states.confirmed}\n${this.cut}\n${rootsOf(medium)}`
+        `states ${states.all.length}, saved ${states.confirmed}\n${this.cut}\n${rootsOf(medium)}\n${String(error)}`
       this.expect(OrderCheck.OPENS, false, "a volume does not open after flushes out of order", why)
       return undefined
     }
