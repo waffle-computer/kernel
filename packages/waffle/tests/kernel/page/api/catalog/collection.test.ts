@@ -9,9 +9,10 @@ import {
   type ProgramPackage,
 } from "../../../../../kernel/page/types/programs.ts"
 import {
-  endWorlds,
   bytesOf,
+  endWorlds,
   failureOf,
+  hearFiles,
   one,
   receiptFor,
   settle,
@@ -629,17 +630,15 @@ test("a program with a receipt is refused when the kernel can know no more", asy
   expect(await world.exit("/bin/late")).toMatchObject({ error: "EIO" })
 })
 test("the page vouches for a program with a receipt before its file has the bytes, and for no other one", async () => {
-  const world = new World({ "/bin/good": tell, "/bin/plain": tell, "/bin/wrong": tell })
   const [good, plain, wrong] = [wasmOf(100), wasmOf(200), wasmOf(300)] as const
-  const { files, image } = world
   const real = await sourceOf(good)
+  const world = new World({ "/bin/good": tell, "/bin/plain": tell, "/bin/wrong": tell })
+  const { files, image } = world
   const seen: Promise<number>[] = []
-  const { imageFile } = files
-  files.imageFile = (path, source, size) => {
+  hearFiles(files, (source) => {
     // Before, it awaits bytes that nobody knows, of the size that the receipt names.
     if (isSameSource(source, real)) seen.push(image.vouched.numberOf(good))
-    return imageFile.call(files, path, source, size)
-  }
+  })
   await installPrograms(world.runtime, [
     one("good", { source: async () => good, prepared: await receiptFor(good) }),
     one("plain", { source: async () => plain }),

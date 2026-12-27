@@ -7,7 +7,13 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { AREA, ASKED } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import type { FileFacts } from "../../../kernel/core/files-in-rust.ts"
-import { type Beside, FROM_ROOT, PAGE_ITSELF, type PageCalls } from "../../../kernel/core/page.ts"
+import {
+  type AskedPath,
+  type Beside,
+  FROM_ROOT,
+  PAGE_ITSELF,
+  type PageCalls,
+} from "../../../kernel/core/page.ts"
 import { ActsAs, PageErrno } from "../../../kernel/core/shared-numbers.ts"
 import { areaOf } from "../../../kernel/core/tables.ts"
 import { bare } from "../../../kernel/page/own/files/paths.ts"
@@ -313,6 +319,34 @@ const cases: Cases = {
     f.equal("as it is", take(second), 0)
     f.equal("once more", take(second), -Errno.NOENT)
     h.world.by.close(h.task, fd)
+    f.isWhole(h)
+  },
+  "a volume comes and goes only at the directory that the page has seen"(f) {
+    const h = new Hand(false)
+    const both = new Both(h.world)
+    const { core } = both
+    const { root } = h.world
+    const [PLACE, OTHER_PLACE] = ["/above/place", "/other"] as const
+    root.mkdir("/above")
+    root.mkdir(PLACE)
+    root.mkdir(OTHER_PLACE)
+    const [below, other] = [both.factsOf(PLACE), both.factsOf(OTHER_PLACE)]
+    const mount = (path: string, beside: AskedPath): number =>
+      core.needing({ acts: ActsAs.Itself, ...beside }, (rust) => rust.tryMount(path, 0o755, 10))
+    const unmount = (beside: AskedPath): number =>
+      core.needing({ acts: ActsAs.Itself, ...beside }, (rust) => rust.tryUnmount("."))
+    f.equal("over another one", mount(PLACE, { expected: other }), -Errno.NOENT)
+    f.equal("the directory", both.factsOf(PLACE).ino, below.ino)
+    f.isTrue("over this one", mount(PLACE, { expected: below }) > 0)
+    const top = both.factsOf(PLACE)
+    f.isTrue("it is hidden", top.volume !== below.volume)
+    const [from, wrong] = [top.row, other.row]
+    f.equal("from another directory", unmount({ from: wrong, expected: top }), -Errno.NOENT)
+    f.equal("where no volume is", unmount({ from: wrong, expected: other }), -Errno.INVAL)
+    f.equal("another name above it", root.rename("/above", "/new"), 0)
+    f.equal("from its own directory", unmount({ from, expected: top }), 0)
+    f.equal("the directory again", both.factsOf("/new/place").ino, below.ino)
+    f.isTrue("without a word about it", mount(OTHER_PLACE, {}) > 0)
     f.isWhole(h)
   },
   "both paths of a move count, however long they are"(f) {

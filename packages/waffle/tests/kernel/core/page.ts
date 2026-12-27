@@ -40,7 +40,7 @@ import { INOTIFY_BASE, Inotify } from "../../../kernel/core-ts/terminals/kernel/
 import { ALL_CHANGES, Bit, InotifyState } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { Questions } from "../../../kernel/core-ts/late/questions.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+import { type VolumeCore, Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Steps } from "../../../kernel/page/own/files/steps.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { PageFiles } from "../../../kernel/page/page-files.ts"
@@ -250,6 +250,15 @@ class Page {
   lock(mode: LockMode, [start, end]: Range, mayWait = false): number | undefined {
     const request = { kind: LockKind.PROCESS, mode, start, end }
     return this.locks.change(this.slot, 0, request, mayWait)
+  }
+  /** The bare calls for volumes, without anything that the page says beside them. */
+  get volumes(): VolumeCore {
+    const { core } = this
+    return {
+      mount: (...given) => core.ask((rust) => rust.mount(...given)),
+      unmount: (path) => core.ask((rust) => rust.unmount(path)),
+      sweep: () => core.ask((rust) => rust.sweep()),
+    }
   }
   /** The bytes of the last `read`. */
   got(bytes: number): Uint8Array {
@@ -516,16 +525,16 @@ const stops: Readonly<Record<string, Stop>> = {
   },
   mount: {
     prepare: makeSlot,
-    call: onPage((page) => page.files.volumes.mount(PLACE, 0o755, 10)),
+    call: onPage((page) => page.volumes.mount(PLACE, 0o755, 10)),
   },
-  unmount: { prepare: mounted, call: onPage((page) => page.files.volumes.unmount(PLACE)) },
+  unmount: { prepare: mounted, call: onPage((page) => page.volumes.unmount(PLACE)) },
   "free what was in a volume": {
     prepare: (h) => {
       mounted(h)
       h.world.root.mkdir(`${PLACE}/one/two`)
-      new Page(h.world, slot).files.volumes.unmount(PLACE)
+      new Page(h.world, slot).volumes.unmount(PLACE)
     },
-    call: onPage((page) => page.files.volumes.sweep()),
+    call: onPage((page) => page.volumes.sweep()),
     several: true,
   },
   // It counts how many are busy now and then.
@@ -1109,7 +1118,7 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "programs see what the page mounts, and no more when it takes that away"(f) {
     const h = new Hand(false)
-    const volumes = new Volumes(h.world.files, pageOf(h.world, pageProcess(h.world)).files.volumes)
+    const volumes = new Volumes(h.world.files, pageOf(h.world, pageProcess(h.world)).volumes)
     const before = h.look(PLACE).ino
     f.isTrue("it is mounted", volumes.mount(PLACE, { pages: 10 }) > 0)
     f.isTrue("a program sees the old directory", h.look(PLACE).ino !== before)
@@ -1155,8 +1164,8 @@ const cases: Readonly<Record<string, Case>> = {
     const open = openIn(h, "/proc/uptime")
     const before = h.look(PLACE).ino
     const calls = [
-      () => page.files.volumes.mount(PLACE, 0o755, 10),
-      () => page.files.volumes.unmount("/proc"),
+      () => page.volumes.mount(PLACE, 0o755, 10),
+      () => page.volumes.unmount("/proc"),
       () => page.files.textOf(open),
     ]
     mutex.take()

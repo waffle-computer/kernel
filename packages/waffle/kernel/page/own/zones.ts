@@ -71,7 +71,7 @@ export class Zones {
   private async mount(): Promise<void> {
     const { root } = this
     const { files } = root
-    const volumes = new Volumes(files, files.inRust?.volumes)
+    const volumes = new Volumes(files)
     const options = { pages: SYSTEM_PAGES, hasOwnRoom: true }
     await root.act(ZONES, () => volumes.mount(ZONES, options))
     await root.act(ZONES, () => files.awaitNames(ZONES))

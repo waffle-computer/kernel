@@ -19,7 +19,6 @@ import {
 import type { Facts } from "./facts-in-rust.ts"
 import type { FactsText } from "./facts.ts"
 import { ActsAs, PageErrno, PathHow } from "./shared-numbers.ts"
-import { VolumesInRust } from "./volumes-in-rust.ts"
 
 /** What a program learns about a file. It gets three times, and not the one of the contents. */
 export type FileFacts = Pick<
@@ -63,8 +62,6 @@ const whileAs = (seen: Stat | undefined): Beside =>
   seen ? { acts: ActsAs.Itself, expected: seen, unchanged: seen } : AS_ITSELF
 
 export class FilesInRust {
-  /** For `Volumes`. */
-  readonly volumes: VolumesInRust
   /** For whom the last change was made: root or the programs' user. */
   uid = 0
   /** The descriptors of the files that are open through this, by their handles. */
@@ -73,9 +70,7 @@ export class FilesInRust {
   constructor(
     protected readonly core: PageCore,
     private readonly slot: number = PAGE_ITSELF,
-  ) {
-    this.volumes = new VolumesInRust(core)
-  }
+  ) {}
 
   /**
    * As `Files.stat`, with a path from the root or from a directory that somebody has open. `undefined` when TypeScript has to make
