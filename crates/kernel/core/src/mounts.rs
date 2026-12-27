@@ -3,21 +3,19 @@
 use crate::calls::{Caller, begin, can_be_path};
 use crate::create::{Maker, NewInode};
 use crate::entries::take_away;
-use crate::files::{find_node, open_nodes};
+use crate::files::open_nodes;
 use crate::inodes::{Times, dirty_inode};
+use crate::making::find_for_page;
 use crate::names::{let_die, lose_name, reap_apart};
 use crate::path::Who;
 use crate::rights::expect;
-use crate::stat::{Head64, Question};
 use crate::whole_path::name_in;
 use abi::layout::{Errno, FileType, MountState, mode_flag};
 use abi::{Answer, Refusal, Small};
-use ground::Cut;
 use ground::edit::{Edit, Names, edit};
 use ground::host;
 use ground::ids::{EntryId, InodeId, Node, VolumeId};
 use ground::lock::{Outside, Quiet};
-use ground::tables::processes::{Gid, Uid};
 use ground::tables::store::{Mode, head};
 use ground::word::Named;
 
@@ -63,29 +61,6 @@ pub extern "C" fn unmount(caller: u32, bytes: u32) -> Answer {
     })
     .into()
 }
-/// The directory at the path on the stage. Only the page mounts, and it may go everywhere. It can say beside the call which directory
-/// it has seen there. Then no other one will do.
-#[inline(always)]
-fn directory_at(quiet: Quiet, me: Caller, bytes: u32) -> Result<InodeId, Refusal> {
-    can_be_path(bytes)?;
-    let who = Who {
-        uid: Uid::ROOT,
-        gid: Gid::ROOT,
-    };
-    let question = Question {
-        area: me.area(),
-        who,
-        thread: me.thread,
-        start: Node::ROOT,
-        bytes,
-        follow: true,
-        path: Head64::at(me.area().staged(0)).cut(bytes),
-    };
-    let directory = as_directory(find_node(quiet, question)?)?;
-    expect(me.area().asked().at(0), Some(directory))?;
-    Ok(directory)
-}
-
 #[inline(always)]
 fn mount_on(
     outside: &mut Outside,
@@ -151,6 +126,15 @@ pub fn hide(
     edit.set(row.own_room(), room.own_room);
     edit.set(row.state(), MountState::Mounted);
     Ok(volume)
+}
+/// The directory at the path on the stage. The page can say beside the call which directory it has seen there. Then no other one
+/// will do.
+#[inline(always)]
+fn directory_at(quiet: Quiet, me: Caller, bytes: u32) -> Result<InodeId, Refusal> {
+    can_be_path(bytes)?;
+    let directory = as_directory(find_for_page(quiet, me, bytes, true)?)?;
+    expect(me.area().asked().at(0), Some(directory))?;
+    Ok(directory)
 }
 /// What can have a volume mounted on it.
 #[inline(always)]

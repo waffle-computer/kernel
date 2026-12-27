@@ -74,8 +74,8 @@ class Scene {
     const { world } = this.h
     const live = tablesOf(world)
     const before = copyOf(live)
-    // `/proc/self` is whoever asks.
-    world.calls.actFor(this.h.task.slot)
+    // The page mounts as root without a process for /proc/self.
+    world.files.actFor(0, 0)
     const want = act(this.typescript)
     const after = copyOf(live)
     restore(live, before)
