@@ -418,6 +418,32 @@ const cases: Cases = {
     }
     f.isTrue(`it waited ${waits} times`, waits > 0 && waits < MOST - FEWEST)
   },
+  "whoever has written much leaves the last pages to others, until everything is saved"(f) {
+    // With 64 pages a write of 4 is much, and whoever has made one leaves 15 free, all others 11. Before it there are enough for it.
+    const [CACHE, MUCH, BEFORE, AFTER] = [64, 4, 26, 15]
+    for (const isSaved of [false, true]) {
+      const scene = new Scene(f, { cache: CACHE })
+      const { kernel, at, tasks, store: w } = scene.h.world
+      // In another Worker, because each one counts what it takes itself.
+      const { root } = newWorker(kernel.memory, at, OTHER, tasks)
+      let files = 0
+      const fill = (left: number): void => {
+        while (w[Head.PAGES_LEFT]! > left)
+          root.put(`/open/other${files++}`, new Uint8Array(PAGE), 0o666)
+      }
+      fill(BEFORE)
+      // What it has taken to make this system doesn't count any more.
+      scene.near.disk.commit()
+      scene.write(Way.PLACE, 0, MUCH * PAGE)
+      f.equal("the long write waited", scene.parks, 0)
+      fill(AFTER)
+      if (isSaved) scene.near.disk.commit()
+      scene.write(Way.PLACE, MUCH * PAGE, 100)
+      f.equal(`${isSaved ? "saved" : "not saved"}: the next one waited`, scene.parks > 0, !isSaved)
+      scene.check(isSaved ? "saved" : "not saved")
+      scene.end()
+    }
+  },
   "the page writes all at once with as few pages as a program"(f) {
     // Down to where neither can, and up to where nobody has to ask.
     const [FEWEST, MOST] = [14, 34]
