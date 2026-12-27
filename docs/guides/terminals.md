@@ -26,7 +26,7 @@ try {
   const command = runtime.spawn("/usr/bin/cat", [], { terminal })
   const output = terminal.output.pipeTo(screen)
   const input = send(terminal, new TextEncoder().encode("hello\n\x04"))
-  await Promise.all([input, output, command.result.finally(() => terminal.close())])
+  await Promise.all([input, output, command.result.finally(() => terminal.closeAndDrain())])
 } finally {
   terminal.close()
 }
@@ -61,9 +61,18 @@ result of a command that finds none free is `start-failed` with `EAGAIN`.
 Call `terminal.resize(cols, rows)` when the grid changes. Both dimensions
 must be integers between 1 and 65535. The defaults are 80 columns and 24
 rows. The foreground process group receives `SIGWINCH` and can query
-`TIOCGWINSZ`. Command exit leaves the master open for reuse. When removing
-a pane, call `terminal.close()` even if a read is pending. Closing the
-master ends output and sends `SIGHUP` and `SIGCONT` to the session leader.
+`TIOCGWINSZ`. Command exit leaves the master open for reuse. Even after
+`command.result` settles, the PTY can still hold the last bytes a program wrote.
+
+- Use `await terminal.closeAndDrain()` to keep those bytes. It hangs up the
+  terminal and queues the remaining output in order before ending the stream.
+  You can finish reading later. The promise settles even if nobody reads or
+  a program still has the terminal open. Repeated calls return the same
+  promise. Calling `close()` during the drain leaves it in progress.
+- Use `terminal.close()` to hang up immediately and discard output still in
+  the PTY. Bytes already in the stream stay readable.
+
+Closing the master sends `SIGHUP` and `SIGCONT` to the session leader.
 When the leader exits, the former foreground group gets both signals unless
 the leader has acquired another controlling terminal. Cancelling the reader
 alone only stops output consumption.

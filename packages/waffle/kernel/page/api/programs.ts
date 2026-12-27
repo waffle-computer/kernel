@@ -95,6 +95,10 @@ class Command implements RunningCommand {
     this.result.catch(() => {})
   }
 
+  get pid(): Promise<number | undefined> {
+    return this.begun.promise.then((program) => program?.pid)
+  }
+
   /**
    * Settled when the program has it. One that hasn't begun gets it when it does. Signals keep their order, also when nobody
    * waits for each: a stop that came after its continue would leave the program stopped.

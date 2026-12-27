@@ -48,6 +48,17 @@ async function writeProgram({ runtime }: Place, path: string, data: string | Uin
 
 export const commandCases: readonly PageCase[] = [
   {
+    name: "the leader PID agrees with the shell before and after exec",
+    right: [exited(0), true],
+    async got({ runtime }) {
+      const script = `echo $$; exec ${DASH} -c 'echo $$'`
+      const command = runtime.spawn("/usr/bin/bash", ["-c", script], { env: ENV })
+      const pid = await command.pid
+      const { stdout, exit } = await command.result
+      return [exit, textOf(stdout.bytes) === `${pid}\n${pid}\n`]
+    },
+  },
+  {
     name: "arguments, environment, folder, output and exit code",
     right: ["a b|1|/tmp\n", "bad\n", exited(3)],
     async got(place) {

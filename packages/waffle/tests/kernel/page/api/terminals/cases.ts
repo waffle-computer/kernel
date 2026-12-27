@@ -99,6 +99,17 @@ async function sharing(
 
 export const terminalCases: readonly PageCase[] = [
   {
+    name: "closeAndDrain keeps the final write of a shell that has exited",
+    right: [exited(0), "final"],
+    async got({ runtime }) {
+      const terminal = runtime.openTerminal()
+      const command = runtime.spawn("/usr/bin/bash", ["-c", "printf final"], { terminal })
+      const { exit } = await command.result
+      await terminal.closeAndDrain()
+      return [exit, await new Response(terminal.output).text()]
+    },
+  },
+  {
     name: "a shell runs programs, and a signal from the keyboard ends only those",
     right: ["one two\r\n", "^C\r\n", "still here\r\n", exited(0)],
     async got(place) {

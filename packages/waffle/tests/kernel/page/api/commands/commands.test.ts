@@ -109,6 +109,37 @@ test.each([["kill"], ["deadline"]])("when both come, a %s counts if it is first"
   for (const request of requests) void request()
   expect(await command.result).toMatchObject({ stopRequested: first })
 })
+test("the leader PID is available before exit and remains available afterwards", async () => {
+  const seen = Promise.withResolvers<number>()
+  const { runtime } = make({
+    "/bin/leader": ({ calls, sleep }) => {
+      seen.resolve(calls.task.pid)
+      return sleep()
+    },
+  })
+  const command = runtime.spawn("/bin/leader")
+  const pid = await command.pid
+  expect(pid).toBe(await seen.promise)
+  await command.kill()
+  expect(await command.pid).toBe(pid)
+})
+test("a process has a PID even when it cannot load the executable", async () => {
+  const { runtime } = make()
+  const command = runtime.spawn("/bin/missing")
+  expect((await command.result).exit).toMatchObject({ kind: "start-failed", error: "ENOENT" })
+  expect(await command.pid).toBeGreaterThan(0)
+})
+test("a command stopped or refused before process allocation has no PID", async () => {
+  const { runtime } = make()
+  const stopped = runtime.spawn("/bin/true")
+  await stopped.kill()
+  await expect(stopped.pid).resolves.toBeUndefined()
+  const terminal = runtime.openTerminal()
+  const refused = runtime.spawn("/bin/true", [], { terminal })
+  terminal.close()
+  await expect(refused.result).rejects.toThrow("Terminal is closed")
+  await expect(refused.pid).resolves.toBeUndefined()
+})
 test("a signal sent before the program begins reaches it", async () => {
   const { runtime } = make()
   const command = runtime.spawn("/bin/sleep")

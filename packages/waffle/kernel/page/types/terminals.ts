@@ -19,13 +19,13 @@ export interface RuntimeTerminal {
   readonly output: ReadableStream<Uint8Array>
   /** Update terminal geometry and deliver `SIGWINCH` to the foreground process group. */
   resize(cols: number, rows: number): void
-  /** Close the host master (sends `SIGHUP`/`SIGCONT` to the controlling session and ends `output`). */
+  /** Hang up immediately and discard output still in the PTY. Bytes already in the stream stay readable. */
   close(): void
+  /** Hang up and queue the remaining output before EOF. Resolves even if nobody reads the stream. */
+  closeAndDrain(): Promise<void>
 }
 
 export interface BootedTerminal extends RuntimeTerminal {
   /** Resolves once the PTY slot and generation are allocated in the shared `TtyTable`. */
   readonly ready: Promise<BootedTerminalReady>
-  /** Stop accepting new slave writes, flush already-buffered output, then close the master and end `output` cleanly. */
-  closeAndDrain(): Promise<void>
 }
