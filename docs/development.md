@@ -534,7 +534,8 @@ Packing fails when:
   found: the packer reads only this repository's reviewed source;
 - a shipped module does more with the global `Object` than read or call `Object.name`, writes a
   member called `freeze`, or spells `Object` or `freeze` in a string. A frozen table is constant
-  only while `Object.freeze` is the built-in one.
+  only while `Object.freeze` is the built-in one. Chromium has an event called `freeze`, so
+  `target.addEventListener("freeze", …)` is fine.
 
 `prepare.ts` then builds the Node output from the rewritten files.
 

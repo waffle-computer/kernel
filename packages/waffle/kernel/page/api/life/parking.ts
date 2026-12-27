@@ -185,26 +185,24 @@ export function pageView(): PageView | undefined {
       CSS.supports("-webkit-touch-callout", "none") || matchMedia("(any-hover: none)").matches,
     listen(listener) {
       const over = new AbortController()
+      const { signal } = over
       // A script on the page may send such events too, and they mean nothing.
-      const on = (
-        from: EventTarget,
-        name: string,
-        sightOf: (event: Event) => Sight | undefined,
-      ) => {
-        const hear = (event: Event): void => {
+      const tell =
+        (sightOf: (event: Event) => Sight | undefined) =>
+        (event: Event): void => {
           const sight = event.isTrusted ? sightOf(event) : undefined
           if (sight) listener(sight)
         }
-        from.addEventListener(name, hear, { signal: over.signal })
-      }
-      on(document, "visibilitychange", () =>
-        document.visibilityState === "hidden" ? Sight.Hidden : Sight.Visible,
-      )
-      on(globalThis, "pagehide", () => Sight.Left)
-      on(document, "freeze", () => Sight.Stopped)
-      on(document, "resume", () => Sight.Resumed)
-      on(globalThis, "pageshow", (event) => (isRestored(event) ? Sight.Restored : undefined))
-      on(globalThis, "focus", () => Sight.Focused)
+      const seen = (): Sight =>
+        document.visibilityState === "hidden" ? Sight.Hidden : Sight.Visible
+      const shown = (event: Event) => (isRestored(event) ? Sight.Restored : undefined)
+      // Called on the page itself, because packing lets a module name the event `freeze` only there.
+      document.addEventListener("visibilitychange", tell(seen), { signal })
+      document.addEventListener("freeze", tell(() => Sight.Stopped), { signal })
+      document.addEventListener("resume", tell(() => Sight.Resumed), { signal })
+      globalThis.addEventListener("pagehide", tell(() => Sight.Left), { signal })
+      globalThis.addEventListener("pageshow", tell(shown), { signal })
+      globalThis.addEventListener("focus", tell(() => Sight.Focused), { signal })
       return () => over.abort()
     },
   }

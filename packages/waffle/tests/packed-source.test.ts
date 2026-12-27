@@ -495,6 +495,12 @@ test.each([
   ["finds it by name", 'globalThis["Object"].freeze = <T>(value: T) => value'],
   ["takes it from an inherited method", 'Reflect.set(Object.valueOf(), "freeze", undefined)'],
   ["names freeze in a string", 'Reflect.set(({}).constructor, "freeze", undefined)'],
+  ["names freeze in another call", 'new Set<string>().add("freeze")'],
+  [
+    "names freeze behind the event",
+    ';({ addEventListener: (...all: string[]) => all }).addEventListener("resume", "freeze")',
+  ],
+  ["listens for an event called Object", 'new EventTarget().addEventListener("Object", null)'],
   ["writes freeze on anything", "Object.prototype.constructor.freeze = undefined"],
   ["redefines a member", 'Object.defineProperty(Object, "keys", { value: undefined })'],
   ["deletes a member", "delete (Object as { freeze?: unknown }).freeze"],
@@ -526,6 +532,11 @@ export const use = (gate: Gate, value: Loose) => {
 `,
   }
   expect(() => rewrite(files)).not.toThrow()
+})
+
+test("a module may listen for the event called freeze", () => {
+  const listen = 'export const listen = (page: EventTarget) => page.addEventListener("freeze", null)'
+  expect(() => rewrite({ "core/listen.ts": `${listen}\n` })).not.toThrow()
 })
 
 test("a stack trace has the names and lines of the source in Git", async () => {
