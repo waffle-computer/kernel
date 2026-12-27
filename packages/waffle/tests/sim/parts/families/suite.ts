@@ -4,7 +4,7 @@ import { type Dice, ThreadProperty, type ThreadSuite } from "../../engine.ts"
 import { CHANGES, checks } from "../../lock/changes.ts"
 import { PartProperty } from "../rules.ts"
 import { faults } from "./faults.ts"
-import { actorsOf, CHILD, type Family, How, MOST, News } from "./plan.ts"
+import { actorsOf, CHILD, type Family, How, MOST, News, Orphan } from "./plan.ts"
 import { FamilyProperty, Moment } from "./properties.ts"
 
 const HALF = 0.5
@@ -22,7 +22,8 @@ function planOf(dice: Dice): Family {
     poll: dice.chance(HALF),
     sigwait: how === How.THREAD && dice.chance(HALF),
     putsOff: how === How.THREAD && dice.chance(HALF),
-    orphan: how !== How.THREAD && how !== How.GROUP && dice.chance(HALF),
+    orphan:
+      how !== How.THREAD && how !== How.GROUP && dice.chance(HALF) ? Orphan.LIVE : Orphan.NONE,
     before: dice.pick([0, 0, 20, 200]),
     delay: dice.pick([0, 0, 5, 40]),
   }
@@ -33,7 +34,7 @@ function* smaller(plan: Family): Generator<Family> {
   if (plan.before) yield { ...plan, before: 0 }
   if (plan.sigwait) yield { ...plan, sigwait: false }
   if (plan.putsOff) yield { ...plan, putsOff: false }
-  if (plan.orphan) yield { ...plan, orphan: false }
+  if (plan.orphan !== Orphan.NONE) yield { ...plan, orphan: Orphan.NONE }
   if (plan.poll) yield { ...plan, poll: false }
   if (plan.codes.length > 1) yield { ...plan, codes: plan.codes.slice(0, -1) }
   if (plan.news !== News.DEFAULT) yield { ...plan, news: News.DEFAULT }

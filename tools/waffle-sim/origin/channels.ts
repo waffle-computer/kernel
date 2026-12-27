@@ -1,3 +1,4 @@
+import { cloneByEngine } from "../engine-errors.ts"
 import { OriginTaskKind, realmTasks, type OriginTasks } from "./tasks.ts"
 
 /** A page as the channels see it: one that is suspended or closed neither posts nor hears. */
@@ -80,7 +81,7 @@ export class ChannelHub {
     this.traffic.push({ page: page.name, channel: name, message })
     for (const peer of Array.from(this.subscribers)) {
       if (peer === from || peer.name !== name) continue
-      this.send(peer, structuredClone(message))
+      this.send(peer, cloneByEngine(message))
     }
   }
 
