@@ -9,6 +9,7 @@ import { THREADS } from "../hosts/in-page.ts"
 import { processesOf } from "./folder.ts"
 import { Engine, isPlaywright, type Kernel, type PlaywrightEngine } from "./names.ts"
 import { ANSWER, type PageAnswer, safariPlace, SafariSession } from "./safari.ts"
+import { openPlainChromium } from "./plain-chromium.ts"
 import { type Plan, planned } from "./plan.ts"
 import { programFile } from "./programs.ts"
 import type { Site } from "./sites.ts"
@@ -61,6 +62,8 @@ export interface PageOptions {
   readonly folder?: string
   /** Takes the browser and the tab of this one, so that only one of the two is open at a time. */
   readonly beside?: TestPage | undefined
+  /** Its tabs are hidden and stopped as a person's are, see `openPlainChromium`. */
+  readonly isPlain?: boolean
 }
 
 /** The processes that run pages. */
@@ -83,7 +86,7 @@ export class TestPage {
     private readonly engine: Engine,
     /** With a slash at its end. */
     readonly url: string,
-    readonly profile: string,
+    public profile: string,
     private readonly options: PageOptions,
   ) {}
 
@@ -127,6 +130,11 @@ export class TestPage {
       return this.safari.asContext()
     }
     if (!isPlaywright(engine)) throw new Error(`${engine} has no page`)
+    if (this.options.isPlain) {
+      const { context, profile } = await openPlainChromium(run)
+      this.profile = profile
+      return context
+    }
     // OPFS needs a profile on disk in WebKit.
     return run.lifecycle.persistent(
       engine,

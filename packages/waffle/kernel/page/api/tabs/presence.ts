@@ -33,6 +33,8 @@ const HIDDEN = "The page hid before its runtime could start"
 const LEFT = "This page left the workspace's presence"
 const ANOTHER_LEADER = "Another page leads the workspace"
 const PARKED = "The leader parked its storage"
+/** Nobody has begun or stopped to look at the page then. */
+const SAYS_NOTHING: ReadonlySet<Sight> = new Set([Sight.Focused, Sight.Stopped, Sight.Resumed])
 const STORAGE_ENDED = "The leader's runtime no longer holds the workspace's storage"
 const CLEARED =
   "The site's data was cleared while this page was open. Reload the page to open the workspace again."
@@ -248,7 +250,7 @@ export class Presence implements WorkspacePresence {
   // Whether somebody looks
 
   private see(sight: Sight): void {
-    if (sight === Sight.Focused) return
+    if (SAYS_NOTHING.has(sight)) return
     this.isSeen = sight !== Sight.Hidden && sight !== Sight.Left && !this.around.view?.isHidden()
     this.leader?.see(this.isSeen)
     if (this.isSeen) this.isShown()
