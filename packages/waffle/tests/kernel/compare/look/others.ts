@@ -174,6 +174,10 @@ export const pipes: Part = (seen, all) => {
 }
 
 const TWO_WORDS = 2 ** 32
+/** Below 0 is what isn't in the store. `LockPlace` in `ground/src/tables/locks.rs` makes that of a kind and of a number that it has there. */
+const KIND_SHIFT = 24
+const elsewhere = (place: number): string =>
+  `number ${~place & ((1 << KIND_SHIFT) - 1)} of kind ${~place >> KIND_SHIFT}`
 export const locks: Part = ({ words, files, processes }, all) => {
   const long = (at: number): number => (words[at]! >>> 0) + (words[at + 1]! >>> 0) * TWO_WORDS
   for (let i = 0; i < ModuleRows.MAX_LOCKS; i++) {
@@ -188,7 +192,8 @@ export const locks: Part = ({ words, files, processes }, all) => {
         : `an open file, ${processes.descriptorOf(owner)},`
     const end = long(row + Lock.End)
     const range = `from ${long(row + Lock.Start)} to ${end === NO_END ? "its end" : end}`
-    const file = files.pathOf(inode) ?? "a file without a name"
+    const inStore = files.pathOf(inode) ?? "a file without a name"
+    const file = inode < 0 ? elsewhere(inode) : inStore
     all.set(`lock of ${by} on ${file} ${range}`, { [LockMode[mode]!.toLowerCase()]: "" })
   }
 }

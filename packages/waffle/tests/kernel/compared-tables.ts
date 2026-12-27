@@ -370,8 +370,17 @@ const hasNoProcess = (table: Int32Array, row: number): boolean =>
 /** What is behind the name of a socket. */
 const isBehindName = (table: Int32Array, row: number, field: number): boolean =>
   field >= Socket.Name + Math.ceil(table[row + Socket.NameLength]! / WORD_BYTES)
-/** `Own` says who made these, or whom a FIFO has met. In the row of any other file it is what the last one has left there. */
-const WITH_OWN: readonly number[] = [FileKind.PipeRead, FileKind.PipeWrite, Kind.SOCKET, Kind.FIFO]
+/**
+ * `Own` says who made these, whom a FIFO has met, or what a file in a folder of the computer is. In the row of any other file it is what
+ * the last one has left there.
+ */
+const WITH_OWN: readonly number[] = [
+  FileKind.PipeRead,
+  FileKind.PipeWrite,
+  Kind.SOCKET,
+  Kind.FIFO,
+  Kind.FOLDER,
+]
 const isLeftByAnother = (table: Int32Array, row: number, field: number): boolean =>
   field === F.Own && !WITH_OWN.includes(table[row + F.Kind]!)
 /**
@@ -778,14 +787,16 @@ export function comparedWords(tables: Tables, undone = false): Tables {
   return { at, kernel: into.kernel, store: into.store, watches: blocks }
 }
 function keepWords(rule: Table, table: Int32Array, into: Int32Array, undone: boolean): void {
-  const { from, rows, words, times = [], isUnused } = rule
+  const { from, rows, words, times = [], isUnused, isOwn } = rule
   const end = from + rows * words
   into.set(table.subarray(from, end), from)
-  if (!undone && times.length === 0) return
-  const fields = undone && isUnused ? upTo(words) : []
+  const skips = [isOwn, undone ? isUnused : undefined].filter((skip) => skip !== undefined)
+  if (!undone && skips.length === 0 && times.length === 0) return
+  const fields = skips.length > 0 ? upTo(words) : []
   for (let row = from; row < end; row += words) {
     for (const field of times) into[row + field] = 0
     if (undone) for (const field of idleIn(rule, table, row)) into[row + field] = 0
-    for (const field of fields) if (isUnused!(table, row, field)) into[row + field] = 0
+    for (const field of fields)
+      if (skips.some((skip) => skip(table, row, field))) into[row + field] = 0
   }
 }

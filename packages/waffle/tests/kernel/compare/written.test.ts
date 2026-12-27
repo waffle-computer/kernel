@@ -3,11 +3,14 @@ import { afterAll, describe, expect, test } from "bun:test"
 import {
   BLOCK_BYTES,
   F,
+  FILE_BASE,
+  FileKind,
   G,
   HandleField,
   Head,
   InodeField as I,
   LineWord,
+  MAX_FILES,
   ModuleRows,
   P,
   PageField,
@@ -598,6 +601,23 @@ describe("another word in the tables", () => {
       },
       HANG_MS,
     )
+  const free = FILE_BASE + (MAX_FILES - 1) * F.WORDS
+  /** `~` of the Worker that has told the host, as Rust leaves it, and the next file on its list. */
+  const onList = { [F.Own]: -3, [F.Target]: 5 }
+  for (const [what, words, state, undone, isSeen] of [
+    ["was on the list of closed files", onList, asItIs, false, false],
+    ["was on that list, after a stop", onList, afterStop, true, false],
+    ["was on that list and says more", { ...onList, [F.Aux]: 1 }, asItIs, false, true],
+    ["was on no list", { [F.Own]: 3, [F.Target]: 5 }, asItIs, false, true],
+  ] as const)
+    test(`counts for both or for nobody in a free row that ${what}`, () => {
+      const [right, other] = [comparable(live), comparable(live)]
+      const before = state(right)
+      expect(other.kernel[free + F.Kind]).toBe(FileKind.Free)
+      for (const [field, word] of Object.entries(words)) other.kernel[free + Number(field)] = word
+      expect(differences(right, other, undone).length > 0).toBe(isSeen)
+      expect(unlikeIn(before, state(other)).length > 0).toBe(isSeen)
+    })
 })
 /** With another number somewhere. */
 const another = (words: Int32Array): Int32Array =>
