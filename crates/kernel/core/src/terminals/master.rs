@@ -70,6 +70,10 @@ pub fn write(locked: Locked, me: Caller, file: FileId, bytes: u32) -> Result<u32
     let room = ring::RAW.saturating_sub(head.wrapping_sub(row.line().raw_tail().get()));
     let count = bytes.min(STAGE_BYTES).min(room);
     if count == 0 {
+        // The descriptor may have changed sides since the check for an empty write.
+        if bytes == 0 {
+            return Ok(0);
+        }
         let seen = wait_if_it_may(locked, me, file, row.master_wait())?;
         return Err(Stop::NotYet(seen));
     }
