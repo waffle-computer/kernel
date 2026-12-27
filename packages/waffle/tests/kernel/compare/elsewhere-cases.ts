@@ -1,10 +1,17 @@
 /**
- * Calls that lead into a directory whose files are not in the tables. Rust leaves each of them to whoever knows those files, but for
- * those that only ask what the tables say of an open file, and for its end.
+ * Calls that lead into a directory whose files are not in the tables. Whoever knows those files makes them, but for those that only ask what
+ * the tables say of an open file, and for its end.
  */
 import { FdFlag, SetTime, Whence } from "../../../kernel/abi/wire.ts"
 import { Access, Ctl, Ioctl, LockMode, STAT_BYTES } from "../core.ts"
-import { FOLDER, mountOutside, mountProc, openInFolder, withKind } from "../core/outside.ts"
+import {
+  FOLDER,
+  mountOutside,
+  mountProc,
+  openInFolder,
+  refuseThere,
+  withKind,
+} from "../core/outside.ts"
 import { childOf, type Cases, close, CREATE, CWD, dup2, neverWaits, open, stat } from "./case.ts"
 import type { Answer, Program } from "./program.ts"
 
@@ -55,6 +62,7 @@ function poll(p: Program, awaited: number): Answer {
   return p.call("poll_oneoff", question, 1)
 }
 
+/** Here whoever knows the files refuses, so all of it stays as it was. */
 const CALLS: Cases = {
   "look at a directory whose files are elsewhere": {
     prepare: mounted,
@@ -293,7 +301,16 @@ const ENDS: Cases = {
 }
 export const ELSEWHERE_CASES: Cases = {
   ...Object.fromEntries(
-    Object.entries(CALLS).map(([name, each]) => [name, { ...each, notInRust: true }]),
+    Object.entries(CALLS).map(([name, each]) => [
+      name,
+      {
+        ...each,
+        call(p: Program): unknown {
+          refuseThere(p.world)
+          return each.call(p)
+        },
+      },
+    ]),
   ),
   ...IN_TABLES,
   ...LOCKS,
