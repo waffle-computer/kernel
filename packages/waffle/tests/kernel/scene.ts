@@ -37,6 +37,8 @@ export async function chooseForFile(
 
 /** For a test that does something at each step of a Worker. Of the two builds in Rust only the one for tests has steps. */
 export const testSteps = test.skipIf(coreNamed(process.env.LAB_CORE) === Core.RUST)
+/** Only for one that hangs. With each order in which threads can leave, all steps take more than 20 seconds on a busy machine. */
+export const ALL_STEPS_HANG_MS = 180_000
 
 /** The same one each time. */
 export function sceneOf(host: Hosted): Promise<World> {
