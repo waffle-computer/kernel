@@ -13,18 +13,17 @@ import {
   SetTime,
 } from "../../../kernel/abi/wire.ts"
 import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
-import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Errno, FOLLOW, P } from "../core.ts"
 import { clock, stopClock } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, runCases } from "./findings.ts"
-import { BUFFER, OUT } from "./program.ts"
+import { GROUP, nameOf, OTHERS, Piped, USER } from "./piped.ts"
+import { BUFFER } from "./program.ts"
 import { access, chmod, setTimes, truncate } from "./programs.ts"
 import { childOf } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
-import { WatchProgram } from "./watching-program.ts"
 
-const [USER, GROUP, OTHERS] = [1000, 100, 1001]
 /** Of calls that don't follow a link at the end of the path. */
 const NO_FOLLOW = 0
 /** What `access` asks for. */
@@ -34,32 +33,9 @@ const ALL_RIGHTS = [May.BE_THERE, May.RUN, May.READ] as const
 const RIGHTS_WHEN_CLOSED = [May.BE_THERE, May.RUN] as const
 const BOTH_NOW: number = SetTime.ATIME_NOW | SetTime.MTIME_NOW
 const PROC_FILES = 0x9fa0
-const nameOf = (fd: number, pid: number | string = "self"): string => `/proc/${pid}/fd/${fd}`
 
-/** A process with a pipe, and descriptors that are open on links. */
-class Links {
-  readonly h = new Hand(false)
-  readonly program: WatchProgram
-  /** A file with a lower number than all others. */
-  readonly first: number
-  readonly reads: number
-  readonly writes: number
-  constructor(readonly f: Findings) {
-    this.h.addProc()
-    this.program = new WatchProgram(this.h)
-    this.h.world.kernel.beFirst(0)
-    this.become(USER, GROUP)
-    f.equal("open", this.program.open("/etc/passwd"), 0)
-    this.first = this.program.opened!
-    f.equal("pipe", this.program.pipe(), 0)
-    this.reads = this.program.view.getInt32(OUT, true)
-    this.writes = this.program.view.getInt32(OUT + Int32Array.BYTES_PER_ELEMENT, true)
-  }
-  become(uid: number, gid: number): void {
-    const { kernel } = this.h.world
-    kernel.setProc(this.h.task.slot, P.Uid, uid)
-    kernel.setProc(this.h.task.slot, P.Gid, gid)
-  }
+/** A process with descriptors that are open on links. */
+class Links extends Piped {
   /** A descriptor that is open on this link itself. */
   on(link: string): number {
     const errno = this.program.open(link, 0, 0, Open.PATH, NO_FOLLOW)
@@ -140,16 +116,16 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "and so it does when what that link leads to is closed, or something else has its number"(f) {
     const all = new Links(f)
-    const { first, h, program, reads } = all
-    const link = all.on(nameOf(reads))
-    f.equal("close the pipe", program.close(reads), 0)
-    // Whatever is opened meanwhile gets this number, and not that of the pipe.
-    f.equal("close the first one", program.close(first), 0)
+    const { h, program, reads, writes } = all
+    const link = all.on(nameOf(writes))
+    f.equal("close one end", program.close(writes), 0)
+    // Whatever is opened meanwhile gets this lower number, and not the one that the link is about.
+    f.equal("close the other end", program.close(reads), 0)
     all.isTheLink("closed", nameOf(link), () => program.fstat(link), RIGHTS_WHEN_CLOSED)
-    f.equal("the first one again", program.open("/etc/passwd"), 0)
+    f.equal("a file", program.open("/etc/passwd"), 0)
     f.equal("another file", program.open("/etc/passwd"), 0)
-    f.equal("which has the number of the pipe", program.opened, reads)
-    all.isTheLink("given away", nameOf(link), () => program.lstat(nameOf(reads)))
+    f.equal("which has the number of the first end", program.opened, writes)
+    all.isTheLink("given away", nameOf(link), () => program.lstat(nameOf(writes)))
     isAllInRust(f, h)
     f.isWhole(h)
   },
