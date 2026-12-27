@@ -128,13 +128,20 @@ testInRust(
     const rust = pageFiles.inRust!
     const placeOf = rust.placeOf.bind(rust)
     const identityOf = pageFiles.identityOf.bind(pageFiles)
-    let [looks, isAnother] = [0, false]
+    let hasLeft = false
+    let isAnother = false
     rust.placeOf = (...given) => {
-      isAnother = looks++ === 0
-      return placeOf(...given)
+      const place = placeOf(...given)
+      isAnother = !hasLeft && typeof place === "string"
+      return place
     }
-    // Another directory has the row then.
-    pageFiles.identityOf = (row) => (isAnother ? -1 : identityOf(row))
+    // Another directory has the row then. The program finds its own one with its next look, and asks with the number of that.
+    pageFiles.identityOf = (row) => {
+      if (!isAnother) return identityOf(row)
+      hasLeft = true
+      isAnother = false
+      return -1
+    }
     expect(await program("cat", "/lib/none")).toBe("NOENT")
     expect([asked, questions()]).toEqual([["/lib/none"], 2])
   },
