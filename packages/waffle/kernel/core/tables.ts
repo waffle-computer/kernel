@@ -45,6 +45,9 @@ const lanesAreaOf = (at: KernelLayout, workers: number): number =>
 /** And its room for the calls of all lanes, which is as large as the window of one. */
 export const laneRoomOf = (at: KernelLayout, workers: number): number =>
   lanesAreaOf(at, workers) + AREA.BYTES
+/** The table of the shared memories comes last, when there is one. */
+const groupsOf = (at: KernelLayout, workers: number): number =>
+  upTo(laneRoomOf(at, workers) + WINDOW_BYTES, ALIGNED)
 function areaAt(at: KernelLayout, workers: number, worker: number): number {
   if (worker === PAGE_OWNER) return areasOf(at)
   if (worker === LANES) return lanesAreaOf(at, workers)
@@ -68,18 +71,23 @@ function reachOf(at: KernelLayout): number {
   const stays = bytesAt(at, stayWord(at, maskOf(at.inodes)) + 1)
   return Math.max(processes, stays, ...ends)
 }
+function tablePages(at: KernelLayout, { workers }: Areas, groups?: GroupTable): number {
+  const end = groupsOf(at, workers)
+  return Math.ceil(Math.max(end + (groups ? groupTableBytes(groups) : 0), reachOf(at)) / PAGE)
+}
+/** How much `newTables` takes. */
+export const tableBytes = (at: KernelLayout, areas: Areas): number => tablePages(at, areas) * PAGE
 /**
  * What the lanes need is behind the areas of the Workers. Any page can get a program behind a lane later, and by then all Workers have
  * this memory. So it is there from the start: Safari takes all that a shared memory may grow to at once, so a later one would save
  * nothing. With `groups`, programs can share a memory, and their table is last.
  */
-export function newTables(at: KernelLayout, { workers }: Areas, groups?: GroupTable): Tables {
-  const end = upTo(laneRoomOf(at, workers) + WINDOW_BYTES, ALIGNED)
-  const bytes = Math.max(end + (groups ? groupTableBytes(groups) : 0), reachOf(at))
-  const pages = Math.ceil(bytes / PAGE)
+export function newTables(at: KernelLayout, areas: Areas, groups?: GroupTable): Tables {
+  const { workers } = areas
+  const pages = tablePages(at, areas, groups)
   const tables = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
   begin(tables.buffer as unknown as SharedArrayBuffer)
-  if (groups) formatGroups(new Int32Array(tables.buffer), end, groups)
+  if (groups) formatGroups(new Int32Array(tables.buffer), groupsOf(at, workers), groups)
   return { tables, workers }
 }
 /** The bytes that belong to the module of one Worker or of the page. */

@@ -6,7 +6,7 @@
 import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join, relative, sep } from "node:path"
-import { compileCore } from "../../../kernel/core/load.ts"
+import { compileCore, modulesFrom } from "../../../kernel/core/load.ts"
 import { CORE_FILE } from "../../../kernel/core/source.ts"
 import { newTables } from "../../../kernel/core/tables.ts"
 import { buildPauses, compile, coreForPage, KERNEL } from "../../../scripts/build-kernel.ts"
@@ -171,7 +171,7 @@ export async function coreOfPage(
 ): Promise<BuiltCore & Pick<WasmParts, "fingerprint">> {
   const [all, planted] = changed(changes)
   const folder = builtFrom(all)
-  const modules = await compileCore((file) => Bun.file(join(folder, file)).bytes())
+  const modules = await compileCore(modulesFrom((file) => Bun.file(join(folder, file)).bytes()))
   return { modules, planted, fingerprint: `${hashOf(all)} ${planted}` }
 }
 
