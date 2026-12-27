@@ -149,7 +149,7 @@ fn readiness_of(
     let reads = Ready::READ.only_if(want.reads());
     let writes = Ready::WRITE.only_if(want.writes());
     Ok(match Behind::of(row.kind().get()) {
-        Behind::Store => reads.and(writes),
+        Behind::Store | Behind::Folder => reads.and(writes),
         Behind::Pipe(End::Read) => {
             let pipe = row.pipe().get();
             let is_over = Ready::HANGUP.only_if(pipes::is_over(pipe));
