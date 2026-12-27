@@ -201,10 +201,10 @@ export const OUTSIDE_FACTS = {
   /** The number of the folder's file system for programs. */
   DEVICE: 3,
   /** Of an open file: the word `F.Flags` of its row, and its type as Preview 1 counts them. */
-  FLAGS: 4,
-  TYPE: 5,
+  FILE_FLAGS: 4,
+  FILE_TYPE: 5,
   /** The row of the file that a program has got last. */
-  FILE: 6,
+  FILE_ROW: 6,
   WORDS: 7,
 } as const
 const OUTSIDE_AT = LEFT_AT + LEFT_ROOM * LEFT.WORDS * 4
