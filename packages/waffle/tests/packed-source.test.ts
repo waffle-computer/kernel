@@ -535,7 +535,8 @@ export const use = (gate: Gate, value: Loose) => {
 })
 
 test("a module may listen for the event called freeze", () => {
-  const listen = 'export const listen = (page: EventTarget) => page.addEventListener("freeze", null)'
+  const listen =
+    'export const listen = (page: EventTarget) => page.addEventListener("freeze", null)'
   expect(() => rewrite({ "core/listen.ts": `${listen}\n` })).not.toThrow()
 })
 

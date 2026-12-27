@@ -4,9 +4,8 @@ import type { Life, Machine } from "../../../../../kernel/page/api/page.ts"
 import { type PageView, Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import { Fate, hearOfVolume } from "../../../../../kernel/page/api/life/volume-news.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
-import { waitForStop } from "../../../../../kernel/page/leave.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
-import { fileState, isHidden, letGo, setFileState } from "../../../../../store/disk/disk-hold.ts"
+import { fileState, isHidden, setFileState } from "../../../../../store/disk/disk-hold.ts"
 import { OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
 import { DiskHold, FileState, Head } from "../../../core.ts"
 import { quiet, until } from "../tabs/played-site.ts"
@@ -29,6 +28,7 @@ class Eyes implements PageView {
     private isOn = true,
     private readonly isPhone = false,
     readonly lastSaveMs?: number,
+    readonly lockMs?: number,
   ) {}
   get listening(): number {
     return this.listeners.size
@@ -137,7 +137,9 @@ test("a page that is left waits for its last save as long as it may", async () =
 test.each([FileState.OPEN, FileState.CLOSING, FileState.RETURNING, FileState.LEAVING])(
   "a page that is left and then stopped waits until its disk Worker has given the lock back, from state %p on",
   async (state) => {
-    const { w } = await running(new Eyes(), saved("hidden"))
+    // No time for the last save, so that only the stop waits.
+    const eyes = new Eyes(true, false, 0, PATIENT_MS)
+    const { w } = await running(eyes, saved("hidden"))
     setFileState(w, state)
     // Another thread, because the page keeps this one busy.
     const worker = new Worker(new URL("line-worker.ts", import.meta.url).href)
@@ -146,8 +148,8 @@ test.each([FileState.OPEN, FileState.CLOSING, FileState.RETURNING, FileState.LEA
       worker.onmessage = resolve
       worker.postMessage(w)
     })
-    letGo(w)
-    waitForStop(w, PATIENT_MS)
+    eyes.see(Sight.Left)
+    eyes.see(Sight.Stopped)
     expect(fileState(w)).toBe(FileState.CLOSED)
   },
 )

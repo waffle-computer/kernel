@@ -30,6 +30,8 @@ const Value = { OLD: 1, NEW: 2, OTHERS: 3 } as const
 const FINISHED = "the program has finished"
 /** Longer than a disk Worker that waits needs for its next look. */
 const LOOKS_MS = 600
+/** The disk Worker waits by then. */
+const LATER_MS = 20
 
 /** Tells of each change of a file once it is done, and of each time that a file was closed. */
 class WatchedStorage extends FakeStorage {
@@ -293,41 +295,46 @@ test("a page that comes back while its file is being closed keeps the lock, and 
   expect({ how, locks: scene.locks }).toEqual({ how: FINISHED, locks: [] })
   expect(foundIn(scene.data)).toBe(Value.NEW)
 })
-/** What the page does before each stop, and once it goes on after it. */
-const STOPPED_OFTEN = [
-  { who: "a tab that keeps its volume", before: () => {}, after: () => {} },
-  { who: "a page that is left and gone back to", before: letGo, after: takeBack },
-]
-const oftenStopped = STOPPED_OFTEN.flatMap((page) => [
-  { ...page, when: "at once", afterMs: 0 },
-  { ...page, when: "a while later", afterMs: 20 },
+const oftenStopped = [
+  { who: "a tab that keeps its volume", isLeft: false },
+  { who: "a page that is left and gone back to", isLeft: true },
+].flatMap((page) => [
+  { ...page, when: "at once", isAtOnce: true },
+  { ...page, when: "a while later", isAtOnce: false },
 ])
 test.each(oftenStopped)(
   "$who, is stopped in the middle of many saves in a row and goes on $when, saves everything in the end",
-  async ({ before, after, afterMs }) => {
+  async ({ isLeft, isAtOnce }) => {
     const scene = await Scene.open()
     const { w, storage } = scene
     const most = 2 * LOSSES_MOST
     let stops = 0
     const stop = (): void => {
       if (stops === most || isStopped(w)) return
-      before(w)
+      if (isLeft) letGo(w)
       tellStopped(w, true)
     }
     const goOn = (): void => {
       tellStopped(w, false)
-      after(w)
+      if (isLeft) takeBack(w)
     }
     const stopEachSave = (at: Scene): void => {
       at.askSync()
       storage.onChange = stop
       storage.onClose = () => {
         stops++
-        if (afterMs === 0) goOn()
-        else setTimeout(goOn, afterMs)
+        if (isAtOnce) goOn()
+        // One that has given its volume away sleeps where the program has its turn.
+        else if (!isLeft) setTimeout(goOn, LATER_MS)
       }
     }
-    const how = await scene.play(Infinity, stopEachSave, (at) => at.untilSaved())
+    const how = await scene.play(Infinity, stopEachSave, function* (at) {
+      while (!at.isSaved) {
+        if (isStopped(w) && fileState(w) === FileState.CLOSED) goOn()
+        yield
+      }
+      yield* at.untilSaved()
+    })
     expect({ how, stops }).toEqual({ how: FINISHED, stops: most })
     expect(foundIn(scene.data)).toBe(Value.NEW)
   },

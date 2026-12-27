@@ -49,6 +49,8 @@ export interface PageView {
   isStoppedWhenHidden(): boolean
   /** So long a page that is left may wait for its last save. Without it, as long as a person who goes on hardly notices. */
   readonly lastSaveMs?: number
+  /** And so long one that is about to be stopped may wait until its volume's lock is free. */
+  readonly lockMs?: number
   /** Answers how to end it. */
   listen(listener: (sight: Sight) => void): () => void
 }
@@ -142,7 +144,7 @@ export class Parking {
   private halt(): void {
     if (!this.w) return
     tellStopped(this.w, true)
-    if (this.isAway) waitForStop(this.w)
+    if (this.isAway) waitForStop(this.w, this.view.lockMs)
   }
   /** One that has given its volume away takes it back only when somebody looks at it. */
   private goOn(): void {
@@ -198,11 +200,27 @@ export function pageView(): PageView | undefined {
       const shown = (event: Event) => (isRestored(event) ? Sight.Restored : undefined)
       // Called on the page itself, because packing lets a module name the event `freeze` only there.
       document.addEventListener("visibilitychange", tell(seen), { signal })
-      document.addEventListener("freeze", tell(() => Sight.Stopped), { signal })
-      document.addEventListener("resume", tell(() => Sight.Resumed), { signal })
-      globalThis.addEventListener("pagehide", tell(() => Sight.Left), { signal })
+      document.addEventListener(
+        "freeze",
+        tell(() => Sight.Stopped),
+        { signal },
+      )
+      document.addEventListener(
+        "resume",
+        tell(() => Sight.Resumed),
+        { signal },
+      )
+      globalThis.addEventListener(
+        "pagehide",
+        tell(() => Sight.Left),
+        { signal },
+      )
       globalThis.addEventListener("pageshow", tell(shown), { signal })
-      globalThis.addEventListener("focus", tell(() => Sight.Focused), { signal })
+      globalThis.addEventListener(
+        "focus",
+        tell(() => Sight.Focused),
+        { signal },
+      )
       return () => over.abort()
     },
   }
