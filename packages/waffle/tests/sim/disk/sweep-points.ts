@@ -1,7 +1,7 @@
 import { FaultKind, type Fault } from "./device.ts"
-import { AfterFailure, Survival, type Survivors } from "./medium.ts"
+import { AfterFailure, NOTHING_SURVIVES, Survival, type Survivors } from "./medium.ts"
 import { OpKind, type Op } from "./model.ts"
-import { NOTHING_SURVIVES, op, turn, type DiskInput } from "./scenario.ts"
+import { op, turn, type DiskInput } from "./scenario.ts"
 import { End, type Turn } from "./tab.ts"
 
 type Turns = readonly Turn[]

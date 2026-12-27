@@ -4,7 +4,7 @@ export enum Flag {
   DOWN = 0,
   UP = 1,
 }
-/** What `FAILED` says. The kernel only asks whether it is 0. */
+/** What `FAILED` says. Who wants to know whether anything can still be saved asks only whether it is 0. For `IN_DOUBT` see `hasUnsaved`. */
 export enum Failed {
   NO = 0,
   YES = 1,

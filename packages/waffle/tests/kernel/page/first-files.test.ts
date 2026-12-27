@@ -244,17 +244,12 @@ test("the next start makes what one that ended half way has left out", async () 
   close()
 })
 
-test.each(["/tmp", "/work"])("a start says that it can't make %s", async (path) => {
-  const volume = new MemoryFile()
-  const first = pageOn(volume)
-  await installImage(first.files, FIRST)
-  const { system } = first.beside
-  expect(system.rmdir(path)).toBe(0)
-  expect(system.write(path, text.encode("a file"))).toBe(6)
-  first.close()
-  const { files, close } = pageOn(volume)
-  await expect(installImage(files, FIRST)).rejects.toThrow(`${path}: ${-StoreErrno.NOTDIR}`)
-  close()
+test("a start says where a file is in the way of its programs", async () => {
+  const { files, beside } = pageOn()
+  expect(beside.system.write("/usr", text.encode("a file"))).toBe(6)
+  await expect(installImage(files, FIRST)).rejects.toThrow(
+    new RegExp(`^/usr/bin.*: ${-StoreErrno.NOTDIR}$`),
+  )
 })
 
 test("a start makes the directory that a link names, and puts the programs there", async () => {

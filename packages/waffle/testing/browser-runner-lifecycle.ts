@@ -55,7 +55,7 @@ type Owner<T extends Browser | BrowserContext> = BrowserResourceOwner & {
   parent?: Owner<Browser>
 }
 /** What a runner may choose about the browser itself. */
-export type BrowserSettings = Pick<LaunchOptions, "channel" | "firefoxUserPrefs">
+export type BrowserSettings = Pick<LaunchOptions, "args" | "channel" | "firefoxUserPrefs">
 type NavigationServerObserver = (event: NavigationServerEvent) => void
 function acquireNavigationObserver(
   getObserver: () => NavigationServerObserver,
@@ -293,6 +293,7 @@ export class BrowserRunnerLifecycle {
   async launch(
     name: keyof typeof engines,
     env?: Readonly<Record<string, string>>,
+    settings: BrowserSettings = {},
   ): Promise<Browser> {
     this.assertLive()
     if (name === "firefox") {
@@ -304,8 +305,10 @@ export class BrowserRunnerLifecycle {
         )
       this.assertLive()
     }
-    const { creation, processes } = launchTracked(name, this.launchOptions(env), (options) =>
-      engines[name].launch(options),
+    const { creation, processes } = launchTracked(
+      name,
+      { ...this.launchOptions(env), ...settings },
+      (options) => engines[name].launch(options),
     )
     const owner: Owner<Browser> = {
       confirmFailedLaunch: this.failedLaunchConfirmation(name),
