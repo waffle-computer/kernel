@@ -280,7 +280,7 @@ const cases: Cases = {
     closes(opens("/way", DIRECTORY, ActsAs.Itself))
     f.isWhole(h)
   },
-  "with as many open files as a process can have, TypeScript opens more"(f) {
+  "the page has as many files open as a process can have, and no more"(f) {
     const h = new Hand(false)
     const both = new Both(h.world)
     const { rust } = both
@@ -291,7 +291,7 @@ const cases: Cases = {
       rust.open("/one", OpenFlag.READ, 0, { acts: ActsAs.Itself })
     let handle = open()
     for (; handle !== undefined && handle > 0; handle = open()) handles.push(handle)
-    f.equal("one more", handle, undefined)
+    f.equal("one more", handle, -Errno.MFILE)
     f.equal("so many", handles.length, MAX_FDS)
     f.equal("each has a handle of its own", new Set(handles).size, handles.length)
     for (const handle of handles) f.equal("close", rust.close(handle), 0)
