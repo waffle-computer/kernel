@@ -4,6 +4,7 @@ import { Making, type Order } from "../../../../../kernel/core/making.ts"
 import type { LazyPathMaterializer } from "../../../../../kernel/page/types/files.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
 import { StoreErrno } from "../../../core.ts"
+import { isInRust } from "../../../core/files.ts"
 import { endAll, forever, looked, type Reader, soon, start } from "./reader.ts"
 import { chooseForFile } from "../../../scene.ts"
 
@@ -106,6 +107,36 @@ test("a loader isn't asked any more once its registration has ended", async () =
   go.resolve()
   expect(await reading).toBe("NOENT")
   expect(asked).toEqual(["first"])
+})
+
+test.skipIf(!isInRust())("a vanished directory does not block another lazy prefix", async () => {
+  const reader = await start()
+  const { filesystem, program, pageFiles, beside } = reader
+  reader.lookNoMore()
+  await filesystem.mkdirp("/lib/gone")
+  await filesystem.mkdirp("/lib/other")
+  const reported = spyOn(globalThis, "reportError").mockImplementation(() => {})
+  const rust = pageFiles.inRust!
+  const open = rust.open.bind(rust)
+  let scans = 0
+  rust.open = (...given) => {
+    if (given[0] === "/lib/gone" && ++scans === 1)
+      expect(beside.system.rmdir("/lib/gone")).toBe(0)
+    return open(...given)
+  }
+  const { asked, load } = loaderOf(reader, {
+    "/lib/other/file": "other",
+    "/lib/gone/deep/file": "back",
+  })
+  filesystem.registerLazyPaths({ prefixes: ["/lib/gone", "/lib/other"] }, load)
+  expect(await program("cat", "/lib/other/file")).toBe("other")
+  expect(scans).toBe(1)
+  await filesystem.mkdirp("/lib/gone/deep")
+  filesystem.registerLazyPaths({ prefixes: ["/lib/gone"] }, load)
+  expect(await program("cat", "/lib/gone/deep/file")).toBe("back")
+  expect(scans).toBeGreaterThan(1)
+  expect(asked).toEqual(["/lib/other/file", "/lib/gone/deep/file"])
+  expect(reported).not.toHaveBeenCalled()
 })
 
 test("programs go on when a directory can't be read, and find its names after the next look", async () => {
