@@ -8,7 +8,17 @@ import { DiskCore, type Listed } from "../../../kernel/core/disk.ts"
 import { fileAt } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { eachRecord, Saved } from "../../../kernel/core-ts/files/src/shared/records.ts"
 import { repair } from "../../../../../lab/combined/core/stops.ts"
-import { Changes, type Copy, DISK_OWNER, END, Head, InodeField, ModeFlag, PageField, PageState } from "../core.ts"
+import {
+  Changes,
+  type Copy,
+  DISK_OWNER,
+  END,
+  Head,
+  InodeField,
+  ModeFlag,
+  PageField,
+  PageState,
+} from "../core.ts"
 import {
   clearOldLinks,
   copyInto,
@@ -95,10 +105,15 @@ const cases: Cases = {
     const before = takenInTypeScript(copyOf(volume.tables))
     for (const records of [before.records, takeAll(core).records]) {
       const found = new Map<number, number>()
-      for (const words of records) eachRecord(words, {
-        inode: (id, _cut, from, start) => void found.set(id, from[start + Saved.MODE]!),
-        drop() {}, unname() {}, name() {}, text() {}, placed() {},
-      })
+      for (const words of records)
+        eachRecord(words, {
+          inode: (id, _cut, from, start) => void found.set(id, from[start + Saved.MODE]!),
+          drop() {},
+          unname() {},
+          name() {},
+          text() {},
+          placed() {},
+        })
       for (const [file, mode] of expected) f.equal("saved mode", found.get(file), mode)
     }
   },

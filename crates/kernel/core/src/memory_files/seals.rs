@@ -2,11 +2,12 @@
 //! publishes the change, including after a wait for pages.
 use super::object;
 use crate::attributes::node_behind;
-use crate::calls::begin;
+use crate::calls::{Caller, begin};
 use abi::layout::{Errno, FileKind, store};
 use abi::{Answer, Refusal, Small};
 use ground::ids::{InodeId, Node};
 use ground::lock::{self, Locked, Quiet};
+use ground::packed::Packed;
 use ground::tables::memory_objects::MemoryObject;
 use ground::tables::store::Mode;
 
@@ -20,57 +21,67 @@ const CONTENTS: u32 = SHRINK | GROW | WRITE | FUTURE_WRITE;
 const ALL: u32 = SEAL | CONTENTS | EXEC;
 const EXECUTE: u32 = 0o111;
 
-/// The six bits fit in a byte, so a result and its error tag fit one register.
-struct Seals(u8);
+struct Seals(u32);
 impl Small for Seals {
     #[inline(always)]
     fn small(self) -> u32 {
-        u32::from(self.0)
+        self.0
     }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn get_seals(caller: u32, fd: i32) -> Answer {
-    seals(caller, fd, None)
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let inode = sealable(locked.quiet(), caller, fd, false).unpack()?;
+        // A named tmpfs file always starts sealed against adding seals.
+        let seals = match object(locked.quiet(), inode) {
+            Some(row) if !row.name().is(None) => row.seals().get(),
+            _ => SEAL,
+        };
+        Ok::<_, Refusal>(Seals(seals))
+    })
+    .into()
 }
+
 #[unsafe(no_mangle)]
 pub extern "C" fn add_seals(caller: u32, fd: i32, bits: u32) -> Answer {
-    seals(caller, fd, Some(bits))
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let inode = sealable(locked.quiet(), caller, fd, true).unpack()?;
+        if bits & !ALL != 0 {
+            return Err(Refusal::from(Errno::EINVAL));
+        }
+        let row = object(locked.quiet(), inode)
+            .filter(|row| !row.name().is(None))
+            .ok_or(Errno::EPERM)?;
+        add_to(locked, row, inode.row().mode().get(), bits)?;
+        Ok(())
+    })
+    .into()
+}
+
+#[inline(never)]
+fn sealable(_: Quiet, caller: u32, fd: i32, adding: bool) -> Packed<Result<InodeId, Refusal>> {
+    Packed::new(inode_of(Caller::of(caller), fd, adding))
 }
 
 #[inline(always)]
-fn seals(caller: u32, fd: i32, add: Option<u32>) -> Answer {
-    let (me, mut outside) = begin(caller);
-    lock::with(&mut outside, me.worker, move |locked| {
-        let file = me.file(fd)?;
-        if !file.kind().is(FileKind::Regular) {
-            return Err(Errno::EINVAL.into());
-        }
-        let Node::Stored(inode) = node_behind(file)? else {
-            return Err(Errno::EINVAL.into());
-        };
-        if add.is_some() && !file.flags().get().may_write() {
-            return Err(Errno::EPERM.into());
-        }
-        if add.is_some_and(|bits| bits & !ALL != 0) {
-            return Err(Errno::EINVAL.into());
-        }
-        let Some(row) = object(locked.quiet(), inode).filter(|row| !row.name().is(None)) else {
-            // A named tmpfs file always starts sealed against adding seals.
-            if inode.row().volume().is(store::FIRST_VOLUME) {
-                return Err(Errno::EINVAL.into());
-            }
-            if add.is_some() {
-                return Err(Refusal::from(Errno::EPERM));
-            }
-            return Ok(Seals(SEAL as u8));
-        };
-        if let Some(bits) = add {
-            add_to(locked, row, inode.row().mode().get(), bits)?;
-        }
-        Ok(Seals(row.seals().get() as u8))
-    })
-    .into()
+fn inode_of(me: Caller, fd: i32, adding: bool) -> Result<InodeId, Refusal> {
+    let file = me.file(fd)?;
+    if !file.kind().is(FileKind::Regular) {
+        return Err(Errno::EINVAL.into());
+    }
+    if adding && !file.flags().get().may_write() {
+        return Err(Errno::EPERM.into());
+    }
+    let Node::Stored(inode) = node_behind(file)? else {
+        return Err(Errno::EINVAL.into());
+    };
+    if inode.row().volume().is(store::FIRST_VOLUME) {
+        return Err(Errno::EINVAL.into());
+    }
+    Ok(inode)
 }
 
 #[inline(always)]

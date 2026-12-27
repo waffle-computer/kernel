@@ -937,7 +937,9 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("first byte", core.bytes[core.data], bytes[0])
     f.equal("tail", page.read(fd), 3)
     f.equal("write", page.write(fd, 1), -Errno.BADF)
-    const errno = core.make(PAGE_ITSELF, ({ runtime_fs }) => runtime_fs.fd_get_seals(fd, core.answer))
+    const errno = core.make(PAGE_ITSELF, ({ runtime_fs }) =>
+      runtime_fs.fd_get_seals(fd, core.answer),
+    )
     f.equal("get seals", errno, 0)
     f.equal("seal, shrink, grow and write", core.view.getUint32(core.answer, true), 15)
     f.equal("close", page.close(fd), 0)

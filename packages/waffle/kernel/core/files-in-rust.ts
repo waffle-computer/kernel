@@ -124,27 +124,37 @@ export class FilesInRust {
     if (name.length > MEMFD_NAME_MAX) return -Errno.INVAL
     const fd = await step(() => {
       core.bytes.set(name, core.path)
-      return this.counted(AS_ITSELF, ({ runtime_fs }) =>
-        runtime_fs.memfd_create(core.path, name.length, Memfd.ALLOW_SEALING, core.answer),
-      ) ?? -Errno.NOSYS
+      return (
+        this.counted(AS_ITSELF, ({ runtime_fs }) =>
+          runtime_fs.memfd_create(core.path, name.length, Memfd.ALLOW_SEALING, core.answer),
+        ) ?? -Errno.NOSYS
+      )
     })
     if (fd < 0) return fd
     let finished = false
     try {
       let offset = 0
       while (offset < bytes.length) {
-        const count = await step(() => this.populate(fd, bytes.subarray(offset), offset) ?? -Errno.NOSYS)
+        const count = await step(
+          () => this.populate(fd, bytes.subarray(offset), offset) ?? -Errno.NOSYS,
+        )
         if (count <= 0) return count || -Errno.IO
         offset += count
       }
-      const result = await step(() =>
-        core.make(slot, (_, host, process) => host.finishMemfd(process, fd) ?? -Errno.NOSYS) ?? -Errno.NOSYS,
+      const result = await step(
+        () =>
+          core.make(slot, (_, host, process) => host.finishMemfd(process, fd) ?? -Errno.NOSYS) ??
+          -Errno.NOSYS,
       )
       if (result < 0) return result
       finished = true
       return fd
     } finally {
-      if (!finished) await step(() => core.make(slot, (calls) => calls.wasi_snapshot_preview1.fd_close(fd)) ?? -Errno.NOSYS)
+      if (!finished)
+        await step(
+          () =>
+            core.make(slot, (calls) => calls.wasi_snapshot_preview1.fd_close(fd)) ?? -Errno.NOSYS,
+        )
     }
   }
 
