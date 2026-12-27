@@ -77,7 +77,9 @@ kernel's own presence, start, parking and end, and each disk Worker its own lock
 and the programs are missing, and what is saved is one record. The rules in `rules.ts` ask the browser's lock
 who has the volume, and never the page. Two things that Chromium before 161 does aren't there: it deletes new
 files when a page from before a clear closes its old ones, and it refuses all files when somebody asks for the
-site's folder while such an old file is still open.
+site's folder while such an old file is still open. `cases.ts` has short histories of what was wrong once and
+of planted faults. Where something has to happen within a few milliseconds, `written.ts` says how long
+everything takes and moves one step or one message, so that no history depends on a certain seed.
 
 `disk/known.ts` lists what is wrong in the volume and not repaired yet. A test fails as soon as one of those
 is gone, so that the repair takes it off the list.
