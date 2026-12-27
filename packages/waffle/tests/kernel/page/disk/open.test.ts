@@ -24,7 +24,7 @@ import {
 import { MountOver } from "../../../../store/disk/disk-loop.ts"
 import type { Databases } from "../../../../store/database.ts"
 import { type Sign, type SignBook, SiteSign } from "../../../../store/disk/site-sign.ts"
-import { keepForGoingBack } from "../../../fixtures/kept-pages.ts"
+import { keepForGoingBack } from "../../../store/disk/kept-pages.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { FileState } from "../../core.ts"
 

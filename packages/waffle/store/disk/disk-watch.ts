@@ -3,6 +3,7 @@ import { type Databases, isThere } from "../database.ts"
 import { LIMIT_MS, patiently } from "../patience.ts"
 import { doubtFile } from "./disk-hold.ts"
 import { openSign, readSign, type Sign, SITE_SIGN, youthLeft } from "./site-sign.ts"
+import { ASK_AGAIN_MS, askForStopped } from "./stopped-lock.ts"
 import {
   answered,
   type GiveBack,
@@ -47,30 +48,6 @@ const STOPPED_MS = 500
 type AllLocks = Pick<LockManager, "query" | "request">
 const eitherOf = (own: AbortSignal, given: AbortSignal | undefined): AbortSignal =>
   given ? AbortSignal.any([own, given]) : own
-/**
- * A page has this while the browser has stopped it, and its disk Worker in the middle of something, so that the volume can't be given back.
- */
-const stoppedLock = (volume: string): string => `stopped:${volume}`
-/** So often somebody who waits for a volume asks for that lock. */
-const ASK_AGAIN_MS = 3000
-/**
- * For a page that is about to be stopped with its volume. Chromium keeps such a page for a person who goes back, and nobody else gets the
- * volume meanwhile. But it ends the page as soon as somebody asks for a lock that it has. Whoever waits asks for this one, and so a page
- * that hasn't done its last save yet is safe from that. Gives back what the page calls when it goes on.
- */
-export function holdStopped(volume: string, locks: Locks): () => void {
-  const { promise, resolve } = Promise.withResolvers<void>()
-  // Shared, because Chromium forgets those who wait for a lock when it ends the page that has it, see `moveLine`.
-  locks.request(stoppedLock(volume), { mode: "shared" }, () => promise).catch(() => undefined)
-  return resolve
-}
-/** Gives back what ends the asking. When the browser refuses a request, the next one comes soon enough. */
-function askForStopped(volume: string, locks: Locks, ms: number): () => void {
-  const ask = (): Promise<void> =>
-    locks.request(stoppedLock(volume), { ifAvailable: true }, () => undefined)
-  const asking = setInterval(() => void ask().catch(() => undefined), ms)
-  return () => clearInterval(asking)
-}
 /** For a disk Worker that has just got in line for a volume, see `moveLine`. */
 export const moveVolumeLine = (volume: string, locks: Locks): Promise<void> =>
   moveLine(locks, volumeLock(volume))

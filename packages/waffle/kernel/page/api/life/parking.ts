@@ -16,7 +16,7 @@ import {
   tellSeen,
   tellStopped,
 } from "../../../../store/disk/disk-hold.ts"
-import { holdStopped } from "../../../../store/disk/disk-watch.ts"
+import { holdStopped } from "../../../../store/disk/stopped-lock.ts"
 import type { Locks } from "../../../../store/disk/web-locks.ts"
 import { FileState, Head } from "../../../core.ts"
 import { changeOrLook } from "../../../events/page-waits.ts"

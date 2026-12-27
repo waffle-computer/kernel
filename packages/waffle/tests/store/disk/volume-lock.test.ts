@@ -9,15 +9,15 @@ import {
 import {
   freeVolume,
   hasVolumeOwner,
-  holdStopped,
   holdVolume,
   isVolumeTaken,
   lifeLock,
   VolumeLine,
 } from "../../../store/disk/disk-watch.ts"
+import { holdStopped } from "../../../store/disk/stopped-lock.ts"
 import { holdLock, whenReleased } from "../../../store/disk/web-locks.ts"
 import { HeldTasks } from "../../fixtures/held-tasks.ts"
-import { keepForGoingBack } from "../../fixtures/kept-pages.ts"
+import { keepForGoingBack } from "./kept-pages.ts"
 
 const VOLUME = "one"
 const LOCK = `volume:${VOLUME}`
