@@ -701,6 +701,24 @@ function cutWhileReplaced(
       bad.push(`${what}, at step ${step}: it goes on to TypeScript`)
   })
 }
+/** Both ends accept an empty write even when the descriptor changes sides during the call. */
+function emptyWhileReplaced(bad: string[]): string {
+  const h = new Hand(false)
+  const [master, slave] = new Program(h).terminal(PtyFlag.NOCTTY)
+  const helper = secondThread(h)
+  const replace = (other: Hand): void => {
+    if (other.world.calls.dup(helper, master, slave, true, false) !== slave)
+      throw new Error("the slave stays")
+  }
+  const name = "empty write while another thread puts the master there"
+  return atEachStep(name, h, OWN, replace, (step) => {
+    const program = new Program(h)
+    program.list([BUFFER, 0])
+    const errno = program.write(slave)
+    if (errno !== 0 || program.moved !== 0)
+      bad.push(`${name}, at step ${step}: errno ${errno}, moved ${program.moved}`)
+  })
+}
 /** Two processes move one position, and no move is lost. */
 function seekTogether(bad: string[]): string {
   const [MINE, THEIR] = [5, 7] as const
@@ -733,7 +751,7 @@ export function between(): PartResult {
   for (const wanted of [SHORT, LONG])
     said.push(preadWhileRestricted(false, wanted, bad), preadWhileRestricted(true, wanted, bad))
   said.push(addWhileReplaced(bad), lookWhileChanged(bad), lookWhileClosed(bad))
-  said.push(seekTogether(bad), ...closeTogether(bad))
+  said.push(emptyWhileReplaced(bad), seekTogether(bad), ...closeTogether(bad))
   for (const first of Object.keys(firsts))
     said.push(useWhileReplaced("read", first, bad), useWhileReplaced("write", first, bad))
   for (const use of ["recv", "send"]) said.push(useWhileReplaced(use, "a connection", bad))
