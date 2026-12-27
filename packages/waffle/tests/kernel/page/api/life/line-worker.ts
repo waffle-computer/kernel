@@ -1,4 +1,4 @@
-/** A disk Worker that is in line for its volume. When the page is left, it needs a moment to leave the line. */
+/** A disk Worker that has the lock of its volume, or is in line for it. When the page is left, it needs a moment to give that up. */
 import { setFileState } from "../../../../../store/disk/disk-hold.ts"
 import { DiskHold, FileState, Head } from "../../../core.ts"
 

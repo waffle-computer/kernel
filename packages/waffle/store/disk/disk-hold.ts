@@ -42,6 +42,16 @@ export function tellHidden(w: Int32Array, isHidden: boolean): void {
   // What was left undone is due once somebody looks.
   if (Atomics.exchange(w, Head.PAGE_HIDDEN, flag) !== flag) wake(w)
 }
+/**
+ * The browser is about to stop the page and its Workers wherever they are, or lets them go on. In between the disk Worker writes nothing,
+ * also when it does go on: its page may have ended, and somebody else may have the volume.
+ */
+export function tellStopped(w: Int32Array, isStopped: boolean): void {
+  Atomics.store(w, Head.PAGE_STOPPED, isStopped ? Flag.UP : Flag.DOWN)
+  if (!isStopped) wake(w)
+}
+export const isStopped = (w: Int32Array): boolean =>
+  Atomics.load(w, Head.PAGE_STOPPED) !== Flag.DOWN
 export const isHidden = (w: Int32Array): boolean => Atomics.load(w, Head.PAGE_HIDDEN) !== Flag.DOWN
 /** Since when changes that were saved are missing, in ms since 1970, or undefined when none are. 0 when nothing is left. See `Loss`. */
 export function lostSince(w: Int32Array): number | undefined {

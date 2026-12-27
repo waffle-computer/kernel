@@ -16,7 +16,7 @@ export interface Judgement {
   readonly detail: string
 }
 
-interface Version<State> {
+export interface Version<State> {
   readonly picture: string
   readonly state: State
 }
@@ -41,6 +41,8 @@ export class History<State> {
   private confirmedAt = 0
   /** What answered `fsync`s covered, oldest first. */
   private covered: readonly Covered[] = []
+  /** Since when a mount has said that saved changes are missing, and was right. It says so until somebody has seen it. */
+  lostSince: number | undefined
 
   constructor(picture: string, state: State) {
     this.versions = [{ picture, state }]
@@ -87,22 +89,31 @@ export class History<State> {
   stateAt(version: number): State {
     return this.versions[version]!.state
   }
+  /** All of them until this one, oldest first. */
+  upTo(version: number): readonly Version<State>[] {
+    return this.versions.slice(0, version + 1)
+  }
 
-  /** `misses` says what else is wrong if this is the state that a mount shows. */
+  /**
+   * `misses` says what else is wrong if this is the state that a mount shows. `looksOf`: what a state looks like when the mount
+   * lacks something, or nothing when that must not be missing.
+   */
   judge(
     picture: string,
     misses: (state: State) => string | undefined = () => undefined,
+    looksOf = (known: Version<State>): string | undefined => known.picture,
   ): Judgement {
     // The newest, since later states may look the same again.
-    const version = this.versions.findLastIndex((known) => known.picture === picture)
+    const version = this.versions.findLastIndex((known) => looksOf(known) === picture)
     for (let same = version; same >= this.confirmedAt; same--) {
       const known = this.versions[same]!
-      if (known.picture === picture && misses(known.state) === undefined)
+      if (looksOf(known) === picture && misses(known.state) === undefined)
         return { outcome: Outcome.ALLOWED, version: same, detail: "" }
     }
     if (version >= this.confirmedAt)
       return { outcome: Outcome.DIFFERENT, version, detail: misses(this.versions[version]!.state)! }
-    const expected = this.versions[this.confirmedAt]!.picture
+    const saved = this.versions[this.confirmedAt]!
+    const expected = looksOf(saved) ?? saved.picture
     const outcome = version < 0 ? Outcome.UNKNOWN : Outcome.LOST
     const reached = version < 0 ? "no state it ever had" : `state ${version}`
     const detail = `fsync covered state ${this.confirmedAt} of ${this.latest}, the mount shows ${reached}\n${difference(expected, picture)}`
@@ -133,6 +144,7 @@ export class History<State> {
     other.versions.splice(0, 1, ...this.versions)
     other.confirmedAt = this.confirmedAt
     other.covered = this.covered
+    other.lostSince = this.lostSince
     return other
   }
 

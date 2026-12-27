@@ -2,7 +2,7 @@
 use super::names::number_in;
 use super::shapes::{LONG, up_to_zero};
 use super::{Subject, shapes, text};
-use crate::calls::{Caller, begin};
+use crate::calls::{ANOTHER_BY_NOW, Caller, begin};
 use crate::commands::{Name, rename};
 use crate::held::{Step, keep, opened};
 use crate::pipes::{free_block, new_block};
@@ -28,8 +28,11 @@ fn node_in(
     may: impl FnOnce(&File) -> bool,
 ) -> Result<(&'static Handle, ProcId), Refusal> {
     let row = file.row();
-    if !row.kind().is(FileKind::Computed) || !may(row) {
-        return Err(Refusal::NotHere);
+    if !row.kind().is(FileKind::Computed) {
+        return Err(ANOTHER_BY_NOW);
+    }
+    if !may(row) {
+        return Err(Errno::EBADF.into());
     }
     let handle = row.handle().get().ok_or(Refusal::NotHere)?.row();
     Ok((handle, computed_in(handle)?))

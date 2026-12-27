@@ -33,7 +33,7 @@ import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import { compileForLanes, loadModules } from "../../../kernel/core/load.ts"
+import { compileForLanes, loadModules, modulesFrom } from "../../../kernel/core/load.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { laneRoomOf } from "../../../kernel/core/tables.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
@@ -299,12 +299,12 @@ const cases: Cases = {
       files.push(file)
       return bytesOf(file)
     }
-    const { tables, workers } = await loadModules(asked, at, AREAS)
+    const { tables, workers } = await loadModules(modulesFrom(asked), at, AREAS)
     f.equal("files for a start", files.join(), CORE_FILE)
     const spare = tables.buffer.byteLength - laneRoomOf(at, workers)
     f.isTrue(`${spare} bytes are for lanes`, spare >= WINDOW_BYTES)
     f.isTrue(`${spare} bytes are not one page too many`, spare < WINDOW_BYTES + WASM_PAGE)
-    await compileForLanes(asked)
+    await compileForLanes(modulesFrom(asked))
     f.equal("files with lanes", files.join(), `${CORE_FILE},${LANES_FILE}`)
   },
   "every call names only what can be copied"(f) {

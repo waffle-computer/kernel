@@ -35,6 +35,9 @@ mod slow {
 const BYTES: u32 = 32;
 const MS_PER_SECOND: f64 = 1e3;
 const US_PER_MS: f64 = 1e3;
+const US_PER_SECOND: u64 = 1_000_000;
+/// Linux limits timers to a signed count of nanoseconds.
+const LONGEST_US: u64 = i64::MAX as u64 / 1000;
 
 #[derive(Clone, Copy)]
 struct Setting {
@@ -67,15 +70,14 @@ impl Setting {
 /// Nothing for a time before 0, or with a whole second or more in its microseconds.
 #[inline(always)]
 fn milliseconds(seconds: u64, rest: u64) -> Option<f64> {
-    const US_PER_SECOND: u64 = 1_000_000;
     let is_time = seconds as i64 >= 0 && rest < US_PER_SECOND;
     is_time.then(|| seconds as f64 * MS_PER_SECOND + rest as f64 / US_PER_MS)
 }
 #[inline(always)]
 fn timeval(milliseconds: f64) -> (u64, u64) {
-    let seconds = (milliseconds / MS_PER_SECOND) as u64;
-    let rest = milliseconds - seconds as f64 * MS_PER_SECOND;
-    (seconds, (rest * US_PER_MS) as u64)
+    // Round before splitting so a fraction that rounds up to a second carries into the seconds.
+    let micros = ((milliseconds * US_PER_MS + 0.5) as u64).min(LONGEST_US);
+    (micros / US_PER_SECOND, micros % US_PER_SECOND)
 }
 /// The other clocks of `setitimer` count how long the program runs, which nobody does yet.
 #[inline(always)]
