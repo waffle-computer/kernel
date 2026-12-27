@@ -7,7 +7,7 @@ import type { PageCore } from "../../../kernel/core/page.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { addressesOf, type Tables } from "../../../kernel/core/tables.ts"
 import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
-import { Errno, type Files, type Kernel, type Terminals } from "../../kernel/core.ts"
+import { Errno, type Files, type Kernel } from "../../kernel/core.ts"
 import { AREAS } from "../../kernel/core/builds.ts"
 import type { WasmAlone, WasmContext } from "../threads.ts"
 
@@ -119,7 +119,7 @@ export function coreAlone(around: Around, { memory, modules }: WasmAlone): RustC
 export function useRust(kernel: Kernel, wasm: WasmContext): void {
   kernel.core = newCore(kernel, wasm)
 }
-/** As `PageCore` offers it. While the page has the lock, TypeScript would make every change, and no suite comes to that. */
+/** As `PageCore` offers it. No suite calls it with the lock held. */
 export function useRustInPage(kernel: Kernel, wasm: WasmContext): void {
   const core = newCore(kernel, wasm)
   kernel.pageCore = {
@@ -145,12 +145,14 @@ export function pipesOfPage(kernel: Kernel, { memory }: WasmContext, slot: numbe
   return new PipesInRust(page as unknown as PageCore, slot)
 }
 
-/**
- * How the page types, looks and asks for things. It gets no terminals in TypeScript, which would do that while the page has the lock.
- * That never happens here.
- */
+/** How the page types, looks and asks for things. */
 export const terminalsOfPage = (kernel: Kernel): TerminalsInRust =>
-  new TerminalsInRust(kernel.pageCore as PageCore, { kernel } as Terminals)
+  new TerminalsInRust({
+    kernel,
+    get forNotes() {
+      return kernel.pageCore!.ready as RustCore
+    },
+  })
 
 /** What nobody names or has open is freed in steps, as when the page closes a volume. It gives up after waiting for so long. */
 export async function freeDeleted(kernel: Kernel, limitMs: number): Promise<void> {
