@@ -69,6 +69,8 @@ rows. The foreground process group receives `SIGWINCH` and can query
   You can finish reading later. The promise settles even if nobody reads or
   a program still has the terminal open. Repeated calls return the same
   promise. Calling `close()` during the drain leaves it in progress.
+  If you start the drain before calling `runtime.dispose()`, disposal waits
+  for it to finish and you can read the stream afterwards.
 - Use `terminal.close()` to hang up immediately and discard output still in
   the PTY. Bytes already in the stream stay readable.
 

@@ -163,7 +163,12 @@ export class HeldTerminal {
     this.screen?.resize(size.rows, size.cols)
   }
 
-  private readonly dispose = (): void => this.end(new Error(Over.DISPOSED))
+  private readonly dispose = (): void => {
+    const { drained } = this
+    if (!drained) return this.end(new Error(Over.DISPOSED))
+    // Keep the page's process alive until the drain has taken the last bytes.
+    this.page.ending.onClose(() => drained)
+  }
   private end(over: Error): void {
     if (!this.letGo(over)) return
     this.output?.close()

@@ -170,10 +170,9 @@ class Command implements RunningCommand {
     try {
       const gateway = await this.wayOut.open(signal)
       const plan = { path, argv: [path].concat(args), env, cwd, descriptors, terminal, gateway }
-      const program = await process.start(plan, signal, streams.mustGoOn)
+      const program = await process.start(plan, signal, streams.mustGoOn, this.begun.resolve)
       // At once: its first question about the graphics card may be on its way.
       if (program && graphics) this.graphics.allow(graphics, program)
-      this.begun.resolve(program)
       return program
     } finally {
       await streams.handedOver()

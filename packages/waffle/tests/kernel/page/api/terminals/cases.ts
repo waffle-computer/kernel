@@ -105,7 +105,8 @@ export const terminalCases: readonly PageCase[] = [
       const terminal = runtime.openTerminal()
       const command = runtime.spawn("/usr/bin/bash", ["-c", "printf final"], { terminal })
       const { exit } = await command.result
-      await terminal.closeAndDrain()
+      const drain = terminal.closeAndDrain()
+      await Promise.all([drain, runtime.dispose()])
       return [exit, await new Response(terminal.output).text()]
     },
   },

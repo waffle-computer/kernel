@@ -194,8 +194,10 @@ export class PageProcess {
     signal: AbortSignal,
     /** Throws when what the program would get is gone. Asked in the same step that starts it. */
     mustGoOn = (): void => {},
+    /** Publish the leader as soon as its row exists, before disposal can win the race with the start promise. */
+    onStarted?: (program: Program) => void,
   ): Promise<Program | undefined> {
-    return this.begin(plan, signal, mustGoOn, false)
+    return this.begin(plan, signal, mustGoOn, false, onStarted)
   }
   /** The same for process number 1. There is one in the life of a system. */
   async startFirst(plan: StartPlan, mustGoOn: () => void): Promise<Program | undefined> {
@@ -206,26 +208,31 @@ export class PageProcess {
     signal: AbortSignal,
     mustGoOn: () => void,
     first: boolean,
+    onStarted?: (program: Program) => void,
   ): Promise<Program | undefined> {
     const { kernel, programs, ending, slot, rust } = this
     const request = requestFor(plan)
     const starting = rust?.starting(request, first)
     const start = first && !rust ? (await import("./first.ts")).startFirst : startLocked
     const child = new Child()
-    const begin = (): number => {
-      if (signal.aborted || ending.aborted) return 0
+    const begin = (): Program | undefined => {
+      if (signal.aborted || ending.aborted) return undefined
       mustGoOn()
       const pid = starting ? starting.begin() : kernel.update(() => start(kernel, slot, request))
-      if (pid > 0) programs.set(pid, child)
-      return pid
+      if (must(pid, plan.path) === 0) return undefined
+      programs.set(pid, child)
+      const program = this.program(pid, child)
+      onStarted?.(program)
+      return program
     }
-    let pid: number
     try {
-      pid = await this.call(begin)
+      return await this.call(begin)
     } finally {
       if (starting?.isHalfDone) await this.unlessOver(() => starting.giveUp())
     }
-    if (must(pid, plan.path) === 0) return undefined
+  }
+  private program(pid: number, child: Child): Program {
+    const { kernel, rust } = this
     return {
       pid,
       over: child.over.promise,
