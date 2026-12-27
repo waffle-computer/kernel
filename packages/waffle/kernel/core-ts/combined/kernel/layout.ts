@@ -321,7 +321,7 @@ export enum Job {
   Thread = 3,
   /** `Resume` for a stack that may need any copy of the program's functions, not only the usual ones. */
   ResumeWhole = 4,
-  /** Start what a request of the page names, see `startFor`. Whoever takes it looks the program up, as `exec` does. */
+  /** Start what a request of the page names, see `startLocked`. Whoever takes it looks the program up, as `exec` does. */
   Begin = 5,
 }
 
@@ -379,8 +379,13 @@ export enum I {
   Bytes = 6,
   /** The least room that a waiting writer needs, or 0 when none waits. */
   Need = 7,
+  /**
+   * Who is copying bytes from here without the lock, one more than its number, or 0. Whoever takes bytes out meanwhile makes it 0.
+   * Only the core in Rust reads that way.
+   */
+  Shown = 8,
   /** Who waits for bytes, and for room. */
-  ReadWait = 8,
+  ReadWait = 9,
   WriteWait = ReadWait + LIST_WORDS,
   WORDS = WriteWait + LIST_WORDS,
 }

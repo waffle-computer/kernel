@@ -53,7 +53,9 @@ a regression test and remove the replay options.
 `tools/waffle-sim/` runs shipped TypeScript inside one Bun process on a virtual clock. Every page
 and Worker gets its own module state and only the browser globals on `allowlist.ts`. A 64-bit seed
 decides the workload, the order of events, the delays and the faults, so one seed always gives the
-same run.
+same run. A test that calls `testSeeds` plays the first of its seeds once more in another process and
+compares the hashes. When they differ, something of the machine or of the process got into the run,
+such as a path or an address.
 
 The suites in `packages/waffle/tests/sim/disk/` have the file store's volume, which is one file on disk
 (`packages/waffle/store/disk/`):
@@ -149,6 +151,22 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
 
 - `mask` has a thread that holds a signal back and lets it in again, several times, while another process
   sends it that signal once. `mask/orders.ts` lets each of the two go on in the middle of the other one's calls.
+- `families` has a parent with one to three children. It waits for one of them, for any of them or for a
+  group, also with `WNOHANG`. Some children exit by themselves, others get a signal. One may leave a child
+  of its own for process 1 to collect. The parent can ignore SIGCHLD, handle it or block it until later.
+  The checks know the family from the start and follow the order in which calls give back the lock. They
+  check each answer, including each decision to sleep. Every wait has to finish.
+  In `families/orders.ts` a child ends between the parent's last look and its sleep, or a Worker ends
+  before each access of `exit` and the page buries it. In one order a grandchild ends first. Process 1
+  sleeps in a wait for any child and must wake when it inherits the dead grandchild.
+  In another family the parent waits for a stop, sends SIGCONT and waits for the child to continue.
+  After each wait it asks again with `WNOHANG`. It must get an empty answer. With one child and a
+  handler, it also checks for SIGCHLD after each change, before the next can happen.
+  In a process with two threads, a signal comes as the only thread that lets it in blocks it and leaves.
+  If the sender was through before the call began, that thread has to handle
+  it first. Otherwise the other thread can still take it when it lets it in. Or that one sleeps until the
+  signal comes, as in `sigwait`, and has to be woken when the first one leaves without it. Between them they
+  must handle each signal exactly once.
 - `fast-calls` has Workers that copy and close descriptors, while the page ends one of them or gives up all.
   In some runs a call breaks down halfway, and what tidies up after it may break down too.
   `fast/orders.ts` ends that one before each access of a call, or lets it go on after it was told to stop,
@@ -200,6 +218,11 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
 Some things do not happen in these suites yet:
 
 - `mask`: only one signal comes, so nobody checks in which order two of them are handled.
+- `families`: one thread waits for children. Nobody changes group after the start, replaces a program or
+  reuses a process number. The calls go straight to the core. The suite does not run a guest handler or
+  check how the guest restarts a call after one. A thread puts its signals off with the two calls that the
+  kernel's host makes for that, but the host itself does not run here. When several children exit or
+  the parent blocks SIGCHLD, the suite lets several reports become one.
 - `fast-calls`: a copy never takes the place of an open descriptor, and none is marked to close with the next
   `exec`. Nobody closes the last descriptor of a file.
 - `pipe`: at most one process ends in the middle of a call, and none both reads and writes.
@@ -216,7 +239,11 @@ Some things do not happen in these suites yet:
   buried that one, and nobody checks how soon the page does. When a Worker hears that it has to stop, nothing
   tidies up after the call that was cut short.
 
-Three faults are known here, and only the core in TypeScript has them. `parts/terminal/known.ts` names them.
+On the core in TypeScript, `families` knows of one wrong answer. A parent asks with `WSTOPPED | WNOHANG`
+about a child that has already ended. It gets an empty answer although there can be no more stops.
+`parts/families/known.ts` names this case. The core in Rust gives `ECHILD`, as Linux does.
+
+Three faults are known at a terminal, all on the core in TypeScript. `parts/terminal/known.ts` names them.
 The first two are about a `read` with a least count and a time limit:
 
 - The shell throws the input away while the call waits for more keys. When the time is over, the call answers
@@ -270,11 +297,11 @@ to reach shared memory go past the scheduler unnoticed. These are known, and the
 
 Each of these suites is there once more, with the same rules: `lock-lives-in-rust`, `lock-turns-in-rust`,
 `mask-in-rust`, `fast-calls-in-rust`, `pipe-in-rust`, `epoll-in-rust`, `file-locks-in-rust`,
-`kept-files-in-rust` and `terminal-in-rust`. All but the first have the same plans too. There the Workers make
-their changes with the [core in Rust](adr/014-rust-for-the-kernel-core.md), and so does the page as long as it
-does not have the lock itself. In `lock-turns-in-rust` only those Workers do that wait for the lock. The ones
-that take it again and again step aside after each change, and that is TypeScript, as is all that the page
-does there. The lists of orders are there too, with `-in-rust` behind their names. All of them need the
+`families-in-rust`, `kept-files-in-rust` and `terminal-in-rust`. All but the first have the same plans too.
+There the Workers make their changes with the [core in Rust](adr/014-rust-for-the-kernel-core.md), and so
+does the page as long as it does not have the lock itself. In `lock-turns-in-rust` only those Workers do that
+wait for the lock. The ones that take it again and again step aside after each change, and that is TypeScript,
+as is all that the page does there. The lists of orders are there too, with `-in-rust` behind their names. All of them need the
 compiler from `rust-toolchain.toml`, so they run by name only:
 
 ```sh
