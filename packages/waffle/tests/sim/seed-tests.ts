@@ -15,8 +15,8 @@ import {
 export const HANG_MS = 180_000
 /** A planted fault that this many seeds do not show is one that the suite does not find, unless the suite says otherwise. */
 const SEEDS_MOST = 2_000
-/** So many of the seeds run once more in a process of their own. */
-const SEEDS_AGAIN = 60
+/** One in so many of the seeds runs once more in a process of its own, but not more than these. A seed of some suites takes seconds. */
+const [ONE_AGAIN_IN, AGAIN_MOST] = [10, 60] as const
 const MAIN = join(import.meta.dir, "main.ts")
 
 /** Threads of a suite that failed would go on beside the next one. */
@@ -77,7 +77,7 @@ export function testSeeds(suite: AnySuite, count: number): void {
         console.log(`  met ${name} with ${seeds} of them`)
       expect(suite.always.filter((name) => !checked.has(name))).toEqual([])
       expect(suite.sometimes.filter((name) => !reached.has(name))).toEqual([])
-      const again = hashes.slice(0, SEEDS_AGAIN)
+      const again = hashes.slice(0, Math.min(Math.ceil(count / ONE_AGAIN_IN), AGAIN_MOST))
       expect(await hashesElsewhere(suite, again.length)).toEqual(again)
     },
     HANG_MS,

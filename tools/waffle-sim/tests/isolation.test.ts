@@ -111,6 +111,10 @@ test("entropy comes from the seed, one stream per incarnation", async () => {
   expect(await draw(7n + (1n << 32n))).not.toEqual([page, worker])
 })
 
+const failInSimulator = (): never => {
+  throw new Error("of the simulator")
+}
+
 test("the stack of an error shows only the program, under a name that is the same everywhere", async () => {
   const stacks: (string | undefined)[] = []
   const before = Error.prepareStackTrace
@@ -121,11 +125,7 @@ test("the stack of an error shows only the program, under a name that is the sam
     await add((program) => program.stackAfter(program.ownError))
     await add((program) => program.stackAfter(program.engineError))
     await add((program) => program.stackAfter(program.refusedClone))
-    await add((program) =>
-      program.stackAfter(() => {
-        throw new Error("of the simulator")
-      }),
-    )
+    await add((program) => program.stackAfter(failInSimulator))
   })
   const [own, engine, clone, host] = stacks
   const at = String.raw`https://program\.invalid/main\.js:\d+:\d+`

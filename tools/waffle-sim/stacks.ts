@@ -8,11 +8,12 @@ const FROM_MEMORY = "blob:"
 
 /** What the program itself was doing. Below that is the simulator, with paths of this machine, and whoever has called it. */
 function stackOfProgram(error: Error, frames: readonly NodeJS.CallSite[]): string {
-  const lines = frames.flatMap((frame) => {
-    const file = frame.getFileName()
-    return file?.startsWith(FROM_MEMORY) ? [String(frame).replace(file, PROGRAM_URL)] : []
-  })
-  return [String(error)].concat(lines).join("\n    at ")
+  const own = frames.filter((frame) => frame.getFileName()?.startsWith(FROM_MEMORY))
+  return [String(error)].concat(own.map(placeOf)).join("\n    at ")
+}
+function placeOf(frame: NodeJS.CallSite): string {
+  const name = frame.getFunctionName() ?? "<anonymous>"
+  return `${name} (${PROGRAM_URL}:${frame.getLineNumber()}:${frame.getColumnNumber()})`
 }
 
 /**
