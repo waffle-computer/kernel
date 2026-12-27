@@ -70,13 +70,6 @@ impl FileId {
         FileId::at(self.index() + 1)
     }
 }
-impl File {
-    /// A file in a folder of the computer that nobody has any more, and the host has not heard so. The row is free once it has.
-    #[inline(always)]
-    pub fn is_untold(&self) -> bool {
-        self.kind().is(FileKind::Folder) && self.in_folder().get().0 < 0
-    }
-}
 /// What the host says of a file in a folder of the computer: its type, and by which number locks know it. Once nobody has the file, this
 /// says who tells the host so, and that is below 0.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -104,6 +97,11 @@ impl InFolder {
     #[inline(always)]
     pub fn told_by(teller: Owner) -> InFolder {
         InFolder(!(teller.index() as i32))
+    }
+    /// The same, whoever tells the host. The row is free once it has heard.
+    #[inline(always)]
+    pub fn is_untold(self) -> bool {
+        self.0 < 0
     }
 }
 /// How a file was opened: what the program may do with it, and flags that `fcntl` changes.

@@ -3320,9 +3320,9 @@ export class Kernel {
     const readers = new Int32Array(this.at.pipes)
     const writers = new Int32Array(this.at.pipes)
     for (let file = 0; file < MAX_FILES; file++) {
-      const kind = this.fileWord(file, F.Kind)
+      const kind: FileKind = this.fileWord(file, F.Kind)
       const expected = kind === FileKind.Free ? 0 : this.fileWord(file, F.Refs)
-      if (this.isUntold(file)) this.auditUntold(file, wrong)
+      if (this.isUntold(file, kind)) this.auditUntold(file, wrong)
       else if (kind !== FileKind.Free && expected === 0) wrong.push(`file ${file}: open, and nobody has it`)
       if (refs[file] !== expected) wrong.push(`file ${file}: ${expected} refs noted, ${refs[file]} held`)
       if (kind === FileKind.PipeRead) readers[this.fileWord(file, F.Target)]!++
@@ -3400,8 +3400,9 @@ export class Kernel {
     }
   }
 
-  private isUntold(file: number): boolean {
-    return this.types[this.fileWord(file, F.Kind)]?.isUntold?.(file) ?? false
+  /** `kind` is what the row said. Its Worker may make it free at any time, without the lock, so nobody looks for that twice. */
+  private isUntold(file: number, kind: FileKind): boolean {
+    return this.types[kind]?.isUntold?.(file) ?? false
   }
   /** Whoever is to tell the host lives. When a Worker ends, the one who buries it takes that over. */
   private auditUntold(file: number, wrong: string[]): void {
@@ -3412,8 +3413,11 @@ export class Kernel {
   /** What is in use. An open file that nobody has any more is not, also when its row isn't free yet. */
   counts(): { processes: number; files: number; pipes: number; blocks: number } {
     const { words } = this
-    let untold = 0
-    for (let file = 0; file < MAX_FILES; file++) if (this.isUntold(file)) untold++
+    let files = 0
+    for (let file = 0; file < MAX_FILES; file++) {
+      const kind: FileKind = this.fileWord(file, F.Kind)
+      if (kind !== FileKind.Free && !this.isUntold(file, kind)) files++
+    }
     const count = (base: number, stride: number, total: number) => {
       let used = 0
       for (let i = 0; i < total; i++) if (words[base + i * stride]) used++
@@ -3421,7 +3425,7 @@ export class Kernel {
     }
     return {
       processes: count(PROC_BASE + P.State, P.WORDS, this.at.processes),
-      files: count(FILE_BASE + F.Kind, F.WORDS, MAX_FILES) - untold,
+      files,
       pipes: count(PIPE_BASE + I.State, I.WORDS, this.at.pipes),
       blocks: count(BLOCK_BASE, 1, this.at.blocks),
     }
