@@ -470,9 +470,10 @@ free, because a frozen page would keep it from a tab that waits for the workspac
 
 One write that takes longer than that can't be cut off, so the page is frozen while it still has its lock. It
 says so with another lock, and whoever waits for the workspace asks for that one every 3 seconds. Chromium then
-ends the frozen page. That goes for a runtime that waits with `onBusy: "wait"`, and for a tab that
-[follows the leader](#workspace-presence) as long as somebody looks at it. What the frozen page had not saved is
-lost, and the `onError` of the next owner [says so](#when-a-page-is-closed-before-everything-is-saved).
+ends the frozen page. That goes for a runtime that waits with `onBusy: "wait"`, for a tab that is still starting,
+and for a tab that [follows the leader](#workspace-presence) as long as somebody looks at it. A page that is still
+at its last save has no such lock yet, so nobody ends it. What the frozen page had not saved is lost, and the
+`onError` of the next owner [says so](#when-a-page-is-closed-before-everything-is-saved).
 
 What was saved before the page was left stays. The page has the rest in its memory, and saves it when somebody
 goes back. Nothing says how long that is possible. A next page with the same workspace checks whether changes of
