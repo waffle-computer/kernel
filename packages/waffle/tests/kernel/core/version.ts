@@ -6,7 +6,7 @@ import { type CoreModules, type Imports, type RustCore } from "../../../kernel/c
 import type { BytesOf } from "../../../kernel/core/source.ts"
 import { makePart } from "../../../kernel/core/making-in-rust.ts"
 import { type Order, partsOf } from "../../../kernel/core/making.ts"
-import { compileCore } from "../../../kernel/core/load.ts"
+import { compileCore, modulesFrom } from "../../../kernel/core/load.ts"
 import { newTables, type Tables } from "../../../kernel/core/tables.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
 import {
@@ -23,7 +23,7 @@ import {
 import { answering, SteppedFiles } from "../world.ts"
 import { AREAS, buildOf, Core, coreNamed } from "./builds.ts"
 import { CheckedCore, type Tally, TimedCore } from "./checked.ts"
-import { type Sim, transparent } from "./sim.ts"
+import { type Sim, stoppable } from "./sim.ts"
 
 /** The imports that a program would have, by the names of the contract. */
 const IMPORTS = {
@@ -58,7 +58,7 @@ export const COUNTS = [G.LocksRecovered, G.UpdatesUndone, G.WordsUndone] as cons
 export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): Promise<void> {
   const core = coreNamed(chosen)
   if (core === Core.TYPESCRIPT) return void Object.assign(answering, unchosen, { isChosen: true })
-  const modules = await compileCore(buildOf(core, bytesOf))
+  const modules = await compileCore(modulesFrom(buildOf(core, bytesOf)))
   const isStepped = core !== Core.RUST
   answering.isStepped = isStepped
   answering.isRepaired = true
@@ -127,7 +127,7 @@ export interface InWorker {
   readonly kernel: { readonly at: KernelLayout; readonly worker: number }
 }
 /** Runs `step` at every pause, and `beforeLock` when the module is about to take the lock. */
-function stoppable(all: CoreModules, calls: CombinedCalls, step: () => void): Sim {
+function withLockPause(all: CoreModules, calls: CombinedCalls, step: () => void): Sim {
   const { tables } = all
   const { files, kernel } = calls
   const look = watch.stores?.(all, calls)
@@ -139,25 +139,7 @@ function stoppable(all: CoreModules, calls: CombinedCalls, step: () => void): Si
     if (address >> 2 === lock && words[lock] === 0 && files instanceof SteppedFiles)
       files.beforeLock()
   }
-  /** A Worker may also end when a part of the bytes is there. The module then moves all of them, those too. */
-  const bytes = new Uint8Array(tables.buffer)
-  const copy = (site: number, to: number, from: number, length: number): void => {
-    look?.(site, to)
-    step()
-    const half = length >>> 1
-    // Where the two places overlap, the module would find bytes that have moved already.
-    const before = Math.abs(to - from) < length ? bytes.slice(to, to + half) : undefined
-    bytes.copyWithin(to, from, from + half)
-    step()
-    if (before) bytes.set(before, to)
-  }
-  const fill = (site: number, to: number, value: number, length: number): void => {
-    look?.(site, to)
-    step()
-    bytes.fill(value, to, to + (length >>> 1))
-    step()
-  }
-  return { ...transparent(tables, step), pause, copy, fill }
+  return { ...stoppable(tables, step, look), pause }
 }
 function besideWorld(
   modules: CoreModules,
@@ -169,7 +151,7 @@ function besideWorld(
 ): FiveCalls {
   const { kernel } = calls
   const core = isChecked
-    ? new CheckedCore(modules, kernel, step, stoppable(modules, calls, step))
+    ? new CheckedCore(modules, kernel, step, withLockPause(modules, calls, step))
     : new TimedCore(modules, kernel)
   if (core instanceof CheckedCore) tallies.push(core.tally)
   kernel.core = core

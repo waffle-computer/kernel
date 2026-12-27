@@ -34,6 +34,8 @@ import {
   MORE_ROOM,
   MUTED,
   OUT_OF_TIME,
+  PASSED_OVER,
+  SEEN_AFTER_TAKING,
   SEEN_FIRST,
   SHOWN_LATE,
   STOP_LEFT_OUT,
@@ -405,6 +407,14 @@ const [ENDS_FIRST_MS, IN_BURIAL_MS] = [10, 12] as const
 const [WRITER_STANDS_MS, PAGE_STANDS_MS] = [5, 10] as const
 /** So late the writer begins, and so long it has the lock then. The second key comes meanwhile. */
 const [LATE_MS, SECOND_KEY_MS] = [20, 20] as const
+/** Another key comes just before the time is over, and soon after that the shell throws it away. */
+const GONE_AGAIN: TerminalPlan = {
+  ...ROBBED,
+  types: [FEW].concat(LATER[1]!),
+  asks: [{ afterMs: 110, what: Asks.DROP, value: Flush.INPUT }],
+}
+/** So long the page has the lock for that key, and so long the reader stands still once it has got the lock. */
+const [PAGE_HAS_IT_MS, READER_STANDS_MS] = [8, 20] as const
 class OutOfTime extends LockOrders<TerminalPlan> {
   *all(): Generator<Case<TerminalPlan>> {
     for (const plan of [SLOW, NOT_FOR_IT, ONE_BY_ONE, WOKEN_SLOWLY])
@@ -469,7 +479,7 @@ class OutOfTime extends LockOrders<TerminalPlan> {
     }
     this.look([], ended)
     const { step: to } = this.noted(PAGE, N.BURIED)!
-    const { step: from } = this.givesBack(PAGE, this.lastTake(to).step)!
+    const { step: from } = this.givesBack(PAGE, this.lastTake(PAGE, to).step)!
     for (const { own, step } of this.accessesOf(PAGE, from - 1)) {
       if (step > to) return
       const stands = ended.pauses.concat([[PAGE, own, PAGE_STANDS_MS]])
@@ -486,12 +496,12 @@ class OutOfTime extends LockOrders<TerminalPlan> {
     ]
     const deaths = [[OTHER, 2]] as const
     this.look([], { plan, pauses, deaths })
-    const { own } = this.lastTake(this.noted(PAGE, N.BURIED)!.step)
+    const { own } = this.lastTake(PAGE, this.noted(PAGE, N.BURIED)!.step)
     return { plan, pauses: pauses.concat([[PAGE, own, IN_BURIAL_MS]]), deaths }
   }
-  /** Of the lock by the page, before that step. */
-  private lastTake(before: number): Access {
-    return this.allTakes(PAGE).findLast(({ step }) => step < before)!
+  /** Of the lock, before that step. */
+  private lastTake(who: number, before: number): Access {
+    return this.allTakes(who).findLast(({ step }) => step < before)!
   }
   /** The writer has the lock when the second key comes, and looks at it after that. `notes` are those of such a run then. */
   private untilTheSecondKey(one: Held): readonly Pause[] {
@@ -509,6 +519,39 @@ class OutOfTime extends LockOrders<TerminalPlan> {
     const { step: to } = this.givesBack(READER, from)!
     for (const { own, step } of this.accessesOf(READER, from))
       if (step <= to) yield this.caseWith([], { plan, pauses: [[READER, own, HELD_MS]] })
+  }
+  /**
+   * Another key comes when the reader has the lock and takes some, and it stands still there before each of its accesses. Once it has
+   * taken them, that key is for its next call. The core in Rust takes the first keys at once, and the one in TypeScript when the time
+   * is over.
+   */
+  *seesOneMore(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
+    this.look([], { plan })
+    const { at, step } = this.noted(READER, N.GOT)!
+    const { step: from } = this.lastTake(READER, step)
+    const { step: to } = this.givesBack(READER, from)!
+    const afterMs = (at - this.noted(PAGE, Saw.TYPED)!.at) / MICROSECONDS + HELD_MS / 2
+    const [first, ...later] = plan.types
+    const types = [first!, { afterMs, letters: 1, isOpen: true }].concat(later)
+    for (const { own, step: next } of this.accessesOf(READER, from))
+      if (next <= to)
+        yield this.caseWith([], { plan: { ...plan, types }, pauses: [[READER, own, HELD_MS]] })
+  }
+  /**
+   * The page has the lock when the time is over, so the reader waits for that. Then the reader stands still before each of its accesses
+   * until it has had the lock twice, and the keys go meanwhile. The core in Rust has the lock the first time only to try again.
+   */
+  *waitsForTheLock(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
+    this.look([], { plan })
+    const { step: first } = this.noted(PAGE, Saw.TYPED)!
+    const { step: typed } = this.noted(PAGE, Saw.TYPED, first)!
+    const held: Pause = [PAGE, this.takes(PAGE, typed)!.own + 1, PAGE_HAS_IT_MS]
+    this.look([], { plan, pauses: [held] })
+    const [once, twice] = this.allTakes(READER, typed)
+    const { step: to } = this.givesBack(READER, twice!.step)!
+    for (const { own, step } of this.accessesOf(READER, once!.step - 1))
+      if (step <= to)
+        yield this.caseWith([], { plan, pauses: [held, [READER, own, READER_STANDS_MS]] })
   }
 }
 /** While the reader waits for more keys than there are, or for the first one, the shell asks for whole lines. Then a short one comes. */
@@ -702,6 +745,14 @@ export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
       suite,
       [OUT_OF_TIME, TOLD_OF_KEYS, BEING_TOLD, WAKER_ENDED, ANOTHER_BURIED],
       (runner) => new OutOfTime(runner, suite, SLOW, PAGE).all(),
+    ),
+    "a-key-just-after-a-read-has-taken-some": searchOf(suite, [SEEN_AFTER_TAKING], (runner) =>
+      new OutOfTime(runner, suite, SLOW, PAGE).seesOneMore(SLOW),
+    ),
+    "a-read-out-of-time-that-waits-for-the-lock": searchOf(
+      suite,
+      suite.wasm ? [PASSED_OVER] : [DROPPED_IN_READ],
+      (runner) => new OutOfTime(runner, suite, GONE_AGAIN, PAGE).waitsForTheLock(GONE_AGAIN),
     ),
     "every-end-of-a-shell": everyEndOf(suite, {
       plans: [STOPPED],

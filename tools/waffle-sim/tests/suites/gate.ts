@@ -118,8 +118,8 @@ export const gateWithOneError = withCheck(
   "gate-with-one-error",
   'if (checks === 1) throw new Error("no memory")',
 )
-/** Its check always throws, and each time there is one more line after the first, as when a stack is deeper. */
+/** Its check always throws, and each time the stack in its error is one line deeper. */
 export const gateWithAStack = withCheck(
   "gate-with-a-stack",
-  'throw new Error("no memory" + "\\n    at the check".repeat(checks))',
+  'throw new Error("no memory\\n3 pages" + "\\n    at the check".repeat(checks))',
 )

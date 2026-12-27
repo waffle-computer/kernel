@@ -6,7 +6,7 @@ import type { Contents } from "./places.ts"
 
 /** Then every Worker runs it as it is, also if it forks or has threads. False when the kernel can know no more programs. */
 export function vouchFor(
-  { image, placeCopies }: Pick<Machine, "image" | "placeCopies">,
+  { image, placeCopies, remember }: Pick<Machine, "image" | "placeCopies" | "remember">,
   { source, size }: Contents,
   { copies }: PreparedReceipt,
 ): boolean {
@@ -15,5 +15,6 @@ export function vouchFor(
   const number = own === NONE ? image.vouched.add(source, size) : own
   if (number === NONE) return false
   if (copies) placeCopies(number, copies)
+  remember({ source, size })
   return true
 }

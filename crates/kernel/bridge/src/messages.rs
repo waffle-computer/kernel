@@ -6,10 +6,10 @@ use crate::streams::{
     EndsWith, Moved, READ_AT_ONCE, WRITE_AT_ONCE, read_pieces, tries_for, write_pieces,
 };
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
-use crate::waits::Tried;
-use crate::{Here, again, host, once_free, replied};
+use crate::waits::{Tried, let_go_of_files};
+use crate::{Here, again, host, once_free};
 use abi::layout::{Errno, SocketType, answer, area, feature, message, step, wire};
-use abi::{Answer, Failure, RefusalOf, Reply, StopOf};
+use abi::{Answer, Failure, RefusalOf};
 
 mod kernel {
     use abi::{Answer, Reply};
@@ -145,6 +145,19 @@ fn answer_of(came: Here<u32>) -> Answer {
     };
     Answer::from_number(came.map_or_else(|failure| -failure.number(), |value| value as i32))
 }
+/// A socket of the other type replaced this one before the first transfer.
+/// The socket call must check the type again before using its flags and address.
+#[inline(always)]
+fn on_socket(mut call: impl FnMut() -> Here<u32>) -> Answer {
+    loop {
+        let result = call();
+        if !matches!(result, Some(Err(failure)) if failure.is(Errno::EPROTOTYPE)) {
+            return answer_of(result);
+        }
+        // A stream step that found a datagram kept it for a file call.
+        let_go_of_files();
+    }
+}
 /// Not inlined, because three calls have it.
 #[inline(never)]
 fn send_message(
@@ -156,7 +169,7 @@ fn send_message(
     to_bytes: u32,
     out: u32,
 ) -> Answer {
-    answer_of(send_from(fd, at, bytes, flags, to, to_bytes, out))
+    on_socket(|| send_from(fd, at, bytes, flags, to, to_bytes, out))
 }
 #[inline(always)]
 fn send_from(
@@ -189,7 +202,7 @@ fn send_from(
             Ok(to) => to,
             Err(failure) => return Some(Err(failure)),
         };
-        send_one(fd, Pieces::one(from), bytes, to)?.map(|()| bytes)
+        send_one(fd, Pieces::one(from), bytes, to, 0)?.map(|()| bytes)
     };
     Some(sent.map(|sent| {
         if let Some(out) = out.unless_at_zero() {
@@ -261,8 +274,8 @@ fn starts_anew() -> bool {
     again::hands_on(0)
 }
 #[inline(always)]
-fn send_one(fd: i32, mut pieces: Pieces, total: u32, to: u32) -> Here<()> {
-    let mut tries = tries_for(total > READ_AT_ONCE);
+fn send_one(fd: i32, mut pieces: Pieces, total: u32, to: u32, saying: u32) -> Here<()> {
+    let mut tries = tries_for(total > READ_AT_ONCE).saying(saying);
     let mut done = 0;
     loop {
         let left = total - done;
@@ -285,39 +298,29 @@ fn send_one(fd: i32, mut pieces: Pieces, total: u32, to: u32) -> Here<()> {
         tries.has_done_a_part(done);
     }
 }
-/// `write` with a socket for datagrams, whose list the caller has looked at. Not for here if it is something else.
-#[inline(never)]
-pub fn write_one(fd: i32, pieces: u32, count: u32) -> Reply {
-    reply_of(write_from(fd, pieces, count))
-}
+/// The stream step has already looked up the descriptor. Use its open file and
+/// release it at the end, even if the datagram takes only one step.
+const KEPT: u32 = step::AGAIN | step::MORE;
 #[inline(always)]
-fn write_from(fd: i32, pieces: u32, count: u32) -> Here<u32> {
-    if socket_type(fd)?.ok()? != SocketType::Dgram as u32 {
-        return None;
-    }
-    let (list, total) = match Pieces::of(pieces, count) {
-        Ok(list) => list,
-        Err(errno) => return Some(Err(errno.into())),
-    };
-    Some(send_one(fd, list, total, TO_PEER)?.map(|()| total))
-}
-#[inline(always)]
-fn reply_of(came: Here<u32>) -> Reply {
-    replied(came.map(|moved| moved.map(|bytes| Reply::with(Answer::DONE, bytes))))
-}
-/// The same as `read` and `write` end with it.
-#[inline(always)]
-pub fn moved(reply: Reply) -> Moved {
-    let (bytes, end) = match reply.result() {
-        Ok(bytes) => (bytes, Some(Ok(()))),
-        Err(StopOf::Refused(RefusalOf::Errno(failure))) => (0, Some(Err(failure))),
-        Err(_) => (0, None),
+fn moved(result: Here<u32>) -> Moved {
+    let (bytes, end) = match result {
+        Some(Ok(bytes)) => (bytes, Some(Ok(()))),
+        // Running a signal handler releases even a kept file. If it replaced the
+        // descriptor, let the original file call start over after the handler.
+        Some(Err(error)) if error.is(Errno::ENOTSOCK) || error.is(Errno::EPROTOTYPE) => (0, None),
+        Some(Err(error)) => (0, Some(Err(error))),
+        None => (0, None),
     };
     Moved {
         bytes,
         end,
         has_to_save: false,
     }
+}
+/// Write the caller's list as a single datagram.
+#[inline(always)]
+pub fn write_one(fd: i32, list: Pieces, total: u32) -> Moved {
+    moved(send_one(fd, list, total, TO_PEER, KEPT).map(|sent| sent.map(|()| total)))
 }
 
 // Receiving
@@ -402,7 +405,7 @@ fn receive_message(
     from_bytes: u32,
     out: u32,
 ) -> Answer {
-    answer_of(receive_to(fd, at, bytes, flags, from, from_bytes, out))
+    on_socket(|| receive_to(fd, at, bytes, flags, from, from_bytes, out))
 }
 #[inline(always)]
 fn receive_to(
@@ -525,12 +528,14 @@ impl Came {
 fn receive_one(fd: i32, pieces: Pieces, total: u32, saying: u32) -> Here<Came> {
     const PORT: u32 = feature::DATAGRAM_PORT_BIT as u32;
     const LENGTH: u32 = (1 << PORT) - 1;
-    let mut tries = tries_for(total > READ_AT_ONCE).saying(saying);
+    // The kernel has already selected the file, but the host has not waited yet.
+    let kept = saying & step::AGAIN;
+    let mut tries = tries_for(total > READ_AT_ONCE).saying(saying & !step::AGAIN);
     let (mut done, mut left) = (0, pieces);
     // With those of a datagram that somebody else has taken in the middle of it.
     let mut moved = 0;
     loop {
-        let reply = kernel::receive(caller(), fd, total - done, tries.how(), done);
+        let reply = kernel::receive(caller(), fd, total - done, tries.how() | kept, done);
         let form = reply.words().0.number();
         let told = match tries.after(reply) {
             Tried::Done(told) => told,
@@ -559,19 +564,8 @@ fn receive_one(fd: i32, pieces: Pieces, total: u32, saying: u32) -> Here<Came> {
         tries.has_done_a_part(moved);
     }
 }
-/// `read` with a socket for datagrams, whose list the caller has looked at. Not for here if it is something else.
-#[inline(never)]
-pub fn read_one(fd: i32, pieces: u32, count: u32) -> Reply {
-    reply_of(read_to(fd, pieces, count))
-}
+/// Only the part of the datagram that fits the list counts for a read.
 #[inline(always)]
-fn read_to(fd: i32, pieces: u32, count: u32) -> Here<u32> {
-    if socket_type(fd)?.ok()? != SocketType::Dgram as u32 {
-        return None;
-    }
-    let (list, total) = match Pieces::of(pieces, count) {
-        Ok(list) => list,
-        Err(errno) => return Some(Err(errno.into())),
-    };
-    Some(receive_one(fd, list, total, 0)?.map(|came| came.length.min(total)))
+pub fn read_one(fd: i32, list: Pieces, total: u32) -> Moved {
+    moved(receive_one(fd, list, total, KEPT).map(|read| read.map(|came| came.length.min(total))))
 }

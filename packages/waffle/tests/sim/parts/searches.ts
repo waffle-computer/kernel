@@ -58,6 +58,8 @@ export const SHORT_LISTS: readonly Name[] = [
   "input-thrown-away-during-a-read",
   "a-line-during-a-read",
   "a-read-out-of-time",
+  "a-key-just-after-a-read-has-taken-some",
+  "a-read-out-of-time-that-waits-for-the-lock",
   "every-end-of-a-shell",
 ]
 /**

@@ -172,7 +172,15 @@ export const slowDisk = (): Worker =>
       }
       return write.call(this, from, options)
     }`)
-/** The same, but in its own time that costs nothing: its clock stands still until it closes the file. */
+/** Rests for so long after each write, so every save takes long although no write does. */
+export const restingDisk = (restMs: number): Worker =>
+  changedDisk(`
+    prototype.write = function (from, options) {
+      const count = write.call(this, from, options)
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${restMs})
+      return count
+    }`)
+/** The same as `slowDisk`, but in its own time that costs nothing: its clock stands still until it closes the file. */
 export const timelessDisk = (): Worker =>
   changedDisk(`
     const { now } = performance
@@ -226,6 +234,19 @@ export const fullDisk = (): Worker =>
       if (isFull) throw new DOMException("full", "QuotaExceededError")
       return write.call(this, from, options)
     }`)
+/** Fails in the flush after the marked text. `keeps`: the file has everything that was written for that flush, and else nothing of it. */
+export const failingDisk = (keeps: boolean): Worker =>
+  changedDisk(`
+    const { flush } = prototype
+    let isMet = false
+    prototype.write = function (from, options) {
+      isMet ||= isMarked(from)
+      return isMet && !${keeps} ? from.byteLength : write.call(this, from, options)
+    }
+    prototype.flush = function () {
+      if (isMet) throw new DOMException("the device fails", "UnknownError")
+      return flush.call(this)
+    }`)
 /** Nobody has the volume, so the page has given it away. */
 export const isVolumeFree = async (name: string): Promise<boolean> =>
   !(await heldLocks()).includes(volumeLock(name))
@@ -241,6 +262,8 @@ export class Eyes implements PageView {
   private listener: (sight: Sight) => void = () => {}
   isHidden = (): boolean => false
   isStoppedWhenHidden = (): boolean => true
+  /** So long it waits for the last save when it is left. */
+  constructor(readonly lastSaveMs?: number) {}
   listen(listener: (sight: Sight) => void): () => void {
     this.listener = listener
     return () => (this.listener = () => {})

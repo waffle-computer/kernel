@@ -10,9 +10,9 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 
-/* Where the other half finds its end of a connection, and where it says that it is about to wait. */
+/* Where the other half finds its end of a connection, and where it says that it is about to wait. A shell can only name the last one. */
 #define ITS_END 10
-#define READY 11
+#define READY 9
 #define HELD "held"
 #define WANTED "wanted"
 #define FIFO "fifo"

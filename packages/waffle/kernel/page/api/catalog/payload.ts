@@ -22,7 +22,7 @@ import { vouchFor } from "./vouching.ts"
 
 export interface PayloadParts extends Pick<
   Machine,
-  "image" | "bring" | "placeCopies" | "packedProblem" | "openLanes"
+  "image" | "bring" | "placeCopies" | "remember" | "packedProblem" | "openLanes"
 > {
   readonly places: Places
   readonly later: Pick<Later, "files">
