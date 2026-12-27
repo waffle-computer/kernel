@@ -82,6 +82,8 @@ export enum Head {
   FILE_DOUBTS = 322,
   /** Directories whose names have come from disk, and have left memory. */
   NAMES_IN = 323, NAMES_OUT = 324,
+  /** 1 from when the browser is about to stop the page and its Workers until it lets them go on. Nothing is written to the volume then. */
+  PAGE_STOPPED = 325,
   /** The time of the last change, two words. The next one is later, even when the clock was put back. Under the lock. */
   LATEST = 326,
   /** The number of the last question that a process asked the page, see `AskField`. */
@@ -114,8 +116,6 @@ export enum Head {
   PAGE_HIDDEN = 348,
   /** 1 once somebody has looked at the page of this volume. */
   SEEN = 349,
-  /** 1 from when the browser is about to stop the page and its Workers until it lets them go on. Nothing is written to the volume then. */
-  PAGE_STOPPED = 350,
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
   MOUNTS = 352,
   /**
