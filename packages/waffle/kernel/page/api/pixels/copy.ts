@@ -54,7 +54,6 @@ async function copyRows(file: PixelFile, rows: Rows, out: Uint8Array, signal: Ab
   }
 }
 
-
 export async function copyImage(
   file: PixelFile,
   { rows, end, length }: Layout,
