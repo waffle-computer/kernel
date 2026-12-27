@@ -124,7 +124,7 @@ class Story {
     this.compare(actor)
     this.ends.add(note)
     if (CALLS.has(kind)) this.begins(note)
-    if (kind === N.AGAIN) this.begins(this.begun.get(actor)!)
+    if (kind === N.AGAIN) this.triesAgain(this.begun.get(actor)!)
     if (MOVES.has(kind)) return this.moved(note)
     this.happens(note)
   }
@@ -134,6 +134,10 @@ class Story {
     if (note.kind !== N.READS) return
     this.news.tries(note, this.reader.hasLimit)
     this.reader.tries(note, this.modes, this.input.isReady)
+  }
+  private triesAgain(call: Note): void {
+    if (call.kind === N.READS) this.reader.triesAgain()
+    this.begins(call)
   }
   private tells({ actor, kind }: Note): void {
     if (kind === Saw.SHOWN && this.isUntold) {
