@@ -384,14 +384,67 @@ function withRequestedRoom(scene: Scene, write: () => number): number {
     answerAll(h)
   }
   try {
-    return write()
+    const count = write()
+    if (scene.parks === 0) throw new Error("the write never asked for room")
+    return count
   } finally {
     store[Head.PAGES_LEFT]! += held
     program.onPark = serve
   }
 }
 
-function writeAcrossMap(f: Findings, sizes: Sizes, way: Way, first: number, pages: number): void {
+/** Fill the saved volume with dirty pages the disk cannot take. The memory mount
+ * must finish with just the space the saved writer leaves for it. */
+function withFullDisk(scene: Scene, write: () => number): number {
+  const { h, program, disk, near } = scene
+  const filler = h.open("/home/u/pub/filler", { flags: Open.CREAT, write: true })
+  if (filler < 0) throw new Error(`open filler: ${filler}`)
+  near.forget()
+  disk.isDiskFull = true
+  program.list([BUFFER, PAGE])
+  let errno = program.write(filler)
+  for (let n = 1; n < h.world.at.pages && errno === 0; n++) errno = program.write(filler)
+  if (errno !== Errno.NOSPC) throw new Error(`fill the disk: ${errno}`)
+  // Four pages for loads, eight for other writers, then eight for data and three for maps.
+  const reserve = 4 + 8
+  const left = h.head(Head.PAGES_LEFT)
+  if (left !== reserve + 8 + 3) throw new Error(`the saved writer left ${left} pages`)
+  const count = write()
+  if (h.head(Head.PAGES_LEFT) < reserve) throw new Error("the write spent the reserve")
+  return count
+}
+
+/** The movement pages come out of the smallest step. Check that a short write
+ * has not committed a prefix when it waits. */
+function writeStep(scene: Scene, way: Way, place: number, bytes: Uint8Array): number {
+  const { h, program } = scene
+  const moving = way === Way.PLACE ? 0 : 2
+  const short = h.world.at.pages / 16 - moving
+  const { at, store } = h.world
+  const version = at.inode + h.world.rowOf(PATH) * InodeField.WORDS + InodeField.CONTENTS
+  const contents = () => store.subarray(version, version + 2).join()
+  const before = contents()
+  const serve = program.onPark
+  program.onPark = () => {
+    if (bytes.length <= short * PAGE && contents() !== before)
+      throw new Error("a partial write was visible during the wait")
+    serve()
+  }
+  try {
+    return scene.call(program, way, place, bytes)
+  } finally {
+    program.onPark = serve
+  }
+}
+
+function writeAcrossMap(
+  f: Findings,
+  sizes: Sizes,
+  way: Way,
+  first: number,
+  pages: number,
+  withRoom = withRequestedRoom,
+): void {
   const scene = new Scene(f, sizes)
   const { program, fds, h } = scene
   const fd = fds[way]
@@ -402,8 +455,7 @@ function writeAcrossMap(f: Findings, sizes: Sizes, way: Way, first: number, page
   try {
     f.equal("extend without allocating pages", program.resize(fd, place), 0)
     if (way === Way.POSITION) f.equal("share the position", program.dup(fd, 9), 9)
-    const count = withRequestedRoom(scene, () => scene.call(program, way, place, bytes))
-    f.isTrue(`${what}: waited for room`, scene.parks > 0)
+    const count = withRoom(scene, () => writeStep(scene, way, place, bytes))
     f.equal(`${what}: count after ${scene.parks} waits`, count, bytes.length)
     if (count !== bytes.length) return
     f.equal(`${what}: size`, h.look(PATH).size, place + count)
@@ -428,6 +480,13 @@ const cases: Cases = {
     for (const sizes of [{ cache }, { cache, limit: cache }])
       for (const way of Object.values(Way))
         for (const { first, pages } of ranges) writeAcrossMap(f, sizes, way, first, pages)
+  },
+  "a full disk leaves room for the memory mount to grow its map"(f) {
+    const sizes = { cache: 128, limit: 128 }
+    const branch = DIRECT + IN_MAP
+    for (const way of Object.values(Way))
+      for (const first of [DIRECT, branch, branch - 1, branch + IN_MAP - 1])
+        for (const pages of [6, 8]) writeAcrossMap(f, sizes, way, first, pages, withFullDisk)
   },
   "long writes into a cache that is full wait for the disk, one after the other"(f) {
     const [WRITES, LENGTH, PLACES] = [40, 60_000, 30]

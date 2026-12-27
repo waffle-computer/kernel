@@ -299,12 +299,6 @@ pub struct Target {
     pub inode: InodeId,
 }
 impl Target {
-    /// Whether a long write may need to move its copy before committing it.
-    #[inline(always)]
-    pub fn may_move(&self, me: Caller, spot: Spot) -> bool {
-        let shared = me.has_threads() || !self.file.refs().is(1);
-        is_appending(self.handle.row()) || spot.is_position() && shared
-    }
     /// What goes beside the count of a write. A file that is only in memory has nothing to wait for.
     #[inline(always)]
     pub fn to_save(&self) -> u32 {

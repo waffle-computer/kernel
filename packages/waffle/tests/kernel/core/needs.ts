@@ -586,6 +586,7 @@ function overwrite(f: Findings, pages: number, left: number, at: WriteAt): void 
   const { cold, program, fd, waits, path } = crowded(f, pages + 1, left, true)
   const { h, words } = cold
   const what = `${at} of ${pages} pages with ${left} free`
+  const promised = at === WriteAt.SHARED ? SHORT_STEP - 2 : SHORT_STEP
   if (at === WriteAt.SHARED) f.equal("dup", program.dup(fd, NUMBER), NUMBER)
   f.equal("seek", program.seek(fd, FEW_BYTES, Whence.SET), 0)
   const row = h.world.at.inode + h.world.rowOf(path) * Inode.WORDS
@@ -594,7 +595,7 @@ function overwrite(f: Findings, pages: number, left: number, at: WriteAt): void 
   const before = contents()
   const serve = program.onPark
   program.onPark = () => {
-    if (pages + 1 <= SHORT_STEP) {
+    if (pages + 1 <= promised) {
       f.equal(`${what}: position while waiting`, positionOf(h, fd), FEW_BYTES)
       f.equal(`${what}: contents while waiting`, contents(), before)
     }
@@ -1234,11 +1235,11 @@ const cases: Cases = {
         }
   },
   "a write to a crowded memory volume leaves its position alone until both ends are here"(f) {
-    for (let pages = 1; pages < SHORT_STEP - 2; pages++)
+    for (let pages = 1; pages < SHORT_STEP - 3; pages++)
       overwrite(f, pages, FEW_LEFT, WriteAt.POSITION)
     // Starting inside a page makes each write touch one more page than its length.
     for (let left = FEW_LEFT; left <= 36; left += 2)
-      for (let pages = SHORT_STEP - 2; pages <= SHORT_STEP + 1; pages++)
+      for (let pages = SHORT_STEP - 3; pages <= SHORT_STEP + 1; pages++)
         for (const at of Object.values(WriteAt)) overwrite(f, pages, left, at)
   },
   "a write to pages that are only on the disk is one change when there is room"(f) {
