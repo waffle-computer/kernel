@@ -226,6 +226,19 @@ export const fullDisk = (): Worker =>
       if (isFull) throw new DOMException("full", "QuotaExceededError")
       return write.call(this, from, options)
     }`)
+/** Fails in the flush after the marked text. `keeps`: the file has everything that was written for that flush, and else nothing of it. */
+export const failingDisk = (keeps: boolean): Worker =>
+  changedDisk(`
+    const { flush } = prototype
+    let isMet = false
+    prototype.write = function (from, options) {
+      isMet ||= isMarked(from)
+      return isMet && !${keeps} ? from.byteLength : write.call(this, from, options)
+    }
+    prototype.flush = function () {
+      if (isMet) throw new DOMException("the device fails", "UnknownError")
+      return flush.call(this)
+    }`)
 /** Nobody has the volume, so the page has given it away. */
 export const isVolumeFree = async (name: string): Promise<boolean> =>
   !(await heldLocks()).includes(volumeLock(name))

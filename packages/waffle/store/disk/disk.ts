@@ -20,7 +20,7 @@ import { Answers } from "./answers.ts"
 import { HandleLost, isMissing } from "./disk-file.ts"
 import { DiskLoads } from "./disk-loads.ts"
 import { APART } from "./flushes.ts"
-import { Flag } from "./head-values.ts"
+import { Failed, Flag } from "./head-values.ts"
 import type { Held } from "./held.ts"
 import { type Helpers, inTypeScript } from "./helpers.ts"
 import { type BlockChanges, type Index, isAbout } from "./index.ts"
@@ -787,6 +787,7 @@ export class SharedDisk {
       this.space.file.flush()
     } catch (error) {
       if (error instanceof HandleLost) throw error
+      if (this.unlogged.length === 0) Atomics.store(this.w, Head.FAILED, Failed.IN_DOUBT)
       failForGood(this.w)
       console.error("flush failed", error)
       return false

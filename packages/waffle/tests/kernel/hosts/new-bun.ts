@@ -13,6 +13,7 @@ import { Screens } from "../../../../../lab/terminals/screen.ts"
 import { openSession } from "../../../../../lab/terminals/session.ts"
 import type { Terminal } from "../../programs/case.ts"
 import { beginRoot, besideHost, endRoot } from "../scene.ts"
+import { whoWaits } from "../who-waits.ts"
 import type { World } from "../world.ts"
 import {
   beginWith,
@@ -121,7 +122,7 @@ export class NewInBun implements Machine {
     const { host } = this
     const ran = await inTime(sh(host, "", launchOf(run)), run.limitMs)
     if (ran) return ran
-    const where = host.describe()
+    const where = this.whereabouts()
     await this.boot()
     return { out: "", err: `it did not end in ${run.limitMs} ms: ${where}`, status: HUNG }
   }
@@ -149,6 +150,10 @@ export class NewInBun implements Machine {
     const { kernel, files } = this.host
     return auditFiles(kernel, files).concat(kernel.audit(), auditAdded(kernel)).map(String)
   }
-  describe = async (): Promise<string> => this.host.describe()
+  private whereabouts(): string {
+    const { host } = this
+    return [host.describe()].concat(whoWaits(host.kernel)).join("\n")
+  }
+  describe = async (): Promise<string> => this.whereabouts()
   async dispose(): Promise<void> {}
 }
