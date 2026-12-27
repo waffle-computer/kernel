@@ -81,7 +81,9 @@ class Scene {
     joins(this.doomed, this.table, THREAD, {
       close: (file) => {
         if (this.relic) return
-        this.whileClosing?.()
+        const work = this.whileClosing
+        this.whileClosing = undefined
+        work?.()
         computer.close(file)
       },
     })
@@ -112,26 +114,30 @@ class Scene {
     throw new Stopped()
   }
   /**
-   * Is stopped while the computer closes its file, right after another program has opened one. That one gets the row of the closed file if
-   * anybody can have it by then. Answers its descriptor.
+   * One call closes two files. While the computer closes the first of them, another program opens `path`, which gets the row of a closed
+   * file if anybody can have it by then. After that the call is stopped, or it goes on, and the program ends. Answers the descriptor of
+   * the other one.
    */
-  stopsWhileClosing(path: string): number {
-    const { world, fd } = this
-    const closed = world.kernel.file(world.seat.proc.slot, fd)
+  opensWhileClosing(path: string, isStopped: boolean): number {
+    const { fd, world } = this
+    const [owner] = world.tasks as [Task]
+    const files = [fd, openFile(world, owner, "a/b/file", Open.CLOEXEC)]
+    const closed = files.map((file) => world.kernel.file(owner.slot, file))
     let opened = -1
     this.whileClosing = () => {
       opened = this.opensInRow(closed, path)
-      this.stop()
+      if (isStopped) this.stop()
     }
-    expect(this.stops(CALLS["closes a file"]!)).toBe(true)
+    expect(this.stops(CALLS["starts another program"]!)).toBe(isStopped)
+    if (!isStopped) world.kernel.end(owner.slot, 0)
     return opened
   }
   /** Each file that is opened takes the next free row. After all of them it is any row. */
-  private opensInRow(row: number, path: string): number {
+  private opensInRow(rows: readonly number[], path: string): number {
     const { other } = this
     const { proc } = other.seat
     let fd = openFile(other, proc, path)
-    for (let i = 0; i < MAX_FILES && other.kernel.file(proc.slot, fd) !== row; i++) {
+    for (let i = 0; i < MAX_FILES && !rows.includes(other.kernel.file(proc.slot, fd)); i++) {
       this.closeOther(fd)
       fd = openFile(other, proc, path)
     }
@@ -211,13 +217,13 @@ async function stoppedAt(
   }
 }
 test(
-  "whoever is stopped while the computer closes a file never closes what others have opened since",
+  "whoever closes files closes all of them, and never what others have opened since, also when he is stopped in the middle",
   async () => {
-    for (const isPageFirst of [true, false]) {
+    for (const looksAfter of [undefined, { isPageFirst: true }, { isPageFirst: false }]) {
       const scene = new Scene()
       try {
-        const fd = scene.stopsWhileClosing("a/file")
-        await scene.lookAfter(isPageFirst)
+        const fd = scene.opensWhileClosing("a/file", looksAfter !== undefined)
+        if (looksAfter) await scene.lookAfter(looksAfter.isPageFirst)
         expect(openIn(tree)).toContain(tree.at("a/file"))
         scene.closeOther(fd)
         expect(scene.wrong()).toEqual([])

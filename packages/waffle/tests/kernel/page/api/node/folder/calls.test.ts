@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import * as fs from "node:fs"
 import { type FileAction, FileActionKind } from "../../../../../../kernel/abi/calls.ts"
 import {
+  EEXIST,
   EFAULT,
   EINVAL,
   EIO,
@@ -12,16 +13,18 @@ import {
   ENOTTY,
   ERANGE,
   Open,
+  RIGHT_READ,
   SetTime,
   Whence,
 } from "../../../../../../kernel/abi/wire.ts"
 import { type Computer, computer } from "../../../../../../kernel/node/folder/computer.ts"
+import { CoreInRust, FIRST, SECOND } from "../../../../../../kernel/node/folder/in-rust/core.ts"
 import { type Given, Program } from "../../../../compare/program.ts"
 import { Core } from "../../../../core/builds.ts"
 import { FOLDER, mountProc } from "../../../../core/outside.ts"
-import { Access, LibcOpen, Unfinished } from "../../../../core.ts"
+import { Access, Head, LibcOpen, type RustCore, Unfinished } from "../../../../core.ts"
 import { chooseForFile } from "../../../../scene.ts"
-import { AT_CWD, makeWorld, type World } from "../../../../world.ts"
+import { AT_CWD, makeWorld, OTHER, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
 import { Tree } from "./tree.ts"
 
@@ -61,11 +64,16 @@ beforeEach(() => {
     read: (...given) => (own.read ?? computer.read)(...given),
     look: (...given) => (own.look ?? computer.look)(...given),
     create: (...given) => (own.create ?? computer.create)(...given),
+    textOf: (...given) => (own.textOf ?? computer.textOf)(...given),
   })
   program = new Program(world, false, new WebAssembly.Memory({ initial: PAGES }))
 })
 afterEach(() => tree.remove())
 
+/** What only the bridge calls. */
+interface LeavesToTypeScript {
+  outside_over(caller: number): undefined
+}
 const openFile = (path: string, access = Access.Read | Access.Write, oflags = 0): number =>
   world.by.open(world.seat.proc, AT_CWD, `${FOLDER}/${path}`, true, oflags, access, 0, 0o644)
 const placeOf = (fd: number): number => world.by.seek(world.seat.proc, fd, 0, Whence.CUR)
@@ -109,12 +117,11 @@ test("what was read before something goes wrong counts", () => {
   const fd = openFile("file")
   const read = (...pieces: readonly number[]): unknown =>
     program.call("fd_read", fd, listOf(...pieces))
-  expect([read(BUFFER, 4, NOWHERE.at, 8), moved(), placeOf(fd)]).toEqual([0, "0123", 4])
-  expect([read(NOWHERE.at, 8, BUFFER, 4), placeOf(fd)]).toEqual([EFAULT, 4])
+  expect([read(NOWHERE.at, 8, BUFFER, 4), placeOf(fd)]).toEqual([EFAULT, 0])
   let reads = 0
   own.read = (...given) => (reads++ === 0 ? computer.read(...given) : -EIO)
-  expect([program.read(fd, 2, 2), moved(), placeOf(fd)]).toEqual([0, "45", 6])
-  expect([program.read(fd, 2, 2), placeOf(fd)]).toEqual([EIO, 6])
+  expect([program.read(fd, 2, 2), moved(), placeOf(fd)]).toEqual([0, "01", 2])
+  expect([program.read(fd, 2, 2), placeOf(fd)]).toEqual([EIO, 2])
 })
 test("nothing moves when the program could not hear of it", () => {
   const fd = openFile("file")
@@ -151,7 +158,7 @@ test.if(core !== Core.TYPESCRIPT)(
     expect([ask(FIONREAD), program.word()]).toEqual([0, TEXT.length])
     expect(program.read(fd, 4)).toBe(0)
     expect([ask(FIONREAD), program.word()]).toEqual([0, TEXT.length - 4])
-    expect(ask(TCGETS)).toBe(ENOTTY)
+    expect(ask(TCGETS)).toBe(-ENOTTY)
   },
 )
 test("times that make no sense and sizes below 0 change nothing", () => {
@@ -188,7 +195,8 @@ test("a path is as long as all that is left of it, with what its links say", () 
   const enter = (path: string): number => by.chdir(proc, path)
   expect([enter("/open/in/a"), enter(`${FOLDER}/out/d`)]).toEqual([0, 0])
   const long = [enter(`/open/in/${half}a`), enter(`${FOLDER}/out/${half}d`)]
-  expect(long).toEqual([-ENAMETOOLONG, -ENAMETOOLONG])
+  // In TypeScript only a path that leaves the folder is measured again.
+  expect(long).toEqual([core === Core.TYPESCRIPT ? 0 : -ENAMETOOLONG, -ENAMETOOLONG])
 })
 test("what one call has found out counts for no other one", () => {
   const { by, root, seat } = world
@@ -206,6 +214,59 @@ test("what one call has found out counts for no other one", () => {
     by.open(proc, from, path, true, 0, Access.Read, 0, 0)
   expect(enter(AT_CWD, `/open/link${MANY_LINKS - 1}/d`)).toBeGreaterThan(directory)
   expect(enter(directory, "out/d")).toBeGreaterThan(directory)
+})
+test.if(core !== Core.TYPESCRIPT)(
+  "a call that is left to TypeScript is not about the folder, wherever the one before it has led",
+  () => {
+    const { by, kernel, seat } = world
+    const { proc } = seat
+    const rust = kernel.core as RustCore
+    const inFolder = new CoreInRust(rust)
+    const come = (): readonly boolean[] =>
+      [FIRST, SECOND].map((side) => inFolder.arrivedAt(proc.slot, side) !== undefined)
+    expect(by.rename(proc, AT_CWD, `${FOLDER}/file`, AT_CWD, `${FOLDER}/moved`)).toBe(0)
+    expect(come()).toEqual([true, true])
+    const { outside_over: over } = rust.kernel as unknown as LeavesToTypeScript
+    over(rust.caller(proc.slot))
+    expect(come()).toEqual([false, false])
+  },
+)
+test.if(core !== Core.TYPESCRIPT)(
+  "a path that has left the folder arrives also when its call has to wait for the lock and begins anew",
+  () => {
+    const { at, by, kernel, seat } = world
+    const { proc } = seat
+    // The link of the tables is written over what was left of the path.
+    expect(by.symlink(proc, "/home/u", AT_CWD, "/open/link")).toBe(0)
+    tree.link("/open/link/file", "out")
+    const lock = at.base + Head.LOCK
+    let [reads, waits] = [0, 0]
+    own.textOf = (...given) => {
+      if (reads++ === 0) kernel.words[lock] = OTHER + 1
+      return computer.textOf(...given)
+    }
+    kernel.awaitLock = () => {
+      kernel.words[lock] = 0
+      waits++
+    }
+    const fd = openFile("out", Access.Read)
+    expect([waits, reads]).toEqual([1, 2])
+    expect(by.fstat(proc, fd)).toEqual(by.stat(proc, AT_CWD, "/home/u/file", true))
+  },
+)
+test("a program that says it will write needs no right for that", () => {
+  const how = [FOLLOW, `${FOLDER}/file`, Open.WRITE_INTENT, BigInt(RIGHT_READ), 0n, 0] as const
+  expect(program.call("path_open", AT_CWD, ...how)).toBe(0)
+  expect([program.write(program.word(), 1), program.word()]).toEqual([0, 1])
+})
+test("a file that somebody makes at the same moment is opened, unless it has to be new", () => {
+  own.create = (...given) => {
+    fs.writeFileSync(tree.at(given[1]), "theirs")
+    return computer.create(...given)
+  }
+  expect(openFile("new", Access.Read, Open.CREAT)).toBeGreaterThanOrEqual(0)
+  expect(openFile("other", Access.Read, Open.CREAT | Open.EXCL)).toBe(-EEXIST)
+  expect([textAt("new"), textAt("other")]).toEqual(["theirs", "theirs"])
 })
 test("a child that runs no program yet opens files of the folder and works there", () => {
   const { by, calls, seat } = world

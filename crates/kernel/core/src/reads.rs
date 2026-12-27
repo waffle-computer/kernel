@@ -110,6 +110,7 @@ fn ask_to_read(
         _ if is_list => Ok(0),
         Some(FileKind::Inotify) => notices::read(outside, me.number(), fd, 0, step).unpack(),
         Some(FileKind::Directory) => Err(Errno::EISDIR.into()),
+        Some(FileKind::Folder) => Err(Refusal::Outside.into()),
         _ => Ok(0),
     }
 }

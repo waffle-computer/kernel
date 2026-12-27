@@ -1,28 +1,40 @@
 /** What a call answers when somebody else changes, in the middle of it, what it is about. */
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
-import { EBADF, ENOENT, Open } from "../../../../../../kernel/abi/wire.ts"
+import { EBADF, EIO, ENOENT, FdFlag, Open } from "../../../../../../kernel/abi/wire.ts"
 import { computer } from "../../../../../../kernel/node/folder/computer.ts"
 import { HeldFiles } from "../../../../../../kernel/node/folder/files.ts"
 import { CoreInRust } from "../../../../../../kernel/node/folder/in-rust/core.ts"
 import { folderOf } from "../../../../../../kernel/node/folder/install.ts"
 import { Program } from "../../../../compare/program.ts"
 import { FOLDER } from "../../../../core/outside.ts"
-import { Access, F, Kind, P, type RustCore, Volumes } from "../../../../core.ts"
+import { Core } from "../../../../core/builds.ts"
+import {
+  Access,
+  F,
+  type Kernel,
+  Kind,
+  P,
+  ROOT_INO,
+  type RustCore,
+  Volumes,
+} from "../../../../core.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import { AT_CWD, broken, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
 import { openIn, Tree } from "./tree.ts"
 
-await chooseForFile(afterAll)
+const core = await chooseForFile(afterAll)
 const PATH_BYTES = 4096
+/** More than there are free rows before that of the folder. */
+const MOST_NEW = 100
 let tree: Tree
 let world: World
 /** Another Worker with a thread of the same process. */
 let other: World
 /** Done once, when the computer is asked the next time what a file is. */
 let meanwhile: (() => void) | undefined
-/** The same when it opens the next one for a program. */
-let whileOpening: (() => void) | undefined
+/** The same when it opens the next one for a program. It can answer an errno instead. */
+let whileOpening: (() => number | undefined) | undefined
 
 beforeEach(() => {
   tree = new Tree()
@@ -33,8 +45,7 @@ beforeEach(() => {
     openData(file, flags) {
       const work = whileOpening
       whileOpening = undefined
-      work?.()
-      return computer.openData(file, flags)
+      return work?.() ?? computer.openData(file, flags)
     },
     look(file) {
       const work = meanwhile
@@ -48,8 +59,33 @@ afterEach(() => tree.remove())
 
 const enter = ({ by, seat }: World, path: string): number =>
   by.chdir(seat.proc, `${FOLDER}/${path}`)
-const openFile = ({ by, seat }: World, path: string): number =>
-  by.open(seat.proc, AT_CWD, `${FOLDER}/${path}`, true, 0, Access.Read, 0, 0)
+const openFile = ({ by, seat }: World, path: string, access = Access.Read): number =>
+  by.open(seat.proc, AT_CWD, `${FOLDER}/${path}`, true, 0, access, 0, 0)
+/** All that the kernel knows of an open file. */
+const rowOf = (kernel: Kernel, file: number): readonly number[] =>
+  Array.from({ length: F.WORDS }, (_, word) => kernel.fileWord(file, word))
+/** Another thread closes the file at `fd` and opens `path`, which gets its descriptor and its row. Answers what the kernel knows of it. */
+function putsInPlace(fd: number, path: string): readonly number[] {
+  const { by, kernel, seat } = other
+  const row = kernel.file(seat.proc.home, fd)
+  expect(by.close(seat.proc, fd)).toBe(0)
+  const next = by.open(seat.proc, AT_CWD, path, true, Open.CREAT, Access.Read, 0, 0o644)
+  expect([next, kernel.file(seat.proc.home, next)]).toEqual([fd, row])
+  return rowOf(kernel, row)
+}
+/** Unmounts the folder. The directory that comes next at `path` has the row of the one that stood for it. */
+function putsDirectoryInPlace(path: string): void {
+  const { by, files, seat } = other
+  files.find(ROOT_INO, FOLDER, true)
+  const { directory } = files.paths.outside
+  expect(new Volumes(world.files).unmount(FOLDER)).toBe(0)
+  let made = -1
+  for (let i = 0; i < MOST_NEW && made !== directory; i++) {
+    expect(by.mkdir(seat.proc, AT_CWD, `${path}${i}`, 0o777)).toBe(0)
+    made = files.find(ROOT_INO, `${path}${i}`, true)
+  }
+  expect(made).toBe(directory)
+}
 
 interface OnFile {
   read(into: Uint8Array): number
@@ -114,27 +150,52 @@ test("a call for a file is EBADF when its row has just become another file's", (
   expect([read(into), readAt(into)]).toEqual([-EBADF, -EBADF])
   expect(name()).toBe("(unreachable)")
 })
-test("a descriptor that is closed while its file is being opened can be another file's by then", () => {
-  const { by, kernel, seat } = world
-  const { proc } = seat
-  // The next one gets the same descriptor and the same row.
-  const fd = openFile(world, "file")
-  const row = kernel.file(proc.home, fd)
-  expect(by.close(proc, fd)).toBe(0)
-  const before = openIn(tree)
-  let kind: number | undefined
-  whileOpening = () => {
-    expect(other.by.close(proc, fd)).toBe(0)
-    expect(other.by.open(proc, AT_CWD, "/new", true, Open.CREAT, Access.Read, 0, 0o644)).toBe(fd)
-    expect(kernel.file(proc.home, fd)).toBe(row)
-    kind = kernel.fileWord(row, F.Kind)
-  }
-  expect(openFile(world, "file")).toBe(fd)
-  expect(kind).not.toBeUndefined()
-  expect(kernel.fileWord(row, F.Kind)).toBe(kind!)
-  expect(broken(world).concat(kernel.audit())).toEqual([])
-  expect(openIn(tree)).toEqual(before)
+/** What the other thread opens there. A file of the folder has a number of its own, by which locks know it. */
+const NEXT = { "a file of the tables": "/new", "another file of the folder": `${FOLDER}/a/file` }
+for (const [what, path] of Object.entries(NEXT))
+  for (const isOpened of [true, false])
+    test(`a descriptor that is closed while its file ${isOpened ? "is being" : "can't be"} opened can be that of ${what} by then`, () => {
+      const { by, kernel, seat } = world
+      const { proc } = seat
+      // The next one gets the same descriptor.
+      const fd = openFile(world, "file")
+      expect(by.close(proc, fd)).toBe(0)
+      const before = openIn(tree)
+      let next: readonly number[] = []
+      whileOpening = () => {
+        next = putsInPlace(fd, path)
+        return isOpened ? undefined : -EIO
+      }
+      expect(openFile(world, "file")).toBe(isOpened ? fd : -EIO)
+      expect(rowOf(kernel, kernel.file(proc.home, fd))).toEqual(next)
+      expect(broken(world).concat(kernel.audit())).toEqual([])
+      expect(by.close(proc, fd)).toBe(0)
+      expect(openIn(tree)).toEqual(before)
+    })
+test("a file that can't be opened has no descriptor", () => {
+  const before = openFile(world, "file")
+  const count = openIn(tree).length
+  whileOpening = () => -EIO
+  expect(openFile(world, "file")).toBe(-EIO)
+  expect(openIn(tree).length).toBe(count)
+  // The next one gets what that one would have had.
+  expect(openFile(world, "file")).toBe(before + 1)
 })
+test.if(core !== Core.TYPESCRIPT)(
+  "fcntl changes no other file that gets the descriptor meanwhile",
+  () => {
+    const { by, kernel, seat } = world
+    const { proc } = seat
+    const fd = openFile(world, "file", Access.Write)
+    let next: readonly number[] = []
+    whileOpening = () => {
+      next = putsInPlace(fd, "/new")
+      return undefined
+    }
+    expect(by.setFlags(proc, fd, FdFlag.APPEND)).toBe(-EBADF)
+    expect(rowOf(kernel, kernel.file(proc.home, fd))).toEqual(next)
+  },
+)
 test("a file isn't opened when its folder was unmounted before the program had it", () => {
   let unmounted = -1
   const before = openIn(tree).length
@@ -143,3 +204,15 @@ test("a file isn't opened when its folder was unmounted before the program had i
   expect(unmounted).toBe(0)
   expect(openIn(tree).length).toBe(before)
 })
+test("a directory that comes in the place of a folder is not taken for it", () => {
+  meanwhile = () => putsDirectoryInPlace("/next")
+  expect(openFile(world, "file")).toBe(-ENOENT)
+})
+test.if(core !== Core.TYPESCRIPT)(
+  "a path that leaves a folder goes nowhere from a directory that has come in its place",
+  () => {
+    const { by, seat } = world
+    meanwhile = () => putsDirectoryInPlace("/next")
+    expect(by.stat(seat.proc, AT_CWD, `${FOLDER}/../etc`, true)).toBe(-ENOENT)
+  },
+)
