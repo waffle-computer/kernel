@@ -20,6 +20,8 @@ const tablesWith =
   (kernel) => {
     const open = new OpenFiles(find, computer)
     known.set(kernel, open)
+    // The core in Rust says it after the lock, and the one in TypeScript under it.
+    kernel.onClosedInFolder = (ticket) => open.close(ticket)
     kernel.types[Kind.FOLDER] = kindFor(kernel, open)
     const { mutex } = kernel
     const before = mutex.onDropped
