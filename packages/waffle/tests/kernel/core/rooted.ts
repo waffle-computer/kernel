@@ -79,6 +79,7 @@ interface Calls extends PageCalls {
   }
 }
 type Acts = (typeof ActsAs)[keyof typeof ActsAs]
+type SeenEnd = NonNullable<NonNullable<AskedPath["rooted"]>["end"]>
 
 /** For whom the page acts where a path leads, and to what, as each version says it. */
 class Both extends OwnPage {
@@ -128,7 +129,7 @@ class Both extends OwnPage {
   }
   /** What `access` answers when nobody has seen anything there before. */
   inRust(start: Start, path: string, end: End): string {
-    const rooted = { how: howOf(start, end), parent: 0, moved: 0 }
+    const rooted = { how: howOf(start, end), moved: 0 }
     const asked = { from: start.row, rooted }
     this.words[AREA.ASKED / 4 + ASKED.LED] = 0
     const first = this.access(path || ".", ActsAs.Name, asked)
@@ -223,11 +224,21 @@ function again(f: Findings, both: Both, what: string, allowed: Allowed): void {
   f.equal(`${what}: as the user`, both.again(ActsAs.User), isOpen ? found : Errno.ACCES)
   const forUser = mayChange === 0 ? found : -mayChange
   f.equal(`${what}: for the user`, both.again(ActsAs.ForUser), user === 0 ? Errno.AGAIN : forUser)
-  const elsewhere = (asked: AskedPath): AskedPath => ({
+  const endsAt = (change: (end: SeenEnd) => SeenEnd) => (asked: AskedPath) => ({
     ...asked,
-    rooted: { ...asked.rooted!, parent: asked.rooted!.parent + 1 },
+    rooted: { ...asked.rooted!, end: change(asked.rooted!.end!) },
   })
+  const elsewhere = endsAt(({ directory, name }) => ({ directory: directory + 1, name }))
   f.equal(`${what}: elsewhere`, both.again(ActsAs.User, false, elsewhere), Errno.AGAIN)
+  const renamed = [
+    endsAt(({ directory, name }) => ({ directory, name: `${name}x` })),
+    endsAt(({ directory, name }) => ({
+      directory,
+      name: name === "" ? "." : `x${name.slice(1)}y`,
+    })),
+  ]
+  for (const change of renamed)
+    f.equal(`${what}: another name`, both.again(ActsAs.User, false, change), Errno.AGAIN)
   const other = (asked: AskedPath): AskedPath => ({
     ...asked,
     expected: { volume: both.walk.found.volume, ino: both.walk.found.ino + 1 },
@@ -497,6 +508,12 @@ const cases: Cases = {
       "the new name is there": (files) => files.mkdir(ROOT_INO, `${TOP}/a/new`, MODE),
       "something else has moved": (files) =>
         files.rename(ROOT_INO, "/elsewhere", ROOT_INO, "/there"),
+      "the directory has gone": (files) => files.rename(ROOT_INO, `${TOP}/a`, ROOT_INO, `${TOP}/b`),
+      "a file has the directory's name": (files) => {
+        files.rename(ROOT_INO, `${TOP}/a`, ROOT_INO, `${TOP}/b`)
+        files.putNow(`${TOP}/a`, TEXT, MODE)
+        return 0
+      },
     }
     const all = ["file", "file unchanged", "new", "file in its folder"]
     const wrongFor: Readonly<Record<string, readonly string[]>> = {
@@ -508,6 +525,8 @@ const cases: Cases = {
       "a second name": ["file unchanged"],
       "the new name is there": ["new"],
       "something else has moved": ["file in its folder"],
+      "the directory has gone": all,
+      "a file has the directory's name": all,
     }
     for (const [what, move] of Object.entries(moves)) {
       for (const how of all) {
@@ -531,6 +550,39 @@ const cases: Cases = {
         f.equal(`${what}, ${how}`, got, isWrong ? Errno.AGAIN : found)
         f.isWhole(h)
       }
+    }
+  },
+  "a link that leads to another name is news, also for the same file or for none"(f) {
+    /** Where the link leads for the look, and where it leads then. */
+    const turns = [
+      ["one", "second"],
+      ["second", "one"],
+      ["missing", "gone"],
+      ["one", "longer than one"],
+      [".", "../a/."],
+    ] as const
+    for (const [before, after] of turns) {
+      const h = new Hand(false)
+      const both = new Both(h)
+      const { files } = both
+      files.actFor(0, 0)
+      for (const path of [TOP, `${TOP}/a`]) files.mkdir(ROOT_INO, path, MODE)
+      files.putNow(`${TOP}/a/one`, TEXT, MODE)
+      files.actFor(0, 0)
+      for (const name of ["second", "longer than one"])
+        files.link(ROOT_INO, `${TOP}/a/one`, ROOT_INO, `${TOP}/a/${name}`)
+      files.symlink(before, ROOT_INO, `${TOP}/a/link`)
+      const start = startAt(both.stat(TOP))
+      both.look(start, "a/link", End.FILE)
+      const found = before === "missing" ? Errno.NOENT : 0
+      f.equal(`${before}, as seen`, both.again(ActsAs.Name), found)
+      files.actFor(0, 0)
+      files.unlink(ROOT_INO, `${TOP}/a/link`)
+      f.equal(`a link to ${after}`, files.symlink(after, ROOT_INO, `${TOP}/a/link`), 0)
+      // A directory without a name is only itself, however the path comes there.
+      const isSame = before === "."
+      f.equal(`${before} to ${after}`, both.again(ActsAs.Name), isSame ? 0 : Errno.AGAIN)
+      f.isWhole(h)
     }
   },
   "a path that is too long for a call is too long for the page"(f) {

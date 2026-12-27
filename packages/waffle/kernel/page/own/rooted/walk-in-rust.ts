@@ -1,6 +1,7 @@
 /** Where a path leads that must not leave a folder, as `walk.ts`. One look of the core in Rust tells all of it, see `core/src/facts.rs`. */
 import {
   type AskedPath,
+  type FactsText,
   type FileDetails,
   type FilesInRust,
   FileType,
@@ -46,13 +47,18 @@ export class WalkInRust implements Walker {
   /** For a path that names nothing. */
   private readonly nothing = newStat()
 
-  constructor(private readonly files: FilesInRust) {}
+  /** `wants` is what each look tells beside the rest. */
+  constructor(
+    private readonly files: FilesInRust,
+    private readonly wants?: FactsText,
+  ) {}
 
   to(from: Start, path: string, end: End): number {
     const { row, moved } = from
+    const { wants } = this
     const how = howOf(from, end)
     this.seen = undefined
-    const facts = this.files.look(path, { from: row, how, moved })
+    const facts = this.files.look(path, { from: row, how, moved, wants })
     if (typeof facts !== "object") return this.files.sure(facts)
     this.seen = { row, path, how, facts }
     return facts.isShort ? -StoreErrno.NOENT : facts.user
@@ -98,12 +104,10 @@ export class WalkInRust implements Walker {
     const { seen } = this
     return seen?.facts.stat?.type === FileType.LINK ? seen.facts.text : -StoreErrno.INVAL
   }
+  /** The look has told it, so it is of the same moment as all the rest. */
   place(): string | number {
-    const { files, seen } = this
-    if (!seen) return -StoreErrno.NOENT
-    const { row, path, how, facts } = seen
-    const { moved, stat } = facts
-    return files.placeOf(path, { from: row, how, moved, expected: stat })
+    const { seen } = this
+    return seen?.facts.stat?.type === FileType.DIR ? seen.facts.text : -StoreErrno.NOTDIR
   }
 
   again(
@@ -114,7 +118,7 @@ export class WalkInRust implements Walker {
     // Behind a link that leads nowhere there is no name that a change could be about.
     if (!seen || (seen.facts.isShort && !this.isOwnName)) return -StoreErrno.NOENT
     const { row, path, facts } = seen
-    const { directoryIno, moved, stat } = facts
+    const { directoryIno: directory, moved, name, stat } = facts
     const whole = isUnchanged ? stat : undefined
     const how = seen.how | (stat ? 0 : PathHow.IS_NEW)
     return call(path.slice(0, endOfName(seen)) || HERE, {
@@ -122,7 +126,7 @@ export class WalkInRust implements Walker {
       expected: stat,
       unchanged: whole,
       changed: whole,
-      rooted: { how, parent: directoryIno, moved },
+      rooted: { how, moved, end: { directory, name } },
     })
   }
 }

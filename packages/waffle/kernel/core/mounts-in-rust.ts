@@ -103,7 +103,7 @@ export class MountsInRust {
       if (stat.type !== FileType.DIR) return -Errno.NOTDIR
       if (user !== ROOT) return -Errno.ACCES
       place = facts.text
-      const rooted = { how: PathHow.KEEPS_NAME, parent: 0, moved }
+      const rooted = { how: PathHow.KEEPS_NAME, moved }
       const asSeen: Beside = { acts: ActsAs.Itself, from: stat.row, expected: stat, rooted }
       const all = mode | flagsOf(wanted)
       return orAgain(this.core.needing(asSeen, (core) => core.tryMount(NO_PATH, all, limit)))
