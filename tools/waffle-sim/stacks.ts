@@ -12,7 +12,7 @@ function stackOfProgram(error: Error, frames: readonly NodeJS.CallSite[]): strin
   return [String(error)].concat(own.map(placeOf)).join("\n    at ")
 }
 function placeOf(frame: NodeJS.CallSite): string {
-  const name = frame.getFunctionName() ?? "<anonymous>"
+  const name = frame.getFunctionName() || "<anonymous>"
   return `${name} (${PROGRAM_URL}:${frame.getLineNumber()}:${frame.getColumnNumber()})`
 }
 
