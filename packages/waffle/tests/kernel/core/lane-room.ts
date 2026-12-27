@@ -119,8 +119,6 @@ interface Way {
   readonly hasPages?: boolean
   /** A long write is over after one step. */
   readonly isWhole?: boolean
-  /** While it copies a long read straight out of its connection, somebody else reads there. */
-  readonly isOvertaken?: boolean
 }
 const SHORT_WAY: Way = { first: BYTES, second: BYTES }
 const EMPTY_FIRST: Way = { first: 0, second: BYTES }
@@ -136,7 +134,6 @@ const WAYS: readonly Way[] = [SHORT_WAY, EMPTY_FIRST, IN_HALVES].concat(
   LONG_WAYS,
   LONG_WAYS.map((way) => ({ ...way, hasPages: true })),
   { first: LONG_PIECE, second: BYTES, hasPages: true, isWhole: true },
-  { first: LONG_PIECE, second: BYTES, isOvertaken: true },
 )
 /** As in `crates/kernel/abi/src/lib.rs`. */
 const TO_SAVE = 1 << 31
@@ -390,11 +387,10 @@ class Room {
    */
   private writes(): Imports[string] {
     type Made = (...args: Args) => bigint
-    const { list, write, rest, finish_read } = this.core.kernel as unknown as {
+    const { list, write, rest } = this.core.kernel as unknown as {
       readonly list: Made
       readonly write: Made
       readonly rest: Made
-      readonly finish_read: Made
     }
     const some = (bytes: number): number =>
       this.way.isWhole || bytes > LONG_BYTES ? bytes : Math.min(bytes, SHORT)
@@ -418,7 +414,6 @@ class Room {
         this.left = bytes - gone
         return BigInt(gone)
       },
-      finish_read: (...args: Args) => (this.way.isOvertaken ? 0 : finish_read(...args)),
       rest: (caller: number) => (this.left > 0 ? BigInt(this.left) : rest(caller)),
     }
     return calls as unknown as Imports[string]
@@ -465,12 +460,7 @@ class Room {
       place.set(stage.subarray(offset, offset + place.length))
     }
     const pour = (from: number, bytes: number): void => void named(from, bytes)
-    const lift = (from: number, to: number, bytes: number): void => {
-      named(to, bytes)
-      this.core.lift(from >>> 0, this.bytes, START + (to >>> 0), bytes)
-    }
-    const clear = (to: number, bytes: number): void => void named(to, bytes).fill(0)
-    return { fill, empty, pour, lift, clear } as unknown as Imports[string]
+    return { fill, empty, pour } as unknown as Imports[string]
   }
   /** Nothing waits: a signal cuts a wait off at once, or somebody has woken the program already. */
   private host(): Imports[string] {
@@ -542,12 +532,7 @@ class Room {
     const times = [0n, 0n, 0] as const
     const folder = this.path(THIRD, "/open")
     const enterFolder = (): void => void this.exports[`${FS}.chdir`]!(...this.path(THIRD, "/open"))
-    const { datagrams, end, other: far, master } = this.sockets
-    // All that a call with another address has left goes first.
-    const hearStream = (): void => {
-      this.receive(end)
-      this.send(far, this.way.first + this.way.second)
-    }
+    const { datagrams, master } = this.sockets
     const hearDatagram = (): void => this.send(this.sockets.peer, this.way.first + this.way.second)
     const hearsPeer = (): void => this.receive(this.sockets.peer)
     const poll = [ASKED, BUFFER, 2, OUT] as const
@@ -562,7 +547,6 @@ class Room {
       fd_read: [
         { args: [file, LIST, 2, OUT], before: rewind },
         { args: [datagrams, LIST, 2, OUT], before: hearDatagram, looks: 2 },
-        { args: [end, LIST, 2, OUT], before: hearStream },
       ],
       fd_write: [
         { args: [file, LIST, 2, OUT], before: beforeWrite },

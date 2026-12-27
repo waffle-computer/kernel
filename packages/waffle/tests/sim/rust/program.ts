@@ -10,7 +10,6 @@ import { Answer, Shown, Step } from "../../../kernel/core/shared-numbers.ts"
 import {
   type Ctl,
   EPOLL_EVENT_BYTES,
-  Errno,
   type Kernel,
   type LockKind,
   type LockMode,
@@ -23,7 +22,7 @@ import { untilWoken } from "../parts/tables.ts"
 export interface ProgramExports {
   read(caller: number, fd: number, bytes: number, how: number): bigint
   /** Takes out what a long read has shown, and answers 1, or 0 when somebody else has read it meanwhile. */
-  finish_read(caller: number, fd: number, tail: number, bytes: number, how: number): number
+  finish_read(caller: number, fd: number, tail: number, bytes: number): number
   write(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   /** How a long write into a file begins. */
   take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
@@ -102,8 +101,6 @@ export class ProgramInRust {
   private readonly calls: ProgramExports
   /** The thread may still have the open file of its call, or a note that it waits for a lock. */
   private isKept = false
-  /** The call has waited or moved something, so it stays in the open file that it had then. */
-  private hasBegun = false
   constructor(
     private readonly kernel: Kernel,
     private readonly slot: number,
@@ -156,14 +153,14 @@ export class ProgramInRust {
       this.kernel.parkedAt = valueOf(reply) | 0
       untilWoken(this.kernel, this.slot)
       this.woken()
-      this.isKept = this.hasBegun = true
+      this.isKept = true
       now |= Step.AGAIN
     }
   }
   /** Every call ends with this. */
   private over(answer: number): number {
     if (this.isKept) this.kernel.releaseFiles(this.slot)
-    this.isKept = this.hasBegun = false
+    this.isKept = false
     return answer
   }
 
@@ -180,14 +177,12 @@ export class ProgramInRust {
       const isShown = came > core.stage.length
       if (isShown && !this.takeShown(fd, into.subarray(done), came)) {
         length = Step.MORE
-        if (!this.hasBegun) this.kernel.releaseFiles(this.slot)
         continue
       }
       if (!isShown) into.set(core.stage.subarray(0, came), done)
       const isLong = came === core.stage.length && wanted > came
       if (done === 0 && isLong) isNoFile(Number(calls.rest(caller)))
       done += came
-      this.hasBegun = true
       if (isShown || came < Math.min(wanted, core.stage.length) || done === into.length)
         return this.over(done)
     }
@@ -199,7 +194,7 @@ export class ProgramInRust {
     const [tail, first, firstBytes, rest] = this.shown()
     into.set(new Uint8Array(buffer, first, firstBytes))
     into.set(new Uint8Array(buffer, rest, bytes - firstBytes), firstBytes)
-    return this.onceFree(() => calls.finish_read(caller, fd, tail, bytes, Step.AGAIN)) > 0
+    return this.onceFree(() => calls.finish_read(caller, fd, tail, bytes)) > 0
   }
   private shown(): readonly [tail: number, first: number, firstBytes: number, rest: number] {
     const { words } = this.kernel
@@ -212,12 +207,8 @@ export class ProgramInRust {
     const { core, calls, caller } = this
     const length = bytes.length > PIPE_BUF ? Step.MORE : Step.WHOLE
     const left = bytes.subarray(sent, sent + core.stage.length)
-    if (sent === 0 && bytes.length > left.length) {
-      const answer = answerOf(calls.take_pages(caller, fd, AT_POSITION, bytes.length, length))
-      // Another thread may have closed the descriptor by now.
-      if (answer === -Errno.BADF) return answer
-      isNoFile(answer)
-    }
+    if (sent === 0 && bytes.length > left.length)
+      isNoFile(answerOf(calls.take_pages(caller, fd, AT_POSITION, bytes.length, length)))
     // When the stage is full, the core hears of all that is still to come.
     const wanted = left.length === core.stage.length ? bytes.length - sent : left.length
     return this.step(sent > 0 ? length | Step.LATER : length, (now) => {

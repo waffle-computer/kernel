@@ -19,7 +19,7 @@ import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
 import { LETTERS } from "../runs.ts"
-import { setWorkerOf, sceneOf } from "../scene.ts"
+import { beginsProgram, setWorkerOf, sceneOf } from "../scene.ts"
 import {
   AT,
   formatTables,
@@ -228,7 +228,9 @@ export const subject: Subject<PipePlan> = {
     if (plan.writersTry) scene.neverWaits(shell, WRITE_FD)
     for (let actor = 0; actor < processesOf(plan); actor++) {
       const isPage = plan.pageReads && actor === pageOf(plan)
-      setWorkerOf(memory!, scene.fork(shell), isPage ? PAGES_WORKER : actor)
+      const slot = scene.fork(shell)
+      setWorkerOf(memory!, slot, isPage ? PAGES_WORKER : actor)
+      beginsProgram(memory!, slot)
     }
     scene.close(shell, READ_FD)
     scene.close(shell, WRITE_FD)

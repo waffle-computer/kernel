@@ -298,14 +298,17 @@ export class RustCore extends HostCalls {
   fileOver(slot: number): void {
     this.atOnce.file_over(this.caller(slot))
   }
-  /** Copies bytes that a read has shown, from this place in the tables. They are still in their pipe, and nobody has the lock. */
+  /**
+   * Copies bytes that a read has shown, from this place in the tables. They are still in their pipe, and nobody has the lock, so
+   * they can be those of others by now. Only a program that is alone in its memory gets here.
+   */
   lift(from: number, program: Uint8Array, to: number, bytes: number): void {
     program.set(this.shown.of(from, bytes), to)
   }
   /**
    * Copies between the stage and a program's memory, for calls that move much, from there into the pages that a long write has
-   * taken, and from a pipe to the program for a long read. Nobody has the lock then. The part beside the program has looked that the bytes are in the memory, and the stage
-   * ends where it ends.
+   * taken, and from a pipe to the program for a long read. Nobody has the lock then. The part beside the program has looked that
+   * the bytes are in the memory, and the stage ends where it ends.
    */
   private copies(memory: WebAssembly.Memory): Imports[string] {
     const { stage, staged, held } = this

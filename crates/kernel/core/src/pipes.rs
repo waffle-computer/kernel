@@ -7,13 +7,14 @@ use crate::calls::{ANOTHER_BY_NOW, Caller, begin};
 use crate::fifos;
 use crate::files::{bind, new_file, note_maker};
 use crate::held::{Step, keep, opened};
+use crate::memories::has_memory_alone;
 use crate::waits::{MOST_BESIDE_WAKES, tell_watchers, wait_if_it_may, wake_waiters};
 use abi::layout::{Errno, FileKind, access, kept_rows, kernel, pipe_ends, shown};
 use abi::{Answer, Refusal, Small, Stop};
 use ground::Cut;
 use ground::bytes::Bytes;
 use ground::free::Fresh;
-use ground::ids::{BlockId, Fd, FileId, PipeId};
+use ground::ids::{BlockId, Fd, FileId, Owner, PipeId};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::{Loaded, STAGE_BYTES};
 use ground::tables::files::{BlockOwner, File, FileFlags, Pipe, WaitList};
@@ -127,17 +128,24 @@ pub fn read(
             return Err(Stop::NotYet(seen));
         }
         keep(locked, me, file, step);
-        Ok(take_out(locked, pipe, there, bytes, step))
+        Ok(take_out(locked, me, pipe, there, bytes, step))
     })
 }
 /// Up to `bytes` of the `there` bytes in a pipe go onto the stage, and out of the pipe. Or a step that copies them itself hears
 /// where they are, if they are more than one step brings.
 #[inline(always)]
-pub fn take_out(me: Locked, pipe: PipeId, there: u32, bytes: u32, step: Step) -> u32 {
+pub fn take_out(
+    me: Locked,
+    caller: Caller,
+    pipe: PipeId,
+    there: u32,
+    bytes: u32,
+    step: Step,
+) -> u32 {
     let row = pipe.row();
     let mut count = there.min(bytes);
     if count > STAGE_BYTES {
-        if step.is_in_place() {
+        if step.is_in_place() && may_be_shown(caller) {
             return show(me, pipe, count);
         }
         count = STAGE_BYTES;
@@ -161,6 +169,12 @@ fn move_on(me: Locked, row: &Pipe, there: u32, count: u32) {
         wake_waiters(me, row.write_wait());
     }
 }
+/// When somebody else empties the pipe while the caller copies, its room may go to others, and the copy has bytes of those. The caller
+/// throws them away. So it is shown only to one that nobody watches meanwhile: the page, or a program that is alone in its memory.
+#[inline(always)]
+fn may_be_shown(caller: Caller) -> bool {
+    caller.worker == Owner::PAGE || has_memory_alone(caller)
+}
 /// Puts onto the stage where the next `count` bytes of a pipe are, as `layout::shown` says, and answers `count`. They stay in the
 /// pipe until `finish_read`, so the caller copies them without the lock. Nobody writes there before that, because a writer only
 /// takes room behind the bytes that nobody has read, and only an empty pipe loses its block.
@@ -176,13 +190,13 @@ fn show(me: Locked, pipe: PipeId, count: u32) -> u32 {
     count
 }
 /// The caller has copied `count` bytes that a read has shown to it, from `tail` on, and they go out of the pipe. Answers 0 when
-/// somebody else has read from there meanwhile, or when the descriptor stands for something else by now, unless the call has kept its
-/// open file, as `how` says. What the caller has can be anything then, and it may not use it.
+/// somebody else has read from there meanwhile, or when the descriptor stands for something else by now. What the caller has can be
+/// anything then, and it may not use it.
 #[unsafe(no_mangle)]
-pub extern "C" fn finish_read(caller: u32, fd: i32, tail: u32, count: u32, how: u32) -> Answer {
+pub extern "C" fn finish_read(caller: u32, fd: i32, tail: u32, count: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        let file = opened(me, fd, Step(how))?;
+        let file = opened(me, fd, Step(0))?;
         let Some(pipe) = pipe_to_read(file) else {
             return Ok(false);
         };

@@ -6,12 +6,13 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
+import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Signal } from "../../../kernel/abi/wire.ts"
 import { Disposition } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
-import { DupFlag } from "../core.ts"
-import { newWorker, OTHER, stopClock } from "../world.ts"
+import { BLOCK_BYTES, DupFlag, G, KEPT_BLOCKS, NONE, P, type Task } from "../core.ts"
+import { GONE, newWorker, OTHER, stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
@@ -30,6 +31,8 @@ const LIST = 0
 /** A descriptor that nobody else has. */
 const KEPT = 40
 const UNTOUCHED = 0xee
+/** What others have in their pipes. No stream has it. */
+const STRANGE = 0xdd
 
 /** The bytes of a stream from this place on. None of them is 0 or `UNTOUCHED`. */
 const stream = (from: number, bytes: number): Uint8Array =>
@@ -55,6 +58,28 @@ function whileCopying(work: () => void, onCopy: (copies: number) => void = () =>
   }
   return copies
 }
+const { set } = Uint8Array.prototype
+/** Does `work`. `before` comes before each copy into the memory of the program, wherever from, and `after` behind it. */
+function duringCopies(
+  program: Program,
+  work: () => void,
+  before: (copies: number) => void,
+  after: () => void = () => {},
+): void {
+  const { buffer } = program.bytes
+  let copies = 0
+  Uint8Array.prototype.set = function (this: Uint8Array, ...args: Parameters<typeof set>) {
+    if (this.buffer !== buffer) return set.apply(this, args)
+    before(++copies)
+    set.apply(this, args)
+    after()
+  }
+  try {
+    work()
+  } finally {
+    Uint8Array.prototype.set = set
+  }
+}
 const Kind = { PIPE: "a pipe", SOCKET: "a socket" } as const
 type Kind = (typeof Kind)[keyof typeof Kind]
 const KINDS = Object.values(Kind)
@@ -69,10 +94,13 @@ function newEnds(program: Program, kind: Kind): Ends {
   if (errno !== 0) throw new Error(`no ends of ${kind}: ${errno}`)
   return [program.view.getInt32(OUT, true), program.view.getInt32(OUT + 4, true)]
 }
+/** It has begun a program of its own, so it isn't in the memory of its parent. */
+const hasBegun = (h: Hand, { slot }: Task): void => h.world.kernel.setProc(slot, P.Executed, 1)
 /** A system whose tables count the ends of connections too. */
 function newHand(): Hand {
   const h = new Hand(false)
   socketsOf(h.world.kernel)
+  hasBegun(h, h.task)
   return h
 }
 /** A program that reads, and its child in another Worker, which writes and may read too. */
@@ -97,6 +125,7 @@ class Pair {
     this.two = new Program(h.with(newWorker(kernel.memory, at, OTHER, tasks)), MEMORY)
     h.with(world)
     this.two.by = childOf(h, h.task, OTHER)
+    hasBegun(h, this.two.by)
   }
   /** The child writes the next bytes of the stream, and they find room. */
   sends(bytes: number): void {
@@ -179,6 +208,96 @@ class TwoFiles {
     f.equal(`${kind}: nothing is left`, one.read(KEPT), undefined)
     f.isWhole(this.h)
   }
+}
+const ALONE = "one that is alone"
+/** Who may look into the memory of a program that reads, the first process. Each makes that so, and answers who reads there. */
+type Onlooker = (h: Hand) => Task
+const ONLOOKERS: Readonly<Record<string, Onlooker>> = {
+  [ALONE]: (h) => h.task,
+  "one with a second thread": (h) => {
+    secondThread(h)
+    return h.task
+  },
+  // Its parent goes on in the same memory when it breaks down.
+  "a child that has begun no program": (h) => childOf(h, h.task),
+  // That thread may still run. The program ends with this call.
+  "one whose second thread was in a Worker that was told to stop": (h) => {
+    const { kernel } = h.world
+    kernel.addMemory(h.task.slot, MEMORY)
+    const { slot } = secondThread(h)
+    kernel.setProc(slot, P.Worker, GONE)
+    kernel.condemn(GONE)
+    return h.task
+  },
+}
+/** Somebody else takes all blocks that are to be had, so the next pipe gets the one of an empty pipe. */
+function takeBlocks(h: Hand): void {
+  const { kernel, at, words } = h.world
+  const bytes = (at.blocks - KEPT_BLOCKS - words[G.Blocks]!) * BLOCK_BYTES
+  if (kernel.reserve(childOf(h, h.task).slot, bytes) === NONE) throw new Error("no blocks")
+}
+/** What the read says, or nothing when its program leaves behind it. */
+function readOf(reader: Program, from: number): number | undefined {
+  try {
+    return reader.read(from)
+  } catch (error) {
+    if (error !== LEAVE) throw error
+    return undefined
+  }
+}
+/** What a read has let others see. */
+interface Watched {
+  readonly strange: number
+  readonly copies: number
+  readonly moved: number | undefined
+}
+/**
+ * A program reads all that is in a pipe. Before its first copy another process reads the same bytes, so the pipe has nothing left and
+ * its block is to be had, and then that one fills a second pipe with bytes of its own, which gets it. Whoever sees the memory of the
+ * program looks for those after each copy.
+ */
+function watchedRead(f: Findings, kind: Kind, onlooker: Onlooker): Watched {
+  const h = newHand()
+  const { world } = h
+  const { kernel, at, tasks } = world
+  const maker = new Program(h, MEMORY)
+  const [from, to] = newEnds(maker, kind)
+  const [, away] = newEnds(maker, Kind.PIPE)
+  const others = new Program(h.with(newWorker(kernel.memory, at, OTHER, tasks)), MEMORY)
+  h.with(world)
+  others.by = childOf(h, h.task, OTHER)
+  const writes = (fd: number, bytes: Uint8Array): void => {
+    others.bytes.set(bytes, BUFFER)
+    others.list([BUFFER, LONG])
+    f.equal(`${kind}: a write into ${fd}`, others.write(fd), 0)
+  }
+  writes(to, stream(0, LONG))
+  takeBlocks(h)
+  const reader = new Program(h, MEMORY)
+  reader.by = onlooker(h)
+  reader.list([BUFFER, MUCH])
+  others.list([BUFFER, MUCH])
+  let strange = 0
+  const copies = whileCopying(() =>
+    duringCopies(
+      reader,
+      () => void readOf(reader, from),
+      (copy) => {
+        if (copy > 1) return
+        f.equal(`${kind}: the others read`, others.read(from), 0)
+        writes(away, new Uint8Array(LONG).fill(STRANGE))
+      },
+      () => {
+        strange += reader.bytes.filter((byte) => byte === STRANGE).length
+      },
+    ),
+  )
+  const { moved } = reader
+  f.isTrue(`${kind}: a byte of others stays`, !reader.bytes.includes(STRANGE))
+  const got = reader.bytes.subarray(BUFFER, BUFFER + (moved ?? 0))
+  f.equal(`${kind}: the bytes`, Buffer.compare(got, stream(0, got.length)), 0)
+  f.isWhole(h)
+  return { strange, copies, moved }
 }
 /** Pieces of these lengths, with a hole between two of them. */
 function piecesOf(lengths: readonly number[]): readonly Piece[] {
@@ -357,47 +476,35 @@ const cases: Cases = {
       pair.isEmpty("with a signal")
     }
   },
-  "another thread may put another file at the descriptor in the middle"(f) {
-    for (const kind of KINDS) {
-      const pairs = new TwoFiles(f, kind)
-      const { other, mine, theirs } = pairs
-      const copies = whileCopying(
-        () => pairs.comes("in the middle of a dup", mine, LONG, 0),
-        () => f.equal("a dup", other.dup(theirs, mine, DupFlag.EXACT), mine),
-      )
-      f.equal(`${kind}: the copies`, copies, 1)
-      pairs.comes("the descriptor has the other one now", mine, LONG, LONG)
-      pairs.isOver()
-    }
+  "only a program that is alone in its memory may have a byte of others for a moment"(f) {
+    for (const kind of KINDS)
+      for (const [name, onlooker] of Object.entries(ONLOOKERS)) {
+        const { strange, copies, moved } = watchedRead(f, kind, onlooker)
+        const isAlone = name === ALONE
+        f.equal(`${kind}, ${name}: it is shown`, copies > 0, isAlone)
+        // Or nobody has shown here that the block really goes to others.
+        f.equal(`${kind}, ${name}: bytes of others in its memory`, strange > 0, isAlone)
+        f.equal(`${kind}, ${name}: the count`, moved, isAlone ? undefined : AT_ONCE)
+      }
   },
-  "another thread may close the descriptor in the middle"(f) {
-    for (const kind of KINDS) {
-      const pairs = new TwoFiles(f, kind)
-      const { other, mine, theirs } = pairs
-      const copies = whileCopying(
-        () => pairs.comes("in the middle of a close", mine, LONG, 0),
-        () => f.equal("a close", other.close(mine), 0),
-      )
-      f.equal(`${kind}: the copies`, copies, 1)
-      pairs.comes("the other one", theirs, LONG, LONG)
-      pairs.isOver()
+  "with two threads the bytes of a read are from one file, whatever the other one does with the descriptor"(
+    f,
+  ) {
+    const acts: Readonly<Record<string, (pairs: TwoFiles) => void>> = {
+      "another file comes there": ({ other, mine, theirs }) =>
+        f.equal("a dup", other.dup(theirs, mine, DupFlag.EXACT), mine),
+      "it closes": ({ other, mine }) => f.equal("a close", other.close(mine), 0),
     }
-  },
-  "a read whose bytes and descriptor change in the middle has all of its bytes from one file"(f) {
-    for (const kind of KINDS) {
-      const pairs = new TwoFiles(f, kind)
-      const { other, mine, theirs } = pairs
-      whileCopying(
-        () => pairs.comes("anew", mine, LONG, LONG),
-        () => {
-          other.list([BUFFER, LITTLE])
-          f.equal("the other thread reads", other.read(mine), 0)
-          f.equal("a dup", other.dup(theirs, mine, DupFlag.EXACT), mine)
-        },
-      )
-      pairs.comes("what the other thread has left", KEPT, LONG - LITTLE, LITTLE)
-      pairs.isOver()
-    }
+    for (const kind of KINDS)
+      for (const [what, act] of Object.entries(acts)) {
+        const pairs = new TwoFiles(f, kind)
+        const read = (): void => pairs.comes(what, pairs.mine, LONG, 0)
+        duringCopies(pairs.one, read, (copy) => {
+          if (copy === 1) act(pairs)
+        })
+        pairs.comes(`${what}: the other one`, pairs.theirs, LONG, LONG)
+        pairs.isOver()
+      }
   },
   "what has no place any more stays in the pipe"(f) {
     const FIRST = 20_000
@@ -411,7 +518,7 @@ const cases: Cases = {
       whileCopying(
         () => f.equal(`${kind}: the read`, one.read(from), 0),
         (copy) => {
-          // Another thread changes the second piece, which nobody has looked at yet.
+          // As when the first bytes went over it. Nobody has looked at the second piece yet.
           if (copy === 1) one.view.setUint32(LIST + 8, NOWHERE, true)
         },
       )
