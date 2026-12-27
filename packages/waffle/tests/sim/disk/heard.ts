@@ -1,3 +1,4 @@
+import { APART } from "../../../store/disk/flushes.ts"
 import type { RunReport } from "../engine.ts"
 import type { CaseName } from "./cases.ts"
 import { notesOf } from "./trace.ts"
@@ -27,7 +28,11 @@ export const heard: Partial<Record<CaseName, readonly Heard[]>> = {
   "commit-written-again-reads-twice": [SAVED, FAILED, SAVED, SAVED],
   "commit-written-again-stays-unreadable": [SAVED, FAILED, DOUBT, SAVED, SAVED, SAVED],
   "one-of-three-stays-unreadable": [SAVED, FAILED, DOUBT, SAVED, SAVED, SAVED],
-  "first-of-two-files-stays-unreadable": [SAVED, FAILED, DOUBT, SAVED, SAVED, SAVED],
+  // At first one for each save that makes room between the two files.
+  "first-of-two-files-stays-unreadable": Array.from(
+    { length: 3 + APART },
+    (): Heard => SAVED,
+  ).concat([FAILED, DOUBT, SAVED, SAVED, SAVED]),
   "block-of-a-deleted-file-stays-unreadable": [SAVED, FAILED, DOUBT, SAVED, DOUBT, SAVED, DOUBT],
   "one-of-two-alike-comes-back": [SAVED, FAILED, DOUBT, SAVED, DOUBT, SAVED, DOUBT, SAVED, DOUBT],
   "saved-block-stays-unreadable": [SAVED, SAVED, SAVED, SAVED],

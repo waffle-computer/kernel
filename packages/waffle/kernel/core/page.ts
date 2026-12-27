@@ -22,7 +22,10 @@ import { KernelError } from "../page/own/kernel-error.ts"
 import { type Stat, Time } from "../core-ts/files/src/store.ts"
 import { AREA, ASKED, ROOM } from "./area.ts"
 import type { Filling } from "../core-ts/combined/unfinished.ts"
+import { Errno as VfsErrno, VfsErrnoError } from "../../vfs/errno.ts"
 import { type CoreModules, type Imports, offeredBy, RustCore } from "./core.ts"
+import { type Facts, factsAt } from "./facts-in-rust.ts"
+import type { FactsText } from "./facts.ts"
 import type { Contents } from "./host-calls.ts"
 import { answerOf } from "./reply.ts"
 import { ActsAs, Answer, NEEDS_MORE, Step } from "./shared-numbers.ts"
@@ -225,6 +228,11 @@ const NOTHING_SAID: AskedPath = {}
 const SAID_WORDS = Said.HAS_MADE + 1
 /** What is behind a call that is not in Rust, or not for this case. */
 const notHere = (() => Answer.NOT_HERE) as WebAssembly.ImportValue
+/** Browsers say with a `RangeError` that they have no memory for it. */
+function noCore(cause: unknown): VfsErrnoError {
+  const errno = cause instanceof RangeError ? VfsErrno.ENOMEM : VfsErrno.EIO
+  return new VfsErrnoError(errno, `The kernel's core can't start: ${String(cause)}`, { cause })
+}
 /** The call would have to wait. */
 class WouldWait extends Error {}
 const never = ((): never => {
@@ -261,6 +269,8 @@ export class PageCore {
   /** The process of `PAGE_ITSELF`. */
   private itself: number | undefined
   private notBefore = 0
+  /** Why there was none the last time. */
+  private trouble: unknown
   private pauseMs = FIRST_PAUSE_MS
   /** Whose call it is now. */
   private slot = 0
@@ -310,6 +320,7 @@ export class PageCore {
       this.instance = this.begin()
     } catch (error) {
       this.pause()
+      this.trouble = error
       this.onError(error)
     }
     return this.instance
@@ -440,6 +451,52 @@ export class PageCore {
   get ready(): RustCore | undefined {
     return this.current()?.core
   }
+  /** For what only Rust can do. Throws why it can't be done. */
+  get needed(): RustCore {
+    const { ready } = this
+    if (!ready) throw this.missing()
+    return ready
+  }
+  private missing(): Error {
+    // No call from outside comes here with the lock, so then the page itself is wrong.
+    return this.kernel.mutex.held()
+      ? new Error("the page has the lock already")
+      : noCore(this.trouble)
+  }
+  /** The answer of a call that nothing else can make. Without one it is why there is none: no core, or no room for the page's process. */
+  sure(answer: number | undefined): number {
+    if (answer !== undefined) return answer
+    if (!this.ready) throw this.missing()
+    return -Errno.AGAIN
+  }
+  /** The page's own process, for calls that name one. Otherwise as `sure`: it throws, or it is below 0 for a moment. */
+  get self(): number {
+    const process = this.current() && this.ownProcess()
+    return process ?? this.sure(undefined)
+  }
+  /**
+   * Asks the disk Worker for what the last call has needed, directly after that. `BLOCK` until it is there, and then the page makes the
+   * call again. Otherwise why it can't be.
+   */
+  askFor(process: number): number {
+    return this.asDisk(process, this.instance!.core.askOnce(process))
+  }
+  private asDisk(process: number, answer: number): number {
+    if (answer !== Answer.NEEDS) return answer
+    this.waiting.add(process)
+    return BLOCK
+  }
+  /**
+   * What is at a path, all at one moment, see `facts.ts`. `BLOCK` while the disk has to bring names, and `undefined` when there is no
+   * core or no process. An errno is below 0.
+   */
+  look(slot: number, path: string, beside: Beside, wants?: FactsText): Facts | number | undefined {
+    const process = this.prepared(slot, beside)
+    if (process === undefined) return undefined
+    const { core } = this.instance!
+    const facts = factsAt(core, core.caller(process), path, wants)
+    return facts === Answer.NEEDS ? this.askFor(process) : facts
+  }
   /** Whether a call as the page itself has been able to get its row. */
   get hasProcess(): boolean {
     return this.itself !== undefined
@@ -561,10 +618,7 @@ export class PageCore {
   fill(slot: number, filling: Filling, contents: Contents): number | undefined {
     const process = this.prepared(slot, AS_ITSELF)
     if (process === undefined) return undefined
-    const next = this.instance!.core.bringStep(process, filling, contents)
-    if (next !== Answer.NEEDS) return next
-    this.waiting.add(process)
-    return BLOCK
+    return this.asDisk(process, this.instance!.core.bringStep(process, filling, contents))
   }
   private elsewhere(): number | undefined {
     if (this.moved === 0) return undefined
