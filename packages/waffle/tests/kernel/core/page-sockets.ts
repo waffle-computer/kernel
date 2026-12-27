@@ -435,6 +435,11 @@ export const PAGE_SOCKET_CASES: Cases = {
     const ofUser = { name: "theirs", uid: USER, gid: USER }
     const kept = files.bindSocket({ slot, fd: other }, h.world.rowOf("/open/e"), ofUser)
     f.equal("one of somebody who may make none there", kept.answer, -Errno.ACCES)
+    // Programs ask the page for a name that is missing there. The page doesn't ask itself for one that it is about to make.
+    h.world.root.awaitNames("/open")
+    const late = bind(meeting.open(LOCAL, true), { ...SERVICE, name: "late" })
+    f.equal("one where names come later", late.answer, 0)
+    f.isTrue("the number of its file", late.inode !== 0 && late.inode !== inode)
     const internet = bind(meeting.open(STREAM, true), { ...SERVICE, name: "internet" })
     f.equal("one of the internet", internet.answer, -NetErrno.AFNOSUPPORT)
     f.isWhole(h)
