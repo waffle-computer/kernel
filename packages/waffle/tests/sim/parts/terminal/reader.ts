@@ -6,7 +6,13 @@ import { MICROSECONDS } from "../../lock/watch.ts"
 import type { Note, Rules } from "../../threads.ts"
 import { TerminalKnown } from "./known.ts"
 import { Mode } from "./plan.ts"
-import { LINE_IN_READ, OUT_OF_TIME, SEEN_AFTER_TAKING, TerminalProperty } from "./properties.ts"
+import {
+  LINE_IN_READ,
+  OUT_OF_TIME,
+  PASSED_OVER,
+  SEEN_AFTER_TAKING,
+  TerminalProperty,
+} from "./properties.ts"
 import { LEAST_KEYS, TENTHS } from "./tables.ts"
 
 const TENTH_MS = 100
@@ -27,6 +33,10 @@ interface Call {
   triedAt: number
   /** Its time runs from that try, which has got some keys or seen new ones. */
   runsFrom: number
+  /** From where it ran when this try began, if what the try has seen has changed that. */
+  ranFrom: number | undefined
+  /** There were new keys when it had the lock only to try again, and it has not seen them since. */
+  hasPassedOver: boolean
   /** Keys have come, and it has not found any that it could take since. They may have been waiting for the end of their line. */
   hasNew: boolean
   /** It has taken what it answers with. Keys that it sees after that are for the next call, or for its next try if it goes on. */
@@ -52,7 +62,10 @@ export class Reader {
   /** Each try says so. `isReady` when keys have come before. */
   tries({ step, at }: Note, modes: readonly number[], isReady: boolean): void {
     this.settings(modes)
-    if (this.call) this.call.triedAt = at
+    if (this.call) {
+      this.call.triedAt = at
+      this.call.ranFrom = undefined
+    }
     this.call ??= {
       step,
       at,
@@ -60,6 +73,8 @@ export class Reader {
       hasWaited: false,
       triedAt: at,
       runsFrom: Infinity,
+      ranFrom: undefined,
+      hasPassedOver: false,
       hasNew: true,
       hasTaken: false,
       mayEnd: false,
@@ -78,7 +93,20 @@ export class Reader {
     if (!isReady || !call.hasNew) return
     call.hasNew = false
     if (call.hasTaken) return this.rules.sometimes(SEEN_AFTER_TAKING)
+    call.ranFrom = call.runsFrom
+    this.runs(call)
+  }
+  private runs(call: Call): void {
     call.runsFrom = call.triedAt
+    call.hasPassedOver = false
+  }
+  /** It has had the lock only to make this try once more. So it has not seen the keys that were there then. */
+  triesAgain(): void {
+    const { call } = this
+    if (call?.ranFrom === undefined) return
+    call.runsFrom = call.ranFrom
+    call.hasNew = true
+    call.hasPassedOver = true
   }
   /** What it leaves is for later. With a line the call is over if `endsIt`, whatever it has asked for. */
   takes(isLine: boolean, endsIt: boolean): void {
@@ -142,15 +170,18 @@ export class Reader {
     const call = this.call!
     call.kept += count
     if (goesOn !== 0) {
-      call.runsFrom = call.triedAt
+      this.runs(call)
       call.hasTaken = false
       return
     }
     this.call = undefined
-    const { mayEnd, runsFrom, kept, hasLine } = call
+    const { mayEnd, runsFrom, kept, hasLine, hasPassedOver, couldTake } = call
     const isShort = isTimed(call) && kept < LEAST_KEYS && !mayEnd && !isShut
-    const isOver = at - runsFrom >= NEARLY
+    // When the keys that it has passed over were still there, its time has begun again with them, and it must not leave them.
+    const hasLeftKeys = hasPassedOver && couldTake
+    const isOver = !hasLeftKeys && at - runsFrom >= NEARLY
     if (isShort && isOver) this.rules.sometimes(OUT_OF_TIME)
+    if (isShort && isOver && hasPassedOver) this.rules.sometimes(PASSED_OVER)
     if (isShort && !isOver && hasLine) this.rules.sometimes(TerminalKnown.LINE_ENDS_A_READ)
     this.rules.always(
       TerminalProperty.LINES,

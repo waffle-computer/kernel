@@ -26,6 +26,6 @@ export function pageStore(lastCalls = NO_END) {
   const inRust = core?.watches
   const tables = watchesFor(page, files)
   const watches = new PageWatches(page, files, tables, inRust)
-  return { page, core, files, words, lock, beside, tables, inRust, watches }
+  return { page, files, words, lock, beside, tables, core, inRust, watches }
 }
 export type PageStore = ReturnType<typeof pageStore>
