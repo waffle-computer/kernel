@@ -10,6 +10,14 @@ interface Told extends Pick<Setup, "at" | "name"> {
   /** Some cases look whether a runtime's memory goes away. */
   readonly memory: WeakRef<SharedArrayBuffer>
 }
+const WORDS = [
+  "PAGE_STOPPED",
+  "DISK_GONE",
+  "FAILED",
+  "DISK_WAKE",
+  "SYNC_WANT",
+  "SYNC_DONE",
+] as const
 let last: Told | undefined
 
 const isSetup = (message: unknown): message is Setup =>
@@ -33,9 +41,7 @@ export function describeLastDisk(): readonly string[] {
   const memory = last.memory.deref()
   if (!memory) return [`volume ${name}: its runtime is gone`]
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-  const words = (["DISK_GONE", "FAILED", "DISK_WAKE", "SYNC_WANT", "SYNC_DONE"] as const).map(
-    (head) => `${head} ${Atomics.load(w, Head[head])}`,
-  )
+  const words = WORDS.map((head) => `${head} ${Atomics.load(w, Head[head])}`)
   const file = FileState[Atomics.load(w, Head.FILE_STATE)]
   const hold = DiskHold[Atomics.load(w, Head.DISK_HOLD)]
   return [`volume ${name}: file ${file}, hold ${hold}, ${words.join(", ")}`].concat(

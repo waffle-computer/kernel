@@ -14,6 +14,7 @@ import { SITE_SIGN } from "../../../store/disk/site-sign.ts"
 import { untilObserved } from "../../../testing/page-wait.ts"
 import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun, Work } from "../runner/test-run.ts"
+import { STOPPED_CASES } from "./page-life-stopped.ts"
 
 const READY = "life"
 /** Chromium with a broken storage takes many seconds for each answer. */
@@ -630,6 +631,8 @@ interface LifeCase {
   readonly work: (bench: Bench) => ReturnType<Work>
   /** One that takes long, and that no other browser can fail. */
   readonly onlyIn?: Engine
+  /** The browser stops its tabs. */
+  readonly isPlain?: boolean
 }
 const stepCases = Object.entries(STEPS).map(([name, step]): LifeCase => ({
   name: `a clear before ${name}`,
@@ -757,15 +760,25 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       work: clearWhileEnding,
     },
   )
+  .concat(STOPPED_CASES)
 
 async function pageLife(run: TestRun): Promise<void> {
   const chosen = run.choose(
     CASES.filter(({ onlyIn = run.plan.engine }) => onlyIn === run.plan.engine),
   )
-  if (chosen.length === 0) return
+  for (const isPlain of [false, true])
+    await casesIn(
+      run,
+      isPlain,
+      chosen.filter((one) => (one.isPlain ?? false) === isPlain),
+    )
+}
+async function casesIn(run: TestRun, isPlain: boolean, cases: readonly LifeCase[]): Promise<void> {
+  if (cases.length === 0) return
   const server = new Server()
-  const tab = await TestPage.open(run, Site.Calls, { ready: READY, respond: server.respond })
-  for (const { name, work } of chosen) {
+  const { respond } = server
+  const tab = await TestPage.open(run, Site.Calls, { ready: READY, respond, isPlain })
+  for (const { name, work } of cases) {
     server.behave()
     await tab.reload()
     await run.test(name, () => work({ run, tab, server }), { limitMs: LIMIT_MS })

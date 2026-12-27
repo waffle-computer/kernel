@@ -39,6 +39,7 @@ import { programCases } from "../../../page/programs/cases.ts"
 import "./tabs/in-page.ts"
 // For the suite `page-life`.
 import "../../../page/page-life/cleared-end.ts"
+import "../../../page/page-life/stopped.ts"
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   adapters: adapterCases.concat(portCases, aheadCases),

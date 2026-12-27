@@ -13,10 +13,11 @@ import {
   takeBack,
   tellHidden,
   tellSeen,
+  tellStopped,
 } from "../../../../store/disk/disk-hold.ts"
 import { FileState, Head } from "../../../core.ts"
 import { changeOrLook } from "../../../events/page-waits.ts"
-import { leaveVolume } from "../../leave.ts"
+import { leaveVolume, waitForStop } from "../../leave.ts"
 import { Park } from "./options.ts"
 import { Fate, tellOfVolume } from "./volume-news.ts"
 
@@ -25,6 +26,13 @@ export const Sight = Object.freeze({
   Visible: "visible",
   /** The page is left. The browser may keep it for a person who goes back. */
   Left: "left",
+  /**
+   * The browser is about to stop the page and its Workers wherever they are, because it keeps a page that was left, or for a tab in the
+   * background. Only Chromium says so.
+   */
+  Stopped: "stopped",
+  /** They go on. Nobody has to look at the page for that. */
+  Resumed: "resumed",
   /** Somebody went back to a page that the browser had kept. */
   Restored: "restored",
   /** Its window is used again. The browser's own menus can have cleared the site's data meanwhile, and that hides no page. */
@@ -97,6 +105,8 @@ export class Parking {
     if (this.w) tellHidden(this.w, this.view.isHidden())
     if (sight === Sight.Left) return this.leave()
     if (sight === Sight.Hidden) return this.hide()
+    if (sight === Sight.Stopped) return this.halt()
+    if (sight === Sight.Resumed) return this.goOn()
     if (this.isEnding) return
     if (sight === Sight.Focused) return this.doubt()
     this.comeBack()
@@ -120,6 +130,16 @@ export class Parking {
     this.isAway = true
     leaveVolume(this.w, this.view.lastSaveMs)
     tellOfVolume({ fate: Fate.Away })
+  }
+  /** One that keeps its volume when it is hidden also keeps the lock now, and nobody waits for its file. */
+  private halt(): void {
+    if (!this.w) return
+    tellStopped(this.w, true)
+    if (this.isAway) waitForStop(this.w)
+  }
+  /** One that has given its volume away takes it back only when somebody looks at it. */
+  private goOn(): void {
+    if (this.w) tellStopped(this.w, false)
   }
   private comeBack(): void {
     if (!this.w) return
@@ -172,6 +192,8 @@ export function pageView(): PageView | undefined {
         document.visibilityState === "hidden" ? Sight.Hidden : Sight.Visible,
       )
       on(globalThis, "pagehide", () => Sight.Left)
+      on(document, "freeze", () => Sight.Stopped)
+      on(document, "resume", () => Sight.Resumed)
       on(globalThis, "pageshow", (event) => (isRestored(event) ? Sight.Restored : undefined))
       on(globalThis, "focus", () => Sight.Focused)
       return () => over.abort()

@@ -26,7 +26,7 @@ const SIZE = "term size 0"
 const NEXT_SIZE = "term size 1"
 
 /** As a person does: Enter comes when the rest is on the screen. By then the terminal has the size of whoever types. */
-async function enter(tab: Tab, line: string): Promise<void> {
+export async function enter(tab: Tab, line: string): Promise<void> {
   await tab.call("typeText", line)
   await tab.call("sees", line)
   await tab.call("typeText", "\n")
@@ -41,7 +41,7 @@ async function command(tab: Tab, line: string): Promise<string> {
   return seen.slice(0, -mark.length).trim()
 }
 /** Two tabs and a shell of the first one, shown in both. */
-async function twoTabs(bench: Bench, isPhone = false): Promise<readonly [Tab, Tab]> {
+export async function twoTabs(bench: Bench, isPhone = false): Promise<readonly [Tab, Tab]> {
   const a = await bench.leader("a")
   await a.call("openShell")
   const b = await viewer(bench, "b", isPhone)

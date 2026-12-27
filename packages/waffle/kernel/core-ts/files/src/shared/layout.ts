@@ -114,6 +114,8 @@ export enum Head {
   PAGE_HIDDEN = 348,
   /** 1 once somebody has looked at the page of this volume. */
   SEEN = 349,
+  /** 1 from when the browser is about to stop the page and its Workers until it lets them go on. Nothing is written to the volume then. */
+  PAGE_STOPPED = 350,
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
   MOUNTS = 352,
   /**

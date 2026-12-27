@@ -409,6 +409,22 @@ back. It is lost when another owner has written to the workspace by then, or whe
 `dispose()` and `presence.leave()` say so. A page that is simply closed or loaded again can't, and
 nothing tells the next page yet.
 
+A page that is left waits up to 250 ms for its last save. Chromium may then freeze the page to keep it for a
+person who goes back, and it stops the page's Workers in the middle of whatever they do. If the save isn't
+done by then, the page gives the rest of it up: the disk Worker closes the file before its next write, and
+the workspace stays as it was before that save. The page still has the changes in its memory and saves them when
+somebody goes back to it, unless another owner has written to the workspace meanwhile. Before it is frozen, the
+page waits up to 50 ms until its lock is free, because a frozen page would keep it from a tab that waits for the
+workspace.
+
+Chromium can also freeze a tab that is only in the background. Such a tab keeps its storage and its lock. A
+save that is under way ends in the same way, and no `sync` is answered while the tab is frozen. When the
+browser lets the tab go on, the disk Worker opens the file again and saves the changes. If the tab is closed
+instead, the next owner finds the workspace as it was before that save.
+
+Without this, Chromium up to version 160 can end the whole process of a page that was frozen during a save, and with
+it the page that was opened next. One late write could also reach the file after another owner has it.
+
 A page that becomes visible while the park still saves keeps its storage. One that hides again before
 it has its storage back stops asking for it, so another tab can have it.
 

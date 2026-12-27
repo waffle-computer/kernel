@@ -1,5 +1,6 @@
 /** Which of several tabs runs a workspace, and what the others know of it. */
 import { afterEach, expect, test } from "bun:test"
+import { Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import { RuntimeStartupStage as Stage } from "../../../../../vfs/shared/startup-stage.ts"
 import { LOCK, PlayedSite, type PlayedTab, quiet, until } from "./played-site.ts"
 
@@ -100,6 +101,21 @@ test("a hidden tab does not stand in line, and starts nothing when the leader go
   b.show()
   await b.follows(c)
   expect(b.starts).toBe(0)
+})
+test("a tab that was left stays out of the line when the browser stops it and lets it go on, until somebody is back", async () => {
+  const all = site()
+  const a = all.open("a")
+  await a.leads()
+  const b = all.open("b")
+  await b.follows(a)
+  await b.standsInLine()
+  for (const sight of [Sight.Left, Sight.Stopped, Sight.Resumed]) b.view.see(sight)
+  expect(await b.places()).toBe(0)
+  a.close()
+  await quiet()
+  expect(b.starts).toBe(0)
+  b.view.see(Sight.Restored)
+  await b.leads()
 })
 test("a tab that is hidden from the start follows without standing in line, and does so once it is seen", async () => {
   const all = site()

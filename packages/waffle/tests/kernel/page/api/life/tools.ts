@@ -235,6 +235,8 @@ export class Eyes implements PageView {
   private listener: (sight: Sight) => void = () => {}
   isHidden = (): boolean => false
   isStoppedWhenHidden = (): boolean => true
+  /** So long it waits for the last save when it is left. */
+  constructor(readonly lastSaveMs?: number) {}
   listen(listener: (sight: Sight) => void): () => void {
     this.listener = listener
     return () => (this.listener = () => {})

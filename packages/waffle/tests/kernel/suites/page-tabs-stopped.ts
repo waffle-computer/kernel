@@ -1,0 +1,81 @@
+/** The browser stops the first tab while it saves for the other one: what that one hears meanwhile, and what is there afterwards. */
+import { untilObserved } from "../../../testing/page-wait.ts"
+import { Engine } from "../runner/names.ts"
+import {
+  type Bench,
+  NOTHING_MS,
+  STATE_MS,
+  type Tab,
+  type TabsCase,
+  unlike,
+} from "./page-tabs-bench.ts"
+import { enter, twoTabs } from "./page-tabs-terminals.ts"
+
+/** Says after each save how many there were. */
+const SAVES = 'i=0; while :; do echo tick >>/work/ticks; sync; i=$((i+1)); echo "saved=$i"; done'
+const SAVED = /saved=(\d+)\r\n/g
+const COUNT = "wc -l </work/ticks"
+const STOPS = 6
+type State = "frozen" | "active"
+
+/** Chromium does this to a tab in the background. It hides the page for it, and nothing shows it again. */
+async function lifeOf({ site }: Bench, { page }: Tab): Promise<(state: State) => Promise<void>> {
+  const tools = await site.context.newCDPSession(page)
+  return async (state) => void (await tools.send("Page.setWebLifecycleState", { state }))
+}
+/** So many saves the tab has been told of. */
+async function told(tab: Tab): Promise<number> {
+  const { text } = await tab.call("shown")
+  return Number(Array.from(text.matchAll(SAVED), ([, count]) => count).at(-1) ?? 0)
+}
+const toldMore = (tab: Tab, than: number): Promise<void> =>
+  untilObserved(async () => (await told(tab)) > than, `a save after ${than}`, STATE_MS)
+
+export const STOPPED_CASES: readonly TabsCase[] = [
+  {
+    name: "a tab that the browser stops in the background saves nothing and says so to nobody, and then goes on",
+    only: Engine.Chromium,
+    isPlain: true,
+    async work(bench) {
+      const [a, b] = await twoTabs(bench)
+      const live = await lifeOf(bench, a)
+      await enter(b, SAVES)
+      await toldMore(b, 0)
+      for (let stop = 0; stop < STOPS; stop++) {
+        await live("frozen")
+        // What it has said before is still on its way.
+        await Bun.sleep(NOTHING_MS)
+        const before = await told(b)
+        await Bun.sleep(NOTHING_MS)
+        const after = await told(b)
+        await live("active")
+        if (after !== before) return `it was told of ${after - before} saves by a stopped tab`
+        await toldMore(b, after)
+        await live("frozen")
+        await live("active")
+        await toldMore(b, await told(b))
+      }
+      const { story, error } = await b.seen()
+      return unlike([story, error], [["follower"], null])
+    },
+  },
+  {
+    name: "after a stopped tab is closed, the other one leads and has all that it was told of",
+    only: Engine.Chromium,
+    isPlain: true,
+    async work(bench) {
+      const [a, b] = await twoTabs(bench)
+      const live = await lifeOf(bench, a)
+      await enter(b, SAVES)
+      await toldMore(b, 1)
+      await live("frozen")
+      await Bun.sleep(NOTHING_MS)
+      const count = await told(b)
+      await a.close()
+      await b.until("leader")
+      const found = Number(await b.sh(COUNT))
+      // It may have saved more that nobody was told of any more.
+      return found >= count ? undefined : `${count} saves, and only ${found} are there`
+    },
+  },
+]
