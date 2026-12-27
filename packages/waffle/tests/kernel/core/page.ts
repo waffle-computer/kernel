@@ -981,6 +981,11 @@ const cases: Readonly<Record<string, Case>> = {
     const files = new FilesInRust(core)
     const look = (): number | undefined => files.stat("/etc/passwd", true, newStat())
     const before = processesOf(h.world)
+    // One that is made before somebody needs it says nothing when it fails, and the first look tries again at once.
+    core.makeReady()
+    f.equal("early tries", tries, 1)
+    f.equal("what the early try told", told.length, 0)
+    tries = 0
     // How long nothing is tried after each start that fails, in seconds.
     const pauses: number[] = []
     for (let since = 0; pauses.length < 9; since = now) {

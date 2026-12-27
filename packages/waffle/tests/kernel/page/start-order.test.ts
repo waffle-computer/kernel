@@ -230,6 +230,8 @@ describe.if(isInRust())("with the core in Rust", () => {
     expect(steps.slice(0, early.length + late.length)).toEqual(early.concat(late))
     endDisk()
     expect(String(await start)).toContain("the disk Worker has ended")
+    // The page goes on with the instance that it has made early.
+    expect(steps.filter((step) => step === Step.CORE)).toHaveLength(1)
     expect({ troubles, unheard }).toEqual({ troubles: [], unheard: [] })
   })
   test("a core that can't be loaded ends the start before the list is there", async () => {
