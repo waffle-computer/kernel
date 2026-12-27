@@ -7,6 +7,8 @@ import { turnSearchesOf } from "../lock/turns/orders.ts"
 import { lockTurns } from "../lock/turns/suite.ts"
 import { epollSearchesOf } from "../parts/epoll/orders.ts"
 import { epoll } from "../parts/epoll/suite.ts"
+import { familySearchesOf } from "../parts/families/orders.ts"
+import { families } from "../parts/families/suite.ts"
 import { fastSearchesOf } from "../parts/fast/orders.ts"
 import { fastCalls } from "../parts/fast/suite.ts"
 import { fileLockSearchesOf } from "../parts/file-locks/orders.ts"
@@ -43,6 +45,7 @@ export const lockLivesInRust = {
 } satisfies typeof lockLives
 /** Writers have the core in TypeScript, because only that one steps aside. Those who wait for them have the one in Rust. */
 export const lockTurnsInRust = inRust(lockTurns, RustFaults.TURNS)
+const familiesInRust = inRust(families, RustFaults.FAMILIES)
 const maskInRust = inRust(mask, RustFaults.MASK)
 const fastCallsInRust = inRust(fastCalls, RustFaults.FAST)
 const pipeInRust: typeof pipe = {
@@ -55,6 +58,7 @@ const keptFilesInRust = inRust(keptFiles, RustFaults.KEPT_FILES)
 export const terminalInRust = inRust(terminal, RustFaults.TERMINAL)
 export const partSuitesInRust: readonly AnySuite[] = [
   maskInRust,
+  familiesInRust,
   fastCallsInRust,
   pipeInRust,
   epollInRust,
@@ -77,6 +81,7 @@ export const lockSearchesInRust = named({
   ...livesSearchesOfRust(lockLivesInRust),
 })
 export const partSearchesInRust = named({
+  ...familySearchesOf(familiesInRust),
   ...maskSearchesOf(maskInRust),
   ...fastSearchesOf(fastCallsInRust),
   ...pipeSearchesOf(pipeInRust),
