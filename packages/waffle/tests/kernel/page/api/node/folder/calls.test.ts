@@ -143,12 +143,13 @@ test("a call takes as many pieces as Linux does", () => {
 })
 test("a directory has nothing to read, also for who wants no bytes, and a list without bytes reads none", () => {
   const fd = openFile("a", Access.Read)
-  expect([program.read(fd, 4), program.read(fd, 0), program.read(fd, 0, 0)]).toEqual([
-    EISDIR,
-    EISDIR,
-    0,
+  for (const read of [
+    (...pieces: readonly number[]) => program.read(fd, ...pieces),
+    (...pieces: readonly number[]) => program.readAt(fd, 0, ...pieces),
   ])
-  expect(program.read(openFile("file"), 0)).toBe(0)
+    expect([read(4), read(0), read(0, 0)]).toEqual([EISDIR, EISDIR, 0])
+  const file = openFile("file")
+  expect([program.read(file, 0), program.readAt(file, 0, 0)]).toEqual([0, 0])
 })
 test.if(core !== Core.TYPESCRIPT)(
   "a file says how much of it is left to read, and is no terminal",
