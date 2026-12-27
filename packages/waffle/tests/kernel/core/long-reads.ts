@@ -635,18 +635,23 @@ const cases: Cases = {
         [HIGH, AT_ONCE - LITTLE],
         [BUFFER, LONG],
       ],
+      "behind two steps": [true, [BUFFER, AT_ONCE], [HIGH, AT_ONCE], [HIGH + AT_ONCE, LONG]],
+      "over the first of two steps": [false, [BUFFER, AT_ONCE], [HIGH, AT_ONCE], [BUFFER, LONG]],
     }
     for (const kind of KINDS)
       for (const [name, [isShown, ...pieces]] of Object.entries(ways)) {
         const pair = new Pair(f, kind)
         const { one, two, from } = pair
+        // The pieces before the last one get all that comes over the stage.
+        const before = pieces.slice(0, -1).reduce((sum, [, bytes]) => sum + bytes, 0)
+        const steps = Math.max(1, before / AT_ONCE)
         pair.sends(AT_ONCE)
         one.list(...pieces)
         const read = (): void => f.equal(`${kind}, ${name}: the read`, one.read(from), 0)
         const copies = whileCopying(
           () =>
             duringCopies(one, read, (copy) => {
-              if (copy === 1) pair.sends(LONG)
+              if (copy <= steps) pair.sends(copy === steps ? LONG : AT_ONCE)
             }),
           (copy) => {
             if (copy > 1) return
@@ -654,7 +659,7 @@ const cases: Cases = {
             f.equal(`${kind}, ${name}: the other read`, two.read(from), 0)
           },
         )
-        const count = isShown ? AT_ONCE : AT_ONCE + LONG
+        const count = steps * AT_ONCE + (isShown ? 0 : LONG)
         f.equal(`${kind}, ${name}: the copies of both`, copies, isShown ? 2 : 0)
         f.equal(`${kind}, ${name}: the count`, one.moved, count)
         const wrong = placesOf(pieces, count).find(([at, byte]) => one.bytes[at] !== byte)

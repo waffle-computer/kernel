@@ -9,9 +9,18 @@ import { Signal } from "../../../kernel/abi/wire.ts"
 import { Disposition } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { NetErrno } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import { Shown, Step } from "../../../kernel/core/shared-numbers.ts"
+import { Answer, Shown, Step } from "../../../kernel/core/shared-numbers.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { BLOCK_BYTES, DupFlag, Errno, G, KEPT_BLOCKS, NONE, SMALL_PIPE_BYTES } from "../core.ts"
+import {
+  BLOCK_BYTES,
+  DupFlag,
+  Errno,
+  G,
+  KEPT_BLOCKS,
+  NONE,
+  SMALL_PIPE_BYTES,
+  THREAD_OVER,
+} from "../core.ts"
 import { newWorker, OTHER, stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -27,8 +36,10 @@ import {
   Lost,
   MEMORY,
   MUCH,
+  newChild,
   newEnds,
   newHand,
+  newOther,
   Pair,
   stream,
   whileLowering as whileCopying,
@@ -85,6 +96,10 @@ const wordOnStage = ({ stage }: RustCore, at: number): number =>
 interface TakesBlock {
   take_block(caller: number, fd: number, bytes: number, how: number, forSockets: number): bigint
 }
+/** The second half. */
+interface FinishesWrite {
+  finish_write(caller: number, fd: number, block: number, bytes: number, how: number): number
+}
 /** What a Worker throws in the middle of a copy ends it. */
 function losesIn(pair: Pair, act: () => void): void {
   const loses = (copy: number): void => {
@@ -99,7 +114,7 @@ function losesIn(pair: Pair, act: () => void): void {
 
 /** Two threads of a program, and two pipes or connections. The first one is at `KEPT` too. */
 class TwoFiles {
-  private readonly h = newHand()
+  readonly h = newHand()
   readonly one = new Program(this.h, MEMORY)
   readonly other = new Program(this.h, MEMORY)
   readonly mine: Ends
@@ -135,6 +150,55 @@ class TwoFiles {
     }
     f.isWhole(h)
   }
+}
+
+/**
+ * A long write waits until a child reads everything, because the pipe was full before or is since its first part. Meanwhile another
+ * thread puts another file at the descriptor, and ends. When the write `isOvertaken`, the child writes a few bytes while it copies.
+ */
+function waitsBesideThread(f: Findings, kind: Kind, hasBegun: boolean, isOvertaken: boolean): void {
+  const files = new TwoFiles(f, kind)
+  const { h, one, other, mine, theirs } = files
+  const [from, to] = mine
+  const child = newChild(h)
+  const why = hasBegun ? "with a part in it" : "full before"
+  const what = `${kind}, ${why}, ${isOvertaken ? "somebody else is first" : "nobody else is there"}`
+  const comes = (all: Uint8Array): void => {
+    child.list([BUFFER, MUCH])
+    f.equal(`${what}: a read`, child.read(from), 0)
+    f.equal(`${what}: how many came`, child.moved, all.length)
+    const got = child.bytes.subarray(BUFFER, BUFFER + all.length)
+    f.isTrue(`${what}: the bytes`, Buffer.compare(got, all) === 0)
+  }
+  one.bytes.set(stream(0, ROOM + LONG), BUFFER)
+  one.list([BUFFER, ROOM])
+  if (!hasBegun) f.equal(`${what}: the pipe is full`, one.write(to), 0)
+  one.list(hasBegun ? [BUFFER, ROOM + LONG] : [BUFFER + ROOM, LONG])
+  const waits = onWaits(one, () => {
+    f.equal(`${what}: a dup`, other.dup(theirs[1], to, DupFlag.EXACT), to)
+    f.equal(`${what}: the end of the other thread`, other.endThread(), 0)
+    // Its Worker is through with it, so it doesn't count any more.
+    h.world.kernel.end(other.by!.slot, THREAD_OVER)
+    comes(stream(0, ROOM))
+  })
+  const last = hasBegun ? 2 : 1
+  const copies = whileCopying(
+    () => f.equal(`${what}: the write`, one.write(to), 0),
+    (copy) => {
+      if (copy !== last || !isOvertaken) return
+      child.fill(THEIRS, LITTLE)
+      child.list([BUFFER, LITTLE])
+      f.equal(`${what}: the other write`, child.write(KEPT), 0)
+    },
+  )
+  f.equal(`${what}: the waits`, waits(), 1)
+  f.equal(`${what}: the copies`, copies, last)
+  f.equal(`${what}: the count`, one.moved, hasBegun ? ROOM + LONG : LONG)
+  const before = new Uint8Array(isOvertaken ? LITTLE : 0).fill(THEIRS)
+  comes(Buffer.concat([before, stream(ROOM, LONG)]))
+  one.list([BUFFER, 1])
+  f.equal(`${what}: the other file`, one.read(theirs[0]), undefined)
+  f.isWhole(h)
 }
 
 const cases: Cases = {
@@ -478,6 +542,120 @@ const cases: Cases = {
       f.equal(`${kind}: only the other thread's are there`, one.moved, LITTLE)
       files.isIn(theirs, mine)
     }
+  },
+  "a write that has waited ends in its own file, also when it is alone by then and another file is at its descriptor"(
+    f,
+  ) {
+    for (const kind of KINDS)
+      for (const hasBegun of [false, true])
+        for (const isOvertaken of [false, true]) waitsBesideThread(f, kind, hasBegun, isOvertaken)
+  },
+  "a Worker with the number of a lost one writes as if that had never been there"(f) {
+    for (const kind of KINDS)
+      for (const isBuried of [false, true]) {
+        const pair = new Pair(f, kind)
+        const { h, to } = pair
+        const what = `${kind}, ${isBuried ? "after" : "before"} the burial`
+        let lent = 0
+        losesIn(pair, () => {
+          lent = wordOnStage(pair.there.kernel.core as RustCore, Shown.TAIL)
+        })
+        const core = coreOf(pair)
+        const bury = (): void => {
+          core.bury(OTHER)
+          while (core.reapStep()) {}
+        }
+        if (isBuried) bury()
+        // The first process writes long into the same pipe. The block of the lost one is not in its way.
+        const copies = whileCopying(() => interrupts(pair, LONG))
+        f.equal(`${what}: the copies`, copies, 1)
+        f.equal(`${what}: the blocks`, blocksOf(pair), isBuried ? 1 : 2)
+        if (!isBuried) bury()
+        f.equal(`${what}: only the pipe has one`, blocksOf(pair), 1)
+        readsTheirs(pair, LONG)
+        core.revive(OTHER)
+        const there = newOther(h)
+        const next = newChild(h, there)
+        next.bytes.set(stream(0, LONG), BUFFER)
+        next.list([BUFFER, LONG])
+        const made = whileCopying(() => f.equal(`${what}: the next one`, next.write(to), 0))
+        f.equal(`${what}: the copies of the next one`, made, 1)
+        f.equal(`${what}: the blocks of the next one`, blocksOf(pair), 1)
+        pair.reads(`${what}, the next one`, LONG)
+        pair.isEmpty(what)
+        // The block of the lost one is somebody else's by now, or nobody's.
+        const again = there.kernel.core as RustCore
+        const { finish_write } = again.kernel as unknown as FinishesWrite
+        const answer = finish_write(again.caller(next.by!.slot), to, lent, LONG, 0)
+        f.equal(`${what}: that block`, answer, Answer.NOT_HERE)
+        pair.isEmpty(`${what}, after that`)
+      }
+  },
+  "a thread that changes the bytes in the middle changes none that are written, and all that are still to come"(
+    f,
+  ) {
+    const old = stream(0, LONG)
+    const changed = stream(LONG, LONG)
+    for (const kind of KINDS)
+      for (const theirs of [0, LITTLE]) {
+        const files = new TwoFiles(f, kind)
+        const { h, one, other, mine } = files
+        const what = `${kind}, ${theirs} of the other thread`
+        one.bytes.set(old, BUFFER)
+        one.list([BUFFER, LONG])
+        const copies = whileCopying(
+          () => f.equal(`${what}: the write`, one.write(mine[1]), 0),
+          () => {
+            one.bytes.set(changed, BUFFER)
+            if (theirs === 0) return
+            other.fill(THEIRS, theirs)
+            other.list([BUFFER, theirs])
+            f.equal(`${what}: its write`, other.write(mine[1]), 0)
+          },
+        )
+        f.equal(`${what}: the copies`, copies, 1)
+        f.equal(`${what}: the count`, one.moved, LONG)
+        // The block was in vain when the other thread has written, so the bytes go over the stage after that.
+        const before = new Uint8Array(theirs).fill(THEIRS)
+        const want = Buffer.concat([before, theirs === 0 ? old : changed])
+        one.fill(0, MUCH)
+        one.list([BUFFER, MUCH])
+        f.equal(`${what}: the read`, one.read(mine[0]), 0)
+        f.equal(`${what}: how many came`, one.moved, want.length)
+        const got = one.bytes.subarray(BUFFER, BUFFER + want.length)
+        f.isTrue(`${what}: the bytes`, Buffer.compare(got, want) === 0)
+        f.isWhole(h)
+      }
+  },
+  "a list that another thread makes shorter ends the write with what it has then"(f) {
+    for (const kind of KINDS)
+      for (const isInMiddle of [false, true]) {
+        const pair = new Pair(f, kind)
+        const { two, to } = pair
+        const what = `${kind}, ${isInMiddle ? "in the middle" : "in its wait"}`
+        const endsWith = (last: number): void => two.list([BUFFER, ROOM], [BUFFER + ROOM, last])
+        const shorter = (): void => endsWith(LITTLE)
+        two.bytes.set(stream(0, ROOM + LONG), BUFFER)
+        endsWith(LONG)
+        const waits = onWaits(two, () => {
+          if (!isInMiddle) shorter()
+          pair.sent = ROOM
+          pair.reads(`${what}, the first ones`, ROOM)
+          pair.sent = 0
+        })
+        const copies = whileCopying(
+          () => f.equal(`${what}: the write`, two.write(to), 0),
+          (copy) => {
+            if (copy === 1 && isInMiddle) shorter()
+          },
+        )
+        f.equal(`${what}: the waits`, waits(), 1)
+        f.equal(`${what}: the copies`, copies, 2)
+        f.equal(`${what}: the count`, two.moved, ROOM + LITTLE)
+        f.equal(`${what}: the blocks`, blocksOf(pair), 1)
+        pair.reads(`${what}, the last ones`, LITTLE)
+        pair.isEmpty(what)
+      }
   },
   "without a spare block the bytes go over the stage"(f) {
     for (const kind of KINDS) {

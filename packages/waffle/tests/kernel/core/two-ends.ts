@@ -103,7 +103,8 @@ export function newHand(): Hand {
   hasBegun(h, h.task)
   return h
 }
-const newOther = ({ world: { kernel, at, tasks } }: Hand): World =>
+/** The Worker with the number `OTHER`, for the first time or again. */
+export const newOther = ({ world: { kernel, at, tasks } }: Hand): World =>
   newWorker(kernel.memory, at, OTHER, tasks)
 /** The child of the first program, in a Worker and a memory of its own. */
 export function newChild(h: Hand, there = newOther(h)): Program {
