@@ -59,7 +59,7 @@ async function meet(page: KernelPage, attempt: Attempt): Promise<string> {
   if (ended === PENDING) await ran
   wrong.push(...wrongEnd(attempt, ended === PENDING ? undefined : ended.out))
   await listen("afterwards")
-  const { processes } = await page.call<{ processes: number }>("counts")
+  const processes = await page.call<number>("processesLeft")
   if (processes > 0) wrong.push(`${processes} processes are left`)
   return wrong.concat(await page.call<readonly string[]>("pageAudit")).join("\n")
 }
