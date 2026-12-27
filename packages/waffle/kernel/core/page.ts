@@ -25,7 +25,7 @@ import { OUTSIDE } from "../core-ts/files/src/shared/lookup.ts"
 import type { Filling } from "../core-ts/combined/unfinished.ts"
 import { Errno as VfsErrno, VfsErrnoError } from "../../vfs/errno.ts"
 import { type CoreModules, type Imports, offeredBy, RustCore } from "./core.ts"
-import { type Facts, factsAt } from "./facts-in-rust.ts"
+import { type Facts, factsAt, factsOfOpen } from "./facts-in-rust.ts"
 import type { FactsText } from "./facts.ts"
 import type { Contents } from "./host-calls.ts"
 import { answerOf } from "./reply.ts"
@@ -53,6 +53,7 @@ export interface PageCalls {
       out: number,
       outBytes: number,
     ): number
+    fd_filestat_ext(fd: number, out: number, outBytes: number): number
     fd_flock(fd: number, operation: number): number
     fd_lock(
       fd: number,
@@ -433,10 +434,6 @@ export class PageCore {
     const { kernel } = this
     return kernel.handleOf(kernel.file(this.processOf(slot), fd))
   }
-  /** Closes a descriptor where Rust can't, as while the page has the lock. */
-  closeInTypeScript(slot: number, fd: number): number {
-    return this.kernel.close(this.processOf(slot), fd)
-  }
   private processOf(slot: number): number {
     return slot === PAGE_ITSELF ? this.itself! : slot
   }
@@ -505,10 +502,21 @@ export class PageCore {
    * tell it, for `sure`. An errno is below 0.
    */
   look(slot: number, path: string, beside: Beside, wants?: FactsText): Facts | number | undefined {
+    return this.looking(slot, beside, (core, caller) => factsAt(core, caller, path, wants))
+  }
+  /** The same about an open file. `EXDEV` for one of `/proc`, of which only the path can be told. */
+  lookAtOpen(slot: number, fd: number, wants?: FactsText): Facts | number | undefined {
+    return this.looking(slot, AS_ITSELF, (core, caller) => factsOfOpen(core, caller, fd, wants))
+  }
+  private looking(
+    slot: number,
+    beside: Beside,
+    look: (core: RustCore, caller: number) => Facts | number,
+  ): Facts | number | undefined {
     const process = this.prepared(slot, beside)
     if (process === undefined) return undefined
     const { core } = this.instance!
-    const facts = factsAt(core, core.caller(process), path, wants)
+    const facts = look(core, core.caller(process))
     if (facts === Answer.NEEDS) return this.askFor(process)
     return facts === Answer.NOT_HERE ? undefined : facts
   }

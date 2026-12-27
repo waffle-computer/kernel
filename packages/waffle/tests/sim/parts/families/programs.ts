@@ -23,7 +23,9 @@ import {
   inGroup,
   N,
   News,
+  Orphan,
   PARENT,
+  separateReports,
   slotOf,
 } from "./plan.ts"
 
@@ -121,8 +123,12 @@ export class Program {
         this.send(Signal.STOP)
         post(CHILD, null)
     }
+    if (plan.orphan === Orphan.ENDED) {
+      this.wait(WaitFor.Any, INIT)
+      post(PARENT, null)
+    }
     this.wait(WaitFor.Pid, PARENT)
-    if (plan.orphan) {
+    if (plan.orphan === Orphan.LIVE) {
       post(extra(plan), null)
       this.wait(WaitFor.Any, INIT)
     }
@@ -130,15 +136,21 @@ export class Program {
     this.end(exited(0))
   }
 
+  private waitForChange(event: WaitEvent): void {
+    this.wait(WaitFor.Pid, CHILD, true, event)
+    this.wait(WaitFor.Pid, CHILD, false, event)
+    if (separateReports(this.run.plan)) this.handle()
+  }
+
   async parent(): Promise<void> {
     const { plan, pause, post } = this.run
     for (let i = 0; i < plan.before; i++) pause()
-    if (plan.orphan) this.wait(WaitFor.Pid, extra(plan), false)
+    if (plan.orphan !== Orphan.NONE) this.wait(WaitFor.Pid, extra(plan), false)
     if (plan.how === How.STOP) {
-      this.wait(WaitFor.Pid, CHILD, true, WaitEvent.Stopped)
+      this.waitForChange(WaitEvent.Stopped)
       await joined(this.run)
       this.send(Signal.CONT)
-      this.wait(WaitFor.Pid, CHILD, true, WaitEvent.Continued)
+      this.waitForChange(WaitEvent.Continued)
       post(CHILD, null)
     }
     const target = plan.which === WaitFor.Pid ? extra(plan) - 1 : CHILD
@@ -153,6 +165,8 @@ export class Program {
     if (plan.news === News.BLOCK) this.unblock(Signal.CHLD)
     this.handle()
     this.handle()
+    // This exit must not wake process 1 in place of the grandchild it inherited.
+    if (plan.orphan === Orphan.ENDED) await joined(this.run)
     this.end(exited(0))
   }
 
@@ -199,7 +213,7 @@ export class Program {
     const { how } = plan
     if (me === extra(plan)) {
       if (how === How.THREAD) return this.helper()
-      await joined(this.run)
+      if (plan.orphan === Orphan.LIVE) await joined(this.run)
       return this.end(exited(0))
     }
     if (me === CHILD && how === How.STOP) await this.stopped()
