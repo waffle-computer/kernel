@@ -130,16 +130,19 @@ function isRight(f: Findings, what: string, kernel: Kernel): void {
 const halfWay = (): never => {
   throw new Error("cut short while the host hears of a file")
 }
-/** Closes a file in a Worker in which JavaScript is cut short each time that the host hears of it, also when the call is tidied up. */
-function closeHalfWay(f: Findings, { kernel }: Hand["world"], slot: number, fd: number): void {
+/**
+ * Makes a call in a Worker in which JavaScript is cut short each time that the host hears of a file, also when the call is tidied up. The
+ * files stay closed, and the host has not heard of them.
+ */
+function tellsHalfWay({ kernel }: Hand["world"], call: (core: HostCalls) => void): void {
   addKind(kernel, halfWay)
   let isCut = false
   try {
-    kernel.core!.close(slot, fd)
+    call(kernel.core!)
   } catch {
     isCut = true
   }
-  f.isTrue(`the close of ${fd} is cut short`, isCut)
+  if (!isCut) throw new Error("the host has heard of everything")
 }
 /** For `borders.ts`. */
 export const TOLD_CASES: Readonly<Record<string, Case>> = {
@@ -198,8 +201,8 @@ export const TOLD_CASES: Readonly<Record<string, Case>> = {
     isInFolder(h)
     const living = newWorker(kernel.memory, at, OTHER, tasks)
     const gone = newWorker(kernel.memory, at, GONE, tasks)
-    closeHalfWay(f, living, slot, 0)
-    closeHalfWay(f, gone, slot, 1)
+    tellsHalfWay(living, (core) => core.close(slot, 0))
+    tellsHalfWay(gone, (core) => core.close(slot, 1))
     isRight(f, "when both are about to tell", kernel)
     const heard: number[] = []
     const hear = (ticket: number): void => void heard.push(ticket)
@@ -216,6 +219,24 @@ export const TOLD_CASES: Readonly<Record<string, Case>> = {
     addKind(living.kernel, hear)
     living.kernel.core!.abandon()
     f.equal("what the host hears in all", heard.join(), [SECOND, FIRST].join())
+    f.equal("files that nobody has", rowsOf(kernel).untold, 0)
+    f.isWhole(h)
+  },
+  "whoever buries a Worker that was burying another one tells of what that one has taken over"(f) {
+    const h = new Hand(false)
+    const { kernel, at, tasks } = h.world
+    const { slot } = h.task
+    isInFolder(h)
+    const gone = newWorker(kernel.memory, at, GONE, tasks)
+    const buries = newWorker(kernel.memory, at, OTHER, tasks)
+    for (const fd of [0, 1]) tellsHalfWay(gone, (core) => core.close(slot, fd))
+    tellsHalfWay(buries, (core) => core.bury(GONE))
+    // Nobody looks after the first one any more.
+    isRight(f, "when the one that buries is about to tell", kernel)
+    const heard: number[] = []
+    addKind(kernel, (ticket) => void heard.push(ticket))
+    bury(kernel.core!, OTHER)
+    f.equal("what the host hears", inOrder(heard), inOrder([FIRST, SECOND]))
     f.equal("files that nobody has", rowsOf(kernel).untold, 0)
     f.isWhole(h)
   },
@@ -246,11 +267,15 @@ export const TOLD_STOPS: Readonly<Record<string, Stop>> = {
 }
 
 const STATUS = 7 << 8
-/** Once the Worker is buried, nobody has any of the files any more, and the host has heard of each. */
+/**
+ * Once the Worker is buried, nobody has any of the files any more, and the host has heard of each. It hears once more only of the one of
+ * which the Worker was just telling.
+ */
 function allTold({ world: { kernel } }: Hand): readonly string[] {
   const unheard = ALL.filter((ticket) => !told.includes(ticket))
   const { open, untold } = rowsOf(kernel)
   const wrong = unheard.map((ticket) => `the host doesn't hear of the file ${ticket}`)
+  if (told.length > ALL.length + 1) wrong.push(`the host hears of ${told.join()}`)
   return open + untold === 0 ? wrong : wrong.concat(`${open + untold} files are left`)
 }
 /** What the host has heard before is about another try. */
@@ -260,6 +285,14 @@ const heardAnew =
     told.length = 0
     return call(h)
   }
+/** That Worker has closed two of the files, and the host has not heard of them. In TypeScript it hears so in the same change. */
+function childHasClosed(h: Hand): void {
+  childIsInFolder(GONE)(h)
+  const { kernel, at, tasks } = h.world
+  if (!kernel.core) return
+  const gone = newWorker(kernel.memory, at, GONE, tasks)
+  for (const fd of [0, 1]) tellsHalfWay(gone, (core) => core.close(child.slot, fd))
+}
 /** The same for a Worker that is buried after it was stopped in that call. */
 export const TOLD_ENDS = {
   "exit with files in a folder of the computer": {
@@ -275,6 +308,12 @@ export const TOLD_ENDS = {
   },
   "bury a Worker with files in a folder of the computer, and be lost": {
     prepare: childIsInFolder(GONE),
+    call: heardAnew((h) => h.world.kernel.recover(GONE)),
+    gone: GONE,
+    afterwards: allTold,
+  },
+  "bury a Worker that has closed files in a folder of the computer, and be lost": {
+    prepare: childHasClosed,
     call: heardAnew((h) => h.world.kernel.recover(GONE)),
     gone: GONE,
     afterwards: allTold,

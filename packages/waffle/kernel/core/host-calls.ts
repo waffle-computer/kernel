@@ -300,6 +300,9 @@ export const isOutOfStack = (error: unknown): boolean =>
 const isForTypescript = (answer: number): boolean =>
   answer === Answer.NOT_HERE || answer === Answer.FROM_PAGE
 
+const orThere = (answer: number): number | undefined =>
+  isForTypescript(answer) || answer === Answer.NEEDS ? undefined : answer
+
 /** All of them take the lock by themselves, so nobody calls one who has it already. */
 export abstract class HostCalls {
   abstract readonly kernel: WebAssembly.Exports
@@ -371,8 +374,7 @@ export abstract class HostCalls {
     name: Name,
     ...given: Parameters<KernelExports[Name]>
   ): number | undefined {
-    const answer = this.locked(name, ...given)
-    return isForTypescript(answer) || answer === Answer.NEEDS ? undefined : answer
+    return orThere(this.locked(name, ...given))
   }
   /**
    * Makes a call for which the disk Worker or the page may have to bring something first. `BLOCK` when `by.waiter` has to wait for that.
@@ -1054,12 +1056,19 @@ export abstract class HostCalls {
    * is how many its files may fill. With `hasOwnRoom` these don't count for what all files in memory may have together.
    */
   mount(path: string, mode: number, pages: number, hasOwnRoom = false): number | undefined {
+    return orThere(this.tryMount(path, mode, pages, hasOwnRoom))
+  }
+  /** The same with every answer, for whoever asks the disk itself. An empty path is the directory that the page says beside the call. */
+  tryMount(path: string, mode: number, pages: number, hasOwnRoom = false): number {
     const bytes = this.stagePath(path)
-    return this.orThere("mount", this.caller(HOME), mode, pages, hasOwnRoom ? 1 : 0, bytes)
+    return this.locked("mount", this.caller(HOME), mode, pages, hasOwnRoom ? 1 : 0, bytes)
   }
   /** Takes the volume away that is mounted there: 0 or a negative errno. */
   unmount(path: string): number | undefined {
-    return this.orThere("unmount", this.caller(HOME), this.stagePath(path))
+    return orThere(this.tryUnmount(path))
+  }
+  tryUnmount(path: string): number {
+    return this.locked("unmount", this.caller(HOME), this.stagePath(path))
   }
   /** Frees what was in volumes that are gone, one name after the other. */
   sweep(): number | undefined {

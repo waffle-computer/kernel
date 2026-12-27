@@ -8,6 +8,7 @@ import { TurnProperty } from "../lock/turns/properties.ts"
 import { Crate } from "./crates.ts"
 import { diskFaults } from "./disk-faults.ts"
 import { epollFaults } from "./epoll-faults.ts"
+import { familyFaults } from "./family-faults.ts"
 import { fastFaults } from "./fast-faults.ts"
 import { fileLockFaults } from "./file-lock-faults.ts"
 import { keptFileFaults } from "./kept-file-faults.ts"
@@ -216,7 +217,7 @@ const lives = [
     "burial-left-to-typescript",
     NO_ERROR,
     BURIAL,
-    "        close_orphans(locked);\n",
+    "        close_orphans(locked, gone);\n",
     "        return Err(Refusal::NotHere);\n",
   ),
   fault(
@@ -321,6 +322,7 @@ export const RustFaults = {
   FILE_LOCKS: fileLockFaults,
   TERMINAL: terminalFaults,
   MASK: maskFaults,
+  FAMILIES: familyFaults,
   FAST: fastFaults.concat(takesTheLockWithItsMark, freesTheLockAndTellsNobody),
   DISK: diskFaults,
 } as const

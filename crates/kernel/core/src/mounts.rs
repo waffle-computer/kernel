@@ -9,9 +9,12 @@ use crate::making::find_for_page;
 use crate::names::{let_die, lose_name, reap_apart};
 use crate::outside;
 use crate::path::{Who, skip_slashes};
+use crate::rights::expect;
+use crate::rooted::keeps_name;
 use crate::whole_path::name_in;
 use abi::layout::{Errno, FileType, MountState, mode_flag};
 use abi::{Answer, Refusal, Small};
+use ground::Cut;
 use ground::edit::{Edit, Names, edit};
 use ground::host;
 use ground::ids::{EntryId, InodeId, Node, VolumeId};
@@ -49,7 +52,9 @@ pub extern "C" fn unmount(caller: u32, bytes: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     edit(&mut outside, me.worker, |edit| {
         let root = directory_at(edit.quiet(), me, bytes)?;
-        let volume = mounted_at(root).ok_or(Errno::EINVAL)?;
+        // One that is ending still has its root, but no name leads there any more.
+        let is_mounted = |volume: &VolumeId| volume.row().state().is(MountState::Mounted);
+        let volume = mounted_at(root).filter(is_mounted).ok_or(Errno::EINVAL)?;
         if is_busy(edit.quiet(), volume) {
             return Err(Errno::EBUSY.into());
         }
@@ -128,13 +133,29 @@ pub fn hide(
     edit.set(row.state(), MountState::Mounted);
     Ok(volume)
 }
+/// The directory at the path on the stage. The page can say beside the call which directory it has seen there. Then no other one
+/// will do. Without a path it is the one that the page says there itself, also when no path leads to it, because another volume hides it.
 #[inline(always)]
 fn directory_at(quiet: Quiet, me: Caller, bytes: u32) -> Result<InodeId, Refusal> {
-    can_be_path(bytes)?;
-    match find_for_page(quiet, me, bytes, true) {
-        Err(Refusal::Outside) => Ok(folder_at(me.area())?),
-        found => as_directory(found?),
+    let asked = me.area().asked().at(0);
+    let node = match asked.from().get().filter(|_| bytes == 0) {
+        Some(seen) => {
+            keeps_name(asked)?;
+            seen
+        }
+        None => {
+            can_be_path(bytes)?;
+            match find_for_page(quiet, me, bytes, true) {
+                Err(Refusal::Outside) => Node::Stored(folder_at(me.area())?),
+                found => found?,
+            }
+        }
+    };
+    // Its row may have another file by now, or none.
+    if let Node::Stored(inode) = node {
+        expect(asked, Some(inode))?;
     }
+    as_directory(node)
 }
 /// The path has led to a folder of the computer. The directory that stands for it is in the tables, and nothing can be mounted in it.
 #[inline(always)]
