@@ -17,6 +17,8 @@ const THREADS: readonly string[] = [
   "page/disk-worker.ts",
   "worker/admission/worker.ts",
 ].map(kernel)
+/** Cases with threads of their own import these beside `program.ts`. */
+const IN_FOLDER: readonly string[] = ["open-files", "for-threads"]
 const ADDRESS = /new URL\("[^"]*\/([\w-]+)\.(ts|wasm)"/g
 
 const besideEachOther: BunPlugin = {
@@ -39,7 +41,10 @@ export async function buildHost(
   modules: string,
 ): Promise<void> {
   const built = await Bun.build({
-    entrypoints: scripts.concat(THREADS),
+    entrypoints: scripts.concat(
+      THREADS,
+      IN_FOLDER.map((name) => kernel(`node/folder/${name}.ts`)),
+    ),
     target: "node",
     format: "esm",
     // The sources, also for Node.
@@ -51,6 +56,8 @@ export async function buildHost(
     define: WITH_RUST,
   })
   if (!built.success) throw new AggregateError(built.logs, "cannot bundle the host's runtime")
+  for (const name of IN_FOLDER)
+    await Bun.write(join(out, `folder/${name}.js`), `export * from "../${name}.js"\n`)
   await cp(join(PACKAGE, "interrupt/wafflify.wasm"), join(out, "wafflify.wasm"))
   await copyCore(join(out, MODULES), modules)
   await mustAskForRust(out)

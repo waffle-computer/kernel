@@ -1,4 +1,5 @@
 /** What a program's change of the folder does when the computer refuses it, or when somebody else changes the same thing meanwhile. */
+import "../../../../../../kernel/core-install.ts"
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import * as fs from "node:fs"
 import { EAGAIN, EFBIG } from "../../../../../../core/control/errno.ts"
@@ -28,6 +29,7 @@ import {
 import { type Computer, computer, For } from "../../../../../../kernel/node/folder/computer.ts"
 import type { Table } from "../../../../../../kernel/node/folder/table.ts"
 import { Program } from "../../../../compare/program.ts"
+import { Core } from "../../../../core/builds.ts"
 import { FOLDER } from "../../../../core/outside.ts"
 import { Access, F, FILE_BASE, FileKind, LockMode, MAX_FILES, P } from "../../../../core.ts"
 import { chooseForFile } from "../../../../scene.ts"
@@ -35,7 +37,7 @@ import { AT_CWD, makeWorld, newWorker, OTHER, type World } from "../../../../wor
 import { mountIn } from "./in-world.ts"
 import { INSIDE, openIn, SECRET, Tree } from "./tree.ts"
 
-await chooseForFile(afterAll)
+const core = await chooseForFile(afterAll)
 const BOTH = Access.Read | Access.Write
 const NEW = Open.CREAT | Open.EXCL
 /** Everything is taken away from what the user of this process makes. */
@@ -291,8 +293,10 @@ test("both paths of a call can lead out of the folder, and in again", () => {
     expect([call(inside, outside), call(outside, inside)]).toEqual([-EXDEV, -EXDEV])
     expect(call(missing, outside)).toBe(-ENOENT)
   }
-  // As on Linux, `rename` compares the disks of both directories before it looks for the names.
-  expect([move(missing, inside), link(missing, inside)]).toEqual([-EXDEV, -ENOENT])
+  // As on Linux, `rename` compares the disks of both directories before it looks for the names, and `link` looks for the first one before.
+  // The core in TypeScript compares the disks first for both.
+  const ofLink = core === Core.TYPESCRIPT ? -EXDEV : -ENOENT
+  expect([move(missing, inside), link(missing, inside)]).toEqual([-EXDEV, ofLink])
 })
 test("two paths that go in and out for ever end as one that does", () => {
   const { by, seat } = world
