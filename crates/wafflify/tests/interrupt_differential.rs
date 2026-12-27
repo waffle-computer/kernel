@@ -176,6 +176,7 @@ fn options(profile: Profile, interval: u32, policy: Policy) -> InterruptOptions 
     InterruptOptions {
         profile,
         interval,
+        store_notes: None,
         policy,
     }
 }
