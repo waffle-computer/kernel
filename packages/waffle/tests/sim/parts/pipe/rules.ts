@@ -102,7 +102,9 @@ class Story {
   private readonly told = new Set<number>()
   /** What was in the pipe when it was given up. */
   private lost: readonly Run[] = []
-  /** Since somebody asked for blocks, the pipe has had bytes in one. */
+  /** So many blocks are lent for a long write. */
+  private loans = 0
+  /** Since somebody asked for blocks, the pipe has had bytes in one, or a long write has had one. */
   private isNeeded = false
 
   constructor(
@@ -144,7 +146,7 @@ class Story {
       case N.LEAVES:
         return void this.leaving.add(actor)
       case N.ASKS:
-        this.isNeeded = this.hasFullBlock
+        this.isNeeded = this.hasFullBlock || this.loans > 0
         return
       case N.BORROWED:
       case N.REFUSED:
@@ -155,6 +157,8 @@ class Story {
         return this.takes(note)
       case Saw.BLOCK:
         return this.changesBlock(b)
+      case Saw.LOAN:
+        return this.lends(b - a)
       case Saw.STATE:
         return void (b === 0 && this.dropped())
     }
@@ -183,6 +187,8 @@ class Story {
         return void this.due.delete(victim)
       case Saw.BLOCK:
         return this.changesBlock(b)
+      case Saw.LOAN:
+        return this.lends(b - a)
       case Saw.STATE:
         return b === 0 ? this.dropped() : this.stream.takeBack(this.lost)
     }
@@ -317,6 +323,10 @@ class Story {
     this.isNeeded ||= this.hasFullBlock
     if (block === NONE) return this.rules.sometimes(PipeMoment.LENT)
     if (this.waits.hasSleepingWriter) this.rules.sometimes(GROWN)
+  }
+  private lends(more: number): void {
+    this.loans += more
+    this.isNeeded ||= this.loans > 0
   }
   private borrows({ kind, a: changed, step }: Note): void {
     const isGiven = kind === N.BORROWED

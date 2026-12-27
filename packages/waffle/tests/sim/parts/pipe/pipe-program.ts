@@ -207,12 +207,19 @@ const FIELDS: ReadonlyMap<number, Saw> = new Map([
   [ROW + K.I.Bytes, Saw.BYTES],
   [ROW + K.I.Writers, Saw.WRITERS],
 ])
+/** The kernel names a Worker that has a block, behind the processes and the pipes. */
+const FIRST_BORROWER = 1 + K.MOST_PROCS + K.MOST_PIPES
+const isLent = (owner: number): boolean =>
+  owner >= FIRST_BORROWER && owner < FIRST_BORROWER + K.MAX_WORKERS
 class PipeWatch extends CallWatch {
   /** Also from whoever undoes a change, with an atomic store for each word. */
   override stored(address: number, old: number, now: number): void {
     super.stored(address, old, now)
     const what = FIELDS.get(address)
     if (what !== undefined) this.watching.note(what, old, now)
+    if (address < K.BLOCK_BASE || address >= K.BLOCK_BASE + AT.blocks) return
+    if (isLent(old) !== isLent(now))
+      this.watching.note(Saw.LOAN, Number(isLent(old)), Number(isLent(now)))
   }
 }
 
