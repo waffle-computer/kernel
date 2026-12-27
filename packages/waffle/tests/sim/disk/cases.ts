@@ -270,6 +270,19 @@ const onlyChunkLost: Partial<Turn> = { ...killedAtFlushOf(Aim.LOG), ...losing(Ai
 const endsAtItsMark: Partial<Turn> = { stop: at(IoCall.WRITE, Aim.MARK) }
 const leavesOut = turn([other, sync, unlinkOther, same], withoutContents)
 const comesAgain = turn([same], onlyChunkLost)
+/** The volume tells of a loss, and after that a failed flush puts the last commit in doubt again. */
+const doubtBehindALoss: readonly Turn[] = [
+  turn([write, sync, write, sync], { faults: [flushFails(Aim.LOG, 1)] }),
+  turn([sync], {
+    ...powerCut(),
+    faults: [notGivenAgain(NEXT_CONTENTS)],
+  }),
+  turn([sync, third, sync, ...chmodAndSync(APART + 1), third, other, sync], {
+    faults: [flushFails(Aim.LOG, 2 + APART)],
+  }),
+]
+/** A block of contents of that last commit. */
+const BEHIND_THE_LOSS = FIRST_CONTENTS + 5
 
 /** What a link says is in the log, so these make it long. */
 function links(count: number): readonly Op[] {
@@ -720,18 +733,11 @@ export const cases = {
    */
   "doubt-in-two-tabs-and-a-torn-record-of-a-seen-loss": packed(
     FIREFOX,
-    turn([write, sync, write, sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    ...doubtBehindALoss,
     turn([sync], {
-      ...powerCut(),
-      faults: [notGivenAgain(NEXT_CONTENTS)],
+      faults: [notGivenAgain(BEHIND_THE_LOSS)],
     }),
-    turn([sync, third, sync, ...chmodAndSync(APART + 1), third, other, sync], {
-      faults: [flushFails(Aim.LOG, 2 + APART)],
-    }),
-    turn([sync], {
-      faults: [notGivenAgain(FIRST_CONTENTS + 5)],
-    }),
-    turn([forgetLoss, fourth, sync], recordIsTorn(FIRST_CONTENTS + 5, Aim.LOSS)),
+    turn([forgetLoss, fourth, sync], recordIsTorn(BEHIND_THE_LOSS, Aim.LOSS)),
   ),
   /** The same when a person has read that changes may be missing, and the page has nothing to say any more. */
   "first-contents-after-a-doubt-that-was-seen": scenario(
@@ -742,15 +748,8 @@ export const cases = {
   /** The same in a volume that tells of an older loss already, so the page hears nothing new. */
   "first-contents-after-a-doubt-in-a-volume-with-a-loss": packed(
     FIREFOX,
-    turn([write, sync, write, sync], { faults: [flushFails(Aim.LOG, 1)] }),
-    turn([sync], {
-      ...powerCut(),
-      faults: [notGivenAgain(NEXT_CONTENTS)],
-    }),
-    turn([sync, third, sync, ...chmodAndSync(APART + 1), third, other, sync], {
-      faults: [flushFails(Aim.LOG, 2 + APART)],
-    }),
-    turn([fourth, sync], onlyContentsArrive(FIRST_CONTENTS + 5)),
+    ...doubtBehindALoss,
+    turn([fourth, sync], onlyContentsArrive(BEHIND_THE_LOSS)),
   ),
   /**
    * The volume tells of an older loss already when a block of the last commit has to be left out. Of the commit after that only the log
@@ -758,18 +757,11 @@ export const cases = {
    */
   "log-arrives-alone-after-a-doubt-in-a-volume-with-a-loss": packed(
     FIREFOX,
-    turn([write, sync, write, sync], { faults: [flushFails(Aim.LOG, 1)] }),
-    turn([sync], {
-      ...powerCut(),
-      faults: [notGivenAgain(NEXT_CONTENTS)],
-    }),
-    turn([sync, third, sync, ...chmodAndSync(APART + 1), third, other, sync], {
-      faults: [flushFails(Aim.LOG, 2 + APART)],
-    }),
+    ...doubtBehindALoss,
     turn([fourth, sync], {
       ...bringing(Aim.LOG),
       stop: at(IoCall.FLUSH, Aim.LOG),
-      faults: [notGivenAgain(FIRST_CONTENTS + 5)],
+      faults: [notGivenAgain(BEHIND_THE_LOSS)],
     }),
   ),
   /** The device does not give a saved block, and later the file ends so often that the mount is over. Then an `fsync` fails for that. */
