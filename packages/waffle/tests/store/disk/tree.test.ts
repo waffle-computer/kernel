@@ -312,3 +312,28 @@ test("a node that the disk does not have counts with all nodes below it, and non
   }
   expect(tree.missing()).toEqual({ count: 0, damaged: [] })
 })
+
+test("only nodes that nobody is sure of are read, with those below them", () => {
+  const blocks = new Blocks()
+  const tree = new Tree(blocks.read, TreeNode.empty(0), 1)
+  for (let i = 0; i < 40_000; i++) {
+    tree.put(5, Kind.NAME, i, 6)
+    tree.words.fill(i, tree.at, tree.at + 6)
+  }
+  const { root, leaves } = write(tree, blocks)
+  const [inner] = root.kids!
+  const again = without(leaves[0]!, root, tree, blocks)
+  const isWholeBeside = (...unsure: readonly TreeNode[]): boolean =>
+    again.isWhole((block) => !unsure.some((node) => node.block === block))
+  expect(isWholeBeside()).toBe(true)
+  expect(isWholeBeside(leaves[1]!, leaves.at(-1)!)).toBe(true)
+  // The one above it counts as the same, so nobody looks below that.
+  expect(isWholeBeside(leaves[0]!)).toBe(true)
+  expect(isWholeBeside(inner!)).toBe(true)
+  expect(isWholeBeside(inner!, leaves[0]!)).toBe(false)
+  expect(again.isWhole(() => false)).toBe(false)
+  expect(again.loaded).toBe(1)
+  // A change needs the one above it.
+  expect(again.remove(5, Kind.NAME, 400)).toBe(true)
+  expect(isWholeBeside(leaves[0]!)).toBe(false)
+})

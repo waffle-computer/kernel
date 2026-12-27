@@ -2,27 +2,31 @@ import { afterAll, expect, test } from "bun:test"
 import { check } from "../../kernel/core.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import {
-  filled,
+  FIRST,
   foldersIn,
+  FOURTH,
   type How,
   HURT,
   isAgreed,
+  join,
   leavesOf,
   newLeaves,
   pathsIn,
+  PLACES,
   remove,
-  save,
-  settle,
+  SECOND,
   SIZES,
+  THIRD,
   VALUE,
-  type Volume,
+  withRoomIn,
   within,
   writeTree,
   writtenOver,
+  wrongIn,
 } from "../leaves.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"
-import { put, valueOf } from "../one-value.ts"
+import { put } from "../one-value.ts"
 
 await chooseForFile(afterAll)
 
@@ -31,51 +35,9 @@ await chooseForFile(afterAll)
  * one that has gone, and after a power cut that block can have something else by then.
  */
 
-/** So little is in use of a node that another one can be joined with it, and it does not look for one itself. */
-const HAS_ROOM = 420
 const HANG_MS = 120_000
 
-/** Take files away until a neighbour fits in here. */
-function makeRoom(volume: Volume, i: number): void {
-  for (const file of within(volume, i).slice(1, -1)) {
-    if (leavesOf(volume.disk)[i]!.used < HAS_ROOM) return
-    remove(volume, file)
-    expect(volume.store.sync()).toBe(0)
-  }
-}
-/**
- * Take all files but one out of a node, in one commit, so that it is joined with this one. That is the node behind this one. Only the
- * first node has none before it, so it is joined with the one behind it.
- */
-function join(volume: Volume, block: number): void {
-  const at = leavesOf(volume.disk).findIndex((leaf) => leaf.block === block)
-  for (const file of within(volume, at === 1 ? 0 : at + 1).slice(1)) remove(volume, file)
-  expect(volume.store.sync()).toBe(0)
-  expect(leavesOf(volume.disk).some((leaf) => leaf.block === block)).toBe(false)
-}
-/** The files that a mount of `file` does not have as they were saved. It can save more. */
-function wrongIn({ paths }: Volume, file: MemoryFile): string[] {
-  const { store, disk } = mounted(file, SIZES)
-  expect(disk.loss).toBeUndefined()
-  save(store)
-  return Array.from(paths.values()).filter((path) => valueOf(store, path) !== VALUE)
-}
-
-const [FIRST, SECOND, THIRD, FOURTH] = [0, 1, 2, 3]
-/** Both root records lead to a tree with these nodes, and each has room for a neighbour. */
-function withRoomIn(...nodes: readonly number[]) {
-  const volume = filled()
-  for (const node of nodes) makeRoom(volume, node)
-  settle(volume)
-  const leaves = leavesOf(volume.disk)
-  return { volume, blocks: nodes.map((node) => leaves[node]!.block) }
-}
-
 const WAYS = Object.keys(HURT) as How[]
-const PLACES = [
-  ["behind", SECOND],
-  ["before", FOURTH],
-] as const
 test.each(PLACES.flatMap(([side, node]) => WAYS.map((how) => [side, how, node] as const)))(
   "no file is lost when the node %s an emptied one was joined with it, and is %s in the older tree",
   (_side, how, node) => {

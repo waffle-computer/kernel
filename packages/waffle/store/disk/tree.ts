@@ -63,8 +63,6 @@ export class Tree {
   /** Nodes in memory, how many of them have no home on disk yet, and nodes in all. */
   loaded = 0
   dirty = 0
-  /** A change went on without a node beside it, because the disk doesn't give that. */
-  isNodeMissing = false
   /** Set by `find`, `seek` and `put`: the value of the item. */
   words: Int32Array = new Int32Array(0)
   at = 0
@@ -348,9 +346,25 @@ export class Tree {
 
   /** Joining only saves room, so nothing fails for a neighbour that the disk does not give. */
   private neighbour(node: TreeNode, i: number): TreeNode | undefined {
-    const kid = ifThere(() => this.kid(node, i))
-    this.isNodeMissing ||= !kid
-    return kid
+    return ifThere(() => this.kid(node, i))
+  }
+
+  /**
+   * Whether the disk gives every node. Where `isSure` says that a block is still what it was, neither that node nor any below it
+   * is read. Keeps none in memory.
+   */
+  isWhole(isSure: (block: number) => boolean): boolean {
+    const isWholeFrom = (node: TreeNode): boolean => {
+      for (let i = 0; node.level > 0 && i < node.count; i++) {
+        const known = node.kids![i]
+        const block = known ? known.block : node.words[node.valueAt(i)]!
+        if (block !== 0 && isSure(block)) continue
+        const kid = known ?? ifThere(() => this.readKid(node, i))
+        if (!kid || !isWholeFrom(kid)) return false
+      }
+      return true
+    }
+    return isWholeFrom(this.root)
   }
 
   /** This reads every node that is there, and keeps none in memory. */

@@ -8,7 +8,7 @@ import { leadsToSame, readRoots } from "../../store/disk/root.ts"
 import { badAt } from "./bad-file.ts"
 import { MemoryFile } from "./memory-file.ts"
 import { type Mounted, mounted } from "./mounted.ts"
-import { put } from "./one-value.ts"
+import { put, valueOf } from "./one-value.ts"
 
 export const SIZES = { inodes: 1024, pages: 512 }
 const FILES = 300
@@ -129,4 +129,49 @@ export function newLeaves({ disk }: Volume, older: ReadonlySet<number>): number[
   }
   go(disk.index.tree.top)
   return blocks
+}
+
+// ---- Nodes that are joined ----
+
+/** So little is in use of a node that another one can be joined with it, and it does not look for one itself. */
+const HAS_ROOM = 420
+/** Take files away until a neighbour fits in here. */
+export function makeRoom(volume: Volume, i: number): void {
+  for (const file of within(volume, i).slice(1, -1)) {
+    if (leavesOf(volume.disk)[i]!.used < HAS_ROOM) return
+    remove(volume, file)
+    expect(volume.store.sync()).toBe(0)
+  }
+}
+/**
+ * Take all files but one out of a node, in one commit, so that it is joined with this one. That is the node behind this one. Only the
+ * first node has none before it, so it is joined with the one behind it.
+ */
+export function join(volume: Volume, block: number): void {
+  const at = leavesOf(volume.disk).findIndex((leaf) => leaf.block === block)
+  for (const file of within(volume, at === 1 ? 0 : at + 1).slice(1)) remove(volume, file)
+  expect(volume.store.sync()).toBe(0)
+  expect(leavesOf(volume.disk).some((leaf) => leaf.block === block)).toBe(false)
+}
+/** The files that a mount of `file` does not have as they were saved. It can save more. */
+export function wrongIn({ paths }: Volume, file: MemoryFile): string[] {
+  const { store, disk } = mounted(file, SIZES)
+  expect(disk.loss).toBeUndefined()
+  save(store)
+  return Array.from(paths.values()).filter((path) => valueOf(store, path) !== VALUE)
+}
+
+export const [FIRST, SECOND, THIRD, FOURTH] = [0, 1, 2, 3]
+/** Where a node is, seen from the one that `join` empties. */
+export const PLACES = [
+  ["behind", SECOND],
+  ["before", FOURTH],
+] as const
+/** Both root records lead to a tree with these nodes, and each has room for a neighbour. */
+export function withRoomIn(...nodes: readonly number[]) {
+  const volume = filled()
+  for (const node of nodes) makeRoom(volume, node)
+  settle(volume)
+  const leaves = leavesOf(volume.disk)
+  return { volume, blocks: nodes.map((node) => leaves[node]!.block) }
 }

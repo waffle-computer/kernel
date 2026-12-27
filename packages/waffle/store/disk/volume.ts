@@ -18,9 +18,18 @@ import {
   SharedStore,
   SYSTEM_PAGES,
 } from "../../kernel/core.ts"
+import { BlockSet } from "./block-set.ts"
 import { Damaged, VolumeError } from "./damage.ts"
 import { SharedDisk, type Volume } from "./disk.ts"
-import { type DiskFile, HandleLost, pause, readAt, SiteCleared, Unreadable } from "./disk-file.ts"
+import {
+  type DiskFile,
+  HandleLost,
+  isMissing,
+  pause,
+  readAt,
+  SiteCleared,
+  Unreadable,
+} from "./disk-file.ts"
 import { LOSSES_MOST, type OpenFile } from "./disk-loop.ts"
 import { type Emptied, giveAway } from "./emptied.ts"
 import { Held } from "./held.ts"
@@ -41,7 +50,7 @@ import {
   type Told,
 } from "./segment-log.ts"
 import { Misfit, SEGMENT_BLOCKS, Space, writeAll } from "./space.ts"
-import { readMap } from "./space-map.ts"
+import { type MapPlace, readMap } from "./space-map.ts"
 import { Tree } from "./tree.ts"
 import { nsAt } from "../time.ts"
 
@@ -160,6 +169,7 @@ export const toldBy = (root: Int32Array): Told => ({
 export const startIndex = (index: Index, root: Int32Array): void =>
   index.startFrom(root[R.NEXT_FILE]!, root.subarray(R.LATEST, R.LATEST + TIME_WORDS))
 export const idOf = (root: Int32Array): LogId => [root[R.VOLUME]!, root[R.VOLUME + 1]!]
+const mapOf = (root: Int32Array): MapPlace => ({ block: root[R.MAP]!, sum: root[R.MAP_SUM]! })
 
 function create(file: DiskFile, space = new Space(file)): Found {
   const segment = space.takeSegment()
@@ -195,9 +205,9 @@ function create(file: DiskFile, space = new Space(file)): Found {
  * disk for longer. The newer one is tried only when that way has a gap, can't be read, or lacks a node. See `better`.
  *
  * Blocks of the older tree can be in use again while the flushes with the second record may still be missing. That is safe
- * only because a mount applies the whole log since that tree. This log changes each node that the newer tree has replaced,
- * so all of them are read here, and one that was written over is a gap. Whoever puts that off, or leaves nodes out, loses
- * files without noticing. Only a change that joins two nodes goes on without the other one, and the tree says so.
+ * only because a mount notices it. It applies the whole log since that tree, and that changes nearly every node that the newer
+ * tree has replaced. So those are read here, and one that was written over is a gap. For the others see `hasWhatIsFree`. Whoever
+ * puts any of that off, or leaves nodes out, loses files without noticing.
  *
  * What the device cannot read may be whole, and readable the next time. So as long as there is such a thing, this goes on
  * only with a record that has every commit the other one can have. It neither leaves out commits nor calls the volume damaged.
@@ -211,39 +221,62 @@ export function open(file: DiskFile, { whole: [newest, older], unread }: Roots):
     return unread ? inDoubt(file, only, unread) : orThrow(only)
   }
   const before = attempt(() => mount(file, older, newest!, older))
-  if (isComplete(before) && !before.index.tree.isNodeMissing) return before
+  const hasAll = isFound(before) && hasWhatIsFree(file, before, newest!)
+  if (isComplete(before) && hasAll) return before
   // Nothing else is left to go back to. So where this tree is not whole, only what needs that place fails.
   if (before instanceof VolumeError) return mount(file, newest!, newest!)
   const now = attempt(() => mount(file, newest!, newest!))
-  if (isFound(before)) return better(before, now, newest!)
+  if (isFound(before)) return better(before, now, newest!, hasAll)
   // The older tree may have what is damaged in this one. It never leads to more commits.
   if (!isFound(now) || now.index.tree.missing().damaged.length > 0) throw before
   return now
 }
 
 /**
- * Which of two trees to go on with, when the older one lacks a commit or a node.
+ * Whether the older tree has every node that is free by now, because the newest one has given it up. The two are not always built alike:
+ * a node knows only in memory where its last item went in, and is split there, so later others are joined. And a change that would join
+ * two nodes goes on without the other one when the disk doesn't give it. What the newest map has in use was not written over. Where the
+ * disk doesn't give that map, any node can be a free one.
+ */
+function hasWhatIsFree(file: DiskFile, { index }: Found, newest: Int32Array): boolean {
+  const used = new BlockSet(SEGMENT_BLOCKS)
+  const markSegment = (segment: number, bits: Int32Array): void => {
+    used.reach(segment + 1)
+    used.addBits(segment, bits)
+  }
+  try {
+    readMap(file, { markSegment }, mapOf(newest))
+  } catch (error) {
+    if (!isMissing(error)) throw error
+  }
+  return index.tree.isWhole((block) => used.has(block))
+}
+
+/**
+ * Which of two trees to go on with, when the older one lacks a commit or a node. `hasAll`: it has what is free by now.
  *
- * Without a gap both have the same files, and the one that lacks fewer nodes has more of them. A node beside a joined one may have
- * been written over since, and the newer tree has its items in another place. Or it was damaged before, and then the newer tree
- * doesn't have it either, and perhaps not all of that tree has arrived.
+ * Without a gap both have the same files, and the one that lacks fewer nodes has more of them. A node that the newer tree has given up
+ * may have been written over since, and that tree has its items in another place. But perhaps not all of it has arrived.
  *
  * With a gap only the newest record may tell of it. And once the log has begun anew, only that one leads to what was saved since. So
- * then a node that both lack, or one that only can't be read, is no reason to go back. When the newer tree has damage that the older
- * one doesn't have, those commits are left out, and `loss` tells.
+ * then a node that both lack is no reason to go back.
  *
- * When the device can't read what the `newest` record needs, this goes back only if the older tree's log goes on to where the newer
- * tree begins. Then there are no commits that only that one leads to.
+ * What only can't be read may be there the next time, and what this goes back from is gone for good. So it stays with the newest tree
+ * when that has more commits, or can have a node that is damaged in the older one, unless something is damaged only there. When those
+ * commits are left out, `loss` tells. And when the device can't read what the `newest` record needs at all, this goes back only if the
+ * older tree lacks nothing that the newer one can have: its log goes on to where that begins, and it has what is free.
  */
-function better(before: Found, now: Try, newest: Int32Array): Found {
-  if (now instanceof Unreadable && before.log.group < newest[R.LOG_GROUP]!) throw now
+function better(before: Found, now: Try, newest: Int32Array, hasAll: boolean): Found {
+  const isBehind = before.log.group < newest[R.LOG_GROUP]!
+  if (now instanceof Unreadable && (isBehind || !hasAll)) throw now
   if (!isFound(now)) return before
   const [lacks, lacked] = [now.index.tree.missing(), before.index.tree.missing()]
   if (lacks.count < lacked.count) return now
-  if (!before.hasGap) return before
-  const hasMore = now.log.group > before.log.group
+  if (before.hasGap && lacks.count === lacked.count) return now
   const isDamageInBoth = lacks.damaged.every((block) => lacked.damaged.includes(block))
-  return lacks.count === lacked.count || (hasMore && isDamageInBoth) ? now : before
+  const hasNode = !hasAll && lacks.damaged.length < lacked.damaged.length
+  const hasMore = hasNode || now.log.group > before.log.group
+  return isDamageInBoth && hasMore ? now : before
 }
 /** What a root record leads to, or why it does not. */
 type Try = Found | VolumeError | Unreadable
@@ -294,7 +327,7 @@ function mountFrom(
   older?: Int32Array,
 ): Found {
   const space = new Space(file)
-  const mapBlocks = readMap(file, space, { block: words[R.MAP]!, sum: words[R.MAP_SUM]! })
+  const mapBlocks = readMap(file, space, mapOf(words))
   const read = nodeReader(file)
   const top =
     words[R.TREE] === 0
