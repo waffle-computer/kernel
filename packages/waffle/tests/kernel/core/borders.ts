@@ -690,7 +690,7 @@ const cases: Readonly<Record<string, Case>> = {
   "an update is through, and the stack is too full to give the lock back"(f) {
     const h = new Hand(false)
     const { kernel } = h.world
-    const { slot, pid } = h.task
+    const { slot } = h.task
     const { mutex } = kernel
     kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
     let heard = 0
@@ -705,7 +705,8 @@ const cases: Readonly<Record<string, Case>> = {
     }
     let threw = false
     try {
-      kernel.kill(pid, Signal.INT)
+      // Exercise the JavaScript lock release directly. Host kill now takes the Rust lock.
+      kernel.update(() => kernel.sendLocked(slot, Signal.INT))
     } catch {
       threw = true
     }
