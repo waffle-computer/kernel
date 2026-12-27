@@ -17,6 +17,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["lane-sockets", Core.RUST],
   ["borders", Core.CHECKED],
   ["borders", Core.RUST],
+  // Only this build stops before a load. The other cases need no such stop.
+  ["borders", Core.LOADS, "makes free meanwhile"],
   ["making", Core.CHECKED],
   ["making", Core.RUST],
   ["meeting", Core.CHECKED],
