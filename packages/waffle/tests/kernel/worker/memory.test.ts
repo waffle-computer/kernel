@@ -23,6 +23,8 @@ import { growsShared, threaded } from "./threaded.ts"
 const LIMITS: MemoryLimits = { pages: 6144, spare: 2048, small: 256, shared: 1024 }
 const STEP = 256
 const REST_MS = 300
+/** The timer for that runs longer than its test. */
+const RESTS_LONG = { slots: 12, pages: 480, grown: 32, restMs: 600_000 }
 const FULL = 33
 /** So often a loop asks for what it never gets. */
 const REFUSALS = 100
@@ -115,14 +117,14 @@ testReleased(
   "nothing keeps a host that has stopped, nor the memories of its programs",
   async () => {
     const once = async (): Promise<RetentionProbe> => {
-      const host = await withPrograms({})
+      const host = await bootReleased({ kept: RESTS_LONG })
       await sh(host, "echo a | cat")
       return new RetentionProbe(host)
     }
     const probe = await once()
     stopHosts()
     // The newest host counts the buffer that all hosts of a process share.
-    await withPrograms({})
+    await bootReleased()
     expect(await holderAmong([probe])).toBeUndefined()
   },
 )
