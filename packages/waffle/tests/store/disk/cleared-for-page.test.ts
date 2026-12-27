@@ -19,12 +19,12 @@ interface Watched extends Disposable {
   readonly pass: (ms: number) => Promise<void>
 }
 /** A page in played time that looks at the site's sign, before the browser has answered it. */
-function watching(databases = new PlayedDatabases()): Watched {
+function watching(databases = new PlayedDatabases(), known?: Sign): Watched {
   let count = 0
   const page = new AbortController()
   const time = playTime()
   const news = { doubt: () => {}, onCleared: () => void count++ }
-  void watchSign(news, page.signal, databases).catch(() => undefined)
+  void watchSign(news, page.signal, databases, known).catch(() => undefined)
   const end = (): void => {
     page.abort()
     time[Symbol.dispose]()
@@ -170,6 +170,57 @@ test("another tab that makes the databases before this page does is no clear", a
   databases.ends()
   await page.pass(LONG_MS)
   expect([page.heard(), databases.connected]).toEqual([0, 1])
+})
+/** What a clear can meet when the disk Worker has found the sign, and the page hasn't read it yet. */
+const EARLY: readonly { when: string; clear(page: Watched, late: () => void): Promise<void> }[] = [
+  {
+    when: "before the browser has opened the databases for it",
+    async clear({ databases }, late) {
+      databases.sign = undefined
+      late()
+    },
+  },
+  {
+    when: "while it waits for that, and the browser breaks it off",
+    async clear({ databases }, late) {
+      databases.failures = 1
+      databases.sign = undefined
+      late()
+    },
+  },
+  {
+    when: "while it reads the sign",
+    async clear({ databases }, late) {
+      late()
+      while (databases.unfinished === 0) await Promise.resolve()
+      databases.clears()
+    },
+  },
+]
+test.each(EARLY)(
+  "a page whose site is cleared $when knows of that by the sign of its disk Worker",
+  async ({ clear }) => {
+    const databases = new PlayedDatabases()
+    const late = Promise.withResolvers<void>()
+    databases.ready = late.promise
+    using page = watching(databases, databases.sign)
+    await clear(page, late.resolve)
+    await page.pass(LONG_MS)
+    expect(page.heard()).toBe(1)
+  },
+)
+test.each([
+  { what: "opens the databases at once", failures: 0 },
+  { what: "fails at first", failures: 3 },
+])("the sign of the disk Worker is no clear when the browser $what", async ({ failures }) => {
+  const databases = new PlayedDatabases()
+  databases.failures = failures
+  using page = watching(databases, databases.sign)
+  await page.pass(LONG_MS)
+  expect([page.heard(), databases.connected]).toEqual([0, 1])
+  databases.clears()
+  await page.pass(LONG_MS)
+  expect(page.heard()).toBe(1)
 })
 test("a page that ends between its two looks hears nothing more", async () => {
   using all = await watched()

@@ -3,6 +3,7 @@ import type { ErrnoCode } from "../../vfs/errno.ts"
 import type { StorageErrorDetail } from "../../vfs/runtime-error.ts"
 import type { VfsErrorCode } from "../../vfs/shared/error-code.ts"
 import type { RuntimeStartupStage } from "../../vfs/shared/startup-stage.ts"
+import type { Sign } from "../../store/disk/site-sign.ts"
 import type { BellOf, KernelLayout } from "../core.ts"
 
 interface Setup {
@@ -87,13 +88,15 @@ export type FromDisk =
   | { readonly stage: RuntimeStartupStage; readonly detail?: StorageErrorDetail | undefined }
   /**
    * `lostSince`: commits that were saved after this time are missing, in ms since 1970. `isInDoubt`: they may be, but the device cannot
-   * read the place that would tell. Files in memory have no `found`.
+   * read the place that would tell. Files in memory have no `found`. `sign`: the site's, as this Worker knows it. The page can't read it
+   * any more once the site was cleared.
    */
   | {
       readonly ready: number
       readonly lostSince: number | undefined
       readonly isInDoubt?: boolean
       readonly found?: FoundVolume
+      readonly sign?: Sign | undefined
     }
   /** As `lostSince` with a doubt, when that shows only after the volume is ready. */
   | { readonly inDoubtSince: number }

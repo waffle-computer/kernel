@@ -10,6 +10,7 @@ import { fileState, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
 import { openSign } from "../../../store/disk/site-sign.ts"
 import { Errno } from "../../../vfs/errno.ts"
 import { type Files, FileState, Head } from "../../kernel/core.ts"
+import { type HeldSign, holdSign } from "./late-sign.ts"
 import { type Deed, type Gate, type Order, PLACES, type Told, Trouble } from "./trouble.ts"
 
 /** The runtime's files are at the root of this site. */
@@ -28,6 +29,10 @@ let gate: Gate | undefined
 let atGate = Promise.withResolvers<void>()
 /** This page's own connection to the site's sign, once it listens for a clear. */
 let sign: IDBDatabase | undefined
+/** This page's first look at it, when that is late. */
+let held: HeldSign | undefined
+/** When the last disk Worker was made. */
+let diskMadeAt = 0
 const signEnded = Promise.withResolvers<void>()
 const newCounter = (): Int32Array =>
   new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
@@ -39,6 +44,7 @@ class TestWorker extends Worker {
     const isDisk = String(address) === DISK_WORKER
     const own = trouble ? "/store-denied-worker.js" : "/store-disk-worker.js"
     super(isDisk ? own : address, { ...options, name: isDisk ? trouble : undefined })
+    if (isDisk) diskMadeAt = performance.now()
     if (isDisk && areTreesWritten) this.setup = { checkpointAt: 1 }
     if (!isDisk || !trouble) return
     const { port1, port2 } = new MessageChannel()
@@ -145,6 +151,13 @@ const ops = {
     Atomics.store(gate!.room, 0, 1)
     gate!.gate.postMessage(undefined)
   },
+  /** The runtime that starts next gets no answer about the site's sign before `showSign`. */
+  async holdSign(): Promise<void> {
+    held = holdSign()
+  },
+  showSign: async (): Promise<void> => held!.show(),
+  /** How long the page went on asking for the sign before it made its disk Worker. */
+  waitedForSign: async (): Promise<number> => diskMadeAt - held!.askedAt!,
   /** From now on `hearsClear` can tell. */
   async listen(): Promise<void> {
     sign = await openSign(indexedDB)

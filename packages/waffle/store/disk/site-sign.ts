@@ -11,7 +11,7 @@ import { answerOf, type Databases, isThere, readKey } from "../database.ts"
 import { patiently, within } from "../patience.ts"
 
 /** A start waits this long for the first answer. A page whose databases fail or stay silent starts this much later. */
-const FIRST_LOOK_MS = 500
+export const FIRST_LOOK_MS = 500
 /** Whoever asks about the file waits so much longer for it, and then the site's folder has to tell. */
 const LATE_MS = 1000
 /** A clear can take seconds. If nothing is known by then, databases are what fails. */
@@ -128,6 +128,10 @@ export class SiteSign {
   /** Then nothing was cleared between that time and the moment when the sign was found, however late that came. */
   wasOldAt(ms: number): boolean {
     return this.known !== undefined && youthLeft(this.known.sign, ms) === 0
+  }
+  /** What was found first. A clear leaves none, or another one. Undefined while there is no answer. */
+  get found(): Sign | undefined {
+    return this.known?.sign
   }
   /** Whether the first answer is there. Before that `isKept` may wait for it. */
   get isFound(): boolean {

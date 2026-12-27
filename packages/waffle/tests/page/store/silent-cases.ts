@@ -28,6 +28,8 @@ async function hearsOfClear(t: Tabs, old: StorePage): Promise<void> {
   const reason = await old.call("hearsOfLoss")
   t.check("it hears that the site was cleared", reason === OwnerLossReason.StorageLost, reason)
 }
+/** A little less than the page waits for the sign, because clocks are rounded. */
+const LOOKS_MS = 490
 const inClose: readonly PageCase[] = [
   {
     name: "a hidden page whose site is cleared during its last save hears that its volume is gone once it is shown",
@@ -93,6 +95,37 @@ const inClose: readonly PageCase[] = [
       t.check("it says that the site was cleared", (await ending)?.code === LOST, await ending)
       await old.close()
       await expectUsable(t, await startedOrCleared(t, await openPage(t), volume), volume)
+    },
+  },
+  {
+    name: "a runtime that is being ended hears of a clear that came before its page had read the site's sign",
+    engines: FAULTY,
+    async work(t, volume) {
+      const old = await openPage(t)
+      await old.call("holdSign")
+      const failed = await old.call("start", volume, Trouble.PAUSE_CLOSE)
+      t.check("the start is well", failed === null, failed)
+      const ending = old.call("stop")
+      await clearWhileClosing(t, old)
+      await old.call("showSign")
+      t.check("it says that the site was cleared", (await ending)?.code === LOST, await ending)
+      await old.close()
+      await expectUsable(t, await startedOrCleared(t, await openPage(t), volume), volume)
+    },
+  },
+  {
+    name: "eraseCorrupt starts its Worker only once it has looked for the site's sign, and does without one that never comes",
+    async work(t, volume) {
+      const page = await withVolume(t, volume)
+      await page.call("order", Deed.TEAR, volume)
+      await page.call("holdSign")
+      const failed = await page.call("erase", volume)
+      t.check("it erases the volume", failed === null, failed)
+      const waitedMs = await page.call("waitedForSign")
+      t.check("the page has looked first", waitedMs >= LOOKS_MS, waitedMs)
+      const again = await page.call("start", volume)
+      t.check("the volume can be made again", again === null, again)
+      await expectUsable(t, page, volume)
     },
   },
   {

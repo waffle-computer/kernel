@@ -78,7 +78,8 @@ async function serveVolume(
   disk.onDoubt = () => post({ inDoubtSince: lostSince(w)! })
   const isInDoubt = disk.loss === undefined
   const [ready, found] = [performance.now() - started, foundIn(disk)]
-  post({ ready, lostSince: lostSince(w), isInDoubt, found })
+  const sign = (await look?.sign)?.found
+  post({ ready, lostSince: lostSince(w), isInDoubt, found, sign })
   const take = (signal: AbortSignal): Promise<GiveBack> => takeAgain(name, signal)
   await keepSaving({ memory, at, kernel, disk, file, giveBack, take })
 }

@@ -1,7 +1,9 @@
 /** Erases a volume that nobody can open any more, in a disk Worker that does nothing else. */
 import type { RuntimeOptions } from "../../../../runtime.ts"
 import { watchSign } from "../../../../store/disk/disk-watch.ts"
+import { FIRST_LOOK_MS } from "../../../../store/disk/site-sign.ts"
 import { KeptLock } from "../../../../store/disk/web-locks.ts"
+import { within } from "../../../../store/patience.ts"
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { OPFS_VFS, VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.ts"
 import { fileNameOf, HANDOFF_MS } from "../../api/life/options.ts"
@@ -38,8 +40,9 @@ export async function eraseCorrupt(
   const cleared = new AbortController()
   const onCleared = (): void => cleared.abort(errorOf(siteCleared()))
   try {
-    // Without databases there is no such sign, and the disk Worker goes on without it too.
-    void watchSign({ doubt: () => {}, onCleared }, isOver.signal).catch(() => {})
+    // Before the Worker has the file open, or a clear could come before this page's first look, and nobody would notice it. Without
+    // databases there is no such sign, and the disk Worker goes on without it too.
+    await within(FIRST_LOOK_MS, watchSign({ doubt: () => {}, onCleared }, isOver.signal))
     await pageLock.held
     const disk = await startOwnDisk(setup, pageLock, { source, signal: cleared.signal })
     await disk.end()

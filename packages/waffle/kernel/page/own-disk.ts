@@ -10,6 +10,7 @@ import {
   setFileState,
 } from "../../store/disk/disk-hold.ts"
 import { NO_ERROR } from "../../store/disk/head-values.ts"
+import type { Sign } from "../../store/disk/site-sign.ts"
 import { hasUnsaved, isAllKept, type StoreWords } from "../../store/disk/unsaved.ts"
 import { Errno, VfsErrnoError } from "../../vfs/errno.ts"
 import { FileState, Head } from "../core.ts"
@@ -65,6 +66,8 @@ export class OwnDisk {
   trouble: DiskTrouble | undefined
   /** The volume as it was before this page has changed anything. Undefined until it is open, and for files in memory. */
   found: FoundVolume | undefined
+  /** The site's sign, as the Worker found it. Undefined until the volume is open, and when the browser didn't show it one in time. */
+  sign: Sign | undefined
   /** When the device has last finished something. */
   private movedAt = -Infinity
   /** The browser has ended it, and nothing else says so. */
@@ -134,8 +137,9 @@ export class OwnDisk {
     else if ("inDoubtSince" in data) this.hooks.onError(new SavesLost(data.inDoubtSince, true))
     else this.open(data)
   }
-  private open({ lostSince, isInDoubt, found }: Extract<FromDisk, { ready: number }>): void {
+  private open({ lostSince, isInDoubt, found, sign }: Extract<FromDisk, { ready: number }>): void {
     this.found = found
+    this.sign = sign
     if (lostSince !== undefined) this.hooks.onError(new SavesLost(lostSince, isInDoubt))
     this.opened.resolve()
   }
