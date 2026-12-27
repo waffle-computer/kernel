@@ -23,7 +23,6 @@ import {
   setAlarm,
   Signal,
   startFor,
-  Starting,
   W,
   WORKER_BASE,
   WorkerState,
@@ -254,6 +253,11 @@ const PAGES: Readonly<Record<string, Stop>> = {
     },
     call: ({ world: { kernel } }) => kernel.retire(RESTING, kernel.restingSince(RESTING)),
   },
+  "the page signals one process": {
+    prepare: (h) => void childOf(h, h.task, OTHER),
+    call: (h) => h.world.kernel.kill(h.world.kernel.proc(theChild(h), P.Pid), Signal.CHLD),
+    wakes: true,
+  },
   "the page signals a group": {
     prepare: (h) => {
       const { slot, pid } = childOf(h, h.task, OTHER)
@@ -279,7 +283,7 @@ const PAGES: Readonly<Record<string, Stop>> = {
   },
   "start process number 1 for the page": {
     prepare: (h) => void pipe(h),
-    call: (h) => new Starting(h.world.kernel, h.task.slot, REQUEST, startFirst).begin(),
+    call: (h) => startFor(h.world.kernel, h.task.slot, REQUEST, startFirst),
     several: true,
   },
   "signal an app": {
