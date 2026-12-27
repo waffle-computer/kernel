@@ -14,7 +14,6 @@ tell a Worker to stop that has a program
   lock of process 6 on /open/b from 0 to its end is gone
   lock of an open file, child 1 fd 3, on /open/b from 0 to its end is gone
   the blocks: of child 1 2 → none, of worker 3, until it is gone none → 2
-  in the tables: process 5 Kill 0 → 256, HeldBy 0 → 4
   no Linux has checked this: a Worker that ends
 
 bury a Worker that nobody has told to stop
@@ -34,11 +33,6 @@ bury a Worker that nobody has told to stop
   lock of process 6 on /open/b from 0 to its end is gone
   lock of an open file, child 1 fd 3, on /open/b from 0 to its end is gone
   the blocks: of child 1 2 → none
-  in the tables: system 0 FileHint 8 → 7
-  in the tables: process 5 Kill 0 → 256
-  in the tables: file 7 Refs 1 → 0
-  in the tables: store 0 HANDLE_HIGH 7 → 6
-  in the tables: handle 6 FLAGS 1056 → 0, OWNER 8 → 0
   no Linux has checked this: a Worker that ends
 
 bury a Worker that was told to stop
@@ -51,11 +45,6 @@ bury a Worker that was told to stop
   worker 3: pages 100 → none, load 3 → none, active 3 → none, spare 1 → none
   memory 0: known 8 → none, lost 8 → none
   the blocks: of worker 3, until it is gone 2 → none
-  in the tables: system 0 FileHint 8 → 7
-  in the tables: process 5 HeldBy 4 → 0
-  in the tables: file 7 Refs 1 → 0
-  in the tables: store 0 HANDLE_HIGH 7 → 6
-  in the tables: handle 6 FLAGS 1056 → 0, OWNER 8 → 0
   no Linux has checked this: a Worker that ends
 
 tell a Worker to stop whose program goes on with another
@@ -86,11 +75,6 @@ bury a Worker whose program was in a call with two files
   wakes root and owner and group and stranger and child 1 and 43 rows that nobody has and every Worker
   child 1: held by 3 → none, uses /open/a → none, uses too /open/b → none
   the system: deaths none → 1
-  in the tables: system 0 FileHint 6 → 5
-  in the tables: file 4 Refs 1 → 0
-  in the tables: file 5 Refs 1 → 0
-  in the tables: handle 5 FLAGS 1024 → 0, OWNER 5 → 0
-  in the tables: handle 6 FLAGS 1024 → 0, OWNER 6 → 0
   no Linux has checked this: a Worker that ends
 
 bury the Worker of a first thread, while another thread runs on
@@ -109,11 +93,6 @@ bury a Worker that was closing files
   pipe 0: writers 1 → 0
   lock of an open file, root fd 2, on /open/a from 0 to its end is gone
   worker 3 is new: state dead
-  in the tables: system 0 FileHint 7 → 6
-  in the tables: file 5 Refs 1 → 0
-  in the tables: file 6 Refs 1 → 0
-  in the tables: store 0 HANDLE_HIGH 6 → 5
-  in the tables: handle 5 FLAGS 1024 → 0, OWNER 7 → 0
   no Linux has checked this: a Worker that ends
 
 bury a Worker that had files and pages for itself
@@ -121,10 +100,6 @@ bury a Worker that had files and pages for itself
   wakes root and owner and group and stranger and 44 rows that nobody has and every Worker
   the system: deaths none → 1, last change none → now
   worker 3: has open one without a name ({file:,mode:0644,owner:0:0,names:0,size:0,holds:nothing,contents changed:then,read:then,written:then,changed:then}) and /open/b → none, state none → dead
-  in the tables: inode 85 MTIME 908722176 → -620772800, MTIME 1 395812094 → 396044924, CTIME 908722176 → -620772800, CTIME 1 395812094 → 396044924, OPENS 1 → 0, FIRST 908722176 → -620772800, LAST 395812094 → 396044924
-  in the tables: handle 5 FLAGS 128 → 0, OWNER 4100 → 0
-  in the tables: handle 6 FLAGS 128 → 0, OWNER 4100 → 0
-  in the tables: page 15 STATE 8 → 0
   with a disk:
     + to save: what has no name itself and itself, cut at page 0, and pages 0 → itself and itself, pages that no file has any more none → 1
   no Linux has checked this: a Worker that ends
@@ -145,11 +120,6 @@ give the number of a Worker to a new one
   lock of process 6 on /open/b from 0 to its end is gone
   lock of an open file, child 1 fd 3, on /open/b from 0 to its end is gone
   the blocks: of child 1 2 → none
-  in the tables: system 0 FileHint 8 → 7
-  in the tables: process 5 Kill 0 → 256
-  in the tables: file 7 Refs 1 → 0
-  in the tables: store 0 HANDLE_HIGH 7 → 6
-  in the tables: handle 6 FLAGS 1056 → 0, OWNER 8 → 0
   no Linux has checked this: a Worker that ends
 
 say that the disk Worker is gone

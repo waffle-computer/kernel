@@ -3,38 +3,30 @@
 open a file for a child
   answers 0
   root fd 0 is new: file /open/a, opened as /open/a, for reading
-  in the tables: system 0 FileHint 4 → 5
-  in the tables: handle 5 FLAGS 0 → 1024
   no Linux has checked this: `world.calls`
 
 open a file for a child as another number
   answers 7
   root fd 7 is new: file /open/a, opened as /open/a, for reading
-  in the tables: system 0 FileHint 4 → 5
-  in the tables: process 0 FdHigh 1 → 8
-  in the tables: handle 5 FLAGS 0 → 1024
-  may stop with: root fd 0 is new: file /open/a, opened as /open/a, for reading; handle 5 FLAGS 0 → 1024
-  or also: root fd 7 is new: same as root fd 0; process 0 FdHigh 1 → 8
+  may stop with: root fd 0 is new: file /open/a, opened as /open/a, for reading
+  or also: root fd 7 is new: same as root fd 0
   no Linux has checked this: `world.calls`
 
 open a file for a child in the place of another one
   answers 0
   root fd 0: file /open/b → /open/a, opened as /open/b → /open/a
-  may stop with: root fd 0 is gone; file 4 Refs 1 → 0; store 0 HANDLE_HIGH 6 → 5; handle 5 FLAGS 1024 → 0, OWNER 5 → 0
+  may stop with: root fd 0 is gone
   no Linux has checked this: `world.calls`
 
 open a file for a child in the place of the last end of a pipe
   answers 1
   root fd 1: pipe 0 → none, for writing → reading, file none → /open/a, opened as none → /open/a
   pipe 0: writers 1 → 0
-  in the tables: handle 5 FLAGS 0 → 1024
   no Linux has checked this: `world.calls`
 
 open a file for a child that closes with its program
   answers 0
   root fd 0 is new: file /open/a, opened as /open/a, for reading, closes at exec
-  in the tables: system 0 FileHint 4 → 5
-  in the tables: handle 5 FLAGS 0 → 1024
   no Linux has checked this: `world.calls`
 
 make a file for a child, with its umask
@@ -42,9 +34,6 @@ make a file for a child, with its umask
   /open: entries 8 → 9, next place 11 → 12, written then → now, changed then → now
   /open/fresh is new: file, mode 0640, owner 0:0, names 1, size 0, holds nothing, contents changed now, read now, written now, changed now, a new number, place 11
   root fd 0 is new: file /open/fresh, opened as /open/fresh, for writing
-  in the tables: system 0 FileHint 4 → 5
-  in the tables: store 0 NEXT_FILE 85 → 86
-  in the tables: handle 5 FLAGS 0 → 33
   with a disk:
     + to save: /open/fresh none → itself, cut at page 0, and its name
   no Linux has checked this: `world.calls`
@@ -54,9 +43,6 @@ make a file for a child with a type in its mode
   /open: entries 8 → 9, next place 11 → 12, written then → now, changed then → now
   /open/fresh is new: file, mode 0640, owner 0:0, names 1, size 0, holds nothing, contents changed now, read now, written now, changed now, a new number, place 11
   root fd 0 is new: file /open/fresh, opened as /open/fresh, for writing
-  in the tables: system 0 FileHint 4 → 5
-  in the tables: store 0 NEXT_FILE 85 → 86
-  in the tables: handle 5 FLAGS 0 → 33
   with a disk:
     + to save: /open/fresh none → itself, cut at page 0, and its name
   no Linux has checked this: `world.calls`
@@ -69,18 +55,13 @@ empty a file for a child and append to it
   answers 0
   /open/a: size 4096 → 0, holds 4096 × 0 → nothing, contents changed then → now, written then → now, changed then → now
   root fd 0 is new: file /open/a, opened as /open/a, for writing, appends
-  in the tables: system 0 FileHint 4 → 5
-  in the tables: handle 5 FLAGS 0 → 296
   with a disk:
     + to save: /open/a itself, cut at page 0, and its name and pages 0 → itself, cut at page 0, and its name, pages that no file has any more none → 1
-    + in the tables: page 6 INODE 24 → 0
   no Linux has checked this: `world.calls`
 
 open only the name of a file for a child
   answers 0
   root fd 0 is new: file /open/a, opened as /open/a, for its name
-  in the tables: system 0 FileHint 4 → 5
-  in the tables: handle 5 FLAGS 0 → 128
   no Linux has checked this: `world.calls`
 
 open a link for a child without following it
@@ -90,8 +71,6 @@ open a link for a child without following it
 open a file for a child by a link and a path from its directory
   answers 0
   root fd 0 is new: file /home/u/file, opened as /home/u/file, for reading
-  in the tables: system 0 FileHint 4 → 5
-  in the tables: handle 5 FLAGS 0 → 1024
   no Linux has checked this: `world.calls`
 
 open a file for a child by a name that isn't ASCII
@@ -101,29 +80,21 @@ open a file for a child by a name that isn't ASCII
 open a file with a long name for a child
   answers 0
   root fd 0 is new: file /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----, opened as /open/a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----, for reading
-  in the tables: system 0 FileHint 4 → 5
-  in the tables: handle 5 FLAGS 0 → 1024
   no Linux has checked this: `world.calls`
 
 open a file for a child by a path of 64 bytes
   answers 0
   root fd 0 is new: file /open/a, opened as /open/a, for reading
-  in the tables: system 0 FileHint 4 → 5
-  in the tables: handle 5 FLAGS 0 → 1024
   no Linux has checked this: `world.calls`
 
 open a file for a child by a path of 65 bytes
   answers 0
   root fd 0 is new: file /open/a, opened as /open/a, for reading
-  in the tables: system 0 FileHint 4 → 5
-  in the tables: handle 5 FLAGS 0 → 1024
   no Linux has checked this: `world.calls`
 
 open a file for a child by the longest path
   answers 0
   root fd 0 is new: file /open/a, opened as /open/a, for reading
-  in the tables: system 0 FileHint 4 → 5
-  in the tables: handle 5 FLAGS 0 → 1024
   no Linux has checked this: `world.calls`
 
 open a file for a child by a path that is too long
@@ -141,10 +112,6 @@ open a file for a child without a path
 open a file for a child that isn't there
   answers -44
   root fd 0 is gone
-  in the tables: system 0 FileHint 5 → 4
-  in the tables: file 4 Refs 1 → 0
-  in the tables: store 0 HANDLE_HIGH 6 → 5
-  in the tables: handle 5 FLAGS 1024 → 0, OWNER 5 → 0
   no Linux has checked this: `world.calls`
 
 open a file for a child that it may not read
@@ -154,8 +121,6 @@ open a file for a child that it may not read
 open a directory for a child
   answers 0
   root fd 0 is new: file /open, for reading
-  in the tables: system 0 FileHint 4 → 5
-  in the tables: handle 5 FLAGS 0 → 1026
   no Linux has checked this: `world.calls`
 
 open a directory for a child to write
@@ -164,41 +129,27 @@ open a directory for a child to write
 
 open a file for a child as a number behind its limit
   answers -8
-  in the tables: file 4 Flags 512 → 256
-  may stop with: root fd 0 is new: file /open/a, opened as /open/a, for reading; handle 5 FLAGS 0 → 1024
+  may stop with: root fd 0 is new: file /open/a, opened as /open/a, for reading
   no Linux has checked this: `world.calls`
 
 open a file for a child as a wrong number
   answers -8
-  in the tables: file 4 Flags 512 → 256
-  may stop with: root fd 0 is new: file /open/a, opened as /open/a, for reading; handle 5 FLAGS 0 → 1024
+  may stop with: root fd 0 is new: file /open/a, opened as /open/a, for reading
   no Linux has checked this: `world.calls`
 
 the directory of a child
   answers 0
   root: works in /open → /home/u/pub
-  in the tables: system 0 FileHint 4 → 0
-  in the tables: file 0 Refs 1 → 0
-  in the tables: handle 1 FLAGS 130 → 0, OWNER 1 → 0
-  in the tables: handle 5 FLAGS 0 → 130
   no Linux has checked this: `world.calls`
 
 the directory of a child by a link and a path from its directory
   answers 0
   root: works in /open → /home/u
-  in the tables: system 0 FileHint 4 → 0
-  in the tables: file 0 Refs 1 → 0
-  in the tables: handle 1 FLAGS 130 → 0, OWNER 1 → 0
-  in the tables: handle 5 FLAGS 0 → 130
   no Linux has checked this: `world.calls`
 
 the directory of a child by a path of 65 bytes
   answers 0
   root: works in /open → /home
-  in the tables: system 0 FileHint 4 → 0
-  in the tables: file 0 Refs 1 → 0
-  in the tables: handle 1 FLAGS 130 → 0, OWNER 1 → 0
-  in the tables: handle 5 FLAGS 0 → 130
   no Linux has checked this: `world.calls`
 
 the directory of a child by a path that is too long
@@ -219,10 +170,6 @@ the directory of a child that it may not search
 
 the directory of a child that it has open
   answers 0
-  in the tables: system 0 FileHint 5 → 0
-  in the tables: file 0 Refs 1 → 0
-  in the tables: handle 1 FLAGS 130 → 0, OWNER 1 → 0
-  in the tables: handle 6 FLAGS 0 → 130
   no Linux has checked this: `world.calls`
 
 the directory of a child as an open file

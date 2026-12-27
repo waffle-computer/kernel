@@ -36,7 +36,7 @@ import {
 } from "./digests.ts"
 import { Fields } from "./look/fields.ts"
 import { type Program, UNTOUCHED } from "./program.ts"
-import { comparable, Side, type Version, WAYS } from "./side.ts"
+import { comparable, type Seen, Side, type Version, WAYS } from "./side.ts"
 import { aboutLinux, ON_LINUX } from "./linux/about.ts"
 import { tell } from "./written.ts"
 
@@ -435,6 +435,30 @@ describe("another word in the tables", () => {
       },
       HANG_MS,
     )
+})
+/** With another number somewhere. */
+const another = (words: Int32Array): Int32Array =>
+  words.map((word, at) => word + (at === 5 ? 1 : 0))
+test("whatever is compared beside the tables has another digest too", () => {
+  const side = new Side(version, pipe, false)
+  const [seen, onTerminals] = [side.seen(), Int32Array.of(1, 2, 3, 4, 5, 6)]
+  const calls = ["one", "other"]
+  const others: Readonly<Record<Exclude<keyof Seen, "tables"> | "calls" | "order", State>> = {
+    memory: stateOf({ ...seen, memory: another(seen.memory) }, calls),
+    blocks: stateOf({ ...seen, blocks: another(seen.blocks) }, calls),
+    woken: stateOf({ ...seen, woken: [1] }, calls),
+    hasChanged: stateOf({ ...seen, hasChanged: !seen.hasChanged }, calls),
+    calls: stateOf(seen, calls.slice(1)),
+    order: stateOf(seen, calls.toReversed()),
+  }
+  for (const state of Object.values(others))
+    expect(unlikeIn(stateOf(seen, calls), state)).toHaveLength(1)
+  const { tables } = side.left()
+  const [left, other] = [onTerminals, another(onTerminals)].map((typed) =>
+    stateLeft({ tables, onTerminals: typed }),
+  ) as [State, State]
+  expect(unlikeIn(left, left)).toEqual([])
+  expect(unlikeIn(left, other)).toHaveLength(1)
 })
 describe("a call", () => {
   test("that changes nothing says so", async () => {

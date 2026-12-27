@@ -141,10 +141,8 @@ rename a file onto another
 
 ```
 rename a file onto another
-  before: files #0d1c22a7
-  after: calls #5e0f3b91, memory #91b2c0de, files #77aa0113, names #c40d9e52, woken #1f6e2b08
-  stopped between 1: files #b7d3014c
-  with a disk, after: files #2aa9c1f0
+  after: calls #478d02c8, memory #d8c34efe, files #356286a0, names #fc8a90a0
+  with a disk, after: calls #478d02c8, memory #d8c34efe, files #a802f97e, names #b993a28d, woken #d9ffbd6d
 ```
 
 - `before` is what the preparation has made of the world with which each case begins. `every case begins with` comes first in the file and has that world.

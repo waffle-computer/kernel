@@ -36,22 +36,18 @@ leave a signal of the process to another thread
 
 wait with another mask
   root: blocked none → INT, puts back none → no signals
-  in the tables: process 0 Suspended 0 → 1
   no Linux has checked this: `world.kernel.suspend`
 
 wait with the own mask
   root: puts back none → INT
-  in the tables: process 0 Suspended 0 → 1
   no Linux has checked this: `world.kernel.suspend`
 
 wait with a mask that lets a signal in
   root: blocked INT → none, puts back none → INT
-  in the tables: process 0 Suspended 0 → 1
   no Linux has checked this: `world.kernel.suspend`
 
 wait with a mask that lets in what ends the program
   root: state runs → is killed by INT, blocked INT → none, shared INT → none, puts back none → INT
-  in the tables: process 0 Suspended 0 → 1
   no Linux has checked this: `world.kernel.suspend`
 
 wait with a mask, and ask again
@@ -76,7 +72,6 @@ put a wait aside for a handler
 
 go on with a wait after a handler
   root: puts back none → TERM
-  in the tables: process 0 Suspended 0 → 1
   no Linux has checked this: `world.kernel.setSuspended`
 
 begin a part that no signal cuts short
@@ -169,7 +164,6 @@ a thread does not wait any more
   answers false
   root: waiters 1 → none
   thread 2 of root: futex waiting → none, waits since turn 1 → none
-  in the tables: process 4 FutexAt 64 → 0, FutexTurn 1 → 0
   no Linux has checked this: threads
 
 a thread does not wait any more, and was woken
@@ -207,7 +201,6 @@ a thread stands still for one that wants to copy their memory
 the end of a thread that no signal may cut short
   root: threads 1 → none, its threads 2 → none
   thread 2 of root is gone
-  in the tables: system 0 ProcHigh 5 → 4
   no Linux has checked this: `world.kernel.critical`
 
 set an alarm
@@ -330,7 +323,6 @@ the thread leaves that sees to the alarm
   wakes root
   root: threads 1 → none, its threads 2 → none, alarm seen to by thread 2 of root → none
   thread 2 of root is gone
-  in the tables: system 0 ProcHigh 5 → 4
   no Linux has checked this: `world.kernel.addModule`
 
 the first thread leaves, and sees to the alarm

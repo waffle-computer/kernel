@@ -236,8 +236,6 @@ set a read time to what is given and to now
   fd_filestat_set_times → EINVAL
   answers 0,28,28
   root fd 0 is new: file /open/a, opened as /open/a, for reading
-  in the tables: system 0 FileHint 4 → 5
-  in the tables: handle 5 FLAGS 0 → 1024
   no Linux has checked this: times that no program there can ask for
 
 set a change time to what is given and to now
@@ -246,8 +244,6 @@ set a change time to what is given and to now
   fd_filestat_set_times → EINVAL
   answers 0,28,28
   root fd 0 is new: file /open/a, opened as /open/a, for reading
-  in the tables: system 0 FileHint 4 → 5
-  in the tables: handle 5 FLAGS 0 → 1024
   no Linux has checked this: times that no program there can ask for
 
 set times in a way that nobody knows
@@ -256,8 +252,6 @@ set times in a way that nobody knows
   fd_filestat_set_times → EINVAL
   answers 0,28,28
   root fd 0 is new: file /open/a, opened as /open/a, for reading
-  in the tables: system 0 FileHint 4 → 5
-  in the tables: handle 5 FLAGS 0 → 1024
   no Linux has checked this: times that no program there can ask for
 
 set the times of nothing to what is given and to now
@@ -355,34 +349,13 @@ tell the place in a pipe
 
 read at a place
   fd_pread → 0, 800, 800 bytes #670a1341
-  with a disk:
-    + in the tables: page 14 USED 0 → 1
-    + in the tables: page 15 USED 0 → 1
 
 read much at a place
   fd_pread → 0, 30000, 30000 bytes #3b2d82b2
-  with a disk:
-    + in the tables: page 14 USED 0 → 1
-    + in the tables: page 15 USED 0 → 1
-    + in the tables: page 16 USED 0 → 1
-    + in the tables: page 17 USED 0 → 1
-    + in the tables: page 18 USED 0 → 1
-    + in the tables: page 19 USED 0 → 1
-    + in the tables: page 20 USED 0 → 1
-    + in the tables: page 22 USED 0 → 1
 
 read at a place in a thread
   fd_pread → 0, 30000, 30000 bytes #3b2d82b2
   may stop with: root: uses none → /open/file (for reading and writing)
-  with a disk:
-    + in the tables: page 14 USED 0 → 1
-    + in the tables: page 15 USED 0 → 1
-    + in the tables: page 16 USED 0 → 1
-    + in the tables: page 17 USED 0 → 1
-    + in the tables: page 18 USED 0 → 1
-    + in the tables: page 19 USED 0 → 1
-    + in the tables: page 20 USED 0 → 1
-    + in the tables: page 22 USED 0 → 1
   no Linux has checked this: `world.kernel.addModule`
 
 read at a place behind the end
@@ -408,20 +381,16 @@ write at a place
   /open/file: holds 9000 bytes #b5385425 → 9000 bytes #dc437021, contents changed then → now, written then → now, changed then → now
   with a disk:
     + to save: pages that no file has any more none → 2
-    + in the tables: page 14 INODE 85 → 0
-    + in the tables: page 15 INODE 85 → 0, INDEX 1 → 0
 
 write at a place behind the end
   fd_pwrite → 0, 800
   /open/file: size 100 → 20800, holds 100 bytes #a4de8911 → 20800 bytes #db71cd61, contents changed then → now, written then → now, changed then → now
-  in the tables: page 14 USED 0 → 1
   with a disk:
     + to save: /open/file itself, cut at page 0, and its name and pages 0 → itself, cut at page 0, and its name and pages 0 4 5
 
 write at a place in a file that is written at its end
   fd_pwrite → 0, 800
   /open/file: size 100 → 900, holds 100 bytes #a4de8911 → 900 bytes #b3e4bc71, contents changed then → now, written then → now, changed then → now
-  in the tables: page 14 USED 0 → 1
   with a disk:
     + tells the disk that something has changed
 
@@ -436,28 +405,22 @@ cut a file
   /open/file: size 9000 → 5000, holds 9000 bytes #b5385425 → 5000 bytes #ad2c3a85, contents changed then → now, written then → now, changed then → now
   with a disk:
     + to save: /open/file itself, cut at page 0, and its name and pages 0 1 2 → itself, cut at page 0, and its name and pages 0 1, pages that no file has any more none → 1
-    + in the tables: page 16 INODE 85 → 0, INDEX 2 → 0
 
 cut a file to nothing
   fd_filestat_set_size → 0
   /open/file: size 9000 → 0, holds 9000 bytes #b5385425 → nothing, contents changed then → now, written then → now, changed then → now
   with a disk:
     + to save: /open/file itself, cut at page 0, and its name and pages 0 1 2 → itself, cut at page 0, and its name, pages that no file has any more none → 3
-    + in the tables: page 14 INODE 85 → 0
-    + in the tables: page 15 INODE 85 → 0, INDEX 1 → 0
-    + in the tables: page 16 INODE 85 → 0, INDEX 2 → 0
 
 make a file longer
   fd_filestat_set_size → 0
   /open/file: size 5000 → 9000, holds 5000 bytes #ad2c3a85 → 9000 bytes #e93c0705, contents changed then → now, written then → now, changed then → now
-  in the tables: page 15 USED 0 → 1
   with a disk:
     + tells the disk that something has changed
 
 make a file longer within its last page
   fd_filestat_set_size → 0
   /open/file: size 4500 → 4900, holds 4500 bytes #f751e6ad → 4900 bytes #60a2a9ed, contents changed then → now, written then → now, changed then → now
-  in the tables: page 15 USED 0 → 1
   with a disk:
     + tells the disk that something has changed
 
@@ -470,105 +433,26 @@ leave a file as long as it is
 cut a file that is longer than one step
   fd_filestat_set_size → 0
   /open/file: size 1130596 → 12289, holds 4 pages #7f6ff8b3 → 12289 bytes #255bd9df, contents changed then → now, written then → now, changed then → now
-  in the tables: inode 85 INDIRECT 17 → 0
-  in the tables: bytes of page 17 Bytes 269 18 → 0
   with a disk:
     + to save: /open/file itself, cut at page 0, and its name and pages 0 1 2 276 → itself, cut at page 0, and its name and pages 0 1 2, pages that no file has any more none → 1
-    + in the tables: page 18 INODE 85 → 0, INDEX 276 → 0
 
 cut a file in several steps
   fd_filestat_set_size → 0
   /open/file: size 71303169 → 1, holds 18 pages #fcad1d4f → 1 × 128, contents changed then → now + 1 ns, written then → now + 1 ns, changed then → now + 1 ns
-  in the tables: inode 85 INDIRECT 15 → 0, DOUBLE 17 → 0
-  in the tables: bytes of page 15 Bytes 1017 16 → 0
-  in the tables: bytes of page 17 Bytes 0 to 15 #b772de62
-  in the tables: bytes of page 18 Bytes 1017 19 → 0
-  in the tables: bytes of page 20 Bytes 1017 21 → 0
-  in the tables: bytes of page 22 Bytes 1017 23 → 0
-  in the tables: bytes of page 24 Bytes 1017 25 → 0
-  in the tables: bytes of page 26 Bytes 1017 27 → 0
-  in the tables: bytes of page 28 Bytes 1017 29 → 0
-  in the tables: bytes of page 30 Bytes 1017 31 → 0
-  in the tables: bytes of page 32 Bytes 1017 33 → 0
-  in the tables: bytes of page 34 Bytes 1017 35 → 0
-  in the tables: bytes of page 36 Bytes 1017 37 → 0
-  in the tables: bytes of page 38 Bytes 1017 39 → 0
-  in the tables: bytes of page 40 Bytes 1017 41 → 0
-  in the tables: bytes of page 42 Bytes 1017 43 → 0
-  in the tables: bytes of page 44 Bytes 1017 45 → 0
-  in the tables: bytes of page 46 Bytes 1017 47 → 0
-  in the tables: bytes of page 48 Bytes 1017 49 → 0
-  may stop with: /open/file: size 71303169 → 4198400, holds 18 pages #fcad1d4f → 2 pages #80171f78, contents changed then → now, written then → now, changed then → now; inode 85 DOUBLE 17 → 0; bytes of page 17 Bytes 0 to 15 #b772de62; bytes of page 18 Bytes 1017 19 → 0; bytes of page 19 Bytes 128 → 0; bytes of page 20 Bytes 1017 21 → 0; bytes of page 21 Bytes 128 → 0; bytes of page 22 Bytes 1017 23 → 0; bytes of page 23 Bytes 128 → 0; bytes of page 24 Bytes 1017 25 → 0; bytes of page 25 Bytes 128 → 0; bytes of page 26 Bytes 1017 27 → 0; bytes of page 27 Bytes 128 → 0; bytes of page 28 Bytes 1017 29 → 0; bytes of page 29 Bytes 128 → 0; bytes of page 30 Bytes 1017 31 → 0; bytes of page 31 Bytes 128 → 0; bytes of page 32 Bytes 1017 33 → 0; bytes of page 33 Bytes 128 → 0; bytes of page 34 Bytes 1017 35 → 0; bytes of page 35 Bytes 128 → 0; bytes of page 36 Bytes 1017 37 → 0; bytes of page 37 Bytes 128 → 0; bytes of page 38 Bytes 1017 39 → 0; bytes of page 39 Bytes 128 → 0; bytes of page 40 Bytes 1017 41 → 0; bytes of page 41 Bytes 128 → 0; bytes of page 42 Bytes 1017 43 → 0; bytes of page 43 Bytes 128 → 0; bytes of page 44 Bytes 1017 45 → 0; bytes of page 45 Bytes 128 → 0; bytes of page 46 Bytes 1017 47 → 0; bytes of page 47 Bytes 128 → 0; bytes of page 48 Bytes 1017 49 → 0; bytes of page 49 Bytes 128 → 0
+  may stop with: /open/file: size 71303169 → 4198400, holds 18 pages #fcad1d4f → 2 pages #80171f78, contents changed then → now, written then → now, changed then → now
   with a disk:
     - /open/file: size 71303169 → 1, holds 18 pages #fcad1d4f → 1 × 128, contents changed then → now + 1 ns, written then → now + 1 ns, changed then → now + 1 ns
-    - in the tables: bytes of page 17 Bytes 0 to 15 #b772de62
-    - in the tables: bytes of page 48 Bytes 1017 49 → 0
-    - may stop with: /open/file: size 71303169 → 4198400, holds 18 pages #fcad1d4f → 2 pages #80171f78, contents changed then → now, written then → now, changed then → now; inode 85 DOUBLE 17 → 0; bytes of page 17 Bytes 0 to 15 #b772de62; bytes of page 18 Bytes 1017 19 → 0; bytes of page 19 Bytes 128 → 0; bytes of page 20 Bytes 1017 21 → 0; bytes of page 21 Bytes 128 → 0; bytes of page 22 Bytes 1017 23 → 0; bytes of page 23 Bytes 128 → 0; bytes of page 24 Bytes 1017 25 → 0; bytes of page 25 Bytes 128 → 0; bytes of page 26 Bytes 1017 27 → 0; bytes of page 27 Bytes 128 → 0; bytes of page 28 Bytes 1017 29 → 0; bytes of page 29 Bytes 128 → 0; bytes of page 30 Bytes 1017 31 → 0; bytes of page 31 Bytes 128 → 0; bytes of page 32 Bytes 1017 33 → 0; bytes of page 33 Bytes 128 → 0; bytes of page 34 Bytes 1017 35 → 0; bytes of page 35 Bytes 128 → 0; bytes of page 36 Bytes 1017 37 → 0; bytes of page 37 Bytes 128 → 0; bytes of page 38 Bytes 1017 39 → 0; bytes of page 39 Bytes 128 → 0; bytes of page 40 Bytes 1017 41 → 0; bytes of page 41 Bytes 128 → 0; bytes of page 42 Bytes 1017 43 → 0; bytes of page 43 Bytes 128 → 0; bytes of page 44 Bytes 1017 45 → 0; bytes of page 45 Bytes 128 → 0; bytes of page 46 Bytes 1017 47 → 0; bytes of page 47 Bytes 128 → 0; bytes of page 48 Bytes 1017 49 → 0; bytes of page 49 Bytes 128 → 0
+    - may stop with: /open/file: size 71303169 → 4198400, holds 18 pages #fcad1d4f → 2 pages #80171f78, contents changed then → now, written then → now, changed then → now
     + /open/file: size 67108865 → 1, holds 17 pages #5fdf6316 → 1 × 128, contents changed then → now, written then → now, changed then → now
     + to save: /open/file itself, cut at page 0, and its name and pages 0 1024 2048 3072 4096 5120 6144 7168 8192 9216 10240 11264 12288 13312 14336 15360 16384 → itself, cut at page 0, and its name and pages 0, pages that no file has any more none → 16
-    + in the tables: page 16 INODE 85 → 0, INDEX 1024 → 0
-    + in the tables: page 19 INODE 85 → 0, INDEX 2048 → 0
-    + in the tables: page 21 INODE 85 → 0, INDEX 3072 → 0
-    + in the tables: page 23 INODE 85 → 0, INDEX 4096 → 0
-    + in the tables: page 25 INODE 85 → 0, INDEX 5120 → 0
-    + in the tables: page 27 INODE 85 → 0, INDEX 6144 → 0
-    + in the tables: page 29 INODE 85 → 0, INDEX 7168 → 0
-    + in the tables: page 31 INODE 85 → 0, INDEX 8192 → 0
-    + in the tables: page 33 INODE 85 → 0, INDEX 9216 → 0
-    + in the tables: page 35 INODE 85 → 0, INDEX 10240 → 0
-    + in the tables: page 37 INODE 85 → 0, INDEX 11264 → 0
-    + in the tables: page 39 INODE 85 → 0, INDEX 12288 → 0
-    + in the tables: page 41 INODE 85 → 0, INDEX 13312 → 0
-    + in the tables: page 43 INODE 85 → 0, INDEX 14336 → 0
-    + in the tables: page 45 INODE 85 → 0, INDEX 15360 → 0
-    + in the tables: page 47 INODE 85 → 0, INDEX 16384 → 0
-    + in the tables: bytes of page 17 Bytes 0 to 14 #c2757eef
 
 cut a file by its name in several steps
   path_truncate → 0
   /open/file: size 71303169 → 1, holds 18 pages #fcad1d4f → 1 × 128, contents changed then → now + 1 ns, written then → now + 1 ns, changed then → now + 1 ns
-  in the tables: inode 85 INDIRECT 15 → 0, DOUBLE 17 → 0
-  in the tables: bytes of page 15 Bytes 1017 16 → 0
-  in the tables: bytes of page 17 Bytes 0 to 15 #b772de62
-  in the tables: bytes of page 18 Bytes 1017 19 → 0
-  in the tables: bytes of page 20 Bytes 1017 21 → 0
-  in the tables: bytes of page 22 Bytes 1017 23 → 0
-  in the tables: bytes of page 24 Bytes 1017 25 → 0
-  in the tables: bytes of page 26 Bytes 1017 27 → 0
-  in the tables: bytes of page 28 Bytes 1017 29 → 0
-  in the tables: bytes of page 30 Bytes 1017 31 → 0
-  in the tables: bytes of page 32 Bytes 1017 33 → 0
-  in the tables: bytes of page 34 Bytes 1017 35 → 0
-  in the tables: bytes of page 36 Bytes 1017 37 → 0
-  in the tables: bytes of page 38 Bytes 1017 39 → 0
-  in the tables: bytes of page 40 Bytes 1017 41 → 0
-  in the tables: bytes of page 42 Bytes 1017 43 → 0
-  in the tables: bytes of page 44 Bytes 1017 45 → 0
-  in the tables: bytes of page 46 Bytes 1017 47 → 0
-  in the tables: bytes of page 48 Bytes 1017 49 → 0
   with a disk:
     - /open/file: size 71303169 → 1, holds 18 pages #fcad1d4f → 1 × 128, contents changed then → now + 1 ns, written then → now + 1 ns, changed then → now + 1 ns
-    - in the tables: bytes of page 17 Bytes 0 to 15 #b772de62
-    - in the tables: bytes of page 48 Bytes 1017 49 → 0
     + /open/file: size 67108865 → 1, holds 17 pages #5fdf6316 → 1 × 128, contents changed then → now, written then → now, changed then → now
     + to save: /open/file itself, cut at page 0, and its name and pages 0 1024 2048 3072 4096 5120 6144 7168 8192 9216 10240 11264 12288 13312 14336 15360 16384 → itself, cut at page 0, and its name and pages 0, pages that no file has any more none → 16
-    + in the tables: page 16 INODE 85 → 0, INDEX 1024 → 0
-    + in the tables: page 19 INODE 85 → 0, INDEX 2048 → 0
-    + in the tables: page 21 INODE 85 → 0, INDEX 3072 → 0
-    + in the tables: page 23 INODE 85 → 0, INDEX 4096 → 0
-    + in the tables: page 25 INODE 85 → 0, INDEX 5120 → 0
-    + in the tables: page 27 INODE 85 → 0, INDEX 6144 → 0
-    + in the tables: page 29 INODE 85 → 0, INDEX 7168 → 0
-    + in the tables: page 31 INODE 85 → 0, INDEX 8192 → 0
-    + in the tables: page 33 INODE 85 → 0, INDEX 9216 → 0
-    + in the tables: page 35 INODE 85 → 0, INDEX 10240 → 0
-    + in the tables: page 37 INODE 85 → 0, INDEX 11264 → 0
-    + in the tables: page 39 INODE 85 → 0, INDEX 12288 → 0
-    + in the tables: page 41 INODE 85 → 0, INDEX 13312 → 0
-    + in the tables: page 43 INODE 85 → 0, INDEX 14336 → 0
-    + in the tables: page 45 INODE 85 → 0, INDEX 15360 → 0
-    + in the tables: page 47 INODE 85 → 0, INDEX 16384 → 0
-    + in the tables: bytes of page 17 Bytes 0 to 14 #c2757eef
 
 make a file too long
   fd_filestat_set_size → EFBIG
@@ -613,12 +497,10 @@ cut a file by its name
   /home/u/file: size 9000 → 4097, holds 9000 × 40 → 4097 × 40, contents changed then → now, written then → now, changed then → now
   with a disk:
     + to save: /home/u/file itself, cut at page 0, and its name and pages 0 1 2 → itself, cut at page 0, and its name and pages 0 1, pages that no file has any more none → 1
-    + in the tables: page 13 INODE 84 → 0, INDEX 2 → 0
 
 make a file longer by its name
   path_truncate → 0
   /open/b: size 1 → 100000, holds 1 × 1 → 1 pages #35f768cc, contents changed then → now, written then → now, changed then → now
-  in the tables: page 7 USED 0 → 1
   with a disk:
     + tells the disk that something has changed
 
@@ -646,22 +528,14 @@ cut a program by its name
 cut a program by its name, but not its start
   path_truncate → 0
   /bin/tool: no longer as the image has it, size 5000 → 3, holds 5000 × 0 → 3 × 7, no longer its bytes are elsewhere, contents changed then → now, written then → now, changed then → now
-  in the tables: store 0 PAGE_HIGH 14 → 16
-  in the tables: page 15 INODE 0 → 18, INDEX 0 → 1
-  in the tables: bytes of page 14 Bytes 0 to 1023 #1d437cde
-  in the tables: bytes of page 15 Bytes 0 to 225 #84c32539
   with a disk:
-    - in the tables: store 0 PAGE_HIGH 14 → 16
-    - in the tables: page 15 INODE 0 → 18, INDEX 0 → 1
     + to save: /bin/tool itself, cut at page 0, and its name → itself, cut at page 0, and its name and pages 0, pages that no file has any more none → 1
 
 list a directory
   fd_readdir → 0, 1 . = /home/u (3), 2 .. = /home (3), 3 pub (3), 4 ro (4), 5 group (4), 6 file (4), 161
-  in the tables: handle 5 DIR_AT 0 → 141
 
 list the root
   fd_readdir → 0, 1 . = / (3), 2 .. = / (3), 3 bin (3), 4 dev (3), 5 etc (3), 6 home (3), 7 open (3), 8 search (3), 9 list (3), 10 l1 (7),… (909 letters #0b805780), 1827
-  in the tables: handle 5 DIR_AT 0 → 139
 
 list an empty directory
   fd_readdir → 0, 1 . = /open/e (3), 2 .. = /open (3), 51
@@ -672,32 +546,26 @@ list a directory in pieces
   fd_readdir → 0, 4 ro (4), 5 group (4), 6 file (4), 83
   fd_readdir → 0, 6 file (4), 28
   answers 0,0,0,0
-  in the tables: handle 5 DIR_AT 0 → 141
   otherwise on Linux: it goes on from a place, and each file system gives places of its own
 
 list a directory where a name goes
   fd_readdir → 0, 5 a (4), 7 a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- (4), 8 new (7), 9 slash (7), 10 self (7), 194
   fd_readdir → 0, 7 a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- (4), 8 new (7), 9 slash (7), 10 self (7), 169
   answers 0,0
-  in the tables: handle 5 DIR_AT 25 → 49
   otherwise on Linux: it goes on from a place, and each file system gives places of its own
 
 list a directory where the last name that came goes, and the one behind it
   fd_readdir → 0, 6 abcd (3), 28
-  in the tables: handle 5 DIR_AT 143 → 145
   otherwise on Linux: it goes on from a place, and each file system gives places of its own
 
 list names of every length
   fd_readdir → 0, 1 . = /open/e (3), 2 .. = /open (3), 3 a (3), 4 abcdefg (3), 5 abcdefgh (3), 6 abcdefghijklmno (3), 7 abcdefghijklmnop (… (487 letters #d7ea5139), 720
-  in the tables: handle 5 DIR_AT 0 → 157
 
 list a directory with a FIFO
   fd_readdir → 0, 1 . = /open (3), 2 .. = / (3), 3 d (3), 4 e (3), 5 a (4), 6 b (4), 7 a-long-name-of-sixty-bytes-that-needs-more-than-one-slot----- (4), 8 new (7), 9 slash (7), 10 self (7), 11 fifo (0), 348
-  in the tables: handle 5 DIR_AT 0 → 142
 
 list files that are saved
   fd_readdir → 0, 1 . = /home/u (3), 2 .. = /home (3), 3 pub (3), 4 ro (4), 5 group (4), 6 file (4), 161
-  in the tables: handle 5 DIR_AT 0 → 141
   no Linux has checked this: `world.at`
 
 list a directory with no room
@@ -709,7 +577,6 @@ list a directory with no room
 
 list a directory with many names
   fd_readdir → 0, 1 . = /open/e (3), 2 .. = /open (3), 3 a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----a-long-name-of-sixty… (9101 letters #891783d1), 10901
-  in the tables: handle 5 DIR_AT 0 → 421
 
 list a directory with many names into little
   fd_readdir → 0, 1 . = /open/e (3), 2 .. = /open (3), 3 a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----a-long-name-of-sixty… (7037 letters #848188a6), 8192
@@ -717,7 +584,6 @@ list a directory with many names into little
   fd_readdir → 0, 1 . = /open/e (3), 2 .. = /open (3), 3 a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----a-long-name-of-sixty… (6832 letters #cabd0e3b), 8000
   fd_readdir → 0, 10 name-7 (3), 11 name-8 (3), 12 a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----a-long-name-of-sixty-bytes… (1872 letters #f75ceb2d), 2000
   answers 0,0,0,0
-  in the tables: handle 5 DIR_AT 0 → 211
 
 list a directory from behind its end
   fd_readdir → 0, 0 (2 times)
@@ -731,7 +597,7 @@ list what is not open
   fd_readdir → EBADF
 
 read a link
-  path_readlink → 0, [1747922478 795176303 796208942 1982803502], 16
+  path_readlink → 0, [1747922478 795176303 796208942 1982803502] (16 of 300 bytes), 16
 
 read a link that is not there into a place outside the memory
   path_readlink → ENOENT
@@ -759,9 +625,8 @@ save a file
     + wakes the disk Worker
     + the system: waits for the disk none → root
     + to save: now somebody waits for it
-    + in the tables: store 0 DISK_WAKE 0 → 1, SYNC_WANT 0 → 1
     + does not tell the disk that something has changed
-    + may stop with: to save: now somebody waits for it; store 0 SYNC_WANT 0 → 1
+    + may stop with: to save: now somebody waits for it
 
 save the bytes of a file
   fd_datasync → 0
@@ -771,9 +636,8 @@ save the bytes of a file
     + wakes the disk Worker
     + the system: waits for the disk none → root
     + to save: now somebody waits for it
-    + in the tables: store 0 DISK_WAKE 0 → 1, SYNC_WANT 0 → 1
     + does not tell the disk that something has changed
-    + may stop with: to save: now somebody waits for it; store 0 SYNC_WANT 0 → 1
+    + may stop with: to save: now somebody waits for it
 
 save everything
   sync → 0
@@ -783,9 +647,8 @@ save everything
     + wakes the disk Worker
     + the system: waits for the disk none → root
     + to save: now somebody waits for it
-    + in the tables: store 0 DISK_WAKE 0 → 1, SYNC_WANT 0 → 1
     + does not tell the disk that something has changed
-    + may stop with: to save: now somebody waits for it; store 0 SYNC_WANT 0 → 1
+    + may stop with: to save: now somebody waits for it
 
 save a directory
   fd_sync → 0
@@ -795,9 +658,8 @@ save a directory
     + wakes the disk Worker
     + the system: waits for the disk none → root
     + to save: now somebody waits for it
-    + in the tables: store 0 DISK_WAKE 0 → 1, SYNC_WANT 0 → 1
     + does not tell the disk that something has changed
-    + may stop with: to save: now somebody waits for it; store 0 SYNC_WANT 0 → 1
+    + may stop with: to save: now somebody waits for it
 
 save a file on a page without storage
   fd_sync → 0
@@ -824,9 +686,8 @@ save a file when another tab may still take back what was saved
     + wakes the disk Worker
     + the system: waits for the disk none → root
     + to save: now somebody waits for it
-    + in the tables: store 0 DISK_WAKE 0 → 1, SYNC_WANT 0 → 1
     + does not tell the disk that something has changed
-    + may stop with: to save: now somebody waits for it; store 0 SYNC_WANT 0 → 1
+    + may stop with: to save: now somebody waits for it
   no Linux has checked this: `world.at`
 
 save a file while nobody knows whether the site was cleared
@@ -843,10 +704,9 @@ save a file while nobody knows whether the site was cleared
     + wakes the disk Worker
     + the system: waits for the disk none → root
     + to save: now somebody waits for it
-    + in the tables: store 0 DISK_WAKE 0 → 2, SYNC_WANT 0 → 2
     + does not tell the disk that something has changed
-    + may stop with: to save: now somebody waits for it; store 0 SYNC_WANT 0 → 1
-    + or also: the system: waits for the disk none → root
+    + may stop with: to save: now somebody waits for it
+    + or also: the system: waits for the disk none → root; something else, which no line tells
   no Linux has checked this: `world.at`
 
 save everything while nobody knows whether the site was cleared
@@ -857,9 +717,8 @@ save everything while nobody knows whether the site was cleared
     + wakes the disk Worker
     + the system: waits for the disk none → root
     + to save: now somebody waits for it
-    + in the tables: store 0 DISK_WAKE 0 → 1, SYNC_WANT 0 → 1
     + does not tell the disk that something has changed
-    + may stop with: to save: now somebody waits for it; store 0 SYNC_WANT 0 → 1
+    + may stop with: to save: now somebody waits for it
   no Linux has checked this: `world.at`
 
 save a file when the disk Worker has looked into an earlier doubt only
@@ -870,9 +729,8 @@ save a file when the disk Worker has looked into an earlier doubt only
     + wakes the disk Worker
     + the system: waits for the disk none → root
     + to save: now somebody waits for it
-    + in the tables: store 0 DISK_WAKE 0 → 1, SYNC_WANT 0 → 1
     + does not tell the disk that something has changed
-    + may stop with: to save: now somebody waits for it; store 0 SYNC_WANT 0 → 1
+    + may stop with: to save: now somebody waits for it
   no Linux has checked this: `world.at`
 
 save a file when the disk Worker has looked into every doubt
@@ -887,9 +745,8 @@ save a file while the disk is at it
     + wakes the disk Worker
     + the system: waits for the disk none → root
     + to save: now somebody waits for it
-    + in the tables: store 0 DISK_WAKE 0 → 1, SYNC_WANT 0 → 1
     + does not tell the disk that something has changed
-    + may stop with: to save: now somebody waits for it; store 0 SYNC_WANT 0 → 1
+    + may stop with: to save: now somebody waits for it
   no Linux has checked this: `world.at`
 
 save a file after that went wrong
@@ -900,9 +757,8 @@ save a file after that went wrong
     + wakes the disk Worker
     + the system: waits for the disk none → root
     + to save: now somebody waits for it
-    + in the tables: store 0 DISK_WAKE 0 → 1, SYNC_WANT 0 → 1
     + does not tell the disk that something has changed
-    + may stop with: to save: now somebody waits for it; store 0 SYNC_WANT 0 → 1
+    + may stop with: to save: now somebody waits for it
   no Linux has checked this: `world.at`
 
 save a file when the disk is gone
@@ -920,7 +776,3 @@ save what is not open
 close after a list
   fd_close → 0
   root fd 0 is gone
-  in the tables: system 0 FileHint 5 → 4
-  in the tables: file 4 Refs 1 → 0
-  in the tables: store 0 HANDLE_HIGH 6 → 5
-  in the tables: handle 5 FLAGS 1024 → 0, OWNER 5 → 0, DIR_AT 141 → 0
