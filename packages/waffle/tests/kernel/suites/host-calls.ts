@@ -29,7 +29,7 @@ const sourceOf = (script: Script): string => join(API, "node", `${script}.ts`)
 const HANG_MS = 2 * MINUTE_MS
 const LEAVE_MS = 10_000
 /**
- * The files of a runtime are in memory here, and most of these cases are about a disk. Of the others, two get their program from
+ * The files of a runtime are in memory here, and most of these cases are about a disk. Of the others, four get their program from
  * the page's server, and the rest count the Workers of a page.
  */
 const ONLY_IN_PAGE: readonly string[] = [
@@ -46,6 +46,8 @@ const ONLY_IN_PAGE: readonly string[] = [
   "late-files: nothing is left after the end, although programs still waited",
   "observe: the system counts, a program with threads adds its memory once, and nothing is left",
   "observe: a page with a limit hears what still fits",
+  "observe: a program that begins with more than the limit has room for is refused, and others run",
+  "observe: a program that begins with more than others counts with all that it may have, or with less",
   "mounts: what is saved comes back, and files in memory do not",
   "mounts: /tmp is on the saved disk, and empty at each start",
   "mounts: a tab that takes a volume over finds an empty /tmp",
