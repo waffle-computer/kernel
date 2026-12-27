@@ -1,4 +1,4 @@
-/** These faults change suite programs. Only the guard can tell which core took the lock. */
+/** These faults change the suite programs and are outside the Rust module. Each must trip the mutex guard. */
 import { join } from "node:path"
 import { ThreadProperty } from "../engine.ts"
 import { fault, Source } from "../lock/changes.ts"

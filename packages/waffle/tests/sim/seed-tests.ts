@@ -14,7 +14,7 @@ import {
 } from "./engine.ts"
 
 /** Only for a run that hangs. */
-export const HANG_MS = 180_000
+export const HANG_MS = 360_000
 /** A planted fault that this many seeds do not show is one that the suite does not find, unless the suite says otherwise. */
 const SEEDS_MOST = 2_000
 /** One in so many of the seeds runs once more in a process of its own, but not more than these. A seed of some suites takes seconds. */

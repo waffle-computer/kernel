@@ -39,7 +39,7 @@ const NO_FAULT = { planted: 0 } as const
  *   at a pipe too, and hears that it is none. `program.ts` looks at what they answer.
  */
 const MAY_ANSWER_SO: ReadonlySet<string> = new Set(["take_over", "take_pages", "rest"])
-function leave(name: string): never {
+export function leave(name: string): never {
   throw new Error(`the core in Rust left ${name} to TypeScript`)
 }
 type Call = (...given: unknown[]) => unknown
@@ -206,6 +206,7 @@ function checksOf(kernel: Kernel, wasm: WasmContext): Checks {
   const host = {
     woken: (slot: number) => kernel.onWake?.(slot),
     notes: () => lookAfter(kernel),
+    closed: () => leave("a file in a folder of the computer"),
   }
   return new WebAssembly.Instance(module, {
     kernel: { memory: wasm.memory },

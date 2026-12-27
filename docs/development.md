@@ -392,7 +392,9 @@ disk Worker is the one in TypeScript, as in a page, and so are most of the plant
 
 `tests/sim/disk/calls.ts` lists what a program can ask of either core. In `calls-in-typescript.ts` and
 `rust/volume-calls.ts` are the two that answer. A call in Rust goes through `PageCore`, because the disk Worker
-has the same thread here, and nobody could sleep until it answers.
+has the same thread here, and nobody could sleep until it answers. Rust creates the page's process. Its
+mutex has the same guard as in the thread suites. The disk Worker takes the lock in TypeScript through
+its own view of the tables.
 
 The volume does not show all that this core has to do, so `rust/call-watch.ts` looks at each call too:
 
@@ -407,10 +409,12 @@ What these suites do not see:
 
 - The disk Worker and programs take turns only between two calls, or where the disk Worker gives the lock back.
   Nobody comes in between inside a call in Rust, also where that gives the lock back.
-- A program can be ended between two steps only as it empties or cuts a long file.
+- A program can be ended between two steps only as it empties or cuts a long file, and the page as it makes
+  another program of one.
 - Whether the disk Worker would really hear that it is woken: only the word that it waits on is looked at.
-- Files whose contents are not in the volume yet are left out, with all cases that have some, until the core in
-  Rust makes such files. A test fails when it opens one and they are still left out.
+- Files whose contents are not in the volume yet come from a list that the core in Rust makes, as the page's
+  programs and time zones do. For a pending file in one of its folders the page still writes that row in
+  TypeScript, and nothing here does the same.
 
 ### Run the simulator for hours
 

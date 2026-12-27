@@ -70,6 +70,7 @@ function instanceOf(
       ring: nothing,
       notes: nothing,
       spend: nothing,
+      closed: nothing,
     },
     sim: {
       ...transparent(tables.tables, before),
