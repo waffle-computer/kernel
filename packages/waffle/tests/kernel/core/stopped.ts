@@ -150,6 +150,7 @@ import {
   write,
 } from "./programs.ts"
 import { dropNotedEnds, withOwnEnd } from "../how-it-ends.ts"
+import { TOLD_ENDS, TOLD_STOPS } from "./told.ts"
 import { eventStops, followed, watchAll } from "./event-stops.ts"
 import { Image, programOf, standsFor } from "./image.ts"
 import { MASTER, terminal, TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
@@ -376,6 +377,7 @@ const single: Readonly<Record<string, Stop>> = {
   ...GATEWAY_STOPS,
   ...DISK_STOPS,
   ...LAST_CLOSES,
+  ...TOLD_STOPS,
   fork: { call: (h) => h.world.kernel.fork(h.task.slot) },
   "fork with open files": {
     prepare: (h) => {
@@ -812,6 +814,18 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => read(h, 0, 16_384),
     several: true,
+  },
+  "long read that makes room for somebody who waits": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, BLOCK_BYTES)
+      going(h, () => waits(() => write(h, 1, 100)), child(h))
+      // The kernel shows its bytes only to a program that isn't in the memory of its parent.
+      h.world.kernel.setProc(h.task.slot, P.Executed, 1)
+    },
+    call: (h) => read(h, 0, BLOCK_BYTES),
+    several: true,
+    wakes: true,
   },
   "read a file": { prepare: (h) => void h.open("/etc/passwd"), call: (h) => read(h, 0, 5000) },
   "read a hole": {
@@ -1710,6 +1724,7 @@ function hearsOfSignals(h: Hand): readonly string[] {
 const ends: Readonly<Record<string, End>> = {
   ...SOCKET_ENDS,
   ...WATCH_ENDS,
+  ...TOLD_ENDS,
   exit: {},
   "tell another Worker to stop, and be lost": {
     prepare: hasAnother,

@@ -534,6 +534,15 @@ const cases: Cases = {
     same(f, looks, "without it", { ...asking, wants: FactsText.LINK })
     f.isWhole(h)
   },
+  "an open link reports its own text without following it"(f) {
+    const h = new Hand(false)
+    const looks = new Looks(h.world)
+    const fd = h.open("/l2", { nofollow: true, flags: Open.PATH })
+    const told = looks.open(h.task.slot, fd, FactsText.LINK)
+    f.equal("the relative target", typeof told === "object" ? told.text : told, "l1")
+    f.equal("close the link", h.world.by.close(h.task, fd), 0)
+    f.isWhole(h)
+  },
   "an open file is told of without a name"(f) {
     const h = new Hand(false)
     h.addProc()
@@ -575,6 +584,18 @@ const cases: Cases = {
     const computed = h.open("/proc/uptime")
     f.equal("a file of /proc", looks.open(slot, computed, FactsText.LINK), -StoreErrno.XDEV)
     by.close(h.task, computed)
+    const own = `/proc/${h.world.kernel.proc(slot, P.Pid)}`
+    for (const [path, want] of Object.entries({
+      "/proc": "/proc",
+      "/proc/self": own,
+      "/proc/self/fd": `${own}/fd`,
+      "/proc/uptime": "/proc/uptime",
+    })) {
+      const fd = h.open(path)
+      const told = looks.open(slot, fd, FactsText.PATH)
+      f.equal(`the path of ${path}`, typeof told === "object" ? told.text : told, want)
+      by.close(h.task, fd)
+    }
     by.pipe(h.task, 0)
     f.equal("a pipe", looks.open(slot, 0, FactsText.LINK), -StoreErrno.XDEV)
     f.isWhole(h)
@@ -595,13 +616,22 @@ const cases: Cases = {
     const h = new Hand(false)
     h.addProc()
     const looks = new Looks(h.world)
-    for (const path of ["/proc/uptime", "/proc/self/exe", "/proc/", "/proc/.", "/proc/.."])
+    const own: ReadonlySet<string> = new Set(["/proc", "/proc/", "/proc/."])
+    for (const path of [...own, "/proc/uptime", "/proc/self/exe", "/proc/.."])
       for (const end of [End.FILE, End.ITSELF])
         f.equal(
           `${path}, ${end}`,
-          typeof looks.inRust(looks.everywhere(path, end)) === "number",
-          !path.endsWith("/"),
+          typeof looks.inRust(looks.everywhere(path, end)) === "object",
+          own.has(path),
         )
+    const here = {
+      start: startAt(looks.stat("/proc")),
+      path: ".",
+      end: End.FILE,
+      wants: FactsText.PATH,
+    }
+    const place = looks.inRust(here)
+    f.equal("where /proc itself is", typeof place === "object" && place.text, "/proc")
     f.equal("a file in it", looks.inRust(looks.everywhere("/proc/uptime")), -StoreErrno.XDEV)
     const { root } = h.world
     root.mkdir("/gone")

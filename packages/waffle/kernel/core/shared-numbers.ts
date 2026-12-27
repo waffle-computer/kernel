@@ -52,7 +52,7 @@ export const Step = {
   ALL: 128,
   /** The first piece that a program writes isn't eight bytes long, so it is no number for an `eventfd`, which takes each piece alone. */
   SPLIT: 256,
-  /** Of a long read it hears where the bytes are, as `Shown` says, and copies them itself. They are read once `finish_read` says so. No program can say this. */
+  /** Of a long read it hears where the bytes are, as `Shown` says, and copies them itself. They are read once `finish_read` says so. */
   IN_PLACE: 512,
 } as const
 
@@ -211,6 +211,13 @@ export const PathHow = {
   /** The name is given to something else or goes away. One where another volume begins is busy. */
   TAKES_NAME: 256,
 } as const
+
+/**
+ * What `F.Own` says of a file in a folder of the computer: its type, and above that the number by which locks know the file. It is the
+ * same for everybody who has that file open. It is 0 until the computer has opened the file, and also when no descriptor leads to it, as
+ * for the directory in which a process works. The host gives it, see `kernel/node/folder/table.ts`.
+ */
+export const FolderFile = { TYPE: 0xf, NUMBER_SHIFT: 4 } as const
 
 /** What it hears when it isn't root there. Nothing has changed, and it can do the same as the programs' user. */
 export const PageErrno = { NOTCAPABLE: 76 } as const
