@@ -4,6 +4,7 @@
  */
 import { JS_TAG, newBroken } from "../../../kernel/abi/gate.ts"
 import { THROWN } from "../../../kernel/abi/module-shape.ts"
+import { Clock, TIMER_ABSTIME } from "../../../kernel/abi/wire.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { bridgesAlone, withTheRest } from "./files.ts"
 
@@ -69,6 +70,53 @@ const cases: Readonly<Record<string, readonly Try[]>> = {
 const { bridge: module } = await bridgesAlone()
 type Imports = Record<string, Record<string, WebAssembly.ImportValue>>
 
+function bridge(
+  memory: WebAssembly.Memory,
+  { kernel, host }: Record<"kernel" | "host", Imports[string]>,
+): WebAssembly.Exports {
+  const offered: Imports = {
+    program: { memory, pages: () => PAGES },
+    kernel,
+    host: { of_shared: (moment: number) => moment - ORIGIN, ...host },
+    turns: {
+      budget: new WebAssembly.Global({ value: "i32", mutable: true }, BUDGET),
+      broken: newBroken(),
+      [THROWN[1]]: JS_TAG,
+    },
+  } as unknown as Imports
+  return new WebAssembly.Instance(module, withTheRest(module, offered)).exports
+}
+
+/** After 100 ns the local clock has advanced, but adding the origin still rounds it back to the start. */
+function shortSleep(flags: number, ns: number): void {
+  const memory = new WebAssembly.Memory({ initial: PAGES })
+  const view = new DataView(memory.buffer)
+  view.setBigInt64(BUFFER, flags === TIMER_ABSTIME ? BigInt(ORIGIN / 1000) : 0n, true)
+  view.setUint32(BUFFER + 8, ns, true)
+  let at = 0
+  const pause = (_caller: number, how: number): bigint =>
+    (how & Step.LATE) !== 0 ? BigInt(Answer.DONE) << 32n : (BigInt(NOT_YET) << 32n) | BigInt(SEEN)
+  const wait = (_seen: number, until: number): number => {
+    if (ns === 0 || until <= at || !Number.isFinite(until)) throw new Error(`bad wait until ${until}`)
+    at = until
+    return 0
+  }
+  const exports = bridge(memory, {
+    kernel: { pause },
+    host: { now: () => at, wait_once: wait },
+  })
+  const sleep = exports["runtime_proc.clock_nanosleep"]
+  if (typeof sleep !== "function" || sleep(Clock.MONOTONIC, flags, BUFFER, 0) !== 0)
+    throw new Error("sleep failed")
+  const elapsed = (ORIGIN + at - ORIGIN) * 1e6
+  if (elapsed < ns) throw new Error(`slept ${elapsed} ns instead of ${ns}, flags ${flags}`)
+  console.log(`ok: sleep for ${ns} ns, flags ${flags}`)
+}
+
+shortSleep(0, 0)
+shortSleep(0, 100)
+shortSleep(TIMER_ABSTIME, 100)
+
 /** Makes one `read` with these answers. What is wrong. */
 function played(tries: readonly Try[]): readonly string[] {
   const wrong: string[] = []
@@ -99,22 +147,10 @@ function played(tries: readonly Try[]): readonly string[] {
       made++
       return 0
     }
-  const offered: Imports = {
-    program: { memory, pages: () => PAGES },
+  const exports = bridge(memory, {
     kernel: { read, take_long: () => 0n, look_at: () => now().time, limit: () => now().time },
-    host: {
-      wait: wait(false),
-      wait_once: wait(true),
-      now: () => now().at,
-      of_shared: (moment: number) => moment - ORIGIN,
-    },
-    turns: {
-      budget: new WebAssembly.Global({ value: "i32", mutable: true }, BUDGET),
-      broken: newBroken(),
-      [THROWN[1]]: JS_TAG,
-    },
-  } as unknown as Imports
-  const { exports } = new WebAssembly.Instance(module, withTheRest(module, offered))
+    host: { wait: wait(false), wait_once: wait(true), now: () => now().at },
+  })
   const call = exports["wasi_snapshot_preview1.fd_read"] as (...args: number[]) => number
   made = 0
   const errno = call(FD, LIST, 1, OUT)
