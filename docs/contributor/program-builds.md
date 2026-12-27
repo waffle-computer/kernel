@@ -93,8 +93,11 @@ Both hosts share the rest of the contract:
 - Without `--cwd`, the guest starts in the guest path of the host working directory when a `--dir`
   with an absolute guest path covers it, and at `/` otherwise. Relative arguments then resolve as they would natively.
 - The guest sees only the `--env` variables. Standard input, output and error are the runner's own.
-- The runner exits with the guest's status: its exit code, `128 + signal` after a fatal signal,
-  and 127 or 126 when the program cannot start on its host.
+- The runner returns the guest's exit code or `128 + signal` after a fatal signal.
+
+After the runner reads the executable and selects the kernel, a missing guest path returns 127.
+A kernel startup failure or refused execution returns 126. If a reader closes an output pipe
+early, the runner stops the command and returns 141, the shell status for SIGPIPE.
 
 CMake runs a cross-compiled generator through the runner when the runner is the emulator. End the
 list with `--`, so arguments that start with a dash reach the guest:

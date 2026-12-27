@@ -46,6 +46,13 @@ static int write_source(const char *path, const struct job *job) {
 }
 
 int main(int argc, char **argv) {
+  if (argc == 2 && (!strcmp(argv[1], "--stdout") || !strcmp(argv[1], "--stderr"))) {
+    FILE *stream = !strcmp(argv[1], "--stdout") ? stdout : stderr;
+    for (int i = 0; i < 1024; i++) {
+      if (fwrite(buffer, 1, sizeof buffer, stream) != sizeof buffer) return STATUS_OUTPUT;
+    }
+    return STATUS_OK;
+  }
   if (argc == 2 && !strcmp(argv[1], "--signal")) {
     raise(SIGTERM);
     return STATUS_USAGE;

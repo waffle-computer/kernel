@@ -1,8 +1,9 @@
 // Map command paths into the guest. Only a shared-memory command loads the runtime.
-import { realpathSync } from "node:fs"
-import { isAbsolute, posix, relative, resolve, sep } from "node:path"
-import type { Writable } from "node:stream"
+import { realpathSync, writeSync } from "node:fs"
+import { isAbsolute, posix, relative, sep } from "node:path"
 import { ErrnoName } from "../packages/waffle/core/control/errno-name.ts"
+import { allocateSharedControl } from "../packages/waffle/memory/allocator.ts"
+import { atomicsWait } from "../packages/waffle/proc/intrinsics/core.ts"
 
 /** One `--dir GUEST=HOST` grant: the guest path where the host directory appears. */
 export interface DirectoryGrant {
@@ -11,6 +12,9 @@ export interface DirectoryGrant {
 }
 
 const PARENT = ".."
+
+// Leave .. in the path until the OS has followed any directory link before it.
+const hostPathOf = realpathSync.native
 
 /** Whether a `relative(root, path)` result stays inside root; `..foo` is a name inside it. */
 function within(inner: string): boolean {
@@ -27,11 +31,11 @@ export function guestPathOf(
   host: string,
   directories: readonly DirectoryGrant[],
 ): string | undefined {
-  const target = realpathSync(resolve(host))
+  const target = hostPathOf(host)
   let match: { readonly guest: string; readonly depth: number } | undefined
   for (const grant of directories) {
     if (!posix.isAbsolute(grant.guest)) continue
-    const root = realpathSync(resolve(grant.host))
+    const root = hostPathOf(grant.host)
     const inner = relative(root, target)
     if (!within(inner)) continue
     const depth = root.length
@@ -45,20 +49,50 @@ export function guestPathOf(
 export const CANNOT_EXECUTE = 126
 const NOT_FOUND = 127
 const ROOT = "/"
+const STDOUT = 1
+const STDERR = 2
+const BROKEN_PIPE = 141
+const PIPE_ERROR = "EPIPE"
+const WOULD_BLOCK = "EAGAIN"
+const RETRY_MS = 1
+const IDLE = 0
 
 interface KernelCommand {
   readonly program: string
   readonly directory: DirectoryGrant
   readonly args: readonly string[]
-  readonly cwd: string
+  readonly cwd?: string
   readonly env: Readonly<Record<string, string>>
 }
 
-/** Do not retain a second copy of a generator's output in the command result. */
-function forward(stream: Writable) {
-  return {
-    limitBytes: 0,
-    onChunk: (bytes: Uint8Array) => void stream.write(bytes),
+// A host can set O_NONBLOCK on its standard descriptors. The command callback is
+// synchronous, so wait for room without queuing more chunks or spinning on EAGAIN.
+let pause: Int32Array | undefined
+function writeAll(fd: number, bytes: Uint8Array): void {
+  let offset = 0
+  while (offset < bytes.length) {
+    try {
+      const written = writeSync(fd, bytes, offset, bytes.length - offset)
+      if (!written) throw new Error("No progress writing command output")
+      offset += written
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === WOULD_BLOCK)) throw error
+      pause ??= new Int32Array(allocateSharedControl(Int32Array.BYTES_PER_ELEMENT))
+      atomicsWait(pause, 0, IDLE, RETRY_MS)
+    }
+  }
+}
+
+// A broken pipe throws inside the callback. The kernel ends the guest before disposal.
+function forward(fd: number) {
+  return { limitBytes: 0, onChunk: (bytes: Uint8Array) => void writeAll(fd, bytes) }
+}
+
+function report(message: string): void {
+  try {
+    writeAll(STDERR, Buffer.from(message + "\n"))
+  } catch {
+    // stderr itself can be the closed pipe. Keep the original failure status.
   }
 }
 
@@ -74,16 +108,19 @@ function hostInput(): ReadableStream<Uint8Array> {
 }
 
 /** Execute the mounted file itself. Its guest path is argv[0] and the kernel checks execute permission. */
-export async function runKernelCommand(command: KernelCommand): Promise<number> {
-  const { directory, args, cwd, env } = command
+async function execute(command: KernelCommand): Promise<number> {
+  const { directory, args, env } = command
+  if (!directory.host) throw new Error("--dir requires a non-empty host path")
   const at = posix.normalize(directory.guest)
   if (!posix.isAbsolute(at) || at === ROOT)
     throw new Error("Waffle's kernel mounts a --dir host directory at an absolute path below /")
-  const hostPath = realpathSync(directory.host)
-  const program = guestPathOf(command.program, [{ guest: at, host: hostPath }])
+  const hostPath = hostPathOf(directory.host)
+  const mounted = [{ guest: at, host: hostPath }]
+  const program = guestPathOf(command.program, mounted)
   if (program === undefined)
     throw new Error(`The --dir host directory must contain the program ${command.program}`)
 
+  const cwd = command.cwd ?? guestPathOf(process.cwd(), mounted) ?? ROOT
   const { createRuntime } = await import("@waffle-os/runtime")
   const runtime = createRuntime()
   try {
@@ -92,16 +129,30 @@ export async function runKernelCommand(command: KernelCommand): Promise<number> 
       cwd,
       env,
       stdin: hostInput(),
-      stdout: forward(process.stdout),
-      stderr: forward(process.stderr),
+      stdout: forward(STDOUT),
+      stderr: forward(STDERR),
     })
     if (!exit) throw new Error(`${program} was stopped before it exited`)
     if (exit.status !== null) return exit.status
-    process.stderr.write(`${program}: cannot start: ${exit.error}\n`)
+    report(`${program}: cannot start: ${exit.error}`)
     return exit.error === ErrnoName.ENOENT ? NOT_FOUND : CANNOT_EXECUTE
   } finally {
     // A generator that never read stdin can finish while the parent still has the pipe open.
     process.stdin.destroy()
     await runtime.dispose()
+  }
+}
+
+/** The runtime itself may fail to load or start before it can give us a guest status. */
+export async function runKernelCommand(command: KernelCommand): Promise<number> {
+  try {
+    return await execute(command)
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === PIPE_ERROR) {
+      report(`${command.program}: ${PIPE_ERROR}: broken output pipe`)
+      return BROKEN_PIPE
+    }
+    report(`${command.program}: cannot start: ${String(error)}`)
+    return CANNOT_EXECUTE
   }
 }

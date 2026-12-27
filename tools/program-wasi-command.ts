@@ -713,7 +713,6 @@ if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === imp
   if (!path) throw new Error("Pass -- COMMAND.wasm [ARG ...]")
   const bytes = readFileSync(path)
   const directories = directoryGrants(values.dir)
-  const cwd = commandCwd(values.cwd, directories)
   const env = assignments(values.env, "--env")
   if (sharesMemory(bytes)) {
     const stockOnly = Object.values(StockOnlyFlag).filter((flag) => values[flag] !== undefined)
@@ -724,12 +723,18 @@ if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === imp
     const [directory] = directories
     if (!directory || values.dir.length !== 1)
       throw new Error("A shared-memory program requires exactly one --dir host directory on Linux")
-    process.exitCode = await runKernelCommand({ program: path, args, cwd, env, directory })
+    process.exitCode = await runKernelCommand({
+      program: path,
+      args,
+      cwd: values.cwd,
+      env,
+      directory,
+    })
   } else {
     const options = {
       realtime: parseRealtime(values[ClockFlag.realtime]),
       requireClockRead: values[ClockFlag.requireRead],
-      cwd,
+      cwd: commandCwd(values.cwd, directories),
       args: [values.argv0 ?? path].concat(args),
       env,
       preopens: Object.fromEntries(directories.map(({ guest, host }) => [guest, host])),
