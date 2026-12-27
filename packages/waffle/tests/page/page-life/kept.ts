@@ -11,7 +11,7 @@ import { CUT_OFF_BYTES, Next, PAGE_BYTES, PAGES, type Plan } from "./kept-plan.t
 
 const NOTES = "kept-page"
 /** The page that somebody goes on to, and back from. */
-const ELSEWHERE = "?elsewhere"
+const ELSEWHERE = "?after-kept-page"
 const LEAVES = "leaves"
 const STOPPED = "freeze"
 const LOOK_MS = 20
@@ -101,12 +101,16 @@ async function goBack(): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, LOOK_MS))
   history.back()
 }
-/** Somebody went back, and the browser had to load the page anew. */
+/**
+ * Somebody went back, and the browser had to load the page anew. Every page of these suites comes by here. One that nobody went back to
+ * doesn't ask for `localStorage`: there are cases about when the runtime itself asks for it.
+ */
 function noteNewPage(): void {
   const [how] = performance.getEntriesByType("navigation") as (PerformanceNavigationTiming & {
     readonly notRestoredReasons?: unknown
   })[]
-  if (how?.type === "back_forward") note(`not kept: ${JSON.stringify(how.notRestoredReasons)}`)
+  if (how?.type !== "back_forward" || count(LEAVES) === 0) return
+  note(`not kept: ${JSON.stringify(how.notRestoredReasons)}`)
 }
 const kept = {
   /** Answers at once. The page is left before anybody could hear more of it. */
@@ -119,4 +123,4 @@ const kept = {
 export type KeptPage = typeof kept
 Object.assign(globalThis, { kept })
 if (location.search === ELSEWHERE) void goBack()
-else if (count(LEAVES) > 0) noteNewPage()
+else noteNewPage()

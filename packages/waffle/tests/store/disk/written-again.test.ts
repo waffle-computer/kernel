@@ -238,7 +238,7 @@ function putFromEnd(store: Programs, path: string, value: number): void {
   store.close(h)
 }
 test.each(Object.entries(OWN))(
-  "pages that a program wrote from the last to the first go to the disk again in no more pieces than at first, and in none longer than those of a save: %s",
+  "pages that a program wrote from the last to the first go to the disk again in its order, in no more pieces than at first, and in none longer than those of a save: %s",
   (_, write) => {
     const file = new Hesitating()
     const next = { file, ...mounted(file, ROOMY), blocks: [], doubts: [] }
@@ -251,12 +251,14 @@ test.each(Object.entries(OWN))(
     expect(disk.isStillMine()).toBe(true)
     expect(store.sync()).toBe(0)
     const isOfFile = new Set(blocksOf(next, MANY))
-    const contents = (pieces: readonly Piece[]): number[] =>
-      pieces.filter(({ block }) => isOfFile.has(block)).map(({ bytes }) => bytes)
+    const contents = (pieces: readonly Piece[]): Piece[] =>
+      pieces.filter(({ block }) => isOfFile.has(block))
     const again = contents(file.pieces)
-    expect(again.reduce((sum, bytes) => sum + bytes)).toBe(MANY * PAGE)
+    const [lengths, places] = [again.map(({ bytes }) => bytes), again.map(({ block }) => block)]
+    expect(lengths.reduce((sum, bytes) => sum + bytes)).toBe(MANY * PAGE)
     expect(again.length).toBeLessThanOrEqual(contents(first).length)
-    expect(Math.max(...again)).toBeLessThanOrEqual(LONGEST)
+    expect(Math.max(...lengths)).toBeLessThanOrEqual(LONGEST)
+    expect(places).toEqual(places.toSorted((a, b) => a - b))
     const after = mounted(
       file.crashed(() => false),
       ROOMY,
