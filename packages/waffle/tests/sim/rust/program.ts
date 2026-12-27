@@ -10,6 +10,7 @@ import { Answer, Shown, Step } from "../../../kernel/core/shared-numbers.ts"
 import {
   type Ctl,
   EPOLL_EVENT_BYTES,
+  Errno,
   type Kernel,
   type LockKind,
   type LockMode,
@@ -211,8 +212,12 @@ export class ProgramInRust {
     const { core, calls, caller } = this
     const length = bytes.length > PIPE_BUF ? Step.MORE : Step.WHOLE
     const left = bytes.subarray(sent, sent + core.stage.length)
-    if (sent === 0 && bytes.length > left.length)
-      isNoFile(answerOf(calls.take_pages(caller, fd, AT_POSITION, bytes.length, length)))
+    if (sent === 0 && bytes.length > left.length) {
+      const answer = answerOf(calls.take_pages(caller, fd, AT_POSITION, bytes.length, length))
+      // Another thread may have closed the descriptor by now.
+      if (answer === -Errno.BADF) return answer
+      isNoFile(answer)
+    }
     // When the stage is full, the core hears of all that is still to come.
     const wanted = left.length === core.stage.length ? bytes.length - sent : left.length
     return this.step(sent > 0 ? length | Step.LATER : length, (now) => {
