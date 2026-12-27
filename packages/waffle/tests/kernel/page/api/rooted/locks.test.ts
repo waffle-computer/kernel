@@ -8,7 +8,7 @@ import { LockKeeper } from "../../../lock-keeper.ts"
 import { isWaiting, Someone } from "../../beside.ts"
 import { Command, Flock, ProgramCalls } from "../../program-calls.ts"
 import { errnoOf, type FileRuntime } from "../files/file-runtime.ts"
-import { abortable, endAll, processes, start, write } from "./product.ts"
+import { abortable, endAll, names, processes, read, start, write } from "./product.ts"
 import { chooseForFile } from "../../../scene.ts"
 
 await chooseForFile(afterAll)
@@ -197,6 +197,16 @@ test("closing any file of the page drops its ranges on that file, and no other l
   expect(program.hinders([0, 50])).toBeUndefined()
   expect(program.isKeptOut()).toBe(true)
   expect(program.hinders()).toEqual([100, 100])
+})
+test("a file that the page only reads or lists for a moment drops no range", async () => {
+  const all = await start()
+  const [file] = (await files(all, 1)) as [OpenFile]
+  const program = new Program(all, "/data")
+  const root = await all.filesystem.root("/")
+  await file.lock(bytes("exclusive", 0n, 4n))
+  expect(await read(root, "data")).toBe("0123456789")
+  expect(await names(root, ".")).toContain("data")
+  expect(program.hinders()).toEqual([0, 3])
 })
 test("the page closes files while somebody watches, and their locks go", async () => {
   const all = await start()
