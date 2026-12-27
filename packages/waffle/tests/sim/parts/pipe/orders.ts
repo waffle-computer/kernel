@@ -108,6 +108,8 @@ interface Overtaken {
   readonly slow: number
   readonly quick: number
   readonly ends: N
+  /** Once more with this one at the pipe only after both, so that the slow one finds what the quick one has left. */
+  readonly last?: number
 }
 const readInPlace: Overtaken = {
   plan: copying,
@@ -115,17 +117,30 @@ const readInPlace: Overtaken = {
   quick: readerOf(copying, 0),
   ends: N.GOT,
 }
-const writeThroughABlock: Overtaken = { plan: filling, slow: LONG, quick: SHORT, ends: N.WROTE }
-const QUICK_MS = 3
+const writeThroughABlock: Overtaken = {
+  plan: filling,
+  slow: LONG,
+  quick: SHORT,
+  ends: N.WROTE,
+  last: readerOf(filling, 0),
+}
+const [QUICK_MS, LAST_MS] = [3, 10] as const
 /** The slow one stands still before one access of its first call after the other, and the quick one is at the pipe meanwhile. */
 class Overtaking extends LockOrders<PipePlan> {
-  *all({ slow, quick, ends }: Overtaken): Generator<Case<PipePlan>> {
+  *all({ slow, quick, ends, last }: Overtaken): Generator<Case<PipePlan>> {
     this.look([])
     const isLate: Pause = [quick, this.accessesOf(quick)[0]!.own, QUICK_MS]
-    this.look([], { pauses: [isLate] })
+    yield* this.stops(slow, ends, [isLate])
+    if (last === undefined) return
+    const isLast: Pause = [last, this.accessesOf(last)[0]!.own, LAST_MS]
+    yield* this.stops(slow, ends, [isLate, isLast])
+  }
+  private *stops(slow: number, ends: N, pauses: readonly Pause[]): Generator<Case<PipePlan>> {
+    this.look([], { pauses })
     const over = this.noted(slow, ends)!
     for (const { own, step } of this.accessesOf(slow))
-      if (step <= over.step) yield this.caseWith([], { pauses: [isLate, [slow, own, READER_MS]] })
+      if (step <= over.step)
+        yield this.caseWith([], { pauses: pauses.concat([[slow, own, READER_MS]]) })
   }
 }
 const overtakingOf = (suite: ThreadSuite<PipePlan>, reaches: string, call: Overtaken) =>
