@@ -4,15 +4,12 @@ import { BLOCK } from "../../../abi/calls.ts"
 import { ModeBit } from "../../../abi/wire.ts"
 import {
   FileType,
-  MountField,
-  mountRow,
   newStat,
   OpenFlag,
   type FilesInRust,
   ROOT_INO,
   StoreErrno,
   USER,
-  volumesOf,
 } from "../../../core.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { above, bare, fromStore, lastOf, toStore, within } from "./paths.ts"
@@ -27,6 +24,7 @@ import {
   orMissing,
   type Steps,
 } from "./steps.ts"
+import { hasVolumes } from "./volumes.ts"
 import type { Ways } from "./ways.ts"
 
 const TOP = "/"
@@ -250,7 +248,7 @@ export class Tree {
     const isInUse = await steps.attempt(
       () => this.hasMounts(name),
       ROOT,
-      (rust) => rust.mounts.areBelow(name, this.roots()),
+      (rust) => rust.mounts.areIn(name),
     )
     if (name === TOP || isInUse !== 0) throw failure(StoreErrno.BUSY, name)
     await this.removeAll(ROOT_INO, name, act)
@@ -261,14 +259,7 @@ export class Tree {
     const own = newStat()
     const errno = files.stat(ROOT_INO, name, false, own)
     if (errno === BLOCK) return BLOCK
-    const path = errno < 0 ? errno : files.pathOf(own.row)
-    if (typeof path === "number") return 0
-    return Number(this.roots().some((root) => `${files.pathOf(root)}/`.startsWith(`${path}/`)))
-  }
-  /** The rows of the directories that are the top of a volume, but not of the first one. */
-  private roots(): readonly number[] {
-    const { w } = this.files
-    return volumesOf(w).map((volume) => w[mountRow(volume) + MountField.ROOT]!)
+    return Number(errno === 0 && hasVolumes(files, own.row))
   }
   /** `act` says for whom the names in `from` are changed. All that is in the directory goes for the same one. */
   private async removeAll(from: number, name: string, act: Act): Promise<void> {

@@ -41,6 +41,7 @@ import { Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
 import { bare } from "../../../kernel/page/own/files/paths.ts"
+import { hasVolumes } from "../../../kernel/page/own/files/volumes.ts"
 import { grow, type Growth, pathBy, TOP } from "./grown-tree.ts"
 import { OwnPage } from "./own-page.ts"
 import { makeForPage } from "./page-terminals.ts"
@@ -67,6 +68,7 @@ const [CONSOLE_NAME, FIRST_SIDE, SECOND_SIDE] = [
 ] as const
 /** What a new terminal says of itself, besides whose it is. Its node in TypeScript belongs to root. */
 const OF_TERMINALS = { gid: 5, mode: 0o620 } as const
+const ALL_TEXTS = Object.values(FactsText)
 /** Every kind of answer has to come up so often. */
 const SELDOM = 3
 /** Somebody comes between two steps of a call, which only the build for tests lets happen. */
@@ -79,6 +81,7 @@ interface Asking {
   readonly end: End
   readonly wants: FactsText
 }
+const isDirectory = (stat: StoreStat | undefined): stat is StoreStat => stat?.type === FileType.DIR
 /** One line for each fact, so that two can be compared. */
 const lineOf = (told: Told): string =>
   typeof told === "object"
@@ -176,6 +179,7 @@ class Looks extends OwnPage {
         hasSlash,
         isShort,
         canComeLater: this.hasFlag(directory, ModeFlag.NAMES_COME),
+        hasVolumes: wants === FactsText.VOLUMES && isDirectory(stat) && hasVolumes(files, stat.row),
         user: walk.user,
         owner: isThere ? owner : walk.user,
         mayChangeName,
@@ -279,7 +283,7 @@ function compare(
       ? { ...startAt(top, links), user }
       : { row: top.row, ino: top.ino, links, user }
     const end = dice.of([End.FILE, End.ITSELF, End.NAME])
-    const wants = dice.of([FactsText.LINK, FactsText.PATH, FactsText.PLACE])
+    const wants = dice.of(ALL_TEXTS)
     const path = `${dice.of(["", "", "/"])}${pathBy(dice, 7, growth)}`
     const what = `${path} from ${files.pathOf(top.row)}, ${links}, ${end}, ${start.user}, ${wants}`
     const told = same(f, looks, what, { start, path, end, wants })
@@ -319,6 +323,7 @@ const KINDS: Readonly<Record<string, (told: Facts) => boolean>> = {
   "a user": ({ user }) => user !== 0,
   "the name can't be changed": ({ mayChangeName }) => mayChangeName !== 0,
   "a text": ({ text }) => text !== "",
+  "a volume in it": ({ hasVolumes }) => hasVolumes,
 }
 /** Root, root but not for the file, and a program. */
 const USERS_TOLD = ["0 0", `0 ${USER}`, `${USER} ${USER}`]
@@ -382,7 +387,7 @@ const cases: Cases = {
       `/${"x".repeat(256)}/y`,
     ])
       for (const end of [End.FILE, End.ITSELF, End.NAME])
-        for (const wants of [FactsText.LINK, FactsText.PATH, FactsText.PLACE])
+        for (const wants of ALL_TEXTS)
           same(
             f,
             looks,
@@ -526,9 +531,40 @@ const cases: Cases = {
       looks.inRust({ ...asking, wants: FactsText.PLACE }),
       -StoreErrno.NAMETOOLONG,
     )
-    same(f, looks, "without it", { ...asking, wants: FactsText.LINK })
+    for (const wants of [FactsText.LINK, FactsText.VOLUMES])
+      same(f, looks, `without it, ${wants}`, { ...asking, wants })
     // Only of a directory the page wants to know where it is.
     same(f, looks, "nothing in it", { ...asking, path: "file", wants: FactsText.PLACE })
+    f.isWhole(h)
+  },
+  "a volume that is ending is in no directory any more"(f) {
+    const h = new Hand(false)
+    const looks = new Looks(h.world)
+    const { root } = h.world
+    const [ABOVE, PLACE] = ["/above", "/above/place"] as const
+    for (const path of [ABOVE, PLACE]) f.equal(path, root.mkdir(path), 0)
+    const both = { ABOVE, PLACE }
+    const isSeen = (when: string, wanted: boolean): void => {
+      for (const [name, path] of Object.entries(both)) {
+        const what = `${name} ${when}`
+        const told = same(f, looks, what, looks.everywhere(path, End.FILE, FactsText.VOLUMES))
+        f.equal(what, typeof told === "object" && told.hasVolumes, wanted)
+      }
+    }
+    const beside = { acts: ActsAs.Itself }
+    isSeen("before", false)
+    const volume = looks.core.needing(beside, (rust) => rust.tryMount(PLACE, 0o755, 10))
+    f.isTrue("a volume", volume > 0)
+    isSeen("with it", true)
+    // Its files are still there, and its top says where it was. Only a call of its own frees them.
+    f.equal(
+      "the end",
+      looks.core.needing(beside, (rust) => rust.tryUnmount(PLACE)),
+      0,
+    )
+    isSeen("after it", false)
+    f.equal("the directory goes", root.rmdir(PLACE), 0)
+    isSeen("without the directory", false)
     f.isWhole(h)
   },
   "an open link reports its own text without following it"(f) {
@@ -560,6 +596,7 @@ const cases: Cases = {
         hasSlash: false,
         isShort: false,
         canComeLater: false,
+        hasVolumes: false,
         user: 0,
         owner: 0,
         mayChangeName: 0,
@@ -622,7 +659,7 @@ const cases: Cases = {
     const asking = { start, path: "", end: End.FILE, wants: FactsText.PATH }
     f.equal("its path", looks.inRust(asking), -Errno.NOENT)
     for (const path of ["", "x", "x/y"])
-      for (const wants of [FactsText.LINK, FactsText.PATH, FactsText.PLACE])
+      for (const wants of ALL_TEXTS)
         same(f, looks, `"${path}" in it, ${wants}`, { ...asking, path, wants })
     h.world.by.close(h.task, fd)
     f.isWhole(h)

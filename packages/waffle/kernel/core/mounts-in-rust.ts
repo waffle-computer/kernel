@@ -58,31 +58,19 @@ export class MountsInRust {
     })
     return errno < 0 ? errno : found
   }
-  /**
-   * 1 when one of `roots`, the rows of the top directories of volumes, is this directory or below it, or `BLOCK`. Otherwise 0, also
-   * when there is no such directory.
-   */
-  areBelow(name: string, roots: readonly number[]): number {
-    const path = this.placeOf(name)
-    if (typeof path === "number") return path === BLOCK ? BLOCK : 0
-    return this.areIn(path, roots)
-  }
-  /** The same for the directory at this path, which has no links in it. */
-  areIn(path: string, roots: readonly number[]): number {
-    const places = roots.map((from) => this.placeOf(HERE, from))
-    if (places.includes(BLOCK)) return BLOCK
-    return Number(places.some((place) => `${place}/`.startsWith(`${path}/`)))
+  /** 1 when this directory is the top of a volume or has one below it, or `BLOCK`. Otherwise 0, also when there is no such directory. */
+  areIn(name: string): number {
+    const facts = this.own.look(name, { wants: FactsText.VOLUMES })
+    if (typeof facts === "object") return Number(facts.hasVolumes)
+    return this.core.sure(facts) === BLOCK ? BLOCK : 0
   }
   /** Where a volume is now. `undefined` when it can't be said at once. */
   pathOf(row: number): string | undefined {
-    const place = this.placeOf(HERE, row)
-    return typeof place === "string" ? place : undefined
-  }
-  /** Where a directory is now, or below 0. */
-  private placeOf(name: string, from?: number): string | number {
-    const facts = this.own.look(name, { from, wants: FactsText.PATH })
-    if (facts === undefined || typeof facts === "number") return this.core.sure(facts)
-    return facts.stat?.type === FileType.DIR ? facts.text : -Errno.NOTDIR
+    const facts = this.own.look(HERE, { from: row, wants: FactsText.PATH })
+    if (typeof facts === "object") return facts.stat?.type === FileType.DIR ? facts.text : undefined
+    // It throws when no look can be made at all.
+    this.core.sure(facts)
+    return undefined
   }
   /**
    * Follows links, but not one that a program can have made: that could cover what belongs to the system. `place` is the directory

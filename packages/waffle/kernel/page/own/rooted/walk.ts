@@ -17,6 +17,7 @@
 import { type Files, FileType, newStat, StoreErrno, type StoreStat, USER } from "../../../core.ts"
 import { ModeBit } from "../../../abi/wire.ts"
 import { ROOT } from "../files/rights.ts"
+import { hasVolumes } from "../files/volumes.ts"
 import type { Walker } from "./walker.ts"
 
 /** As in the kernel's lookup: how many links one path may have, and how much text in all of them. */
@@ -204,6 +205,9 @@ export class Walk implements Walker {
   }
   place(): string | number {
     return this.files.pathOf(this.found.row)
+  }
+  hasVolumes(): boolean {
+    return hasVolumes(this.files, this.found.row)
   }
   owner(): number {
     const { files, found, user } = this

@@ -109,6 +109,9 @@ export class WalkInRust implements Walker {
     const { seen } = this
     return seen?.facts.stat?.type === FileType.DIR ? seen.facts.text : -StoreErrno.NOTDIR
   }
+  hasVolumes(): boolean {
+    return this.seen?.facts.hasVolumes ?? false
+  }
 
   again(
     call: (path: string, asked: AskedPath) => number | undefined,

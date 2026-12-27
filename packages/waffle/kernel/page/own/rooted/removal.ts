@@ -2,21 +2,13 @@
  * Takes a directory away with all that is in it. No link is followed, neither in the path nor in the tree. What is below is
  * found from the open directory that it is in, so it does not matter where somebody moves that meanwhile, as with `rm -rf`.
  */
-import {
-  FileType,
-  MountField,
-  mountRow,
-  OpenFlag,
-  type PageFilesInRust,
-  StoreErrno,
-  volumesOf,
-} from "../../../core.ts"
+import { FileType, OpenFlag, type PageFilesInRust, StoreErrno } from "../../../core.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { failure, must, type Steps } from "../files/steps.ts"
 import { byName, type Folder, isDirectory, stale } from "./folder.ts"
 import { type Listed, Listing } from "./reading.ts"
 import { End, Links } from "./walk.ts"
-import { type PlaceWalker, placeWalkerOf } from "./walker.ts"
+import { type VolumeWalker, volumeWalkerOf } from "./walker.ts"
 
 /** Somebody who fills a directory all the time cannot keep the page busy forever. */
 const TRIES = 5
@@ -32,21 +24,10 @@ interface Doomed {
   remove(): Promise<number>
 }
 
-/** 1 when another volume begins in the directory that was found or below it, and otherwise 0. Below that it can't be said. */
-function hasMounts(files: PageFiles, walk: PlaceWalker): number {
-  const path = walk.place()
-  if (typeof path === "number") return path
-  const roots = volumesOf(files.w).map((volume) => files.w[mountRow(volume) + MountField.ROOT]!)
-  if (files.inRust) return files.inRust.mounts.areIn(path, roots)
-  const above = path === "/" ? path : `${path}/`
-  const places = roots.map((root) => files.pathOf(root))
-  return Number(places.some((place) => typeof place === "string" && place.startsWith(above)))
-}
-
 export class Removal {
   private readonly files: PageFiles
   private readonly steps: Steps
-  private readonly walk: PlaceWalker
+  private readonly walk: VolumeWalker
   /** The number of the directory that is being emptied. */
   private ino: number | undefined
 
@@ -56,7 +37,7 @@ export class Removal {
   ) {
     this.files = folder.files
     this.steps = folder.steps
-    this.walk = placeWalkerOf(folder.files)
+    this.walk = volumeWalkerOf(folder.files)
   }
 
   /** False when nothing has that name. */
@@ -84,7 +65,7 @@ export class Removal {
   }
   /** For the first half of a hold: whether the name can go away. */
   private look(): number {
-    const { files, folder, ino, path, walk } = this
+    const { folder, ino, path, walk } = this
     const user = folder.reach(walk, path, End.NAME, Links.NONE)
     if (user < 0) return user
     if (walk.name === "") return -StoreErrno.INVAL
@@ -92,9 +73,7 @@ export class Removal {
     if (ino !== undefined && walk.found.ino !== ino) throw stale("The directory was replaced")
     if (!isDirectory(walk)) return walk.hasSlash ? -StoreErrno.NOTDIR : user
     // That has to be known before the first file in it goes away.
-    const isBusy = hasMounts(files, walk)
-    if (isBusy < 0) return isBusy
-    return isBusy ? -StoreErrno.BUSY : user
+    return walk.hasVolumes() ? -StoreErrno.BUSY : user
   }
   private removeNow(): number {
     const { files, walk } = this
