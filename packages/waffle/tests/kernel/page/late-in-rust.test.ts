@@ -117,3 +117,25 @@ testInRust("a directory in the place of the one that was seen is not marked", as
   expect(await mark(await seen())).toBe(0)
   expect(isMarked()).toMatchObject({ canComeLater: true })
 })
+
+testInRust(
+  "a program asks again when its directory leaves memory while the page looks for it",
+  async () => {
+    const { filesystem, program, pageFiles, questions } = await start()
+    await filesystem.mkdirp("/lib")
+    const asked: string[] = []
+    filesystem.registerLazyPaths({ prefixes: ["/lib"] }, async (path) => void asked.push(path))
+    const rust = pageFiles.inRust!
+    const placeOf = rust.placeOf.bind(rust)
+    const identityOf = pageFiles.identityOf.bind(pageFiles)
+    let [looks, isAnother] = [0, false]
+    rust.placeOf = (...given) => {
+      isAnother = looks++ === 0
+      return placeOf(...given)
+    }
+    // Another directory has the row then.
+    pageFiles.identityOf = (row) => (isAnother ? -1 : identityOf(row))
+    expect(await program("cat", "/lib/none")).toBe("NOENT")
+    expect([asked, questions()]).toEqual([["/lib/none"], 2])
+  },
+)
