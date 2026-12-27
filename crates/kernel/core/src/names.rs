@@ -8,7 +8,8 @@ use crate::files::{find_node, is_leaving};
 use crate::inodes::{Times, dirty_inode, hand_back, is_kept, lacks_room, no_room, touch_directory};
 use crate::leaf::{Last, Leaf, entry_of};
 use crate::notices::{By, keep_last_name, tell, tell_gone};
-use crate::path::{Name, Who, count_links_anew};
+use crate::outside;
+use crate::path::{Name, Who, count_links_from};
 use crate::shares::count_rows;
 use crate::stat::{Head64, Question};
 use crate::writes::empty;
@@ -168,12 +169,30 @@ impl Aside {
     fn by(self, quiet: Quiet, me: Caller) -> Result<Question, Refusal> {
         self.given.by(quiet, me)
     }
+    /// The first path leads into a folder of the computer. This one is followed all the same, up to its last name.
+    #[inline(never)]
+    fn by_outside(self, quiet: Quiet, me: Caller) -> Refusal {
+        let (area, aside) = (self.area, self.area.aside());
+        let [first, second] = [Side::First, Side::Second].map(|side| area.path(side));
+        outside::of_both(area, |bytes| {
+            let asked = self.by(quiet, me);
+            // What is left of the first path takes the place of this one.
+            if let Ok(question) = asked {
+                second.take(aside.part(0, question.bytes));
+            }
+            aside.take(first.part(0, bytes));
+            let question = asked?;
+            first.take(second.part(0, question.bytes));
+            count_links_from(area, question.passed);
+            Leaf::of(quiet, question).map(|_| ())
+        })
+    }
     /// Puts it where a walk reads it. What the first path named must be found by then.
     #[inline(always)]
     fn lay_out(self, question: Question) {
         let text = self.area.aside().part(0, question.bytes);
         self.area.path(Side::First).take(text);
-        count_links_anew(self.area);
+        count_links_from(self.area, question.passed);
     }
 }
 
@@ -270,11 +289,16 @@ fn add_name(outside: &mut Outside, me: Caller, given: Given, other: Aside) -> Re
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
         let quiet = edit.quiet();
-        let found = find_node(quiet, given.by(quiet, me)?)?;
+        let found = given.by(quiet, me);
+        let found = match found.and_then(|first| find_node(quiet, first)) {
+            Err(Refusal::Outside) => return Err(other.by_outside(quiet, me)),
+            found => found?,
+        };
         // What is wrong with the first path is told before anything about the second, as on Linux.
-        let second = other.by(quiet, me)?;
+        let of_second = |refusal| outside::of_second(me.area(), refusal);
+        let second = other.by(quiet, me).map_err(of_second)?;
         other.lay_out(second);
-        let (parent, name) = new_name(edit, second, false)?;
+        let (parent, name) = new_name(edit, second, false).map_err(of_second)?;
         let inode = match found {
             Node::Stored(inode) if is_same_volume(inode, parent) => inode,
             _ => return Err(Errno::EXDEV.into()),
@@ -334,9 +358,14 @@ fn move_name(
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
         let quiet = edit.quiet();
-        let first = given.by(quiet, me)?;
-        first.lay_out();
-        let source = Leaf::of(quiet, first)?;
+        let first = given.by(quiet, me).and_then(|first| {
+            first.lay_out();
+            Ok((first, Leaf::of(quiet, first)?))
+        });
+        let (first, source) = match first {
+            Err(Refusal::Outside) => return Err(other.by_outside(quiet, me)),
+            first => first?,
+        };
         let entry = match (source.last, source.parent) {
             (Last::Nothing | Last::Here | Last::Above, _) => Err(Errno::EBUSY.into()),
             (Last::Name(name), Node::Stored(from)) => match entry_of(edit, from, name) {
@@ -347,13 +376,14 @@ fn move_name(
             (Last::Name(_), Node::Computed(_)) => Err(source.why_not(quiet, first, Errno::EPERM)),
         };
         // As in `add_name`. What is wrong with the first name comes after both directories.
-        let second = other.by(quiet, me)?;
+        let of_second = |refusal| outside::of_second(me.area(), refusal);
+        let second = other.by(quiet, me).map_err(of_second)?;
         other.lay_out(second);
         let Node::Stored(from) = source.parent else {
             let first = entry.err().unwrap_or(Errno::EPERM.into());
-            return Err(why_not_moved(quiet, second, first));
+            return Err(of_second(why_not_moved(quiet, second, first)));
         };
-        let target = Leaf::of(quiet, second)?;
+        let target = Leaf::of(quiet, second).map_err(of_second)?;
         let to = match target.parent {
             Node::Stored(to) if is_same_volume(from, to) => to,
             _ => return Err(Errno::EXDEV.into()),

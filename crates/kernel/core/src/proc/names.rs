@@ -200,6 +200,8 @@ pub enum Lead {
     To(Node),
     /// To what the path says that `copy_exe` copies.
     Path,
+    /// To a file in a folder of the computer, which is open here.
+    Outside(FileId),
 }
 /// `looks` is the process that asks, and `who` its user. Where the links of a process lead is only for its owner.
 #[inline(never)]
@@ -228,7 +230,7 @@ fn find_lead(
     if !may_look(who, home) {
         return Err(Errno::EACCES.into());
     }
-    let node = match subject.about {
+    let open = match subject.about {
         About::Entry(ProcEntry::Exe) => {
             let runs_one = steady(area, home, |command| !command.path().is_empty());
             return if runs_one {
@@ -237,18 +239,20 @@ fn find_lead(
                 Err(Errno::ENOENT.into())
             };
         }
-        About::Entry(ProcEntry::Root) => Some(Node::Stored(InodeId::ROOT)),
-        About::Entry(ProcEntry::Cwd) => match home.row().cwd().get() {
-            Some(file) => node_of(file)?,
-            None => None,
-        },
+        About::Entry(ProcEntry::Root) => return Ok(Lead::To(Node::ROOT)),
+        About::Entry(ProcEntry::Cwd) => home.row().cwd().get(),
         About::Entry(_) => None,
-        About::Open(fd) => {
-            let file = open_as(home, fd).ok_or(Errno::ENOENT)?;
-            node_of(file)?.or(Some(Node::Computed(link)))
-        }
+        About::Open(fd) => open_as(home, fd),
     };
-    Ok(Lead::To(node.ok_or(Errno::ENOENT)?))
+    let file = open.ok_or(Errno::ENOENT)?;
+    if outside::is_there(file) {
+        return Ok(Lead::Outside(file));
+    }
+    let nameless = match subject.about {
+        About::Open(_) => Some(Node::Computed(link)),
+        About::Entry(_) => None,
+    };
+    Ok(Lead::To(node_of(file).or(nameless).ok_or(Errno::ENOENT)?))
 }
 /// Whether this is `/proc/self`, the only link that says something else to everybody.
 #[inline(always)]
@@ -267,13 +271,10 @@ pub fn may_look(who: Who, home: Slot) -> bool {
     let row = home.row();
     who.uid == Uid::ROOT || row.uid().is(who.uid) && row.gid().is(who.gid)
 }
-/// The file of the store or of `/proc` behind an open file. A directory can also be in a folder whose files are not in the tables.
+/// The file of the store or of `/proc` behind an open file. For one in a folder of the computer see `outside::is_there`.
 #[inline(always)]
-pub fn node_of(file: FileId) -> Result<Option<Node>, Refusal> {
-    if file.row().kind().is(FileKind::Folder) {
-        return Err(Refusal::NotHere);
-    }
-    Ok(handle_of(file).and_then(|handle| handle.row().node().get()))
+pub fn node_of(file: FileId) -> Option<Node> {
+    handle_of(file).and_then(|handle| handle.row().node().get())
 }
 /// By which name the file was opened that a link of `/proc` leads to.
 #[inline(never)]

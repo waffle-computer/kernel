@@ -323,7 +323,7 @@ pub extern "C" fn readlink(
 fn say_link(me: Caller, link: InodeId) -> TextBytes {
     let bytes = size_of_link(link).unwrap_or(0);
     let area = me.area();
-    lay_out_link(area, Side::First, link, bytes);
+    lay_out_link(area, link, bytes, area.path(Side::First));
     let text = area.path(Side::First).part(0, bytes);
     area.stage().part(0, bytes).take(text);
     TextBytes(bytes)

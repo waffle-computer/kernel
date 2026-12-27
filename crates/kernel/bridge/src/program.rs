@@ -4,7 +4,7 @@ use crate::Here;
 use crate::registers::{put_whole, take_into};
 use crate::turns::caller;
 use abi::layout::{Errno, area, wire};
-use abi::{ON_STAGE, REGISTERS};
+use abi::{LED, ON_STAGE, REGISTERS};
 use core::arch::asm;
 use memory::{holds, start};
 
@@ -391,6 +391,15 @@ impl Path {
             text,
             bytes,
         })
+    }
+    /// The same path when it goes on where it has left a folder of the computer. What is left of it is with the kernel.
+    #[inline(always)]
+    pub fn led(self) -> Path {
+        Path {
+            bytes: LED,
+            text: Span::NONE,
+            ..self
+        }
     }
     /// How many, and whether they all are on the stage.
     #[inline(always)]

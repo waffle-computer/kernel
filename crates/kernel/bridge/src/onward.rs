@@ -1,0 +1,74 @@
+//! Calls with a path that leads into a folder of the computer. The kernel stops there, and the import that was there before makes the
+//! call. That one can find that the path leaves the folder again. Then it puts what is left of it where the kernel looks, and the call is
+//! made here once more, from there on.
+use crate::program::Path;
+use crate::turns::{Call, Done, finish, missed, returns};
+use abi::layout::goes_on;
+
+/// Which paths of a call go on where they have left the folder.
+#[derive(Clone, Copy)]
+pub struct Led(i32);
+impl Led {
+    const NOWHERE: Led = Led(0);
+    /// Nothing for the result of a call that is over.
+    #[inline(always)]
+    pub fn by(result: i32) -> Option<Led> {
+        const BOTH: i32 = goes_on::FIRST_PATH | goes_on::SECOND_PATH;
+        let paths = result.wrapping_sub(goes_on::ANEW);
+        if paths & !BOTH == 0 {
+            Some(Led(paths))
+        } else {
+            None
+        }
+    }
+    /// The path to call the kernel with, whose text is where the kernel looks for it. It goes on from the folder only once: a walk may
+    /// have written over what is left of it by the next try. That one begins anew, and comes to the folder again.
+    #[inline(always)]
+    pub fn first(&mut self, path: Path) -> Path {
+        if self.takes(goes_on::FIRST_PATH) {
+            return path.led();
+        }
+        path.send();
+        path
+    }
+    /// The same for the second one of a call.
+    #[inline(always)]
+    pub fn second(&mut self, path: Path) -> Path {
+        if self.takes(goes_on::SECOND_PATH) {
+            return path.led();
+        }
+        path.send_second();
+        path
+    }
+    #[inline(always)]
+    fn takes(&mut self, path: i32) -> bool {
+        let is_led = self.0 & path != 0;
+        self.0 &= !path;
+        is_led
+    }
+}
+
+/// Makes a call with a path: `here`, or else `there`, by the import that was there before. As often as the path leaves a folder of the
+/// computer, `here` makes it again. `bytes` are those of `path`, and `more_bytes` those of another text of the call.
+#[inline(always)]
+pub fn through(
+    call: Call,
+    path: u32,
+    bytes: u32,
+    more_bytes: u32,
+    here: impl Fn(Led) -> Option<i32>,
+    there: impl Fn() -> i32,
+) -> Done {
+    let mut led = Led::NOWHERE;
+    loop {
+        if let Some(result) = here(led) {
+            return finish(call, bytes + more_bytes, result);
+        }
+        missed(call, path, bytes);
+        let result = there();
+        match Led::by(result) {
+            Some(onward) => led = onward,
+            None => return returns(result),
+        }
+    }
+}

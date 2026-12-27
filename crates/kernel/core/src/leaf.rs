@@ -1,5 +1,6 @@
 //! The end of a path: its last name, and the directory that this name is in. For the calls that make, move and remove names. They
 //! look at it with the lock, and then no name changes.
+use crate::outside;
 use crate::path::*;
 use crate::proc;
 use crate::stat::Question;
@@ -61,7 +62,12 @@ impl Leaf {
         let path = area.path(Side::First);
         let end = without_slashes(path, bytes);
         let from = last_name(path, end);
-        let parent = parent_of(quiet, area, looks, who.uid, who.gid, start, from).unpack()?;
+        let parent = parent_of(quiet, area, looks, who.uid, who.gid, start, from).unpack();
+        if parent.is_err_and(|refusal| refusal == Refusal::Outside) {
+            // The walk has not seen the last name. The slash before that is there again.
+            outside::add(area, path.part(from - 1, bytes - (from - 1)))?;
+        }
+        let parent = parent?;
         Ok(Leaf {
             parent,
             last: Last::of(path.part(from, end - from)),
@@ -194,6 +200,10 @@ pub fn searched(directory: InodeId, who: Who) -> Result<Node, Refusal> {
     let mode = row.mode().get();
     if !mode.is(FileType::Dir) {
         return Err(Errno::ENOTDIR.into());
+    }
+    // A walk stops there. Only the page begins at a directory by its row, and it has no calls for a folder.
+    if mode.has(mode_flag::OUTSIDE) {
+        return Err(Errno::ENOTSUP.into());
     }
     if !who.may(row, mode, may::SEARCH) {
         return Err(Errno::EACCES.into());

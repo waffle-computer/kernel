@@ -11,7 +11,7 @@
  */
 import { DNS_PORT } from "../browser/net/net-constants.ts"
 import { RebootCommand } from "../core/control/boot-types.ts"
-import { AREA, ASKED, KEPT, PROGRAM, WANTED_NAME } from "../kernel/core/area.ts"
+import { AREA, ASKED, KEPT, LEFT, OUTSIDE_FACTS, PROGRAM, WANTED_NAME } from "../kernel/core/area.ts"
 import { FACTS, FactsHave, FactsText } from "../kernel/core/facts.ts"
 import { LONG_TIME, LongTime } from "../kernel/core/long-times.ts"
 import { Making, MakingHow, ORDER } from "../kernel/core/making.ts"
@@ -24,8 +24,10 @@ import {
   Caller,
   Claimed,
   FolderFile,
+  GoesOn,
   JobFor,
   NEEDS_MORE,
+  NO_TICKET,
   OpenHas,
   OpenHow,
   PageErrno,
@@ -447,6 +449,8 @@ const core: readonly Numbers[] = [
   states("ActsAs", ActsAs),
   unsigned("path_how", PathHow),
   unsigned("folder_file", FolderFile),
+  values("ticket", { NO_TICKET }),
+  values("goes_on", GoesOn),
   states("Making", Making),
   unsigned("making_how", MakingHow),
   fields("order", ORDER, [["FILE_SIZE", "UID"]]),
@@ -456,6 +460,8 @@ const core: readonly Numbers[] = [
   states("Wants", Wants),
   fields("wanted", WANTED_NAME),
   fields("asked", ASKED),
+  fields("left", LEFT),
+  fields("outside_facts", OUTSIDE_FACTS),
   fields("program", PROGRAM),
   fields("facts", FACTS),
   unsigned("facts_have", FactsHave),

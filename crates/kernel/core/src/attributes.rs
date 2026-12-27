@@ -113,7 +113,8 @@ fn tell(quiet: Option<Quiet>, me: Caller, file: FileId) -> Result<Option<&'stati
             tell_nameless(out, 0, file_system::TERMINALS, FileType::Char);
             terminals::tell_open(out, row);
         }
-        Behind::Folder | Behind::Elsewhere => return Err(Refusal::NotHere),
+        Behind::Folder => return Err(Refusal::Outside),
+        Behind::Elsewhere => return Err(Refusal::NotHere),
     }
     Ok(Some(out))
 }

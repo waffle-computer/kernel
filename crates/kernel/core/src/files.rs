@@ -573,7 +573,7 @@ fn find_or_plan(edit: Edit, question: Question, wanted: Wanted) -> Result<Target
         }
         count_link(at.area)?;
         at.bytes = size_of_link(inode).ok_or(Errno::ENOENT)?;
-        lay_out_link(at.area, Side::First, inode, at.bytes);
+        lay_out_link(at.area, inode, at.bytes, at.area.path(Side::First));
         at.start = if at.area.path(Side::First).byte(0) == SLASH {
             Node::ROOT
         } else {

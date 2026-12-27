@@ -401,6 +401,7 @@ impl Work<'_> {
             bytes,
             follow: true,
             path: Head64::at(area.path(Side::First)).cut(bytes),
+            passed: 0,
         }
     }
 

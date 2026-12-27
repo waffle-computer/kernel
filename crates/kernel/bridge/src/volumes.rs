@@ -1,4 +1,5 @@
 //! `statfs` and `fstatfs`: the kind of file system that a file is on, and its room.
+use crate::onward::{Led, through};
 use crate::program::{Path, Span, bad_address};
 use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
@@ -50,23 +51,28 @@ pub extern "C" fn path_statfs(
     out: u32,
     size: u32,
 ) -> Done {
-    const CALL: Call = Call::Room;
-    turns(bytes);
-    match tell_room(directory, flags, path, bytes, room_for(out, size)) {
-        Some(told) => finish(CALL, bytes, errno_of(told)),
-        None => elsewhere(CALL, path, bytes, || {
-            slow::path_statfs(directory, flags, path, bytes, out, size)
-        }),
-    }
+    through(
+        Call::Room,
+        path,
+        bytes,
+        0,
+        |led| {
+            let told = tell_room(led, directory, flags, path, bytes, room_for(out, size));
+            told.map(errno_of)
+        },
+        || slow::path_statfs(directory, flags, path, bytes, out, size),
+    )
 }
 #[inline(always)]
 fn tell_room(
+    mut led: Led,
     directory: i32,
     flags: i32,
     path: u32,
     bytes: u32,
     out: Result<Span, Errno>,
 ) -> Here<()> {
+    turns(bytes);
     let out = match out {
         Ok(out) => out,
         Err(errno) => return Some(Err(errno.into())),
@@ -75,8 +81,7 @@ fn tell_room(
         return bad_address();
     };
     let told = Starts::at(directory).find(|directory, _| {
-        path.send();
-        registers::statfs(directory, flags & wire::FOLLOW, path).result()
+        registers::statfs(directory, flags & wire::FOLLOW, led.first(path)).result()
     })?;
     Some(told.map(|_| out.fill_from_stage()))
 }

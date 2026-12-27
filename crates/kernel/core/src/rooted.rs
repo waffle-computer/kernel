@@ -329,7 +329,7 @@ impl Path {
             count_link(area)?;
             who = rule.behind(who, directory, child)?;
             bytes = size_of_link(child).ok_or(Errno::ENOENT)?;
-            lay_out_link(area, Side::First, child, bytes);
+            lay_out_link(area, child, bytes, area.path(Side::First));
             is_own_name = false;
             start = if path.byte(0) == SLASH {
                 rule.top(true)?

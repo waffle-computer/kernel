@@ -1,8 +1,9 @@
 //! Calls that change names: `mkdir`, `mkfifo`, `symlink`, `link`, `rename`, `unlink` and `rmdir`.
+use crate::onward::{Led, through};
 use crate::program::{Path, Span, bad_address};
 use crate::registers;
 use crate::starts::Starts;
-use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
+use crate::turns::{Call, Done, caller, finish, turns};
 use crate::{Here, errno_of, host, with_path};
 use abi::layout::{Errno, wire};
 use abi::{Answer, MAKE_FIFO, RefusalOf};
@@ -68,6 +69,7 @@ mod slow {
 /// A call with two, or with a path and a text.
 #[inline(always)]
 fn with_both(
+    mut led: Led,
     mut starts: Starts,
     path: u32,
     bytes: u32,
@@ -80,8 +82,7 @@ fn with_both(
         return bad_address();
     };
     starts.find(|from, to| {
-        path.send();
-        other.send_second();
+        let (path, other) = (led.first(path), led.second(other));
         call(from, path, to, other).result()
     })
 }
@@ -112,15 +113,19 @@ pub fn reap() {
 const PRIVATE: i32 = 0o700;
 #[unsafe(export_name = "wasi_snapshot_preview1.path_create_directory")]
 pub extern "C" fn path_create_directory(directory: i32, path: u32, bytes: u32) -> Done {
-    const CALL: Call = Call::MakeDirectoryPrivately;
-    match with_path(directory, path, bytes, |directory, path| {
-        registers::mknod(directory, PRIVATE, path)
-    }) {
-        Some(made) => finish(CALL, bytes, errno_of(made)),
-        None => elsewhere(CALL, path, bytes, || {
-            slow::path_create_directory(directory, path, bytes)
-        }),
-    }
+    through(
+        Call::MakeDirectoryPrivately,
+        path,
+        bytes,
+        0,
+        |led| {
+            let made = with_path(led, directory, path, bytes, |directory, path| {
+                registers::mknod(directory, PRIVATE, path)
+            });
+            made.map(errno_of)
+        },
+        || slow::path_create_directory(directory, path, bytes),
+    )
 }
 #[unsafe(export_name = "runtime_fs.path_create_directory_mode")]
 pub extern "C" fn path_create_directory_mode(
@@ -129,28 +134,36 @@ pub extern "C" fn path_create_directory_mode(
     bytes: u32,
     mode: i32,
 ) -> Done {
-    const CALL: Call = Call::MakeDirectory;
     let mode_only = mode & !(MAKE_FIFO as i32);
-    match with_path(directory, path, bytes, |directory, path| {
-        registers::mknod(directory, mode_only, path)
-    }) {
-        Some(made) => finish(CALL, bytes, errno_of(made)),
-        None => elsewhere(CALL, path, bytes, || {
-            slow::path_create_directory_mode(directory, path, bytes, mode)
-        }),
-    }
+    through(
+        Call::MakeDirectory,
+        path,
+        bytes,
+        0,
+        |led| {
+            let made = with_path(led, directory, path, bytes, |directory, path| {
+                registers::mknod(directory, mode_only, path)
+            });
+            made.map(errno_of)
+        },
+        || slow::path_create_directory_mode(directory, path, bytes, mode),
+    )
 }
 #[unsafe(export_name = "runtime_fs.path_mkfifo")]
 pub extern "C" fn path_mkfifo(directory: i32, path: u32, bytes: u32, mode: i32) -> Done {
-    const CALL: Call = Call::MakeFifo;
-    match with_path(directory, path, bytes, |directory, path| {
-        registers::mknod(directory, mode | MAKE_FIFO as i32, path)
-    }) {
-        Some(made) => finish(CALL, bytes, errno_of(made)),
-        None => elsewhere(CALL, path, bytes, || {
-            slow::path_mkfifo(directory, path, bytes, mode)
-        }),
-    }
+    through(
+        Call::MakeFifo,
+        path,
+        bytes,
+        0,
+        |led| {
+            let made = with_path(led, directory, path, bytes, |directory, path| {
+                registers::mknod(directory, mode | MAKE_FIFO as i32, path)
+            });
+            made.map(errno_of)
+        },
+        || slow::path_mkfifo(directory, path, bytes, mode),
+    )
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.path_symlink")]
 pub extern "C" fn path_symlink(
@@ -164,21 +177,25 @@ pub extern "C" fn path_symlink(
         turns(0);
         return finish(Call::Symlink, 0, Errno::EFAULT as i32);
     }
-    let starts = Starts::at(directory);
-    let made = with_both(
-        starts,
+    through(
+        Call::Symlink,
         path,
         bytes,
-        text,
         text_bytes,
-        |directory, path, _, text| registers::symlink(directory, path, 0, text),
-    );
-    match made {
-        Some(made) => finish(Call::Symlink, bytes + text_bytes, errno_of(made)),
-        None => elsewhere(Call::Symlink, path, bytes, || {
-            slow::path_symlink(text, text_bytes, directory, path, bytes)
-        }),
-    }
+        |led| {
+            let made = with_both(
+                led,
+                Starts::at(directory),
+                path,
+                bytes,
+                text,
+                text_bytes,
+                |directory, path, _, text| registers::symlink(directory, path, 0, text),
+            );
+            made.map(errno_of)
+        },
+        || slow::path_symlink(text, text_bytes, directory, path, bytes),
+    )
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.path_link")]
 pub extern "C" fn path_link(
@@ -190,21 +207,27 @@ pub extern "C" fn path_link(
     other: u32,
     other_bytes: u32,
 ) -> Done {
-    let starts = Starts::of_two(from, to);
-    let linked = with_both(
-        starts,
+    through(
+        Call::Link,
         path,
         bytes,
-        other,
         other_bytes,
-        |from, path, to, other| registers::link(flags & wire::FOLLOW, from, path, to, other),
-    );
-    match linked {
-        Some(linked) => finish(Call::Link, bytes + other_bytes, errno_of(linked)),
-        None => elsewhere(Call::Link, path, bytes, || {
-            slow::path_link(from, flags, path, bytes, to, other, other_bytes)
-        }),
-    }
+        |led| {
+            let linked = with_both(
+                led,
+                Starts::of_two(from, to),
+                path,
+                bytes,
+                other,
+                other_bytes,
+                |from, path, to, other| {
+                    registers::link(flags & wire::FOLLOW, from, path, to, other)
+                },
+            );
+            linked.map(errno_of)
+        },
+        || slow::path_link(from, flags, path, bytes, to, other, other_bytes),
+    )
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.path_rename")]
 pub extern "C" fn path_rename(
@@ -215,36 +238,56 @@ pub extern "C" fn path_rename(
     other: u32,
     other_bytes: u32,
 ) -> Done {
-    let starts = Starts::of_two(from, to);
-    let moved = with_both(starts, path, bytes, other, other_bytes, registers::rename);
-    match and_reap(moved) {
-        Some(moved) => finish(Call::Rename, bytes + other_bytes, errno_of(moved)),
-        None => elsewhere(Call::Rename, path, bytes, || {
-            slow::path_rename(from, path, bytes, to, other, other_bytes)
-        }),
-    }
+    through(
+        Call::Rename,
+        path,
+        bytes,
+        other_bytes,
+        |led| {
+            let starts = Starts::of_two(from, to);
+            let moved = with_both(
+                led,
+                starts,
+                path,
+                bytes,
+                other,
+                other_bytes,
+                registers::rename,
+            );
+            and_reap(moved).map(errno_of)
+        },
+        || slow::path_rename(from, path, bytes, to, other, other_bytes),
+    )
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.path_unlink_file")]
 pub extern "C" fn path_unlink_file(directory: i32, path: u32, bytes: u32) -> Done {
-    let removed = with_path(directory, path, bytes, |directory, path| {
-        registers::remove(directory, 0, path)
-    });
-    match and_reap(removed) {
-        Some(removed) => finish(Call::Unlink, bytes, errno_of(removed)),
-        None => elsewhere(Call::Unlink, path, bytes, || {
-            slow::path_unlink_file(directory, path, bytes)
-        }),
-    }
+    through(
+        Call::Unlink,
+        path,
+        bytes,
+        0,
+        |led| {
+            let removed = with_path(led, directory, path, bytes, |directory, path| {
+                registers::remove(directory, 0, path)
+            });
+            and_reap(removed).map(errno_of)
+        },
+        || slow::path_unlink_file(directory, path, bytes),
+    )
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.path_remove_directory")]
 pub extern "C" fn path_remove_directory(directory: i32, path: u32, bytes: u32) -> Done {
-    let removed = with_path(directory, path, bytes, |directory, path| {
-        registers::remove(directory, 1, path)
-    });
-    match and_reap(removed) {
-        Some(removed) => finish(Call::RemoveDirectory, bytes, errno_of(removed)),
-        None => elsewhere(Call::RemoveDirectory, path, bytes, || {
-            slow::path_remove_directory(directory, path, bytes)
-        }),
-    }
+    through(
+        Call::RemoveDirectory,
+        path,
+        bytes,
+        0,
+        |led| {
+            let removed = with_path(led, directory, path, bytes, |directory, path| {
+                registers::remove(directory, 1, path)
+            });
+            and_reap(removed).map(errno_of)
+        },
+        || slow::path_remove_directory(directory, path, bytes),
+    )
 }

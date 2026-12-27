@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = 330745930;
+pub const VERSION: i32 = -1130377486;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -1634,6 +1634,7 @@ pub mod answer {
     pub const LIMITED: i32 = -65539;
     pub const LIMITED_ONCE: i32 = -65540;
     pub const FROM_PAGE: i32 = -65541;
+    pub const OUTSIDE: i32 = -65542;
     pub const BUSY: i32 = -2147483647;
     pub const NEEDS: i32 = -2147483646;
     pub const NOT_HERE: i32 = -2147483648;
@@ -1734,6 +1735,14 @@ pub mod folder_file {
     pub const TYPE: u32 = 15;
     pub const NUMBER_SHIFT: u32 = 4;
 }
+pub mod ticket {
+    pub const NO_TICKET: i32 = -1;
+}
+pub mod goes_on {
+    pub const ANEW: i32 = -131072;
+    pub const FIRST_PATH: i32 = 1;
+    pub const SECOND_PATH: i32 = 2;
+}
 crate::numbered! { Making
     Directory = 1,
     Attributes = 2,
@@ -1810,8 +1819,12 @@ pub mod area {
     pub const ASKER: u32 = 91248;
     pub const WANTED: u32 = 91252;
     pub const CLOSED: u32 = 91312;
-    pub const ASIDE: u32 = 91328;
-    pub const NAMED: u32 = 95488;
+    pub const LEFT: u32 = 91316;
+    pub const LEFT_BYTES: u32 = 24;
+    pub const LEFT_ROOM: u32 = 2;
+    pub const OUTSIDE: u32 = 91364;
+    pub const ASIDE: u32 = 91392;
+    pub const NAMED: u32 = 95552;
     pub const NAMES_KEPT: u32 = 256;
     pub const PATH_BYTES: u32 = 4096;
     pub const LONGEST_PATH: u32 = 4095;
@@ -1823,7 +1836,7 @@ pub mod area {
     pub const KEPT: u32 = 8384;
     pub const KEPT_BITS: u32 = 9;
     pub const KEPT_BYTES: u32 = 160;
-    pub const BYTES: u32 = 96512;
+    pub const BYTES: u32 = 96576;
 }
 pub mod lane {
     pub const WINDOW_BYTES: u32 = 131072;
@@ -1870,6 +1883,25 @@ pub mod asked {
     pub const CHANGED: u32 = 40;
     pub const LED: u32 = 48;
     pub const WORDS: u32 = 56;
+}
+pub mod left {
+    pub const DIRECTORY: u32 = 0;
+    pub const FROM: u32 = 4;
+    pub const UNREAD: u32 = 8;
+    pub const ERRNO: u32 = 12;
+    pub const WANTS_NAME: u32 = 16;
+    pub const PASSED: u32 = 20;
+    pub const WORDS: u32 = 24;
+}
+pub mod outside_facts {
+    pub const UID: u32 = 0;
+    pub const GID: u32 = 4;
+    pub const UMASK: u32 = 8;
+    pub const DEVICE: u32 = 12;
+    pub const FLAGS: u32 = 16;
+    pub const TYPE: u32 = 20;
+    pub const FILE: u32 = 24;
+    pub const WORDS: u32 = 28;
 }
 pub mod program {
     pub const CONTENTS: u32 = 0;

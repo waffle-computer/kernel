@@ -5,6 +5,7 @@ use crate::attributes::may_use;
 use crate::calls::{Caller, Given};
 use crate::create::make_named;
 use crate::files::find_node;
+use crate::outside::not_there;
 use crate::stat::Head64;
 use abi::Refusal;
 use abi::layout::{Domain, Errno, FileType, may, store};
@@ -55,7 +56,8 @@ pub fn at_path(
     start: i32,
     bytes: u32,
 ) -> Packed<Result<SocketId, Refusal>> {
-    Packed::new(find_file(quiet, Caller::of(caller), start, bytes))
+    let found = find_file(quiet, Caller::of(caller), start, bytes);
+    Packed::new(found.map_err(not_there))
 }
 #[inline(always)]
 fn find_file(quiet: Quiet, me: Caller, start: i32, bytes: u32) -> Result<SocketId, Refusal> {
@@ -125,6 +127,7 @@ pub fn bind_to_path(
         set_name(*edit, row, name);
         Ok(())
     })
+    .map_err(not_there)
 }
 #[inline(always)]
 fn is_taken(refusal: Refusal) -> Refusal {

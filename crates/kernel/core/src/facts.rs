@@ -172,7 +172,7 @@ fn tell(
     if let Some(link) = found.filter(is_link)
         && let Some(bytes) = size_of_link(link)
     {
-        lay_out_link(area, Side::First, link, bytes);
+        lay_out_link(area, link, bytes, area.path(Side::First));
         facts.text_bytes().put(bytes);
     }
     Ok(())

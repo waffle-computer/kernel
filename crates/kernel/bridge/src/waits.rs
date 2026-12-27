@@ -315,7 +315,7 @@ fn handled(state: u32) -> Handled {
 fn go_on(state: u32, until: f64, reply: Reply) -> Next {
     match reply.result() {
         Ok(_) => Next::new(state, AGAIN),
-        Err(StopOf::Refused(RefusalOf::NotHere | RefusalOf::FromPage)) => {
+        Err(StopOf::Refused(RefusalOf::NotHere | RefusalOf::Outside | RefusalOf::FromPage)) => {
             Next::new(state, answer::NOT_HERE)
         }
         Err(StopOf::Refused(RefusalOf::Errno(failure))) => Next::new(state, failure.number()),

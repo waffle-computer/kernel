@@ -5,6 +5,7 @@ use super::{add, remove};
 use crate::attributes::may_use;
 use crate::calls::{AT_CWD, Caller, Given, begin};
 use crate::files::find_node;
+use crate::outside::not_there;
 use crate::proc;
 use crate::stat::Head64;
 use abi::layout::{Errno, FileKind, InotifyState, may, watch_bit};
@@ -44,6 +45,7 @@ pub extern "C" fn watch_file(
         may_use(quiet, caller, asked.who, node, follows, may::READ).unpack()?;
         add(locked, inotify, node, mask)
     })
+    .map_err(not_there)
     .into()
 }
 /// What Linux looks at before the path.

@@ -73,6 +73,8 @@ impl Starts {
                     self.hand_over();
                     break None;
                 }
+                // The kernel has said in which open file the path is, so nobody has to look for its start again.
+                Err(RefusalOf::Outside) => break None,
                 Err(RefusalOf::Busy) => host::wait_for_lock(),
                 Err(needs @ (RefusalOf::Needs | RefusalOf::FromPage)) => {
                     let is_from_page = needs == RefusalOf::FromPage;

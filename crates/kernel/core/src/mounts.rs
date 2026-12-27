@@ -6,7 +6,8 @@ use crate::entries::take_away;
 use crate::files::{find_node, open_nodes};
 use crate::inodes::{Times, dirty_inode};
 use crate::names::{let_die, lose_name, reap_apart};
-use crate::path::Who;
+use crate::outside;
+use crate::path::{Who, skip_slashes};
 use crate::stat::{Head64, Question};
 use crate::whole_path::name_in;
 use abi::layout::{Errno, FileType, MountState, mode_flag};
@@ -15,6 +16,7 @@ use ground::edit::{Edit, Names, edit};
 use ground::host;
 use ground::ids::{EntryId, InodeId, Node, VolumeId};
 use ground::lock::{Outside, Quiet};
+use ground::tables::area::{Area, Side};
 use ground::tables::processes::{Gid, Uid};
 use ground::tables::store::{Mode, head};
 use ground::word::Named;
@@ -33,8 +35,8 @@ pub struct Room {
     pub pages: u32,
     pub own_room: u32,
 }
-/// Mounts a new, empty volume on a directory. The answer is its number. `mode` can have `NAMES_COMPUTED`, for `/proc`, and `pages` is
-/// how many its files may fill. When `own_room` is 1, these don't count for what all files in memory may have together. The path is
+/// Mounts a new, empty volume on a directory. The answer is its number. `mode` can have `NAMES_COMPUTED`, for `/proc`, or `OUTSIDE`, for a
+/// folder of the computer, and `pages` is how many its files may fill. When `own_room` is 1, these don't count for what all files in memory may have together. The path is
 /// on the stage, and begins at the root.
 #[unsafe(no_mangle)]
 pub extern "C" fn mount(caller: u32, mode: u32, pages: u32, own_room: u32, bytes: u32) -> Answer {
@@ -78,6 +80,7 @@ fn asked(me: Caller, bytes: u32) -> Result<Question, Errno> {
         bytes,
         follow: true,
         path: Head64::at(me.area().staged(0)).cut(bytes),
+        passed: 0,
     })
 }
 
@@ -149,7 +152,20 @@ pub fn hide(
 }
 #[inline(always)]
 fn directory_at(quiet: Quiet, question: Question) -> Result<InodeId, Refusal> {
-    as_directory(find_node(quiet, question)?)
+    match find_node(quiet, question) {
+        Err(Refusal::Outside) => Ok(folder_at(question.area)?),
+        found => as_directory(found?),
+    }
+}
+/// The path has led to a folder of the computer. The directory that stands for it is in the tables, and nothing can be mounted in it.
+#[inline(always)]
+fn folder_at(area: &Area) -> Result<InodeId, Errno> {
+    let left = outside::left(area, Side::First);
+    let rest = area.path(Side::Second).part(0, left.unread().get());
+    if skip_slashes(rest, 0, rest.len()) < rest.len() {
+        return Err(Errno::ENOTSUP);
+    }
+    left.directory().get().ok_or(Errno::ENOTSUP)
 }
 /// What can have a volume mounted on it.
 #[inline(always)]

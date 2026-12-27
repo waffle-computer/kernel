@@ -1,4 +1,5 @@
 //! What a file is, and what a program changes of it besides its names and bytes: `fstat`, `chmod`, `utimensat` and `access`.
+use crate::onward::{Led, through};
 use crate::paths::tell;
 use crate::program::{Path, Span, bad_address};
 use crate::registers::{self, Found};
@@ -80,10 +81,10 @@ mod slow {
 const SHORT_STAT_BYTES: u32 = 64;
 /// Asks what is at a descriptor, or at a path that starts there, and tells the program with the first `BYTES` of the fields.
 #[inline(always)]
-pub fn told<const BYTES: u32>(
+fn told<const BYTES: u32>(
     at: i32,
     out: u32,
-    ask: impl Fn(i32) -> (Answer, Found),
+    mut ask: impl FnMut(i32) -> (Answer, Found),
 ) -> Here<u32> {
     let Some(out) = Span::of(out, BYTES) else {
         return bad_address();
@@ -97,6 +98,24 @@ pub fn told<const BYTES: u32>(
         answer
     })
 }
+/// The same for a path, as the number that its program gets.
+#[inline(always)]
+pub fn told_of_path<const BYTES: u32>(
+    mut led: Led,
+    directory: i32,
+    flags: i32,
+    path: u32,
+    bytes: u32,
+    out: u32,
+) -> Option<i32> {
+    turns(bytes);
+    let told = Path::of(path, bytes).map_or_else(bad_address, |path| {
+        told::<BYTES>(directory, out, |directory| {
+            registers::stat(directory, flags & wire::FOLLOW, led.first(path))
+        })
+    });
+    told.map(errno_of)
+}
 #[unsafe(export_name = "wasi_snapshot_preview1.path_filestat_get")]
 pub extern "C" fn path_filestat_get(
     directory: i32,
@@ -105,20 +124,14 @@ pub extern "C" fn path_filestat_get(
     bytes: u32,
     out: u32,
 ) -> Done {
-    const CALL: Call = Call::StatShort;
-    turns(bytes);
-    let answer = Path::of(path, bytes).map_or_else(bad_address, |path| {
-        told::<SHORT_STAT_BYTES>(directory, out, |directory| {
-            path.send();
-            registers::stat(directory, flags & wire::FOLLOW, path)
-        })
-    });
-    match answer {
-        Some(answer) => finish(CALL, bytes, errno_of(answer)),
-        None => elsewhere(CALL, path, bytes, || {
-            slow::path_filestat_get(directory, flags, path, bytes, out)
-        }),
-    }
+    through(
+        Call::StatShort,
+        path,
+        bytes,
+        0,
+        |led| told_of_path::<SHORT_STAT_BYTES>(led, directory, flags, path, bytes, out),
+        || slow::path_filestat_get(directory, flags, path, bytes, out),
+    )
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_filestat_get")]
 pub extern "C" fn fd_filestat_get(fd: i32, out: u32) -> Done {
@@ -161,16 +174,20 @@ pub extern "C" fn path_filestat_set_mode(
     flags: i32,
     mode: i32,
 ) -> Done {
-    const CALL: Call = Call::SetMode;
     let asked = mode & store::PERMISSIONS | follow_bit(flags, follow::WITH_MODE);
-    match with_path(directory, path, bytes, |directory, path| {
-        registers::chmod(directory, asked, path)
-    }) {
-        Some(set) => finish(CALL, bytes, errno_of(set)),
-        None => elsewhere(CALL, path, bytes, || {
-            slow::path_filestat_set_mode(directory, path, bytes, flags, mode)
-        }),
-    }
+    through(
+        Call::SetMode,
+        path,
+        bytes,
+        0,
+        |led| {
+            let set = with_path(led, directory, path, bytes, |directory, path| {
+                registers::chmod(directory, asked, path)
+            });
+            set.map(errno_of)
+        },
+        || slow::path_filestat_set_mode(directory, path, bytes, flags, mode),
+    )
 }
 #[unsafe(export_name = "runtime_fs.fd_filestat_set_mode")]
 pub extern "C" fn fd_filestat_set_mode(fd: i32, mode: i32) -> Done {
@@ -206,17 +223,20 @@ pub extern "C" fn path_filestat_set_times(
     modified: i64,
     which: i32,
 ) -> Done {
-    const CALL: Call = Call::SetTimes;
     let follow = flags & wire::FOLLOW;
-    let set = with_path(directory, path, bytes, |directory, path| {
-        registers::set_times_at(directory, follow, path, which, accessed, modified)
-    });
-    match set {
-        Some(set) => finish(CALL, bytes, errno_of(set)),
-        None => elsewhere(CALL, path, bytes, || {
-            slow::path_filestat_set_times(directory, flags, path, bytes, accessed, modified, which)
-        }),
-    }
+    through(
+        Call::SetTimes,
+        path,
+        bytes,
+        0,
+        |led| {
+            let set = with_path(led, directory, path, bytes, |directory, path| {
+                registers::set_times_at(directory, follow, path, which, accessed, modified)
+            });
+            set.map(errno_of)
+        },
+        || slow::path_filestat_set_times(directory, flags, path, bytes, accessed, modified, which),
+    )
 }
 
 // Whether the program may use a file
@@ -237,12 +257,17 @@ pub extern "C" fn path_access(
         return finish(CALL, bytes, Errno::EINVAL as i32);
     }
     let asked = wanted | follow_bit(flags, follow::WITH_RIGHTS);
-    match with_path(directory, path, bytes, |directory, path| {
-        registers::access(directory, asked, path)
-    }) {
-        Some(may) => finish(CALL, bytes, errno_of(may)),
-        None => elsewhere(CALL, path, bytes, || {
-            slow::path_access(directory, path, bytes, wanted, flags)
-        }),
-    }
+    through(
+        CALL,
+        path,
+        bytes,
+        0,
+        |led| {
+            let may = with_path(led, directory, path, bytes, |directory, path| {
+                registers::access(directory, asked, path)
+            });
+            may.map(errno_of)
+        },
+        || slow::path_access(directory, path, bytes, wanted, flags),
+    )
 }
