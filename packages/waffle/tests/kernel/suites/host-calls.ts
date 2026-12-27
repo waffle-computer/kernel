@@ -20,7 +20,7 @@ import { programFile } from "../runner/programs.ts"
 import { ran } from "../runner/ran.ts"
 import { MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import { answerOf, type TestRun } from "../runner/test-run.ts"
-import { checkOutput, OF_CASES, olderPrograms } from "./page-calls.ts"
+import { checkOutput, knownIn, OF_CASES, olderPrograms } from "./page-calls.ts"
 
 const Host = { Bun: "bun", Node: "node" } as const
 type Host = (typeof Host)[keyof typeof Host]
@@ -303,11 +303,13 @@ async function hostCalls(run: TestRun): Promise<void> {
     host = new HostProcess(run, command)
     await host.ready
   }
-  const names = (await host.ask<Named[]>("names")).filter(([name]) => !ONLY_IN_PAGE.includes(name))
-  const calls = names.map(([name, fails]) => ({
-    name,
-    known: fails ?? undefined,
-    work: () => host.ask<string | undefined>("run", name),
+  const names = (await host.ask<Named[]>("names")).filter(
+    ({ name }) => !ONLY_IN_PAGE.includes(name),
+  )
+  const calls = names.map((one) => ({
+    name: one.name,
+    known: knownIn(one),
+    work: () => host.ask<string | undefined>("run", one.name),
   }))
   const programs = (await olderPrograms()).map((program) => ({
     name: `run: ${program.name}`,

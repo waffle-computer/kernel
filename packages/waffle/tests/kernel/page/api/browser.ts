@@ -95,9 +95,13 @@ async function locksNow() {
 }
 
 const pageCases = {
-  /** `fails` is the reason why the kernel fails it. */
   list: () =>
-    Array.from(all, ([name, { fails, isLarge = false }]) => ({ name, known: fails, isLarge })),
+    Array.from(all, ([name, { fails, failsInTypeScript, isLarge = false }]) => ({
+      name,
+      fails,
+      failsInTypeScript,
+      isLarge,
+    })),
   /** Answers what is wrong, or nothing. The volumes that the case has made are gone then. */
   async run(name: string): Promise<string | undefined> {
     const { right, got } = all.get(name)!
