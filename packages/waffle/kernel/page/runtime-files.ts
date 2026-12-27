@@ -71,7 +71,7 @@ const told = (body: Body | null, onPiece: () => void): Body | null =>
  * does with files that are there, such as compiling them, has no limit.
  */
 export async function loading<T>(
-  work: (load: Load) => Promise<T>,
+  work: (load: Load, over: AbortSignal) => Promise<T>,
   { signal, startLimit }: HowToLoad = {},
 ): Promise<T> {
   const over = new AbortController()
@@ -84,7 +84,7 @@ export async function loading<T>(
     return file
   }
   try {
-    return await unlessAborted(clock.wait(work(load)), signal)
+    return await unlessAborted(clock.wait(work(load, over.signal)), signal)
   } catch (cause) {
     if (!(cause instanceof TookTooLong)) throw cause
     const [first = ""] = missing

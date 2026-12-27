@@ -22,6 +22,7 @@ import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import type { CoreModules } from "../core/core.ts"
 import type { CoreSource, GetModule, ModuleOf } from "../core/source.ts"
 import type { Areas } from "../core/tables.ts"
+import type { Gates } from "../core/load.ts"
 import { watchesFor } from "../core-install.ts"
 import { addFeatures } from "../features.ts"
 import { makeBell } from "../lane/layout.ts"
@@ -228,6 +229,12 @@ interface PageSide {
   /** What the Workers get of it. */
   readonly modules?: CoreModules
 }
+/** What a start knows before it has loaded anything. */
+interface Ground extends Pick<SystemOptions, "onError"> {
+  readonly at: KernelLayout
+  readonly areas: Areas
+  readonly bell: BellOf
+}
 function kernelOn(memory: SharedArrayBuffer, at: KernelLayout, bell: BellOf): Kernel {
   addFeatures()
   const kernel = new Kernel(memory, at, PAGE_OWNER, bell)
@@ -241,11 +248,10 @@ function kernelOn(memory: SharedArrayBuffer, at: KernelLayout, bell: BellOf): Ke
 async function whileProgramsCome(
   source: CoreSource,
   moduleOf: ModuleOf,
-  { at, areas, bell }: { at: KernelLayout; areas: Areas; bell: BellOf },
-  haveAsked: Promise<void>,
-  onError: (error: unknown) => void,
+  { at, areas, bell, onError = console.error }: Ground,
+  gates: Gates,
 ): Promise<PageSide> {
-  const modules = await source.loadModules(moduleOf, at, areas, haveAsked)
+  const modules = await source.loadModules(moduleOf, at, areas, gates)
   const kernel = kernelOn(wordsOf(modules), at, bell)
   const core = new source.PageInRust(kernel, modules, onError)
   core.makeReady()
@@ -392,22 +398,29 @@ export class System {
     const bell = { worker: LANES, words: new Int32Array(makeBell()) }
     const asked = Promise.withResolvers<void>()
     if (firstPrograms) asked.resolve()
+    const admit = (bytes: number, over: AbortSignal): void => {
+      over.throwIfAborted()
+      counted?.add(bytes)
+    }
     // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
     const [{ rows, image }, inRust] = await loading(
-      (load) =>
+      (load, over) =>
         Promise.all([
           firstPrograms?.() ?? loadPrograms(load, options.sources, guests, asked.resolve),
           source &&
             whileProgramsCome(
               source,
               modulesOf(source, load, options.getModule),
-              { at, areas, bell },
-              asked.promise,
-              onError,
+              { at, areas, bell, onError },
+              { asked: asked.promise, admit: (bytes) => admit(bytes, over) },
             ),
         ]),
       options,
-    )
+    ).catch((error: unknown) => {
+      // No Worker has any of it yet.
+      counted?.end()
+      throw error
+    })
     const page = inRust ?? {
       kernel: kernelOn(counted?.makeTables(at) ?? newMemory(at), at, bell),
     }
@@ -423,7 +436,6 @@ export class System {
           (adapted?.byteLength ?? 0) +
           bell.words.byteLength,
       )
-      if (inRust) counted?.add(memory.byteLength)
       await unlessAborted(pageLock.held, signal)
       const { own, brought } = await openFiles(memory, at, image, options, pageLock, bell)
       const host = inRust ? { ...options.host, core: inRust.modules } : options.host

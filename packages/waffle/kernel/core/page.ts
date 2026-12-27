@@ -441,7 +441,11 @@ export class PageCore {
   }
   /** Makes what the first call would have to wait for. That uses nothing of the store, so there need not be one yet. */
   makeReady(): void {
-    this.current()
+    try {
+      this.instance ??= this.begin()
+    } catch {
+      // Nobody needs it yet, and a start that ends before never does. The first call tries again, and says why it fails.
+    }
   }
   private current(): Instance | undefined {
     if (this.kernel.mutex.held()) return undefined

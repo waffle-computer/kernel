@@ -1,14 +1,18 @@
 /** What a start does while its programs come, when the core is in Rust. The server, the browser's locks and the Workers are played. */
-import { afterAll, afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, describe, expect, type Mock, spyOn, test } from "bun:test"
 import { type CoreModules, RustCore } from "../../../kernel/core/core.ts"
 import { PageInRust } from "../../../kernel/core/page-in-rust.ts"
-import { type CoreSource, type ModuleOf, wordsOf } from "../../../kernel/core/source.ts"
-import { System } from "../../../kernel/page/system.ts"
+import { type CoreSource, wordsOf } from "../../../kernel/core/source.ts"
+import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
+import { System, type SystemOptions } from "../../../kernel/page/system.ts"
+import { bytes, declareSharedMemoryPlatform } from "../../../memory/platform.ts"
+import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
 import { Head, type Kernel, SharedStore } from "../core.ts"
-import { isInRust } from "../core/files.ts"
+import { buildOf, Core } from "../core/builds.ts"
+import { coreFile, isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
 import { PlayedLocks, PlayedWorker } from "./played.ts"
 import { chosenCore } from "./systems.ts"
@@ -17,9 +21,13 @@ await chooseForFile(afterAll)
 
 const Step = {
   MANIFEST: "manifest.json",
+  MODULE: "the module is there",
+  COMPILE: "a small module is compiled",
   TABLES: "the tables are made",
-  INSTANCE: "the page has its instance",
+  CORE: "the page has its core",
+  BESIDE: "the page has what makes its calls",
   LOCK: "the lock is asked for",
+  GRANT: "the lock is given",
   DISK: "the disk Worker starts",
 } as const
 const PROGRAMS = ["dash", "ls"]
@@ -27,14 +35,15 @@ const FILES = PROGRAMS.map((id) => `${id}.wasm`)
 const LIST = {
   programs: PROGRAMS.map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] })),
 }
-/** So long nothing happens by itself. */
-const QUIET_MS = 20
+const MADE = [Step.COMPILE, Step.COMPILE, Step.TABLES, Step.CORE, Step.BESIDE]
 /** A module with nothing in it. */
 const EMPTY = Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0)
+const MUCH = 2 ** 30
 
 const steps: string[] = []
-/** What the page has said about trouble that didn't end the start. */
+/** What the page has said about trouble that didn't end the start, and what nobody has heard. */
 const troubles: unknown[] = []
+const unheard: unknown[] = []
 const answers = new Map<string, PromiseWithResolvers<Response>>()
 const workers: PlayedWorker[] = []
 class StartedWorker extends PlayedWorker {
@@ -43,138 +52,295 @@ class StartedWorker extends PlayedWorker {
     workers.push(this)
   }
 }
-let fetches: Mock<typeof fetch>
-useGlobalWorkerRestore(afterEach)
-beforeEach(() => {
-  steps.length = troubles.length = 0
-  workers.length = 0
-  answers.clear()
-  swapGlobalWorker(StartedWorker)
-  const played = (address: unknown): Promise<Response> => {
-    const file = String(address).split("/").at(-1)!
-    const answer = Promise.withResolvers<Response>()
-    steps.push(file)
-    answers.set(file, answer)
-    return answer.promise
-  }
-  fetches = spyOn(globalThis, "fetch").mockImplementation(
-    Object.assign(played, { preconnect: () => {} }),
-  )
-})
-afterEach(() => fetches.mockRestore())
-
+const hear = (reason: unknown): void => void unheard.push(reason)
+/** Whatever needs no answer from outside has happened then. */
+const turn = (): Promise<void> => new Promise((resolve) => setTimeout(resolve))
 const until = async (isTrue: () => boolean): Promise<void> => {
   while (!isTrue()) await Bun.sleep(1)
 }
 const answer = (file: string, response: Response): void => answers.get(file)!.resolve(response)
-
-/** The tables of the start, as soon as there are some. */
-let words: Int32Array = new Int32Array()
-class NotedPage extends PageInRust {
-  constructor(kernel: Kernel, modules: CoreModules, onError: (error: unknown) => void) {
-    super(kernel, modules, onError, () => {
-      const core = new RustCore(modules, kernel)
-      steps.push(Step.INSTANCE)
-      return core
-    })
-  }
-}
-const notedCore = (core: CoreSource, others: Partial<CoreSource> = {}): CoreSource => ({
-  ...core,
-  PageInRust: NotedPage,
-  async loadModules(...how) {
-    const modules = await core.loadModules(...how)
-    const [, { base }] = how
-    words = new Int32Array(wordsOf(modules), base * Int32Array.BYTES_PER_ELEMENT)
-    steps.push(Step.TABLES)
-    return modules
-  },
-  ...others,
-})
-/** The disk Worker lives until this is resolved. */
-let life = Promise.withResolvers<void>()
-function begin(others?: Partial<CoreSource>): Promise<System> {
-  life = Promise.withResolvers()
-  const played = new PlayedLocks()
-  const locks: Locks = {
-    request(name, options, use) {
-      steps.push(Step.LOCK)
-      return played.request(name, options, use)
-    },
-  }
-  return System.boot({
-    core: notedCore(chosenCore.core!, others),
-    locks,
-    volume: "one",
-    onError: (error) => troubles.push(error),
-    startDisk: async ({ memory, at, life: name }) => {
-      steps.push(Step.DISK)
-      void played.request(lifeLock(name), {}, () => life.promise)
-      SharedStore.format(memory, at, false)
-      return new PlayedWorker() as unknown as Worker
-    },
-  })
-}
 const failureOf = (start: Promise<unknown>): Promise<unknown> =>
   start.then(
     () => "started",
     (error: unknown) => error,
   )
 
-test.if(isInRust())(
-  "the programs are asked for first, and the page's instance is there before they have come",
-  async () => {
-    const start = failureOf(begin())
-    await until(() => steps.length > 0)
-    await Bun.sleep(QUIET_MS)
-    expect(steps).toEqual([Step.MANIFEST])
-    answer(Step.MANIFEST, Response.json(LIST))
-    await until(() => steps.includes(Step.INSTANCE))
-    await Bun.sleep(QUIET_MS)
-    const early = [Step.MANIFEST, ...FILES, Step.TABLES, Step.INSTANCE]
-    // Nobody has looked at the volume yet, or made a store in the tables.
-    expect(steps).toEqual(early)
-    expect(words[Head.PAGES]).toBe(0)
-    expect(troubles).toEqual([])
-    for (const file of FILES) answer(file, new Response(EMPTY))
-    await until(() => workers.length > 0)
-    expect(steps.slice(0, early.length + 2)).toEqual(early.concat(Step.LOCK, Step.DISK))
-    life.resolve()
-    expect(String(await start)).toContain("the disk Worker has ended")
-  },
-)
-const refused = new Error("no core today")
-const noModule: ModuleOf = () => Promise.reject(refused)
-test.if(isInRust())(
-  "a core that can't be loaded ends the start before the list is there",
-  async () => {
-    const { loadModules } = chosenCore.core!
-    const start = begin({ loadModules: (_, ...others) => loadModules(noModule, ...others) })
-    expect(await failureOf(start)).toBe(refused)
-    expect(steps).toEqual([Step.MANIFEST])
-  },
-)
-test.if(isInRust())(
-  "a core with nothing in it ends the start while the programs come",
-  async () => {
-    const { loadModules } = chosenCore.core!
-    const empty: ModuleOf = () => WebAssembly.compile(EMPTY)
-    const start = failureOf(begin({ loadModules: (_, ...others) => loadModules(empty, ...others) }))
-    await until(() => steps.length > 0)
-    answer(Step.MANIFEST, Response.json(LIST))
-    expect(await start).toBeInstanceOf(Error)
-    expect(steps).toEqual([Step.MANIFEST, ...FILES])
-  },
-)
-test.if(isInRust())("without a list the start ends, and makes nothing for it", async () => {
-  const unheard: unknown[] = []
-  const hear = (reason: unknown): void => void unheard.push(reason)
+let fetches: Mock<typeof fetch>
+let compiles: Mock<typeof WebAssembly.compile>
+const { compile, Memory } = WebAssembly
+/** No other memory is made here. */
+class NotedMemory extends Memory {
+  constructor(asked: WebAssembly.MemoryDescriptor) {
+    super(asked)
+    steps.push(Step.TABLES)
+  }
+}
+useGlobalWorkerRestore(afterEach)
+beforeEach(() => {
+  steps.length = troubles.length = unheard.length = workers.length = 0
+  answers.clear()
+  swapGlobalWorker(StartedWorker)
   process.on("unhandledRejection", hear)
-  const start = failureOf(begin())
-  await until(() => steps.length > 0)
-  answer(Step.MANIFEST, new Response("", { status: 503 }))
-  expect(await start).toMatchObject({ name: "RuntimeFileError", status: 503 })
-  await Bun.sleep(QUIET_MS)
+  const played = (address: unknown): Promise<Response> => {
+    const file = String(address).split("/").at(-1)!
+    const response = Promise.withResolvers<Response>()
+    steps.push(file)
+    answers.set(file, response)
+    return response.promise
+  }
+  fetches = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(played, { preconnect: () => {} }),
+  )
+  WebAssembly.Memory = NotedMemory
+  compiles = spyOn(WebAssembly, "compile").mockImplementation(((source: BufferSource) => {
+    steps.push(Step.COMPILE)
+    return compile(source)
+  }) as typeof compile)
+})
+afterEach(() => {
+  fetches.mockRestore()
+  compiles.mockRestore()
+  WebAssembly.Memory = Memory
   process.off("unhandledRejection", hear)
-  expect({ steps, unheard }).toEqual({ steps: [Step.MANIFEST], unheard: [] })
+})
+
+class NotedCore extends RustCore {
+  override beside(...how: Parameters<RustCore["beside"]>): ReturnType<RustCore["beside"]> {
+    const made = super.beside(...how)
+    steps.push(Step.BESIDE)
+    return made
+  }
+}
+const noInstance = new Error("no instance today")
+const notedPage = (isBroken: boolean): typeof PageInRust =>
+  class extends PageInRust {
+    constructor(kernel: Kernel, modules: CoreModules, onError: (error: unknown) => void) {
+      super(kernel, modules, onError, () => {
+        const core = new NotedCore(modules, kernel)
+        steps.push(Step.CORE)
+        if (isBroken) throw noInstance
+        return core
+      })
+    }
+  }
+
+interface Played extends Pick<SystemOptions, "counted" | "signal"> {
+  /** The page can't make its instance. */
+  readonly isBroken?: boolean
+}
+/** One start. Its module and its lock come when the test says so. */
+function begin({ isBroken = false, ...options }: Played = {}) {
+  const core = chosenCore.core!
+  const module = Promise.withResolvers<WebAssembly.Module>()
+  const lock = Promise.withResolvers<void>()
+  /** The disk Worker lives until this is resolved. */
+  const life = Promise.withResolvers<void>()
+  const played = new PlayedLocks()
+  /** The tables of the start, as soon as there are some. */
+  let words: Int32Array = new Int32Array()
+  /** Settled when nothing more is made for the core. */
+  let loaded: Promise<unknown> = Promise.resolve()
+  const locks: Locks = {
+    request(name, how, use) {
+      steps.push(Step.LOCK)
+      return lock.promise.then(() => played.request(name, how, use))
+    },
+  }
+  const source: CoreSource = {
+    ...core,
+    PageInRust: notedPage(isBroken),
+    getModule: async () => ({ module: module.promise }),
+    loadModules(...how) {
+      const loading = core.loadModules(...how).then((modules) => {
+        const [, { base }] = how
+        words = new Int32Array(wordsOf(modules), base * Int32Array.BYTES_PER_ELEMENT)
+        return modules
+      })
+      loaded = failureOf(loading)
+      return loading
+    },
+  }
+  const start = failureOf(
+    System.boot({
+      ...options,
+      core: source,
+      locks,
+      volume: "one",
+      onError: (error) => troubles.push(error),
+      startDisk: async ({ memory, at, life: name }) => {
+        steps.push(Step.DISK)
+        void played.request(lifeLock(name), {}, () => life.promise)
+        SharedStore.format(memory, at, false)
+        return new PlayedWorker() as unknown as Worker
+      },
+    }),
+  )
+  return {
+    start,
+    module,
+    refuseLock: lock.reject,
+    endDisk: life.resolve,
+    words: () => words,
+    async giveModule() {
+      steps.push(Step.MODULE)
+      module.resolve(kernelModule)
+      await turn()
+    },
+    giveLock() {
+      steps.push(Step.GRANT)
+      lock.resolve()
+    },
+    /** All that the start still does for its core. */
+    async whenLoaded() {
+      await loaded
+      await turn()
+    },
+  }
+}
+const kernelModule = isInRust()
+  ? await WebAssembly.compile(await buildOf(Core.RUST, coreFile)("kernel.wasm"))
+  : await WebAssembly.compile(EMPTY)
+/** The page has asked for its programs, and none has come. */
+async function askedForPrograms(): Promise<void> {
+  await until(() => steps.includes(Step.MANIFEST))
+  answer(Step.MANIFEST, Response.json(LIST))
+  await until(() => FILES.every((file) => steps.includes(file)))
+}
+const givePrograms = (): void => {
+  for (const file of FILES) answer(file, new Response(EMPTY))
+}
+
+describe.if(isInRust())("with the core in Rust", () => {
+  test("the programs are asked for first, and the page's instances are there before they have come", async () => {
+    const { start, giveModule, giveLock, endDisk, words } = begin()
+    await until(() => steps.length > 0)
+    await giveModule()
+    await askedForPrograms()
+    await until(() => steps.includes(Step.BESIDE))
+    const early = [Step.MANIFEST, Step.MODULE, ...FILES, ...MADE]
+    // Nobody has made a store in the tables yet.
+    expect(steps).toEqual(early)
+    expect(words()[Head.PAGES]).toBe(0)
+    givePrograms()
+    await until(() => steps.includes(Step.LOCK))
+    await turn()
+    giveLock()
+    await until(() => workers.length > 0)
+    const late = [Step.LOCK, Step.GRANT, Step.DISK]
+    expect(steps.slice(0, early.length + late.length)).toEqual(early.concat(late))
+    endDisk()
+    expect(String(await start)).toContain("the disk Worker has ended")
+    expect({ troubles, unheard }).toEqual({ troubles: [], unheard: [] })
+  })
+  test("a core that can't be loaded ends the start before the list is there", async () => {
+    const { start, module } = begin()
+    const refused = new Error("no core today")
+    module.reject(refused)
+    expect(await start).toBe(refused)
+    expect(steps).toEqual([Step.MANIFEST])
+  })
+  test("a core with nothing in it ends the start while the programs come", async () => {
+    const empty = await compile(EMPTY)
+    const { start, module } = begin()
+    module.resolve(empty)
+    await askedForPrograms()
+    expect(String(await start)).toContain("the kernel's module has no")
+    expect(steps).toEqual([Step.MANIFEST, ...FILES])
+  })
+  test("without a list the start ends, and nothing is made for it", async () => {
+    const { start, giveModule } = begin()
+    await until(() => steps.length > 0)
+    await giveModule()
+    answer(Step.MANIFEST, new Response("", { status: 503 }))
+    expect(await start).toMatchObject({ name: "RuntimeFileError", status: 503 })
+    await turn()
+    expect({ steps, unheard }).toEqual({ steps: [Step.MANIFEST, Step.MODULE], unheard: [] })
+  })
+
+  const stop = new Error("the page has something better to do")
+  test.each([
+    [
+      "that is given up",
+      (waiting: AbortController) => waiting.abort(stop),
+      (failure: unknown) => expect(failure).toBe(stop),
+    ],
+    [
+      "without one of its programs",
+      () => answer(FILES[0]!, new Response("", { status: 503 })),
+      (failure: unknown) => expect(failure).toMatchObject({ status: 503 }),
+    ],
+  ])(
+    "a start %s makes no tables from a module that comes later, and says nothing more",
+    async (_, end, isRight) => {
+      const waiting = new AbortController()
+      const { start, giveModule, whenLoaded } = begin({ signal: waiting.signal, isBroken: true })
+      await askedForPrograms()
+      end(waiting)
+      isRight(await start)
+      await giveModule()
+      await whenLoaded()
+      expect(steps).toEqual([Step.MANIFEST, ...FILES, Step.MODULE, Step.COMPILE, Step.COMPILE])
+      expect({ troubles, unheard }).toEqual({ troubles: [], unheard: [] })
+    },
+  )
+  test("a start that gets no lock says only that, also when the page couldn't make its instance", async () => {
+    const { start, giveModule, refuseLock } = begin({ isBroken: true })
+    await askedForPrograms()
+    await giveModule()
+    await until(() => steps.includes(Step.CORE))
+    givePrograms()
+    await until(() => steps.includes(Step.LOCK))
+    const refused = new DOMException("this page may have no locks", "SecurityError")
+    refuseLock(refused)
+    expect(await start).toBe(refused)
+    await turn()
+    expect({ troubles, unheard }).toEqual({ troubles: [], unheard: [] })
+  })
+  test("a page that couldn't make its instance says so once it needs it", async () => {
+    const { start, giveModule, giveLock, endDisk } = begin({ isBroken: true })
+    await askedForPrograms()
+    await giveModule()
+    await until(() => steps.includes(Step.CORE))
+    expect(troubles).toEqual([])
+    givePrograms()
+    giveLock()
+    await until(() => troubles.length > 0)
+    expect(troubles[0]).toBe(noInstance)
+    endDisk()
+    await start
+  })
+
+  /** Memory of which the page may have so much. */
+  function memoryOf(budget: number) {
+    const platform = declareSharedMemoryPlatform({
+      kind: "bounded",
+      budgetBytes: bytes(budget),
+      counts: { fixedBuffer: true, sharedMemory: true, privateMemory: false },
+    })
+    const ledger = new SharedMemoryLedger(platform)
+    const reserved = (): number => ledger.snapshot().reservedBytes
+    return { counted: new CountedMemory(ledger.openRuntime(platform)), reserved }
+  }
+  test("a page that may not have the tables makes none", async () => {
+    const { counted, reserved } = memoryOf(1)
+    const { start, giveModule } = begin({ counted })
+    await askedForPrograms()
+    await giveModule()
+    expect(await start).toBeInstanceOf(SharedMemoryAdmissionError)
+    await turn()
+    expect(steps).not.toContain(Step.TABLES)
+    expect(reserved()).toBe(0)
+  })
+  test("the tables count from before the programs are there, and no more once the start has failed", async () => {
+    const { counted, reserved } = memoryOf(MUCH)
+    const { start, giveModule, words } = begin({ counted })
+    await askedForPrograms()
+    expect(reserved()).toBe(0)
+    await giveModule()
+    await until(() => steps.includes(Step.BESIDE))
+    expect(reserved()).toBe(words().buffer.byteLength)
+    answer(FILES[0]!, new Response("", { status: 503 }))
+    expect(await start).toMatchObject({ status: 503 })
+    expect(reserved()).toBe(0)
+  })
 })
