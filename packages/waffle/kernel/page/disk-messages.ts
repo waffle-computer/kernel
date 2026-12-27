@@ -88,16 +88,16 @@ export type FromDisk =
   | { readonly stage: RuntimeStartupStage; readonly detail?: StorageErrorDetail | undefined }
   /**
    * `lostSince`: commits that were saved after this time are missing, in ms since 1970. `isInDoubt`: they may be, but the device cannot
-   * read the place that would tell. Files in memory have no `found`. `sign`: the site's, as this Worker knows it. The page can't read it
-   * any more once the site was cleared.
+   * read the place that would tell. Files in memory have no `found`.
    */
   | {
       readonly ready: number
       readonly lostSince: number | undefined
       readonly isInDoubt?: boolean
       readonly found?: FoundVolume
-      readonly sign?: Sign | undefined
     }
+  /** The site's sign, once this Worker has found it. That can be after the volume is ready. The page compares it with its own. */
+  | { readonly sign: Sign }
   /** As `lostSince` with a doubt, when that shows only after the volume is ready. */
   | { readonly inDoubtSince: number }
   | { readonly erased: true }

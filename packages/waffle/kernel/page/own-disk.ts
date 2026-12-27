@@ -66,8 +66,6 @@ export class OwnDisk {
   trouble: DiskTrouble | undefined
   /** The volume as it was before this page has changed anything. Undefined until it is open, and for files in memory. */
   found: FoundVolume | undefined
-  /** The site's sign, as the Worker found it. Undefined until the volume is open, and when the browser didn't show it one in time. */
-  sign: Sign | undefined
   /** When the device has last finished something. */
   private movedAt = -Infinity
   /** The browser has ended it, and nothing else says so. */
@@ -75,6 +73,9 @@ export class OwnDisk {
   /** It has given the volume to others, and the page doesn't want it back any more. */
   private hasLetGo = false
   private ending: Promise<void> | undefined
+  private readonly signed = Promise.withResolvers<Sign>()
+  /** The site's sign, as the Worker has found it. It can come late, or never. */
+  readonly sign = this.signed.promise
   private readonly here = Promise.withResolvers<void>()
   private readonly opened = Promise.withResolvers<void>()
   private readonly lost = Promise.withResolvers<void>()
@@ -129,6 +130,7 @@ export class OwnDisk {
   private hear(data: FromDisk): void {
     if ("here" in data) this.here.resolve()
     else if ("stage" in data) this.hooks.tellStage(data.stage, data.detail)
+    else if ("sign" in data) this.signed.resolve(data.sign)
     else if ("moved" in data) this.movedAt = performance.now()
     else if ("otherBuild" in data) this.opened.reject(new OtherBuild("the disk Worker"))
     else if ("otherLocks" in data) this.opened.reject(OTHER_LOCKS)
@@ -137,9 +139,8 @@ export class OwnDisk {
     else if ("inDoubtSince" in data) this.hooks.onError(new SavesLost(data.inDoubtSince, true))
     else this.open(data)
   }
-  private open({ lostSince, isInDoubt, found, sign }: Extract<FromDisk, { ready: number }>): void {
+  private open({ lostSince, isInDoubt, found }: Extract<FromDisk, { ready: number }>): void {
     this.found = found
-    this.sign = sign
     if (lostSince !== undefined) this.hooks.onError(new SavesLost(lostSince, isInDoubt))
     this.opened.resolve()
   }

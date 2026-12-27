@@ -304,6 +304,10 @@ export class VolumeFile implements DiskFile {
   get looking(): Promise<void> | undefined {
     return this.sign?.looking
   }
+  /** See `OpenFile.isSignComing`. */
+  get isSignComing(): boolean {
+    return this.sign?.isComing ?? false
+  }
   /** False when the site's sign says that its data was cleared, as of some moment after the call. Asks for no file and no folder. */
   async isSiteKept(): Promise<boolean> {
     return this.sign?.isKept() ?? true

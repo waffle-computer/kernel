@@ -234,6 +234,29 @@ test("the browser is also listened to beyond the end of the first look, if someb
   expect(sign.looking).toBeUndefined()
 })
 
+test("a sign that comes only after the start is told all the same, and waited for no longer than a question is", async () => {
+  using time = playTime()
+  const databases = new PlayedDatabases()
+  const late = Promise.withResolvers<void>()
+  databases.ready = late.promise
+  const finding = SiteSign.find(databases)
+  await time.pass(FIRST_LOOK_MS)
+  const sign = (await finding)!
+  let told: string | undefined
+  void sign.found.then(({ text }) => (told = text))
+  expect([sign.isComing, told]).toEqual([true, undefined])
+  await time.pass(LATE_MS + 5)
+  expect([sign.isComing, told]).toEqual([false, undefined])
+  late.resolve()
+  await time.pass(5)
+  expect([sign.isComing, told]).toEqual([false, "first"])
+})
+test("a sign that is known from the start is no longer waited for", async () => {
+  const book: SignBook = { read: () => NEVER, close: () => {} }
+  const sign = new SiteSign(() => NEVER, { book, sign: oldSign("one") })
+  expect([sign.isComing, (await sign.found).text]).toEqual([false, "one"])
+})
+
 const gone = (): Promise<never> => Promise.reject(new Error("ended"))
 test.each([
   { what: "always fail", open: gone, read: gone },

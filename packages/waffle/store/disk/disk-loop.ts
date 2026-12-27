@@ -69,6 +69,8 @@ export interface OpenFile extends DiskFile {
    * never will, and for a while after a question about the file that it didn't answer. Then it is settled, and gone.
    */
   readonly looking?: Promise<void> | undefined
+  /** Nobody knows the site's sign yet, and it can come at any moment. That is over soon after the start, whatever the browser does. */
+  readonly isSignComing?: boolean
   /** Whether the site's data is still there. May be asked at any time, also while the file is closed. */
   isSiteKept(): Promise<boolean>
   isCurrent(): Promise<boolean>
@@ -430,9 +432,11 @@ class DiskLoop {
     const began = performance.now()
     await this.commit(true)
     if (file.isLost) return
-    if (this.hasTime && (isInDoubt(w) || hasUnsaved(this.job))) {
+    // A clear can keep this Worker in the call that closes the file for good. Only the page can notice that then, and it needs the sign.
+    const isUnsure = isInDoubt(w) || file.isSignComing
+    if (this.hasTime && (isUnsure || hasUnsaved(this.job))) {
       // No save counts before it is known what a doubt meant. The disk has it by now, because the page may end this Worker first.
-      if (isInDoubt(w)) return void (await this.answerUnless(() => !this.hasTime, this.ask()))
+      if (isUnsure) return void (await this.answerUnless(() => !this.hasTime, this.ask()))
       // What was only changed during this save goes into another one at once.
       if (!disk.isRefused) return
       // The disk may soon take what it has refused.

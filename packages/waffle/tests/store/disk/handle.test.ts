@@ -1751,6 +1751,33 @@ test.each([
     expect(await run(file, program)).toContain(isKept ? FINISHED : "cleared")
   },
 )
+/** Its browser hasn't said yet what the site's sign is, and notes whether it had when the file was closed. */
+class UnsignedFile extends EndingFile {
+  isSignComing = true
+  wasSigned: boolean | undefined
+  override async isCurrent(): Promise<boolean> {
+    await Bun.sleep(ANSWER_MS)
+    this.isSignComing = false
+    return super.isCurrent()
+  }
+  override close(): void {
+    this.wasSigned ??= !this.isSignComing
+    super.close()
+  }
+}
+test.each([
+  { who: "that ends closes its file only once its sign is known", leave: letGoOnceSaved, is: true },
+  { who: "that is hidden doesn't wait for that", leave: letGo, is: false },
+])("a page $who", async ({ leave, is }) => {
+  const file = new UnsignedFile(new MemoryFile())
+  const how = await run(file, function* ({ store, w }) {
+    put(store, "/a", 1)
+    leave(w)
+    while (fileState(w) !== FileState.CLOSED) yield
+  })
+  expect([how, file.wasSigned]).toEqual([FINISHED, is])
+  expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+})
 test("a page that ends doesn't wait for a silent browser any longer than it has time", async () => {
   const file = new EndingFile(new MemoryFile())
   const how = await run(file, function* ({ store, w }) {

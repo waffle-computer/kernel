@@ -269,31 +269,35 @@ export interface SignNews {
  * The page begins with this only once the volume is open. What came before that, nobody has told the Worker, so it looks once then,
  * and once more when the sign is old enough to be trusted, see `youthLeft`.
  *
- * Nobody may ask for the site's folder here. Fails if databases fail. Ends with the signal. `known` is for `watchSign`.
+ * `known` is the sign that the disk Worker has found, which can come later. When a clear ends the page's first look, the next one makes
+ * a new sign, and only the Worker still knows the one before.
+ *
+ * Nobody may ask for the site's folder here. Fails if databases fail. Ends with the signal.
  */
 export async function watchSite(
   w: Int32Array,
   signal: AbortSignal,
   databases: Databases = indexedDB,
   onCleared = (): void => {},
-  known?: Sign,
+  known?: Promise<Sign>,
 ): Promise<void> {
-  const sign = await watchSign({ doubt: () => doubtFile(w), onCleared }, signal, databases, known)
+  const sign = await watchSign({ doubt: () => doubtFile(w), onCleared }, signal, databases)
   const stop = doubtUntilOld(w, sign)
   if (signal.aborted) stop()
   else signal.addEventListener("abort", stop)
+  void known?.then(async ({ text }) => {
+    if (text === sign.text) return
+    // The site was cleared between the two looks, whoever has looked first.
+    doubtFile(w)
+    await pause(SURE_MS)
+    if (!signal.aborted) onCleared()
+  })
 }
-/**
- * The same for whoever has no volume in its tables. Resolves with the first sign, from which on it watches.
- *
- * `known` is the sign that the disk Worker found before it opened the volume. Without it, the first one that is read here counts as
- * that. A clear that comes before then is missed: this opens the database again, which makes a new sign.
- */
+/** The same for whoever has no volume in its tables. Resolves with the first sign, from which on it watches. */
 export async function watchSign(
   { doubt, onCleared }: SignNews,
   signal: AbortSignal,
   databases: Databases = indexedDB,
-  known?: Sign,
 ): Promise<Sign> {
   /** Firefox answers nothing of this while it clears, and goes on with that only once the disk Worker has woken up. */
   const wakingDisk = <T>(answer: Promise<T>): Promise<T> => {
@@ -301,7 +305,7 @@ export async function watchSign(
     return answer.finally(() => clearTimeout(late))
   }
   const isAnswer = (): boolean => signal.aborted
-  let first = known
+  let first: Sign | undefined
   /** What the open connection has said. */
   let current: Sign | undefined
   const open = async (): Promise<Sign> => {
@@ -343,11 +347,5 @@ export async function watchSign(
     return patiently(open, { isAnswer })
   }
   // A clear ends a look that is under way.
-  if (!known) return open().catch(() => openAgain())
-  const found = await open().catch(() => undefined)
-  if (found?.text !== known.text) {
-    doubt()
-    void lookAgain().catch(() => undefined)
-  }
-  return known
+  return open().catch(() => openAgain())
 }

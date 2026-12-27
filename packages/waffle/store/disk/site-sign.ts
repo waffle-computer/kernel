@@ -77,6 +77,9 @@ export class SiteSign {
    * with the first answer, and in a clear that can't be told from other trouble here. Firefox doesn't finish that one before.
    */
   looking: Promise<void> | undefined
+  private readonly finding = Promise.withResolvers<Sign>()
+  /** The first sign, however late it comes. */
+  readonly found = this.finding.promise
   private waitsUntil = 0
   private listensUntil = 0
   /** `open` is for another look, once the browser has ended the connection. */
@@ -84,7 +87,9 @@ export class SiteSign {
     private readonly open: OpenBook,
     private known?: KnownSign,
     private readonly mostMs = CLEAR_MOST_MS,
-  ) {}
+  ) {
+    if (known) this.finding.resolve(known.sign)
+  }
   /**
    * Nothing where there are no databases. A start doesn't wait for ones that need long. The look goes on then, and until it has found
    * the sign nothing speaks for a clear here.
@@ -104,7 +109,9 @@ export class SiteSign {
   private async lookFirst(open: OpenBook): Promise<void> {
     this.waitsUntil = performance.now() + FIRST_LOOK_MS + LATE_MS
     const finding = readPatiently(this.mostMs, open).then(({ book, sign }) => {
-      if (book && sign) this.known = { book, sign }
+      if (!book || !sign) return
+      this.known = { book, sign }
+      this.finding.resolve(sign)
     })
     // An answer that comes even later still counts.
     await within(this.mostMs, finding)
@@ -129,13 +136,13 @@ export class SiteSign {
   wasOldAt(ms: number): boolean {
     return this.known !== undefined && youthLeft(this.known.sign, ms) === 0
   }
-  /** What was found first. A clear leaves none, or another one. Undefined while there is no answer. */
-  get found(): Sign | undefined {
-    return this.known?.sign
-  }
   /** Whether the first answer is there. Before that `isKept` may wait for it. */
   get isFound(): boolean {
     return this.known !== undefined
+  }
+  /** Whether the first answer is still worth a wait. */
+  get isComing(): boolean {
+    return this.known === undefined && performance.now() < this.waitsUntil
   }
   /** Whether there is a sign. The first answer may be about to come. */
   private async isKnown(): Promise<boolean> {

@@ -32,6 +32,9 @@ export class ToldFile implements OpenFile {
   get looking(): Promise<void> | undefined {
     return this.file.looking
   }
+  get isSignComing(): boolean {
+    return this.file.isSignComing ?? false
+  }
   read(into: Uint8Array, options: { at: number }): number {
     return this.finished(() => this.readNow(into, options))
   }

@@ -52,11 +52,18 @@ async function serve(setup: Setup): Promise<void> {
     await holdLife(life)
     post({ here: true })
     if (setup.name === undefined) await serveMemory(setup, tables)
-    else await serveVolume(setup, tables, look)
+    else {
+      if (look) void tellSign(look)
+      await serveVolume(setup, tables, look)
+    }
   } catch (error) {
     kernel?.wakeDiskWaiters()
     post({ trouble: troubleOf(error) })
   }
+}
+async function tellSign(look: FirstLook): Promise<void> {
+  const sign = await look.sign
+  if (sign) post({ sign: await sign.found })
 }
 async function serveVolume(
   setup: OwnDiskSetup,
@@ -78,8 +85,7 @@ async function serveVolume(
   disk.onDoubt = () => post({ inDoubtSince: lostSince(w)! })
   const isInDoubt = disk.loss === undefined
   const [ready, found] = [performance.now() - started, foundIn(disk)]
-  const sign = (await look?.sign)?.found
-  post({ ready, lostSince: lostSince(w), isInDoubt, found, sign })
+  post({ ready, lostSince: lostSince(w), isInDoubt, found })
   const take = (signal: AbortSignal): Promise<GiveBack> => takeAgain(name, signal)
   await keepSaving({ memory, at, kernel, disk, file, giveBack, take })
 }
