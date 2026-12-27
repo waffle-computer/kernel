@@ -70,7 +70,7 @@ class ProgramOfFolder implements Contents {
     const { calls, directory, mark, open } = this
     calls.letGoOfKept(slot)
     const from = (): number => this.withFile((file) => open.computer.openData(file, For.READING))
-    return open.open(from, this.seen, (ticket, number) => {
+    return open.open(from, this.seen, (ticket) => {
       open.using(ticket, (row) => open.mark(row, mark))
       const { files, kernel } = calls
       files.begin()
@@ -78,7 +78,7 @@ class ProgramOfFolder implements Contents {
       if (handle < 0) return files.abort(handle)
       const file = kernel.freeFile(slot)
       kernel.keepProgram(slot, file, handle)
-      note(calls, file, { ticket, type: FT_FILE, number })
+      note(calls, file, { ticket, type: FT_FILE })
       return files.end()
     })
   }

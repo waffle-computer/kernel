@@ -84,7 +84,8 @@ impl File {
 pub struct InFolder(i32);
 crate::abi::stored_as! { InFolder: i32, |bits: i32| InFolder(bits), |said: InFolder| said.0; }
 impl InFolder {
-    /// The same for everybody who has the file open, and for no other file that is open. Nothing while the computer is still opening it.
+    /// The same for everybody who has the file open, and for no other file that is open. Nothing while the computer is still opening it,
+    /// and when no descriptor leads to it.
     #[inline(always)]
     pub fn number(self) -> Option<NonZeroU32> {
         NonZeroU32::new(self.0 as u32 >> folder_file::NUMBER_SHIFT)

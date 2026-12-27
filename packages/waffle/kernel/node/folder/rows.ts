@@ -35,7 +35,7 @@ export function handleFor(
 interface Noted {
   readonly ticket: number
   readonly type: number
-  /** By which locks know the file. Nothing as long as the computer has not opened it. */
+  /** By which locks know the file. Nothing as long as the computer has not opened it, and when no descriptor leads to it. */
   readonly number?: number
 }
 /** Says that of this row. */
