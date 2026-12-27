@@ -503,6 +503,8 @@ function rulesFor(
       rows: at.pipes,
       words: Pipe.WORDS,
       idle: upTo(Pipe.WORDS),
+      // Who copies its bytes right now. It takes nothing out before it asks again.
+      busy: [Pipe.Shown],
       isFree: (table, row) => table[row + Pipe.State] === 0,
     },
     {
@@ -684,8 +686,8 @@ export interface Difference {
 }
 /**
  * Every word that differs. `undone`: one of them is what an undo left. Then words that nobody looks at may differ, because a
- * change need not note those: fields of free rows, where to look for one, how often the disk was told, and a time that was taken
- * and not used.
+ * change need not note those: fields of free rows, where to look for one, how often the disk was told, a time that was taken and
+ * not used, and who was about to read from a pipe.
  */
 export const differences = (left: Tables, right: Tables, undone = false): string[] =>
   differentWords(left, right, undone).map(({ text }) => text)
