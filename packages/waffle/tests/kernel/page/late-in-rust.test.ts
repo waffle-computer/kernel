@@ -78,25 +78,32 @@ testInRust(
   },
 )
 
-async function withFullTable<T>(
-  { filesystem, pageFiles }: Reader,
-  work: () => Promise<T>,
-): Promise<T> {
+async function fillTable({ filesystem, pageFiles }: Reader, held: number[]): Promise<void> {
   await filesystem.writeFile("/tmp/file", TEXT)
-  const held: number[] = []
   const open = (): Promise<number> =>
     pageFiles.patient(() => {
       const beside = { acts: ActsAs.Itself }
       return pageFiles.inRust!.sure(pageFiles.inRust!.open("/tmp/file", OpenFlag.READ, 0, beside))
     })
+  let handle = await open()
+  for (; handle > 0; handle = await open()) held.push(handle)
+  expect(handle).toBe(-KernelRows.Errno.MFILE)
+}
+
+async function withHandles<T>(reader: Reader, work: (fill: () => Promise<void>) => Promise<T>) {
+  const held: number[] = []
   try {
-    let handle = await open()
-    for (; handle > 0; handle = await open()) held.push(handle)
-    expect(handle).toBe(-KernelRows.Errno.MFILE)
-    return await work()
+    return await work(() => fillTable(reader, held))
   } finally {
-    for (const each of held) expect(pageFiles.close(each)).toBe(0)
+    for (const each of held) expect(reader.pageFiles.close(each)).toBe(0)
   }
+}
+
+function withFullTable<T>(reader: Reader, work: () => Promise<T>): Promise<T> {
+  return withHandles(reader, async (fill) => {
+    await fill()
+    return work()
+  })
 }
 
 testInRust("a program hears that the page has too many files open to bring one more", async () => {
@@ -137,6 +144,24 @@ testInRust("a waiting program hears EMFILE when its lazy prefix needs a new scan
   expect(asked).toEqual([])
   expect(await program("cat", "/lib/x")).toBe(TEXT)
   expect(asked).toEqual(["/lib/x"])
+})
+
+testInRust("a waiting program hears EMFILE when the loader fills the table", async () => {
+  const reader = await start()
+  const { filesystem, program } = reader
+  reader.lookNoMore()
+  await filesystem.mkdirp("/lib")
+  const asked: string[] = []
+  const result = await withHandles(reader, async (fill) => {
+    filesystem.registerLazyPaths({ prefixes: ["/lib"] }, async (path) => {
+      asked.push(path)
+      await filesystem.mkdirp("/lib/sub")
+      await fill()
+    })
+    return program("cat", "/lib/x")
+  })
+  expect(asked).toEqual(["/lib/x"])
+  expect(result).toBe(`errno ${KernelRows.Errno.MFILE}`)
 })
 
 testInRust("a program hears a directory path error after the page has waited", async () => {
