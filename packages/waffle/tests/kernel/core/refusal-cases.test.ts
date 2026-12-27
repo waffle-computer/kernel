@@ -8,7 +8,7 @@ test("the scheduled parts run every refusal case exactly once", () => {
   const parts = coreScripts.parts.filter((name) => name.startsWith(`${REFUSED} `))
   expect(parts.length).toBeGreaterThan(1)
   const scheduled = parts.flatMap((name) => names(name.split(" with ")[0]!.split(" ").slice(1)))
-  expect(scheduled.sort()).toEqual(all.sort())
+  expect(scheduled).toEqual(all)
   expect(new Set(scheduled).size).toBe(all.length)
 })
 
