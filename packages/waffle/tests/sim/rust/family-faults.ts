@@ -7,7 +7,7 @@ import { Crate } from "./crates.ts"
 const { ENDS, CALLS } = Crate
 export const familyFaults = [
   fault("parent-never-woken", ThreadProperty.PROGRESS, ENDS, "    wake_threads(me, parent);\n", ""),
-  fault("wrong-child-status", Rule.STATUS, ENDS, "status.number()", "0"),
+  fault("wrong-child-status", Rule.STATUS, ENDS, "child.status.number()", "0"),
   fault("wait-keeps-a-collected-child", Rule.WAIT, ENDS, "!wait.keeps", "false"),
   fault("wait-ignores-the-pid", Rule.WAIT, ENDS, "row.pid().is(pid)", "true"),
   fault(
