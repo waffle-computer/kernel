@@ -146,7 +146,7 @@ export const STOPPED_CASES: readonly TabsCase[] = [
     async work(bench) {
       const a = await bench.bare("a")
       await a.call("leavesSlowly", LEAVING_REST_MS, STATE_MS)
-      await a.call("join", bench.volume, true)
+      await a.call("join", bench.volume, false)
       await a.until("leader")
       await a.sh("echo first >/work/file; sync")
       const b = await bench.open("b")

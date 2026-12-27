@@ -30,10 +30,13 @@ class Look implements PageView {
   private readonly page = pageView()!
   private readonly listeners = new Set<(sight: Sight) => void>()
   readonly locks = navigator.locks
-  readonly lastSaveMs = lastSaveMs
 
+  constructor(
+    private readonly isPhone: boolean,
+    readonly lastSaveMs?: number,
+  ) {}
   isHidden = (): boolean => this.isAway || this.page.isHidden()
-  isStoppedWhenHidden = (): boolean => true
+  isStoppedWhenHidden = (): boolean => this.isPhone
   listen(listener: (sight: Sight) => void): () => void {
     const stop = this.page.listen(listener)
     this.listeners.add(listener)
@@ -136,7 +139,7 @@ const inPage = {
   savesSlowly(restMs: number): void {
     disk = () => restingDisk(restMs)
   },
-  /** The same, and when it is left it waits up to `limitMs` for its last save. Only for a tab that joins as a phone. */
+  /** The same, and when it is left it waits up to `limitMs` for its last save. */
   leavesSlowly(restMs: number, limitMs: number): void {
     disk = () => restingDisk(restMs)
     lastSaveMs = limitMs
@@ -160,7 +163,7 @@ const inPage = {
   },
   /** `isPhone`: the test can hide it, and it then gives its volume to others. */
   join(volume: string, isPhone: boolean): void {
-    look = isPhone ? new Look() : undefined
+    look = isPhone || lastSaveMs !== undefined ? new Look(isPhone, lastSaveMs) : undefined
     const start = startIn(volume, look)
     presence = look
       ? new Presence({ start }, { ...surroundingsOf(volume), view: look })
