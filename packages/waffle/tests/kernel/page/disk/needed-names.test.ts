@@ -174,6 +174,17 @@ test("a volume with damage in the folder of the old /tmp into which /work leads 
   )
   expect(hits.length).toBeGreaterThan(0)
 })
+test("a volume with damage on the way to /tmp is damaged for a tab, which keeps what is there", async () => {
+  const { image, whole } = await volumeOf({ folder: "/srv", link: ["/tmp", "/srv/tmp"] })
+  const outcomes = new Set<string>()
+  for (const at of blocksInUse(whole)) {
+    const started = await said(startUnchecked(damagedAt(whole, at), image, null))
+    const choice = await said(chosen(damagedAt(whole, at), image, null))
+    expect({ at, choice }).toEqual({ at, choice: started === DONE ? DONE : CORRUPT })
+    if (inspect(damagedAt(whole, at), "/srv") === -StoreErrno.IO) outcomes.add(choice)
+  }
+  expect(Array.from(outcomes)).toEqual([CORRUPT])
+})
 /** What is in a folder of the volume, before a start empties one, or an errno. A volume that can't be opened at all says nothing about it. */
 function inspect(file: MemoryFile, path: string): string[] | number | undefined {
   try {

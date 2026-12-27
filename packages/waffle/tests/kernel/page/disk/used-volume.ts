@@ -14,6 +14,7 @@ import { PageFiles } from "../../../../kernel/page/page-files.ts"
 import type { SharedDisk } from "../../../../store/disk/disk.ts"
 import { type FirstLook, VolumeFile } from "../../../../store/disk/disk-file.ts"
 import { openVolume } from "../../../../store/disk/volume.ts"
+import type { Emptied } from "../../../../store/disk/emptied.ts"
 import { Errno } from "../../../../vfs/errno.ts"
 import { FakeStorage } from "../../../store/fake-storage.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
@@ -156,23 +157,31 @@ export async function start(file: MemoryFile, image: SystemImage): Promise<Progr
   const told = new ToldFile(opened, () => {})
   return installed(tables, await mountVolume(tables.memory, AT, told, programsOf(image)), image)
 }
-/** Only the choice of a tree, by what a start needs. Nobody looks for a name in memory. */
-export const chosen = async (file: MemoryFile, image: SystemImage): Promise<SharedDisk> =>
+/** Only the choice of a tree, by what a start needs. Nobody looks for a name in memory. A tab's start gives nothing away. */
+export const chosen = async (
+  file: MemoryFile,
+  image: SystemImage,
+  emptied: Emptied | null = EMPTIED,
+): Promise<SharedDisk> =>
   openVolume(
     memoryFor(AT).memory,
     AT,
     STORE_OWNER,
     file,
     undefined,
-    EMPTIED,
-    needsOf(programsOf(image), EMPTIED),
+    emptied ?? undefined,
+    needsOf(programsOf(image), emptied ?? undefined),
   )
 /** The same as `start` without a look at the names before. */
-export async function startUnchecked(file: MemoryFile, image: SystemImage): Promise<Programs> {
+export async function startUnchecked(
+  file: MemoryFile,
+  image: SystemImage,
+  emptied: Emptied | null = EMPTIED,
+): Promise<Programs> {
   const tables = memoryFor(AT)
   return installed(
     tables,
-    openVolume(tables.memory, AT, STORE_OWNER, file, undefined, EMPTIED),
+    openVolume(tables.memory, AT, STORE_OWNER, file, undefined, emptied ?? undefined),
     image,
   )
 }

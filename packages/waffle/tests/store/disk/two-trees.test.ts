@@ -1,165 +1,29 @@
 import { afterAll, expect, test } from "bun:test"
-import { PAGE, ROOT_INO } from "../../kernel/core.ts"
+import { OpenFlag, ROOT_INO } from "../../kernel/core.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
-import { VolumeError } from "../../../store/disk/damage.ts"
-import { Unreadable } from "../../../store/disk/disk-file.ts"
-import type { Emptied } from "../../../store/disk/emptied.ts"
-import { Item } from "../../../store/disk/items.ts"
-import { R, readRoots } from "../../../store/disk/root.ts"
-import { SEGMENT } from "../../../store/disk/space.ts"
 import type { Needs } from "../../../store/disk/volume.ts"
-import {
-  FOURTH,
-  isAgreed,
-  join,
-  leavesOf,
-  save,
-  SECOND,
-  settle,
-  SIZES,
-  toldByNewest,
-  type Volume,
-  withRoomIn,
-  within,
-  writeTree,
-  writtenOver,
-} from "../leaves.ts"
+import { join, leavesOf, settle, type Volume, writeTree, writtenOver } from "../leaves.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { mounted } from "../mounted.ts"
-
+import {
+  GAP,
+  goOnAfterGap,
+  hurt,
+  JOINED,
+  type Made,
+  needsFile,
+  PAST,
+  type Place,
+  type State,
+  STATES,
+  TOLD,
+  Way,
+  wayOf,
+  withoutNext,
+  withRoom,
+} from "../two-ways.ts"
 await chooseForFile(afterAll)
 
 /** Each line of the table above `open` in `store/disk/volume.ts`: two root records, two trees, and what a start does. */
-
-const Way = {
-  OLDER: "goes by the older record",
-  NEWEST: "goes by the newest record",
-  AGAIN: "looks again",
-  DAMAGED: "calls the volume damaged",
-} as const
-type Way = (typeof Way)[keyof typeof Way]
-
-/** The device doesn't give some blocks. */
-class PartlyRead extends MemoryFile {
-  readonly unread = new Set<number>()
-  override read(into: Uint8Array, options: { at: number }): number {
-    for (
-      let block = Math.floor(options.at / PAGE);
-      block * PAGE < options.at + into.length;
-      block++
-    )
-      if (this.unread.has(block)) throw new DOMException("the device fails", "UnknownError")
-    return super.read(into, options)
-  }
-}
-
-/**
- * Two nodes that only the older tree has, because they are joined in the newest one: one with the first node, which has the top folder,
- * and one with "new". One node is the same in both trees.
- */
-type Place =
-  | "older top"
-  | "older map"
-  | "newest top"
-  | "newest map"
-  | "given up"
-  | "given up 2"
-  | "first"
-  | "new"
-  | "new 2"
-  | "shared"
-interface Made {
-  readonly file: MemoryFile
-  readonly at: Readonly<Record<Place, number>>
-  readonly hasGap: boolean
-  /** A file that the older tree has in "given up", and the newest one in "new". */
-  readonly wanted: number
-}
-/** Two nodes will be joined. `file` is one of the second one, and `before` are the nodes of the older tree. */
-function withRoom() {
-  const { volume, blocks } = withRoomIn(SECOND, FOURTH)
-  const [second, fourth] = blocks as [number, number]
-  const before = new Set(leavesOf(volume.disk).map(({ block }) => block))
-  return { volume, second, fourth, before, file: within(volume, FOURTH)[0]! }
-}
-type Room = ReturnType<typeof withRoom>
-function joinBoth({ volume, second, fourth }: Room): void {
-  join(volume, fourth)
-  join(volume, second)
-}
-function placesIn({ volume, second, fourth, before, file }: Room, now: Volume): Made["at"] {
-  const [newest, older] = readRoots(now.file) as [Int32Array, Int32Array]
-  const leaves = leavesOf(now.disk)
-  const isShared = ({ block }: { readonly block: number }): boolean => before.has(block)
-  const [first] = leaves
-  const joined = leaves.find(({ files }) => files.includes(file))!
-  const at = {
-    "older top": older[R.TREE]!,
-    "older map": older[R.MAP]!,
-    "newest top": newest[R.TREE]!,
-    "newest map": newest[R.MAP]!,
-    "given up": fourth,
-    "given up 2": second,
-    first: first!.block,
-    new: joined.block,
-    "new 2": leaves.find((leaf) => !isShared(leaf) && leaf !== first && leaf !== joined)!.block,
-    shared: leaves.find((leaf) => isShared(leaf) && volume.paths.has(leaf.files[0]!))!.block,
-  }
-  expect(new Set(Object.values(at)).size).toBe(Object.keys(at).length)
-  expect([first!, joined].some(isShared)).toBe(false)
-  return at
-}
-/** The newest tree has joined two nodes. `after` goes on with the volume before anything is looked at. */
-function withJoined(after: (volume: Volume) => MemoryFile = ({ file }) => file): Made {
-  const room = withRoom()
-  joinBoth(room)
-  writeTree(room.volume)
-  const now = { ...room.volume, file: after(room.volume) }
-  expect(isAgreed(now)).toBe(false)
-  return { file: now.file, at: placesIn(room, now), hasGap: false, wanted: room.file }
-}
-/** The disk without the next commit, but with the one after it. */
-function withoutNext({ disk, file, store }: Volume): MemoryFile {
-  const { segment, at } = disk.log.place
-  save(store)
-  save(store)
-  const left = new MemoryFile(file)
-  left.data[segment * SEGMENT + at + 40]! ^= 1
-  return left
-}
-/** Both ways lead to the same gap. */
-const withGap = (): Made => ({ ...withJoined(withoutNext), hasGap: true })
-/** The next commit is lost. After that a new log was begun, with a new tree, and only the newest record leads there. */
-function goOnAfterGap(volume: Volume): Volume {
-  const file = withoutNext(volume)
-  const next = { ...volume, file, ...mounted(file, SIZES) }
-  expect(next.disk.loss).toBeDefined()
-  save(next.store)
-  expect(isAgreed(next)).toBe(false)
-  return next
-}
-function pastGap(): Made {
-  const room = withRoom()
-  joinBoth(room)
-  const now = goOnAfterGap(room.volume)
-  return { file: now.file, at: placesIn(room, now), hasGap: true, wanted: room.file }
-}
-/** Only the newest record tells of the gap. */
-function toldOnce(): Made {
-  const room = withRoom()
-  joinBoth(room)
-  const file = toldByNewest(room.volume)
-  const at = placesIn(room, { ...room.volume, file })
-  return { file, at, hasGap: true, wanted: room.file }
-}
-const STATES = {
-  "two joined nodes": withJoined(),
-  "two joined nodes, and a gap after both trees": withGap(),
-  "two joined nodes, and a gap only on the older way": pastGap(),
-  "two joined nodes, and a gap that only the newest record tells of": toldOnce(),
-}
-type State = keyof typeof STATES
-const [JOINED, GAP, PAST, TOLD] = Object.keys(STATES) as [State, State, State, State]
 
 interface Row {
   readonly state: State
@@ -170,6 +34,9 @@ interface Row {
   readonly way: Way
 }
 const { OLDER, NEWEST, AGAIN, DAMAGED } = Way
+const made = Object.fromEntries(
+  Object.entries(STATES).map(([state, make]) => [state, make()]),
+) as Record<State, Made>
 const ROWS: Record<string, readonly Row[]> = {
   "the older way has all commits and nodes": [
     { state: JOINED, way: OLDER },
@@ -315,20 +182,6 @@ const ROWS: Record<string, readonly Row[]> = {
   ],
 }
 
-function wayOf(file: MemoryFile, hasGap: boolean, emptied?: Emptied, needs?: Needs): Way {
-  const [newest, older] = readRoots(file) as [Int32Array, Int32Array]
-  try {
-    const { disk } = mounted(file, SIZES, emptied, needs)
-    expect(disk.loss !== undefined).toBe(hasGap)
-    const tree = disk.volume.root.words[R.TREE]
-    expect([newest[R.TREE], older[R.TREE]]).toContain(tree)
-    return tree === newest[R.TREE] ? NEWEST : OLDER
-  } catch (error) {
-    if (error instanceof Unreadable) return AGAIN
-    if (error instanceof VolumeError) return DAMAGED
-    throw error
-  }
-}
 const nameOf = ({ state, damaged = [], unread = [], isWanted }: Row): string => {
   const hurt = damaged.map((place) => `${place} damaged`)
   const waits = unread.map((place) => `${place} unreadable`)
@@ -338,14 +191,10 @@ for (const [line, rows] of Object.entries(ROWS)) {
   test.each(rows.map((row) => [nameOf(row), row.way, row] as const))(
     `${line} (%s): a start %s`,
     (_name, way, { state, damaged = [], unread = [], isWanted }) => {
-      const { file, at, hasGap, wanted } = STATES[state]
-      const needs: Needs = (index) => void (isWanted && index.tree.find(wanted, Item.INODE, 0))
-      const left = damaged.reduce(
-        (file, place) => writtenOver(file, at[place]),
-        new MemoryFile(file),
-      )
-      const now = new PartlyRead(left)
-      for (const place of unread) now.unread.add(at[place])
+      const volume = made[state]
+      const needs: Needs | undefined = isWanted && needsFile(volume)
+      const { hasGap } = volume
+      const now = hurt(volume, damaged, unread)
       expect(wayOf(now, hasGap, undefined, needs)).toBe(way)
       // Once the device gives everything again, nothing has to wait.
       now.unread.clear()
@@ -371,3 +220,40 @@ test("a start with a folder that begins empty goes by the older record when only
   expect(wayOf(file, true)).toBe(NEWEST)
   expect(wayOf(file, true, { name: "tmp", mode: 0o755, owner: 0 })).toBe(OLDER)
 })
+
+const NEW = OpenFlag.CREAT | OpenFlag.WRITE
+/** The tree has the list of files without a name as items of this one. */
+const NO_FILE = 0
+const topNode = ({ disk }: Volume) => leavesOf(disk).find(({ files }) => files.includes(ROOT_INO))!
+/** So many files are open and have no name that their list takes all of the first node, and the top folder begins another one. */
+function fillList(volume: Volume): void {
+  const { store } = volume
+  const paths = Array.from({ length: 300 }, (_, i) => `/open${i}`)
+  const handles = paths.map((path) => store.open(path, NEW, 0o644))
+  for (const path of paths) expect(store.unlink(path)).toBe(0)
+  expect(store.sync()).toBe(0)
+  for (const handle of handles.toReversed()) {
+    if (topNode(volume).files[0] === ROOT_INO) return
+    expect([store.close(handle), store.sync()]).toEqual([0, 0])
+  }
+}
+const FIRST_NODES: Record<string, (volume: Volume) => ReturnType<typeof topNode>> = {
+  "the list of files without a name": ({ disk }) => leavesOf(disk)[0]!,
+  "the top folder": topNode,
+}
+test.each(Object.entries(FIRST_NODES))(
+  "a start goes by the older record when only that one leads to %s",
+  (_, nodeOf) => {
+    const { volume, fourth, before } = withRoom()
+    fillList(volume)
+    join(volume, fourth)
+    writeTree(volume)
+    const [list, top] = [leavesOf(volume.disk)[0]!, topNode(volume)]
+    expect([new Set(list.files), top.files[0]]).toEqual([new Set([NO_FILE]), ROOT_INO])
+    const { block } = nodeOf(volume)
+    expect(before.has(block)).toBe(false)
+    const file = writtenOver(withoutNext(volume), fourth)
+    expect(wayOf(new MemoryFile(file), true)).toBe(NEWEST)
+    expect(wayOf(writtenOver(file, block), true)).toBe(OLDER)
+  },
+)
