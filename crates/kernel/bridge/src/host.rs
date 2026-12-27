@@ -14,6 +14,9 @@ unsafe extern "C" {
     safe fn wait_and_go_on(seen: Seen, until: f64, is_for_child: bool, is_again: bool) -> i32;
     #[link_name = "called"]
     safe fn run_due_handlers() -> i32;
+    /// A lane runs a handler before changing its mask, then restores the room on the waiting stack.
+    #[cfg(feature = "lane")]
+    pub safe fn before_mask() -> i32;
     /// The clock of all time limits, in milliseconds.
     pub safe fn now() -> f64;
     /// A moment of the clock that all Workers share, on the clock of `now`.
@@ -84,9 +87,8 @@ fn errno_of_wait(
 /// does not. `returns` in `turns.rs` calls it at the end of every call, and besides that only `signals.rs` before a call that would
 /// hold signals back.
 #[inline(always)]
-pub fn run_handlers() {
-    // It never waits for anything that a handler could cut short, so there is no errno.
-    run_due_handlers();
+pub fn run_handlers() -> i32 {
+    run_due_handlers()
 }
 /// Nobody can read what the caller writes. The errno, once its handler has run.
 #[inline(always)]

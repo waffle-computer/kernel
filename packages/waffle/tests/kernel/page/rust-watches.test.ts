@@ -1,6 +1,7 @@
 /** A selected Rust core must never leave an inotify queue or terminal owned by the other core. */
 import { afterAll, expect, spyOn, test } from "bun:test"
-import { Errno, G, PageInRust, PAGE_OWNER } from "../core.ts"
+import { CombinedCalls, Errno, G, PageInRust, PAGE_OWNER } from "../core.ts"
+import { idle } from "../world.ts"
 import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
 import { addConsole } from "../../../kernel/devices/console.ts"
@@ -107,7 +108,9 @@ inRust("terminal creation cannot switch cores on a missing instance", async () =
 })
 
 inRust("the host installs no second open or stat for the console", () => {
-  const { calls } = pageStore().beside.world
+  // As in a host, select the core before the constructor installs any registered features.
+  const { kernel, files, image } = pageStore().beside.world.calls
+  const calls = new CombinedCalls(kernel, files, image, idle)
   addConsole(calls)
   expect(calls.devices.has(CONSOLE)).toBe(false)
   expect(calls.deviceStats.has(CONSOLE)).toBe(false)

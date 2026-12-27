@@ -15,37 +15,84 @@ import { Turn, TURN_WORDS } from "../../../../../../kernel/node/folder/turn.ts"
 import { type FolderOrder, MountKind } from "../../../../../../kernel/page/api/mounts/options.ts"
 import type { HostOptions } from "../../../../../../kernel/worker/options.ts"
 import { mountOutside } from "../../../../core/outside.ts"
+import type { Kernel } from "../../../../core.ts"
 import { makeWorld, type World } from "../../../../world.ts"
 import { computerWith, lookedAt, type Tree } from "./tree.ts"
 
 const OWNER = { uid: 0, gid: 0 }
+/** The thread of all Workers that no test ends. Each notes for itself where it is. */
+const NOBODY_ENDS_IT = 0
+
+/**
+ * Fails when a thread takes a turn of the table while it has the kernel's lock, or takes that lock while it has a turn. Two threads that do
+ * it in different orders could wait for each other for ever.
+ */
+class InOrder extends Table {
+  private turns = 0
+  constructor(
+    buffer: SharedArrayBuffer,
+    private readonly kernel: Kernel,
+  ) {
+    super(buffer)
+    const { core, mutex } = kernel
+    const take = mutex.take.bind(mutex)
+    mutex.take = () => this.withoutTurn(take)
+    if (!core) return
+    // Every call of the core in Rust that may take the lock says first who makes it.
+    const caller = core.caller.bind(core)
+    core.caller = (slot) => this.withoutTurn(() => caller(slot))
+  }
+  private withoutTurn<Result>(work: () => Result): Result {
+    if (this.turns > 0) throw new Error("it asks for the lock of the kernel, and has a turn")
+    return work()
+  }
+  protected override takeTurn(turn: number, thread: number): void {
+    const { mutex, worker } = this.kernel
+    if (mutex.holder === worker + 1) throw new Error("it waits for a turn, and has the lock")
+    super.takeTurn(turn, thread)
+    this.turns++
+  }
+  protected override giveTurn(turn: number): void {
+    this.turns--
+    super.giveTurn(turn)
+  }
+}
 
 /**
  * Mounts it at `FOLDER` for these Workers of one system. `own` are the calls to the computer that the test answers itself, and `asked`
  * the options that matter.
  */
 export function mountIn(
-  [first, ...others]: readonly [World, ...World[]],
+  worlds: readonly [World, ...World[]],
   tree: Tree,
   own: Partial<Computer>,
   asked: Partial<MountedAs> = {},
 ): Table {
-  mountOutside(first.files)
+  mountOutside(worlds[0].files)
   const { table, inThread } = folderOf(tree, own, asked)
-  for (const { kernel, calls } of [first, ...others]) {
-    const feature = inThread()
-    feature.tables!(kernel)
-    feature.calls!(calls)
-  }
+  for (const world of worlds) add(world, inThread(world.kernel))
   return table
+}
+/** Another Worker, which makes its calls as this thread, so that it can be ended. */
+export function joins(
+  world: World,
+  table: Table,
+  thread: number,
+  own: Partial<Computer> = {},
+): void {
+  add(world, featureOf(world.kernel, table, thread, computerWith(own)))
+}
+function add({ kernel, calls }: Pick<World, "kernel" | "calls">, feature: Feature): void {
+  feature.tables!(kernel)
+  // A runtime adds all tables before the first calls, and those give the file store what the kernel does after its lock.
+  calls.files.lock.onDropped = kernel.mutex.onDropped
+  feature.calls!(calls)
 }
 /** Lets a Worker of a test start the programs in the tree. Several Workers can have it together. `mountOutside` mounts it for all. */
 export function programsOf(tree: Tree): NonNullable<HostOptions["elsewhere"]> {
   const { inThread } = folderOf(tree)
   return (own) => {
-    const { tables, calls } = inThread()
-    tables!(own.kernel)
-    calls!(own)
+    add({ kernel: own.kernel, calls: own }, inThread(own.kernel))
     return programsIn(own)
   }
 }
@@ -54,7 +101,7 @@ function folderOf(
   tree: Tree,
   own: Partial<Computer> = {},
   asked: Partial<MountedAs> = {},
-): { readonly table: Table; readonly inThread: () => Feature } {
+): { readonly table: Table; readonly inThread: (kernel: Kernel) => Feature } {
   const computer = computerWith(own)
   const table = new Table(new SharedArrayBuffer(TABLE_BYTES))
   const top = computer.openTop(tree.top)
@@ -62,11 +109,14 @@ function folderOf(
   const usual = { readOnly: false, noexec: false, crossMounts: false, owner: OWNER }
   table.mounted({ ...usual, ...asked, mount: computer.mountOf(top) })
   table.set(TOP, { file: top, seen: lookedAt(computer, top), isShut: false })
-  const inThread = (): Feature => {
-    const turn = new Turn(new Int32Array(TURN_WORDS))
-    return folderInThread(() => ({ table, turn, thread: 0 }), computer)
-  }
-  return { table, inThread }
+  return { table, inThread: (kernel) => featureOf(kernel, table, NOBODY_ENDS_IT, computer) }
+}
+/** What a Worker adds that makes its calls as this thread. */
+function featureOf(kernel: Kernel, { buffer }: Table, thread: number, computer: Computer): Feature {
+  const table = new InOrder(buffer, kernel)
+  const words = thread === NOBODY_ENDS_IT ? new Int32Array(TURN_WORDS) : table.turnAt(thread)
+  const turn = new Turn(words)
+  return folderInThread(() => ({ table, turn, thread }), computer)
 }
 
 /** What a caller of the runtime wants who mounts it at `/host`. */

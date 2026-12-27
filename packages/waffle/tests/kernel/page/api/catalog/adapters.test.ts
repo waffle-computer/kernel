@@ -10,7 +10,18 @@ import {
 } from "../../../../../kernel/page/types/programs.ts"
 import { newStat, ROOT_INO, versionOf } from "../../../core.ts"
 import { chooseForFile } from "../../../scene.ts"
-import { bytesOf, endWorlds, one, tell, TOOL_PATHS, until, WASM, wasmOf, World } from "./world.ts"
+import {
+  bytesOf,
+  endWorlds,
+  hearFiles,
+  one,
+  tell,
+  TOOL_PATHS,
+  until,
+  WASM,
+  wasmOf,
+  World,
+} from "./world.ts"
 
 await chooseForFile(afterAll)
 
@@ -95,12 +106,8 @@ test("a program's file has its adapter before it has its contents", async () => 
 })
 test("nobody could know the program by what its file awaits", async () => {
   const world = open()
-  const { imageFile } = world.files
   const awaited: Int32Array[] = []
-  world.files.imageFile = (path, source, size) => {
-    awaited.push(source.slice())
-    return imageFile.call(world.files, path, source, size)
-  }
+  hearFiles(world.files, (source) => awaited.push(source.slice()))
   register(world)
   await world.exit(TOOL)
   const hash = await sourceOf(WASM)

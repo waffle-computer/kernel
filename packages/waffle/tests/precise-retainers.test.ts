@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { Jspi } from "../kernel/abi/placement.ts"
 import { build, call, EXTERNREF } from "./kernel/worker/module.ts"
-import { holderAmong, RetentionProbe } from "./precise-retainers.ts"
+import { arraysOf, holderAmong, RetentionProbe } from "./precise-retainers.ts"
 
 const LOCAL_GET = 0x20
 /** The objects here stay on purpose, so it is of no use to collect for long. */
@@ -91,4 +91,22 @@ test("nobody holds what only a word on the thread's stack points to", async () =
   }
   expect(holdOnStack()).toBe(1)
   expect(seen).toEqual([undefined, false])
+})
+
+/** Copies of arrays that nobody has any more. */
+function keepCopies(kept: Uint8Array[], length: number): void {
+  for (let at = 0; at < 40; at++) kept.push(new Uint8Array(new Uint8Array(length).fill(at)))
+}
+
+test("arrays are counted by their length, copies too, and not after they are gone", async () => {
+  const length = 7001
+  const kept: Uint8Array[] = []
+  keepCopies(kept, length)
+  keepCopies(kept, length + 1)
+  await Bun.sleep(0)
+  // A word on the stack may keep a few that are gone.
+  expect(arraysOf(length)).toBeWithin(40, 50)
+  kept.length = 0
+  await Bun.sleep(0)
+  expect(arraysOf(length)).toBeLessThan(10)
 })

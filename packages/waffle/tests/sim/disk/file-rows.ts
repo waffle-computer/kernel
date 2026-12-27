@@ -1,12 +1,10 @@
 import {
   fileAt,
-  FileType,
   HandleField,
   Head,
   InodeField,
   ModeFlag,
   type StoreStat as Stat,
-  Time,
   TYPE_SHIFT,
 } from "../../kernel/core.ts"
 import type { Tables } from "./calls.ts"
@@ -41,22 +39,8 @@ export class FileRows {
   imageBitOf(row: number): number {
     return this.get(row, InodeField.MODE) & ModeFlag.OF_IMAGE
   }
-
-  /** Add to what a program learns about a file where the tables have it, and when its contents changed. */
-  complete(found: Stat): void {
-    const row = this.rowOf(found)
-    const isFile = found.type === FileType.FILE
-    if (isFile && this.get(row, InodeField.AUX) !== 0)
-      throw new Error("a file has its contents elsewhere, and no call on this core makes one")
-    found.row = row
-    found.aux = 0
-    const hasContents = found.type !== FileType.DIR
-    for (const word of [0, 1])
-      found.times[Time.CONTENTS + word] = hasContents
-        ? this.words[this.wordOf(row, InodeField.CONTENTS) + word]!
-        : 0
-  }
-  private rowOf({ ino, volume }: Stat): number {
+  /** The row of a file that a call has just found. */
+  rowOf({ ino, volume }: Stat): number {
     const { at } = this.tables
     const end = this.words[Head.INODE_HIGH]!
     for (let row = 0; row < end; row++) {
@@ -65,5 +49,14 @@ export class FileRows {
       if (fileAt(this.words, at, row) === ino) return row
     }
     throw new Error(`no row has the file ${ino} that a call has just found`)
+  }
+  /** Whether something stands for the contents of a file, which are elsewhere. */
+  isElsewhere(row: number): boolean {
+    return this.get(row, InodeField.AUX) !== 0
+  }
+  /** When its contents changed, as the two words of a time. */
+  contentsAt(row: number): readonly [number, number] {
+    const at = this.wordOf(row, InodeField.CONTENTS)
+    return [this.words[at]!, this.words[at + 1]!]
   }
 }

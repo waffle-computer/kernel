@@ -54,14 +54,17 @@ pub extern "C" fn reboot(caller: u32, command: u32) -> Answer {
 pub extern "C" fn force_stop(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        if global::over().is(Over::No) {
-            end_system(locked, Over::Stopped, Status::NONE);
-        } else {
-            end_all(locked);
-        }
+        stop_from_page(locked);
         Ok(())
     })
     .into()
+}
+pub fn stop_from_page(locked: Locked) {
+    if global::over().is(Over::No) {
+        end_system(locked, Over::Stopped, Status::NONE);
+    } else {
+        end_all(locked);
+    }
 }
 /// Kills all programs, whoever has started them. Also for the page, in case the Worker that began with it was ended before it was
 /// through.

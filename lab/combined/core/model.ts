@@ -584,9 +584,11 @@ export class Model {
     const there = this.walk(this.root, path, false, this.asRoot())
     if (there === -ENOENT) return this.makeNew(path, FileType.FILE, mode, { size })
     if (failed(there)) return there
-    const file = replaces ? this.walk(this.root, path, true, this.asRoot()) : -ENOENT
-    // A directory stays, and so does a link that leads nowhere.
-    if (failed(file) || file.type !== FileType.FILE) return 0
+    if (!replaces) return 0
+    const file = this.walk(this.root, path, true, this.asRoot())
+    if (failed(file)) return file
+    if (file.type === FileType.DIR) return -EISDIR
+    if (file.type !== FileType.FILE) return 0
     file.size = size
     file.source = undefined
     file.pages.clear()

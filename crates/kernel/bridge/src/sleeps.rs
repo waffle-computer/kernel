@@ -1,7 +1,7 @@
 //! `clock_nanosleep`.
 use crate::program::{Span, bad_address};
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
-use crate::waits::{Handled, Tries};
+use crate::waits::{Handled, Tries, deadline};
 use crate::{Here, host, or_negative};
 use abi::Numbered;
 use abi::layout::{Clock, Errno, wire};
@@ -26,9 +26,6 @@ mod slow {
 }
 
 const MS_PER_SECOND: f64 = 1e3;
-/// The program reads milliseconds since 1970. At today's origin a double steps by 1/4096 ms.
-/// Allow for rounding at both ends of a sleep, without another trip to the host clock.
-const CLOCK_ROUNDING_MS: f64 = 1.0 / 2048.0;
 const NS_PER_MS: f64 = 1e6;
 const NS_PER_SECOND: u32 = 1_000_000_000;
 /// Linux counts nanoseconds in 63 bits, so nobody hears of more than that, about 292 years. More would be a negative number of
@@ -77,7 +74,7 @@ fn sleep(clock: i32, flags: i32, time: u32, left: u32) -> Here<u32> {
         host::now() + time
     };
     // Only the wait needs the allowance. An interrupted sleep reports the original time left.
-    let tries = Tries::new(Handled::Ends).until(until + CLOCK_ROUNDING_MS);
+    let tries = Tries::new(Handled::Ends).until(deadline(until, time));
     let slept = tries.until_over(|how| kernel::pause(caller(), how))?;
     let is_cut = slept.is_err_and(|failure| failure.is(Errno::EINTR));
     if let Some(left) = left.unless_at_zero().filter(|_| is_cut && !is_absolute) {

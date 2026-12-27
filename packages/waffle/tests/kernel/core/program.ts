@@ -52,6 +52,8 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   [WASI, "fd_datasync"],
   [FS, "sync"],
   [FS, "path_filestat_ext"],
+  [FS, "path_statfs"],
+  [FS, "fd_statfs"],
   [FS, "fd_filestat_ext"],
   [FS, "path_open_mode"],
   [FS, "path_access"],
@@ -109,6 +111,7 @@ const INFO_BYTES = 24
 const LOCK = 352
 const LOCK_BYTES = 24
 export const PATH = 512
+const STATFS_BYTES = 88
 const STAT = 1024
 /** Where the size, the user and the group are in what `stat` tells. */
 const STAT_SIZE = STAT + 32
@@ -197,11 +200,13 @@ export class Program {
   fill(byte: number, bytes = PAGE): void {
     this.bytes.fill(byte, BUFFER, BUFFER + bytes)
   }
-  /** The list that the next `read` and `write` get. */
+  /** Where the list that the next `read` and `write` get is. */
+  listAt = LIST
+  /** That list. */
   list(...pieces: readonly Piece[]): void {
     pieces.forEach(([at, bytes], index) => {
-      this.view.setUint32(LIST + index * PIECE_BYTES, at, true)
-      this.view.setUint32(LIST + index * PIECE_BYTES + 4, bytes, true)
+      this.view.setUint32(this.listAt + index * PIECE_BYTES, at, true)
+      this.view.setUint32(this.listAt + index * PIECE_BYTES + 4, bytes, true)
     })
     this.pieces = pieces.length
   }
@@ -220,7 +225,7 @@ export class Program {
   }
   /** A call of a program that gets its answers from promises. */
   promised(name: "fd_read" | "fd_write", fd: number): Promise<number> {
-    return this.promising("iiii", this.begin(WASI, name))(fd, LIST, this.pieces, OUT)
+    return this.promising("iiii", this.begin(WASI, name))(fd, this.listAt, this.pieces, OUT)
   }
   promisedIoctl(fd: number, request: Ioctl): Promise<number> {
     return this.promising("iii", this.begin(PROC, "tty_ioctl"))(fd, request, OUT)
@@ -304,6 +309,10 @@ export class Program {
   }
   fstat(fd: number): number | undefined {
     return this.call(FS, "fd_filestat_ext", fd, STAT, STAT_BYTES)
+  }
+  statfs(path: string | number, follow = FOLLOW): number | undefined {
+    if (typeof path === "number") return this.call(FS, "fd_statfs", path, BUFFER, STATFS_BYTES)
+    return this.call(FS, "path_statfs", this.from, follow, ...this.path(path), BUFFER, STATFS_BYTES)
   }
   chmod(path: string, mode: number): number | undefined {
     const [at, bytes] = this.path(path)
@@ -431,19 +440,19 @@ export class Program {
     return [TAKEN, INFO, INFO + 4, INFO + 8].map((at) => this.view.getInt32(at, true))
   }
   read(fd: number): number | undefined {
-    return this.call(WASI, "fd_read", fd, LIST, this.pieces, OUT)
+    return this.call(WASI, "fd_read", fd, this.listAt, this.pieces, OUT)
   }
   readAt(fd: number, position: number): number | undefined {
-    return this.call(WASI, "fd_pread", fd, LIST, this.pieces, BigInt(position), OUT)
+    return this.call(WASI, "fd_pread", fd, this.listAt, this.pieces, BigInt(position), OUT)
   }
   resize(fd: number, size: number): number | undefined {
     return this.call(WASI, "fd_filestat_set_size", fd, BigInt(size))
   }
   write(fd: number): number | undefined {
-    return this.call(WASI, "fd_write", fd, LIST, this.pieces, OUT)
+    return this.call(WASI, "fd_write", fd, this.listAt, this.pieces, OUT)
   }
   writeAt(fd: number, position: number): number | undefined {
-    return this.call(WASI, "fd_pwrite", fd, LIST, this.pieces, BigInt(position), OUT)
+    return this.call(WASI, "fd_pwrite", fd, this.listAt, this.pieces, BigInt(position), OUT)
   }
   sync(fd: number): number | undefined {
     return this.call(WASI, "fd_sync", fd)
@@ -472,7 +481,7 @@ export class Program {
   /** The same without a net around it, for a stack that is full. The task is the one that called last. */
   get rawWrite(): (fd: number) => number {
     const write = this.place.imports[WASI]!.fd_write as unknown as (...args: number[]) => number
-    return (fd) => write(fd, LIST, this.pieces, OUT)
+    return (fd) => write(fd, this.listAt, this.pieces, OUT)
   }
   poll(...asked: readonly Asked[]): number | undefined {
     putQuestions(this.view, QUESTIONS, asked)

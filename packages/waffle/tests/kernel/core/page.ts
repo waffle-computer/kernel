@@ -19,6 +19,7 @@ import {
   PageCore,
 } from "../../../kernel/core/page.ts"
 import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
+import { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
 import { EventsInRust } from "../../../kernel/core/events-in-rust.ts"
 import { areaOf } from "../../../kernel/core/tables.ts"
 import { WatchesInRust } from "../../../kernel/core/watches-in-rust.ts"
@@ -40,7 +41,7 @@ import { INOTIFY_BASE, Inotify } from "../../../kernel/core-ts/terminals/kernel/
 import { ALL_CHANGES, Bit, InotifyState } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { Questions } from "../../../kernel/core-ts/late/questions.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+import { type VolumeCore, Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Steps } from "../../../kernel/page/own/files/steps.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { PageFiles } from "../../../kernel/page/page-files.ts"
@@ -126,7 +127,7 @@ const LIST = 16
 /** The page of a world, with one process. */
 class Page {
   readonly core: PageCore
-  readonly files: FilesInRust
+  readonly files: PageFilesInRust
   readonly sockets: SocketsInRust
   readonly terminals: TerminalsInRust
   readonly locks: LocksInRust
@@ -135,7 +136,7 @@ class Page {
     readonly slot: number,
   ) {
     this.core = coreOf(world)
-    this.files = new FilesInRust(this.core, slot)
+    this.files = new PageFilesInRust(this.core, slot)
     this.sockets = new SocketsInRust(this.core, slot)
     this.terminals = new TerminalsInRust(this.core)
     this.locks = new LocksInRust(this.core)
@@ -243,13 +244,26 @@ class Page {
     this.terminals.drain(this.slot, FIRST, pieces, () => {})
     return pieces.map((piece) => new TextDecoder().decode(piece))
   }
-  flock(mode: LockMode, mayWait = false): number | undefined {
+  /** The file with the locks. */
+  closeLocked(): number | undefined {
+    return this.make(({ wasi_snapshot_preview1: wasi }) => wasi.fd_close(0))
+  }
+  flock(mode: LockMode, mayWait = false): number {
     const request = { kind: LockKind.FLOCK, mode, start: 0, end: NO_END }
     return this.locks.change(this.slot, 0, request, mayWait)
   }
-  lock(mode: LockMode, [start, end]: Range, mayWait = false): number | undefined {
+  lock(mode: LockMode, [start, end]: Range, mayWait = false): number {
     const request = { kind: LockKind.PROCESS, mode, start, end }
     return this.locks.change(this.slot, 0, request, mayWait)
+  }
+  /** The bare calls for volumes, without anything that the page says beside them. */
+  get volumes(): VolumeCore {
+    const { core } = this
+    return {
+      mount: (...given) => core.ask((rust) => rust.mount(...given)),
+      unmount: (path) => core.ask((rust) => rust.unmount(path)),
+      sweep: () => core.ask((rust) => rust.sweep()),
+    }
   }
   /** The bytes of the last `read`. */
   got(bytes: number): Uint8Array {
@@ -431,6 +445,11 @@ const stops: Readonly<Record<string, Stop>> = {
     call: onPage((page) => page.files.stat("/homel/file", true, newStat())),
     quiet: true,
   },
+  "learn all about a path": {
+    prepare: makeSlot,
+    call: onPage((page) => page.files.look("/homel/file")),
+    quiet: true,
+  },
   open: { prepare: makeSlot, call: onPage((page) => page.open("/etc/passwd")) },
   "make a file": {
     prepare: makeSlot,
@@ -516,16 +535,16 @@ const stops: Readonly<Record<string, Stop>> = {
   },
   mount: {
     prepare: makeSlot,
-    call: onPage((page) => page.files.volumes.mount(PLACE, 0o755, 10)),
+    call: onPage((page) => page.volumes.mount(PLACE, 0o755, 10)),
   },
-  unmount: { prepare: mounted, call: onPage((page) => page.files.volumes.unmount(PLACE)) },
+  unmount: { prepare: mounted, call: onPage((page) => page.volumes.unmount(PLACE)) },
   "free what was in a volume": {
     prepare: (h) => {
       mounted(h)
       h.world.root.mkdir(`${PLACE}/one/two`)
-      new Page(h.world, slot).files.volumes.unmount(PLACE)
+      new Page(h.world, slot).volumes.unmount(PLACE)
     },
-    call: onPage((page) => page.files.volumes.sweep()),
+    call: onPage((page) => page.volumes.sweep()),
     several: true,
   },
   // It counts how many are busy now and then.
@@ -633,7 +652,7 @@ const stops: Readonly<Record<string, Stop>> = {
       })(h)
       new Rival(h).waitsForAll()
     },
-    call: onPage((page) => page.locks.close(slot, 0)),
+    call: onPage((page) => page.closeLocked()),
     wakes: true,
     several: true,
   },
@@ -1115,7 +1134,7 @@ const cases: Readonly<Record<string, Case>> = {
   "the page has no process of its own for mounts through /proc/self"(f) {
     const h = new Hand(false)
     h.addProc()
-    const volumes = new Volumes(h.world.files, pageOf(h.world, pageProcess(h.world)).files.volumes)
+    const volumes = new Volumes(h.world.files, pageOf(h.world, pageProcess(h.world)).volumes)
     const path = "/proc/self/cwd/d"
     f.equal("mount", volumes.mount(path), -Errno.NOENT)
     f.isTrue("mount by name", volumes.mount(PLACE) > 0)
@@ -1125,7 +1144,7 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "programs see what the page mounts, and no more when it takes that away"(f) {
     const h = new Hand(false)
-    const volumes = new Volumes(h.world.files, pageOf(h.world, pageProcess(h.world)).files.volumes)
+    const volumes = new Volumes(h.world.files, pageOf(h.world, pageProcess(h.world)).volumes)
     const before = h.look(PLACE).ino
     f.isTrue("it is mounted", volumes.mount(PLACE, { pages: 10 }) > 0)
     f.isTrue("a program sees the old directory", h.look(PLACE).ino !== before)
@@ -1171,8 +1190,8 @@ const cases: Readonly<Record<string, Case>> = {
     const open = openIn(h, "/proc/uptime")
     const before = h.look(PLACE).ino
     const calls = [
-      () => page.files.volumes.mount(PLACE, 0o755, 10),
-      () => page.files.volumes.unmount("/proc"),
+      () => page.volumes.mount(PLACE, 0o755, 10),
+      () => page.volumes.unmount("/proc"),
       () => page.files.textOf(open),
     ]
     mutex.take()
@@ -1711,7 +1730,7 @@ const cases: Readonly<Record<string, Case>> = {
     }
     f.isWhole(h)
   },
-  "the page's locks wait until the tables are free, and are for TypeScript under its own lock"(f) {
+  "the page's locks wait until the tables are free, and are refused under its own lock"(f) {
     const h = new Hand(false)
     const page = pageOf(h.world, pageProcess(h.world))
     const { ino } = h.look(LOCKED)
@@ -1724,7 +1743,6 @@ const cases: Readonly<Record<string, Case>> = {
       flock: () => page.flock(LockMode.READ, true),
       "lock bytes": () => page.lock(LockMode.WRITE, [20, 29]),
       "drop the ranges": () => page.locks.unlockRanges(page.slot, ino),
-      close: () => page.locks.close(page.slot, 0),
     }
     const { mutex } = h.other.kernel
     const before = copyOf(tablesOf(h.world))
@@ -1736,21 +1754,12 @@ const cases: Readonly<Record<string, Case>> = {
     }
     for (const [name, call] of Object.entries(calls)) {
       mutex.take()
-      let error: unknown
-      try {
-        call()
-      } catch (thrown) {
-        error = thrown
-      }
-      f.equal(
-        `${name}: what it throws`,
-        (error as Error | undefined)?.constructor.name,
-        "LockTaken",
-      )
+      f.equal(`${name}: what it throws`, thrownBy(call), "LockTaken")
       mutex.drop()
       same(`${name}: changes while the lock was taken`)
       const { kernel } = page.world
-      f.equal(`${name}: under the page's lock`, kernel.update(call), undefined)
+      const own = kernel.update(() => thrownBy(call))
+      f.equal(`${name}: under the page's lock`, own, "Error")
       same(`${name}: changes under the page's lock`)
     }
     f.isWhole(h)
