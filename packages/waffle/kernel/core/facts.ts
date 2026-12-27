@@ -60,5 +60,7 @@ export const FactsText = {
   LINK: 0,
   /** The path of the directory that is found, or else of the one that the name is in, from the root of everything on. */
   PATH: 1,
+  /** The path of the directory that is found. For anything else as `LINK`. */
+  PLACE: 2,
 } as const
 export type FactsText = (typeof FactsText)[keyof typeof FactsText]

@@ -65,6 +65,10 @@ export class MountsInRust {
   areBelow(name: string, roots: readonly number[]): number {
     const path = this.placeOf(name)
     if (typeof path === "number") return path === BLOCK ? BLOCK : 0
+    return this.areIn(path, roots)
+  }
+  /** The same for the directory at this path, which has no links in it. */
+  areIn(path: string, roots: readonly number[]): number {
     const places = roots.map((from) => this.placeOf(HERE, from))
     if (places.includes(BLOCK)) return BLOCK
     return Number(places.some((place) => `${place}/`.startsWith(`${path}/`)))
@@ -99,7 +103,7 @@ export class MountsInRust {
       if (stat.type !== FileType.DIR) return -Errno.NOTDIR
       if (user !== ROOT) return -Errno.ACCES
       place = facts.text
-      const rooted = { how: PathHow.KEEPS_NAME, parent: 0, moved }
+      const rooted = { how: PathHow.KEEPS_NAME, moved }
       const asSeen: Beside = { acts: ActsAs.Itself, from: stat.row, expected: stat, rooted }
       const all = mode | flagsOf(wanted)
       return orAgain(this.core.needing(asSeen, (core) => core.tryMount(NO_PATH, all, limit)))

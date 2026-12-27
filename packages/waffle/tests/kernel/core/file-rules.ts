@@ -26,7 +26,8 @@ import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, ColdFile, type Findings, hearOf, isInRust, runCases } from "./findings.ts"
+import { ColdFile } from "./cold-file.ts"
+import { type Cases, type Findings, hearOf, isInRust, runCases } from "./findings.ts"
 import { BUFFER, Program } from "./program.ts"
 import {
   access,

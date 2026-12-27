@@ -40,13 +40,37 @@ export interface Runs {
   readonly name: string
 }
 
-export class Commands {
-  private readonly bytes: Uint8Array
-  private readonly f64: Float64Array
-  constructor(private readonly words: Int32Array, private readonly processes: number) {
+/** The page can read a command while the process is changing its name. */
+class CommandReader {
+  protected readonly bytes: Uint8Array
+  protected readonly f64: Float64Array
+  constructor(protected readonly words: Int32Array, private readonly processes: number) {
     this.bytes = new Uint8Array(words.buffer, words.byteOffset, words.byteLength)
     this.f64 = new Float64Array(words.buffer, words.byteOffset, words.length >> 1)
   }
+  of(slot: number): Command {
+    if (slot < 0 || slot >= this.processes) throw new RangeError(`no process ${slot}`)
+    const { words } = this
+    const row = COMMAND_BASE + slot * COMMAND_WORDS
+    for (let tries = 0; ; tries++) {
+      const seq = Atomics.load(words, row + C.Seq)
+      const pathBytes = words[row + C.PathBytes]!
+      const path = this.text(row + C.Text, 0, pathBytes)
+      const args = this.text(row + C.Text, pathBytes, words[row + C.ArgumentBytes]!)
+      const name = this.text(row + C.Name, 0, NAME_BYTES)
+      const command = { started: this.f64[(row + C.Started) >> 1]!, path, args, name: name.slice(0, name.indexOf("\0") & 0xf) }
+      const isWhole = (seq & 1) === 0 && Atomics.load(words, row + C.Seq) === seq
+      if (isWhole || tries === TRIES) return command
+    }
+  }
+  private text(at: number, from: number, length: number): string {
+    let text = ""
+    for (let i = 0; i < length; i++) text += String.fromCharCode(this.bytes[at * 4 + from + i]!)
+    return text
+  }
+}
+
+export class Commands extends CommandReader {
   private change(slot: number, work: (row: number) => void): void {
     const row = COMMAND_BASE + slot * COMMAND_WORDS
     // One that was cut short left it odd.
@@ -97,25 +121,5 @@ export class Commands {
   private putName(row: number, name: string): void {
     const at = (row + C.Name) * 4
     for (let i = 0; i <= NAME_BYTES; i++) this.bytes[at + i] = i < NAME_BYTES && i < name.length ? name.charCodeAt(i) : 0
-  }
-  of(slot: number): Command {
-    if (slot < 0 || slot >= this.processes) throw new RangeError(`no process ${slot}`)
-    const { words } = this
-    const row = COMMAND_BASE + slot * COMMAND_WORDS
-    for (let tries = 0; ; tries++) {
-      const seq = Atomics.load(words, row + C.Seq)
-      const pathBytes = words[row + C.PathBytes]!
-      const path = this.text(row + C.Text, 0, pathBytes)
-      const args = this.text(row + C.Text, pathBytes, words[row + C.ArgumentBytes]!)
-      const name = this.text(row + C.Name, 0, NAME_BYTES)
-      const command = { started: this.f64[(row + C.Started) >> 1]!, path, args, name: name.slice(0, name.indexOf("\0") & 0xf) }
-      const isWhole = (seq & 1) === 0 && Atomics.load(words, row + C.Seq) === seq
-      if (isWhole || tries === TRIES) return command
-    }
-  }
-  private text(at: number, from: number, length: number): string {
-    let text = ""
-    for (let i = 0; i < length; i++) text += String.fromCharCode(this.bytes[at * 4 + from + i]!)
-    return text
   }
 }

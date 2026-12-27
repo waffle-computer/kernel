@@ -345,7 +345,10 @@ class CallsInRust implements Calls {
   names(handle: number): string[] | number {
     return this.made<string[] | number>("readdir", () => {
       const names: string[] = []
-      const result = this.files.readdir(handle, (name) => void names.push(name))
+      const result = this.files.readdir(handle, 0, (name) => {
+        names.push(name)
+        return true
+      })
       return result === 0 ? names : result
     })
   }
