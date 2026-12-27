@@ -1,7 +1,9 @@
 /** Puts the programs, the devices and the usual directories into the tree with the core in Rust, as `installImage` says. */
-import { Device, PTMX, PTY_MAJOR } from "../core-ts/combined/devices.ts"
+import { Device } from "../core-ts/combined/devices.ts"
 import { MAX_TERMINALS, NONE, USER } from "../core-ts/combined/kernel/layout.ts"
 import { OpenFlag } from "../core-ts/files/src/store.ts"
+import { PTY_MAJOR } from "../core-ts/terminals/kernel/tty.ts"
+import { PTMX } from "../core-ts/terminals/terminal-calls.ts"
 import { directoryOf, OPEN_DIRS, TEMPORARY } from "../late/start-names.ts"
 import {
   DEVICE_LINKS,
