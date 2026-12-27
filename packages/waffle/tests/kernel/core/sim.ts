@@ -23,12 +23,31 @@ export interface Site {
 }
 
 /** What `memory.copy` does. It isn't `set`, because a test replaces that to count the copies that JavaScript makes for a call. */
-export function move(bytes: Uint8Array, to: number, from: number, length: number): void {
+export function move(
+  bytes: Uint8Array,
+  to: number,
+  from: number,
+  length: number,
+  midway?: () => void,
+): void {
   // The instruction takes them without a sign, and an import gets them with one.
   const [target, source, count] = [to >>> 0, from >>> 0, length >>> 0]
   if (Math.max(target, source) + count > bytes.length)
     throw new RangeError("a copy goes past the end of the memory")
-  bytes.copyWithin(target, source, source + count)
+  if (!midway) {
+    bytes.copyWithin(target, source, source + count)
+    return
+  }
+
+  // Copy the tail first when the head would overwrite part of its source.
+  const half = count >>> 1
+  const head = (): void => void bytes.copyWithin(target, source, source + half)
+  const tail = (): void => void bytes.copyWithin(target + half, source + half, source + count)
+  const backwards = target > source && target < source + count
+  const [first, last] = backwards ? [tail, head] : [head, tail]
+  first()
+  midway()
+  last()
 }
 /** The module as it is, with `before` at every pause. */
 export function transparent(memory: WebAssembly.Memory, before: () => void): Sim {
@@ -55,4 +74,29 @@ export function transparent(memory: WebAssembly.Memory, before: () => void): Sim
     wait: never,
     wait64: never,
   }
+}
+
+/** Also pause halfway through a copy or fill. */
+export function stoppable(
+  tables: WebAssembly.Memory,
+  step: () => void,
+  look?: (site: number, address: number) => void,
+): Sim {
+  const bytes = new Uint8Array(tables.buffer)
+  /** A Worker may also end when a part of the bytes is there. */
+  const copy = (site: number, to: number, from: number, length: number): void => {
+    look?.(site, to)
+    step()
+    move(bytes, to, from, length, step)
+  }
+  const fill = (site: number, to: number, value: number, length: number): void => {
+    look?.(site, to)
+    step()
+    const half = length >>> 1
+    const target = new Uint8Array(tables.buffer, to >>> 0, length >>> 0)
+    target.fill(value, 0, half)
+    step()
+    target.fill(value, half)
+  }
+  return { ...transparent(tables, step), copy, fill }
 }
