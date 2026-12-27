@@ -1,6 +1,7 @@
 /** Puts the programs, the devices and the usual directories into the tree with the core in Rust, as `installImage` says. */
+import { BLOCK } from "../abi/calls.ts"
 import { Device } from "../core-ts/combined/devices.ts"
-import { MAX_TERMINALS, NONE, USER } from "../core-ts/combined/kernel/layout.ts"
+import { Errno, MAX_TERMINALS, NONE, USER } from "../core-ts/combined/kernel/layout.ts"
 import { OpenFlag } from "../core-ts/files/src/store.ts"
 import { PTY_MAJOR } from "../core-ts/terminals/kernel/tty.ts"
 import { PTMX } from "../core-ts/terminals/terminal-calls.ts"
@@ -182,6 +183,8 @@ export class ImageInRust {
     const isElsewhere = stat !== undefined && stat.aux !== 0
     if (!isOfImage || !isElsewhere || image.find(stat.source) !== NONE) return 0
     const asSeen = { acts: ActsAs.Itself, expected: stat, unchanged: stat, changed: stat }
-    return this.core.sure(own.unlink(path, asSeen))
+    const errno = this.core.sure(own.unlink(path, asSeen))
+    // Somebody has changed it since the look, so this looks again.
+    return errno === -Errno.AGAIN || errno === -Errno.NOENT ? BLOCK : errno
   }
 }

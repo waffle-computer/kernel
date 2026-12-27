@@ -270,6 +270,29 @@ testInRust("with the core in Rust nothing of it is made in TypeScript", async ()
   expect(Array.from(used).toSorted()).toEqual(["inRust", "isDurable", "patient"])
 })
 
+testInRust("what somebody writes to a former program after the look at it stays", async () => {
+  const volume = new MemoryFile()
+  const first = pageOn(volume)
+  await installImage(first.files, FIRST)
+  first.close()
+  const { files, beside, close } = pageOn(volume)
+  const { system } = beside
+  const inRust = files.inRust!
+  const look = inRust.look.bind(inRust)
+  const bytes = text.encode("no program of the system")
+  let looks = 0
+  inRust.look = (path) => {
+    const facts = look(path)
+    if (path === "/usr/bin/cat" && typeof facts === "object" && looks++ === 0)
+      expect(system.write(path, bytes)).toBe(bytes.length)
+    return facts
+  }
+  await installImage(files, NEXT)
+  expect(looks).toBe(2)
+  expect(system.stat("/usr/bin/cat")).toMatchObject({ size: bytes.length })
+  close()
+})
+
 testInRust.each([
   [new RangeError("no memory"), Errno.ENOMEM],
   [new Error("the kernel's module was built for other tables"), Errno.EIO],
