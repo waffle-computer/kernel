@@ -96,7 +96,6 @@ async function page({
   wasm,
   beMainThread,
   gone,
-  isGone,
   terminate,
   note,
 }: Run): Promise<void> {
@@ -105,25 +104,26 @@ async function page({
   if (wasm) useRustInPage(kernel, wasm)
   else new Fifos(kernel)
   const undertaker = new Undertaker(kernel, files)
-  const bury = async (number: number, proof: Promise<void>): Promise<void> => {
-    await undertaker.find({ number, gone: proof })
+  const bury = async (number: number): Promise<void> => {
+    await undertaker.find({ number, gone: gone(number) })
     note(N.BURIED, number)
   }
   const wait = () => new Promise<void>((resolve) => void setTimeout(resolve, LONG_MS))
   const { ends } = plan
-  if (ends !== undefined) {
-    const proof = gone(ends)
-    await Promise.race([proof, wait()])
-    if (isGone(ends)) await bury(ends, proof)
-  }
+  // A Worker can die with the lock while the page is still burying another one.
+  const dying = ends === undefined ? undefined : bury(ends)
+  if (dying) await Promise.race([dying, wait()])
   await wait()
   note(N.FINISH)
-  for (const number of plan.programs.keys()) {
-    if (processWord(kernel, slotOf(number), P.State) !== (ProcState.Running as number)) continue
-    const proof = gone(number)
+  const left = Array.from(plan.programs.keys()).filter(
+    (number) => processWord(kernel, slotOf(number), P.State) === (ProcState.Running as number),
+  )
+  const burials = left.map((number) => {
+    const burial = number === ends ? dying : bury(number)
     terminate(number)
-    await bury(number, proof)
-  }
+    return burial
+  })
+  await Promise.all(burials)
 }
 
 export const subject: Subject<FifoPlan> = {

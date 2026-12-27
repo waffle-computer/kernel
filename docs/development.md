@@ -166,7 +166,8 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
   writer without a reader. In `fifo/orders.ts` the other end comes and goes, or a Worker ends, at each
   access of an open. In one order a reader sleeps in `open`, somebody removes the name and makes another
   FIFO there, and a writer opens the new one. The first reader must still be waiting when the page ends it.
-  In another order a signal reaches the waiting reader and its handler interrupts the call.
+  An `O_RDWR` open wakes a waiting reader in one order and a waiting writer in another. A separate order
+  sends a signal to a waiting reader and its handler interrupts the call.
 - `epoll` has a program that adds, changes or drops one watch of an epoll, or reads the bytes that all
   watches wait for. Its parent has to hear of what there was before, or of what there is after that. One of
   the two may end in the middle. `epoll/orders.ts` ends the program before each access of every change, and
@@ -204,7 +205,8 @@ Some things do not happen in these suites yet:
   `exec`. Nobody closes the last descriptor of a file.
 - `pipe`: at most one process ends in the middle of a call, and none both reads and writes.
 - `fifo`: each process has one thread and at most one descriptor. Nobody duplicates a descriptor or polls
-  it. Writes fit in the small ring. One signal can interrupt an open and the program never restarts it.
+  it. Writes fit in the small ring. Only `open` can be interrupted by a handler, and the program never
+  restarts it. No peer arrives in a run with a signal, so nobody checks which wins when both arrive.
 - `epoll`: no watched file is closed or replaced, nobody hears of a hangup, and all watches wait for bytes
   in a pipe. A parent that ends in the middle of its call has asked for only one event.
 - `file-locks`: no program opens a file twice, and none closes its last descriptor of one before it ends.

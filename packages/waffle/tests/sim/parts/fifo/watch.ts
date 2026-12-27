@@ -52,7 +52,8 @@ export class FifoWatch extends CallWatch {
     const { note, peek } = this.watching
     const row = rowOf(slotOf(actor))
     // Rust keeps the file on the thread until open returns. TypeScript binds it at once.
-    const held = peek(row + P.Fds) & FD_FILE || peek(row + P.Uses)
+    // A close can give up the descriptor before it drops the file.
+    const held = peek(row + P.Fds) & FD_FILE || peek(row + P.Uses) || peek(row + P.Closing)
     if (!held) return note(Saw.FREE, actor)
     const file = FILE_BASE + (held - 1) * F.WORDS
     const handle = peek(file + F.Aux)

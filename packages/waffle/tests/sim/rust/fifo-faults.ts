@@ -5,6 +5,34 @@ import { Crate } from "./crates.ts"
 const { FIFOS, MASKS, PIPES } = Crate
 
 export const fifoFaults = [
+  // A reader looks before it has the lock. A writer can come and go before the reader joins the list.
+  fault(
+    "fifo-asleep-after-a-visit",
+    Property.WAITS,
+    FIFOS,
+    "begin(caller)",
+    `{
+        let (me, mut outside) = begin(caller);
+        if let Some(file) = me.thread.uses().get() {
+            let row = file.row();
+            let flags = row.flags().get();
+            if !flags.may_write() && !flags.is_nonblocking() && !has_met(row) {
+                let list = row.fifo().get().row().want_writer();
+                return lock::with(&mut outside, me.worker, |locked| {
+                    Err::<u32, Stop>(Stop::NotYet(wait_on(locked, me.slot, list)))
+                }).into();
+            }
+        }
+        (me, outside)
+    }`,
+  ),
+  fault(
+    "fifo-open-counted-without-a-note",
+    Property.EARLY,
+    FIFOS,
+    "        me.set(\n            fifo.reader_opens(),\n            fifo.reader_opens().get().wrapping_add(1),\n        );\n",
+    "        fifo.reader_opens().without_lock().put(fifo.reader_opens().get().wrapping_add(1));\n",
+  ),
   fault(
     "fifo-writer-tells-nobody",
     Property.WAITS,

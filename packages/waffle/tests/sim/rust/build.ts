@@ -68,7 +68,8 @@ function choice({ name, file, find, replace }: Mutant, number: number): string {
   // Only once there: the compiler doesn't inline a function that has two callers, and its answer would need a stack.
   if (replace.startsWith(find))
     return `{ let right = ${find}; if ${isWrong} { right${replace.slice(find.length)} } else { right } }`
-  return `(if ${isWrong} { ${replace} } else { ${find} })`
+  // A block groups the expression even where rustc warns about parentheses.
+  return `{ let use_fault = ${isWrong}; if use_fault { ${replace} } else { ${find} } }`
 }
 function plantAll(all: Sources): void {
   // The name says which one counts.

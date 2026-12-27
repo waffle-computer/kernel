@@ -22,6 +22,8 @@ class Orders extends LockOrders<FifoPlan> {
     for (const plan of [
       reading,
       writing,
+      together([reader], [tries(both)]),
+      together([writer], [tries(both)]),
       together([reader], [{ ...writer, io: false }]),
       interrupt,
       together([tries(writer)]),
@@ -39,6 +41,8 @@ class Orders extends LockOrders<FifoPlan> {
 
   /** Include both halves of the call and the return from sleep. Each order has one switch or one death. */
   *during(plan: FifoPlan, victim?: number): Generator<Case<FifoPlan>> {
+    // Check the uninterrupted run first. A missed wake can leave it without an OPENED note.
+    yield this.caseWith([], { plan })
     const who = victim ?? FIRST
     this.look([], { plan })
     const begins = this.notes.find(

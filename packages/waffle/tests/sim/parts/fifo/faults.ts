@@ -6,6 +6,20 @@ const { FIFOS, KERNEL } = Source
 
 export const faults = [
   fault(
+    "fifo-asleep-after-a-visit",
+    Property.WAITS,
+    FIFOS,
+    "      return kernel.waitOn(slot, row + (access === Access.Read ? Fifo.WantWriter : Fifo.WantReader))\n",
+    "      kernel.commit()\n      kernel.lock()\n      return kernel.waitOn(slot, row + (access === Access.Read ? Fifo.WantWriter : Fifo.WantReader))\n",
+  ),
+  fault(
+    "fifo-open-counted-without-a-note",
+    Property.EARLY,
+    FIFOS,
+    "    this.put(fifo, opens, (this.get(fifo, opens) + 1) | 0)\n",
+    "    this.kernel.words[rowOf(fifo) + opens] = (this.get(fifo, opens) + 1) | 0\n",
+  ),
+  fault(
     "fifo-writer-tells-nobody",
     Property.WAITS,
     FIFOS,
