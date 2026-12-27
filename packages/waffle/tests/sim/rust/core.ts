@@ -7,7 +7,7 @@ import type { PageCore } from "../../../kernel/core/page.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { addressesOf, type Tables } from "../../../kernel/core/tables.ts"
 import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
-import { Errno, type Files, type Kernel } from "../../kernel/core.ts"
+import { Errno, type Files, type Kernel, PAGE_OWNER } from "../../kernel/core.ts"
 import { AREAS } from "../../kernel/core/builds.ts"
 import type { WasmAlone, WasmContext } from "../threads.ts"
 
@@ -96,12 +96,20 @@ function newCore(kernel: Kernel, wasm: WasmContext): RustCore {
   return new OnlyRust(modulesWith(module, wasm), kernel, imports, () => kernel.heed())
 }
 /**
- * Only `awaitLock` may call `kernel.lock`, even for a read. Also refuse `set` because `condemn` takes the lock another way.
- * Direct writes to shared memory do not go through these checks.
+ * SharedLock in core-ts has four ways to take the lock.
+ * - `take` covers updates, `condemn`, `auditNow` and cleanup. Only `awaitLock` may take it, including repair of a broken call.
+ * - `tryTake` serves `tryUpdate`. Even a read under the lock belongs in Rust.
+ * - `whenTaken` takes the lock itself. A page that gave up during `revive` or `endDiskWaits` may skip the change.
+ * - `takeOver` inherits a dead Worker's lock. Rust does that in `recoverWith`.
+ *
+ * `whenFree` only retries. `takeFrom` drains wakes through Rust. `loseDisk` repairs and frees the disk Worker's lock
+ * without acquiring it. The page's store has another view of the lock, guarded by `onlyReads` below. The fast calls in
+ * `combined/core/fast.ts` use compareExchange directly, but need a store that Rust workers never get.
  */
-function onlyWaits(kernel: Kernel): void {
+export function onlyWaits(kernel: Kernel): void {
+  const { mutex } = kernel
   const awaitLock = kernel.awaitLock.bind(kernel)
-  const lock = kernel.lock.bind(kernel)
+  const take = mutex.take.bind(mutex)
   let waits = false
   kernel.awaitLock = () => {
     waits = true
@@ -111,16 +119,16 @@ function onlyWaits(kernel: Kernel): void {
       waits = false
     }
   }
-  kernel.lock = () => (waits ? lock() : leave("a lock outside awaitLock"))
-  kernel.set = () => leave("a change of the tables")
-  // The page also comes here when it has given up its system during a call in Rust, and nobody uses the tables after that.
+  mutex.take = () => (waits ? take() : leave("a lock outside awaitLock"))
+  mutex.tryTake = () => leave("a nonblocking lock")
+  mutex.takeOver = () => leave("a lock takeover")
   const refusing = async (_change: unknown, _limitMs?: number, isPointless?: () => boolean) =>
-    isPointless?.() ? undefined : leave("a change of the page")
-  kernel.whenTaken = refusing as Kernel["whenTaken"]
+    kernel.worker === PAGE_OWNER && isPointless?.() ? undefined : leave("a lock through whenTaken")
+  mutex.whenTaken = refusing as typeof mutex.whenTaken
 }
-/** The page still hands a store to those who end its Workers. The lock in it is only for changes. */
+/** The page still hands a store to those who end its Workers. It may not acquire the lock through that store. */
 export function onlyReads({ lock }: Files): void {
-  lock.take = lock.tryTake = lock.whenTaken = () => leave("a change of a file")
+  lock.take = lock.tryTake = lock.takeOver = lock.whenTaken = () => leave("a change of a file")
 }
 /** For whoever has the tables alone. Nobody is told to stop then. */
 export function coreAlone(around: Around, { memory, modules }: WasmAlone): RustCore {

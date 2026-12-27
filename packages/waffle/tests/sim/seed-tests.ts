@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { isKnown } from "./known.ts"
-import { type AnySuite, openRunner, type RunReport, Verdict } from "./engine.ts"
+import { type AnySuite, openRunner, type RunReport, type SuiteMutant, Verdict } from "./engine.ts"
 
 /** Only for a run that hangs. */
 export const HANG_MS = 180_000
@@ -55,6 +55,11 @@ export function testSeeds(suite: AnySuite, count: number): void {
   )
 }
 
+/** When several errors break the same rule, require the cause that identifies this fault. */
+export interface SeedFault extends SuiteMutant {
+  readonly expectedCause?: string
+}
+
 /**
  * Some seed finds each of these planted faults, with the check that is meant for it.
  * `from` is a seed that finds a rare one, so that the test is short. The search goes on after it when it no longer does.
@@ -68,15 +73,17 @@ export function testFaults(
   test.each(names)(
     `a seed of ${suite.name} finds %s`,
     async (name) => {
-      const { caughtBy } = suite.mutants.find((fault) => fault.name === name)!
-      const found = new Set<string>()
+      const fault: SeedFault = suite.mutants.find((one) => one.name === name)!
+      const { caughtBy, expectedCause } = fault
+      const found = new Map<string, string>()
       await withRunner(suite, name, async (runSeed) => {
         for (let seed = from; seed < from + most && !found.has(caughtBy); seed++) {
           const { violation } = await runSeed(seed)
-          if (violation) found.add(violation.property)
+          if (violation) found.set(violation.property, violation.cause)
         }
       })
-      expect(Array.from(found)).toContain(caughtBy)
+      expect(Array.from(found.keys())).toContain(caughtBy)
+      if (expectedCause !== undefined) expect(found.get(caughtBy)).toBe(expectedCause)
     },
     HANG_MS,
   )

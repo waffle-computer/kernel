@@ -46,7 +46,7 @@ export const lockLivesInRust = {
   plan: planInRust,
 } satisfies typeof lockLives
 /** Writers have the core in TypeScript, because only that one steps aside. Those who wait for them have the one in Rust. */
-export const lockTurnsInRust = inRust(lockTurns, RustFaults.TURNS)
+export const lockTurnsInRust = inRust(lockTurns, RustFaults.TURNS.concat(InTypeScript.WAITER))
 const familiesInRust = inRust(families, RustFaults.FAMILIES)
 const maskInRust = inRust(mask, RustFaults.MASK)
 const fastCallsInRust = inRust(
@@ -62,7 +62,7 @@ const fileLocksInRust = inRust(fileLocks, RustFaults.FILE_LOCKS)
 const keptFilesInRust = inRust(keptFiles, RustFaults.KEPT_FILES)
 export const terminalInRust = inRust(
   terminal,
-  RustFaults.TERMINAL.concat(InTypeScript.TERMINAL, terminalFaultsInCalls),
+  RustFaults.TERMINAL.concat(InTypeScript.TERMINAL, InTypeScript.TRY_UPDATE, terminalFaultsInCalls),
 )
 export const partSuitesInRust: readonly AnySuite[] = [
   maskInRust,

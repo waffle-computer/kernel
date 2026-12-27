@@ -323,18 +323,19 @@ same orders they have to find a Worker that keeps the lock, and one that takes i
 
 `crates/kernel/pauses` puts a call before each access in the finished module, and `threads/wasm.ts` in the
 simulator makes a step of it. For `memory.copy` and `memory.fill` the call comes instead of the instruction,
-and makes the copy in two halves, so that others may find it half done. The planted faults are in
-`tests/sim/rust/`, in `planted.ts` and the files that it imports. One build has all of them, and is told with
-its start which one counts.
+and makes the copy in two halves, so that others may find it half done. One build contains all the faults
+that `tests/sim/rust/planted.ts` plants in the Rust module. A run with a fault selects it at startup.
+The faults in `rust/typescript-faults.ts` change the suite programs instead.
 
 In a system the core in Rust may leave any call to the one in TypeScript, and no program notices, because both
 keep the same rules. Here that fails the run. A Worker that was told to stop is the exception. Its program
 may be gone with all its open files, so its call only says that it has to stop. `tests/sim/rust/core.ts` lists
 the calls for which the same number means something else.
 
-On a page or Worker using Rust, the guard also fails the run if TypeScript calls `kernel.lock` outside
-`awaitLock`, even for a read. It refuses `kernel.set` too, since `condemn` takes the lock another way.
-Direct writes to shared memory bypass these checks.
+On a page or Worker using Rust, including a waiter in `lock-turns-in-rust`, the guard lets TypeScript
+take the mutex only while `awaitLock` waits for it. A nonblocking attempt, a takeover or a read under the
+lock fails the run too. A page that has given up its system may skip a pending change without taking the
+lock. Direct writes to shared memory bypass these checks.
 
 A run that finds nothing says less there than the words "the core passes" would:
 
