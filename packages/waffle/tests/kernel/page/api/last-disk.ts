@@ -11,12 +11,12 @@ interface Told extends Pick<Setup, "at" | "name"> {
   readonly memory: WeakRef<SharedArrayBuffer>
 }
 const WORDS = [
-  "PAGE_STOPPED",
   "DISK_GONE",
   "FAILED",
   "DISK_WAKE",
   "SYNC_WANT",
   "SYNC_DONE",
+  "PAGE_STOPPED",
 ] as const
 let last: Told | undefined
 
