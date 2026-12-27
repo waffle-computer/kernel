@@ -11,7 +11,17 @@ import { Signal } from "../../../kernel/abi/wire.ts"
 import { Disposition } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
-import { BLOCK_BYTES, DupFlag, G, KEPT_BLOCKS, KernelRows, NONE, P, type Task } from "../core.ts"
+import {
+  BLOCK_BYTES,
+  DupFlag,
+  G,
+  KEPT_BLOCKS,
+  KernelRows,
+  NONE,
+  P,
+  type Task,
+  THREAD_OVER,
+} from "../core.ts"
 import { GONE, newWorker, OTHER, stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -711,15 +721,16 @@ const cases: Cases = {
         const pairs = new TwoFiles(f, kind, true)
         const { h, one, other, mine, theirs } = pairs
         const child = newChild(h)
-        const waits = onWaits(
-          one,
-          () => {
-            f.equal(`${kind}: a dup`, other.dup(theirs, mine, DupFlag.EXACT), mine)
-            pairs.fillMine(other)
-            f.equal(`${kind}: the end of the other thread`, other.endThread(), 0)
-          },
-          () => pairs.fillMine(child),
-        )
+        const leavesAnotherFile = (): void => {
+          f.equal(`${kind}: a dup`, other.dup(theirs, mine, DupFlag.EXACT), mine)
+          pairs.fillMine(other)
+          f.equal(`${kind}: the end of the other thread`, other.endThread(), 0)
+          // Its Worker is through with it, so it doesn't count any more.
+          h.world.kernel.end(other.by!.slot, THREAD_OVER)
+        }
+        const fillsAgain = (): void => pairs.fillMine(child)
+        const acts = isOvertaken ? [leavesAnotherFile, fillsAgain] : [leavesAnotherFile]
+        const waits = onWaits(one, ...acts)
         const what = isOvertaken ? "somebody else is first" : "nobody else is there"
         const copies = whileCopying(() =>
           duringCopies(
@@ -732,8 +743,8 @@ const cases: Cases = {
             },
           ),
         )
-        f.equal(`${kind}, ${what}: the waits`, waits(), isOvertaken ? 2 : 1)
-        f.equal(`${kind}, ${what}: the copies`, copies, 1)
+        f.equal(`${kind}, ${what}: the waits`, waits(), acts.length)
+        f.equal(`${kind}, ${what}: the copies of both`, copies, isOvertaken ? 2 : 1)
         pairs.comes(`${what}, the other one`, theirs, LONG, LONG)
         pairs.isOver()
       }
@@ -767,13 +778,14 @@ const cases: Cases = {
             duringCopies(one, read, (copy) => {
               if (copy === 1) pair.sends(LONG)
             }),
-          () => {
+          (copy) => {
+            if (copy > 1) return
             two.list([BUFFER, LONG])
             f.equal(`${kind}, ${name}: the other read`, two.read(from), 0)
           },
         )
         const count = isShown ? AT_ONCE : AT_ONCE + LONG
-        f.equal(`${kind}, ${name}: the copies`, copies, isShown ? 1 : 0)
+        f.equal(`${kind}, ${name}: the copies of both`, copies, isShown ? 2 : 0)
         f.equal(`${kind}, ${name}: the count`, one.moved, count)
         const wrong = placesOf(pieces, count).find(([at, byte]) => one.bytes[at] !== byte)
         f.equal(`${kind}, ${name}: a wrong byte`, wrong, undefined)
