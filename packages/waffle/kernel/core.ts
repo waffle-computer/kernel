@@ -113,7 +113,7 @@ export {
   ProgramFiles,
   versionOf,
 } from "./core-ts/combined/program-files.ts"
-export { Unfinished } from "./core-ts/combined/unfinished.ts"
+export { NO_PROGRAM, NO_THREAD, Unfinished } from "./core-ts/combined/unfinished.ts"
 export { Changes, type Copy } from "./core-ts/files/src/shared/changes.ts"
 export { checksum } from "./core-ts/files/src/shared/checksum.ts"
 export {
@@ -126,6 +126,8 @@ export {
   RoomKind,
 } from "./core-ts/files/src/shared/disk-state.ts"
 export {
+  DentryField,
+  DentryFlag,
   DiskHold,
   DiskState,
   Durable,
@@ -145,6 +147,7 @@ export {
   MEMORY_SHARE,
   MountField,
   MountState,
+  NAME_LENGTH,
   NO_CUT,
   PAGE,
   PAGE_WORDS,

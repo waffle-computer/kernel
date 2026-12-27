@@ -102,6 +102,8 @@ pub extern "C" fn open_master(caller: u32, flags: i32) -> Answer {
     })
     .into()
 }
+/// What Linux says to whoever wants the other side of a terminal that is no master.
+pub const NO_MASTER: Errno = Errno::EIO;
 /// The other side of a master, without a name.
 #[unsafe(no_mangle)]
 pub extern "C" fn open_peer(caller: u32, fd: i32, flags: i32) -> Answer {
@@ -111,10 +113,11 @@ pub extern "C" fn open_peer(caller: u32, fd: i32, flags: i32) -> Answer {
             return Err(Errno::EBADF.into());
         }
         let file = opened(me, fd, Step(0))?;
-        if !file.row().kind().is(FileKind::Master) {
-            return Err(Errno::ENOTTY.into());
+        match file.row().kind().get() {
+            Some(FileKind::Master) => Ok(open_other_side(locked, me, file, flags)?),
+            Some(FileKind::Tty) => Err(NO_MASTER.into()),
+            _ => Err(Refusal::from(Errno::ENOTTY)),
         }
-        Ok::<Fd, Refusal>(open_other_side(locked, me, file, flags)?)
     })
     .into()
 }

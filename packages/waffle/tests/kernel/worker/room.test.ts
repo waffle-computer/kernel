@@ -1,5 +1,5 @@
 /** A call that needs more memory than there is waits while all Workers give up what they only keep, for as long as that helps. */
-import { expect, spyOn, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { EIO, ENOEXEC, ENOMEM } from "../../../kernel/abi/wire.ts"
 import {
@@ -10,7 +10,11 @@ import {
 import { NoRoom } from "../../../kernel/worker/instances/refusal.ts"
 import { PAGE } from "../../../kernel/worker/program.ts"
 import { Slots } from "../../../kernel/worker/instances/slots.ts"
-import { ForRoom, Kernel, kernelLayout, newMemory, Task } from "../core.ts"
+import { ForRoom, type Kernel, type Task } from "../core.ts"
+import { chooseForFile } from "../scene.ts"
+import { makeWorld, newWorker, OTHER } from "../world.ts"
+
+await chooseForFile(afterAll)
 
 /** There is room for two that are large, but not beside what somebody keeps or for a third one. */
 const [ALL, LARGE, KEPT] = [150, 60, 40]
@@ -34,19 +38,16 @@ function worker(kernel: Kernel): Worker {
 }
 /** Two Workers. In the first one a large program wants to fork. The memories of programs with threads have `shared` pages. */
 function scene(shared = 0) {
-  const at = kernelLayout({})
-  const memory = newMemory(at)
-  const [mine, other] = [0, 1].map((number) => worker(new Kernel(memory, at, number))) as [
-    Worker,
-    Worker,
-  ]
+  const { kernel, at, tasks } = makeWorld()
+  const mine = worker(kernel)
+  const other = worker(newWorker(kernel.memory, at, OTHER, []).kernel)
   const budget = new MemoryBudget(
     mine.kernel,
     () => shared,
     () => mine.kernel.onStarving?.(false),
     { pages: ALL, spare: 0, small: 0, shared: SHARED },
   )
-  const p = new Task(0, 1)
+  const p = tasks[0]!
   mine.kernel.countMemory(LARGE)
   const fork = (): number => {
     p.deadline = Infinity

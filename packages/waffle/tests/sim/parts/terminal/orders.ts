@@ -24,12 +24,14 @@ import {
 } from "./plan.ts"
 import { TerminalKnown } from "./known.ts"
 import {
+  ANOTHER_BURIED,
   BEING_TOLD,
   DROPPED_IN_READ,
   DROPPED_WHEN_SHUT,
   HIDDEN_WHEN_SHUT,
   HUNG_UP,
   LINE_IN_READ,
+  MORE_ROOM,
   MUTED,
   OUT_OF_TIME,
   SEEN_FIRST,
@@ -121,27 +123,38 @@ const LETTER_BEFORE: TerminalPlan = {
   ...MUTES,
   types: [{ afterMs: 0, letters: 1, isOpen: true, last: [Key.STOP, Key.INTERRUPT] }],
 }
+/** So many letters that the page may see some of them before the key that interrupts takes the others back. */
+const LETTERS_BETWEEN: TerminalPlan = {
+  ...MUTES,
+  types: [{ afterMs: 0, letters: 300, isOpen: true, key: Key.STOP, last: [Key.INTERRUPT] }],
+}
+/** A run in which others stand still, and to which more of that may be added. */
+type Held = Partial<Case<TerminalPlan>> & Pick<Case<TerminalPlan>, "pauses">
 /** When the page can type and hears of output too, the seed decides which comes first. With some of these it types. */
 const EITHER_FIRST = Array.from({ length: 20 }, (_, i) => i + 1)
 /** Longer than the writer stands still and prints. */
 const PRINTED_MS = 2 * BOTH_MS
+/** The writer makes no more accesses than these from when it has the lock until it knows whether there is room for the first letter. */
+const UNTIL_A_LETTER = 12
 /**
  * The ring for output is full when somebody looks at the keys. The writer stands still when it is about to say that it has filled the
  * ring, and the page types meanwhile. After that the page stands still before each access until it has taken some output, so that the
- * writer goes on first.
+ * writer goes on first. In the last orders the writer has the lock for the keys, and stands still until the page has taken the output.
  */
 class Muted extends LockOrders<TerminalPlan> {
   *all(): Generator<Case<TerminalPlan>> {
-    for (const plan of [MUTES, STOPS_AND_INTERRUPTS, LETTER_BEFORE]) yield* this.whenFull(plan)
+    for (const plan of [MUTES, STOPS_AND_INTERRUPTS, LETTER_BEFORE])
+      yield* this.whileHeld(this.whenFull(plan))
+    yield* this.takenMeanwhile(this.whenFull(LETTERS_BETWEEN))
   }
-  private *whenFull(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
+  private whenFull(plan: TerminalPlan): Held {
     this.look([], { plan })
     const fills = this.notes.find(({ kind, b }) => kind === (Saw.OUT as number) && b === RINGS.out)!
     const { own } = this.accessesOf(WRITER).find(({ step }) => step === fills.step)!
     const held: Pause = [WRITER, own, BOTH_MS]
     const seed = EITHER_FIRST.find((one) => this.typesFirst({ seed: one, plan, pauses: [held] }))
     if (seed === undefined) throw new Error("the page always takes the output before it types")
-    yield* this.whileHeld({ seed, plan, pauses: [held] })
+    return { seed, plan, pauses: [held] }
   }
   private typesFirst(one: Partial<Case<TerminalPlan>>): boolean {
     this.look([], one)
@@ -151,14 +164,31 @@ class Muted extends LockOrders<TerminalPlan> {
   private takesOutput(): number {
     return this.noted(PAGE, Saw.TAIL)?.step ?? Infinity
   }
-  private *whileHeld(one: Partial<Case<TerminalPlan>>): Generator<Case<TerminalPlan>> {
+  private *whileHeld(one: Held): Generator<Case<TerminalPlan>> {
     this.look([], one)
     const types = this.noted(PAGE, Saw.TYPED)!.step
     const takes = this.takesOutput()
     for (const { own, step } of this.accessesOf(PAGE, types)) {
       if (step > takes) return
-      yield this.caseWith([], { ...one, pauses: one.pauses!.concat([[PAGE, own, PRINTED_MS]]) })
+      yield this.caseWith([], { ...one, pauses: one.pauses.concat([[PAGE, own, PRINTED_MS]]) })
     }
+  }
+  private *takenMeanwhile(one: Held): Generator<Case<TerminalPlan>> {
+    const { pauses, looks } = this.writerFirst(one)
+    const takes = this.allTakes(WRITER).findLast(({ step }) => step < looks)!
+    for (const { own } of this.accessesOf(WRITER, takes.step).slice(0, UNTIL_A_LETTER))
+      yield this.caseWith([], { ...one, pauses: pauses.concat([[WRITER, own, 2 * PRINTED_MS]]) })
+  }
+  /** The page stands still when it has said that there are keys, and before it takes output. At step `looks` the writer has seen to them. */
+  private writerFirst(one: Held): Pick<Held, "pauses"> & { readonly looks: number } {
+    this.look([], one)
+    for (const { own } of this.accessesOf(PAGE, this.noted(PAGE, Saw.TYPED)!.step)) {
+      const pauses = one.pauses.concat([[PAGE, own, PRINTED_MS]])
+      this.look([], { ...one, pauses })
+      const looks = this.noted(WRITER, Saw.RAW)?.step ?? Infinity
+      if (looks < this.takesOutput()) return { pauses, looks }
+    }
+    throw new Error("the page always takes the output before the writer looks at the keys")
   }
 }
 /** The shell throws the input away, with new settings or without. */
@@ -366,6 +396,13 @@ const GOES_ON_SLOWLY: readonly TerminalPlan[] = [
   { ...WOKEN_SLOWLY, groups: [0, 1], asks: [{ afterMs: 20, what: Asks.GROUP, value: 1 }] },
 ]
 const WAKES_MS = 50
+/** Two writers, and the page buries the other one first. */
+const TWO_END: TerminalPlan = { ...ONE_BY_ONE, writers: [writer(1), writer(1)], groups: [0, 0, 0] }
+const OTHER = WRITER + 1
+/** So late the other one ends. The page stands still in that burial until the writer has the lock. */
+const [ENDS_FIRST_MS, IN_BURIAL_MS] = [10, 12] as const
+/** The writer stands still when it has given the lock back. The page still does when the writer goes on, and ends. */
+const [WRITER_STANDS_MS, PAGE_STANDS_MS] = [5, 10] as const
 /** So late the writer begins, and so long it has the lock then. The second key comes meanwhile. */
 const [LATE_MS, SECOND_KEY_MS] = [20, 20] as const
 class OutOfTime extends LockOrders<TerminalPlan> {
@@ -375,6 +412,7 @@ class OutOfTime extends LockOrders<TerminalPlan> {
     yield* this.wokenSlowly()
     for (const plan of GOES_ON_SLOWLY) yield* this.goesOnSlowly(plan)
     yield* this.endsBeforeItWakes(ONE_BY_ONE)
+    yield* this.buriedOneByOne(TWO_END)
     yield* this.heldBack()
   }
   private *wokenSlowly(): Generator<Case<TerminalPlan>> {
@@ -401,10 +439,7 @@ class OutOfTime extends LockOrders<TerminalPlan> {
    * heard of the key. In every second order the page stands still before it buries the writer.
    */
   private *endsBeforeItWakes(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
-    const late: Pause = [WRITER, 1, LATE_MS]
-    this.look([], { plan, pauses: [late] })
-    const pauses = [late, [WRITER, this.takes(WRITER)!.own + 1, SECOND_KEY_MS] as const]
-    this.look([], { plan, pauses })
+    const pauses = this.untilTheSecondKey({ plan, pauses: [[WRITER, 1, LATE_MS]] })
     const { step: from } = this.noted(WRITER, Saw.WAITING)!
     const gives = this.givesBack(WRITER, from)!
     const { step: to } = this.takes(WRITER, gives.step)!
@@ -417,6 +452,54 @@ class OutOfTime extends LockOrders<TerminalPlan> {
       const waits: Pause = [PAGE, buries!.own, WAKES_MS]
       yield this.caseWith([], { ...ended, pauses: pauses.concat([waits]) })
     }
+  }
+  /**
+   * The other writer ends. The page has woken everybody for that, but is not through with the burial, when the writer takes the
+   * reader off the list. The writer ends before it has woken the reader, and only then is the page through with the other one. It
+   * stands still once more before it buries the writer.
+   */
+  private *buriedOneByOne(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
+    const one = this.endsFirst(plan)
+    const pauses = this.untilTheSecondKey(one)
+    const gives = this.givesBack(WRITER, this.noted(WRITER, Saw.WAITING)!.step)!
+    const ended: Held = {
+      ...one,
+      pauses: pauses.concat([[WRITER, gives.own + 1, WRITER_STANDS_MS]]),
+      deaths: one.deaths!.concat([[WRITER, gives.own + 2]]),
+    }
+    this.look([], ended)
+    const { step: to } = this.noted(PAGE, N.BURIED)!
+    const { step: from } = this.givesBack(PAGE, this.lastTake(to).step)!
+    for (const { own, step } of this.accessesOf(PAGE, from - 1)) {
+      if (step > to) return
+      const stands = ended.pauses.concat([[PAGE, own, PAGE_STANDS_MS]])
+      this.look([], { ...ended, pauses: stands })
+      const [next] = this.accessesOf(PAGE, this.noted(PAGE, N.BURIED)!.step)
+      yield this.caseWith([], { ...ended, pauses: stands.concat([[PAGE, next!.own, WAKES_MS]]) })
+    }
+  }
+  /** The other writer ends. The page has woken everybody then, and stands still before it has the lock for the last time there. */
+  private endsFirst(plan: TerminalPlan): Held {
+    const pauses: readonly Pause[] = [
+      [WRITER, 1, LATE_MS],
+      [OTHER, 1, ENDS_FIRST_MS],
+    ]
+    const deaths = [[OTHER, 2]] as const
+    this.look([], { plan, pauses, deaths })
+    const { own } = this.lastTake(this.noted(PAGE, N.BURIED)!.step)
+    return { plan, pauses: pauses.concat([[PAGE, own, IN_BURIAL_MS]]), deaths }
+  }
+  /** Of the lock by the page, before that step. */
+  private lastTake(before: number): Access {
+    return this.allTakes(PAGE).findLast(({ step }) => step < before)!
+  }
+  /** The writer has the lock when the second key comes, and looks at it after that. `notes` are those of such a run then. */
+  private untilTheSecondKey(one: Held): readonly Pause[] {
+    this.look([], one)
+    const held: Pause = [WRITER, this.takes(WRITER)!.own + 1, SECOND_KEY_MS]
+    const pauses = one.pauses.concat([held])
+    this.look([], { ...one, pauses })
+    return pauses
   }
   private *heldBack(): Generator<Case<TerminalPlan>> {
     // The core looks at the clock, and then the reader stands still before it has the lock, or anywhere else until it gives that back.
@@ -592,8 +675,10 @@ export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
         : [TerminalMoment.UNDONE, TOLD_OF_ROOM, TerminalKnown.ROOM_OF_AN_ENDED_WORKER],
       (runner) => new TypedOver(runner, suite, PASTE, PAGE).all(),
     ),
-    "keys-after-the-output-is-stopped": searchOf(suite, [MUTED, STOP_LEFT_OUT], (runner) =>
-      new Muted(runner, suite, MUTES, PAGE).all(),
+    "keys-after-the-output-is-stopped": searchOf(
+      suite,
+      [MUTED, STOP_LEFT_OUT, MORE_ROOM],
+      (runner) => new Muted(runner, suite, MUTES, PAGE).all(),
     ),
     "keys-while-the-settings-change": dropSearch(FRESH),
     "keys-while-the-input-is-thrown-away": dropSearch(DROPS),
@@ -615,7 +700,7 @@ export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
     ),
     "a-read-out-of-time": searchOf(
       suite,
-      [OUT_OF_TIME, TOLD_OF_KEYS, BEING_TOLD, WAKER_ENDED],
+      [OUT_OF_TIME, TOLD_OF_KEYS, BEING_TOLD, WAKER_ENDED, ANOTHER_BURIED],
       (runner) => new OutOfTime(runner, suite, SLOW, PAGE).all(),
     ),
     "every-end-of-a-shell": everyEndOf(suite, {

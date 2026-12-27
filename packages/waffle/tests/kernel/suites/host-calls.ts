@@ -109,6 +109,15 @@ const IN_MOUNTS = [
   ["names: ./ ../ file ", "same: another, same disk", "same: another, another disk"],
   [`mkdir: ${READ_ONLY}`, `mkdir: ${MISSING}`, `mkdir: ${READ_ONLY}`, `mkdir: ${READ_ONLY}`],
   [`mkdir: ${MISSING}`, `symlink: ${READ_ONLY}`, `open: ${READ_ONLY}`, NOT_THERE],
+  "not readOnly",
+  `access: ${READ_ONLY}`,
+  ["mode: 448", `chmod: ${READ_ONLY}`, `times: ${READ_ONLY}`, `date: ${READ_ONLY}`],
+  ["open: 4", `fchmod: ${READ_ONLY}`, `futimes: ${READ_ONLY}`],
+  [`mkdir: ${MISSING}`, NOT_THERE, `unlink: ${MISSING}`],
+  ["truncate: Permission denied", "chmod: Permission denied"],
+  ["rmdir: Resource busy", "unlink: Resource busy", "rename: Resource busy"],
+  ["link: Cross-device link", "what is hidden is as it was"],
+  ["with crossMounts", "mode: 448", "chmod: 0", "mkdir: 0", "link: Cross-device link"],
   "ended with 0",
 ]
   .flat()
@@ -117,6 +126,22 @@ const WITH_MOUNTS: AppCase = {
   app: "mounts",
   name: "other mounts in a folder are empty, and with crossMounts a part of it when they are of a disk",
   right: { node: IN_MOUNTS, bun: IN_MOUNTS },
+}
+const IN_OVERLAY = [
+  ["open: 4", "flock: 0", "open: 5", "flock: Resource temporarily unavailable", "write: 1"],
+  ["open: 6", "read: Held", "mode: 384", "chmod: 0", "rename: 0", "link: 0", "open: 7"],
+  ["read: linked", "open: 8", "write: 3"],
+  // As on Linux, a directory of the lower layer can only be copied.
+  ["rename: Cross-device link", "unlink: 0", "lstat: No such file or directory"],
+  ["size: 2", "truncate: 0", "the lower layer is as it was"],
+  ["cu new Held linked moved private linked", "600", "ended with 0"],
+]
+  .flat()
+  .join("\n")
+const WITH_OVERLAY: AppCase = {
+  app: "overlay",
+  name: "programs change a folder that is an overlay, as the root of a container is",
+  right: { node: IN_OVERLAY, bun: IN_OVERLAY },
 }
 /** Not every computer lets its users make mounts for themselves. */
 const canMount = (): boolean =>
@@ -282,8 +307,8 @@ async function hostCalls(run: TestRun): Promise<void> {
   }))
   const hasMounts = canMount()
   if (!hasMounts)
-    run.log("this computer has no mounts of its own for a user, so that case is left out")
-  const alone = APPS.concat(hasMounts ? [WITH_MOUNTS] : []).map((app) => ({
+    run.log("this computer has no mounts of its own for a user, so two cases are left out")
+  const alone = APPS.concat(hasMounts ? [WITH_MOUNTS, WITH_OVERLAY] : []).map((app) => ({
     name: `app: ${app.name}`,
     known: undefined,
     work: () => runApp(run, commandFor(Script.Apps), app),

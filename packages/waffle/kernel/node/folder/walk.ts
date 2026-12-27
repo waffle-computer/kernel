@@ -61,8 +61,9 @@ export class Walk {
   links = 0
   /** The last name that it has looked for. Without one, the path has led to a directory that was open before. */
   name = ""
-  /** Whether nothing but this last name of the path was missing. */
+  /** Whether nothing but this last name of the path was missing, and whether a slash behind it asks for a directory. */
   private isGap = false
+  hasSlash = false
 
   constructor(
     private readonly computer: Computer,
@@ -75,11 +76,11 @@ export class Walk {
     return this.way.at(-1) ?? this.start
   }
   /**
-   * After `to` has answered `ENOENT`: whether only the last name of the path is missing, in a directory that the program may see. What a
-   * hidden place has is not told by this either.
+   * After `to` has answered `ENOENT`: the directory in which only the last name of the path is missing, so that one can make it there.
+   * Undefined when it had another reason.
    */
-  isLast(): boolean {
-    return this.isGap && this.admit() === 0 && !this.here.isShut
+  get gap(): Entry | undefined {
+    return this.isGap && this.admit() === 0 && !this.here.isShut ? this.here : undefined
   }
   /** The directory that has the last name. */
   get over(): Entry {
@@ -120,6 +121,7 @@ export class Walk {
     const next = this.opened(this.computer.open(this.here.file, name))
     if (typeof next === "number") {
       this.isGap = next === -ENOENT && ONLY_SLASHES.test(rest)
+      this.hasSlash = rest !== ""
       return this.refused(next)
     }
     if (this.folder.crossMounts) next.isShut = this.isOther(next)

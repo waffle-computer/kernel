@@ -223,6 +223,8 @@ export interface FileType {
   closed(file: number): void
   /** For kinds that have a name in the file store: the handle there. The kernel gives it back when the file is closed. */
   handleOf?(file: number): number
+  /** For kinds whose files are not in the store, but can have locks: a number that all who have this file open get, and nobody else. */
+  inodeOf?(file: number): number
 }
 /** Locks on files, for a kernel that has them. It hears about closing only while there are any. The lock is held. */
 export interface DescriptorLocks {
@@ -2894,7 +2896,10 @@ export class Kernel {
     if (isStored(kind)) return this.fileWord(file, F.Target)
     return this.types[kind]?.handleOf?.(file) ?? 0
   }
-  private inodeOf(file: number): number {
+  /** The number by which locks know a file, or 0 for what is not one. Inside a change. */
+  inodeOf(file: number): number {
+    const type = this.types[this.fileWord(file, F.Kind)]
+    if (type?.inodeOf) return type.inodeOf(file)
     const handle = this.handleOf(file)
     return handle === 0 ? 0 : this.handles!.inodeOf(handle)
   }

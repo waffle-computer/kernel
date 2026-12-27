@@ -33,6 +33,8 @@ export interface Node {
   gid: number
   nlink: number
   size: number
+  /** Which pages of its contents there are, by their index. The others are holes. */
+  readonly pages: Set<number>
   /** In nanoseconds since 1970. */
   atime: bigint
   mtime: bigint
@@ -48,6 +50,14 @@ export interface Node {
   /** A `ModeFlag`, or 0. That of a program of the system image goes when somebody writes to the file. */
   flag: number
 }
+const PAGE = 4096
+/** The bytes from `from` to `to` are there. */
+function addPages(node: Node, from: number, to: number): Node {
+  for (let page = Math.floor(from / PAGE); page * PAGE < to; page++) node.pages.add(page)
+  return node
+}
+/** All bytes of a file are there. */
+const withPages = (node: Node): Node => (node.type === FileType.FILE ? addPages(node, 0, node.size) : node)
 export interface Description { readonly node: Node; readonly access: number; readonly isPathOnly: boolean; readonly appends: boolean; position: number }
 export interface Person { readonly uid: number; readonly gid: number }
 export interface Process extends Person {
@@ -72,7 +82,7 @@ export class Model {
   readonly root: Node
   /** Of the last change. No two have the same, even within one millisecond of `now`. */
   private time: bigint
-  /** With `isRepaired`, `open` answers as Linux where the calls in TypeScript don't. */
+  /** With `isRepaired`, `open` and `stat` answer as Linux where the calls in TypeScript don't. */
   constructor(private readonly now: () => number, public isRepaired = false) {
     this.time = BigInt(now()) * NS_PER_MS
     this.root = this.node(FileType.DIR, 0o755, SYSTEM)
@@ -90,7 +100,7 @@ export class Model {
   }
   private node(type: number, mode: number, { uid, gid }: Person, more: Partial<Node> = {}): Node {
     const { time } = this
-    return { type, mode, uid, gid, nlink: type === FileType.DIR ? 2 : 1, size: 0, atime: time, mtime: time, ctime: time, names: new Map(), parent: undefined, text: "", rdev: 0, source: undefined, flag: 0, ...more }
+    return { type, mode, uid, gid, nlink: type === FileType.DIR ? 2 : 1, size: 0, pages: new Set(), atime: time, mtime: time, ctime: time, names: new Map(), parent: undefined, text: "", rdev: 0, source: undefined, flag: 0, ...more }
   }
   private touch(node: Node): void {
     node.mtime = node.ctime = this.time
@@ -203,6 +213,7 @@ export class Model {
     if ((flags & Open.TRUNC) !== 0 && (found.size > 0 || isAnew)) {
       this.change()
       found.size = 0
+      found.pages.clear()
       this.touch(found)
     }
     return found
@@ -306,7 +317,9 @@ export class Model {
     const { node } = file
     if (node.type === FileType.CHAR) return size
     if (size === 0) return 0
-    file.position = (file.appends ? node.size : file.position) + size
+    const from = file.appends ? node.size : file.position
+    file.position = from + size
+    addPages(node, from, file.position)
     node.size = Math.max(node.size, file.position)
     this.rewritten(node)
     return size
@@ -524,8 +537,8 @@ export class Model {
   }
   private readonly asRoot = () => ({ person: SYSTEM, links: 0 })
   /**
-   * Each directory that is missing belongs to whoever has the one above. TypeScript goes on as that one, so it may not get far, and
-   * it makes the first one of a path as root.
+   * Each directory that is missing belongs to whoever has the one above, but right below `/` to root. TypeScript goes on as whoever has
+   * the last one, so it may not get far.
    */
   private makeDirectories(path: string): number {
     let above = this.root
@@ -536,7 +549,7 @@ export class Model {
       const isMissing = !["", ".", ".."].includes(name) && above.type === FileType.DIR && !above.names.has(name)
       const place = isMissing ? this.leaf(this.root, part, { person, links: 0 }) : undefined
       if (place !== undefined && failed(place)) return place
-      const owner = this.isRepaired ? above : person
+      const owner = this.isRepaired && above !== this.root ? above : person
       const made = place ? this.add(person, place, () => this.node(FileType.DIR, 0o755, owner)) : above
       if (failed(made)) return made
       const next = this.walk(this.root, part, true, { person, links: 0 })
@@ -564,7 +577,7 @@ export class Model {
     const leaf = this.leaf(this.root, path, this.asRoot())
     if (failed(leaf)) return leaf
     if (leaf.directory.names.has(leaf.name)) return 0
-    const made = this.add(SYSTEM, leaf, () => this.node(type, mode, leaf.directory, more))
+    const made = this.add(SYSTEM, leaf, () => withPages(this.node(type, mode, leaf.directory, more)))
     return failed(made) ? made : 0
   }
   private makeText({ path, mode, bytes: { length: size }, replaces }: Extract<Order, { kind: typeof Making.TEXT }>): number {
@@ -576,6 +589,8 @@ export class Model {
     if (failed(file) || file.type !== FileType.FILE) return 0
     file.size = size
     file.source = undefined
+    file.pages.clear()
+    withPages(file)
     this.rewritten(file)
     return 0
   }

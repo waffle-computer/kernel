@@ -7,7 +7,7 @@ import "../../../kernel/core-install.ts"
 import type { Root } from "../callers.ts"
 import { bootReleased } from "../check.ts"
 import { type Result, sh } from "../../../kernel/worker/driver.ts"
-import { type Kernel, P, ProcState, ROOT_UID, brokenRulesLocked } from "../core.ts"
+import { type Kernel, P, ProcState, ROOT_UID, Signal, brokenRulesLocked } from "../core.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { sceneOf } from "../scene.ts"
 import type { World } from "../world.ts"
@@ -58,13 +58,14 @@ export class Neighbourhood {
   async beside(
     script: string,
     limitMs = 1500,
+    run: typeof sh = sh,
   ): Promise<{ readonly result: Result | undefined; readonly wrong: string[] }> {
     const { host } = this
     const wrong: string[] = []
     const neighbour = sh(host, SCRIPT, OWNER)
     await pause(QUIET_MS)
     const asked = this.live()
-    const ran = sh(host, script)
+    const ran = run(host, script)
     makeStranger(host.kernel, asked)
     const result = await within(ran, limitMs)
     if (result === NOT_DONE) {
@@ -115,11 +116,14 @@ export class Neighbourhood {
     return this.live().filter((slot) => this.host.kernel.proc(slot, P.Uid) === STRANGER)
   }
   private stop(): void {
-    const { kernel } = this.host
-    for (const slot of this.strangers()) kernel.kill(kernel.proc(slot, P.Pid), 9)
+    for (const slot of this.strangers()) kill(this.scene, slot)
   }
 }
 
+/** Root ends the program in this row. */
+export function kill({ kernel, by, tasks: [root] }: World, slot: number): void {
+  by.call(root!, "kill", kernel.proc(slot, P.Pid), Signal.KILL)
+}
 export const liveIn = (kernel: Kernel): number[] =>
   Array.from({ length: kernel.procHigh }, (_, slot) => slot).filter((slot) =>
     [ProcState.Running, ProcState.Ready].includes(kernel.proc(slot, P.State)),

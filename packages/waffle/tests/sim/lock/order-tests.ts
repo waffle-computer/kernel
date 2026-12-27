@@ -21,7 +21,7 @@ export function testOrders(name: string, search: Search, every = 1): void {
     HANG_MS,
   )
 }
-/** Faults that hardly any seed comes to, and which list finds each. */
+/** Faults that are looked for in a list, most of them because hardly any seed comes to them, and which list finds each. */
 type OnlyInOrders<Name extends string> = Readonly<Record<string, Name>>
 /** Some order of that list finds it, with the check that is meant for it. */
 export function testFaultsInOrders<Name extends string>(
@@ -29,15 +29,26 @@ export function testFaultsInOrders<Name extends string>(
   searches: Readonly<Record<Name, Search>>,
   suites: readonly AnySuite[],
 ): void {
-  test.each(Object.entries(faults))(
-    "%s is found by an order of %s",
-    async (mutant, name) => {
-      const search = searches[name]
-      const suite = suites.find((one) => one.name === search.suite)!
-      const { caughtBy } = suite.mutants.find((fault) => fault.name === mutant)!
+  for (const [mutant, name] of Object.entries(faults)) {
+    const search = searches[name]
+    const suite = suites.find((one) => one.name === search.suite)!
+    const { caughtBy } = suite.mutants.find((fault) => fault.name === mutant)!
+    testFaultInOrders(mutant, name, search, caughtBy)
+  }
+}
+/** Some order of this list finds it, with this check. */
+export function testFaultInOrders(
+  mutant: string,
+  name: string,
+  search: Search,
+  property: string,
+): void {
+  test(
+    `${mutant} is found by an order of ${name}`,
+    async () => {
       const { runs, failure } = await search.tryAll({ mutant })
       console.log(`${name} finds ${mutant} with order ${runs}`)
-      expect(failure?.violation?.property).toBe(caughtBy)
+      expect(failure?.violation?.property).toBe(property)
     },
     HANG_MS,
   )

@@ -8,8 +8,7 @@ import { sh } from "../../../kernel/worker/driver.ts"
 import { guests } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { I32, Op } from "../../../kernel/worker/wasm-code.ts"
-import { collectGarbage, collectInImmediate } from "../../collect-garbage.ts"
-import { RetentionProbe } from "../../precise-retainers.ts"
+import { holderAmong, RetentionProbe } from "../../precise-retainers.ts"
 import { bootReleased } from "../check.ts"
 import { testReleased } from "../program-tests.ts"
 import { sceneOf } from "../scene.ts"
@@ -99,14 +98,7 @@ for (const [which, { script, out = "", isBroken = false }] of Object.entries(CAS
       const seen = probes
       expect([ended.out, ended.status !== 0]).toEqual([out, isBroken])
       expect(seen.length).toBeGreaterThan(0)
-      if (await collectGarbage(() => seen.every((probe) => probe.collected()))) return
-      const kept = seen.filter((probe) => !probe.collected())
-      const path = await kept[0]?.preciseRetainerPath()
-      await collectInImmediate()
-      const freed = kept.filter((probe) => probe.collected()).length
-      throw new Error(
-        `${kept.length} of ${seen.length} are still there: ${path}. Another collection from setImmediate freed ${freed}`,
-      )
+      expect(await holderAmong(seen)).toBeUndefined()
     },
     HANG_MS,
   )

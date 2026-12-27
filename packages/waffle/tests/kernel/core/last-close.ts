@@ -150,6 +150,10 @@ const CLOSES: Readonly<Record<string, (h: Hand, core: HostCalls) => unknown>> = 
     as(h, child, () => hasDeleted(h))
     return core.end(child.slot, 0)
   },
+  "a signal that the host sends for a program"(h, core) {
+    hasDoomed(h)
+    return core.kill(h.task.slot, doomed.pid, Signal.INT)
+  },
   "the end of everybody"(h, core) {
     hasDoomed(h)
     return core.endEverybody()

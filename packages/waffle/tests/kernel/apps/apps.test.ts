@@ -1,7 +1,7 @@
 /** Commands as trees: their start in one step, their end, and their numbers. The tables only, no program runs. */
 import { afterAll, beforeEach, expect, test } from "bun:test"
 import { packStart, type StartRequest, unpackStart } from "../../../kernel/worker/start-request.ts"
-import { ChildCode, Signal } from "../../../kernel/abi/wire.ts"
+import { ChildCode, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import {
   appCount,
   codeOf,
@@ -48,14 +48,14 @@ const worker = stepped(RUNNER)
 /** Another Worker, which recovers what one has left. */
 const { kernel: other } = newWorker(world.kernel.memory, at, OTHER, tasks)
 const self = page.createHost(PAGE_OWNER)
-world.by.chdir(new Task(self, page.proc(self, P.Pid)), "/")
-const [read, write] = page.pipe(self, true) as readonly [number, number]
+const taskOf = (slot: number): Task => new Task(slot, page.proc(slot, P.Pid))
+world.by.chdir(taskOf(self), "/")
+const [read, write] = world.by.pipe(taskOf(self))
 const input = page.dup(self, read, FIRST_OWN, false, true)
 const output = page.dup(self, write, FIRST_OWN, false, true)
 page.close(self, read)
 page.close(self, write)
 page.dup(self, input, ROOT_FD, true, false)
-page.setCloexec(self, ROOT_FD, false)
 words[PROC_BASE + self * P.WORDS + P.Fds + ROOT_FD]! |= FD_PREOPEN
 
 const fresh = copyOf(tablesOf(world))
@@ -163,7 +163,7 @@ test.each<[string, () => number, number]>([
   [
     "the system is over",
     () => {
-      page.update(() => page.set(G.Over, 1))
+      words[G.Over] = 1
       return start()
     },
     Errno.AGAIN,
@@ -198,7 +198,7 @@ test.each<[string, () => number, number]>([
 test("a tree has all that its first process starts, wherever that goes and whoever ends first", () => {
   const { app, slot } = begin()
   const child = worker.fork(slot)
-  worker.setsid(child)
+  world.by.call(taskOf(child), "setsid")
   const grandchild = worker.fork(child)
   const stranger = begin()
   expect(appCount(page, app)).toBe(3)
@@ -212,7 +212,7 @@ test("a tree has all that its first process starts, wherever that goes and whoev
 })
 test("one that is being killed has no more children, and one that got another signal still can", () => {
   const { app, slot } = begin()
-  worker.dispose(slot, Signal.TERM, 2, false)
+  expect(world.by.call(taskOf(slot), "signal", Signal.TERM, SignalMode.HANDLE)).toBe(0)
   expect(endApp(page, app, Signal.TERM)).toBe(0)
   expect(worker.fork(slot)).toBeGreaterThan(0)
   expect(endApp(page, app, Signal.KILL)).toBe(0)
@@ -257,7 +257,7 @@ test("the page is woken when the last one ends, also when that is nobody's child
 test("nobody gets the number of a tree that still has somebody", () => {
   const { app, slot } = begin()
   const child = worker.fork(slot)
-  worker.setsid(child)
+  world.by.call(taskOf(child), "setsid")
   worker.end(slot, exited(0))
   page.wait(self, WaitFor.Any, 0, true, new Int32Array(2))
   expect(page.find(app)).toBe(NONE)

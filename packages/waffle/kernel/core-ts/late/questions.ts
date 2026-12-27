@@ -88,15 +88,15 @@ export class Questions {
    * The same for a call in Rust: whether it has to wait before it is made again. It notes the wake word itself, and finds an errno
    * in the row.
    */
-  request(slot: number, ino: number, what: number, hash: number, name: string): boolean {
+  request(slot: number, ino: number, what: number, hash: number, more: Pick<Question, "name" | "source">): boolean {
     const state = this.stateFor(slot, what, hash)
     if (isErrno(state)) return false
     if (state <= 0) {
       if (!this.tell) {
-        this.put(slot, what, hash, -Errno.NOENT)
+        this.put(slot, what, hash, more.source ? -Errno.IO : -Errno.NOENT)
         return false
       }
-      this.send(this.tell, slot, ino, what, hash, { name })
+      this.send(this.tell, slot, ino, what, hash, more)
     }
     this.waitFor(slot)
     return true

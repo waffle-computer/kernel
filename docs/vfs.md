@@ -128,7 +128,7 @@ await mounts.unmount(cache.id)
   says counts too, as one name for each 56 bytes begun. Past either limit a program gets `ENOSPC`, and the saved files keep
   their room. Deleting files makes room again. `statfs` tells how many still fit.
 - **Other types.** `procfs` can only be at `/proc` and `devfs` only at `/dev`. A second `diskfs` and
-  `zoneinfofs` fail with `ENOTSUP`. `host` is a [directory of the computer](guides/node-host.md#read-a-linux-directory) in Node
+  `zoneinfofs` fail with `ENOTSUP`. `host` is a [directory of the computer](guides/node-host.md#use-a-linux-directory) in Node
   and Bun on Linux, and fails with `ENOTSUP` on a page.
 
 `mounts.bind()`, `noexec` of a `tmpfs`, `maxBytes` of the root, and `unmount()` with `detach: true` while the mount is in use aren't built
@@ -404,7 +404,7 @@ when it comes to it: up to 16,384 are kept, and then `"overflow"` says that some
 call, also when they fail. `watch.close()` and the end of the runtime drop what was not told
 yet. Call `sync()` before that if you need it. Filling a pending file is no change.
 
-On a [Linux host directory mount](guides/node-host.md#read-a-linux-directory), watches report
+On a [Linux host directory mount](guides/node-host.md#use-a-linux-directory), watches report
 changes committed through this Waffle runtime. If an editor or another process writes directly
 to the host directory, refresh your view explicitly. Reread the file or list the directory
 again, even if the watch is still open and has reported no overflow.
@@ -541,7 +541,9 @@ files and nodes of the tree of names, or a part of the log.
 - **The first save of a tab** also waits for five flushes, because a power cut could still undo what the tab has
   read. A tab that somebody looks at makes them ahead, once no program has read from the disk for 100 ms. Its
   first save then has one flush, like any other. A tab that opens in the background makes none until somebody
-  looks at it. After a loss, or when the two records name different trees, only the first save itself makes them.
+  looks at it. Only the first save itself makes them after a loss, when the two records name different trees, or
+  when this tab is the first to find that a part of the last save can't be read. In that last case it writes a
+  root record first, which says that the last save counts, and nothing else until that record can't be undone.
 - **A checksum** covers every block, also those of files. A read of a damaged block fails with `EIO`.
 
 Whoever changes a volume writes a random number of its own into the record first. A hidden page that gave

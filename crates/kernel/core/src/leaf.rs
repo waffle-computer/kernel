@@ -150,8 +150,7 @@ fn entry_by(
     if name.text.len() > LONGEST_NAME {
         return Err(Errno::ENAMETOOLONG.into());
     }
-    // Nobody changes anything now, so a chain without an end means that the tables are wrong. TypeScript says what it finds.
-    let entry = name.find(parent).map_err(|_| Refusal::NotHere)?;
+    let entry = name.find(parent).map_err(Miss::when_quiet)?;
     if entry.is_some() {
         return Ok(entry);
     }

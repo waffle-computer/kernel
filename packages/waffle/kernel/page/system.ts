@@ -45,6 +45,7 @@ import {
   Busy,
   type DiskSetup,
   type DiskTrouble,
+  type FoundVolume,
   type MemorySetup,
   type Patience,
   type TellStage,
@@ -324,6 +325,10 @@ export class System {
   get disk(): Worker | undefined {
     return this.own?.worker ?? this.brought
   }
+  /** The volume as it was before this page has changed anything. Undefined for files in memory. */
+  get found(): FoundVolume | undefined {
+    return this.own?.found
+  }
 
   static async boot(options: SystemOptions): Promise<System> {
     try {
@@ -407,7 +412,7 @@ export class System {
       this.diskGone = this.whenGone(this.own)
       this.diskLost = this.diskGone.then(() => this.tellDiskLost())
       if (!this.options.startDisk)
-        void watchSite(this.files.w, this.watchEnd.signal).catch((error: unknown) =>
+        void this.watchSite().catch((error: unknown) =>
           console.error("no sign when the site is cleared:", error),
         )
       tellStage?.(Stage.StorageReady)
@@ -446,6 +451,10 @@ export class System {
   /** How many Workers for programs there are, or were a moment ago. */
   private get count(): number {
     return this.remotes.size + this.burying.size - (this.remotes.has(LANES) ? 1 : 0)
+  }
+  private watchSite(): Promise<void> {
+    const { w } = this.files
+    return watchSite(w, this.watchEnd.signal, undefined, () => this.own?.endCleared(w))
   }
   /** Resolves when the disk Worker has ended, or has said that it does nothing any more. */
   private whenGone(own: OwnDisk | undefined): Promise<void> {
