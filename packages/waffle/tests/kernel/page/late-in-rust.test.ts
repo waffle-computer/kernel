@@ -1,10 +1,11 @@
 /** What the page does for files and names that come later, with the core in Rust. TypeScript makes none of it. */
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
+import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Places } from "../../../kernel/page/own/late/places.ts"
 import type { PendingFile } from "../../../kernel/page/types/pending.ts"
 import type { RootedFilesystem } from "../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../vfs/errno.ts"
-import { ActsAs, KernelRows, OpenFlag, Questions, type StoreStat } from "../core.ts"
+import { ActsAs, KernelRows, OpenFlag, Questions, StoreErrno, type StoreStat } from "../core.ts"
 import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
 import { errnoOf } from "./api/files/file-runtime.ts"
@@ -117,6 +118,18 @@ testInRust("a failed directory scan retries after a descriptor is freed", async 
   await places.look()
   expect(child()).toMatchObject({ canComeLater: true })
   expect(failure).toBe(Errno.EMFILE)
+})
+
+testInRust("a program hears a directory path error after the page has waited", async () => {
+  const { filesystem, program, pageFiles } = await start()
+  await filesystem.mkdirp("/lib")
+  const asked: string[] = []
+  filesystem.registerLazyPaths({ prefixes: ["/lib"] }, async (path) => void asked.push(path))
+  let attempts = 0
+  pageFiles.inRust!.placeOf = () => (++attempts === 1 ? BLOCK : -StoreErrno.NAMETOOLONG)
+  expect(await program("cat", "/lib/none")).toBe("NAMETOOLONG")
+  expect(attempts).toBe(2)
+  expect(asked).toEqual([])
 })
 
 testInRust("a directory in the place of the one that was seen is not marked", async () => {
