@@ -74,6 +74,7 @@ export async function startSystem(
     openLanes: () => system.openLanes(),
     compileAhead: (path) => system.compileAhead(path),
     placeCopies: (...given) => system.forkFiles.place(...given),
+    remember: (program) => system.remembered?.note([program]),
     packedProblem,
     lostChanges,
     stop: async () => {

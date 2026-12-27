@@ -17,6 +17,7 @@ import { Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { ENXIO, Open } from "../../../kernel/core-ts/abi/wire.ts"
 import { FD_CLOEXEC, G, Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
+import { FdFlag } from "../../../kernel/abi/wire.ts"
 import {
   Disposition,
   Errno,
@@ -85,6 +86,11 @@ function onWaits(program: Program, ...acts: readonly (() => void)[]): () => numb
 }
 /** From now on another process makes the program's calls. It has the same open files, and a thread has only one call at a time. */
 const byChild = (h: Hand, program: Program): Task => (program.by = childOf(h, h.task, WORKER))
+/** Somebody sets `O_NONBLOCK` while others wait, and then everybody looks again, as when the page ends a Worker that rests. */
+function setsFlagLate(f: Findings, h: Hand, by: Task, fd: number): void {
+  f.equal("set the flag", h.world.by.setFlags(by, fd, FdFlag.NONBLOCK), 0)
+  h.world.kernel.starve(false)
+}
 /** A shell with the terminal of its session, and a job of it in the background, for which there is a line already. */
 function jobInBackground(
   f: Findings,
@@ -376,6 +382,114 @@ const cases: Readonly<Record<string, Case>> = {
       other.writeText(master, "bc")
     })
     f.equal("three at least, with a time", program.readText(slave), "abc")
+    f.equal("what the calls leave", left(h, h.task), NOTHING_LEFT)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "a read that waits goes on when the flag for no waits is set and somebody wakes it for nothing"(
+    f,
+  ) {
+    const h = new Hand(false)
+    const [reader, typist] = [new Program(h), new Program(h)]
+    const [master, slave] = reader.terminal(PtyFlag.NOCTTY)
+    const other = byChild(h, typist)
+    const waits = onWaits(
+      reader,
+      () => setsFlagLate(f, h, other, slave),
+      () => h.world.kernel.starve(false),
+      () => f.equal("type", typist.writeText(master, "line\r"), 0),
+    )
+    f.equal("read", reader.readText(slave), "line\n")
+    f.equal("waits", waits(), 3)
+    f.equal("the next read", reader.readText(slave), `errno ${Errno.AGAIN}`)
+    f.equal("what the calls leave", left(h, h.task), NOTHING_LEFT)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "the flag for no waits ends a read that input has woken, and that finds none"(f) {
+    const h = new Hand(false)
+    const [reader, typist] = [new Program(h), new Program(h)]
+    const [master, slave] = reader.terminal(PtyFlag.NOCTTY)
+    const other = byChild(h, typist)
+    onWaits(reader, () => {
+      f.equal("type", typist.writeText(master, "line\r"), 0)
+      f.equal("throw it away", typist.ioctl(slave, Ioctl.TCFLSH, Flush.INPUT), 0)
+      setsFlagLate(f, h, other, slave)
+    })
+    f.equal("read", reader.readText(slave), `errno ${Errno.AGAIN}`)
+    f.equal("what the call leaves", left(h, h.task), NOTHING_LEFT)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "a read that begins anew after a handler sees the flag for no waits that this has set"(f) {
+    const h = new Hand(false)
+    const [reader, typist] = [new Program(h), new Program(h)]
+    const [, slave] = reader.terminal(PtyFlag.NOCTTY)
+    const other = byChild(h, typist)
+    const handled = handles(h, reader, USR1, RAN_AND_RESTARTS, () =>
+      setsFlagLate(f, h, other, slave),
+    )
+    onWaits(reader, () => void h.world.kernel.kill(h.task.pid, USR1))
+    f.equal("read", reader.readText(slave), `errno ${Errno.AGAIN}`)
+    f.equal("handlers that ran", handled(), 1)
+    f.equal("what the call leaves", left(h, h.task), NOTHING_LEFT)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "a long write goes on when the flag for no waits is set and somebody wakes it for nothing"(f) {
+    const h = new Hand(false)
+    const [writer, looker] = [new Program(h), new Program(h)]
+    const [master, slave] = writer.terminal(PtyFlag.NOCTTY)
+    const other = byChild(h, looker)
+    const waits = onWaits(
+      writer,
+      () => setsFlagLate(f, h, other, slave),
+      () => f.equal("make room", looker.readText(master, 20_000).length, 20_000),
+    )
+    f.equal("write", writer.writeText(slave, "x".repeat(OUT_RING + 100)), 0)
+    f.equal("its count", writer.moved, OUT_RING + 100)
+    f.equal("waits", waits(), 2)
+    f.equal("what the call leaves", left(h, h.task), NOTHING_LEFT)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "a write that waits for its turn goes on when the flag for no waits is set"(f) {
+    const h = new Hand(false)
+    const [one, two, looker] = [new Program(h), new Program(h), new Program(h)]
+    const [master, slave] = one.terminal(PtyFlag.NOCTTY)
+    const other = byChild(h, looker)
+    const second = (two.by = secondThread(h))
+    one.list([BUFFER, OUT_RING + 100])
+    f.equal("a long write", one.write(slave), undefined)
+    const waits = onWaits(
+      two,
+      () => setsFlagLate(f, h, other, slave),
+      () => {
+        f.equal("make room", looker.readText(master, 20_000).length, 20_000)
+        // A handler jumps out of the long write.
+        jumpOut(one.place.seat)
+      },
+    )
+    f.equal("write", two.writeText(slave, "b"), 0)
+    f.equal("waits", waits(), 2)
+    f.equal("what the call leaves", left(h, second), NOTHING_LEFT)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "a write that may not wait ends with a part, also when a poll for room has ended without an answer"(
+    f,
+  ) {
+    const h = new Hand(false)
+    const [writer, looker] = [new Program(h), new Program(h)]
+    const [master, slave] = writer.terminal(PtyFlag.NOCTTY)
+    const other = byChild(h, looker)
+    f.equal("fill it", writer.writeText(slave, "x".repeat(OUT_RING)), 0)
+    endsInWait(f, "a poll for room", writer, () => writer.poll(toWrite(slave)))
+    // Too little for the poll, so nobody takes the thread off the list.
+    f.equal("room for one byte", looker.readText(master, 1), "x")
+    f.equal("set the flag", h.world.by.setFlags(other, slave, FdFlag.NONBLOCK), 0)
+    f.equal("write", writer.writeText(slave, "yz"), 0)
+    f.equal("its count", writer.moved, 1)
     f.equal("what the calls leave", left(h, h.task), NOTHING_LEFT)
     f.isWhole(h)
     isInRust(f, h)

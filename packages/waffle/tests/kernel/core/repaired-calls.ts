@@ -129,8 +129,13 @@ export const smallCases: Cases = {
     const remaining = part(2) * 1_000_000n + part(3)
     f.isTrue("the remaining time fits", remaining > 0n && remaining <= limit)
     f.isTrue("microseconds are normalized", part(3) >= 0n && part(3) < 1_000_000n)
+    // In milliseconds this interval converts back to just under 1,024,003 microseconds.
+    const rounded = setting([LONG, 0n], [1n, 24_003n])
+    f.equal("set the fractional interval", program.call("itimer_set", REAL, rounded), 0)
     const longest = setting([LONG, 0n], [maxSeconds, 0n])
     f.equal("set the longest interval", program.call("itimer_set", REAL, longest), 0)
+    f.equal("previous interval seconds", part(0), 1n)
+    f.equal("previous interval microseconds", part(1), 24_003n)
     f.equal("read the old interval", program.call("itimer_set", REAL, null), 0)
     f.equal("longest interval", part(0) * 1_000_000n + part(1), limit)
     f.isWhole(h)

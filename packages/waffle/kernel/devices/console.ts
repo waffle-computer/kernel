@@ -5,6 +5,8 @@ import { CONSOLE, CONSOLE_TERMINAL } from "./number.ts"
 
 /** `/dev/console`: the terminal that a booted system begins with. */
 export const addConsole: NonNullable<Feature["calls"]> = ({ kernel, devices, deviceStats }) => {
+  // Rust resolves the device and its metadata in the same calls as other terminal names.
+  if (kernel.pageCore || kernel.core) return
   const { terminals } = addedTo(kernel)
   /** After the console was closed, a program may have a terminal of its own with this number. */
   const isThere = (): boolean =>

@@ -85,7 +85,7 @@ import type { MemoryBudget, Waiting } from "./instances/memory-budget.ts"
 import { reasonOf } from "./instances/refusal.ts"
 import { Room } from "./instances/room.ts"
 import { type Copies, type Counters, type HostOptions, Spread } from "./options.ts"
-import { forkInside, OtherVersion } from "./packed.ts"
+import { forkInside, PackedError, strangerProblem } from "./packed.ts"
 import type { Slots } from "./instances/slots.ts"
 import { traced } from "./traced.ts"
 import type { SystemImage } from "../late/system-image.ts"
@@ -333,7 +333,16 @@ export abstract class Host implements Lifecycle {
   ): Promise<Made> {
     const is = await this.numbered(program, source)
     if (is.module) return { is, compiled: undefined }
-    const compiled = await this.options.compile(is.id, source, this.options.checked, signal)
+    // Before the bytes go to another Worker, which leaves none here.
+    const problem = is.id === NONE ? strangerProblem(source) : undefined
+    const compiled = await this.options
+      .compile(is.id, source, this.options.checked, signal)
+      .catch((error: unknown) => {
+        // When there was no memory or no Worker for it, it may work the next time.
+        throw problem && error instanceof WebAssembly.CompileError
+          ? new PackedError(problem)
+          : error
+      })
     // The image has the bytes of its own programs, and other files may have changed when the first fork comes.
     const isKept = compiled.fork !== undefined && is.id >= this.image.entries.length
     return { is, compiled: isKept ? { ...compiled, source: shared(source) } : compiled }
@@ -354,7 +363,7 @@ export abstract class Host implements Lifecycle {
   /** Not when the program is wrong but when there was no memory or no Worker for it, it may work the next time. */
   private refuse(program: Program, error: unknown): void {
     this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
-    if (error instanceof OtherVersion) this.options.complain?.(error.message)
+    if (error instanceof PackedError) this.options.complain?.(error.message)
     program.failure = reasonOf(error)
   }
   /** Tells why a program cannot run. */

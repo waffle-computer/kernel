@@ -13,7 +13,7 @@ import { MAIN, type Prepared } from "./first-memory.ts"
 import { NONE } from "../core.ts"
 import {
   memoryIn,
-  OtherVersion,
+  PackedError,
   type PackedFork,
   packedIn,
   packedOf,
@@ -70,7 +70,7 @@ export async function compile(
 function checkVersion(source: Uint8Array): void {
   const packed = packedIn(source)
   const problem = versionProblem(packed)
-  if (problem) throw new OtherVersion(`The program ${packed.id} ${problem}`)
+  if (problem) throw new PackedError(`The program ${packed.id} ${problem}`)
 }
 /** The same without a turn of the event loop. */
 export function compileNow(
