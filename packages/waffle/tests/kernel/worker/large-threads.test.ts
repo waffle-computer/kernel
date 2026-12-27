@@ -6,7 +6,10 @@ import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { packedIn, versionProblem } from "../../../kernel/worker/packed.ts"
 import { PAGE } from "../../../kernel/worker/program.ts"
 import { reservedFor } from "../../../kernel/worker/settled.ts"
-import { makeAllowance, SharedAllowance } from "../../../kernel/worker/instances/shared-allowance.ts"
+import {
+  makeAllowance,
+  SharedAllowance,
+} from "../../../kernel/worker/instances/shared-allowance.ts"
 import { makeMemory } from "../../../kernel/worker/shared-images.ts"
 import {
   PROGRAM_MAX_MEMORY_PAGES as USUAL,
