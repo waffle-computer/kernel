@@ -1,8 +1,9 @@
 /** Many pages of one site, in random order: each loss is told once, and nothing else is. */
 import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test"
 import type { ChangesLost } from "../../../../kernel/page/disk-errors.ts"
-import { type Page, Site } from "./played-pages.ts"
+import { FailingFile, Unflushed } from "../../../store/failing-file.ts"
 import { chooseForFile } from "../../scene.ts"
+import { isInVolume, type Page, Site } from "./played-pages.ts"
 
 await chooseForFile(afterAll)
 
@@ -11,6 +12,8 @@ const DAY_MS = 86_400_000
 const STEPS = 150
 /** The clock can be set, also back. */
 const TICKS = [0, 1, 40, 5000, DAY_MS, -DAY_MS, -3] as const
+/** A save needs no more flushes than this. */
+const FLUSHES = 3
 afterEach(() => void setSystemTime())
 
 function randomFrom(seed: number): (end: number) => number {
@@ -30,6 +33,7 @@ interface Open {
 class Story {
   private readonly random: (end: number) => number
   private readonly site = new Site()
+  private readonly file = new FailingFile()
   private readonly pages: Page[] = []
   /** Has the volume's file. */
   private holder: Open | undefined
@@ -77,12 +81,13 @@ class Story {
     const { holder, random } = this
     if (this.away.length > 0 && random(4) === 0) return this.stepOf(this.takeAway())
     if (!holder) return this.open()
-    const what = random(10)
+    const what = random(11)
     if (what < 4) return this.change(holder)
     if (what < 6) return this.save(holder)
     if (what < 7) return this.giveAway(holder)
     if (what < 8) return this.leaveAndReturn(holder)
     if (what < 9) return this.close(holder)
+    if (what < 10) return this.failAndClose(holder)
     return this.crash(holder)
   }
   /** A hidden page is closed, or somebody looks at it again. */
@@ -99,7 +104,7 @@ class Story {
   }
 
   private async open(): Promise<void> {
-    const page = await this.site.begin()
+    const page = await this.site.begin({ file: this.file })
     this.pages.push(page)
     const open: Open = { page, isUnsaved: false, awaySince: 0 }
     this.holder = open
@@ -151,6 +156,25 @@ class Story {
     if (open === this.holder && this.random(3) === 0) this.save(open)
     if (open.isUnsaved) this.losses.push(at)
     await this.end(open)
+  }
+  /** One of the last save's flushes fails for good. Whether the disk has that save shows only when somebody opens the volume. */
+  private async failAndClose(open: Open): Promise<void> {
+    const { page } = open
+    const last = `/${this.changes}`
+    this.change(open)
+    this.file.failSoon(Object.values(Unflushed)[this.random(2)]!, this.random(FLUSHES))
+    page.trySave()
+    this.file.works()
+    open.isUnsaved = !isInVolume(this.file, last)
+    // What comes after such a save is lost in any case. Nothing can be added any more.
+    if (this.random(4) === 0 && page.hasFailed) {
+      page.remove(last)
+      open.isUnsaved = true
+    }
+    if (this.random(2) === 0) page.giveAway()
+    this.saves++
+    this.holder = undefined
+    await this.close(open)
   }
   /** No note says what this one had. Those that it has read must not get lost. */
   private crash(open: Open): Promise<void> {

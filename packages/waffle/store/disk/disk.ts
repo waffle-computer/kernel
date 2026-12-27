@@ -354,9 +354,12 @@ export class SharedDisk {
   private tellClean(): void {
     this.answers.tellClean(this.isAllWritten)
   }
-  /** Nothing that programs have changed waits for its commit, but for what is still on their lists. */
+  /**
+   * Nothing that programs have changed waits for its commit, but for what is still on their lists. After a flush that has failed
+   * nobody can say that.
+   */
   private get isAllWritten(): boolean {
-    return this.isProven && this.unlogged.length === 0
+    return this.w[Head.FAILED] === 0 && this.isProven && this.unlogged.length === 0
   }
 
   /** Run something that writes. Afterwards every sync gets the answer that fits how it went. */

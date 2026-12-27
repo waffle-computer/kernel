@@ -31,7 +31,36 @@ const nothing = (): undefined => undefined
 /** More than a `Date` can hold. */
 const NO_TIME = 1e300
 
-export const noteCases: readonly PageCase[] = [
+const LOST = { heard: ["lost the last change of life-failed-flush"], found: FIRST }
+const KEPT = { heard: [], found: FIRST + SECOND }
+/** Nobody can say what a flush that has failed left on the disk. The next page sees it. */
+const failedFlushes = [
+  {
+    disk: "failsWithoutIt",
+    tells: "tells a loss, because the disk doesn't have it",
+    first: LOST,
+    second: { ...LOST, heard: [] },
+  },
+  {
+    disk: "failsAndHasIt",
+    tells: "tells nothing, because the disk has it",
+    first: KEPT,
+    second: KEPT,
+  },
+] as const
+const failedFlushCases = failedFlushes.map(({ disk, tells, first, second }): PageCase => ({
+  name: `the page after one whose last flush has failed ${tells}`,
+  right: { first, second, left: {} },
+  got: (place) =>
+    toldAfter(
+      place,
+      "life-failed-flush",
+      (page) => page.changeAndFail("life-failed-flush", disk),
+      (times) => times,
+    ),
+}))
+
+export const noteCases: readonly PageCase[] = failedFlushCases.concat([
   {
     name: "the page after one that was closed before the disk had its last change says so, once",
     right: {
@@ -174,4 +203,4 @@ export const noteCases: readonly PageCase[] = [
       }
     },
   },
-]
+])

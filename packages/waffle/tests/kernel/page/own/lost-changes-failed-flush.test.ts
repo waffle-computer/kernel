@@ -1,0 +1,126 @@
+/**
+ * A flush fails for good, and then the page is closed. Nobody can say whether the disk has what that save has written. The next page finds
+ * out when it opens the volume, and tells a loss only when there is one.
+ */
+import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test"
+import { ChangesLost } from "../../../../kernel/page/disk-errors.ts"
+import { setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
+import { FailingFile, Unflushed } from "../../../store/failing-file.ts"
+import { FileState } from "../../core.ts"
+import { chooseForFile } from "../../scene.ts"
+import { mountedDisk } from "../disk/quiet-worker.ts"
+import { NAME, type Page, Site } from "./played-pages.ts"
+
+await chooseForFile(afterAll)
+
+const HANG_MS = 5000
+const NOON = Date.UTC(2026, 11, 25, 12)
+const [SAVED_AT, CHANGED_AT, LATER_AT, CLOSED_AT] = [1000, 5000, 7000, 9000].map((ms) => NOON + ms)
+afterEach(() => void setSystemTime())
+const lossSince = (since: number): ChangesLost => new ChangesLost(NAME, since, CLOSED_AT!)
+
+/** The disk Worker of a page that is closed gives the file away, also after such a flush. Or the browser ends it before that. */
+const ENDS = [
+  { end: "has closed its file", close: (page: Page): void => page.giveAway() },
+  { end: "still has its file", close: (): void => {} },
+]
+const CASES = ENDS.flatMap((end) => Object.values(Unflushed).map((kept) => ({ ...end, kept })))
+
+/** A page with something saved at `SAVED_AT`. */
+async function opened(): Promise<{ site: Site; file: FailingFile; page: Page }> {
+  setSystemTime(SAVED_AT)
+  const [site, file] = [new Site(), new FailingFile()]
+  return { site, file, page: await site.open({ file }) }
+}
+function failToSave(page: Page, file: FailingFile, kept: Unflushed, more = 0): void {
+  file.failSoon(kept, more)
+  expect(() => page.save()).toThrow()
+}
+/** What the next page tells, and the one after it. */
+async function toldAfter(site: Site, file: FailingFile, page: Page): Promise<unknown[][]> {
+  setSystemTime(CLOSED_AT)
+  await page.close()
+  const all: unknown[][] = []
+  for (let i = 0; i < 2; i++) {
+    const next = await site.open({ file })
+    await Bun.sleep(0)
+    all.push(next.told)
+    await next.close()
+  }
+  expect(site.storage.entries.size).toBe(0)
+  return all
+}
+
+test.each(CASES)(
+  "what a failed flush was for is told only when it is not there. It is $kept, and the page $end",
+  async ({ close, kept }) => {
+    const { site, file, page } = await opened()
+    setSystemTime(CHANGED_AT)
+    page.change("/last")
+    failToSave(page, file, kept)
+    close(page)
+    const told = await toldAfter(site, file, page)
+    expect(told).toEqual([kept === Unflushed.THERE ? [] : [lossSince(SAVED_AT!)], []])
+    expect((await site.begin({ file })).has("/last")).toBe(kept === Unflushed.THERE)
+  },
+)
+test.each(CASES)(
+  "the same goes for the first save that a volume ever gets. It is $kept, and the page $end",
+  async ({ close, kept }) => {
+    const [site, file] = [new Site(), new FailingFile()]
+    const page = await site.begin({ file })
+    page.changes.started()
+    setSystemTime(CHANGED_AT)
+    page.change("/last")
+    // The first one is only for the volume itself.
+    failToSave(page, file, kept, 1)
+    close(page)
+    const told = await toldAfter(site, file, page)
+    expect(told).toEqual([kept === Unflushed.THERE ? [] : [lossSince(0)], []])
+  },
+)
+test.each(CASES)(
+  "what a page changes after a failed flush is told, also when that save is $kept. The page $end",
+  async ({ close, kept }) => {
+    const { site, file, page } = await opened()
+    setSystemTime(CHANGED_AT)
+    page.change("/last")
+    failToSave(page, file, kept)
+    setSystemTime(LATER_AT)
+    page.remove("/last")
+    close(page)
+    expect(await toldAfter(site, file, page)).toEqual([[expect.any(ChangesLost)], []])
+  },
+)
+test.each(CASES)(
+  "a page that had saved everything before a flush failed has lost nothing. The page $end, and the rest is $kept",
+  async ({ close, kept }) => {
+    const { site, file, page } = await opened()
+    setSystemTime(CHANGED_AT)
+    page.change("/last")
+    page.save()
+    // Somebody has looked at another tab meanwhile. The first save after that writes the last one again, and here that is as far as it
+    // gets. What is new doesn't count.
+    page.giveAway()
+    page.takeBack()
+    expect(page.isStillMine()).toBe(true)
+    page.create("/tmp/scratch")
+    failToSave(page, file, kept)
+    close(page)
+    expect(await toldAfter(site, file, page)).toEqual([[], []])
+  },
+)
+test("a page that is closed while its file was on its way back doesn't say that all is saved when the last save fails in its flush", async () => {
+  const { file, page } = await opened()
+  page.giveAway()
+  const disk = await mountedDisk()
+  takeBack(page.w)
+  const closing = disk.close(page.files, HANG_MS)
+  // All of it happens before the page looks again.
+  setFileState(page.w, FileState.OPEN)
+  page.change("/last")
+  failToSave(page, file, Unflushed.GONE)
+  page.giveAway()
+  expect(await closing).toBe(false)
+  await page.end()
+})

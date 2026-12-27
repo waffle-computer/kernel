@@ -5,13 +5,29 @@ import type { ChangesLostError } from "../../../../../kernel/page/types/files.ts
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { sleep } from "../case.ts"
 import { sh } from "./in-page.ts"
-import { deadDisk, fullDisk, hangingDisk, inVolume, MARK, slowDisk, until } from "./tools.ts"
+import {
+  deadDisk,
+  failingDisk,
+  fullDisk,
+  hangingDisk,
+  inVolume,
+  MARK,
+  slowDisk,
+  until,
+} from "./tools.ts"
 
 export const FIRST = "saved\n"
 export const SECOND = `${MARK}\n`
 /** The kernel's clock and the page's differ by less than this. */
 const CLOCK_MS = 100
-const DISKS = { dead: deadDisk, full: fullDisk, hanging: hangingDisk, slow: slowDisk } as const
+const DISKS = {
+  dead: deadDisk,
+  full: fullDisk,
+  hanging: hangingDisk,
+  slow: slowDisk,
+  failsAndHasIt: () => failingDisk(true),
+  failsWithoutIt: () => failingDisk(false),
+} as const
 type Disk = keyof typeof DISKS
 
 /** By the clock of the page that is closed. */
@@ -70,6 +86,16 @@ export class NextPage {
 
 const onDisk = (volume: string, disk: Disk): RuntimeOptions =>
   inVolume(volume, { workers: { disk: () => DISKS[disk]() } })
+async function changeIn(runtime: Runtime): Promise<Times> {
+  await runtime.filesystem.ready()
+  const begun = Date.now()
+  await sh(runtime, "echo old >/tmp/old; echo saved >/work/first; sync")
+  const saved = Date.now()
+  await sleep(2 * CLOCK_MS)
+  const changed = Date.now()
+  await sh(runtime, `echo ${MARK} >/work/second`)
+  return { begun, saved, changed }
+}
 const pageIn = (window: Window): LosingPage | undefined =>
   (window as unknown as { readonly losing?: LosingPage }).losing
 
@@ -81,16 +107,16 @@ const losing = {
     return runtime
   },
   /** Saves one file, and one that the next start throws away. Then it makes another one that this disk doesn't take, or not in time. */
-  async change(volume: string, disk: Disk, view?: PageView): Promise<Times> {
-    const runtime = createRuntime(onDisk(volume, disk), undefined, view)
-    await runtime.filesystem.ready()
-    const begun = Date.now()
-    await sh(runtime, "echo old >/tmp/old; echo saved >/work/first; sync")
-    const saved = Date.now()
-    await sleep(2 * CLOCK_MS)
-    const changed = Date.now()
-    await sh(runtime, `echo ${MARK} >/work/second`)
-    return { begun, saved, changed }
+  change(volume: string, disk: Disk, view?: PageView): Promise<Times> {
+    return changeIn(createRuntime(onDisk(volume, disk), undefined, view))
+  },
+  /** The same, and then this disk fails for good. From then on no program can add anything. */
+  async changeAndFail(volume: string, disk: Disk): Promise<Times> {
+    const runtime = createRuntime(onDisk(volume, disk))
+    const times = await changeIn(runtime)
+    const said = await sh(runtime, "sync; (echo late >/work/late) 2>/dev/null || echo failed")
+    if (said !== "failed\n") throw new Error("the disk still takes something")
+    return times
   },
   /** Another window does so, and is closed. */
   async changeInWindow(volume: string): Promise<Times> {

@@ -334,7 +334,9 @@ bring the file back. When programs need these blocks, they wait for the flushes.
 than are free, the runtime makes those flushes as soon as no program is waiting for the disk.
 
 A flush that fails is different. Nobody can tell then what reached the disk, so the runtime does not
-try again. Every later write and sync on the volume fails until it is mounted again.
+try again. Every later write and sync on the volume fails until it is mounted again. The next page that
+opens the volume sees what is there. When the last changes are missing, it
+[says so](#when-a-page-is-closed-before-everything-is-saved).
 
 In Firefox before 163, a site can't open its files for writing any more once its page was left while the
 whole device was full ([bug 2076609](https://bugzilla.mozilla.org/show_bug.cgi?id=2076609)). The files are

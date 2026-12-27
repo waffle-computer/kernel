@@ -29,7 +29,8 @@ export function hasUnsaved({ w, at }: StoreWords): boolean {
     if (left === 0 || w[inode + InodeField.NLINK] !== 0) return true
     ino = Atomics.load(w, inode + InodeField.DIRTY)
   }
-  // Last, because a save says that it goes on before it empties the list. One that failed still says so when the mount is over.
+  // Last, because a save says that it goes on before it empties the list. One that has failed goes on saying so, also when the mount is
+  // over.
   return Atomics.load(w, Head.COMMITTING) !== Flag.DOWN
 }
 
@@ -42,6 +43,8 @@ export interface LastChange {
   readonly time: bigint
   /** A save that goes on, or that the disk has refused, may have it or not. */
   readonly isUnsaved: boolean
+  /** It was unsaved when a flush failed for good. Nobody saves it any more, but the disk may have it: whoever opens the volume next sees that. */
+  readonly mayBeThere: boolean
 }
 /**
  * The latest change of a file or directory that has a name in the saved volume. Each one is later than all before it, whatever the
@@ -66,5 +69,7 @@ export function lastChange(store: StoreWords, emptied: string): LastChange {
     time = changed
     isDirty = Atomics.load(w, inode + InodeField.DIRTY) !== NOT_LISTED
   }
-  return { time, isUnsaved: isDirty || Atomics.load(w, Head.COMMITTING) !== Flag.DOWN }
+  const isUnsaved = isDirty || Atomics.load(w, Head.COMMITTING) !== Flag.DOWN
+  const mayBeThere = isUnsaved && !isDirty && Atomics.load(w, Head.FAILED) !== Flag.DOWN
+  return { time, isUnsaved, mayBeThere }
 }
