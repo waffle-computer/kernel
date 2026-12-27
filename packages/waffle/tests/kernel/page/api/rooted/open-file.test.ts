@@ -90,7 +90,9 @@ test("what a file is opened for is all that it can be used for", async () => {
   const place = await root.open("a", { access: "path" })
   expect(await errnoOf(place.read(new Uint8Array(1)))).toBe(Errno.EBADF)
   expect((await place.stat()).size).toBe(3n)
-  await Promise.all([reader.close(), writer.close(), place.close()])
+  const itself = await root.open("link", { access: "path", noFollow: true })
+  expect(await itself.stat()).toMatchObject({ kind: "symlink", size: 1n })
+  await Promise.all([reader, writer, place, itself].map((file) => file.close()))
 
   const refused = [
     [root.open("missing", { access: "read" }), Errno.ENOENT],
