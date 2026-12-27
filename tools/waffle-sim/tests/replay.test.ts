@@ -108,7 +108,7 @@ test("what a text says before a stack is in the trace, also after its first line
 })
 
 test("a trace leaves out only the stack of a failure", () => {
-  const detail = "files are missing\n/a\n  2 more"
+  const detail = "files are missing\n/a\n  2 more\n\nat the last look"
   const violation = { property: "files", cause: "contents are gone", detail }
   expect(forTrace(violation)).toEqual(violation)
   expect(forTrace({ ...violation, detail: `${detail}\n    at check (blob:1)\n/b` })).toEqual(

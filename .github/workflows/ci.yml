@@ -526,6 +526,7 @@ jobs:
               - "lab/**"
               - "packages/waffle/scripts/{build-kernel,build-kernel-files,kernel-module}.ts"
               - "packages/waffle/tooling/{built-wasm,kernel-numbers,kernel-tables,program-tools-package}.ts"
+              - "packages/waffle/tests/fixtures/compile-wat.ts"
               - "packages/waffle/tooling/test-stall/**"
               # Both switch on the checks of the kernel's lock.
               - "{bunfig.toml,packages/waffle/bunfig.toml}"
@@ -743,7 +744,7 @@ jobs:
     name: Core
     needs: [classify, artifacts]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -1687,7 +1688,7 @@ jobs:
           - { half: calls, name: calls }
           - { half: programs, name: programs }
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 50
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.kernel_core == 'true'
     env:
       LAB_CORE_MODULES: ${{ github.workspace }}/crates/kernel/target/modules

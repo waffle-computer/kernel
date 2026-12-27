@@ -124,4 +124,6 @@ export interface TabsCase {
   readonly clearsShared?: boolean
   /** It makes a page crash. */
   readonly crashes?: boolean
+  /** The browser stops its tabs. */
+  readonly isPlain?: boolean
 }
