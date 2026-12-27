@@ -66,13 +66,14 @@ pub extern "C" fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     if kind == Some(FileKind::Image) {
         return read_in_image(&mut outside, caller, fd, AT_POSITION, bytes, step);
     }
-    read_elsewhere(&mut outside, me, kind, fd, bytes, step).into()
+    read_elsewhere(&mut outside, me, look, kind, fd, bytes, step).into()
 }
 /// What is no file with a name, but for a FIFO.
 #[inline(always)]
 fn read_elsewhere(
     outside: &mut Outside,
     me: Caller,
+    look: Look,
     kind: Option<FileKind>,
     fd: i32,
     bytes: u32,
@@ -84,7 +85,7 @@ fn read_elsewhere(
         Behind::Signals => signal_files::read(outside, me.number(), fd, bytes, step).unpack(),
         Behind::Socket => sockets::read(outside, me.number(), fd, bytes, step, 0).unpack(),
         Behind::Watching => notices::read(outside, me.number(), fd, bytes, step).unpack(),
-        Behind::Epoll | Behind::Process => Err(Errno::EINVAL.into()),
+        Behind::Epoll | Behind::Process => look.refuse(outside, me, fd, step, Errno::EINVAL),
         _ => pipes::read(outside, me, fd, bytes, step),
     }
 }
@@ -161,6 +162,7 @@ fn refuse_locked(
         let file = opened(me, fd, step)?;
         let kind = file.row().kind().get();
         let is_so = match errno {
+            Errno::EINVAL => matches!(Behind::of(kind), Behind::Epoll | Behind::Process),
             Errno::EISDIR => kind == Some(FileKind::Directory),
             Errno::ESPIPE => Behind::of(kind).stored_or(errno) == Err(errno.into()),
             _ => !may_read(file),

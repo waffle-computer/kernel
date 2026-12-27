@@ -9,8 +9,9 @@ import { Device } from "../../../kernel/core-ts/combined/devices.ts"
 import { Access, Errno, F, Head, THREAD_OVER } from "../core.ts"
 import { AT_CWD } from "../world.ts"
 import type { atEachStep } from "./between.ts"
+import { EventProgram } from "./eventful-program.ts"
 import { Program } from "./program.ts"
-import { bytesOf, moved, read, readAt, seek } from "./programs.ts"
+import { bytesOf, moved, read, readAt, seek, write, writeAt } from "./programs.ts"
 import { secondThread } from "./relatives.ts"
 import { tallies } from "./version.ts"
 
@@ -22,7 +23,7 @@ const NEXT = { path: "/open/next", bytes: new Uint8Array(20).fill(2) }
 const FOLDER = "/open/d"
 /** In a volume in memory, so nobody has to save it. */
 const FOREIGN = { path: `${FOLDER}/foreign`, bytes: new Uint8Array(30).fill(3) }
-const ZEROS = "/dev/zero"
+const [ZEROS, NOWHERE, NO_ROOM] = ["/dev/zero", "/dev/null", "/dev/full"] as const
 const WANTED = 7
 
 function openFor({ task, world: { by } }: Hand, path: string, access: Access): number {
@@ -32,6 +33,7 @@ function openFor({ task, world: { by } }: Hand, path: string, access: Access): n
 function pipeOf({ task, world: { by } }: Hand): number {
   return by.pipe(task)[0]
 }
+const epollOf = (h: Hand): number => new EventProgram(h).epoll() ?? -1
 
 /** A call, and what the program hears of it when nothing comes in between. */
 interface Use {
@@ -96,6 +98,52 @@ const nothingOfWritten: Use = {
   open: (h) => openFor(h, OWN.path, Access.Write),
   before: failed(Errno.BADF),
 }
+const ofEpoll: Use = {
+  ...fromPosition,
+  name: "read of an epoll",
+  open: epollOf,
+  before: failed(Errno.INVAL),
+}
+/** Bytes that are written somewhere else, or nowhere, leave the position where it is. */
+const written = (at: number): string => `${WANTED} bytes, and it is at ${at}`
+const writing: Use = {
+  name: "write",
+  open: (h) => openFor(h, OWN.path, Access.Write),
+  before: written(WANTED),
+  call(h, fd, position) {
+    const errno = write(h, fd, WANTED)
+    return errno === 0 ? `${moved(h)} bytes, and it is at ${position(fd)}` : failed(errno)
+  },
+}
+const writingOfDevice: Use = {
+  ...writing,
+  name: "write of a device",
+  open: (h) => openFor(h, NOWHERE, Access.Write),
+  before: written(0),
+}
+const writingOfDeviceToRead: Use = {
+  ...writing,
+  name: "write of a device that it may only read",
+  open: (h) => h.open(NOWHERE),
+  before: failed(Errno.BADF),
+}
+const writingNothing: Use = {
+  ...writing,
+  name: "write of no bytes",
+  before: failed(0),
+  call: (h, fd) => failed(write(h, fd, 0)),
+}
+const writingNothingToRead: Use = {
+  ...writingNothing,
+  name: "write of no bytes to a file that it may only read",
+  open: (h) => h.open(OWN.path),
+  before: failed(Errno.BADF),
+}
+const writingNothingAtPlace: Use = {
+  ...writingNothing,
+  name: "pwrite of no bytes",
+  call: (h, fd) => failed(writeAt(h, fd, 0, 0)),
+}
 /** The disk has no room, so whoever waits for it hears that, and an answer of 0 was made up. */
 const saved = (errno: number, times: number): string => `errno ${errno}, asked ${times} times`
 const saving: Use = {
@@ -128,8 +176,14 @@ const foreigners = {
   "a file that is written": (h: Hand) => openFor(h, FOREIGN.path, Access.Write),
   "a directory": (h: Hand) => h.open(FOLDER),
   "a pipe": pipeOf,
+  "an epoll": epollOf,
+  "/dev/null, which is read": (h: Hand) => openFor(h, NOWHERE, Access.Read),
+  "/dev/null, which is written": (h: Hand) => openFor(h, NOWHERE, Access.Write),
+  "/dev/full, which is written": (h: Hand) => openFor(h, NO_ROOM, Access.Write),
 } as const
 type Foreigner = keyof typeof foreigners
+/** They have no handle, and so no position. */
+const WITHOUT_HANDLE: ReadonlySet<Foreigner> = new Set(["a pipe", "an epoll"])
 
 interface Race {
   readonly use: Use
@@ -146,6 +200,8 @@ const BADF = failed(Errno.BADF)
 const ANOTHER = { next: "another file", after: bytesOfOne(2, WANTED) } as const
 const ANOTHER_AT_PLACE = { next: "another file", after: bytesOfOne(2, 0) } as const
 const WRITTEN = { foreigner: "a file that is written" } as const
+const TO_ANOTHER = { next: "a file that it may only write", after: written(WANTED) } as const
+const NOTHING_TO_ANOTHER = { next: "a file that it may only write", after: failed(0) } as const
 const races: readonly Race[] = [
   { use: toEnd, after: BADF },
   { use: toEnd, next: "another file", after: `${NEXT.bytes.length + WANTED}, and it is there` },
@@ -172,6 +228,26 @@ const races: readonly Race[] = [
   { use: nothing, next: "another file", after: failed(0), ...WRITTEN, stays: true },
   { use: nothing, next: "another file", after: failed(0), foreigner: "a directory", stays: true },
   { use: nothingOfWritten, next: "another file", after: failed(0), stays: true },
+  { use: fromPosition, ...ANOTHER, foreigner: "an epoll", stays: true },
+  { use: ofEpoll, ...ANOTHER, stays: true },
+  { use: writing, ...TO_ANOTHER, foreigner: "/dev/null, which is written" },
+  { use: writing, ...TO_ANOTHER, foreigner: "/dev/null, which is written", stays: true },
+  { use: writing, ...TO_ANOTHER, foreigner: "/dev/null, which is read", stays: true },
+  { use: writing, ...TO_ANOTHER, foreigner: "/dev/full, which is written", stays: true },
+  { use: writingOfDevice, ...TO_ANOTHER },
+  { use: writingOfDevice, ...TO_ANOTHER, stays: true },
+  { use: writingOfDeviceToRead, ...TO_ANOTHER, stays: true },
+  { use: writingNothing, ...NOTHING_TO_ANOTHER },
+  { use: writingNothing, ...NOTHING_TO_ANOTHER, stays: true },
+  { use: writingNothing, ...NOTHING_TO_ANOTHER, foreigner: "an epoll", stays: true },
+  {
+    use: writingNothing,
+    ...NOTHING_TO_ANOTHER,
+    foreigner: "/dev/full, which is written",
+    stays: true,
+  },
+  { use: writingNothingAtPlace, ...NOTHING_TO_ANOTHER, foreigner: "an epoll", stays: true },
+  { use: writingNothingToRead, ...NOTHING_TO_ANOTHER, ...WRITTEN, stays: true },
 ]
 
 const FILE_THAT_IS_READ = "a file that is read"
@@ -187,6 +263,7 @@ function tryRace(eachStep: typeof atEachStep, race: Race, bad: string[]): string
   const { root, kernel, files } = h.world
   root.mount(FOLDER)
   root.device(ZEROS, Device.ZERO)
+  root.device(NO_ROOM, Device.FULL)
   for (const { path, bytes } of [OWN, NEXT, FOREIGN]) root.put(path, bytes, MODE)
   const fd = use.open?.(h) ?? h.open(OWN.path)
   const theirs = next && nexts[next](h)
@@ -209,8 +286,7 @@ function tryRace(eachStep: typeof atEachStep, race: Race, bad: string[]): string
     const foreign = foreigners[foreigner](other)
     if (foreign < 0 || kernel.file(other.task.slot, foreign) !== row)
       throw new Error(`${name}: the row goes to nobody`)
-    // A pipe has none, and no position.
-    if (foreigner !== "a pipe") foreignHandle = kernel.fileWord(row, F.Target)
+    if (!WITHOUT_HANDLE.has(foreigner)) foreignHandle = kernel.fileWord(row, F.Target)
     isReplaced = true
     times++
   }
