@@ -1075,6 +1075,7 @@ test("browser selects runners, shared controls and guest fixtures", () => {
     "packages/waffle/tests/gpu-native-browser-runner.ts",
     "packages/waffle/tests/kernel/run.ts",
     "packages/waffle/tests/kernel/runner/suites.ts",
+    ".github/actions/kernel-test-sources/action.yml",
     "packages/waffle/tests/programs/case.ts",
     "packages/waffle/tests/page-runner/browser-controls-runner.ts",
     "packages/waffle/tests/page-runner/browser-controls-suite.ts",
@@ -1169,7 +1170,12 @@ test("the browser jobs run the kernel's tests in every engine and in Bun", () =>
     expect(record(step.env).WASI_SDK_PATH, label).toBe(record(sdk.with).path)
     // The runner's temp directory leaves too little room for the paths of a browser's folders.
     expect(record(step.env).STORAGE_SCRATCH_ROOT, label).toBeUndefined()
-    for (const action of ["wafflify-wasm", "wasi-libc-cache", "playwright-browsers"])
+    for (const action of [
+      "wafflify-wasm",
+      "wasi-libc-cache",
+      "kernel-test-sources",
+      "playwright-browsers",
+    ])
       expect(
         before.some((item) => item.uses === `./.github/actions/${action}`),
         `${label}: ${action}`,
@@ -1974,7 +1980,7 @@ test("the job for the kernel's core runs the cases of programs in Rust, in Bun a
   expect(before.some((item) => stringField(item.run).includes("scripts/build-kernel.ts"))).toBe(
     true,
   )
-  for (const action of ["wasi-libc-cache", "playwright-browsers"])
+  for (const action of ["wasi-libc-cache", "kernel-test-sources", "playwright-browsers"])
     expect(before.find((item) => item.uses === `./.github/actions/${action}`)?.if, action).toBe(
       isHere,
     )
@@ -2038,6 +2044,7 @@ test("a change of the kernel's core or of what its tests need starts the job tha
     "packages/waffle/tooling/kernel-numbers.ts",
     ".github/actions/playwright-browsers/action.yml",
     ".github/actions/wasi-libc-cache/action.yml",
+    ".github/actions/kernel-test-sources/action.yml",
     "packages/waffle/scripts/build-wasi-libc.sh",
     "packages/waffle/scripts/wasi-libc.json",
     "packages/waffle/tests/kernel/guests/threads/threads.c",
