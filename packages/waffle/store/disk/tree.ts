@@ -42,8 +42,8 @@ function ifThere(
 /** The nodes that the disk doesn't give, with all those below them. */
 export interface Missing {
   readonly count: number
-  /** At least one of them is damaged. What only can't be read may be there the next time. */
-  readonly hasDamage: boolean
+  /** The blocks of those that are damaged. What only can't be read may be there the next time. */
+  readonly damaged: readonly number[]
 }
 
 /** The state at one moment, which later changes leave alone. */
@@ -355,17 +355,19 @@ export class Tree {
 
   /** This reads every node that is there, and keeps none in memory. */
   missing(): Missing {
-    let hasDamage = false
-    const onMissing = (why: unknown): void => void (hasDamage ||= why instanceof Damaged)
+    const damaged: number[] = []
     const countIn = (node: TreeNode): number => {
       let count = 1
       for (let i = 0; node.level > 0 && i < node.count; i++) {
-        const kid = ifThere(() => node.kids![i] ?? this.readKid(node, i), onMissing)
+        const kid = ifThere(
+          () => node.kids![i] ?? this.readKid(node, i),
+          (why) => void (why instanceof Damaged && damaged.push(node.words[node.valueAt(i)]!)),
+        )
         if (kid) count += countIn(kid)
       }
       return count
     }
-    return { count: this.nodes - countIn(this.root), hasDamage }
+    return { count: this.nodes - countIn(this.root), damaged }
   }
 
   /** This node of the newest snapshot is not needed any more. It has no home on disk. */

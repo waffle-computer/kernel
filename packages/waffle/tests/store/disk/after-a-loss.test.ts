@@ -145,6 +145,19 @@ test("after a loss, a node of the newest tree that can't be read costs only its 
   const last = again(first, file)
   expect(wrongOf(last, saved).concat(wrongIn(last))).toEqual([])
 })
+test("what was saved after a loss stays with one node damaged in both trees, and another one that can't be read in the newest", () => {
+  const { first, saved, block } = pastLoss(false)
+  const damaged = leavesOf(first.disk)[THIRD]!.block
+  const file = badAt(writtenOver(new MemoryFile(first.file), damaged), block)
+  const next = again(first, file)
+  expect(wrongOf(next, saved)).toEqual([])
+  put(next.store, "/later", VALUE)
+  expect(next.store.sync()).toBe(0)
+  file.bad = -1
+  const last = again(first, file)
+  expect(wrongOf(last, saved.concat("/later"))).toEqual([])
+  expect(wrongIn(last)).toEqual(pathsIn(first, foldersIn(first, damaged)))
+})
 test.each([false, true])(
   "a start that goes back behind what was saved after a loss tells of it (the page had forgotten the first one: %p)",
   (isForgotten) => {

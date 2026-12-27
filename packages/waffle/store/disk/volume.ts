@@ -217,7 +217,7 @@ export function open(file: DiskFile, { whole: [newest, older], unread }: Roots):
   const now = attempt(() => mount(file, newest!, newest!))
   if (isFound(before)) return better(before, now, newest!)
   // The older tree may have what is damaged in this one. It never leads to more commits.
-  if (!isFound(now) || now.index.tree.missing().hasDamage) throw before
+  if (!isFound(now) || now.index.tree.missing().damaged.length > 0) throw before
   return now
 }
 
@@ -229,8 +229,8 @@ export function open(file: DiskFile, { whole: [newest, older], unread }: Roots):
  * doesn't have it either, and perhaps not all of that tree has arrived.
  *
  * With a gap only the newest record may tell of it. And once the log has begun anew, only that one leads to what was saved since. So
- * then a node that both lack, or one that only can't be read, is no reason to go back. When more of the newer tree is damaged, those
- * commits are left out, and `loss` tells.
+ * then a node that both lack, or one that only can't be read, is no reason to go back. When the newer tree has damage that the older
+ * one doesn't have, those commits are left out, and `loss` tells.
  *
  * When the device can't read what the `newest` record needs, this goes back only if the older tree's log goes on to where the newer
  * tree begins. Then there are no commits that only that one leads to.
@@ -242,7 +242,8 @@ function better(before: Found, now: Try, newest: Int32Array): Found {
   if (lacks.count < lacked.count) return now
   if (!before.hasGap) return before
   const hasMore = now.log.group > before.log.group
-  return lacks.count === lacked.count || (hasMore && !lacks.hasDamage) ? now : before
+  const isDamageInBoth = lacks.damaged.every((block) => lacked.damaged.includes(block))
+  return lacks.count === lacked.count || (hasMore && isDamageInBoth) ? now : before
 }
 /** What a root record leads to, or why it does not. */
 type Try = Found | VolumeError | Unreadable
