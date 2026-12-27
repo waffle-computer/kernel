@@ -124,7 +124,7 @@ export class Tree {
 
   /** Every item from this key on, in order, until `visit` has enough. */
   scan(file: number, kind: number, arg: number, visit: Visit): void {
-    this.scanIn(this.root, file, kind, arg, visit, Infinity)
+    this.scanIn(this.root, file, kind, arg, visit)
   }
   /**
    * The same for the items of this file. The nodes behind them are not read: the disk may not have those any more, and nothing of
@@ -139,28 +139,26 @@ export class Tree {
     kind: number,
     arg: number,
     visit: Visit,
-    last: number,
+    only?: number,
   ): boolean {
     if (node.level === 0) {
       for (let i = node.find(file, kind, arg); i < node.count; i++) {
-        if (
-          node.fileAt(i) > last ||
-          !visit(
-            node.fileAt(i),
-            node.kindAt(i),
-            node.argAt(i),
-            node.words,
-            node.valueAt(i),
-            node.lengthAt(i),
-          )
+        if (only !== undefined && node.fileAt(i) !== only) return false
+        const isMore = visit(
+          node.fileAt(i),
+          node.kindAt(i),
+          node.argAt(i),
+          node.words,
+          node.valueAt(i),
+          node.lengthAt(i),
         )
-          return false
+        if (!isMore) return false
       }
       return true
     }
     for (let i = node.childFor(file, kind, arg); i < node.count; i++) {
-      if (node.fileAt(i) > last) return false
-      if (!this.scanIn(this.kid(node, i), file, kind, arg, visit, last)) return false
+      if (only !== undefined && node.fileAt(i) > only) return false
+      if (!this.scanIn(this.kid(node, i), file, kind, arg, visit, only)) return false
     }
     return true
   }
