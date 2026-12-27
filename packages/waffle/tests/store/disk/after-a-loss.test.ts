@@ -1,6 +1,8 @@
 import { afterAll, expect, test } from "bun:test"
 import { StoreErrno as Errno } from "../../kernel/core.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
+import { Unreadable } from "../../../store/disk/disk-file.ts"
+import { R, readRoots } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { badAt } from "../bad-file.ts"
 import {
@@ -172,6 +174,30 @@ test("when both trees lead to the loss, a node that can't be read in one of them
   expect(wrongIn(first)).toEqual([])
   const next = again(volume, file)
   expect(wrongOf(next, saveNew(next, 1)).concat(wrongIn(next))).toEqual([])
+})
+/** The block of the tree that a root record leads to. Without it, nothing can be opened from there. */
+const topOf = (file: MemoryFile, record: "newest" | "older"): number => {
+  const [newest, older] = readRoots(file)
+  return (record === "newest" ? newest! : older!)[R.TREE]!
+}
+test.each(["newest", "older"] as const)(
+  "when both trees lead to the loss, the volume opens without the %s one, and has everything",
+  (record) => {
+    const { volume } = betweenTrees()
+    const left = lostOne(volume)
+    const file = badAt(left, topOf(left, record))
+    expect(wrongIn(again(volume, file))).toEqual([])
+    const saved = saveNew(again(volume, file), 1)
+    const next = again(volume, file)
+    expect(wrongOf(next, saved).concat(wrongIn(next))).toEqual([])
+  },
+)
+test("a volume waits for the newest tree when only that one leads to what was saved after a loss", () => {
+  const { first, saved } = pastLoss(false)
+  const file = badAt(first.file, topOf(first.file, "newest"))
+  expect(() => mounted(file, SIZES)).toThrow(Unreadable)
+  file.bad = -1
+  expect(wrongOf(again(first, file), saved)).toEqual([])
 })
 test.each(WAYS)(
   "when both trees lead to the loss, a node that is %s in both costs its files",

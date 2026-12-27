@@ -200,7 +200,7 @@ function create(file: DiskFile, space = new Space(file)): Found {
  * files without noticing. Only a change that joins two nodes goes on without the other one, and the tree says so.
  *
  * What the device cannot read may be whole, and readable the next time. So as long as there is such a thing, this goes on
- * only with a record that has every commit. It neither leaves out commits nor calls the volume damaged.
+ * only with a record that has every commit the other one can have. It neither leaves out commits nor calls the volume damaged.
  *
  * When a commit is missing, perhaps only the newest record or a later commit tells of that. If the device cannot read a place
  * that could be the one, nobody knows, and then `doubt` tells.
@@ -215,9 +215,9 @@ export function open(file: DiskFile, { whole: [newest, older], unread }: Roots):
   // Nothing else is left to go back to. So where this tree is not whole, only what needs that place fails.
   if (before instanceof VolumeError) return mount(file, newest!, newest!)
   const now = attempt(() => mount(file, newest!, newest!))
-  if (isFound(before)) return better(before, now)
-  // The older tree may have what is damaged in this one.
-  if (!isComplete(now) || now.index.tree.missing().hasDamage) throw before
+  if (isFound(before)) return better(before, now, newest!)
+  // The older tree may have what is damaged in this one. It never leads to more commits.
+  if (!isFound(now) || now.index.tree.missing().hasDamage) throw before
   return now
 }
 
@@ -231,9 +231,12 @@ export function open(file: DiskFile, { whole: [newest, older], unread }: Roots):
  * With a gap only the newest record may tell of it. And once the log has begun anew, only that one leads to what was saved since. So
  * then a node that both lack, or one that only can't be read, is no reason to go back. When more of the newer tree is damaged, those
  * commits are left out, and `loss` tells.
+ *
+ * When the device can't read what the `newest` record needs, this goes back only if the older tree's log goes on to where the newer
+ * tree begins. Then there are no commits that only that one leads to.
  */
-function better(before: Found, now: Try): Found {
-  if (before.hasGap && now instanceof Unreadable) throw now
+function better(before: Found, now: Try, newest: Int32Array): Found {
+  if (now instanceof Unreadable && before.log.group < newest[R.LOG_GROUP]!) throw now
   if (!isFound(now)) return before
   const [lacks, lacked] = [now.index.tree.missing(), before.index.tree.missing()]
   if (lacks.count < lacked.count) return now
