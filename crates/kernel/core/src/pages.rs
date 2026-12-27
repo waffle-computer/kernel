@@ -3,6 +3,7 @@
 //! A change never writes into a page that a reader could still need as it was: it puts a new one in its place. Only a change
 //! within one page is made where it is.
 use crate::inodes::{has_disk_worker, is_kept, no_room};
+use crate::needs::Need;
 use crate::reads::mark_used;
 use crate::saves::had_changes;
 use abi::Refusal;
@@ -15,7 +16,7 @@ use ground::packed::Packed;
 use ground::tables::store::{Inode, PAGE_BYTES, PAGE_WORDS, Place, head, mount, page_count};
 use ground::word::{Named, Word};
 
-const DIRECT: u32 = store::DIRECT_PAGES as u32;
+pub const DIRECT: u32 = store::DIRECT_PAGES as u32;
 /// The largest file: as many pages as the map can name.
 pub const LARGEST: f64 = (DIRECT + PAGE_WORDS + PAGE_WORDS * PAGE_WORDS) as f64 * PAGE_BYTES as f64;
 
@@ -258,7 +259,7 @@ fn few_pages() -> u32 {
     (page_count() >> 6).max(4)
 }
 /// A page for the bytes of a file, or for a part of its map when `name` is a number of `layout::map_page`. `replaces` when another
-/// one was in its place, so that the file doesn't grow.
+/// one was in its place, so that the file doesn't grow and has as many pages as before.
 #[inline(never)]
 fn new_page(
     edit: Edit,
@@ -285,7 +286,7 @@ fn take_page(
             return Err(Errno::ENOSPC.into());
         }
         if is_memory_spent(volume, 0) {
-            return Err(after_a_save(edit, volume));
+            return Err(after_a_save(edit));
         }
     }
     // One to take again is on the list for the disk.
@@ -298,8 +299,10 @@ fn take_page(
         Some(page) => page,
         None => fresh_page(edit, volume, spared)?,
     };
-    if is_in_memory {
+    if !replaces {
         count_pages(edit, volume, 1);
+    }
+    if is_in_memory {
         if is_map {
             edit.add_hot(first_mount_maps(), 1);
         }
@@ -386,16 +389,22 @@ pub fn is_memory_spent(volume: i32, pages: i32) -> bool {
 /// What was changed in the first volume may have made room, which only the disk Worker can tell once it has everything. So until
 /// then the call waits for that, and afterwards there is none.
 #[inline(always)]
-pub fn after_a_save(edit: Edit, volume: i32) -> Refusal {
+pub fn after_a_save(edit: Edit) -> Refusal {
     if had_changes(edit) {
-        no_room(edit, volume, 0)
+        // Without a save the disk Worker would write all of it and still have one to end.
+        Need::Save.note(edit.worker().area())
     } else {
         Errno::ENOSPC.into()
     }
 }
-/// A volume in memory has so many pages more, and with it all of them together.
+/// The files of a volume in memory have so many pages more, and with them all in memory together. A page that takes the place of
+/// another one changes nothing, wherever the old one was: both count as one from the first moment on, or a write that just fits
+/// would find no room.
 #[inline(always)]
 pub fn count_pages(edit: Edit, volume: i32, more: i32) {
+    if volume == store::FIRST_VOLUME {
+        return;
+    }
     edit.add_hot(mount(volume).pages(), more);
     if !has_own_room(volume) {
         edit.add_hot(mount(store::FIRST_VOLUME).pages(), more);
@@ -433,11 +442,17 @@ pub fn kept_pages(volume: i32, spared: Spared) -> u32 {
     };
     few_pages() + spared.0 + for_memory
 }
-/// The most that one step of a write in TypeScript takes, with pages of the map.
+/// So many pages of the map one step of a write can need.
+pub const MAPS_OF_A_STEP: u32 = 3;
+/// A step of a write takes this many pages when there are too few for more. The disk Worker can always make room for them.
 #[inline(always)]
-pub fn one_step() -> u32 {
-    const MAPS_OF_A_STEP: u32 = 3;
-    (page_count() >> 4).min(store::WRITE_PAGES as u32) + MAPS_OF_A_STEP
+pub fn small_step() -> u32 {
+    (page_count() >> 4).min(store::WRITE_PAGES as u32)
+}
+/// The same with pages of the map.
+#[inline(always)]
+fn one_step() -> u32 {
+    small_step() + MAPS_OF_A_STEP
 }
 /// So many have to be free for one such step, whoever makes it.
 #[inline(always)]
@@ -456,8 +471,8 @@ pub struct Extent {
     pub keeps_some: bool,
 }
 /// The page at `index` to write into, or a new one in its place with what must be kept of it. The disk Worker saves it. Whoever
-/// calls frees the old one, but not before the change has all its pages: one that is taken again at once would be written over,
-/// and an undo would bring it back.
+/// calls gives the old one back with [`give_back`], but not before the change has all its pages: one that is taken again at once
+/// would be written over, and an undo would bring it back.
 #[inline(never)]
 pub fn page_to_write(
     edit: Edit,
@@ -528,9 +543,24 @@ fn dirty_page(edit: Edit, page: PageId) {
     edit.set_hot(head().dirty_pages(), page.word());
     edit.add_hot(head().dirty_page_count(), 1);
 }
-/// No file has it any more. One that the disk Worker is at stays on its list.
+/// Its file has a page less.
 #[inline(never)]
 pub fn free_page(edit: Edit, page: PageId) {
+    let row = page.row();
+    let volume = row
+        .inode()
+        .get()
+        .map_or(store::FIRST_VOLUME, |inode| inode.row().volume().get());
+    count_pages(edit, volume, -1);
+    if volume != store::FIRST_VOLUME && row.index().get() < 0 {
+        edit.add_hot(first_mount_maps(), -1);
+    }
+    give_back(edit, page);
+}
+/// No file has it any more. One that the disk Worker is at stays on its list. This counts nothing, because another one may be in its
+/// place.
+#[inline(never)]
+pub fn give_back(edit: Edit, page: PageId) {
     let row = page.row();
     let state = row.state().get();
     if state != 0 {
@@ -543,16 +573,6 @@ pub fn free_page(edit: Edit, page: PageId) {
     if state != 0 {
         return;
     }
-    let volume = row
-        .inode()
-        .get()
-        .map_or(store::FIRST_VOLUME, |inode| inode.row().volume().get());
-    if volume != store::FIRST_VOLUME {
-        count_pages(edit, volume, -1);
-        if row.index().get() < 0 {
-            edit.add_hot(first_mount_maps(), -1);
-        }
-    }
     let mut notes = edit.notes();
     let place = notes.note_hot(row.place());
     let next = notes.note_hot(row.next());
@@ -564,13 +584,13 @@ pub fn free_page(edit: Edit, page: PageId) {
     marked.put(free, Some(page));
     marked.put(left, left.get() + 1);
 }
-/// No map names a page any more that is not in memory. Of a volume in memory the disk Worker has it.
+/// No map names a page any more that is not in memory. Of a volume in memory the disk Worker has it. Whether the file has a page
+/// less is for the caller to count.
 #[inline(always)]
 pub fn lose_place(edit: Edit, volume: i32) {
     if volume == store::FIRST_VOLUME {
         return;
     }
-    count_pages(edit, volume, -1);
     edit.add(head().places_lost(), 1);
     if head().places_lost().get() >= store::PLACES_LOST_LEAST {
         edit.is_for_room();
@@ -614,7 +634,10 @@ fn free_down(edit: Edit, inode: InodeId, end: u32, keep: u32) -> u32 {
         edit.set(word, Place::Hole);
         match place {
             Place::In(page) => free_page(edit, page),
-            Place::Hole | Place::OnDisk => lose_place(edit, row.volume().get()),
+            Place::Hole | Place::OnDisk => {
+                count_pages(edit, row.volume().get(), -1);
+                lose_place(edit, row.volume().get());
+            }
         }
         freed += 1;
     }

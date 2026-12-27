@@ -25,6 +25,7 @@ import { PairInRust, useRust, useRustInPage } from "../../rust/core.ts"
 import { FilesInRust } from "../../rust/worker-files.ts"
 import type { Context, Subject, WasmContext } from "../../threads.ts"
 import { FIRST, foundAt, isBehindTables, namePair, PairWatch, SECOND, seenBy } from "../pair.ts"
+import { rest } from "../rest.ts"
 import { AT, formatTables, nameOf, storeWords, TABLES_BYTES } from "../tables.ts"
 import { tidy } from "../tidy.ts"
 import { Seen } from "../watch.ts"
@@ -74,9 +75,6 @@ const DELETED = 3
 const SAVE_LIMIT_MS = 10_000
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => void setTimeout(resolve, ms))
-const rest = (ms: number): void => {
-  if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(WORD_BYTES)), 0, 0, ms)
-}
 
 /** What a Worker works with. */
 interface Tables {

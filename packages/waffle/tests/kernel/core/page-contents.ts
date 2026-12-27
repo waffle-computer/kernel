@@ -6,9 +6,8 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Access, Open, Whence } from "../../../kernel/abi/wire.ts"
-import { AREA } from "../../../kernel/core/area.ts"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
-import { Errno, Head, OpenFlag, ROOT_INO, type StoreStat } from "../core.ts"
+import { DIRECT_PAGES, Errno, Head, OpenFlag, ROOT_INO, type StoreStat } from "../core.ts"
 import { answering, AT_CWD, makeWorld, newWorker, OTHER, type World } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { answerAll, type Cases, ColdFile, type Findings, runCases } from "./findings.ts"
@@ -97,6 +96,29 @@ const worldWith = (pages = PAGES): Hand => new Hand(false).with(makeWorld(false,
 /** Another Worker on the same tables. */
 const otherOn = ({ world: { kernel, at, tasks } }: Hand): World =>
   newWorker(kernel.memory, at, OTHER, tasks)
+
+/** Another file, which takes the pages that are free. */
+class Filler {
+  private readonly fd: number
+  private bytes = 0
+  constructor(
+    private readonly f: Findings,
+    private readonly h: Hand,
+  ) {
+    this.fd = h.open("/open/filler", { flags: Open.CREAT, write: true })
+  }
+  fill(): void {
+    const { task, world } = this.h.as(ROOT)
+    while (world.by.write(task, this.fd, bytesOf(1, PAGE)) === PAGE) this.bytes += PAGE
+  }
+  /** Takes all but so many. */
+  leaves(pages: number): void {
+    this.fill()
+    const { task, world } = this.h.as(ROOT)
+    const cut = world.by.truncate(task, this.fd, this.bytes - pages * PAGE)
+    this.f.equal("a few pages come free", cut, 0)
+  }
+}
 
 /** A program writes one byte there. */
 function writesOne(f: Findings, { by, tasks }: World, byte: number, place: number): void {
@@ -271,21 +293,57 @@ const cases: Cases = {
     const h = worldWith(256)
     const file = new OpenFile(f, h.world)
     file.write(bytesOf(OLD, 20_000), 0)
-    const { by } = h.world
-    const { task } = h.as(ROOT)
-    const filler = h.open("/open/filler", { flags: Open.CREAT, write: true })
-    let filled = 0
-    while (by.write(task, filler, bytesOf(1, PAGE)) === PAGE) filled += PAGE
-    f.equal("a few pages come free", by.truncate(task, filler, filled - FEW * PAGE), 0)
+    const filler = new Filler(f, h)
+    filler.leaves(FEW)
+    // A part leaves some for the map of the file, but one page goes in any case.
     const first = file.page.rust.write(file.handle, bytesOf(NEW, 20_000), 0)
-    f.isTrue(`too much at once: ${first}`, !isDone(first) || first <= AREA.STAGE_BYTES)
+    f.equal("the first part", first, PAGE)
     file.write(bytesOf(NEW, 20_000), 0)
     f.isTrue("the new bytes", isSame(file.contents(), bytesOf(NEW, 20_000)))
+    filler.fill()
     const more = file.page.rust.write(file.handle, bytesOf(NEW, 20_000), 100_000)
     f.equal("a write that needs more", more, -Errno.NOSPC)
     f.equal("the size after it", file.size, 20_000)
-    f.equal("the last close", by.close(task, filler), 0)
     f.isWhole(h)
+  },
+  "the last free pages go to the map of a file too"(f) {
+    const h = worldWith(256)
+    const file = new OpenFile(f, h.world)
+    file.write(bytesOf(OLD, DIRECT_PAGES * PAGE), 0)
+    const { rust } = file.page
+    new Filler(f, h).leaves(FEW)
+    const free = h.head(Head.PAGES_LEFT)
+    const bytes = bytesOf(NEW, 20_000)
+    let done = 0
+    const next = (): number | undefined =>
+      rust.write(file.handle, bytes.subarray(done), DIRECT_PAGES * PAGE + done)
+    let count = next()
+    for (; isDone(count) && count > 0; count = next()) done += count
+    f.equal("the end of it", count, -Errno.NOSPC)
+    f.equal("all but the page of the map", done, (free - 1) * PAGE)
+    f.equal("the size", file.size, DIRECT_PAGES * PAGE + done)
+    f.equal("pages that are still free", h.head(Head.PAGES_LEFT), 0)
+    f.isWhole(h)
+  },
+  // It puts new contents in place of old ones with one write, so what was there has to stay when that fails.
+  "a write of the page that doesn't fit leaves the file as it was"(f) {
+    for (const [pages, length] of [
+      [1, 2 * PAGE],
+      [2, 20_000],
+    ] as const) {
+      const h = worldWith()
+      const limit = pages + 1
+      h.world.root.mount("/open", limit)
+      const file = new OpenFile(f, h.world)
+      const old = bytesOf(OLD, pages * PAGE)
+      file.write(old, 0)
+      const what = `${length} bytes over ${pages} pages`
+      f.equal(what, file.page.rust.write(file.handle, bytesOf(NEW, length), 100), -Errno.NOSPC)
+      f.isTrue(`${what}: the old contents`, isSame(file.contents(), old))
+      file.write(bytesOf(NEW, limit * PAGE), 0)
+      f.isTrue(`${what}: what fits`, isSame(file.contents(), bytesOf(NEW, limit * PAGE)))
+      f.isWhole(h)
+    }
   },
   "a read stops before a page that only the disk has, and goes on when it is there"(f) {
     const h = worldWith()

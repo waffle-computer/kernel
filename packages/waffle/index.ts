@@ -27,6 +27,7 @@ export {
   DurableWriteError,
   FileSizeLimitError,
   SharedFilesystemStatus,
+  type ChangesLostError,
   type DirectoryHandleLease,
   type DurableWriteReceipt,
   type Entry,

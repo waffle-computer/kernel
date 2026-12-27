@@ -1,4 +1,10 @@
-import { faultsForSeeds, testFaultsInOrders, testOrders } from "../lock/order-tests.ts"
+import {
+  faultsForSeeds,
+  testFaultInOrders,
+  testFaultsInOrders,
+  testOrders,
+} from "../lock/order-tests.ts"
+import { ALSO_IN_ORDERS } from "../parts/searches.ts"
 import { testFaults, testSeeds } from "../seed-tests.ts"
 import { partSearchesInRust, terminalInRust } from "./suites.ts"
 
@@ -46,6 +52,8 @@ const LONG_LIST = "every-stop-of-a-writer-without-room-in-rust"
 testSeeds(terminalInRust, SEEDS)
 testFaults(terminalInRust, faultsForSeeds(terminalInRust, ONLY_IN_ORDERS))
 testFaultsInOrders(ONLY_IN_ORDERS, partSearchesInRust, [terminalInRust])
+const { mutant, search, property } = ALSO_IN_ORDERS
+testFaultInOrders(mutant, `${search}-in-rust`, partSearchesInRust[`${search}-in-rust`], property)
 for (const name of SHORT_LISTS) testOrders(name, partSearchesInRust[name])
 // All of these orders take more than a minute.
 testOrders(LONG_LIST, partSearchesInRust[LONG_LIST], 7)

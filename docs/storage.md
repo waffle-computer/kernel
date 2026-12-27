@@ -65,7 +65,7 @@ the catalog store and the volume lease provider, plus an optional removal backen
 | Method                     | What it does                                                                                      |
 | -------------------------- | ------------------------------------------------------------------------------------------------- |
 | `create({ name })`         | Records a new workspace in the catalog.                                                           |
-| `list()`, `inspect(id)`    | Read the catalog only. With `{ liveness: true }` they also report `openElsewhere`.                |
+| `list()`, `inspect(id)`    | Read the catalog only.                                                                            |
 | `setMetadata(id, data)`    | Replaces the app's metadata on the catalog row, without opening the workspace.                    |
 | `open(id, options)`        | Takes the exclusive lease and returns a session with a `RootedFilesystem`. Honors `onBusy`.       |
 | `remove(id)`               | Takes exclusive authority, marks the volume deleting, removes its data, then updates the catalog. |
@@ -140,6 +140,10 @@ may be missing.
 So a power cut never leaves a new site that can't start, and a volume that was saved more often than that
 is never begun anew. When only its records are gone, the contents of its files are still in there, but a
 rescue needs a whole record too, so there is no call yet that gets them out.
+
+When saved changes are missing, the runtime that opens the workspace tells its page through `onError`. The
+message begins with "the disk has lost" or "the disk may have lost". In a
+[joined workspace](#workspace-presence) that is the leader's runtime, and the followers hear nothing.
 
 ## Erase a corrupt named root
 
@@ -298,8 +302,9 @@ wrote is lost then. It stays in memory, and the runtime tries again:
 - `dispose()` goes on trying until shortly before `filesystem.shutdownTimeoutMs` is over, or until the page is
   hidden or left and gives the volume to others. The last second of that time, or the last quarter of a
   limit below four seconds, is for closing the volume. It also stops as soon as it hears that the site's
-  data was cleared. Then it reports that it could not save everything. What is left is gone, as it is when
-  the tab closes first.
+  data was cleared. Then it reports that it could not save everything. What is left is gone, and the next
+  page isn't told of it. When the tab closes before `dispose()` is done, the rest is gone too, but then
+  [the next page is told](#when-a-page-is-closed-before-everything-is-saved).
 
 A page finds out by calling `runtime.filesystem.sync()` after work that must not get lost. When that
 fails, keep the page open, and tell the person that their last changes are only in this tab until there
@@ -338,8 +343,49 @@ still there, and Firefox 163 opens them again.
 ## When a page is closed before everything is saved
 
 A page that is closed or loaded again saves what has changed, and waits up to a quarter of a second for
-it. When the disk needs longer, the last changes can be lost, and nobody is told yet. To be sure that
-something is saved, wait for `runtime.filesystem.sync()`.
+it. When the disk needs longer, the last changes can be lost, and that page can't tell anybody any more.
+So the next page with the same workspace does. The runtime's `onError` gets an error with the name
+`ChangesLostError`:
+
+```ts
+import { createRuntime, type ChangesLostError } from "@waffle-os/runtime"
+
+const isLoss = (error: unknown): error is ChangesLostError =>
+  error instanceof Error && error.name === "ChangesLostError"
+
+const runtime = createRuntime({
+  filesystem: { storage: "opfs", name: "notes" },
+  onError(error) {
+    if (!isLoss(error)) return console.error(error)
+    const since = error.since === 0 ? "the start" : new Date(error.since).toLocaleTimeString()
+    showWarning(`Changes in ${error.workspace} since ${since} were not saved.`)
+  },
+})
+```
+
+| Field       | What it says                                                                                        |
+| ----------- | --------------------------------------------------------------------------------------------------- |
+| `workspace` | The name of the workspace                                                                           |
+| `since`     | Everything that was changed until then is there. `0` when nothing was saved before, or nobody knows |
+| `until`     | When the page was closed                                                                            |
+
+Both times are in milliseconds since 1970. One page is told, once. In a [joined workspace](#workspace-presence)
+that is the leader. A page that has the workspace already hears it too: a hidden tab with a full disk can
+[give its storage up](#park-a-hidden-page) with changes that are only in its memory, and be closed later.
+While somebody can still go back to the old page, it has its changes, and nobody is told.
+
+A closed page with unsaved changes leaves a note in `localStorage`, under a key that begins with
+`waffle-unsaved:`. The next one compares it with what is on the disk, so a save that ends after the page
+was closed is no loss. Neither is what was only in `/tmp`, which every start empties. The next page looks for
+notes about a second after its start, so that nothing else waits for `localStorage`. Nobody is told:
+
+- of what a program still changes after its page was left, because the note is written before
+- when the page crashes, or the browser ends it while it is hidden, because it can't leave a note then
+- when the browser gives the page no `localStorage`, or that is full, or the app clears it
+- when Firefox itself ends within some seconds after the page, because it writes `localStorage` to the
+  disk later
+
+To be sure that something is saved, wait for `runtime.filesystem.sync()`.
 
 ## Without storage
 
@@ -406,8 +452,8 @@ A full disk does not stop a park. The page tries to save once more and then give
 that another owner never waits for room. What could not be saved stays in the page's memory, and so can
 what a program changes once the last of these saves has begun. It is saved when the page has its storage
 back. It is lost when another owner has written to the workspace by then, or when the page ends first.
-`dispose()` and `presence.leave()` say so. A page that is simply closed or loaded again can't, and
-nothing tells the next page yet.
+`dispose()` and `presence.leave()` say so. After a page that is simply closed or loaded again,
+[the next page is told](#when-a-page-is-closed-before-everything-is-saved).
 
 A page that becomes visible while the park still saves keeps its storage. One that hides again before
 it has its storage back stops asking for it, so another tab can have it.
@@ -704,18 +750,6 @@ Chromium also splits Web Locks when it clears every storage type: code that ran 
 and Workers started after it see different locks. A runtime the same page creates after such a
 clear cannot see its own Workers' lifetime locks and fails at startup as if its kernel Worker had
 exited. Reload the page instead; a reloaded page sees one set of locks.
-
-## Open elsewhere
-
-`list({ liveness: true })` and `inspect(id, { liveness: true })` add `openElsewhere` to each entry:
-whether another owner holds the workspace's lock right now, such as a runtime in another tab or this
-page's own runtime. Sessions and exports the same workspaces API object holds do not count. Waffle
-reads this with `navigator.locks.query()`, and in Chromium a query evicts every page of the origin
-that holds a Web Lock from the back/forward cache. That is why a plain `list()` or `inspect()` never
-queries them, and an empty catalog or a missing id never queries even when asked. A plain read takes
-the catalog's own lock only when the catalog looks damaged, to read it once more. A denied query
-fails with `EACCES`, any other failure with `EIO`. The answer is a snapshot for display: the owner
-may let go a moment later, and `open()` with its `EBUSY` decides who owns the workspace.
 
 ## App metadata
 

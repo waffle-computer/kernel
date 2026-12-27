@@ -165,6 +165,8 @@ export class Program {
     shared?: WebAssembly.Memory,
     /** Promises bring the answers of its calls, as for most programs. They go through `promised`. */
     isPromised = false,
+    /** To so many pages its memory can grow. */
+    most = pages,
   ) {
     const { world } = h
     const calls = world.calls as Calls<Task>
@@ -175,7 +177,7 @@ export class Program {
     const core = world.kernel.core as RustCore | undefined
     const names = core ? WANTED : WANTED.concat(AT_PLACE)
     const wanted = names.map(([module, name]) => ({ module, name }))
-    const outside = { initial: pages, maximum: pages }
+    const outside = { initial: pages, maximum: most }
     this.place = makePlace({ wanted, outside }, world.calls, placement, core, shared)
     this.place.guest.bind(this.place.memory!)
   }
@@ -384,10 +386,17 @@ export class Program {
     const size = this.view.getBigInt64(STAT_SIZE, true)
     return size === -1n ? undefined : Number(size)
   }
-  /** Changes the mask, for the signals whose bits `set` has. */
+  /** Changes the mask, for the signals whose bits `set` has. The one before that is in `oldMask` then. */
   mask(how: number, set: bigint): number | undefined {
+    this.maskToCome = set
+    return this.call(PROC, "signal_mask", how, MASK, PENDING)
+  }
+  /** What the call finds where it takes the mask from. */
+  set maskToCome(set: bigint) {
     this.view.setBigUint64(MASK, set, true)
-    return this.call(PROC, "signal_mask", how, MASK, 0)
+  }
+  get oldMask(): bigint {
+    return this.view.getBigUint64(PENDING, true)
   }
   /** Waits for a signal with this mask, or with its own one. */
   suspend(set?: bigint, bytes = set === undefined ? 0 : MASK_BYTES): number | undefined {

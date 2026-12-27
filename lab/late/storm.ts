@@ -35,6 +35,12 @@ export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
   const goesOn = (): boolean => performance.now() < end && failures.length === 0
   await system.call("sh", ["rm -rf /work/*; mkdir -p /work/s /work/v; late nap 1; cat /dev/null"])
   shelf.clear()
+  // With the core in Rust the page keeps such a file as a process of its own. It has that from the first one on.
+  const first = "/work/s/first"
+  await shelf.file(first, "first\n")
+  const { out } = await system.call<Result>("sh", [`cat ${first}; rm ${first}`])
+  if (out !== "first\n") failures.push(`the first file: ${JSON.stringify(out)}`)
+  shelf.clear()
   shelf.delayMs = DELAY_MS
   const before = system.kernel.counts()
   const pathOf = (at: number): string => `/work/s/${at}`
@@ -135,7 +141,7 @@ export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
   await Promise.all(Array.from({ length: READERS }, reading).concat(replacing(), killing(), mounting())).catch((error: unknown) => failures.push(String((error as Error).stack ?? error)))
   counts.asked = shelf.asked.length
   counts.aborted = shelf.aborted.length
-  for (let i = 0; i < 300 && (system.kernel.counts().processes > 0 || system.pending.running > 0); i++) await pause(10)
+  for (let i = 0; i < 300 && (system.kernel.counts().processes > before.processes || system.pending.running > 0); i++) await pause(10)
   if (system.pending.running > 0) failures.push(`${system.pending.running} downloads that nobody waits for`)
   // Whatever happened, a file that is still pending can be had.
   for (const [id, bytes] of shelf.bytes) if (typeof bytes === "number") shelf.bytes.set(id, textOf(id))

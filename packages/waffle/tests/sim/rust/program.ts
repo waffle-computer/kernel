@@ -54,7 +54,7 @@ export interface ProgramExports {
   epoll_wait(caller: number, epoll: number, most: number, how: number): bigint
   dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
   close(caller: number, fd: number): number
-  /** Without the lock. It says `NOT_HERE` when that is not enough, and then `set_mask` does it. */
+  /** Without the lock. It says `BUSY` when that is not enough, and then `set_mask` does it. */
   mask(caller: number, how: MaskChange, signals: number): bigint
   /** Answers 0 or 1. */
   is_called(caller: number): number
@@ -102,6 +102,8 @@ export class ProgramInRust {
   constructor(
     private readonly kernel: Kernel,
     private readonly slot: number,
+    /** Somebody has called the thread. It may be told to leave, and then this throws. */
+    private readonly woken: () => void = () => {},
   ) {
     this.core = kernel.core!
     this.calls = this.core.kernel as unknown as ProgramExports
@@ -148,6 +150,7 @@ export class ProgramInRust {
       if (answer !== Answer.NOT_YET) return answer
       this.kernel.parkedAt = valueOf(reply) | 0
       untilWoken(this.kernel, this.slot)
+      this.woken()
       this.isKept = true
       now |= Step.AGAIN
     }
@@ -258,7 +261,7 @@ export class ProgramInRust {
     const { core, calls, caller, slot } = this
     const answer = answerOf(calls.mask(caller, how, signals))
     if (answer === Answer.DONE) return false
-    if (answer !== Answer.NOT_HERE) throw new Error(`the core in Rust answers ${answer} to a mask`)
+    if (answer !== Answer.BUSY) throw new Error(`the core in Rust answers ${answer} to a mask`)
     if (isDone()) return true
     core.changeMask(slot, how, signals)
     return false

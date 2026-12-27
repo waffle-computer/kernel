@@ -30,7 +30,6 @@ import {
   WORKER_BASE,
 } from "../core.ts"
 import {
-  clearFreeFiles,
   clearFreeHandles,
   clearOpenedNames,
   clearTerminalModes,
@@ -83,7 +82,7 @@ const OF_A_THREAD = [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall]
  * frees a file in a change of its own, after the one that takes its last name. They go to `into`, when somebody has room for them: to
  * make some takes five times as long.
  */
-export function comparable(live: Tables, into?: Tables): Tables {
+function comparable(live: Tables, into?: Tables): Tables {
   const tables = into ?? copyOf(live)
   if (into) copyInto(into, live)
   const { kernel: words, at } = tables
@@ -111,7 +110,6 @@ export function comparable(live: Tables, into?: Tables): Tables {
   words.fill(0, QUEUE_BASE, QUEUE_BASE + at.processes)
   for (const word of COUNTERS) words[word] = 0
   clearNotAsked(tables)
-  clearFreeFiles(tables)
   clearFreeHandles(tables)
   clearOpenedNames(tables)
   clearTerminalModes(words)
@@ -147,6 +145,12 @@ function clearNotAsked({ store, at }: Tables): void {
   for (let row = Head.LOADS; row < at.undo; row += LoadField.WORDS)
     if (store[row + LoadField.STATE] === LoadState.NONE)
       store.fill(0, row + LoadField.INODE, row + LoadField.ERRNO)
+}
+/** What was asked of the disk, for a case that says that the versions ask for different things. */
+function clearQuestions({ store, at }: Tables): void {
+  store[Head.SYNC_WANT] = store[Head.SYNC_DONE]!
+  for (let row = Head.LOADS; row < at.undo; row += LoadField.WORDS)
+    store.fill(0, row, row + LoadField.ERRNO)
 }
 /**
  * Open files that note a name which is neither theirs nor gone. `clearOpenedNames` takes the names away before the versions are
@@ -304,6 +308,12 @@ export class Side {
       })
     const bytes = parts.flatMap((part) => Array.from(part))
     return Int32Array.from([bytes.length].concat(bytes))
+  }
+  /** Its tables without what the versions need not have in common, in `into` when there is some room for them. */
+  tables(into?: Tables): Tables {
+    const tables = comparable(this.live, into)
+    if (this.tried.waitsForSave) clearQuestions(tables)
+    return tables
   }
   /** Whether there is something new for the disk since the preparations. */
   hasChanged(): boolean {

@@ -6,7 +6,6 @@ import {
   EISDIR,
   ENOENT,
   ENOTDIR,
-  EROFS,
   FT_DIR,
   FT_UNKNOWN,
   Whence,
@@ -16,7 +15,6 @@ import {
   F,
   FILE_ACCESS,
   FILE_FLAGS,
-  FILE_PATH_ONLY,
   type Kernel,
   type KernelFileType,
   Kind,
@@ -28,8 +26,10 @@ import { firstAfter, Listings, Place } from "./listing.ts"
 import { placeOf, roomIn } from "./names.ts"
 import type { Mounted, OpenFiles } from "./open-files.ts"
 import { NO_TICKET, type Paths } from "./paths.ts"
+import { isDirectory, isPathOnly } from "./rows.ts"
 import { describe, inodeOf, shownType } from "./stat.ts"
 import type { Entry } from "./walk.ts"
+import { writesFor } from "./written.ts"
 
 /** Where Linux says that a file is that no path leads to. */
 const UNREACHABLE = "(unreachable)"
@@ -44,6 +44,7 @@ export const kindFor = (kernel: Kernel, open: OpenFiles): KernelFileType => ({
   watch: () => {},
   closed: (file) => open.closeLater(kernel.fileWord(file, F.Aux)),
   handleOf: (file) => kernel.fileWord(file, F.Target),
+  inodeOf: (file) => open.lockOf(kernel.fileWord(file, F.Aux)),
 })
 
 export function addFiles(calls: CombinedCalls, paths: Paths, open: OpenFiles): void {
@@ -51,30 +52,27 @@ export function addFiles(calls: CombinedCalls, paths: Paths, open: OpenFiles): v
   const { computer } = open
   const listings = new Listings()
   const directoryOf = (file: number): number => files.inoOf(kernel.fileWord(file, F.Target))
-  const isDirectory = (file: number): boolean => kernel.fileWord(file, F.Own) === FT_DIR
-  const isPathOnly = (file: number): boolean =>
-    (kernel.fileWord(file, F.Flags) & FILE_PATH_ONLY) !== 0
 
   calls.added[Kind.FOLDER] = {
     type: FT_UNKNOWN,
     read(_, file, into) {
-      if (isDirectory(file)) return -EISDIR
+      if (isDirectory(kernel, file)) return -EISDIR
       let count = 0
-      const end = open.move(paths.ticketOf(file), (descriptor, position) => {
-        count = computer.read(descriptor, into, position)
+      const end = open.move(paths.ticketOf(file), (row, position) => {
+        count = computer.read(open.fileOf(row), into, position)
         return count < 0 ? count : position + count
       })
       return end === undefined ? -EBADF : Math.min(end, count)
     },
     readAt(_, file, into, position) {
-      if (isDirectory(file)) return -EISDIR
+      if (isDirectory(kernel, file)) return -EISDIR
       calls.moves(into.length)
       const count = open.using(paths.ticketOf(file), (row) =>
         computer.read(open.fileOf(row), into, position),
       )
       return count ?? -EBADF
     },
-    write: () => -EBADF,
+    ...writesFor(calls, paths, open),
     name(file) {
       const name = nameOf(file)
       return typeof name === "string" ? name : UNREACHABLE
@@ -94,7 +92,10 @@ export function addFiles(calls: CombinedCalls, paths: Paths, open: OpenFiles): v
   calls.roomOfRow = (file, out) => {
     const ticket = paths.ticketOf(file)
     if (ticket === NO_TICKET) return roomOfRow(file, out)
-    return open.using(ticket, (row) => roomIn(computer.spaceOf(open.fileOf(row)), out)) ?? -EBADF
+    const errno = open.withFile(ticket, ({ file }, { as }) =>
+      roomIn(computer.spaceOf(file), as, out),
+    )
+    return errno ?? -EBADF
   }
   const fdstat = calls.fdstat.bind(calls)
   calls.fdstat = (p, fd, out) => {
@@ -112,9 +113,9 @@ export function addFiles(calls: CombinedCalls, paths: Paths, open: OpenFiles): v
     const file = calls.fileOf(p, fd)
     const ticket = paths.ticketOf(file)
     if (ticket === NO_TICKET) return seek(p, fd, offset, whence)
-    if (isPathOnly(file)) return -EBADF
-    const to = open.move(ticket, (descriptor, position) => {
-      const from = baseOf(whence, position, () => computer.look(descriptor))
+    if (isPathOnly(kernel, file)) return -EBADF
+    const to = open.move(ticket, (row, position) => {
+      const from = baseOf(whence, position, () => computer.look(open.fileOf(row)))
       if (from < 0) return from
       return Number.isSafeInteger(from + offset) && from + offset >= 0 ? from + offset : -EINVAL
     })
@@ -125,8 +126,8 @@ export function addFiles(calls: CombinedCalls, paths: Paths, open: OpenFiles): v
     const file = calls.fileOf(p, fd)
     const ticket = paths.ticketOf(file)
     if (ticket === NO_TICKET) return list(p, fd, cookie, sink)
-    if (isPathOnly(file)) return -EBADF
-    if (!isDirectory(file)) return -ENOTDIR
+    if (isPathOnly(kernel, file)) return -EBADF
+    if (!isDirectory(kernel, file)) return -ENOTDIR
     return open.withFile(ticket, (entry) => listIn(ticket, entry, cookie, sink)) ?? -EBADF
   }
   type Sink = Parameters<typeof list>[3]
@@ -150,18 +151,6 @@ export function addFiles(calls: CombinedCalls, paths: Paths, open: OpenFiles): v
       return sink(name, NO_INODE, FT_UNKNOWN, place)
     return sink(name, inodeOf(child), shownType(child), place)
   }
-  const fsync = calls.fsync.bind(calls)
-  calls.fsync = (p, fd) => {
-    const file = calls.fileOf(p, fd)
-    if (paths.ticketOf(file) === NO_TICKET) return fsync(p, fd)
-    return isPathOnly(file) ? -EBADF : 0
-  }
-  const setTimes = calls.setTimes.bind(calls)
-  calls.setTimes = (p, fd, atime, mtime) => {
-    const isOurs = paths.ticketOf(calls.fileOf(p, fd)) !== NO_TICKET
-    return isOurs ? -EROFS : setTimes(p, fd, atime, mtime)
-  }
-
   const getcwd = calls.getcwd.bind(calls)
   calls.getcwd = (p) => {
     for (;;) {

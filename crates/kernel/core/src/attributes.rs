@@ -1,6 +1,7 @@
 //! What an open file is, and what a program changes of a file besides its names and bytes: the mode and the times.
 use crate::calls::{Behind, Caller, Given, begin, with_paths};
 use crate::files::find_node;
+use crate::filled::counted;
 use crate::inodes::{Times, dirty_inode};
 use crate::notices::{tell_found, tell_open};
 use crate::path::{Rights, Who};
@@ -35,11 +36,12 @@ fn fstat(outside: &mut Outside, me: Caller, fd: i32) -> Result<&'static Found, R
     if me.is_alone()
         && let Some(told) = tell(None, me, open()?)?
     {
-        return Ok(told);
+        return Ok(counted(me.area(), told));
     }
-    lock::with_hot(outside, me.worker, |locked| {
+    let told = lock::with_hot(outside, me.worker, |locked| {
         tell(Some(locked.quiet()), me, open()?)?.ok_or(Refusal::NotHere)
-    })
+    });
+    told.map(|told| counted(me.area(), told))
 }
 /// The same for the link of an open file in `/proc` that leads to no other file, such as that of a pipe. It leads to what is open.
 #[inline(never)]
@@ -90,7 +92,7 @@ fn tell(quiet: Option<Quiet>, me: Caller, file: FileId) -> Result<Option<&'stati
         Behind::Terminal => {
             tell_nameless(out, file.index(), file_system::TERMINALS, FileType::Char);
             let device = terminal_device::PTY_MAJOR + row.terminal().get().index() as i32;
-            out.device().put(device as u32);
+            out.device_or_pages().put(device as u32);
         }
         Behind::Event
         | Behind::Timer
@@ -127,7 +129,7 @@ fn tell_nameless(out: &Found, index: u32, system: i32, kind: FileType) {
     out.uid().put(Uid::ROOT);
     out.gid().put(Gid::ROOT);
     out.links().put(1);
-    out.device().put(0);
+    out.device_or_pages().put(0);
     out.size().put(0);
     out.accessed().put(0);
     out.modified().put(0);

@@ -103,7 +103,23 @@ export const FILE_CASES: Cases = {
     call: (p) => open(p, "x", { dir: 0 }),
   },
   "open a device": { call: (p) => open(p, "/dev/null", { rights: READ_WRITE }) },
-  "open a program of the image": { notInRust: true, call: (p) => open(p, "/bin/tool") },
+  "open a program of the image": { call: (p) => open(p, "/bin/tool") },
+  // Rust puts its bytes into the file in two changes. Until the second one the file says that they are elsewhere.
+  "open a program of the image to change it": {
+    isInPieces: true,
+    call: (p) => open(p, "/bin/tool", { rights: READ_WRITE }),
+  },
+  "open a program of the image and empty it": {
+    call: (p) => open(p, "/bin/tool", { rights: READ_WRITE, flags: Open.TRUNC }),
+  },
+  "read a program of the image": {
+    prepare: (p) => open(p, "/bin/tool"),
+    call: (p) => p.read(0, 100, 10_000),
+  },
+  "read the end of a program of the image at a place": {
+    prepare: (p) => open(p, "/bin/tool"),
+    call: (p) => p.readAt(0, 4900, 200),
+  },
   "open a path outside of the memory": {
     call: (p) => p.call("path_open_mode", CWD, FOLLOW, { at: FAR, length: 100 }, 0, 2, 0, 0, 0),
   },
@@ -379,6 +395,7 @@ export const FILE_CASES: Cases = {
   },
   // What has changed since may have made room, so it waits until that is saved.
   "write a new file when all files have their pages and not all is saved": {
+    waitsForSave: true,
     prepare: (p) => {
       open(p, "/open/file", CREATE)
       keepInMemory(p.world, 0)
@@ -386,6 +403,7 @@ export const FILE_CASES: Cases = {
     call: (p) => p.write(0, 100),
   },
   "write a new file when all files have their pages and something is being saved": {
+    waitsForSave: true,
     prepare: (p) => {
       spent(p, "/open/file")
       p.world.store[Head.COMMITTING] = 1

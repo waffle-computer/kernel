@@ -42,6 +42,7 @@ import {
 import { Misfit, SEGMENT_BLOCKS, Space, writeAll } from "./space.ts"
 import { readMap } from "./space-map.ts"
 import { Tree } from "./tree.ts"
+import { nsAt } from "../time.ts"
 
 /** A device can hesitate and give a block a moment later. So a start looks so often before it goes on without one, or not at all. */
 const LOOKS_MOST = 3
@@ -74,6 +75,7 @@ export function openVolume(
   const w = new Int32Array(memory, base)
   const roots = findRoots(file)
   const found = roots.whole.length > 0 ? open(file, roots) : create(file)
+  const latest = nsAt(found.index.latest, 0)
   const given = emptied ? giveAway(found.index, emptied) : new Int32Array(0)
   const leftovers = new Words()
   leftovers.push(...given)
@@ -84,7 +86,8 @@ export function openVolume(
   const limit = mountRow(FIRST_VOLUME) + MountField.LIMIT
   w[limit] = Math.min(memoryPages, MOST_PAGES)
   const places = Math.max(0, memoryPages + SYSTEM_PAGES - inCache(at))
-  const volume = { ...found, leftovers: leftovers.taken(), nameless: found.index.orphans() }
+  const nameless = found.index.orphans()
+  const volume = { ...found, latest, leftovers: leftovers.taken(), nameless }
   return new SharedDisk(memory, at, owner, volume, places)
 }
 
@@ -102,7 +105,7 @@ export function openInMemory(
 ): SharedDisk {
   const space = new Space(file, places)
   const found = { ...create(file, space), held: new Held(space, 0) }
-  const volume = { ...found, leftovers: new Int32Array(0), nameless: [] }
+  const volume = { ...found, latest: 0n, leftovers: new Int32Array(0), nameless: [] }
   return new SharedDisk(memory, at, owner, volume, places + SYSTEM_PAGES)
 }
 
@@ -136,7 +139,7 @@ export async function openWithRetries(
   }
 }
 
-type Found = Omit<Volume, "leftovers" | "nameless">
+type Found = Omit<Volume, "latest" | "leftovers" | "nameless">
 /** Where a mount begins to read the log. */
 export const logPlace = (root: Int32Array): LogPlace => ({
   segment: Math.floor(root[R.LOG_BLOCK]! / SEGMENT_BLOCKS),

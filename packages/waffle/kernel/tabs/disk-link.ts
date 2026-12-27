@@ -71,12 +71,14 @@ export class DiskLink {
   tell(message: ToDisk): void {
     this.worker.postMessage(message)
   }
-  /** Answers how long the mount took, and the Worker for the system that runs on it. */
-  async mount(setup: DiskSetup): Promise<{ worker: Worker; mountMs: number | undefined }> {
+  /** Answers how the mount went, and the Worker for the system that runs on it. */
+  async mount(
+    setup: DiskSetup,
+  ): Promise<Pick<FromDisk, "lost"> & { worker: Worker; mountMs: number | undefined }> {
     this.mounted = Promise.withResolvers()
     if (!this.isOver) this.tell({ mount: setup })
-    const { mountMs } = await Promise.race([this.mounted.promise, this.ended.promise])
-    return { worker: this.worker, mountMs }
+    const { mountMs, lost } = await Promise.race([this.mounted.promise, this.ended.promise])
+    return { worker: this.worker, mountMs, lost }
   }
   /** The browser gives its locks back, and closes its file. */
   end(): void {
