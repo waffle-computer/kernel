@@ -10,15 +10,15 @@ import type { Script } from "../suites/script-cases.ts"
 
 /** These of `tests/programs/lane/ends.c` wait without another program. */
 const WAITS = ["accept", "accept-by-path", "epoll", "eventfd", "inotify"]
-/** Each of them writes a number to descriptor 11 right before it waits. */
+/** Each of them writes a number to descriptor 9 right before it waits. */
 const SAID_BYTES = (WAITS.length + 1) * Int32Array.BYTES_PER_ELEMENT
 /**
  * A shell, whose kernel is in another Worker, kills all of them but one, once all have said that they are about to wait. The page ends
  * the lanes when a killed program stays, and then that one would end with 137 too.
  */
 export const KILLED_FROM_OUTSIDE: Script = [
-  `mkfifo said; ends wait epoll 11>said & kept=$!; for what in ${WAITS.join(" ")}; do ends wait $what 11>said & all="$all $!"; done; head -c ${SAID_BYTES} said | wc -c; sleep 0.1; kill -9 $all; for one in $all $kept; do [ $one = $kept ] && kill $one; wait $one; echo $?; done; rm socket said`,
-  `${SAID_BYTES}\n`.concat("137\n".repeat(WAITS.length), "143\n"),
+  `>said; ends wait epoll 9>>said & kept=$!; for what in ${WAITS.join(" ")}; do ends wait $what 9>>said & all="$all $!"; done; until [ $(wc -c <said) -ge ${SAID_BYTES} ]; do sleep 0.05; done; sleep 0.1; kill -9 $all; for one in $all $kept; do [ $one = $kept ] && kill $one; wait $one; echo $?; done; rm socket said`,
+  "137\n".repeat(WAITS.length).concat("143\n"),
 ]
 /** Once all of them are in their lanes, long enough for them to wait. Those that don't yet are ended too. */
 const REST_MS = 500
