@@ -10,6 +10,7 @@ import { BEGAN_ANEW, TAKEN_BACK } from "./beginnings.ts"
 import { borrowerOf, N, ONE_STEP, type PipePlan, readerOf } from "./plan.ts"
 import { GROWN, OVERTAKEN, PipeMoment } from "./rules.ts"
 import { pipe } from "./suite.ts"
+import { LAST_PIECE, TriesMoment } from "./tries.ts"
 
 const planFor = (writes: readonly number[]): PipePlan => ({
   isChecked: false,
@@ -30,6 +31,18 @@ const turns = {
 const [LONG, SHORT] = [0, 1] as const
 /** The writer fills the small ring and waits, and then nobody reads any more. */
 const leaving: PipePlan = { ...planFor([12_000]), free: 0, leavesAfter: 0 }
+/**
+ * The second write is a long one, and all but its last piece goes in at first. A reader takes a little less than that piece needs, and
+ * leaves. Another one stays, so the write still has somebody to write for.
+ */
+const trying: PipePlan = {
+  ...leaving,
+  writes: [[100, 5000]],
+  reads: [1000, 1000],
+  leavesAfter: 1,
+  writersTry: true,
+}
+const turnedAway = [TriesMoment.NO_ROOM, TriesMoment.PART] as const
 /** Three times as much as the small ring holds. Somebody else writes as much as one read takes, and then a byte. */
 const lending: PipePlan = {
   isChecked: false,
@@ -116,6 +129,13 @@ export const pipeSearchesOf = (suite: ThreadSuite<PipePlan>) => ({
     first: LONG,
     other: readerOf(leaving, 0),
     reaches: [PipeMoment.UNREAD, PipeMoment.DROPPED],
+  }),
+  "every-turn-of-a-write-that-tries": everyTurnOf(suite, {
+    plans: [trying],
+    first: LONG,
+    other: readerOf(trying, 0),
+    // The core in Rust takes what fits of the last piece.
+    reaches: suite.wasm ? turnedAway : [...turnedAway, LAST_PIECE],
   }),
   "every-end-of-a-write": everyEndOf(suite, {
     plans: [dying],

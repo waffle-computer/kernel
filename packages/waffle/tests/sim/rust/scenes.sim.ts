@@ -18,6 +18,7 @@ const DIFFERENT: Readonly<Record<string, readonly string[]>> = {
   "mask-in-rust": [LOG],
   "fast-calls-in-rust": [],
   "pipe-in-rust": [],
+  "kept-files-in-rust": [],
   "epoll-in-rust": [LOG],
   // Of files that are open. Only Rust notes by which name.
   "file-locks-in-rust": ["handle DIR_AT", LOG],
