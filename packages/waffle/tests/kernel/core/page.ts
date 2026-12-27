@@ -987,6 +987,11 @@ const cases: Readonly<Record<string, Case>> = {
     const files = new FilesInRust(core)
     const look = (): number | undefined => files.stat("/etc/passwd", true, newStat())
     const before = processesOf(h.world)
+    // One that is made before somebody needs it says nothing when it fails, and the first look tries again at once.
+    core.makeReady()
+    f.equal("early tries", tries, 1)
+    f.equal("what the early try told", told.length, 0)
+    tries = 0
     // How long nothing is tried after each start that fails, in seconds.
     const pauses: number[] = []
     for (let since = 0; pauses.length < 9; since = now) {
@@ -1105,6 +1110,17 @@ const cases: Readonly<Record<string, Case>> = {
     )
     f.equal("another file", page.files.textOf(openIn(h, "/etc/passwd")), undefined)
     f.equal("no file", page.files.textOf(0), undefined)
+    f.isWhole(h)
+  },
+  "the page has no process of its own for mounts through /proc/self"(f) {
+    const h = new Hand(false)
+    h.addProc()
+    const volumes = new Volumes(h.world.files, pageOf(h.world, pageProcess(h.world)).files.volumes)
+    const path = "/proc/self/cwd/d"
+    f.equal("mount", volumes.mount(path), -Errno.NOENT)
+    f.isTrue("mount by name", volumes.mount(PLACE) > 0)
+    f.equal("unmount", volumes.unmount(path), -Errno.NOENT)
+    f.equal("unmount by name", volumes.unmount(PLACE), 0)
     f.isWhole(h)
   },
   "programs see what the page mounts, and no more when it takes that away"(f) {
