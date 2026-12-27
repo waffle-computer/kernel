@@ -4,7 +4,9 @@
 // Each failure has its own exit status so the command runner's callers can tell them apart.
 #include <ctype.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum status {
@@ -44,9 +46,18 @@ static int write_source(const char *path, const struct job *job) {
 }
 
 int main(int argc, char **argv) {
+  if (argc == 2 && !strcmp(argv[1], "--signal")) {
+    raise(SIGTERM);
+    return STATUS_USAGE;
+  }
   if (argc != 3) {
     fprintf(stderr, "usage: generator INPUT OUTPUT\n");
     return STATUS_USAGE;
+  }
+  const char *label = getenv("GENERATOR_LABEL");
+  if (label) {
+    if (getenv("HOST_ONLY")) return STATUS_USAGE;
+    printf("%s: %s\n", argv[0], label);
   }
   int piped = strcmp(argv[1], "-") == 0;
   FILE *input = piped ? stdin : fopen(argv[1], "rb");

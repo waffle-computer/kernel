@@ -50,10 +50,15 @@ import {
 } from "../packages/waffle/core/control/errno.ts"
 import { answerProgram, ASK_TABLE, memoryForProgram, memoryLimits } from "./program-wasi-ask.ts"
 import { loadStockLocks, type StockLockPreview1, type StockLocks } from "./program-wasi-locks.ts"
-import { guestPathOf, refuseKernelCommand, type DirectoryGrant } from "./program-wasi-kernel.ts"
+import {
+  CANNOT_EXECUTE,
+  guestPathOf,
+  runKernelCommand,
+  type DirectoryGrant,
+} from "./program-wasi-kernel.ts"
 import * as wasmFormat from "../packages/waffle/memory/wasm-format.ts"
 
-export { ENOSYS, memoryForProgram }
+export { CANNOT_EXECUTE, ENOSYS, memoryForProgram }
 const unsupported = () => ENOSYS
 
 /** The Preview 1 calls a stock host serves the profile's opens and truncates with. */
@@ -586,9 +591,6 @@ function instantiateCommand(
   return instance
 }
 
-/** The shell status of a command its host cannot execute, as `waitStatus` reports it. */
-export const CANNOT_EXECUTE = 126
-
 /**
  * The stock host needs Node's `node:wasi`. Bun's ignores `returnOnExit`: `start()` returns
  * nothing and `proc_exit` ends the whole process, so the guest's status and every check made
@@ -719,7 +721,10 @@ if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === imp
       throw new Error(
         `--${stockOnly.join(", --")} applies only to guests with a memory of their own`,
       )
-    refuseKernelCommand(path)
+    const [directory] = directories
+    if (!directory || values.dir.length !== 1)
+      throw new Error("A shared-memory program requires exactly one --dir host directory on Linux")
+    process.exitCode = await runKernelCommand({ program: path, args, cwd, env, directory })
   } else {
     const options = {
       realtime: parseRealtime(values[ClockFlag.realtime]),

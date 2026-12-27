@@ -79,8 +79,9 @@ The runner picks its host by the program's memory:
   programs with `StockHostUnavailableError` and status 126.
 - A program that imports a shared memory (`wasm32-wasip1-threads`, or a shared-memory `wasm32-wasip1`
   build) runs on Waffle's kernel through `createRuntime`, with threads. The kernel takes one Linux
-  host directory, so pass exactly one `--dir` below `/`, and that directory must contain
-  `PROGRAM.wasm`. Its guest path becomes argv[0]. The stock-only options above are refused.
+  host directory. Pass exactly one `--dir` with an absolute guest path below `/`. The runner
+  creates the guest mount point. The executable must be inside the host directory and have
+  execute permission. Its guest path becomes argv[0]. The stock-only options above are refused.
   This path also runs under Bun (`bun wasi-command.mjs …`).
 
 It refuses a program that isn't packed and imports a memory that nobody shares, as the kernel does.
