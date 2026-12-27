@@ -25,7 +25,10 @@ export const winsTheLockAgain = fault(
     }
 `,
 )
-/** Beside the exception for a system that was given up: there only a lock with which a call was cut off may stay taken. */
+/**
+ * Beside the exception for a system that was given up. There the lock may stay taken only by a Worker that was told to stop before it
+ * won, and that is gone or whose call was cut off with the lock. This one ends in good order.
+ */
 export const takesTheLockAtItsEnd = fault(
   "told-to-stop-and-takes-the-lock-at-its-end",
   FREE,

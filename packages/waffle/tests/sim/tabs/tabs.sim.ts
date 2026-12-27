@@ -11,7 +11,7 @@ import {
   repairedCases,
 } from "./cases.ts"
 import { tabsSuite } from "./suite.ts"
-import { playsOf } from "./written.ts"
+import { playsOf, written } from "./written.ts"
 
 /** About one seed in a hundred has a tab that waits for a leader that the browser has stopped. */
 const SEEDS = 600
@@ -29,6 +29,17 @@ async function goesWell(name: string, input: TabsInput): Promise<ReadonlySet<str
   return met
 }
 
+test("all written times belong to a history", () => {
+  const histories = Object.assign(
+    {},
+    repairedCases,
+    excusedCases,
+    faultCases,
+    faultsAfterAClear,
+    faultsBesideAnException,
+  )
+  expect(Object.keys(histories)).toEqual(expect.arrayContaining(Object.keys(written)))
+})
 test.each(Object.entries(repairedCases))(
   "%s goes well",
   async (name, input) => void (await goesWell(name, input)),

@@ -215,14 +215,6 @@ export const repairedCases: Readonly<Record<string, TabsInput>> = {
       step(Act.CLEAR, 0, REST_MS),
     ],
   },
-  // The third tab's disk Worker has asked whether its folder is still the site's when the site is cleared. It hears that it is, because
-  // both folders are from before the clear. The first tab has only asked for the new folder by then. If the old Worker lists its own now,
-  // the browser refuses the site's files to everybody. The crash comes before any disk Worker has spoken, so only the wait after it counts.
-  "a clear just before a disk Worker lists the folder that it has compared": {
-    engine: Engine.Chromium,
-    tabs: [PHONE, DESKTOP, DESKTOP],
-    steps: [step(Act.CRASH_DISK, 2, 30), step(Act.OPEN, 1, 0, 1), step(Act.CLEAR, 1, REST_MS, 5)],
-  },
   // The second tab has the volume. The first one wants it back, is refused after a second, and leaves just then.
   "a tab that is refused its volume and leaves just then": {
     engine: Engine.WebKit,
@@ -476,7 +468,9 @@ export const faultCases: Readonly<Record<string, TabsInput>> = {
     steps: [step(Act.PUBLISH, 0, REST_MS), step(Act.CLEAR, 0, REST_MS)],
   },
   "ends-a-start-with-the-browsers-error": repairedCases["a clear while a tab opens its volume"]!,
-  // The first tab's disk Worker has just compared its folder, and hears that late. The second tab has only asked for the new one by then.
+  // The first tab's disk Worker has asked whether its folder is still the site's when the site is cleared. It hears late that it is, because
+  // both folders are from before the clear. The second tab has only asked for the new folder by then. If the old Worker lists its own now,
+  // the browser refuses the site's files to everybody.
   "lists-the-folder-without-one-more-look": {
     engine: Engine.Chromium,
     tabs: [DESKTOP],

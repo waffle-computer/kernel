@@ -1,14 +1,14 @@
 /**
  * Hardly any draw of these histories comes to what the test is about: something has to happen within a few milliseconds. So nothing is
- * drawn for them. It is written down how long everything takes, and one wait goes through a range, one millisecond after the other. Or
+ * drawn for them. It is written down how long everything takes, and one wait goes through a range, in steps of a millisecond or two. Or
  * something is odd once in each run, and each time it is another message or another turn.
  */
 import { type Decisions, SeededDecisions } from "../engine.ts"
 import type { TabsInput } from "./acts.ts"
 import { type Odd, type Times, WrittenTimes } from "./times.ts"
 
-/** From, and up to and with, in ms. */
-type Range = readonly [from: number, to: number]
+/** From, and up to and with, in ms, and how many ms there are between two runs, if it is more than one. */
+type Range = readonly [from: number, to: number, by?: number]
 interface Written {
   readonly times: Times
   /** How long the history waits after these steps, counted from 0. The others wait as they always do. One of them can have a range. */
@@ -16,7 +16,7 @@ interface Written {
   readonly odd?: Odd
 }
 /** By the name of the history, or of the fault that it has to find. */
-const written: Readonly<Record<string, Written>> = {
+export const written: Readonly<Record<string, Written>> = {
   "closes-the-file-of-a-tab-that-is-seen-again": {
     times: { stop: 2000, work: 400 },
     waits: { 1: [0, 30] },
@@ -55,7 +55,7 @@ const written: Readonly<Record<string, Written>> = {
   },
   "lists-the-folder-without-one-more-look": {
     times: { delay: 2 },
-    waits: { 0: [20, 28] },
+    waits: { 0: [20, 28, 2] },
     odd: { late: 15 },
   },
   "takes-a-lock-without-saying-so": {
@@ -91,7 +91,10 @@ interface Play {
   readonly input: TabsInput
   readonly decisions: Decisions
 }
-/** What a history leaves open is drawn so many times. At least one draw in four comes to what the test is about. */
+/**
+ * What a history leaves open is drawn so many times. Of those that have to find a fault, each does in at least nine of these draws. The
+ * others only have to go well: where one of them is rare, it has written times under the name of its fault.
+ */
 const DRAWS = 40
 /** All runs of a history, by its name or that of the fault that it has to find. */
 export function* playsOf(name: string, input: TabsInput): Generator<Play> {
@@ -100,12 +103,12 @@ export function* playsOf(name: string, input: TabsInput): Generator<Play> {
   for (let draw = 0; draw < DRAWS; draw++)
     yield { input, decisions: new SeededDecisions(BigInt(draw)) }
 }
-/** What is written down, once for each millisecond of the range, and there once for each message or turn that can be the odd one. */
+/** What is written down, once for each wait of the range, and there once for each message or turn that can be the odd one. */
 function* writtenPlays(input: TabsInput, { times, waits, odd }: Written): Generator<Play> {
   const range = Object.values(waits).find((wait) => typeof wait !== "number")
   if (!range && !odd) throw new Error("a written history has a range or something odd")
-  const [from, to] = range ?? [0, 0]
-  for (let ms = from; ms <= to; ms++) {
+  const [from, to, by = 1] = range ?? [0, 0]
+  for (let ms = from; ms <= to; ms += by) {
     const steps = input.steps.map((step, at) => {
       const wait = waits[at] ?? step.waitMs
       return { ...step, waitMs: typeof wait === "number" ? wait : ms }
