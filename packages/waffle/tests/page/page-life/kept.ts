@@ -119,7 +119,7 @@ async function goBack(): Promise<void> {
 }
 /**
  * Somebody went back, and the browser had to load the page anew. Every page of these suites comes by here. One that nobody went back to
- * doesn't ask for `localStorage`: there are cases about when the runtime itself asks for it.
+ * doesn't ask for `localStorage` here: there are cases about when the runtime itself asks for it.
  */
 function noteNewPage(): void {
   const [how] = performance.getEntriesByType("navigation") as (PerformanceNavigationTiming & {
