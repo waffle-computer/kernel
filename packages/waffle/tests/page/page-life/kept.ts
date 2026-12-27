@@ -87,12 +87,16 @@ class Kept {
     }
     const said = await this.program
     if (said !== "") note(`the program says ${said}`)
-    note(await this.sh("sync; echo sync $?"))
-    note(await this.sh("echo later >/work/later; sync; echo sync $?"))
+    await this.save()
+    const heard = await sh(this.runtime, "echo later >/work/later")
+    if (heard !== "") note(`the later change says ${heard}`)
+    await this.save()
     note("over")
   }
-  private async sh(script: string): Promise<string> {
-    return (await sh(this.runtime, script)).trim()
+  /** Through the page, which hears of a failure. The command `sync` says 0 then too, because `sync()` has no result in C. */
+  private async save(): Promise<void> {
+    await this.runtime.filesystem.sync()
+    note("saved")
   }
 }
 /** Only once the page before it is stopped, or the browser would not have to keep it. */

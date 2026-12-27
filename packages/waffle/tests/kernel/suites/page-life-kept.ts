@@ -24,7 +24,7 @@ const LIMIT_MS = 60_000
 /** With such a disk a write for each page would take more than that. */
 const SLOW_MS = 100
 const CUT = "freeze in the middle of a save"
-const SAVED = ["back", "sync 0", "sync 0", "over"]
+const SAVED = ["back", "saved", "saved", "over"]
 
 /** These run in the page. */
 const begin = (plan: Plan): void => (globalThis as unknown as InPage).kept.begin(plan)
@@ -56,7 +56,8 @@ const comesBack =
 async function hasAll({ tab }: Bench, volume: string): Promise<string | undefined> {
   const script = "cd /work; cat first; cmp one other; wc -c <one; tail -c 5 one; cat later"
   const got = await tab.evaluate(found, [volume, script] as const)
-  return got === `first\n${PAGES * PAGE_BYTES}\n${PAGES}\nlater\n` ? undefined : got
+  const isRight = got === `first\n${PAGES * PAGE_BYTES}\n${PAGES}\nlater\n`
+  return isRight ? undefined : `the next page finds ${JSON.stringify(got)}`
 }
 /** The program was ended before it had written everything. */
 async function hasCutOff({ tab }: Bench, volume: string): Promise<string | undefined> {
