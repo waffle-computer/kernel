@@ -59,6 +59,10 @@ export class MountsInRust {
   areBelow(name: string, roots: readonly number[]): number {
     const path = this.placeOf(name)
     if (typeof path === "number") return path === BLOCK ? BLOCK : 0
+    return this.areIn(path, roots)
+  }
+  /** The same for the directory at this path, which has no links in it. */
+  areIn(path: string, roots: readonly number[]): number {
     const places = roots.map((from) => this.placeOf(HERE, from))
     if (places.includes(BLOCK)) return BLOCK
     return Number(places.some((place) => `${place}/`.startsWith(`${path}/`)))

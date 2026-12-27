@@ -1,6 +1,13 @@
 /** The files as a page uses them. Whoever has a page wait for them does it here, and so no longer than the end of its runtime allows. */
 import { BLOCK } from "../abi/calls.ts"
-import { Files, type FilesInRust, type KernelLayout, PAGE_OWNER, type PageFilesInRust } from "../core.ts"
+import {
+  type DirSink,
+  Files,
+  type FilesInRust,
+  type KernelLayout,
+  PAGE_OWNER,
+  type PageFilesInRust,
+} from "../core.ts"
 import type { LastCalls } from "./own/last-calls.ts"
 
 export class PageFiles extends Files {
@@ -26,6 +33,40 @@ export class PageFiles extends Files {
   }
   override close(handle: number): number {
     return this.inRust?.close(handle) ?? super.close(handle)
+  }
+  // Whoever has opened a file also reads, writes and lists it, and has its position.
+
+  override readNext(handle: number, into: Uint8Array, shared: boolean): number {
+    const inRust = this.byRust(handle, (files) => files.readNext(handle, into))
+    return inRust ?? super.readNext(handle, into, shared)
+  }
+  override read(handle: number, into: Uint8Array, place: number): number {
+    const inRust = this.byRust(handle, (files) => files.read(handle, into, place))
+    return inRust ?? super.read(handle, into, place)
+  }
+  override writeNext(handle: number, from: Uint8Array, to?: number): number {
+    const inRust = this.byRust(handle, (files) => files.write(handle, from, to))
+    return inRust ?? super.writeNext(handle, from, to)
+  }
+  override truncate(handle: number, bytes: number): number {
+    const inRust = this.byRust(handle, (files) => files.truncate(handle, bytes))
+    return inRust ?? super.truncate(handle, bytes)
+  }
+  override seek(handle: number, offset: number, whence: number, shared: boolean): number {
+    const inRust = this.byRust(handle, (files) => files.seek(handle, offset, whence))
+    return inRust ?? super.seek(handle, offset, whence, shared)
+  }
+  override readdir(handle: number, after: number, each: DirSink): number {
+    const inRust = this.byRust(handle, (files) => files.readdir(handle, after, each))
+    return inRust ?? super.readdir(handle, after, each)
+  }
+  /** `undefined` for a file that TypeScript has opened. */
+  private byRust(
+    handle: number,
+    call: (files: PageFilesInRust) => number | undefined,
+  ): number | undefined {
+    const { inRust } = this
+    return inRust?.descriptorOf(handle) && inRust.sure(call(inRust))
   }
   /** The calls in Rust that a step makes hear when it is over, and `patient` when one of them has asked the disk for something new. */
   private stepOf(rust: FilesInRust, step: () => number): () => number {

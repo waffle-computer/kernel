@@ -1,7 +1,7 @@
 /** Makes lists of files for the page, see `making.ts`. What a list can't make is an error. Nothing else would make it. */
 import { type Order, type Part, partsOf } from "./making.ts"
 import { type Made, makePart } from "./making-in-rust.ts"
-import { AS_ITSELF, type PageCore } from "./page.ts"
+import { AS_ITSELF, type Beside, type PageCore } from "./page.ts"
 
 /** Does a step of the page again until it need not wait, as `Files`. */
 export interface Patient {
@@ -46,13 +46,13 @@ export class ListsInRust {
     })
     return errno < 0 ? { path: part.orders.get(from)!.path, errno } : undefined
   }
-  /** One of them within a step of the page, which is `BLOCK` when that has to be done again. */
-  now(order: Order): number {
-    return this.step(partsOf([order])[0]!, 0).answer
+  /** One of them within a step of the page, which is `BLOCK` when that has to be done again. `beside` is for one with `asSeen`. */
+  now(order: Order, beside: Beside = AS_ITSELF): number {
+    return this.step(partsOf([order])[0]!, 0, beside).answer
   }
-  private step(part: Part, from: number): Made {
+  private step(part: Part, from: number, beside = AS_ITSELF): Made {
     let at = from
-    const answer = this.core.needing(AS_ITSELF, (core) => {
+    const answer = this.core.needing(beside, (core) => {
       const made = makePart(core, part, from)
       at = made.at
       return made.answer

@@ -1750,6 +1750,7 @@ pub mod making_how {
     pub const OF_IMAGE: u32 = 128;
     pub const REPLACES: u32 = 256;
     pub const OWN_ROOM: u32 = 512;
+    pub const AS_SEEN: u32 = 1024;
 }
 pub mod order {
     pub const KIND: u32 = 0;

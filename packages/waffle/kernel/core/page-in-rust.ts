@@ -1,6 +1,5 @@
 /** The core of a page with its calls by what they are about, so that whoever has it needs no other code. */
 import { EventsInRust } from "./events-in-rust.ts"
-import { LocksInRust } from "./locks-in-rust.ts"
 import { PageCore } from "./page.ts"
 import { PageFilesInRust } from "./page-files-in-rust.ts"
 import { PipesInRust } from "./pipes-in-rust.ts"
@@ -12,7 +11,6 @@ import type { Terminals } from "../core-ts/terminals/kernel/tty.ts"
 
 export class PageInRust extends PageCore {
   readonly files = new PageFilesInRust(this)
-  readonly locks = new LocksInRust(this)
   readonly questions = new QuestionsInRust(this)
   readonly watches = new WatchesInRust(this)
   /** Of the process that has the descriptors. */

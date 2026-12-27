@@ -136,6 +136,7 @@ export interface PageCalls {
     fd_write(fd: number, pieces: number, count: number, out: number): number
     fd_pwrite(fd: number, pieces: number, count: number, place: bigint, out: number): number
     fd_filestat_set_size(fd: number, bytes: bigint): number
+    fd_seek(fd: number, offset: bigint, whence: number, out: number): number
     fd_readdir(fd: number, to: number, room: number, cookie: bigint, out: number): number
     path_readlink(
       directory: number,
@@ -144,6 +145,15 @@ export interface PageCalls {
       to: number,
       room: number,
       out: number,
+    ): number
+    path_filestat_set_times(
+      directory: number,
+      follow: number,
+      path: number,
+      pathBytes: number,
+      accessed: bigint,
+      modified: bigint,
+      which: number,
     ): number
     path_unlink_file(directory: number, path: number, pathBytes: number): number
     path_remove_directory(directory: number, path: number, pathBytes: number): number
@@ -181,10 +191,14 @@ export type PageCall = (calls: PageCalls, core: RustCore, slot: number) => numbe
  * answer is a number of `Answer` or a negative errno, and the lower one how many bytes it is.
  */
 interface ByteCalls {
+  /** At the position, which moves with it. */
+  read(caller: number, fd: number, bytes: number, how: number): bigint
   read_at(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   write_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
 }
+/** In the place of a place: where the open file is. That moves on with what is read or written. */
+export const AT_POSITION = -1
 /** Above them is `TO_SAVE`, which is for a file that was opened with `O_SYNC`. The page saves by itself. */
 const COUNT_BITS = 31
 /** A path that does not leave the directory where it begins, see `core/src/rooted.rs`. */
@@ -332,15 +346,19 @@ export class PageCore {
   private ownProcess(): number | undefined {
     if (this.itself !== undefined) return this.itself
     if (this.now() < this.notBefore) return undefined
-    const { kernel } = this
-    const slot = kernel.createHost(kernel.worker)
+    const slot = this.newProcess()
     if (slot < 0) {
       this.pause()
       return undefined
     }
-    // A file of the page has the mode that the page says.
-    kernel.words[PROC_BASE + slot * P.WORDS + P.Umask] = 0
     this.itself = slot
+    return slot
+  }
+  /** Or a negative errno. A file that it makes has the mode that the page says. */
+  newProcess(): number {
+    const { kernel } = this
+    const slot = kernel.createHost(kernel.worker)
+    if (slot >= 0) kernel.words[PROC_BASE + slot * P.WORDS + P.Umask] = 0
     return slot
   }
   private waits(core: RustCore): Waits {
@@ -556,7 +574,9 @@ export class PageCore {
     while (done < into.length) {
       const left = into.length - done
       const came = this.move(slot, AS_ITSELF, (calls, caller) =>
-        calls.read_at(caller, fd, place + done, left, Step.WHOLE),
+        place === AT_POSITION
+          ? calls.read(caller, fd, left, Step.WHOLE)
+          : calls.read_at(caller, fd, place + done, left, Step.WHOLE),
       )
       if (came === undefined || came < 0) return done > 0 ? done : came
       const count = came & ~NEEDS_MORE

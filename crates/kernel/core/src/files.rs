@@ -462,7 +462,9 @@ fn way_into(me: Caller, who: Who, inode: InodeId, wanted: Wanted) -> Result<Way,
         Some(FileType::File) if only_name || wanted.has(flag::TRUNC) => Some(Way::Whole),
         Some(FileType::File) => Some(way_to_contents(me, inode, wanted)?),
         Some(FileType::Fifo) => Some(if only_name { Way::Whole } else { Way::Half }),
-        Some(FileType::Link | FileType::Socket | FileType::Unknown) | None => None,
+        // Those are open by their names only, as said above.
+        Some(FileType::Link | FileType::Socket) => Some(Way::Whole),
+        Some(FileType::Unknown) | None => None,
     };
     way.ok_or(Refusal::NotHere)
 }

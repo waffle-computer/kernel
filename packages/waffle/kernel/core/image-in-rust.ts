@@ -153,8 +153,9 @@ export class ImageInRust {
     try {
       return await step(() => {
         names.length = 0
-        return own.readdir(handle, (name) => {
+        return own.readdir(handle, 0, (name) => {
           if (name !== "." && name !== "..") names.push(name)
+          return true
         })
       })
     } finally {

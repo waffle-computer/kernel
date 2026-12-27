@@ -244,11 +244,15 @@ class Page {
     if (!this.terminals.drain(this.slot, FIRST, pieces, () => {})) throw new Error("not in Rust")
     return pieces.map((piece) => new TextDecoder().decode(piece))
   }
-  flock(mode: LockMode, mayWait = false): number | undefined {
+  /** The file with the locks. */
+  closeLocked(): number | undefined {
+    return this.make(({ wasi_snapshot_preview1: wasi }) => wasi.fd_close(0))
+  }
+  flock(mode: LockMode, mayWait = false): number {
     const request = { kind: LockKind.FLOCK, mode, start: 0, end: NO_END }
     return this.locks.change(this.slot, 0, request, mayWait)
   }
-  lock(mode: LockMode, [start, end]: Range, mayWait = false): number | undefined {
+  lock(mode: LockMode, [start, end]: Range, mayWait = false): number {
     const request = { kind: LockKind.PROCESS, mode, start, end }
     return this.locks.change(this.slot, 0, request, mayWait)
   }
@@ -648,7 +652,7 @@ const stops: Readonly<Record<string, Stop>> = {
       })(h)
       new Rival(h).waitsForAll()
     },
-    call: onPage((page) => page.locks.close(slot, 0)),
+    call: onPage((page) => page.closeLocked()),
     wakes: true,
     several: true,
   },
@@ -1711,7 +1715,7 @@ const cases: Readonly<Record<string, Case>> = {
     }
     f.isWhole(h)
   },
-  "the page's locks wait until the tables are free, and are for TypeScript under its own lock"(f) {
+  "the page's locks wait until the tables are free, and are refused under its own lock"(f) {
     const h = new Hand(false)
     const page = pageOf(h.world, pageProcess(h.world))
     const { ino } = h.look(LOCKED)
@@ -1724,7 +1728,6 @@ const cases: Readonly<Record<string, Case>> = {
       flock: () => page.flock(LockMode.READ, true),
       "lock bytes": () => page.lock(LockMode.WRITE, [20, 29]),
       "drop the ranges": () => page.locks.unlockRanges(page.slot, ino),
-      close: () => page.locks.close(page.slot, 0),
     }
     const { mutex } = h.other.kernel
     const before = copyOf(tablesOf(h.world))
@@ -1736,21 +1739,12 @@ const cases: Readonly<Record<string, Case>> = {
     }
     for (const [name, call] of Object.entries(calls)) {
       mutex.take()
-      let error: unknown
-      try {
-        call()
-      } catch (thrown) {
-        error = thrown
-      }
-      f.equal(
-        `${name}: what it throws`,
-        (error as Error | undefined)?.constructor.name,
-        "LockTaken",
-      )
+      f.equal(`${name}: what it throws`, thrownBy(call), "LockTaken")
       mutex.drop()
       same(`${name}: changes while the lock was taken`)
       const { kernel } = page.world
-      f.equal(`${name}: under the page's lock`, kernel.update(call), undefined)
+      const own = kernel.update(() => thrownBy(call))
+      f.equal(`${name}: under the page's lock`, own, "Error")
       same(`${name}: changes under the page's lock`)
     }
     f.isWhole(h)

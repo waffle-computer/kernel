@@ -109,7 +109,7 @@ export class Tree {
     }
     const inRust: InRust = (rust) => {
       all = []
-      return rust.readdir(handle, add)
+      return rust.readdir(handle, 0, add)
     }
     await this.steps.step(name, inTypeScript, ROOT, inRust)
     return all

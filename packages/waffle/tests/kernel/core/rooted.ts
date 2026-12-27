@@ -19,12 +19,14 @@ import { Folder } from "../../../kernel/page/own/rooted/folder.ts"
 import { Removal } from "../../../kernel/page/own/rooted/removal.ts"
 import { entryVersion } from "../../../kernel/page/own/rooted/versions.ts"
 import { End, Links, type Start, Walk } from "../../../kernel/page/own/rooted/walk.ts"
+import { WalkInRust } from "../../../kernel/page/own/rooted/walk-in-rust.ts"
 import type { EntryVersion } from "../../../kernel/page/types/rooted.ts"
 import { Errno as PageError, isVfsErrnoError } from "../../../vfs/errno.ts"
 import {
   Errno,
   FileType,
   type Files,
+  Head,
   InodeField,
   newStat,
   OpenFlag,
@@ -81,6 +83,8 @@ type Acts = (typeof ActsAs)[keyof typeof ActsAs]
 /** For whom the page acts where a path leads, and to what, as each version says it. */
 class Both extends OwnPage {
   readonly walk = new Walk(this.files)
+  /** What the page looks with when it has Rust make its changes. */
+  readonly walkInRust = new WalkInRust(this.rust)
   private readonly words: Int32Array
 
   constructor(h: Hand, step?: () => void) {
@@ -99,6 +103,10 @@ class Both extends OwnPage {
     } finally {
       files.abort(0)
     }
+  }
+  /** The page's look in Rust, which `again` goes by. */
+  look(start: Start, path: string, end: End): number {
+    return this.walkInRust.to({ ...start, moved: this.files.w[Head.MOVED]! }, path, end)
   }
   /** What the walk has found. */
   seen(user: number): string {
@@ -140,7 +148,8 @@ class Both extends OwnPage {
   }
   /** The walk's path once more, when that found something. */
   again(acts: Acts, isUnchanged = false, change = (asked: AskedPath) => asked): number | undefined {
-    return this.walk.again((path, asked) => this.access(path, acts, change(asked)), isUnchanged)
+    const { walkInRust } = this
+    return walkInRust.again((path, asked) => this.access(path, acts, change(asked)), isUnchanged)
   }
   /** `chown` would follow a link. */
   giveLink(path: string): void {
@@ -189,7 +198,9 @@ function compare(
     const want = isShut ? errno(Errno.ACCES) : seen
     f.equal(what, both.inRust(start, path, end), want)
     count(want.startsWith("errno") ? want : want.replace(/ in \d+/, ""))
-    if (user >= 0 && !isShut) again(f, both, what, { user, owner, mayChange, isOpen })
+    if (user < 0 || isShut) continue
+    f.equal(`${what}: the page's look`, both.look(start, path, end), user)
+    again(f, both, what, { user, owner, mayChange, isOpen })
   }
 }
 interface Allowed {
@@ -510,6 +521,8 @@ const cases: Cases = {
         const start = { ...startAt(both.stat(TOP)), keepsName: how === "file in its folder" }
         const user = both.follow(start, isNew ? "a/new" : "a/file", End.NAME, (to) => to)
         f.equal(`${what}, ${how}: whom the page acts for`, user, 0)
+        const seen = both.look(start, isNew ? "a/new" : "a/file", End.NAME)
+        f.equal(`${what}, ${how}: the same in Rust`, seen, 0)
         files.actFor(0, 0)
         f.equal(`${what}, ${how}: that itself`, move(files), 0)
         const isWrong = wrongFor[what]?.includes(how) ?? false
@@ -520,23 +533,19 @@ const cases: Cases = {
       }
     }
   },
-  "a path that is too long for a call is for TypeScript"(f) {
+  "a path that is too long for a call is too long for the page"(f) {
     const h = new Hand(false)
     const both = new Both(h)
     both.files.mkdir(ROOT_INO, TOP, MODE)
     const start = startAt(both.stat(TOP))
     for (const [bytes, want] of [
-      [AREA.PATH_BYTES - 1, Errno.NOENT],
-      [AREA.PATH_BYTES, undefined],
+      [AREA.PATH_BYTES - 1, 0],
+      [AREA.PATH_BYTES, -StoreErrno.NAMETOOLONG],
     ] as const) {
       const path = "./".repeat(bytes).slice(-bytes + 1) + "a"
       f.equal(`${bytes} bytes`, path.length, bytes)
-      f.equal(
-        "a look",
-        both.follow(start, path, End.NAME, (to) => to),
-        0,
-      )
-      f.equal(`${bytes} bytes again`, both.again(ActsAs.Name), want)
+      f.equal(`a look with ${bytes} bytes`, both.look(start, path, End.NAME), want)
+      f.equal(`${bytes} bytes again`, both.again(ActsAs.Name), Errno.NOENT)
     }
   },
   async "whatever a program puts in the place of a directory or file, the system stays as it is"(
@@ -597,7 +606,7 @@ const cases: Cases = {
   "what the page made for a user gets a name only where that user could make one"(f) {
     const h = new Hand(false)
     const both = new Both(h)
-    const { files, rust, walk } = both
+    const { files, rust, walkInRust } = both
     const own = "/own"
     files.actFor(0, 0)
     for (const path of [own, TOP, `${TOP}/theirs`, `${TOP}/system`])
@@ -614,8 +623,8 @@ const cases: Cases = {
       files.putNow(`${own}/${name}`, TEXT, MODE)
       const seen = both.stat(`${own}/${name}`)
       const beside = { acts, from, expected: seen, unchanged: seen, changed: seen }
-      both.follow(top, to, End.NAME, (user) => user)
-      return walk.again((path, other) => rust.rename(name, path, { ...beside, other }))
+      both.look(top, to, End.NAME)
+      return walkInRust.again((path, other) => rust.rename(name, path, { ...beside, other }))
     }
     const { Itself, ForUser } = ActsAs
     f.equal("where the user may", move("a", "to-theirs/a", ForUser), 0)
