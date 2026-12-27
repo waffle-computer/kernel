@@ -24,7 +24,7 @@ export interface Host {
   releaseBlocks(first: number, bytes: number): void
   killGroup(group: number, signal: number): number
   /** Read the child's number and status in `out` only on success (0). Otherwise returns a negative errno or `WOULD_BLOCK`. */
-  wait(slot: number, which: WaitFor, id: number, waits: boolean, out: Int32Array): number
+  wait: Kernel["wait"]
 }
 
 /** Each call goes straight to the module. One that it leaves to TypeScript ends the run, see `useRust`. */
@@ -65,9 +65,18 @@ class InRust implements Host {
   killGroup(group: number, signal: number): number {
     return this.core.signalGroup(group, signal)!
   }
-  wait(slot: number, which: WaitFor, id: number, waits: boolean, out: Int32Array): number {
+  wait(
+    slot: number,
+    which: WaitFor,
+    id: number,
+    waits: boolean,
+    out: Int32Array,
+    keep = false,
+    events = WaitEvent.Ended,
+  ): number {
     const { core, kernel } = this
-    const how = (waits ? 0 : WaitHow.RETURNS) | (WaitEvent.Ended << WaitHow.EVENTS_SHIFT)
+    const how =
+      (waits ? 0 : WaitHow.RETURNS) | (keep ? WaitHow.KEEPS : 0) | (events << WaitHow.EVENTS_SHIFT)
     const { answer, value, status } = core.wait(slot, which, id, how)!
     if (answer === Answer.NOT_YET) {
       kernel.parkedAt = value

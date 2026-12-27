@@ -49,6 +49,9 @@ export class Zones {
   async open(root: AsRoot<PageFiles>): Promise<void> {
     this.root = root
     const { files } = root
+    const { inRust } = files
+    if (inRust)
+      return root.made(inRust.system.zones(files, ZONES, { path: LOCALTIME, target: this.target }))
     await root.act(ZONES, () => files.makeDirs(ZONES))
     // Zones that somebody has put into the volume are used instead of these.
     if (await this.isEmpty()) await this.mount()
@@ -68,15 +71,17 @@ export class Zones {
   private async mount(): Promise<void> {
     const { root } = this
     const { files } = root
-    const volumes = new Volumes(files, files.inRust?.volumes)
+    const volumes = new Volumes(files)
     const options = { pages: SYSTEM_PAGES, hasOwnRoom: true }
     await root.act(ZONES, () => volumes.mount(ZONES, options))
     await root.act(ZONES, () => files.awaitNames(ZONES))
   }
+  private get target(): string {
+    return `${ZONES}/${this.zone}`
+  }
   private async link(): Promise<void> {
-    const { root } = this
+    const { root, target } = this
     const { files } = root
-    const target = `${ZONES}/${this.zone}`
     const old = await root.statOf(LOCALTIME)
     if (old && (!isOurs(old) || (await this.targetOf(LOCALTIME)) === target)) return
     if (old) await root.act(LOCALTIME, () => files.unlink(ROOT_INO, LOCALTIME))
@@ -106,7 +111,9 @@ export class Zones {
     const { root } = this
     const { files } = root
     const id = path.slice(ZONES.length + 1)
+    const { inRust } = files
     if (isZoneDirectory(id)) {
+      if (inRust) return root.made(inRust.system.zoneFolder(files, path))
       await root.act(path, () => files.makeDirs(path))
       await root.act(path, () => files.awaitNames(path))
       return
@@ -114,7 +121,9 @@ export class Zones {
     const entry = lookupZoneEntry(id)
     if (!entry) return
     const source = this.sourceOf(entry)
-    await root.act(path, () => files.pend(path, source, entry.byteLength, FILE_MODE))
+    const { byteLength } = entry
+    if (inRust) return root.made(inRust.system.zone(files, path, source, byteLength))
+    await root.act(path, () => files.pend(path, source, byteLength, FILE_MODE))
   }
   private sourceOf(entry: ZoneEntry): Int32Array {
     const { given, supplies } = this

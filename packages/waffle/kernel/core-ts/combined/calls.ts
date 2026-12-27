@@ -1009,7 +1009,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
         for (let fd = action.fd; fd < this.kernel.fdHigh(p.home); fd++) this.close(p, fd)
         return 0
       case FileActionKind.DUP2:
-        if (action.source === action.fd) return this.cloexec(p, action.fd, 0)
+        if (action.source === action.fd) return this.kernel.core?.clearCloseOnExec(p.slot, action.fd) ?? this.cloexec(p, action.fd, 0)
         return this.dup(p, action.source, action.fd, true, false)
       case FileActionKind.CHDIR:
         return this.workIn(p, action.path, by)

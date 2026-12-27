@@ -52,6 +52,14 @@ export class Processes {
     process.isKilled = true
     const { ended } = this
     const isPointless = (): boolean => ended.aborted || !this.isAlive(process)
+    if (this.kernel.core) {
+      const stop = (): void => {
+        if (!isPointless())
+          this.kernel.core!.signalProcess(process.pid, Signal.KILL, process.slot, true)
+      }
+      void this.kernel.whenFree(stop, undefined, isPointless)
+      return
+    }
     const end = (): void => {
       if (!isPointless()) this.end(process)
     }

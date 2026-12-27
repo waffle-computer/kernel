@@ -6,7 +6,7 @@ import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Whence } from "../../../kernel/abi/wire.ts"
 import { PROGRAM } from "../../../kernel/core/area.ts"
 import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
-import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
+import { Answer, Claimed, Step } from "../../../kernel/core/shared-numbers.ts"
 import {
   type Ctl,
   EPOLL_EVENT_BYTES,
@@ -60,6 +60,8 @@ export interface ProgramExports {
   /** Answers 0 or 1. */
   is_called(caller: number): number
   pause(caller: number, how: number): bigint
+  /** Where in memory it has written its answer: two numbers as in a reply, and then who has sent the signal. */
+  take_signal_into(caller: number, signals: number, how: number): number
   kill(caller: number, pid: number, signal: number): number
 }
 const UPPER_HALF = 32n
@@ -275,6 +277,24 @@ export class ProgramInRust {
   untilCalled(): void {
     this.kernel.parkedAt = valueOf(this.calls.pause(this.caller, 0)) | 0
     if (!this.isCalled()) untilWoken(this.kernel, this.slot)
+  }
+  /** As `sigwait` waits: takes the next of these signals, although the thread holds it back. Answers the signal. */
+  waitFor(signals: number): number {
+    const { kernel, calls, caller, slot } = this
+    for (;;) {
+      const at = calls.take_signal_into(caller, signals, 0) / Int32Array.BYTES_PER_ELEMENT
+      const [answer, value] = [kernel.words[at]!, kernel.words[at + 1]!]
+      // 0 would stand for none.
+      if (answer === Answer.DONE) return (value - 1) & Claimed.SIGNAL
+      if (answer === Answer.BUSY) {
+        kernel.awaitLock()
+        continue
+      }
+      if (answer !== Answer.NOT_YET)
+        throw new Error(`the core in Rust answers ${answer} to a wait for a signal`)
+      kernel.parkedAt = value
+      untilWoken(kernel, slot)
+    }
   }
   kill(pid: number, signal: number): number {
     return this.onceFree(() => this.calls.kill(this.caller, pid, signal))

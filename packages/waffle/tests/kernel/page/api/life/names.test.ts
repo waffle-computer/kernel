@@ -10,7 +10,7 @@ import { addNameFiles } from "../../../../../kernel/page/own/name-files.ts"
 import { Supplies } from "../../../../../kernel/page/own/supplies.ts"
 import { LOCALTIME, ZONES, Zones } from "../../../../../kernel/page/own/zones.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
-import { StoreErrno as Errno, Volumes } from "../../../core.ts"
+import { MountField, mountRow, StoreErrno as Errno, Volumes } from "../../../core.ts"
 import type { Beside } from "../../beside.ts"
 import { machineOf } from "./machine.ts"
 import { chooseForFile } from "../../../scene.ts"
@@ -65,7 +65,8 @@ test("what the page writes for itself waits no longer than its runtime's end all
   const end = new AbortController()
   const { files } = machineOf(undefined, new LastCalls(0, end.signal))
   // As when the disk has to bring the directory, and never does.
-  files.open = () => BLOCK
+  const patient = files.patient.bind(files)
+  files.patient = () => patient(() => BLOCK)
   const naming = nameMachine(new AsRoot(files), ID).catch(String)
   await Bun.sleep(WAITS_MS)
   end.abort()
@@ -87,11 +88,10 @@ test("the files for names are there, and what somebody else has put in their pla
 })
 test("a start that was cut short leaves no half of a file for names", async () => {
   const { files, beside } = machineOf()
-  const { write } = files
-  files.write = () => -Errno.NOSPC
-  await expect(addNameFiles(new AsRoot(files))).rejects.toThrow()
+  const volume = new Volumes(files).mount("/etc", { pages: 0 })
+  await expect(addNameFiles(new AsRoot(files))).rejects.toMatchObject({ errno: Errno.NOSPC })
   expect(beside.root.isThere("/etc/hosts")).toBe(false)
-  files.write = write
+  files.w[mountRow(volume) + MountField.LIMIT] = 64
   await addNameFiles(new AsRoot(files))
   expect(readIn(beside, "/etc/hosts")).toStartWith("127.0.0.1\tlocalhost\n")
 })

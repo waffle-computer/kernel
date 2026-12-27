@@ -10,6 +10,7 @@ import {
   MAX_WORKERS,
   P,
   PAGE_OWNER,
+  Signal,
   sleep,
   WOULD_BLOCK,
 } from "../../kernel/core.ts"
@@ -65,9 +66,15 @@ export interface HasWords {
 export const wordsOf = (memory: SharedArrayBuffer): HasWords => ({ words: new Int32Array(memory) })
 export const processWord = ({ words }: HasWords, slot: number, field: number): number =>
   Atomics.load(words, rowOf(slot) + field)
+/** A stop belongs to the whole process. A thread that must leave immediately ignores it. */
+export function isStopped(kernel: HasWords, slot: number): boolean {
+  const kill = processWord(kernel, slot, P.Kill)
+  if (kill === Signal.KILL || kill === KernelRows.LEAVING) return false
+  return processWord(kernel, processWord(kernel, slot, P.Home), P.Stopped) !== 0
+}
 /** It has to leave its program. When it is stopped, only once it goes on. */
-export const isEnding = (kernel: Kernel, slot: number): boolean =>
-  processWord(kernel, slot, P.Kill) !== 0 && !kernel.isStopped(slot)
+export const isEnding = (kernel: HasWords, slot: number): boolean =>
+  processWord(kernel, slot, P.Kill) !== 0 && !isStopped(kernel, slot)
 /** What its parent will hear of its end. */
 export const exitOf = (kernel: HasWords, slot: number): number =>
   processWord(kernel, processWord(kernel, slot, P.Home), P.Exit) - 1
