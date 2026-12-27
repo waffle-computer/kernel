@@ -28,6 +28,7 @@ class Eyes implements PageView {
     private isOn = true,
     private readonly isPhone = false,
     readonly lastSaveMs?: number,
+    readonly lockMs?: number,
   ) {}
   get listening(): number {
     return this.listeners.size
@@ -132,6 +133,56 @@ test("a page that is left waits for its last save as long as it may", async () =
   })
   eyes.see(Sight.Left)
   expect(fileState(w)).toBe(FileState.CLOSING)
+})
+test.each([FileState.OPEN, FileState.CLOSING, FileState.RETURNING, FileState.LEAVING])(
+  "a page that is left and then stopped waits until its disk Worker has given the lock back, from state %p on",
+  async (state) => {
+    // No time for the last save, so that only the stop waits.
+    const eyes = new Eyes(true, false, 0, PATIENT_MS)
+    const { w } = await running(eyes, saved("hidden"))
+    setFileState(w, state)
+    // Another thread, because the page keeps this one busy.
+    const worker = new Worker(new URL("line-worker.ts", import.meta.url).href)
+    ends.push(async () => worker.terminate())
+    await new Promise((resolve) => {
+      worker.onmessage = resolve
+      worker.postMessage(w)
+    })
+    eyes.see(Sight.Left)
+    eyes.see(Sight.Stopped)
+    expect(fileState(w)).toBe(FileState.CLOSED)
+  },
+)
+test("a page tells its disk Worker when the browser stops it and lets it go on, and that alone gives no volume away and takes none back", async () => {
+  const eyes = new Eyes()
+  const { w } = await running(eyes, saved("never"))
+  const told = (): readonly number[] => [
+    Atomics.load(w, Head.PAGE_STOPPED),
+    Atomics.load(w, Head.DISK_HOLD),
+  ]
+  eyes.see(Sight.Hidden)
+  eyes.see(Sight.Stopped)
+  expect(told()).toEqual([1, DiskHold.KEEP])
+  eyes.see(Sight.Resumed)
+  expect(told()).toEqual([0, DiskHold.KEEP])
+  eyes.see(Sight.Left)
+  // No disk Worker answers here, and the page doesn't wait for good.
+  eyes.see(Sight.Stopped)
+  expect(told()).toEqual([1, DiskHold.LET_GO])
+  eyes.see(Sight.Resumed)
+  expect(told()).toEqual([0, DiskHold.LET_GO])
+  eyes.see(Sight.Restored)
+  expect(told()).toEqual([0, DiskHold.KEEP])
+})
+test("the disk Worker of a page whose runtime ends hears of both too", async () => {
+  const eyes = new Eyes()
+  const { runtime, w } = await running(eyes, saved("never"))
+  const ending = runtime.dispose()
+  eyes.see(Sight.Stopped)
+  expect(Atomics.load(w, Head.PAGE_STOPPED)).toBe(1)
+  eyes.see(Sight.Resumed)
+  expect(Atomics.load(w, Head.PAGE_STOPPED)).toBe(0)
+  await ending
 })
 test("a window that is used again looks whether its site was cleared", async () => {
   const eyes = new Eyes()

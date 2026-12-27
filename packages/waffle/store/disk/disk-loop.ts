@@ -24,6 +24,7 @@ import {
   isHidden,
   isLetGo,
   isOnceSaved,
+  isStopped,
   setFileState,
 } from "./disk-hold.ts"
 import { Flag } from "./head-values.ts"
@@ -61,6 +62,8 @@ export type DiskSleep = (wake: number, limitMs: number) => void
 /** What the loop needs of a volume's file beyond its bytes. */
 export interface OpenFile extends DiskFile {
   readonly isLost: boolean
+  /** It was closed only because the browser stops the page. That says nothing about the device. */
+  readonly wasStopped?: boolean
   /**
    * There while the browser may still have something to say about a clear of the site's data: until it has first told how to know one, or
    * never will, and for a while after a question about the file that it didn't answer. Then it is settled, and gone.
@@ -159,6 +162,7 @@ class DiskLoop {
     // Read before anything is looked at, so that whatever comes after the look ends the sleep.
     const wake = Atomics.load(w, Head.DISK_WAKE)
     try {
+      if (file.isLost && isStopped(w)) return await this.waitStopped(wake)
       if (file.isLost) {
         await this.openAgain()
         await this.commit()
@@ -170,9 +174,22 @@ class DiskLoop {
       // The next turn opens the file again. Whoever waits goes on waiting.
       if (!(error instanceof HandleLost)) throw error
     }
+    // The browser may stop a page in the middle of as many saves as it likes. The page can also go on already.
+    if (file.isLost && file.wasStopped) return
     this.losses = file.isLost ? this.losses + 1 : 0
     if (this.losses > LOSSES_MOST)
       throw new MountOver(FileState.BROKEN, "the volume's file ends again and again")
+  }
+
+  /**
+   * The file was closed because the browser stops the page. If the page has given its volume to others, they can have it now. Else the
+   * lock stays here, and the file is opened again once the page goes on. No sync is answered before that.
+   */
+  private async waitStopped(wake: number): Promise<void> {
+    const { w } = this.job
+    if (!isLetGo(w) || isOnceSaved(w)) return void (await this.wokenOrLate(wake))
+    hearLetGo(w)
+    await this.stayAway()
   }
 
   /** Until there is an answer about the room, this Worker sleeps in a way that lets it hear one. Nobody waits for it. */
@@ -408,7 +425,7 @@ class DiskLoop {
    * the disk did not take the last save: another tab may be the one in which somebody makes room.
    */
   private async letGo(wake: number): Promise<void> {
-    const { w, disk, file, giveLockBack } = this.job
+    const { w, disk, file } = this.job
     hearLetGo(w)
     const began = performance.now()
     await this.commit(true)
@@ -429,6 +446,11 @@ class DiskLoop {
     // the file.
     if (this.isWorthAnother(began)) await this.commit(true)
     if (file.isLost || !isHeard(w)) return
+    await this.stayAway()
+  }
+  /** Closes the file and gives the lock back until the page wants both. */
+  private async stayAway(): Promise<void> {
+    const { w, disk, file, giveLockBack } = this.job
     // WebKit closes it only when the page has time, and a page that is left has none before it knows this.
     setFileState(w, FileState.CLOSING)
     // Said first, looked second. A page that wants the file back asks for it first and looks second. So either it sees that it has
