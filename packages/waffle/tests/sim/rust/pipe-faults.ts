@@ -240,7 +240,7 @@ export const pipeFaults = [
   fault("block-given-and-the-old-one-kept", LEFT, LENT, "        free_block(me, old);\n", ""),
   fault(
     "block-given-without-a-note",
-    PartProperty.TABLES,
+    ROOM,
     LENT,
     "    me.set(row.block(), Some(block));\n",
     "    row.block().without_lock().put(Some(block));\n",

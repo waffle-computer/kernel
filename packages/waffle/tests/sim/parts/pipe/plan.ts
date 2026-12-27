@@ -83,7 +83,7 @@ export enum Saw {
   BYTES = FIRST_OF_PART + 4,
   /** How many open files for writing there are. All processes here share one. */
   WRITERS = FIRST_OF_PART + 5,
-  /** A Worker has got a block for a long write, or has none any more. Only the core in Rust lends them. */
+  /** Which Worker has a block on loan for a long write, or `NOBODY`. Only the core in Rust lends them. */
   LOAN = FIRST_OF_PART + 6,
 }
 

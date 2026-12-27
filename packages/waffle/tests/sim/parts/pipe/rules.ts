@@ -3,6 +3,7 @@
  * one has taken them, so any number of writers and readers can be compared byte by byte.
  */
 import { Errno, NONE, PIPE_BUF } from "../../../kernel/core.ts"
+import { NOBODY } from "../../lock/owners.ts"
 import type { Note, Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { PartRules } from "../rules.ts"
@@ -102,8 +103,8 @@ class Story {
   private readonly told = new Set<number>()
   /** What was in the pipe when it was given up. */
   private lost: readonly Run[] = []
-  /** So many blocks are lent for a long write. */
-  private loans = 0
+  /** The Workers that have a block on loan for a long write. */
+  private readonly borrowers = new Set<number>()
   /** Since somebody asked for blocks, the pipe has had bytes in one, or a long write has had one. */
   private isNeeded = false
 
@@ -146,7 +147,7 @@ class Story {
       case N.LEAVES:
         return void this.leaving.add(actor)
       case N.ASKS:
-        this.isNeeded = this.hasFullBlock || this.loans > 0
+        this.isNeeded = this.hasFullBlock || this.borrowers.size > 0
         return
       case N.BORROWED:
       case N.REFUSED:
@@ -158,7 +159,7 @@ class Story {
       case Saw.BLOCK:
         return this.changesBlock(b)
       case Saw.LOAN:
-        return this.lends(b - a)
+        return this.lends(note)
       case Saw.STATE:
         return void (b === 0 && this.dropped())
     }
@@ -188,7 +189,7 @@ class Story {
       case Saw.BLOCK:
         return this.changesBlock(b)
       case Saw.LOAN:
-        return this.lends(b - a)
+        return this.lends(note)
       case Saw.STATE:
         return b === 0 ? this.dropped() : this.stream.takeBack(this.lost)
     }
@@ -259,6 +260,12 @@ class Story {
   }
   private wrote(note: Note): void {
     const { actor, a, step } = note
+    this.rules.always(
+      PipeProperty.LEFT,
+      !this.borrowers.has(actor),
+      "a write is over, and its Worker still has a block for it",
+      `actor ${actor} at step ${step}`,
+    )
     if (a === -Errno.AGAIN) this.tries.hasNoRoom(note, this.whole.get(actor)!)
     const isBroken = a === -Errno.PIPE
     this.rules.always(
@@ -324,9 +331,11 @@ class Story {
     if (block === NONE) return this.rules.sometimes(PipeMoment.LENT)
     if (this.waits.hasSleepingWriter) this.rules.sometimes(GROWN)
   }
-  private lends(more: number): void {
-    this.loans += more
-    this.isNeeded ||= this.loans > 0
+  private lends({ a: before, b: now }: Note): void {
+    this.borrowers.delete(before)
+    if (now === NOBODY) return
+    this.borrowers.add(now)
+    this.isNeeded = true
   }
   private borrows({ kind, a: changed, step }: Note): void {
     const isGiven = kind === N.BORROWED
