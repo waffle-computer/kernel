@@ -45,6 +45,8 @@ const SHORT_LISTS = [
   "input-thrown-away-during-a-read-in-rust",
   "a-line-during-a-read-in-rust",
   "a-read-out-of-time-in-rust",
+  "a-key-just-after-a-read-has-taken-some-in-rust",
+  "a-read-out-of-time-that-waits-for-the-lock-in-rust",
   "every-end-of-a-shell-in-rust",
 ] as const
 const LONG_LIST = "every-stop-of-a-writer-without-room-in-rust"

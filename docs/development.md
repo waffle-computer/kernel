@@ -175,19 +175,21 @@ The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel eac
 - `terminal` has programs that print and one that reads, a shell that changes the settings, somebody who
   types, and signals. Its checks work out from the terminal's row what the page has to show and what the
   reader has to get. `terminal/orders.ts` ends a writer before each access of its calls, also while it does
-  the page's work, or ends the shell. In other lists somebody stands still with the lock while the page types,
-  so that a key stops the output while it has no room, also with the key that interrupts right behind it, or
-  that one comes just before the shell throws the input away. In one list the shell does that while a program
-  waits for the rest of its keys, and in another it asks for whole lines then, and a short line comes. In one
-  more the page types more than the terminal has room for, and the reader ends while it makes room for the
-  rest, or the shell throws away what is there. The page looks by itself only every two seconds here, so the
-  rules notice when nobody tells it of the room, apart from the known fault below. Another list lets the time
-  of a `read` run out, also while keys come one by one, or are not for it yet, or when it finds them only as
-  it goes on, or just after it has taken others. There somebody also stands still while they wake the reader
-  for another reason, so whoever has the next key finds nobody waiting. Or they end before they have woken it,
-  and the page has to do that, in some orders just after it has buried another Worker. In the last one the
-  page shuts the terminal while the shell has the lock and is about to throw something away, also when the
-  last key stops the output.
+  the page's work, or ends the shell. In other lists somebody stands still with the lock while the page
+  types, so that a key stops the output while it has no room, also with the key that interrupts right behind
+  it, or that one comes just before the shell throws the input away. In one list the shell does that while a
+  program waits for the rest of its keys, and in another it asks for whole lines then, and a short line
+  comes. In one more the page types more than the terminal has room for, and the reader ends while it makes
+  room for the rest, or the shell throws away what is there. The page looks by itself only every two seconds
+  here, so the rules notice when nobody tells it of the room, apart from the known fault below. Another list
+  lets the time of a `read` run out, also while keys come one by one, or are not for it yet, or when it
+  finds them only as it goes on. There somebody also stands still while they wake the reader for another
+  reason, so whoever has the next key finds nobody waiting. Or they end before they have woken it, and the
+  page has to do that, in some orders just after it has buried another Worker. Two short lists are about
+  that moment too. In one of them another key comes just after the `read` has taken some. In the other the
+  `read` has to wait for the lock, and the shell throws the last key away before it tries again. In the last
+  one the page shuts the terminal while the shell has the lock and is about to throw something away, also
+  when the last key stops the output.
 
 Some things do not happen in these suites yet:
 
