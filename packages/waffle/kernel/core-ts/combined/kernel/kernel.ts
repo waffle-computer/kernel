@@ -301,7 +301,7 @@ export class Kernel {
   }
   private ownCore: HostCalls | undefined
   /** In the page: what makes its core with the first call, and has none while the page has the lock. */
-  pageCore: { readonly ready: HostCalls | undefined } | undefined
+  pageCore: { readonly ready: HostCalls | undefined; afterDrop?(): void } | undefined
   /** Whether Rust makes changes here too. It takes a signal that waits for a thread for one that another thread has sent. */
   private get isBesideRust(): boolean {
     return (this.ownCore ?? this.pageCore) !== undefined
@@ -1772,7 +1772,7 @@ export class Kernel {
 
   /** `from` is the process that asks. Without one it is the system. */
   kill(pid: number, signal: number, from = NONE): number {
-    const sent = from === NONE ? undefined : this.core?.kill(from, pid, signal)
+    const sent = from === NONE ? this.core?.signalProcess(pid, signal) : this.core?.kill(from, pid, signal)
     return sent ?? this.change(this, this.sendToPid, pid, signal, from)
   }
   private sendToPid(pid: number, signal: number, from: number): number {
