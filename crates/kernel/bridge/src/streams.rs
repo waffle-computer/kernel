@@ -363,16 +363,15 @@ pub fn read_pieces(
             Tried::Done(came) => came,
             Tried::Again => continue,
             Tried::Failed(failure) => {
-                let Some(fd) = datagrams.filter(|_| done == 0 && failure.is(Errno::EPROTOTYPE))
-                else {
+                // Only a call that has moved nothing yet hears this. Later steps stay in the file of the first one.
+                let Some(fd) = datagrams.filter(|_| failure.is(Errno::EPROTOTYPE)) else {
                     break Some(Err(failure));
                 };
-                if let Some(read) = messages::read_one(fd, pieces, total) {
-                    return read;
-                }
-                // A handler replaced the socket before it delivered any bytes. Retry with no hold or deadline.
-                *tries = tries_for(total > READ_AT_ONCE);
-                continue;
+                let Some(read) = messages::read_one(fd, pieces, total) else {
+                    // A handler put something else in the place of the socket before a datagram came.
+                    continue;
+                };
+                return read;
             }
             Tried::NotHere => break None,
         };

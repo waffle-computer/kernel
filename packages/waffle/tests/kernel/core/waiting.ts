@@ -63,7 +63,7 @@ import { childOf, NEXT, secondThread, START, thread } from "./relatives.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
 import { Asleep, BUFFER, isLeft, JUMP, OUT, Program, threadsMemory } from "./program.ts"
 import { chooseCore, watch } from "./version.ts"
-import { Talker } from "./talker.ts"
+import { onWaits, Talker } from "./talker.ts"
 import { inet } from "./socket-steps.ts"
 import { Timing } from "./timers.ts"
 import { type Told, Watching } from "./watching.ts"
@@ -570,6 +570,37 @@ const cases: Readonly<Record<string, Case>> = {
       isInRust(f, h, "fd_read")
       f.isWhole(h)
     }
+  },
+  // The read has waited in all of them, and keeps nothing of the two that are gone.
+  "a handler replaces a stream by a datagram socket, and the next one that by a pipe"(f) {
+    const h = new Hand(false)
+    const sockets = new Talker(f, h)
+    const reader = sockets.program
+    const [fd] = sockets.pair()
+    const datagrams = sockets.socket(Domain.INET4, SocketType.DGRAM)
+    sockets.bind(datagrams, inet(6000))
+    const writer = new Program(h)
+    writer.by = secondThread(h)
+    const [from, to] = replacement(h, sockets, "pipe")
+    const next = [datagrams, from]
+    const handled = handles(h, reader, RAN_AND_RESTARTS, () => {
+      f.equal("dup2", h.world.by.dup(h.task, next.shift()!, fd, true, false), fd)
+    })
+    const waits = onWaits(
+      sockets,
+      () => send(h),
+      () => send(h),
+      () => {
+        f.isTrue("it keeps the pipe", kept(h) !== 0)
+        writes(f, writer, to, NEW)
+      },
+    )
+    reads(f, reader, fd, NEW)
+    f.equal("handlers", handled(), 2)
+    f.equal("waits", waits(), 3)
+    f.equal("released after read", kept(h), 0)
+    isInRust(f, h, "fd_read")
+    f.isWhole(h)
   },
   "a handler puts a pipe in the place before a read sleeps": (f) => replacesEarly(f, false, false),
   "a handler naps and does that": (f) => replacesEarly(f, true, false),
