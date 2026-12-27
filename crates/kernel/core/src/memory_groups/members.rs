@@ -2,7 +2,7 @@
 use super::rows::{give, parts, rows};
 use super::{group_of, is_over, kind_in, member};
 use crate::calls::{Caller, begin};
-use crate::ends::{can_leave, finish_or_go_on};
+use crate::ends::finish_or_go_on;
 use crate::futexes::stop_waiting;
 use crate::signals::kill;
 use abi::layout::{Errno, GroupRowKind, Job, MemoryState, Pinned};
@@ -242,7 +242,7 @@ fn forget(me: Locked, slot: Slot, memory: MemoryId) {
 }
 
 /// The Worker with this number has provably stopped, or it never had the memory. If its program was not over, the process ends as
-/// one whose Worker is lost. If the next one waited for this, it begins. `NotHere` when something in that is for TypeScript.
+/// one whose Worker is lost. If the next one waited for this, it begins.
 #[unsafe(no_mangle)]
 pub extern "C" fn runner_gone(caller: u32, runner: u32, now: Moment) -> Answer {
     let (me, mut outside) = begin(caller);
@@ -253,9 +253,6 @@ pub extern "C" fn runner_gone(caller: u32, runner: u32, now: Moment) -> Answer {
         let row = slot.row();
         let was_over = is_over(row);
         let is_replaced = !row.after().is(Job::None);
-        if is_replaced && !can_leave(locked.quiet(), slot) {
-            return Err(Refusal::NotHere);
-        }
         writer_gone(locked, slot, Writer::Runner);
         locked.set(row.runner(), None);
         if is_replaced {

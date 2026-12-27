@@ -5,7 +5,10 @@
 import { expect, test } from "bun:test"
 import { type Job, readCommand } from "../tests/kernel/runner/command.ts"
 import { Engine, Kernel } from "../tests/kernel/runner/names.ts"
+import { sitesOf } from "../tests/kernel/runner/prepare.ts"
+import { Site } from "../tests/kernel/runner/sites.ts"
 import { SECONDS_IN_CI, loadOf } from "../tests/kernel/runner/suite-seconds.ts"
+import { SUITES } from "../tests/kernel/runner/suites.ts"
 
 const jobsOf = (...args: readonly string[]): readonly Job[] => readCommand(args).jobs
 const nameOf = ({ suite, engine, kernel, part }: Job): string =>
@@ -54,4 +57,25 @@ test("each time is that of a suite which runs there", () => {
 test("a share that there can't be is refused", () => {
   for (const share of ["0/2", "3/2", "1", "1/0", "half", "1/2/3", ""])
     expect(() => jobsOf("change", "bun", "--share", share), share).toThrow("not a share")
+})
+
+test("lanes uses the runner's late site even when the late suite is absent", () => {
+  const lanes = jobsOf("lanes", Engine.Chromium)
+  for (const part of ["first", "strangers"])
+    expect(Array.from(sitesOf(lanes.filter((job) => job.part === part))), part).toEqual([Site.Late])
+  const together = jobsOf("lanes,late", "chromium,firefox", "--times", "2")
+  expect(sitesOf(together)).toEqual(new Set([Site.New, Site.Late]))
+})
+
+test("only browsers need sites and each kernel has its own", () => {
+  expect(Array.from(sitesOf(jobsOf("programs", "bun,linux", "both")))).toEqual([])
+  const jobs = jobsOf("programs", "chromium,bun", "both")
+  expect(sitesOf(jobs)).toEqual(new Set([Site.New, Site.Today]))
+})
+
+test("the suites that share the late and core sites leave the build to the runner", () => {
+  for (const suite of ["lanes", "late", "contract", "compare", "costs"])
+    expect(SUITES[suite]!.build, suite).toBeUndefined()
+  const jobs = jobsOf("compare,contract,costs", Engine.Chromium)
+  expect(Array.from(sitesOf(jobs))).toEqual([Site.Core])
 })

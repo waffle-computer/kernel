@@ -33,11 +33,15 @@ const COMMAND = {
 const appIn = (folder: string): string => join(folder, "vite-app")
 const linkedAppIn = (folder: string): string => join(folder, "linked-app")
 
+/** C programs are built at the same time, with the installer in `dist`. The runner has made that before both. */
+export const packForApp = (folder: string): Promise<string> =>
+  runtimeArchive(folder, { isPrepared: true })
+
 export async function buildViteApp(folder: string): Promise<void> {
   const app = appIn(folder)
   const packed = join(folder, "packed")
   await Promise.all([cp(SOURCE, app, { recursive: true }), mkdir(packed)])
-  const archive = await runtimeArchive(packed)
+  const archive = await packForApp(packed)
   const manifest = {
     name: "app",
     private: true,

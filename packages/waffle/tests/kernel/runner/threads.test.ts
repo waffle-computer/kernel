@@ -1,5 +1,8 @@
 import { afterEach, expect, test } from "bun:test"
-import { describeThreads } from "./threads.ts"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { describeThreads, isCrashed } from "./threads.ts"
 
 const children: Bun.Subprocess[] = []
 afterEach(async () => {
@@ -41,3 +44,31 @@ test.skipIf(process.platform !== "linux")(
     expect(await describeThreads([pid])).toContain(`process ${pid}`)
   },
 )
+
+/** A crashed process as Linux shows it, and its threads. The one that writes the dump sleeps, and the others stand in their exit. */
+const STATUS =
+  "Name:\tWPEWebProcess\nVmHWM:\t  367616 kB\nVmRSS:\t  367616 kB\nCoreDumping:\t1\nThreads:\t2\n"
+const IN_EXIT = ["I", "do_exit"] as const
+const WRITES = ["S", "pipe_write"] as const
+test("a process that has crashed says so, and no debugger waits for it", async () => {
+  const processes = await mkdtemp(join(tmpdir(), "processes-"))
+  const pid = 11
+  const folder = join(processes, String(pid))
+  try {
+    for (const [i, [state, place]] of [IN_EXIT, WRITES].entries()) {
+      const thread = join(folder, "task", String(pid + i))
+      await mkdir(thread, { recursive: true })
+      await writeFile(join(thread, "stat"), `${pid + i} (WPE) ${state} ${"0 ".repeat(20)}`)
+      await writeFile(join(thread, "wchan"), place)
+    }
+    await writeFile(join(folder, "status"), STATUS)
+    expect(await isCrashed(pid, processes)).toBe(true)
+    expect(await describeThreads([pid], processes)).toBe(
+      "process 11: 359 MiB in memory, 359 at most. It crashed and writes its dump",
+    )
+    await writeFile(join(folder, "status"), STATUS.replace("Dumping:\t1", "Dumping:\t0"))
+    expect(await isCrashed(pid, processes)).toBe(false)
+  } finally {
+    await rm(processes, { recursive: true })
+  }
+})

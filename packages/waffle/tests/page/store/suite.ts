@@ -21,6 +21,7 @@ import { CLEAR_CASES } from "./clear-cases.ts"
 import { BUSY_CASES, WHILE_BUSY } from "./busy-cases.ts"
 import { PAGE_CASES, SYNC_WRITE } from "./cases.ts"
 import { EMPTYING_CASES, USES_TMP } from "./emptying-cases.ts"
+import { SILENT_CASES } from "./silent-cases.ts"
 
 const LIMIT_MS = 90_000
 /** Beside the page for tabs, whose disk Worker is another one. */
@@ -43,10 +44,12 @@ async function build(folder: string): Promise<void> {
   await Promise.all(Object.entries(ENTRIES).map(bundle))
 }
 async function pages(run: TestRun): Promise<void> {
-  const all = PAGE_CASES.concat(CLEAR_CASES, BUSY_CASES, EMPTYING_CASES).map((each, at) => ({
-    ...each,
-    volume: `store${at}`,
-  }))
+  const all = PAGE_CASES.concat(CLEAR_CASES, SILENT_CASES, BUSY_CASES, EMPTYING_CASES).map(
+    (each, at) => ({
+      ...each,
+      volume: `store${at}`,
+    }),
+  )
   const here = all.filter(({ engines }) => engines?.includes(run.plan.engine) ?? true)
   const chosen = run.choose(shareOf(run, here))
   if (chosen.length === 0) return

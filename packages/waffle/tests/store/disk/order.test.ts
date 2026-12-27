@@ -21,7 +21,7 @@ import { APART } from "../../../store/disk/flushes.ts"
 import { leadsToSame, R, readRoot, readRoots } from "../../../store/disk/root.ts"
 import { SEGMENT, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile, SECTOR } from "../memory-file.ts"
-import { mounted, type Mounted } from "../mounted.ts"
+import { mounted, type Mounted } from "../in-typescript.ts"
 import { isContents, isLog, isRoot, Recorder, type Write } from "../recorder.ts"
 
 /** What a mount finds when flushes that had returned did not reach the disk, or not in their order. */

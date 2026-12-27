@@ -6,6 +6,8 @@ export interface MaskPlan extends Checked {
   /** How often the thread holds the signal back and lets it in again, and how often it looks for one meanwhile. */
   readonly rounds: number
   readonly looks: number
+  /** Steps before each time that it holds the signal back. It doesn't look for one then. */
+  readonly rests: number
   /** Another thread is the first one of the process. It holds everything back and does nothing. */
   readonly isSecond: boolean
   /** The signal has a handler. Otherwise it ends the process. */
@@ -28,12 +30,14 @@ export enum N {
   HANDLES = 3,
   /** `kill` has answered `a`. */
   SENT = 4,
+  /** The thread is about to make the call that holds the signal back, in round `a`. */
+  BLOCKS = 5,
 }
 /** What the simulator saw. */
 export enum Saw {
   /** Signal `b` is to end the thread or process in row `a`. */
   ENDS = FIRST_OF_PART,
-  /** Signals `b` wait for the one in row `a`. */
+  /** Signals `b` wait for the one in row `a`, in its field `d`. */
   WAITS = FIRST_OF_PART + 1,
   /** The one in row `a` holds the signals `b` back from now on. */
   MASKS = FIRST_OF_PART + 2,

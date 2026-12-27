@@ -1,5 +1,14 @@
 import type { Past, Volume } from "./tab.ts"
-import { DIR_MODE, FILE_MODE, KEPT, needsKept, OpKind, type Model, type Op } from "./model.ts"
+import {
+  DIR_MODE,
+  FILE_MODE,
+  KEPT,
+  makesLate,
+  type Model,
+  needsKept,
+  type Op,
+  OpKind,
+} from "./model.ts"
 
 export interface WriterReport {
   /** Nothing that happens now reaches a program any more. */
@@ -17,8 +26,9 @@ export interface WriterReport {
   misread(what: string): void
   /** A number or a time that the volume gave a file breaks a promise. */
   misgiven(what: string): void
-  /** An `fsync` answered 0. */
+  /** An `fsync` answered 0, or an error. */
   saved(): void
+  notSaved(result: number): void
 }
 
 const NOTHING_CHANGED = 0
@@ -52,6 +62,7 @@ function describe({ kind, path, to, at, length, ms, busy, isCutOff }: Op): strin
     case OpKind.REST:
       return `${during}${kind} ${ms} ms`
     case OpKind.SYNC:
+    case OpKind.FORGET_LOSS:
       return `${during}${kind}`
     case OpKind.UNLINK:
     case OpKind.SYMLINK:
@@ -115,7 +126,7 @@ export class Writer {
   private request(op: Op): number {
     const { past } = this
     const model = past.stateAt(past.latest)
-    if (!model.allows(op) || (needsKept(op) && this.kept === undefined)) return NOTHING_CHANGED
+    if (!model.allows(op) || !this.canMake(op)) return NOTHING_CHANGED
     if (op.kind === OpKind.REST) return op.ms
     this.report.note(describe(op))
     this.underway = { ...this.underway, since: this.since }
@@ -126,6 +137,11 @@ export class Writer {
       this.isCalling = false
     }
     return 1
+  }
+
+  private canMake(op: Op): boolean {
+    if (needsKept(op)) return this.kept !== undefined
+    return !makesLate(op) || this.volume.hasLate
   }
 
   private get since(): number {
@@ -139,6 +155,9 @@ export class Writer {
     switch (kind) {
       case OpKind.SYNC:
         this.sync()
+        return
+      case OpKind.FORGET_LOSS:
+        volume.forgetLoss()
         return
       case OpKind.WRITE:
         this.withContents(op, (handle) => {
@@ -315,7 +334,7 @@ export class Writer {
   }
 
   private empty(op: Op): void {
-    const { past, volume } = this
+    const { volume } = this
     const { path } = op
     const handle = this.mayEnd(op, 0, () => volume.openEmptied(path, FILE_MODE))
     if (handle === undefined) return
@@ -323,12 +342,17 @@ export class Writer {
       this.refused(`empty ${path}`, handle)
       return
     }
+    this.emptied(path)
+    volume.close(handle)
+  }
+  private emptied(path: string): void {
+    const { past, volume } = this
     const model = past.stateAt(past.latest)
     if (!model.has(path)) this.add((next) => next.created(path), path)
-    // One that was empty stays as it was.
     else if (model.bytesOf(path).length > 0 || model.isElsewhere(path))
       this.add((next) => next.resized(path, 0), path)
-    volume.close(handle)
+    // The other core leaves an empty one as it was.
+    else if (volume.renewsEmpty) this.add((next) => next.renewed(path), path)
   }
 
   private keep(path: string): void {
@@ -390,6 +414,7 @@ export class Writer {
       if (this.report.isOver()) return
       if (result < 0) {
         this.refused("sync", result, since)
+        this.report.notSaved(result)
         return
       }
       this.report.note(`sync of state ${latest} answers 0`)

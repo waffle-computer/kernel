@@ -5,7 +5,9 @@ import { FileSystem } from "../core-ts/combined/devices.ts"
 import { FOLLOW, STAT_BYTES, StatHas } from "../core-ts/combined/core/five.ts"
 import { Errno, USER } from "../core-ts/combined/kernel/layout.ts"
 import { FileType, OpenFlag, type Stat } from "../core-ts/files/src/store.ts"
+import type { Filling } from "../core-ts/combined/unfinished.ts"
 import { AREA } from "./area.ts"
+import type { Contents } from "./host-calls.ts"
 import { type Beside, FROM_ROOT, PAGE_ITSELF, type PageCalls, type PageCore } from "./page.ts"
 import { ActsAs, PageErrno } from "./shared-numbers.ts"
 import { VolumesInRust } from "./volumes-in-rust.ts"
@@ -83,7 +85,7 @@ export class FilesInRust {
    * the page has as many files open as a process can have, TypeScript opens more.
    */
   open(path: string, flags: number, mode: number, beside: Beside): number | undefined {
-    const { core, slot } = this
+    const { core } = this
     const bytes = core.putPath(path)
     const follow = flags & OpenFlag.NOFOLLOW ? 0 : FOLLOW
     const access =
@@ -100,10 +102,22 @@ export class FilesInRust {
       runtime_fs.path_open_mode(FROM_ROOT, follow, core.path, bytes, ...how),
     )
     if (errno !== 0) return errno === -Errno.MFILE ? undefined : errno
-    const fd = core.view.getUint32(core.answer, true)
-    const handle = core.handleOf(slot, fd)
+    return this.handleOf(core.view.getUint32(core.answer, true))
+  }
+  private handleOf(fd: number): number {
+    const handle = this.core.handleOf(this.slot, fd)
     this.opened.set(handle, fd)
     return handle
+  }
+  /** As `Files.hold`, for `close` here. TypeScript keeps more than a process can have, as with `open`. */
+  hold(row: number, source: Int32Array): number | undefined {
+    const kept = this.core.keep(this.slot, row, source)
+    if (kept === -Errno.MFILE) return undefined
+    return kept === undefined || kept <= 0 ? kept : this.handleOf(kept - 1)
+  }
+  /** See `PageCore.fill`. */
+  fill(filling: Filling, contents: Contents): number | undefined {
+    return this.core.fill(this.slot, filling, contents)
   }
   get hasMade(): boolean {
     return this.core.hasMade

@@ -1,8 +1,11 @@
 /** A product replaces files and links of its system in one step each, and asks later what has become of it. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { Disk, errnoOf, fileRuntime, type FileRuntime } from "../files/file-runtime.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const bytesOf = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text)
 const visible = (operation: string) => ({ operation, durability: "visible" }) as const

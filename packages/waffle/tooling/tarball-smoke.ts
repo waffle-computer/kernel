@@ -190,7 +190,7 @@ async function prepareArchive(
   signal: AbortSignal,
 ): Promise<{ archive: string; packedRoot: string; nodeSpecifiers: string[] }> {
   await Promise.all([mkdir(extractDirectory), mkdir(consumerDirectory)])
-  const archive = retained ? resolve(retained) : await runtimeArchive(archiveDirectory, signal)
+  const archive = retained ? resolve(retained) : await runtimeArchive(archiveDirectory, { signal })
   await runCommand("tar", ["-xzf", archive, "-C", extractDirectory], { signal })
   const packedRoot = join(extractDirectory, "package")
   // Test files, the tests/ directory and generator-only GPU inputs are never loaded by a consumer.

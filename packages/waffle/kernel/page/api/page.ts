@@ -1,14 +1,18 @@
 /** What the groups of calls share: the parts of a runtime once it has started, and what it was asked for. */
 import type { RuntimeOptions } from "../../../runtime.ts"
 import type { FileWatches, Kernel, PageInRust } from "../../core.ts"
+import type { GetModule } from "../../core/source.ts"
+import type { Desk, Gone } from "../../graphics/messages.ts"
 import type { SystemImage } from "../../late/system-image.ts"
 import type { CountedMemory } from "../counted-memory.ts"
 import type { MakeWorker } from "../first-workers.ts"
+import type { Lanes } from "../lanes.ts"
 import type { Directories } from "../own/directories.ts"
 import type { Ending } from "../own/ending.ts"
 import type { Saving } from "../own/files/saving.ts"
 import type { Steps } from "../own/files/steps.ts"
 import type { LastCalls } from "../own/last-calls.ts"
+import type { LostChanges } from "../own/lost-changes.ts"
 import type { Mounts } from "../own/mounts/mounts.ts"
 import type { Notices } from "../own/notices.ts"
 import type { PageProcess } from "../own/process.ts"
@@ -19,8 +23,16 @@ import type { Later } from "./later.ts"
 import type { LifePlan } from "./life/options.ts"
 import type { Ownership } from "./life/ownership.ts"
 import type { Stages } from "./life/stages.ts"
+import type { FolderOrder } from "./mounts/options.ts"
 import type { Use } from "./use.ts"
 
+/** What mounts a folder of the computer. */
+export interface HostFolders {
+  /** Opens it, so that it can be mounted. Throws when it can't be. */
+  open(order: FolderOrder): void
+  /** It is not mounted any more, or wasn't in the end. Settled once nothing of it is open. */
+  close(): Promise<void>
+}
 /** A system with its Workers. A test may give one without any. */
 export interface Machine {
   readonly kernel: Kernel
@@ -39,6 +51,10 @@ export interface Machine {
     signal: AbortSignal,
     given?: { readonly bytes: Uint8Array },
   ) => Promise<number>
+  /** From then on `desk` answers what programs ask about the graphics card. */
+  readonly serveGraphics: (desk: Desk) => void
+  /** Tells a Worker that nobody uses a connection any more. */
+  readonly dropGraphics: (worker: number, gone: Gone) => void
   /** Compiles the program at `path` before anybody starts it. Never rejects. */
   readonly compileAhead: (path: string) => Promise<void>
   /** Says where the files of copies are that the build has made for this program. Workers know it by the number. */
@@ -48,6 +64,12 @@ export interface Machine {
     program: Uint8Array,
     addresses: readonly string[] | undefined,
   ) => string | undefined
+  /** For the page after this one. Only a machine with a saved volume has it. */
+  readonly lostChanges?: Omit<LostChanges, "end"> | undefined
+  /** A page has none. */
+  readonly folders?: HostFolders | undefined
+  /** Starts what programs with an adapter need, unless it is there. */
+  readonly openLanes: () => Promise<Pick<Lanes, "adapt">>
   /** Answers whether all files were saved. */
   readonly stop: () => Promise<boolean>
 }
@@ -66,6 +88,8 @@ export interface Life extends Stages {
   readonly signal: AbortSignal
   /** Gives those that have begun already. Without it, each one begins when it is wanted. */
   readonly makeWorker?: MakeWorker
+  /** The same for the core in Rust. */
+  readonly getModule?: GetModule
 }
 /** `onError` hears of what no call can answer with. `supplies` knows the contents of files that come later. */
 export type StartMachine = (

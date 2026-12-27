@@ -1,14 +1,21 @@
 /** What is different in the kernel's core in Rust when the simulator runs it. */
 import { type Mutant, type SuiteMutant, ThreadProperty } from "../engine.ts"
-import { fault } from "../lock/changes.ts"
+import { fault, Source } from "../lock/changes.ts"
+import { takesTheLockAtItsEnd, winsTheLockAgain } from "../lock/lives/faults.ts"
 import { LivesProperty } from "../lock/lives/rules.ts"
 import { LockProperty } from "../lock/properties.ts"
 import { TurnProperty } from "../lock/turns/properties.ts"
 import { Crate } from "./crates.ts"
+import { diskFaults } from "./disk-faults.ts"
+import { epollFaults } from "./epoll-faults.ts"
+import { fastFaults } from "./fast-faults.ts"
 import { fileLockFaults } from "./file-lock-faults.ts"
+import { keptFileFaults } from "./kept-file-faults.ts"
+import { maskFaults } from "./mask-faults.ts"
 import { pipeFaults } from "./pipe-faults.ts"
+import { terminalFaults } from "./terminal-faults.ts"
 
-const { BURIAL, LOCK, UNDO } = Crate
+const { BURIAL, HELD, LOCK, NAMES, UNDO } = Crate
 const { NO_ERROR, PROGRESS } = ThreadProperty
 const { ALONE, FREE, WHOLE, WOKEN } = LockProperty
 const { COUNTED, EARNED, PAGE } = TurnProperty
@@ -22,17 +29,37 @@ export const RUST_CHANGES: readonly Mutant[] = [
     replace: "const SPINS: u32 = 3;\n",
   },
 ]
+/** Every change takes the lock in the same place and gives it back in the same place, so two suites have to find these. */
+const takesTheLockWithItsMark = fault(
+  "told-to-stop-and-takes-the-lock",
+  ALONE,
+  LOCK,
+  "    if life(worker) & store::IS_RETIRED != 0 {\n        release_for(mine);\n        return false;\n    }\n",
+  "",
+)
+const freesTheLockAndTellsNobody = fault(
+  "freed-and-nobody-told",
+  WOKEN,
+  LOCK,
+  "    if lock.swap(0) & store::LOCK_WAITERS != 0 {\n        lock.notify(1);\n    }\n",
+  "    lock.store(0);\n",
+)
 /**
  * `find` is a `let`, or other whole statements, or an expression that can stand in parentheses, and `replace` is what stands
- * there instead. One module has all of them, and is told with its start which one counts. The same fault in the TypeScript core
- * has the same name. There are more of those, and each of the others has its reason. None is missing because nothing found it.
+ * there instead. One module has all of them, and is told with its start which one counts. Only `faultsInTypeScript` are not in it.
+ * The same fault in the TypeScript core has the same name. There are more of those, and each of the others has its reason. None is
+ * missing because nothing found it.
  *
- * With both cores the same code in TypeScript waits for the lock, steps aside, gives up a system, and sees to what the disk Worker
- * has left. That is most of `lock/turns/faults.ts`, and in `lock/lives/faults.ts`:
+ * With both cores the same code in TypeScript waits for the lock, steps aside, asks whether a Worker has to stop, gives up a system,
+ * and sees to what the disk Worker has left. That is most of `lock/turns/faults.ts`, and in `lock/lives/faults.ts`:
  *
  * - `given-up-while-one-is-gone-with-the-lock`, `undone-before-its-end`, `page-gives-up-and-keeps-the-lock`, `names-stay-closed`
+ * - `asks-and-goes-on`
  * - `told-to-stop-and-takes-the-lock-to-free-files`: only a wait in a promise gets the lock there.
  * - `told-to-stop-and-keeps-what-it-had-left`: a call in Rust that finds its own lock leaves it to TypeScript.
+ *
+ * A call in Rust makes no handle that only it knows of, so `kept-handle-stays-open` and `kept-handle-closed-without-the-lock` have
+ * nothing to be planted in. What it keeps meanwhile is in `kept-file-stays-open`.
  *
  * These do no harm here, because somebody puts it right at once:
  *
@@ -41,13 +68,7 @@ export const RUST_CHANGES: readonly Mutant[] = [
  *   has to stop, it gives the lock back and wakes the next one.
  */
 const lives = [
-  fault(
-    "told-to-stop-and-takes-the-lock",
-    ALONE,
-    LOCK,
-    "    if life(worker) & store::IS_RETIRED != 0 {\n        release_for(mine);\n        return false;\n    }\n",
-    "",
-  ),
+  takesTheLockWithItsMark,
   fault(
     "told-to-stop-and-tidies-up-under-the-lock",
     ALONE,
@@ -131,13 +152,7 @@ const lives = [
     "        let mut notes = Notes::so_far(self.quiet);\n        let word = notes.note_hot(word);\n        notes.mark_alone().put(word, value);\n",
     "        let mut notes = Notes::so_far(self.quiet);\n        notes.note_hot(word);\n        word.put(value);\n        notes.mark_alone();\n",
   ),
-  fault(
-    "freed-and-nobody-told",
-    WOKEN,
-    LOCK,
-    "    if lock.swap(0) & store::LOCK_WAITERS != 0 {\n        lock.notify(1);\n    }\n",
-    "    lock.store(0);\n",
-  ),
+  freesTheLockAndTellsNobody,
   fault(
     "number-free-with-its-mark",
     LivesProperty.STOPPED,
@@ -194,15 +209,15 @@ const lives = [
     "stop-left-to-typescript",
     NO_ERROR,
     BURIAL,
-    "        if !can_end_programs(locked.quiet(), gone) {\n            return Err(Refusal::NotHere);\n        }\n",
+    "        locked.retire(gone);\n",
     "        return Err(Refusal::NotHere);\n",
   ),
   fault(
     "burial-left-to-typescript",
     NO_ERROR,
     BURIAL,
-    "!can_end_programs(locked.quiet(), gone) || !can_release(locked.quiet(), gone)",
-    "true",
+    "        close_orphans(locked);\n",
+    "        return Err(Refusal::NotHere);\n",
   ),
   fault(
     "given-up-and-some-not-told",
@@ -211,7 +226,42 @@ const lives = [
     "            locked.retire(worker);\n",
     "            if worker != WorkerId::at(1) {\n                locked.retire(worker);\n            }\n",
   ),
+  fault(
+    "page-leaves-handles-of-an-ended-worker-open",
+    LivesProperty.CLEARED,
+    BURIAL,
+    "            release_handle(me, Some(handle));\n",
+    "",
+  ),
+  fault(
+    "kept-file-stays-open",
+    LivesProperty.CLEARED,
+    HELD,
+    "            drop_use(locked, me.thread, word);\n",
+    "            locked.set(word, None);\n",
+  ),
+  fault(
+    "frees-one-file-and-forgets-the-others",
+    LivesProperty.TABLES,
+    NAMES,
+    "    edit.set(head().dying(), row.next_dying().get());\n",
+    "    edit.set(head().dying(), None);\n",
+  ),
 ]
+/**
+ * This one is in the TypeScript that waits for the lock with both cores, so it is not in the module. A Worker gives the lock back in
+ * Rust, wins it again while it waits, hears that it has to stop, and keeps it. In the orders of `ends-after-stop-in-rust` a Worker may
+ * leave its lock to the page, and there too this one has to be found.
+ */
+const keepsWhatItWaitedFor = fault(
+  "told-to-stop-and-keeps-the-lock-it-waited-for",
+  FREE,
+  Source.LOCK,
+  "    this.releaseFor(this.owner)\n    this.onRetired()\n",
+  "    this.onRetired()\n",
+)
+/** These are in no module. */
+export const faultsInTypeScript = [keepsWhatItWaitedFor, winsTheLockAgain, takesTheLockAtItsEnd]
 /** Somebody else than the page says that the page no longer waits. */
 const TAKES_MARK_BACK =
   "    let seen = head().turns().load();\n    head().turns().exchange(seen, seen & !store::PAGE_WAITS);\n"
@@ -266,6 +316,15 @@ export const RustFaults = {
   LIVES: lives,
   TURNS: turns,
   PIPE: pipeFaults,
+  EPOLL: epollFaults,
+  KEPT_FILES: keptFileFaults,
   FILE_LOCKS: fileLockFaults,
+  TERMINAL: terminalFaults,
+  MASK: maskFaults,
+  FAST: fastFaults.concat(takesTheLockWithItsMark, freesTheLockAndTellsNobody),
+  DISK: diskFaults,
 } as const
-export const RUST_FAULTS: readonly SuiteMutant[] = Object.values(RustFaults).flat()
+/** Each of them once. */
+export const RUST_FAULTS: readonly SuiteMutant[] = Array.from(
+  new Set<SuiteMutant>(Object.values(RustFaults).flat()),
+)

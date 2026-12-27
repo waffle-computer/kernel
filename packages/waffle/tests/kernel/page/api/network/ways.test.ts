@@ -1,5 +1,5 @@
 /** `networkEgress`: a command reaches other computers in the way it was given, and no other command does. */
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { DNS_PORT } from "../../../../../browser/net/net-constants.ts"
 import {
   NetConnectError,
@@ -10,23 +10,19 @@ import { addedTo } from "../../../../../kernel/core-install.ts"
 import { PageProcess } from "../../../../../kernel/page/own/process.ts"
 import type { CommandResult } from "../../../../../kernel/page/types/commands.ts"
 import { Outside, SocketError } from "../../../../../kernel/sockets/outside.ts"
-import {
-  Domain,
-  Errno,
-  Kernel,
-  type KernelLayout,
-  NetErrno,
-  newAddress,
-  PAGE_OWNER,
-  Shut,
-  SocketType,
-} from "../../../core.ts"
+import { Domain, Errno, NetErrno, P, Task } from "../../../core.ts"
+import { inet } from "../../../core/socket-steps.ts"
+import type { Beside } from "../../beside.ts"
+import { Sockets } from "../../sockets.ts"
 import { type Behaviour, type FakeProgram, type Made, makeRuntime } from "../fake-worker.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const REACH = "/bin/reach"
 const SLEEP = "/bin/sleep"
 const PORT = 443
-const WORKER = 1
+const MOST_BYTES = 100
 const STARTED = { kind: "exited", code: 0, status: 0 }
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -61,44 +57,40 @@ afterEach(async () => {
   for (const { runtime } of made.splice(0)) await runtime.dispose()
 })
 function world(): World {
-  let place: { memory: SharedArrayBuffer; at: KernelLayout } | undefined
   /** Sends its second argument to 203.0.113.N, and prints what comes back or the errno. */
   const reach: Behaviour = async (program) => {
-    const kernel = new Kernel(place!.memory, place!.at, WORKER)
-    await program.write(1, await asked(kernel, program))
+    await program.write(1, await asked(all.beside, program))
     return 0
   }
   const programs = { [REACH]: reach, [SLEEP]: ({ sleep }: FakeProgram) => sleep() }
-  const all = makeRuntime(programs, {}, (memory, at) => {
-    place = { memory, at }
-    return Promise.resolve()
-  })
+  const all = makeRuntime(programs)
   made.push(all)
-  const open = (): number => new Kernel(place!.memory, place!.at, PAGE_OWNER).counts().files
+  const { beside, worker } = all
+  const open = (): number => worker.counts().files - beside.openFiles
   const ports = (): number[] => {
-    const { sockets } = addedTo(new Kernel(place!.memory, place!.at, PAGE_OWNER))
+    const { sockets } = addedTo(worker)
     return sockets.listeners().map(({ port }) => port)
   }
   return { ...all, open, ports }
 }
-async function asked(kernel: Kernel, { slot, argv }: FakeProgram): Promise<string> {
-  const { sockets } = addedTo(kernel)
-  const host = Uint8Array.of(203, 0, 113, Number(argv[1]))
-  const to = { ...newAddress(), port: PORT, isLocal: false, host }
-  const fd = sockets.open(slot, Domain.INET4, SocketType.STREAM, true, true)
-  const file = kernel.file(slot, fd)
-  const into = new Uint8Array(100)
+async function asked({ world }: Beside, { slot, argv, calls }: FakeProgram): Promise<string> {
+  const sockets = new Sockets(world, new Task(slot, world.kernel.proc(slot, P.Pid)))
+  const to = inet(PORT, [203, 0, 113, Number(argv[1])])
+  const fd = sockets.open(Domain.INET4)
   try {
-    const errno = await later(isUnderWay, () => sockets.connect(slot, file, to, true))
+    const errno = await later(isUnderWay, () => sockets.connect(fd, to))
     if (errno < 0) return `errno ${-errno}`
-    const sent = sockets.write(slot, file, false, encoder.encode(argv[2]))
+    const sent = sockets.send(fd, encoder.encode(argv[2]))
     if (sent < 0) return `errno ${-sent}`
-    sockets.shutdown(file, Shut.WRITE)
-    const empty = new Set([-Errno.AGAIN])
-    const count = await later(empty, () => sockets.read(slot, file, false, into, false))
-    return count < 0 ? `errno ${-count}` : decoder.decode(into.slice(0, count))
+    sockets.finish(fd)
+    let got: Uint8Array | number = -Errno.AGAIN
+    while (got === -Errno.AGAIN) {
+      got = sockets.receive(fd, MOST_BYTES)
+      await Bun.sleep(1)
+    }
+    return typeof got === "number" ? `errno ${-got}` : decoder.decode(got)
   } finally {
-    kernel.close(slot, fd)
+    calls.close(fd)
   }
 }
 /** The first answer that isn't one of `notYet`. */

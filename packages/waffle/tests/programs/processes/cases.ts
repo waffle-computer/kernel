@@ -654,6 +654,24 @@ const spent: readonly Case[] = [
     out: lines("stopped by 19, its time so far: right", OK),
     fails: { new: NO_USAGE },
   },
+  {
+    name: "a program can ask for the time of all children that it has waited for",
+    script: "children-time",
+    out: lines(
+      "without children: 0",
+      "before the wait: 0",
+      "exited with 3",
+      "the time of the child and of its child: 1",
+      "a forked child: 0",
+      OK,
+      "a wrong address is EFAULT: 1",
+      "the next program: 1",
+    ),
+    fails: {
+      typescript: "it doesn't know this call",
+      linux: "this is an import of WebAssembly",
+    },
+  },
   scene(
     "a child that nobody waits for gives its time to nobody",
     "spent uncollected",

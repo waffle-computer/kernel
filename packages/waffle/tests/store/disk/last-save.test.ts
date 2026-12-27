@@ -14,7 +14,7 @@ import { fileState, isLetGo, letGo, takeBack } from "../../../store/disk/disk-ho
 import { runDisk } from "../../../store/disk/disk-loop.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { mounted } from "../mounted.ts"
+import { mounted } from "../in-typescript.ts"
 
 const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 1024 }
 const LIMIT = 16 << 20

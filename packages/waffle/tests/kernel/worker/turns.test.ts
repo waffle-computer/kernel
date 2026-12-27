@@ -2,6 +2,7 @@
 import { afterAll, beforeAll, expect, spyOn } from "bun:test"
 import { bootReleased } from "../check.ts"
 import { testReleased } from "../program-tests.ts"
+import { sceneOf } from "../scene.ts"
 import { computedMs } from "../computed.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
@@ -97,8 +98,9 @@ for (const [what, jobs, count] of [
           turn()
         })
       const host = await bootReleased({ spread: Spread.NONE, sliceMs: 1, askTurn })
-      host.files.makeDirs("/work")
-      await host.files.put("/work/threads", computes(), 0o755)
+      const { root } = await sceneOf(host)
+      root.mkdir("/work")
+      root.put("/work/threads", computes(), 0o755)
       const times = await jobTimes(
         host,
         `${jobs} i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; echo; kill -9 0`,

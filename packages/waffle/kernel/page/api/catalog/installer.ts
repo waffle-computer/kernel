@@ -8,6 +8,7 @@ import {
 import { ProgramLoadKind } from "../../../../proc/types.ts"
 import { ErrnoName } from "../../../../core/control/errno-name.ts"
 import { tell } from "../../own/callbacks.ts"
+import type { PageAdapter } from "../../../lane/adapters.ts"
 import type { Machine, Page } from "../page.ts"
 import { afterFirstCommand } from "./first-command.ts"
 import { loadOf } from "./loads.ts"
@@ -63,19 +64,11 @@ export class Installer {
     private readonly owners: Owners,
   ) {
     this.parts = page.started.then((started) => {
-      const { files, image, bring, placeCopies, packedProblem, compileAhead } = started
+      const { files, image, bring, placeCopies, packedProblem, compileAhead, openLanes } = started
       const users = new Users(started)
       const places = new Places(files, image)
-      return {
-        image,
-        later: page.later,
-        bring,
-        placeCopies,
-        packedProblem,
-        compileAhead,
-        places,
-        users,
-      }
+      const forKernel = { image, bring, placeCopies, packedProblem, compileAhead, openLanes }
+      return { ...forKernel, later: page.later, places, users }
     })
     // Whoever installs something hears of a failed start.
     this.parts.catch(() => {})
@@ -114,9 +107,13 @@ export class Installer {
     return { path: directoriesOf(executables), executables, dispose: () => (gone ??= dispose()) }
   }
   /** One program without a package, whose path is claimed already. */
-  register(plan: ProgramPlan, onLoad: InstallProgramsOptions["onLoad"]): Registered {
+  register(
+    plan: ProgramPlan,
+    onLoad: InstallProgramsOptions["onLoad"],
+    adapter?: PageAdapter,
+  ): Registered {
     const { program } = plan
-    const entry = this.entryOf(plan, onLoad)
+    const entry = this.entryOf(plan, onLoad, adapter)
     this.owners.give(entry)
     const installed: Installed = { entries: [entry], hooks: [], made: [], kept: [] }
     let gone: Promise<unknown> | undefined
@@ -173,9 +170,10 @@ export class Installer {
   private entryOf(
     { program, origin, ...plan }: ProgramPlan,
     onLoad: InstallProgramsOptions["onLoad"],
+    adapter?: PageAdapter,
   ): Entry {
     const tellOne = onLoad && ((state: Parameters<typeof onLoad>[1]) => onLoad(program, state))
-    const all = { ...plan, load: loadOf(origin), onLoad: tellOne }
+    const all = { ...plan, load: loadOf(origin), adapter, onLoad: tellOne }
     const payload = new Payload(all, this.page.supplies, this.parts)
     return { paths: plan.paths, interpreter: origin.script?.interpreter, payload }
   }

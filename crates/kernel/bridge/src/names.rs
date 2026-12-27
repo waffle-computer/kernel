@@ -1,5 +1,5 @@
 //! Calls that change names: `mkdir`, `mkfifo`, `symlink`, `link`, `rename`, `unlink` and `rmdir`.
-use crate::program::{Path, Span};
+use crate::program::{Path, Span, bad_address};
 use crate::registers;
 use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
@@ -76,8 +76,9 @@ fn with_both(
     call: impl Fn(i32, Path, i32, Path) -> Answer,
 ) -> Here<u32> {
     turns(bytes.saturating_add(other_bytes));
-    let path = Path::of(path, bytes)?;
-    let other = Path::of(other, other_bytes)?;
+    let (Some(path), Some(other)) = (Path::of(path, bytes), Path::of(other, other_bytes)) else {
+        return bad_address();
+    };
     starts.find(|from, to| {
         path.send();
         other.send_second();
@@ -86,7 +87,7 @@ fn with_both(
 }
 /// Frees what the change has left. It is over by then, whatever happens here.
 #[inline(always)]
-fn and_reap(changed: Here<u32>) -> Here<u32> {
+pub fn and_reap(changed: Here<u32>) -> Here<u32> {
     const NOTHING: u32 = 0;
     let changed = changed?;
     if changed.is_ok_and(|left| left != NOTHING) {
@@ -94,8 +95,9 @@ fn and_reap(changed: Here<u32>) -> Here<u32> {
     }
     Some(changed)
 }
+/// The same after a call that doesn't say whether it has left something. The kernel sees without the lock when there is nothing.
 #[inline(never)]
-fn reap() {
+pub fn reap() {
     loop {
         match kernel::reap(caller()).result() {
             Ok(1..) => {}

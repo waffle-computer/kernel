@@ -2,12 +2,15 @@
  * What a server gets for its next writes when the page has ended a connection, in every way that there is. As on Linux: after
  * a plain end one write is accepted and the next one is `EPIPE`, after a reset the first is `ECONNRESET`.
  */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { PreviewRequest, ResponseHead } from "../../../browser/net/http1.ts"
 import type { RuntimeNetworkListenerRoute } from "../../../kernel/page/types/network.ts"
 import { routeTo } from "../../../kernel/preview/route.ts"
 import { Errno, NetErrno } from "../core.ts"
 import { bytesOf, type Peer, Place, until } from "./place.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const PORT = 3000
 /** More than a connection holds, so some of it waits in the page. */

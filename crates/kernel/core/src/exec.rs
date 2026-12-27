@@ -2,8 +2,8 @@
 //! the program at once, and with more once all of them have left the one before.
 use crate::calls::begin;
 use crate::commands::Name;
-use crate::ends::{can_drop, dismiss, drop_from, end_process, put_descriptor};
-use crate::jobs::{Request, can_leave_file, place, place_in, set_job};
+use crate::ends::{dismiss, drop_from, end_process, finish_closing, put_descriptor};
+use crate::jobs::{Request, place, place_in, set_job};
 use crate::long_times::{set_time, time_of};
 use crate::memories::free_memory;
 use crate::proc;
@@ -24,24 +24,17 @@ use ground::word::Named;
 pub extern "C" fn prepare_exec(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        if !can_begin(locked.quiet(), me.process) {
-            return Err(Refusal::NotHere);
-        }
         begin_program(locked, me.process);
         settle(locked, me.process);
         Ok(())
     })
     .into()
 }
-fn can_begin(quiet: Quiet, process: &Process) -> bool {
-    let mut closing = (0..process.fd_high().get())
-        .filter_map(|fd| process.fds().at(fd).get())
-        .filter(|descriptor| descriptor.closes_with_exec());
-    can_drop(quiet, process.closing().get())
-        && closing.all(|descriptor| can_drop(quiet, Some(descriptor.file())))
-}
 /// Each step leaves whole tables and is over with its savepoint, so that the list of what to undo stays short.
 fn begin_program(me: Locked, process: &Process) {
+    // A Worker that was ended in the middle of this has taken the file from its descriptor, so the loop doesn't find it.
+    finish_closing(me, process);
+    me.savepoint();
     for fd in 0..process.fd_high().get() {
         let place = process.fds().at(fd);
         if place.get().is_some_and(Descriptor::closes_with_exec) {
@@ -66,9 +59,6 @@ pub extern "C" fn close_program(caller: u32) -> Answer {
         return Answer::DONE;
     }
     lock::with(&mut outside, me.worker, |locked| {
-        if !can_drop(locked.quiet(), program.get()) {
-            return Err(Refusal::NotHere);
-        }
         drop_from(locked, program);
         Ok(())
     })
@@ -99,9 +89,6 @@ pub extern "C" fn replace(
         let request = request?;
         if !own.kill().is(None) {
             return Ok(false);
-        }
-        if !can_leave_file(locked.quiet(), process, request) {
-            return Err(Refusal::NotHere);
         }
         let home = own.home().get();
         set_job(locked, home, request, own);

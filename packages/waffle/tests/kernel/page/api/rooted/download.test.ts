@@ -1,5 +1,5 @@
 /** The code behind `filesystem.root()` comes with the first call that needs it. */
-import { expect, mock, test } from "bun:test"
+import { afterAll, expect, mock, test } from "bun:test"
 import type { Started } from "../../../../../kernel/page/api/page.ts"
 import { Ownership } from "../../../../../kernel/page/api/life/ownership.ts"
 import { rootedOf } from "../../../../../kernel/page/api/rooted.ts"
@@ -7,6 +7,9 @@ import type { Rooted } from "../../../../../kernel/page/api/rooted/start.ts"
 import { Ending } from "../../../../../kernel/page/own/ending.ts"
 import { Supplies } from "../../../../../kernel/page/own/supplies.ts"
 import { failOnce, offline } from "../later-page.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 test("code that couldn't be loaded once is asked for again", async () => {
   const refused = new Error("no such volume")

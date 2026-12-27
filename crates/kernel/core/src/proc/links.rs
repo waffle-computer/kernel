@@ -107,15 +107,15 @@ fn say_link(
             Ok(())
         }
         About::Entry(ProcEntry::Cwd) => {
-            let directory = home.row().cwd().get().and_then(node_of);
-            let directory = directory.ok_or(Errno::ENOENT)?;
+            let file = home.row().cwd().get().ok_or(Errno::ENOENT)?;
+            let directory = node_of(file)?.ok_or(Errno::ENOENT)?;
             say_file(quiet, text, directory, OpenedBy::UNKNOWN, called)
         }
         About::Entry(ProcEntry::Exe) => say_exe(quiet, me, text, home, called),
         About::Entry(_) => Err(Errno::EINVAL.into()),
         About::Open(fd) => {
             let file = open_as(home, fd).ok_or(Errno::ENOENT)?;
-            match node_of(file) {
+            match node_of(file)? {
                 Some(node) => say_file(quiet, text, node, name_of(file), called),
                 None => Ok(say_nameless(text, file)?),
             }
@@ -199,12 +199,14 @@ fn follow(quiet: Quiet, worker: Owner, looks: Slot, bytes: u32) -> Packed<Result
     count_links_anew(area);
     walk_all(quiet, area, looks, Uid::ROOT, Gid::ROOT, start, bytes, true)
 }
-/// Whether a path ends as that of a file does whose name is gone.
+/// Whether this is `/ (deleted)`, which stands for a file without a name.
 #[inline(always)]
 fn says_gone(path: &Bytes) -> bool {
+    const START: u64 = u64::from_le_bytes(*b"/ (delet");
     const END: u64 = u64::from_le_bytes(*b"deleted)");
-    let bytes = path.len();
-    bytes >= u64::BITS / u8::BITS && path.long(bytes - u64::BITS / u8::BITS) == END
+    const BYTES: u32 = "/ (deleted)".len() as u32;
+    const TO_END: u32 = BYTES - size_of::<u64>() as u32;
+    path.len() == BYTES && path.long(0) == START && path.long(TO_END) == END
 }
 /// Puts the path of the program that `process` begins on the stage, and answers how long it is. The process has given another path,
 /// which is where `follow` takes it from. Nothing when that leads nowhere, or not from here.
@@ -253,7 +255,8 @@ fn say_nameless(text: Text, file: FileId) -> Result<(), Errno> {
             | FileKind::Device
             | FileKind::Image
             | FileKind::Computed
-            | FileKind::Fifo,
+            | FileKind::Fifo
+            | FileKind::Folder,
         )
         | None => return Err(Errno::ENOENT),
     }

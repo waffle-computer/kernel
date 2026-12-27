@@ -10,6 +10,8 @@ import { bridgesAlone, withTheRest } from "./files.ts"
 
 const FD = 3
 const STAGE_BYTES = 8192
+/** Of the program's memory. */
+const PAGES = 4
 /** More than two steps have. */
 const LARGE = 20_000
 const LITTLE = 10
@@ -122,7 +124,7 @@ function played({ call, steps, errno, count, byte, port }: Scene): readonly stri
   const equal = (what: string, got: unknown, want: unknown): void => {
     if (got !== want) wrong.push(`${what}: ${String(got)} instead of ${String(want)}`)
   }
-  const memory = new WebAssembly.Memory({ initial: 4 })
+  const memory = new WebAssembly.Memory({ initial: PAGES })
   const [view, bytes] = [new DataView(memory.buffer), new Uint8Array(memory.buffer)]
   const stage = new Uint8Array(STAGE_BYTES)
   const staged = new DataView(stage.buffer)
@@ -155,7 +157,7 @@ function played({ call, steps, errno, count, byte, port }: Scene): readonly stri
     return (BigInt(Domain.INET4) << 32n) | BigInt(((now.port ?? 0) << 16) | (now.length ?? 0))
   }
   const offered = {
-    program: { memory },
+    program: { memory, pages: () => PAGES },
     kernel: {
       socket_type: () => SocketType.DGRAM,
       read: () => BigInt(Answer.NOT_HERE) << 32n,

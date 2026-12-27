@@ -2,9 +2,7 @@
  * Rules of the shared tables that no other check covers. Each line it answers begins with the rule's number. Together with
  * `Kernel.audit`, `auditFiles` and the store's `check` this is all we know that must hold.
  */
-import { auditFiles } from "../../packages/waffle/kernel/core-ts/combined/audit.ts"
-import type { Files } from "../../packages/waffle/kernel/core-ts/combined/files.ts"
-import type { Kernel } from "../../packages/waffle/kernel/core-ts/combined/kernel/kernel.ts"
+import { auditFiles, type Files, FileType, type Kernel, OpenFlag } from "../../packages/waffle/kernel/core.ts"
 import {
   Access, BLOCK_BASE, BLOCK_BYTES, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FILE_PATH_ONLY, FileKind, FIRST_PID, G, I, isStored, Job, LAST_PID, LEAVING, MAX_FDS, MAX_FILES,
   MAX_SIGNAL, MAX_TERMINALS, MAX_WORKERS, NONE, P, PIPE_BASE, PROC_BASE, ProcState, Signal, SMALL_PIPE_BYTES, T, TERMINAL_BASE, W, WORKER_BASE, WorkerState,
@@ -13,7 +11,7 @@ import { check } from "../files/src/shared/check.ts"
 import {
   BUCKET_NAMES, DentryField as D, DIRECT_PAGES, HandleField as H, Head, InodeField as N, IS_RETIRED, LoadField, LoadState, LONGEST_NAME, LONGEST_PATH, MapPage, NAME_LENGTH, PAGE, PAGE_WORDS, PageField as Q, UNDO_PAIRS,
 } from "../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
-import { FileType, LockKind, OpenFlag } from "../../packages/waffle/kernel/core-ts/files/src/store.ts"
+import { LockKind } from "../../packages/waffle/kernel/core-ts/files/src/store.ts"
 
 /** What the page map of an inode can hold. */
 export const LARGEST_FILE = (DIRECT_PAGES + PAGE_WORDS + PAGE_WORDS * PAGE_WORDS) * PAGE
@@ -57,7 +55,11 @@ function processRules(kernel: Kernel, say: Say): void {
     if (state(slot) === ProcState.Zombie) zombieRules(words, slot, say)
     if (at(P.Job) !== Job.None) jobRules(kernel, slot, say)
     for (let fd = 0; fd < MAX_FDS; fd++) if ((at(P.Fds + fd) & ~FD_BITS) !== 0) say("P8", `${who} descriptor ${fd} is ${at(P.Fds + fd)}`)
-    if (((at(P.Blocked) | at(P.Ignored) | at(P.Caught)) & UNCATCHABLE) !== 0) say("P9", `${who} holds off a signal that nobody can`)
+    // A thread that is over holds off everything, so that no signal is left with it. The row of the first one stays.
+    const isOver = at(P.Thread) === 0
+    if (isOver && at(P.Blocked) !== -1) say("P9", `${who} is over and still takes signals`)
+    const blocked = isOver ? 0 : at(P.Blocked)
+    if (((blocked | at(P.Ignored) | at(P.Caught)) & UNCATCHABLE) !== 0) say("P9", `${who} holds off a signal that nobody can`)
     if ((at(P.Caught) & at(P.Ignored)) !== 0) say("P9", `${who} catches and ignores the same signal`)
     if ((at(P.Kill) !== LEAVING && !within(at(P.Kill), MAX_SIGNAL + 1)) || at(P.Critical) < 0) say("P9", `${who} is to end by ${at(P.Kill)}, depth ${at(P.Critical)}`)
     const terminal = at(P.Terminal) - 1

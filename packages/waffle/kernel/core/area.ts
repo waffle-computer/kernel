@@ -1,10 +1,9 @@
 /** What each instance of the Rust module has to itself in the shared memory, in bytes. No program can reach it. */
-import { MASK_WORDS, PAGE_OWNER } from "../core-ts/combined/kernel/layout.ts"
+import { MASK_WORDS } from "../core-ts/combined/kernel/layout.ts"
+import { SOURCE_WORDS } from "../core-ts/files/src/store.ts"
 import { MAX_INOTIFY } from "../core-ts/terminals/kernel/rows.ts"
 
 const ALIGNED = 64
-/** The Workers that run programs, and the page, which has the number after theirs. The disk Worker has no instance. */
-export const COUNT = PAGE_OWNER + 1
 /** The longest path that Rust takes, and room after it for the vector steps of a search and for whole pieces of a link's text. */
 const PATH_BYTES = 4096
 export const LONGEST_PATH = PATH_BYTES - 1
@@ -19,7 +18,7 @@ const STAGE_BYTES = 8192
 /** The path of a call, and what a link on the way says. */
 const PATHS = ALIGNED
 const KEPT_AT = PATHS + 2 * PATH_ROOM
-/** Paths a Worker remembers. */
+/** Paths a Worker remembers. With half as many it needs 41 KB less, and `stat` of 200 files in turn takes a tenth longer. */
 const KEPT_BITS = 9
 /** One remembered path, in words. The path itself has 64 bytes, and then comes what `stat` answers for `SEQ` of its inode. */
 export const KEPT = {
@@ -146,8 +145,23 @@ const EPOLLS_WITH_NEWS = EPOLLS_ASKED + 8
 /** The thread whose question to the page counts for the call that is being made, and the name that a call has missed, see `asks.rs`. */
 const ASKER = EPOLLS_WITH_NEWS + 8
 const WANTED = ASKER + 4
-/** Its directory, the number of that file, the hash of the name, and where its bytes are and how many. A word each. */
-export const WANTED_NAME = { DIRECTORY: 0, FILE: 1, HASH: 2, TEXT: 3, LENGTH: 4, WORDS: 5 } as const
+/**
+ * What a call needs from the page, a word each. For a name: its directory, the number of that file, the hash of the name, and where its
+ * bytes are and how many. For the contents of a file: its row, its number, and all that stands for them, whose first word is the hash.
+ */
+export const WANTED_NAME = {
+  DIRECTORY: 0,
+  FILE: 1,
+  HASH: 2,
+  TEXT: 3,
+  LENGTH: 4,
+  /** One of `Wants`. */
+  WHAT: 5,
+  /** The program of the system image that has these contents, counted from 1, or 0. */
+  PROGRAM: 6,
+  SOURCE: 7,
+  WORDS: 7 + SOURCE_WORDS,
+} as const
 /** The second text of a call that has two, while the first path is followed. */
 const ASIDE = Math.ceil((WANTED + WANTED_NAME.WORDS * 4) / ALIGNED) * ALIGNED
 /** Hints: under which name a directory was found the last time. */
@@ -200,7 +214,6 @@ export const AREA = {
   ASIDE,
   NAMED,
   NAMES_KEPT,
-  COUNT,
   PATH_BYTES,
   LONGEST_PATH,
   PATH_ROOM,
@@ -213,13 +226,10 @@ export const AREA = {
   KEPT_BYTES,
   BYTES,
 } as const
-const AREAS_BYTES = COUNT * BYTES
 
 /** What the page has in the place of a program's memory, for the paths and bytes of one call, see `page.ts`. */
 const ROOM_ANSWER = 1024
 export const ROOM = {
-  /** Behind the areas. */
-  FROM: AREAS_BYTES,
   /** What the kernel answers, and lists of pieces. */
   ANSWER: 0,
   PATH: ROOM_ANSWER,

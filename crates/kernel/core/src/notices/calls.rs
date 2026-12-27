@@ -1,13 +1,16 @@
 //! `inotify_add_watch`, `inotify_rm_watch`, and what turns a descriptor for them into one of the page. It is made in `objects`, as
 //! every other one.
+use super::telling::is_directory;
 use super::{add, remove};
+use crate::attributes::may_use;
 use crate::calls::{AT_CWD, Caller, Given, begin};
-use crate::files::find_stored;
+use crate::files::find_node;
+use crate::proc;
 use crate::stat::Head64;
-use abi::layout::{Errno, FileKind, InotifyState, watch_bit};
+use abi::layout::{Errno, FileKind, InotifyState, may, watch_bit};
 use abi::{Answer, Refusal};
 use core::arch::wasm32::v128;
-use ground::ids::InotifyId;
+use ground::ids::{InotifyId, Node};
 use ground::lock;
 use ground::tables::notices::Heard;
 
@@ -28,10 +31,18 @@ pub extern "C" fn watch_file(
     let given = Given::new(AT_CWD, follows, bytes, Head64(a, b, c, d));
     lock::with(&mut outside, me.worker, |locked| {
         let inotify = inotify_of(me, fd, mask)?;
-        let asked = given.by(locked.quiet(), me)?;
-        let who = asked.who;
-        let inode = find_stored(locked.quiet(), asked)?;
-        add(locked, who, inotify, inode, mask)
+        let quiet = locked.quiet();
+        let asked = given.by(quiet, me)?;
+        let node = find_node(quiet, asked)?;
+        let is_directory = match node {
+            Node::Stored(inode) => is_directory(inode),
+            Node::Computed(file) => proc::is_directory(file),
+        };
+        if mask & watch_bit::ONLYDIR != 0 && !is_directory {
+            return Err(Errno::ENOTDIR.into());
+        }
+        may_use(quiet, caller, asked.who, node, follows, may::READ).unpack()?;
+        add(locked, inotify, node, mask)
     })
     .into()
 }

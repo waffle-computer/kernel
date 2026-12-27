@@ -36,6 +36,23 @@ export function doubtFile(w: Int32Array): void {
 export function tellSeen(w: Int32Array): void {
   if (Atomics.exchange(w, Head.SEEN, Flag.UP) === Flag.DOWN) wake(w)
 }
+/** Nobody can see the page, or somebody can again. A program that runs on in a hidden one is served as before. */
+export function tellHidden(w: Int32Array, isHidden: boolean): void {
+  const flag = isHidden ? Flag.UP : Flag.DOWN
+  // What was left undone is due once somebody looks.
+  if (Atomics.exchange(w, Head.PAGE_HIDDEN, flag) !== flag) wake(w)
+}
+/**
+ * The browser is about to stop the page and its Workers wherever they are, or lets them go on. In between the disk Worker writes nothing,
+ * also when it does go on: its page may have ended, and somebody else may have the volume.
+ */
+export function tellStopped(w: Int32Array, isStopped: boolean): void {
+  Atomics.store(w, Head.PAGE_STOPPED, isStopped ? Flag.UP : Flag.DOWN)
+  if (!isStopped) wake(w)
+}
+export const isStopped = (w: Int32Array): boolean =>
+  Atomics.load(w, Head.PAGE_STOPPED) !== Flag.DOWN
+export const isHidden = (w: Int32Array): boolean => Atomics.load(w, Head.PAGE_HIDDEN) !== Flag.DOWN
 /** Since when changes that were saved are missing, in ms since 1970, or undefined when none are. 0 when nothing is left. See `Loss`. */
 export function lostSince(w: Int32Array): number | undefined {
   if (Atomics.load(w, Head.LOSS) === LossState.NONE) return undefined
@@ -51,8 +68,21 @@ function wake(w: Int32Array): void {
   Atomics.notify(w, Head.DISK_WAKE)
 }
 
+/** In `Head.DISK_GONE`: the disk Worker lives. */
+const HERE = 0
+export const isDiskGone = (w: Int32Array): boolean => Atomics.load(w, Head.DISK_GONE) !== HERE
+
+/**
+ * After `CLEARED` it stays as it is. The page says that too, and ends the disk Worker. Chromium lets an ended Worker go on for up to two
+ * seconds, and one that was only slow would say next how its last save went.
+ */
 export function setFileState(w: Int32Array, state: FileState): void {
-  Atomics.store(w, Head.FILE_STATE, state)
+  let before = fileState(w)
+  while (before !== FileState.CLEARED) {
+    const found = Atomics.compareExchange(w, Head.FILE_STATE, before, state)
+    if (found === before) break
+    before = found
+  }
   Atomics.notify(w, Head.FILE_STATE)
 }
 export const fileState = (w: Int32Array): FileState => Atomics.load(w, Head.FILE_STATE) as FileState
@@ -68,9 +98,14 @@ export const isHeard = (w: Int32Array): boolean =>
   Atomics.load(w, Head.DISK_HOLD) === DiskHold.HEARD || isOnceSaved(w)
 /** Its last save is done, and nobody can use the file. It may be on its way back. */
 export const isClosed = (w: Int32Array): boolean =>
-  fileState(w) === FileState.CLOSED || fileState(w) === FileState.RETURNING
+  isOut(fileState(w)) || fileState(w) === FileState.RETURNING
+const isOut = (state: FileState): boolean =>
+  state === FileState.CLOSED || state === FileState.LEAVING
 /** The page has given its file to others, and hasn't asked for it back. */
-export const isAway = (w: Int32Array): boolean => fileState(w) === FileState.CLOSED && isLetGo(w)
+export const isAway = (w: Int32Array): boolean => isOut(fileState(w)) && isLetGo(w)
+/** The lock is free for others too, and the disk Worker asks for it only when the page wants the file back. */
+export const isVolumeFree = (w: Int32Array): boolean =>
+  fileState(w) === FileState.CLOSED && isLetGo(w)
 /** It has asked for it back, and doesn't have it yet. */
 export const isComingBack = (w: Int32Array): boolean =>
   !isLetGo(w) && (isClosed(w) || fileState(w) === FileState.CLOSING)

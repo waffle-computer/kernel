@@ -33,6 +33,8 @@ const HIDDEN = "The page hid before its runtime could start"
 const LEFT = "This page left the workspace's presence"
 const ANOTHER_LEADER = "Another page leads the workspace"
 const PARKED = "The leader parked its storage"
+/** Nobody has begun or stopped to look at the page then. */
+const SAYS_NOTHING: ReadonlySet<Sight> = new Set([Sight.Focused, Sight.Stopped, Sight.Resumed])
 const STORAGE_ENDED = "The leader's runtime no longer holds the workspace's storage"
 const CLEARED =
   "The site's data was cleared while this page was open. Reload the page to open the workspace again."
@@ -163,9 +165,11 @@ export class Presence implements WorkspacePresence {
   /**
    * The word may be old: a page that was busy answers before it hears that its disk Worker has ended. Or it is from a tab that was
    * open when the site's data was cleared, and whose lock means nothing here. The leader that this tab follows can only repeat
-   * itself, so its word needs no look at the lock.
+   * itself, so its word needs no look at the lock. A tab that leads or has parked has no use for the word, and must not ask: at that
+   * question Chromium ends every page of the site that it keeps for going back and that has a lock.
    */
   private async hearLeader(here: Here): Promise<void> {
+    if (!this.mayFollow) return
     const { words, around } = this
     const { leaderId, life } = here
     words.set(leaderId, here)
@@ -173,7 +177,7 @@ export class Presence implements WorkspacePresence {
     // A later word of the same tab says more.
     if (words.get(leaderId) !== here) return
     words.delete(leaderId)
-    if (!isTrue || !(this.isSeeking || this.current.role === Role.Follower)) return
+    if (!isTrue || !this.mayFollow) return
     this.stopAsking()
     this.endTurn(ANOTHER_LEADER)
     this.follow(here)
@@ -181,6 +185,9 @@ export class Presence implements WorkspacePresence {
   private isFollowing(id: string): boolean {
     const { role, leaderId } = this.current
     return role === Role.Follower && leaderId === id
+  }
+  private get mayFollow(): boolean {
+    return this.isSeeking || this.current.role === Role.Follower
   }
   /** It joins or starts, and has no volume. */
   private get isSeeking(): boolean {
@@ -243,7 +250,7 @@ export class Presence implements WorkspacePresence {
   // Whether somebody looks
 
   private see(sight: Sight): void {
-    if (sight === Sight.Focused) return
+    if (SAYS_NOTHING.has(sight)) return
     this.isSeen = sight !== Sight.Hidden && sight !== Sight.Left && !this.around.view?.isHidden()
     this.leader?.see(this.isSeen)
     if (this.isSeen) this.isShown()

@@ -1,10 +1,7 @@
 /** Takes the lock and gives it back all the time, as busy programs and the disk do. A page finds it taken between any two steps then. */
-import { addedTo } from "../../../../kernel/core-install.ts"
-import { Kernel, type KernelLayout } from "../../core.ts"
+import { LockKeeper, type Tables } from "../../lock-keeper.ts"
 
-export interface Rivalry {
-  readonly memory: SharedArrayBuffer
-  readonly at: KernelLayout
+export interface Rivalry extends Tables {
   /** One word, a `Turn`: the rival says when it is on, and the test when it is over. */
   readonly state: Int32Array
 }
@@ -20,17 +17,14 @@ function pass(ms: number): void {
   while (performance.now() < end);
 }
 addEventListener("message", ({ data: { memory, at, state } }: MessageEvent<Rivalry>) => {
-  const kernel = new Kernel(memory, at, RIVAL)
-  // Whoever gives the lock back carries out what the page has asked for meanwhile. For terminals it needs their part of the kernel.
-  addedTo(kernel)
-  const { mutex } = kernel
+  const lock = new LockKeeper({ memory, at }, RIVAL)
   Atomics.store(state, 0, Turn.ON)
   Atomics.notify(state, 0)
   while (Atomics.load(state, 0) === Turn.ON) {
-    // Not `take`, which goes to sleep: it has to have the lock the moment that the page gives it back.
-    if (!mutex.tryTake()) continue
+    // It has to have the lock the moment that the page gives it back, so it asks all the time.
+    if (!lock.tryTake()) continue
     pass(HELD_MS)
-    mutex.drop()
+    lock.drop()
     pass(FREE_MS)
   }
 })

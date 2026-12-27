@@ -231,6 +231,12 @@ impl<T: Stored> Clone for Unread<T> {
     }
 }
 impl<T: Stored> Copy for Unread<T> {}
+impl<T: Stored> Unread<T> {
+    #[inline(always)]
+    pub(crate) fn of(word: &'static Word<T>) -> Unread<T> {
+        Unread(word)
+    }
+}
 impl<T: Stored> sealed::Sealed for Unread<T> {}
 impl<T: Stored> Unnoted for Unread<T> {
     type What = T;

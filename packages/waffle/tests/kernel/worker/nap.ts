@@ -1,6 +1,7 @@
 /** A program that sleeps once, written by hand so that it asks for exactly this time. */
 import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+import { sceneOf } from "../scene.ts"
 import { build, call, constant, DROP } from "./module.ts"
 
 const MONOTONIC = 1
@@ -27,5 +28,7 @@ export const sleeper = (seconds: bigint, ns = 0): Uint8Array<ArrayBuffer> =>
 
 /** With a part of a millisecond, which a timer drops. */
 export const NAP_MS = 20.3
-export const putNap = ({ files }: SuspendHost): Promise<unknown> =>
-  files.put("/usr/bin/nap", sleeper(0n, NAP_MS * NS_PER_MS), 0o755)
+export async function putNap(host: SuspendHost): Promise<void> {
+  const { root } = await sceneOf(host)
+  root.put("/usr/bin/nap", sleeper(0n, NAP_MS * NS_PER_MS), 0o755)
+}

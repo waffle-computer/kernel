@@ -13,6 +13,11 @@ import {
  * inside, so the process ends, and the campaign reports an incomplete run and no verdict.
  */
 const STALL_MS = 60_000
+/**
+ * Bun has only few places of 4 GiB, in which a Wasm memory needs no look at each address. Once they are taken, each new memory costs
+ * a whole garbage collection, and a run can make hundreds of them.
+ */
+const MANY_MEMORIES = { BUN_JSC_useWasmFastMemory: "0" } as const
 
 export interface WorkerResult {
   readonly runs: readonly RunSummary[]
@@ -51,6 +56,7 @@ export async function runInWorker(
     if (message.kind === MessageKind.ERROR) problem = message.detail
   }
   const child = Bun.spawn([process.execPath, main, WORKER_ARGUMENT, JSON.stringify(job)], {
+    env: { ...process.env, ...MANY_MEMORIES },
     stdio: ["ignore", "inherit", "inherit"],
     ipc: (message) => receive(message as WorkerMessage),
   })

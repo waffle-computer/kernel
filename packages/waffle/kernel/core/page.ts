@@ -19,10 +19,12 @@ import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
 import { Errno, P, PAGE_OWNER, PROC_BASE } from "../core-ts/combined/kernel/layout.ts"
 import { type Stat, Time } from "../core-ts/files/src/store.ts"
 import { AREA, ASKED, ROOM } from "./area.ts"
+import type { Filling } from "../core-ts/combined/unfinished.ts"
 import { type CoreModules, type Imports, offeredBy, RustCore } from "./core.ts"
+import type { Contents } from "./host-calls.ts"
 import { answerOf } from "./reply.ts"
-import { ActsAs, Answer, Step } from "./shared-numbers.ts"
-import { areaOf, roomOf } from "./tables.ts"
+import { ActsAs, Answer, NEEDS_MORE, Step } from "./shared-numbers.ts"
+import { areaOf, pagesIn, roomOf } from "./tables.ts"
 import type { Waits } from "./waits.ts"
 
 const WORD_BYTES = 4
@@ -279,7 +281,7 @@ export class PageCore {
     this.path = room + ROOM.PATH
     this.otherPath = room + ROOM.OTHER_PATH
     this.data = room + ROOM.DATA
-    const area = areaOf(modules.tables, kernel.at, PAGE_OWNER)
+    const area = areaOf(modules, kernel.at, PAGE_OWNER)
     this.said = new Int32Array(area.buffer, area.byteOffset + AREA.ACTS_AS, SAID_WORDS)
     this.askedBefore = new Int32Array(area.buffer, area.byteOffset + AREA.ASKED_BEFORE, 1)
   }
@@ -291,7 +293,8 @@ export class PageCore {
       (imports[module] ??= {})[name] = notHere
     const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)
     const broken = newBroken()
-    const beside = core.beside(modules.tables, imports, budget, this.waits(core), broken)
+    const pages = (): number => pagesIn(modules.tables)
+    const beside = core.beside(modules.tables, pages, imports, budget, this.waits(core), broken)
     const enter = (slot: number): void => {
       budget.value = ENDLESS
       beside.enter(slot)
@@ -350,6 +353,8 @@ export class PageCore {
       // Only a process with threads keeps a file.
       let_go: never,
       go_on_from() {},
+      // `alarm` is for programs.
+      alarm_is_set: never,
       handles: never,
       // `enter` gives each call more than it can use up.
       pause: never,
@@ -434,6 +439,14 @@ export class PageCore {
   get ready(): RustCore | undefined {
     return this.current()?.core
   }
+  /** Makes what the first call would have to wait for. That uses nothing of the store, so there need not be one yet. */
+  makeReady(): void {
+    try {
+      this.instance ??= this.begin()
+    } catch {
+      // Nobody needs it yet, and a start that ends before never does. The first call tries again, and says why it fails.
+    }
+  }
   private current(): Instance | undefined {
     if (this.kernel.mutex.held()) return undefined
     return this.instance ?? this.start()
@@ -462,19 +475,21 @@ export class PageCore {
     let done = 0
     while (done < into.length) {
       const left = into.length - done
-      const count = this.move(slot, AS_ITSELF, (calls, caller) =>
+      const came = this.move(slot, AS_ITSELF, (calls, caller) =>
         calls.read_at(caller, fd, place + done, left, Step.WHOLE),
       )
-      if (count === undefined || count < 0) return done > 0 ? done : count
+      if (came === undefined || came < 0) return done > 0 ? done : came
+      const count = came & ~NEEDS_MORE
       into.set(this.instance!.core.stage.subarray(0, count), done)
       done += count
+      // It is over also when it would wait for the next page.
       if (count < Math.min(left, AREA.STAGE_BYTES)) break
     }
     return done
   }
   /**
    * Writes as many bytes at `place` as one change can, and answers how many. Nobody has the lock while the page copies them.
-   * `undefined` also when there are too few free pages, or when the disk has to make room first. Smaller writes ask it to.
+   * `undefined` also when the disk has to make room first. Smaller writes ask it to.
    */
   writeLong(
     slot: number,
@@ -517,6 +532,26 @@ export class PageCore {
       if (answer === Answer.NOT_HERE || answer === Answer.NEEDS) return undefined
       return answer < 0 ? answer : Number(BigInt.asUintN(COUNT_BITS, reply))
     }
+  }
+  /**
+   * Keeps the file in this row, while it waits for what `source` stands for. Answers a descriptor and one, or 0 when it waits for
+   * something else by now. Otherwise as `make`, and an errno is below 0.
+   */
+  keep(slot: number, row: number, source: Int32Array): number | undefined {
+    const process = this.prepared(slot, AS_ITSELF)
+    return process === undefined ? undefined : this.instance!.core.keepWaiting(process, row, source)
+  }
+  /**
+   * Puts up to 4 MiB of its contents into a file that waits for them. Answers the page where the next step begins, or 0 when the file
+   * has them all, or waits for them no longer. Otherwise as `keep`.
+   */
+  fill(slot: number, filling: Filling, contents: Contents): number | undefined {
+    const process = this.prepared(slot, AS_ITSELF)
+    if (process === undefined) return undefined
+    const next = this.instance!.core.bringStep(process, filling, contents)
+    if (next !== Answer.NEEDS) return next
+    this.waiting.add(process)
+    return BLOCK
   }
   private elsewhere(): number | undefined {
     if (this.moved === 0) return undefined

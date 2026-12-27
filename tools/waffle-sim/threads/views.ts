@@ -3,7 +3,7 @@
  * rewritten code calls `$get`, `$set`, `$maybe`, `$default`, `$change` and `$step`. `docs/development.md` lists ways to reach that
  * memory which go past all this.
  */
-import { copyMany, type Part } from "./bulk.ts"
+import { copyMany, type Part, type Place } from "./bulk.ts"
 import { C, WaiterState } from "./control.ts"
 import { Op, OWN_MEMORY, realm, Wake } from "./realm.ts"
 
@@ -33,6 +33,11 @@ const wordOf = (value: number | bigint): number =>
   typeof value === "bigint" ? Number(BigInt.asIntN(32, value)) : value | 0
 const addressOf = ({ $first, $scale }: Mark, index: number): number =>
   $first + Math.floor(index * $scale)
+/** Of the elements from this one on. */
+const placesOf =
+  ({ $first, $scale }: Mark, from: number): Place =>
+  (element) =>
+    $first + (from + element) * $scale
 
 // Plain accesses of rewritten code
 
@@ -108,7 +113,6 @@ const REFUSED = [
   "forEach",
   "includes",
   "indexOf",
-  "join",
   "keys",
   "lastIndexOf",
   "map",
@@ -143,6 +147,10 @@ const spanOf = (from: number, to: number, length: number): readonly [from: numbe
   const first = placeOf(from, length)
   return [first, Math.max(placeOf(to, length), first)]
 }
+const partOf = (source: ArrayLike<number>, from: number, to: number): ArrayLike<number> =>
+  ArrayBuffer.isView(source)
+    ? subarray.call(source, from, to)
+    : Array.prototype.slice.call(source, from, to)
 /** The same copy, but the watch hears of each word that it changes, as it does after `a[i] = b`. */
 function told(target: Whole, at: number, part: Part): Part {
   const [id, address] = [target.$id!, addressOf(target, at)]
@@ -156,24 +164,26 @@ function told(target: Whole, at: number, part: Part): Part {
 }
 /** What `target.set(source, offset)` does when one of them or both are shared. */
 function copyInto(target: Whole, source: ArrayLike<number>, offset: number): void {
-  const from = source as Partial<Mark>
-  const isView = ArrayBuffer.isView(source)
+  const from = source as Whole
+  const { length } = source
+  if (target.$id === undefined && from.$id === undefined)
+    return setMany.call(target, source, offset)
+  const first = Math.trunc(offset) || 0
+  // Before anything is written, and also when there is nothing to write.
+  if (first < 0 || first + length > target.length) throw new RangeError("offset is out of bounds")
   // It reads everything before it writes, as the browser does, because the two may overlap.
-  if (from.$id !== undefined && target.$id !== undefined)
-    return copyInto(target, (source as Whole).slice(), offset)
-  const values = isView ? (source as Int32Array) : Int32Array.from(source)
-  const part: Part = (a, b) => setMany.call(target, subarray.call(values, a, b), offset + a)
+  if (target.$id !== undefined && from.$id !== undefined)
+    return copyInto(target, from.slice(), first)
+  const part: Part = (a, b) => setMany.call(target, partOf(source, a, b), first + a)
   if (target.$id !== undefined)
     return copyMany(
       Op.WRITE_MANY,
       target.$id,
-      addressOf(target, offset),
-      source.length,
-      told(target, offset, part),
+      placesOf(target, first),
+      length,
+      told(target, first, part),
     )
-  if (from.$id !== undefined)
-    return copyMany(Op.READ_MANY, from.$id, from.$first!, source.length, part)
-  setMany.call(target, source, offset)
+  copyMany(Op.READ_MANY, from.$id!, placesOf(from, 0), length, part)
 }
 
 function marked(Base: Constructor): Constructor {
@@ -195,8 +205,13 @@ function marked(Base: Constructor): Constructor {
       const [first, last] = spanOf(from, to, this.length)
       const part: Part = (a, b) => void fill.call(this, value, first + a, first + b)
       const all = told(this, first, part)
-      copyMany(Op.WRITE_MANY, this.$id, addressOf(this, first), last - first, all)
+      copyMany(Op.WRITE_MANY, this.$id, placesOf(this, first), last - first, all)
       return this
+    }
+    /** Messages of the code under test use it. It is no copy: each element is a step, as with `a[i]`. */
+    override join(separator?: string): string {
+      const elements = this as unknown as Elements
+      return Array.from({ length: this.length }, (_, i) => get(elements, i)).join(separator)
     }
     override slice(from = 0, to = this.length): Int32Array<ArrayBuffer> {
       const [first, last] = spanOf(from, to, this.length)

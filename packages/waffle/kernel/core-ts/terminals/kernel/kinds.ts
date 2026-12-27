@@ -14,6 +14,8 @@ export enum Kind {
   INOTIFY = 24,
   /** Stands for a process, see `pidfd_open`. */
   PROCESS = 25,
+  /** In a folder of the computer, see `kernel/node/folder`. */
+  FOLDER = 26,
 }
 /** `fdflags` of an open file. */
 export const NONBLOCK = 4

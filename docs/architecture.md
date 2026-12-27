@@ -37,6 +37,20 @@ A program that runs JavaScript in its Worker's own realm could change whatever t
 reach. So it gets a Worker of its own, without the kernel's memory. It has two small buffers that no
 other process has, and the lane Worker reads its calls from them.
 
+The page says which files hold such programs, and which [adapter](guides/program-adapters.md) each has.
+It writes the number of the file and the time of its contents into a table that all Workers share
+(`kernel/late/adapted.ts`), before the file has any contents that could run. A Worker asks this table
+about the file that it has opened, and gives the start to the lane Worker, which asks again. So no name,
+copy or change of a file can bring other code together with somebody's adapter. The page starts the lane
+Worker with the first such program.
+
+## A program's memory
+
+A Worker keeps the memories of programs that have ended and uses them again, so a memory can be
+larger than its program knows. It clears what the program before has left, and the kernel takes no
+address behind the end that the program counts. A program that writes there by mistake may not trap,
+and finds its own bytes again if it grows that far.
+
 ## Which programs the kernel trusts
 
 A prepared program has the checks that let the kernel stop it, and functions that the kernel calls
@@ -93,8 +107,10 @@ bookkeeping and uses new grants and surfaces.
 
 Healthy Runtime suspension instead closes new display admission synchronously and revokes every
 grant through normal cooperative cleanup. It awaits their actual acknowledgements before closing
-and joining the service reader allocation and requesting termination. A missing acknowledgement
-leaves shutdown pending, without a timeout or termination shortcut.
+and joining the service reader allocation and requesting termination. If an acknowledgement is
+still missing after `filesystem.shutdownTimeoutMs` (10 s by default), the page terminates the
+service Worker and `dispose()` rejects, after the files have been saved. The page can't clear a
+canvas whose Worker no longer runs, so its last picture stays until the canvas is removed.
 
 Normal grant revocation keeps peer admission open. Its irreversible local lease rejects new
 frames immediately. The service queues cleanup after all active callback frames return, then
@@ -110,12 +126,6 @@ identity immediately and retains any in-flight attachment until its returned nat
 cleaned up. Pending and visible entries share the existing bounded owner; no disposed-ID history
 or new shared allocation supplies authority. Cleanup failures retain their actual resources.
 
-Reader quiescence does not prove that aliases or native memory have been reclaimed. Before
-transferring a graphics-bearing launch, the broker binds its exact ticket to the original grant.
-The ticket retains all that launch's control allocation charges conservatively. The original
-allocation receipt is the sole charging route; receiving a different clone in an open adds no
-charge. An allocation-only listener captures the old ticket independently of child/root maps and
-ordinary message handlers, and survives Runtime disposal. The default unbounded path keeps each
-original receipt holder as non-refundable debt. The bounded path retains its existing aggregate
-consumed debt. Page-created original controls and known service exposures stay rooted through page
-destruction. No guest connection contains the fence, ticket, retention token or join proof.
+The page allocates the shared buffers of each connection and counts them in its ledger. They are
+freed, and leave the ledger, as soon as the connection ends. No guest holds any of these buffers,
+the fence or the join proof.

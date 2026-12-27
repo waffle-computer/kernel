@@ -43,6 +43,39 @@ export const fileLockFaults = [
     "            let all = Slot::first(Slot::count()).map(Slot::lock_wait);\n            return all.filter(|wait| !wait.waiter().is(None)).any(|wait| wait.blocker().get() == owner);\n",
   ),
   fault(
+    "flock-in-the-way-of-bytes",
+    REFUSED,
+    FILE_LOCKS,
+    "row.kind().is(Some(LockKind::Flock)) == is_flock",
+    "true",
+  ),
+  fault(
+    "close-takes-the-locks-on-every-file",
+    ROWS,
+    FILE_LOCKS,
+    "    give_up(me, place, pid.into(), Loss::Ranges);\n",
+    `    for lock in LockId::first(LockId::MOST) {
+        let other = lock.row().place().get();
+        give_up(me, other.unwrap_or(place), pid.into(), Loss::Ranges);
+    }
+`,
+  ),
+  fault(
+    "given-up-by-a-close-and-nobody-told",
+    WAITS,
+    FILE_LOCKS,
+    "    if !global::locks().is(before) {\n        wake(me, place);\n    }\n",
+    "    if !global::locks().is(before) && !matches!(loss, Loss::Ranges) {\n        wake(me, place);\n    }\n",
+  ),
+  // Whoever asks last waits for one that waits for one that waits for it.
+  fault(
+    "looks-only-two-steps-far-for-a-circle",
+    ThreadProperty.PROGRESS,
+    FILE_LOCKS,
+    "0..Slot::count()",
+    "0..2",
+  ),
+  fault(
     "refused-by-its-own-lock",
     REFUSED,
     FILE_LOCKS,

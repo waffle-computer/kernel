@@ -76,6 +76,11 @@ impl NewInode {
         if lacks_room(volume) {
             return Err(no_room(edit, volume, 0));
         }
+        NewInode::plan_without_room(edit, volume)
+    }
+    /// The same when the disk is full. The file has to wait there until it can be saved.
+    #[inline(always)]
+    fn plan_without_room(edit: Edit, volume: i32) -> Result<NewInode, Refusal> {
         // Waiting for the disk wouldn't help.
         if !may_have::<InodeId>(volume, 1, 0) {
             return Err(Errno::ENOSPC.into());
@@ -165,6 +170,23 @@ impl NewFile {
     ) -> Result<NewFile, Refusal> {
         may_add(who, parent, name)?;
         let inode = NewInode::plan(edit, parent.row().volume().get())?;
+        Ok(NewFile {
+            parent,
+            entry: NewEntry::plan(edit, parent, name, text, 0)?,
+            inode,
+        })
+    }
+    /// The same for what a system begins with. A full disk is no reason to refuse that.
+    #[inline(always)]
+    pub fn plan_without_room(
+        edit: Edit,
+        who: Who,
+        parent: InodeId,
+        name: Name<'static>,
+        text: u32,
+    ) -> Result<NewFile, Refusal> {
+        may_add(who, parent, name)?;
+        let inode = NewInode::plan_without_room(edit, parent.row().volume().get())?;
         Ok(NewFile {
             parent,
             entry: NewEntry::plan(edit, parent, name, text, 0)?,

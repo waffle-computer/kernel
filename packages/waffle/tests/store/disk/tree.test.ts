@@ -1,4 +1,8 @@
 import { expect, test } from "bun:test"
+import { Record } from "../../../kernel/core.ts"
+import { Damaged } from "../../../store/disk/damage.ts"
+import { Index } from "../../../store/disk/index.ts"
+import { Item as Kind } from "../../../store/disk/items.ts"
 import { N, NODE_WORDS, SLOT_WORDS, TreeNode, VALUE_WORDS } from "../../../store/disk/node.ts"
 import { type Snapshot, Tree } from "../../../store/disk/tree.ts"
 
@@ -205,4 +209,46 @@ test("names that come in order fill their nodes", () => {
     used += node.used
   })
   expect(used / leaves / NODE_WORDS).toBeGreaterThan(0.95)
+})
+
+test("a file goes when the disk no longer has the node before the one that ends with its inode", () => {
+  const [FILES, INODE_WORDS, STRETCH] = [2000, 16, 64]
+  // Of many lengths, so that some node begins and ends with an inode.
+  const pagesOf = (file: number): number => 1 + (file % 50)
+  const blocks = new Blocks()
+  const tree = new Tree(blocks.read, TreeNode.empty(0), 1)
+  for (let file = 1; file <= FILES; file++) {
+    tree.put(file, Kind.INODE, 0, INODE_WORDS)
+    tree.words.fill(file, tree.at, tree.at + INODE_WORDS)
+    // All of its pages are in a row: the first block, negated, and their checksums.
+    tree.put(file, Kind.BLOCKS, 0, 1 + pagesOf(file))
+    tree.words.fill(-file * STRETCH, tree.at, tree.at + 1 + pagesOf(file))
+  }
+  const { root } = tree.snapshot()
+  for (const node of tree.unwritten(root)) blocks.write(node, tree)
+  const leaves: TreeNode[] = []
+  tree.each((node) => void (node.level === 0 && leaves.push(node)))
+
+  let tried = 0
+  for (const [i, leaf] of leaves.entries()) {
+    const last = leaf.count - 1
+    // Before the files of the first one is the list of those without a name.
+    if (i < 2 || leaf.kindAt(0) !== Kind.INODE || leaf.kindAt(last) !== Kind.INODE) continue
+    const lost = leaves[i - 1]!.block
+    const read = (block: number, sum: number): Int32Array => {
+      if (block === lost) throw new Damaged(`block ${block}`)
+      return blocks.read(block, sum)
+    }
+    const again = new Tree(read, Tree.root(read, root.block, root.sum, root.level), tree.nodes)
+    const freed: number[] = []
+    const changes = { placed: () => {}, freed: (block: number) => void freed.push(block) }
+    let pages = 0
+    for (let file = leaf.fileAt(0); file <= leaf.fileAt(last); file++) {
+      new Index(again).apply(Int32Array.of(Record.DROP, file), changes)
+      pages += pagesOf(file)
+    }
+    expect(freed.length).toBe(pages)
+    tried++
+  }
+  expect(tried).toBeGreaterThan(0)
 })

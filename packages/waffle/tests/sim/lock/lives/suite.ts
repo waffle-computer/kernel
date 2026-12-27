@@ -13,17 +13,31 @@ const RESTS_MS = [0, 0, 0.2, 2] as const
 
 /** A change takes about so many accesses at the most. */
 const CHANGE_STEPS = 40
-function cutOf(dice: Dice, times: number): Cut {
-  const cut = { change: dice.below(times), steps: dice.below(CHANGE_STEPS) }
+/** One that frees files opens them first, and takes the lock after so many accesses. All of it takes so many. */
+interface FreeingSteps {
+  readonly opening: number
+  readonly all: number
+}
+function stepsOf(dice: Dice, { opening, all }: FreeingSteps): number {
+  const from = dice.chance(0.5) ? opening : 0
+  return from + dice.below(all - from)
+}
+function cutOf(dice: Dice, { times, frees }: Life, freeing: FreeingSteps): Cut {
+  const steps = frees ? stepsOf(dice, freeing) : dice.below(CHANGE_STEPS)
+  const cut = { change: dice.below(times), steps }
   return dice.chance(0.3) ? { ...cut, again: dice.below(12) } : cut
 }
 /** Accesses for what tidies up in a Worker that was ended. It may be gone in the middle of that. */
 const goesOnOf = (dice: Dice): number | undefined =>
   dice.chance(0.4) ? dice.pick([4, 12, 100]) : undefined
 /** Some of their calls break down. */
-function withCuts(dice: Dice, lives: LivesPlan["lives"]): LivesPlan["lives"] {
+function withCuts(
+  dice: Dice,
+  lives: LivesPlan["lives"],
+  freeing: FreeingSteps,
+): LivesPlan["lives"] {
   return lives.map((own) =>
-    own.map((life) => (dice.chance(0.4) ? { ...life, cut: cutOf(dice, life.times) } : life)),
+    own.map((life) => (dice.chance(0.4) ? { ...life, cut: cutOf(dice, life, freeing) } : life)),
   )
 }
 /** Each change that lets go of files makes hundreds of accesses. */
@@ -80,11 +94,11 @@ function diskOf(dice: Dice): DiskPlan {
   if (dice.chance(0.5)) return { times, restMs }
   return { times, restMs, afterSteps: dice.between(1, times * DISK_STEPS) }
 }
-function planOf(dice: Dice): LivesPlan {
+function planOf(dice: Dice, freeing: FreeingSteps): LivesPlan {
   const lives = dice.chance(0.5) ? anyLives(dice) : busyLives(dice)
   return {
     isChecked: dice.chance(0.5),
-    lives: dice.chance(0.4) ? withCuts(dice, lives) : lives,
+    lives: dice.chance(0.4) ? withCuts(dice, lives, freeing) : lives,
     ...(dice.chance(0.5) && { disk: diskOf(dice) }),
     ...(dice.chance(0.3) && { stopMs: dice.pick([0, 1, 1, 2, 5, 12]) }),
     ...(dice.chance(0.2) && { throwsMs: dice.pick([0, 1, 1, 2, 5]) }),
@@ -122,6 +136,8 @@ function* smaller(plan: LivesPlan): Generator<LivesPlan> {
   }
 }
 
+/** For the core in Rust, where files take more accesses. */
+export const planInRust = (dice: Dice): LivesPlan => planOf(dice, { opening: 1600, all: 2100 })
 export const lockLives: ThreadSuite<LivesPlan> = {
   name: "lock-lives",
   program: join(import.meta.dir, "lives-program.ts"),
@@ -145,7 +161,7 @@ export const lockLives: ThreadSuite<LivesPlan> = {
     // The longest is longer than a sleeper sleeps before it looks at the lock by itself.
     ms: [0.1, 1, 5, 60],
   },
-  plan: planOf,
+  plan: (dice) => planOf(dice, { opening: 1300, all: 1700 }),
   actorsOf,
   smaller: (plan) => Array.from(smaller(plan)),
 }

@@ -31,12 +31,12 @@ import { eventsOf } from "./eventful.ts"
 import { EDGE, EventProgram, inMs, ONCE, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
+import { reachesOthersBy, settle } from "./gateways.ts"
 import { toRead, toWrite } from "./polling.ts"
 import { ANSWERS, Asleep, BUFFER } from "./program.ts"
-import { openAs, Rights } from "./programs.ts"
+import { kill, openAs, Rights } from "./programs.ts"
 import { childOf, secondThread } from "./relatives.ts"
 import { inet, unix } from "./socket-steps.ts"
-import { socketsOf } from "./sockets.ts"
 import { onWakes, Talker } from "./talker.ts"
 import { chooseCore } from "./version.ts"
 import { raw } from "./with-terminals.ts"
@@ -108,20 +108,13 @@ function gatewayOf(f: Findings, h: Hand): readonly [Talker, (errno: number) => n
   const { slot } = h.task
   const gate = new Talker(f, h, secondThread(h))
   const listener = gate.socket()
-  const sockets = socketsOf(kernel)
-  const number = kernel.core
-    ? kernel.core.openGateway(slot, listener)
-    : sockets.openGateway(kernel.file(slot, listener))
-  kernel.setProc(slot, P.Gateway, number)
+  reachesOthersBy(kernel, slot, listener)
   return [
     gate,
     (errno) => {
       f.equal("accept of the gateway", gate.accept(listener), 0)
       const end = gate.told
-      const settled = kernel.core
-        ? kernel.core.settle(slot, end, errno)
-        : sockets.settle(kernel.file(slot, end), errno)
-      f.equal("settle", settled, 0)
+      f.equal("settle", settle(kernel, slot, end, errno), 0)
       return end
     },
   ]
@@ -614,12 +607,31 @@ const cases: Readonly<Record<string, Case>> = {
     tells(f, program, epoll, "the other one", "2 in")
     tells(f, program, epoll, "it is told as long as it is so", "2 in")
     program.take(later)
-    kernel.kill(h.task.pid, Signal.INT)
+    kill(h, h.task.pid, Signal.INT)
     tells(f, program, epoll, "a signal", "3 in")
     f.equal("read it", program.takeSignals(signals), "2 0 0 0")
-    onWaits(program, () => void kernel.kill(h.task.pid, Signal.INT))
+    onWaits(program, () => void kill(h, h.task.pid, Signal.INT))
     f.equal("a wait for a signal", program.wait(epoll, -1), 0)
     f.equal("the signal", program.told, "3 in")
+    isGood(f, h)
+  },
+  // TypeScript still sends some of them, as when it ends a child, and tells no `epoll`. Whoever asks again and again hears of it.
+  "a signal that the core in TypeScript sends"(f) {
+    const [h, program] = programOf()
+    const { kernel } = h.world
+    const epoll = program.epoll()!
+    const signals = program.signalfd(-1, setOf(Signal.INT))!
+    kernel.changeMask(h.task.slot, MaskChange.Block, 1 << Signal.INT)
+    program.watch(epoll, signals)
+    tells(f, program, epoll, "nothing", "")
+    kernel.kill(h.task.pid, Signal.INT)
+    tells(f, program, epoll, "a signal", "1 in")
+    tells(f, program, epoll, "as long as it waits", "1 in")
+    f.equal("read it", program.takeSignals(signals), "2 0 0 0")
+    tells(f, program, epoll, "it is taken", "")
+    onWaits(program, () => void kernel.kill(h.task.pid, Signal.INT))
+    f.equal("a wait for a signal", program.wait(epoll, -1), 0)
+    f.equal("the signal", program.told, "1 in")
     isGood(f, h)
   },
   "a timer is due again while its watch changes"(f) {

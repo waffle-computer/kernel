@@ -1,4 +1,5 @@
 /** Runs cases: the threads of the actors, the memory under test, and what came out of each run. */
+import { errorCause } from "../errors.ts"
 import type { ProgramGlobals } from "../program.ts"
 import type { ActorSetup, SharedCase } from "./actor.ts"
 import { type Asides, resetRow } from "./baton.ts"
@@ -11,7 +12,7 @@ import {
   CHANGE_POINTS,
   controlMemory,
   draw,
-  type End,
+  End,
   MAX_ACTORS,
   MAX_TRACED,
   NOTE_WORDS,
@@ -31,8 +32,8 @@ import {
   writeText,
 } from "./control.ts"
 import { rest } from "./rest.ts"
-import type { Finished, Note, Subject } from "./subject.ts"
-import { memoryOf, type WasmParts } from "./wasm.ts"
+import type { Finished, Note, Subject, WasmAlone } from "./subject.ts"
+import { aloneOf, type WasmParts } from "./wasm.ts"
 
 /** Before which access of its own an actor gives the turn to another one. */
 export type Switch = readonly [actor: number, step: number, to: number]
@@ -89,7 +90,7 @@ export interface Access {
   /** Which one of the actor's own, as scripts, deaths and pauses count them. */
   readonly own: number
 }
-/** Only real time tells that a thread is gone. Under `bun test`, Bun ends one at the first rejection that nobody handles. */
+/** Only real time tells that a thread is gone that could not say so. */
 const HANG_MS = 30_000
 const FAIR = 2 ** 32 - 1
 const MICROSECONDS = 1000
@@ -106,17 +107,24 @@ export class Lab<Plan> {
   private readonly threads: Worker[] = []
   private readonly memories: readonly SharedArrayBuffer[]
   private number = 0
-  /** The first of the memories, for code in WebAssembly. */
-  private readonly memory: WebAssembly.Memory | undefined
+  /** Code in WebAssembly with the first of the memories, for the setup and the checks. */
+  readonly alone: WasmAlone | undefined
+  /** What every thread gets. */
+  private readonly setup: Omit<ActorSetup, "me" | "after">
   private constructor(
     readonly subject: Subject<Plan>,
+    { code, added }: Pick<ActorSetup, "code" | "added">,
     wasm: WasmParts | undefined,
   ) {
-    this.memory = wasm && memoryOf(wasm)
-    const first = this.memory?.buffer as SharedArrayBuffer | undefined
+    this.alone = wasm && aloneOf(wasm)
+    const memory = this.alone?.memory
+    const first = memory?.buffer as SharedArrayBuffer | undefined
     this.memories = subject.sizes.map((size, i) =>
       i === 0 && first ? first : new SharedArrayBuffer(size),
     )
+    const { control, memories } = this
+    const shared = memory && wasm && { memory, codes: wasm.codes, numbers: wasm.numbers }
+    this.setup = { control, memories, code, added, wasm: shared }
   }
 
   static async open<Plan>(
@@ -126,19 +134,15 @@ export class Lab<Plan> {
     wasm?: WasmParts,
   ): Promise<Lab<Plan>> {
     if (actors > MAX_ACTORS) throw new Error(`at most ${MAX_ACTORS} actors, and not ${actors}`)
-    const lab = new Lab(outsiderOf(await loadCode(text), added) as Subject<Plan>, wasm)
-    const { control, memories, memory } = lab
-    const shared = memory && wasm && { memory, codes: wasm.codes, numbers: wasm.numbers }
-    await Promise.all(
-      upTo(actors).map((me) =>
-        lab.startThread({ me, control, memories, code: text, added, wasm: shared }),
-      ),
-    )
+    const subject = outsiderOf(await loadCode(text), added) as Subject<Plan>
+    const lab = new Lab(subject, { code: text, added }, wasm)
+    await Promise.all(upTo(actors).map((me) => lab.startThread(me)))
     return lab
   }
-  private startThread(setup: ActorSetup): Promise<void> {
+  private startThread(me: number): Promise<void> {
+    const setup: ActorSetup = { ...this.setup, me, after: this.number }
     const thread = new Worker(new URL("./actor.ts", import.meta.url).href)
-    this.threads.push(thread)
+    this.threads[me] = thread
     return new Promise((resolve, reject) => {
       thread.onmessage = () => resolve()
       thread.onerror = (event) => reject(new Error(event.message))
@@ -149,17 +153,32 @@ export class Lab<Plan> {
     for (const thread of this.threads) thread.terminate()
   }
 
+  /** The error of a setup that breaks down, as a call of the code under test may in it. */
+  private setUp(plan: Plan): string | undefined {
+    try {
+      this.subject.setUp?.(this.memories, plan, this.alone)
+      return undefined
+    } catch (error) {
+      return errorCause(error)
+    }
+  }
   /** With `keep`, `accesses` has the last ones of this run. */
   run(one: Case<Plan>, keep = false): Outcome<Plan> {
     const { words, times, control, memories } = this
     if (one.actors > this.threads.length)
       throw new Error(`${one.actors} actors, and only ${this.threads.length} threads`)
     for (const memory of memories) new Uint8Array(memory).fill(0)
-    this.subject.setUp?.(memories, one.plan)
+    const error = this.setUp(one.plan)
     // The number of the run stays, or the threads would take the next one for an old one.
     words.fill(0, C.PARKED, SWITCHES_AT)
     times.fill(0)
     const first = this.prepare(one)
+    if (error !== undefined) {
+      // Nobody has a turn in such a run.
+      words[C.END] = End.THREW
+      writeText(words, C.MESSAGE, control.message, error)
+      return this.outcome(one, first)
+    }
     words[C.KEEP] = Number(keep)
     const { plan, globals, pauses, asides, stepMs, schedule } = one
     const script = schedule.policy === Policy.SCRIPT ? schedule.switches : []
@@ -170,7 +189,13 @@ export class Lab<Plan> {
     this.await(C.READY, one.actors)
     this.give(first)
     this.await(C.PARKED, this.threads.length)
+    this.replaceLost()
     return this.outcome(one, first)
+  }
+  /** The next run waits for these as for all others, until they are ready. */
+  private replaceLost(): void {
+    for (const me of this.threads.keys())
+      if (this.words[rowOf(me) + A.LOST] !== 0) void this.startThread(me)
   }
   /** Sets the rows of all actors, and answers who has the first turn. */
   private prepare({ seed, actors, schedule, deaths, limit }: Case<Plan>): number {
@@ -262,11 +287,15 @@ export class Lab<Plan> {
       clock: times[T.CLOCK]!,
     }
   }
+  /** So many of the first accesses of the last run are not among `accesses`, because it made too many. */
+  get forgotten(): number {
+    return Math.max(0, this.words[C.TRACED]! - MAX_TRACED)
+  }
   /** Of the last run, if it was run with `keep`. */
   *accesses(): Generator<Access> {
     const { words } = this
     const count = words[C.TRACED]!
-    for (let i = Math.max(0, count - MAX_TRACED); i < count; i++) {
+    for (let i = this.forgotten; i < count; i++) {
       const at = TRACE_AT + (i % MAX_TRACED) * TRACE_WORDS
       const [what, address, value, step, own] = words.subarray(at, at + TRACE_WORDS) as unknown as [
         number,

@@ -1,10 +1,13 @@
 /** The table of programs that the page vouches for, as the page and a Worker see it. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { sourceOf } from "../../../../../kernel/late/source.ts"
 import { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import { FOREIGN, makeVouched } from "../../../../../kernel/late/vouched.ts"
 import { NONE } from "../../../core.ts"
 import { bytesOf } from "./world.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const SYSTEM = bytesOf("system")
 async function imageData() {

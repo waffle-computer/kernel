@@ -4,9 +4,14 @@
  */
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { modules } from "../../../kernel/core.ts"
-import { LOCK_WAIT_BASE, LockWait } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { P, PROC_BASE } from "../core.ts"
-import { FileType, ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
+import {
+  LOCK_WAIT_BASE,
+  LockWait,
+  MAX_SIGNAL_FILES,
+  SIGNAL_BASE,
+  SignalFile,
+} from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { G, P, PROC_BASE } from "../core.ts"
 import { addFifoCalls, fifoImports } from "../../../kernel/core-ts/terminals/fifo-calls.ts"
 import { Fifos } from "../../../kernel/core-ts/terminals/kernel/fifos.ts"
 import { Locks } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
@@ -30,10 +35,17 @@ modules.imports.push((seat, guest, calls) => {
   const { fifos, locks } = addedTo(calls.kernel)
   return { ...fifoImports(seat, guest, calls, fifos), ...lockImports(seat, guest, calls, locks) }
 })
-/** What is wrong with the tables of both. */
+/** What is wrong with the tables of both, and with the mark up to which a signal looks for a `signalfd`. */
 export function auditAdded(kernel: World["kernel"]): readonly string[] {
   const { fifos, locks } = addedTo(kernel)
-  return fifos.audit().concat(locks.audit())
+  return fifos.audit().concat(locks.audit(), auditSignalFiles(kernel.words))
+}
+function auditSignalFiles(words: Int32Array): readonly string[] {
+  const wrong: string[] = []
+  for (let file = words[G.SignalFileHigh]!; file < MAX_SIGNAL_FILES; file++)
+    if (words[SIGNAL_BASE + file * SignalFile.WORDS + SignalFile.State] !== 0)
+      wrong.push(`signalfd ${file} is behind the mark`)
+  return wrong
 }
 
 /**
@@ -69,7 +81,7 @@ export enum Command {
 
 /** A FIFO with this name, which everybody may open. */
 export const FIFO = "/open/fifo"
-export function makeFifo({ files }: Pick<World, "files">, path: string = FIFO): void {
-  const made = files.node(ROOT_INO, path, FileType.FIFO, 0o666, () => 0)
+export function makeFifo({ root }: Pick<World, "root">, path: string = FIFO): void {
+  const made = root.mkfifo(path, 0o666)
   if (made < 0) throw new Error(`mkfifo ${path}: ${made}`)
 }

@@ -24,6 +24,7 @@ import {
   L,
   type LaneBuffers,
   PIECE_BYTES,
+  REASON_BYTES,
   Reply,
   ring,
   Special,
@@ -41,9 +42,12 @@ export interface LaneCalls {
   readonly view: DataView
   /**
    * Its first word changes when something happened that the program may want to look at: a signal, a child that ended, or
-   * news on a descriptor that `poll_oneoff` has looked at without waiting. `Atomics.waitAsync` waits for that.
+   * news on a descriptor of the last `poll_oneoff` that didn't wait. That one has to have found none of its descriptors ready:
+   * otherwise nobody watches the others. `Atomics.waitAsync` waits for that.
    */
   readonly news: Int32Array
+  /** To the page, when `connect` was registered with the adapter. The scripts of the program can take it, so it proves nothing. */
+  readonly port: MessagePort | undefined
   /** Free bytes of the window. */
   readonly left: number
   /** Forget what is in the window. */
@@ -104,6 +108,7 @@ export class Caller implements LaneCalls, Cut {
   private readonly results: Result[] = []
   private readonly spins: number
   isCut = false
+  port: MessagePort | undefined
   /** Signal handlers that run now, inside each other. */
   private depth = 0
   /** The program's signal dispatcher, once there is an instance. Until then a signal stays where it is. */
@@ -185,6 +190,18 @@ export class Caller implements LaneCalls, Cut {
     this.results.push(...results)
     this.isCut = isCut || endsWaits(flags)
     return flags
+  }
+  /** The first word over a lane, before any code of the program runs. That could say it too, and is not listened to. */
+  begins(): void {
+    this.ask(Special.Begins)
+  }
+  /** Instead of `begins`: the program can't run, and why. The answer is that it is gone, which this throws. */
+  refuse(why: string): never {
+    const text = new TextEncoder().encode(why).subarray(0, REASON_BYTES)
+    this.window.set(text, WINDOW_START)
+    this.put(0, text.length)
+    this.ask(Special.Refuses)
+    throw LEAVE
   }
   /** A handler can jump out, and then this call never returns to the program. */
   private run(): number {

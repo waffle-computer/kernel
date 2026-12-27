@@ -1,6 +1,5 @@
 /** What programs find in `/etc` and among the time zones, also on a volume that has something of its own there. */
-import { AsRoot } from "../../../../../kernel/page/own/as-root.ts"
-import { OpenFlag, ROOT_INO } from "../../../core.ts"
+import type { Runtime } from "../../../../../runtime.ts"
 import { type PageCase, Place } from "../case.ts"
 import { sh } from "./in-page.ts"
 import { inVolume } from "./tools.ts"
@@ -13,24 +12,21 @@ const USUAL = "127.0.0.1\tlocalhost\nTZif\n"
 const FAR = `/tmp/${"./".repeat(1500)}`
 const TIMEZONE = "Asia/Tokyo"
 
-/** No program may change `/etc`, so this does it as somebody who made the volume. */
-class Owner extends AsRoot {
-  async write(path: string, text: string): Promise<void> {
-    const bytes = new TextEncoder().encode(text)
-    const flags = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.TRUNC
-    const open = (): number => this.files.open(ROOT_INO, path, flags, 0o644)
-    await this.using(path, open, (handle) =>
-      this.act(path, () => this.files.write(handle, bytes, 0)),
-    )
+/** No program may change `/etc`. The page may, where a path says word for word what it means. */
+class Owner {
+  constructor(private readonly filesystem: Runtime["filesystem"]) {}
+  write(path: string, text: string): Promise<void> {
+    return this.filesystem.writeFile(path, text)
   }
   async remove(path: string): Promise<void> {
-    await this.act(path, () => this.files.unlink(ROOT_INO, path))
+    if (!(await this.filesystem.remove(path))) throw new Error(`${path} was not there`)
   }
-  async move(from: string, to: string): Promise<void> {
-    await this.act(from, () => this.files.rename(ROOT_INO, from, ROOT_INO, to))
+  move(from: string, to: string): Promise<void> {
+    return this.filesystem.move(from, to)
   }
   async link(target: string, path: string): Promise<void> {
-    await this.act(path, () => this.files.symlink(target, ROOT_INO, path))
+    const root = await this.filesystem.root("/")
+    await root.symlink(target, path.slice(1))
   }
 }
 /** Each step has a runtime of its own on the volume, and says what programs see there before it changes something. */
@@ -43,7 +39,7 @@ async function oneByOne(
     const place = new Place({ ...inVolume(volume), timezone: TIMEZONE })
     try {
       seen.push(await sh(place.runtime, LOOK))
-      await step(new Owner(place.files))
+      await step(new Owner(place.runtime.filesystem))
     } finally {
       await place.runtime.dispose()
     }
@@ -95,7 +91,7 @@ export const nameCases: readonly PageCase[] = [
     right: USUAL,
     async got(place) {
       await place.runtime.filesystem.ready()
-      const owner = new Owner(place.files)
+      const owner = new Owner(place.runtime.filesystem)
       await owner.link("/etc", "/tmp/near")
       await owner.link(`${FAR}near`, "/tmp/far")
       await owner.link(`${FAR}far`, "/tmp/farther")

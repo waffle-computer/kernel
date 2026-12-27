@@ -4,6 +4,8 @@ import { type Op, realm } from "./realm.ts"
 
 /** Does the copy from one element up to another. */
 export type Part = (from: number, to: number) => void
+/** Where an element of the copy begins, in words of the memory. A byte may begin in the middle of one. */
+export type Place = (element: number) => number
 
 const halvesOf = (count: number): readonly (readonly [from: number, to: number])[] => {
   if (count <= 1) return [[0, count]]
@@ -14,23 +16,24 @@ const halvesOf = (count: number): readonly (readonly [from: number, to: number])
   ]
 }
 /**
- * Others may find a copy half done. A browser makes it in one call of its own code and ends nobody in there. So no access at which
- * an actor ends comes between the halves. Half a copy can still stay: when the actor is put aside there and ends meanwhile, or
- * when its code is cut off there.
+ * Others may find a copy half done, also for longer when the actor is put aside there. A browser makes it in one call of its own
+ * code, so nobody ends between the halves, and nobody's code is cut off there.
  */
 export function copyMany(
   op: Op.READ_MANY | Op.WRITE_MANY,
   id: number,
-  address: number,
+  placeOf: Place,
   count: number,
   part: Part,
 ): void {
   const { baton } = realm
   if (count <= 0) return
-  if (realm.isQuiet(id, address)) return part(0, count)
+  if (realm.isQuiet(id, Math.floor(placeOf(0)))) return part(0, count)
   for (const [from, to] of halvesOf(count)) {
-    if (from === 0 || !baton.isLast) baton.step(C.PLAIN_ODDS)
+    if (from === 0) baton.step(C.PLAIN_ODDS)
+    else baton.stepInside(C.PLAIN_ODDS)
     part(from, to)
-    realm.saw(op, id, address, to - from)
+    const address = Math.floor(placeOf(from))
+    realm.sawMany(op, id, address, Math.ceil(placeOf(to)) - address)
   }
 }

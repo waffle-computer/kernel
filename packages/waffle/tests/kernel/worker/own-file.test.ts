@@ -6,6 +6,7 @@ import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
 import { bytesOf, EXIT, WRITE } from "../foreign/code.ts"
 import { testReleased } from "../program-tests.ts"
+import { openFiles, sceneOf } from "../scene.ts"
 import { build, constant, call, DROP } from "./module.ts"
 import { Neighbourhood } from "./neighbour.ts"
 import { goesOnAs, ITS, JOINED, joins, printsOnce, rewrites, takesPlace } from "./threaded.ts"
@@ -30,8 +31,8 @@ async function run(
   b: Uint8Array,
 ): Promise<string | undefined> {
   const n = await Neighbourhood.open({ Host })
-  await n.host.files.put("/work/a", a, 0o755)
-  await n.host.files.put("/work/b", b, 0o755)
+  n.root.put("/work/a", a, 0o755)
+  n.root.put("/work/b", b, 0o755)
   const { result, wrong } = await n.beside(SCRIPT, HANG_MS / 2)
   expect(wrong).toEqual([])
   expect((await n.beside("echo a | cat")).wrong).toEqual([])
@@ -66,15 +67,14 @@ testReleased(
   "a program with threads leaves its file when it goes on as another one",
   async () => {
     const n = await Neighbourhood.open()
-    const { files } = n.host
-    await files.put("/work/a", goesOnAs("/work/b"), 0o755)
-    await files.put("/work/b", joins, 0o755)
-    const before = files.handles().length
+    n.root.put("/work/a", goesOnAs("/work/b"), 0o755)
+    n.root.put("/work/b", joins, 0o755)
+    const before = openFiles(n.scene)
     for (let i = 0; i < 3; i++) {
       const { result, wrong } = await n.beside("/work/a; echo $?", HANG_MS / 2)
       expect([result?.out, wrong]).toEqual([`${JOINED}\n`, []])
     }
-    expect(files.handles().length).toBe(before)
+    expect(openFiles(n.scene)).toBe(before)
   },
   HANG_MS,
 )
@@ -97,15 +97,16 @@ testReleased(
   "only a program with threads has its own file open while it runs",
   async () => {
     const host = await bootReleased()
-    const { files } = host
-    files.makeDirs("/work")
-    await files.put("/work/alone", prints, 0o755)
-    await files.put("/work/threads", printsOnce, 0o755)
-    await files.put("/work/becomes-alone", goesOnAs("/work/alone"), 0o755)
-    await files.put("/work/becomes-echo", goesOnAs("/usr/bin/echo"), 0o755)
+    const scene = await sceneOf(host)
+    const { root } = scene
+    root.mkdir("/work")
+    root.put("/work/alone", prints, 0o755)
+    root.put("/work/threads", printsOnce, 0o755)
+    root.put("/work/becomes-alone", goesOnAs("/work/alone"), 0o755)
+    root.put("/work/becomes-echo", goesOnAs("/usr/bin/echo"), 0o755)
     const open: number[] = []
     // Each of them is in the middle of its write then.
-    const stdout = (): void => void open.push(files.handles().length)
+    const stdout = (): void => void open.push(openFiles(scene))
     const script = "echo; /work/threads; /work/alone; /work/becomes-alone; /work/becomes-echo; echo"
     expect(await sh(host, script, { stdout, atOnce: true })).toMatchObject({ status: 0 })
     const [before] = open as [number]

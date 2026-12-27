@@ -3,7 +3,7 @@
 use crate::program::{LONGEST_CALL, Pieces, Span};
 use crate::sockets::{NamePlace, no_place, socket_type, staged_address};
 use crate::streams::{
-    EndsWith, Moved, READ_AT_ONCE, WRITE_AT_ONCE, read_pieces, tries_for, write_at_position,
+    EndsWith, Moved, READ_AT_ONCE, WRITE_AT_ONCE, read_pieces, tries_for, write_pieces,
 };
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::Tried;
@@ -21,6 +21,7 @@ mod kernel {
         pub safe fn send(caller: u32, fd: i32, bytes: u32, how: u32, to: u32) -> Reply;
         pub safe fn receive(caller: u32, fd: i32, bytes: u32, how: u32, from: u32) -> Reply;
         pub safe fn peek(caller: u32, fd: i32, bytes: u32, how: u32, from: u32) -> Reply;
+        pub safe fn push(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply;
     }
 }
 /// The imports as they were. Each has the name of the export that stands in for it.
@@ -213,7 +214,9 @@ fn send_bytes(fd: i32, from: Span, bytes: u32, flags: i32, done: u32) -> Here<u3
     let mut tries = tries_for(bytes > WRITE_AT_ONCE)
         .saying(late_if(flags & message::DONTWAIT != 0))
         .behind(done);
-    let moved = write_at_position(&mut tries, fd, Pieces::one(from), bytes);
+    let moved = write_pieces(&mut tries, Pieces::one(from), bytes, |_, wanted, how| {
+        kernel::push(caller(), fd, wanted, how)
+    });
     tries.spend(moved.bytes);
     let is_broken = moved.is_broken() && moved.bytes == 0;
     if is_broken && flags & message::NOSIGNAL == 0 {
@@ -292,7 +295,10 @@ fn write_from(fd: i32, pieces: u32, count: u32) -> Here<u32> {
     if socket_type(fd)?.ok()? != SocketType::Dgram as u32 {
         return None;
     }
-    let (list, total) = Pieces::of(pieces, count)?;
+    let (list, total) = match Pieces::of(pieces, count) {
+        Ok(list) => list,
+        Err(errno) => return Some(Err(errno.into())),
+    };
     Some(send_one(fd, list, total, TO_PEER)?.map(|()| total))
 }
 #[inline(always)]
@@ -563,6 +569,9 @@ fn read_to(fd: i32, pieces: u32, count: u32) -> Here<u32> {
     if socket_type(fd)?.ok()? != SocketType::Dgram as u32 {
         return None;
     }
-    let (list, total) = Pieces::of(pieces, count)?;
+    let (list, total) = match Pieces::of(pieces, count) {
+        Ok(list) => list,
+        Err(errno) => return Some(Err(errno.into())),
+    };
     Some(receive_one(fd, list, total, 0)?.map(|came| came.length.min(total)))
 }

@@ -1,10 +1,14 @@
 /** Behind a link that only root can have made, the page stays root. A program's link gives it no more than the program has. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
-import { type Files, ROOT_INO, StoreErrno, USER } from "../../../core.ts"
+import { StoreErrno, USER } from "../../../core.ts"
+import type { Beside } from "../../beside.ts"
 import { errnoOf } from "../files/file-runtime.ts"
-import { asRoot, bytesOf, endAll, names, read, start, visible, write } from "./product.ts"
+import { bytesOf, endAll, names, read, start, visible, write } from "./product.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 
@@ -23,16 +27,15 @@ const HARM: readonly ((root: RootedFilesystem, directory: string) => Promise<unk
   (root, dir) => root.mkdir(`${dir}/new`),
 ]
 /** A system whose `/bin` is a link, as in most of them today. */
-async function system(): Promise<{ root: RootedFilesystem; files: Files; others: Files }> {
-  const { filesystem, files, others } = await start()
+async function system(): Promise<{ root: RootedFilesystem; beside: Beside }> {
+  const { filesystem, beside } = await start()
   const root = await filesystem.root("/")
   await root.unlink("/bin", { recursive: true })
   await root.mkdir("/usr/bin", { recursive: true })
   await root.symlink("usr/bin", "/bin")
   await root.replaceFile("/bin/git", bytesOf("the real git"), { ...visible("git"), mode: 0o755 })
   await filesystem.writeFile("/work/file", "a program's")
-  others.actFor(USER, USER)
-  return { root, files, others }
+  return { root, beside }
 }
 async function expectHarmless(root: RootedFilesystem, directory: string): Promise<void> {
   const before = await root.stat("/usr/bin/git")
@@ -53,40 +56,39 @@ test("the page installs programs through the system's own links", async () => {
   expect(await names(root, "/bin")).toEqual(["git"])
 })
 test("a program's link leads the page to nothing that the program can't change", async () => {
-  const { root, others } = await system()
-  expect(others.symlink("/usr/bin", ROOT_INO, "/work/link")).toBe(0)
+  const { root, beside } = await system()
+  expect(beside.user.symlink("/usr/bin", "/work/link")).toBe(0)
   await expectHarmless(root, "/work/link")
   // Nor by way of one of the system's.
-  expect(others.symlink("/bin", ROOT_INO, "/work/further")).toBe(0)
+  expect(beside.user.symlink("/bin", "/work/further")).toBe(0)
   await expectHarmless(root, "/work/further")
   // What everybody may read, the page still reads.
   expect(await read(root, "/work/link/git")).toBe("the real git")
 })
 test("one of root's own links means nothing in a directory that programs can change", async () => {
-  const { root, files, others } = await system()
+  const { root, beside } = await system()
   // Programs can neither make one that is root's nor give it another name, but they can move the directory that has it.
   await root.symlink("/usr/bin", "/usr/sbin")
-  others.actFor(USER, USER)
-  expect(others.link(ROOT_INO, "/usr/sbin", ROOT_INO, "/work/bin")).toBe(-StoreErrno.PERM)
-  await asRoot(files, () => files.symlink("/usr/bin", ROOT_INO, "/work/bin"))
+  expect(beside.user.link("/usr/sbin", "/work/bin")).toBe(-StoreErrno.PERM)
+  expect(beside.system.symlink("/usr/bin", "/work/bin")).toBe(0)
   expect((await root.stat("/work/bin", { follow: false })).uid).toBe(0)
   await expectHarmless(root, "/work/bin")
 
-  await asRoot(files, () => files.mkdir(ROOT_INO, "/work/ours", 0o755))
-  await asRoot(files, () => files.symlink("/usr/bin", ROOT_INO, "/work/ours/link"))
+  expect(beside.system.mkdir("/work/ours")).toBe(0)
+  expect(beside.system.symlink("/usr/bin", "/work/ours/link")).toBe(0)
   await expectHarmless(root, "/work/ours/link")
   // The same in a directory of root's where everybody can give names, as in `/tmp`.
-  await asRoot(files, () => files.mkdir(ROOT_INO, "/usr/open", 0o755))
-  await asRoot(files, () => files.symlink("/usr/bin", ROOT_INO, "/usr/open/link"))
+  expect(beside.system.mkdir("/usr/open")).toBe(0)
+  expect(beside.system.symlink("/usr/bin", "/usr/open/link")).toBe(0)
   for (const mode of [0o777, 0o1777]) {
-    await asRoot(files, () => files.chmod(ROOT_INO, "/usr/open", mode))
+    expect(beside.root.chmod("/usr/open", mode)).toBe(0)
     await expectHarmless(root, "/usr/open/link")
   }
 })
 test("what the page makes behind a program's link is the program's", async () => {
-  const { root, others } = await system()
-  expect(others.mkdir(ROOT_INO, "/work/real", 0o755)).toBe(0)
-  expect(others.symlink("/work/real", ROOT_INO, "/work/link")).toBe(0)
+  const { root, beside } = await system()
+  expect(beside.user.mkdir("/work/real")).toBe(0)
+  expect(beside.user.symlink("/work/real", "/work/link")).toBe(0)
   await root.replaceFile("/work/link/replaced", bytesOf("x"), visible("behind"))
   await root.mkdir("/work/link/dir")
   await write(root, "/work/link/opened", "x")
@@ -97,14 +99,13 @@ test("what the page makes behind a program's link is the program's", async () =>
   expect(await Promise.all(owners)).toEqual([USER, USER, USER, 0])
 })
 test("a program's link in one of the system's directories is still the program's", async () => {
-  const { root, files, others } = await system()
+  const { root, beside } = await system()
   // As in `/tmp`, where everybody can make names.
-  await asRoot(files, () => files.mkdir(ROOT_INO, "/usr/open", 0o755))
-  await asRoot(files, () => files.chmod(ROOT_INO, "/usr/open", 0o1777))
-  others.actFor(USER, USER)
-  expect(others.symlink("/usr/bin", ROOT_INO, "/usr/open/link")).toBe(0)
+  expect(beside.system.mkdir("/usr/open")).toBe(0)
+  expect(beside.root.chmod("/usr/open", 0o1777)).toBe(0)
+  expect(beside.user.symlink("/usr/bin", "/usr/open/link")).toBe(0)
   await expectHarmless(root, "/usr/open/link")
   // The link stays when nobody can make any more.
-  await asRoot(files, () => files.chmod(ROOT_INO, "/usr/open", 0o755))
+  expect(beside.root.chmod("/usr/open", 0o755)).toBe(0)
   await expectHarmless(root, "/usr/open/link")
 })

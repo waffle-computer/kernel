@@ -13,7 +13,7 @@ import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { NotWritten, SEGMENT, SEGMENT_BLOCKS, Space } from "../../../store/disk/space.ts"
 import { mapBlocksFor } from "../../../store/disk/space-map.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { mounted } from "../mounted.ts"
+import { mounted } from "../in-typescript.ts"
 
 /** A volume whose file can't grow any more takes changes until only what is promised is still free, wherever that lies. */
 

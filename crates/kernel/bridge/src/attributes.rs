@@ -1,6 +1,6 @@
 //! What a file is, and what a program changes of it besides its names and bytes: `fstat`, `chmod`, `utimensat` and `access`.
 use crate::paths::tell;
-use crate::program::{Path, Span};
+use crate::program::{Path, Span, bad_address};
 use crate::registers::{self, Found};
 use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
@@ -85,7 +85,9 @@ pub fn told<const BYTES: u32>(
     out: u32,
     ask: impl Fn(i32) -> (Answer, Found),
 ) -> Here<u32> {
-    let out = Span::of(out, BYTES)?;
+    let Some(out) = Span::of(out, BYTES) else {
+        return bad_address();
+    };
     Starts::at(at).find(|at, _| {
         let (answer, found) = ask(at);
         let answer = answer.result();
@@ -105,7 +107,7 @@ pub extern "C" fn path_filestat_get(
 ) -> Done {
     const CALL: Call = Call::StatShort;
     turns(bytes);
-    let answer = Path::of(path, bytes).and_then(|path| {
+    let answer = Path::of(path, bytes).map_or_else(bad_address, |path| {
         told::<SHORT_STAT_BYTES>(directory, out, |directory| {
             path.send();
             registers::stat(directory, flags & wire::FOLLOW, path)
@@ -122,6 +124,7 @@ pub extern "C" fn path_filestat_get(
 pub extern "C" fn fd_filestat_get(fd: i32, out: u32) -> Done {
     const CALL: Call = Call::StatOpenShort;
     turns(0);
+    // It has no path and so never waits for names. After a wait `fd` would be where a path began, which isn't a descriptor here.
     let answer = told::<SHORT_STAT_BYTES>(fd, out, registers::fstat);
     match answer {
         Some(answer) => finish(CALL, 0, errno_of(answer)),
@@ -228,7 +231,12 @@ pub extern "C" fn path_access(
 ) -> Done {
     const CALL: Call = Call::Access;
     const ANY: i32 = may::READ | may::WRITE | may::SEARCH;
-    let asked = wanted & ANY | follow_bit(flags, follow::WITH_RIGHTS);
+    // As on Linux, before the path is looked at.
+    if (wanted & !ANY) | (flags & !wire::FOLLOW) != 0 {
+        turns(bytes);
+        return finish(CALL, bytes, Errno::EINVAL as i32);
+    }
+    let asked = wanted | follow_bit(flags, follow::WITH_RIGHTS);
     match with_path(directory, path, bytes, |directory, path| {
         registers::access(directory, asked, path)
     }) {

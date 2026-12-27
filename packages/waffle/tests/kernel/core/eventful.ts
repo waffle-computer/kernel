@@ -10,9 +10,8 @@ import {
   addWatchCalls,
   watchesOn,
   watchImports,
-  watchPath,
 } from "../../../kernel/core-ts/terminals/watch-calls.ts"
-import { F, type Kernel, modules, ROOT_INO, type Task } from "../core.ts"
+import { Flag, type Kernel, modules, type Task } from "../core.ts"
 import type { World } from "../world.ts"
 
 /** Each kernel has them once, because the last ones that are made hear of the changes. */
@@ -35,14 +34,9 @@ export function telling<Caller extends { readonly world: World }>(caller: Caller
   return caller
 }
 /** This process hears of all that happens to a file, or in a directory. */
-export function observe({ kernel, calls }: World, task: Task, path: string): void {
-  const { files } = eventsOf({ kernel, calls })
-  const inotify = kernel.fileWord(
-    calls.fileOf(task, files.create(task.slot, true, false)),
-    F.Target,
-  )
-  const add = (): number => watchPath(calls.files, files, inotify, ROOT_INO, path, ALL_CHANGES)
-  const watch = calls.files.withNames(() => kernel.update(add))
+export function observe({ by }: Pick<World, "by">, task: Task, path: string): void {
+  const inotify = by.call(task, "inotify_init1", Flag.NONBLOCK)
+  const watch = by.call(task, "inotify_add_watch", inotify, path, ALL_CHANGES)
   if (watch < 0) throw new Error(`nobody can watch ${path}: ${watch}`)
 }
 modules.imports.push((seat, guest, calls) => {

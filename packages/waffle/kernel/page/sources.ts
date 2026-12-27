@@ -6,6 +6,7 @@ const PROGRAM = "worker.js"
 const LANES = "lane-worker.js"
 const RUNNER = "runner.js"
 const DISK = "disk-worker.js"
+const DISPLAY = "display-worker.js"
 const ADMISSION = "admission-worker.js"
 const FORK_TOOL = "wafflify.wasm"
 const MANIFEST = "programs/manifest.json"
@@ -17,6 +18,8 @@ export interface WorkerSources {
   /** Runs one of those programs. */
   readonly runner: WorkerSource
   readonly disk: WorkerSource
+  /** Shows pictures, and serves the graphics card. */
+  readonly display: WorkerSource
 }
 /** Every address is absolute, because a Worker would read a relative one in its own way. */
 export interface Sources extends WorkerSources {
@@ -24,6 +27,8 @@ export interface Sources extends WorkerSources {
   readonly admission: string | undefined
   /** Makes what forked processes go on in, for programs that the build has not prepared. */
   readonly forkTool: () => string
+  /** The core in Rust, for a page that asks for it. */
+  readonly core: (() => string) | undefined
   /** Says which programs the system has. Their files lie beside it. */
   readonly manifest: string | undefined
 }
@@ -43,6 +48,7 @@ export function sourcesOf(
     lanes: workers.lanes ?? others.lanes,
     runner: workers.runner ?? others.runner,
     disk: workers.disk ?? others.disk,
+    display: workers.display ?? others.display,
   }
 }
 function filesIn(folder: URL): Sources {
@@ -52,8 +58,10 @@ function filesIn(folder: URL): Sources {
     lanes: file(LANES),
     runner: file(RUNNER),
     disk: file(DISK),
+    display: file(DISPLAY),
     admission: file(ADMISSION),
     forkTool: () => file(FORK_TOOL),
+    core: undefined,
     manifest: file(MANIFEST),
   }
 }

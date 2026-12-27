@@ -3,9 +3,10 @@ import { parseArgs } from "node:util"
 import { diskParts } from "./disk/long.ts"
 import { endOnSignals, parseJobs, parseSeed, type Seed } from "./engine.ts"
 import { lockParts } from "./lock/long.ts"
-import { type Part, runParts } from "./long-run.ts"
+import { type Part, runParts, seedsOf } from "./long-run.ts"
 import { partParts } from "./parts/long.ts"
 import { rustParts } from "./rust/long.ts"
+import { tabsSuite } from "./tabs/suite.ts"
 
 const USAGE = `Usage: bun run sim:long [options]
 
@@ -17,7 +18,13 @@ const USAGE = `Usage: bun run sim:long [options]
   --list            print the names of all parts
   --out DIR         where the traces of failures go`
 
-const parts: readonly Part[] = lockParts.concat(partParts, diskParts)
+/** A few minutes for one process. */
+const TABS_SEEDS = 20_000
+const parts: readonly Part[] = [seedsOf(tabsSuite, TABS_SEEDS)].concat(
+  lockParts,
+  partParts,
+  diskParts,
+)
 const all: readonly Part[] = parts.concat(rustParts)
 const IN_RUST = "in-rust"
 /** A whole name is that part alone. */

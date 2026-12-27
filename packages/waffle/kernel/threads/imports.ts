@@ -108,13 +108,14 @@ export function threadImports(
     )
     return 0
   }
-  const room: Room = {
+  const room: Required<Room> = {
     kind: RoomKind.MEMORY,
     blocks: 0,
     free: 0,
     available: 0,
     files: 0,
     freeFiles: 0,
+    flags: 0,
   }
   function statfs(
     dir: number,
@@ -128,6 +129,7 @@ export function threadImports(
     out >>>= 0
     const path = guest.path(ptr, len)
     if (path === undefined || !guest.holds(out, bytes)) return EFAULT
+    room.flags = 0
     const missing = calls.room(seat.proc, dir, path, (flags & FOLLOW) !== 0, room)
     if (missing === BLOCK) return BLOCK
     return missing < 0 ? -missing : writeRoom(out)
@@ -136,6 +138,7 @@ export function threadImports(
     if (bytes !== STATFS_BYTES) return EINVAL
     out >>>= 0
     if (!guest.holds(out, bytes)) return EFAULT
+    room.flags = 0
     const missing = calls.roomOf(seat.proc, fd, room)
     return missing < 0 ? -missing : writeRoom(out)
   }
@@ -151,7 +154,7 @@ export function threadImports(
     writeU64(view, out + Statfs.FREE_FILES, room.freeFiles)
     view.setUint32(out + Statfs.NAME_LENGTH, 255, true)
     view.setUint32(out + Statfs.FRAGMENT, BLOCK_SIZE, true)
-    view.setUint32(out + Statfs.FLAGS, STATFS_VALID, true)
+    view.setUint32(out + Statfs.FLAGS, STATFS_VALID | room.flags, true)
     return 0
   }
   const signalling: BlockingImport = {

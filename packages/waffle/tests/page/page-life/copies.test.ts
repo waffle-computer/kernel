@@ -7,6 +7,9 @@ import { pathToFileURL } from "node:url"
 import { RuntimeAvailabilityState as State } from "../../../core/control/page-owner.ts"
 import { createRuntime, runtimeAvailability } from "../../../kernel/page/api/start.ts"
 import { makeRuntime } from "../../kernel/page/api/fake-worker.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 type Copy = typeof import("../../../kernel/page/api/start.ts")
 const START = join(import.meta.dir, "../../../kernel/page/api/start.ts")

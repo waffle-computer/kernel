@@ -6,7 +6,40 @@ import { LivesProperty } from "./rules.ts"
 const { ALONE, FREE, WHOLE, WOKEN } = LockProperty
 const { CLEARED, GIVEN_UP, STOPPED, TABLES } = LivesProperty
 const { PROGRESS } = ThreadProperty
-const { BURIAL, DISK_STATE, KERNEL, LAYOUT, LIVES, LOCK } = Source
+const { BURIAL, DISK_STATE, KERNEL, LAYOUT, LIVES, LOCK, STORE } = Source
+
+/**
+ * The lock is free when the call hears that its Worker has to stop, and taken when the Worker says so. The core in Rust waits for the
+ * lock with the same code.
+ */
+export const winsTheLockAgain = fault(
+  "told-to-stop-and-wins-the-lock-again",
+  FREE,
+  LOCK,
+  "    this.releaseFor(this.owner)\n    this.onRetired()\n",
+  `    this.releaseFor(this.owner)
+    try {
+      this.onRetired()
+    } finally {
+      Atomics.compareExchange(this.words, Head.LOCK, 0, this.mine)
+    }
+`,
+)
+/**
+ * Beside the exception for a system that was given up. There the lock may stay taken only by a Worker that was told to stop before it
+ * won, and that is gone or whose call was cut off with the lock. This one ends in good order.
+ */
+export const takesTheLockAtItsEnd = fault(
+  "told-to-stop-and-takes-the-lock-at-its-end",
+  FREE,
+  LIVES,
+  "    tables.kernel.chaos = undefined\n    tidied(tables, context)\n",
+  `    tables.kernel.chaos = undefined
+    tidied(tables, context)
+    const { mutex } = tables.kernel
+    if (isTold) Atomics.compareExchange(mutex.words, Head.LOCK, 0, mutex.mine)
+`,
+)
 
 export const faults = [
   // As the lock was before the change "Never let two Workers have the kernel's lock when one of them is ended".
@@ -132,7 +165,7 @@ export const faults = [
     "    if (this.mutex.held() && this.mutex.take()) {\n",
     "    if (this.mutex.held()) {\n",
   ),
-  // Beside the exception for one that breaks down with a lock that it won after it was told to stop.
+  // Both are beside the exception for one that breaks down with a lock that it won after it was told to stop.
   fault(
     "told-to-stop-and-keeps-the-lock",
     FREE,
@@ -140,6 +173,8 @@ export const faults = [
     "    this.releaseFor(this.owner)\n    this.onRetired()\n",
     "    this.onRetired()\n",
   ),
+  winsTheLockAgain,
+  takesTheLockAtItsEnd,
   fault(
     "told-to-stop-and-keeps-what-it-had-left",
     ALONE,
@@ -153,6 +188,13 @@ export const faults = [
     LOCK,
     "(Atomics.load(this.words, at) | IS_RETIRED) + 1)",
     "(Atomics.load(this.words, at) | IS_RETIRED) + 2)",
+  ),
+  fault(
+    "page-leaves-handles-of-an-ended-worker-open",
+    CLEARED,
+    KERNEL,
+    "await this.whenTaken(() => handles.close(handle), Infinity, isPointless)",
+    "await this.whenTaken(() => 0 * handle, Infinity, isPointless)",
   ),
   fault(
     "undone-before-its-end",
@@ -175,5 +217,26 @@ export const faults = [
     KERNEL,
     "    this.retag(QUARANTINE_TAG + worker, 0)\n",
     "    this.retag(0, QUARANTINE_TAG + worker)\n",
+  ),
+  fault(
+    "asks-and-goes-on",
+    STOPPED,
+    KERNEL,
+    "  heed(): void {\n    if (this.mutex.isRetired) this.mutex.onRetired()\n",
+    "  heed(): void {\n    if (this.mutex.isRetired) return\n",
+  ),
+  fault(
+    "kept-handle-stays-open",
+    CLEARED,
+    STORE,
+    "  closeKept(): void {\n    if (this.kept === 0) return\n",
+    "  closeKept(): void {\n    if (this.kept >= 0) return\n",
+  ),
+  fault(
+    "kept-handle-closed-without-the-lock",
+    ALONE,
+    STORE,
+    "    if (this.kept === 0) return\n    this.begin()\n",
+    "    if (this.kept === 0) return\n",
   ),
 ]

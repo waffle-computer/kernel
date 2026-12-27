@@ -475,14 +475,12 @@ test("isolateReportDir hides STANDARDS_REPORT_DIR from isolated probes", async (
 })
 
 /**
- * Code that nothing can reach until the kernel opens windows and the graphics card, plays sound, links
- * modules into one memory group, or lets the page copy files out of a volume into an archive. A file
- * leaves this list in the change that calls it.
+ * Code that nothing can reach until the kernel plays sound, links modules into one memory group, or
+ * lets the page copy files out of a volume into an archive. A file leaves this list in the change
+ * that calls it.
  */
 const WAITING_FOR_THE_KERNEL = [
   "browser/audio/{audio-guest,owner,prepare-audio}.ts",
-  "browser/display/{eligibility,gpu-imports,launch-retention,owner,prepare-graphics,protocol,threaded-grant}.ts",
-  "browser/gpu/{gpu-guest,guest}.ts",
   "browser/media/media-guest.ts",
   "group/protocol.ts",
   "tests/gpu-{admission,disposal,fairness,grant-quota,malformed,ownership,payload-pressure,regrant,service-failure}-browser.ts",

@@ -65,7 +65,7 @@ the catalog store and the volume lease provider, plus an optional removal backen
 | Method                     | What it does                                                                                      |
 | -------------------------- | ------------------------------------------------------------------------------------------------- |
 | `create({ name })`         | Records a new workspace in the catalog.                                                           |
-| `list()`, `inspect(id)`    | Read the catalog only. With `{ liveness: true }` they also report `openElsewhere`.                |
+| `list()`, `inspect(id)`    | Read the catalog only.                                                                            |
 | `setMetadata(id, data)`    | Replaces the app's metadata on the catalog row, without opening the workspace.                    |
 | `open(id, options)`        | Takes the exclusive lease and returns a session with a `RootedFilesystem`. Honors `onBusy`.       |
 | `remove(id)`               | Takes exclusive authority, marks the volume deleting, removes its data, then updates the catalog. |
@@ -120,10 +120,31 @@ file:
 | No record, and only the first four saves of a volume   | Begins anew, and tells the page that all that was saved is gone |
 | No record, and any save after the first four           | Fails with `CORRUPT_DISK`, and changes nothing                  |
 | A damaged record, and no whole one                     | Fails with `CORRUPT_DISK`, and changes nothing                  |
+| A record that the device can't read, and no whole one  | Fails with `EIO`, and changes nothing                           |
+
+When one record is whole, the start goes on with it. Whatever the device can't read, a record or anything
+else, may be there the next time, so it never counts as damage. The start goes on without it when the rest
+leads to a whole volume, and otherwise fails with `EIO`. When only contents of the last save are wrong, it
+goes on too: reading them fails with `EIO`, and the page is told that changes may be missing.
+
+After a power cut, only a later save or the newer record can tell that a save is missing. When the device
+can't read a place where that could be, the start looks a few more times. Then it goes on, and tells the
+page that changes may be missing. Later starts say nothing once that place is written over: a place in the
+log as soon as the disk has nothing else to do, a record with the next save. So a page that only reads can
+hear of a record at each start.
+
+A start can't always tell whether the last save ever reached the disk, so it writes that one again before
+`fsync` confirms anything. When the device doesn't give a part of its contents in three looks, the rest is
+saved, reading that part fails with `EIO`, and the page is told, if it wasn't at the start, that changes
+may be missing.
 
 So a power cut never leaves a new site that can't start, and a volume that was saved more often than that
 is never begun anew. When only its records are gone, the contents of its files are still in there, but a
 rescue needs a whole record too, so there is no call yet that gets them out.
+
+When saved changes are missing, the runtime that opens the workspace tells its page through `onError`. The
+message begins with "the disk has lost" or "the disk may have lost". In a
+[joined workspace](#workspace-presence) that is the leader's runtime, and the followers hear nothing.
 
 ## Erase a corrupt named root
 
@@ -282,23 +303,41 @@ wrote is lost then. It stays in memory, and the runtime tries again:
 - `dispose()` goes on trying until shortly before `filesystem.shutdownTimeoutMs` is over, or until the page is
   hidden or left and gives the volume to others. The last second of that time, or the last quarter of a
   limit below four seconds, is for closing the volume. It also stops as soon as it hears that the site's
-  data was cleared. Then it reports that it could not save everything. What is left is gone, as it is when
-  the tab closes first.
+  data was cleared. Then it reports that it could not save everything. What is left is gone, and the next
+  page isn't told of it. When the tab closes before `dispose()` is done, the rest is gone too, but then
+  [the next page is told](#when-a-page-is-closed-before-everything-is-saved).
 
 A page finds out by calling `runtime.filesystem.sync()` after work that must not get lost. When that
 fails, keep the page open, and tell the person that their last changes are only in this tab until there
-is room. When the quota is used up, they can delete files of the site. When the device is full, that is
-not enough, and they have to make room on the device. When a later `sync()` returns, everything is saved.
+is room. They can delete files of the site, or make room on the device. When a later `sync()` returns,
+everything is saved.
 
 A volume keeps a few MiB of its file back, so that a deletion can be saved when the quota has nothing
-left. A browser gives a file its place on the device only when something is written there. So on a full
-device these MiB may not be there, and then a deletion is saved only after there is room again. The
-blocks of a deleted file are free after the save and four more flushes. Until then a power cut could
+left. That isn't enough on a device that is full itself. A browser lets a file get longer there, but gives
+it a place on the device only when something is written, and the few blocks that a deletion needs would
+be refused. So every volume that programs write to takes about 20 MiB more on the device: 16 MiB, and the
+few that were only kept back before. The runtime writes zeros there, once and in short pieces. It begins
+after a program's first save, goes on only while nothing has been saved for a second, and stops while the
+page is hidden. No save waits for all of it, and a volume that is only read writes nothing. 16 MiB is as
+much as the runtime usually keeps in memory of its files, so a deletion can be saved also when all of that
+has changed and waits.
+
+What an earlier page left in `/tmp` makes room on a full device too, already for the first save of a page.
+Only a write shows whether the device has room. So while such files are left, and fewer blocks are known to
+be there than that save needs, it writes zeros to the missing ones before anything else.
+
+When the tab closes before all of it is written, the next one goes on after its own first save. Until it
+is complete, and also when the quota or the device has no room for it, the volume works without it: on a
+full device a deletion may then be saved only once there is room again.
+
+The blocks of a deleted file are free after the save and four more flushes. Until then a power cut could
 bring the file back. When programs need these blocks, they wait for the flushes. When more blocks wait
 than are free, the runtime makes those flushes as soon as no program is waiting for the disk.
 
 A flush that fails is different. Nobody can tell then what reached the disk, so the runtime does not
-try again. Every later write and sync on the volume fails until it is mounted again.
+try again. Every later write and sync on the volume fails until it is mounted again. The next page that
+opens the volume sees what is there. When the last changes are missing, it
+[says so](#when-a-page-is-closed-before-everything-is-saved).
 
 In Firefox before 163, a site can't open its files for writing any more once its page was left while the
 whole device was full ([bug 2076609](https://bugzilla.mozilla.org/show_bug.cgi?id=2076609)). The files are
@@ -307,8 +346,49 @@ still there, and Firefox 163 opens them again.
 ## When a page is closed before everything is saved
 
 A page that is closed or loaded again saves what has changed, and waits up to a quarter of a second for
-it. When the disk needs longer, the last changes can be lost, and nobody is told yet. To be sure that
-something is saved, wait for `runtime.filesystem.sync()`.
+it. When the disk needs longer, the last changes can be lost, and that page can't tell anybody any more.
+So the next page with the same workspace does. The runtime's `onError` gets an error with the name
+`ChangesLostError`:
+
+```ts
+import { createRuntime, type ChangesLostError } from "@waffle-os/runtime"
+
+const isLoss = (error: unknown): error is ChangesLostError =>
+  error instanceof Error && error.name === "ChangesLostError"
+
+const runtime = createRuntime({
+  filesystem: { storage: "opfs", name: "notes" },
+  onError(error) {
+    if (!isLoss(error)) return console.error(error)
+    const since = error.since === 0 ? "the start" : new Date(error.since).toLocaleTimeString()
+    showWarning(`Changes in ${error.workspace} since ${since} were not saved.`)
+  },
+})
+```
+
+| Field       | What it says                                                                                        |
+| ----------- | --------------------------------------------------------------------------------------------------- |
+| `workspace` | The name of the workspace                                                                           |
+| `since`     | Everything that was changed until then is there. `0` when nothing was saved before, or nobody knows |
+| `until`     | When the page was closed                                                                            |
+
+Both times are in milliseconds since 1970. One page is told, once. In a [joined workspace](#workspace-presence)
+that is the leader. A page that has the workspace already hears it too: a hidden tab with a full disk can
+[give its storage up](#park-a-hidden-page) with changes that are only in its memory, and be closed later.
+While somebody can still go back to the old page, it has its changes, and nobody is told.
+
+A closed page with unsaved changes leaves a note in `localStorage`, under a key that begins with
+`waffle-unsaved:`. The next one compares it with what is on the disk, so a save that ends after the page
+was closed is no loss. Neither is what was only in `/tmp`, which every start empties. The next page looks for
+notes about a second after its start, so that nothing else waits for `localStorage`. Nobody is told:
+
+- of what a program still changes after its page was left, because the note is written before
+- when the page crashes, or the browser ends it while it is hidden, because it can't leave a note then
+- when the browser gives the page no `localStorage`, or that is full, or the app clears it
+- when Firefox itself ends within some seconds after the page, because it writes `localStorage` to the
+  disk later
+
+To be sure that something is saved, wait for `runtime.filesystem.sync()`.
 
 ## Without storage
 
@@ -365,12 +445,34 @@ storage failed stops the park for all of them, including a detached one still in
 handles takes tens of milliseconds each in Firefox, so a workspace with many open files parks more
 slowly there.
 
+What a program changes during the park's last save goes into a second one, if the first succeeded and
+took less than 125 ms. That time only decides whether the second save starts. The second has no limit of
+its own, and another owner waits until it is done. There is never a third. A `sync` that a program asks
+for during the first save is answered when the second one succeeds, but does not start one by itself.
+Without a second save it waits until the page has its storage back.
+
 A full disk does not stop a park. The page tries to save once more and then gives its storage up, so
-that another owner never waits for room. What could not be saved stays in the page's memory, and so does
-what a program changes once the park's last save has begun. It is saved when the page has its storage
+that another owner never waits for room. What could not be saved stays in the page's memory, and so can
+what a program changes once the last of these saves has begun. It is saved when the page has its storage
 back. It is lost when another owner has written to the workspace by then, or when the page ends first.
-`dispose()` and `presence.leave()` say so. A page that is simply closed or loaded again can't, and
-nothing tells the next page yet.
+`dispose()` and `presence.leave()` say so. After a page that is simply closed or loaded again,
+[the next page is told](#when-a-page-is-closed-before-everything-is-saved).
+
+A page that is left waits up to 250 ms for its last save. Chromium may then freeze the page to keep it for a
+person who goes back, and it stops the page's Workers in the middle of whatever they do. If the save isn't
+done by then, the page gives the rest of it up: the disk Worker closes the file before its next write, and
+the workspace stays as it was before that save. The page still has the changes in its memory and saves them when
+somebody goes back to it, unless another owner has written to the workspace meanwhile. Before it is frozen, the
+page waits up to 50 ms until its lock is free, because a frozen page would keep it from a tab that waits for the
+workspace.
+
+Chromium can also freeze a tab that is only in the background. Such a tab keeps its storage and its lock. A
+save that is under way ends in the same way, and no `sync` is answered while the tab is frozen. When the
+browser lets the tab go on, the disk Worker opens the file again and saves the changes. If the tab is closed
+instead, the next owner finds the workspace as it was before that save.
+
+Without this, Chromium up to version 160 can end the whole process of a page that was frozen during a save, and with
+it the page that was opened next. One late write could also reach the file after another owner has it.
 
 A page that becomes visible while the park still saves keeps its storage. One that hides again before
 it has its storage back stops asking for it, so another tab can have it.
@@ -608,22 +710,48 @@ attempt to delete. If the site has another root by then, it deletes nothing and 
 `OWNER_LOST`.
 
 In Chromium 159 with a profile on disk, even a listing through a pre-clear root or closing an old
-sync handle can delete files saved **after** the clear. A clear can overtake an operation already
-in progress. Close the site's tabs before clearing data. A page that loses its files this way can't
-close its volume either. Its `dispose()` waits for `shutdownTimeoutMs`, rejects with `OWNER_LOST`
-and lets the next page have the volume.
+sync handle can delete files saved **after** the clear, and so can the end of the Worker that has the
+handle. A clear can overtake an operation already in progress. Close the site's tabs before clearing
+data. A page that loses its files this way can't close its volume either. Its `dispose()` waits for
+`shutdownTimeoutMs`, rejects with `OWNER_LOST` and lets the next page have the volume.
 
-The disk Worker therefore looks at `site-sign` before it asks for the site's folder. In two short moments
-a clear can still leave the site without any working file call, in every tab:
+The disk Worker therefore looks at `site-sign`. At its start it does so while it asks for the site's
+folder, before its first lock. With the workspace's lock it compares that folder with the site's, looks
+at `site-sign` again, lists the folder, and looks once more before it asks for the volume's file. A start
+that has waited for the workspace, with `onBusy: "wait"` or a reload grace, also looks before it compares
+the folder. When another tab still has the file open, a start and `eraseCorrupt` look right before each
+new try. `eraseCorrupt` also looks before it closes the damaged file, and again before it removes it. Later
+checks look there before they compare the folder again. If `site-sign` shows a clear, they ask for nothing
+more and fail with `OWNER_LOST`. Without IndexedDB, or while that database gives no answer, they go on as if
+nothing was cleared. In two short moments a clear can still delete what a new tab has saved, or leave the
+site without any working file call, in every tab:
 
-- **Between two file calls of a page that is starting.** The next call is on its way by then, with a handle
-  from before the clear.
+- **Between two file calls of a page that is starting or runs `eraseCorrupt`.** The next call is on its way
+  by then, with a handle from before the clear. If that call is the one with which `eraseCorrupt` removes the
+  damaged file, it deletes the new tab's files and still reports success.
 - **While the Worker compares the folder because `site-sign` can't tell yet.** That is so in the first 20
   seconds of a new site, because a clear can delete the databases before the files. It is also so while
   the browser hasn't answered the first look at that database, which mostly takes milliseconds. A start
-  waits half a second for this answer and then goes on without it.
+  waits half a second for this answer and then goes on without it. If it had to wait for the workspace or
+  for the file, or if an error came, it waits up to a second longer. If the database gives its first answer
+  and is silent after that, a start waits for it once, for up to 20 seconds, and then goes on.
 
-A restart of the browser or a second clear repairs that. Chromium 161 no longer has this fault.
+A restart of the browser or a second clear brings the file calls back, but no deleted file. Chromium 161
+no longer has this fault.
+
+Chromium has another fault that 161 still shows. When the site is cleared while a sync handle is open, the
+call that closes that handle may never return, and its Worker hears nothing any more. `eraseCorrupt` looks at
+`site-sign` before it closes the file, which leaves only a clear between the two. A Worker that gives its file
+up, because its page is hidden or left, closes it right after the last save and doesn't look. WebKit stops the
+Workers of a page that is left within milliseconds and can keep that page for half an hour. If the file is
+still open by then, no other page can open the workspace for that long.
+
+So the page ends a silent Worker itself. It has its own connection to `site-sign`. When the browser has ended
+that connection, and the database is gone or has another text in it, the page gives the Worker a second to say
+so and looks once more. If that is still so, it ends the Worker. `onOwnershipLost` hears `"storage-lost"`, and
+`eraseCorrupt` fails with `OWNER_LOST`. A database that gives no answer, or still has the same text, never ends
+a Worker. So in Chromium without a working IndexedDB, a page whose Worker is caught in that call hears nothing,
+and has to be reloaded.
 
 When the initial root listing fails with `InvalidStateError`, Waffle compares root handles without
 listing again. If they match, the open reports `STORAGE_RESTART_REQUIRED`, including through the
@@ -641,18 +769,6 @@ Chromium also splits Web Locks when it clears every storage type: code that ran 
 and Workers started after it see different locks. A runtime the same page creates after such a
 clear cannot see its own Workers' lifetime locks and fails at startup as if its kernel Worker had
 exited. Reload the page instead; a reloaded page sees one set of locks.
-
-## Open elsewhere
-
-`list({ liveness: true })` and `inspect(id, { liveness: true })` add `openElsewhere` to each entry:
-whether another owner holds the workspace's lock right now, such as a runtime in another tab or this
-page's own runtime. Sessions and exports the same workspaces API object holds do not count. Waffle
-reads this with `navigator.locks.query()`, and in Chromium a query evicts every page of the origin
-that holds a Web Lock from the back/forward cache. That is why a plain `list()` or `inspect()` never
-queries them, and an empty catalog or a missing id never queries even when asked. A plain read takes
-the catalog's own lock only when the catalog looks damaged, to read it once more. A denied query
-fails with `EACCES`, any other failure with `EIO`. The answer is a snapshot for display: the owner
-may let go a moment later, and `open()` with its `EBUSY` decides who owns the workspace.
 
 ## App metadata
 

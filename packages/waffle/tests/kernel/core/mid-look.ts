@@ -8,18 +8,8 @@ import { Doomed, inRust, inTypeScript } from "./lost.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { Head } from "../core.ts"
-import {
-  broken,
-  clock,
-  copyOf,
-  newWorker,
-  OTHER,
-  restore,
-  stopClock,
-  type Tables,
-  tablesOf,
-  WORKER,
-} from "../world.ts"
+import { copyOf, restore, type Tables, tablesOf } from "../compared-tables.ts"
+import { broken, clock, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import {
@@ -144,10 +134,8 @@ class Meeting {
     this.steps = steps
   }
   private reader(): Hand {
-    const reader = readers.with({
-      ...newWorker(memory, at, OTHER, tasks, () => this.atStep()),
-      isForOneCall: false,
-    })
+    const other = newWorker(memory, at, OTHER, tasks, () => this.atStep())
+    const reader = readers.with(other.with({ isForOneCall: false }))
     for (const lock of [reader.world.kernel.mutex, reader.world.files.lock]) lock.mayPark = false
     if (this.isWarm) this.look(reader)
     restore(live, this.start)

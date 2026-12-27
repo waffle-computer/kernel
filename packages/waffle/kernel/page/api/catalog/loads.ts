@@ -66,11 +66,12 @@ export function check(
   given: unknown,
 ): PreparedReceipt | undefined {
   const receipt = given === undefined ? undefined : compare(path, is, given)
-  if (startsWith(bytes, SCRIPT)) return receipt
+  if (isScript(bytes)) return receipt
   if (!startsWith(bytes, WASM)) throw new NotRunnable(path, "is neither WebAssembly nor a script")
   if (!isWhole(bytes)) throw new NotRunnable(path, "is cut off")
   return receipt
 }
+export const isScript = (bytes: Uint8Array): boolean => startsWith(bytes, SCRIPT)
 const startsWith = (bytes: Uint8Array, magic: readonly number[]): boolean =>
   magic.every((byte, at) => bytes[at] === byte)
 /** Whether the last section ends where the file does. A server that gives a part of a file need not say so. */

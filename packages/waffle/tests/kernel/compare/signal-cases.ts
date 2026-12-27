@@ -14,7 +14,7 @@ import {
   THREAD_OVER,
 } from "../core.ts"
 import { as, type Cases, childOf, isOwn, mask, thread } from "./case.ts"
-import type { Program } from "./program.ts"
+import type { Answer, At, Program } from "./program.ts"
 
 /** As a program knows it. In the tables it is `KernelSignal.CANCEL`. */
 const CANCEL = 33
@@ -326,6 +326,22 @@ const THREADS: Cases = {
       p.kernel.stoodStill(child!.slot)
     },
   },
+  "a thread stands still for one that wants to copy their memory": {
+    prepare: (p) => {
+      thread(p)
+      p.kernel.setRunning(second(p), true)
+      p.kernel.holdThreads(p.task.slot)
+    },
+    call: (p) => {
+      const { slot } = p.task
+      const wakes: number[] = []
+      p.kernel.onWake = (woken) => void wakes.push(woken)
+      const before = p.kernel.areHeld(slot)
+      p.kernel.setRunning(second(p), false)
+      for (const stands of [second(p), slot]) p.kernel.stoodStill(stands)
+      return [before, p.kernel.areHeld(slot), wakes.map((woken) => woken === slot)].join()
+    },
+  },
   "the end of a thread that no signal may cut short": {
     prepare: (p) => p.kernel.critical(thread(p), 1),
     call: (p) => p.kernel.end(second(p), THREAD_OVER),
@@ -334,7 +350,7 @@ const THREADS: Cases = {
 
 /** The tables of both versions say the same then, however long one took. */
 const NEVER_MS = Infinity
-/** So long that no beat has been missed, whenever this runs. */
+/** Longer than the gap between preparation and the call, and longer than the clock has run since zero. */
 const BEAT_MS = 1e13
 const told = ({ left, every }: AlarmSetting): string => `${left} ${every}`
 /** Answers what there was before. */
@@ -353,6 +369,28 @@ function overdue(p: Program, how: Parameters<typeof alarm>[1] = {}): void {
   alarm(p, how)
   for (const half of [P.AlarmAt, P.AlarmAt + 1]) p.kernel.setProc(p.task.home, half, 0)
 }
+/** The clocks of `setitimer`. */
+enum Timer {
+  REAL,
+  VIRTUAL,
+  PROF,
+}
+/** Seconds and microseconds. */
+type Time = readonly [seconds: bigint, rest: bigint]
+/** The longest interval a program can request in whole seconds. */
+const LONGEST: Time = [2n ** 63n - 1n, 0n]
+/** Leave room for the elapsed milliseconds to be represented when the caller reads the old setting. */
+const LATER: Time = [BigInt(BEAT_MS / 1000), 0n]
+const [NO_TIME, SHORT, QUARTER]: readonly [Time, Time, Time] = [
+  [0n, 0n],
+  [1n, 1n],
+  [0n, 250_000n],
+]
+const OUTSIDE = { at: -8 } as const
+const setting = (left: Time, every: Time): Uint8Array =>
+  new Uint8Array(BigInt64Array.from(every.concat(left)).buffer)
+const setTimer = (p: Program, left: Time, every: Time = NO_TIME, old?: null | At): Answer =>
+  p.call("itimer_set", Timer.REAL, setting(left, every), old)
 const ring = (p: Program): number => ringAlarm(p.kernel, p.task.slot)
 const ALARMS: Cases = {
   "set an alarm": { call: (p) => alarm(p, { every: 250 }) },
@@ -371,6 +409,48 @@ const ALARMS: Cases = {
   "read an alarm": { prepare: (p) => alarm(p, { every: 250 }), call: alarmSet },
   "read an alarm that is late": { prepare: (p) => overdue(p), call: alarmSet },
   "read an alarm that isn't set": { call: alarmSet },
+  "a program sets its alarm": {
+    prepare: (p) => setTimer(p, LATER, QUARTER),
+    call: (p) => [setTimer(p, SHORT, SHORT), setTimer(p, LONGEST, SHORT, null)].join(),
+  },
+  "a program sets its alarm in another thread": {
+    prepare: (p) => alarm(p, { slot: thread(p), left: BEAT_MS }),
+    call: (p) => setTimer(p, SHORT),
+  },
+  "a program stops its alarm": {
+    prepare: (p) => setTimer(p, LATER, QUARTER),
+    call: (p) => [setTimer(p, NO_TIME), p.call("itimer_get", Timer.REAL)].join(),
+  },
+  "a program reads its alarm": {
+    prepare: (p) => setTimer(p, LATER, QUARTER),
+    call: (p) => p.call("itimer_get", Timer.REAL),
+  },
+  "a program reads its alarm that is late": {
+    prepare: (p) => overdue(p, { every: BEAT_MS }),
+    call: (p) => p.call("itimer_get", Timer.REAL),
+  },
+  "a program asks for clocks that are not there": {
+    call: (p) =>
+      [Timer.VIRTUAL, Timer.PROF, Timer.PROF + 1, -1]
+        .flatMap((which) => [
+          p.call("itimer_get", which),
+          p.call("itimer_set", which, setting(LATER, NO_TIME)),
+        ])
+        .join(),
+  },
+  "a program sets its alarm to a time before 0": {
+    prepare: (p) => setTimer(p, LATER),
+    call: (p) => [setTimer(p, [-1n, 0n]), setTimer(p, LATER, [-1n, 0n])].join(),
+  },
+  "a program sets its alarm with a wrong pointer": {
+    prepare: (p) => setTimer(p, LATER),
+    call: (p) =>
+      [
+        p.call("itimer_get", Timer.REAL, OUTSIDE),
+        p.call("itimer_set", Timer.REAL, OUTSIDE),
+        setTimer(p, NO_TIME, NO_TIME, OUTSIDE),
+      ].join(),
+  },
   "the alarm rings": {
     prepare: (p) => {
       handled(p, KernelSignal.ALRM)

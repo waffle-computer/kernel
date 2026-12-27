@@ -11,7 +11,7 @@ import {
   Kernel,
   type KernelLayout,
   kernelLayout,
-  MEMORY_PLACES,
+  MEMORY_PAGES,
   newMemory,
   PAGE,
   PAGE_OWNER,
@@ -108,10 +108,13 @@ export function memoryMachine(isOnDisk: boolean, maxBytes: number, lastCalls: La
     files,
     image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
     watches: () => addedTo(kernel).watches,
+    serveGraphics: () => {},
+    dropGraphics: () => {},
     bring: () => Promise.resolve(-StoreErrno.IO),
     compileAhead: () => Promise.resolve(),
     placeCopies: () => {},
     packedProblem: () => undefined,
+    openLanes: () => Promise.reject(new Error("no program can start here")),
     stop: () => {
       disk?.stop()
       return Promise.resolve(true)
@@ -126,7 +129,7 @@ function formatFor(memory: SharedArrayBuffer, at: KernelLayout, most: number): v
   w[Head.PAGE_HIGH] = at.pages - most
 }
 function diskIn(memory: SharedArrayBuffer, at: KernelLayout): DiskTurns {
-  const disk = openVolume(memory, at, DISK_OWNER + 1, new MemoryFile(), MEMORY_PLACES)
+  const disk = openVolume(memory, at, DISK_OWNER + 1, new MemoryFile(), MEMORY_PAGES)
   const kernel = new Kernel(memory, at, DISK_OWNER)
   disk.onAnswered = () => kernel.wakeDiskWaiters()
   return new DiskTurns(new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT), disk)

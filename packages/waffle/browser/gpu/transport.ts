@@ -100,6 +100,10 @@ export class LogicalAppend {
     this.#source = bytes
     this.#chunkBytes = minimum(ring.capacity / 2, GPU_LIMITS.copyBytes)
   }
+  /** The same bytes again, for a caller whose memory may have moved since. */
+  goOnWith(bytes: Uint8Array): void {
+    if (this.#source) this.#source = bytes
+  }
   advance(budget: number = GPU_LIMITS.copyBytes): AppendProgress {
     if (!integer(budget) || budget < GPU_COMMAND_HEADER_BYTES)
       throw new RangeError("Invalid append budget")

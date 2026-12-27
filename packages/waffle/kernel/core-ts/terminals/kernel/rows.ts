@@ -18,6 +18,8 @@ export enum Event {
   WriteWait = ReadWait + LIST_WORDS,
   WORDS = WriteWait + LIST_WORDS,
 }
+/** `Timer.Ticks` has room for so many. The next bit is for Rust, see `Ticks` in `ground/src/tables/events.rs`. */
+export const MOST_TICKS = 2 ** 30 - 1
 /** Nobody watches the clock for a timer. Whoever waits for one sleeps no longer than until its moment, and then finds it due. */
 export enum Timer {
   State = 0,

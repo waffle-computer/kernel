@@ -26,6 +26,9 @@ export class ToldFile implements OpenFile {
   get isLost(): boolean {
     return this.file.isLost
   }
+  get wasStopped(): boolean {
+    return this.file.wasStopped ?? false
+  }
   get looking(): Promise<void> | undefined {
     return this.file.looking
   }

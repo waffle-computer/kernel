@@ -4,6 +4,7 @@ import type { PackageProgram, ProgramDefinition } from "../../types/programs.ts"
 import { tell } from "../../own/callbacks.ts"
 import { NotBuiltYet } from "../not-built.ts"
 import type { Page } from "../page.ts"
+import type { Adapters } from "./adapters.ts"
 import type { Catalog } from "./catalog.ts"
 import type { Registered } from "./installer.ts"
 import { plansOf } from "./plan.ts"
@@ -14,10 +15,9 @@ import { ownBytes } from "../../../../core/own-bytes.ts"
  * again. It throws at once when something is wrong or the path is taken. Whatever goes wrong later, `onLoad` hears of it.
  */
 export const registering =
-  (page: Page, catalog: Catalog) =>
+  (page: Page, catalog: Catalog, adapters: Adapters) =>
   (path: string, definition: ProgramDefinition): (() => void) => {
     const { adapter, script, source, prepared, preload, onLoad } = definition
-    if (adapter !== undefined) throw new NotBuiltYet("registerProgram with an adapter")
     if (script || !source) throw new NotBuiltYet("registerProgram with a script")
     // The page may change its own bytes later.
     const own = typeof source === "function" ? source : ownBytes(source)
@@ -28,6 +28,7 @@ export const registering =
     }
     page.ending.mustGoOn()
     const [plan] = plansOf([program])
+    const known = adapter === undefined ? undefined : adapters.of(adapter)
     const { owners } = catalog
     owners.claim([path])
     const hear =
@@ -35,7 +36,7 @@ export const registering =
     const enter = async (): Promise<Registered | undefined> => {
       try {
         const { installer } = await catalog.parts()
-        return installer.register(plan!, hear)
+        return installer.register(plan!, hear, known)
       } catch (error) {
         owners.free([path])
         if (onLoad) tell(onLoad, { kind: ProgramLoadKind.ERROR, error })

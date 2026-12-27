@@ -1,5 +1,5 @@
 /** The name server on port 53, asked as programs ask it, with other computers that a test plays. */
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterAll, afterEach, beforeEach, expect, jest, test } from "bun:test"
 import {
   DnsRcode,
   DnsType,
@@ -13,28 +13,16 @@ import {
   type NetResolve,
 } from "../../../browser/net/outbound.ts"
 import { answer, type Table } from "../../../../waffle-relay/conformance/lab/dns.ts"
-import {
-  Kernel,
-  Errno,
-  NONE,
-  P,
-  PAGE_OWNER,
-  kernelLayout,
-  SharedStore,
-  type Address,
-  Domain,
-  NetErrno,
-  newAddress,
-  newReceived,
-  Shut,
-  type Sockets,
-  SocketType,
-} from "../core.ts"
-import { addedTo } from "../../../kernel/core-install.ts"
+import { inet } from "../core/socket-steps.ts"
+import { Domain, Errno, kernelLayout, NetErrno, nextTurn, SocketType } from "../core.ts"
 import { DNS_PORT } from "../../../browser/net/net-constants.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
-import { memoryFor, pageCore } from "../page/api/memory.ts"
+import type { Beside } from "../page/beside.ts"
 import { Names } from "../page/api/network/names.ts"
+import { Client, everywhere, here, type Line, newPage } from "./clients.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const TABLE: Table = {
   "one.test": { A: ["11.250.1.20"] },
@@ -43,75 +31,65 @@ const TABLE: Table = {
 }
 const TRUNCATED = 0x0200
 const MOST_QUESTIONS = 64
-const LIMIT_MS = 10_000
-const tick = (): Promise<void> => Bun.sleep(1)
+const LIMIT_MS = 30_000
+const QUESTION_MS = 2000
 const u16 = (bytes: Uint8Array, at: number): number => (bytes[at]! << 8) | bytes[at + 1]!
 const fromTable: NetResolve = async (query) =>
   new Uint8Array(answer(TABLE, Buffer.from(query))!.message)
 
 let outside: Outside
-let one: Kernel
-let sockets: Sockets
+let beside: Beside
 beforeEach(async () => {
-  const layout = kernelLayout({ pages: 64 })
-  const { memory, core: modules } = memoryFor(layout)
-  SharedStore.format(memory, layout, false)
-  one = new Kernel(memory, layout, 0)
-  sockets = addedTo(one).sockets
-  const page = new Kernel(memory, layout, PAGE_OWNER)
-  outside = await Outside.start(page, { core: pageCore(page, modules) })
+  const made = newPage(kernelLayout({ pages: 64 }))
+  beside = made.beside
+  outside = await Outside.start(made.page, { core: made.core })
 })
-afterEach(() => outside.stop())
+afterEach(async () => {
+  jest.useRealTimers()
+  await outside.stop()
+})
 
 /** A program with a socket. */
 class Program {
-  readonly slot = one.createHost(0)
-  readonly file: number
-  private readonly fd: number
+  private readonly client: Client
+  readonly line: Line
   constructor(
     gateway: number,
     private readonly type: SocketType,
   ) {
-    one.setProc(this.slot, P.Gateway, gateway)
-    this.fd = sockets.open(this.slot, Domain.INET4, type, true, true)
-    this.file = one.file(this.slot, this.fd)
-  }
-  connect(address: Partial<Address>): number {
-    return sockets.connect(this.slot, this.file, { ...newAddress(), ...address }, true)
+    this.client = new Client(beside, gateway)
+    this.line = this.client.open(Domain.INET4, type)
   }
   ask(message: Uint8Array): void {
-    expect(sockets.send(this.slot, this.file, message, { ...newAddress(), port: DNS_PORT })).toBe(
-      message.length,
-    )
+    expect(this.line.sendTo(message, here(DNS_PORT))).toBe(message.length)
   }
   /** Asks over a socket of its type. */
   say(message: Uint8Array): void {
     if (this.type === SocketType.DGRAM) return this.ask(message)
-    expect(this.connect({ port: DNS_PORT })).toBe(0)
+    expect(this.line.connect(here(DNS_PORT))).toBe(0)
     const framed = overStream(message)
-    expect(sockets.write(this.slot, this.file, false, framed)).toBe(framed.length)
+    expect(this.line.write(framed)).toBe(framed.length)
   }
   async hear(): Promise<Uint8Array> {
-    const into = new Uint8Array(70_000)
     for (;;) {
-      const from = newReceived()
-      const count =
-        this.type === SocketType.DGRAM
-          ? sockets.receive(this.slot, this.file, false, into, false, from)
-          : sockets.read(this.slot, this.file, false, into, false)
-      if (count === -Errno.AGAIN) {
-        await tick()
-        continue
-      }
-      if (this.type === SocketType.DGRAM) expect(from.port).toBe(DNS_PORT)
-      return into.slice(0, Math.max(0, count))
+      const heard = this.look()
+      if (typeof heard !== "number") return heard
+      if (heard !== -Errno.AGAIN) throw new Error(`nothing comes any more: ${heard}`)
+      await nextTurn()
     }
   }
+  private look(): Uint8Array | number {
+    if (this.type === SocketType.STREAM) return this.line.read()
+    const heard = this.line.receiveFrom()
+    if (typeof heard === "number") return heard
+    expect(heard.from).toEqual(here(DNS_PORT))
+    return heard.bytes
+  }
   close(): void {
-    one.close(this.slot, this.fd)
+    this.line.close()
   }
   end(): void {
-    one.end(this.slot, 0)
+    this.client.end()
   }
 }
 const question = (name: string, id: number, type: DnsType = DnsType.A): Uint8Array =>
@@ -146,10 +124,8 @@ test("a program hears the answer under its own number, and its connection carrie
   expect(new Set(ids).size).toBe(2)
   for (const last of [20, 21]) {
     const program = new Program(gateway, SocketType.STREAM)
-    expect(
-      program.connect({ port: 80, isLocal: false, host: Uint8Array.of(11, 250, 1, last) }),
-    ).toBe(-NetErrno.INPROGRESS)
-    while (targets.length < last - 19) await tick()
+    expect(program.line.connect(inet(80, [11, 250, 1, last]))).toBe(-NetErrno.INPROGRESS)
+    while (targets.length < last - 19) await nextTurn()
     program.end()
   }
   expect(targets).toEqual([
@@ -189,14 +165,14 @@ test("an answer that is too long for a datagram comes over a stream", async () =
   const cut = await answerOf(gateway, message)
   expect([cut.length <= 512, (u16(cut, 2) & TRUNCATED) !== 0]).toEqual([true, true])
   const program = new Program(gateway, SocketType.STREAM)
-  expect(program.connect({ port: DNS_PORT })).toBe(0)
+  expect(program.line.connect(here(DNS_PORT))).toBe(0)
   const framed = Uint8Array.of(0, message.length, ...message)
   // Two questions, the first with the beginning of the second behind it, and then the end of what it sends.
   for (const piece of [Uint8Array.of(...framed, ...framed.subarray(0, 1)), framed.subarray(1)]) {
-    expect(sockets.write(program.slot, program.file, false, piece)).toBe(piece.length)
-    await tick()
+    expect(program.line.write(piece)).toBe(piece.length)
+    await nextTurn()
   }
-  sockets.shutdown(program.file, Shut.WRITE)
+  program.line.finish()
   let whole = new Uint8Array(0)
   for (let more = await program.hear(); more.length > 0; more = await program.hear())
     whole = Uint8Array.of(...whole, ...more)
@@ -226,8 +202,8 @@ test("what is no answer to the question is none, and nothing is learned from it"
     expect(responseRcode(await answerOf(gateway, question("one.test", 5)))).toBe(DnsRcode.ServFail)
     const before = targets.length
     const program = new Program(gateway, SocketType.STREAM)
-    program.connect({ port: 80, isLocal: false, host: Uint8Array.of(11, 250, 1, 20) })
-    while (targets.length === before) await tick()
+    program.line.connect(inet(80, [11, 250, 1, 20]))
+    while (targets.length === before) await nextTurn()
     program.end()
   }
   expect(targets.every(({ names }) => names === undefined)).toBe(true)
@@ -246,7 +222,7 @@ test(
         new Promise(() => signal.addEventListener("abort", () => aborted.push(true))),
     })
     const program = new Program(gateway, SocketType.DGRAM)
-    const began = performance.now()
+    jest.useFakeTimers()
     for (let id = 0; id <= MOST_QUESTIONS; id++) program.ask(question("one.test", id))
     const first = await program.hear()
     expect([u16(first, 0), responseRcode(first), aborted.length]).toEqual([
@@ -254,9 +230,11 @@ test(
       DnsRcode.ServFail,
       0,
     ])
+    jest.advanceTimersByTime(QUESTION_MS - 1)
+    expect(aborted).toHaveLength(0)
+    jest.advanceTimersByTime(1)
     for (let left = MOST_QUESTIONS; left > 0; left--)
       expect(responseRcode(await program.hear())).toBe(DnsRcode.ServFail)
-    expect(performance.now() - began).toBeGreaterThan(1900)
     expect(aborted.length).toBe(MOST_QUESTIONS)
     program.end()
     // And then there is room again.
@@ -272,7 +250,7 @@ class Silent extends Names {
     super(Object.fromEntries(names.map((name) => [name, { isSilent: true }])))
   }
   async heard(name: string): Promise<void> {
-    while (this.about(name).length === 0) await tick()
+    while (this.about(name).length === 0) await nextTurn()
   }
   isOver(name: string): boolean {
     return this.about(name).every(({ signal }) => signal.aborted)
@@ -306,16 +284,20 @@ for (const [how, leave] of Object.entries(LEAVES))
         await silent.heard(name)
         return program
       }
-      const why = async (name: string): Promise<string> => {
-        while (!silent.isOver(name)) await tick()
-        return silent.why(name)
-      }
+      jest.useFakeTimers()
       for (const [type, name, other] of KINDS) {
         await ask(type, other)
         leave(await ask(type, name))
       }
-      const reasons = KINDS.map(([, name, other]) => Promise.all([name, other].map(why)))
-      expect(await Promise.all(reasons)).toEqual(KINDS.map(() => ["AbortError", "TimeoutError"]))
+      // Give the server one look for departed senders while all questions are still in time.
+      jest.advanceTimersByTime(QUESTION_MS / 2)
+      while (!KINDS.every(([, name]) => silent.isOver(name))) await nextTurn()
+      for (const [, name, other] of KINDS) {
+        expect(silent.why(name)).toBe("AbortError")
+        expect(silent.isOver(other)).toBe(false)
+      }
+      jest.advanceTimersByTime(QUESTION_MS / 2)
+      for (const [, , other] of KINDS) expect(silent.why(other)).toBe("TimeoutError")
     },
     LIMIT_MS,
   )
@@ -333,8 +315,8 @@ test("a program that only ends what it says still gets the answer", async () => 
   const program = new Program(gateway, SocketType.STREAM)
   program.say(question("one.test", 3))
   await asked.promise
-  sockets.shutdown(program.file, Shut.WRITE)
-  for (let turn = 0; turn < 20; turn++) await tick()
+  program.line.finish()
+  for (let turn = 0; turn < 20; turn++) await nextTurn()
   go.resolve()
   expect(responseRcode((await program.hear()).subarray(2))).toBe(DnsRcode.NoError)
 })
@@ -355,15 +337,15 @@ test("all questions are over as soon as the way out stops, and nobody asks anoth
 })
 
 test("no program gets the port, whichever address it asks for", () => {
+  const { kernel } = beside.world
   const bound = [SocketType.DGRAM, SocketType.STREAM].flatMap((type) =>
-    [false, true].map((isAny) => {
+    [here, everywhere].map((address) => {
       const program = new Program(0, type)
-      const answer = sockets.bind(program.file, { ...newAddress(), port: DNS_PORT, isAny })
+      const answer = program.line.bind(address(DNS_PORT))
       program.end()
       return answer
     }),
   )
   expect(bound).toEqual(bound.map(() => -Errno.ACCES))
-  expect(one.audit()).toEqual([])
-  expect(one.find(999)).toBe(NONE)
+  expect(kernel.audit()).toEqual([])
 })

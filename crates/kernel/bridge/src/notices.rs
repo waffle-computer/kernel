@@ -1,6 +1,6 @@
 //! `inotify_init1`, `inotify_add_watch` and `inotify_rm_watch`.
 use crate::events::make;
-use crate::program::Path;
+use crate::program::{Path, bad_address};
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::{once_free, or_negative, registers};
 use abi::layout::FileKind;
@@ -35,7 +35,7 @@ pub extern "C" fn inotify_init1(flags: i32) -> Done {
 #[unsafe(export_name = "runtime_fs.inotify_add_watch")]
 pub extern "C" fn inotify_add_watch(fd: i32, path: u32, bytes: u32, mask: i32) -> Done {
     turns(bytes);
-    let added = Path::of(path, bytes).and_then(|path| {
+    let added = Path::of(path, bytes).map_or_else(bad_address, |path| {
         once_free(|| {
             path.send();
             registers::watch_file(fd, mask, path)

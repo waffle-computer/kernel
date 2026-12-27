@@ -58,7 +58,16 @@ export interface DisplayPresentationTarget {
   isLive(id: number): boolean
   /** Display memory of the image on screen, which stays there until the next one is published. */
   visibleBytes(id: number): number
-  stage(id: number, bitmap: ImageBitmap, width: number, height: number): StagedGpuBitmap
+  /** `painter` owns the picture once it is published. */
+  stage(
+    id: number,
+    bitmap: ImageBitmap,
+    width: number,
+    height: number,
+    painter: object,
+  ): StagedGpuBitmap
+  /** Clears the surface if it still shows a picture of `painter`. */
+  wipe(id: number, painter: object): void
   registerFrameListener(id: number, listener: DisplayFrameListener): () => void
   registerCleanupHook(id: number, cleanup: () => void): () => void
 }

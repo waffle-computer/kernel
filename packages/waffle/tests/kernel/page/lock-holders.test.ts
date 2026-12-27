@@ -2,7 +2,7 @@
  * Two may never have the lock at once, also when a Worker is ended while it has it. One thread plays the page and all Workers.
  * The lock's `chaos` runs after a look at who has it and before what follows from that look, so each test has exactly one order.
  */
-import { expect, spyOn, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import {
   Condemned,
   DISK_OWNER,
@@ -18,6 +18,11 @@ import {
   loseDisk,
   newMemory,
 } from "../core.ts"
+import { Core } from "../core/builds.ts"
+import { chooseForFile } from "../scene.ts"
+
+// This tries objects that only the core in TypeScript has. The file goes with that one.
+await chooseForFile(afterAll, Core.TYPESCRIPT)
 
 /** Numbers of Workers. In the lock they are one more. */
 const [OTHER, GONE] = [2, 3] as const

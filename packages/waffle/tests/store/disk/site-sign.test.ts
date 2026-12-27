@@ -1,10 +1,14 @@
 import { afterEach, expect, setSystemTime, test } from "bun:test"
 import { type SignBook, SiteSign, youthLeft } from "../../../store/disk/site-sign.ts"
 import { oldSign, PlayedDatabases } from "./played-databases.ts"
+import { playTime } from "./played-time.ts"
 
 const NEVER = new Promise<never>(() => {})
 /** By then a clear is over that was under way before. */
 const CLEAR_MOST_MS = 20_000
+/** A start waits so long for the first answer, and whoever asks about the file so much longer. */
+const FIRST_LOOK_MS = 500
+const LATE_MS = 1000
 afterEach(() => void setSystemTime())
 
 const found = async (databases: PlayedDatabases): Promise<SiteSign> => {
@@ -188,33 +192,46 @@ test("nobody waits long for databases that stay silent, and only the first time"
 })
 
 test("a question without an answer may come from a clear, so the browser is listened to until that is over, and no longer", async () => {
+  using time = playTime()
   const databases = new PlayedDatabases()
   const isOver = TROUBLES["don't answer"]!(databases)
-  const sign = (await SiteSign.find(databases, MOST_MS))!
+  const finding = SiteSign.find(databases, MOST_MS)
+  await time.pass(MOST_MS)
+  const sign = (await finding)!
   await sign.isKept()
   const { looking } = sign
-  await Bun.sleep(MOST_MS / 2)
-  const askedAt = performance.now()
+  expect(looking).toBeDefined()
+  await time.pass(MOST_MS / 2)
   // It begins anew with each question.
   await sign.isKept()
+  await time.pass(MOST_MS - 5)
   expect(sign.looking).toBe(looking)
-  await looking
-  expect([performance.now() - askedAt >= MOST_MS, sign.looking]).toEqual([true, undefined])
+  await time.pass(10)
+  expect(sign.looking).toBeUndefined()
   isOver()
-  while (!sign.isOld) await Bun.sleep(1)
-  expect([await sign.isKept(), sign.looking]).toEqual([true, undefined])
+  await time.pass(MOST_MS)
+  const asking = sign.isKept()
+  await time.pass(5)
+  expect([sign.isOld, await asking, sign.looking]).toEqual([true, true, undefined])
 })
 
 test("the browser is also listened to beyond the end of the first look, if somebody asked shortly before that", async () => {
+  using time = playTime()
   const databases = new PlayedDatabases()
   databases.ready = NEVER
   // A little longer than a question waits.
   const mostMs = 1600
-  const sign = (await SiteSign.find(databases, mostMs))!
-  expect(await sign.isKept()).toBe(true)
-  const askedAt = performance.now()
-  await sign.looking
-  expect(performance.now() - askedAt).toBeGreaterThan(mostMs / 2)
+  const finding = SiteSign.find(databases, mostMs)
+  await time.pass(FIRST_LOOK_MS)
+  const sign = (await finding)!
+  const { looking } = sign
+  const asking = sign.isKept()
+  await time.pass(LATE_MS)
+  expect(await asking).toBe(true)
+  await time.pass(mostMs - 100)
+  expect(sign.looking).toBe(looking)
+  await time.pass(200)
+  expect(sign.looking).toBeUndefined()
 })
 
 const gone = (): Promise<never> => Promise.reject(new Error("ended"))

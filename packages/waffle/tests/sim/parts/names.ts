@@ -4,6 +4,7 @@ import {
   KernelRows as K,
   ModuleRows as M,
   SMALL_PIPE_BYTES,
+  TerminalRow,
   WORD_BYTES,
 } from "../../kernel/core.ts"
 import { AT, nameOf as nameInStore } from "../lock/tables.ts"
@@ -27,7 +28,7 @@ const TABLES: readonly Table[] = [
   table("pipe", K.PIPE_BASE, K.I.WORDS, K.I),
   table("worker", K.WORKER_BASE, K.W.WORDS, K.W),
   table("block", K.BLOCK_BASE, 1),
-  table("terminal", K.TERMINAL_BASE, K.T.WORDS, K.T),
+  table("terminal", K.TERMINAL_BASE, K.T.WORDS, { ...K.T, ...TerminalRow }),
   table("memory", K.MEMORY_BASE, K.M.WORDS, K.M),
   table("queue", K.QUEUE_BASE, 1),
   table("known program", K.KNOWN_BASE, 1),

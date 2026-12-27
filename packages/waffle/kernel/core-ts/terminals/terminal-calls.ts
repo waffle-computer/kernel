@@ -108,7 +108,10 @@ export function terminalImports(seat: Seat<Task>, guest: Guest, calls: CombinedC
     // It waits only when it sends SIGTTOU to a job in the background.
     "runtime_proc.tty_ioctl": {
       arity: 3,
-      call: (fd: number, request: number, arg: number) => calls.ioctl(seat.proc, fd, request >>> 0, arg >>> 0, guest.view),
+      call: (fd: number, request: number, arg: number) => {
+        guest.follow()
+        return calls.ioctl(seat.proc, fd, request >>> 0, arg >>> 0, guest.view)
+      },
       restart: Restart.SYS,
       interrupted: () => -EINTR,
     },

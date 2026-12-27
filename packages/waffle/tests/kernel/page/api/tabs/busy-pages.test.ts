@@ -1,6 +1,6 @@
 /** A page can be busy for seconds, and hears then what the browser has decided long ago. Nobody else may have to wait for it. */
 import { afterEach, expect, test } from "bun:test"
-import { LOCK, PlayedSite, type PlayedTab, quiet, until } from "./played-site.ts"
+import { IMPATIENT, LOCK, PlayedSite, type PlayedTab, quiet, until } from "./played-site.ts"
 
 const sites: PlayedSite[] = []
 function site(): PlayedSite {
@@ -88,7 +88,7 @@ test("a tab that goes on with the next leader has left the line behind the last 
   a!.isBusy()
   // The browser takes the volume from the disk Worker, and not yet the other lock.
   await all.locks.request(LOCK, { steal: true }, () => undefined)
-  const c = all.open("c")
+  const c = all.open("c", IMPATIENT)
   await b!.follows(c)
   await b!.standsInLine()
   await a!.isFree("locks")
@@ -175,6 +175,25 @@ test("a tab that joins and leads doesn't ask who has which lock, because Chromiu
   await a.leads()
   expect(all.locks.queries).toBe(0)
 })
+test.each([
+  { does: "leads", role: "leader", next: () => {} },
+  { does: "has parked", role: "parked", next: (tab: PlayedTab) => tab.hide() },
+])(
+  "a tab that $does doesn't ask who has which lock when the last leader, whose page was busy, still says that it leads",
+  async ({ role, next }) => {
+    const all = site()
+    const [a, b] = await tabsOf(all, "a", "b")
+    a!.isBusy()
+    a!.endDisk()
+    await b!.leads()
+    next(b!)
+    await quiet()
+    const [said, queries] = [a!.answers, all.locks.queries]
+    await a!.isFree("words")
+    expect(a!.answers).toBeGreaterThan(said)
+    expect([all.locks.queries - queries, b!.role, b!.starts]).toEqual([0, role, 1])
+  },
+)
 test("where the leader has nothing that a page could wait for, a tab looks now and then, but not while it is hidden", async () => {
   const all = site()
   all.locks.refuse = (name) => name.startsWith("turn:")

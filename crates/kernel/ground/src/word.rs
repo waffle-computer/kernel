@@ -198,6 +198,13 @@ impl<T: Stored<Bits = i32>> WithoutLock<'_, T> {
         self.0.exchange(from, to)
     }
 }
+impl WithoutLock<'_, u32> {
+    /// Takes these bits away, and leaves those alone that others set at the same moment.
+    #[inline(always)]
+    pub fn clear(self, bits: u32) {
+        self.0.clear_bits(bits);
+    }
+}
 impl<T: Count> WithoutLock<'_, T> {
     /// Adds so many, and answers what it says then.
     #[inline(always)]

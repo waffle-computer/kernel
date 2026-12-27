@@ -31,6 +31,7 @@ import {
   truncatePath,
   type Task,
 } from "../core.ts"
+import { seldomFor } from "./seldom.ts"
 
 const ITIMER_BYTES = 32
 const FOLLOW = 1
@@ -83,6 +84,7 @@ export function moreImports(
   guest: GuestMemory,
   calls: CombinedCalls,
 ): Readonly<Record<string, MoreImport>> {
+  const seldom = seldomFor(calls, { chmodOpen, setPathTimes, truncatePath })
   function setTimes(
     dirfd: number,
     flags: number,
@@ -97,9 +99,8 @@ export function moreImports(
     if (path === undefined) return EFAULT
     const accessed = pickTime(which, SetTime.ATIME, SetTime.ATIME_NOW, atime)
     const modified = pickTime(which, SetTime.MTIME, SetTime.MTIME_NOW, mtime)
-    return code(
-      setPathTimes(calls, seat.proc, dirfd, path, (flags & FOLLOW) !== 0, accessed, modified),
-    )
+    const follow = (flags & FOLLOW) !== 0
+    return code(seldom.setPathTimes(calls, seat.proc, dirfd, path, follow, accessed, modified))
   }
 
   // The alarm clock
@@ -163,7 +164,7 @@ export function moreImports(
     "runtime_fs.fchdir": ["i", (fd: number) => code(fchdir(calls, seat.proc, fd)), GOES_ON],
     "runtime_fs.fd_filestat_set_mode": [
       "ii",
-      (fd: number, mode: number) => code(chmodOpen(calls, seat.proc, fd, mode)),
+      (fd: number, mode: number) => code(seldom.chmodOpen(calls, seat.proc, fd, mode)),
       GOES_ON,
     ],
     "runtime_fs.path_truncate": [
@@ -171,7 +172,9 @@ export function moreImports(
       (dirfd: number, ptr: number, len: number, size: bigint) => {
         const path = guest.path(ptr, len)
         if (path === undefined) return EFAULT
-        return size < 0n ? EINVAL : code(truncatePath(calls, seat.proc, dirfd, path, Number(size)))
+        return size < 0n
+          ? EINVAL
+          : code(seldom.truncatePath(calls, seat.proc, dirfd, path, Number(size)))
       },
       GOES_ON,
     ],

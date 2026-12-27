@@ -6,7 +6,7 @@ use abi::Refusal;
 use abi::layout::{Durable, Errno, mode_bit, mode_flag, store};
 use ground::edit::Edit;
 use ground::ids::InodeId;
-use ground::lock::Quiet;
+use ground::lock::{Locked, Quiet};
 use ground::tables::processes::{Process, Uid};
 use ground::tables::store::{Inode, Mode, head};
 use ground::word::{Named, Word};
@@ -72,9 +72,23 @@ pub fn dirty<Id: Named>(edit: Edit, is_kept: bool, link: &Word<i32>, list: &Word
         return;
     }
     edit.is_for_disk();
+    put_on(*edit, link, list, id);
+}
+#[inline(always)]
+fn put_on<Id: Named>(me: Locked, link: &Word<i32>, list: &Word<i32>, id: Id) {
     if link.is(0) {
-        edit.set(link, list.get());
-        edit.set(list, id.word());
+        me.set(link, list.get());
+        me.set(list, id.word());
+    }
+}
+/// The names of this one have left memory, and nobody has it open any more. So the disk Worker may take its row back. Nobody reads
+/// anything else then, and so no reader has to wait.
+#[inline(always)]
+pub fn hand_back(me: Locked, inode: InodeId) {
+    let row = inode.row();
+    if is_kept(row.volume().get()) {
+        put_on(me, row.dirty(), head().dirty_inodes(), inode);
+        me.tell_disk();
     }
 }
 #[inline(always)]

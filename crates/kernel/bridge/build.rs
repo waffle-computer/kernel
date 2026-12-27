@@ -12,11 +12,11 @@ fn main() {
         "-zstack-size=0",
     ];
     // The one for lanes has no net, see `counts` in `turns`.
-    let own = match std::env::var_os("CARGO_FEATURE_LANE") {
-        Some(_) => "--export=apart",
-        None => "--export=cut_off",
+    let own: &[&str] = match std::env::var_os("CARGO_FEATURE_LANE") {
+        Some(_) => &["--export=apart"],
+        None => &["--export=known", "--export=cut_off"],
     };
-    for argument in arguments.into_iter().chain([own]) {
+    for argument in arguments.iter().chain(own) {
         println!("cargo::rustc-link-arg-cdylib={argument}");
     }
 }

@@ -66,14 +66,14 @@ impl HeldPage {
 fn first_of(worker: Owner) -> &'static Word<OrZero<PageId>> {
     head().held().at(worker.index())
 }
-/// Whether this Worker has any. No other one changes that.
+/// Whether this Worker has any. No other one changes that as long as it lives.
 #[inline(always)]
 pub fn has_held(worker: Owner) -> bool {
     first_of(worker).get().is_some()
 }
 #[inline(always)]
-pub fn first_held(locked: Locked) -> Option<HeldPage> {
-    first_of(locked.worker()).get().map(HeldPage)
+pub fn first_held(_: Locked, worker: Owner) -> Option<HeldPage> {
+    first_of(worker).get().map(HeldPage)
 }
 /// The same without the lock. No other Worker changes this as long as this one lives.
 #[inline(always)]
@@ -82,38 +82,55 @@ pub fn my_first(_: &mut Outside, worker: Owner) -> Option<HeldPage> {
 }
 /// All of them have gone to a file or were given back.
 #[inline(always)]
-pub fn hold_none(locked: Locked) {
-    locked.set(first_of(locked.worker()), None);
+pub fn hold_none(locked: Locked, worker: Owner) {
+    locked.set(first_of(worker), None);
 }
 
 /// Which pages to take.
 #[derive(Clone, Copy)]
 pub struct Wanted {
     pub count: u32,
+    /// With fewer than that the caller can't do anything.
+    pub least: u32,
     /// Whether they may still be on the list for the disk, so only a file that goes there can have them.
     pub may_be_on_list: bool,
     /// So many free ones have to stay.
     pub left: u32,
+    /// So many of those it takes too, when there are fewer than `least` without them.
+    pub may_take: u32,
+}
+/// What [`hold`] has taken.
+#[derive(Clone, Copy)]
+pub struct Held {
+    pub count: u32,
+    /// So many of them were free.
+    pub fresh: u32,
 }
 /// Takes pages in the order in which single ones would be taken, those first that the disk waits for although no file has them.
-/// Answers how many of them were free, or nothing when there are too few. This Worker has none before.
+/// They are as many as there are when that is fewer than wanted, and none when it is fewer than `least`. This Worker has none
+/// before.
 #[inline(always)]
-pub fn hold(locked: Locked, wanted: Wanted) -> Option<u32> {
+pub fn hold(locked: Locked, wanted: Wanted) -> Option<Held> {
     let mut chain = Chain::new(locked);
     if wanted.may_be_on_list {
         chain.take_again(locked, wanted.count);
     }
-    let fresh = wanted.count - chain.count;
-    let after = head().pages_left().get() - fresh as i32;
-    if after < wanted.left as i32 {
+    let pages_left = head().pages_left();
+    let free = |left: u32| pages_left.get().saturating_sub(left as i32).max(0) as u32;
+    let least = wanted.least.saturating_sub(chain.count);
+    let fresh = free(wanted.left)
+        .max(least.min(free(wanted.left - wanted.may_take)))
+        .min(wanted.count - chain.count);
+    let count = chain.count + fresh;
+    if count < wanted.least {
         return None;
     }
     if fresh > 0 {
-        chain.take_free(locked, wanted.count)?;
-        locked.set(head().pages_left(), after);
+        chain.take_free(locked, count)?;
+        locked.set(pages_left, pages_left.get() - fresh as i32);
     }
     chain.end(locked);
-    Some(fresh)
+    Some(Held { count, fresh })
 }
 /// The pages that were taken so far.
 #[derive(Clone, Copy)]

@@ -1,10 +1,13 @@
 /** `writeFile` and `readFile` of the page where a program's rights, links and limits count. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { FileSizeLimitError } from "../../../kernel/page/types/files.ts"
 import { Errno } from "../../../vfs/errno.ts"
 import { errnoOf } from "../../kernel/page/api/files/file-runtime.ts"
 import { bytesOf, endAll, names, start } from "../../kernel/page/api/rooted/product.ts"
 import { Heard } from "./heard.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 

@@ -24,7 +24,7 @@ import {
   type Shape,
   wide,
 } from "../worker/module.ts"
-import { type Attempt, Ends, together } from "./attempt.ts"
+import { type Attempt, Ends, SECRET, together } from "./attempt.ts"
 import {
   bytesOf,
   CLAIM,
@@ -67,8 +67,6 @@ const PAGES = 2
 const MOST_PAGES = 48
 /** Status of a program that has found bytes of somebody else in its memory. */
 const FOUND = 99
-/** Eight bytes that the neighbours use, and no program here may ever see. */
-export const SECRET = "notyours"
 const secret = new DataView(text(SECRET).slice().buffer).getBigInt64(0, true)
 
 /** What the calls are given comes from a table at 0. The records behind it are made of the same numbers. */
@@ -229,8 +227,15 @@ function parts(tried: Import, isShared: boolean) {
   return { imports, functions, of, turn, next, pick, grow, prepares, ends, dispatch }
 }
 
-const seedOf = ({ module, name }: Import): number =>
-  Array.from(`${module}.${name}`).reduce((sum, letter) => sum * 31 + letter.charCodeAt(0), 7) >>> 0
+/** With another one in the variable `SEED`, all calls get other numbers. */
+const SEED = Number(process.env.SEED ?? 7)
+/** Each call has numbers of its own. `Math.imul` keeps the low bits, which a sum beyond 2^53 would lose. */
+export const seedOf = ({ module, name }: Import): number =>
+  Array.from(`${module}.${name}`).reduce(
+    (sum, letter) => (Math.imul(sum, 31) + letter.charCodeAt(0)) >>> 0,
+    SEED,
+  )
+const regionOf = (tried: Import): Uint8Array => region(new Random(seedOf(tried)))
 export function tries(tried: Import, from: From): Uint8Array<ArrayBuffer> {
   const isShared = from === From.THREADS
   const { imports, functions, of, turn, next, pick, grow, prepares, ends, dispatch } = parts(
@@ -245,7 +250,7 @@ export function tries(tried: Import, from: From): Uint8Array<ArrayBuffer> {
     imports,
     pages: PAGES,
     globals: [global(seedOf(tried) | 1)],
-    data: [{ bytes: region(new Random(seedOf(tried))) }],
+    data: [{ bytes: regionOf(tried) }],
   }
   if (from === From.MAIN)
     return build({
@@ -329,6 +334,11 @@ const ANYHOW: ReadonlySet<string> = new Set([
   "tty_openpt",
   "tty_open_peer",
 ])
+/** They can write to the output of the script. All others may print nothing. */
+const PRINTS: ReadonlySet<string> = new Set(["fd_write", "write"])
+/** What can be in the memory of these programs. Behind the region there are only zeros. */
+const wordsOf = (all: readonly Import[]): ReadonlySet<number> =>
+  new Set([0].concat(all.flatMap((each) => Array.from(new Int32Array(regionOf(each).buffer)))))
 const AT_ONCE = 6
 export const fileOf = ({ module, name }: Import): string => `${module.split("_").at(-1)}.${name}`
 
@@ -339,12 +349,16 @@ function attempts(from: From): Attempt[] {
   const groups = Array.from({ length: Math.ceil(strict.length / AT_ONCE) }, (_, i) =>
     strict.slice(i * AT_ONCE, (i + 1) * AT_ONCE),
   )
-  const attempt = (tried: readonly Import[], ends: Attempt["ends"]): Attempt => ({
-    name: `calls ${from}: ${tried.map(({ name }) => name).join(", ")}`,
-    programs: Object.fromEntries(tried.map((each) => [fileOf(each), tries(each, from)])),
-    script: together(tried.map(fileOf)),
-    ends,
-  })
+  const attempt = (tried: readonly Import[], ends: Attempt["ends"]): Attempt => {
+    const printing = tried.filter(({ name }) => PRINTS.has(name))
+    return {
+      name: `calls ${from}: ${tried.map(({ name }) => name).join(", ")}`,
+      programs: Object.fromEntries(tried.map((each) => [fileOf(each), tries(each, from)])),
+      script: together(tried.map(fileOf)),
+      ends,
+      own: printing.length > 0 ? wordsOf(printing) : undefined,
+    }
+  }
   return groups
     .map((group) =>
       attempt(

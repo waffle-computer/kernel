@@ -2,6 +2,7 @@
  * Runs another program whose file has not come yet, and does something in a signal handler meanwhile.
  *   exec-waits SIGNAL[,SIGNAL] restart|plain ACTION PATH [OTHER]
  * The signals are numbers. `restart` gives the handler SA_RESTART. The program at PATH gets the arguments `tool done`.
+ * Without arguments it is the child that a handler starts, and only says that it runs.
  */
 #include <errno.h>
 #include <setjmp.h>
@@ -35,7 +36,7 @@ static void in_child(void) {
   sigemptyset(&ending);
   sigaddset(&ending, SIGTERM);
   if (sigprocmask(SIG_BLOCK, &ending, NULL)) _exit(NO_CHILD);
-  execl("/usr/bin/sleep", "sleep", "1000", (char *)NULL);
+  execl("/usr/bin/exec-waits", "exec-waits", (char *)NULL);
   _exit(NO_CHILD);
 }
 static void handler(int signal) {
@@ -62,7 +63,12 @@ static int went_on(void) {
   // The page looks at the download before this ends.
   for (;;) pause();
 }
+static int runs_as_child(void) {
+  say("child runs\n");
+  for (;;) pause();
+}
 int main(int argc, char **argv) {
+  if (argc == 1) return runs_as_child();
   if (argc < 5) return NO_CHILD;
   struct sigaction act = {.sa_handler = handler};
   if (strcmp(argv[2], "restart") == 0) act.sa_flags = SA_RESTART;

@@ -194,11 +194,17 @@ pub extern "C" fn release_threads(caller: u32) -> Answer {
     })
     .into()
 }
-/// The caller runs no code of its program for now. Its process may be one that was told to stop, and this the last thread that ran.
+/// The caller runs no code of its program for now. Another thread may be waiting until all others stand still, and looks again then.
+/// And its process may be one that was told to stop, and this the last thread that ran.
 #[unsafe(no_mangle)]
 pub extern "C" fn stood_still(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
-    // Without the lock, the caller has said that it runs no more before it looks here. Whoever stops it sees one or the other.
+    // Without the lock, the caller has said that it runs no more before it looks here. Whoever holds or stops it sees one or the
+    // other.
+    let holder = me.process.still().load();
+    if let Some(holder) = holder.filter(|holder| *holder != me.slot) {
+        lock::wake_one(&mut outside, me.worker, holder);
+    }
     if me.process.news().load() != Some(ChildNews::Stopping) {
         return Answer::DONE;
     }

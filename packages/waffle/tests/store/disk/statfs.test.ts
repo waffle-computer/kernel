@@ -13,7 +13,7 @@ import {
 import { type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
-import { mounted } from "../mounted.ts"
+import { mounted } from "../in-typescript.ts"
 
 const DISK = 9
 const SIZES = { inodes: 256, dentries: 512, handles: 32, pages: 256 }

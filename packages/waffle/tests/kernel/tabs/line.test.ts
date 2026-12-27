@@ -16,6 +16,8 @@ class PlayedLine implements LineBrowser<string> {
   /** What the file was opened with. */
   sign: SiteSign | undefined
   opens = 0
+  /** How often somebody has asked for the file. */
+  tries = 0
   /** Ends each connection to the records that is open now. */
   ends = (): void => {}
   readonly events: string[] = []
@@ -51,6 +53,7 @@ class PlayedLine implements LineBrowser<string> {
   }
   async openFile(name: string, sign: SiteSign): Promise<string> {
     this.sign = sign
+    this.tries++
     if (this.fails("file")) throw this.fileError()
     return name
   }
@@ -152,4 +155,18 @@ test("the same between that and the opening of its file, which nobody tries agai
     return new DOMException("no such file", "NotFoundError")
   }
   await expect(Line.with(AT, browser).open(() => {})).rejects.toBeInstanceOf(SiteCleared)
+})
+test("the same when it comes between two tries: nobody asks for the file once more", async () => {
+  const browser = new PlayedLine()
+  browser.failures.file = Infinity
+  browser.fileError = () => {
+    // Later than the answer about this try, and sooner than the next one.
+    setTimeout(() => {
+      browser.ends()
+      browser.record = undefined
+    }, 1)
+    return gone()
+  }
+  await expect(Line.with(AT, browser).open(() => {})).rejects.toBeInstanceOf(SiteCleared)
+  expect(browser.tries).toBe(1)
 })

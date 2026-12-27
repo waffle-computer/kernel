@@ -4,6 +4,8 @@ import { OriginTaskKind, type OriginTasks } from "./tasks.ts"
 export interface FakeFile {
   bytes: Uint8Array
   holder?: SyncHandle
+  /** A handle had it when the site's data went. For whoever found it before that, Chromium never frees it. */
+  isStuck?: boolean
 }
 
 export interface FakeOpfsHooks {

@@ -14,7 +14,6 @@ import {
   mountRow,
   PAGE,
   PLACES_LOST_LEAST,
-  ROOT_INO,
   STAT_BYTES,
 } from "../core.ts"
 import { telling } from "../core/eventful.ts"
@@ -50,8 +49,8 @@ const FIRST_MAPPED = 7 * PAGE
 const SECOND_MAPPED = (7 + 1024) * PAGE
 
 /** Where the row of a file begins among the words of the store. */
-const rowOf = ({ world: { files } }: Program, path: string): number =>
-  files.at.inode + files.find(ROOT_INO, path, true) * InodeField.WORDS
+const rowOf = ({ world }: Program, path: string): number =>
+  world.at.inode + world.rowOf(path) * InodeField.WORDS
 /** A new file is open, everything is saved, and on a page without storage all files together may get so many pages more. */
 function spent(p: Program, path: string, pages = 0): void {
   open(p, path, CREATE)
@@ -61,23 +60,24 @@ function spent(p: Program, path: string, pages = 0): void {
 /** A file of two pages, open for writing, that are on the disk and no more in memory. */
 function onlyOnDisk(p: Program, path: string): void {
   open(p, path, { ...CREATE, mode: 0o666 })
-  p.world.calls.truncate(p.task, 0, 2 * PAGE)
-  const { w } = p.world.files
+  p.world.by.truncate(p.task, 0, 2 * PAGE)
+  const { store: w } = p.world
   const first = rowOf(p, path) + InodeField.DIRECT
   w[first] = w[first + 1] = COLD_MAP
 }
 /** The same in memory, where the pages count. The next place on disk that is lost has to be looked at. */
 function onlyOnDiskInMemory(p: Program): void {
-  const volume = mountMemory(p)
+  mountMemory(p)
   onlyOnDisk(p, `${MEMORY}/file`)
-  const { w } = p.world.files
+  const { store: w } = p.world
+  const volume = w[rowOf(p, MEMORY) + InodeField.VOLUME]!
   for (const each of [volume, FIRST_VOLUME]) w[mountRow(each) + MountField.PAGES]! += 2
   w[Head.PLACES_LOST] = PLACES_LOST_LEAST - 2
 }
 function writtenInMemory(p: Program): void {
   mountMemory(p)
   open(p, `${MEMORY}/file`, { ...CREATE, mode: 0o666 })
-  p.world.calls.seek(p.task, 0, FIRST_MAPPED - 100, Whence.SET)
+  p.world.by.seek(p.task, 0, FIRST_MAPPED - 100, Whence.SET)
 }
 
 export const FILE_CASES: Cases = {
@@ -103,17 +103,37 @@ export const FILE_CASES: Cases = {
     call: (p) => open(p, "x", { dir: 0 }),
   },
   "open a device": { call: (p) => open(p, "/dev/null", { rights: READ_WRITE }) },
-  "open a program of the image": { notInRust: true, call: (p) => open(p, "/bin/tool") },
+  "open a program of the image": { call: (p) => open(p, "/bin/tool") },
+  // Rust puts its bytes into the file in two changes. Until the second one the file says that they are elsewhere.
+  "open a program of the image to change it": {
+    isInPieces: true,
+    call: (p) => open(p, "/bin/tool", { rights: READ_WRITE }),
+  },
+  "open a program of the image and empty it": {
+    call: (p) => open(p, "/bin/tool", { rights: READ_WRITE, flags: Open.TRUNC }),
+  },
+  "read a program of the image": {
+    prepare: (p) => open(p, "/bin/tool"),
+    call: (p) => p.read(0, 100, 10_000),
+  },
+  "read the end of a program of the image at a place": {
+    prepare: (p) => open(p, "/bin/tool"),
+    call: (p) => p.readAt(0, 4900, 200),
+  },
   "open a path outside of the memory": {
-    notInRust: true,
     call: (p) => p.call("path_open_mode", CWD, FOLLOW, { at: FAR, length: 100 }, 0, 2, 0, 0, 0),
   },
   "open with no room for the descriptor": {
-    notInRust: true,
     call: (p) => p.call("path_open_mode", CWD, FOLLOW, "/etc", 0, 2, 0, 0, 0, { at: FAR }),
   },
   "make a file": { call: (p) => open(p.as(OWNER), "/home/u/fresh", CREATE) },
   "make a file through a link": { call: (p) => open(p.as(OWNER), "/open/new", CREATE) },
+  "make a file where only its owner may": {
+    call: (p) => open(p.as(GROUP), "/home/u/fresh", CREATE),
+  },
+  "make a file where nobody may look": {
+    call: (p) => open(p.as(OWNER), "/home/v/fresh", CREATE),
+  },
   "make a file with a long name": { call: (p) => open(p.as(OWNER), `/open/${LONG}2`, CREATE) },
   "make a file that is there": {
     call: (p) => open(p, "/open/a", { ...CREATE, flags: Open.CREAT | Open.EXCL }),
@@ -131,7 +151,7 @@ export const FILE_CASES: Cases = {
   },
   "empty a file of which the disk has some pages": {
     prepare: (p) => {
-      p.world.files.w[rowOf(p, "/home/u/file") + InodeField.CUT] = 3
+      p.world.store[rowOf(p, "/home/u/file") + InodeField.CUT] = 3
     },
     call: (p) => open(p, "/home/u/file", { flags: Open.TRUNC, rights: READ_WRITE }),
   },
@@ -154,7 +174,6 @@ export const FILE_CASES: Cases = {
   "look at a file in vain": { call: (p) => stat(p.as(STRANGER), "/homel/file") },
   "look at a link": { call: (p) => stat(p, "/l1", 0) },
   "look with little room": {
-    notInRust: true,
     call: (p) => p.call("path_filestat_ext", CWD, FOLLOW, "/etc", STAT_BYTES - 8),
   },
   dup: { prepare: (p) => open(p, "/etc"), call: (p) => p.call("dup", 0) },
@@ -175,8 +194,9 @@ export const FILE_CASES: Cases = {
     },
     call: (p) => dup2(p, 0, 1),
   },
+  // Here and below: the descriptor is empty first, and the row of the process says what is still to be done.
   "dup onto the last of an unlinked file": {
-    notInRust: true,
+    isInPieces: true,
     prepare: (p) => {
       open(p, "/etc")
       open(p, "/open/a")
@@ -193,7 +213,7 @@ export const FILE_CASES: Cases = {
   },
   "close the last": { prepare: (p) => open(p, "/open/a"), call: (p) => close(p, 0) },
   "close the last of an unlinked file": {
-    notInRust: true,
+    isInPieces: true,
     prepare: (p) => {
       open(p, "/home/u/file")
       unlink(p, "/home/u/file")
@@ -244,12 +264,10 @@ export const FILE_CASES: Cases = {
     call: (p) => p.read(0, 5000),
   },
   "read a directory": {
-    notInRust: true,
     prepare: (p) => open(p, "/etc"),
     call: (p) => p.read(0, 100),
   },
   "read into what is not there": {
-    notInRust: true,
     prepare: (p) => open(p, "/etc/passwd"),
     call: (p) => p.call("fd_read", 0, { at: FAR, length: 1 }, { at: 0 }),
   },
@@ -269,10 +287,9 @@ export const FILE_CASES: Cases = {
   "write a file in memory when the cache gets full": {
     prepare: (p) => {
       writtenInMemory(p)
-      const { files } = p.world
-      const { w, at } = files
+      const { at, root, store: w } = p.world
       const isMissing = (): boolean => w[Head.PAGES_LEFT]! > at.pages / 4
-      for (let i = 0; isMissing(); i++) files.putNow(`/open/large${i}`, new Uint8Array(PAGE))
+      for (let i = 0; isMissing(); i++) root.put(`/open/large${i}`, new Uint8Array(PAGE))
       w[Head.DISK_IDLE] = DiskState.IDLE
     },
     call: (p) => p.write(0, 100),
@@ -280,18 +297,18 @@ export const FILE_CASES: Cases = {
   // The disk Worker can keep pages of such files, but not their maps.
   "write a file in memory when the maps of such files take half of the cache": {
     prepare: (p) => {
-      const { w, at } = p.world.files
+      const { store: w, at } = p.world
       w[mountRow(FIRST_VOLUME) + MountField.LIMIT]! += at.pages
       mountMemory(p)
       for (let fd = 0; fd < at.pages / 4; fd++) {
         open(p, `${MEMORY}/${fd}`, CREATE)
-        p.world.calls.seek(p.task, fd, SECOND_MAPPED + PAGE, Whence.SET)
+        p.world.by.seek(p.task, fd, SECOND_MAPPED + PAGE, Whence.SET)
         p.write(fd, 10)
-        p.world.calls.truncate(p.task, fd, SECOND_MAPPED + 1)
+        p.world.by.truncate(p.task, fd, SECOND_MAPPED + 1)
       }
       const fd = open(p, `${MEMORY}/file`, CREATE)
       if (fd !== 0) throw new Error(`open: ${fd}`)
-      p.world.calls.seek(p.task, p.word(), FIRST_MAPPED, Whence.SET)
+      p.world.by.seek(p.task, p.word(), FIRST_MAPPED, Whence.SET)
     },
     call: (p) => p.write(p.world.files.at.pages / 4, 10),
   },
@@ -299,7 +316,7 @@ export const FILE_CASES: Cases = {
   "write a file when it may take no more pages": {
     prepare: (p) => {
       open(p, "/open/file", CREATE)
-      while (p.write(0, PAGE) === 0) p.world.files.w[Head.COMMITS]!++
+      while (p.write(0, PAGE) === 0) p.world.store[Head.COMMITS]!++
     },
     call: (p) => p.write(0, PAGE),
   },
@@ -314,13 +331,12 @@ export const FILE_CASES: Cases = {
   // Whoever has taken many pages leaves the last ones to others, until everything is saved.
   "write a file when nearly all pages are in use, but the disk has just saved everything": {
     prepare: (p) => {
-      const { files } = p.world
-      const { w } = files
+      const { root, store: w } = p.world
       open(p, "/open/file", CREATE)
       for (let i = 0; i < 5; i++) p.write(0, PAGE)
       for (let i = 0; w[Head.PAGES_LEFT]! > 14; i++) {
         w[Head.COMMITS]!++
-        files.putNow(`/open/large${i}`, new Uint8Array(PAGE))
+        root.put(`/open/large${i}`, new Uint8Array(PAGE))
       }
       w[Head.COMMITS]!++
     },
@@ -329,7 +345,7 @@ export const FILE_CASES: Cases = {
   "write a file that the page made for a program": {
     prepare: (p) => {
       open(p, "/open/a", { rights: READ_WRITE })
-      p.world.files.w[rowOf(p, "/open/a") + InodeField.MODE]! |= ModeFlag.OF_IMAGE
+      p.world.store[rowOf(p, "/open/a") + InodeField.MODE]! |= ModeFlag.OF_IMAGE
     },
     call: (p) => p.write(0, 5000),
   },
@@ -338,7 +354,7 @@ export const FILE_CASES: Cases = {
     prepare: (p) => {
       p.write(open(p, "/open/a", { rights: READ_WRITE }) as number, 100)
       freezePages(p)
-      p.world.calls.seek(p.task, 0, 0, Whence.SET)
+      p.world.by.seek(p.task, 0, 0, Whence.SET)
     },
     call: (p) => p.write(0, 100),
   },
@@ -347,7 +363,7 @@ export const FILE_CASES: Cases = {
       open(p, "/open/file", CREATE)
       p.write(0, 100)
       freezePages(p)
-      p.world.calls.seek(p.task, 0, PAGE + 5, Whence.SET)
+      p.world.by.seek(p.task, 0, PAGE + 5, Whence.SET)
     },
     call: (p) => p.write(0, 100),
   },
@@ -355,7 +371,7 @@ export const FILE_CASES: Cases = {
   "write a file when the disk is full": {
     prepare: (p) => {
       open(p, "/open/a", { rights: READ_WRITE })
-      const { w } = p.world.files
+      const { store: w } = p.world
       w[Head.FULL] = Errno.NOSPC
       w[Head.FULL_AT] = w[Head.CHANGES]!
     },
@@ -379,6 +395,7 @@ export const FILE_CASES: Cases = {
   },
   // What has changed since may have made room, so it waits until that is saved.
   "write a new file when all files have their pages and not all is saved": {
+    waitsForSave: true,
     prepare: (p) => {
       open(p, "/open/file", CREATE)
       keepInMemory(p.world, 0)
@@ -386,9 +403,10 @@ export const FILE_CASES: Cases = {
     call: (p) => p.write(0, 100),
   },
   "write a new file when all files have their pages and something is being saved": {
+    waitsForSave: true,
     prepare: (p) => {
       spent(p, "/open/file")
-      p.world.files.w[Head.COMMITTING] = 1
+      p.world.store[Head.COMMITTING] = 1
     },
     call: (p) => p.write(0, 100),
   },
@@ -398,14 +416,14 @@ export const FILE_CASES: Cases = {
       p.write(0, 100)
       allSaved(p)
       keepInMemory(p.world, 0)
-      p.world.calls.seek(p.task, 0, 0, Whence.SET)
+      p.world.by.seek(p.task, 0, 0, Whence.SET)
     },
     call: (p) => p.write(0, 200),
   },
   "write a file far behind its end when all files may have one page more": {
     prepare: (p) => {
       spent(p, "/open/file", 1)
-      p.world.calls.seek(p.task, 0, FIRST_MAPPED, Whence.SET)
+      p.world.by.seek(p.task, 0, FIRST_MAPPED, Whence.SET)
     },
     call: (p) => p.write(0, 100),
   },
@@ -417,7 +435,6 @@ export const FILE_CASES: Cases = {
     call: (p) => telling(p).write(0, 5000),
   },
   "write a file that is only read": {
-    notInRust: true,
     prepare: (p) => open(p, "/open/a"),
     call: (p) => p.write(0, 100),
   },

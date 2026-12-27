@@ -1,6 +1,6 @@
 /** What a program Worker does to measure delays: `cat` on a terminal gives back each key, while a hog runs beside it. */
 import { DASH, ENV, run, type Runner, type Terminal } from "../combined/driver.ts"
-import { P, ProcState, Signal } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import { P, ProcState, Signal } from "../../packages/waffle/kernel/core.ts"
 
 const KEY = new Uint8Array([120])
 const quiet = (): void => {}
