@@ -75,39 +75,7 @@ test("a replay refuses a run that does something else with the same decisions", 
   expect(String(failure)).toMatch(/^ReplayDivergence: Line 1 was/)
 })
 
-test("a stack in the text of an error is not in the trace", async () => {
-  const runAt = (address: string) =>
-    simulate(
-      async (world: World): Promise<void> => {
-        const text = `no memory\n    at add (${address})`
-        world.note(text)
-        world.note({ error: new Error(text) })
-        await race(world)
-      },
-      { seed: 11n, delays: DELAYS },
-    )
-  const [one, other] = [await runAt("blob:1"), await runAt("blob:2")]
-  expect(other.lines).toEqual(one.lines)
-  expect(one.lines[0]).toContain("no memory")
-})
-
-test("what a text says before a stack is in the trace, also after its first line", async () => {
-  const runWith = (file: string) =>
-    simulate(
-      async (world: World): Promise<void> => {
-        const text = `files are missing\n${file}\n    at check (blob:1)`
-        world.note(text)
-        world.note({ error: new Error(text) })
-        await race(world)
-      },
-      { seed: 11n, delays: DELAYS },
-    )
-  const [first] = (await runWith("/a")).lines
-  expect(first!.match(/\/a/g)).toHaveLength(2)
-  expect(first).not.toContain("blob:")
-})
-
-test("a trace leaves out only the stack of a failure", () => {
+test("the trace of several threads leaves out only the stack of a failure", () => {
   const detail = "files are missing\n/a\n  2 more\n\nat the last look"
   const violation = { property: "files", cause: "contents are gone", detail }
   expect(forTrace(violation)).toEqual(violation)

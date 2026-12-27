@@ -615,6 +615,8 @@ function worldOf(calls: CombinedCalls): World {
   })
   world.root.mkdir("/open")
   tasks.push(newTask(world, USERS[0]!))
+  // As every program that somebody has started. A child that has only been forked reads from pipes in another way.
+  kernel.setProc(tasks[0]!.slot, P.Executed, 1)
   return world
 }
 
