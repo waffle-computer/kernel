@@ -188,8 +188,8 @@ function written(order: Order): Written {
         how: bits([MakingHow.OF_IMAGE, order.isOfImage]),
         mode: order.mode,
         size: order.size,
-        // Nothing has to come for an empty file.
-        text: order.size > 0 ? wordsAsBytes(order.source) : NOTHING,
+        // Even an empty program needs its source to identify the image it belongs to.
+        text: order.isOfImage || order.size > 0 ? wordsAsBytes(order.source) : NOTHING,
       }
     case Making.TEXT:
       return {
