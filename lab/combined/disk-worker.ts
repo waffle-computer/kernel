@@ -1,3 +1,3 @@
-import { receiveDisk } from "../../packages/waffle/kernel/page/receive-disk.ts"
+import { receiveDisk } from "../../packages/waffle/kernel/page/own/receive-disk.ts"
 
 addEventListener("message", receiveDisk)

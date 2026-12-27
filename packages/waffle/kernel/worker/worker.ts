@@ -1,4 +1,4 @@
 /// <reference lib="webworker" />
-import { receive } from "./receive.ts"
+import { receive } from "./script/receive.ts"
 
 onmessage = receive

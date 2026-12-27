@@ -1,3 +1,3 @@
-import { receiveDisk } from "./receive-disk.ts"
+import { receiveDisk } from "./own/receive-disk.ts"
 
 addEventListener("message", receiveDisk)

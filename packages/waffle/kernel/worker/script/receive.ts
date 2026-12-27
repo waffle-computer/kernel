@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 /** A Worker that runs programs. */
-import { admissionBy } from "./admission/office.ts"
+import { admissionBy } from "../admission/office.ts"
 import {
   auditFiles,
   coreFrom,
@@ -8,23 +8,23 @@ import {
   type Kernel,
   type MountOptions,
   Volumes,
-} from "../core.ts"
-import { DASH, ENV, type ExitStatus, type Launch, run, sh } from "./driver.ts"
-import type { KnownMemory } from "./shared-images.ts"
-import type { FromWorker, ToWorker } from "./messages.ts"
-import type { HostOptions } from "./options.ts"
-import { loadGraphicsWith } from "../graphics/imports.ts"
-import { page } from "../graphics/questions.ts"
-import { join, Refusal, type WorkerSetup } from "./join.ts"
-import { KeptText } from "./kept-text.ts"
-import { companion } from "./companion.ts"
-import { type Admission, compile } from "./compile.ts"
-import { tellFailures } from "./failures.ts"
-import { takeForkFile } from "./fork-files.ts"
-import type { Compiled, CompiledFile } from "./program.ts"
-import { SuspendHost } from "./suspend-host.ts"
-import { fillWaiting } from "../late/filled.ts"
-import { SystemImage } from "../late/system-image.ts"
+} from "../../core.ts"
+import { DASH, ENV, type ExitStatus, type Launch, run, sh } from "../driver.ts"
+import type { KnownMemory } from "../shared-images.ts"
+import type { FromWorker, ToWorker } from "../messages.ts"
+import type { HostOptions } from "../options.ts"
+import { loadGraphicsWith } from "../../graphics/imports.ts"
+import { page } from "../../graphics/questions.ts"
+import { join, Refusal, type WorkerSetup } from "../join.ts"
+import { KeptText } from "../kept-text.ts"
+import { companion } from "../companion.ts"
+import { type Admission, compile } from "../compile.ts"
+import { tellFailures } from "../failures.ts"
+import { takeForkFile } from "../fork-files.ts"
+import type { Compiled, CompiledFile } from "../program.ts"
+import { SuspendHost } from "../suspend-host.ts"
+import { fillWaiting } from "../../late/filled.ts"
+import { SystemImage } from "../../late/system-image.ts"
 
 /**
  * How this Worker compiles, and where it finds programs beside the store. A test may put something around the first before the setup
@@ -33,7 +33,7 @@ import { SystemImage } from "../late/system-image.ts"
 export const own: { compile: HostOptions["compile"]; elsewhere?: HostOptions["elsewhere"] } = {
   compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
 }
-loadGraphicsWith(() => import("../graphics/calls.ts"))
+loadGraphicsWith(() => import("../../graphics/calls.ts"))
 let host: SuspendHost
 let admission: Admission
 let kernel: Kernel

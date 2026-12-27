@@ -3,17 +3,17 @@
  * The one Worker that touches OPFS. It mounts the volume, then saves changes and brings pages in for everybody. Without a
  * volume it does the same with a file in its own memory, and nothing is saved.
  */
-import "../core-install.ts"
-import type { FirstLook } from "../../store/disk/disk-file.ts"
-import { isStopped, lostSince } from "../../store/disk/disk-hold.ts"
-import { runDisk } from "../../store/disk/disk-loop.ts"
-import { holdLife } from "../../store/disk/disk-watch.ts"
-import { FileInMemory } from "../../store/disk/memory-file.ts"
-import { openInMemory } from "../../store/disk/volume.ts"
-import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
-import { DISK_OWNER, Kernel } from "../core.ts"
-import { TABLES_VERSION } from "../tables-version.ts"
-import { eraseVolume } from "./disk-erase.ts"
+import "../../core-install.ts"
+import type { FirstLook } from "../../../store/disk/disk-file.ts"
+import { isStopped, lostSince } from "../../../store/disk/disk-hold.ts"
+import { runDisk } from "../../../store/disk/disk-loop.ts"
+import { holdLife } from "../../../store/disk/disk-watch.ts"
+import { FileInMemory } from "../../../store/disk/memory-file.ts"
+import { openInMemory } from "../../../store/disk/volume.ts"
+import { type GiveBack, isTaken } from "../../../store/disk/web-locks.ts"
+import { DISK_OWNER, Kernel } from "../../core.ts"
+import { TABLES_VERSION } from "../../tables-version.ts"
+import { eraseVolume } from "../disk-erase.ts"
 import type {
   EraseSetup,
   FromDisk,
@@ -21,12 +21,12 @@ import type {
   MemorySetup,
   OwnDiskSetup,
   TellStage,
-} from "./disk-messages.ts"
-import { foundIn, mountVolume } from "./disk-mount.ts"
-import { lookFirst, openOwn, openThere, takeAgain } from "./disk-open.ts"
-import { progressTeller, ToldFile } from "./disk-progress.ts"
-import { diskSleep, keepSaving, STORE_OWNER } from "./disk-sleep.ts"
-import { troubleOf } from "./disk-trouble.ts"
+} from "../disk-messages.ts"
+import { foundIn, mountVolume } from "../disk-mount.ts"
+import { lookFirst, openOwn, openThere, takeAgain } from "../disk-open.ts"
+import { progressTeller, ToldFile } from "../disk-progress.ts"
+import { diskSleep, keepSaving, STORE_OWNER } from "../disk-sleep.ts"
+import { troubleOf } from "../disk-trouble.ts"
 
 const post = (message: FromDisk): void => postMessage(message)
 const tellStage: TellStage = (stage, detail) => post({ stage, detail })
