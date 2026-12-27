@@ -28,9 +28,13 @@ function sourceAt({ start, stride, rowBytes }: Rows, done: number): number {
 function copyPart(rows: Rows, done: number, source: Uint8Array, out: Uint8Array): number {
   const { length, rowBytes, stride } = rows
   const gap = stride - rowBytes
+  if (gap === 0) {
+    out.set(source, done)
+    return done + source.length
+  }
   let at = 0
   while (at < source.length && done < length) {
-    const left = gap === 0 ? length - done : rowBytes - (done % rowBytes)
+    const left = rowBytes - (done % rowBytes)
     const take = Math.min(left, source.length - at)
     out.set(source.subarray(at, at + take), done)
     done += take
