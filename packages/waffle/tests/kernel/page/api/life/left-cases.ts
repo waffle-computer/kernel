@@ -6,7 +6,7 @@ import type { RuntimeStartupStage } from "../../../../../vfs/shared/startup-stag
 import type { Runtime } from "../../../../../runtime.ts"
 import type { PageCase } from "../case.ts"
 import { describeLastDisk } from "../last-disk.ts"
-import { codeOf, ownVolume, sh, volumeLock } from "./in-page.ts"
+import { codeOf, openBeside, ownVolume, sh, volumeLock } from "./in-page.ts"
 import {
   encoder,
   Eyes,
@@ -142,6 +142,37 @@ export const leftCases: readonly PageCase[] = [
         eyes,
       )
       return said.concat(await until(() => hasOther))
+    },
+  },
+  {
+    name: "a page that is stopped during its last save gives its volume away without it, and saves the rest once it is back",
+    right: [true, "lost\n", MARK],
+    async got(place) {
+      await place.runtime.dispose()
+      const volume = "life-stopped"
+      const eyes = new Eyes(0)
+      return withRuntime(
+        inVolume(volume, { workers: { disk: slowDisk } }),
+        async (runtime) => {
+          await sh(runtime, "sync")
+          const saving = whenDiskHangs()
+          await runtime.filesystem.writeFile("/work/marked", encoder.encode(MARK))
+          await saving
+          eyes.see(Sight.Left)
+          eyes.see(Sight.Stopped)
+          const isFree = await until(() => isVolumeFree(volume))
+          const other = await openBeside()
+          await other.life.begin(inVolume(volume))
+          const found = await other.life.sh("cat /work/marked 2>/dev/null || echo lost")
+          await other.life.end()
+          other.close()
+          eyes.see(Sight.Resumed)
+          eyes.see(Sight.Restored)
+          return [isFree, found, await sh(runtime, "sync; cat /work/marked")]
+        },
+        undefined,
+        eyes,
+      )
     },
   },
   {
