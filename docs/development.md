@@ -64,7 +64,7 @@ The suites in `packages/waffle/tests/sim/disk/` have the file store's volume, wh
   from the bytes, so a new kind of block has to be added there. What an `fsync` has called saved has to be
   there after a power cut. `doubt.ts` has the one exception: a block that a failed flush has lost, and that the
   device does not give any more. It may be missing when the page had heard of the doubt before that answer,
-  and until it is written again. For a block that the same mount has written, the `fsync` has to fail instead.
+  and until it is written again or another file has it. For a block that the same mount has written, the `fsync` has to fail instead.
   `heard.ts` lists what programs and the page hear in those cases.
 - `disk-order` has a disk that says a flush is done and still loses it. `disk-torn` and
   `disk-torn-order` tear root records.

@@ -68,6 +68,8 @@ const {
   BRING,
   ARRIVE,
 } = OpKind
+/** A loss comes so seldom that the directed cases say when somebody has seen it. */
+const KINDS = Object.values(OpKind).filter((kind) => kind !== OpKind.FORGET_LOSS)
 /** The system image is there before any program runs, so nobody waits while that changes. */
 const CHANGES_BESIDE: readonly OpKind[] = [
   WRITE,
@@ -93,7 +95,7 @@ const alone = fc.oneof(
   { weight: 4, arbitrary: request(change, fc.boolean()) },
   { weight: 2, arbitrary: request(only(SYNC), fc.boolean()) },
   { weight: 2, arbitrary: rest },
-  { weight: 1, arbitrary: request(fc.constantFrom(...Object.values(OpKind)), fc.boolean()) },
+  { weight: 1, arbitrary: request(fc.constantFrom(...KINDS), fc.boolean()) },
 )
 const saved = fc.tuple(request(change, calm), sync)
 const remade = fc.tuple(request(loss, calm), request(only(WRITE), calm), sync)
@@ -260,7 +262,7 @@ const ENDS: readonly (readonly End[])[] = [
   [End.HIDE, End.POWER],
   [End.HIDE, End.POWER, End.KILL],
 ]
-const CHANGES = Object.values(OpKind).filter((kind) => !ALWAYS_ON.includes(kind))
+const CHANGES = KINDS.filter((kind) => !ALWAYS_ON.includes(kind))
 
 /** More than one step frees, and more than the tables take. */
 const OLD_FILES = 600

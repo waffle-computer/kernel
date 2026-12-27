@@ -16,7 +16,7 @@ import {
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
-import { fileState, letGo, lostSince, takeBack } from "../../../store/disk/disk-hold.ts"
+import { fileState, forgetLoss, letGo, lostSince, takeBack } from "../../../store/disk/disk-hold.ts"
 import { runDisk, type DiskSleep, type OpenFile } from "../../../store/disk/disk-loop.ts"
 import type { Emptied } from "../../../store/disk/emptied.ts"
 import { readInode } from "../../../store/disk/index.ts"
@@ -134,6 +134,9 @@ export class DiskSide implements Answering {
   }
   takeBack(): void {
     takeBack(this.w)
+  }
+  forgetLoss(): void {
+    forgetLoss(this.w)
   }
   /** Asked for again, asleep, and still said to be closed. */
   get isStuck(): boolean {

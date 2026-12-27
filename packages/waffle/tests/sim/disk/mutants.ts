@@ -100,8 +100,12 @@ const writesOver = (block: number, isMeant: string): string =>
   `      if (this.flushes === 5 && !this.volume.isNew && ${isMeant})
         this.space.file.write(new Uint8Array(PAGE).fill(7), { at: ${block} * PAGE })
 ${FLUSHES}`
+const HAS_ALL = "    hasAll &&= sizeOf(pieces) === run.sums.length * PAGE\n"
 const LOOKS_AGAIN = "contentsAt(file, run, LOOKS_MOST)"
-const TELLS_DOUBT = "    if (this.isProven && isInDoubt) this.tellDoubt()\n"
+const TELLS_DOUBT = "    this.tellDoubt()\n    return true\n"
+const NEEDS_RECORD = "    this.root.mustConfirm(this.log.group)\n"
+/** Both records can be left as they are only when the newest confirms the last commit. */
+const RECORD_FIRST = " || !this.confirms(this.place))\n"
 const LAST_IS_SAVED = "    const isLastSaved = this.log.group <= this.savedGroup\n"
 const OWN_BLOCK_FAILS =
   '    if (isInDoubt && this.flushes > 0) throw new NotWritten(Errno.IO, "a block cannot be read")\n'
@@ -268,6 +272,23 @@ export const mutants: readonly DiskDefect[] = [
     foundIn: "one-of-three-stays-unreadable",
   },
   {
+    // What comes behind the first file with such a block is not written again.
+    name: "files-behind-an-unreadable-block-given-up",
+    file: VOLUME,
+    find: HAS_ALL,
+    replace: `${HAS_ALL}    if (!hasAll) break\n`,
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "first-of-two-files-stays-unreadable",
+  },
+  {
+    name: "only-the-last-file-can-be-in-doubt",
+    file: VOLUME,
+    find: HAS_ALL,
+    replace: HAS_ALL.replace("&&=", "="),
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "first-of-two-files-stays-unreadable",
+  },
+  {
     // Once the page has heard of a block, it can be lost for any other reason.
     name: "block-lost-after-it-was-written-again",
     file: DISK,
@@ -288,24 +309,42 @@ export const mutants: readonly DiskDefect[] = [
     name: "unreadable-block-left-out-in-silence",
     file: DISK,
     find: TELLS_DOUBT,
-    replace: "",
+    replace: "    return true\n",
     caughtBy: DiskCheck.OPENS,
     foundIn: "commit-written-again-stays-unreadable",
     alsoIn: ["own-commit-stays-unreadable"],
+  },
+  {
+    // Whatever block it is, the page has heard of it long ago when another file has it by then.
+    name: "doubt-told-only-in-a-young-volume",
+    file: DISK,
+    find: TELLS_DOUBT,
+    replace: "    if (this.log.group < 4) this.tellDoubt()\n    return true\n",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "block-in-doubt-is-used-again",
+    alsoIn: ["block-in-doubt-is-used-again-unasked", "block-that-is-gone-is-used-again"],
+  },
+  {
+    // The next flush could be one for changes of this mount.
+    name: "doubt-told-before-the-first-flush",
+    file: DISK,
+    find: "    this.isProven = this.flush()\n    if (!this.isProven || !isInDoubt)",
+    replace: "    this.isProven = isInDoubt || this.flush()\n    if (!this.isProven || !isInDoubt)",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "commit-written-again-stays-unreadable",
   },
   {
     name: "doubt-told-after-the-answer",
     file: DISK,
     find: TELLS_DOUBT,
     // Just before the second answer.
-    replace: `    if (this.isProven && isInDoubt) {
-      const { answer } = this
-      let answers = 0
-      this.answer = (want) => {
-        if (++answers === 2) this.tellDoubt()
-        return answer.call(this, want)
-      }
+    replace: `    const { answer } = this
+    let answers = 0
+    this.answer = (want) => {
+      if (++answers === 2) this.tellDoubt()
+      return answer.call(this, want)
     }
+    return true
 `,
     caughtBy: DiskCheck.OPENS,
     foundIn: "commit-written-again-stays-unreadable",
@@ -344,6 +383,53 @@ export const mutants: readonly DiskDefect[] = [
     replace: "    const isLastSaved = true\n",
     caughtBy: DiskCheck.OPENS,
     foundIn: "commit-written-again-stays-unreadable",
+  },
+  {
+    // The record that keeps a commit without one of its blocks goes to the disk beside the first new contents.
+    name: "doubtful-commit-counts-as-settled",
+    file: ROOT,
+    find: RECORD_FIRST,
+    replace: ")\n",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "first-contents-after-a-doubt-arrive-alone",
+    alsoIn: ["first-contents-after-a-doubt-that-was-seen"],
+  },
+  {
+    // It waits for its record only as long as the page has something to say.
+    name: "record-comes-first-only-until-the-doubt-was-seen",
+    file: DISK,
+    find: "    this.doubt = undefined\n    if (this.loss) {\n",
+    replace: "    this.doubt = undefined\n    this.root.mustConfirm(0)\n    if (this.loss) {\n",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "first-contents-after-a-doubt-that-was-seen",
+  },
+  {
+    // The page has heard of an older loss, so the store has nothing to tell it.
+    name: "record-comes-first-only-when-the-doubt-is-told",
+    file: DISK,
+    find: NEEDS_RECORD,
+    replace: "    if (!this.loss) this.root.mustConfirm(this.log.group)\n",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "first-contents-after-a-doubt-in-a-volume-with-a-loss",
+  },
+  {
+    // A new owner writes over the only record that confirms the last commit, before that one is safe. Two places ask this.
+    name: "only-record-that-confirms-is-written-over",
+    file: ROOT,
+    find: "    return this.confirms(this.place) && !this.confirms(otherThan(this.place))\n",
+    replace: "    return false\n",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "doubt-in-two-tabs-and-a-torn-record-of-a-seen-loss",
+  },
+  {
+    // The page hears that only what is newer than the changes that are missing may be missing.
+    name: "newest-gap-tells-a-later-time",
+    file: VOLUME,
+    find: "since: index.latest.slice(), later }",
+    replace: "since: index.latest.map((word, i) => (i === 1 ? word + 100_000 : word)), later }",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "log-arrives-alone-after-a-doubt-in-a-volume-with-a-loss",
+    alsoIn: ["own-commit-stays-unreadable"],
   },
   {
     // A sync fails although a flush has covered all that it asks for.
@@ -786,6 +872,30 @@ export const mutants: readonly DiskDefect[] = [
   },
 ]
 
+/** On a disk that does not keep the order of flushes, the record that keeps a commit without one of its blocks goes there beside the first new contents. */
+export const doubtfulCommitSettles: SuiteMutant = {
+  name: "doubtful-commit-counts-as-settled-on-a-loose-disk",
+  file: ROOT,
+  find: RECORD_FIRST,
+  replace: ")\n",
+  caughtBy: OrderCheck.STATE,
+}
+/** The commit before the last one has contents at the end of the file, and a mount can still go back to it. */
+export const shorterBeforeRecord: SuiteMutant = {
+  name: "file-gets-shorter-before-the-record",
+  file: DISK,
+  find: "    const isAllOurs = this.isOurs && !this.root.isConfirming\n",
+  replace: "    const isAllOurs = this.isOurs\n",
+  caughtBy: OrderCheck.STATE,
+}
+/** The record that keeps a commit without one of its blocks can still be missing when the first new contents are there. */
+export const oneFlushTooFew: SuiteMutant = {
+  name: "one-flush-too-few-for-the-record",
+  file: ROOT,
+  find: "this.confirms(place) ? this.safeFrom[place]! : NEVER\n",
+  replace: "this.safeFrom[place]!\n",
+  caughtBy: OrderCheck.STATE,
+}
 /** The same for a disk that does not keep the order of its last flushes. Many seeds show each of them. */
 export const orderMutants: readonly SuiteMutant[] = [
   GAP_NOT_TOLD,

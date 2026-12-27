@@ -605,9 +605,7 @@ export class Tab {
   /** The same with a disk that does not keep the order of flushes. */
   private probeLoosely(): void {
     const { session } = this
-    const { world, medium, past } = session
-    // Nobody can tell what such a disk loses beside that.
-    if (past.stateAt(past.latest).doubts(medium).length > 0) return
+    const { world, medium } = session
     this.isProbing = true
     try {
       for (let left = this.turn.probes; left > 0; left--) {

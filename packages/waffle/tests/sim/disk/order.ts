@@ -112,6 +112,12 @@ class LooseVolume {
     private readonly pick: Pick,
   ) {
     this.states = new States(options.past, medium.certainFlushes)
+    // Of the contents that were on the disk for certain, only what the page has heard of before may be missing.
+    for (const { state } of options.past.upTo(options.past.latest))
+      for (const [path, told] of state.toldOf(medium)) {
+        this.unreadable.add(state.contents().get(path))
+        this.heardSince = told
+      }
   }
 
   /** False when something is wrong, or nothing more can be said. */
@@ -178,7 +184,9 @@ class LooseVolume {
     const shown = { lines: new Set(this.linesOf(found)), unread }
     const traces = program.traces(plainFile(medium.copy()))
     const isLike = ({ lines }: State): boolean =>
-      wrongAgainst(lines, shown.lines, unread) === undefined
+      wrongAgainst(lines, shown.lines, unread) === undefined &&
+      // A file that cannot be read has its name all the same.
+      unread.every((path) => lines.some((line) => line.startsWith(`${path} `)))
     return { volume, found, shown, traces, isLike }
   }
 

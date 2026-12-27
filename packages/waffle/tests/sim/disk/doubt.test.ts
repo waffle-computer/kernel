@@ -103,6 +103,27 @@ test("a block that is lost by writing something else over it has no excuse", () 
   expect(mayLack(life, "/a", 0)).toBe(false)
 })
 
+test("a block that another file has by then is something else, also with the same bytes", () => {
+  const { medium, state } = afterFailedFlush()
+  const place = (path: string) => [{ path, page: 0, block: LOST }]
+  medium.tell(LOST, SINCE)
+  // The next mount finds it where it was.
+  medium.renew(state.foundIn(place("/a")))
+  expect(medium.doubtOf(LOST)).toMatchObject({ told: SINCE })
+  state.removed("/a")
+  state.created("/c")
+  state.wrote("/c", FIRST, 0)
+  medium.renew(state.foundIn(place("/c")))
+  expect(medium.doubtOf(LOST)).toBeUndefined()
+  expect(medium.lost.map(({ block }) => block)).toEqual([LOST])
+  // The power has taken it, and then somebody has saved it.
+  medium.tell(LOST, SINCE)
+  medium.cutPower(NOTHING_SURVIVES, plain)
+  medium.write(FIRST, LOST * BLOCK)
+  medium.flush()
+  expect(medium.lost).toEqual([])
+})
+
 test("a page that a program writes is somewhere else from then on", () => {
   const life = afterFailedFlush()
   const { medium, state } = life

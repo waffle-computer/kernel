@@ -27,6 +27,8 @@ export const OpKind = {
   /** Open a file and keep it open, instead of the one before. After that `KEPT` leads to it, with or without a name. */
   KEEP: "keep open",
   SYNC: "sync",
+  /** A person has read that changes are missing, or may be, and the page says so. */
+  FORGET_LOSS: "forget the loss",
   REST: "rest",
 } as const
 export type OpKind = (typeof OpKind)[keyof typeof OpKind]
@@ -157,6 +159,7 @@ export class Model {
   allows({ kind, path, to, length }: Op): boolean {
     switch (kind) {
       case OpKind.SYNC:
+      case OpKind.FORGET_LOSS:
       case OpKind.REST:
         return true
       case OpKind.WRITE:
@@ -482,6 +485,13 @@ export class Model {
   /** What the page has heard of its blocks. */
   doubts(disk: Disk): readonly Loss[] {
     return this.reachable().flatMap(([, node]) => doubtsOf(node, disk))
+  }
+  /** The files with such blocks, and since when changes may be missing. */
+  toldOf(disk: Disk): readonly (readonly [path: string, told: number])[] {
+    return Array.from(this.names).flatMap(([path, number]) => {
+      const told = doubtsOf(this.nodes.get(number)!, disk).at(-1)?.told
+      return told === undefined ? [] : [[path, told] as const]
+    })
   }
   /** Nobody asks any more for the contents of files that lack some. */
   giveUp(disk: Disk): void {

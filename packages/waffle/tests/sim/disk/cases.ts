@@ -19,8 +19,9 @@ const sync = op(OpKind.SYNC)
 const mkdir = op(OpKind.MKDIR, { path: "/d" })
 const chmod = op(OpKind.CHMOD)
 const rest = op(OpKind.REST, { ms: 60 })
-const chmodAndSync = (times: number): Op[] =>
-  Array.from({ length: times }, () => [chmod, sync]).flat()
+const forgetLoss = op(OpKind.FORGET_LOSS)
+const chmodAndSync = (times: number, change = chmod): Op[] =>
+  Array.from({ length: times }, () => [change, sync]).flat()
 /** The first of them names a new tree in one root record, and the last one in the other. Until then a mount takes the old one. */
 const namesTree: readonly Op[] = chmodAndSync(APART + 1)
 /** So many that both root records lead to the newest tree, also for another tab. It passes over one that only the newer record names. */
@@ -108,6 +109,39 @@ const SECOND_OF_THREE = NEXT_CONTENTS + 1
 /** From this call on the device does not give the block any more. */
 const givesNoMore = (point: Target, block: number): Fault =>
   faultAt(point, { times: FOREVER, block })
+/** The same from when a mount has begun to write the last commit again. */
+const notGivenAgain = (block: number): Fault =>
+  givesNoMore(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), block)
+/** The block behind that, for the second file of a commit. */
+const SECOND_CONTENTS = NEXT_CONTENTS + 1
+/** The device does not give this block of the last commit, and of the next one only contents arrive. */
+const onlyContentsArrive = (block: number): Partial<Turn> => ({
+  ...bringing(Aim.CONTENTS),
+  stop: at(IoCall.FLUSH, Aim.LOG),
+  faults: [notGivenAgain(block)],
+})
+/** The device does not give this block of the last commit. From the next new record on each write stops in the middle, and then the power goes. */
+const recordIsTorn = (block: number, what: Aim): Partial<Turn> => ({
+  ...powerCut({ kind: Survival.ALL, at: 0, lengthsLost: 0 }),
+  faults: [notGivenAgain(block), tearsRecord(what, WITH_MARK, { times: FOREVER })],
+})
+/** `/a` gets a block that the disk does not take. The next tab can still read it. */
+const losesItsBlock = (): Turn =>
+  turn([other, sync, alike("/a"), sync], { faults: [flushFails(Aim.LOG, 1)] })
+/** The file with that block is gone. Once no older commit needs the block, another file gets it with the same bytes, and the disk does not take them. */
+const usesBlockAgain = (faults: readonly Fault[] = []): Turn =>
+  turn([sync, unlink, sync, ...chmodAndSync(APART, chmodOther), alike("/c"), sync], {
+    faults: faults.concat(flushFails(Aim.LOG, 1 + APART)),
+  })
+/** The same, and the store saves each of these changes by itself, before anybody asks for that. */
+const usesBlockAgainUnasked = (faults: readonly Fault[]): Turn =>
+  turn(
+    [sync, unlink, ...Array.from({ length: APART }, () => [rest, chmodOther]).flat(), rest].concat(
+      alike("/c"),
+      sync,
+    ),
+    { faults: faults.concat(flushFails(Aim.LOG, 1 + APART)) },
+  )
 /** So many reads in a row. Two attempts to write contents again need fewer, three need more. */
 const SOME = 8
 
@@ -208,6 +242,7 @@ const unlinkInside = op(OpKind.UNLINK, inside)
 const symlink = op(OpKind.SYMLINK, { path: "/l", length: 100 })
 const mkdirInside = op(OpKind.MKDIR, { path: "/d/a" })
 const threeBlocks = op(OpKind.WRITE, { path: "/b", length: 3 * BLOCK })
+const fourth = op(OpKind.WRITE, { path: "/d", length: BLOCK })
 const keepOther = op(OpKind.KEEP, { path: "/b" })
 const writeKept = op(OpKind.WRITE, { path: KEPT, length: 2 * BLOCK })
 const readKept = op(OpKind.READ, { path: KEPT })
@@ -350,6 +385,44 @@ export const newVolumeWithoutRecord: DiskInput = {
     CHROMIUM,
     turn([write, sync].concat(chmodAndSync(APART + 1)), {
       faults: [tears(0, WITH_MARK, { times: FOREVER })],
+      probes: 1,
+    }),
+  ),
+  loose: APART,
+}
+
+/**
+ * A block of the last commit had to be left out, and the first save after that writes over what the commit before has, which no power
+ * cut can take any more. Two tabs have saved before, so both root records are old. Before each flush of the last tab the power is cut.
+ */
+export const leftOutOnLooseDisk: DiskInput = {
+  ...scenario(
+    FIREFOX,
+    turn([write, sync]),
+    turn([...chmodAndSync(APART), other, write, sync], { faults: [flushFails(Aim.LOG, APART)] }),
+    turn([third, sync], {
+      faults: [notGivenAgain(NEXT_CONTENTS)],
+      probes: 1,
+    }),
+  ),
+  loose: APART,
+}
+
+/** Behind the end of this file the next one begins, far from the start of the volume's own file. */
+const FAR_BEHIND = { path: "/b", length: 8 * 256 * BLOCK }
+/**
+ * The same, but the last commit deletes what is at the end of the volume's file, and nothing is before that any more. So the file gets
+ * shorter as soon as it may. For a suite in which that takes less than the store asks for.
+ */
+export const leftOutAtTheEndOnLooseDisk: DiskInput = {
+  ...scenario(
+    FIREFOX,
+    turn([write, sync, op(OpKind.WRITE, FAR_BEHIND), sync, third, sync, unlinkOther, sync]),
+    turn([...chmodAndSync(APART), op(OpKind.UNLINK, { path: "/c" }), fourth, sync], {
+      faults: [flushFails(Aim.LOG, APART)],
+    }),
+    turn([chmod, sync], {
+      faults: [faultAt(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), { times: FOREVER })],
       probes: 1,
     }),
   ),
@@ -514,7 +587,7 @@ export const cases = {
     turn([write, sync, write, sync], { faults: [flushFails(Aim.LOG, 1)] }),
     turn([sync, mkdir, sync], {
       ...powerCut(),
-      faults: [givesNoMore(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), NEXT_CONTENTS)],
+      faults: [notGivenAgain(NEXT_CONTENTS)],
     }),
   ),
   /** Only the middle one of three blocks in a row. The two beside it can be read, so they have to be there. */
@@ -523,7 +596,7 @@ export const cases = {
     turn([write, sync, threeBlocks, sync], { faults: [flushFails(Aim.LOG, 1)] }),
     turn([sync, mkdir, sync], {
       ...powerCut(),
-      faults: [givesNoMore(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), SECOND_OF_THREE)],
+      faults: [notGivenAgain(SECOND_OF_THREE)],
     }),
   ),
   /** The page has heard of the block, and then another tab can read it and writes it again. From there on it is saved like any other. */
@@ -531,7 +604,7 @@ export const cases = {
     FIREFOX,
     turn([write, sync, write, sync], { faults: [flushFails(Aim.LOG, 1)] }),
     turn([sync], {
-      faults: [givesNoMore(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), NEXT_CONTENTS)],
+      faults: [notGivenAgain(NEXT_CONTENTS)],
     }),
     turn([sync, ...chmodAndSync(5)], powerCut()),
   ),
@@ -541,8 +614,52 @@ export const cases = {
     turn([alike("/b"), sync, alike("/a"), sync], { faults: [flushFails(Aim.LOG, 1)] }),
     turn([sync, mkdir, sync, ...chmodAndSync(5)], {
       ...powerCut(),
-      faults: [givesNoMore(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), NEXT_CONTENTS)],
+      faults: [notGivenAgain(NEXT_CONTENTS)],
     }),
+  ),
+  /**
+   * The older one of two files in one commit, which comes first when a mount writes them again. The other one can be read, so it has
+   * to be there. Their blocks are not in a row, or both would be read at once.
+   */
+  "first-of-two-files-stays-unreadable": scenario(
+    FIREFOX,
+    turn([write, sync, other, write, sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    turn([sync, mkdir, sync], { ...powerCut(), faults: [notGivenAgain(SECOND_CONTENTS)] }),
+  ),
+  /** The page has heard of a block, which another file gets after that. Of the new contents it has heard nothing. */
+  "block-in-doubt-is-used-again": packed(
+    FIREFOX,
+    losesItsBlock(),
+    usesBlockAgain([notGivenAgain(NEXT_CONTENTS)]),
+    turn([sync, chmodOther, sync], {
+      ...powerCut(),
+      faults: [notGivenAgain(NEXT_CONTENTS)],
+    }),
+  ),
+  /** The same, and no `fsync` has said that the first file is gone. */
+  "block-in-doubt-is-used-again-unasked": packed(
+    FIREFOX,
+    losesItsBlock(),
+    usesBlockAgainUnasked([notGivenAgain(NEXT_CONTENTS)]),
+    turn([sync, chmodOther, sync], {
+      ...powerCut(),
+      faults: [notGivenAgain(NEXT_CONTENTS)],
+    }),
+  ),
+  /** The power has taken the block before that. So the page hears of the new contents too, with a time of their own. */
+  "block-that-is-gone-is-used-again": packed(
+    FIREFOX,
+    losesItsBlock(),
+    turn([sync, mkdir, sync], {
+      ...powerCut(),
+      faults: [notGivenAgain(NEXT_CONTENTS)],
+    }),
+    usesBlockAgain(),
+    turn([sync], {
+      ...powerCut(),
+      faults: [notGivenAgain(NEXT_CONTENTS)],
+    }),
+    turn([sync, symlink, sync], powerCut()),
   ),
   /** The tab itself writes the same bytes once more. Of that block the page has heard nothing, so its `fsync` has to fail. */
   "own-block-like-one-in-doubt": scenario(
@@ -551,9 +668,9 @@ export const cases = {
     turn([sync, alike("/c"), sync, mkdir, sync], {
       ...powerCut(),
       faults: [
-        givesNoMore(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), NEXT_CONTENTS),
+        notGivenAgain(NEXT_CONTENTS),
         faultAt(at(IoCall.WRITE, Aim.LOG), { kind: FaultKind.ENDED_FORGETTING }),
-        givesNoMore(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), NEXT_CONTENTS + 1),
+        notGivenAgain(NEXT_CONTENTS + 1),
       ],
     }),
   ),
@@ -562,13 +679,90 @@ export const cases = {
     FIREFOX,
     turn([write, sync, alike("/b"), alike("/c"), sync], { faults: [flushFails(Aim.LOG, 1)] }),
     turn([sync], {
-      faults: [NEXT_CONTENTS, NEXT_CONTENTS + 1].map((block) =>
-        givesNoMore(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), block),
-      ),
+      faults: [NEXT_CONTENTS, NEXT_CONTENTS + 1].map((block) => notGivenAgain(block)),
     }),
     turn([sync], {
       ...powerCut(),
-      faults: [givesNoMore(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), NEXT_CONTENTS)],
+      faults: [notGivenAgain(NEXT_CONTENTS)],
+    }),
+  ),
+  /**
+   * A block of the last commit had to be left out, and the disk may never have had it. The power goes in the first save after
+   * that, and of its writes only the contents arrive, in a block where the commit before has a saved file.
+   */
+  "first-contents-after-a-doubt-arrive-alone": scenario(
+    FIREFOX,
+    turn([write, sync, write, other, sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    turn([third, sync], onlyContentsArrive(SECOND_CONTENTS)),
+  ),
+  /**
+   * Two tabs in a row have to leave out the same block. Only the root record of the first one says that the commit counts, whose other
+   * file an `fsync` has covered. The next record stops in the middle, and the power goes.
+   */
+  "doubt-in-two-tabs-and-a-torn-record": scenario(
+    FIREFOX,
+    turn([write, sync, write, other, sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    turn([sync], {
+      faults: [notGivenAgain(NEXT_CONTENTS)],
+    }),
+    turn([third, sync], recordIsTorn(NEXT_CONTENTS, Aim.MARK)),
+  ),
+  /**
+   * The same in a volume that tells of an older loss. The page has seen it before the second tab saves anything, so its record is due
+   * at once.
+   */
+  "doubt-in-two-tabs-and-a-torn-record-of-a-seen-loss": packed(
+    FIREFOX,
+    turn([write, sync, write, sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    turn([sync], {
+      ...powerCut(),
+      faults: [notGivenAgain(NEXT_CONTENTS)],
+    }),
+    turn([sync, third, sync, ...chmodAndSync(APART + 1), third, other, sync], {
+      faults: [flushFails(Aim.LOG, 2 + APART)],
+    }),
+    turn([sync], {
+      faults: [notGivenAgain(FIRST_CONTENTS + 5)],
+    }),
+    turn([forgetLoss, fourth, sync], recordIsTorn(FIRST_CONTENTS + 5, Aim.LOSS)),
+  ),
+  /** The same when a person has read that changes may be missing, and the page has nothing to say any more. */
+  "first-contents-after-a-doubt-that-was-seen": scenario(
+    FIREFOX,
+    turn([write, sync, write, other, sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    turn([rest, forgetLoss, rest, third, sync], onlyContentsArrive(SECOND_CONTENTS)),
+  ),
+  /** The same in a volume that tells of an older loss already, so the page hears nothing new. */
+  "first-contents-after-a-doubt-in-a-volume-with-a-loss": packed(
+    FIREFOX,
+    turn([write, sync, write, sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    turn([sync], {
+      ...powerCut(),
+      faults: [notGivenAgain(NEXT_CONTENTS)],
+    }),
+    turn([sync, third, sync, ...chmodAndSync(APART + 1), third, other, sync], {
+      faults: [flushFails(Aim.LOG, 2 + APART)],
+    }),
+    turn([fourth, sync], onlyContentsArrive(FIRST_CONTENTS + 5)),
+  ),
+  /**
+   * The volume tells of an older loss already when a block of the last commit has to be left out. Of the commit after that only the log
+   * arrives, so the next mount finds a gap behind the doubtful commit. It tells of the newest gap only, with that commit's own time.
+   */
+  "log-arrives-alone-after-a-doubt-in-a-volume-with-a-loss": packed(
+    FIREFOX,
+    turn([write, sync, write, sync], { faults: [flushFails(Aim.LOG, 1)] }),
+    turn([sync], {
+      ...powerCut(),
+      faults: [notGivenAgain(NEXT_CONTENTS)],
+    }),
+    turn([sync, third, sync, ...chmodAndSync(APART + 1), third, other, sync], {
+      faults: [flushFails(Aim.LOG, 2 + APART)],
+    }),
+    turn([fourth, sync], {
+      ...bringing(Aim.LOG),
+      stop: at(IoCall.FLUSH, Aim.LOG),
+      faults: [notGivenAgain(FIRST_CONTENTS + 5)],
     }),
   ),
   /** The device does not give a saved block, and later the file ends so often that the mount is over. Then an `fsync` fails for that. */
@@ -577,7 +771,7 @@ export const cases = {
     turn([write, sync]),
     turn([sync, other, sync], {
       faults: [
-        givesNoMore(whenWrittenAgain(IoCall.READ, Aim.CONTENTS), FIRST_CONTENTS),
+        notGivenAgain(FIRST_CONTENTS),
         faultAt(at(IoCall.WRITE, Aim.CONTENTS), { kind: FaultKind.ENDED, times: SOME }),
       ],
     }),

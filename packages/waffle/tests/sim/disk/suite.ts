@@ -121,14 +121,31 @@ export const promptSuite = diskSuiteWith("disk-prompt", {
 })
 
 /** The same volume on a disk that promises nothing about the order of its last flushes. */
-const orderSuiteWith = (name: string, looseMost?: number): DiskSuite => ({
-  ...diskSuiteWith(name),
+const orderSuiteWith = (
+  name: string,
+  looseMost?: number,
+  ...changes: readonly Mutant[]
+): DiskSuite => ({
+  ...diskSuiteWith(name, ...changes),
   input: orderInput(looseMost),
   always: Object.values(OrderCheck),
   sometimes: Object.values(OrderWitness),
   mutants: orderMutants,
 })
 export const orderSuite = orderSuiteWith("disk-order")
+const SPACE = diskFile("space.ts")
+/** The file gets shorter with only a few empty segments, or it would take many megabytes to see that. */
+export const shortSuite = orderSuiteWith(
+  "disk-order-short",
+  undefined,
+  {
+    name: "keeps-little",
+    file: SPACE,
+    find: " + SPARE + AHEAD + ASIDE\n    if (",
+    replace: " + SPARE\n    if (",
+  },
+  { name: "cuts-soon", file: SPACE, find: "Math.max(8, this.segments >> 1)", replace: "1" },
+)
 /** With more flushes at risk than the format is made for. What it finds is known, see `rates.ts`. */
 export const looseSuites: readonly Suite<DiskInput>[] = [8, 16].map((most) =>
   orderSuiteWith(`disk-order-${most}`, most),
