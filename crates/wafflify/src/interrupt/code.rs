@@ -270,6 +270,13 @@ impl Splice<'_, '_> {
         if !notes.before(operator, &self.bytes[instruction.clone()], self.out)? {
             return Ok(false);
         }
+        // A mapped wait has the same supervised fallback as a private wait.
+        if matches!(
+            operator,
+            Operator::MemoryAtomicWait32 { .. } | Operator::MemoryAtomicWait64 { .. }
+        ) {
+            self.stats.waits += 1;
+        }
         self.copied = instruction.end;
         Ok(true)
     }

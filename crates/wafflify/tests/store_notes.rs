@@ -169,6 +169,7 @@ fn store_and_atomic_results_match_the_original_above_two_gib() {
     let mut opts = options();
     opts.interrupt.interval = 1;
     let noted = process(&original, &opts).unwrap();
+    assert_eq!(noted.interrupt.waits, 2);
     let fences = wasmparser::Parser::new(0)
         .parse_all(&noted.bytes)
         .filter_map(|part| {
