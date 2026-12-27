@@ -260,9 +260,10 @@ pub extern "C" fn expect_pages(caller: u32, inode: i32, first: u32, most: u32) -
         let row = inode.row();
         said.map().put(0);
         said.file().put(number_of(inode));
-        // See `expect_aside`.
+        // The disk Worker has looked whose row it is without the lock. A file in memory can have got it since, and its map names other
+        // places.
         if !row.volume().is(store::FIRST_VOLUME) {
-            ground::trap();
+            return Ok(Done(0));
         }
         if let Some(map) = missing_map(row, first) {
             said.map().put(map);

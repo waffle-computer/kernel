@@ -2,6 +2,7 @@
  * Pages of files in memory for which the page cache has no room, with the core in Rust. Their bytes are in this Worker's own memory,
  * and the core says which ones go there and come back.
  */
+import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import type { Given, Helpers } from "../../store/disk/helpers.ts"
 import { FIRST_VOLUME, Head, InodeField, MemoryPlaces, PAGE } from "../core.ts"
 import {
@@ -57,7 +58,7 @@ export class MemoryInRust implements Readonly<Helpers["memory"]> {
       return places.put(w[row + PageField.INODE]!, w[row + PageField.INDEX]!, this.bytesOf(page))
     } catch (error) {
       // The browser has no more memory. The page stays where it is.
-      if (error instanceof RangeError) return 0
+      if (isFailedAllocation(error)) return 0
       throw error
     }
   }

@@ -7,7 +7,7 @@ import type { MemoryInRust } from "../../../kernel/core/disk-memory.ts"
 import type { PagesInRust } from "../../../kernel/core/disk-pages.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { endDisk } from "../../../../../lab/combined/core/stops.ts"
-import { checkDisk, StoreErrno as Errno, Head, type MemoryPlaces } from "../core.ts"
+import { checkDisk, StoreErrno as Errno, Head, InodeField, type MemoryPlaces } from "../core.ts"
 import { cacheOf, OTHER, stopClock, takesPages } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { atOnce, CREATE, isLeftOutIn, PAGE, pagesOf, Volume } from "./disk-volume.ts"
@@ -33,7 +33,7 @@ class InMemory {
   /** What it has to say. */
   private wanted = new Uint8Array(0)
   constructor(
-    private readonly f: Findings,
+    readonly f: Findings,
     pages = PAGES,
   ) {
     const { h, disk } = this.volume
@@ -111,6 +111,24 @@ class InMemory {
     while (++steps < MOST && this.volume.h.head(Head.PLACES_LOST) !== 0)
     this.f.equal(`${what}: places to look for`, this.volume.h.head(Head.PLACES_LOST), 0)
     this.f.equal(`${what}: places in use`, this.places.used, this.away)
+  }
+}
+
+/** Others read the second page. They only look, and nobody brings them anything. */
+class Reads {
+  told = 0
+  waits = 0
+  constructor(private readonly file: InMemory) {
+    parking.park = undefined
+  }
+  readonly look = (h: Hand): void => {
+    const { f, fd } = this.file
+    const errno = atOnce(h, () => readAt(h, fd, PAGE, 1))
+    if (errno === undefined) return void this.waits++
+    this.told++
+    const [byte] = bytesOf(h)
+    if (errno !== 0 || byte !== patternAt(PAGE))
+      f.equal(`reading with errno ${errno}`, byte, patternAt(PAGE))
   }
 }
 
@@ -204,28 +222,107 @@ const cases: Cases = {
     )
     f.isWhole(h)
   },
+  "a file in memory that gets the row of a saved one just before pages come for that has only its own"(
+    f,
+  ) {
+    const { volume } = new InMemory(f)
+    const { h, core, disk } = volume
+    const saved = h.open("/saved", CREATE)
+    fillAt(h, saved, 0, FEW * PAGE)
+    f.equal("the save", disk.commit(), 0)
+    const row = h.world.rowOf("/saved")
+    h.world.five.close(saved)
+    unlink(h, "/saved")
+    // Nobody has the row afterwards. Whoever has asked for pages of the file may be gone, too, but the question is still there.
+    f.equal("the save without it", disk.commit(), 0)
+    const expect = core.expectPages.bind(core)
+    let next = 0
+    core.expectPages = (...asked) => {
+      core.expectPages = expect
+      next = h.open("/memory/next", CREATE)
+      fillAt(h, next, 0, FEW * PAGE)
+      return expect(...asked)
+    }
+    const free = h.head(Head.PAGES_LEFT)
+    f.equal("the pages", disk.load(row, 0, FEW), 0)
+    f.equal("the row", h.world.rowOf("/memory/next"), row)
+    f.equal("free pages", h.head(Head.PAGES_LEFT), free - FEW)
+    f.equal("the read", readAt(h, next, 0, FEW * PAGE), 0)
+    f.equal(
+      "the first wrong byte",
+      bytesOf(h).findIndex((byte, at) => byte !== patternAt(at)),
+      -1,
+    )
+    f.isWhole(h)
+  },
   "whoever reads at any step gets the bytes, or waits"(f) {
     const file = new InMemory(f)
     const { volume } = file
-    parking.park = undefined
-    const seen = { told: 0, waits: 0 }
-    const look = (h: Hand): void => {
-      const errno = atOnce(h, () => readAt(h, file.fd, PAGE, 1))
-      if (errno === undefined) return void seen.waits++
-      seen.told++
-      const [byte] = bytesOf(h)
-      if (errno !== 0 || byte !== patternAt(PAGE))
-        f.equal(`reading with errno ${errno}`, byte, patternAt(PAGE))
-    }
-    volume.whileOthersLook(look, () => file.letGo())
+    const reads = new Reads(file)
+    volume.whileOthersLook(reads.look, () => file.letGo())
     // Whoever reads a page gives it another chance.
     file.letGo()
     f.equal("pages in the cache", file.here, 0)
-    f.isTrue("some were told, and some had to wait", seen.told > 0 && seen.waits > 0)
-    const { told } = seen
-    volume.whileOthersLook(look, () => volume.disk.load(file.row, 0, PAGES))
-    f.isTrue("somebody was told as soon as they were there", seen.told > told)
+    f.isTrue("some were told, and some had to wait", reads.told > 0 && reads.waits > 0)
+    const { told } = reads
+    volume.whileOthersLook(reads.look, () => volume.disk.load(file.row, 0, PAGES))
+    f.isTrue("somebody was told as soon as they were there", reads.told > told)
     file.isWhole("back")
+  },
+  "whoever is in the middle of a read gets the bytes, or waits, though another file has the page by then"(
+    f,
+  ) {
+    const file = new InMemory(f, FEW)
+    const { volume } = file
+    const { h, disk } = volume
+    const other = h.open("/memory/other", CREATE)
+    const reads = new Reads(file)
+    let left = 0
+    const work = (): void => {
+      file.letGo()
+      if (file.here === 0) left++
+      // Bytes of another file go into the pages that are free now, and each is one that the first file doesn't have there.
+      fillAt(h, other, 1, 2 * FEW * PAGE)
+      resize(h, other, 0)
+    }
+    let step = 0
+    for (; volume.workAt(step, reads.look, work); step++) disk.load(file.row, 0, FEW)
+    f.isTrue(`more than a few steps, and not ${step}`, step > 20)
+    f.isTrue("the pages have left", left > 0)
+    f.isTrue("some were told, and some had to wait", reads.told > 0 && reads.waits > 0)
+    file.isWhole("afterwards")
+  },
+  "what the browser has no memory for stays in the cache"(f) {
+    // Firefox throws a string.
+    for (const error of [new RangeError("Array buffer allocation failed"), "out of memory"]) {
+      const file = new InMemory(f)
+      const { places } = file
+      const put = places.put.bind(places)
+      places.put = (row, index, page) => {
+        if (index % 2 === 0) throw error
+        return put(row, index, page)
+      }
+      file.letGo()
+      f.equal(`${error}: pages that have stayed`, file.here, PAGES / 2)
+      file.isRight(String(error))
+    }
+  },
+  "a lost place is found, though a saved file has the row now and a block with the same number"(f) {
+    const file = new InMemory(f, 0)
+    const { places, volume } = file
+    const { h, disk, at } = volume
+    const saved = h.open("/saved", CREATE)
+    fillAt(h, saved, 0, PAGE)
+    f.equal("the save", disk.commit(), 0)
+    file.letGo()
+    const row = h.world.rowOf("/saved")
+    const block = -h.world.store[at.inode + row * InodeField.WORDS + InodeField.DIRECT]!
+    f.isTrue(`its page is only on the disk, and not at ${block}`, block > 0)
+    // As a file in memory has left them that had the row before.
+    let place = 0
+    while (place < block && !places.isFull) place = places.put(row, 0, new Uint8Array(PAGE))
+    f.equal("the last place", place, block)
+    file.hasNoLostPlace("afterwards")
   },
   "what the disk Worker has no room for stays in the cache, until it has found the places that are lost"(
     f,
@@ -288,6 +385,27 @@ const cases: Cases = {
     endDisk(second.world)
     f.equal("free pages", second.head(Head.PAGES_LEFT), free + PAGES)
     f.isWhole(second)
+  },
+  "a file says that its pages are lost with the disk Worker, until it has new ones"(f) {
+    const makeNew: Readonly<Record<string, (file: InMemory) => void>> = {
+      "written once more": (file) => file.write(0, PAGES),
+      "empty and written": (file) => {
+        file.resize(0)
+        file.write(0, FEW)
+      },
+    }
+    for (const [what, make] of Object.entries(makeNew)) {
+      const file = new InMemory(f)
+      const { h } = file.volume
+      file.letGo()
+      endDisk(h.world)
+      // Nobody waits from here on.
+      parking.park = undefined
+      f.equal(`${what}: a read before`, readAt(h, file.fd, 0, 1), Errno.IO)
+      f.equal(`${what}: a write into a page before`, fillAt(h, file.fd, 1, 1), Errno.IO)
+      make(file)
+      file.isRight(what)
+    }
   },
 }
 
