@@ -469,6 +469,7 @@ function starts(durable: boolean): void {
     "the first start": image(100, 7000),
     "the second start": image(100, 7000),
     "another image": image(200, 9000),
+    "an image that begins with an empty program": image(300, 0),
   })) {
     const orders = startOf(programs)
     const old = timesIn(world)

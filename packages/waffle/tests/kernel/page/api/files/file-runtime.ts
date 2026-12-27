@@ -144,6 +144,7 @@ export async function fileRuntime({
     dropGraphics: () => {},
     compileAhead: () => Promise.resolve(),
     placeCopies: () => {},
+    remember: () => {},
     packedProblem: () => undefined,
     openLanes: () => Promise.reject(new Error("no program can start here")),
     // As the disk's Worker, it goes on until everything is saved.
