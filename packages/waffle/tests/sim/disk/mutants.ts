@@ -419,7 +419,7 @@ export const mutants: readonly DiskDefect[] = [
     file: DISK,
     find: "    return this.claim() && this.flush() && this.flushUntil(() => this.root.isConfirmed)\n",
     replace: "    return this.claim() && this.flush()\n",
-    caughtBy: DiskCheck.REPLIES,
+    caughtBy: DiskCheck.STATE,
     foundIn: "newest-record-unread-after-a-doubt",
   },
   {
@@ -428,7 +428,7 @@ export const mutants: readonly DiskDefect[] = [
     file: ROOT,
     find: "    return this.isConfirming ? this.isSettled : this.isNewestSafe\n",
     replace: "    return this.isNewestSafe\n",
-    caughtBy: DiskCheck.REPLIES,
+    caughtBy: DiskCheck.STATE,
     foundIn: "newest-record-unread-after-a-doubt-and-a-save",
   },
   {
