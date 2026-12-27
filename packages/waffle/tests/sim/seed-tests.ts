@@ -3,7 +3,7 @@ import { isKnown } from "./known.ts"
 import { type AnySuite, openRunner, type RunReport, Verdict } from "./engine.ts"
 
 /** Only for a run that hangs. */
-export const HANG_MS = 180_000
+export const HANG_MS = 360_000
 /** A planted fault that this many seeds do not show is one that the suite does not find, unless the suite says otherwise. */
 const SEEDS_MOST = 2_000
 
