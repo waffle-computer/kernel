@@ -16,12 +16,12 @@ use crate::notices::tell_open;
 use crate::pages::{
     Halt, MAPS_OF_A_STEP, Spared, after_a_save, count_pages, is_memory_spent, kept_pages,
     lose_place, made_run, may_have_more, page_index, page_offset, pages_left, pages_of_step,
-    small_step,
+    place_of, small_step,
 };
 use crate::reads::NO_FILE;
 use crate::writes::{
-    Spot, Stopped, Target, begins_before, clear_past_end, fitting, is_appending, start_of,
-    target_of, up_to,
+    Spot, Stopped, Target, clear_past_end, fitting, is_appending, start_of, target_of,
+    wait_to_write,
 };
 use abi::layout::{Errno, FileKind, page_state, store, told};
 use abi::{Answer, Refusal, Reply, Stop};
@@ -81,13 +81,24 @@ fn take(
         // be whole already, so the next one does without them. There is no next one when the disk can make no room: the call ends with
         // `ENOSPC` then, also when the pages for the bytes are there. The page makes its call from the start again, and doesn't say so.
         let may_ask = has_disk_worker() && !step.is_again() && me.worker != Owner::PAGE;
-        let wanted = Wanted {
+        let mut wanted = Wanted {
             count,
             least: count.min(least_pages().max(spare + 1)),
             may_be_on_list: is_kept(volume),
             left: pages_to_leave(edit, volume, count),
             may_take: if may_ask { 0 } else { MAPS_OF_A_STEP },
         };
+        let left = wanted.left - wanted.may_take;
+        if step.is_again()
+            && volume != store::FIRST_VOLUME
+            && has_disk_worker()
+            && count - spare <= small_step()
+            && head().pages_left().get() < (left + wanted.least) as i32
+        {
+            let resident = resident_pages(inode, page_index(start), count - spare);
+            let reserve = kept_pages(volume, Spared::NONE);
+            wanted.may_take += resident.min(left - reserve);
+        }
         let (first, count) = take_empty(edit, volume, wanted)
             .ok_or_else(|| no_room(edit, volume, pages_of_step(volume)))?;
         let bytes = bytes.min((count - spare) * PAGE_BYTES - from);
@@ -96,6 +107,19 @@ fn take(
         Ok(bytes)
     });
     taken.map_err(|refusal: Refusal| stop_of(refusal.into(), outside, me, fd, step))
+}
+/// A load of both ends can itself have taken the room for a short step. Its
+/// resident memory pages can leave again for other writers and go back when
+/// replaced. Always leave the reserve for loads, even while copying.
+#[inline(never)]
+fn resident_pages(inode: InodeId, first: u32, pages: u32) -> u32 {
+    let mut resident = 0;
+    for index in first..first + pages {
+        if matches!(place_of(inode.row(), index), Place::In(_)) {
+            resident += 1;
+        }
+    }
+    resident
 }
 /// Takes pages for this Worker, which go to a file of this volume later. Answers the first one and how many there are, or nothing when
 /// there are too few, and then the change has to be taken back.
@@ -192,14 +216,6 @@ fn write(
             // The page puts a file in place of another one with a single write, and what was there has to stay when that fails.
             Err(Stopped::Room(_)) if me.worker == Owner::PAGE => break Errno::ENOSPC.into(),
             Err(Stopped::Room(bytes)) => most = bytes,
-            Err(Stopped::Halt(Halt::Cold(page))) => {
-                let bytes = begins_before(me, fd, spot, step, page)
-                    .map_or(u32::MAX, |start| up_to(page, start));
-                if bytes >= most {
-                    break Halt::Cold(page);
-                }
-                most = bytes;
-            }
             // The next try finds the pages where they are.
             Err(Stopped::Halt(Halt::Refused(Refusal::Busy))) => return Err(Refusal::Busy.into()),
             Err(Stopped::Halt(halt)) => break halt,
@@ -207,7 +223,7 @@ fn write(
     };
     // While somebody waits for the disk, others need them.
     give_back(outside, me.worker)?;
-    Err(stop_of(halt, outside, me, fd, step))
+    Err(wait_to_write(halt, outside, me, fd, spot, step))
 }
 #[derive(Clone, Copy)]
 struct Write {

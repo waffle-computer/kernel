@@ -1180,6 +1180,25 @@ const cases: Cases = {
           f.isWhole(cold.h)
         }
   },
+  "a write to a crowded memory volume leaves its position alone until both ends are here"(f) {
+    for (let pages = 1; pages < SMALL / 16; pages++) {
+      const bytes = pages * PAGE_BYTES
+      const { cold, program, fd, waits } = crowded(f, pages + 1, FEW_LEFT, true)
+      f.equal("seek", program.seek(fd, FEW_BYTES, Whence.SET), 0)
+      const serve = program.onPark
+      program.onPark = () => {
+        f.equal(`${bytes} bytes: position while waiting`, positionOf(cold.h, fd), FEW_BYTES)
+        serve()
+      }
+      program.bytes.fill(255, BUFFER, BUFFER + bytes)
+      program.list([BUFFER, bytes])
+      f.equal("write", program.write(fd), 0)
+      f.equal("written", program.moved, bytes)
+      f.equal("position", positionOf(cold.h, fd), FEW_BYTES + bytes)
+      f.isTrue("waited for pages", waits.count > 0)
+      f.isWhole(cold.h)
+    }
+  },
   "a write to pages that are only on the disk is one change when there is room"(f) {
     const PAGES = 18
     const writes = {
@@ -1639,6 +1658,8 @@ const cases: Cases = {
 const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   // TypeScript holds an open handle, so the file cannot leave memory.
   "a file that leaves memory while it is cut by its name is cut to its end",
+  // TypeScript keeps asking for one end after the other under pressure.
+  "a write to a crowded memory volume leaves its position alone until both ends are here",
   // The one in TypeScript ends with a part after so many waits.
   "one write and one read of more than memory holds go on until all is done",
   "a long read asks the disk no more often than it has to",

@@ -1,16 +1,16 @@
 //! `write`, and the writing of files. The bytes are on the Worker's stage, and go into the file as one change. So who reads
-//! meanwhile sees all of them or none, and somebody who is cut short leaves the file as it was. Only when its pages push each other
-//! out of memory there are several changes, see [`ends_before`]. A longer write is in `long_writes`.
+//! meanwhile sees all of them or none, and somebody who is cut short leaves the file as it was. A longer write is in `long_writes`.
 use crate::asks::source_of;
 use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, begin};
 use crate::entries::free_pieces;
 use crate::held::{Step, keep, opened};
 use crate::inodes::{Times, is_kept, lacks_room, no_room, touch_file};
 use crate::loads::{ends_before, stop_of};
+use crate::needs::Need;
 use crate::notices::tell_open;
 use crate::pages::{
-    Extent, Halt, LARGEST, Spared, cut_pages, give_back, page_index, page_offset, page_to_write,
-    pages_of, place_of,
+    Extent, Halt, LARGEST, MAPS_OF_A_STEP, Spared, cut_pages, give_back, page_index, page_offset,
+    page_to_write, pages_of, place_of, small_step,
 };
 use crate::rights::expect_open;
 use crate::{events, pipes, proc, sockets, terminals};
@@ -24,7 +24,7 @@ use ground::lock::{Ending, Outside};
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::File;
 use ground::tables::processes::Process;
-use ground::tables::store::{Handle, PAGE_BYTES, Place};
+use ground::tables::store::{Handle, PAGE_BYTES, Place, head, page_count};
 use ground::word::Named;
 
 /// The first `bytes` of the stage go out, or as many as there is room for. More than the stage holds means that it is full, and
@@ -208,26 +208,46 @@ fn write_file(
         Err(Stopped::Room(fewer)) => return write(me.number(), fd, spot.0, fewer, step.0),
         Err(Stopped::Halt(halt)) => halt,
     };
+    Err::<u32, Stop>(wait_to_write(halt, outside, me, fd, spot, step)).into()
+}
+/// A read can return the prefix it has seen. A writer must keep both ends of a
+/// partial overwrite together, or another writer can get between them.
+#[inline(always)]
+pub fn wait_to_write(
+    halt: Halt,
+    outside: &mut Outside,
+    me: Caller,
+    fd: i32,
+    spot: Spot,
+    step: Step,
+) -> Stop {
     if let Halt::Cold(page) = halt
-        && let Some(start) = begins_before(me, fd, spot, step, page)
-        && up_to(page, start) < bytes
+        && let Ok(target) = target_of(me, fd, step)
     {
-        return write(me.number(), fd, spot.0, up_to(page, start), step.0);
+        let inode = target.inode;
+        let start = start_of(target.handle.row(), inode, spot);
+        let first = page_index(start);
+        if ends_before(me, step, inode, first, page) {
+            let need = need_both_ends(inode, first, page);
+            return stop_of(need.note(me.area()).into(), outside, me, fd, step);
+        }
     }
-    Err::<u32, Stop>(stop_of(halt, outside, me, fd, step)).into()
+    stop_of(halt, outside, me, fd, step)
 }
-/// So many bytes there are from `start` to this page.
+/// The two ends have already displaced each other. A memory volume can bring
+/// a short step in one load. Separate loads need room above the cache's eviction
+/// threshold for the first page and its maps before asking for the next.
 #[inline(always)]
-pub fn up_to(page: u32, start: f64) -> u32 {
-    (page as f64 * PAGE_BYTES as f64 - start) as u32
-}
-/// This page of a write is only on disk. Where the write begins, if the pages in front of it are to be written alone, as for reads: see
-/// [`ends_before`]. The others come with the next step.
-#[inline(always)]
-pub fn begins_before(me: Caller, fd: i32, spot: Spot, step: Step, page: u32) -> Option<f64> {
-    let Target { handle, inode, .. } = target_of(me, fd, step).ok()?;
-    let start = start_of(handle.row(), inode, spot);
-    ends_before(me, step, inode, page_index(start), page).then_some(start)
+fn need_both_ends(inode: InodeId, first: u32, last: u32) -> Need {
+    let count = last - first + 1;
+    if !is_kept(inode.row().volume().get()) && count <= small_step() {
+        return Need::Pages(inode, first, count);
+    }
+    let room = (page_count() >> 2) + MAPS_OF_A_STEP + 1;
+    if head().pages_left().get() < room as i32 {
+        return Need::Room(room);
+    }
+    Need::Page(inode, last)
 }
 /// With `O_APPEND` it is the end of the file.
 #[inline(always)]
