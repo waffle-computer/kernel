@@ -43,6 +43,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["disk-pages", Core.CHECKED],
   ["disk-pages", Core.LOADS],
   ["disk-pages", Core.RUST],
+  ["disk-memory", Core.CHECKED],
+  ["disk-memory", Core.RUST],
   ["disk-names", Core.CHECKED],
   ["disk-names", Core.LOADS],
   ["disk-names", Core.RUST],
