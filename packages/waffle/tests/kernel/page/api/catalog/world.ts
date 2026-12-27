@@ -40,6 +40,7 @@ export class World {
   readonly beside: Beside
   readonly image: SystemImage
   readonly placed: readonly (readonly [number, readonly string[]])[]
+  readonly remembered: readonly string[]
   readonly started: readonly string[]
   readonly lanes: FakeLanes
   readonly compiled: readonly string[]
@@ -53,6 +54,7 @@ export class World {
     this.beside = beside
     this.image = image
     this.placed = placed
+    this.remembered = made.remembered
     this.started = started
     this.lanes = lanes
     this.compiled = compiled

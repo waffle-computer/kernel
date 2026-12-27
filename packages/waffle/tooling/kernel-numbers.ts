@@ -11,7 +11,18 @@
  */
 import { DNS_PORT } from "../browser/net/net-constants.ts"
 import { RebootCommand } from "../core/control/boot-types.ts"
-import { AREA, ASKED, KEPT, PROGRAM, WANTED_NAME } from "../kernel/core/area.ts"
+import {
+  AREA,
+  ASKED,
+  FREE_ROWS,
+  GIVEN_NAME,
+  KEPT,
+  PAGES_EXPECTED,
+  PAGES_GONE,
+  PROGRAM,
+  TAKEN_PART,
+  WANTED_NAME,
+} from "../kernel/core/area.ts"
 import { FACTS, FactsHave, FactsText } from "../kernel/core/facts.ts"
 import { LONG_TIME, LongTime } from "../kernel/core/long-times.ts"
 import { Making, MakingHow, ORDER } from "../kernel/core/making.ts"
@@ -23,8 +34,10 @@ import {
   Answer,
   Caller,
   Claimed,
+  DiskList,
   FolderFile,
   JobFor,
+  Leaving,
   NEEDS_MORE,
   OpenHas,
   OpenHow,
@@ -70,6 +83,11 @@ import * as kernel from "../kernel/core-ts/combined/kernel/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../kernel/core-ts/combined/kernel/memory.ts"
 import * as regions from "../kernel/core/regions.ts"
 import * as store from "../kernel/core-ts/files/src/shared/layout.ts"
+import {
+  Record as LogRecord,
+  Saved,
+  SavedName,
+} from "../kernel/core-ts/files/src/shared/records.ts"
 import { May } from "../kernel/core-ts/files/src/shared/lookup.ts"
 import { Mix } from "../kernel/core-ts/files/src/shared/name-hash.ts"
 import { Change } from "../kernel/core-ts/files/src/shared/witness.ts"
@@ -78,6 +96,7 @@ import {
   FileType,
   OpenFlag,
   ROOT_INO,
+  SOURCE_WORDS,
 } from "../kernel/core-ts/files/src/store.ts"
 import { C as Command } from "../kernel/core-ts/late/commands.ts"
 import { Entry as ProcEntry, ENTRIES } from "../kernel/core-ts/late/proc.ts"
@@ -305,6 +324,13 @@ const files: readonly Numbers[] = [
   states("DiskState", store.DiskState),
   states("Durable", store.Durable),
   states("FileType", FileType),
+  // What the log and the tree on the disk say.
+  unsigned("log_record", LogRecord),
+  fields("saved", Saved, [
+    ["PARENT", "CONTENTS"],
+    ["COUNT", "SIZE_HIGH"],
+  ]),
+  fields("saved_name", SavedName),
   values("open_flag", OpenFlag),
   values("mode_flag", store.ModeFlag),
   values("may", May),
@@ -316,6 +342,7 @@ const files: readonly Numbers[] = [
     /** All files in memory together may have one of so many parts of the pages. */
     MEMORY_PARTS: 1 / store.MEMORY_SHARE,
     ROOT_INO,
+    SOURCE_WORDS,
     FIRST_PROCESS_LOAD,
   }),
 ]
@@ -460,6 +487,13 @@ const core: readonly Numbers[] = [
   fields("facts", FACTS),
   unsigned("facts_have", FactsHave),
   states("FactsText", FactsText),
+  fields("taken_part", TAKEN_PART),
+  fields("pages_gone", PAGES_GONE),
+  fields("pages_expected", PAGES_EXPECTED),
+  fields("free_rows", FREE_ROWS),
+  fields("given_name", GIVEN_NAME),
+  unsigned("disk_list", DiskList),
+  states("Leaving", Leaving),
 ]
 
 export const NUMBERS: readonly Numbers[] = processes.concat(files, features, program, core)
