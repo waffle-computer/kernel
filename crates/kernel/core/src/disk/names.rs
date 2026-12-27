@@ -226,18 +226,19 @@ fn put_file(edit: Edit, stage: &'static Bytes, given: Given, directory: InodeId)
     marked.fill(new.field(Inode::named), 1);
     marked.fill(new.field(Inode::aux), from.word(saved::AUX) as i32);
     let text = stage.part(given.text_at(), given.text);
-    match row.mode().get().kind() {
-        Some(FileType::File) => {
-            put_places(edit, row, stage.part(given.places(), DIRECT * WORD));
-            if !text.is_empty() {
-                put_pieces(edit, new.field(Inode::source), text);
-            }
+    if row.mode().get().is(FileType::File) {
+        put_places(edit, row, stage.part(given.places(), DIRECT * WORD));
+        if !text.is_empty() {
+            put_pieces(edit, new.field(Inode::source), text);
         }
-        Some(FileType::Link) => {
-            edit.set(row.text(), None);
-            put_pieces(edit, new.field(Inode::text), text);
-        }
-        _ => {}
+        return free.id;
+    }
+    // It has no pages, and a directory that is gone has left something where a file has its first ones.
+    edit.set(row.text(), None);
+    marked.fill(new.field(Inode::above), 0);
+    marked.fill(new.field(Inode::cookie), 0);
+    if !text.is_empty() {
+        put_pieces(edit, new.field(Inode::text), text);
     }
     free.id
 }

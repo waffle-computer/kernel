@@ -24,9 +24,11 @@ import {
   fillAt,
   link,
   mkdir,
+  mkfifo,
   parking,
   readAt,
   rename,
+  rmdir,
   stat,
   symlink,
   unlink,
@@ -215,6 +217,20 @@ const cases: Cases = {
     const file = fileIn(h, below)
     answering.disk(h.world.kernel).namesGo(disk)
     f.equal("whether it is still there", core.letNamesGo(below, file, 0).leaving, Leaving.NotHere)
+    f.isWhole(h)
+  },
+  "a pipe that comes back has nothing of the directory that had its row before"(f) {
+    const { h, disk, core } = new Volume()
+    mkdir(h, "/few")
+    f.equal("the pipe", mkfifo(h, "/few/pipe"), 0)
+    mkdir(h, "/gone")
+    f.equal("the save before", disk.commit(), 0)
+    const [few, gone] = [rowOf(h, "/few"), rowOf(h, "/gone")]
+    f.equal("the names", core.letNamesGo(few, fileIn(h, few), 0).leaving, Leaving.Gone)
+    rmdir(h, "/gone")
+    f.equal("the next save", disk.commit(), 0)
+    f.equal("the names of /few", disk.names.bring(few), 0)
+    f.equal("the row of the pipe", rowOf(h, "/few/pipe"), gone)
     f.isWhole(h)
   },
   "a name for which the stage has no room is told before any other comes"(f) {
