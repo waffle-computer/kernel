@@ -392,7 +392,12 @@ export class LaneHost extends Host {
   lose({ lost: number, hasLived }: RunnerLost): void {
     const lost = this.runners.find((runner) => runner.number === number)
     if (!lost) return
-    if (hasLived && lost.task) return void this.kernel.kill(lost.task.pid, Signal.KILL)
+    if (hasLived && lost.task) {
+      const { pid, home } = lost.task
+      const { core } = this.kernel
+      if (core) return void core.signalProcess(pid, Signal.KILL, home)
+      return void this.kernel.kill(pid, Signal.KILL)
+    }
     this.runners.splice(this.runners.indexOf(lost), 1)
     if (hasLived) {
       this.supplies.get(lost.adapter)?.starts.lost(undefined)

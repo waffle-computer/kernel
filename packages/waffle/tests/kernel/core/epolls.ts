@@ -615,18 +615,26 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the signal", program.told, "3 in")
     isGood(f, h)
   },
-  // TypeScript still sends some of them, as when it ends a child, and tells no `epoll`. Whoever asks again and again hears of it.
-  "a signal that the core in TypeScript sends"(f) {
+  "a signal from the host reaches a signalfd"(f) {
     const [h, program] = programOf()
     const { kernel } = h.world
     const epoll = program.epoll()!
     const signals = program.signalfd(-1, setOf(Signal.INT))!
     kernel.changeMask(h.task.slot, MaskChange.Block, 1 << Signal.INT)
-    program.watch(epoll, signals)
+    // The TypeScript sender never records the edge. Its level watch still sees the signal.
+    const edge = kernel.core ? EDGE : 0
+    program.watch(epoll, signals, Ready.In | edge)
     tells(f, program, epoll, "nothing", "")
-    kernel.kill(h.task.pid, Signal.INT)
+    const absent = 30_000
+    f.equal("no such process", kernel.kill(absent, Signal.INT), -Errno.SRCH)
+    if (kernel.core) {
+      const stale = kernel.core.signalProcess(h.task.pid, Signal.INT, h.task.slot + 1)
+      f.equal("a reused pid", stale, -Errno.SRCH)
+      tells(f, program, epoll, "nothing for the new process", "")
+    }
+    f.equal("send", kernel.kill(h.task.pid, Signal.INT), 0)
     tells(f, program, epoll, "a signal", "1 in")
-    tells(f, program, epoll, "as long as it waits", "1 in")
+    tells(f, program, epoll, "only level repeats", edge ? "" : "1 in")
     f.equal("read it", program.takeSignals(signals), "2 0 0 0")
     tells(f, program, epoll, "it is taken", "")
     onWaits(program, () => void kernel.kill(h.task.pid, Signal.INT))
